@@ -159,13 +159,31 @@ mod tests {
     #[test]
     fn new_windows_stay_only_for_console_pages() {
         let decide = |value: &str| classify_new_window(&Url::parse(value).unwrap());
-        assert_eq!(decide("https://sub2api.luchikey.com/api-docs"), NavigationAction::Stay);
+        assert_eq!(
+            decide("https://sub2api.luchikey.com/api-docs"),
+            NavigationAction::Stay
+        );
         // 新窗口里打开的 GitHub、Google 页面不是登录流程（登录是整页跳转），交给浏览器
-        assert_eq!(decide("https://github.com/luchikey"), NavigationAction::External);
-        assert_eq!(decide("https://accounts.google.com/"), NavigationAction::External);
-        assert_eq!(decide("https://pay.example.com/order/1"), NavigationAction::External);
-        assert_eq!(decide("https://image.luchikey.com/?handoff=abc"), NavigationAction::External);
-        assert_eq!(decide("luchikey://v1/import?resource=provider"), NavigationAction::Import);
+        assert_eq!(
+            decide("https://github.com/luchikey"),
+            NavigationAction::External
+        );
+        assert_eq!(
+            decide("https://accounts.google.com/"),
+            NavigationAction::External
+        );
+        assert_eq!(
+            decide("https://pay.example.com/order/1"),
+            NavigationAction::External
+        );
+        assert_eq!(
+            decide("https://image.luchikey.com/?handoff=abc"),
+            NavigationAction::External
+        );
+        assert_eq!(
+            decide("luchikey://v1/import?resource=provider"),
+            NavigationAction::Import
+        );
         assert_eq!(decide("javascript:alert(1)"), NavigationAction::Block);
         assert_eq!(decide("about:blank"), NavigationAction::Block);
     }
@@ -246,7 +264,10 @@ mod tests {
 
     #[test]
     fn console_url_defaults_to_the_home_page() {
-        assert_eq!(console_url(None).unwrap().as_str(), "https://sub2api.luchikey.com/");
+        assert_eq!(
+            console_url(None).unwrap().as_str(),
+            "https://sub2api.luchikey.com/"
+        );
         assert_eq!(
             console_url(Some("  ")).unwrap().as_str(),
             "https://sub2api.luchikey.com/"
@@ -275,7 +296,10 @@ mod tests {
             "/keys\n",
             "javascript:alert(1)",
         ] {
-            assert!(console_url(Some(value)).is_err(), "{value:?} must be rejected");
+            assert!(
+                console_url(Some(value)).is_err(),
+                "{value:?} must be rejected"
+            );
         }
         let long = format!("/{}", "a".repeat(MAX_PATH_LEN));
         assert!(console_url(Some(&long)).is_err());

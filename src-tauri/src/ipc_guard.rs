@@ -48,7 +48,10 @@ fn is_same_web_origin(a: &Url, b: &Url) -> bool {
 /// 解析不了时返回 `None`（按不可信处理），不退回 webview 地址。
 fn invoke_origin<R: Runtime>(invoke: &Invoke<R>) -> Option<Url> {
     match invoke.message.headers().get("Origin") {
-        Some(origin) => origin.to_str().ok().and_then(|value| Url::parse(value).ok()),
+        Some(origin) => origin
+            .to_str()
+            .ok()
+            .and_then(|value| Url::parse(value).ok()),
         None => invoke.message.webview_ref().url().ok(),
     }
 }
@@ -108,7 +111,10 @@ mod tests {
         assert!(is_app_origin(&url("tauri://localhost"), None));
         assert!(is_app_origin(&url("tauri://localhost/index.html"), None));
         assert!(is_app_origin(&url("http://tauri.localhost"), None));
-        assert!(is_app_origin(&url("https://tauri.localhost/tray-panel.html"), None));
+        assert!(is_app_origin(
+            &url("https://tauri.localhost/tray-panel.html"),
+            None
+        ));
     }
 
     #[test]
@@ -126,7 +132,10 @@ mod tests {
             "about:blank",
             "ipc://localhost",
         ] {
-            assert!(!is_app_origin(&url(value), None), "{value} must not be trusted");
+            assert!(
+                !is_app_origin(&url(value), None),
+                "{value} must not be trusted"
+            );
         }
     }
 
@@ -134,11 +143,33 @@ mod tests {
     fn dev_server_is_trusted_only_when_given_and_same_origin() {
         let dev = url("http://localhost:3000/");
         assert!(is_app_origin(&url("http://localhost:3000"), Some(&dev)));
-        assert!(is_app_origin(&url("http://localhost:3000/settings"), Some(&dev)));
+        assert!(is_app_origin(
+            &url("http://localhost:3000/settings"),
+            Some(&dev)
+        ));
         assert!(!is_app_origin(&url("http://localhost:3001"), Some(&dev)));
         assert!(!is_app_origin(&url("https://localhost:3000"), Some(&dev)));
         assert!(!is_app_origin(&url("http://127.0.0.1:3000"), Some(&dev)));
-        assert!(!is_app_origin(&url("https://sub2api.luchikey.com"), Some(&dev)));
+        assert!(!is_app_origin(
+            &url("https://sub2api.luchikey.com"),
+            Some(&dev)
+        ));
+    }
+
+    /// 合并上游时最容易丢的是 `lib.rs` 里包在外面的这一层，丢了其余测试照样通过，所以直接查源码。
+    #[test]
+    fn lib_rs_keeps_the_guard_around_the_generated_handler() {
+        let lib_rs = include_str!("lib.rs");
+        assert!(
+            lib_rs.contains(".invoke_handler(ipc_guard::guard(tauri::generate_handler!["),
+            "lib.rs must register commands as \
+             `.invoke_handler(ipc_guard::guard(tauri::generate_handler![...]))`",
+        );
+        assert_eq!(
+            lib_rs.matches(".invoke_handler(").count(),
+            1,
+            "lib.rs must register its commands through exactly one guarded invoke_handler",
+        );
     }
 
     #[tauri::command]
@@ -190,7 +221,11 @@ mod tests {
             Ok("pong".to_string())
         );
         assert_eq!(
-            call(&main, Some("http://tauri.localhost"), "http://tauri.localhost"),
+            call(
+                &main,
+                Some("http://tauri.localhost"),
+                "http://tauri.localhost"
+            ),
             Ok("pong".to_string())
         );
         // postMessage 通道没有 Origin 头：看 webview 当前的地址

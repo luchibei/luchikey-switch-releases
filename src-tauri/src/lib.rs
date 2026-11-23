@@ -2475,7 +2475,9 @@ mod tests {
     #[test]
     fn panel_and_console_windows_handle_their_own_close() {
         assert!(window_handles_own_close(crate::tray_panel::PANEL_LABEL));
-        assert!(window_handles_own_close(crate::relay_console::CONSOLE_LABEL));
+        assert!(window_handles_own_close(
+            crate::relay_console::CONSOLE_LABEL
+        ));
         assert!(!window_handles_own_close("main"));
     }
 
