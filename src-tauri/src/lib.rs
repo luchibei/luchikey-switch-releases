@@ -28,6 +28,8 @@ mod grok_config;
 pub mod hermes_config;
 mod host_open;
 mod init_status;
+// LuchiKey 版：应用命令只许应用自己的页面调用
+mod ipc_guard;
 mod jsonc_document;
 mod kimi_config;
 mod kimi_session;
@@ -51,6 +53,8 @@ mod prompt_files;
 mod provider;
 mod provider_kind;
 mod proxy;
+// LuchiKey 版：应用里的中转站控制台窗口
+mod relay_console;
 mod services;
 mod session_manager;
 mod settings;
@@ -1565,7 +1569,8 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        // LuchiKey 版：外面包一层来源检查，远程网页（控制台窗口）调不了应用命令
+        .invoke_handler(ipc_guard::guard(tauri::generate_handler![
             commands::get_providers,
             commands::get_unreadable_providers,
             commands::get_current_provider,
@@ -1954,7 +1959,7 @@ pub fn run() {
             commands::delete_daily_memory_file,
             commands::search_daily_memory_files,
             commands::open_workspace_directory,
-        ]);
+        ]));
 
     let app = builder
         .build(tauri::generate_context!())
