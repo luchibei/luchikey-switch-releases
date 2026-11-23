@@ -7,10 +7,14 @@
 //! 供应商（含 API Key）、改各工具的配置文件、装技能……
 //!
 //! 这里在应用命令分发之前统一检查来源，只放行应用自己的页面：`tauri://localhost`、
-//! `http(s)://tauri.localhost`（Windows），开发模式下还有 `devUrl`。来源优先取 IPC 请求的
-//! `Origin` 头（由 WebView 设置，页面脚本改不了，是发起调用的那个页面或框架的来源）；走
-//! postMessage 通道时没有这个头，退回 webview 当前的地址。插件命令不经过这里，仍由 Tauri
-//! 按 capability 检查（`capabilities/*.json` 只给 `main`、`tray-panel` 两个窗口授权）。
+//! `http(s)://tauri.localhost`（Windows），开发模式下还有 `devUrl`。
+//!
+//! 判断以 webview 当前加载的页面地址为准，页面改不了它。IPC 请求里的 `Origin` 头只能用来
+//! 收紧、不能用来放行：走自定义协议时它由 WebView 设置，但走 postMessage 通道时请求头是页面
+//! 自己写的（`invoke(cmd, args, { headers })`），远程页面可以填上应用的地址冒充。
+//!
+//! 插件命令不经过这里，仍由 Tauri 按 capability 检查（`capabilities/*.json` 只给 `main`、
+//! `tray-panel` 两个窗口授权）。
 
 use tauri::ipc::Invoke;
 use tauri::{Manager, Runtime, Url};
@@ -44,19 +48,18 @@ fn is_same_web_origin(a: &Url, b: &Url) -> bool {
     a.is_tuple() && a == b.origin()
 }
 
-/// 发起调用的页面地址：优先 `Origin` 头，没有时用 webview 当前的地址。`Origin` 头存在但
-/// 解析不了时返回 `None`（按不可信处理），不退回 webview 地址。
-fn invoke_origin<R: Runtime>(invoke: &Invoke<R>) -> Option<Url> {
-    match invoke.message.headers().get("Origin") {
-        Some(origin) => origin
+/// 请求里的 `Origin` 头（没有或解析不了时分别是 `None` / `Some(None)`）。只用来收紧判断。
+fn origin_header<R: Runtime>(invoke: &Invoke<R>) -> Option<Option<Url>> {
+    invoke.message.headers().get("Origin").map(|origin| {
+        origin
             .to_str()
             .ok()
-            .and_then(|value| Url::parse(value).ok()),
-        None => invoke.message.webview_ref().url().ok(),
-    }
+            .and_then(|value| Url::parse(value).ok())
+    })
 }
 
-/// 这次调用来自应用自己的页面。
+/// 这次调用来自应用自己的页面：webview 当前的页面是应用的；带了 `Origin` 头的话，它也必须是
+/// 应用的（自定义协议通道上这个头反映发起调用的框架）。
 pub fn is_trusted_invoke<R: Runtime>(invoke: &Invoke<R>) -> bool {
     let webview = invoke.message.webview_ref();
     if UNTRUSTED_WEBVIEW_LABELS.contains(&webview.label()) {
@@ -67,7 +70,16 @@ pub fn is_trusted_invoke<R: Runtime>(invoke: &Invoke<R>) -> bool {
     } else {
         None
     };
-    invoke_origin(invoke).is_some_and(|origin| is_app_origin(&origin, dev_url.as_ref()))
+    let page_is_app = webview
+        .url()
+        .is_ok_and(|page| is_app_origin(&page, dev_url.as_ref()));
+    if !page_is_app {
+        return false;
+    }
+    match origin_header(invoke) {
+        None => true,
+        Some(origin) => origin.is_some_and(|origin| is_app_origin(&origin, dev_url.as_ref())),
+    }
 }
 
 /// 包一层 `generate_handler!` 生成的分发函数：不可信的调用直接拒绝（返回 `true` 表示已处理，
@@ -81,11 +93,14 @@ where
         if is_trusted_invoke(&invoke) {
             return handler(invoke);
         }
-        let origin = invoke_origin(&invoke)
+        let origin = invoke
+            .message
+            .webview_ref()
+            .url()
             .map(|url| url.origin().ascii_serialization())
-            .unwrap_or_else(|| "<unknown>".to_string());
+            .unwrap_or_else(|_| "<unknown>".to_string());
         log::warn!(
-            "[ipc_guard] rejected command `{}` from webview `{}` (origin {origin})",
+            "[ipc_guard] rejected command `{}` from webview `{}` (page {origin})",
             invoke.message.command(),
             invoke.message.webview_ref().label(),
         );
@@ -253,6 +268,27 @@ mod tests {
             call(&main, Some("not a url"), "tauri://localhost"),
             Err(DENIED_MESSAGE.to_string())
         );
+    }
+
+    /// postMessage 通道上的请求头是页面自己写的（`invoke(cmd, args, { headers })`）：远程页面
+    /// 冒充应用的 `Origin` 也不能放行。
+    #[test]
+    fn remote_page_cannot_borrow_the_app_origin() {
+        let app = mock_app();
+        let remote = WebviewWindowBuilder::new(
+            &app,
+            "some-remote-window",
+            WebviewUrl::External(url("https://sub2api.luchikey.com/keys")),
+        )
+        .build()
+        .unwrap();
+        for forged in ["tauri://localhost", "http://tauri.localhost"] {
+            assert_eq!(
+                call(&remote, Some(forged), "https://sub2api.luchikey.com/keys"),
+                Err(DENIED_MESSAGE.to_string()),
+                "forged Origin {forged} must not be trusted"
+            );
+        }
     }
 
     #[test]
