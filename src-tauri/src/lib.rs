@@ -1734,6 +1734,9 @@ pub fn run() {
             commands::import_from_deeplink_unified,
             commands::peek_pending_deeplink,
             commands::ack_pending_deeplink,
+            // LuchiKey 版：中转站控制台窗口
+            commands::open_relay_console,
+            commands::clear_relay_console_data,
             update_tray_menu,
             // Environment variable management
             commands::check_env_conflicts,

@@ -28,6 +28,8 @@ mod profile;
 mod prompt;
 mod provider;
 mod proxy;
+// LuchiKey 版：中转站控制台窗口
+mod relay_console;
 mod session_manager;
 mod settings;
 pub mod skill;
@@ -78,6 +80,7 @@ pub use profile::*;
 pub use prompt::*;
 pub use provider::*;
 pub use proxy::*;
+pub use relay_console::*;
 pub use session_manager::*;
 pub use settings::*;
 pub use skill::*;
