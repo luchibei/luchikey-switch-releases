@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ExternalLink, KeyRound } from "lucide-react";
+import { AppWindow, ChevronDown, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -10,11 +10,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
-import { providersApi, settingsApi } from "@/lib/api";
+import { providersApi } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { Provider } from "@/types";
-import { EDITION, RELAY_APPS, type RelayAppId } from "@/config/edition";
+import { RELAY_APPS, type RelayAppId } from "@/config/edition";
 import {
   findOfficialProvider,
   findRelayProvider,
@@ -26,6 +26,7 @@ import {
 } from "@/lib/luchikey/relay";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { RelaySetupDialog } from "./RelaySetupDialog";
+import { useOpenRelayConsole } from "./useOpenRelayConsole";
 
 interface RelayQuickBarProps {
   appId: RelayAppId;
@@ -95,6 +96,7 @@ export function RelayQuickBar({
   const queryClient = useQueryClient();
   const [setupOpen, setSetupOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const openConsole = useOpenRelayConsole();
 
   const mode = relayModeOf(appId, providers, currentProviderId);
   const relayProvider = findRelayProvider(appId, providers);
@@ -316,13 +318,10 @@ export function RelayQuickBar({
               <DropdownMenuItem onSelect={() => void switchAll("official")}>
                 {t("luchikey.bar.allToOfficial")}
               </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() =>
-                  void settingsApi.openExternal(EDITION.consoleUrl)
-                }
-              >
+              {/* LuchiKey 版：控制台在应用自己的窗口里打开 */}
+              <DropdownMenuItem onSelect={() => void openConsole("dashboard")}>
                 {t("luchikey.bar.console")}
-                <ExternalLink className="ml-auto h-3.5 w-3.5" aria-hidden />
+                <AppWindow className="ml-auto h-3.5 w-3.5" aria-hidden />
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

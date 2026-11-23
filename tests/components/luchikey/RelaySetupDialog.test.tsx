@@ -28,10 +28,16 @@ const toast = vi.hoisted(() => ({
   info: vi.fn(),
 }));
 
+const relayConsoleApi = vi.hoisted(() => ({
+  open: vi.fn(),
+  clearData: vi.fn(),
+}));
+
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   providersApi,
   settingsApi,
+  relayConsoleApi,
 }));
 vi.mock("@/lib/api/model-fetch", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/model-fetch")>()),
@@ -82,6 +88,7 @@ beforeEach(() => {
   settingsApi.save.mockReset().mockResolvedValue(true);
   settingsApi.applyClaudeOnboardingSkip.mockReset().mockResolvedValue(true);
   settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
+  relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
   fetchModelsForConfig.mockReset().mockResolvedValue([]);
   toast.success.mockReset();
   toast.error.mockReset();
@@ -281,15 +288,17 @@ describe("RelaySetupDialog", () => {
     expect(input.type).toBe("password");
   });
 
-  it("opens the console's key page", async () => {
+  it("opens the console's key page in the app", async () => {
     const user = userEvent.setup();
     renderDialog();
 
     await user.click(screen.getByRole("button", { name: /去控制台获取 Key/ }));
 
-    expect(settingsApi.openExternal).toHaveBeenCalledWith(
-      "https://sub2api.luchikey.com/keys",
+    expect(relayConsoleApi.open).toHaveBeenCalledWith(
+      "/keys",
+      "LuchiKey 控制台",
     );
+    expect(settingsApi.openExternal).not.toHaveBeenCalled();
   });
 
   it("waits for the key check when saved straight after pasting", async () => {

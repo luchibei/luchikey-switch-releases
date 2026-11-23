@@ -28,10 +28,16 @@ const toast = vi.hoisted(() => ({
   info: vi.fn(),
 }));
 
+const relayConsoleApi = vi.hoisted(() => ({
+  open: vi.fn(),
+  clearData: vi.fn(),
+}));
+
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   providersApi,
   settingsApi,
+  relayConsoleApi,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 
@@ -95,12 +101,27 @@ beforeEach(() => {
   providersApi.switch.mockReset().mockResolvedValue({});
   providersApi.updateTrayMenu.mockReset().mockResolvedValue(true);
   settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
+  relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
   toast.success.mockReset();
   toast.error.mockReset();
   toast.info.mockReset();
 });
 
 describe("RelayQuickBar", () => {
+  it("opens the console in the app from the More menu", async () => {
+    const user = userEvent.setup();
+    renderBar(record(codexOfficial, codexRelay), codexOfficial.id);
+
+    await user.click(screen.getByRole("button", { name: /更多/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /控制台/ }));
+
+    expect(relayConsoleApi.open).toHaveBeenCalledWith(
+      "/dashboard",
+      "LuchiKey 控制台",
+    );
+    expect(settingsApi.openExternal).not.toHaveBeenCalled();
+  });
+
   it("offers to set up the relay when it has not been configured", async () => {
     const user = userEvent.setup();
     const { onSwitch } = renderBar(record(codexOfficial), codexOfficial.id);

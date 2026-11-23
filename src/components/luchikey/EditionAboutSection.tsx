@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { settingsApi } from "@/lib/api";
 import { EDITION } from "@/config/edition";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
+import { useOpenRelayConsole } from "./useOpenRelayConsole";
 
 interface EditionAboutSectionProps {
   isPortable: boolean;
@@ -51,6 +52,8 @@ export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
   }, []);
 
   const open = (url: string) => void settingsApi.openExternal(url);
+  // 控制台在应用自己的窗口里打开；下载页、文档、开源项目仍用浏览器
+  const openConsole = useOpenRelayConsole();
 
   return (
     <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-surface">
@@ -98,7 +101,7 @@ export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
           type="button"
           variant="neutral"
           size="compact"
-          onClick={() => open(EDITION.consoleUrl)}
+          onClick={() => void openConsole("dashboard")}
         >
           <Globe className="h-3.5 w-3.5" />
           {t("luchikey.bar.console")}
@@ -107,7 +110,7 @@ export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
           type="button"
           variant="neutral"
           size="compact"
-          onClick={() => open(EDITION.apiKeysUrl)}
+          onClick={() => void openConsole("keys")}
         >
           <KeyRound className="h-3.5 w-3.5" />
           {t("luchikey.setup.getKey")}

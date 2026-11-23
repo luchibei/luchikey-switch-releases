@@ -53,6 +53,18 @@ const NO_DRAG = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
 
 type IconComponent = ComponentType<{ className?: string }>;
 
+/** LuchiKey 版：「LuchiKey 账号」入口用中转站的 logo 当图标。 */
+function LuchiKeyAccountIcon({ className }: { className?: string }) {
+  return (
+    <img
+      src={ccswitchLogo}
+      alt=""
+      draggable={false}
+      className={cn(className, "rounded-[4px]")}
+    />
+  );
+}
+
 interface SidebarProps {
   activeApp: AppId;
   view: View;
@@ -275,6 +287,12 @@ function MainDirectory({
     trailingLabel?: string;
     alert?: string;
   }[] = [
+    // LuchiKey 版：LuchiKey 账号（在应用里打开中转站控制台）排在最前
+    {
+      page: "luchikeyAccount",
+      label: t("luchikey.account.nav"),
+      icon: LuchiKeyAccountIcon,
+    },
     { page: "mcp", label: "MCP", icon: Server },
     { page: "skills", label: t("nav.skills"), icon: SkillsIcon },
     { page: "plugins", label: t("nav.plugins"), icon: Puzzle },

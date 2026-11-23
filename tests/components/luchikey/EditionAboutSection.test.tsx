@@ -6,9 +6,14 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 import { EDITION } from "@/config/edition";
 
 const settingsApi = vi.hoisted(() => ({ openExternal: vi.fn() }));
+const relayConsoleApi = vi.hoisted(() => ({
+  open: vi.fn(),
+  clearData: vi.fn(),
+}));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   settingsApi,
+  relayConsoleApi,
 }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "1.0.0" }));
 
@@ -20,6 +25,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
+  relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
 });
 
 describe("EditionAboutSection", () => {
@@ -59,8 +65,6 @@ describe("EditionAboutSection", () => {
 
   it.each([
     ["获取新版本", "https://sub2api.luchikey.com"],
-    ["控制台", "https://sub2api.luchikey.com"],
-    ["去控制台获取 Key", "https://sub2api.luchikey.com/keys"],
     ["接口文档", "https://sub2api.luchikey.com/api-docs"],
   ])("opens %s at %s, never an upstream download", async (name, url) => {
     const user = userEvent.setup();
@@ -69,5 +73,18 @@ describe("EditionAboutSection", () => {
     await user.click(screen.getByRole("button", { name }));
 
     expect(settingsApi.openExternal).toHaveBeenCalledWith(url);
+  });
+
+  it.each([
+    ["控制台", "/dashboard"],
+    ["去控制台获取 Key", "/keys"],
+  ])("opens %s in the app's console window at %s", async (name, path) => {
+    const user = userEvent.setup();
+    render(<EditionAboutSection isPortable={false} />);
+
+    await user.click(screen.getByRole("button", { name }));
+
+    expect(relayConsoleApi.open).toHaveBeenCalledWith(path, "LuchiKey 控制台");
+    expect(settingsApi.openExternal).not.toHaveBeenCalled();
   });
 });

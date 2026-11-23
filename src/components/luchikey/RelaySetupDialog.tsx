@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, Eye, EyeOff, Loader2 } from "lucide-react";
+import { AppWindow, Eye, EyeOff, Loader2 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -16,15 +16,16 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
-import { providersApi, settingsApi } from "@/lib/api";
+import { providersApi } from "@/lib/api";
 import { toast } from "@/lib/toast";
-import { EDITION, RELAY_APPS, type RelayAppId } from "@/config/edition";
+import { RELAY_APPS, type RelayAppId } from "@/config/edition";
 import {
   applyRelayKey,
   checkRelayKey,
   formatAppList,
   type RelayKeyCheck,
 } from "@/lib/luchikey/relay";
+import { useOpenRelayConsole } from "./useOpenRelayConsole";
 
 /** 输入停下来这么久之后再去识别 Key，免得边粘贴边发请求 */
 const CHECK_DEBOUNCE_MS = 500;
@@ -56,6 +57,7 @@ export function RelaySetupDialog({
   initialApp,
 }: RelaySetupDialogProps) {
   const { t, i18n } = useTranslation();
+  const openConsole = useOpenRelayConsole();
   const queryClient = useQueryClient();
   const keyInputId = useId();
   const activateId = useId();
@@ -223,12 +225,11 @@ export function RelaySetupDialog({
               <button
                 type="button"
                 className="inline-flex items-center gap-1 text-caption text-action-text hover:underline"
-                onClick={() =>
-                  void settingsApi.openExternal(EDITION.apiKeysUrl)
-                }
+                // LuchiKey 版：控制台在应用自己的窗口里打开
+                onClick={() => void openConsole("keys")}
               >
                 {t("luchikey.setup.getKey")}
-                <ExternalLink className="h-3 w-3" aria-hidden />
+                <AppWindow className="h-3 w-3" aria-hidden />
               </button>
             </div>
             <div className="relative">

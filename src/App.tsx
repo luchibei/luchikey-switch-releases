@@ -170,6 +170,12 @@ const UsagePage = lazy(() =>
     default: m.UsagePage,
   })),
 );
+// LuchiKey 版：LuchiKey 账号页
+const RelayAccountPage = lazy(() =>
+  import("@/components/luchikey/RelayAccountPage").then((m) => ({
+    default: m.RelayAccountPage,
+  })),
+);
 const SessionManagerPage = lazy(() =>
   import("@/components/sessions/SessionManagerPage").then((m) => ({
     default: m.SessionManagerPage,
@@ -1904,6 +1910,9 @@ function App() {
         );
       case "apps":
         return <AppsPage />;
+      // LuchiKey 版
+      case "luchikeyAccount":
+        return <RelayAccountPage />;
       default:
         return null;
     }

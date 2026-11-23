@@ -50,6 +50,28 @@ export const EDITION = {
   upstreamVersion: "4.0.39",
 } as const;
 
+/**
+ * 中转站控制台里的页面（站内路径），给账号页的快捷入口和各处「去控制台」用。控制台在应用
+ * 自己的窗口里打开（见 `src/lib/luchikey/console.ts`），没登录时控制台先显示登录页，登录后
+ * 回到这一页。路径以网关前端的路由为准（`frontend/src/router/index.ts`）。
+ */
+export const RELAY_CONSOLE_PAGES = {
+  dashboard: "/dashboard",
+  keys: "/keys",
+  purchase: "/purchase",
+  orders: "/orders",
+  redeem: "/redeem",
+  usage: "/usage",
+  checkin: "/checkin",
+  membershipRecharge: "/membership-recharge",
+  affiliate: "/affiliate",
+  supportTickets: "/support-tickets",
+  price: "/price",
+  profile: "/profile",
+  tutorial: "/tutorial",
+} as const;
+export type RelayConsolePage = keyof typeof RELAY_CONSOLE_PAGES;
+
 /** 中转站支持、能一键配置的三个命令行工具。 */
 export const RELAY_APPS = ["claude", "codex", "gemini"] as const;
 export type RelayAppId = (typeof RELAY_APPS)[number];

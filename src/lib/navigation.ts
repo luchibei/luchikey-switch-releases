@@ -23,7 +23,9 @@ export type GlobalPage =
   | "plugins"
   | "prompts"
   | "sessions"
-  | "apps";
+  | "apps"
+  // LuchiKey 版：LuchiKey 账号页（在应用里打开中转站控制台）
+  | "luchikeyAccount";
 
 export type View = AppPage | GlobalPage | "settings";
 
@@ -61,6 +63,7 @@ const GLOBAL_PAGES: GlobalPage[] = [
   "prompts",
   "sessions",
   "apps",
+  "luchikeyAccount", // LuchiKey 版
 ];
 
 export const VIEW_STORAGE_KEY = "cc-switch-last-view";

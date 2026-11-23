@@ -144,6 +144,49 @@ const zh: Messages = {
       docs: "接口文档",
       noSelfUpdate: "本版本不自动更新，新版本请从官网获取。",
     },
+    account: {
+      nav: "LuchiKey 账号",
+      title: "LuchiKey 账号",
+      windowTitle: "LuchiKey 控制台",
+      openConsole: "打开控制台",
+      intro:
+        "在应用里登录你的 LuchiKey 中转站账号，用法和网页版一样：充值、兑换、新建 API Key、查看用量和订单……",
+      introPrivacy:
+        "控制台在本应用自己的窗口里打开。登录状态只保存在这台电脑上，和本应用的其他数据分开存放。",
+      shortcutsTitle: "常用入口",
+      pages: {
+        keys: "API 密钥",
+        purchase: "充值",
+        orders: "我的订单",
+        redeem: "兑换",
+        usage: "使用记录",
+        checkin: "每日签到",
+        membershipRecharge: "会员代充",
+        affiliate: "邀请返利",
+        supportTickets: "网站工单",
+        price: "模型价格",
+        profile: "个人资料",
+        tutorial: "使用教程",
+      },
+      importTitle: "一键用于 Claude Code、Codex、Gemini CLI",
+      importStepConsole:
+        "在控制台「API 密钥」页点「导入到 CCS」，本应用会直接收到这把 Key，在主窗口确认后就能用。",
+      importStepPaste:
+        "也可以在工具页面顶部点「配置中转站」，粘贴 API Key，一次配好几个工具。",
+      signOutTitle: "退出控制台登录",
+      signOutHint:
+        "清除这台电脑上控制台的登录状态和缓存，换账号或在公用电脑上用完后使用。已经配置到工具里的 API Key 不受影响。",
+      signOut: "退出登录",
+      signOutMessage:
+        "将清除这台电脑上控制台的登录状态和缓存，下次打开控制台需要重新登录。已经配置到 Claude Code、Codex、Gemini CLI 的 API Key 不受影响。",
+      signOutConfirm: "退出登录",
+      signOutCancel: "取消",
+      signedOut: "已退出控制台登录",
+      signOutFailed: "退出登录失败：{{error}}",
+      openedInBrowser: "没能在应用里打开控制台，已改用浏览器打开。",
+      openFailed:
+        "打不开控制台，请稍后重试，或在浏览器里访问 sub2api.luchikey.com。",
+    },
   },
 };
 
@@ -234,6 +277,49 @@ const zhTW: Messages = {
       getNewVersion: "取得新版本",
       docs: "介面文件",
       noSelfUpdate: "本版本不自動更新，新版本請從官網取得。",
+    },
+    account: {
+      nav: "LuchiKey 帳號",
+      title: "LuchiKey 帳號",
+      windowTitle: "LuchiKey 控制台",
+      openConsole: "開啟控制台",
+      intro:
+        "在應用程式裡登入你的 LuchiKey 中轉站帳號，用法和網頁版一樣：儲值、兌換、建立 API Key、查看用量和訂單……",
+      introPrivacy:
+        "控制台在本應用程式自己的視窗裡開啟。登入狀態只儲存在這台電腦上，和本應用程式的其他資料分開存放。",
+      shortcutsTitle: "常用入口",
+      pages: {
+        keys: "API 金鑰",
+        purchase: "儲值",
+        orders: "我的訂單",
+        redeem: "兌換",
+        usage: "使用紀錄",
+        checkin: "每日簽到",
+        membershipRecharge: "會員代儲",
+        affiliate: "邀請返利",
+        supportTickets: "網站工單",
+        price: "模型價格",
+        profile: "個人資料",
+        tutorial: "使用教學",
+      },
+      importTitle: "一鍵用於 Claude Code、Codex、Gemini CLI",
+      importStepConsole:
+        "在控制台「API 金鑰」頁點「導入到 CCS」，本應用程式會直接收到這把 Key，在主視窗確認後就能用。",
+      importStepPaste:
+        "也可以在工具頁面頂部點「設定中轉站」，貼上 API Key，一次設好幾個工具。",
+      signOutTitle: "登出控制台",
+      signOutHint:
+        "清除這台電腦上控制台的登入狀態和快取，換帳號或在公用電腦上用完後使用。已經設定到工具裡的 API Key 不受影響。",
+      signOut: "登出",
+      signOutMessage:
+        "將清除這台電腦上控制台的登入狀態和快取，下次開啟控制台需要重新登入。已經設定到 Claude Code、Codex、Gemini CLI 的 API Key 不受影響。",
+      signOutConfirm: "登出",
+      signOutCancel: "取消",
+      signedOut: "已登出控制台",
+      signOutFailed: "登出失敗：{{error}}",
+      openedInBrowser: "沒能在應用程式裡開啟控制台，已改用瀏覽器開啟。",
+      openFailed:
+        "無法開啟控制台，請稍後重試，或在瀏覽器裡造訪 sub2api.luchikey.com。",
     },
   },
 };
@@ -330,6 +416,50 @@ const en: Messages = {
       docs: "API docs",
       noSelfUpdate:
         "This edition does not update itself. Get new versions from the website.",
+    },
+    account: {
+      nav: "LuchiKey account",
+      title: "LuchiKey account",
+      windowTitle: "LuchiKey console",
+      openConsole: "Open console",
+      intro:
+        "Sign in to your LuchiKey relay account inside the app and use it just like the website: top up, redeem codes, create API keys, check usage and orders…",
+      introPrivacy:
+        "The console opens in a window of this app. Your sign-in is kept on this computer only, apart from the app's other data.",
+      shortcutsTitle: "Shortcuts",
+      pages: {
+        keys: "API keys",
+        purchase: "Top up",
+        orders: "My orders",
+        redeem: "Redeem",
+        usage: "Usage records",
+        checkin: "Daily check-in",
+        membershipRecharge: "Membership top-up",
+        affiliate: "Referrals",
+        supportTickets: "Support tickets",
+        price: "Model pricing",
+        profile: "Profile",
+        tutorial: "Tutorial",
+      },
+      importTitle: "Use a key with Claude Code, Codex and Gemini CLI",
+      importStepConsole:
+        "On the console's API keys page, click its import button. This app receives the key directly; confirm in the main window and it is ready.",
+      importStepPaste:
+        "Or click “Set up relay” at the top of a tool's page and paste an API key to set up several tools at once.",
+      signOutTitle: "Sign out of the console",
+      signOutHint:
+        "Clears the console's sign-in and cache on this computer. Use it to switch accounts or after using a shared computer. API keys already set up in your tools keep working.",
+      signOut: "Sign out",
+      signOutMessage:
+        "This clears the console's sign-in and cache on this computer; you will sign in again the next time you open the console. API keys already set up in Claude Code, Codex and Gemini CLI keep working.",
+      signOutConfirm: "Sign out",
+      signOutCancel: "Cancel",
+      signedOut: "Signed out of the console",
+      signOutFailed: "Sign-out failed: {{error}}",
+      openedInBrowser:
+        "Could not open the console in the app, so it opened in your browser.",
+      openFailed:
+        "Could not open the console. Try again later, or visit sub2api.luchikey.com in your browser.",
     },
   },
 };
