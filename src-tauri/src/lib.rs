@@ -312,6 +312,14 @@ fn runtime_log_level_allows(level: log::Level, max_level: log::LevelFilter) -> b
     max_level.to_level().is_some_and(|maximum| level <= maximum)
 }
 
+/// 这个窗口自己处理关闭，不走主窗口的「最小化到托盘 / 退出应用」：
+/// - 托盘面板：关闭只是收起；
+/// - LuchiKey 版：控制台窗口关掉就是关掉（WebView 随之释放，登录状态留在它自己的数据目录里）。
+///   否则关控制台会把主窗口收进托盘，或者直接退出应用。
+fn window_handles_own_close(label: &str) -> bool {
+    label == tray_panel::PANEL_LABEL || label == relay_console::CONSOLE_LABEL
+}
+
 /// 统一处理 ccswitch:// 深链接 URL
 ///
 /// - 解析 URL，把结果（或错误）暂存为待处理深链接，再发 `deeplink-pending` 通知前端来读
@@ -544,8 +552,8 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         // 拦截窗口关闭：根据设置决定是否最小化到托盘
         .on_window_event(|window, event| {
-            // 托盘面板自己处理关闭（只隐藏），不走主窗口的「最小化到托盘 / 退出」
-            if window.label() == tray_panel::PANEL_LABEL {
+            // 托盘面板、控制台窗口自己处理关闭，不走主窗口的「最小化到托盘 / 退出」
+            if window_handles_own_close(window.label()) {
                 return;
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -2459,8 +2467,17 @@ fn relaunch_macos_bundle(env: &tauri::Env) {
 mod tests {
     use super::{
         classify_exit_request, error_for_log, redact_url_for_log, redact_url_for_log_with_secrets,
-        redact_url_origin_for_log, runtime_log_level_allows, ExitRequestAction,
+        redact_url_origin_for_log, runtime_log_level_allows, window_handles_own_close,
+        ExitRequestAction,
     };
+
+    // LuchiKey 版：关控制台窗口只关它自己，不把主窗口收进托盘、也不退出应用
+    #[test]
+    fn panel_and_console_windows_handle_their_own_close() {
+        assert!(window_handles_own_close(crate::tray_panel::PANEL_LABEL));
+        assert!(window_handles_own_close(crate::relay_console::CONSOLE_LABEL));
+        assert!(!window_handles_own_close("main"));
+    }
 
     #[cfg(unix)]
     #[test]

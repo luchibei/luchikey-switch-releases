@@ -111,10 +111,10 @@ fn handle_navigation(app: &AppHandle, url: &Url) -> bool {
     false
 }
 
-/// 页面要开新窗口（`target="_blank"`、`window.open`）：不开新的 WebView。站内地址在控制台
-/// 窗口里打开，其余按导航规则处理。
+/// 页面要开新窗口（`target="_blank"`、`window.open`）：不开新的 WebView。控制台自己的页面
+/// 在控制台窗口里打开，其余交给系统（见 [`policy::classify_new_window`]）。
 fn handle_new_window(app: &AppHandle, url: Url) {
-    match policy::classify(&url) {
+    match policy::classify_new_window(&url) {
         NavigationAction::Stay => {
             if let Some(window) = app.get_webview_window(CONSOLE_LABEL) {
                 if let Err(e) = window.navigate(url) {

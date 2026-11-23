@@ -1,10 +1,10 @@
 //! 控制台窗口的导航规则（纯函数，便于测试）。
 //!
-//! 控制台窗口没有地址栏，用户看不出自己在哪个网站上，所以窗口里只留中转站自己的页面和
-//! 登录要经过的第三方登录页；别的网页交给系统浏览器打开。`luchikey://`、`ccswitch://`
-//! 链接（控制台「导入」按钮生成的）不让 WebView 去找系统里注册的程序，直接交给本应用的
-//! 导入流程。这里只决定去向，不是安全边界：控制台窗口里的页面本来就调不了应用命令（见
-//! `ipc_guard`）。
+//! 控制台窗口没有地址栏和返回按钮，用户看不出自己在哪个网站上，所以窗口里只放控制台本身
+//! （`sub2api.luchikey.com`）和 GitHub、Google 登录要经过的页面；商店、图片站等其他网站交给
+//! 系统浏览器打开。`luchikey://`、`ccswitch://` 链接（控制台「导入」按钮生成的）不让 WebView
+//! 去找系统里注册的程序，直接交给本应用的导入流程。这里只决定去向，不是安全边界：控制台
+//! 窗口里的页面本来就调不了应用命令（见 `ipc_guard`）。
 
 use tauri::Url;
 
@@ -16,6 +16,9 @@ pub const CONSOLE_ORIGIN: &str = edition::HOME_URL;
 /// 控制台里一个页面路径最长多少（防止把整段奇怪的内容当路径塞进来）。
 const MAX_PATH_LEN: usize = 512;
 
+/// 控制台「使用密钥」里别的客户端的导入链接：交给系统，由装了的客户端接收。
+const CLIENT_SCHEMES: &[&str] = &["cherrystudio"];
+
 /// 一次导航（或新窗口请求）该怎么处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavigationAction {
@@ -23,49 +26,67 @@ pub enum NavigationAction {
     Stay,
     /// 本应用的深链接：交给导入流程
     Import,
-    /// 用系统浏览器打开
+    /// 交给系统打开（网页用默认浏览器，客户端链接用对应的程序）
     External,
     /// 不打开
     Block,
 }
 
-/// 窗口里留得住的网站：中转站自己的（含子域名），以及 GitHub、Google 的登录页。
-fn is_console_host(host: &str) -> bool {
-    let host = host.to_ascii_lowercase();
-    let within = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
-    within("luchikey.com")
-        || within("github.com")
-        || within("google.com")
-        || host == "accounts.youtube.com"
+/// 是不是控制台本身（同源：https、默认端口、控制台的主机名）。
+fn is_console_page(url: &Url) -> bool {
+    Url::parse(CONSOLE_ORIGIN).is_ok_and(|console| url.origin() == console.origin())
 }
 
-/// 这个地址在控制台窗口里该怎么处理。
+/// GitHub、Google 登录（整页跳转）要经过的网站。
+fn is_sign_in_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let within = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    within("github.com") || within("google.com") || host == "accounts.youtube.com"
+}
+
+/// 页面在控制台窗口里要跳转到这个地址时怎么处理。
 pub fn classify(url: &Url) -> NavigationAction {
     let scheme = url.scheme();
     if edition::is_accepted_deeplink_scheme(scheme) {
         return NavigationAction::Import;
     }
+    if CLIENT_SCHEMES.contains(&scheme) {
+        return NavigationAction::External;
+    }
     match scheme {
+        "https" if is_console_page(url) => NavigationAction::Stay,
         "https" => match url.host_str() {
-            Some(host) if url.port().is_none() && is_console_host(host) => NavigationAction::Stay,
+            Some(host) if url.port().is_none() && is_sign_in_host(host) => NavigationAction::Stay,
             Some(_) => NavigationAction::External,
             None => NavigationAction::Block,
         },
         "http" if url.host_str().is_some() => NavigationAction::External,
         "mailto" => NavigationAction::External,
         "about" if url.as_str() == "about:blank" => NavigationAction::Stay,
-        // 中转站页面自己生成的 blob（导出文件之类）
+        // 控制台页面自己生成的 blob（导出文件之类）：blob 地址的来源就是生成它的页面
         "blob" => match url.origin() {
-            url::Origin::Tuple(origin_scheme, host, port)
-                if origin_scheme == "https"
-                    && port == 443
-                    && is_console_host(&host.to_string()) =>
+            origin @ url::Origin::Tuple(..)
+                if Url::parse(CONSOLE_ORIGIN).is_ok_and(|console| console.origin() == origin) =>
             {
                 NavigationAction::Stay
             }
             _ => NavigationAction::Block,
         },
         _ => NavigationAction::Block,
+    }
+}
+
+/// 页面要开新窗口（`target="_blank"`、`window.open`）时怎么处理：控制台自己的页面在控制台
+/// 窗口里打开，其余交给系统（GitHub、Google 的登录是整页跳转，不会走新窗口，新窗口里的这两个
+/// 网站只是普通链接）。
+pub fn classify_new_window(url: &Url) -> NavigationAction {
+    match classify(url) {
+        NavigationAction::Stay if url.scheme() == "https" && is_console_page(url) => {
+            NavigationAction::Stay
+        }
+        NavigationAction::Stay if url.scheme() == "https" => NavigationAction::External,
+        NavigationAction::Stay => NavigationAction::Block,
+        other => other,
     }
 }
 
@@ -102,16 +123,51 @@ mod tests {
     }
 
     #[test]
-    fn relay_pages_stay_in_the_window() {
+    fn console_pages_stay_in_the_window() {
         for value in [
             "https://sub2api.luchikey.com",
             "https://sub2api.luchikey.com/keys?page=2",
             "https://SUB2API.LUCHIKEY.COM/dashboard",
-            "https://luchikey.com/recharge",
-            "https://image.luchikey.com/",
+            "https://sub2api.luchikey.com/auth/oauth/callback#access_token=x",
         ] {
             assert_eq!(classify_str(value), NavigationAction::Stay, "{value}");
         }
+    }
+
+    #[test]
+    fn other_luchikey_sites_open_in_the_browser() {
+        // 控制台窗口没有地址栏和返回按钮：商店、图片站、充值站在浏览器里开，窗口只放控制台
+        for value in [
+            "https://luchikey.com/recharge",
+            "https://image.luchikey.com/?handoff=abc",
+            "https://shop.luchikey.com/",
+            "https://static.luchikey.com/releases/x/app.js",
+        ] {
+            assert_eq!(classify_str(value), NavigationAction::External, "{value}");
+        }
+    }
+
+    #[test]
+    fn known_client_links_go_to_the_system() {
+        // 控制台「使用密钥」里的「导入到 Cherry Studio」
+        assert_eq!(
+            classify_str("cherrystudio://providers/api-keys?v=1&data=abc"),
+            NavigationAction::External
+        );
+    }
+
+    #[test]
+    fn new_windows_stay_only_for_console_pages() {
+        let decide = |value: &str| classify_new_window(&Url::parse(value).unwrap());
+        assert_eq!(decide("https://sub2api.luchikey.com/api-docs"), NavigationAction::Stay);
+        // 新窗口里打开的 GitHub、Google 页面不是登录流程（登录是整页跳转），交给浏览器
+        assert_eq!(decide("https://github.com/luchikey"), NavigationAction::External);
+        assert_eq!(decide("https://accounts.google.com/"), NavigationAction::External);
+        assert_eq!(decide("https://pay.example.com/order/1"), NavigationAction::External);
+        assert_eq!(decide("https://image.luchikey.com/?handoff=abc"), NavigationAction::External);
+        assert_eq!(decide("luchikey://v1/import?resource=provider"), NavigationAction::Import);
+        assert_eq!(decide("javascript:alert(1)"), NavigationAction::Block);
+        assert_eq!(decide("about:blank"), NavigationAction::Block);
     }
 
     #[test]
@@ -177,10 +233,14 @@ mod tests {
     }
 
     #[test]
-    fn relay_blobs_stay() {
+    fn console_blobs_stay() {
         assert_eq!(
             classify_str("blob:https://sub2api.luchikey.com/1b2c3d"),
             NavigationAction::Stay
+        );
+        assert_eq!(
+            classify_str("blob:https://image.luchikey.com/1b2c3d"),
+            NavigationAction::Block
         );
     }
 
