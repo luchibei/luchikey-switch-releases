@@ -17,6 +17,7 @@
 | 添加供应商的预设 | 上百个第三方服务 | 只列官方登录和 LuchiKey；别家服务用「自定义配置」手动添加 |
 | 主页面显示的工具 | 十几个 | 默认只显示 Claude Code、Codex、Gemini CLI，其余在「应用」页打开 |
 | 一键配置 | 无 | 工具页面顶部的切换条：粘贴 API Key，自动识别能用于哪些工具，建好卡片并切过去 |
+| 中转站账号 | 无 | 侧栏第一项「LuchiKey 账号」：在应用自己的窗口里打开中转站控制台，登录、充值、新建 Key、看用量都在里面做；控制台里点「导入到 CCS」直接导入本应用（见下文「应用里的中转站控制台」） |
 | Codex 会话 | 「统一 Codex 会话历史」默认关 | 默认开，并迁入已有的官方会话；另外把中转站控制台写过的分组（`OpenAI`、`sub2api`、`luchikey`）并进来 |
 | 自动更新 | 走上游的发布通道 | 关闭（上游的安装包是 CC Switch）。新版本从官网获取 |
 | WebDAV / S3 同步的默认目录 | `cc-switch-sync` | `luchikey-switch-sync`（不和上游的同步数据混在一起；已经填过的不改） |
@@ -62,6 +63,24 @@ Claude Code 和 Gemini CLI 的会话不按供应商分组，切换不影响。
 
 同样因为字节偏移，迁移会话分组时第一行改完必须和原来一样长：`openai`、`OpenAI` 和 `custom` 一样长；`sub2api`、`luchikey` 更长，改完用 JSON 允许的空格补齐（`relay.rs` 的 `pad_json_line`）。
 
+### 应用里的中转站控制台
+
+侧栏「LuchiKey 账号」页和各处「控制台」「去控制台获取 Key」都在应用自己的窗口（标签 `luchikey-console`）里打开 `https://sub2api.luchikey.com`。用户在里面登录（密码 + 图形验证码 + 两步验证、GitHub、Google、注册、找回密码都是控制台自己的页面），用法和网页版完全一样，控制台更新了这里也立即是新的。
+
+为什么不在应用里另做一个原生登录：
+
+- 网关的刷新令牌每用一次就换新的，旧的立即作废。应用和控制台共用一个会话的话，谁先刷新另一个就掉线。网关后台还有「会话绑定 IP/UA」开关（默认关），开着时换了 User-Agent 整个会话都会被吊销。
+- 线上密码登录必须带一次性的图形验证码，GitHub / Google 登录靠 `/api/v1/auth/oauth` 下的 state cookie。这些都只有在控制台页面里走才最省事、最不容易坏。
+- 以后要在主界面显示余额、列出 Key：网关已有「交接码」（`POST /api/v1/auth/studio-handoff` 生成，`/exchange` 换成一个**新的**会话，45 秒、只能用一次），可以给应用换一个独立的会话，不用改网关后端。
+
+设计要点：
+
+- **单独的 WebView 数据目录**（`<应用本地数据目录>/relay-console`，Windows 上是 `%LOCALAPPDATA%\com.luchikey.switch\relay-console`）：控制台的登录状态和主界面的本地存储分开，网页读不到主界面的数据；「退出控制台登录」只清这个目录（`clear_all_browsing_data`），不影响主界面。它也是单独的 WebView2 进程，关掉控制台窗口就释放。
+- **应用命令只给应用自己的页面用**（`src-tauri/src/ipc_guard.rs`）：上游没有写应用命令的 ACL 清单，Tauri 只按 capability 检查插件命令，几百个应用命令对任何拿得到 IPC 的页面都开放；而 Tauri 会把 IPC 注入每个页面，远程网页也一样。所以 `lib.rs` 里 `generate_handler!` 外面包了一层 `ipc_guard::guard`：只放行 `Origin`（没有时看 webview 当前地址）是 `tauri://localhost`、`http(s)://tauri.localhost`（开发模式加 `devUrl`）的调用，控制台窗口一律拒绝。插件命令照旧由 capability 管，控制台窗口不在任何 capability 里。
+- **窗口里只放控制台**（`src-tauri/src/relay_console/policy.rs`）：窗口没有地址栏和返回键，只留控制台本身和 GitHub、Google 登录要经过的页面；商店、图片站、支付页等别的网站交给系统浏览器；`luchikey://`、`ccswitch://`（控制台「导入到 CCS」生成的）不交给系统，直接进本应用的导入流程（主窗口弹确认框，和从浏览器点进来的链接一样）；`cherrystudio://` 交给系统；其余拦下。新窗口（`target=_blank`、`window.open`）不建新 WebView：控制台自己的页面在控制台窗口里打开，其余交给系统。
+- **关控制台窗口只关它自己**（`lib.rs` 的 `window_handles_own_close`）：不走主窗口的「最小化到托盘 / 退出」。轻量模式不强制关控制台（它是单独的 WebView2 进程，不拖住主界面那组进程）；在控制台里点导入时如果主窗口已被轻量模式销毁，先重建主窗口。
+- 窗口打不开时（系统的 WebView 组件出错之类）退回系统浏览器打开，并提示用户。
+
 ## 本版本新增的文件
 
 | 文件 | 内容 |
@@ -70,10 +89,14 @@ Claude Code 和 Gemini CLI 的会话不按供应商分组，切换不影响。
 | `src-tauri/src/codex_history_migration/relay.rs` | 中转站旧分组的会话迁移；等 Codex 退出后再迁的后台调度 |
 | `src-tauri/src/codex_history_migration/running.rs` | 看 Codex 有没有在运行（Windows 用进程快照，macOS / Linux 用 `ps`） |
 | `src-tauri/tests/integration/luchikey_switching.rs` | 用户场景的端到端测试：三个工具中转站 → 官方 → 中转站 |
+| `src-tauri/src/ipc_guard.rs` | 应用命令只许应用自己的页面调用（控制台窗口等远程网页一律拒绝） |
+| `src-tauri/src/relay_console/` | 控制台窗口：单独的数据目录、导航规则（`policy.rs`）、导入链接转给导入流程 |
+| `src-tauri/src/commands/relay_console.rs` | `open_relay_console`、`clear_relay_console_data` 两个命令 |
+| `src/lib/luchikey/console.ts`、`src/lib/api/relayConsole.ts` | 打开控制台某一页（打不开时改用浏览器）、退出控制台登录 |
 | `src/config/edition.ts` | 前端的品牌常量、中转站卡片的内容、预设过滤规则 |
 | `src/i18n/brand.ts` | 加载语言包时把应用名、数据目录名换掉；本版本新增的文案 |
 | `src/lib/luchikey/relay.ts` | 识别 Key、配置中转站、切换的逻辑 |
-| `src/components/luchikey/` | 切换条、配置弹窗、关于页 |
+| `src/components/luchikey/` | 切换条、配置弹窗、关于页、「LuchiKey 账号」页 |
 | `luchikey/rebrand.mjs` | 把源码里写死的应用名、数据目录名换掉（见下） |
 | `luchikey/docker/` | 编译和测试用的容器 |
 | `luchikey/brand/` | 图标的原图 |
@@ -137,6 +160,7 @@ git merge v4.0.40          # 换成要合并的版本
 2. 带 `LuchiKey 版` 注释的地方：保留本版本的改动，再把上游的改动合进去。
 3. 三个预设文件（`src/config/{claude,codex,gemini}ProviderPresets.ts`）：LuchiKey 的预设必须留在数组最后一个。预设的 id 带数组下标，放在前面会让后面的全部错位。`tests/config/edition.test.ts` 会检查。
 4. `src-tauri/tauri.conf.json`、`package.json`、`src-tauri/Cargo.toml` 的版本号：用本版本自己的，不跟上游。
+5. `src-tauri/src/lib.rs` 的 `.invoke_handler(ipc_guard::guard(tauri::generate_handler![...]))`：上游往列表里加命令时只合并列表本身，外面这层 `ipc_guard::guard` 不能丢，否则控制台窗口里的网页又能调用全部应用命令。`ipc_guard` 里有个测试直接查 `lib.rs` 的源码（`lib_rs_keeps_the_guard_around_the_generated_handler`），这一层丢了它会失败。上游如果哪天给应用命令写了 ACL 清单（`build.rs` 里的 `AppManifest`），再评估这层还要不要。
 
 合并后把 `src/config/edition.ts` 里的 `upstreamVersion` 改成新的上游版本，然后跑一遍全部测试。
 
@@ -149,5 +173,8 @@ git merge v4.0.40          # 换成要合并的版本
 - **代码签名。** 安装包没有签名，Windows 会弹 SmartScreen 提示。
 - **自动更新。** 要用的话需要：自己的发布地址、一对签名密钥（`pnpm tauri signer generate`），填进 `tauri.conf.json` 的 `plugins.updater`，把 `bundle.createUpdaterArtifacts` 改回 `true`，再把 `edition.rs` 的 `SELF_UPDATE_ENABLED` 和 `edition.ts` 的 `selfUpdateEnabled` 改成 `true`。
 - **下载页。** `DOWNLOAD_URL` / `downloadUrl` 暂时指向官网首页。
-- **控制台的导入按钮。** 中转站控制台的「导入到 CC-Switch」现在生成 `ccswitch://` 链接，要让它唤起本应用，把协议名换成 `luchikey://`（网关前端 `frontend/src/utils/ccswitchImport.ts`），其余参数不用动。
+- **浏览器里的控制台导入按钮。** 在应用里的控制台点「导入到 CCS」已经直接导入本应用。用户在系统浏览器里打开的控制台仍生成 `ccswitch://` 链接，只有装了上游 CC Switch 才会响应；要让它唤起本应用，把协议名换成 `luchikey://`（网关前端 `frontend/src/utils/ccswitchImport.ts`，要发网关），其余参数不用动。
+- **主界面显示账号信息。** 现在主界面不知道控制台里登录的是谁，余额、Key 列表只在控制台里看。要在主界面显示，可以用网关现有的交接码给应用换一个独立会话（见「应用里的中转站控制台」），刷新令牌要存进系统的凭据管理器。
+- **Google 登录。** Google 可能不允许在内嵌的 WebView 里登录（提示浏览器不安全）。用 GitHub / Google 注册的账号在注册时设过密码，可以用邮箱 + 密码登录；或者在系统浏览器里用控制台。上线前要用真实的 Google 账号试一次。
+- **支付页。** 控制台的支付页在新窗口打开，本应用把它交给系统浏览器；付款后回到控制台窗口刷新订单即可。浏览器里如果没登录控制台，以支付页自己的提示为准。
 - **其他工具的预设。** OpenCode、Grok Build 等默认隐藏，打开后没有 LuchiKey 预设，要用「自定义配置」。
