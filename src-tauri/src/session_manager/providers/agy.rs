@@ -1898,12 +1898,12 @@ mod tests {
             sessions[0].resume_command.as_deref(),
             Some("agy --conversation=abc-123")
         );
-        let private = Path::new("/home/me/.cc-switch/agy/relay");
+        let private = Path::new("/home/me/.luchikey-switch/agy/relay");
         assert_eq!(
             scan_root(dir.path(), Some(private))[0]
                 .resume_command
                 .as_deref(),
-            Some("agy --gemini_dir=/home/me/.cc-switch/agy/relay --conversation=abc-123")
+            Some("agy --gemini_dir=/home/me/.luchikey-switch/agy/relay --conversation=abc-123")
         );
         let messages = load_messages(&file).unwrap();
         assert_eq!(messages.len(), 2);

@@ -10,6 +10,7 @@ import type {
 } from "../types";
 import type { PresetTheme } from "./claudeProviderPresets";
 import type { PresetFamilyFields } from "./presetFamilies";
+import { EDITION, buildRelayCodexConfig } from "./edition";
 
 // MiMo 官方 Codex 目录的系统提示词。
 // https://mimo.mi.com/docs/tokenplan/integration/codex-configuration
@@ -5075,5 +5076,18 @@ requires_openai_auth = true`,
         displayName: "MiniMax M3.1 Flash",
       },
     ],
+  },
+  // ===== LuchiKey 版：中转站自己的预设。放在末尾：预设 id 带数组下标，往前面插会让后面的全部错位 =====
+  {
+    name: EDITION.relayName,
+    websiteUrl: EDITION.consoleUrl,
+    apiKeyUrl: EDITION.apiKeysUrl,
+    auth: generateThirdPartyAuth(""),
+    config: buildRelayCodexConfig(),
+    endpointCandidates: [EDITION.relayCodexBaseUrl],
+    category: "third_party",
+    isPartner: true,
+    partnerPromotionKey: "luchikey",
+    icon: "luchikey",
   },
 ];

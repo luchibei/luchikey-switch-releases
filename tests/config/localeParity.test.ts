@@ -10,6 +10,7 @@ import ru from "@/i18n/locales/ru.json";
 import tr from "@/i18n/locales/tr.json";
 import zhTW from "@/i18n/locales/zh-TW.json";
 import zh from "@/i18n/locales/zh.json";
+import { EDITION_MESSAGES } from "@/i18n/brand";
 
 // All eight UI languages are maintained together: every English key must exist
 // in every other locale, with the same interpolation variables and tags.
@@ -179,10 +180,13 @@ describe("translation keys used in code", () => {
   // The session reader passes its scoped translator (keys under
   // sessionManager.reader) to helpers as `t`.
   const readerDir = path.join("components", "sessions", "reader");
+  // LuchiKey 版新增的文案不在语言包文件里（见 src/i18n/brand.ts），英文那份同样算数
+  const editionKeys = flattenStrings(EDITION_MESSAGES.en);
   const exists = (key: string) =>
     reference.has(key) ||
     reference.has(`${key}_one`) ||
-    reference.has(`${key}_other`);
+    reference.has(`${key}_other`) ||
+    editionKeys.has(key);
 
   it("defines every literal key passed to t() or i18nKey in English", () => {
     const missing: string[] = [];

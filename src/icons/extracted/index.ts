@@ -28,6 +28,7 @@ import _fluxa from "./fluxa.png";
 import _genesis from "./genesis.svg?url";
 import _grooroute from "./grooroute.jpg";
 import _hermes from "./hermes.png";
+import _luchikey from "./luchikey.png";
 import _huoshan from "./huoshan.png";
 import _ikuncode from "./ikuncode.jpg";
 import _modelflare from "./modelflare.jpg";
@@ -197,6 +198,7 @@ export const iconUrls: Record<string, string> = {
   pateway: _pateway,
   pipellm: _pipellm,
   qiniu: _qiniu,
+  luchikey: _luchikey,
   relaxcode: _relaxcode,
   runapi: _runapi,
   runtoken: _runtoken,

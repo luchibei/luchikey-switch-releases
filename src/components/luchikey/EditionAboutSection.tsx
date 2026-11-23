@@ -1,0 +1,142 @@
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { getVersion } from "@tauri-apps/api/app";
+import {
+  BookOpen,
+  Download,
+  Github,
+  Globe,
+  Info,
+  KeyRound,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { settingsApi } from "@/lib/api";
+import { EDITION } from "@/config/edition";
+import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
+
+interface EditionAboutSectionProps {
+  isPortable: boolean;
+}
+
+// 版本号本地读取、不走网络；缓存一份只是为了重新进入页面时不闪一下加载态
+let appVersionCache: string | null = null;
+
+/**
+ * 设置 → 关于（LuchiKey 版）：版本、获取新版本的入口、中转站的常用链接、开源致谢。
+ *
+ * 取代上游的 AboutSection：那里的检查更新、更新说明和邀 Star 都指向上游的发布通道，
+ * 本版本不走那条通道（见 `EDITION.selfUpdateEnabled`）。
+ */
+export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
+  const { t } = useTranslation();
+  const [version, setVersion] = useState<string | null>(appVersionCache);
+
+  useEffect(() => {
+    let active = true;
+    getVersion()
+      .then((appVersion) => {
+        appVersionCache = appVersion;
+        if (active) setVersion(appVersion);
+      })
+      .catch((error: unknown) => {
+        console.error(
+          "[EditionAboutSection] Failed to load app version",
+          error,
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const open = (url: string) => void settingsApi.openExternal(url);
+
+  return (
+    <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-surface">
+      <div className="flex flex-wrap items-center gap-4 px-5 py-4">
+        <img
+          src={luchikeyLogo}
+          alt=""
+          draggable={false}
+          className="h-10 w-10 shrink-0 rounded-lg"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="text-title text-fg-1">{EDITION.appName}</div>
+          <div className="flex flex-wrap items-center gap-2 text-caption text-fg-2">
+            <span className="tabular-nums">
+              {`${t("common.version")} v${version ?? t("common.unknown")}`}
+            </span>
+            {isPortable && (
+              <Badge
+                variant="secondary"
+                className="gap-1 px-1.5 py-0 text-badge"
+              >
+                <Info className="h-3 w-3" />
+                {t("settings.portableMode")}
+              </Badge>
+            )}
+          </div>
+        </div>
+        <Button
+          type="button"
+          variant="neutral"
+          size="regular"
+          onClick={() => open(EDITION.downloadUrl)}
+        >
+          <Download className="h-3.5 w-3.5" />
+          {t("luchikey.about.getNewVersion")}
+        </Button>
+      </div>
+
+      <p className="px-5 py-3 text-caption text-fg-2">
+        {t("luchikey.about.noSelfUpdate")}
+      </p>
+
+      <div className="flex flex-wrap items-center gap-2 px-5 py-4">
+        <Button
+          type="button"
+          variant="neutral"
+          size="compact"
+          onClick={() => open(EDITION.consoleUrl)}
+        >
+          <Globe className="h-3.5 w-3.5" />
+          {t("luchikey.bar.console")}
+        </Button>
+        <Button
+          type="button"
+          variant="neutral"
+          size="compact"
+          onClick={() => open(EDITION.apiKeysUrl)}
+        >
+          <KeyRound className="h-3.5 w-3.5" />
+          {t("luchikey.setup.getKey")}
+        </Button>
+        <Button
+          type="button"
+          variant="neutral"
+          size="compact"
+          onClick={() => open(EDITION.docsUrl)}
+        >
+          <BookOpen className="h-3.5 w-3.5" />
+          {t("luchikey.about.docs")}
+        </Button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4">
+        <p className="min-w-0 flex-1 text-caption text-fg-2">
+          {t("luchikey.about.openSource", { upstream: EDITION.upstreamName })}
+        </p>
+        <Button
+          type="button"
+          variant="quiet"
+          size="compact"
+          onClick={() => open(EDITION.upstreamUrl)}
+        >
+          <Github className="h-3.5 w-3.5" />
+          {t("luchikey.about.viewUpstream")}
+        </Button>
+      </div>
+    </div>
+  );
+}

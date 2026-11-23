@@ -38,6 +38,7 @@ pub async fn fetch_deeplink_icon(url: String) -> Option<String> {
 /// Import resource from a deep link request (unified handler)
 #[tauri::command]
 pub async fn import_from_deeplink_unified(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     request: DeepLinkImportRequest,
 ) -> Result<serde_json::Value, String> {
@@ -45,7 +46,13 @@ pub async fn import_from_deeplink_unified(
 
     match request.resource.as_str() {
         "provider" => {
+            // 导入后立即切换的 Codex 供应商：和手动切换一样，随后把留在别的组里的旧会话迁进来。
+            let switches_codex =
+                request.app.as_deref() == Some("codex") && request.enabled == Some(true);
             let provider_id = import_provider_from_deeplink(&state, request)?;
+            if switches_codex {
+                crate::codex_history_migration::schedule_codex_history_migration(app);
+            }
             Ok(serde_json::json!({
                 "type": "provider",
                 "id": provider_id

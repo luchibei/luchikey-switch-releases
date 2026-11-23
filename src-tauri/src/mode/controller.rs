@@ -868,7 +868,7 @@ fn spawn_loopback_check(state: &AppState, app: &AppType, notify: bool) {
             return;
         };
         log::warn!(
-            "[MODE] {} 的本地路由 {origin} 按系统代理访问回不到 CC Switch（{reason}），\
+            "[MODE] {} 的本地路由 {origin} 按系统代理访问回不到 LuchiKey Switch（{reason}），\
              客户端的请求可能被系统代理接走",
             app.as_str()
         );
@@ -1900,7 +1900,7 @@ async fn drain_legacy_backup(state: &AppState, app: &AppType) -> bool {
         }
     };
     let dir = crate::config::get_home_dir()
-        .join(".cc-switch")
+        .join(".luchikey-switch")
         .join("backups")
         .join("proxy-live-backup");
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");

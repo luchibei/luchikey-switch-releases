@@ -17,11 +17,12 @@ pub fn parse_deeplink_url(url_str: &str) -> Result<DeepLinkImportRequest, AppErr
     let url = Url::parse(url_str)
         .map_err(|e| AppError::InvalidInput(format!("Invalid deep link URL: {e}")))?;
 
-    // Validate scheme
+    // Validate scheme: this edition's own scheme, plus the upstream one (same format)
     let scheme = url.scheme();
-    if scheme != "ccswitch" {
+    if !crate::edition::is_accepted_deeplink_scheme(scheme) {
         return Err(AppError::InvalidInput(format!(
-            "Invalid scheme: expected 'ccswitch', got '{scheme}'"
+            "Invalid scheme: expected '{}', got '{scheme}'",
+            crate::edition::DEEPLINK_SCHEME
         )));
     }
 

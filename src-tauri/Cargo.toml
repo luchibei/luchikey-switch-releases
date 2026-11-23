@@ -1,7 +1,7 @@
 [package]
 name = "cc-switch"
-version = "4.0.39"
-description = "All-in-One Assistant for Claude Code, Codex & Gemini CLI"
+version = "1.0.0"
+description = "LuchiKey Switch: one-click switching between the LuchiKey relay and official accounts for Claude Code, Codex & Gemini CLI"
 authors = ["Jason Young"]
 license = "MIT"
 repository = "https://github.com/farion1231/cc-switch"
@@ -111,6 +111,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
     "Win32_Graphics_Gdi",
+    # LuchiKey 版：迁移 Codex 会话前确认 Codex 没在运行（列进程）
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_HiDpi",

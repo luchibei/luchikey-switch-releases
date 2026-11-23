@@ -229,6 +229,7 @@ pub async fn switch_provider(
     id: String,
 ) -> Result<SwitchResult, String> {
     let app_type = AppType::from_str(&app)?;
+    let is_codex = matches!(app_type, AppType::Codex);
     let handle = app_handle.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = handle
@@ -238,6 +239,11 @@ pub async fn switch_provider(
     })
     .await
     .map_err(|e| format!("供应商切换任务执行失败: {e}"))??;
+    // LuchiKey 版：切换后 live 才选上共享的 custom 组，这时把还留在别的组里的旧会话
+    // （中转站旧 id 的、官方的）迁进来，不必等到下次启动。后台跑，不拖慢切换。
+    if is_codex {
+        crate::codex_history_migration::schedule_codex_history_migration(app_handle);
+    }
     Ok(result)
 }
 

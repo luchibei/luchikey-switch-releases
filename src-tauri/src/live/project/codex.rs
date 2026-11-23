@@ -500,6 +500,24 @@ pub fn official_mirror_table(base_url: Option<&str>, supports_websockets: bool) 
     table
 }
 
+/// LuchiKey 版：直连、开着「统一会话历史」时写的官方镜像表，比 [`official_mirror_table`]
+/// 多一项 `capabilities.remote_compaction = "unsupported"`。
+///
+/// 镜像表叫 "OpenAI"，Codex 认它是 OpenAI，默认用远程压缩：压缩结果是只有官方后端解得开
+/// 的密文，同一个会话切到中转站以后，中转站的后端解不开，会话就续不下去。改成本地压缩后，
+/// 压缩结果是明文摘要，两边都能用。中转站那张表本来就不叫 "OpenAI"，Codex 对它默认就是
+/// 本地压缩。Codex 2026-10 起支持这一项，更早的版本解析配置时忽略它。
+pub fn direct_official_mirror_table() -> Table {
+    let mut table = official_mirror_table(None, true);
+    let mut capabilities = InlineTable::new();
+    capabilities.insert("remote_compaction", TomlValue::from("unsupported"));
+    table.insert(
+        "capabilities",
+        Item::Value(TomlValue::InlineTable(capabilities)),
+    );
+    table
+}
+
 /// 指向本地代理的第三方路由表（代理契约和官方直连的休眠表共用）。
 pub fn proxy_route_table(name: &str, base_url: &str, requires_openai_auth: bool) -> Table {
     let mut table = Table::new();
@@ -845,7 +863,7 @@ impl CodexConfigPatch {
                 put_table(
                     providers,
                     ROUTE_ID,
-                    official_mirror_table(None, true),
+                    direct_official_mirror_table(),
                     container_inline,
                 );
             }
@@ -885,7 +903,7 @@ impl CodexConfigPatch {
     fn owned_table(&self) -> Option<(&str, Table)> {
         match &self.route {
             RouteWrite::Custom(table) => Some((ROUTE_ID, table.clone())),
-            RouteWrite::OfficialMirror => Some((ROUTE_ID, official_mirror_table(None, true))),
+            RouteWrite::OfficialMirror => Some((ROUTE_ID, direct_official_mirror_table())),
             RouteWrite::OfficialProxy {
                 base_url,
                 unified: true,

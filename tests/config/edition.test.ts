@@ -1,0 +1,356 @@
+import { describe, expect, it } from "vitest";
+import { parse as parseToml } from "smol-toml";
+import {
+  EDITION,
+  OFFICIAL_PROVIDER_IDS,
+  RELAY_APPS,
+  RELAY_DEFAULT_MODELS,
+  RELAY_PROVIDER_IDS,
+  RELAY_USAGE_SCRIPT,
+  buildRelayCodexConfig,
+  buildRelayProvider,
+  buildRelaySettingsConfig,
+  filterEditionPresetEntries,
+  isPresetVisibleInEdition,
+  isRelayApp,
+  isRelayPreset,
+} from "@/config/edition";
+import { providerPresets } from "@/config/claudeProviderPresets";
+import { codexProviderPresets } from "@/config/codexProviderPresets";
+import { geminiProviderPresets } from "@/config/geminiProviderPresets";
+
+const entriesOf = <T>(prefix: string, presets: T[]) =>
+  presets.map((preset, index) => ({ id: `${prefix}-${index}`, preset }));
+
+describe("edition constants", () => {
+  it("serves the relay over HTTPS from one origin", () => {
+    const origin = new URL(EDITION.relayBaseUrl).origin;
+    expect(new URL(EDITION.relayBaseUrl).protocol).toBe("https:");
+    expect(EDITION.relayCodexBaseUrl).toBe(`${origin}/v1`);
+    for (const url of [
+      EDITION.consoleUrl,
+      EDITION.apiKeysUrl,
+      EDITION.purchaseUrl,
+      EDITION.docsUrl,
+    ]) {
+      expect(new URL(url).origin).toBe(origin);
+    }
+  });
+
+  it("uses its own data directory and link scheme, not upstream's", () => {
+    expect(EDITION.dataDir).toBe("~/.luchikey-switch");
+    expect(EDITION.deepLinkScheme).toBe("luchikey");
+    expect(EDITION.selfUpdateEnabled).toBe(false);
+  });
+
+  it("knows the three relay tools and their fixed card ids", () => {
+    expect([...RELAY_APPS]).toEqual(["claude", "codex", "gemini"]);
+    expect(isRelayApp("codex")).toBe(true);
+    expect(isRelayApp("opencode")).toBe(false);
+    for (const app of RELAY_APPS) {
+      expect(RELAY_PROVIDER_IDS[app]).toBe(`luchikey-${app}`);
+      expect(OFFICIAL_PROVIDER_IDS[app]).toBe(`${app}-official`);
+    }
+  });
+});
+
+describe("relay presets", () => {
+  it.each([
+    ["claude", providerPresets],
+    ["codex", codexProviderPresets],
+    ["gemini", geminiProviderPresets],
+  ] as const)(
+    "%s has exactly one relay preset, appended last so earlier preset ids keep their index",
+    (_app, presets) => {
+      const relayIndexes = presets
+        .map((preset, index) => (isRelayPreset(preset) ? index : -1))
+        .filter((index) => index >= 0);
+      expect(relayIndexes).toEqual([presets.length - 1]);
+      const preset = presets[presets.length - 1];
+      expect(preset.name).toBe(EDITION.relayName);
+      expect(preset.apiKeyUrl).toBe(EDITION.apiKeysUrl);
+      expect(preset.icon).toBe("luchikey");
+    },
+  );
+
+  it("points each tool at the relay with an empty key to fill in", () => {
+    const claude = providerPresets[providerPresets.length - 1];
+    expect(claude.settingsConfig).toEqual({
+      env: {
+        ANTHROPIC_BASE_URL: "https://sub2api.luchikey.com",
+        ANTHROPIC_AUTH_TOKEN: "",
+      },
+    });
+
+    const codex = codexProviderPresets[codexProviderPresets.length - 1];
+    expect(codex.auth).toEqual({ OPENAI_API_KEY: "" });
+    expect(codex.config).toBe(buildRelayCodexConfig());
+
+    const gemini = geminiProviderPresets[geminiProviderPresets.length - 1];
+    expect(gemini.settingsConfig).toEqual({
+      env: {
+        GOOGLE_GEMINI_BASE_URL: "https://sub2api.luchikey.com",
+        GEMINI_MODEL: RELAY_DEFAULT_MODELS.gemini,
+      },
+    });
+  });
+});
+
+describe("preset filter", () => {
+  it("keeps official logins, the relay and custom templates", () => {
+    expect(
+      isPresetVisibleInEdition({
+        name: "Claude Official",
+        isOfficial: true,
+        category: "official",
+      }),
+    ).toBe(true);
+    expect(
+      isPresetVisibleInEdition({ name: "Google", category: "official" }),
+    ).toBe(true);
+    expect(
+      isPresetVisibleInEdition({
+        name: "LuchiKey",
+        websiteUrl: "https://sub2api.luchikey.com",
+        category: "third_party",
+      }),
+    ).toBe(true);
+    expect(
+      isPresetVisibleInEdition({ name: "Custom", isCustomTemplate: true }),
+    ).toBe(true);
+  });
+
+  it("hides other third parties and managed-account presets", () => {
+    expect(
+      isPresetVisibleInEdition({
+        name: "Some Relay",
+        websiteUrl: "https://relay.example.com",
+        category: "third_party",
+      }),
+    ).toBe(false);
+    expect(
+      isPresetVisibleInEdition({
+        name: "Vendor",
+        websiteUrl: "https://vendor.example.com",
+        category: "cn_official",
+      }),
+    ).toBe(false);
+    // 借别家账号登录（要本地路由）的预设归在第三方
+    expect(
+      isPresetVisibleInEdition({
+        name: "Codex OAuth for Claude Code",
+        category: "third_party",
+        requiresOAuth: true,
+        providerType: "codex_oauth",
+      }),
+    ).toBe(false);
+    // 带 isOfficial 却是第三方服务
+    expect(
+      isPresetVisibleInEdition({
+        name: "Azure OpenAI",
+        category: "third_party",
+        isOfficial: true,
+      }),
+    ).toBe(false);
+    // 域名相似不等于同源
+    expect(
+      isPresetVisibleInEdition({
+        name: "Lookalike",
+        websiteUrl: "https://sub2api.luchikey.com.evil.example",
+      }),
+    ).toBe(false);
+    expect(isPresetVisibleInEdition({ name: "No URL" })).toBe(false);
+  });
+
+  it.each([
+    ["claude", providerPresets],
+    ["codex", codexProviderPresets],
+    ["gemini", geminiProviderPresets],
+  ] as const)(
+    "%s picker lists only official logins and the relay, with ids unchanged",
+    (app, presets) => {
+      const all = entriesOf(app, presets as unknown[]);
+      const visible = filterEditionPresetEntries(all, true);
+
+      expect(visible.length).toBeGreaterThanOrEqual(2);
+      expect(visible.length).toBeLessThan(all.length);
+      for (const entry of visible) {
+        const preset = entry.preset as {
+          name: string;
+          category?: string;
+          isOfficial?: boolean;
+        };
+        expect(
+          isRelayPreset(preset) || preset.category === "official",
+          `${preset.name} should not be listed`,
+        ).toBe(true);
+        // 过滤不重新编号：id 仍是原数组下标
+        expect(all[Number(entry.id.split("-")[1])]).toBe(entry);
+      }
+      expect(
+        visible.some((entry) => isRelayPreset(entry.preset as never)),
+      ).toBe(true);
+    },
+  );
+
+  it("lists Codex's own official login and hides Azure in the Codex picker", () => {
+    const names = filterEditionPresetEntries(
+      entriesOf("codex", codexProviderPresets as unknown[]),
+      true,
+    ).map((entry) => (entry.preset as { name: string }).name);
+    expect(names).toContain("OpenAI Official");
+    expect(names).toContain("LuchiKey");
+    expect(names).not.toContain("Azure OpenAI");
+  });
+
+  it("hides presets that borrow another tool's login in the Claude Code picker", () => {
+    const visible = filterEditionPresetEntries(
+      entriesOf("claude", providerPresets as unknown[]),
+      true,
+    ).map((entry) => entry.preset as { name: string; providerType?: string });
+    expect(visible.some((preset) => preset.providerType)).toBe(false);
+    expect(visible.map((preset) => preset.name)).toContain("Claude Official");
+  });
+
+  it("can be switched off, which the upstream form tests rely on", () => {
+    const all = entriesOf("claude", providerPresets as unknown[]);
+    expect(filterEditionPresetEntries(all, false)).toBe(all);
+    // vitest 下默认不过滤
+    expect(filterEditionPresetEntries(all)).toBe(all);
+  });
+});
+
+describe("relay Codex config", () => {
+  it("is valid TOML routing through the shared custom table", () => {
+    const config = parseToml(buildRelayCodexConfig()) as Record<string, any>;
+    expect(config.model_provider).toBe("custom");
+    expect(config.model).toBe(RELAY_DEFAULT_MODELS.codex);
+    expect(config.model_reasoning_effort).toBe("high");
+    expect(config.model_context_window).toBe(272000);
+    expect(config.model_providers.custom).toEqual({
+      name: "LuchiKey",
+      base_url: "https://sub2api.luchikey.com/v1",
+      wire_api: "responses",
+      requires_openai_auth: true,
+      http_headers: {
+        "x-openai-actor-authorization": "local-image-extension",
+      },
+    });
+  });
+
+  it("never carries the key: the backend writes it into the table on switch", () => {
+    const config = buildRelayCodexConfig();
+    expect(config).not.toContain("experimental_bearer_token");
+    expect(config).not.toContain("sk-");
+  });
+
+  it("only sets a context window for the model it is known for", () => {
+    const config = parseToml(buildRelayCodexConfig("gpt-9-test")) as Record<
+      string,
+      unknown
+    >;
+    expect(config.model).toBe("gpt-9-test");
+    expect(config.model_context_window).toBeUndefined();
+  });
+
+  it("escapes model names so they cannot break out of the TOML string", () => {
+    const hostile = 'x"\nmodel_provider = "openai';
+    const config = parseToml(buildRelayCodexConfig(hostile)) as Record<
+      string,
+      unknown
+    >;
+    expect(config.model).toBe(hostile);
+    expect(config.model_provider).toBe("custom");
+  });
+});
+
+describe("relay provider cards", () => {
+  it("builds each tool's settings in the shape upstream's importer writes", () => {
+    expect(buildRelaySettingsConfig("claude", "sk-a")).toEqual({
+      env: {
+        ANTHROPIC_BASE_URL: "https://sub2api.luchikey.com",
+        ANTHROPIC_AUTH_TOKEN: "sk-a",
+      },
+    });
+    expect(buildRelaySettingsConfig("codex", "sk-b")).toEqual({
+      auth: { OPENAI_API_KEY: "sk-b" },
+      config: buildRelayCodexConfig(),
+    });
+    expect(
+      buildRelaySettingsConfig("gemini", "sk-c", { gemini: "gemini-4-argon" }),
+    ).toEqual({
+      env: {
+        GOOGLE_GEMINI_BASE_URL: "https://sub2api.luchikey.com",
+        GEMINI_API_KEY: "sk-c",
+        GEMINI_MODEL: "gemini-4-argon",
+      },
+    });
+  });
+
+  it("uses the fixed id, sorts first and shows the balance", () => {
+    const provider = buildRelayProvider("codex", "sk-b", {}, 1234);
+    expect(provider).toMatchObject({
+      id: "luchikey-codex",
+      name: "LuchiKey",
+      websiteUrl: "https://sub2api.luchikey.com",
+      category: "third_party",
+      createdAt: 1234,
+      sortIndex: 0,
+      icon: "luchikey",
+    });
+    expect(provider.meta?.usage_script).toMatchObject({
+      enabled: true,
+      language: "javascript",
+      code: RELAY_USAGE_SCRIPT,
+    });
+  });
+});
+
+describe("relay balance script", () => {
+  // 后端把 {{baseUrl}}、{{apiKey}} 换成卡片的值再执行；这里照样替换后求值
+  const evaluate = (baseUrl: string, apiKey: string) => {
+    const source = RELAY_USAGE_SCRIPT.split("{{baseUrl}}")
+      .join(baseUrl)
+      .split("{{apiKey}}")
+      .join(apiKey);
+    return new Function(`return ${source};`)() as {
+      request: { url: string; method: string; headers: Record<string, string> };
+      extractor: (response: unknown) => {
+        isValid: boolean;
+        remaining: unknown;
+        unit: string;
+      };
+    };
+  };
+
+  it.each([
+    "https://sub2api.luchikey.com",
+    "https://sub2api.luchikey.com/",
+    "https://sub2api.luchikey.com/v1",
+    "https://sub2api.luchikey.com/v1/",
+  ])("queries /v1/usage once for base URL %s", (baseUrl) => {
+    const script = evaluate(baseUrl, "sk-test");
+    expect(script.request).toEqual({
+      url: "https://sub2api.luchikey.com/v1/usage",
+      method: "GET",
+      headers: { Authorization: "Bearer sk-test" },
+    });
+  });
+
+  it("reads the wallet balance the relay returns", () => {
+    const { extractor } = evaluate("https://sub2api.luchikey.com", "sk-test");
+    expect(
+      extractor({ isValid: true, remaining: 12.5, unit: "USD", balance: 12.5 }),
+    ).toEqual({ isValid: true, remaining: 12.5, unit: "USD" });
+    expect(extractor({ balance: 3 })).toEqual({
+      isValid: true,
+      remaining: 3,
+      unit: "USD",
+    });
+    expect(extractor({ is_active: false, quota: { remaining: 0 } })).toEqual({
+      isValid: false,
+      remaining: 0,
+      unit: "USD",
+    });
+  });
+});

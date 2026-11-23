@@ -1,0 +1,357 @@
+/**
+ * LuchiKey 版对语言包的处理。
+ *
+ * 上游的八个语言包里有上千处写着应用名和数据目录。这里在加载时统一改写，语言包文件本身
+ * 保持和上游一致，合并上游新版本时不会在这些行上冲突。源码里写死的字符串由
+ * `luchikey/rebrand.mjs` 处理，两边的替换规则必须一致。
+ *
+ * 本版本新增的文案（一键配置、切换条等）也放在这里，叠加在改写后的语言包上。只写了简体、
+ * 繁体和英文；其余语言缺这些键时按 i18next 的 fallback 显示英文。
+ */
+
+const BRAND_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  // 数据目录。标识符不能动：`.cc-switch-official` 这类带后缀的，和
+  // `model_providers.cc-switch` 这类前面紧跟字母数字的（TOML 键路径，Codex 的 provider id）
+  [/(?<![\w])\.cc-switch(?![-\w])/g, ".luchikey-switch"],
+  [/CC Switch/g, "LuchiKey Switch"],
+  [/CC-Switch/g, "LuchiKey-Switch"],
+];
+
+/** 把一段文案里的上游应用名、数据目录名换成本版本的。 */
+export function brandText(text: string): string {
+  return BRAND_RULES.reduce(
+    (result, [pattern, replacement]) => result.replace(pattern, replacement),
+    text,
+  );
+}
+
+type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+
+/** 递归改写语言包里的所有字符串，返回新对象，不改原对象。 */
+export function brandResources<T>(value: T): T {
+  const walk = (node: Json): Json => {
+    if (typeof node === "string") return brandText(node);
+    if (Array.isArray(node)) return node.map(walk);
+    if (node && typeof node === "object") {
+      return Object.fromEntries(
+        Object.entries(node).map(([key, child]) => [key, walk(child)]),
+      );
+    }
+    return node;
+  };
+  return walk(value as Json) as T;
+}
+
+type Messages = { [key: string]: string | Messages };
+
+function mergeMessages(base: Messages, extra: Messages): Messages {
+  const merged: Messages = { ...base };
+  for (const [key, value] of Object.entries(extra)) {
+    const current = merged[key];
+    merged[key] =
+      typeof value === "object" && current && typeof current === "object"
+        ? mergeMessages(current, value)
+        : value;
+  }
+  return merged;
+}
+
+const zh: Messages = {
+  settings: {
+    backupStorage: {
+      items: {
+        codexRelayHistoryMigration: {
+          name: "Codex 中转站会话迁移备份",
+          hint: "把中转站旧分组（OpenAI、sub2api、luchikey）的会话并入共享组前留的副本。LuchiKey Switch 不会再读取。",
+        },
+      },
+    },
+  },
+  firstRunNotice: {
+    title: "欢迎使用 LuchiKey Switch",
+    bodyDefault:
+      "LuchiKey Switch 帮你在 LuchiKey 中转站和官方账号之间一键切换 Claude Code / Codex / Gemini CLI。在工具页面顶部点「配置中转站」，粘贴控制台里的 API Key 就能用；想回官方账号时点「切到官方账号」。如果你之前已经配置过这些工具，现有设置会自动保存为名为 “default” 的供应商，不会丢失。",
+    bodyOfficial:
+      "切换只改连接地址和密钥，本地的会话记录不动，切过去可以接着聊。Codex 的新旧会话默认合并成同一组（新版 Codex 只允许继续当前供应商那一组的会话），合并前会自动备份；不需要的话可以在「设置」里关闭「统一 Codex 会话历史」并按备份还原。例外：在中转站上聊过的 Codex 会话，切到官方继续时可能因为官方解不开其中的加密推理内容而报错，这类会话请在中转站继续，或在官方新开会话。",
+  },
+  providerForm: {
+    partnerPromotion: {
+      luchikey:
+        "LuchiKey 中转站：在控制台创建 API Key，粘贴到这里即可使用。也可以在工具页面顶部的「配置中转站」里一次配好多个工具。",
+    },
+  },
+  luchikey: {
+    bar: {
+      title: "LuchiKey 中转站",
+      statusRelay: "当前：中转站",
+      statusOfficial: "当前：官方账号",
+      statusOther: "当前：{{name}}",
+      statusNone: "当前：未选择",
+      switchToRelay: "切到中转站",
+      switchToOfficial: "切到官方账号",
+      setup: "配置中转站",
+      changeKey: "更换 Key",
+      console: "控制台",
+      more: "更多",
+      allToRelay: "三个工具全部切到中转站",
+      allToOfficial: "三个工具全部切到官方账号",
+      sessionsHint: "切换不动本地会话，切过去可以接着聊",
+    },
+    setup: {
+      title: "配置 LuchiKey 中转站",
+      description:
+        "粘贴控制台里的 API Key，选好要用的工具，保存后就能用。Key 只保存在这台电脑上。",
+      apiKeyLabel: "API Key",
+      apiKeyPlaceholder: "sk-...",
+      showKey: "显示 Key",
+      hideKey: "隐藏 Key",
+      getKey: "去控制台获取 Key",
+      appsLabel: "用于这些工具",
+      activate: "保存后立即切到中转站",
+      detecting: "正在识别这把 Key 能用于哪些工具…",
+      detected: "这把 Key 可用于：{{apps}}",
+      detectedNone: "没识别出这把 Key 支持哪个工具，请手动勾选。",
+      detectFailed: "没能自动识别（{{error}}），可以手动勾选后保存。",
+      invalidKey: "API Key 无效，请到控制台核对后重新粘贴。",
+      notForApp: "这把 Key 的分组里没有 {{app}} 可用的模型",
+      save: "保存并切换",
+      saveOnly: "保存",
+      saving: "正在保存…",
+      cancel: "取消",
+      needKey: "请先粘贴 API Key",
+      needApp: "请至少勾选一个工具",
+      saved: "已保存：{{apps}}",
+      switched: "已切到 LuchiKey 中转站：{{apps}}",
+      failed: "{{app}} 配置失败：{{error}}",
+    },
+    switch: {
+      toRelay: "已切到 LuchiKey 中转站：{{apps}}",
+      toOfficial: "已切到官方账号：{{apps}}",
+      alreadyRelay: "{{apps}} 已经在用中转站",
+      alreadyOfficial: "{{apps}} 已经在用官方账号",
+      noRelay: "还没有配置中转站，先粘贴 API Key",
+      failed: "{{app}} 切换失败：{{error}}",
+      restartHint:
+        "Codex、Gemini CLI 重启后生效；Claude Code 已打开的会话会自动跟随。",
+      codexOfficialHint:
+        "提示：在中转站上聊过的 Codex 会话，切到官方后继续时如果报 “encrypted content could not be verified”，是官方解不开中转站那边的加密推理内容。这类会话请切回中转站继续，或在官方新开会话。官方会话切到中转站继续不受影响。",
+    },
+    about: {
+      openSource:
+        "基于开源项目 {{upstream}}（MIT License，© Jason Young）构建，感谢原作者与社区。",
+      viewUpstream: "查看开源项目",
+      getNewVersion: "获取新版本",
+      docs: "接口文档",
+      noSelfUpdate: "本版本不自动更新，新版本请从官网获取。",
+    },
+  },
+};
+
+const zhTW: Messages = {
+  settings: {
+    backupStorage: {
+      items: {
+        codexRelayHistoryMigration: {
+          name: "Codex 中轉站對話遷移備份",
+          hint: "把中轉站舊分組（OpenAI、sub2api、luchikey）的對話併入共享組前留的副本。LuchiKey Switch 不會再讀取。",
+        },
+      },
+    },
+  },
+  firstRunNotice: {
+    title: "歡迎使用 LuchiKey Switch",
+    bodyDefault:
+      "LuchiKey Switch 幫你在 LuchiKey 中轉站和官方帳號之間一鍵切換 Claude Code / Codex / Gemini CLI。在工具頁面頂部點「設定中轉站」，貼上控制台裡的 API Key 就能用；想回官方帳號時點「切到官方帳號」。如果你之前已經設定過這些工具，現有設定會自動儲存為名為 “default” 的供應商，不會遺失。",
+    bodyOfficial:
+      "切換只改連線位址和金鑰，本機的對話記錄不動，切過去可以接著聊。Codex 的新舊對話預設合併成同一組（新版 Codex 只允許繼續目前供應商那一組的對話），合併前會自動備份；不需要的話可以在「設定」裡關閉「統一 Codex 會話歷史」並按備份還原。例外：在中轉站上聊過的 Codex 對話，切到官方繼續時可能因為官方解不開其中的加密推理內容而報錯，這類對話請在中轉站繼續，或在官方新開對話。",
+  },
+  providerForm: {
+    partnerPromotion: {
+      luchikey:
+        "LuchiKey 中轉站：在控制台建立 API Key，貼到這裡即可使用。也可以在工具頁面頂部的「設定中轉站」裡一次設好多個工具。",
+    },
+  },
+  luchikey: {
+    bar: {
+      title: "LuchiKey 中轉站",
+      statusRelay: "目前：中轉站",
+      statusOfficial: "目前：官方帳號",
+      statusOther: "目前：{{name}}",
+      statusNone: "目前：未選擇",
+      switchToRelay: "切到中轉站",
+      switchToOfficial: "切到官方帳號",
+      setup: "設定中轉站",
+      changeKey: "更換 Key",
+      console: "控制台",
+      more: "更多",
+      allToRelay: "三個工具全部切到中轉站",
+      allToOfficial: "三個工具全部切到官方帳號",
+      sessionsHint: "切換不動本機對話，切過去可以接著聊",
+    },
+    setup: {
+      title: "設定 LuchiKey 中轉站",
+      description:
+        "貼上控制台裡的 API Key，選好要用的工具，儲存後就能用。Key 只儲存在這台電腦上。",
+      apiKeyLabel: "API Key",
+      apiKeyPlaceholder: "sk-...",
+      showKey: "顯示 Key",
+      hideKey: "隱藏 Key",
+      getKey: "去控制台取得 Key",
+      appsLabel: "用於這些工具",
+      activate: "儲存後立即切到中轉站",
+      detecting: "正在識別這把 Key 能用於哪些工具…",
+      detected: "這把 Key 可用於：{{apps}}",
+      detectedNone: "沒識別出這把 Key 支援哪個工具，請手動勾選。",
+      detectFailed: "沒能自動識別（{{error}}），可以手動勾選後儲存。",
+      invalidKey: "API Key 無效，請到控制台核對後重新貼上。",
+      notForApp: "這把 Key 的分組裡沒有 {{app}} 可用的模型",
+      save: "儲存並切換",
+      saveOnly: "儲存",
+      saving: "正在儲存…",
+      cancel: "取消",
+      needKey: "請先貼上 API Key",
+      needApp: "請至少勾選一個工具",
+      saved: "已儲存：{{apps}}",
+      switched: "已切到 LuchiKey 中轉站：{{apps}}",
+      failed: "{{app}} 設定失敗：{{error}}",
+    },
+    switch: {
+      toRelay: "已切到 LuchiKey 中轉站：{{apps}}",
+      toOfficial: "已切到官方帳號：{{apps}}",
+      alreadyRelay: "{{apps}} 已經在用中轉站",
+      alreadyOfficial: "{{apps}} 已經在用官方帳號",
+      noRelay: "還沒有設定中轉站，先貼上 API Key",
+      failed: "{{app}} 切換失敗：{{error}}",
+      restartHint:
+        "Codex、Gemini CLI 重新啟動後生效；Claude Code 已開啟的對話會自動跟隨。",
+      codexOfficialHint:
+        "提示：在中轉站上聊過的 Codex 對話，切到官方後繼續時如果出現 “encrypted content could not be verified”，是官方解不開中轉站那邊的加密推理內容。這類對話請切回中轉站繼續，或在官方新開對話。官方對話切到中轉站繼續不受影響。",
+    },
+    about: {
+      openSource:
+        "基於開源專案 {{upstream}}（MIT License，© Jason Young）建構，感謝原作者與社群。",
+      viewUpstream: "查看開源專案",
+      getNewVersion: "取得新版本",
+      docs: "介面文件",
+      noSelfUpdate: "本版本不自動更新，新版本請從官網取得。",
+    },
+  },
+};
+
+const en: Messages = {
+  settings: {
+    backupStorage: {
+      items: {
+        codexRelayHistoryMigration: {
+          name: "Codex relay session migration backups",
+          hint: "Copies kept before sessions of the old relay groups (OpenAI, sub2api, luchikey) were moved into the shared group. LuchiKey Switch does not read them again.",
+        },
+      },
+    },
+  },
+  firstRunNotice: {
+    title: "Welcome to LuchiKey Switch",
+    bodyDefault:
+      "LuchiKey Switch switches Claude Code, Codex and Gemini CLI between the LuchiKey relay and your official accounts with one click. Click “Set up relay” at the top of a tool's page and paste the API key from the console; click “Use official account” to go back. If these tools were already configured, the existing setup is saved as a provider named “default”, so nothing is lost.",
+    bodyOfficial:
+      "Switching only changes the endpoint and the key. Your local sessions stay where they are, and you can keep chatting after a switch. Codex sessions are merged into one group by default (recent Codex versions only continue sessions of the provider group in use); a backup is made first, and you can turn off “Unify Codex session history” in Settings and restore it. One exception: a Codex session that was used on the relay may fail when continued on the official account, because the official backend cannot read its encrypted reasoning. Continue such a session on the relay, or start a new one on the official account.",
+  },
+  providerForm: {
+    partnerPromotion: {
+      luchikey:
+        "LuchiKey relay: create an API key in the console and paste it here. “Set up relay” at the top of a tool's page configures several tools at once.",
+    },
+  },
+  luchikey: {
+    bar: {
+      title: "LuchiKey relay",
+      statusRelay: "In use: relay",
+      statusOfficial: "In use: official account",
+      statusOther: "In use: {{name}}",
+      statusNone: "In use: none",
+      switchToRelay: "Use relay",
+      switchToOfficial: "Use official account",
+      setup: "Set up relay",
+      changeKey: "Change key",
+      console: "Console",
+      more: "More",
+      allToRelay: "Switch all three tools to the relay",
+      allToOfficial: "Switch all three tools to official accounts",
+      sessionsHint:
+        "Local sessions are untouched; keep chatting after a switch",
+    },
+    setup: {
+      title: "Set up the LuchiKey relay",
+      description:
+        "Paste the API key from the console and pick the tools to use it with. The key is stored on this computer only.",
+      apiKeyLabel: "API key",
+      apiKeyPlaceholder: "sk-...",
+      showKey: "Show key",
+      hideKey: "Hide key",
+      getKey: "Get a key in the console",
+      appsLabel: "Use with",
+      activate: "Switch to the relay after saving",
+      detecting: "Checking which tools this key works with…",
+      detected: "This key works with: {{apps}}",
+      detectedNone:
+        "Could not tell which tools this key supports. Pick them yourself.",
+      detectFailed:
+        "Automatic check failed ({{error}}). Pick the tools yourself and save.",
+      invalidKey:
+        "Invalid API key. Check it in the console and paste it again.",
+      notForApp: "This key's group has no models for {{app}}",
+      save: "Save and switch",
+      saveOnly: "Save",
+      saving: "Saving…",
+      cancel: "Cancel",
+      needKey: "Paste an API key first",
+      needApp: "Pick at least one tool",
+      saved: "Saved: {{apps}}",
+      switched: "Now using the LuchiKey relay: {{apps}}",
+      failed: "{{app}} setup failed: {{error}}",
+    },
+    switch: {
+      toRelay: "Now using the LuchiKey relay: {{apps}}",
+      toOfficial: "Now using official accounts: {{apps}}",
+      alreadyRelay: "{{apps}} already on the relay",
+      alreadyOfficial: "{{apps}} already on the official account",
+      noRelay: "The relay is not set up yet. Paste an API key first.",
+      failed: "{{app}} switch failed: {{error}}",
+      restartHint:
+        "Restart Codex and Gemini CLI to apply. Open Claude Code sessions follow automatically.",
+      codexOfficialHint:
+        "Tip: if a Codex session that was used on the relay reports “encrypted content could not be verified” on the official account, the official backend cannot read the relay's encrypted reasoning. Continue that session on the relay, or start a new one on the official account. Official sessions continue on the relay without this problem.",
+    },
+    about: {
+      openSource:
+        "Built on the open-source project {{upstream}} (MIT License, © Jason Young). Thanks to its author and community.",
+      viewUpstream: "View the open-source project",
+      getNewVersion: "Get the latest version",
+      docs: "API docs",
+      noSelfUpdate:
+        "This edition does not update itself. Get new versions from the website.",
+    },
+  },
+};
+
+/** 本版本新增或覆盖的文案。其余语言只补新增的 `luchikey.*`（英文），不覆盖它们原有的键。 */
+export const EDITION_MESSAGES = { zh, "zh-TW": zhTW, en } as const;
+
+const NEW_KEYS_ONLY: Messages = {
+  providerForm: en.providerForm,
+  settings: en.settings,
+  luchikey: en.luchikey,
+};
+
+/**
+ * 一个语言的最终语言包：先把上游的文案改写成本版本的名字，再叠加本版本的文案。
+ */
+export function editionTranslation<T extends object>(
+  language: string,
+  upstream: T,
+): T {
+  const branded = brandResources(upstream) as unknown as Messages;
+  const extra =
+    (EDITION_MESSAGES as Record<string, Messages>)[language] ?? NEW_KEYS_ONLY;
+  return mergeMessages(branded, extra) as unknown as T;
+}

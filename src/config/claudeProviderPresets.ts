@@ -3,6 +3,7 @@
  */
 import { ProviderCategory } from "../types";
 import type { PresetFamilyFields } from "./presetFamilies";
+import { EDITION } from "./edition";
 
 export interface TemplateValueConfig {
   label: string;
@@ -3242,5 +3243,22 @@ export const providerPresets: ProviderPreset[] = [
     category: "aggregator",
     icon: "genesis",
     apiFormat: "openai_chat",
+  },
+  // ===== LuchiKey 版：中转站自己的预设。放在末尾：预设 id 带数组下标，往前面插会让后面的全部错位 =====
+  {
+    name: EDITION.relayName,
+    websiteUrl: EDITION.consoleUrl,
+    apiKeyUrl: EDITION.apiKeysUrl,
+    settingsConfig: {
+      env: {
+        ANTHROPIC_BASE_URL: EDITION.relayBaseUrl,
+        ANTHROPIC_AUTH_TOKEN: "",
+      },
+    },
+    endpointCandidates: [EDITION.relayBaseUrl],
+    category: "third_party",
+    isPartner: true,
+    partnerPromotionKey: "luchikey",
+    icon: "luchikey",
   },
 ];

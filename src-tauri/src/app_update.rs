@@ -75,11 +75,11 @@ fn platform_supports_self_install() -> bool {
 }
 
 pub fn auto_install_supported() -> bool {
-    !is_portable() && platform_supports_self_install()
+    crate::edition::SELF_UPDATE_ENABLED && !is_portable() && platform_supports_self_install()
 }
 
 fn enabled() -> bool {
-    crate::settings::get_settings().auto_update_enabled
+    crate::edition::SELF_UPDATE_ENABLED && crate::settings::get_settings().auto_update_enabled
 }
 
 fn pending_guard() -> std::sync::MutexGuard<'static, Option<PendingUpdate>> {
@@ -157,6 +157,14 @@ pub fn begin_install() -> Option<InstallGuard> {
 }
 
 pub fn build_updater(app: &AppHandle) -> Result<Updater, String> {
+    // LuchiKey 版不走上游的更新通道（那边的安装包是 CC Switch）。检查、下载、安装都经过
+    // 这里，所以在这一处拦住就够了。
+    if !crate::edition::SELF_UPDATE_ENABLED {
+        return Err(format!(
+            "本版本不支持应用内更新，请到 {} 获取新版本 (In-app updates are not available in this edition)",
+            crate::edition::DOWNLOAD_URL
+        ));
+    }
     let builder = app.updater_builder();
     // Windows 上 updater 以 `msiexec /passive /promptrestart` 安装 MSI。passive 没有模态框、
     // 未指定重启选项时，安装目录里有文件被占用，Windows Installer 会不经确认直接重启系统
@@ -227,7 +235,7 @@ pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, Str
 /// 开发构建不跑：dev 和正式版共用 `~/.cc-switch/settings.json`，开着开关的话每次 `pnpm dev`
 /// 都会下一遍正式安装包，而 dev 二进制根本装不了。需要时在关于页手动触发。
 pub fn spawn_background_loop(app: AppHandle) {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || !crate::edition::SELF_UPDATE_ENABLED {
         return;
     }
     tauri::async_runtime::spawn(async move {

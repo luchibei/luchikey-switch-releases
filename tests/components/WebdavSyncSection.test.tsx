@@ -623,7 +623,7 @@ describe("WebdavSyncSection", () => {
       );
     });
 
-    fireEvent.change(screen.getByPlaceholderText("cc-switch-sync"), {
+    fireEvent.change(screen.getByPlaceholderText("luchikey-switch-sync"), {
       target: { value: "new-root" },
     });
     fireEvent.click(

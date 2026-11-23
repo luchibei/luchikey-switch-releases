@@ -1,4 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { EDITION } from "@/config/edition";
 
 export type UpdateChannel = "stable" | "beta";
 
@@ -48,6 +49,12 @@ export async function checkForUpdate(
 ): Promise<
   { status: "up-to-date" } | { status: "available"; info: UpdateInfo }
 > {
+  // LuchiKey 版不走上游的更新通道（那边的安装包是 CC Switch）：一律按「已是最新」回答，
+  // 新版本从官网获取（关于页有入口）。
+  if (!EDITION.selfUpdateEnabled) {
+    return { status: "up-to-date" };
+  }
+
   // 动态引入，避免在未安装插件时导致打包期问题
   const { check } = await import("@tauri-apps/plugin-updater");
 

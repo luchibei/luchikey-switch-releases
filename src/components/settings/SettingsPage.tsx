@@ -36,6 +36,8 @@ import { ImportExportSection } from "@/components/settings/ImportExportSection";
 import { BackupListSection } from "@/components/settings/BackupListSection";
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
 import { AboutSection } from "@/components/settings/AboutSection";
+import { EditionAboutSection } from "@/components/luchikey/EditionAboutSection";
+import { EDITION } from "@/config/edition";
 import { RoutingSection } from "@/components/settings/sections/RoutingSection";
 import { PrivacyFilterConfigPanel } from "@/components/settings/PrivacyFilterConfigPanel";
 import { GlobalProxySettings } from "@/components/settings/GlobalProxySettings";
@@ -538,11 +540,17 @@ export function SettingsPage({
         );
       case "about":
         return (
-          <AboutSection
-            isPortable={isPortable}
-            autoUpdateEnabled={settings?.autoUpdateEnabled ?? false}
-            onAutoSave={handleAutoSave}
-          />
+          // LuchiKey 版：上游的关于页（检查更新、更新说明、邀 Star）指向上游的发布通道，
+          // 开了应用内更新才用它，否则用本版本自己的关于页。
+          EDITION.selfUpdateEnabled ? (
+            <AboutSection
+              isPortable={isPortable}
+              autoUpdateEnabled={settings?.autoUpdateEnabled ?? false}
+              onAutoSave={handleAutoSave}
+            />
+          ) : (
+            <EditionAboutSection isPortable={isPortable} />
+          )
         );
     }
   };

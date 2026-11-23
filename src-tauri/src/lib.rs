@@ -18,6 +18,7 @@ mod copilot_config;
 mod database;
 mod deeplink;
 mod dsh_config;
+pub mod edition;
 mod error;
 #[cfg(test)]
 mod frontend_parity_tests;
@@ -94,6 +95,12 @@ pub use services::{
 };
 pub use settings::{update_settings, AppSettings};
 pub use store::AppState;
+// LuchiKey 版：集成测试走一遍完整的切换场景（中转站 ↔ 官方、会话分组）要用
+pub use codex_history_migration::{
+    maybe_migrate_codex_official_history_to_unified_bucket,
+    maybe_migrate_codex_relay_history_to_custom_bucket,
+};
+pub use gemini_config::{get_gemini_env_path, get_gemini_settings_path};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -312,7 +319,7 @@ fn handle_deeplink_url(
     focus_main_window: bool,
     source: &str,
 ) -> bool {
-    if !url_str.starts_with("ccswitch://") {
+    if !crate::edition::is_deeplink_url(url_str) {
         return false;
     }
 
@@ -620,7 +627,7 @@ pub fn run() {
 
                 // 用户配置存在数据库中，数据库尚未打开时使用保守的 Info 级别。
                 log::set_max_level(log::LevelFilter::Info);
-                log::info!("=== CC Switch v{} started ===", env!("CARGO_PKG_VERSION"));
+                log::info!("=== LuchiKey Switch v{} started ===", env!("CARGO_PKG_VERSION"));
             }
 
             #[cfg(unix)]
@@ -914,6 +921,7 @@ pub fn run() {
 
             {
                 let db_for_codex_history_migration = app_state.db.clone();
+                let app_handle_for_codex_history_migration = app.handle().clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     match crate::codex_history_migration::maybe_migrate_codex_third_party_history_provider_bucket(
                         &db_for_codex_history_migration,
@@ -972,25 +980,14 @@ pub fn run() {
                         }
                     }
 
-                    // 统一会话开关的官方历史迁移：开关开着且勾选了迁入既有会话时，每次启动
-                    // 都把留在 openai 桶的会话迁进 custom（新版 Codex 会把它们锁成只读）；
-                    // 函数内部自门控，state DB 里没有 openai 线程时直接跳过。
-                    match crate::codex_history_migration::maybe_migrate_codex_official_history_to_unified_bucket() {
-                        Ok(outcome) => {
-                            if let Some(reason) = outcome.skipped_reason {
-                                log::debug!("○ Codex official history unify migration skipped: {reason}");
-                            } else {
-                                log::info!(
-                                    "✓ Codex official history unify migration completed: jsonl_files={}, state_rows={}",
-                                    outcome.migrated_jsonl_files,
-                                    outcome.migrated_state_rows
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            log::warn!("✗ Codex official history unify migration failed: {e}");
-                        }
-                    }
+                    // 中转站控制台写过的分组（LuchiKey 版）和统一会话开关的官方历史，并入共享的
+                    // custom 组。LuchiKey 版：Codex 开着时不改会话文件，等它退出再迁（上游这里
+                    // 直接迁统一会话历史，不看 Codex 开没开；本版本这个开关默认开，影响面更大）。
+                    // 两个迁移都自门控：live 没选 custom、没有要迁的线程时直接跳过。
+                    crate::codex_history_migration::schedule_codex_history_migration(
+                        app_handle_for_codex_history_migration,
+                    );
+
                 });
             }
 
@@ -1168,11 +1165,16 @@ pub fn run() {
                     // Use Tauri's path API to get correct path (includes app identifier)
                     // tauri-plugin-deep-link writes to: ~/.local/share/com.ccswitch.desktop/applications/cc-switch-handler.desktop
                     // Only register if .desktop file doesn't exist to avoid overwriting user customizations
-                    let should_register = app
-                        .path()
-                        .data_dir()
-                        .map(|d| !d.join("applications/cc-switch-handler.desktop").exists())
-                        .unwrap_or(true);
+                    // The plugin names the file after the running binary (`<binary>-handler.desktop`),
+                    // so derive it instead of hardcoding upstream's binary name.
+                    let handler_file = std::env::current_exe()
+                        .ok()
+                        .and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned()))
+                        .map(|binary| format!("applications/{binary}-handler.desktop"));
+                    let should_register = match (app.path().data_dir(), handler_file) {
+                        (Ok(dir), Some(file)) => !dir.join(file).exists(),
+                        _ => true,
+                    };
 
                     if should_register {
                         if let Err(e) = app.deep_link().register_all() {
@@ -1237,6 +1239,17 @@ pub fn run() {
                 Ok(None) => {}
                 Err(e) => log::warn!("读取启动时的深链接失败: {e}"),
             }
+            // LuchiKey 版：插件只认 tauri.conf.json 里注册的协议（luchikey://）。上游格式的
+            // ccswitch:// 链接经命令行启动时它不报，从启动参数里补取一次。
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            if !startup_deeplink {
+                for arg in std::env::args().skip(1) {
+                    if handle_deeplink_url(app.handle(), &arg, true, "startup_args") {
+                        startup_deeplink = true;
+                        break;
+                    }
+                }
+            }
 
             // 构建托盘：Windows 左键打开主界面，右键默认弹出面板；macOS 左右键默认都弹出面板。
             // 设置里打开「原生托盘菜单」就挂原生菜单（`tray::apply_tray_style` 运行时切换）。
@@ -1250,7 +1263,7 @@ pub fn run() {
                 .show_menu_on_left_click(tray::native_menu_on_left_click(native_menu));
             // 鼠标悬停提示（macOS 不设，见 `tray::TRAY_TOOLTIP_ENABLED`）
             if tray::TRAY_TOOLTIP_ENABLED {
-                tray_builder = tray_builder.tooltip("CC Switch");
+                tray_builder = tray_builder.tooltip("LuchiKey Switch");
             }
             if native_menu {
                 let menu = tray::create_tray_menu(app.handle(), &app_state)?;
@@ -2218,7 +2231,7 @@ fn show_migration_error_dialog(app: &tauri::AppHandle, error: &str) -> bool {
         format!(
             "从旧版本迁移配置时发生错误：\n\n{error}\n\n\
             您的数据尚未丢失，旧配置文件仍然保留。\n\
-            建议回退到旧版本 CC Switch 以保护数据。\n\n\
+            建议回退到旧版本 LuchiKey Switch 以保护数据。\n\n\
             点击「重试」重新尝试迁移\n\
             点击「退出」关闭程序（可回退版本后重新打开）"
         )
@@ -2226,7 +2239,7 @@ fn show_migration_error_dialog(app: &tauri::AppHandle, error: &str) -> bool {
         format!(
             "An error occurred while migrating configuration:\n\n{error}\n\n\
             Your data is NOT lost - the old config file is still preserved.\n\
-            Consider rolling back to an older CC Switch version.\n\n\
+            Consider rolling back to an older LuchiKey Switch version.\n\n\
             Click 'Retry' to attempt migration again\n\
             Click 'Exit' to close the program"
         )
@@ -2291,7 +2304,7 @@ fn show_database_init_error_dialog(
             Common causes include: newer database version, corrupted file, permission issues, or low disk space.\n\n\
             Suggestions:\n\
             1) Back up the entire config directory (including cc-switch.db)\n\
-            2) If you see “database version is newer”, please upgrade CC Switch\n\
+            2) If you see “database version is newer”, please upgrade LuchiKey Switch\n\
             3) If this happened right after upgrading, consider rolling back to export/backup then upgrade again\n\n\
             Click 'Retry' to attempt initialization again\n\
             Click 'Exit' to close the program",

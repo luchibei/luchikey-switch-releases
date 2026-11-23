@@ -10,6 +10,7 @@ import tr from "./locales/tr.json";
 import zh from "./locales/zh.json";
 import zhTW from "./locales/zh-TW.json";
 import { isLanguage, languageFromLocale, type Language } from "./languages";
+import { editionTranslation } from "./brand";
 
 const getInitialLanguage = (): Language => {
   if (typeof window !== "undefined") {
@@ -32,22 +33,24 @@ const getInitialLanguage = (): Language => {
   return languageFromLocale(navigatorLang ?? "");
 };
 
+// LuchiKey 版：语言包文件和上游保持一致，应用名、数据目录名在这里统一改写，
+// 再叠加本版本新增的文案（见 ./brand）。
 const resources = {
-  de: { translation: de },
-  ko: { translation: ko },
-  ru: { translation: ru },
-  tr: { translation: tr },
+  de: { translation: editionTranslation("de", de) },
+  ko: { translation: editionTranslation("ko", ko) },
+  ru: { translation: editionTranslation("ru", ru) },
+  tr: { translation: editionTranslation("tr", tr) },
   en: {
-    translation: en,
+    translation: editionTranslation("en", en),
   },
   ja: {
-    translation: ja,
+    translation: editionTranslation("ja", ja),
   },
   zh: {
-    translation: zh,
+    translation: editionTranslation("zh", zh),
   },
   "zh-TW": {
-    translation: zhTW,
+    translation: editionTranslation("zh-TW", zhTW),
   },
 };
 

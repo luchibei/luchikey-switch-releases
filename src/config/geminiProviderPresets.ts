@@ -1,5 +1,6 @@
 import type { ProviderCategory } from "@/types";
 import type { PresetFamilyFields } from "./presetFamilies";
+import { EDITION, RELAY_DEFAULT_MODELS } from "./edition";
 
 /**
  * Gemini 预设供应商的视觉主题配置
@@ -1088,5 +1089,25 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     description: "AIComing",
     category: "aggregator",
     icon: "aicoming",
+  },
+  // ===== LuchiKey 版：中转站自己的预设。放在末尾：预设 id 带数组下标，往前面插会让后面的全部错位 =====
+  {
+    name: EDITION.relayName,
+    websiteUrl: EDITION.consoleUrl,
+    apiKeyUrl: EDITION.apiKeysUrl,
+    settingsConfig: {
+      env: {
+        GOOGLE_GEMINI_BASE_URL: EDITION.relayBaseUrl,
+        GEMINI_MODEL: RELAY_DEFAULT_MODELS.gemini,
+      },
+    },
+    baseURL: EDITION.relayBaseUrl,
+    model: RELAY_DEFAULT_MODELS.gemini,
+    description: EDITION.relayName,
+    category: "third_party",
+    isPartner: true,
+    partnerPromotionKey: "luchikey",
+    endpointCandidates: [EDITION.relayBaseUrl],
+    icon: "luchikey",
   },
 ];

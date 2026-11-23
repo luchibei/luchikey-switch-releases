@@ -9,17 +9,6 @@ struct UpdateDownloadProgress {
     total: Option<u64>,
 }
 
-/// 开启统一会话历史后，后台把官方会话迁进共享组的那一轮跑完了（或失败）。
-const CODEX_UNIFY_MIGRATION_FINISHED_EVENT: &str = "codex-unify-migration-finished";
-
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CodexUnifyMigrationFinished {
-    migrated_state_rows: usize,
-    migrated_jsonl_files: usize,
-    error: Option<String>,
-}
-
 fn merge_settings_for_save(
     mut incoming: crate::settings::AppSettings,
     existing: &crate::settings::AppSettings,
@@ -184,45 +173,11 @@ pub async fn save_settings(
 
         if unify_codex_enabled {
             // 后台把留在 openai 桶的会话迁进 custom 桶（仅当用户勾选了迁入既有
-            // 会话，函数内部自门控）。大会话目录可能要读数秒，不能阻塞设置保存；
-            // 失败时下次启动自动重试。
-            // 迁完（或失败）发事件给前端提示：「开启统一」时前端只说了“后台迁入中”，
-            // 用户要等到这一刻再重启 Codex，旧会话才会解锁。
-            let app = app.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let finished = match crate::codex_history_migration::maybe_migrate_codex_official_history_to_unified_bucket() {
-                    Ok(outcome) => {
-                        if let Some(reason) = outcome.skipped_reason {
-                            log::debug!("○ Codex official history unify migration skipped: {reason}");
-                            None
-                        } else {
-                            log::info!(
-                                "✓ Codex official history unify migration completed: jsonl_files={}, state_rows={}",
-                                outcome.migrated_jsonl_files,
-                                outcome.migrated_state_rows
-                            );
-                            Some(CodexUnifyMigrationFinished {
-                                migrated_state_rows: outcome.migrated_state_rows,
-                                migrated_jsonl_files: outcome.migrated_jsonl_files,
-                                error: None,
-                            })
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!("✗ Codex official history unify migration failed: {e}");
-                        Some(CodexUnifyMigrationFinished {
-                            migrated_state_rows: 0,
-                            migrated_jsonl_files: 0,
-                            error: Some(e.to_string()),
-                        })
-                    }
-                };
-                if let Some(payload) = finished {
-                    if let Err(e) = app.emit(CODEX_UNIFY_MIGRATION_FINISHED_EVENT, payload) {
-                        log::warn!("发送 Codex 统一迁移完成事件失败: {e}");
-                    }
-                }
-            });
+            // 会话，函数内部自门控）；失败时下次启动自动重试。迁完（或失败）发
+            // `codex-unify-migration-finished` 事件，前端提示此刻重启 Codex。
+            // LuchiKey 版：和启动、切换时一样交给后台调度，等 Codex 退出后再迁。
+            // Codex 开着时一直往当前会话文件追加，迁移替换文件会丢掉它之后写的内容。
+            crate::codex_history_migration::schedule_codex_history_migration(app.clone());
         } else {
             // 清除标记与迁移意愿，让重新开启并再次勾选时能补迁
             // 关闭期间落入 openai 桶的官方会话。
@@ -470,6 +425,10 @@ pub async fn download_app_update(
 /// 升级无法解决，而不是让其反复尝试。
 #[tauri::command]
 pub async fn check_app_update_available(app: AppHandle) -> Result<Option<String>, String> {
+    // LuchiKey 版没有应用内更新：按「没有可用的新版本」回答，不去问上游的更新地址。
+    if !crate::edition::SELF_UPDATE_ENABLED {
+        return Ok(None);
+    }
     let updater = app
         .updater_builder()
         .build()

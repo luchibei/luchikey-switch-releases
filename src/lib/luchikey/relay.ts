@@ -1,0 +1,504 @@
+/**
+ * LuchiKey 版的核心动作：用一把 API Key 配好中转站，以及在中转站和官方账号之间切换。
+ *
+ * 全部建立在上游已有的命令上（新增、更新、切换供应商），不绕过上游的写入引擎：
+ * 配置文件怎么改、官方登录怎么保留、Codex 会话怎么归组，都由它负责。
+ */
+import { providersApi, settingsApi } from "@/lib/api";
+import { fetchModelsForConfig } from "@/lib/api/model-fetch";
+import type { Provider } from "@/types";
+import {
+  EDITION,
+  OFFICIAL_PROVIDER_IDS,
+  RELAY_APPS,
+  RELAY_DEFAULT_MODELS,
+  RELAY_PROVIDER_IDS,
+  buildRelayCodexConfig,
+  buildRelayProvider,
+  codexContextWindow,
+  type RelayAppId,
+  type RelayModelChoice,
+} from "@/config/edition";
+import { isOfficialAccount } from "@/utils/providerCapabilities";
+import {
+  extractCodexBaseUrl,
+  extractCodexModelName,
+  removeCodexTopLevelField,
+  setCodexModelName,
+  setCodexTopLevelInt,
+  updateCodexExperimentalBearerToken,
+} from "@/utils/codexConfigUtils";
+import { extractErrorMessage } from "@/utils/errorUtils";
+
+export type RelayMode = "relay" | "official" | "other" | "none";
+
+const RELAY_ORIGIN = new URL(EDITION.relayBaseUrl).origin;
+
+function originOf(url: unknown): string | null {
+  if (typeof url !== "string" || !url.trim()) return null;
+  try {
+    return new URL(url.trim()).origin;
+  } catch {
+    return null;
+  }
+}
+
+/** 卡片配置里的请求地址（三个工具各自存的位置不同）。 */
+export function providerBaseUrl(
+  appId: RelayAppId,
+  provider: Pick<Provider, "settingsConfig">,
+): string | undefined {
+  const settings = provider.settingsConfig ?? {};
+  switch (appId) {
+    case "claude":
+      return settings.env?.ANTHROPIC_BASE_URL;
+    case "codex":
+      return typeof settings.config === "string"
+        ? extractCodexBaseUrl(settings.config)
+        : undefined;
+    case "gemini":
+      return settings.env?.GOOGLE_GEMINI_BASE_URL;
+  }
+}
+
+/** 地址是不是中转站的（同源，路径不限，比如 `/antigravity` 分组入口也算）。 */
+function isRelayUrl(url: unknown): boolean {
+  return originOf(url) === RELAY_ORIGIN;
+}
+
+/**
+ * 这张卡是不是指向中转站：地址是中转站的（一键配置建的、手动加的、链接导入的）。一键配置建的
+ * 固定 id 卡还没写地址时也算；用户把它改成了别家的地址（包括写不全、解析不了的地址）就不算了。
+ */
+export function isRelayProvider(
+  appId: RelayAppId,
+  provider: Pick<Provider, "id" | "settingsConfig">,
+): boolean {
+  const baseUrl = providerBaseUrl(appId, provider);
+  if (typeof baseUrl === "string" && baseUrl.trim()) return isRelayUrl(baseUrl);
+  return provider.id === RELAY_PROVIDER_IDS[appId];
+}
+
+/** 切到中转站时用哪张卡：优先一键配置建的那张，其次列表里第一张指向中转站的。 */
+export function findRelayProvider(
+  appId: RelayAppId,
+  providers: Record<string, Provider>,
+): Provider | undefined {
+  const fixed = providers[RELAY_PROVIDER_IDS[appId]];
+  if (fixed && isRelayProvider(appId, fixed)) return fixed;
+  return Object.values(providers).find((provider) =>
+    isRelayProvider(appId, provider),
+  );
+}
+
+/** 切回官方时用哪张卡：优先后端建的官方卡，其次列表里第一张官方账号卡。 */
+export function findOfficialProvider(
+  appId: RelayAppId,
+  providers: Record<string, Provider>,
+): Provider | undefined {
+  const seeded = providers[OFFICIAL_PROVIDER_IDS[appId]];
+  if (seeded && isOfficialAccount(appId, seeded)) return seeded;
+  return Object.values(providers).find((provider) =>
+    isOfficialAccount(appId, provider),
+  );
+}
+
+/** 当前在用的是中转站、官方账号还是别的。 */
+export function relayModeOf(
+  appId: RelayAppId,
+  providers: Record<string, Provider>,
+  currentProviderId: string | null | undefined,
+): RelayMode {
+  const current = currentProviderId ? providers[currentProviderId] : undefined;
+  if (!current) return "none";
+  if (isRelayProvider(appId, current)) return "relay";
+  if (isOfficialAccount(appId, current)) return "official";
+  return "other";
+}
+
+/** 官方卡被删掉时按后端种子（`providers_seed.rs`）的内容补一张。 */
+export function buildOfficialProvider(
+  appId: RelayAppId,
+  now: number = Date.now(),
+): Provider {
+  const base = { category: "official" as const, createdAt: now };
+  switch (appId) {
+    case "claude":
+      return {
+        ...base,
+        id: OFFICIAL_PROVIDER_IDS.claude,
+        name: "Claude Official",
+        websiteUrl: "https://www.anthropic.com/claude-code",
+        settingsConfig: { env: {} },
+        icon: "anthropic",
+        iconColor: "#D4915D",
+      };
+    case "codex":
+      return {
+        ...base,
+        id: OFFICIAL_PROVIDER_IDS.codex,
+        name: "OpenAI Official",
+        websiteUrl: "https://chatgpt.com/codex",
+        settingsConfig: { auth: {}, config: "" },
+        icon: "openai",
+        iconColor: "#00A67E",
+      };
+    case "gemini":
+      return {
+        ...base,
+        id: OFFICIAL_PROVIDER_IDS.gemini,
+        name: "Google Official",
+        websiteUrl: "https://ai.google.dev/",
+        settingsConfig: { env: {}, config: {} },
+        icon: "gemini",
+        iconColor: "#4285F4",
+      };
+  }
+}
+
+/** 卡片上现在用的模型（Claude Code 的模型由 Claude Code 自己挑，返回 undefined）。 */
+export function currentRelayModel(
+  appId: RelayAppId,
+  settingsConfig: Record<string, any>,
+): string | undefined {
+  const settings = settingsConfig ?? {};
+  if (appId === "codex") {
+    return typeof settings.config === "string"
+      ? extractCodexModelName(settings.config)
+      : undefined;
+  }
+  if (appId === "gemini") return settings.env?.GEMINI_MODEL;
+  return undefined;
+}
+
+/** Codex 卡换模型：`model` 换掉，上下文窗口按新模型写或删。 */
+function withCodexModel(config: string, model: string): string {
+  const next = setCodexModelName(config, model);
+  const window = codexContextWindow(model);
+  return window
+    ? setCodexTopLevelInt(next, "model_context_window", window)
+    : removeCodexTopLevelField(next, "model_context_window");
+}
+
+/**
+ * 在已有的中转站卡片上换一把 Key，其余设置（用户自己加的字段等）原样保留。
+ *
+ * - 卡片的地址不是中转站的（用户把这张卡改到了别家）：改回中转站，免得把中转站的 Key 发给
+ *   别的服务；
+ * - `model`：要换成的模型（新 Key 的分组里没有卡片原来的模型时由调用方给出）。
+ */
+export function withRelayKey(
+  appId: RelayAppId,
+  settingsConfig: Record<string, any>,
+  apiKey: string,
+  options: { model?: string } = {},
+): Record<string, any> {
+  const settings = settingsConfig ?? {};
+  switch (appId) {
+    case "claude": {
+      const env = { ...(settings.env ?? {}) };
+      // 卡片原来用哪个变量放 Key 就还用哪个，默认 ANTHROPIC_AUTH_TOKEN
+      const keyField =
+        "ANTHROPIC_API_KEY" in env && !("ANTHROPIC_AUTH_TOKEN" in env)
+          ? "ANTHROPIC_API_KEY"
+          : "ANTHROPIC_AUTH_TOKEN";
+      return {
+        ...settings,
+        env: {
+          ...env,
+          ANTHROPIC_BASE_URL: isRelayUrl(env.ANTHROPIC_BASE_URL)
+            ? env.ANTHROPIC_BASE_URL
+            : EDITION.relayBaseUrl,
+          [keyField]: apiKey,
+        },
+      };
+    }
+    case "codex": {
+      const current =
+        typeof settings.config === "string" ? settings.config : "";
+      const model =
+        options.model ??
+        extractCodexModelName(current) ??
+        RELAY_DEFAULT_MODELS.codex;
+      // 地址不是中转站的：整份换成中转站的配置（保留模型）
+      const base = isRelayUrl(extractCodexBaseUrl(current))
+        ? current
+        : buildRelayCodexConfig(model);
+      const withModel =
+        options.model && options.model !== extractCodexModelName(base)
+          ? withCodexModel(base, options.model)
+          : base;
+      return {
+        ...settings,
+        auth: { ...(settings.auth ?? {}), OPENAI_API_KEY: apiKey },
+        // 链接导入的卡把 Key 也写在 config 里；有就一起换，没有不新增
+        config: updateCodexExperimentalBearerToken(withModel, apiKey),
+      };
+    }
+    case "gemini": {
+      const env = { ...(settings.env ?? {}) };
+      return {
+        ...settings,
+        env: {
+          ...env,
+          GOOGLE_GEMINI_BASE_URL: isRelayUrl(env.GOOGLE_GEMINI_BASE_URL)
+            ? env.GOOGLE_GEMINI_BASE_URL
+            : EDITION.relayBaseUrl,
+          GEMINI_API_KEY: apiKey,
+          ...(options.model ? { GEMINI_MODEL: options.model } : {}),
+        },
+      };
+    }
+  }
+}
+
+const CLAUDE_MODEL = /^claude[-_.]/i;
+// `chatgpt-*` 是 Chat Completions 的别名，不是 Codex 能用的 Responses 模型
+const CODEX_MODEL = /^(gpt-|o\d|codex)/i;
+const GEMINI_MODEL = /^gemini[-_.]/i;
+// 图片、向量、语音这类模型不能给命令行工具当对话模型
+const NOT_A_CHAT_MODEL =
+  /(image|imagen|embedding|tts|audio|veo|video|realtime|transcribe)/i;
+
+export interface RelayKeyCapabilities {
+  /** 这把 Key 的模型列表里，看得出支持的工具 */
+  apps: RelayAppId[];
+  /** 建卡片时用的模型：默认模型在列表里就用默认的，否则用列表里版本最新的 */
+  models: RelayModelChoice;
+  /** 这把 Key 能用的 Codex、Gemini 模型（换 Key 时判断卡片原来的模型还能不能用） */
+  catalog: { codex: string[]; gemini: string[] };
+}
+
+/** 默认模型在列表里就用它，否则用版本号最大的（按数字比较：gpt-6.10 排在 gpt-6.9 前面）。 */
+function pickRelayModel(
+  candidates: string[],
+  preferred: string,
+): string | undefined {
+  if (candidates.length === 0) return undefined;
+  if (candidates.includes(preferred)) return preferred;
+  return [...candidates].sort((a, b) =>
+    b.localeCompare(a, "en", { numeric: true }),
+  )[0];
+}
+
+/**
+ * 按模型名判断一把 Key 能给哪些工具用。中转站的 Key 绑在分组上，一个分组通常只有一类
+ * 模型（Claude、GPT 或 Gemini），组合分组会同时有几类。
+ */
+export function classifyRelayModels(modelIds: string[]): RelayKeyCapabilities {
+  const chatModels = modelIds
+    .map((id) => id.trim())
+    .filter((id) => id && !NOT_A_CHAT_MODEL.test(id));
+  const codexModels = chatModels.filter((id) => CODEX_MODEL.test(id));
+  const geminiModels = chatModels.filter((id) => GEMINI_MODEL.test(id));
+  const hasClaude = chatModels.some((id) => CLAUDE_MODEL.test(id));
+
+  const apps = RELAY_APPS.filter((app) =>
+    app === "claude"
+      ? hasClaude
+      : app === "codex"
+        ? codexModels.length > 0
+        : geminiModels.length > 0,
+  );
+  const codex = pickRelayModel(codexModels, RELAY_DEFAULT_MODELS.codex);
+  const gemini = pickRelayModel(geminiModels, RELAY_DEFAULT_MODELS.gemini);
+  return {
+    apps,
+    models: {
+      ...(codex ? { codex } : {}),
+      ...(gemini ? { gemini } : {}),
+    },
+    catalog: { codex: codexModels, gemini: geminiModels },
+  };
+}
+
+export type RelayKeyCheck =
+  | ({ status: "ok" } & RelayKeyCapabilities)
+  | { status: "invalid" }
+  | { status: "error"; message: string };
+
+const INVALID_KEY = /\b401\b|invalid[_ ]api[_ ]key/i;
+
+/** 工具名列表：中文用顿号，其他语言用逗号。 */
+export function formatAppList(
+  names: readonly string[],
+  language: string | undefined,
+): string {
+  return names.join(language?.startsWith("zh") ? "、" : ", ");
+}
+
+/** 用这把 Key 向中转站要模型列表（请求由后端发出），据此判断 Key 是否有效、能给哪些工具用。 */
+export async function checkRelayKey(apiKey: string): Promise<RelayKeyCheck> {
+  try {
+    const models = await fetchModelsForConfig(EDITION.relayBaseUrl, apiKey);
+    return {
+      status: "ok",
+      ...classifyRelayModels(models.map((model) => model.id)),
+    };
+  } catch (error) {
+    const message = extractErrorMessage(error) || String(error);
+    return INVALID_KEY.test(message)
+      ? { status: "invalid" }
+      : { status: "error", message };
+  }
+}
+
+export interface RelayAppResult {
+  appId: RelayAppId;
+  ok: boolean;
+  /** 没出错但什么都没改：已经是目标状态 */
+  unchanged?: boolean;
+  error?: string;
+}
+
+export interface ApplyRelayKeyOptions {
+  apiKey: string;
+  apps: readonly RelayAppId[];
+  /** 保存之后是否立即切到中转站 */
+  activate: boolean;
+  models?: RelayModelChoice;
+  /** 识别出的这把 Key 能用的模型；没识别（网络不通等）时不给，已有卡片的模型就不动 */
+  catalog?: RelayKeyCapabilities["catalog"];
+}
+
+/**
+ * 换 Key 时已有卡片要不要换模型：识别出了这把 Key 能用的模型、而卡片原来的模型不在里面时，
+ * 换成识别出的默认模型。Claude Code 的模型由它自己挑，不管。
+ */
+function replacementModel(
+  appId: RelayAppId,
+  existing: Provider,
+  models: RelayModelChoice,
+  catalog: ApplyRelayKeyOptions["catalog"],
+): string | undefined {
+  if (appId === "claude" || !catalog) return undefined;
+  const available = catalog[appId];
+  const current = currentRelayModel(appId, existing.settingsConfig);
+  if (available.length === 0 || (current && available.includes(current))) {
+    return undefined;
+  }
+  return models[appId];
+}
+
+/**
+ * 给选中的工具建好（或更新）中转站卡片，需要的话切过去。
+ * 一个工具失败不影响其他工具，结果逐个返回。
+ */
+export async function applyRelayKey({
+  apiKey,
+  apps,
+  activate,
+  models = {},
+  catalog,
+}: ApplyRelayKeyOptions): Promise<RelayAppResult[]> {
+  const key = apiKey.trim();
+  const results: RelayAppResult[] = [];
+  for (const appId of apps) {
+    try {
+      const providers = await providersApi.getAll(appId);
+      const existing = providers[RELAY_PROVIDER_IDS[appId]];
+      if (existing) {
+        const model = replacementModel(appId, existing, models, catalog);
+        await providersApi.update(
+          {
+            ...existing,
+            settingsConfig: withRelayKey(appId, existing.settingsConfig, key, {
+              model,
+            }),
+          },
+          appId,
+        );
+      } else {
+        await providersApi.add(buildRelayProvider(appId, key, models), appId);
+      }
+      if (appId === "claude") {
+        await skipClaudeOnboarding();
+      }
+      if (activate) {
+        const current = await providersApi.getCurrent(appId);
+        // 已经在用这张卡时，上面的更新已经把新 Key 写进配置文件了
+        if (current !== RELAY_PROVIDER_IDS[appId]) {
+          await providersApi.switch(RELAY_PROVIDER_IDS[appId], appId);
+          if (appId === "claude") await syncClaudePlugin(false);
+        }
+      }
+      results.push({ appId, ok: true });
+    } catch (error) {
+      results.push({
+        appId,
+        ok: false,
+        error: extractErrorMessage(error) || String(error),
+      });
+    }
+  }
+  return results;
+}
+
+/**
+ * 只用中转站、没有 Anthropic 账号的用户，第一次打开 Claude Code 会卡在登录引导上。
+ * 配置中转站时顺手跳过它（和设置里「跳过 Claude Code 初次安装确认」是同一个动作）。
+ * 失败不影响配置本身：用户还可以在设置里手动打开。
+ */
+async function skipClaudeOnboarding(): Promise<void> {
+  try {
+    const settings = await settingsApi.get();
+    if (settings?.skipClaudeOnboarding) return;
+    await settingsApi.applyClaudeOnboardingSkip();
+    const { webdavSync: _webdavSync, ...rest } = settings;
+    await settingsApi.save({ ...rest, skipClaudeOnboarding: true });
+  } catch (error) {
+    console.warn("[luchikey] Failed to skip Claude Code onboarding", error);
+  }
+}
+
+/**
+ * 设置里开着「Claude 插件联动」时，切换 Claude Code 后同步 VS Code 插件的配置（和页面上切换
+ * 时做的一样，见 `useProviderActions`）。失败只记日志，不影响切换。
+ */
+async function syncClaudePlugin(official: boolean): Promise<void> {
+  try {
+    const settings = await settingsApi.get();
+    if (!settings?.enableClaudePluginIntegration) return;
+    await settingsApi.applyClaudePluginConfig({ official });
+  } catch (error) {
+    console.warn("[luchikey] Failed to sync the Claude plugin", error);
+  }
+}
+
+/** 把一个工具切到中转站或官方账号。已经在这一边就不动；官方卡不在了就先补一张。 */
+export async function switchRelayMode(
+  appId: RelayAppId,
+  target: "relay" | "official",
+): Promise<RelayAppResult> {
+  try {
+    const providers = await providersApi.getAll(appId);
+    const current = await providersApi.getCurrent(appId);
+    // 用户正在用某一张中转站卡（或某个官方账号）时不换成另一张
+    if (relayModeOf(appId, providers, current) === target) {
+      return { appId, ok: true, unchanged: true };
+    }
+    let provider =
+      target === "relay"
+        ? findRelayProvider(appId, providers)
+        : findOfficialProvider(appId, providers);
+    if (!provider && target === "official") {
+      provider = buildOfficialProvider(appId);
+      await providersApi.add(provider, appId);
+    }
+    if (!provider) {
+      return { appId, ok: false, error: "relay_not_configured" };
+    }
+    if (provider.id === current) {
+      return { appId, ok: true, unchanged: true };
+    }
+    await providersApi.switch(provider.id, appId);
+    if (appId === "claude") await syncClaudePlugin(target === "official");
+    return { appId, ok: true };
+  } catch (error) {
+    return {
+      appId,
+      ok: false,
+      error: extractErrorMessage(error) || String(error),
+    };
+  }
+}

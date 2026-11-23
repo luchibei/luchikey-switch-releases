@@ -1,0 +1,376 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import i18n from "i18next";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import type { Provider } from "@/types";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+import { buildRelayProvider } from "@/config/edition";
+
+const providersApi = vi.hoisted(() => ({
+  getAll: vi.fn(),
+  getCurrent: vi.fn(),
+  add: vi.fn(),
+  update: vi.fn(),
+  switch: vi.fn(),
+  updateTrayMenu: vi.fn(),
+}));
+const settingsApi = vi.hoisted(() => ({
+  get: vi.fn(),
+  save: vi.fn(),
+  applyClaudeOnboardingSkip: vi.fn(),
+  openExternal: vi.fn(),
+}));
+const toast = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}));
+
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  providersApi,
+  settingsApi,
+}));
+vi.mock("@/lib/toast", () => ({ toast }));
+
+import { RelayQuickBar } from "@/components/luchikey/RelayQuickBar";
+
+const codexOfficial: Provider = {
+  id: "codex-official",
+  name: "OpenAI Official",
+  category: "official",
+  settingsConfig: { auth: {}, config: "" },
+};
+const codexRelay = buildRelayProvider("codex", "sk-relay");
+const otherCodex: Provider = {
+  id: "default",
+  name: "default",
+  category: "custom",
+  settingsConfig: {
+    auth: { OPENAI_API_KEY: "sk-x" },
+    config:
+      'model_provider = "custom"\n\n[model_providers.custom]\nname = "x"\nbase_url = "https://relay.example.com/v1"\nwire_api = "responses"\n',
+  },
+};
+
+const record = (...providers: Provider[]) =>
+  Object.fromEntries(providers.map((provider) => [provider.id, provider]));
+
+function renderBar(
+  providers: Record<string, Provider>,
+  currentProviderId: string,
+) {
+  const onSwitch = vi.fn().mockResolvedValue(undefined);
+  const queryClient = new QueryClient();
+  const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+  render(
+    <RelayQuickBar
+      appId="codex"
+      providers={providers}
+      currentProviderId={currentProviderId}
+      onSwitch={onSwitch}
+    />,
+    { wrapper },
+  );
+  return { onSwitch, invalidate };
+}
+
+const mode = () => screen.getByTestId("relay-mode");
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+beforeEach(() => {
+  localStorage.removeItem("luchikey:codexOfficialHintShown");
+  providersApi.getAll.mockReset().mockResolvedValue({});
+  providersApi.getCurrent.mockReset().mockResolvedValue("");
+  providersApi.add.mockReset().mockResolvedValue(true);
+  providersApi.update.mockReset().mockResolvedValue(true);
+  providersApi.switch.mockReset().mockResolvedValue({});
+  providersApi.updateTrayMenu.mockReset().mockResolvedValue(true);
+  settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
+  toast.success.mockReset();
+  toast.error.mockReset();
+  toast.info.mockReset();
+});
+
+describe("RelayQuickBar", () => {
+  it("offers to set up the relay when it has not been configured", async () => {
+    const user = userEvent.setup();
+    const { onSwitch } = renderBar(record(codexOfficial), codexOfficial.id);
+
+    expect(mode()).toHaveAttribute("data-mode", "official");
+    expect(mode()).toHaveTextContent("当前：官方账号");
+    // 已经在官方：不再给「切到官方账号」
+    expect(
+      screen.queryByRole("button", { name: "切到官方账号" }),
+    ).not.toBeInTheDocument();
+    // 还没有中转站卡片：不给「更换 Key」
+    expect(
+      screen.queryByRole("button", { name: "更换 Key" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "配置中转站" }));
+
+    expect(await screen.findByTestId("relay-setup-dialog")).toBeInTheDocument();
+    expect(onSwitch).not.toHaveBeenCalled();
+  });
+
+  it("switches to the relay through the page's own switch action", async () => {
+    const user = userEvent.setup();
+    const { onSwitch } = renderBar(
+      record(codexOfficial, codexRelay),
+      codexOfficial.id,
+    );
+
+    await user.click(screen.getByRole("button", { name: "切到中转站" }));
+
+    await waitFor(() => expect(onSwitch).toHaveBeenCalledWith(codexRelay));
+    expect(screen.queryByTestId("relay-setup-dialog")).not.toBeInTheDocument();
+  });
+
+  it("switches back to the official account", async () => {
+    const user = userEvent.setup();
+    const { onSwitch } = renderBar(
+      record(codexOfficial, codexRelay),
+      codexRelay.id,
+    );
+
+    expect(mode()).toHaveAttribute("data-mode", "relay");
+    expect(mode()).toHaveTextContent("当前：中转站");
+    expect(
+      screen.queryByRole("button", { name: "切到中转站" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "切到官方账号" }));
+
+    await waitFor(() => expect(onSwitch).toHaveBeenCalledWith(codexOfficial));
+  });
+
+  it("offers both directions when some other provider is in use", () => {
+    renderBar(record(codexOfficial, codexRelay, otherCodex), otherCodex.id);
+
+    expect(mode()).toHaveAttribute("data-mode", "other");
+    expect(mode()).toHaveTextContent("当前：default");
+    expect(screen.getByRole("button", { name: "切到中转站" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "切到官方账号" })).toBeEnabled();
+  });
+
+  it("re-creates a deleted official card when switching back", async () => {
+    providersApi.getAll.mockResolvedValue(record(codexRelay));
+    providersApi.getCurrent.mockResolvedValue(codexRelay.id);
+    const user = userEvent.setup();
+    const { onSwitch, invalidate } = renderBar(
+      record(codexRelay),
+      codexRelay.id,
+    );
+
+    await user.click(screen.getByRole("button", { name: "切到官方账号" }));
+
+    await waitFor(() =>
+      expect(providersApi.switch).toHaveBeenCalledWith(
+        "codex-official",
+        "codex",
+      ),
+    );
+    expect(providersApi.add.mock.calls[0][0]).toMatchObject({
+      id: "codex-official",
+      category: "official",
+    });
+    // 页面的切换动作要的是一张已有的卡，这条路不走它
+    expect(onSwitch).not.toHaveBeenCalled();
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: ["providers", "codex"],
+    });
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "已切到官方账号：Codex",
+        expect.anything(),
+      ),
+    );
+  });
+
+  it("opens the setup dialog to change the key", async () => {
+    const user = userEvent.setup();
+    renderBar(record(codexOfficial, codexRelay), codexRelay.id);
+
+    await user.click(screen.getByRole("button", { name: /更换 Key/ }));
+
+    expect(await screen.findByTestId("relay-setup-dialog")).toBeInTheDocument();
+  });
+
+  it("switches all three tools to official accounts from the menu", async () => {
+    const relayFor = (app: "claude" | "codex" | "gemini") =>
+      buildRelayProvider(app, "sk-relay");
+    const officialFor = (app: string): Provider => ({
+      id: `${app}-official`,
+      name: "Official",
+      category: "official",
+      settingsConfig: app === "codex" ? { auth: {}, config: "" } : { env: {} },
+    });
+    providersApi.getAll.mockImplementation(async (app: string) =>
+      record(officialFor(app), relayFor(app as "codex")),
+    );
+    // Gemini 已经在官方，另外两个在中转站
+    providersApi.getCurrent.mockImplementation(async (app: string) =>
+      app === "gemini" ? "gemini-official" : `luchikey-${app}`,
+    );
+    const user = userEvent.setup();
+    const { invalidate } = renderBar(
+      record(codexOfficial, codexRelay),
+      codexRelay.id,
+    );
+
+    await user.click(screen.getByRole("button", { name: /更多/ }));
+    await user.click(
+      await screen.findByRole("menuitem", {
+        name: "三个工具全部切到官方账号",
+      }),
+    );
+
+    await waitFor(() => expect(providersApi.switch).toHaveBeenCalledTimes(2));
+    expect(providersApi.switch).toHaveBeenCalledWith(
+      "claude-official",
+      "claude",
+    );
+    expect(providersApi.switch).toHaveBeenCalledWith("codex-official", "codex");
+    for (const app of ["claude", "codex", "gemini"]) {
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["providers", app] });
+    }
+    expect(providersApi.updateTrayMenu).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "已切到官方账号：Claude Code、Codex",
+        expect.anything(),
+      ),
+    );
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("opens setup when asked to switch everything but nothing is configured", async () => {
+    providersApi.getAll.mockImplementation(async (app: string) =>
+      record({
+        id: `${app}-official`,
+        name: "Official",
+        category: "official",
+        settingsConfig:
+          app === "codex" ? { auth: {}, config: "" } : { env: {} },
+      }),
+    );
+    providersApi.getCurrent.mockImplementation(
+      async (app: string) => `${app}-official`,
+    );
+    const user = userEvent.setup();
+    renderBar(record(codexOfficial), codexOfficial.id);
+
+    await user.click(screen.getByRole("button", { name: /更多/ }));
+    await user.click(
+      await screen.findByRole("menuitem", {
+        name: "三个工具全部切到中转站",
+      }),
+    );
+
+    expect(await screen.findByTestId("relay-setup-dialog")).toBeInTheDocument();
+    expect(providersApi.switch).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledWith("还没有配置中转站，先粘贴 API Key");
+  });
+
+  it("names the tool whose switch failed and still reports the others", async () => {
+    providersApi.getAll.mockImplementation(async (app: string) =>
+      record(
+        {
+          id: `${app}-official`,
+          name: "Official",
+          category: "official",
+          settingsConfig:
+            app === "codex" ? { auth: {}, config: "" } : { env: {} },
+        },
+        buildRelayProvider(app as "codex", "sk-relay"),
+      ),
+    );
+    providersApi.getCurrent.mockImplementation(
+      async (app: string) => `${app}-official`,
+    );
+    providersApi.switch.mockImplementation(async (_id: string, app: string) => {
+      if (app === "codex") throw new Error("profile overrides route");
+      return {};
+    });
+    const user = userEvent.setup();
+    renderBar(record(codexOfficial, codexRelay), codexOfficial.id);
+
+    await user.click(screen.getByRole("button", { name: /更多/ }));
+    await user.click(
+      await screen.findByRole("menuitem", {
+        name: "三个工具全部切到中转站",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Codex 切换失败：profile overrides route",
+        expect.anything(),
+      ),
+    );
+    expect(toast.success).toHaveBeenCalledWith(
+      "已切到 LuchiKey 中转站：Claude Code、Gemini CLI",
+      expect.anything(),
+    );
+  });
+  it("explains once that relay-era Codex sessions may not continue on the official account", async () => {
+    const user = userEvent.setup();
+    providersApi.getCurrent.mockResolvedValue(codexOfficial.id);
+    renderBar(record(codexOfficial, codexRelay), codexRelay.id);
+
+    await user.click(screen.getByRole("button", { name: "切到官方账号" }));
+    await waitFor(() =>
+      expect(toast.info).toHaveBeenCalledWith(
+        expect.stringContaining("encrypted content could not be verified"),
+        expect.objectContaining({ closeButton: true }),
+      ),
+    );
+    expect(toast.info).toHaveBeenCalledTimes(1);
+
+    // 第二次切到官方不再提示
+    await user.click(screen.getByRole("button", { name: "切到官方账号" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "切到官方账号" }),
+      ).toBeEnabled(),
+    );
+    expect(toast.info).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the Codex hint for later when the switch did not take effect", async () => {
+    const user = userEvent.setup();
+    // 页面的切换动作被拦下了：当前还是中转站
+    providersApi.getCurrent.mockResolvedValue(codexRelay.id);
+    const { onSwitch } = renderBar(
+      record(codexOfficial, codexRelay),
+      codexRelay.id,
+    );
+
+    await user.click(screen.getByRole("button", { name: "切到官方账号" }));
+    await waitFor(() => expect(onSwitch).toHaveBeenCalledWith(codexOfficial));
+    await waitFor(() =>
+      expect(providersApi.getCurrent).toHaveBeenCalledWith("codex"),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "切到官方账号" }),
+      ).toBeEnabled(),
+    );
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(localStorage.getItem("luchikey:codexOfficialHintShown")).toBeNull();
+
+    // 之后真的切过去了才提示
+    providersApi.getCurrent.mockResolvedValue(codexOfficial.id);
+    await user.click(screen.getByRole("button", { name: "切到官方账号" }));
+    await waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1));
+  });
+});

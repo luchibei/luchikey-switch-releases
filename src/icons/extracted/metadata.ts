@@ -879,6 +879,22 @@ export const iconMetadata: Record<string, IconMetadata> = {
     keywords: ["shengsuanyun", "shengsuanyun"],
     defaultColor: "currentColor",
   },
+  luchikey: {
+    name: "luchikey",
+    displayName: "LuchiKey",
+    category: "ai-provider",
+    shape: "tile",
+    keywords: [
+      "luchikey",
+      "luchi",
+      "relay",
+      "gateway",
+      "claude",
+      "codex",
+      "gemini",
+    ],
+    defaultColor: "currentColor",
+  },
   sub2api: {
     name: "sub2api",
     displayName: "Sub2API",

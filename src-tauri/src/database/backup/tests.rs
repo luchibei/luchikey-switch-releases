@@ -47,7 +47,7 @@ impl TestHomeGuard {
         // Prevent the Windows legacy-HOME fallback without mutating HOME:
         // an existing default DB keeps get_app_config_dir() anchored under
         // CC_SWITCH_TEST_HOME and makes import exercise its safety backup.
-        let config_dir = temp_dir.path().join(".cc-switch");
+        let config_dir = temp_dir.path().join(".luchikey-switch");
         std::fs::create_dir_all(&config_dir).expect("create isolated config directory");
         std::fs::File::create(config_dir.join("cc-switch.db"))
             .expect("create isolated database sentinel");
@@ -325,8 +325,10 @@ fn import_rejects_header_only_sql_and_keeps_existing_database() -> Result<(), Ap
         .import_sql_string(&header_only)
         .expect_err("缺少原始 schema 的文件必须被拒绝");
     assert!(
-        error.to_string().contains("required CC Switch tables")
-            || error.to_string().contains("CC Switch 必需表"),
+        error
+            .to_string()
+            .contains("required LuchiKey Switch tables")
+            || error.to_string().contains("LuchiKey Switch 必需表"),
         "应由原始 schema 校验拒绝，实际错误: {error}"
     );
 
@@ -471,7 +473,7 @@ fn import_rejects_truncated_open_transaction_and_keeps_live_database() -> Result
     let exported = source.export_sql_string()?;
     let truncated = exported
         .strip_suffix("COMMIT;\nPRAGMA foreign_keys=ON;\n")
-        .expect("CC Switch export should end with a committed transaction");
+        .expect("LuchiKey Switch export should end with a committed transaction");
 
     let target = Database::memory()?;
     {

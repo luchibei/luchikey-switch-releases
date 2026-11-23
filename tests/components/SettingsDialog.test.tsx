@@ -136,6 +136,12 @@ vi.mock("@/components/ui/dialog", () => ({
 vi.mock("@/components/settings/AboutSection", () => ({
   AboutSection: ({ isPortable }: any) => <div>about:{String(isPortable)}</div>,
 }));
+// LuchiKey 版：没开应用内更新时，关于页换成本版本自己的
+vi.mock("@/components/luchikey/EditionAboutSection", () => ({
+  EditionAboutSection: ({ isPortable }: any) => (
+    <div>about:{String(isPortable)}</div>
+  ),
+}));
 vi.mock("@/components/settings/WebdavSyncSection", () => ({
   WebdavSyncSection: () => <div>webdav-sync-section</div>,
 }));

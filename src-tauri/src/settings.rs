@@ -91,6 +91,29 @@ impl Default for VisibleApps {
 }
 
 impl VisibleApps {
+    /// LuchiKey 版新装时主页面显示的应用：中转站支持的三个命令行工具。其余应用照样可用，
+    /// 在「应用」页里手动打开。
+    pub fn edition_default() -> Self {
+        Self {
+            claude: true,
+            claude_desktop: false,
+            codex: true,
+            gemini: true,
+            grokbuild: false,
+            opencode: false,
+            openclaw: false,
+            hermes: false,
+            pi: false,
+            omp: false,
+            mcode: false,
+            kimi: false,
+            dsh: false,
+            agy: false,
+            copilot: false,
+            workbuddy: false,
+        }
+    }
+
     /// Check if the specified app is visible
     pub fn is_visible(&self, app: &AppType) -> bool {
         match app {
@@ -133,7 +156,8 @@ pub struct WebDavSyncStatus {
 }
 
 fn default_remote_root() -> String {
-    "cc-switch-sync".to_string()
+    // LuchiKey 版：用自己的远端目录，和同一个网盘账号里的上游 CC Switch 互不覆盖
+    crate::edition::DEFAULT_SYNC_REMOTE_ROOT.to_string()
 }
 fn default_profile() -> String {
     "default".to_string()
@@ -344,6 +368,10 @@ pub struct LocalMigrations {
     /// 之后用户再关掉就以用户为准。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_quota_protection_default_on_v1: Option<bool>,
+    /// LuchiKey 版的默认值已经在这台机器上套用过（见 [`AppSettings::apply_edition_defaults`]）。
+    /// 有了这个标记就不再套用，之后以用户自己的修改为准。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub luchikey_edition_defaults_v1: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -835,7 +863,7 @@ impl AppSettings {
         // settings.json 保留用于旧版本迁移和无数据库场景
         Some(
             crate::config::get_home_dir()
-                .join(".cc-switch")
+                .join(".luchikey-switch")
                 .join("settings.json"),
         )
     }
@@ -911,6 +939,11 @@ impl AppSettings {
         let mut settings = loaded.settings;
         settings.normalize_paths();
         settings.apply_load_migrations();
+        // LuchiKey 版的默认值只在读完整了的时候套用：文件没读进来（被别的程序占着、内容坏了）
+        // 时看不到已经套用过的标记，再套一次会把用户关掉的开关又打开。
+        if !loaded.lossy && edition_defaults_apply_on_load() {
+            settings.apply_edition_defaults();
+        }
         settings
     }
 
@@ -923,6 +956,39 @@ impl AppSettings {
             self.codex_quota_protection.enabled = true;
         }
     }
+
+    /// LuchiKey 版的默认值：这台机器上第一次读设置时套用一次，之后以用户的修改为准。
+    ///
+    /// - 「统一 Codex 会话历史」默认开启，并迁入已有的官方会话。这个应用就是用来在中转站和
+    ///   官方账号之间来回切的；Codex 桌面版 26.1103（CLI 0.167）起，两边不同组的会话切换后
+    ///   只能查看、不能继续。迁移前自动备份，在设置里关掉开关时可以按备份还原。
+    /// - 主页面默认只显示中转站支持的三个命令行工具（用户已经选过显示哪些应用时不动）。
+    ///
+    /// 不改 `Default`：上游的测试按上游默认值写，两种取值各有专门的测试覆盖。
+    pub(crate) fn apply_edition_defaults(&mut self) {
+        let migrations = self.local_migrations.get_or_insert_with(Default::default);
+        if migrations.luchikey_edition_defaults_v1.is_some() {
+            return;
+        }
+        migrations.luchikey_edition_defaults_v1 = Some(true);
+        self.unify_codex_session_history = true;
+        self.unify_codex_migrate_existing = Some(true);
+        if self.visible_apps.is_none() {
+            self.visible_apps = Some(VisibleApps::edition_default());
+        }
+    }
+}
+
+/// 读设置时要不要自动套用 LuchiKey 版的默认值。
+///
+/// 正常运行时总是套用。测试里不套用：单元测试看 `cfg!(test)`，集成测试都设了
+/// `CC_SWITCH_TEST_HOME`。想在隔离的测试主目录里看真实的首次启动行为（比如手工冒烟测试）
+/// 时，设环境变量 `LUCHIKEY_EDITION_DEFAULTS=1`。
+fn edition_defaults_apply_on_load() -> bool {
+    if std::env::var_os("LUCHIKEY_EDITION_DEFAULTS").is_some_and(|value| value == "1") {
+        return true;
+    }
+    !cfg!(test) && !crate::config::has_test_home_override()
 }
 
 /// 读取 settings.json 没能完整读进来、原文件也还没备份成功时置位。置位期间每次保存前

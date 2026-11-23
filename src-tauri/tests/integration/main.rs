@@ -15,6 +15,7 @@ mod golden;
 mod hermes_roundtrip;
 mod import_export_sync;
 mod kimi_commands;
+mod luchikey_switching;
 mod mcode_commands;
 mod mcp_commands;
 mod profile_roundtrip;

@@ -26,6 +26,7 @@ import {
   universalProviderPresets,
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
+import { filterEditionPresetEntries } from "@/config/edition";
 import { cn } from "@/lib/utils";
 import { usePresetStep } from "./presetStep";
 import { SegmentedControl } from "@/components/ui/segmented-control";
@@ -149,12 +150,18 @@ interface ProviderPresetSelectorProps {
  */
 export function ProviderPresetSelector({
   selectedPresetId,
-  presetEntries,
+  presetEntries: allPresetEntries,
   onPresetChange,
   onUniversalPresetSelect,
   onManageUniversalProviders,
   barAction,
 }: Readonly<ProviderPresetSelectorProps>) {
+  // LuchiKey 版：所有应用的添加页都经过这里，只列官方登录和中转站自己的预设。
+  // 各项的 id（带原数组下标）不变，调用方照旧按 id 回查。
+  const presetEntries = useMemo(
+    () => filterEditionPresetEntries(allPresetEntries),
+    [allPresetEntries],
+  );
   const step = usePresetStep();
   const registerSelector = step?.registerSelector;
   useEffect(() => registerSelector?.(), [registerSelector]);

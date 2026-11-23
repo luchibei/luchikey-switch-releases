@@ -131,6 +131,8 @@ import {
 import { invalidatePiProviderCaches, usePiCurrentState } from "@/lib/query/pi";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
+import { EDITION, isRelayApp } from "@/config/edition";
+import { RelayQuickBar } from "@/components/luchikey/RelayQuickBar";
 import { EditProviderHost } from "@/components/providers/EditProviderHost";
 import { preloadOnIdle } from "@/lib/preloadOnIdle";
 import { useCreateEditProviderStore } from "@/components/providers/editProviderStore";
@@ -1796,6 +1798,15 @@ function App() {
         {isOpenClawView && openclawHealthWarnings.length > 0 && (
           <OpenClawHealthBanner warnings={openclawHealthWarnings} />
         )}
+        {/* LuchiKey 版：中转站 / 官方账号的一键切换条 */}
+        {currentView === "providers" && isRelayApp(activeApp) && (
+          <RelayQuickBar
+            appId={activeApp}
+            providers={providers}
+            currentProviderId={currentProviderId}
+            onSwitch={switchProvider}
+          />
+        )}
         {body}
       </>
     );
@@ -2074,8 +2085,9 @@ function App() {
 
       <DeepLinkImportDialog />
       <FirstRunNoticeDialog />
-      <NewLayoutDialog />
-      <WhatsNewNotice />
+      {/* LuchiKey 版：这两个弹窗讲的是上游的界面改版和各版本更新摘要，不显示 */}
+      {EDITION.showUpstreamNotices && <NewLayoutDialog />}
+      {EDITION.showUpstreamNotices && <WhatsNewNotice />}
     </WindowControlsContext.Provider>
   );
 }

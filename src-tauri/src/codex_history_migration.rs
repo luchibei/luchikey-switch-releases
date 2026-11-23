@@ -29,6 +29,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use toml_edit::DocumentMut;
 
+mod relay;
+mod running;
+pub(crate) use relay::RELAY_MIGRATION_NAME;
+pub use relay::{
+    maybe_migrate_codex_relay_history_to_custom_bucket, schedule_codex_history_migration,
+};
+
 pub(crate) const MIGRATION_NAME: &str = "codex-history-provider-migration-v1";
 pub(crate) const OFFICIAL_UNIFY_MIGRATION_NAME: &str = "codex-official-history-unify-v1";
 /// 还原操作自身的备份目录（与迁移备份分开，保持迁移账本目录纯净）。
@@ -1640,7 +1647,7 @@ base_url = "https://aihubmix.example/v1"
             ),
             Provider::with_id(
                 "legacy-ccswitch".to_string(),
-                "Legacy CC Switch".to_string(),
+                "Legacy LuchiKey Switch".to_string(),
                 serde_json::json!({
                     "auth": {},
                     "config": r#"model_provider = "ccswitch"
@@ -2716,7 +2723,7 @@ model = "gpt-5.4"
         let db = Database::memory().expect("memory db");
         let provider = Provider::with_id(
             "legacy-ccswitch".to_string(),
-            "Legacy CC Switch".to_string(),
+            "Legacy LuchiKey Switch".to_string(),
             serde_json::json!({
                 "auth": {},
                 "config": r#"model_provider = "ccswitch"

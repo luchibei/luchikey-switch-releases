@@ -42,6 +42,8 @@ concurrency:
 
 jobs:
   sync-to-r2:
+    # LuchiKey 版：上游的发布 / 同步流程，只在上游仓库里跑（本版本的打包见 luchikey/README.md）
+    if: github.repository == 'farion1231/cc-switch'
     name: Sync release to R2
     runs-on: ubuntu-22.04
     env:

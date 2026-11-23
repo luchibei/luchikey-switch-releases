@@ -681,7 +681,7 @@ fn model_catalog_pointer_ownership() {
     switch(&state, "plain").expect("switch to plain");
     assert!(
         live_config().get("model_catalog_json").is_none(),
-        "CC Switch removes its own pointer when the target has no catalog"
+        "LuchiKey Switch removes its own pointer when the target has no catalog"
     );
 
     switch(&state, "user-pointer").expect("switch to user pointer");
