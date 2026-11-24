@@ -45,35 +45,60 @@ pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<
         reveal(&window);
         return Ok(());
     }
-    let window = build(app, target, title)?;
+    let window = build(app, target, title, true)?;
     reveal(&window);
     Ok(())
 }
 
-/// 清除控制台窗口的登录状态和缓存（退出登录、换账号用），然后显示登录页。只清这个窗口自己
-/// 的数据目录，主界面不受影响。
+/// 清除控制台窗口的登录状态和缓存（应用里退出登录、换账号时用）。只清这个窗口自己的数据
+/// 目录，主界面不受影响。不把窗口弹出来：
+///
+/// - 窗口开着：清掉数据，页面回到登录页（用户正看着的话会看到它退出了）；
+/// - 窗口没开：直接删数据目录。WebView2 进程还没退干净、文件删不掉时，建一个不显示的窗口
+///   来清（下次打开控制台用的就是它）。
 pub fn clear_data(app: &AppHandle, title: Option<&str>) -> Result<(), String> {
     let login = policy::console_url(Some("/login"))?;
-    let window = match app.get_webview_window(CONSOLE_LABEL) {
-        Some(window) => window,
-        None => build(app, login.clone(), title)?,
-    };
+    if let Some(window) = app.get_webview_window(CONSOLE_LABEL) {
+        return clear_window(&window, login);
+    }
+    let data_dir = data_dir(app)?;
+    match std::fs::remove_dir_all(&data_dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => {
+            log::warn!(
+                "relay console: data directory is busy ({e}); clearing through a hidden window"
+            );
+            let window = build(app, login.clone(), title, false)?;
+            clear_window(&window, login)
+        }
+    }
+}
+
+fn clear_window(window: &WebviewWindow, login: Url) -> Result<(), String> {
     window
         .clear_all_browsing_data()
         .map_err(|e| format!("清除控制台登录数据失败: {e}"))?;
     window
         .navigate(login)
-        .map_err(|e| format!("打开控制台登录页失败: {e}"))?;
-    reveal(&window);
-    Ok(())
+        .map_err(|e| format!("打开控制台登录页失败: {e}"))
 }
 
-fn build(app: &AppHandle, url: Url, title: Option<&str>) -> Result<WebviewWindow, String> {
-    let data_dir = app
+fn data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app
         .path()
         .app_local_data_dir()
         .map_err(|e| format!("找不到应用数据目录: {e}"))?
-        .join(DATA_DIR_NAME);
+        .join(DATA_DIR_NAME))
+}
+
+fn build(
+    app: &AppHandle,
+    url: Url,
+    title: Option<&str>,
+    visible: bool,
+) -> Result<WebviewWindow, String> {
+    let data_dir = data_dir(app)?;
     let title = title
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -85,6 +110,7 @@ fn build(app: &AppHandle, url: Url, title: Option<&str>) -> Result<WebviewWindow
         .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
         .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
         .center()
+        .visible(visible)
         .data_directory(data_dir)
         .on_navigation(move |url| handle_navigation(&navigation_app, url))
         .on_new_window(move |url, _features| {

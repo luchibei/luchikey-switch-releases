@@ -9,7 +9,7 @@ export const relayConsoleApi = {
   open: (path?: string, title?: string): Promise<void> =>
     invoke("open_relay_console", { path: path ?? null, title: title ?? null }),
 
-  /** 清除控制台窗口的登录状态和缓存，然后显示登录页。 */
+  /** 清除控制台窗口的登录状态和缓存（不把窗口弹出来；开着的话页面回到登录页）。 */
   clearData: (title?: string): Promise<void> =>
     invoke("clear_relay_console_data", { title: title ?? null }),
 };
