@@ -76,16 +76,10 @@ pub fn classify(url: &Url) -> NavigationAction {
     }
 }
 
-/// 控制台里不用登录、本来就是「另开一页对照着看」的页面：API 文档、服务条款和隐私政策、
-/// 教程、模型广场、按 Key 查用量（网关前端 `router/index.ts` 里 `requiresAuth: false` 的
-/// 这几条）。
-const READING_PAGES: &[&str] = &[
-    "/api-docs",
-    "/legal",
-    "/tutorial",
-    "/model-plaza",
-    "/key-usage",
-];
+/// 控制台里只读、和登录无关、本来就是「另开一页对照着看」的页面：API 文档、服务条款和隐私
+/// 政策。教程、模型广场虽然不登录也能看，但它们同时是登录后的站内页面（登录后带分组价格、
+/// 自己的 Key），所以不算：交给没登录的浏览器看到的是匿名版，站点要求登录时是登录页。
+const READING_PAGES: &[&str] = &["/api-docs", "/legal"];
 
 /// 是不是上面那些页面（它本身或它下面的路径）。
 fn is_reading_page(url: &Url) -> bool {
@@ -198,9 +192,6 @@ mod tests {
             "https://sub2api.luchikey.com/api-docs/chat?lang=zh#top",
             "https://sub2api.luchikey.com/legal/terms",
             "https://sub2api.luchikey.com/legal/privacy",
-            "https://sub2api.luchikey.com/tutorial",
-            "https://sub2api.luchikey.com/model-plaza",
-            "https://sub2api.luchikey.com/key-usage",
         ] {
             assert_eq!(decide(value), NavigationAction::External, "{value}");
         }
@@ -209,6 +200,10 @@ mod tests {
             "https://sub2api.luchikey.com/payment/stripe?order_id=7&resume_token=x",
             "https://sub2api.luchikey.com/payment/result?out_trade_no=1",
             "https://sub2api.luchikey.com/keys",
+            // 不登录也能看、但登录后内容不一样的页面：留在登录着的这个窗口里
+            "https://sub2api.luchikey.com/model-plaza?embedded=1",
+            "https://sub2api.luchikey.com/tutorial/claude-code",
+            "https://sub2api.luchikey.com/key-usage",
             "https://sub2api.luchikey.com/monitor",
             "https://sub2api.luchikey.com/admin/upstream-channels",
             "https://sub2api.luchikey.com/",
