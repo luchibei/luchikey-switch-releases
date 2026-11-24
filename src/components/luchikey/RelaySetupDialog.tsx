@@ -26,6 +26,7 @@ import {
   type RelayKeyCheck,
 } from "@/lib/luchikey/relay";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
+import { useAccountKeyBaseUrl } from "./useRelayActions";
 
 /** 输入停下来这么久之后再去识别 Key，免得边粘贴边发请求 */
 const CHECK_DEBOUNCE_MS = 500;
@@ -59,6 +60,7 @@ export function RelaySetupDialog({
   const { t, i18n } = useTranslation();
   const openConsole = useOpenRelayConsole();
   const queryClient = useQueryClient();
+  const accountKeyBaseUrl = useAccountKeyBaseUrl();
   const keyInputId = useId();
   const activateId = useId();
 
@@ -153,6 +155,8 @@ export function RelaySetupDialog({
         activate,
         models: verified.status === "ok" ? verified.models : undefined,
         catalog: verified.status === "ok" ? verified.catalog : undefined,
+        // 是当前账号里的 Key 时按它的分组定请求地址（把以前写进去的 /antigravity 改回来）
+        baseUrl: await accountKeyBaseUrl(trimmedKey),
       });
 
       await Promise.all(

@@ -9,6 +9,8 @@
  * 繁体和英文；其余语言缺这些键时按 i18next 的 fallback 显示英文。
  */
 
+import { CLIENT_MESSAGES } from "./luchikeyClient";
+
 const BRAND_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   // 数据目录。标识符不能动：`.cc-switch-official` 这类带后缀的，和
   // `model_providers.cc-switch` 这类前面紧跟字母数字的（TOML 键路径，Codex 的 provider id）
@@ -81,6 +83,8 @@ const zh: Messages = {
     },
   },
   luchikey: {
+    // LuchiKey 客户端界面（侧栏、登录、首页、API Key、钱包）
+    ...CLIENT_MESSAGES.zh,
     bar: {
       title: "LuchiKey 中转站",
       statusRelay: "当前：中转站",
@@ -215,6 +219,8 @@ const zhTW: Messages = {
     },
   },
   luchikey: {
+    // LuchiKey 客户端界面（侧栏、登录、首页、API Key、钱包）
+    ...CLIENT_MESSAGES["zh-TW"],
     bar: {
       title: "LuchiKey 中轉站",
       statusRelay: "目前：中轉站",
@@ -349,6 +355,8 @@ const en: Messages = {
     },
   },
   luchikey: {
+    // LuchiKey 客户端界面（侧栏、登录、首页、API Key、钱包）
+    ...CLIENT_MESSAGES.en,
     bar: {
       title: "LuchiKey relay",
       statusRelay: "In use: relay",

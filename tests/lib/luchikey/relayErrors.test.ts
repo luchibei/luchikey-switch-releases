@@ -1,0 +1,82 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import i18n from "i18next";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+import {
+  formatWait,
+  isSignedOutError,
+  isTransientError,
+  relayErrorMessage,
+} from "@/lib/luchikey/relayErrors";
+
+const t = i18n.t.bind(i18n);
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+describe("relayErrorMessage", () => {
+  it("maps each kind to a localized message", () => {
+    expect(
+      relayErrorMessage(t, { kind: "invalidCredentials", message: "x" }),
+    ).toBe("邮箱或密码不对");
+    expect(relayErrorMessage(t, { kind: "captchaInvalid", message: "x" })).toBe(
+      "验证码不对或已过期，已换一张新的",
+    );
+  });
+
+  it("prefers a specific message for known gateway reasons", () => {
+    expect(
+      relayErrorMessage(t, {
+        kind: "conflict",
+        reason: "REDEEM_CODE_USED",
+        message: "redeem code already used",
+      }),
+    ).toBe("这个兑换码已经用过了");
+  });
+
+  it("names a disabled account even when it arrives as an expired session", () => {
+    expect(
+      relayErrorMessage(t, {
+        kind: "sessionExpired",
+        reason: "USER_NOT_ACTIVE",
+        status: 403,
+        message: "user is not active",
+      }),
+    ).toBe("账号已停用，请联系客服");
+  });
+
+  it("says how long to wait when rate limited", () => {
+    expect(
+      relayErrorMessage(t, {
+        kind: "rateLimited",
+        retryAfter: 120,
+        message: "x",
+      }),
+    ).toBe("操作太频繁，请 2 分钟 后再试");
+    expect(relayErrorMessage(t, { kind: "rateLimited", message: "x" })).toBe(
+      "操作太频繁，请稍后再试",
+    );
+    expect(formatWait(t, 30)).toBe("30 秒");
+  });
+
+  it("shows local details and unknown errors", () => {
+    expect(
+      relayErrorMessage(t, { kind: "local", message: "disk full" }),
+    ).toContain("disk full");
+    expect(relayErrorMessage(t, new Error("boom"))).toContain("boom");
+  });
+});
+
+describe("error classes", () => {
+  it("tells sign-out and transient errors apart", () => {
+    expect(isSignedOutError({ kind: "sessionExpired", message: "" })).toBe(
+      true,
+    );
+    expect(isSignedOutError({ kind: "notSignedIn", message: "" })).toBe(true);
+    expect(isSignedOutError({ kind: "network", message: "" })).toBe(false);
+    expect(isTransientError({ kind: "network", message: "" })).toBe(true);
+    expect(isTransientError({ kind: "server", message: "" })).toBe(true);
+    expect(isTransientError({ kind: "conflict", message: "" })).toBe(false);
+    expect(isTransientError("text")).toBe(false);
+  });
+});

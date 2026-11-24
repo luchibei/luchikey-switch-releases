@@ -69,6 +69,9 @@ export const RELAY_CONSOLE_PAGES = {
   price: "/price",
   profile: "/profile",
   tutorial: "/tutorial",
+  // 登录页上的「注册」「忘记密码」
+  register: "/register",
+  forgotPassword: "/forgot-password",
 } as const;
 export type RelayConsolePage = keyof typeof RELAY_CONSOLE_PAGES;
 
@@ -178,17 +181,21 @@ export interface RelayModelChoice {
   gemini?: string;
 }
 
-/** 新建中转站卡片时的 settingsConfig（三个工具各自的形状，和上游深链接导入建的行一致）。 */
+/**
+ * 新建中转站卡片时的 settingsConfig（三个工具各自的形状，和上游深链接导入建的行一致）。
+ * `baseUrl`：Claude Code、Gemini CLI 的请求地址（Antigravity 分组的 Key 要走 `/antigravity`）。
+ */
 export function buildRelaySettingsConfig(
   appId: RelayAppId,
   apiKey: string,
   models: RelayModelChoice = {},
+  baseUrl: string = EDITION.relayBaseUrl,
 ): Record<string, unknown> {
   switch (appId) {
     case "claude":
       return {
         env: {
-          ANTHROPIC_BASE_URL: EDITION.relayBaseUrl,
+          ANTHROPIC_BASE_URL: baseUrl,
           ANTHROPIC_AUTH_TOKEN: apiKey,
         },
       };
@@ -200,7 +207,7 @@ export function buildRelaySettingsConfig(
     case "gemini":
       return {
         env: {
-          GOOGLE_GEMINI_BASE_URL: EDITION.relayBaseUrl,
+          GOOGLE_GEMINI_BASE_URL: baseUrl,
           GEMINI_API_KEY: apiKey,
           GEMINI_MODEL: models.gemini ?? RELAY_DEFAULT_MODELS.gemini,
         },
@@ -214,11 +221,12 @@ export function buildRelayProvider(
   apiKey: string,
   models: RelayModelChoice = {},
   now: number = Date.now(),
+  baseUrl?: string,
 ): Provider {
   return {
     id: RELAY_PROVIDER_IDS[appId],
     name: EDITION.relayName,
-    settingsConfig: buildRelaySettingsConfig(appId, apiKey, models),
+    settingsConfig: buildRelaySettingsConfig(appId, apiKey, models, baseUrl),
     websiteUrl: EDITION.consoleUrl,
     category: "third_party",
     createdAt: now,
@@ -272,6 +280,13 @@ export function isPresetVisibleInEdition(preset: PresetLike): boolean {
  * 逻辑。过滤规则本身由 `tests/config/edition.test.ts` 覆盖。
  */
 const FILTER_PRESETS_BY_DEFAULT = import.meta.env?.MODE !== "test";
+
+/**
+ * LuchiKey 客户端的外壳（侧栏目录、登录页、默认进首页）。和上面同理，测试环境关掉：
+ * 上游的整机集成测试（`tests/integration/App.test.tsx`）按上游的侧栏和默认页写的，继续
+ * 跑它们才能看住继承来的界面逻辑；外壳本身由 `tests/components/luchikey/` 覆盖。
+ */
+export const LUCHIKEY_SHELL_ENABLED = import.meta.env?.MODE !== "test";
 
 /** 按 [`isPresetVisibleInEdition`] 过滤预设列表（保持原有顺序和各项的 id）。 */
 export function filterEditionPresetEntries<T extends { preset: unknown }>(

@@ -1,0 +1,104 @@
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { isRelayError, relayAccountApi } from "@/lib/api/relayAccount";
+import { isTransientError } from "@/lib/luchikey/relayErrors";
+
+/**
+ * LuchiKey 账号数据的查询（react-query）。都以 `luchikey-relay` 开头：退出登录时整组清掉，
+ * 登录失效时由 `RelayAccountProvider` 统一处理。
+ */
+export const relayQueryKeys = {
+  all: ["luchikey-relay"] as const,
+  status: ["luchikey-relay", "status"] as const,
+  agreement: ["luchikey-relay", "agreement"] as const,
+  dashboard: ["luchikey-relay", "dashboard"] as const,
+  keys: ["luchikey-relay", "keys"] as const,
+  groups: ["luchikey-relay", "groups"] as const,
+  usage: (ids: readonly number[]) =>
+    [
+      "luchikey-relay",
+      "usage",
+      [...ids].sort((a, b) => a - b).join(","),
+    ] as const,
+};
+
+/** 断网、5xx 这类暂时的错误重试一次；限流不重试（越试越久） */
+export function retryTransient(failureCount: number, error: unknown): boolean {
+  if (isRelayError(error) && error.kind === "rateLimited") return false;
+  return failureCount < 1 && isTransientError(error);
+}
+
+/** 余额等首页数据多久算新鲜 */
+const DASHBOARD_STALE_MS = 30_000;
+const KEYS_STALE_MS = 30_000;
+const GROUPS_STALE_MS = 10 * 60_000;
+
+export function useRelayStatus() {
+  return useQuery({
+    queryKey: relayQueryKeys.status,
+    queryFn: () => relayAccountApi.status(),
+    staleTime: Infinity,
+    retry: false,
+  });
+}
+
+export function useRelaySignedIn(): boolean {
+  return useRelayStatus().data?.signedIn === true;
+}
+
+export function useRelayDashboard() {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.dashboard,
+    queryFn: () => relayAccountApi.dashboard(),
+    enabled: signedIn,
+    staleTime: DASHBOARD_STALE_MS,
+    refetchOnWindowFocus: true,
+    retry: retryTransient,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useRelayKeys() {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.keys,
+    queryFn: () => relayAccountApi.keys(),
+    enabled: signedIn,
+    staleTime: KEYS_STALE_MS,
+    retry: retryTransient,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useRelayGroups() {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.groups,
+    queryFn: () => relayAccountApi.groups(),
+    enabled: signedIn,
+    staleTime: GROUPS_STALE_MS,
+    retry: retryTransient,
+  });
+}
+
+export function useRelayKeysUsage(ids: readonly number[]) {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.usage(ids),
+    queryFn: () => relayAccountApi.keysUsage([...ids]),
+    enabled: signedIn && ids.length > 0,
+    staleTime: DASHBOARD_STALE_MS,
+    retry: retryTransient,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useLoginAgreement(enabled: boolean) {
+  return useQuery({
+    queryKey: relayQueryKeys.agreement,
+    queryFn: () => relayAccountApi.loginAgreement(),
+    enabled,
+    staleTime: 10 * 60_000,
+    retry: retryTransient,
+  });
+}

@@ -133,6 +133,10 @@ import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
 import { EDITION, isRelayApp } from "@/config/edition";
 import { RelayQuickBar } from "@/components/luchikey/RelayQuickBar";
+// LuchiKey 版：登录页、侧栏目录
+import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
+import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
+import { LuchiKeyDirectory } from "@/components/luchikey/shell/LuchiKeyDirectory";
 import { EditProviderHost } from "@/components/providers/EditProviderHost";
 import { preloadOnIdle } from "@/lib/preloadOnIdle";
 import { useCreateEditProviderStore } from "@/components/providers/editProviderStore";
@@ -170,10 +174,20 @@ const UsagePage = lazy(() =>
     default: m.UsagePage,
   })),
 );
-// LuchiKey 版：LuchiKey 账号页
-const RelayAccountPage = lazy(() =>
-  import("@/components/luchikey/RelayAccountPage").then((m) => ({
-    default: m.RelayAccountPage,
+// LuchiKey 版：客户端的首页、API Key、钱包
+const HomePage = lazy(() =>
+  import("@/components/luchikey/home/HomePage").then((m) => ({
+    default: m.HomePage,
+  })),
+);
+const KeysPage = lazy(() =>
+  import("@/components/luchikey/keys/KeysPage").then((m) => ({
+    default: m.KeysPage,
+  })),
+);
+const WalletPage = lazy(() =>
+  import("@/components/luchikey/wallet/WalletPage").then((m) => ({
+    default: m.WalletPage,
   })),
 );
 const SessionManagerPage = lazy(() =>
@@ -1910,9 +1924,20 @@ function App() {
         );
       case "apps":
         return <AppsPage />;
-      // LuchiKey 版
+      // LuchiKey 版：客户端页面（旧的账号页并进首页）
       case "luchikeyAccount":
-        return <RelayAccountPage />;
+      case "lkHome":
+        return (
+          <HomePage
+            visibleApps={visibleApps}
+            onNavigate={openPageFromNav}
+            onOpenApp={selectApp}
+          />
+        );
+      case "lkKeys":
+        return <KeysPage />;
+      case "lkWallet":
+        return <WalletPage />;
       default:
         return null;
     }
@@ -1939,6 +1964,24 @@ function App() {
     >
       <div className="flex h-screen overflow-hidden bg-app text-fg-1 selection:bg-action/25">
         <Sidebar
+          // LuchiKey 版：侧栏换成 LuchiKey 的目录（设置目录、收起照旧）
+          mainDirectory={
+            LUCHIKEY_SHELL_ENABLED
+              ? (collapsed) => (
+                  <LuchiKeyDirectory
+                    collapsed={collapsed}
+                    view={currentView}
+                    activeApp={activeApp}
+                    visibleApps={visibleApps}
+                    onSelectApp={selectApp}
+                    onSelectPage={openPageFromNav}
+                    appsUpdateAvailable={
+                      checkToolUpdatesOnStartup && toolUpdatesAvailable
+                    }
+                  />
+                )
+              : undefined
+          }
           activeApp={activeApp}
           view={currentView}
           visibleApps={visibleApps}
@@ -2092,6 +2135,8 @@ function App() {
         onCancel={() => setLaunchDashboardOpen(false)}
       />
 
+      {/* LuchiKey 版：没登录时整窗盖上登录页（层级低于导入确认框） */}
+      {LUCHIKEY_SHELL_ENABLED && <LoginOverlay />}
       <DeepLinkImportDialog />
       <FirstRunNoticeDialog />
       {/* LuchiKey 版：这两个弹窗讲的是上游的界面改版和各版本更新摘要，不显示 */}

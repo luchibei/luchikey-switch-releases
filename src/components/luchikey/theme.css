@@ -1,0 +1,239 @@
+/*
+ * LuchiKey 客户端的主题覆盖层（风格 A：拼贴卡片，老板 11-23 选定，规范见 luchikey/REDESIGN.md 第五节）。
+ *
+ * 在 index.css 之后引入，只覆盖变量、只新增 lk- 开头的类：上游页面（技能、MCP、设置……）
+ * 跟着变量统一成同一套颜色；不改上游的 index.css 和 tailwind 配置，合并上游时不冲突。
+ */
+
+:root {
+  /* 主色：蓝 #2563EB（上游是橙色） */
+  --primary: 221.2 83.2% 53.3%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 221.2 83.2% 53.3%;
+
+  --bg-app: #eef1f6;
+  --bg-sidebar: #f8f9fc;
+  --bg-subtle: #eef1f6;
+  --bg-selected: #e6eeff;
+  --bg-card: #ffffff;
+  --text-1: #0b1220;
+  --text-2: #344054;
+  --text-3: #667085;
+
+  --action-bg: #2563eb;
+  --action-fg: #ffffff;
+  --action-hover: #1d4ed8;
+  --action-text: #1d4ed8;
+  --action-soft: #e6eeff;
+
+  /* 「直连」模式色跟主色走（上游是另一种蓝）；路由的青绿、聚合的紫不动，三种仍然分得开 */
+  --direct-fill: #2563eb;
+  --direct-text: #1d4ed8;
+  --direct-soft: #e6eeff;
+  --direct-solid: #1d4ed8;
+  --direct-on: #ffffff;
+
+  /* 本版本自己的变量 */
+  --lk-card: #ffffff;
+  --lk-tile: #f6f8fb;
+  --lk-input: #f2f4f8;
+  --lk-track: #e9edf4;
+  --lk-border: #e4e8ef;
+  --lk-cyan: #0891b2;
+  --lk-notice-bg: #e6f8fb;
+  --lk-notice-fg: #155e75;
+  --lk-ok-bg: #e8f7ee;
+  --lk-ok-fg: #166534;
+  --lk-warn-bg: #fef3c7;
+  --lk-warn-fg: #92400e;
+  --lk-off-bg: #eef1f6;
+  --lk-off-fg: #475467;
+  --lk-card-shadow:
+    0 1px 2px rgba(16, 24, 40, 0.04), 0 6px 20px rgba(16, 24, 40, 0.04);
+  --lk-button-shadow: 0 8px 20px rgba(37, 99, 235, 0.25);
+  --lk-hero-from: #1d4ed8;
+  --lk-hero-to: #0891b2;
+}
+
+.dark {
+  --primary: 217.2 91.2% 59.8%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 217.2 91.2% 59.8%;
+
+  --bg-app: #0e1525;
+  --bg-sidebar: #0b1220;
+  --bg-subtle: #1a2438;
+  --bg-selected: #1e2a4a;
+  --bg-card: #141c2e;
+  --text-1: #e2e8f0;
+  --text-2: #cbd5e1;
+  --text-3: #94a3b8;
+
+  --action-bg: #3b82f6;
+  --action-fg: #ffffff;
+  --action-hover: #60a5fa;
+  --action-text: #93b4ff;
+  --action-soft: rgba(59, 130, 246, 0.16);
+
+  --direct-fill: #3b82f6;
+  --direct-text: #93b4ff;
+  --direct-soft: rgba(59, 130, 246, 0.16);
+  --direct-solid: #2563eb;
+
+  --lk-card: #141c2e;
+  --lk-tile: #1a2438;
+  --lk-input: #1a2438;
+  --lk-track: #1a2438;
+  --lk-border: #1e293b;
+  --lk-cyan: #22d3ee;
+  --lk-notice-bg: rgba(34, 211, 238, 0.1);
+  --lk-notice-fg: #a5f3fc;
+  --lk-ok-bg: rgba(74, 222, 128, 0.12);
+  --lk-ok-fg: #86efac;
+  --lk-warn-bg: rgba(251, 191, 36, 0.12);
+  --lk-warn-fg: #fcd34d;
+  --lk-off-bg: rgba(148, 163, 184, 0.12);
+  --lk-off-fg: #cbd5e1;
+  --lk-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --lk-button-shadow: 0 8px 20px rgba(59, 130, 246, 0.25);
+  --lk-hero-from: #1e3a8a;
+  --lk-hero-to: #155e75;
+}
+
+/* 拼贴卡片：白底、20px 圆角、不加边框、很淡的投影 */
+.lk-card {
+  background: var(--lk-card);
+  border-radius: 20px;
+  box-shadow: var(--lk-card-shadow);
+}
+
+/* 卡片里的小块 */
+.lk-tile {
+  background: var(--lk-tile);
+  border-radius: 14px;
+}
+
+/* 余额大卡：蓝到青的渐变 */
+.lk-hero {
+  background: linear-gradient(
+    135deg,
+    var(--lk-hero-from) 0%,
+    var(--lk-hero-to) 100%
+  );
+  border-radius: 20px;
+  color: #ffffff;
+  box-shadow: var(--lk-button-shadow);
+}
+
+.lk-input {
+  background: var(--lk-input);
+  border-color: transparent;
+  border-radius: 12px;
+}
+
+.lk-primary-button {
+  box-shadow: var(--lk-button-shadow);
+}
+
+/* 金额、计数用等宽数字 */
+.lk-num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* 分段开关（中转站 / 官方）：灰色轨道 + 白色胶囊 */
+.lk-segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--lk-track);
+}
+
+.lk-segmented > button {
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--text-3);
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.lk-segmented > button[aria-pressed="true"] {
+  background: var(--lk-card);
+  color: var(--action-text);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.12);
+}
+
+.lk-segmented > button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+/* 状态药丸 */
+.lk-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: var(--fs-badge);
+  line-height: var(--lh-badge);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.lk-pill[data-tone="ok"] {
+  background: var(--lk-ok-bg);
+  color: var(--lk-ok-fg);
+}
+
+.lk-pill[data-tone="warn"] {
+  background: var(--lk-warn-bg);
+  color: var(--lk-warn-fg);
+}
+
+.lk-pill[data-tone="off"] {
+  background: var(--lk-off-bg);
+  color: var(--lk-off-fg);
+}
+
+.lk-pill[data-tone="info"] {
+  background: var(--action-soft);
+  color: var(--action-text);
+}
+
+.lk-pill[data-tone="cyan"] {
+  background: var(--lk-notice-bg);
+  color: var(--lk-notice-fg);
+}
+
+/* 提示条 */
+.lk-notice {
+  background: var(--lk-notice-bg);
+  color: var(--lk-notice-fg);
+  border-radius: 12px;
+}
+
+/* 限额进度条 */
+.lk-meter {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--lk-track);
+  overflow: hidden;
+}
+
+.lk-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--lk-cyan);
+}
+
+.lk-meter[data-tone="warn"] > span {
+  background: #d97706;
+}

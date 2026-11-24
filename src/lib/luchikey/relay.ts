@@ -186,14 +186,19 @@ function withCodexModel(config: string, model: string): string {
  * - 卡片的地址不是中转站的（用户把这张卡改到了别家）：改回中转站，免得把中转站的 Key 发给
  *   别的服务；
  * - `model`：要换成的模型（新 Key 的分组里没有卡片原来的模型时由调用方给出）。
+ * - `baseUrl`：Claude Code、Gemini CLI 的请求地址。知道 Key 的分组时由调用方给出（Antigravity
+ *   分组走 `/antigravity`，其余走根地址），不给时保留卡片原来的中转站地址。
  */
 export function withRelayKey(
   appId: RelayAppId,
   settingsConfig: Record<string, any>,
   apiKey: string,
-  options: { model?: string } = {},
+  options: { model?: string; baseUrl?: string } = {},
 ): Record<string, any> {
   const settings = settingsConfig ?? {};
+  const relayUrl = (current: unknown) =>
+    options.baseUrl ??
+    (isRelayUrl(current) ? (current as string) : EDITION.relayBaseUrl);
   switch (appId) {
     case "claude": {
       const env = { ...(settings.env ?? {}) };
@@ -206,9 +211,7 @@ export function withRelayKey(
         ...settings,
         env: {
           ...env,
-          ANTHROPIC_BASE_URL: isRelayUrl(env.ANTHROPIC_BASE_URL)
-            ? env.ANTHROPIC_BASE_URL
-            : EDITION.relayBaseUrl,
+          ANTHROPIC_BASE_URL: relayUrl(env.ANTHROPIC_BASE_URL),
           [keyField]: apiKey,
         },
       };
@@ -241,9 +244,7 @@ export function withRelayKey(
         ...settings,
         env: {
           ...env,
-          GOOGLE_GEMINI_BASE_URL: isRelayUrl(env.GOOGLE_GEMINI_BASE_URL)
-            ? env.GOOGLE_GEMINI_BASE_URL
-            : EDITION.relayBaseUrl,
+          GOOGLE_GEMINI_BASE_URL: relayUrl(env.GOOGLE_GEMINI_BASE_URL),
           GEMINI_API_KEY: apiKey,
           ...(options.model ? { GEMINI_MODEL: options.model } : {}),
         },
@@ -359,6 +360,8 @@ export interface ApplyRelayKeyOptions {
   models?: RelayModelChoice;
   /** 识别出的这把 Key 能用的模型；没识别（网络不通等）时不给，已有卡片的模型就不动 */
   catalog?: RelayKeyCapabilities["catalog"];
+  /** Claude Code、Gemini CLI 的请求地址（见 {@link withRelayKey}） */
+  baseUrl?: string;
 }
 
 /**
@@ -390,6 +393,7 @@ export async function applyRelayKey({
   activate,
   models = {},
   catalog,
+  baseUrl,
 }: ApplyRelayKeyOptions): Promise<RelayAppResult[]> {
   const key = apiKey.trim();
   const results: RelayAppResult[] = [];
@@ -404,12 +408,16 @@ export async function applyRelayKey({
             ...existing,
             settingsConfig: withRelayKey(appId, existing.settingsConfig, key, {
               model,
+              baseUrl,
             }),
           },
           appId,
         );
       } else {
-        await providersApi.add(buildRelayProvider(appId, key, models), appId);
+        await providersApi.add(
+          buildRelayProvider(appId, key, models, Date.now(), baseUrl),
+          appId,
+        );
       }
       if (appId === "claude") {
         await skipClaudeOnboarding();

@@ -1,0 +1,196 @@
+import { useCallback } from "react";
+import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
+import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { providersApi } from "@/lib/api";
+import {
+  relayAccountApi,
+  type RelayAccountStatus,
+} from "@/lib/api/relayAccount";
+import { toast } from "@/lib/toast";
+import type { RelayAppId } from "@/config/edition";
+import {
+  applyRelayKey,
+  checkRelayKey,
+  formatAppList,
+  switchRelayMode,
+  type RelayAppResult,
+} from "@/lib/luchikey/relay";
+import { relayBaseUrlFor } from "@/lib/luchikey/keyTools";
+import { relayQueryKeys } from "./account/queries";
+import { showCodexOfficialHintOnce } from "./RelayQuickBar";
+
+/** 改了工具配置之后：刷新这些工具的供应商列表和托盘菜单。 */
+function useRefreshTools() {
+  const queryClient = useQueryClient();
+  return useCallback(
+    async (apps: readonly RelayAppId[]) => {
+      await Promise.all(
+        apps.map((app) =>
+          queryClient.invalidateQueries({ queryKey: ["providers", app] }),
+        ),
+      );
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      try {
+        await providersApi.updateTrayMenu();
+      } catch (error) {
+        console.error("[luchikey] Failed to update tray menu", error);
+      }
+    },
+    [queryClient],
+  );
+}
+
+/** 把一个工具切到中转站或官方账号，并提示结果。 */
+export function useRelaySwitch() {
+  const { t } = useTranslation();
+  const refresh = useRefreshTools();
+  return useCallback(
+    async (
+      appId: RelayAppId,
+      target: "relay" | "official",
+    ): Promise<RelayAppResult> => {
+      const result = await switchRelayMode(appId, target);
+      await refresh([appId]);
+      const apps = APP_DISPLAY_NAME[appId];
+      if (!result.ok) {
+        if (result.error === "relay_not_configured") {
+          toast.info(t("luchikey.switch.noRelay"));
+        } else {
+          toast.error(
+            t("luchikey.switch.failed", {
+              app: apps,
+              error: result.error ?? t("common.unknown"),
+            }),
+            { duration: 8000, closeButton: true },
+          );
+        }
+      } else if (result.unchanged) {
+        toast.info(
+          target === "relay"
+            ? t("luchikey.switch.alreadyRelay", { apps })
+            : t("luchikey.switch.alreadyOfficial", { apps }),
+        );
+      } else {
+        toast.success(
+          target === "relay"
+            ? t("luchikey.switch.toRelay", { apps })
+            : t("luchikey.switch.toOfficial", { apps }),
+          { description: t("luchikey.switch.restartHint"), duration: 6000 },
+        );
+        if (appId === "codex" && target === "official") {
+          showCodexOfficialHintOnce(t);
+        }
+      }
+      return result;
+    },
+    [refresh, t],
+  );
+}
+
+/**
+ * 粘贴进来的 Key 如果就是当前账号里的某一把，按它的分组给出请求地址（Antigravity 分组走
+ * `/antigravity`，其余回到根地址）；没登录、或不是当前账号的 Key，返回 undefined（保留卡片
+ * 原来的地址）。
+ */
+export function useAccountKeyBaseUrl() {
+  const queryClient = useQueryClient();
+  return useCallback(
+    async (apiKey: string): Promise<string | undefined> => {
+      const status = queryClient.getQueryData<RelayAccountStatus>(
+        relayQueryKeys.status,
+      );
+      if (!status?.signedIn) return undefined;
+      try {
+        const [keys, groups] = await Promise.all([
+          queryClient.fetchQuery({
+            queryKey: relayQueryKeys.keys,
+            queryFn: () => relayAccountApi.keys(),
+            staleTime: 30_000,
+          }),
+          queryClient.fetchQuery({
+            queryKey: relayQueryKeys.groups,
+            queryFn: () => relayAccountApi.groups(),
+            staleTime: 10 * 60_000,
+          }),
+        ]);
+        const match = keys.find((key) => key.key === apiKey.trim());
+        return match ? relayBaseUrlFor(match, groups) : undefined;
+      } catch (error) {
+        console.warn(
+          "[luchikey] Could not look the key up in the account",
+          error,
+        );
+        return undefined;
+      }
+    },
+    [queryClient],
+  );
+}
+
+export interface ApplyAccountKeyOptions {
+  apiKey: string;
+  apps: readonly RelayAppId[];
+  /** Claude Code、Gemini CLI 的请求地址（Antigravity 分组的 Key 走 `/antigravity`） */
+  baseUrl: string;
+}
+
+/**
+ * 把账号里的一把 Key 用于选中的工具：先用这把 Key 查一次模型列表（选 Codex、Gemini 的模型），
+ * 再写配置并切到中转站。逐个工具提示结果，返回每个工具的结果。
+ */
+export function useApplyRelayKey() {
+  const { t, i18n } = useTranslation();
+  const refresh = useRefreshTools();
+  return useCallback(
+    async ({
+      apiKey,
+      apps,
+      baseUrl,
+    }: ApplyAccountKeyOptions): Promise<RelayAppResult[]> => {
+      if (apps.length === 0) return [];
+      const check = await checkRelayKey(apiKey);
+      if (check.status === "invalid") {
+        toast.error(t("luchikey.setup.invalidKey"));
+        return apps.map((appId) => ({ appId, ok: false, error: "invalid" }));
+      }
+      const results = await applyRelayKey({
+        apiKey,
+        apps,
+        activate: true,
+        models: check.status === "ok" ? check.models : undefined,
+        catalog: check.status === "ok" ? check.catalog : undefined,
+        baseUrl,
+      });
+      await refresh(results.map((result) => result.appId));
+
+      for (const result of results.filter((item) => !item.ok)) {
+        toast.error(
+          t("luchikey.setup.failed", {
+            app: APP_DISPLAY_NAME[result.appId],
+            error: result.error ?? t("common.unknown"),
+          }),
+          { duration: 8000, closeButton: true },
+        );
+      }
+      const succeeded = results.filter((item) => item.ok);
+      if (succeeded.length > 0) {
+        toast.success(
+          t("luchikey.setup.switched", {
+            apps: formatAppList(
+              succeeded.map((item) => APP_DISPLAY_NAME[item.appId]),
+              i18n.language,
+            ),
+          }),
+          {
+            description: t("luchikey.switch.restartHint"),
+            duration: 6000,
+            closeButton: true,
+          },
+        );
+      }
+      return results;
+    },
+    [refresh, t, i18n.language],
+  );
+}

@@ -8,12 +8,16 @@ import {
   Globe,
   Info,
   KeyRound,
+  LogOut,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { settingsApi } from "@/lib/api";
 import { EDITION } from "@/config/edition";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
+import { toast } from "@/lib/toast";
+import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
 
 interface EditionAboutSectionProps {
@@ -54,6 +58,19 @@ export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
   const open = (url: string) => void settingsApi.openExternal(url);
   // 控制台在应用自己的窗口里打开；下载页、文档、开源项目仍用浏览器
   const openConsole = useOpenRelayConsole();
+  // 控制台窗口里的网页登录是单独的一份：公用电脑上用完、或想换账号时清掉
+  const clearConsoleLogin = async () => {
+    try {
+      await clearRelayConsoleLogin(t("luchikey.account.windowTitle"));
+      toast.success(t("luchikey.account.signedOut"));
+    } catch (error) {
+      toast.error(
+        t("luchikey.account.signOutFailed", {
+          error: extractErrorMessage(error) || String(error),
+        }),
+      );
+    }
+  };
 
   return (
     <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-surface">
@@ -123,6 +140,16 @@ export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
         >
           <BookOpen className="h-3.5 w-3.5" />
           {t("luchikey.about.docs")}
+        </Button>
+        <Button
+          type="button"
+          variant="quiet"
+          size="compact"
+          title={t("luchikey.account.signOutHint")}
+          onClick={() => void clearConsoleLogin()}
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          {t("luchikey.account.signOutTitle")}
         </Button>
       </div>
 

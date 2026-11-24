@@ -1,4 +1,5 @@
 import type { AppId } from "@/lib/api";
+import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
 
 /**
  * 主窗口的导航模型（v7）：侧栏选一个应用或一个全局页；设置单独占一屏。
@@ -24,8 +25,12 @@ export type GlobalPage =
   | "prompts"
   | "sessions"
   | "apps"
-  // LuchiKey 版：LuchiKey 账号页（在应用里打开中转站控制台）
-  | "luchikeyAccount";
+  // LuchiKey 版：LuchiKey 账号页（在应用里打开中转站控制台；旧视图，打开时转到首页）
+  | "luchikeyAccount"
+  // LuchiKey 版：客户端的首页、API Key、钱包
+  | "lkHome"
+  | "lkKeys"
+  | "lkWallet";
 
 export type View = AppPage | GlobalPage | "settings";
 
@@ -64,6 +69,9 @@ const GLOBAL_PAGES: GlobalPage[] = [
   "sessions",
   "apps",
   "luchikeyAccount", // LuchiKey 版
+  "lkHome",
+  "lkKeys",
+  "lkWallet",
 ];
 
 export const VIEW_STORAGE_KEY = "cc-switch-last-view";
@@ -74,7 +82,16 @@ const LEGACY_VIEWS: Record<string, View> = {
   openclawEnv: "openclawConfig",
   openclawTools: "openclawConfig",
   openclawAgents: "openclawConfig",
+  // LuchiKey 版：账号页并进了客户端首页
+  luchikeyAccount: "lkHome",
 };
+
+/** LuchiKey 版：第一次打开（或存的视图认不出）时进客户端首页；没有客户端外壳时同上游 */
+export function defaultView(shell: boolean = LUCHIKEY_SHELL_ENABLED): View {
+  return shell ? "lkHome" : "providers";
+}
+
+export const DEFAULT_VIEW: View = defaultView();
 
 export function isAppPage(view: View): view is AppPage {
   return (APP_PAGES as string[]).includes(view);
@@ -104,9 +121,9 @@ export function appPageBelongsTo(page: AppPage, app: AppId): boolean {
 
 export function readStoredView(): View {
   try {
-    return parseView(localStorage.getItem(VIEW_STORAGE_KEY)) ?? "providers";
+    return parseView(localStorage.getItem(VIEW_STORAGE_KEY)) ?? DEFAULT_VIEW;
   } catch {
-    return "providers";
+    return DEFAULT_VIEW;
   }
 }
 

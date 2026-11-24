@@ -49,7 +49,7 @@ const CODEX_OFFICIAL_HINT_KEY = "luchikey:codexOfficialHintShown";
  * 第一次把 Codex 切到官方时提示一次：在中转站上聊过的会话，官方解不开其中的加密推理内容，
  * 在官方继续可能报错（见 luchikey/README.md「跨中转站和官方续聊」）。
  */
-function showCodexOfficialHintOnce(t: (key: string) => string) {
+export function showCodexOfficialHintOnce(t: (key: string) => string) {
   try {
     if (localStorage.getItem(CODEX_OFFICIAL_HINT_KEY) === "1") return;
     localStorage.setItem(CODEX_OFFICIAL_HINT_KEY, "1");

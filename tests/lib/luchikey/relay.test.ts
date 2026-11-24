@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Provider } from "@/types";
-import { buildRelayCodexConfig, buildRelayProvider } from "@/config/edition";
+import {
+  EDITION,
+  buildRelayCodexConfig,
+  buildRelayProvider,
+} from "@/config/edition";
 
 const providersApi = vi.hoisted(() => ({
   getAll: vi.fn(),
@@ -837,5 +841,45 @@ describe("review fixes", () => {
         settingsConfig: { env: { ANTHROPIC_BASE_URL: "  " } },
       }),
     ).toBe(true);
+  });
+});
+
+describe("relay base URL for Antigravity keys", () => {
+  const antigravity = `${EDITION.relayBaseUrl}/antigravity`;
+
+  it("sets the given base URL for Claude Code and Gemini CLI", () => {
+    const claude = withRelayKey(
+      "claude",
+      { env: { ANTHROPIC_BASE_URL: EDITION.relayBaseUrl } },
+      "sk-new",
+      { baseUrl: antigravity },
+    );
+    expect(claude.env.ANTHROPIC_BASE_URL).toBe(antigravity);
+
+    const back = withRelayKey(
+      "gemini",
+      { env: { GOOGLE_GEMINI_BASE_URL: antigravity } },
+      "sk-x",
+      {
+        baseUrl: EDITION.relayBaseUrl,
+      },
+    );
+    expect(back.env.GOOGLE_GEMINI_BASE_URL).toBe(EDITION.relayBaseUrl);
+  });
+
+  it("keeps the card's own relay URL when no base URL is given", () => {
+    const kept = withRelayKey(
+      "claude",
+      { env: { ANTHROPIC_BASE_URL: antigravity } },
+      "sk-new",
+    );
+    expect(kept.env.ANTHROPIC_BASE_URL).toBe(antigravity);
+  });
+
+  it("builds new cards with the base URL", () => {
+    const provider = buildRelayProvider("gemini", "sk-g", {}, 0, antigravity);
+    expect(provider.settingsConfig.env.GOOGLE_GEMINI_BASE_URL).toBe(
+      antigravity,
+    );
   });
 });

@@ -1,0 +1,158 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import i18n from "i18next";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+
+const relayAccountApi = vi.hoisted(() => ({
+  status: vi.fn(),
+  logout: vi.fn(),
+  dashboard: vi.fn(),
+}));
+const relayConsoleApi = vi.hoisted(() => ({
+  open: vi.fn(),
+  clearData: vi.fn(),
+}));
+const toast = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}));
+
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
+  relayAccountApi,
+}));
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  relayConsoleApi,
+}));
+vi.mock("@/lib/toast", () => ({ toast }));
+
+import {
+  RelayAccountProvider,
+  useRelayAccount,
+  type RelayAccountContextValue,
+} from "@/components/luchikey/account/RelayAccountProvider";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
+
+const account = (id: number, email: string) => ({
+  signedIn: true,
+  remembered: true,
+  twoFactorPending: false,
+  host: "sub2api.luchikey.com",
+  user: { id, email, username: "" },
+});
+const signedOut = { ...account(0, ""), signedIn: false, user: null };
+
+let context: RelayAccountContextValue;
+function Probe() {
+  context = useRelayAccount();
+  return (
+    <div data-testid="state">
+      {context.signedIn ? context.status?.user?.email : "signed-out"}
+      {context.sessionExpired ? " expired" : ""}
+    </div>
+  );
+}
+
+function renderProvider() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RelayAccountProvider>
+        <Probe />
+      </RelayAccountProvider>
+    </QueryClientProvider>,
+  );
+  return queryClient;
+}
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+beforeEach(() => {
+  localStorage.clear();
+  relayAccountApi.status.mockReset().mockResolvedValue(account(1, "a@x.io"));
+  relayAccountApi.logout.mockReset().mockResolvedValue({
+    serverSignedOut: true,
+  });
+  relayConsoleApi.clearData.mockReset().mockResolvedValue(undefined);
+});
+
+describe("RelayAccountProvider", () => {
+  it("drops the previous account's data when another account signs in", async () => {
+    const queryClient = renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
+    );
+    queryClient.setQueryData(relayQueryKeys.keys, [{ id: 1, key: "sk-a" }]);
+    queryClient.setQueryData(relayQueryKeys.dashboard, {
+      availableBalance: 9,
+    });
+
+    act(() => context.completeLogin(account(2, "b@x.io")));
+
+    expect(screen.getByTestId("state")).toHaveTextContent("b@x.io");
+    expect(queryClient.getQueryData(relayQueryKeys.keys)).toBeUndefined();
+    expect(queryClient.getQueryData(relayQueryKeys.dashboard)).toBeUndefined();
+    // 控制台窗口里的网页登录是另一份：一起清掉，免得充值充到别的账号
+    await waitFor(() => expect(relayConsoleApi.clearData).toHaveBeenCalled());
+  });
+
+  it("returns to signed out when an action reports an expired session", async () => {
+    const queryClient = renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
+    );
+    queryClient.setQueryData(relayQueryKeys.keys, [{ id: 1, key: "sk-a" }]);
+    relayAccountApi.status.mockResolvedValue(signedOut);
+
+    act(() =>
+      context.reportError({
+        kind: "sessionExpired",
+        reason: "REFRESH_TOKEN_REUSED",
+        status: 401,
+        message: "refresh token reused",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("state")).toHaveTextContent(
+        "signed-out expired",
+      ),
+    );
+    expect(queryClient.getQueryData(relayQueryKeys.keys)).toBeUndefined();
+    expect(context.sessionError?.reason).toBe("REFRESH_TOKEN_REUSED");
+  });
+
+  it("ignores ordinary errors from actions", async () => {
+    renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
+    );
+    act(() => context.reportError({ kind: "conflict", message: "used" }));
+    expect(screen.getByTestId("state")).toHaveTextContent("a@x.io");
+    expect(relayAccountApi.status).toHaveBeenCalledTimes(1);
+  });
+
+  it("signs out: gateway session, console login and cached data", async () => {
+    const queryClient = renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
+    );
+    queryClient.setQueryData(relayQueryKeys.keys, [{ id: 1, key: "sk-a" }]);
+    relayAccountApi.status.mockResolvedValue(signedOut);
+
+    await act(() => context.signOut());
+
+    expect(relayAccountApi.logout).toHaveBeenCalledTimes(1);
+    expect(relayConsoleApi.clearData).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(relayQueryKeys.keys)).toBeUndefined();
+    expect(screen.getByTestId("state")).toHaveTextContent("signed-out");
+    expect(context.sessionExpired).toBe(false);
+  });
+});

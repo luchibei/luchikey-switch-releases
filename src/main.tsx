@@ -4,6 +4,9 @@ import App from "./App";
 import { DatabaseUpgrade } from "./components/DatabaseUpgrade";
 import { UpdateProvider } from "./contexts/UpdateContext";
 import "./index.css";
+// LuchiKey 版：主题覆盖层（风格 A），必须在 index.css 之后
+import "./components/luchikey/theme.css";
+import { RelayAccountProvider } from "./components/luchikey/account/RelayAccountProvider";
 // 导入国际化配置
 import i18n, { syncLanguageFromSettings } from "./i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -145,7 +148,10 @@ async function bootstrap() {
               <MotionConfig reducedMotion="user">
                 {/* 全局悬停提示：移上去立即出现（HoverTip） */}
                 <TooltipProvider delayDuration={0} skipDelayDuration={0}>
-                  <App />
+                  {/* LuchiKey 版：中转站账号（登录状态、登录页） */}
+                  <RelayAccountProvider>
+                    <App />
+                  </RelayAccountProvider>
                 </TooltipProvider>
               </MotionConfig>
               <Toaster />

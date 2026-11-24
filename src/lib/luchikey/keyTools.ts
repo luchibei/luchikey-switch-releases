@@ -1,0 +1,188 @@
+/**
+ * LuchiKey 版：一把中转站 Key 能接哪些工具、怎么显示。
+ *
+ * 看 Key 所在分组的平台（规则见 {@link groupTools}）。多分组的 Key 取各分组的并集。
+ */
+import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
+import { EDITION, RELAY_APPS, type RelayAppId } from "@/config/edition";
+
+export type UnsupportedReason =
+  | "noGroup"
+  | "claudeOnly"
+  | "platform"
+  | "dispatchOff";
+
+export type ToolSupport =
+  | { app: RelayAppId; supported: true }
+  | { app: RelayAppId; supported: false; reason: UnsupportedReason };
+
+type GroupRule = Pick<
+  RelayGroup,
+  "platform" | "claudeCodeOnly" | "allowMessagesDispatch"
+>;
+
+/**
+ * 一个分组能接的工具。Claude Code、Gemini CLI 照控制台「使用密钥」弹窗；Codex 只开放 OpenAI
+ * 分组（控制台给其他平台的 Codex 是另一套转接配置，这里不做）。
+ */
+export function groupTools(group: GroupRule): RelayAppId[] {
+  if (!group.platform) return [];
+  if (group.claudeCodeOnly) return ["claude"];
+  switch (group.platform) {
+    case "openai":
+      return group.allowMessagesDispatch ? ["claude", "codex"] : ["codex"];
+    case "gemini":
+      return ["gemini"];
+    case "antigravity":
+      return ["claude", "gemini"];
+    // Grok 的 Claude Code 要另配模型名；typesafe 只给 SystemOne
+    case "grok":
+    case "typesafe":
+      return [];
+    // anthropic，以及 deepseek、minimax、composite、kimi 等其余平台：标准的 Claude Code 配置
+    default:
+      return ["claude"];
+  }
+}
+
+/** Key 所在的分组：多分组的按 `groupIds`，否则 `groupId`；分组列表里没有的用 Key 自带的分组信息。 */
+export function keyGroups(
+  key: Pick<RelayApiKey, "groupId" | "groupIds" | "group">,
+  groups: readonly RelayGroup[],
+): RelayGroup[] {
+  const ids =
+    key.groupIds && key.groupIds.length > 0
+      ? key.groupIds
+      : key.groupId != null
+        ? [key.groupId]
+        : [];
+  const byId = new Map(groups.map((group) => [group.id, group]));
+  return ids
+    .map((id) => byId.get(id) ?? (key.group?.id === id ? key.group : null))
+    .filter((group): group is RelayGroup => group !== null);
+}
+
+function unsupportedReason(
+  app: RelayAppId,
+  groups: readonly RelayGroup[],
+): UnsupportedReason {
+  if (groups.length === 0) return "noGroup";
+  if (groups.every((group) => group.claudeCodeOnly)) return "claudeOnly";
+  if (
+    app === "claude" &&
+    groups.some((group) => group.platform === "openai") &&
+    !groups.some((group) => group.allowMessagesDispatch)
+  ) {
+    return "dispatchOff";
+  }
+  return "platform";
+}
+
+/** 三个工具各自能不能用这把 Key、不能的原因 */
+export function keyToolSupport(
+  key: Pick<RelayApiKey, "groupId" | "groupIds" | "group">,
+  groups: readonly RelayGroup[],
+): ToolSupport[] {
+  const resolved = keyGroups(key, groups);
+  const usable = new Set(resolved.flatMap(groupTools));
+  return RELAY_APPS.map((app) =>
+    usable.has(app)
+      ? { app, supported: true }
+      : { app, supported: false, reason: unsupportedReason(app, resolved) },
+  );
+}
+
+export function supportedTools(
+  key: Pick<RelayApiKey, "groupId" | "groupIds" | "group">,
+  groups: readonly RelayGroup[],
+): RelayAppId[] {
+  return keyToolSupport(key, groups)
+    .filter((support) => support.supported)
+    .map((support) => support.app);
+}
+
+/**
+ * 工具配置里写的请求地址：Antigravity 分组的 Key 要走 `/antigravity`，其余走根地址
+ * （明确给出根地址，好把以前写进去的 `/antigravity` 改回来）。
+ */
+export function relayBaseUrlFor(
+  key: Pick<RelayApiKey, "groupId" | "groupIds" | "group">,
+  groups: readonly RelayGroup[],
+): string {
+  const resolved = keyGroups(key, groups);
+  const antigravity =
+    resolved.length > 0 &&
+    resolved.every((group) => group.platform === "antigravity");
+  return antigravity
+    ? `${EDITION.relayBaseUrl}/antigravity`
+    : EDITION.relayBaseUrl;
+}
+
+/** 打码显示：前 6 位 + … + 后 4 位；太短的只留前 3 位。 */
+export function maskKey(key: string): string {
+  const value = key.trim();
+  if (value.length <= 12) return `${value.slice(0, 3)}…`;
+  return `${value.slice(0, 6)}…${value.slice(-4)}`;
+}
+
+export type KeyStatusTone = "ok" | "warn" | "off";
+
+/** 已知的状态才有专门的文案键；其余照原样显示 */
+export const KNOWN_KEY_STATUSES = [
+  "active",
+  "inactive",
+  "quota_exhausted",
+  "expired",
+] as const;
+export type KnownKeyStatus = (typeof KNOWN_KEY_STATUSES)[number];
+
+export function isKnownKeyStatus(status: string): status is KnownKeyStatus {
+  return (KNOWN_KEY_STATUSES as readonly string[]).includes(status);
+}
+
+export function keyStatusTone(status: string): KeyStatusTone {
+  if (status === "active") return "ok";
+  if (status === "inactive") return "off";
+  return "warn";
+}
+
+/** 这把 Key 的限额里用得最满的一项（0–1），没有限额时返回 null */
+export function keyLimitUsage(
+  key: Pick<
+    RelayApiKey,
+    | "quota"
+    | "quotaUsed"
+    | "rateLimit5h"
+    | "usage5h"
+    | "rateLimit1d"
+    | "usage1d"
+    | "rateLimit7d"
+    | "usage7d"
+  >,
+): number | null {
+  const pairs: Array<[number, number]> = [
+    [key.quotaUsed, key.quota],
+    [key.usage5h, key.rateLimit5h],
+    [key.usage1d, key.rateLimit1d],
+    [key.usage7d, key.rateLimit7d],
+  ];
+  const ratios = pairs
+    .filter(([, limit]) => limit > 0)
+    .map(([used, limit]) => Math.min(1, Math.max(0, used / limit)));
+  return ratios.length > 0 ? Math.max(...ratios) : null;
+}
+
+/** 工具配置里的中转站 Key（三个工具各自存的位置不同），没有时返回 undefined */
+export function relayProviderKey(
+  appId: RelayAppId,
+  settingsConfig: Record<string, any> | undefined,
+): string | undefined {
+  const settings = settingsConfig ?? {};
+  const value =
+    appId === "claude"
+      ? (settings.env?.ANTHROPIC_AUTH_TOKEN ?? settings.env?.ANTHROPIC_API_KEY)
+      : appId === "codex"
+        ? settings.auth?.OPENAI_API_KEY
+        : settings.env?.GEMINI_API_KEY;
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
