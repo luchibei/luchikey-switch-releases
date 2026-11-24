@@ -93,8 +93,78 @@ fn fit_into(
     (fitted != window).then_some(fitted)
 }
 
+/// LuchiKey 版：Windows 上带系统边框的窗口，系统报的外框（GetWindowRect）左、右、下各比看得见
+/// 的部分多出一圈缩放边，上边没有（在标题栏里）。窗口贴边或贴靠（Win+←）时这一圈本来就落在
+/// 工作区外面：按这一圈把工作区放宽，贴好的窗口才不会被当成越界、下次打开时被挪开几个像素。
+///
+/// 这一圈有多宽：外框比内容区每边宽出来的部分，去掉紧贴内容区、看得见的那条边线。边线的
+/// 粗细是缩放比例的整数部分（至少 1 像素）：
+///
+/// - 200% 在真机上量过：每边宽出 13 像素，其中 2 像素是边线，11 像素看不见；
+/// - 100% 是常见的文档值 8、1、7；
+/// - 125% / 150% / 175% / 225% / 250% / 300% 没有实测。按这条规则，用 Windows 报的每边宽度
+///   （9 / 11 / 12 / 14 / 16 / 18，`GetSystemMetricsForDpi` 的 SM_CXSIZEFRAME 加
+///   SM_CXPADDEDBORDER，在这台机器上读的）算出看不见的部分是 8 / 10 / 11 / 12 / 14 / 15，和
+///   Qt 5.15 按实测值拟合的公式（qwindowswindow.cpp 的 `invisibleMargins`）给的数一样。
+///
+/// 算少了无害（贴好的窗口被挪开一两个像素）；算多了，看得见的边框会有一两个像素压到任务栏
+/// 下面，内容区不会。
+fn widen_by_hidden_border(work: Rect, frame: PhysicalSize<u32>, scale: f64) -> Rect {
+    if work.width == 0 || work.height == 0 {
+        // 读不到工作区：保持为空，`fit_into` 据此不动窗口
+        return work;
+    }
+    let edge_line = if scale.is_finite() && scale >= 1.0 {
+        scale.floor() as u32
+    } else {
+        1
+    };
+    let border = (frame.width / 2).saturating_sub(edge_line);
+    Rect {
+        x: work.x.saturating_sub_unsigned(border),
+        y: work.y,
+        width: work.width.saturating_add(border.saturating_mul(2)),
+        height: work.height.saturating_add(border),
+    }
+}
+
 /// 窗口状态恢复后、首次显示或从托盘唤回时调用。
 pub fn fit_to_work_area<R: Runtime>(window: &WebviewWindow<R>) {
+    // LuchiKey 版：读窗口几何、算修正、应用修正这几步挪进了 `fit_window`，和控制台窗口共用
+    // （`fit_to_work_area_with`）；这里只剩「大小从窗口配置里取」。合并上游对这个函数的改动
+    // 时，把改动落到 `fit_window` 里。
+    let Some(config) = window
+        .app_handle()
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|config| config.label == window.label())
+    else {
+        return;
+    };
+    fit_window(window, |scale, frame| size_bounds(config, scale, frame));
+}
+
+/// LuchiKey 版：给不在 `tauri.conf.json` 里的窗口（代码里建的控制台窗口）做同样的修正，最小
+/// 和默认的内容区大小由调用方给。
+pub fn fit_to_work_area_with<R: Runtime>(
+    window: &WebviewWindow<R>,
+    minimum: LogicalSize<f64>,
+    default: LogicalSize<f64>,
+) {
+    fit_window(window, |scale, frame| {
+        let minimum: PhysicalSize<u32> = minimum.to_physical(scale);
+        (minimum, outer_size(default, scale, frame))
+    });
+}
+
+/// 读窗口几何、算出修正、应用修正。`bounds` 按窗口的缩放比例和外框大小给出（最小内容区
+/// 大小，默认外框大小），都是物理像素。
+fn fit_window<R: Runtime>(
+    window: &WebviewWindow<R>,
+    bounds: impl FnOnce(f64, PhysicalSize<u32>) -> (PhysicalSize<u32>, PhysicalSize<u32>),
+) {
     // 不把最小化的临时尺寸当成损坏；最大化 / 全屏窗口由系统负责。
     if window.is_minimized().unwrap_or(false)
         || window.is_maximized().unwrap_or(false)
@@ -125,24 +195,20 @@ pub fn fit_to_work_area<R: Runtime>(window: &WebviewWindow<R>) {
         width: work.size.width,
         height: work.size.height,
     };
-
-    let Some(config) = window
-        .app_handle()
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|config| config.label == window.label())
-    else {
-        return;
-    };
     let scale = window.scale_factor().unwrap_or(monitor.scale_factor());
     let frame = PhysicalSize::new(
         size.width.saturating_sub(inner.width),
         size.height.saturating_sub(inner.height),
     );
-    let (minimum, default) = size_bounds(config, scale, frame);
-    let Some(fitted) = fit_into(current, work, minimum, default) else {
+    // LuchiKey 版：带系统边框的窗口（控制台窗口；Windows 上主窗口没有系统边框，不走这里）
+    // 按外框里看不见的那一圈放宽工作区，见 `widen_by_hidden_border`。
+    let allowed = if cfg!(windows) && window.is_decorated().unwrap_or(false) {
+        widen_by_hidden_border(work, frame, scale)
+    } else {
+        work
+    };
+    let (minimum, default) = bounds(scale, frame);
+    let Some(fitted) = fit_into(current, allowed, minimum, default) else {
         return;
     };
     if fitted.size != current.size {
@@ -151,17 +217,20 @@ pub fn fit_to_work_area<R: Runtime>(window: &WebviewWindow<R>) {
             fitted.size.width.saturating_sub(frame.width).max(1),
             fitted.size.height.saturating_sub(frame.height).max(1),
         )) {
-            log::warn!("修正主窗口尺寸失败: {error}");
+            log::warn!("修正窗口 {} 的尺寸失败: {error}", window.label());
             return;
         }
     }
     if let Some(position) = fitted.position {
         if let Err(error) = window.set_position(position) {
-            log::warn!("修正主窗口位置失败: {error}");
+            log::warn!("修正窗口 {} 的位置失败: {error}", window.label());
             return;
         }
     }
-    log::info!("已请求修正主窗口: {current:?} -> {fitted:?} (工作区 {work:?}, 缩放 {scale})");
+    log::info!(
+        "已请求修正窗口 {}: {current:?} -> {fitted:?} (工作区 {work:?}, 放宽后 {allowed:?}, 缩放 {scale})",
+        window.label()
+    );
 }
 
 #[cfg(test)]
@@ -435,5 +504,110 @@ mod tests {
                 None
             );
         }
+    }
+
+    // LuchiKey 版：2026-11-23 在真机上遇到的那一次。旧版本记下的控制台窗口大小（内容区
+    // 2400×1559，加上边框是 2426×1630）被恢复到 2560×1504 的工作区里（缩放 2），窗口底部伸到
+    // 任务栏下面。最小 820×560、默认 1200×820 是控制台窗口的大小（逻辑像素）。
+    #[test]
+    fn restored_console_window_taller_than_the_work_area_is_pulled_back() {
+        let scale = 2.0;
+        let frame = PhysicalSize::new(26, 71);
+        // 每边宽出 13 像素，其中 2 像素是看得见的边线：工作区左、右、下各放宽 11
+        let work = widen_by_hidden_border(rect(0, 0, 2560, 1504), frame, scale);
+        assert_eq!(work, rect(-11, 0, 2582, 1515));
+        let minimum: PhysicalSize<u32> = LogicalSize::new(820.0, 560.0).to_physical(scale);
+        let default = outer_size(LogicalSize::new(1200.0, 820.0), scale, frame);
+        let fitted = fit_into(geometry(49, 0, 2426, 1630), work, minimum, default)
+            .expect("the window must be corrected");
+        // 宽度放得下，不动；高度收到看得见的下边缘正好落在任务栏上沿（外框下面看不见的那
+        // 11 像素在任务栏后面）；位置已经在工作区里，留在原处
+        assert_eq!(fitted, geometry(49, 0, 2426, 1515));
+        // 再修一次不会再变
+        assert_eq!(fit_into(fitted, work, minimum, default), None);
+    }
+
+    // LuchiKey 版：贴靠在左半屏、右半屏的控制台窗口。系统摆的位置就是外框左边在屏幕外面、
+    // 底边比工作区多出一圈，不是越界。
+    #[test]
+    fn snapped_window_with_a_system_frame_is_left_alone() {
+        // (缩放, 边框, 工作区, 贴左, 贴右)
+        let cases = [
+            (
+                1.0,
+                PhysicalSize::new(16, 39),
+                rect(0, 0, 1920, 1040),
+                geometry(-7, 0, 974, 1047),
+                geometry(953, 0, 974, 1047),
+            ),
+            (
+                2.0,
+                PhysicalSize::new(26, 71),
+                rect(0, 0, 3840, 2064),
+                geometry(-11, 0, 1942, 2075),
+                geometry(1909, 0, 1942, 2075),
+            ),
+        ];
+        for (scale, frame, work, left, right) in cases {
+            let widened = widen_by_hidden_border(work, frame, scale);
+            let minimum: PhysicalSize<u32> = LogicalSize::new(820.0, 560.0).to_physical(scale);
+            let default = outer_size(LogicalSize::new(1200.0, 820.0), scale, frame);
+            for snapped in [left, right] {
+                assert_eq!(fit_into(snapped, widened, minimum, default), None);
+                // 不放宽的话，贴好的窗口会被当成越界挪开
+                assert!(fit_into(snapped, work, minimum, default).is_some());
+            }
+        }
+    }
+
+    // LuchiKey 版：边线按缩放比例的整数部分算。每边宽度是 Windows 在各缩放比例下报的
+    // SM_CXSIZEFRAME + SM_CXPADDEDBORDER，算出来看不见的部分和 Qt 按实测值拟合的数一样（200%
+    // 的 11 在真机上量过）。四舍五入的话 150% / 175% / 250% 会各少算 1。
+    #[test]
+    fn hidden_border_follows_the_scale() {
+        let work = rect(0, 0, 1000, 1000);
+        for (scale, side, hidden) in [
+            (1.0, 8, 7),
+            (1.25, 9, 8),
+            (1.5, 11, 10),
+            (1.75, 12, 11),
+            (2.0, 13, 11),
+            (2.25, 14, 12),
+            (2.5, 16, 14),
+            (3.0, 18, 15),
+        ] {
+            let frame = PhysicalSize::new(side * 2, 40);
+            assert_eq!(
+                widen_by_hidden_border(work, frame, scale),
+                rect(-(hidden as i32), 0, 1000 + 2 * hidden, 1000 + hidden),
+                "scale {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn work_area_is_only_widened_when_there_is_one_and_a_frame() {
+        let frame = PhysicalSize::new(16, 39);
+        assert_eq!(
+            widen_by_hidden_border(rect(0, 0, 1920, 1040), frame, 1.0),
+            rect(-7, 0, 1934, 1047)
+        );
+        // 读不到工作区：保持为空，窗口不动
+        for work in [rect(0, 0, 0, 1032), rect(0, 0, 1920, 0)] {
+            assert_eq!(widen_by_hidden_border(work, frame, 1.0), work);
+        }
+        // 外框和内容区一样宽（没有这一圈）：不放宽
+        let no_side_frame = PhysicalSize::new(0, 31);
+        assert_eq!(widen_by_hidden_border(WORK, no_side_frame, 1.0), WORK);
+        // 缩放比例读得不正常时，边线按 1 像素算
+        assert_eq!(
+            widen_by_hidden_border(rect(0, 0, 1920, 1040), frame, f64::NAN),
+            rect(-7, 0, 1934, 1047)
+        );
+        // 主屏左侧的副屏：坐标是负的也一样
+        assert_eq!(
+            widen_by_hidden_border(rect(-1860, 0, 1860, 1080), frame, 1.0),
+            rect(-1867, 0, 1874, 1087)
+        );
     }
 }

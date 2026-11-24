@@ -8,8 +8,9 @@
 //! 登录状态存在这个窗口自己的 WebView 数据目录里（`<应用本地数据目录>/relay-console`），和
 //! 主窗口分开：网页读不到主界面的本地存储，清除控制台的登录数据也不影响主界面。
 //!
-//! 安全：窗口不在任何 capability 里，插件命令全被 Tauri 拒绝；应用命令由 `ipc_guard` 拒绝。
-//! 窗口里留哪些网站、别的链接怎么处理见 [`policy`]。
+//! 安全：窗口不在任何 capability 里，插件命令被 Tauri 拒绝；应用命令由 `ipc_guard` 拒绝。
+//! 有一个例外拦不住：Tauri 内部的 `plugin:__TAURI_CHANNEL__|fetch` 不查权限（见
+//! luchikey/README.md「还没做的」）。窗口里留哪些网站、别的链接怎么处理见 [`policy`]。
 //!
 //! 这个窗口从不开第二个 WebView：页面要开新窗口（`target="_blank"`、`window.open`）时，
 //! 别的网站和控制台的文档类页面交给系统浏览器，控制台其余的页面在本窗口里打开。
@@ -25,7 +26,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, LogicalSize, Manager, Monitor, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
 
 use policy::NavigationAction;
 
@@ -44,9 +47,18 @@ const DEFAULT_HEIGHT: f64 = 820.0;
 const MIN_WIDTH: f64 = 820.0;
 const MIN_HEIGHT: f64 = 560.0;
 
-/// 窗口边框和标题栏大约占的地方（逻辑像素）：内容区最多是屏幕工作区减去它。
+/// 窗口边框和标题栏大约占的地方（逻辑像素），用来估一块屏幕上内容区能有多大：建窗口之前
+/// （还没有窗口可量），以及最小大小要照顾到的所有屏幕（包括窗口所在的那块，见
+/// [`minimum_for`]）。Windows 和 macOS 的实际边框都不比它大（200% 缩放下实际是 13×35.5），
+/// 所以估出来的地方略小，最小大小略宽松，无害。
 const FRAME_WIDTH: f64 = 16.0;
 const FRAME_HEIGHT: f64 = 40.0;
+
+/// 打开、清理控制台窗口一次只做一个。窗口是先建好（不显示）、收回屏幕、再显示的；不排队的
+/// 话，紧跟着的第二次「打开」会找到还没收好的窗口并把它提前显示出来（用户看到窗口先出现在
+/// 旧位置再跳一下），两次同时去建还会有一次报「窗口已存在」。两个命令都跑在后台线程上，
+/// 等锁不会卡住界面。
+static WINDOW_OPS: Mutex<()> = Mutex::new(());
 
 /// 注入控制台窗口的脚本：补上插件脚本在这个窗口里弄坏的东西——「在新窗口打开」的链接和
 /// `confirm` / `alert`（原因见脚本开头）。
@@ -83,35 +95,31 @@ impl ExternalOpens {
     }
 }
 
-/// 窗口内容区的大小和最小大小（逻辑像素）。
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct WindowSize {
-    inner: (f64, f64),
-    min: (f64, f64),
+/// 窗口的最小内容区大小：默认 820×560，屏幕上放不下时降到放得下为止。`available` 是屏幕
+/// 工作区（去掉任务栏之后的地方）里内容区最多能有多大，逻辑像素。屏幕小、缩放比例又高的
+/// 机器上（1366×768 开 125%：可用高度只有五百多）默认的最小高度放不下，不降的话系统会把
+/// 窗口撑回最小大小、伸到屏幕外面。读不到屏幕大小或读到的不正常时用默认值。
+fn minimum_within(available: Option<(f64, f64)>) -> (f64, f64) {
+    size_within((MIN_WIDTH, MIN_HEIGHT), available)
 }
 
-/// 按屏幕工作区（去掉任务栏之后的地方，逻辑像素）定窗口大小：放得下就用默认的 1200×820，
-/// 放不下就缩到工作区以内，最小大小跟着缩，这样小屏幕、125% / 150% 缩放下窗口不会伸到屏幕
-/// 外面。不知道屏幕大小时用默认值。
-fn fit_to_work_area(work_area: Option<(f64, f64)>) -> WindowSize {
-    let fit = |wanted: f64, available: f64| {
-        if available.is_finite() && available > 0.0 {
-            wanted.min(available)
-        } else {
-            wanted
-        }
-    };
-    let (width, height) = match work_area {
-        Some((work_width, work_height)) => (
-            fit(DEFAULT_WIDTH, work_width - FRAME_WIDTH),
-            fit(DEFAULT_HEIGHT, work_height - FRAME_HEIGHT),
-        ),
-        None => (DEFAULT_WIDTH, DEFAULT_HEIGHT),
-    };
-    WindowSize {
-        inner: (width, height),
-        min: (MIN_WIDTH.min(width), MIN_HEIGHT.min(height)),
+/// 新建窗口（没有记下的大小可恢复时）的内容区大小：默认 1200×820，屏幕上放不下时缩到放得
+/// 下。和 [`minimum_within`] 用同一个 `available`，所以不会比最小大小还小。
+fn first_size_within(available: Option<(f64, f64)>) -> (f64, f64) {
+    size_within((DEFAULT_WIDTH, DEFAULT_HEIGHT), available)
+}
+
+/// 想要的大小，宽、高各不超过 `available`；`available` 读不到或不正常时就是想要的大小。
+fn size_within(wanted: (f64, f64), available: Option<(f64, f64)>) -> (f64, f64) {
+    match available {
+        Some(area) if usable(area) => (wanted.0.min(area.0), wanted.1.min(area.1)),
+        _ => wanted,
     }
+}
+
+/// 一块地方的宽、高都是正常的正数。
+fn usable((width, height): (f64, f64)) -> bool {
+    width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0
 }
 
 /// 把屏幕的物理像素大小换成逻辑像素；缩放比例不正常时不算。
@@ -124,11 +132,125 @@ fn logical_size(width: u32, height: u32, scale_factor: f64) -> Option<(f64, f64)
     })
 }
 
-/// 主屏幕的工作区（新窗口居中在主屏幕上）。
-fn primary_work_area(app: &AppHandle) -> Option<(f64, f64)> {
-    let monitor = app.primary_monitor().ok().flatten()?;
+/// 各块屏幕的工作区里内容区大约能有多大（逻辑像素），宽、高各取最小的；读不到屏幕列表时只
+/// 看主屏幕。最小大小按它定：window-state 插件会把窗口放回上次所在的那块屏幕，用户之后还会
+/// 把它拖到别的屏幕上，哪块都要放得下（见 [`first_sizes`]、[`minimum_for`]）。
+fn smallest_inner_area(app: &AppHandle) -> Option<(f64, f64)> {
+    let monitors = app.available_monitors().unwrap_or_default();
+    smallest(monitors.iter().filter_map(estimated_inner_area)).or_else(|| primary_inner_area(app))
+}
+
+/// 主屏幕的工作区里内容区大约能有多大（逻辑像素）。第一次打开的窗口居中在主屏幕上。
+fn primary_inner_area(app: &AppHandle) -> Option<(f64, f64)> {
+    estimated_inner_area(&app.primary_monitor().ok().flatten()?)
+}
+
+/// 新建窗口的内容区大小和最小大小（逻辑像素）。`primary` 是主屏幕、`everywhere` 是各块屏幕
+/// 里最小的可用地方（[`smallest_inner_area`]）。
+///
+/// - 第一次的大小只在没有记下的大小时用得上（第一次打开），那时窗口居中在主屏幕上（Tauri 的
+///   `center()`），所以按主屏幕定；读不到主屏幕时按最小那块。
+/// - 最小大小按最小那块屏幕定。
+/// - 第一次的大小不比最小大小小。
+fn first_sizes(
+    primary: Option<(f64, f64)>,
+    everywhere: Option<(f64, f64)>,
+) -> ((f64, f64), (f64, f64)) {
+    let minimum = minimum_within(everywhere);
+    let size = first_size_within(primary.filter(|&area| usable(area)).or(everywhere));
+    ((size.0.max(minimum.0), size.1.max(minimum.1)), minimum)
+}
+
+/// 显示之前的最小大小：窗口所在屏幕按实际边框算的地方（`here`）和各块屏幕的估值
+/// （`everywhere`）中小的，窗口之后被拖到更小的屏幕上也缩得下。都读不到时用默认值。
+fn minimum_for(here: Option<(f64, f64)>, everywhere: Option<(f64, f64)>) -> (f64, f64) {
+    minimum_within(smallest(here.into_iter().chain(everywhere)))
+}
+
+/// 一块屏幕的工作区里内容区大约能有多大（逻辑像素），见 [`inner_area_estimate`]。
+fn estimated_inner_area(monitor: &Monitor) -> Option<(f64, f64)> {
     let size = monitor.work_area().size;
-    logical_size(size.width, size.height, monitor.scale_factor())
+    inner_area_estimate(size.width, size.height, monitor.scale_factor())
+}
+
+/// 工作区（物理像素）里内容区大约能有多大（逻辑像素）：换成逻辑像素，减去估计的边框和标题
+/// 栏。读数不正常（缩放比例不对、减完没有地方了）时不算：拔显示器的那一刻，正在消失的那块
+/// 屏幕读出来是 0×0。
+fn inner_area_estimate(work_width: u32, work_height: u32, scale: f64) -> Option<(f64, f64)> {
+    let (width, height) = logical_size(work_width, work_height, scale)?;
+    let area = (width - FRAME_WIDTH, height - FRAME_HEIGHT);
+    usable(area).then_some(area)
+}
+
+/// 几块地方里宽、高各取最小的；读数不正常的那块不算，免得它把别的屏幕一起作废。
+fn smallest(areas: impl IntoIterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
+    areas
+        .into_iter()
+        .filter(|&area| usable(area))
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
+}
+
+/// 这个窗口所在屏幕的工作区里，内容区最多能有多大（逻辑像素）：工作区减去窗口实际的边框和
+/// 标题栏。
+fn inner_work_area(window: &WebviewWindow) -> Option<(f64, f64)> {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())?;
+    let (outer, inner) = (window.outer_size().ok()?, window.inner_size().ok()?);
+    let frame_width = outer.width.saturating_sub(inner.width);
+    let frame_height = outer.height.saturating_sub(inner.height);
+    let work = monitor.work_area().size;
+    logical_size(
+        work.width.saturating_sub(frame_width),
+        work.height.saturating_sub(frame_height),
+        window.scale_factor().unwrap_or(monitor.scale_factor()),
+    )
+}
+
+/// 显示之前把窗口收回它所在屏幕的工作区（去掉任务栏之后的地方），最小大小按 [`minimum_for`]
+/// 重新算。
+///
+/// 上游的 window-state 插件会在窗口建好之后把上次记下的大小和位置恢复回来，那可能是在另一块
+/// 屏幕、另一个缩放比例下记的，也可能是旧版本记的（2026-11-23 真机上：恢复出来的窗口底部伸到
+/// 任务栏下面 115 像素）。所以只能在建好之后收，用的是主窗口那一套（`window_fit`）。
+///
+/// 最小大小取「这块屏幕按实际边框算的」和「各块屏幕的估值」中小的：窗口之后被拖到更小的
+/// 屏幕上，也还能缩到放得下。
+///
+/// 上次是最大化的窗口不动：最大化的大小归系统管，而改最小大小会把它取消最大化（tao 的
+/// `set_min_inner_size` 会按当前大小重设一次窗口，重设时清掉最大化）。代价是它取消最大化
+/// 之后回到的那个大小没有收过，要等下一次以普通状态打开。
+///
+/// 只在 Windows 和 macOS 上做。GTK 窗口还没显示过的时候，tao 报的大小、位置和所在屏幕都是
+/// 建窗口时的旧值（它只在 configure-event 里更新），看不到 window-state 插件刚恢复的结果；
+/// 按旧值去收，会把恢复出来的大小和位置盖回默认值，按旧值算的最小大小也不对。所以 Linux 上
+/// 窗口只用建窗口时按最小那块屏幕估的大小和最小大小（见 [`build`]）。这一条是读 tao 和 GTK
+/// 的源码得出的，没有在 Linux 真机上验证过（目前只出 Windows 安装包）。
+fn fit_before_show(window: &WebviewWindow) {
+    if !cfg!(any(windows, target_os = "macos")) {
+        return;
+    }
+    if window.is_maximized().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
+        || window.is_fullscreen().unwrap_or(false)
+    {
+        return;
+    }
+    let minimum = minimum_for(
+        inner_work_area(window),
+        smallest_inner_area(window.app_handle()),
+    );
+    let minimum = LogicalSize::new(minimum.0, minimum.1);
+    if let Err(e) = window.set_min_size(Some(minimum)) {
+        log::warn!("[relay_console] 调整窗口最小大小失败: {e}");
+    }
+    crate::window_fit::fit_to_work_area_with(
+        window,
+        minimum,
+        LogicalSize::new(DEFAULT_WIDTH, DEFAULT_HEIGHT),
+    );
 }
 
 /// 测试时把「交给系统打开」的地址记到哪个文件：只有在隔离的测试主目录里运行（`test_home`
@@ -170,16 +292,22 @@ fn record_instead_of_opening(log_file: &Path, url: &str) {
 /// 打开控制台窗口；已经开着就切过去。`path` 是站内路径（如 `/keys`），给了就跳到那一页。
 pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<(), String> {
     let target = policy::console_url(path)?;
+    let _one_at_a_time = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(window) = app.get_webview_window(CONSOLE_LABEL) {
         if path.is_some_and(|value| !value.trim().is_empty()) {
             window
                 .navigate(target)
                 .map_err(|e| format!("打开控制台页面失败: {e}"))?;
         }
+        // 建好之后还没显示过的窗口（清理登录数据时建的那个）：从那时到现在屏幕可能换过，
+        // 显示之前再收一次。用户正看着的、或者自己最小化了的窗口不动。
+        if !window.is_visible().unwrap_or(true) {
+            fit_before_show(&window);
+        }
         reveal(&window);
         return Ok(());
     }
-    let window = build(app, target, title, true)?;
+    let window = build(app, target, title)?;
     reveal(&window);
     Ok(())
 }
@@ -192,6 +320,7 @@ pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<
 ///   来清（下次打开控制台用的就是它）。
 pub fn clear_data(app: &AppHandle, title: Option<&str>) -> Result<(), String> {
     let login = policy::console_url(Some("/login"))?;
+    let _one_at_a_time = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(window) = app.get_webview_window(CONSOLE_LABEL) {
         return clear_window(&window, login);
     }
@@ -203,7 +332,7 @@ pub fn clear_data(app: &AppHandle, title: Option<&str>) -> Result<(), String> {
             log::warn!(
                 "relay console: data directory is busy ({e}); clearing through a hidden window"
             );
-            let window = build(app, login.clone(), title, false)?;
+            let window = build(app, login.clone(), title)?;
             clear_window(&window, login)
         }
     }
@@ -226,12 +355,11 @@ fn data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
         .join(DATA_DIR_NAME))
 }
 
-fn build(
-    app: &AppHandle,
-    url: Url,
-    title: Option<&str>,
-    visible: bool,
-) -> Result<WebviewWindow, String> {
+/// 建控制台窗口并收回屏幕以内，先不显示：要不要显示由调用方定（见 [`reveal`]）。
+///
+/// 第一次的大小按主屏幕估、最小大小按最小那块屏幕估（[`first_sizes`]）：没有记下的大小可恢复
+/// 时（第一次打开），窗口不会比主屏幕大。Linux 上之后不再调整，靠的就是这一步。
+fn build(app: &AppHandle, url: Url, title: Option<&str>) -> Result<WebviewWindow, String> {
     let data_dir = data_dir(app)?;
     let title = title
         .map(str::trim)
@@ -239,15 +367,13 @@ fn build(
         .unwrap_or(DEFAULT_TITLE);
     let navigation_app = app.clone();
     let popup_app = app.clone();
-    let size = fit_to_work_area(primary_work_area(app));
-    WebviewWindowBuilder::new(app, CONSOLE_LABEL, WebviewUrl::External(url))
+    let (size, minimum) = first_sizes(primary_inner_area(app), smallest_inner_area(app));
+    let window = WebviewWindowBuilder::new(app, CONSOLE_LABEL, WebviewUrl::External(url))
         .title(title)
-        .inner_size(size.inner.0, size.inner.1)
-        .min_inner_size(size.min.0, size.min.1)
-        // 上面按估计的边框大小算过一遍；这里再让 Tauri 按真实的标题栏高度把关
-        .prevent_overflow()
+        .inner_size(size.0, size.1)
+        .min_inner_size(minimum.0, minimum.1)
         .center()
-        .visible(visible)
+        .visible(false)
         .data_directory(data_dir)
         .initialization_script(PAGE_FIXES_SCRIPT)
         .on_navigation(move |url| handle_navigation(&navigation_app, url))
@@ -256,7 +382,12 @@ fn build(
             NewWindowResponse::Deny
         })
         .build()
-        .map_err(|e| format!("创建控制台窗口失败: {e}"))
+        .map_err(|e| format!("创建控制台窗口失败: {e}"))?;
+    // 走到这里时 window-state 插件已经把上次的大小和位置恢复完了：Tauri 在建窗口时把插件的
+    // 回调排进界面线程的队列（manager/window.rs 的 attach_window），下面读窗口大小的调用
+    // 排在它后面（这个函数跑在后台线程上；在界面线程上的话回调是当场执行的，同样在前）。
+    fit_before_show(&window);
+    Ok(window)
 }
 
 fn reveal(window: &WebviewWindow) {
@@ -394,40 +525,175 @@ mod tests {
     }
 
     #[test]
-    fn the_window_uses_the_default_size_when_the_screen_has_room() {
-        let size = fit_to_work_area(Some((1920.0, 1040.0)));
-        assert_eq!(size.inner, (DEFAULT_WIDTH, DEFAULT_HEIGHT));
-        assert_eq!(size.min, (MIN_WIDTH, MIN_HEIGHT));
-        assert_eq!(fit_to_work_area(None), size);
-    }
-
-    #[test]
-    fn the_window_shrinks_to_a_small_work_area() {
-        // 1366×768 的笔记本，任务栏 40：工作区 1366×728
-        let size = fit_to_work_area(Some((1366.0, 728.0)));
-        assert_eq!(size.inner, (DEFAULT_WIDTH, 728.0 - FRAME_HEIGHT));
-        assert_eq!(size.min, (MIN_WIDTH, MIN_HEIGHT));
-
-        // 同一台笔记本开 150% 缩放：逻辑工作区约 911×485，比默认的最小大小还小
-        let work = logical_size(1366, 728, 1.5).unwrap();
-        let size = fit_to_work_area(Some(work));
-        assert!(size.inner.0 <= work.0 - FRAME_WIDTH + 1e-9);
-        assert!(size.inner.1 <= work.1 - FRAME_HEIGHT + 1e-9);
-        assert!(size.inner.0 > 800.0 && size.inner.1 > 400.0);
-        // 最小大小不能比窗口本身还大，否则系统会把窗口撑回去
-        assert_eq!(size.min, (MIN_WIDTH, size.inner.1));
-        assert!(size.min.0 <= size.inner.0);
-    }
-
-    #[test]
-    fn nonsense_screen_sizes_fall_back_to_the_default() {
-        for work in [(0.0, 0.0), (10.0, 10.0), (f64::NAN, f64::INFINITY)] {
-            let size = fit_to_work_area(Some(work));
-            assert_eq!(size.inner, (DEFAULT_WIDTH, DEFAULT_HEIGHT), "{work:?}");
+    fn the_minimum_size_follows_a_small_screen() {
+        // 放得下：默认的最小大小
+        assert_eq!(
+            minimum_within(Some((1900.0, 1000.0))),
+            (MIN_WIDTH, MIN_HEIGHT)
+        );
+        assert_eq!(minimum_within(None), (MIN_WIDTH, MIN_HEIGHT));
+        // 1366×768 开 125%，任务栏 60 物理像素：按实际边框（约 18×46 物理像素）算，内容区最多
+        // 约 1078×530，比默认的最小高度矮
+        assert_eq!(minimum_within(Some((1078.4, 529.6))), (MIN_WIDTH, 529.6));
+        // 同一块屏幕开 175%（任务栏 84 物理像素）：约 765×351，宽和高都放不下
+        assert_eq!(minimum_within(Some((764.6, 350.9))), (764.6, 350.9));
+        // 读到不正常的屏幕大小时不动（宽、高哪一个不正常都算）
+        for available in [
+            (0.0, 0.0),
+            (-5.0, 300.0),
+            (f64::NAN, 500.0),
+            (1000.0, 0.0),
+            (1000.0, f64::NAN),
+        ] {
+            assert_eq!(
+                minimum_within(Some(available)),
+                (MIN_WIDTH, MIN_HEIGHT),
+                "{available:?}"
+            );
         }
+    }
+
+    /// 两个浮点大小在误差范围内相等（换成逻辑像素时有除法）。
+    fn about(actual: Option<(f64, f64)>, expected: (f64, f64)) -> bool {
+        actual.is_some_and(|(width, height)| {
+            (width - expected.0).abs() < 1e-9 && (height - expected.1).abs() < 1e-9
+        })
+    }
+
+    #[test]
+    fn the_estimate_before_the_window_exists_covers_the_smallest_screen() {
+        // 大的主屏（2560×1440、100%，任务栏 40）加笔记本屏（1366×768 开 125%，任务栏 48 逻辑
+        // 像素，也就是 60 物理像素）：以小的为准
+        let big = inner_area_estimate(2560, 1400, 1.0).unwrap();
+        let laptop = inner_area_estimate(1366, 708, 1.25).unwrap();
+        assert!(about(Some(big), (2544.0, 1360.0)));
+        assert!(about(Some(laptop), (1076.8, 526.4)));
+        assert_eq!(smallest([big, laptop]), Some(laptop));
+        assert_eq!(
+            minimum_within(smallest([big, laptop])),
+            (MIN_WIDTH, laptop.1)
+        );
+        // 一块又宽又矮、一块又窄又高：宽和高分别取小的
+        assert_eq!(
+            smallest([(3000.0, 500.0), (700.0, 1400.0)]),
+            Some((700.0, 500.0))
+        );
+        // 只有一块屏幕：就是它；一块都读不到：不估（用默认的最小大小）
+        assert_eq!(smallest([(1900.0, 1000.0)]), Some((1900.0, 1000.0)));
+        assert_eq!(smallest([]), None);
+        assert_eq!(minimum_within(smallest([])), (MIN_WIDTH, MIN_HEIGHT));
+    }
+
+    #[test]
+    fn a_screen_with_a_broken_reading_does_not_spoil_the_estimate() {
+        // 拔显示器的那一刻，正在消失的那块屏幕读出 0×0；减去边框是负数：不算它
+        assert_eq!(inner_area_estimate(0, 0, 1.0), None);
+        assert_eq!(inner_area_estimate(10, 1000, 1.0), None);
+        assert_eq!(inner_area_estimate(1920, 1080, 0.0), None);
+        assert_eq!(inner_area_estimate(1920, 1080, f64::NAN), None);
+        // 混在别的屏幕里也不算，别的屏幕照常
+        assert_eq!(
+            smallest([(1076.8, 526.4), (-16.0, -40.0)]),
+            Some((1076.8, 526.4))
+        );
+        assert_eq!(
+            smallest([(f64::NAN, 500.0), (900.0, 600.0)]),
+            Some((900.0, 600.0))
+        );
+        assert_eq!(smallest([(-16.0, -40.0)]), None);
+        // 0 也不算（窗口所在的屏幕读出 0×0 时，按实际边框算出来正好是 0）；高度不正常也一样
+        assert_eq!(smallest([(0.0, 0.0), (900.0, 600.0)]), Some((900.0, 600.0)));
+        assert_eq!(smallest([(900.0, 0.0)]), None);
+        assert_eq!(inner_area_estimate(1920, 30, 1.0), None);
+    }
+
+    #[test]
+    fn the_minimum_is_the_smaller_of_this_screen_and_every_screen() {
+        // 窗口在大屏上、另接一块笔记本屏：按笔记本屏，拖过去也缩得下
+        assert_eq!(
+            minimum_for(Some((1267.0, 716.5)), Some((1076.8, 526.4))),
+            (MIN_WIDTH, 526.4)
+        );
+        // 窗口所在的屏幕比估值小（实际边框比估的大）：按这块屏幕
+        assert_eq!(
+            minimum_for(Some((1000.0, 500.0)), Some((1264.0, 712.0))),
+            (MIN_WIDTH, 500.0)
+        );
+        // 窗口所在的屏幕读出 0×0：只看估值，不退回默认的最小大小
+        assert_eq!(
+            minimum_for(Some((0.0, 0.0)), Some((1076.8, 526.4))),
+            (MIN_WIDTH, 526.4)
+        );
+        // 只读到一边，或者都读不到
+        assert_eq!(minimum_for(None, Some((1076.8, 526.4))), (MIN_WIDTH, 526.4));
+        assert_eq!(
+            minimum_for(Some((1267.0, 716.5)), None),
+            (MIN_WIDTH, MIN_HEIGHT)
+        );
+        assert_eq!(minimum_for(None, None), (MIN_WIDTH, MIN_HEIGHT));
+    }
+
+    #[test]
+    fn the_first_window_is_sized_for_the_primary_screen() {
+        // 大主屏加小笔记本屏：第一次打开居中在大主屏上，用默认大小；最小大小照顾笔记本屏
+        assert_eq!(
+            first_sizes(Some((2544.0, 1360.0)), Some((1076.8, 526.4))),
+            ((DEFAULT_WIDTH, DEFAULT_HEIGHT), (MIN_WIDTH, 526.4))
+        );
+        // 只有一块屏幕（这台开发机）：高度缩到放得下
+        assert_eq!(
+            first_sizes(Some((1264.0, 712.0)), Some((1264.0, 712.0))),
+            ((DEFAULT_WIDTH, 712.0), (MIN_WIDTH, MIN_HEIGHT))
+        );
+        // 读不到主屏幕、或者主屏幕读数不正常：按最小那块
+        assert_eq!(
+            first_sizes(None, Some((1076.8, 526.4))),
+            ((1076.8, 526.4), (MIN_WIDTH, 526.4))
+        );
+        assert_eq!(
+            first_sizes(Some((0.0, 0.0)), Some((1264.0, 712.0))),
+            ((DEFAULT_WIDTH, 712.0), (MIN_WIDTH, MIN_HEIGHT))
+        );
+        // 什么都读不到：默认值
+        assert_eq!(
+            first_sizes(None, None),
+            ((DEFAULT_WIDTH, DEFAULT_HEIGHT), (MIN_WIDTH, MIN_HEIGHT))
+        );
+        // 第一次的大小不比最小大小小（读数前后不一致时）
+        assert_eq!(
+            first_sizes(Some((700.0, 400.0)), Some((900.0, 600.0))),
+            ((MIN_WIDTH, MIN_HEIGHT), (MIN_WIDTH, MIN_HEIGHT))
+        );
+    }
+
+    #[test]
+    fn the_first_size_fits_the_screen() {
+        // 2560×1600 开 200%、任务栏 96 物理像素（这台开发机）：内容区最多约 1264×712，默认的
+        // 820 高放不下
+        let screen = inner_area_estimate(2560, 1504, 2.0);
+        assert_eq!(screen, Some((1264.0, 712.0)));
+        assert_eq!(first_size_within(screen), (DEFAULT_WIDTH, 712.0));
+        assert_eq!(minimum_within(screen), (MIN_WIDTH, MIN_HEIGHT));
+        // 放得下、读不到屏幕：都是默认大小
+        assert_eq!(
+            first_size_within(Some((1900.0, 1000.0))),
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        );
+        assert_eq!(first_size_within(None), (DEFAULT_WIDTH, DEFAULT_HEIGHT));
+        // 很小的屏幕：第一次的大小和最小大小一起缩到放得下
+        let tiny = Some((800.0, 450.0));
+        assert_eq!(first_size_within(tiny), (800.0, 450.0));
+        assert_eq!(minimum_within(tiny), (800.0, 450.0));
+    }
+
+    #[test]
+    fn screen_sizes_are_converted_to_logical_pixels() {
+        assert_eq!(logical_size(1920, 1080, 1.25), Some((1536.0, 864.0)));
+        assert_eq!(logical_size(1366, 728, 1.0), Some((1366.0, 728.0)));
+        // 缩放比例读不出来或不正常：不算
         assert_eq!(logical_size(1920, 1080, 0.0), None);
         assert_eq!(logical_size(1920, 1080, f64::NAN), None);
-        assert_eq!(logical_size(1920, 1080, 1.25), Some((1536.0, 864.0)));
+        assert_eq!(logical_size(1920, 1080, f64::INFINITY), None);
     }
 
     #[test]
