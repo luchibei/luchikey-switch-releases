@@ -59,8 +59,9 @@ export function LoginScreen() {
         )}
       </div>
 
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 pb-10">
-        <div className="flex w-full max-w-[920px] items-stretch gap-6">
+      {/* 用 m-auto 居中：内容比窗口高时从顶部排起、可以滚动（items-center 会把顶部裁掉） */}
+      <div className="flex min-h-0 flex-1 overflow-y-auto px-6 pb-6">
+        <div className="m-auto flex w-full max-w-[920px] items-stretch gap-6 py-1">
           <section className="lk-hero hidden flex-1 flex-col justify-between p-9 md:flex">
             <div>
               <div className="flex items-center gap-3">
@@ -93,11 +94,11 @@ export function LoginScreen() {
             </ul>
           </section>
 
-          <section className="lk-card w-full max-w-[400px] shrink-0 p-8 md:w-[400px]">
+          <section className="lk-card w-full max-w-[400px] shrink-0 px-8 py-6 md:w-[400px]">
             <h1 className="text-[22px] font-semibold text-fg-1">
               {t("luchikey.login.title")}
             </h1>
-            <p className="mb-6 mt-1 text-body text-fg-3">
+            <p className="mb-4 mt-1 text-body text-fg-3">
               {t("luchikey.login.subtitle")}
             </p>
             <LoginForm onSignedIn={handleSignedIn} />
