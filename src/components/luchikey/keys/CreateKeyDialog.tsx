@@ -1,17 +1,13 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2 } from "lucide-react";
+import { KeyRound } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
-import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  FIELD_CLASS,
+  FIELD_LABEL_CLASS,
+  PillButton,
+} from "@/components/luchikey/kit";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -27,18 +23,22 @@ import {
   type RelayGroup,
 } from "@/lib/api/relayAccount";
 import { toast } from "@/lib/toast";
-import type { RelayAppId } from "@/config/edition";
 import { formatAppList } from "@/lib/luchikey/relay";
-import {
-  groupTools,
-  relayBaseUrlFor,
-  supportedTools,
-} from "@/lib/luchikey/keyTools";
+import { groupTools } from "@/lib/luchikey/keyTools";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
-import { useApplyRelayKey } from "../useRelayActions";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import { ApplyKeyStep } from "./ApplyKeyStep";
+import {
+  KEY_DIALOG_CLASS,
+  KeyDialogFooter,
+  KeyDialogHeader,
+  KeyFormAlert,
+} from "./keyDialogParts";
 
 const MAX_EXPIRY_DAYS = 3650;
+const MAX_NAME_LENGTH = 100;
+/** 分组下拉里分组名、倍率、工具之间的分隔 */
+const GROUP_LABEL_SEPARATOR = " · ";
 
 interface CreateKeyDialogProps {
   open: boolean;
@@ -64,9 +64,12 @@ export function CreateKeyDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md" data-testid="lk-create-key-dialog">
+      <DialogContent
+        className={KEY_DIALOG_CLASS}
+        data-testid="lk-create-key-dialog"
+      >
         {created ? (
-          <ApplyStep
+          <ApplyKeyStep
             apiKey={created}
             groups={groups}
             onDone={() => onOpenChange(false)}
@@ -94,6 +97,11 @@ function parseOptionalNumber(raw: string): number | null | "bad" {
   return Number.isFinite(parsed) ? parsed : "bad";
 }
 
+/** 有效期要是 1–3650 的整数天 */
+function isValidExpiryDays(days: number): boolean {
+  return Number.isInteger(days) && days >= 1 && days <= MAX_EXPIRY_DAYS;
+}
+
 function FormStep({
   groups,
   onCancel,
@@ -114,7 +122,7 @@ function FormStep({
   const [expiry, setExpiry] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  // 分组列表晚于对话框到达时（从首页点「新建 Key」过来）：只有一个分组就替用户选上
+  // 分组列表晚于对话框到达时（从别处点「新建 Key」过来）：只有一个分组就替用户选上
   useEffect(() => {
     if (!groupId && groups.length === 1) setGroupId(String(groups[0].id));
   }, [groupId, groups]);
@@ -136,7 +144,7 @@ function FormStep({
             i18n.language,
           )
         : t("luchikey.keys.noTools"),
-    ].join(" · ");
+    ].join(GROUP_LABEL_SEPARATOR);
   };
 
   const submit = async () => {
@@ -149,10 +157,7 @@ function FormStep({
     }
     if (
       expiryValue === "bad" ||
-      (expiryValue !== null &&
-        (!Number.isInteger(expiryValue) ||
-          expiryValue < 1 ||
-          expiryValue > MAX_EXPIRY_DAYS))
+      (expiryValue !== null && !isValidExpiryDays(expiryValue))
     ) {
       return setError(t("luchikey.keys.badExpiry"));
     }
@@ -184,35 +189,46 @@ function FormStep({
         void submit();
       }}
     >
-      <DialogHeader>
-        <DialogTitle>{t("luchikey.keys.createTitle")}</DialogTitle>
-        <DialogDescription>
-          {t("luchikey.keys.createGroupHint")}
-        </DialogDescription>
-      </DialogHeader>
-      <div className="space-y-4 px-6 py-3">
-        <div className="space-y-1.5">
-          <Label htmlFor={ids.name}>{t("luchikey.keys.createName")}</Label>
+      <KeyDialogHeader
+        icon={KeyRound}
+        title={t("luchikey.keys.createTitle")}
+        description={t("luchikey.keys.createGroupHint")}
+      />
+      <div className="flex flex-col gap-4 px-7 py-3">
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={ids.name} className={FIELD_LABEL_CLASS}>
+            {t("luchikey.keys.createName")}
+          </Label>
           <Input
             id={ids.name}
             autoFocus
-            maxLength={100}
+            maxLength={MAX_NAME_LENGTH}
+            className={FIELD_CLASS}
             placeholder={t("luchikey.keys.createNamePlaceholder")}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
         </div>
-        <div className="space-y-1.5">
-          <Label>{t("luchikey.keys.createGroup")}</Label>
+        <div className="flex flex-col gap-1.5">
+          <Label className={FIELD_LABEL_CLASS}>
+            {t("luchikey.keys.createGroup")}
+          </Label>
           <Select value={groupId} onValueChange={setGroupId}>
-            <SelectTrigger aria-label={t("luchikey.keys.createGroup")}>
+            <SelectTrigger
+              aria-label={t("luchikey.keys.createGroup")}
+              className={FIELD_CLASS}
+            >
               <SelectValue
                 placeholder={t("luchikey.keys.createGroupPlaceholder")}
               />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="rounded-2xl p-1 shadow-v7-lg">
               {groups.map((group) => (
-                <SelectItem key={group.id} value={String(group.id)}>
+                <SelectItem
+                  key={group.id}
+                  value={String(group.id)}
+                  className="rounded-xl py-2"
+                >
                   {groupLabel(group)}
                 </SelectItem>
               ))}
@@ -220,130 +236,45 @@ function FormStep({
           </Select>
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <Label htmlFor={ids.quota}>{t("luchikey.keys.createQuota")}</Label>
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <Label htmlFor={ids.quota} className={FIELD_LABEL_CLASS}>
+              {t("luchikey.keys.createQuota")}
+            </Label>
             <Input
               id={ids.quota}
               inputMode="decimal"
+              className={FIELD_CLASS}
               placeholder={t("luchikey.keys.createQuotaPlaceholder")}
               value={quota}
               onChange={(event) => setQuota(event.target.value)}
             />
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor={ids.expiry}>
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <Label htmlFor={ids.expiry} className={FIELD_LABEL_CLASS}>
               {t("luchikey.keys.createExpiry")}
             </Label>
             <Input
               id={ids.expiry}
               inputMode="numeric"
+              className={FIELD_CLASS}
               placeholder={t("luchikey.keys.createExpiryPlaceholder")}
               value={expiry}
               onChange={(event) => setExpiry(event.target.value)}
             />
           </div>
         </div>
-        {error && (
-          <p role="alert" className="text-caption text-danger">
-            {error}
-          </p>
-        )}
+        {error && <KeyFormAlert>{error}</KeyFormAlert>}
       </div>
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onCancel}>
+      <KeyDialogFooter>
+        <PillButton variant="muted" onClick={onCancel}>
           {t("luchikey.keys.cancel")}
-        </Button>
-        <Button type="submit" disabled={submitting}>
-          {submitting && <Loader2 className="me-2 h-4 w-4 animate-spin" />}
+        </PillButton>
+        <PillButton type="submit" loading={submitting}>
           {submitting
             ? t("luchikey.keys.creating")
             : t("luchikey.keys.createSubmit")}
-        </Button>
-      </DialogFooter>
+        </PillButton>
+      </KeyDialogFooter>
     </form>
-  );
-}
-
-function ApplyStep({
-  apiKey,
-  groups,
-  onDone,
-}: {
-  apiKey: RelayApiKey;
-  groups: RelayGroup[];
-  onDone: () => void;
-}) {
-  const { t } = useTranslation();
-  const applyKey = useApplyRelayKey();
-  const tools = supportedTools(apiKey, groups);
-  const [selected, setSelected] = useState<RelayAppId[]>(tools);
-  const [applying, setApplying] = useState(false);
-
-  const apply = async () => {
-    setApplying(true);
-    try {
-      const results = await applyKey({
-        apiKey: apiKey.key,
-        apps: selected,
-        baseUrl: relayBaseUrlFor(apiKey, groups),
-      });
-      if (results.every((result) => result.ok)) onDone();
-    } finally {
-      setApplying(false);
-    }
-  };
-
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle>
-          {t("luchikey.keys.applyTitle", { name: apiKey.name })}
-        </DialogTitle>
-        <DialogDescription>
-          {tools.length > 0
-            ? t("luchikey.keys.applyHint")
-            : t("luchikey.keys.applyNone")}
-        </DialogDescription>
-      </DialogHeader>
-      {tools.length > 0 && (
-        <div className="space-y-2 px-6 py-3">
-          {tools.map((app) => (
-            <label
-              key={app}
-              className="flex items-center gap-2 text-body text-fg-1"
-            >
-              <Checkbox
-                checked={selected.includes(app)}
-                disabled={applying}
-                onCheckedChange={(value) =>
-                  setSelected((current) =>
-                    value === true
-                      ? tools.filter(
-                          (item) => item === app || current.includes(item),
-                        )
-                      : current.filter((item) => item !== app),
-                  )
-                }
-              />
-              {APP_DISPLAY_NAME[app]}
-            </label>
-          ))}
-        </div>
-      )}
-      <DialogFooter>
-        <Button variant="outline" onClick={onDone} disabled={applying}>
-          {t("luchikey.keys.applySkip")}
-        </Button>
-        {tools.length > 0 && (
-          <Button
-            onClick={() => void apply()}
-            disabled={applying || selected.length === 0}
-          >
-            {applying && <Loader2 className="me-2 h-4 w-4 animate-spin" />}
-            {t("luchikey.keys.applySubmit")}
-          </Button>
-        )}
-      </DialogFooter>
-    </>
   );
 }

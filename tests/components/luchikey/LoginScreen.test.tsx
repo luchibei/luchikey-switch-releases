@@ -1,5 +1,6 @@
+import type { ReactNode } from "react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -37,6 +38,7 @@ vi.mock("@/lib/toast", () => ({ toast }));
 import { RelayAccountProvider } from "@/components/luchikey/account/RelayAccountProvider";
 import { AfterLogin } from "@/components/luchikey/account/AfterLogin";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
+import { WindowControlsContext } from "@/components/shell/AppPageHeader";
 
 const signedOut = {
   signedIn: false,
@@ -52,19 +54,22 @@ const signedIn = {
   user: { id: 42, email: "user@example.com", username: "lk" },
 };
 
-function renderGate() {
+/** windowControls：应用内画的窗口按钮（Windows 上由外壳给），默认没有 */
+function renderGate(windowControls: ReactNode = null) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <RelayAccountProvider>
-        <div>main-ui</div>
-        <LoginOverlay />
-        <AfterLogin>
-          <div>first-run-notice</div>
-        </AfterLogin>
-      </RelayAccountProvider>
+      <WindowControlsContext.Provider value={windowControls}>
+        <RelayAccountProvider>
+          <div>main-ui</div>
+          <LoginOverlay />
+          <AfterLogin>
+            <div>first-run-notice</div>
+          </AfterLogin>
+        </RelayAccountProvider>
+      </WindowControlsContext.Provider>
     </QueryClientProvider>,
   );
 }
@@ -214,5 +219,114 @@ describe("LoginScreen", () => {
     );
     expect(screen.queryByTestId("luchikey-login-screen")).toBeNull();
     expect(screen.getByText("main-ui")).toBeTruthy();
+  });
+
+  it("shows the brand card, the selling points and the captcha image", async () => {
+    renderGate();
+    const loginScreen = await screen.findByTestId("luchikey-login-screen");
+
+    // 品牌区的大会员卡写口号，不放假余额
+    const card = within(loginScreen).getByRole("group", { name: "会员卡" });
+    expect(card).toHaveTextContent("余额、Key、切换，一个客户端搞定");
+    expect(card).not.toHaveTextContent("$");
+    for (const point of [
+      "查看余额、充值、兑换，不用打开网页",
+      "新建 API Key，一键用于 Claude Code、Codex、Gemini CLI",
+      "中转站和官方账号随时切换，本地会话照常可用",
+    ]) {
+      expect(within(loginScreen).getByText(point)).toBeTruthy();
+    }
+    // 冒烟脚本按 img[alt="验证码"] 等验证码出来
+    expect(await within(loginScreen).findByAltText("验证码")).toBeTruthy();
+  });
+
+  it("puts the window buttons in its own title bar, sized like the main window's", async () => {
+    renderGate(<button type="button">window-close</button>);
+    const loginScreen = await screen.findByTestId("luchikey-login-screen");
+
+    const close = within(loginScreen).getByRole("button", {
+      name: "window-close",
+    });
+    // 和主界面标题条同一个标记（按钮 44×36）：登录后登录页撤掉，窗口按钮原地不动
+    expect(close.parentElement).toHaveAttribute(
+      "data-window-controls",
+      "strip",
+    );
+    // 自绘窗口按钮时没有系统标题栏，标题条要能拖动窗口
+    expect(close.parentElement?.parentElement).toHaveAttribute(
+      "data-tauri-drag-region",
+    );
+  });
+
+  it("opens register and forgot password in the console window", async () => {
+    const user = userEvent.setup();
+    renderGate();
+
+    await user.click(await screen.findByRole("button", { name: "注册账号" }));
+    await waitFor(() =>
+      expect(relayConsoleApi.open).toHaveBeenCalledWith(
+        "/register",
+        expect.any(String),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "忘记密码" }));
+    await waitFor(() =>
+      expect(relayConsoleApi.open).toHaveBeenCalledWith(
+        "/forgot-password",
+        expect.any(String),
+      ),
+    );
+  });
+
+  it("suggests resetting the password after two wrong ones", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.login.mockRejectedValue({
+      kind: "invalidCredentials",
+      reason: "INVALID_CREDENTIALS",
+      status: 401,
+      message: "invalid email or password",
+    });
+    localStorage.setItem("luchikey-login-agreement", "r1");
+    renderGate();
+    await fillForm(user);
+    await waitFor(() => expect(screen.getByRole("checkbox")).toBeChecked());
+
+    await user.click(screen.getByRole("button", { name: "登录" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "邮箱或密码不对",
+    );
+    expect(screen.queryByText(/密码多次输错会被暂时锁定/)).toBeNull();
+
+    // 验证码失败后清空了，重新填一次
+    await user.type(screen.getByLabelText("验证码"), "cd34");
+    await user.click(screen.getByRole("button", { name: "登录" }));
+    await waitFor(() => expect(relayAccountApi.login).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/密码多次输错会被暂时锁定/)).toBeTruthy();
+    // 密码那一行一个，提醒里一个
+    expect(screen.getAllByRole("button", { name: "忘记密码" })).toHaveLength(2);
+  });
+
+  it("goes back from the two-factor step to the password form", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.login.mockResolvedValue({
+      status: "twoFactorRequired",
+      emailMasked: "u***@example.com",
+    });
+    localStorage.setItem("luchikey-login-agreement", "r1");
+    renderGate();
+    await fillForm(user);
+    await waitFor(() => expect(screen.getByRole("checkbox")).toBeChecked());
+    await user.click(screen.getByRole("button", { name: "登录" }));
+    expect(
+      await screen.findByText(
+        "输入 u***@example.com 绑定的验证器里的 6 位验证码",
+      ),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "返回" }));
+    // 回到密码那一步：邮箱留着，密码清空
+    expect(await screen.findByLabelText("密码")).toHaveValue("");
+    expect(screen.getByLabelText("邮箱")).toHaveValue("user@example.com");
+    expect(relayAccountApi.loginTwoFactor).not.toHaveBeenCalled();
   });
 });

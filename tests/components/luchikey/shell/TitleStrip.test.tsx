@@ -1,0 +1,151 @@
+import type { ReactNode } from "react";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import i18n from "i18next";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+import { WindowControlsContext } from "@/components/shell/AppPageHeader";
+
+const account = vi.hoisted(() => ({
+  signedIn: false,
+  status: undefined as { user: { email: string } | null } | undefined,
+  openLogin: vi.fn(),
+  signOut: vi.fn(),
+}));
+const update = vi.hoisted(() => ({ hasUpdate: false }));
+const toast = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}));
+
+vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
+  useRelayAccount: () => account,
+}));
+vi.mock("@/contexts/UpdateContext", () => ({
+  useUpdate: () => ({ hasUpdate: update.hasUpdate, updateInfo: null }),
+}));
+vi.mock("@/lib/toast", () => ({ toast }));
+
+import { TitleStrip } from "@/components/luchikey/shell/TitleStrip";
+
+function renderStrip({
+  inSettings = false,
+  controls = null,
+}: { inSettings?: boolean; controls?: ReactNode } = {}) {
+  const onOpenSettings = vi.fn();
+  render(
+    <WindowControlsContext.Provider value={controls}>
+      <TitleStrip inSettings={inSettings} onOpenSettings={onOpenSettings} />
+    </WindowControlsContext.Provider>,
+  );
+  return { onOpenSettings };
+}
+
+/** 登录着：点开账号胶囊的菜单，选「退出登录」，等确认框出来 */
+async function chooseSignOut(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(
+    screen.getByRole("button", { name: "已登录：smoke@example.com" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "退出登录" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("退出 LuchiKey 账号？");
+  return dialog;
+}
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+beforeEach(() => {
+  account.signedIn = false;
+  account.status = undefined;
+  update.hasUpdate = false;
+});
+
+describe("TitleStrip", () => {
+  it("shows the wordmark and opens settings from the round button", async () => {
+    const user = userEvent.setup();
+    const { onOpenSettings } = renderStrip();
+    expect(screen.getByText("LuchiKey")).toBeInTheDocument();
+    const settings = screen.getByRole("button", { name: "nav.settings" });
+    expect(settings).not.toHaveAttribute("aria-current");
+
+    await user.click(settings);
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks settings as open and says when there is a new version", () => {
+    update.hasUpdate = true;
+    renderStrip({ inSettings: true });
+    expect(
+      screen.getByRole("button", { name: "nav.settingsHasUpdate" }),
+    ).toHaveAttribute("aria-current", "page");
+  });
+
+  it("offers sign-in when signed out", async () => {
+    const user = userEvent.setup();
+    renderStrip();
+    expect(screen.queryByRole("button", { name: /^已登录/ })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "登录" }));
+    expect(account.openLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the account and signs out after confirming", async () => {
+    const user = userEvent.setup();
+    account.signedIn = true;
+    account.status = { user: { email: "smoke@example.com" } };
+    account.signOut.mockResolvedValue(undefined);
+    renderStrip();
+    expect(
+      screen.getByRole("button", { name: "已登录：smoke@example.com" }),
+    ).toHaveTextContent("smoke@example.com");
+
+    const dialog = await chooseSignOut(user);
+    await user.click(within(dialog).getByRole("button", { name: "退出登录" }));
+
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("已退出登录"),
+    );
+    expect(account.signOut).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("keeps the confirmation open and explains a failed sign-out", async () => {
+    const user = userEvent.setup();
+    account.signedIn = true;
+    account.status = { user: { email: "smoke@example.com" } };
+    account.signOut.mockRejectedValue({ kind: "network", message: "offline" });
+    renderStrip();
+
+    const dialog = await chooseSignOut(user);
+    await user.click(within(dialog).getByRole("button", { name: "退出登录" }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "连不上 LuchiKey，请检查网络或代理设置",
+      ),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("puts the in-app window controls at the end of the strip", () => {
+    renderStrip({ controls: <button type="button">最小化</button> });
+    const minimize = screen.getByRole("button", { name: "最小化" });
+    expect(minimize.parentElement).toHaveAttribute(
+      "data-window-controls",
+      "strip",
+    );
+    const strip = screen.getByRole("banner");
+    expect(strip).toContainElement(minimize);
+    // 自绘窗口按钮时没有系统标题栏：整条一定能拖窗口
+    expect(strip).toHaveAttribute("data-tauri-drag-region");
+  });
+
+  it("leaves the window controls to the system when there are none in the app", () => {
+    renderStrip();
+    expect(document.querySelector("[data-window-controls]")).toBeNull();
+  });
+});

@@ -4,7 +4,6 @@ import { EDITION } from "@/config/edition";
 import {
   groupTools,
   keyGroups,
-  keyLimitUsage,
   keyToolSupport,
   maskKey,
   relayBaseUrlFor,
@@ -137,16 +136,6 @@ describe("display helpers", () => {
   it("masks keys", () => {
     expect(maskKey("sk-0123456789abcdef")).toBe("sk-012…cdef");
     expect(maskKey("short")).toBe("sho…");
-  });
-
-  it("reports the fullest limit", () => {
-    expect(keyLimitUsage(key())).toBeNull();
-    expect(
-      keyLimitUsage(
-        key({ rateLimit5h: 10, usage5h: 9, quota: 100, quotaUsed: 5 }),
-      ),
-    ).toBeCloseTo(0.9);
-    expect(keyLimitUsage(key({ quota: 1, quotaUsed: 3 }))).toBe(1);
   });
 
   it("reads the relay key from each tool's settings", () => {

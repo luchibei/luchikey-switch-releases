@@ -1,0 +1,132 @@
+import { useContext, type CSSProperties } from "react";
+import { useTranslation } from "react-i18next";
+import { PanelLeftClose, PanelLeftOpen, Settings } from "lucide-react";
+import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
+import { IconCircleButton } from "@/components/luchikey/kit";
+import {
+  STRIP_CONTROLS_ATTR,
+  TITLE_STRIP,
+  WindowControlsContext,
+} from "@/components/shell/AppPageHeader";
+import { EDITION } from "@/config/edition";
+import { useUpdate } from "@/contexts/UpdateContext";
+import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
+import { AccountMenu } from "./AccountMenu";
+
+/** 左边留白；macOS 左上角是红绿灯（约 70px），标志往右让开 */
+const START_PADDING = 16;
+const MAC_TRAFFIC_LIGHTS_PADDING = 80;
+
+/**
+ * 只有 macOS 用原生拖拽 CSS（DRAG_REGION_STYLE），那里的按钮要标 no-drag 才点得动；
+ * Windows 上不写任何 -webkit-app-region（WebView2 计算拖拽区域会持续占用 CPU，见 platform.ts）
+ */
+const NO_DRAG_STYLE: CSSProperties = isMac()
+  ? ({ WebkitAppRegion: "no-drag" } as CSSProperties)
+  : {};
+
+interface TitleStripProps {
+  /** 正在看设置：设置钮显示成藏青色 */
+  inSettings: boolean;
+  onOpenSettings: () => void;
+  /** 「收起 / 展开钱包栏」（窗口窄、钱包栏已经自动收起时不给，按钮不出现） */
+  walletToggle?: { collapsed: boolean; onToggle: () => void };
+}
+
+/**
+ * 窗口顶上 44px 的标题条：左边标志 + LuchiKey，右边账号胶囊、圆形设置钮、一道分隔线、
+ * 窗口按钮（只有应用内画窗口按钮时才有）。整条可以拖动窗口、双击最大化。
+ */
+export function TitleStrip({
+  inSettings,
+  onOpenSettings,
+  walletToggle,
+}: TitleStripProps) {
+  const { t } = useTranslation();
+  const windowControls = useContext(WindowControlsContext);
+  const { hasUpdate } = useUpdate();
+  // 自绘窗口按钮时没有系统标题栏，标题条必须能拖（Linux 也强制带上，同 AppPageHeader）
+  const dragAttr = windowControls
+    ? { "data-tauri-drag-region": true }
+    : DRAG_REGION_ATTR;
+  const startPadding =
+    isMac() && !windowControls ? MAC_TRAFFIC_LIGHTS_PADDING : START_PADDING;
+  const settingsLabel = hasUpdate
+    ? t("nav.settingsHasUpdate")
+    : t("nav.settings");
+
+  return (
+    <header
+      {...dragAttr}
+      className="lk-on-window flex shrink-0 items-center justify-between gap-4"
+      style={{
+        height: TITLE_STRIP.height,
+        paddingInlineStart: startPadding,
+        paddingInlineEnd: TITLE_STRIP.controlsInset,
+        ...(DRAG_REGION_STYLE as CSSProperties),
+      }}
+    >
+      {/* 标志和名字不接收指针：按在上面也是在拖窗口 */}
+      <span className="pointer-events-none flex min-w-0 items-center gap-2.5">
+        <img
+          src={luchikeyLogo}
+          alt=""
+          draggable={false}
+          className="h-7 w-7 shrink-0 rounded-[8px] shadow-[0_1px_2px_rgba(14,27,66,0.25)]"
+        />
+        <span className="truncate text-[15px] font-extrabold tracking-[-0.01em] text-[var(--lk-ink-1)]">
+          {EDITION.appName}
+        </span>
+        {walletToggle && (
+          // 标志这一块不接收指针（按着能拖窗口），按钮自己要接
+          <span
+            className="pointer-events-auto ms-1 inline-flex"
+            style={NO_DRAG_STYLE}
+          >
+            <IconCircleButton
+              aria-label={
+                walletToggle.collapsed
+                  ? t("luchikey.nav.expandWallet")
+                  : t("luchikey.nav.collapseWallet")
+              }
+              aria-expanded={!walletToggle.collapsed}
+              icon={walletToggle.collapsed ? PanelLeftOpen : PanelLeftClose}
+              variant="ghost"
+              size={32}
+              onClick={walletToggle.onToggle}
+            />
+          </span>
+        )}
+      </span>
+      <div className="flex shrink-0 items-center gap-1" style={NO_DRAG_STYLE}>
+        <AccountMenu />
+        <span className="relative ms-1 inline-flex">
+          <IconCircleButton
+            aria-label={settingsLabel}
+            aria-current={inSettings ? "page" : undefined}
+            icon={Settings}
+            variant={inSettings ? "primary" : "white"}
+            onClick={onOpenSettings}
+          />
+          {hasUpdate && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -end-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-[color:var(--lk-window)] bg-success"
+            />
+          )}
+        </span>
+        {windowControls && (
+          <>
+            <span
+              aria-hidden="true"
+              className="mx-2 h-5 w-px shrink-0 bg-[var(--lk-line-strong)]"
+            />
+            <div {...STRIP_CONTROLS_ATTR} className="flex items-center gap-1">
+              {windowControls}
+            </div>
+          </>
+        )}
+      </div>
+    </header>
+  );
+}

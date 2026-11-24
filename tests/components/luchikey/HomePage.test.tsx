@@ -1,0 +1,497 @@
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import i18n from "i18next";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+import { buildRelayProvider } from "@/config/edition";
+import { DEFAULT_VISIBLE_APPS } from "@/config/appConfig";
+import type { Provider, VisibleApps } from "@/types";
+import type {
+  RelayAccountStatus,
+  RelayApiKey,
+  RelayDashboardStats,
+} from "@/lib/api/relayAccount";
+
+const relayAccountApi = vi.hoisted(() => ({
+  status: vi.fn(),
+  keys: vi.fn(),
+  dashboard: vi.fn(),
+}));
+const providersApi = vi.hoisted(() => ({
+  getAll: vi.fn(),
+  getCurrent: vi.fn(),
+  updateTrayMenu: vi.fn(),
+}));
+const relayConsoleApi = vi.hoisted(() => ({
+  open: vi.fn(),
+  clearData: vi.fn(),
+}));
+const relayHelpers = vi.hoisted(() => ({
+  switchRelayMode: vi.fn(),
+}));
+const toast = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}));
+
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
+  relayAccountApi,
+}));
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  providersApi,
+  relayConsoleApi,
+}));
+vi.mock("@/lib/luchikey/relay", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/luchikey/relay")>()),
+  ...relayHelpers,
+}));
+vi.mock("@/lib/toast", () => ({ toast }));
+
+import {
+  RelayAccountProvider,
+  useRelayAccount,
+} from "@/components/luchikey/account/RelayAccountProvider";
+import { HomePage } from "@/components/luchikey/home/HomePage";
+
+/** 点过「先不登录」：启动时不自动打开登录页（和 RelayAccountProvider 里的键一致） */
+const SKIP_LOGIN_STORAGE_KEY = "luchikey-login-skipped";
+
+const signedInStatus: RelayAccountStatus = {
+  signedIn: true,
+  remembered: true,
+  twoFactorPending: false,
+  host: "sub2api.luchikey.com",
+  user: { id: 1, email: "smoke@example.com", username: "" },
+};
+const signedOutStatus: RelayAccountStatus = {
+  signedIn: false,
+  remembered: false,
+  twoFactorPending: false,
+  host: "sub2api.luchikey.com",
+  user: null,
+};
+const stats: RelayDashboardStats = {
+  balance: 128.5,
+  availableBalance: 128.5,
+  activeTemporaryBalance: 3.5,
+  temporaryBalanceExpiresAt: "2026-11-30T12:00:00Z",
+  totalApiKeys: 2,
+  activeApiKeys: 1,
+  todayRequests: 1284,
+  todayActualCost: 6.42,
+  totalActualCost: 312.77,
+};
+
+const apiKey = (overrides: Partial<RelayApiKey>): RelayApiKey => ({
+  id: 1,
+  key: "sk-claude-0001aaaa",
+  name: "我的电脑",
+  groupId: 3,
+  groupIds: null,
+  status: "active",
+  quota: 0,
+  quotaUsed: 0,
+  expiresAt: null,
+  rateLimit5h: 0,
+  usage5h: 0,
+  reset5hAt: null,
+  rateLimit1d: 0,
+  usage1d: 0,
+  rateLimit7d: 0,
+  usage7d: 0,
+  group: null,
+  ...overrides,
+});
+
+const claudeRelay = buildRelayProvider("claude", "sk-claude-0001aaaa");
+const codexRelay = buildRelayProvider("codex", "sk-codex-0002bbbb");
+const codexOfficial: Provider = {
+  id: "codex-official",
+  name: "OpenAI Official",
+  category: "official",
+  settingsConfig: { auth: {}, config: "" },
+};
+const record = (...providers: Provider[]) =>
+  Object.fromEntries(providers.map((provider) => [provider.id, provider]));
+// Claude Code 在用中转站，Codex 配了中转站但在用官方，Gemini CLI 什么都没配
+const providersByApp: Record<string, Record<string, Provider>> = {
+  claude: record(claudeRelay),
+  codex: record(codexRelay, codexOfficial),
+  gemini: {},
+};
+const currentByApp: Record<string, string> = {
+  claude: claudeRelay.id,
+  codex: codexOfficial.id,
+  gemini: "",
+};
+
+function LoginProbe() {
+  const { loginOpen } = useRelayAccount();
+  return <output data-testid="login-open">{String(loginOpen)}</output>;
+}
+
+function renderHome({
+  visibleApps = DEFAULT_VISIBLE_APPS,
+}: { visibleApps?: VisibleApps } = {}) {
+  const onNavigate = vi.fn();
+  const onOpenApp = vi.fn();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RelayAccountProvider>
+        <HomePage
+          visibleApps={visibleApps}
+          onNavigate={onNavigate}
+          onOpenApp={onOpenApp}
+        />
+        <LoginProbe />
+      </RelayAccountProvider>
+    </QueryClientProvider>,
+  );
+  return { onNavigate, onOpenApp };
+}
+
+const tile = (app: string) => screen.getByTestId(`lk-tool-card-${app}`);
+
+/** 三个工具的配置都读完了 */
+async function waitForTools() {
+  await waitFor(() => {
+    expect(tile("claude")).toHaveAttribute("data-mode", "relay");
+    expect(tile("codex")).toHaveAttribute("data-mode", "official");
+    expect(tile("gemini")).not.toHaveAttribute("aria-busy");
+  });
+}
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+beforeEach(() => {
+  localStorage.setItem(SKIP_LOGIN_STORAGE_KEY, "1");
+  relayAccountApi.status.mockReset().mockResolvedValue(signedInStatus);
+  relayAccountApi.keys.mockReset().mockResolvedValue([
+    apiKey({}),
+    apiKey({
+      id: 2,
+      key: "sk-other-0002bbbb",
+      name: "备用",
+      status: "quota_exhausted",
+    }),
+  ]);
+  relayAccountApi.dashboard.mockReset().mockResolvedValue(stats);
+  providersApi.getAll
+    .mockReset()
+    .mockImplementation(async (app: string) => providersByApp[app] ?? {});
+  providersApi.getCurrent
+    .mockReset()
+    .mockImplementation(async (app: string) => currentByApp[app] ?? "");
+  providersApi.updateTrayMenu.mockReset().mockResolvedValue(true);
+  relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
+  relayHelpers.switchRelayMode
+    .mockReset()
+    .mockImplementation(async (appId: string) => ({ appId, ok: true }));
+  toast.success.mockReset();
+  toast.error.mockReset();
+  toast.info.mockReset();
+});
+
+afterEach(() => {
+  localStorage.removeItem(SKIP_LOGIN_STORAGE_KEY);
+});
+
+describe("HomePage", () => {
+  it("greets the user and shows the tools and today's usage, not the balance", async () => {
+    renderHome();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "首页" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText(/，smoke$/)).toBeInTheDocument();
+    await waitForTools();
+
+    const claude = tile("claude");
+    expect(within(claude).getByText("中转站 · 已配置")).toBeInTheDocument();
+    expect(
+      await within(claude).findByText("Key：我的电脑"),
+    ).toBeInTheDocument();
+    const claudeSwitch = within(claude).getByRole("group", {
+      name: "Claude Code",
+    });
+    expect(
+      within(claudeSwitch).getByRole("button", { name: "中转站" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(claudeSwitch).getByRole("button", { name: "官方" }),
+    ).toHaveAttribute("aria-pressed", "false");
+
+    const gemini = tile("gemini");
+    expect(gemini).toHaveAttribute("data-mode", "none");
+    expect(within(gemini).getByText("未配置")).toBeInTheDocument();
+    const geminiSwitch = within(gemini).getByRole("group", {
+      name: "Gemini CLI",
+    });
+    for (const name of ["中转站", "官方"]) {
+      expect(
+        within(geminiSwitch).getByRole("button", { name }),
+      ).toHaveAttribute("aria-pressed", "false");
+    }
+
+    expect(
+      screen.getByRole("heading", { level: 2, name: "用量概览" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("$6.42")).toBeInTheDocument();
+    expect(screen.getByText("1,284")).toBeInTheDocument();
+    expect(screen.getByText("$312.77")).toBeInTheDocument();
+    expect(screen.getByText("1 / 2")).toBeInTheDocument();
+    expect(await screen.findByText("1 张已用完")).toBeInTheDocument();
+    expect(screen.getByText(/余额含签到赠送 \$3\.50/)).toBeInTheDocument();
+    // 余额和常用操作在左边的钱包栏，首页不重复
+    expect(screen.queryByText("$128.50")).not.toBeInTheDocument();
+    expect(screen.queryByText("常用操作")).not.toBeInTheDocument();
+  });
+
+  it("switches a tool to the official account and keeps the switch busy meanwhile", async () => {
+    const user = userEvent.setup();
+    let finish: (value: unknown) => void = () => undefined;
+    relayHelpers.switchRelayMode.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    renderHome();
+    await waitForTools();
+    const group = within(tile("claude")).getByRole("group", {
+      name: "Claude Code",
+    });
+
+    // 点已经选中的一边什么都不做
+    await user.click(within(group).getByRole("button", { name: "中转站" }));
+    expect(relayHelpers.switchRelayMode).not.toHaveBeenCalled();
+
+    await user.click(within(group).getByRole("button", { name: "官方" }));
+    expect(relayHelpers.switchRelayMode).toHaveBeenCalledWith(
+      "claude",
+      "official",
+    );
+    expect(group).toHaveAttribute("aria-busy", "true");
+    expect(
+      within(group).getByRole("button", { name: "中转站" }),
+    ).toBeDisabled();
+
+    finish({ appId: "claude", ok: true });
+    await waitFor(() => expect(group).not.toHaveAttribute("aria-busy"));
+    expect(toast.success).toHaveBeenCalledWith(
+      "已切到官方账号：Claude Code",
+      expect.objectContaining({ description: expect.any(String) }),
+    );
+  });
+
+  it("tells the user when a switch fails unexpectedly and frees the switch", async () => {
+    const user = userEvent.setup();
+    relayHelpers.switchRelayMode.mockRejectedValue(new Error("boom"));
+    renderHome();
+    await waitForTools();
+    const group = within(tile("claude")).getByRole("group", {
+      name: "Claude Code",
+    });
+
+    await user.click(within(group).getByRole("button", { name: "官方" }));
+    await waitFor(() => expect(group).not.toHaveAttribute("aria-busy"));
+    expect(toast.error).toHaveBeenCalledWith(
+      "Claude Code 切换失败：boom",
+      expect.objectContaining({ closeButton: true }),
+    );
+    expect(within(group).getByRole("button", { name: "官方" })).toBeEnabled();
+  });
+
+  it("shows a tool on another provider as neither relay nor official", async () => {
+    const custom: Provider = {
+      id: "claude-custom",
+      name: "Custom",
+      category: "custom",
+      settingsConfig: { env: { ANTHROPIC_BASE_URL: "https://example.com" } },
+    };
+    providersApi.getAll.mockImplementation(async (app: string) =>
+      app === "claude" ? record(custom) : (providersByApp[app] ?? {}),
+    );
+    providersApi.getCurrent.mockImplementation(async (app: string) =>
+      app === "claude" ? custom.id : (currentByApp[app] ?? ""),
+    );
+    renderHome();
+
+    await waitFor(() =>
+      expect(tile("claude")).toHaveAttribute("data-mode", "other"),
+    );
+    const claude = tile("claude");
+    expect(within(claude).getByText("其他")).toBeInTheDocument();
+    const group = within(claude).getByRole("group", { name: "Claude Code" });
+    for (const name of ["中转站", "官方"]) {
+      expect(within(group).getByRole("button", { name })).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    }
+  });
+
+  it("sends tools without a relay to set-up and opens advanced settings for visible tools", async () => {
+    const user = userEvent.setup();
+    const { onNavigate, onOpenApp } = renderHome({
+      visibleApps: { ...DEFAULT_VISIBLE_APPS, gemini: false },
+    });
+    // 登录了：「配置中转站」去 Key 页选一把 Key
+    await screen.findByText(/，smoke$/);
+    await waitForTools();
+    const gemini = tile("gemini");
+
+    await user.click(within(gemini).getByRole("button", { name: "中转站" }));
+    expect(onNavigate).toHaveBeenCalledWith("lkKeys");
+    expect(relayHelpers.switchRelayMode).not.toHaveBeenCalled();
+
+    onNavigate.mockClear();
+    await user.click(
+      within(gemini).getByRole("button", { name: "配置中转站" }),
+    );
+    expect(onNavigate).toHaveBeenCalledWith("lkKeys");
+
+    expect(
+      within(gemini).queryByRole("button", { name: "高级设置" }),
+    ).not.toBeInTheDocument();
+    await user.click(
+      within(tile("claude")).getByRole("button", { name: "高级设置" }),
+    );
+    expect(onOpenApp).toHaveBeenCalledWith("claude");
+  });
+
+  it("points out a problem with the key a tool is using", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.keys
+      .mockReset()
+      .mockResolvedValue([apiKey({ status: "quota_exhausted" })]);
+    const { onNavigate } = renderHome();
+    await waitForTools();
+    const claude = tile("claude");
+
+    expect(
+      await within(claude).findByText("正在用的 Key：额度已用完"),
+    ).toBeInTheDocument();
+    await user.click(within(claude).getByRole("button", { name: "去处理" }));
+    expect(onNavigate).toHaveBeenCalledWith("lkKeys");
+  });
+
+  it("warns when the tool uses a key from another account", async () => {
+    relayAccountApi.keys
+      .mockReset()
+      .mockResolvedValue([apiKey({ key: "sk-someone-else-0009" })]);
+    renderHome();
+    await waitForTools();
+    expect(
+      await within(tile("claude")).findByText("这把 Key 不属于当前账号"),
+    ).toBeInTheDocument();
+  });
+
+  it("refreshes the usage and the keys", async () => {
+    const user = userEvent.setup();
+    renderHome();
+    await screen.findByText("$6.42");
+    const refresh = screen.getByRole("button", { name: "刷新" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    const dashboardCalls = relayAccountApi.dashboard.mock.calls.length;
+    const keysCalls = relayAccountApi.keys.mock.calls.length;
+
+    await user.click(refresh);
+    await waitFor(() => {
+      expect(relayAccountApi.dashboard).toHaveBeenCalledTimes(
+        dashboardCalls + 1,
+      );
+      expect(relayAccountApi.keys).toHaveBeenCalledTimes(keysCalls + 1);
+    });
+  });
+
+  it("opens the usage records in the console", async () => {
+    const user = userEvent.setup();
+    renderHome();
+    await user.click(
+      await screen.findByRole("button", { name: "查看用量明细" }),
+    );
+    await waitFor(() =>
+      expect(relayConsoleApi.open).toHaveBeenCalledWith(
+        "/usage",
+        "LuchiKey 控制台",
+      ),
+    );
+  });
+
+  it("offers a retry when the usage does not load", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.dashboard
+      .mockReset()
+      .mockRejectedValueOnce({ kind: "forbidden", message: "no" })
+      .mockResolvedValue(stats);
+    renderHome();
+
+    expect(
+      await screen.findByText("用量没加载出来：没有权限做这个操作"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("$6.42")).toBeInTheDocument();
+  });
+
+  it("asks to sign in when signed out, and sets tools up with a pasted key", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.status.mockReset().mockResolvedValue(signedOutStatus);
+    renderHome();
+
+    expect(await screen.findByText("登录后查看余额和 Key")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "刷新" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("用量概览")).not.toBeInTheDocument();
+    expect(relayAccountApi.dashboard).not.toHaveBeenCalled();
+
+    expect(screen.getByTestId("login-open")).toHaveTextContent("false");
+    await user.click(screen.getByRole("button", { name: "登录" }));
+    expect(screen.getByTestId("login-open")).toHaveTextContent("true");
+
+    await waitForTools();
+    await user.click(
+      within(tile("claude")).getByRole("button", { name: "配置中转站" }),
+    );
+    expect(await screen.findByTestId("relay-setup-dialog")).toBeInTheDocument();
+  });
+
+  it("offers to sign in again when the session expires", async () => {
+    const user = userEvent.setup();
+    const expired = { kind: "sessionExpired", message: "expired" };
+    relayAccountApi.status
+      .mockReset()
+      .mockResolvedValueOnce(signedInStatus)
+      .mockResolvedValue(signedOutStatus);
+    relayAccountApi.dashboard.mockReset().mockRejectedValue(expired);
+    relayAccountApi.keys.mockReset().mockRejectedValue(expired);
+    renderHome();
+
+    expect(
+      await screen.findByText(
+        "登录已过期，重新登录后可查看余额。工具切换不受影响。",
+      ),
+    ).toBeInTheDocument();
+    // 一条提示就够：不再叠一张「登录后查看余额和 Key」的卡
+    expect(screen.queryByText("登录后查看余额和 Key")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "重新登录" }));
+    expect(screen.getByTestId("login-open")).toHaveTextContent("true");
+  });
+});

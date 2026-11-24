@@ -1,0 +1,71 @@
+import type { ReactNode } from "react";
+import { CircleAlert } from "lucide-react";
+import {
+  RoundBadge,
+  type BadgeTone,
+  type KitIcon,
+} from "@/components/luchikey/kit";
+import {
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+
+/*
+ * 新建 Key 对话框（两步：填表、用于工具）共用的卡包风格部件。
+ * 输入框和标签的样子在套件里（FIELD_CLASS / FIELD_LABEL_CLASS），和登录页一样。
+ */
+
+/** 对话框比上游默认的窄一点：表单只有四项 */
+export const KEY_DIALOG_CLASS = "max-w-[460px]";
+
+/** 对话框顶部：44px 圆形图标 + 标题 + 一行说明 */
+export function KeyDialogHeader({
+  icon,
+  tone = "blue",
+  title,
+  description,
+}: {
+  icon: KitIcon;
+  tone?: BadgeTone;
+  title: ReactNode;
+  description: ReactNode;
+}) {
+  return (
+    <DialogHeader className="flex-row items-center gap-3.5 px-7 pb-2 pt-6">
+      <RoundBadge icon={icon} tone={tone} size={44} />
+      <div className="min-w-0">
+        <DialogTitle className="text-[18px] font-extrabold leading-6 tracking-[-0.01em] text-[var(--lk-ink-1)]">
+          {title}
+        </DialogTitle>
+        <DialogDescription className="mt-0.5 text-[13px] leading-[18px] text-[var(--lk-ink-3)]">
+          {description}
+        </DialogDescription>
+      </div>
+    </DialogHeader>
+  );
+}
+
+/** 对话框底部：胶囊按钮靠右 */
+export function KeyDialogFooter({ children }: { children: ReactNode }) {
+  return (
+    <DialogFooter className="flex-wrap px-7 pb-6 pt-4">{children}</DialogFooter>
+  );
+}
+
+/** 表单里的出错提示：浅红底、图标加文字（不只靠颜色）；role="alert" 读屏马上念 */
+export function KeyFormAlert({ children }: { children: ReactNode }) {
+  return (
+    <p
+      role="alert"
+      className="m-0 flex items-start gap-2 rounded-[14px] bg-[var(--lk-danger-bg)] px-3 py-2 text-[12.5px] font-medium leading-[18px] text-[var(--lk-danger-fg)]"
+    >
+      <CircleAlert
+        aria-hidden="true"
+        className="lk-icon mt-px h-4 w-4 shrink-0"
+      />
+      <span className="min-w-0">{children}</span>
+    </p>
+  );
+}

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { AppWindow, Eye, EyeOff, Loader2 } from "lucide-react";
+import { AppWindow, Eye, EyeOff, KeyRound, Loader2 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -10,14 +10,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import {
+  FIELD_CLASS,
+  FIELD_LABEL_CLASS,
+  IconCircleButton,
+  PillButton,
+  RoundBadge,
+  ToolMark,
+} from "@/components/luchikey/kit";
 import { providersApi } from "@/lib/api";
 import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 import { RELAY_APPS, type RelayAppId } from "@/config/edition";
 import {
   applyRelayKey,
@@ -213,28 +221,34 @@ export function RelaySetupDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
       <DialogContent className="max-w-md" data-testid="relay-setup-dialog">
-        <DialogHeader>
-          <DialogTitle>{t("luchikey.setup.title")}</DialogTitle>
-          <DialogDescription>
-            {t("luchikey.setup.description")}
-          </DialogDescription>
+        <DialogHeader className="flex-row items-center gap-3.5">
+          <RoundBadge tone="blue" size={44} icon={KeyRound} />
+          <div className="min-w-0 space-y-0.5">
+            <DialogTitle className="text-[18px] font-extrabold leading-6 tracking-[-0.01em] text-[var(--lk-ink-1)]">
+              {t("luchikey.setup.title")}
+            </DialogTitle>
+            <DialogDescription className="text-[13px] leading-[19px] text-[var(--lk-ink-2)]">
+              {t("luchikey.setup.description")}
+            </DialogDescription>
+          </div>
         </DialogHeader>
 
         <div className="space-y-4 px-6 py-2">
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <Label htmlFor={keyInputId}>
+            <div className="flex items-center justify-between gap-3">
+              <Label htmlFor={keyInputId} className={FIELD_LABEL_CLASS}>
                 {t("luchikey.setup.apiKeyLabel")}
               </Label>
-              <button
-                type="button"
-                className="inline-flex items-center gap-1 text-caption text-action-text hover:underline"
+              <PillButton
+                variant="link"
+                // 文字和下面输入框的右边对齐，悬停底往外伸
+                className="-me-4"
+                trailingIcon={AppWindow}
                 // LuchiKey 版：控制台在应用自己的窗口里打开
                 onClick={() => void openConsole("keys")}
               >
                 {t("luchikey.setup.getKey")}
-                <AppWindow className="h-3 w-3" aria-hidden />
-              </button>
+              </PillButton>
             </div>
             <div className="relative">
               <Input
@@ -243,70 +257,54 @@ export function RelaySetupDialog({
                 value={apiKey}
                 placeholder={t("luchikey.setup.apiKeyPlaceholder")}
                 aria-invalid={check.status === "invalid"}
-                className="pr-9 font-mono"
+                className={cn(FIELD_CLASS, "h-11 pe-12 font-mono")}
                 autoFocus
                 onChange={(event) => {
                   setFormError(null);
                   setApiKey(event.target.value);
                 }}
               />
-              <button
-                type="button"
-                className="absolute inset-y-0 right-0 flex w-9 items-center justify-center text-fg-3 hover:text-fg-1"
+              <IconCircleButton
+                variant="ghost"
+                size={36}
+                // 输入框本身是浅灰底：悬停底再深一档才看得出来
+                className="absolute end-1 top-1/2 -translate-y-1/2 hover:bg-[var(--lk-fill-hover)]"
+                icon={showKey ? EyeOff : Eye}
                 aria-label={
                   showKey
                     ? t("luchikey.setup.hideKey")
                     : t("luchikey.setup.showKey")
                 }
                 onClick={() => setShowKey((value) => !value)}
-              >
-                {showKey ? (
-                  <EyeOff className="h-4 w-4" aria-hidden />
-                ) : (
-                  <Eye className="h-4 w-4" aria-hidden />
-                )}
-              </button>
+              />
             </div>
             <KeyCheckLine check={check} />
           </div>
 
           <fieldset className="space-y-2">
-            <legend className="text-body font-medium text-fg-1">
+            <legend className={cn(FIELD_LABEL_CLASS, "mb-2")}>
               {t("luchikey.setup.appsLabel")}
             </legend>
-            {RELAY_APPS.map((app) => {
-              const notInKey =
-                detectedApps !== null &&
-                detectedApps.length > 0 &&
-                !detectedApps.includes(app);
-              return (
-                <label
-                  key={app}
-                  className="flex cursor-pointer items-start gap-2 text-body text-fg-1"
-                >
-                  <Checkbox
-                    className="mt-0.5"
-                    checked={selected.includes(app)}
-                    onCheckedChange={(checked) => toggleApp(app, checked)}
-                    aria-label={APP_DISPLAY_NAME[app]}
-                  />
-                  <span>
-                    {APP_DISPLAY_NAME[app]}
-                    {notInKey && (
-                      <span className="block text-caption text-fg-3">
-                        {t("luchikey.setup.notForApp", {
-                          app: APP_DISPLAY_NAME[app],
-                        })}
-                      </span>
-                    )}
-                  </span>
-                </label>
-              );
-            })}
+            {RELAY_APPS.map((app) => (
+              <AppOption
+                key={app}
+                app={app}
+                checked={selected.includes(app)}
+                notInKey={
+                  detectedApps !== null &&
+                  detectedApps.length > 0 &&
+                  !detectedApps.includes(app)
+                }
+                onCheckedChange={(checked) => toggleApp(app, checked)}
+              />
+            ))}
           </fieldset>
 
-          <div className="flex items-center justify-between gap-3">
-            <Label htmlFor={activateId} className="font-normal">
+          <div className="flex min-h-9 items-center justify-between gap-3">
+            <Label
+              htmlFor={activateId}
+              className="text-[13.5px] font-medium leading-5 text-[var(--lk-ink-2)]"
+            >
               {t("luchikey.setup.activate")}
             </Label>
             <Switch
@@ -317,37 +315,76 @@ export function RelaySetupDialog({
           </div>
 
           {formError && (
-            <p role="alert" className="text-caption text-danger-text">
+            <p
+              role="alert"
+              className="text-[12.5px] font-semibold leading-[18px] text-[var(--lk-danger-fg)]"
+            >
               {formError}
             </p>
           )}
         </div>
 
         <DialogFooter>
-          <Button
-            variant="neutral"
-            size="regular"
+          <PillButton
+            variant="outline"
             disabled={saving}
             onClick={() => onOpenChange(false)}
           >
             {t("luchikey.setup.cancel")}
-          </Button>
-          <Button
-            variant="solid"
-            size="regular"
-            disabled={saving}
+          </PillButton>
+          <PillButton
+            variant="primary"
+            loading={saving}
             onClick={() => void handleSave()}
           >
-            {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
             {saving
               ? t("luchikey.setup.saving")
               : activate
                 ? t("luchikey.setup.save")
                 : t("luchikey.setup.saveOnly")}
-          </Button>
+          </PillButton>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+interface AppOptionProps {
+  app: RelayAppId;
+  checked: boolean;
+  /** 识别出这把 Key 的分组里没有这个工具能用的模型 */
+  notInKey: boolean;
+  onCheckedChange: (checked: boolean) => void;
+}
+
+/** 「用于这些工具」里的一行：勾选框 + 工具标志 + 名字，选中时整行浅蓝。 */
+function AppOption({
+  app,
+  checked,
+  notInKey,
+  onCheckedChange,
+}: AppOptionProps) {
+  const { t } = useTranslation();
+  const name = APP_DISPLAY_NAME[app];
+  return (
+    <label className="lk-row flex min-h-[52px] cursor-pointer items-center gap-3 px-3.5 py-2 has-[:checked]:bg-[var(--lk-selected)]">
+      <Checkbox
+        checked={checked}
+        onCheckedChange={onCheckedChange}
+        aria-label={name}
+      />
+      <ToolMark app={app} size={32} />
+      <span className="min-w-0">
+        <span className="block text-[13.5px] font-bold leading-5 text-[var(--lk-ink-1)]">
+          {name}
+        </span>
+        {notInKey && (
+          <span className="block text-[12px] leading-4 text-[var(--lk-ink-3)]">
+            {t("luchikey.setup.notForApp", { app: name })}
+          </span>
+        )}
+      </span>
+    </label>
   );
 }
 
@@ -356,36 +393,49 @@ function KeyCheckLine({ check }: { check: CheckState }) {
   const { t, i18n } = useTranslation();
   if (check.status === "idle") return null;
 
-  const base = "text-caption";
+  const base = "text-[12.5px] leading-[18px]";
   if (check.status === "checking") {
     return (
-      <p className={`${base} flex items-center gap-1.5 text-fg-3`}>
-        <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+      <p
+        className={cn(base, "flex items-center gap-1.5 text-[var(--lk-ink-3)]")}
+      >
+        <Loader2
+          className="h-3 w-3 motion-safe:animate-spin"
+          aria-hidden="true"
+        />
         {t("luchikey.setup.detecting")}
       </p>
     );
   }
   if (check.status === "invalid") {
     return (
-      <p role="alert" className={`${base} text-danger-text`}>
+      <p
+        role="alert"
+        className={cn(base, "font-semibold text-[var(--lk-danger-fg)]")}
+      >
         {t("luchikey.setup.invalidKey")}
       </p>
     );
   }
   if (check.status === "error") {
     return (
-      <p className={`${base} text-warning-text`}>
+      <p className={cn(base, "text-[var(--lk-status-warn-fg)]")}>
         {t("luchikey.setup.detectFailed", { error: check.message })}
       </p>
     );
   }
+  if (check.apps.length === 0) {
+    return (
+      <p className={cn(base, "text-[var(--lk-ink-2)]")}>
+        {t("luchikey.setup.detectedNone")}
+      </p>
+    );
+  }
   return (
-    <p className={`${base} text-fg-2`}>
-      {check.apps.length > 0
-        ? t("luchikey.setup.detected", {
-            apps: appNames(check.apps, i18n.language),
-          })
-        : t("luchikey.setup.detectedNone")}
+    <p className={cn(base, "font-semibold text-[var(--lk-status-ok-fg)]")}>
+      {t("luchikey.setup.detected", {
+        apps: appNames(check.apps, i18n.language),
+      })}
     </p>
   );
 }

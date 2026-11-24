@@ -3,7 +3,9 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { ChevronLeft, X } from "lucide-react";
 import {
   AppPageHeader,
+  ChromePlacementContext,
   ModalDragStrip,
+  TITLE_STRIP,
   usePageHeaderBottom,
   WindowControlsContext,
 } from "@/components/shell/AppPageHeader";
@@ -43,9 +45,12 @@ const SheetPanel = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
 >(({ style, ...props }, ref) => {
   const windowControls = React.useContext(WindowControlsContext);
+  const inStrip = React.useContext(ChromePlacementContext) === "strip";
   const headerBottom = usePageHeaderBottom();
-  // 遮罩上复刻的窗口按钮在页头右端，抽屉铺满整高会把它们盖住：有按钮时从页头下沿开始
-  const top = windowControls ? headerBottom : undefined;
+  // 遮罩上复刻的窗口按钮在页头右端（LuchiKey 外壳里在顶上的标题条里），抽屉铺满整高会把
+  // 它们盖住：有按钮时从页头（标题条）下沿开始
+  const chromeBottom = inStrip ? TITLE_STRIP.height : headerBottom;
+  const top = windowControls ? chromeBottom : undefined;
   return (
     <DialogPrimitive.Content ref={ref} style={{ top, ...style }} {...props} />
   );

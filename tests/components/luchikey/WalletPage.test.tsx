@@ -1,0 +1,323 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import i18n from "i18next";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+import type {
+  RelayDashboardStats,
+  RelayRedeemResult,
+} from "@/lib/api/relayAccount";
+
+const relayAccountApi = vi.hoisted(() => ({
+  status: vi.fn(),
+  dashboard: vi.fn(),
+  redeem: vi.fn(),
+}));
+const relayConsoleApi = vi.hoisted(() => ({
+  open: vi.fn(),
+  clearData: vi.fn(),
+}));
+const toast = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}));
+
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
+  relayAccountApi,
+}));
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  relayConsoleApi,
+}));
+vi.mock("@/lib/toast", () => ({ toast }));
+
+import {
+  RelayAccountProvider,
+  useRelayAccount,
+} from "@/components/luchikey/account/RelayAccountProvider";
+import { WalletPage } from "@/components/luchikey/wallet/WalletPage";
+import {
+  requestRedeemFocus,
+  takeRedeemFocusRequest,
+} from "@/components/luchikey/wallet/redeemIntent";
+
+const signedOut = {
+  signedIn: false,
+  user: null,
+  remembered: false,
+  twoFactorPending: false,
+  host: "sub2api.luchikey.com",
+};
+const signedIn = {
+  ...signedOut,
+  signedIn: true,
+  remembered: true,
+  user: { id: 42, email: "user@example.com", username: "lk" },
+};
+
+const stats = (
+  availableBalance: number,
+  overrides: Partial<RelayDashboardStats> = {},
+): RelayDashboardStats => ({
+  balance: availableBalance,
+  availableBalance,
+  activeTemporaryBalance: 0,
+  temporaryBalanceExpiresAt: null,
+  totalApiKeys: 2,
+  activeApiKeys: 1,
+  todayRequests: 10,
+  todayActualCost: 1.5,
+  totalActualCost: 20,
+  ...overrides,
+});
+
+/** 网关回了认不出的内容：不是暂时的错误，查询不自动重试，测试不用等 */
+const badResponse = {
+  kind: "unexpectedResponse",
+  status: 200,
+  message: "unexpected body",
+};
+
+/** 测试里没挂登录页：登录页该不该盖上来，用一行字看 */
+function LoginProbe() {
+  const { loginOpen } = useRelayAccount();
+  return loginOpen ? <div>login-open</div> : null;
+}
+
+function renderPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RelayAccountProvider>
+        <WalletPage />
+        <LoginProbe />
+      </RelayAccountProvider>
+    </QueryClientProvider>,
+  );
+}
+
+/** 等到已登录的钱包出来（状态读完之前先显示的是没登录的卡） */
+async function findSignedInWallet() {
+  const input = await screen.findByLabelText("兑换码");
+  const card = screen.getByRole("group", { name: "会员卡" });
+  return { input, card };
+}
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+beforeEach(() => {
+  localStorage.clear();
+  relayAccountApi.status.mockReset().mockResolvedValue(signedIn);
+  relayAccountApi.dashboard.mockReset().mockResolvedValue(stats(128.5));
+  relayAccountApi.redeem.mockReset();
+  relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
+  toast.success.mockReset();
+  toast.error.mockReset();
+  // 上一个用例留下的「兑换码」请求不带进下一个
+  takeRedeemFocusRequest();
+});
+
+describe("WalletPage", () => {
+  it("shows the balance, the check-in bonus and the masked account on the card", async () => {
+    relayAccountApi.dashboard.mockResolvedValue(
+      stats(128.5, { activeTemporaryBalance: 3.5 }),
+    );
+    renderPage();
+    const { card } = await findSignedInWallet();
+
+    await waitFor(() => expect(card).toHaveTextContent("$128.50"));
+    expect(card).toHaveTextContent("可用余额");
+    expect(card).toHaveTextContent("其中签到赠送 $3.50");
+    expect(card).toHaveTextContent("us•••@example.com");
+    expect(screen.getByRole("heading", { name: "钱包" })).toBeTruthy();
+  });
+
+  it("redeems a code, says what arrived and refreshes the balance", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.dashboard
+      .mockResolvedValueOnce(stats(128.5))
+      .mockResolvedValue(stats(138.5));
+    relayAccountApi.redeem.mockResolvedValue({
+      type: "balance",
+      value: 10,
+      validityDays: 0,
+      group: null,
+    });
+    renderPage();
+    const { input, card } = await findSignedInWallet();
+    await waitFor(() => expect(card).toHaveTextContent("$128.50"));
+
+    await user.type(input, "  SMOKE-10 ");
+    await user.click(screen.getByRole("button", { name: "兑换" }));
+
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("兑换成功，余额增加 $10.00"),
+    );
+    expect(relayAccountApi.redeem).toHaveBeenCalledWith("SMOKE-10");
+    await waitFor(() => expect(card).toHaveTextContent("$138.50"));
+    expect(input).toHaveValue("");
+  });
+
+  it("explains why a code did not work and keeps it for another try", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.redeem.mockRejectedValue({
+      kind: "conflict",
+      reason: "REDEEM_CODE_USED",
+      status: 409,
+      message: "redeem code already used",
+    });
+    renderPage();
+    const { input } = await findSignedInWallet();
+
+    await user.type(input, "USED");
+    await user.click(screen.getByRole("button", { name: "兑换" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "这个兑换码已经用过了",
+    );
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveValue("USED");
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("opens top-up and the order pages in the console window", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await findSignedInWallet();
+
+    await user.click(screen.getByRole("button", { name: "充值" }));
+    await waitFor(() =>
+      expect(relayConsoleApi.open).toHaveBeenCalledWith(
+        "/purchase",
+        expect.any(String),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "我的订单" }));
+    await waitFor(() =>
+      expect(relayConsoleApi.open).toHaveBeenCalledWith(
+        "/orders",
+        expect.any(String),
+      ),
+    );
+    expect(screen.getByRole("heading", { name: "订单与其他" })).toHaveAttribute(
+      "id",
+      "lk-wallet-more",
+    );
+  });
+
+  it("shows a sign-in card when signed out", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.status.mockResolvedValue(signedOut);
+    // 点过「先不登录」：启动时登录页不自己盖上来，点了「登录」才盖
+    localStorage.setItem("luchikey-login-skipped", "1");
+    renderPage();
+    await waitFor(() => expect(relayAccountApi.status).toHaveBeenCalled());
+
+    const card = await screen.findByRole("group", { name: "会员卡" });
+    expect(card).toHaveTextContent("登录后查看余额和 Key");
+    expect(screen.queryByLabelText("兑换码")).toBeNull();
+    expect(screen.queryByRole("button", { name: "刷新" })).toBeNull();
+    expect(screen.queryByText("login-open")).toBeNull();
+
+    await user.click(within(card).getByRole("button", { name: "登录" }));
+    expect(await screen.findByText("login-open")).toBeTruthy();
+    expect(relayAccountApi.dashboard).not.toHaveBeenCalled();
+  });
+
+  it("says why the balance did not load and retries", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.dashboard
+      .mockRejectedValueOnce(badResponse)
+      .mockResolvedValue(stats(128.5));
+    renderPage();
+    const { card } = await findSignedInWallet();
+
+    expect(await screen.findByText(/余额没加载出来/)).toBeTruthy();
+    expect(card).not.toHaveTextContent("$");
+
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(card).toHaveTextContent("$128.50"));
+    expect(screen.queryByText(/余额没加载出来/)).toBeNull();
+  });
+
+  it("keeps the last balance on the card when a refresh fails", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.dashboard
+      .mockResolvedValueOnce(stats(128.5))
+      .mockRejectedValue(badResponse);
+    renderPage();
+    const { card } = await findSignedInWallet();
+    await waitFor(() => expect(card).toHaveTextContent("$128.50"));
+
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    // 卡上还是上次的余额：卡里给读屏说明是什么时候的数据（文字不变淡），
+    // 卡下面那行同一句只给眼睛看，读屏不念第二遍
+    await waitFor(() => expect(card).toHaveTextContent(/暂时连不上 LuchiKey/));
+    const notes = screen.getAllByText(/暂时连不上 LuchiKey/);
+    expect(notes).toHaveLength(2);
+    expect(
+      notes.filter((note) => note.closest("[aria-hidden='true']")),
+    ).toHaveLength(1);
+    expect(card).not.toHaveClass("opacity-70");
+    expect(card).toHaveTextContent("$128.50");
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  });
+
+  it("waits for a code and shows the redeem in progress", async () => {
+    const user = userEvent.setup();
+    let finish: (result: RelayRedeemResult) => void = () => undefined;
+    relayAccountApi.redeem.mockImplementation(
+      () =>
+        new Promise<RelayRedeemResult>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    renderPage();
+    const { input } = await findSignedInWallet();
+
+    // 空的、只有空格的兑换码不能提交
+    const submit = screen.getByRole("button", { name: "兑换" });
+    expect(submit).toBeDisabled();
+    await user.type(input, "   ");
+    expect(submit).toBeDisabled();
+
+    await user.type(input, "CODE-2");
+    await user.click(submit);
+    expect(
+      await screen.findByRole("button", { name: "正在兑换…" }),
+    ).toBeDisabled();
+    expect(relayAccountApi.redeem).toHaveBeenCalledWith("CODE-2");
+
+    finish({ type: "concurrency", value: 2, validityDays: 0, group: null });
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("兑换成功，并发数增加 2"),
+    );
+    // 刷新完余额才结束「正在兑换」；输入框清空了，按钮回到不能点
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "兑换" })).toBeDisabled(),
+    );
+    expect(input).toHaveValue("");
+  });
+
+  it("puts the cursor in the redeem box when the wallet column asks", async () => {
+    // 在别的页上点了钱包栏的「兑换码」：钱包页打开时光标就在兑换码框里
+    requestRedeemFocus();
+    renderPage();
+    const { input } = await findSignedInWallet();
+    await waitFor(() => expect(input).toHaveFocus());
+
+    // 已经在钱包页上再点一次：页面不重新挂载，也要把光标放回去
+    act(() => input.blur());
+    expect(input).not.toHaveFocus();
+    act(() => requestRedeemFocus());
+    expect(input).toHaveFocus();
+    expect(takeRedeemFocusRequest()).toBe(false);
+  });
+});

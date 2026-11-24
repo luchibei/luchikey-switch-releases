@@ -1,8 +1,14 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { AppWindow, ChevronDown, KeyRound } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import {
+  AppWindow,
+  ArrowLeftRight,
+  ChevronDown,
+  KeyRound,
+  ShieldCheck,
+  SlidersHorizontal,
+} from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -10,11 +16,17 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { PillButton } from "@/components/luchikey/kit";
 import { providersApi } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import type { Provider } from "@/types";
-import { RELAY_APPS, type RelayAppId } from "@/config/edition";
+import {
+  LUCHIKEY_SHELL_ENABLED,
+  RELAY_APPS,
+  type RelayAppId,
+} from "@/config/edition";
 import {
   findOfficialProvider,
   findRelayProvider,
@@ -22,10 +34,9 @@ import {
   relayModeOf,
   switchRelayMode,
   type RelayAppResult,
-  type RelayMode,
 } from "@/lib/luchikey/relay";
-import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { RelaySetupDialog } from "./RelaySetupDialog";
+import { RelayBalanceCard, RelayModeChip } from "./RelayQuickBarParts";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
 
 interface RelayQuickBarProps {
@@ -34,7 +45,27 @@ interface RelayQuickBarProps {
   currentProviderId: string | null | undefined;
   /** 页面自己的切换动作（带它那套提示和路由判断），切当前工具时用它 */
   onSwitch: (provider: Provider) => Promise<void> | void;
+  /**
+   * 左边显示余额的小会员卡（登录后才有）。默认跟着外壳走：测试环境里外壳关着，上游的整机
+   * 测试就不会去查账号状态（那边没有这些接口的模拟）。
+   */
+  showBalance?: boolean;
 }
+
+/** 正在进行的操作：对应的按钮转圈，其余按钮先禁用 */
+type BarAction = "relay" | "official" | "all";
+
+/** 提示停留多久（毫秒） */
+const ERROR_TOAST_MS = 8000;
+const SUCCESS_TOAST_MS = 6000;
+const CODEX_HINT_TOAST_MS = 15000;
+
+/** 横幅里的按钮高 40、图标和字隔 6（效果图），比套件的 lg 矮一档 */
+const BAR_BUTTON = "h-10 gap-1.5";
+/** 透明按钮在浅蓝横幅上的悬停底用半透明白：套件默认的浅灰在横幅上看不出来 */
+const BAR_GHOST = "hover:bg-[var(--lk-window-hover)]";
+/** 「更多」没有前置图标：字和箭头隔 4、右边收到 12（效果图） */
+const BAR_MORE = "gap-1 pe-3 ps-3.5";
 
 const appNames = (apps: readonly RelayAppId[], language: string | undefined) =>
   formatAppList(
@@ -57,7 +88,7 @@ export function showCodexOfficialHintOnce(t: (key: string) => string) {
     // 存不了就每次都提示，不影响切换
   }
   toast.info(t("luchikey.switch.codexOfficialHint"), {
-    duration: 15000,
+    duration: CODEX_HINT_TOAST_MS,
     closeButton: true,
   });
 }
@@ -75,28 +106,23 @@ async function isCurrentProvider(
   }
 }
 
-const STATUS_TONE: Record<RelayMode, string> = {
-  relay: "bg-direct-soft text-direct-text",
-  official: "bg-subtle text-fg-1",
-  other: "bg-subtle text-fg-2",
-  none: "bg-subtle text-fg-3",
-};
-
 /**
- * 工具页面顶部的切换条：当前用的是中转站还是官方账号，一键切到另一边；
- * 还没配置中转站时，主按钮是「配置中转站」。
+ * 工具页面顶部的中转站横幅（风格 D）：标题、当前用的是哪边、一键切到另一边；还没配置中转站时
+ * 主按钮是「配置中转站」。登录后左边斜放一张显示余额的小会员卡。
  */
 export function RelayQuickBar({
   appId,
   providers,
   currentProviderId,
   onSwitch,
+  showBalance = LUCHIKEY_SHELL_ENABLED,
 }: RelayQuickBarProps) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const [setupOpen, setSetupOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<BarAction | null>(null);
   const openConsole = useOpenRelayConsole();
+  const busy = pending !== null;
 
   const mode = relayModeOf(appId, providers, currentProviderId);
   const relayProvider = findRelayProvider(appId, providers);
@@ -127,43 +153,28 @@ export function RelayQuickBar({
     }
   };
 
-  const run = async (action: () => Promise<void>) => {
+  const run = async (action: BarAction, task: () => Promise<void>) => {
     if (busy) return;
-    setBusy(true);
+    setPending(action);
     try {
-      await action();
+      await task();
+    } catch (error) {
+      // 正常情况下切换结果都由 reportResults 提示；走到这里是意外，照样告诉用户哪个工具没切成
+      console.error("[luchikey] Relay switch failed", error);
+      toast.error(
+        t("luchikey.switch.failed", {
+          app:
+            action === "all"
+              ? appNames(RELAY_APPS, i18n.language)
+              : APP_DISPLAY_NAME[appId],
+          error: extractErrorMessage(error) || t("common.unknown"),
+        }),
+        { duration: ERROR_TOAST_MS, closeButton: true },
+      );
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   };
-
-  const switchToRelay = () =>
-    run(async () => {
-      if (!relayProvider) {
-        setSetupOpen(true);
-        return;
-      }
-      await onSwitch(relayProvider);
-    });
-
-  const switchToOfficial = () =>
-    run(async () => {
-      let nowOfficial: boolean;
-      if (officialProvider) {
-        await onSwitch(officialProvider);
-        // 页面的切换动作被拦下（比如路由模式下不能切官方）或失败时不抛错：照切完的实际情况判断
-        nowOfficial =
-          appId === "codex" &&
-          (await isCurrentProvider(appId, officialProvider.id));
-      } else {
-        // 官方卡被删掉了：补一张再切
-        const result = await switchRelayMode(appId, "official");
-        await refresh([appId]);
-        reportResults("official", [result]);
-        nowOfficial = result.ok;
-      }
-      if (appId === "codex" && nowOfficial) showCodexOfficialHintOnce(t);
-    });
 
   const reportResults = (
     target: "relay" | "official",
@@ -184,7 +195,7 @@ export function RelayQuickBar({
           app: APP_DISPLAY_NAME[result.appId],
           error: result.error ?? t("common.unknown"),
         }),
-        { duration: 8000, closeButton: true },
+        { duration: ERROR_TOAST_MS, closeButton: true },
       );
     }
     if (switched.length > 0) {
@@ -198,7 +209,7 @@ export function RelayQuickBar({
           : t("luchikey.switch.toOfficial", { apps }),
         {
           description: t("luchikey.switch.restartHint"),
-          duration: 6000,
+          duration: SUCCESS_TOAST_MS,
           closeButton: true,
         },
       );
@@ -224,8 +235,36 @@ export function RelayQuickBar({
     }
   };
 
+  const switchToRelay = () =>
+    run("relay", async () => {
+      if (!relayProvider) {
+        setSetupOpen(true);
+        return;
+      }
+      await onSwitch(relayProvider);
+    });
+
+  const switchToOfficial = () =>
+    run("official", async () => {
+      let nowOfficial: boolean;
+      if (officialProvider) {
+        await onSwitch(officialProvider);
+        // 页面的切换动作被拦下（比如路由模式下不能切官方）或失败时不抛错：照切完的实际情况判断
+        nowOfficial =
+          appId === "codex" &&
+          (await isCurrentProvider(appId, officialProvider.id));
+      } else {
+        // 官方卡被删掉了：补一张再切
+        const result = await switchRelayMode(appId, "official");
+        await refresh([appId]);
+        reportResults("official", [result]);
+        nowOfficial = result.ok;
+      }
+      if (appId === "codex" && nowOfficial) showCodexOfficialHintOnce(t);
+    });
+
   const switchAll = (target: "relay" | "official") =>
-    run(async () => {
+    run("all", async () => {
       const results: RelayAppResult[] = [];
       for (const app of RELAY_APPS) {
         results.push(await switchRelayMode(app, target));
@@ -243,88 +282,99 @@ export function RelayQuickBar({
       <section
         aria-label={t("luchikey.bar.title")}
         data-testid="relay-quick-bar"
-        className="mx-6 mt-3 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-border bg-surface px-3 py-2"
+        className="lk-banner mx-6 mb-3 mt-3 flex shrink-0 items-center gap-[26px] px-[26px] py-6"
       >
-        <img
-          src={luchikeyLogo}
-          alt=""
-          className="h-6 w-6 shrink-0 rounded-md"
-          draggable={false}
+        {/* 右上角的同心细圆纹样（装饰，线色由 lk-banner 给） */}
+        <span
+          aria-hidden="true"
+          className="lk-guilloche pointer-events-none absolute -right-[150px] -top-[150px] h-[300px] w-[300px]"
         />
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-strong text-fg-1">
-            {t("luchikey.bar.title")}
-          </span>
-          <span
-            data-testid="relay-mode"
-            data-mode={mode}
-            className={cn(
-              "max-w-[16rem] truncate rounded-full px-2 py-0.5 text-badge",
-              STATUS_TONE[mode],
+        {showBalance && <RelayBalanceCard appId={appId} />}
+        <div className="relative min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+            <h2 className="m-0 text-[17px] font-extrabold leading-6 text-[var(--lk-ink-1)]">
+              {t("luchikey.bar.title")}
+            </h2>
+            <RelayModeChip mode={mode} label={statusText} />
+          </div>
+          <p className="m-0 mt-1.5 flex items-start gap-1.5 text-[13.5px] leading-5 text-[var(--lk-ink-2)]">
+            <ShieldCheck
+              aria-hidden="true"
+              className="lk-icon mt-[2.5px] h-[15px] w-[15px] shrink-0 text-[var(--lk-badge-green-fg)]"
+            />
+            <span className="min-w-0">{t("luchikey.bar.sessionsHint")}</span>
+          </p>
+          <div className="mt-3.5 flex flex-wrap items-center gap-2">
+            {mode !== "relay" && (
+              <PillButton
+                variant="primary"
+                size="lg"
+                className={BAR_BUTTON}
+                icon={relayProvider ? ArrowLeftRight : SlidersHorizontal}
+                loading={pending === "relay"}
+                disabled={busy}
+                onClick={() => void switchToRelay()}
+              >
+                {relayProvider
+                  ? t("luchikey.bar.switchToRelay")
+                  : t("luchikey.bar.setup")}
+              </PillButton>
             )}
-          >
-            {statusText}
-          </span>
-          <span className="hidden text-caption text-fg-3 lg:inline">
-            {t("luchikey.bar.sessionsHint")}
-          </span>
-        </div>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {mode !== "relay" && (
-            <Button
-              variant="solid"
-              size="compact"
-              disabled={busy}
-              onClick={() => void switchToRelay()}
-            >
-              {relayProvider
-                ? t("luchikey.bar.switchToRelay")
-                : t("luchikey.bar.setup")}
-            </Button>
-          )}
-          {mode !== "official" && (
-            <Button
-              variant="neutral"
-              size="compact"
-              disabled={busy}
-              onClick={() => void switchToOfficial()}
-            >
-              {t("luchikey.bar.switchToOfficial")}
-            </Button>
-          )}
-          {relayProvider && (
-            <Button
-              variant="quiet"
-              size="compact"
-              disabled={busy}
-              onClick={() => setSetupOpen(true)}
-            >
-              <KeyRound className="h-3.5 w-3.5" aria-hidden />
-              {t("luchikey.bar.changeKey")}
-            </Button>
-          )}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="quiet" size="compact" disabled={busy}>
-                {t("luchikey.bar.more")}
-                <ChevronDown className="h-3.5 w-3.5" aria-hidden />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => void switchAll("relay")}>
-                {t("luchikey.bar.allToRelay")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void switchAll("official")}>
-                {t("luchikey.bar.allToOfficial")}
-              </DropdownMenuItem>
-              {/* LuchiKey 版：控制台在应用自己的窗口里打开 */}
-              <DropdownMenuItem onSelect={() => void openConsole("dashboard")}>
-                {t("luchikey.bar.console")}
-                <AppWindow className="ml-auto h-3.5 w-3.5" aria-hidden />
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+            {mode !== "official" && (
+              <PillButton
+                variant="outline"
+                size="lg"
+                className={BAR_BUTTON}
+                icon={ArrowLeftRight}
+                loading={pending === "official"}
+                disabled={busy}
+                onClick={() => void switchToOfficial()}
+              >
+                {t("luchikey.bar.switchToOfficial")}
+              </PillButton>
+            )}
+            {relayProvider && (
+              <PillButton
+                variant="ghost"
+                size="lg"
+                className={cn(BAR_BUTTON, BAR_GHOST)}
+                icon={KeyRound}
+                disabled={busy}
+                onClick={() => setSetupOpen(true)}
+              >
+                {t("luchikey.bar.changeKey")}
+              </PillButton>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <PillButton
+                  variant="ghost"
+                  size="lg"
+                  className={cn(BAR_BUTTON, BAR_GHOST, BAR_MORE)}
+                  trailingIcon={ChevronDown}
+                  loading={pending === "all"}
+                  disabled={busy}
+                >
+                  {t("luchikey.bar.more")}
+                </PillButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => void switchAll("relay")}>
+                  {t("luchikey.bar.allToRelay")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void switchAll("official")}>
+                  {t("luchikey.bar.allToOfficial")}
+                </DropdownMenuItem>
+                {/* LuchiKey 版：控制台在应用自己的窗口里打开 */}
+                <DropdownMenuItem
+                  onSelect={() => void openConsole("dashboard")}
+                >
+                  {t("luchikey.bar.console")}
+                  <AppWindow className="ml-auto h-3.5 w-3.5" aria-hidden />
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
       </section>
 

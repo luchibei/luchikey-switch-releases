@@ -15,6 +15,39 @@ import { cn } from "@/lib/utils";
 /** 由外壳提供：Linux 自绘窗口按钮要接在每一屏页头的最右端。 */
 export const WindowControlsContext = createContext<ReactNode>(null);
 
+/**
+ * 窗口按钮放在哪（LuchiKey 版）：header 是上游的做法，接在每一屏页头的最右端；strip 是
+ * LuchiKey 外壳顶上的标题条，按钮在标题条里——页头不再放按钮，弹窗遮罩上复刻的那组画在窗口
+ * 右上角、标题条的高度里，抽屉从标题条下沿开始。
+ */
+export type ChromePlacement = "header" | "strip";
+export const ChromePlacementContext = createContext<ChromePlacement>("header");
+
+/** LuchiKey 外壳的标题条：高度，和窗口按钮离窗口右缘的距离（遮罩上复刻的那组照这两个数摆） */
+export const TITLE_STRIP = { height: 44, controlsInset: 6 } as const;
+
+/** 标题条里那组窗口按钮外层的标记；遮罩上复刻的一份带同一个，样式（按钮尺寸）跟着一起走 */
+export const STRIP_CONTROLS_ATTR = { "data-window-controls": "strip" } as const;
+
+/** 外壳用：一次给出窗口按钮（没有应用内按钮时为 null）和它们放在哪 */
+export function WindowChromeProvider({
+  controls,
+  placement,
+  children,
+}: {
+  controls: ReactNode;
+  placement: ChromePlacement;
+  children: ReactNode;
+}) {
+  return (
+    <WindowControlsContext.Provider value={controls}>
+      <ChromePlacementContext.Provider value={placement}>
+        {children}
+      </ChromePlacementContext.Provider>
+    </WindowControlsContext.Provider>
+  );
+}
+
 const NO_DRAG = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
 const PAGE_HEADER_HEIGHT = 52;
 
@@ -51,12 +84,16 @@ export function AppPageHeader({
   className,
 }: AppPageHeaderProps) {
   const windowControls = useContext(WindowControlsContext);
+  // LuchiKey 外壳里窗口按钮在标题条上，页头只放标题和操作
+  const controlsInHeader =
+    useContext(ChromePlacementContext) === "header" ? windowControls : null;
   // 自绘窗口按钮启用时没有系统标题栏，页头必须同时提供拖动入口。
   const dragRegionAttr = windowControls
     ? { "data-tauri-drag-region": true }
     : DRAG_REGION_ATTR;
   return (
     <header
+      data-page-header=""
       className={cn(
         "flex h-[52px] shrink-0 items-center gap-5 border-b border-border pe-4 ps-6",
         className,
@@ -115,9 +152,9 @@ export function AppPageHeader({
           {actions}
         </div>
       )}
-      {windowControls && (
+      {controlsInHeader && (
         <div className="flex shrink-0 items-center gap-1" style={NO_DRAG}>
-          {windowControls}
+          {controlsInHeader}
         </div>
       )}
     </header>
@@ -143,30 +180,46 @@ export function usePageHeaderBottom() {
  * 页头最右端的窗口按钮也在这里再放一份。
  * 放在遮罩里才收得到指针事件（Radix 把遮罩外的 body 设成 pointer-events: none），
  * 也自然排在弹窗内容下面。
+ * LuchiKey 外壳（placement 为 strip）里铺的是顶上的标题条，按钮摆在标题条里同样的位置。
  */
 export function ModalDragStrip() {
   const windowControls = useContext(WindowControlsContext);
-  const height = usePageHeaderBottom();
+  const inStrip = useContext(ChromePlacementContext) === "strip";
+  const headerBottom = usePageHeaderBottom();
   if (!windowControls && !DRAG_REGION_ENABLED) return null;
   return (
     <div
       data-tauri-drag-region
       className="absolute inset-x-0 top-0"
-      style={{ height, ...DRAG_REGION_STYLE }}
+      style={{
+        height: inStrip ? TITLE_STRIP.height : headerBottom,
+        ...DRAG_REGION_STYLE,
+      }}
       // 不让 pointerdown 冒到 document：「点遮罩就关」的弹窗不能一拖窗口就关掉
       onPointerDown={(event) => event.stopPropagation()}
       // 同理不让焦点跑到遮罩里：焦点离开弹窗也算「点外面」
       onMouseDown={(event) => event.preventDefault()}
     >
-      {windowControls && (
-        // 让开页头 1px 下边框，和页头里的按钮严丝合缝，不然半透明遮罩下会有重影
-        <div
-          className="absolute bottom-px end-4 flex items-center gap-1"
-          style={{ height: PAGE_HEADER_HEIGHT - 1, ...NO_DRAG }}
-        >
-          {windowControls}
-        </div>
-      )}
+      {windowControls &&
+        (inStrip ? (
+          // 和标题条里那组同样离右缘 6px、同样的按钮尺寸，半透明遮罩下不会有重影。
+          // 只有 Windows / Linux 有应用内窗口按钮，那里没有原生拖拽 CSS，不用 no-drag
+          <div
+            {...STRIP_CONTROLS_ATTR}
+            className="absolute inset-y-0 flex items-center gap-1"
+            style={{ insetInlineEnd: TITLE_STRIP.controlsInset }}
+          >
+            {windowControls}
+          </div>
+        ) : (
+          // 让开页头 1px 下边框，和页头里的按钮严丝合缝，不然半透明遮罩下会有重影
+          <div
+            className="absolute bottom-px end-4 flex items-center gap-1"
+            style={{ height: PAGE_HEADER_HEIGHT - 1, ...NO_DRAG }}
+          >
+            {windowControls}
+          </div>
+        ))}
     </div>
   );
 }

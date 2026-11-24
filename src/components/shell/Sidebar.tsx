@@ -1,4 +1,4 @@
-import { useRef, type ComponentType, type ReactNode } from "react";
+import { useRef, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { getVersion } from "@tauri-apps/api/app";
@@ -51,8 +51,7 @@ import { APP_DISPLAY_NAME, AppGlyph } from "./AppGlyph";
 
 const NO_DRAG = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
 
-// LuchiKey 版：导出给 LuchiKey 的侧栏目录复用
-export type IconComponent = ComponentType<{ className?: string }>;
+type IconComponent = ComponentType<{ className?: string }>;
 
 /** LuchiKey 版：「LuchiKey 账号」入口用中转站的 logo 当图标。 */
 function LuchiKeyAccountIcon({ className }: { className?: string }) {
@@ -77,8 +76,6 @@ interface SidebarProps {
   onExitSettings: () => void;
   /** 打开了「启动时检查应用更新」并且查到了新版本 */
   appsUpdateAvailable?: boolean;
-  /** LuchiKey 版：换掉主目录（设置目录、顶条、收起照旧） */
-  mainDirectory?: (collapsed: boolean) => ReactNode;
 }
 
 type DirectoryProps = SidebarProps & { collapsed: boolean };
@@ -114,8 +111,6 @@ export function Sidebar(props: SidebarProps) {
       <SidebarTopBar collapsed={collapsed} onToggle={toggle} />
       {inSettings ? (
         <SettingsDirectory {...props} collapsed={collapsed} />
-      ) : props.mainDirectory ? (
-        props.mainDirectory(collapsed)
       ) : (
         <MainDirectory {...props} collapsed={collapsed} />
       )}
@@ -433,7 +428,7 @@ function modeTag(
   return null;
 }
 
-export function AppNavItem({
+function AppNavItem({
   app,
   collapsed,
   selected,
@@ -554,7 +549,7 @@ function AlertGlyph({ className }: { className?: string }) {
   );
 }
 
-export function NavItem({
+function NavItem({
   collapsed,
   compact = false,
   selected,

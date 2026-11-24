@@ -1,0 +1,25 @@
+/**
+ * 风格 D（卡包）的组件套件：只管样子，不取数据。颜色全部来自 theme.css 的 --lk-* 变量，
+ * 深浅两种主题都成立；样式里 Tailwind 管不了的部分（多层阴影、渐变、纹样）在 kit.css。
+ * 组件清单见 luchikey/REDESIGN.md 第五节，参数见各文件里 Props 的注释。
+ * 这里只转出页面用得上的类型；其余 Props 类型需要时从组件文件里直接引。
+ */
+export { DashedAddRow } from "./DashedAddRow";
+export { IconCircleButton } from "./IconCircleButton";
+export { KeyCardFace } from "./KeyCardFace";
+export { MemberCard } from "./MemberCard";
+export { PillButton } from "./PillButton";
+export { QuotaBar } from "./QuotaBar";
+export { RoundBadge } from "./RoundBadge";
+export {
+  SegmentedSwitch,
+  type SegmentedOption,
+  type SegmentedSwitchProps,
+} from "./SegmentedSwitch";
+export { SheetHeader } from "./SheetHeader";
+export { StatTile, type StatHintTone } from "./StatTile";
+export { StatusPill } from "./StatusPill";
+export { ToolGlyph, ToolMark } from "./ToolMark";
+export { FIELD_CLASS, FIELD_LABEL_CLASS } from "./fieldStyles";
+export { clampPercent, keyToneForPlatform, maskEmail } from "./helpers";
+export type { BadgeTone, KeyTone, KitIcon, StatusTone } from "./types";

@@ -1,0 +1,72 @@
+import { useTranslation } from "react-i18next";
+import { LogIn, TriangleAlert, Wallet } from "lucide-react";
+import { PillButton, RoundBadge } from "@/components/luchikey/kit";
+import type { RelayError } from "@/lib/api/relayAccount";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+
+/** 账号被停用（网关按登录失效处理）：横幅要说真实原因，不说「登录已过期」 */
+const ACCOUNT_DISABLED_REASONS: ReadonlySet<string> = new Set([
+  "USER_NOT_ACTIVE",
+  "USER_INACTIVE",
+]);
+
+interface ExpiredNoticeProps {
+  /** 登录是因为什么失效的 */
+  error: RelayError | null;
+  onSignIn: () => void;
+}
+
+/** 用着用着登录失效了：琥珀色横幅 +「重新登录」。工具切换不受影响，所以不挡住页面。 */
+export function ExpiredNotice({ error, onSignIn }: ExpiredNoticeProps) {
+  const { t } = useTranslation();
+  const message =
+    error?.reason && ACCOUNT_DISABLED_REASONS.has(error.reason)
+      ? relayErrorMessage(t, error)
+      : t("luchikey.home.expiredBanner");
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[20px] bg-[var(--lk-status-warn-bg)] py-2.5 pe-2.5 ps-4"
+    >
+      <TriangleAlert
+        aria-hidden="true"
+        className="lk-icon h-[18px] w-[18px] shrink-0 text-[var(--lk-status-warn-fg)]"
+      />
+      <p className="m-0 min-w-0 flex-[1_1_240px] text-[13px] font-semibold leading-5 text-[var(--lk-ink-1)]">
+        {message}
+      </p>
+      <PillButton icon={LogIn} onClick={onSignIn}>
+        {t("luchikey.home.reSignIn")}
+      </PillButton>
+    </div>
+  );
+}
+
+const SIGNED_OUT_HEADING_ID = "lk-home-signed-out";
+
+/** 没登录：说明登录后能做什么 + 藏青「登录」。工具切换不登录也能用，下面的「我的工具」照常显示。 */
+export function SignedOutCard({ onSignIn }: { onSignIn: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <section
+      aria-labelledby={SIGNED_OUT_HEADING_ID}
+      className="lk-panel flex flex-wrap items-center gap-x-4 gap-y-3 p-[18px]"
+    >
+      <RoundBadge icon={Wallet} tone="blue" size={44} />
+      <div className="min-w-0 flex-[1_1_240px]">
+        <h2
+          id={SIGNED_OUT_HEADING_ID}
+          className="m-0 text-[16px] font-extrabold leading-[22px] text-[var(--lk-ink-1)]"
+        >
+          {t("luchikey.home.signedOutTitle")}
+        </h2>
+        <p className="m-0 mt-1 text-[13px] leading-5 text-[var(--lk-ink-3)]">
+          {t("luchikey.home.signedOutBody")}
+        </p>
+      </div>
+      <PillButton size="lg" icon={LogIn} onClick={onSignIn}>
+        {t("luchikey.home.signIn")}
+      </PillButton>
+    </section>
+  );
+}

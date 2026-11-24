@@ -1,7 +1,6 @@
 import { Fragment, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Loader2, RefreshCw } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -11,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { PillButton } from "@/components/luchikey/kit";
 import type {
   RelayAgreementDocument,
   RelayLoginAgreement,
@@ -53,15 +53,23 @@ export function AgreementField({
   const [reading, setReading] = useState<RelayAgreementDocument | null>(null);
 
   return (
-    <div className="flex items-start gap-2 text-caption text-fg-2">
-      <Checkbox
-        id="lk-login-agreement"
-        className="mt-0.5"
-        checked={checked}
-        disabled={disabled}
-        onCheckedChange={(value) => onCheckedChange(value === true)}
-      />
-      <div className="min-w-0 leading-[18px]">
+    <div className="flex items-start gap-2.5 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
+      {/* 勾选框只有 16px：垫一块透明的 36px 标签在它下面，点周围也能勾上 */}
+      <span className="relative flex shrink-0">
+        <label
+          htmlFor="lk-login-agreement"
+          aria-hidden="true"
+          className="absolute -inset-2.5 cursor-pointer rounded-full"
+        />
+        <Checkbox
+          id="lk-login-agreement"
+          className="relative mt-px"
+          checked={checked}
+          disabled={disabled}
+          onCheckedChange={(value) => onCheckedChange(value === true)}
+        />
+      </span>
+      <div className="min-w-0">
         <label htmlFor="lk-login-agreement" className="cursor-pointer">
           {t("luchikey.login.agreePrefix")}{" "}
         </label>
@@ -70,7 +78,7 @@ export function AgreementField({
             {index > 0 && t("luchikey.login.agreeSeparator")}
             <button
               type="button"
-              className="text-action-text hover:underline"
+              className="rounded-[6px] font-semibold text-[var(--lk-link)] hover:text-[var(--lk-link-hover)] hover:underline"
               onClick={() => setReading(doc)}
             >
               {t("luchikey.login.agreementTitle", { title: doc.title })}
@@ -85,30 +93,32 @@ export function AgreementField({
       >
         <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>{reading?.title}</DialogTitle>
+            <DialogTitle className="text-[18px] font-extrabold leading-6 text-[var(--lk-ink-1)]">
+              {reading?.title}
+            </DialogTitle>
             {agreement.updatedAt && (
-              <DialogDescription>
+              <DialogDescription className="text-[12.5px] text-[var(--lk-ink-3)]">
                 {t("luchikey.login.agreementUpdated", {
                   date: agreement.updatedAt,
                 })}
               </DialogDescription>
             )}
           </DialogHeader>
-          <div className="max-h-[55vh] overflow-y-auto whitespace-pre-wrap break-words px-6 py-2 text-body text-fg-2">
+          <div className="max-h-[55vh] overflow-y-auto whitespace-pre-wrap break-words px-6 py-2 text-[13.5px] leading-[22px] text-[var(--lk-ink-2)]">
             {reading?.contentMd}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setReading(null)}>
+            <PillButton variant="outline" onClick={() => setReading(null)}>
               {t("luchikey.login.agreementClose")}
-            </Button>
-            <Button
+            </PillButton>
+            <PillButton
               onClick={() => {
                 onCheckedChange(true);
                 setReading(null);
               }}
             >
               {t("luchikey.login.agreementAccept")}
-            </Button>
+            </PillButton>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -120,9 +130,27 @@ export function AgreementField({
 export function AgreementLoading() {
   const { t } = useTranslation();
   return (
-    <div className="flex items-center gap-2 text-caption text-fg-3">
-      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+    <div className="flex items-center gap-2 text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
+      <Loader2
+        className="lk-icon h-3.5 w-3.5 motion-safe:animate-spin"
+        aria-hidden="true"
+      />
       {t("luchikey.login.agreePrefix")}…
     </div>
+  );
+}
+
+/** 协议没加载出来：点一下重新取（文字可能很长，用能换行的按钮，不用胶囊） */
+export function AgreementLoadFailed({ onRetry }: { onRetry: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <button
+      type="button"
+      className="-my-1.5 flex min-h-9 items-center gap-2 self-start rounded-[10px] py-1.5 text-start text-[12.5px] font-semibold leading-[18px] text-[var(--lk-danger-fg)] hover:underline"
+      onClick={onRetry}
+    >
+      <RefreshCw className="lk-icon h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      {t("luchikey.login.agreementLoadFailed")}
+    </button>
   );
 }

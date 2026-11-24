@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect } from "react";
+import { SHELL_ROOT_SELECTOR } from "../shell/shellRoot";
 import { useRelayAccount } from "./RelayAccountProvider";
 
 const LoginScreen = lazy(() =>
@@ -13,10 +14,13 @@ export function LoginOverlay() {
   const { loginOpen, loading } = useRelayAccount();
   const covering = loading || loginOpen;
 
-  // 盖住主界面的时候让它不接收焦点和点击（Tab 不会跑到登录页后面去）
+  // 盖住主界面的时候让整个外壳（标题条、钱包栏、白纸）不接收焦点和点击，Tab 不会跑到
+  // 登录页后面去。找不到外壳标记时退回到内容区的上一层
   useEffect(() => {
     if (!covering) return;
-    const shell = document.getElementById("content-area")?.parentElement;
+    const shell =
+      document.querySelector<HTMLElement>(SHELL_ROOT_SELECTOR) ??
+      document.getElementById("content-area")?.parentElement;
     if (!shell) return;
     shell.inert = true;
     return () => {

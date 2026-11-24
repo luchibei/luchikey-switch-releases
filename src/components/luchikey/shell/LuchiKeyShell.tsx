@@ -1,0 +1,112 @@
+import { useLayoutEffect, type ReactNode, type RefObject } from "react";
+import { useTranslation } from "react-i18next";
+import { ChromePlacementContext } from "@/components/shell/AppPageHeader";
+import type { SettingsSection } from "@/lib/navigation";
+import { cn } from "@/lib/utils";
+import { ShellRailContext, useCollapsedWallet, useNarrowWindow } from "./rail";
+import { SettingsPane } from "./SettingsPane";
+import { SHELL_FLAG_VALUE, SHELL_ROOT_PROPS } from "./shellRoot";
+import { TitleStrip } from "./TitleStrip";
+import { WalletPane, type WalletPaneProps } from "./WalletPane";
+import "./shell.css";
+
+export interface LuchiKeyShellProps extends WalletPaneProps {
+  settingsSection: SettingsSection;
+  onSelectSettingsSection: (section: SettingsSection) => void;
+  onExitSettings: () => void;
+  /** 白纸 main#content-area 的 ref（App 切页时用它把滚动位置归零） */
+  mainRef: RefObject<HTMLElement>;
+  /** 白纸里的内容（环境变量警告条、当前页、更新提示） */
+  children: ReactNode;
+}
+
+/** 挂着时给 <html> 加 data-lk-shell="on"（theme.css 的外壳规则看它），卸载时拿掉 */
+function useShellFlag() {
+  // 布局阶段就加上：第一帧上游控件的圆角就是外壳里的样子
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.lkShell = SHELL_FLAG_VALUE;
+    return () => {
+      delete root.dataset.lkShell;
+    };
+  }, []);
+}
+
+/**
+ * LuchiKey 客户端的外壳（风格 D「卡包」）：窗口底色上，顶部 44px 标题条，左边 280px 的钱包栏
+ * （进了设置换成设置目录），右边一张圆角 28 的白纸放页面（main#content-area）。
+ * 窗口窄时（rail.ts）钱包栏收成 76px 的图标轨。窗口按钮在标题条里（ChromePlacementContext
+ * 为 strip），页头不再放。
+ */
+export function LuchiKeyShell({
+  settingsSection,
+  onSelectSettingsSection,
+  onExitSettings,
+  mainRef,
+  children,
+  ...pane
+}: LuchiKeyShellProps) {
+  const { t } = useTranslation();
+  useShellFlag();
+  const narrow = useNarrowWindow();
+  const [collapsed, setCollapsed] = useCollapsedWallet();
+  // 窗口窄时一定收起；宽窗口里听用户的
+  const rail = narrow || collapsed;
+  const inSettings = pane.view === "settings";
+
+  return (
+    <ChromePlacementContext.Provider value="strip">
+      <ShellRailContext.Provider value={rail}>
+        <div
+          {...SHELL_ROOT_PROPS}
+          className="lk-window relative flex h-screen flex-col overflow-hidden text-fg-1 selection:bg-action/25"
+        >
+          {/* 跳到白纸：上游的跳转目标 #main-content 只有部分页面有，白纸每页都在 */}
+          <a
+            href="#content-area"
+            className="lk-shadow-raised absolute -start-[999px] top-2 z-10 rounded-full bg-[var(--lk-raised)] px-3 py-1.5 text-caption text-[var(--lk-ink-1)] focus:start-2"
+          >
+            {t("nav.skipToContent")}
+          </a>
+          <TitleStrip
+            inSettings={inSettings}
+            onOpenSettings={() => pane.onSelectPage("settings")}
+            walletToggle={
+              narrow
+                ? undefined
+                : { collapsed, onToggle: () => setCollapsed(!collapsed) }
+            }
+          />
+          <div className="flex min-h-0 flex-1 gap-3 pb-4 pe-4 ps-4 pt-2">
+            <div
+              data-rail={rail ? "" : undefined}
+              className={cn(
+                "lk-on-window flex shrink-0 flex-col",
+                rail ? "w-[76px]" : "w-[280px]",
+              )}
+            >
+              {inSettings ? (
+                <SettingsPane
+                  settingsSection={settingsSection}
+                  onSelectSettingsSection={onSelectSettingsSection}
+                  onExitSettings={onExitSettings}
+                />
+              ) : (
+                <WalletPane {...pane} />
+              )}
+            </div>
+            <main
+              ref={mainRef}
+              id="content-area"
+              // 跳转链接能把焦点放进来；鼠标点白纸时不画焦点框
+              tabIndex={-1}
+              className="lk-sheet relative isolate flex min-w-0 flex-1 flex-col overflow-hidden focus:outline-none"
+            >
+              {children}
+            </main>
+          </div>
+        </div>
+      </ShellRailContext.Provider>
+    </ChromePlacementContext.Provider>
+  );
+}

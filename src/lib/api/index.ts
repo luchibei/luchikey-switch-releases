@@ -11,7 +11,6 @@ export { vscodeApi } from "./vscode";
 export { openclawApi } from "./openclaw";
 export { sessionsApi } from "./sessions";
 // LuchiKey 版：中转站控制台窗口
-export { relayAccountApi } from "./relayAccount";
 export { relayConsoleApi } from "./relayConsole";
 export * as authApi from "./auth";
 export * as copilotApi from "./copilot";

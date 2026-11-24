@@ -1,0 +1,119 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { ChevronDown, LogIn, LogOut } from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { RoundBadge } from "@/components/luchikey/kit";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
+import { useRelayAccount } from "../account/RelayAccountProvider";
+
+/** 标题条上的白色小胶囊（账号、登录） */
+const CHIP_CLASS =
+  "lk-shadow-chip inline-flex h-9 shrink-0 items-center rounded-full bg-[var(--lk-raised)] text-[13px] text-[var(--lk-ink-1)] hover:bg-[var(--lk-raised-hover)] motion-safe:transition-colors";
+
+/** 头像里的字：邮箱的第一个字（按码位取，不切半个 emoji） */
+function initialOf(email: string): string {
+  const first = Array.from(email.trim())[0];
+  return first ? first.toUpperCase() : "?";
+}
+
+/**
+ * 标题条右边的账号：没登录是「登录」；登录了是头像 + 邮箱的胶囊，点开菜单里是账号和退出登录
+ * （退出前确认：已配置给工具的 Key 不受影响）。
+ */
+export function AccountMenu() {
+  const { t } = useTranslation();
+  const { signedIn, status, openLogin } = useRelayAccount();
+
+  if (!signedIn) {
+    return (
+      <button
+        type="button"
+        onClick={openLogin}
+        className={cn(CHIP_CLASS, "gap-2 pe-3.5 ps-1 font-bold")}
+      >
+        <RoundBadge tone="blue" size={28} icon={LogIn} />
+        {t("luchikey.nav.signIn")}
+      </button>
+    );
+  }
+  return <AccountPill email={status?.user?.email ?? ""} />;
+}
+
+function AccountPill({ email }: { email: string }) {
+  const { t } = useTranslation();
+  const { signOut } = useRelayAccount();
+  const [confirming, setConfirming] = useState(false);
+  const [pending, setPending] = useState(false);
+  const accountLabel = t("luchikey.nav.signedInAs", { email });
+
+  const handleSignOut = async () => {
+    setPending(true);
+    try {
+      await signOut();
+      toast.success(t("luchikey.nav.signedOut"));
+      setConfirming(false);
+    } catch (error) {
+      toast.error(relayErrorMessage(t, error));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={accountLabel}
+            className={cn(CHIP_CLASS, "min-w-0 gap-2 pe-2.5 ps-1")}
+          >
+            <span
+              aria-hidden="true"
+              className="lk-avatar flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-extrabold"
+            >
+              {initialOf(email)}
+            </span>
+            <span className="min-w-0 max-w-[220px] truncate font-semibold">
+              {email}
+            </span>
+            <ChevronDown
+              aria-hidden="true"
+              className="lk-icon h-3.5 w-3.5 shrink-0 text-[var(--lk-ink-3)]"
+            />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-[240px]">
+          <DropdownMenuLabel className="truncate font-normal text-fg-2">
+            {accountLabel}
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => setConfirming(true)}>
+            <LogOut className="me-2 h-4 w-4" aria-hidden />
+            {t("luchikey.nav.signOut")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <ConfirmDialog
+        isOpen={confirming}
+        title={t("luchikey.nav.signOutTitle")}
+        message={t("luchikey.nav.signOutMessage")}
+        confirmText={t("luchikey.nav.signOut")}
+        variant="info"
+        pending={pending}
+        onConfirm={() => void handleSignOut()}
+        onCancel={() => setConfirming(false)}
+      />
+    </>
+  );
+}

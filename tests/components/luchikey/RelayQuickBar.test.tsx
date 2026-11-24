@@ -1,10 +1,14 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { Provider } from "@/types";
+import type {
+  RelayAccountStatus,
+  RelayDashboardStats,
+} from "@/lib/api/relayAccount";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import { buildRelayProvider } from "@/config/edition";
 
@@ -32,6 +36,11 @@ const relayConsoleApi = vi.hoisted(() => ({
   open: vi.fn(),
   clearData: vi.fn(),
 }));
+// 横幅左边的余额小卡读账号状态和首页数据
+const relayAccountApi = vi.hoisted(() => ({
+  status: vi.fn(),
+  dashboard: vi.fn(),
+}));
 
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
@@ -39,9 +48,14 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   settingsApi,
   relayConsoleApi,
 }));
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
+  relayAccountApi,
+}));
 vi.mock("@/lib/toast", () => ({ toast }));
 
 import { RelayQuickBar } from "@/components/luchikey/RelayQuickBar";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
 
 const codexOfficial: Provider = {
   id: "codex-official",
@@ -64,11 +78,48 @@ const otherCodex: Provider = {
 const record = (...providers: Provider[]) =>
   Object.fromEntries(providers.map((provider) => [provider.id, provider]));
 
+const SIGNED_OUT: RelayAccountStatus = {
+  signedIn: false,
+  user: null,
+  remembered: false,
+  twoFactorPending: false,
+  host: "sub2api.luchikey.com",
+};
+const SIGNED_IN: RelayAccountStatus = {
+  ...SIGNED_OUT,
+  signedIn: true,
+  remembered: true,
+  user: { id: 42, email: "user@example.com", username: "lk" },
+};
+
+/** 首页数据：小卡上只用到可用余额 */
+const DASHBOARD: RelayDashboardStats = {
+  balance: 128.5,
+  availableBalance: 128.5,
+  activeTemporaryBalance: 0,
+  temporaryBalanceExpiresAt: null,
+  totalApiKeys: 1,
+  activeApiKeys: 1,
+  todayRequests: 0,
+  todayActualCost: 0,
+  totalActualCost: 0,
+};
+
+type SwitchAction = (provider: Provider) => Promise<void>;
+
+interface RenderOptions {
+  /** 左边的余额小卡：默认跟着外壳走（测试里外壳关着，不显示） */
+  showBalance?: boolean;
+  /** 页面自己的切换动作，默认马上成功 */
+  onSwitch?: SwitchAction;
+}
+
 function renderBar(
   providers: Record<string, Provider>,
   currentProviderId: string,
+  options: RenderOptions = {},
 ) {
-  const onSwitch = vi.fn().mockResolvedValue(undefined);
+  const onSwitch = options.onSwitch ?? vi.fn().mockResolvedValue(undefined);
   const queryClient = new QueryClient();
   const invalidate = vi.spyOn(queryClient, "invalidateQueries");
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -80,10 +131,11 @@ function renderBar(
       providers={providers}
       currentProviderId={currentProviderId}
       onSwitch={onSwitch}
+      showBalance={options.showBalance}
     />,
     { wrapper },
   );
-  return { onSwitch, invalidate };
+  return { onSwitch, invalidate, queryClient };
 }
 
 const mode = () => screen.getByTestId("relay-mode");
@@ -102,6 +154,8 @@ beforeEach(() => {
   providersApi.updateTrayMenu.mockReset().mockResolvedValue(true);
   settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
   relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
+  relayAccountApi.status.mockReset().mockResolvedValue(SIGNED_OUT);
+  relayAccountApi.dashboard.mockReset().mockResolvedValue(DASHBOARD);
   toast.success.mockReset();
   toast.error.mockReset();
   toast.info.mockReset();
@@ -393,5 +447,98 @@ describe("RelayQuickBar", () => {
     providersApi.getCurrent.mockResolvedValue(codexOfficial.id);
     await user.click(screen.getByRole("button", { name: "切到官方账号" }));
     await waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows the balance on the small card once signed in", async () => {
+    relayAccountApi.status.mockResolvedValue(SIGNED_IN);
+    renderBar(record(codexOfficial, codexRelay), codexOfficial.id, {
+      showBalance: true,
+    });
+
+    const bar = screen.getByTestId("relay-quick-bar");
+    expect(await within(bar).findByText("$128.50")).toBeInTheDocument();
+  });
+
+  it("leaves the small card out when signed out", async () => {
+    const { queryClient } = renderBar(
+      record(codexOfficial, codexRelay),
+      codexOfficial.id,
+      { showBalance: true },
+    );
+
+    await waitFor(() =>
+      expect(queryClient.getQueryState(relayQueryKeys.status)?.status).toBe(
+        "success",
+      ),
+    );
+    // 等查询结果通知到组件、重新渲染完
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    // 没登录时卡上会是「—」：整张卡都不该出现
+    const bar = screen.getByTestId("relay-quick-bar");
+    expect(within(bar).queryByText("—")).not.toBeInTheDocument();
+    expect(relayAccountApi.dashboard).not.toHaveBeenCalled();
+    // 横幅本身照常可用
+    expect(
+      within(bar).getByRole("button", { name: "切到中转站" }),
+    ).toBeEnabled();
+  });
+
+  it("names the tool when the page's own switch action throws", async () => {
+    const user = userEvent.setup();
+    renderBar(record(codexOfficial, codexRelay), codexOfficial.id, {
+      onSwitch: vi.fn().mockRejectedValue(new Error("config locked")),
+    });
+
+    await user.click(screen.getByRole("button", { name: "切到中转站" }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Codex 切换失败：config locked",
+        expect.objectContaining({ closeButton: true }),
+      ),
+    );
+    // 出错之后按钮放开，可以再试一次
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "切到中转站" })).toBeEnabled(),
+    );
+  });
+
+  it("spins the pressed button and holds the others until the switch ends", async () => {
+    let finish: () => void = () => undefined;
+    const onSwitch = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = () => resolve();
+        }),
+    );
+    const user = userEvent.setup();
+    renderBar(record(codexOfficial, codexRelay), codexOfficial.id, {
+      onSwitch,
+    });
+
+    await user.click(screen.getByRole("button", { name: "切到中转站" }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "切到中转站" }),
+      ).toHaveAttribute("aria-busy", "true"),
+    );
+    expect(onSwitch).toHaveBeenCalledWith(codexRelay);
+    expect(screen.getByRole("button", { name: "切到中转站" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "更换 Key" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /更多/ })).toBeDisabled();
+
+    finish();
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "切到中转站" })).toBeEnabled(),
+    );
+    expect(
+      screen.getByRole("button", { name: "切到中转站" }),
+    ).not.toHaveAttribute("aria-busy");
+    expect(screen.getByRole("button", { name: "更换 Key" })).toBeEnabled();
   });
 });

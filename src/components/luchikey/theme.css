@@ -1,239 +1,637 @@
 /*
- * LuchiKey 客户端的主题覆盖层（风格 A：拼贴卡片，老板 11-23 选定，规范见 luchikey/REDESIGN.md 第五节）。
+ * LuchiKey 客户端的主题层（风格 D：卡包，老板 11-25 选定，规范见 luchikey/REDESIGN.md 第五节）。
  *
- * 在 index.css 之后引入，只覆盖变量、只新增 lk- 开头的类：上游页面（技能、MCP、设置……）
- * 跟着变量统一成同一套颜色；不改上游的 index.css 和 tailwind 配置，合并上游时不冲突。
+ * 在 index.css 之后引入（main.tsx），只覆盖变量、只新增 lk- 开头的类：上游页面（技能、MCP、
+ * 设置……）跟着变量换成同一套颜色；不改上游的 index.css 和 tailwind 配置，合并上游时不冲突。
+ * 托盘面板不加载这个文件。
+ *
+ * 分工：
+ * - 本文件：字体、D 的设计变量（--lk-*）、上游变量的映射、外壳的窗口底色和白纸（lk-window / lk-sheet）；
+ * - kit/kit.css：组件套件（src/components/luchikey/kit）用的类；
+ * - reskin.css：外壳里给上游页面换皮的规则。
  */
 
+@import "./reskin.css";
+@import "./kit/kit.css";
+
+/* 拉丁字母和数字用 Plus Jakarta Sans、等宽用 JetBrains Mono（OFL，文件随应用打包，CSP 只许同源）；
+   unicode-range 只含拉丁字符，中文照常落到系统字体 */
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("../../assets/fonts/PlusJakartaSans-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("../../assets/fonts/JetBrainsMono-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
+}
+
+/* ── D 的设计变量（浅色）──────────────────────────────────────────── */
 :root {
-  /* 主色：蓝 #2563EB（上游是橙色） */
-  --primary: 221.2 83.2% 53.3%;
+  --lk-font-sans:
+    "Plus Jakarta Sans", "Microsoft YaHei UI", "PingFang SC", -apple-system,
+    BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans GB",
+    "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", Roboto,
+    "Helvetica Neue", Arial, system-ui, sans-serif;
+  --lk-font-mono:
+    "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular,
+    "SF Mono", Menlo, "Liberation Mono", monospace;
+
+  /* 圆角：白纸 28、卡片和工具色块 24、面板 22、卡里的小块 16、胶囊 999 */
+  --lk-radius-sheet: 28px;
+  --lk-radius-card: 24px;
+  --lk-radius-panel: 22px;
+  --lk-radius-inner: 16px;
+  --lk-radius-pill: 999px;
+  /* 外壳开着时上游 rounded-control / panel / dialog 换成的圆角（见下面的 data-lk-shell 规则） */
+  --lk-ui-radius-control: 10px;
+  --lk-ui-radius-panel: 18px;
+  --lk-ui-radius-dialog: 24px;
+
+  /* 底色与线 */
+  --lk-window: #f3f5fb;
+  --lk-window-glow: rgba(47, 91, 234, 0.09);
+  --lk-window-hover: rgba(255, 255, 255, 0.75);
+  --lk-page: #ffffff;
+  --lk-panel: #f2f4fa;
+  --lk-panel-2: #f6f8fc;
+  --lk-raised: #ffffff;
+  --lk-raised-hover: #f8fafe;
+  --lk-fill: #f1f4fa;
+  --lk-fill-hover: #e8ecf5;
+  --lk-notice-bg: #f2f5fc;
+  --lk-line: #e4e8f1;
+  --lk-line-soft: #e8ecf4;
+  --lk-line-strong: #d5dceb;
+  --lk-dash: #c8d1e3;
+  --lk-dash-hover: #9eaed3;
+  --lk-overlay: rgba(14, 22, 48, 0.36);
+  /* 两种主题下都是白：卡面上的白圆、芯片 */
+  --lk-paper: #ffffff;
+
+  /* 文字：标题 / 正文 / 说明；icon 是中性按钮里的图标和导航字 */
+  --lk-ink-1: #141b34;
+  --lk-ink-2: #3b4462;
+  --lk-ink-3: #5a6380;
+  --lk-ink-icon: #2b3352;
+
+  /* 主色（藏青胶囊、白字）、链接、选中 */
+  --lk-navy: #16224a;
+  --lk-navy-fg: #ffffff;
+  --lk-navy-hover: #22306a;
+  --lk-link: #2a4fd6;
+  --lk-link-hover: #1c3ab0;
+  --lk-selected: #e5ecff;
+  --lk-soft: #e6ebf8;
+  --lk-soft-fg: #16224a;
+  --lk-soft-hover: #dce3f5;
+  --lk-add-hover: rgba(229, 236, 255, 0.45);
+  --lk-control-off: #8a93ad;
+  --lk-danger: #dc2626;
+  --lk-danger-fg: #b42318;
+  --lk-danger-bg: #fee4e2;
+
+  /* 圆形图标底：底色 / 图标色 */
+  --lk-badge-blue-bg: #e5ecff;
+  --lk-badge-blue-fg: #2448c8;
+  --lk-badge-green-bg: #ddf4ea;
+  --lk-badge-green-fg: #0f6e47;
+  --lk-badge-amber-bg: #ffefd5;
+  --lk-badge-amber-fg: #94570a;
+  --lk-badge-purple-bg: #eee9ff;
+  --lk-badge-purple-fg: #5a3fcb;
+  --lk-badge-cyan-bg: #daf1f3;
+  --lk-badge-cyan-fg: #0a6370;
+  --lk-badge-slate-bg: #e9ecf4;
+  --lk-badge-slate-fg: #3e4a69;
+  --lk-badge-navy-bg: #e6eaf6;
+  --lk-badge-navy-fg: #1f2d5c;
+  --lk-badge-light-bg: #ffffff;
+  --lk-badge-light-fg: #2448c8;
+
+  /* 状态：底色 / 文字 / 圆点 */
+  --lk-status-ok-bg: #ddf4ea;
+  --lk-status-ok-fg: #0b6440;
+  --lk-status-ok-dot: #12a15e;
+  --lk-status-exhausted-bg: #ffe9d6;
+  --lk-status-exhausted-fg: #9a3f07;
+  --lk-status-exhausted-dot: #c2410c;
+  --lk-status-warn-bg: #ffefd5;
+  --lk-status-warn-fg: #8a4f06;
+  --lk-status-warn-dot: #d98a1c;
+  --lk-status-off-bg: #eef1f6;
+  --lk-status-off-fg: #45506d;
+  --lk-status-off-dot: #7d879f;
+  --lk-status-info-bg: #e5ecff;
+  --lk-status-info-fg: #1f3fae;
+  --lk-status-info-dot: #2f5bea;
+  --lk-status-cyan-bg: #daf1f3;
+  --lk-status-cyan-fg: #0a6370;
+  --lk-status-cyan-dot: #0e8a99;
+
+  /* 工具色块（首页「我的工具」）：渐变两端 + 内描边 */
+  --lk-tool-claude-from: #fef5f0;
+  --lk-tool-claude-to: #fbe4d9;
+  --lk-tool-claude-ring: rgba(217, 119, 87, 0.16);
+  --lk-tool-codex-from: #f7f8fa;
+  --lk-tool-codex-to: #e8eaef;
+  --lk-tool-codex-ring: rgba(20, 30, 60, 0.08);
+  --lk-tool-gemini-from: #f5f5ff;
+  --lk-tool-gemini-to: #e5e7fd;
+  --lk-tool-gemini-ring: rgba(90, 103, 240, 0.16);
+
+  /* 工具标志：brand 两种主题都不变（画在卡面的白圆上），mark 跟主题走 */
+  --lk-brand-claude: #d97757;
+  --lk-brand-codex: #111827;
+  --lk-brand-gemini-from: #3b7bf6;
+  --lk-brand-gemini-to: #7a5af0;
+  --lk-mark-claude: var(--lk-brand-claude);
+  --lk-mark-codex: var(--lk-brand-codex);
+  --lk-mark-gemini-from: var(--lk-brand-gemini-from);
+  --lk-mark-gemini-to: var(--lk-brand-gemini-to);
+  --lk-mark-claude-ring: #f2d2c4;
+  --lk-mark-codex-ring: #dadde6;
+  --lk-mark-gemini-ring: #d9dcfa;
+  --lk-mark-surface: #ffffff;
+  --lk-mark-shadow: 0 6px 12px -8px rgba(20, 30, 60, 0.35);
+
+  /* 会员卡（深色模式也不变）：左下 from → 中 mid → 右上 to，金色芯片 */
+  --lk-card-from: #0e1c48;
+  --lk-card-mid: #173a8f;
+  --lk-card-to: #2a5bd7;
+  --lk-card-glow: rgba(118, 156, 255, 0.42);
+  --lk-card-edge: rgba(255, 255, 255, 0.1);
+  --lk-card-ink: #ffffff;
+  --lk-card-ink-2: #c9d4f6;
+  --lk-card-ink-label: #dce4fa;
+  --lk-card-ink-mono: #e6ecfb;
+  --lk-chip-from: #f6e3a8;
+  --lk-chip-mid: #ddb75e;
+  --lk-chip-to: #b98a34;
+  --lk-chip-line: rgba(122, 84, 22, 0.5);
+  --lk-chip-edge: rgba(110, 76, 20, 0.45);
+
+  /* Key 卡面（深色模式也不变）：from 深、to 浅，ink 是卡面上的次要文字 */
+  --lk-key-claude-from: #6b2a15;
+  --lk-key-claude-mid: #9a4327;
+  --lk-key-claude-to: #c4623f;
+  --lk-key-claude-glow: rgba(255, 196, 170, 0.32);
+  --lk-key-claude-ink: #fbe2d6;
+  --lk-key-codex-from: #151925;
+  --lk-key-codex-mid: #2b3144;
+  --lk-key-codex-to: #4b5369;
+  --lk-key-codex-glow: rgba(170, 184, 220, 0.28);
+  --lk-key-codex-ink: #d9deea;
+  --lk-key-gemini-from: #1f2a6b;
+  --lk-key-gemini-mid: #3a3ca6;
+  --lk-key-gemini-to: #5b4fd6;
+  --lk-key-gemini-glow: rgba(190, 180, 255, 0.3);
+  --lk-key-gemini-ink: #dcdafb;
+  --lk-key-default-from: #121b3d;
+  --lk-key-default-mid: #1e2d63;
+  --lk-key-default-to: #3a55a8;
+  --lk-key-default-glow: rgba(140, 170, 255, 0.3);
+  --lk-key-default-ink: #c9d4f6;
+  /* 会员卡后面露出的 Key 卡边（比卡面亮一档，叠在后面才看得出层次） */
+  --lk-peek-claude-from: #d3805d;
+  --lk-peek-claude-to: #9e472a;
+  --lk-peek-codex-from: #5b6378;
+  --lk-peek-codex-to: #2c3244;
+  --lk-peek-gemini-from: #7b70e6;
+  --lk-peek-gemini-to: #3b3a9e;
+  --lk-peek-default-from: #4b67c2;
+  --lk-peek-default-to: #1e2c66;
+
+  /* 额度条：正常 / 用完 */
+  --lk-quota-from: #2453c9;
+  --lk-quota-to: #3f72f0;
+  --lk-quota-track: #dce4f8;
+  --lk-quota-out-from: #c2410c;
+  --lk-quota-out-to: #e0631f;
+  --lk-quota-out-track: #fbe3d3;
+
+  /* 图表：往日、今天、网格、零线 */
+  --lk-chart-past: #6a87e4;
+  --lk-chart-today: #16224a;
+  --lk-chart-grid: #e1e5ee;
+  --lk-chart-axis: #cdd4e2;
+
+  /* 分段开关的轨道（叠在工具色块和白纸上都成立） */
+  --lk-seg-track: rgba(255, 255, 255, 0.8);
+  --lk-seg-ring: rgba(20, 30, 60, 0.07);
+  --lk-seg-hover: rgba(20, 30, 60, 0.05);
+
+  /* 接入工具页的中转站横幅 */
+  --lk-banner-from: #eaf0ff;
+  --lk-banner-mid: #f3f6fe;
+  --lk-banner-to: #edf1fd;
+  --lk-banner-ring: #dfe6f8;
+  --lk-banner-ink: rgba(22, 34, 74, 0.09);
+
+  /* 阴影：都是低透明度的多层软阴影 */
+  --lk-shadow-sheet:
+    0 0 0 1px rgba(20, 30, 60, 0.04), 0 2px 4px rgba(20, 30, 60, 0.04),
+    0 12px 28px -10px rgba(20, 30, 60, 0.1),
+    0 36px 64px -28px rgba(20, 30, 60, 0.14);
+  --lk-shadow-raised:
+    0 1px 2px rgba(20, 30, 60, 0.06), 0 6px 14px -8px rgba(20, 30, 60, 0.18);
+  --lk-shadow-card: 0 1px 2px rgba(20, 30, 60, 0.05);
+  --lk-shadow-hairline: inset 0 0 0 1px #e1e6f0;
+  --lk-shadow-chip: 0 0 0 1px #e3e8f2, 0 2px 6px -3px rgba(20, 30, 60, 0.18);
+  --lk-shadow-outline:
+    inset 0 0 0 1px var(--lk-line-strong), 0 2px 6px -4px rgba(20, 30, 60, 0.2);
+  --lk-shadow-navy: 0 8px 16px -8px rgba(22, 34, 74, 0.7);
+  --lk-shadow-pop:
+    0 24px 48px -16px rgba(20, 30, 60, 0.24), 0 4px 12px rgba(20, 30, 60, 0.08);
+  --lk-shadow-member:
+    inset 0 0 0 1px var(--lk-card-edge), 0 1px 2px rgba(14, 27, 66, 0.25),
+    0 14px 26px -10px rgba(14, 27, 66, 0.5),
+    0 28px 48px -24px rgba(36, 83, 201, 0.55);
+
+  /* 旧变量（风格 A 的页面在 TSX 里直接引用）：页面换成套件后删掉 */
+  --lk-input: var(--lk-panel);
+  --lk-border: var(--lk-line);
+  --lk-warn-fg: var(--lk-status-warn-fg);
+}
+
+/* ── D 的设计变量（深色）：会员卡、Key 卡面保持原色，只加一圈细白边 ── */
+.dark {
+  --lk-window: #0c1020;
+  --lk-window-glow: rgba(90, 125, 255, 0.1);
+  --lk-window-hover: rgba(255, 255, 255, 0.05);
+  --lk-page: #151a2b;
+  --lk-panel: #1c2236;
+  --lk-panel-2: #191f32;
+  --lk-raised: #1c2236;
+  --lk-raised-hover: #232a40;
+  --lk-fill: #1c2236;
+  --lk-fill-hover: #262d45;
+  --lk-notice-bg: #1a2138;
+  --lk-line: #2a3149;
+  --lk-line-soft: #252c42;
+  --lk-line-strong: #3a4363;
+  --lk-dash: #3a4363;
+  --lk-dash-hover: #56628a;
+  --lk-overlay: rgba(3, 6, 16, 0.6);
+
+  --lk-ink-1: #eef1f9;
+  --lk-ink-2: #c3c9da;
+  --lk-ink-3: #9aa3bd;
+  --lk-ink-icon: #c3c9da;
+
+  /* 深色下主色是浅色胶囊配深字 */
+  --lk-navy: #e9edfa;
+  --lk-navy-fg: #101833;
+  --lk-navy-hover: #f7f8fd;
+  --lk-link: #8fa8ff;
+  --lk-link-hover: #b3c4ff;
+  --lk-selected: #1e2a52;
+  --lk-soft: #232c4a;
+  --lk-soft-fg: #c9d5ff;
+  --lk-soft-hover: #2a3556;
+  --lk-add-hover: rgba(143, 168, 255, 0.06);
+  /* 关着的开关轨道：在深色卡片（#1c2236）上要有 3:1 */
+  --lk-control-off: #6b7593;
+  --lk-danger: #f87171;
+  --lk-danger-fg: #fca5a5;
+  --lk-danger-bg: #3a1618;
+
+  --lk-badge-blue-bg: #1e2a52;
+  --lk-badge-blue-fg: #9db4ff;
+  --lk-badge-green-bg: #12332a;
+  --lk-badge-green-fg: #6fdba8;
+  --lk-badge-amber-bg: #3a2a12;
+  --lk-badge-amber-fg: #f5c26b;
+  --lk-badge-purple-bg: #2a2350;
+  --lk-badge-purple-fg: #b9a7ff;
+  --lk-badge-cyan-bg: #0f3236;
+  --lk-badge-cyan-fg: #6cd3dc;
+  --lk-badge-slate-bg: #262c3f;
+  --lk-badge-slate-fg: #b4bcd3;
+  --lk-badge-navy-bg: #232b47;
+  --lk-badge-navy-fg: #c9d3f5;
+  --lk-badge-light-bg: #232a40;
+  --lk-badge-light-fg: #9db4ff;
+
+  --lk-status-ok-bg: #12332a;
+  --lk-status-ok-fg: #6fdba8;
+  --lk-status-ok-dot: #3ccb8a;
+  --lk-status-exhausted-bg: #3a2214;
+  --lk-status-exhausted-fg: #ffb07a;
+  --lk-status-exhausted-dot: #f08a4b;
+  --lk-status-warn-bg: #3a2a12;
+  --lk-status-warn-fg: #f5c26b;
+  --lk-status-warn-dot: #f5c26b;
+  --lk-status-off-bg: #23293c;
+  --lk-status-off-fg: #aeb6cc;
+  --lk-status-off-dot: #7d879f;
+  --lk-status-info-bg: #1e2a52;
+  --lk-status-info-fg: #9db4ff;
+  --lk-status-info-dot: #6f8fff;
+  --lk-status-cyan-bg: #0f3236;
+  --lk-status-cyan-fg: #6cd3dc;
+  --lk-status-cyan-dot: #3fbfcb;
+
+  --lk-tool-claude-from: #2b1e1a;
+  --lk-tool-claude-to: #33221b;
+  --lk-tool-claude-ring: rgba(227, 135, 106, 0.24);
+  --lk-tool-codex-from: #1e2129;
+  --lk-tool-codex-to: #252833;
+  --lk-tool-codex-ring: rgba(255, 255, 255, 0.07);
+  --lk-tool-gemini-from: #1e2036;
+  --lk-tool-gemini-to: #252845;
+  --lk-tool-gemini-ring: rgba(156, 132, 255, 0.24);
+
+  --lk-mark-claude: #e3876a;
+  --lk-mark-codex: #e6e9f2;
+  --lk-mark-gemini-from: #6e9bff;
+  --lk-mark-gemini-to: #9c84ff;
+  --lk-mark-claude-ring: rgba(227, 135, 106, 0.35);
+  --lk-mark-codex-ring: rgba(255, 255, 255, 0.14);
+  --lk-mark-gemini-ring: rgba(156, 132, 255, 0.35);
+  --lk-mark-surface: #232a40;
+  --lk-mark-shadow: 0 6px 12px -8px rgba(0, 0, 0, 0.6);
+
+  --lk-card-edge: rgba(255, 255, 255, 0.12);
+
+  --lk-quota-from: #3f6fea;
+  --lk-quota-to: #6f95ff;
+  --lk-quota-track: #26304d;
+  --lk-quota-out-from: #d9530f;
+  --lk-quota-out-to: #f28a4b;
+  --lk-quota-out-track: #3a2416;
+
+  --lk-chart-past: #5d7bd8;
+  --lk-chart-today: #e9edfa;
+  --lk-chart-grid: #2a3149;
+  --lk-chart-axis: #3a4363;
+
+  --lk-seg-track: rgba(255, 255, 255, 0.05);
+  --lk-seg-ring: rgba(255, 255, 255, 0.08);
+  --lk-seg-hover: rgba(255, 255, 255, 0.06);
+
+  --lk-banner-from: #1a2342;
+  --lk-banner-mid: #171d33;
+  --lk-banner-to: #1a2140;
+  --lk-banner-ring: #2a3359;
+  --lk-banner-ink: rgba(233, 237, 250, 0.06);
+
+  --lk-shadow-sheet:
+    0 0 0 1px rgba(255, 255, 255, 0.05), 0 2px 4px rgba(0, 0, 0, 0.25),
+    0 24px 48px -20px rgba(0, 0, 0, 0.6);
+  --lk-shadow-raised:
+    0 0 0 1px rgba(255, 255, 255, 0.06), 0 6px 14px -8px rgba(0, 0, 0, 0.6);
+  --lk-shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --lk-shadow-hairline: inset 0 0 0 1px #2a3149;
+  --lk-shadow-chip: 0 0 0 1px #2a3149, 0 2px 6px -3px rgba(0, 0, 0, 0.5);
+  --lk-shadow-outline:
+    inset 0 0 0 1px var(--lk-line-strong), 0 2px 6px -4px rgba(0, 0, 0, 0.5);
+  --lk-shadow-navy: 0 8px 16px -10px rgba(0, 0, 0, 0.7);
+  --lk-shadow-pop:
+    0 24px 48px -16px rgba(0, 0, 0, 0.6), 0 4px 12px rgba(0, 0, 0, 0.4);
+  --lk-shadow-member:
+    inset 0 0 0 1px var(--lk-card-edge), 0 14px 26px -10px rgba(0, 0, 0, 0.55),
+    0 28px 48px -24px rgba(36, 83, 201, 0.35);
+}
+
+/* ── 上游变量映射到 D：上游页面不改代码跟着换色 ──────────────────────
+   引用 --lk-* 的映射只写一次（深色时 --lk-* 自己会变）；HSL 三元组和深浅取法不同的写两份。 */
+:root {
+  --background: 0 0% 100%;
+  --foreground: 226.9 44.4% 14.1%;
+  --card: 0 0% 100%;
+  --card-foreground: 226.9 44.4% 14.1%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 226.9 44.4% 14.1%;
+  --primary: 226.2 54.2% 18.8%;
   --primary-foreground: 0 0% 100%;
-  --ring: 221.2 83.2% 53.3%;
+  --secondary: 220 47.4% 96.3%;
+  --secondary-foreground: 226.9 44.4% 14.1%;
+  --muted: 225 44.4% 96.5%;
+  --muted-foreground: 225.8 17.4% 42.7%;
+  --accent: 221.5 61.9% 95.9%;
+  --accent-foreground: 226.9 44.4% 14.1%;
+  --destructive: 0 72.2% 50.6%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 221.5 31.7% 92%;
+  --input: 220 34.6% 89.8%;
+  /* 焦点环用链接蓝：白纸、窗口底和藏青按钮旁边都看得清 */
+  --ring: 227.1 67.7% 50.2%;
 
-  --bg-app: #eef1f6;
-  --bg-sidebar: #f8f9fc;
-  --bg-subtle: #eef1f6;
-  --bg-selected: #e6eeff;
-  --bg-card: #ffffff;
-  --text-1: #0b1220;
-  --text-2: #344054;
-  --text-3: #667085;
+  /* 窗口底色；白纸（.lk-sheet）里面换成纸色，见下文 */
+  --bg-app: var(--lk-window);
+  --bg-sidebar: var(--lk-window);
+  --bg-subtle: var(--lk-fill);
+  --bg-selected: var(--lk-selected);
+  --bg-card: var(--lk-page);
+  --border-strong: var(--lk-line-strong);
+  --text-1: var(--lk-ink-1);
+  --text-2: var(--lk-ink-2);
+  --text-3: var(--lk-ink-3);
+  --action-bg: var(--lk-navy);
+  --action-fg: var(--lk-navy-fg);
+  --action-hover: var(--lk-navy-hover);
+  --action-text: var(--lk-link);
+  --action-soft: var(--lk-selected);
+  --inverse-bg: var(--lk-navy);
+  --inverse-fg: var(--lk-navy-fg);
+  --inverse-hover: var(--lk-navy-hover);
+  --overlay: var(--lk-overlay);
+  --control-off: var(--lk-control-off);
 
-  --action-bg: #2563eb;
-  --action-fg: #ffffff;
-  --action-hover: #1d4ed8;
-  --action-text: #1d4ed8;
-  --action-soft: #e6eeff;
-
-  /* 「直连」模式色跟主色走（上游是另一种蓝）；路由的青绿、聚合的紫不动，三种仍然分得开 */
-  --direct-fill: #2563eb;
-  --direct-text: #1d4ed8;
-  --direct-soft: #e6eeff;
-  --direct-solid: #1d4ed8;
+  /* 模式色：直连 = 品牌蓝，路由 = 青绿，聚合 = 紫（三种仍然分得开） */
+  --direct-fill: #2f5bea;
+  --direct-text: var(--lk-badge-blue-fg);
+  --direct-soft: var(--lk-selected);
+  --direct-solid: #2448c8;
   --direct-on: #ffffff;
+  --route-fill: #0e8f80;
+  --route-text: #0a6b60;
+  --route-soft: #ddf3ef;
+  --route-solid: #0b7a6d;
+  --route-on: #ffffff;
+  --stack-fill: #6d4fe0;
+  --stack-text: var(--lk-badge-purple-fg);
+  --stack-soft: var(--lk-badge-purple-bg);
+  --stack-solid: #5a3fcb;
+  --stack-on: #ffffff;
 
-  /* 本版本自己的变量 */
-  --lk-card: #ffffff;
-  --lk-tile: #f6f8fb;
-  --lk-input: #f2f4f8;
-  --lk-track: #e9edf4;
-  --lk-border: #e4e8ef;
-  --lk-cyan: #0891b2;
-  --lk-notice-bg: #e6f8fb;
-  --lk-notice-fg: #155e75;
-  --lk-ok-bg: #e8f7ee;
-  --lk-ok-fg: #166534;
-  --lk-warn-bg: #fef3c7;
-  --lk-warn-fg: #92400e;
-  --lk-off-bg: #eef1f6;
-  --lk-off-fg: #475467;
-  --lk-card-shadow:
-    0 1px 2px rgba(16, 24, 40, 0.04), 0 6px 20px rgba(16, 24, 40, 0.04);
-  --lk-button-shadow: 0 8px 20px rgba(37, 99, 235, 0.25);
-  --lk-hero-from: #1d4ed8;
-  --lk-hero-to: #0891b2;
+  --success: var(--lk-status-ok-dot);
+  --success-text: var(--lk-status-ok-fg);
+  --success-soft: var(--lk-status-ok-bg);
+  --warning: var(--lk-status-warn-dot);
+  --warning-text: var(--lk-status-warn-fg);
+  --warning-soft: var(--lk-status-warn-bg);
+  --danger: var(--lk-danger);
+  --danger-text: var(--lk-danger-fg);
+  --danger-soft: var(--lk-danger-bg);
+
+  /* 图表：额度条、趋势线用品牌蓝；用量图用往日的柱色，热力图最深一档用链接蓝 */
+  --chart-1: #2f5bea;
+  --chart-usage: var(--lk-chart-past);
+  --heat-4: var(--lk-link);
+  --chart-2: var(--lk-mark-claude);
+  --chart-grid: var(--lk-chart-grid);
+
+  --shadow-sm: var(--lk-shadow-card);
+  --shadow-md: var(--lk-shadow-raised);
+  --shadow-lg: var(--lk-shadow-pop);
 }
 
 .dark {
-  --primary: 217.2 91.2% 59.8%;
-  --primary-foreground: 0 0% 100%;
-  --ring: 217.2 91.2% 59.8%;
+  --background: 226.4 34.4% 12.5%;
+  --foreground: 223.6 47.8% 95.5%;
+  --card: 226.2 31.7% 16.1%;
+  --card-foreground: 223.6 47.8% 95.5%;
+  --popover: 226.2 31.7% 16.1%;
+  --popover-foreground: 223.6 47.8% 95.5%;
+  --primary: 225.9 63% 94.7%;
+  --primary-foreground: 226.3 52.2% 13.1%;
+  --secondary: 226.2 31.7% 16.1%;
+  --secondary-foreground: 223.6 47.8% 95.5%;
+  --muted: 226.2 31.7% 16.1%;
+  --muted-foreground: 224.6 21% 67.3%;
+  --accent: 225.5 29.3% 19.4%;
+  --accent-foreground: 223.6 47.8% 95.5%;
+  --destructive: 4.2 76.5% 40%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 226.5 27% 22.5%;
+  --input: 226.5 27% 22.5%;
+  --ring: 226.6 100% 78%;
 
-  --bg-app: #0e1525;
-  --bg-sidebar: #0b1220;
-  --bg-subtle: #1a2438;
-  --bg-selected: #1e2a4a;
-  --bg-card: #141c2e;
-  --text-1: #e2e8f0;
-  --text-2: #cbd5e1;
-  --text-3: #94a3b8;
+  /* 深色下卡片比纸亮一档，悬停底再亮一档 */
+  --bg-card: var(--lk-panel);
+  --bg-subtle: var(--lk-fill-hover);
 
-  --action-bg: #3b82f6;
-  --action-fg: #ffffff;
-  --action-hover: #60a5fa;
-  --action-text: #93b4ff;
-  --action-soft: rgba(59, 130, 246, 0.16);
+  --direct-fill: #5b82f0;
+  --direct-solid: #3f64d8;
+  --route-fill: #2aa394;
+  --route-text: #7dd3c7;
+  --route-soft: rgba(42, 163, 148, 0.14);
+  --route-solid: #1f8073;
+  --stack-fill: #8e78e8;
+  --stack-solid: #6a52cc;
 
-  --direct-fill: #3b82f6;
-  --direct-text: #93b4ff;
-  --direct-soft: rgba(59, 130, 246, 0.16);
-  --direct-solid: #2563eb;
-
-  --lk-card: #141c2e;
-  --lk-tile: #1a2438;
-  --lk-input: #1a2438;
-  --lk-track: #1a2438;
-  --lk-border: #1e293b;
-  --lk-cyan: #22d3ee;
-  --lk-notice-bg: rgba(34, 211, 238, 0.1);
-  --lk-notice-fg: #a5f3fc;
-  --lk-ok-bg: rgba(74, 222, 128, 0.12);
-  --lk-ok-fg: #86efac;
-  --lk-warn-bg: rgba(251, 191, 36, 0.12);
-  --lk-warn-fg: #fcd34d;
-  --lk-off-bg: rgba(148, 163, 184, 0.12);
-  --lk-off-fg: #cbd5e1;
-  --lk-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --lk-button-shadow: 0 8px 20px rgba(59, 130, 246, 0.25);
-  --lk-hero-from: #1e3a8a;
-  --lk-hero-to: #155e75;
+  --chart-1: #7d9bff;
 }
 
-/* 拼贴卡片：白底、20px 圆角、不加边框、很淡的投影 */
-.lk-card {
-  background: var(--lk-card);
-  border-radius: 20px;
-  box-shadow: var(--lk-card-shadow);
+/* ── 全局：字体 ──────────────────────────────────────────────────── */
+html {
+  font-family: var(--lk-font-sans);
 }
 
-/* 卡片里的小块 */
-.lk-tile {
-  background: var(--lk-tile);
-  border-radius: 14px;
+.font-sans {
+  font-family: var(--lk-font-sans);
 }
 
-/* 余额大卡：蓝到青的渐变 */
-.lk-hero {
-  background: linear-gradient(
-    135deg,
-    var(--lk-hero-from) 0%,
-    var(--lk-hero-to) 100%
+code,
+kbd,
+samp,
+pre,
+.font-mono {
+  font-family: var(--lk-font-mono);
+}
+
+/* ── 外壳（data-lk-shell="on" 由外壳挂上时设在 <html> 上）─────────── */
+:root[data-lk-shell="on"] body {
+  background-color: var(--lk-window);
+}
+
+/* 上游控件的圆角放大一档，和卡包的大圆角协调。只改半径，不动尺寸，输入框的排版不受影响 */
+:root[data-lk-shell="on"] .rounded-control {
+  border-radius: var(--lk-ui-radius-control);
+}
+
+:root[data-lk-shell="on"] .rounded-panel {
+  border-radius: var(--lk-ui-radius-panel);
+}
+
+:root[data-lk-shell="on"] .rounded-dialog {
+  border-radius: var(--lk-ui-radius-dialog);
+}
+
+:root[data-lk-shell="on"] .rounded-s-control {
+  border-start-start-radius: var(--lk-ui-radius-control);
+  border-end-start-radius: var(--lk-ui-radius-control);
+}
+
+:root[data-lk-shell="on"] .rounded-e-control {
+  border-start-end-radius: var(--lk-ui-radius-control);
+  border-end-end-radius: var(--lk-ui-radius-control);
+}
+
+:root[data-lk-shell="on"] .rounded-s-dialog {
+  border-start-start-radius: var(--lk-ui-radius-dialog);
+  border-end-start-radius: var(--lk-ui-radius-dialog);
+}
+
+/* 拼在一起的按钮（如会话阅读页的「继续 ⌄」）靠 rounded-e-none / rounded-s-none 去掉相接的两个角：
+   上面放大圆角的规则更具体，这里把这几个角再收回去 */
+:root[data-lk-shell="on"]
+  :is(.rounded-control, .rounded-panel, .rounded-dialog):is(
+    .rounded-e-none,
+    .rounded-r-none
+  ) {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+:root[data-lk-shell="on"]
+  :is(.rounded-control, .rounded-panel, .rounded-dialog):is(
+    .rounded-s-none,
+    .rounded-l-none
+  ) {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+:root[data-lk-shell="on"]
+  :is(.rounded-control, .rounded-panel, .rounded-dialog).rounded-t-none {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+
+:root[data-lk-shell="on"]
+  :is(.rounded-control, .rounded-panel, .rounded-dialog).rounded-b-none {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+/* 窗口底色：左上角一团很淡的蓝光（外壳的最外层用） */
+.lk-window {
+  background-color: var(--lk-window);
+  background-image: radial-gradient(
+    720px 480px at 0% 0%,
+    var(--lk-window-glow) 0%,
+    transparent 70%
   );
-  border-radius: 20px;
-  color: #ffffff;
-  box-shadow: var(--lk-button-shadow);
 }
 
-.lk-input {
-  background: var(--lk-input);
-  border-color: transparent;
-  border-radius: 12px;
+/* 右边的白纸（外壳给 main#content-area 加）。上游页面铺的是 bg-app，在纸里换成纸色，
+   不然会透出灰色的窗口底；侧栏色（会话等页面的左栏）换成浅一档的面板色 */
+.lk-sheet {
+  --bg-app: var(--lk-page);
+  --bg-sidebar: var(--lk-panel-2);
+  background-color: var(--lk-page);
+  border-radius: var(--lk-radius-sheet);
+  box-shadow: var(--lk-shadow-sheet);
 }
 
-.lk-primary-button {
-  box-shadow: var(--lk-button-shadow);
-}
-
-/* 金额、计数用等宽数字 */
-.lk-num {
-  font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum";
-}
-
-/* 分段开关（中转站 / 官方）：灰色轨道 + 白色胶囊 */
-.lk-segmented {
-  display: inline-flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 999px;
-  background: var(--lk-track);
-}
-
-.lk-segmented > button {
-  border-radius: 999px;
-  padding: 4px 12px;
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  color: var(--text-3);
-  transition:
-    background-color 150ms ease,
-    color 150ms ease,
-    box-shadow 150ms ease;
-}
-
-.lk-segmented > button[aria-pressed="true"] {
-  background: var(--lk-card);
-  color: var(--action-text);
-  font-weight: 600;
-  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.12);
-}
-
-.lk-segmented > button:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-
-/* 状态药丸 */
-.lk-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border-radius: 999px;
-  padding: 1px 8px;
-  font-size: var(--fs-badge);
-  line-height: var(--lh-badge);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.lk-pill[data-tone="ok"] {
-  background: var(--lk-ok-bg);
-  color: var(--lk-ok-fg);
-}
-
-.lk-pill[data-tone="warn"] {
-  background: var(--lk-warn-bg);
-  color: var(--lk-warn-fg);
-}
-
-.lk-pill[data-tone="off"] {
-  background: var(--lk-off-bg);
-  color: var(--lk-off-fg);
-}
-
-.lk-pill[data-tone="info"] {
-  background: var(--action-soft);
-  color: var(--action-text);
-}
-
-.lk-pill[data-tone="cyan"] {
-  background: var(--lk-notice-bg);
-  color: var(--lk-notice-fg);
-}
-
-/* 提示条 */
-.lk-notice {
-  background: var(--lk-notice-bg);
-  color: var(--lk-notice-fg);
-  border-radius: 12px;
-}
-
-/* 限额进度条 */
-.lk-meter {
-  height: 4px;
-  border-radius: 999px;
-  background: var(--lk-track);
-  overflow: hidden;
-}
-
-.lk-meter > span {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--lk-cyan);
-}
-
-.lk-meter[data-tone="warn"] > span {
-  background: #d97706;
+/* 直接铺在窗口底色上的一列（左边的钱包栏、设置目录）：上游的悬停底和窗口底几乎同色，换成半透明白 */
+.lk-on-window {
+  --bg-subtle: var(--lk-window-hover);
 }

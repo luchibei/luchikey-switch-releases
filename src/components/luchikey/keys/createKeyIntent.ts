@@ -1,15 +1,12 @@
+import { createPageIntent } from "../pageIntent";
+
 /**
- * 别的页面（首页的「新建 Key」）要求打开 API Key 页时直接弹出新建对话框。
- * 只在这一次页面切换里有效：Key 页挂载时读取并清掉。
+ * 别的地方（首页、钱包栏的「新建 Key」快捷操作）要求在 API Key 页弹出新建对话框。
+ * Key 页还没挂载时先记下，挂载（或登录后）时读取；已经开着就马上通知它（见 pageIntent.ts）。
  */
-let pending = false;
+const createKeyIntent = createPageIntent();
 
-export function requestCreateKey() {
-  pending = true;
-}
-
-export function takeCreateKeyRequest(): boolean {
-  const requested = pending;
-  pending = false;
-  return requested;
-}
+export const requestCreateKey = createKeyIntent.request;
+export const takeCreateKeyRequest = createKeyIntent.take;
+/** 开着的 Key 页订阅新建请求；返回退订函数（给 useEffect 的清理用） */
+export const subscribeCreateKeyRequest = createKeyIntent.subscribe;

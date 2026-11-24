@@ -87,7 +87,7 @@ import { AutoUpdatePrompt } from "@/components/AutoUpdatePrompt";
 import { NewLayoutDialog } from "@/components/shell/NewLayoutDialog";
 import {
   AppPageHeader,
-  WindowControlsContext,
+  WindowChromeProvider,
 } from "@/components/shell/AppPageHeader";
 import { WindowControls } from "@/components/shell/WindowControls";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
@@ -133,11 +133,11 @@ import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
 import { EDITION, isRelayApp } from "@/config/edition";
 import { RelayQuickBar } from "@/components/luchikey/RelayQuickBar";
-// LuchiKey 版：登录页、侧栏目录
+// LuchiKey 版：登录页、外壳（标题条 + 钱包栏 + 白纸）
 import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
 import { AfterLogin } from "@/components/luchikey/account/AfterLogin";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
-import { LuchiKeyDirectory } from "@/components/luchikey/shell/LuchiKeyDirectory";
+import { LuchiKeyShell } from "@/components/luchikey/shell/LuchiKeyShell";
 import { EditProviderHost } from "@/components/providers/EditProviderHost";
 import { preloadOnIdle } from "@/lib/preloadOnIdle";
 import { useCreateEditProviderStore } from "@/components/providers/editProviderStore";
@@ -1959,89 +1959,98 @@ function App() {
     return isAppPage(currentView) ? renderAppPage() : renderGlobalPage();
   };
 
+  // 内容区里的东西：LuchiKey 外壳里放进白纸，外壳关着时和上游一样
+  const mainContent = (
+    <>
+      {showEnvBanner && envConflicts.length > 0 && (
+        <EnvWarningBanner
+          conflicts={envConflicts}
+          onDismiss={() => {
+            setShowEnvBanner(false);
+            sessionStorage.setItem("env_banner_dismissed", "true");
+          }}
+          onDeleted={async () => {
+            try {
+              const allConflicts = await checkAllEnvConflicts();
+              const flatConflicts = Object.values(allConflicts).flat();
+              setEnvConflicts(flatConflicts);
+              if (flatConflicts.length === 0) {
+                setShowEnvBanner(false);
+              }
+            } catch (error) {
+              console.error(
+                "[App] Failed to re-check conflicts after deletion:",
+                error,
+              );
+            }
+          }}
+        />
+      )}
+      <div
+        key={
+          currentView === "settings"
+            ? "settings"
+            : isAppPage(currentView)
+              ? "app"
+              : currentView
+        }
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        <Suspense fallback={<PageLoading />}>{renderContent()}</Suspense>
+      </div>
+      <AutoUpdatePrompt />
+    </>
+  );
+  const selectSettingsSection = (section: SettingsSection) => {
+    setAppConfigScrollTarget(undefined);
+    setSettingsSection(section);
+  };
+  const appsUpdateAvailable = checkToolUpdatesOnStartup && toolUpdatesAvailable;
+
   return (
-    <WindowControlsContext.Provider
-      value={useAppWindowControls ? <WindowControls /> : null}
+    <WindowChromeProvider
+      controls={useAppWindowControls ? <WindowControls /> : null}
+      // LuchiKey 版：外壳里窗口按钮在顶上的标题条里，弹窗遮罩、抽屉照这个摆
+      placement={LUCHIKEY_SHELL_ENABLED ? "strip" : "header"}
     >
-      <div className="flex h-screen overflow-hidden bg-app text-fg-1 selection:bg-action/25">
-        <Sidebar
-          // LuchiKey 版：侧栏换成 LuchiKey 的目录（设置目录、收起照旧）
-          mainDirectory={
-            LUCHIKEY_SHELL_ENABLED
-              ? (collapsed) => (
-                  <LuchiKeyDirectory
-                    collapsed={collapsed}
-                    view={currentView}
-                    activeApp={activeApp}
-                    visibleApps={visibleApps}
-                    onSelectApp={selectApp}
-                    onSelectPage={openPageFromNav}
-                    appsUpdateAvailable={
-                      checkToolUpdatesOnStartup && toolUpdatesAvailable
-                    }
-                  />
-                )
-              : undefined
-          }
-          activeApp={activeApp}
+      {LUCHIKEY_SHELL_ENABLED ? (
+        // LuchiKey 版：标题条 + 钱包栏 + 白纸（风格 D「卡包」），见 components/luchikey/shell
+        <LuchiKeyShell
           view={currentView}
+          activeApp={activeApp}
           visibleApps={visibleApps}
           settingsSection={settingsSection}
           onSelectApp={selectApp}
           onSelectPage={openPageFromNav}
-          onSelectSettingsSection={(section) => {
-            setAppConfigScrollTarget(undefined);
-            setSettingsSection(section);
-          }}
+          onSelectSettingsSection={selectSettingsSection}
           onExitSettings={exitSettings}
-          appsUpdateAvailable={
-            checkToolUpdatesOnStartup && toolUpdatesAvailable
-          }
-        />
-        <main
-          ref={mainScrollRef}
-          id="content-area"
-          className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden bg-app"
+          appsUpdateAvailable={appsUpdateAvailable}
+          mainRef={mainScrollRef}
         >
-          {showEnvBanner && envConflicts.length > 0 && (
-            <EnvWarningBanner
-              conflicts={envConflicts}
-              onDismiss={() => {
-                setShowEnvBanner(false);
-                sessionStorage.setItem("env_banner_dismissed", "true");
-              }}
-              onDeleted={async () => {
-                try {
-                  const allConflicts = await checkAllEnvConflicts();
-                  const flatConflicts = Object.values(allConflicts).flat();
-                  setEnvConflicts(flatConflicts);
-                  if (flatConflicts.length === 0) {
-                    setShowEnvBanner(false);
-                  }
-                } catch (error) {
-                  console.error(
-                    "[App] Failed to re-check conflicts after deletion:",
-                    error,
-                  );
-                }
-              }}
-            />
-          )}
-          <div
-            key={
-              currentView === "settings"
-                ? "settings"
-                : isAppPage(currentView)
-                  ? "app"
-                  : currentView
-            }
-            className="flex min-h-0 flex-1 flex-col"
+          {mainContent}
+        </LuchiKeyShell>
+      ) : (
+        <div className="flex h-screen overflow-hidden bg-app text-fg-1 selection:bg-action/25">
+          <Sidebar
+            activeApp={activeApp}
+            view={currentView}
+            visibleApps={visibleApps}
+            settingsSection={settingsSection}
+            onSelectApp={selectApp}
+            onSelectPage={openPageFromNav}
+            onSelectSettingsSection={selectSettingsSection}
+            onExitSettings={exitSettings}
+            appsUpdateAvailable={appsUpdateAvailable}
+          />
+          <main
+            ref={mainScrollRef}
+            id="content-area"
+            className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden bg-app"
           >
-            <Suspense fallback={<PageLoading />}>{renderContent()}</Suspense>
-          </div>
-          <AutoUpdatePrompt />
-        </main>
-      </div>
+            {mainContent}
+          </main>
+        </div>
+      )}
 
       <Suspense fallback={null}>
         {(isAddOpen || hasOpenedAdd) && (
@@ -2150,7 +2159,7 @@ function App() {
       {/* LuchiKey 版：这两个弹窗讲的是上游的界面改版和各版本更新摘要，不显示 */}
       {EDITION.showUpstreamNotices && <NewLayoutDialog />}
       {EDITION.showUpstreamNotices && <WhatsNewNotice />}
-    </WindowControlsContext.Provider>
+    </WindowChromeProvider>
   );
 }
 

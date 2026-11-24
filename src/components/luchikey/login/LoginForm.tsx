@@ -1,10 +1,15 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
-import { Eye, EyeOff, Loader2, RefreshCw } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Eye, EyeOff, KeyRound } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  FIELD_CLASS,
+  FIELD_LABEL_CLASS,
+  IconCircleButton,
+  PillButton,
+} from "@/components/luchikey/kit";
 import {
   isRelayError,
   relayAccountApi,
@@ -16,16 +21,23 @@ import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { relayQueryKeys, useLoginAgreement } from "../account/queries";
 import {
   AgreementField,
+  AgreementLoadFailed,
   AgreementLoading,
   readAgreedRevision,
   storeAgreedRevision,
 } from "./AgreementField";
+import { CaptchaImage } from "./CaptchaImage";
+import { FormAlert } from "./FormAlert";
 import { TwoFactorStep } from "./TwoFactorStep";
 
 /** 验证码到期前这么久就自动换一张 */
 const CAPTCHA_RENEW_BEFORE_MS = 15_000;
+/** 自动换验证码最快多久一次（网关给的有效期太短时不至于一直刷） */
+const CAPTCHA_RENEW_MIN_MS = 5_000;
 /** 密码错了这么多次后醒目提示「忘记密码」 */
 const FORGOT_NUDGE_AFTER = 2;
+/** 验证码答案最多多少个字符 */
+const CAPTCHA_MAX_LENGTH = 16;
 
 interface LoginFormProps {
   onSignedIn: (status: RelayAccountStatus) => void;
@@ -78,7 +90,7 @@ export function LoginForm({ onSignedIn }: LoginFormProps) {
   useEffect(() => {
     if (!captcha?.expiresIn) return;
     const delay = Math.max(
-      5_000,
+      CAPTCHA_RENEW_MIN_MS,
       captcha.expiresIn * 1000 - CAPTCHA_RENEW_BEFORE_MS,
     );
     const timer = setTimeout(() => {
@@ -146,70 +158,78 @@ export function LoginForm({ onSignedIn }: LoginFormProps) {
     );
   }
 
+  const openForgot = () => void openConsole("forgotPassword");
+
   return (
-    <form className="space-y-4" onSubmit={handleSubmit} noValidate>
-      <div className="space-y-1.5">
-        <Label htmlFor={ids.email}>{t("luchikey.login.email")}</Label>
+    <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={ids.email} className={FIELD_LABEL_CLASS}>
+          {t("luchikey.login.email")}
+        </Label>
         <Input
           id={ids.email}
           type="email"
           autoComplete="username"
           autoFocus
-          className="lk-input h-10"
+          className={FIELD_CLASS}
           placeholder={t("luchikey.login.emailPlaceholder")}
           value={email}
           onChange={(event) => setEmail(event.target.value)}
         />
       </div>
 
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between">
-          <Label htmlFor={ids.password}>{t("luchikey.login.password")}</Label>
-          <button
-            type="button"
-            className="text-caption text-action-text hover:underline"
-            onClick={() => void openConsole("forgotPassword")}
+      <div className="flex flex-col gap-1.5">
+        {/* 「忘记密码」高 36 好点，上下负边距把它压进标签那一行的高度里 */}
+        <div className="flex items-center justify-between gap-3">
+          <Label htmlFor={ids.password} className={FIELD_LABEL_CLASS}>
+            {t("luchikey.login.password")}
+          </Label>
+          <PillButton
+            variant="link"
+            className="-my-[9px] -me-4"
+            onClick={openForgot}
           >
             {t("luchikey.login.forgot")}
-          </button>
+          </PillButton>
         </div>
         <div className="relative">
           <Input
             id={ids.password}
             type={showPassword ? "text" : "password"}
             autoComplete="current-password"
-            className="lk-input h-10 pe-10"
+            className={cn(FIELD_CLASS, "pe-11")}
             value={password}
             onChange={(event) => setPassword(event.target.value)}
           />
-          <button
-            type="button"
-            className="absolute inset-y-0 end-0 flex w-10 items-center justify-center text-fg-3 hover:text-fg-1"
-            aria-label={
-              showPassword
-                ? t("luchikey.login.hidePassword")
-                : t("luchikey.login.showPassword")
-            }
-            onClick={() => setShowPassword((value) => !value)}
-          >
-            {showPassword ? (
-              <EyeOff className="h-4 w-4" />
-            ) : (
-              <Eye className="h-4 w-4" />
-            )}
-          </button>
+          <span className="absolute inset-y-0 end-0.5 flex items-center">
+            <IconCircleButton
+              variant="ghost"
+              icon={showPassword ? EyeOff : Eye}
+              aria-label={
+                showPassword
+                  ? t("luchikey.login.hidePassword")
+                  : t("luchikey.login.showPassword")
+              }
+              onClick={() => setShowPassword((value) => !value)}
+            />
+          </span>
         </div>
       </div>
 
-      <div className="space-y-1.5">
-        <Label htmlFor={ids.captcha}>{t("luchikey.login.captcha")}</Label>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={ids.captcha} className={FIELD_LABEL_CLASS}>
+          {t("luchikey.login.captcha")}
+        </Label>
         <div className="flex gap-2">
           <Input
             id={ids.captcha}
             autoComplete="off"
             spellCheck={false}
-            maxLength={16}
-            className="lk-input h-10 flex-1 uppercase tracking-[0.2em]"
+            maxLength={CAPTCHA_MAX_LENGTH}
+            className={cn(
+              FIELD_CLASS,
+              "min-w-0 flex-1 uppercase tracking-[0.2em] placeholder:normal-case placeholder:tracking-normal",
+            )}
             placeholder={t("luchikey.login.captchaPlaceholder")}
             value={captchaAnswer}
             onChange={(event) => setCaptchaAnswer(event.target.value)}
@@ -226,13 +246,7 @@ export function LoginForm({ onSignedIn }: LoginFormProps) {
       {agreementQuery.isLoading ? (
         <AgreementLoading />
       ) : agreementQuery.isError ? (
-        <button
-          type="button"
-          className="text-caption text-danger hover:underline"
-          onClick={() => void agreementQuery.refetch()}
-        >
-          {t("luchikey.login.agreementLoadFailed")}
-        </button>
+        <AgreementLoadFailed onRetry={() => void agreementQuery.refetch()} />
       ) : agreement && agreementRequired ? (
         <AgreementField
           agreement={agreement}
@@ -245,90 +259,50 @@ export function LoginForm({ onSignedIn }: LoginFormProps) {
         />
       ) : null}
 
-      {error && (
-        <p role="alert" className="text-caption text-danger">
-          {error}
-        </p>
-      )}
+      {error && <FormAlert>{error}</FormAlert>}
       {wrongPasswords >= FORGOT_NUDGE_AFTER && (
-        <p className="lk-notice px-3 py-2 text-caption">
-          {t("luchikey.login.forgotNudge")}{" "}
-          <button
-            type="button"
-            className="font-medium underline"
-            onClick={() => void openConsole("forgotPassword")}
-          >
-            {t("luchikey.login.forgot")}
-          </button>
-        </p>
+        <ForgotNudge onForgot={openForgot} />
       )}
 
-      <Button
+      <PillButton
         type="submit"
-        className="lk-primary-button h-10 w-full rounded-xl"
+        size="lg"
+        fullWidth
+        className="mt-1"
+        loading={submitting}
         disabled={!canSubmit}
       >
-        {submitting && <Loader2 className="me-2 h-4 w-4 animate-spin" />}
         {submitting
           ? t("luchikey.login.submitting")
           : t("luchikey.login.submit")}
-      </Button>
+      </PillButton>
 
-      <p className="text-caption text-fg-3">{t("luchikey.login.oauthHint")}</p>
-      <div className="flex justify-center">
-        <button
-          type="button"
-          className="text-caption text-action-text hover:underline"
-          onClick={() => void openConsole("register")}
-        >
-          {t("luchikey.login.register")}
-        </button>
-      </div>
+      <p className="text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+        {t("luchikey.login.oauthHint")}
+      </p>
     </form>
   );
 }
 
-function CaptchaImage({
-  imageDataUrl,
-  loading,
-  failed,
-  onRefresh,
-}: {
-  imageDataUrl: string | undefined;
-  loading: boolean;
-  failed: boolean;
-  onRefresh: () => void;
-}) {
+/** 密码连着输错后的提醒：再错会被暂时锁定，可以先去重设密码 */
+function ForgotNudge({ onForgot }: { onForgot: () => void }) {
   const { t } = useTranslation();
-  const label = failed
-    ? t("luchikey.login.captchaFailed")
-    : t("luchikey.login.captchaRefresh");
   return (
-    <button
-      type="button"
-      onClick={onRefresh}
-      aria-label={label}
-      title={label}
-      className={cn(
-        "relative flex h-10 w-[120px] shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--lk-input)]",
-        failed && "text-caption text-danger",
-      )}
-    >
-      {imageDataUrl && !failed ? (
-        <img
-          src={imageDataUrl}
-          alt={t("luchikey.login.captcha")}
-          draggable={false}
-          className={cn("h-full w-full object-cover", loading && "opacity-40")}
-        />
-      ) : failed ? (
-        <RefreshCw className="h-4 w-4" aria-hidden />
-      ) : (
-        <Loader2
-          className="h-4 w-4 animate-spin text-fg-3"
-          aria-label={t("luchikey.login.captchaLoading")}
-        />
-      )}
-    </button>
+    <div className="flex items-start gap-2.5 rounded-[16px] bg-[var(--lk-notice-bg)] px-3 py-2.5 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
+      <KeyRound
+        aria-hidden="true"
+        className="lk-icon mt-px h-4 w-4 shrink-0 text-[var(--lk-badge-amber-fg)]"
+      />
+      <p className="min-w-0">
+        {t("luchikey.login.forgotNudge")}{" "}
+        <button
+          type="button"
+          className="rounded-[6px] font-bold text-[var(--lk-link)] underline hover:text-[var(--lk-link-hover)]"
+          onClick={onForgot}
+        >
+          {t("luchikey.login.forgot")}
+        </button>
+      </p>
+    </div>
   );
 }

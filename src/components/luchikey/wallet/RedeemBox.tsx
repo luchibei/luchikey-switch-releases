@@ -1,0 +1,149 @@
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
+import { CircleAlert, Gift } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { PillButton, RoundBadge } from "@/components/luchikey/kit";
+import {
+  relayAccountApi,
+  type RelayRedeemResult,
+} from "@/lib/api/relayAccount";
+import { toast } from "@/lib/toast";
+import { formatUsd } from "@/lib/luchikey/format";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { useRelayAccount } from "../account/RelayAccountProvider";
+import { relayQueryKeys } from "../account/queries";
+import {
+  subscribeRedeemFocusRequest,
+  takeRedeemFocusRequest,
+} from "./redeemIntent";
+
+/** 兑换码最多多少个字符 */
+const REDEEM_CODE_MAX_LENGTH = 128;
+
+/**
+ * 兑换码输入框：白色胶囊，放在灰色面板上；悬停描一圈深一点的线，聚焦和出错时的描边、光晕
+ * 沿用上游 Input（focus:border-ring、aria-invalid 红描边）。宽度最少 120，和按钮放不下一行时
+ * 按钮换到下一行。
+ */
+const REDEEM_FIELD_CLASS =
+  "h-11 min-w-0 flex-[1_1_120px] rounded-full border-[var(--lk-line)] bg-[var(--lk-page)] px-4 text-[14px] text-[var(--lk-ink-1)] placeholder:text-[var(--lk-ink-3)] hover:border-[var(--lk-line-strong)]";
+
+/** 兑换成功后的提示：按兑换到的东西（余额、并发、订阅）说清楚到账了什么 */
+function redeemedMessage(
+  t: TFunction,
+  result: RelayRedeemResult,
+  locale: string,
+): string {
+  switch (result.type) {
+    case "balance":
+      return t("luchikey.wallet.redeemedBalance", {
+        amount: formatUsd(result.value, locale),
+      });
+    case "concurrency":
+      return t("luchikey.wallet.redeemedConcurrency", { value: result.value });
+    case "subscription":
+      return t("luchikey.wallet.redeemedSubscription", {
+        group: result.group?.name ?? "",
+        days: result.validityDays,
+      });
+    default:
+      return t("luchikey.wallet.redeemedOther");
+  }
+}
+
+/**
+ * 原生兑换码（POST /redeem）：成功后弹提示、清空输入、刷新余额；失败的原因写在框下面
+ * （登录失效时交给 reportError，界面回到未登录）。
+ */
+export function RedeemBox() {
+  const { t, i18n } = useTranslation();
+  const queryClient = useQueryClient();
+  const { reportError } = useRelayAccount();
+  const errorId = useId();
+  const [code, setCode] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // 钱包栏的「兑换码」快捷操作：进钱包页时（或已经在钱包页上）把光标放进输入框
+  useEffect(() => {
+    const focusIfRequested = () => {
+      if (takeRedeemFocusRequest()) inputRef.current?.focus();
+    };
+    focusIfRequested();
+    return subscribeRedeemFocusRequest(focusIfRequested);
+  }, []);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = code.trim();
+    if (!trimmed || pending) return;
+    setPending(true);
+    setError(null);
+    try {
+      const result = await relayAccountApi.redeem(trimmed);
+      toast.success(redeemedMessage(t, result, i18n.language));
+      setCode("");
+      await queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.dashboard,
+      });
+    } catch (err) {
+      setError(relayErrorMessage(t, err));
+      reportError(err);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  // 外框不用 aria-labelledby 指向标题：标题和输入框的名字都是「兑换码」，按名字找输入框时会撞上
+  return (
+    <div className="lk-panel flex flex-col gap-3 p-4">
+      <h2 className="m-0 flex items-center gap-2.5 text-[14px] font-extrabold leading-5 text-[var(--lk-ink-1)]">
+        <RoundBadge tone="amber" size={28} icon={Gift} />
+        {t("luchikey.wallet.redeemTitle")}
+      </h2>
+      <form className="flex flex-wrap gap-2" onSubmit={submit}>
+        <Input
+          ref={inputRef}
+          aria-label={t("luchikey.wallet.redeemTitle")}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          className={REDEEM_FIELD_CLASS}
+          placeholder={t("luchikey.wallet.redeemPlaceholder")}
+          value={code}
+          maxLength={REDEEM_CODE_MAX_LENGTH}
+          onChange={(event) => {
+            setCode(event.target.value);
+            // 改了兑换码，上一次的错（红框和那句原因）就不再说的是这个码
+            if (error) setError(null);
+          }}
+        />
+        <PillButton
+          type="submit"
+          size="lg"
+          loading={pending}
+          disabled={!code.trim()}
+        >
+          {pending
+            ? t("luchikey.wallet.redeeming")
+            : t("luchikey.wallet.redeemSubmit")}
+        </PillButton>
+      </form>
+      {error && (
+        <p
+          id={errorId}
+          role="alert"
+          className="flex items-start gap-1.5 px-1 text-[12.5px] font-medium leading-[18px] text-[var(--lk-danger-fg)]"
+        >
+          <CircleAlert
+            aria-hidden="true"
+            className="lk-icon mt-px h-4 w-4 shrink-0"
+          />
+          <span className="min-w-0">{error}</span>
+        </p>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,128 @@
+/*
+ * LuchiKey 外壳（标题条 + 左边的钱包栏 / 设置目录）自己的样式，由 LuchiKeyShell.tsx 引入。
+ * 颜色只用 theme.css 的 --lk-* 变量；钱包栏的尺寸写成变量，窗口矮的时候在下面的 @media 里
+ * 换成紧凑的一组。选择器都比 Tailwind 的单个类更具体，和样式表的先后顺序无关。
+ */
+
+/* ── 钱包栏的尺寸（照效果图 D-Home）─────────────────────────────── */
+.lk-pane {
+  --lk-pane-action-h: 44px;
+  --lk-pane-nav-h: 40px;
+  --lk-pane-dock: 44px;
+  --lk-pane-ext-h: 52px;
+  --lk-pane-signin-h: 32px;
+  --lk-pane-gap-actions: 14px;
+  --lk-pane-gap-nav: 18px;
+  --lk-pane-gap-tools: 16px;
+  --lk-pane-gap-dock: 8px;
+  --lk-pane-gap-ext: 14px;
+}
+
+/* 紧凑：标准尺寸的钱包栏要窗口高约 730px 才放得下（Windows 默认窗口 1100×650）。
+   紧凑的一组在最小的 640 高里也不用滚动；「接入工具」超过一排时才会滚 */
+@media (max-height: 729px) {
+  .lk-pane {
+    --lk-pane-action-h: 38px;
+    --lk-pane-nav-h: 36px;
+    --lk-pane-dock: 40px;
+    --lk-pane-ext-h: 44px;
+    --lk-pane-signin-h: 28px;
+    --lk-pane-gap-actions: 10px;
+    --lk-pane-gap-nav: 12px;
+    --lk-pane-gap-tools: 12px;
+    --lk-pane-gap-dock: 6px;
+    --lk-pane-gap-ext: 10px;
+  }
+
+  /* 会员卡 176 → 150：卡是套件画的，这里只收上下内边距和余额的字号 */
+  .lk-pane .lk-member {
+    height: 150px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .lk-pane .lk-member .lk-num {
+    font-size: 26px;
+    line-height: 32px;
+  }
+}
+
+/* ── 标题条 ─────────────────────────────────────────────────────── */
+/* 账号胶囊里的头像：会员卡的蓝（两种主题都不变） */
+.lk-avatar {
+  background: linear-gradient(
+    135deg,
+    var(--lk-card-to) 0%,
+    var(--lk-card-from) 100%
+  );
+  color: var(--lk-card-ink);
+}
+
+/* 标题条里的窗口按钮（弹窗遮罩上复刻的那组带同一个属性）：44×36，照效果图 */
+[data-window-controls="strip"] > button {
+  width: 44px;
+  height: 36px;
+}
+
+/* ── 导航胶囊尾部的计数 ─────────────────────────────────────────── */
+:root {
+  --lk-nav-count-current-bg: rgba(255, 255, 255, 0.16);
+}
+
+/* 深色下当前页的胶囊是浅色的，计数底换成淡淡的深色 */
+.dark {
+  --lk-nav-count-current-bg: rgba(16, 24, 51, 0.12);
+}
+
+.lk-nav-count {
+  background: var(--lk-line);
+  color: var(--lk-ink-icon);
+}
+
+[aria-current="page"] > .lk-nav-count {
+  background: var(--lk-nav-count-current-bg);
+  color: inherit;
+}
+
+/* ── 「接入工具」那排圆钮：官方账号、更多工具、其他工具的描边和图标色 ─ */
+/* 中转站的三个工具带 data-app，颜色由 kit.css 按工具取 */
+.lk-toolmark[data-kind="auth"] {
+  --lk-mark-ring: var(--lk-badge-cyan-bg);
+  color: var(--lk-badge-cyan-fg);
+}
+
+.lk-toolmark[data-kind="apps"],
+.lk-toolmark[data-kind="app"] {
+  --lk-mark-ring: var(--lk-line-strong);
+  color: var(--lk-badge-slate-fg);
+}
+
+/* ── 图标轨（窗口窄时钱包栏收成 76px，见 rail.ts）────────────────────── */
+[data-rail] .lk-pane {
+  --lk-pane-dock: 32px;
+  --lk-pane-gap-actions: 12px;
+  --lk-pane-gap-nav: 14px;
+  --lk-pane-gap-tools: 14px;
+  --lk-pane-gap-ext: 12px;
+}
+
+/* 图标轨里的小会员卡：和会员卡同一套渐变（两种主题都不变），右上角一枚金色芯片 */
+.lk-rail-card {
+  color: var(--lk-card-ink);
+  background: linear-gradient(
+    45deg,
+    var(--lk-card-from) 0%,
+    var(--lk-card-mid) 56%,
+    var(--lk-card-to) 100%
+  );
+}
+
+.lk-rail-chip {
+  background: linear-gradient(
+    135deg,
+    var(--lk-chip-from) 0%,
+    var(--lk-chip-mid) 48%,
+    var(--lk-chip-to) 100%
+  );
+  box-shadow: inset 0 0 0 1px var(--lk-chip-edge);
+}

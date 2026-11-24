@@ -146,32 +146,6 @@ export function keyStatusTone(status: string): KeyStatusTone {
   return "warn";
 }
 
-/** 这把 Key 的限额里用得最满的一项（0–1），没有限额时返回 null */
-export function keyLimitUsage(
-  key: Pick<
-    RelayApiKey,
-    | "quota"
-    | "quotaUsed"
-    | "rateLimit5h"
-    | "usage5h"
-    | "rateLimit1d"
-    | "usage1d"
-    | "rateLimit7d"
-    | "usage7d"
-  >,
-): number | null {
-  const pairs: Array<[number, number]> = [
-    [key.quotaUsed, key.quota],
-    [key.usage5h, key.rateLimit5h],
-    [key.usage1d, key.rateLimit1d],
-    [key.usage7d, key.rateLimit7d],
-  ];
-  const ratios = pairs
-    .filter(([, limit]) => limit > 0)
-    .map(([used, limit]) => Math.min(1, Math.max(0, used / limit)));
-  return ratios.length > 0 ? Math.max(...ratios) : null;
-}
-
 /** 工具配置里的中转站 Key（三个工具各自存的位置不同），没有时返回 undefined */
 export function relayProviderKey(
   appId: RelayAppId,

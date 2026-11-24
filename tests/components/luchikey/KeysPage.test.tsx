@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -52,6 +52,10 @@ vi.mock("@/lib/toast", () => ({ toast }));
 
 import { RelayAccountProvider } from "@/components/luchikey/account/RelayAccountProvider";
 import { KeysPage } from "@/components/luchikey/keys/KeysPage";
+import {
+  requestCreateKey,
+  takeCreateKeyRequest,
+} from "@/components/luchikey/keys/createKeyIntent";
 
 const groups: RelayGroup[] = [
   {
@@ -105,6 +109,8 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  // 「新建 Key」的请求是模块里的一次性标志：不能从一个用例带到下一个
+  takeCreateKeyRequest();
   relayAccountApi.status.mockReset().mockResolvedValue({
     signedIn: true,
     remembered: true,
@@ -128,6 +134,7 @@ beforeEach(() => {
       { apiKeyId: 1, todayActualCost: 1.5, totalActualCost: 9 },
     ]);
   relayAccountApi.deleteKey.mockReset().mockResolvedValue(undefined);
+  relayAccountApi.createKey.mockReset();
   providersApi.getAll
     .mockReset()
     .mockImplementation(async (app: string) =>
@@ -153,10 +160,18 @@ beforeEach(() => {
 });
 
 describe("KeysPage", () => {
-  it("lists the account's keys with their tools, cost and the tool using them", async () => {
+  it("lists the account's keys as cards with their tools, cost and the tool using them", async () => {
     renderPage();
     const row = await screen.findByTestId("lk-key-1");
-    expect(within(row).getByText("我的电脑")).toBeTruthy();
+    // 名字在卡面上和右边的标题里各出现一次：按标题找
+    expect(
+      within(row).getByRole("heading", { name: "我的电脑" }),
+    ).toBeInTheDocument();
+    expect(
+      within(row).getByRole("img", {
+        name: "我的电脑 · sk-cla…aaaa · 长期有效",
+      }),
+    ).toHaveAttribute("data-tone", "claude");
     expect(within(row).getByText("sk-cla…aaaa")).toBeTruthy();
     expect(within(row).getByText("正在用于 Claude Code")).toBeTruthy();
     await waitFor(() =>
@@ -165,6 +180,26 @@ describe("KeysPage", () => {
     expect(
       within(screen.getByTestId("lk-key-2")).getByText("已过期"),
     ).toBeTruthy();
+    expect(screen.getByText("2 张 Key · 1 张可用")).toBeInTheDocument();
+    // 完整的 Key 不出现在界面上
+    expect(screen.queryByText(/sk-claude-0001aaaa/)).toBeNull();
+  });
+
+  it("asks to sign in when signed out, without the key actions", async () => {
+    relayAccountApi.status.mockResolvedValue({
+      signedIn: false,
+      remembered: false,
+      twoFactorPending: false,
+      host: "sub2api.luchikey.com",
+      user: null,
+    });
+    renderPage();
+    // 状态读完之前画的是轮廓，读完才是登录卡
+    expect(await screen.findByText("登录后查看余额和 Key")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "登录" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "新建 Key" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "刷新" })).toBeNull();
+    expect(relayAccountApi.keys).not.toHaveBeenCalled();
   });
 
   it("only offers the tools the key's group supports, then applies the key", async () => {
@@ -209,5 +244,98 @@ describe("KeysPage", () => {
       expect(relayAccountApi.deleteKey).toHaveBeenCalledWith(1),
     );
     expect(toast.success).toHaveBeenCalledWith("已删除 Key「我的电脑」");
+  });
+
+  it("shows the fullest limit: amber from 90%, orange once it is used up", async () => {
+    relayAccountApi.keys.mockResolvedValue([
+      // 4.6 / 5 按浮点算是 91.999…%，要写成 92%
+      apiKey({ usage5h: 4.6 }),
+      apiKey({
+        id: 2,
+        key: "sk-other-0002bbbb",
+        name: "Codex 专用",
+        status: "quota_exhausted",
+        rateLimit5h: 0,
+        usage5h: 0,
+        quota: 20,
+        quotaUsed: 20,
+      }),
+    ]);
+    renderPage();
+
+    const nearlyFull = await screen.findByRole("progressbar", {
+      name: "5 小时额度 已用 92%",
+    });
+    expect(nearlyFull).toHaveAttribute("data-tone", "normal");
+    expect(nearlyFull.parentElement).toHaveAttribute("data-level", "warn");
+
+    const usedUp = screen.getByRole("progressbar", { name: "额度 已用 100%" });
+    expect(usedUp).toHaveAttribute("data-tone", "exhausted");
+    expect(
+      within(screen.getByTestId("lk-key-2")).getByText("额度已用完"),
+    ).toBeTruthy();
+  });
+
+  it("opens the create dialog when 新建 Key is requested while the page is already open", async () => {
+    renderPage();
+    await screen.findByTestId("lk-key-1");
+    expect(screen.queryByTestId("lk-create-key-dialog")).toBeNull();
+
+    // 钱包栏的「新建 Key」：页面不会重新挂载，只能靠订阅收到
+    act(() => requestCreateKey());
+    expect(
+      await screen.findByTestId("lk-create-key-dialog"),
+    ).toBeInTheDocument();
+    expect(takeCreateKeyRequest()).toBe(false);
+  });
+
+  it("opens the create dialog requested before the page was opened", async () => {
+    requestCreateKey();
+    renderPage();
+    expect(
+      await screen.findByTestId("lk-create-key-dialog"),
+    ).toBeInTheDocument();
+    expect(takeCreateKeyRequest()).toBe(false);
+  });
+
+  it("creates a key from the dashed row and uses it for the chosen tool", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.createKey.mockResolvedValue(
+      apiKey({ id: 3, key: "sk-new-0003cccc", name: "公司电脑" }),
+    );
+    renderPage();
+    const addRow = await screen.findByRole("button", { name: /再加一张 Key/ });
+    await waitFor(() => expect(addRow).toBeEnabled());
+    await user.click(addRow);
+
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+    await user.type(within(dialog).getByLabelText("名称"), "公司电脑");
+    await user.click(within(dialog).getByRole("button", { name: "创建" }));
+    await waitFor(() =>
+      expect(relayAccountApi.createKey).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "公司电脑",
+          groupId: 3,
+          quota: null,
+          expiresInDays: null,
+        }),
+      ),
+    );
+    expect(toast.success).toHaveBeenCalledWith("已创建 Key「公司电脑」");
+
+    await user.click(
+      await within(dialog).findByRole("button", { name: "用于选中的工具" }),
+    );
+    await waitFor(() =>
+      expect(relayHelpers.applyRelayKey).toHaveBeenCalledWith(
+        expect.objectContaining({
+          apiKey: "sk-new-0003cccc",
+          apps: ["claude"],
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId("lk-create-key-dialog")).toBeNull(),
+    );
   });
 });
