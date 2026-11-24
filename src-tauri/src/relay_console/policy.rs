@@ -76,13 +76,45 @@ pub fn classify(url: &Url) -> NavigationAction {
     }
 }
 
-/// 页面要开新窗口（`target="_blank"`、`window.open`）时怎么处理：控制台自己的页面在控制台
-/// 窗口里打开，其余交给系统（GitHub、Google 的登录是整页跳转，不会走新窗口，新窗口里的这两个
-/// 网站只是普通链接）。
+/// 控制台里不用登录、本来就是「另开一页对照着看」的页面：API 文档、服务条款和隐私政策、
+/// 教程、模型广场、按 Key 查用量（网关前端 `router/index.ts` 里 `requiresAuth: false` 的
+/// 这几条）。
+const READING_PAGES: &[&str] = &[
+    "/api-docs",
+    "/legal",
+    "/tutorial",
+    "/model-plaza",
+    "/key-usage",
+];
+
+/// 是不是上面那些页面（它本身或它下面的路径）。
+fn is_reading_page(url: &Url) -> bool {
+    let path = url.path();
+    READING_PAGES.iter().any(|page| {
+        path.strip_prefix(*page)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+/// 页面要开新窗口（`target="_blank"`、`window.open`、Ctrl / Shift / 中键点链接）时怎么处理。
+/// 这个窗口从不开第二个 WebView，所以只有两个去处：
+///
+/// - 别的网站，以及控制台里的文档类页面（[`READING_PAGES`]）：交给系统浏览器。窗口没有返回
+///   键，在本窗口里打开的话用户就回不到刚才那一页了（登录页上点开服务条款，登录表单就没
+///   了）；这些页面不用登录，放到浏览器里看正合适。
+/// - 控制台其余的页面（付款流程用 `window.open` 开的那一步、要登录才能看的页面）：在本窗口
+///   里打开。用户是在这个窗口里登录的，系统浏览器里没有这份登录，交过去只会看到登录页。
+///
+/// GitHub、Google 的登录是整页跳转，不会走新窗口；新窗口里的这两个网站只是普通链接，也交给
+/// 系统浏览器。
 pub fn classify_new_window(url: &Url) -> NavigationAction {
     match classify(url) {
         NavigationAction::Stay if url.scheme() == "https" && is_console_page(url) => {
-            NavigationAction::Stay
+            if is_reading_page(url) {
+                NavigationAction::External
+            } else {
+                NavigationAction::Stay
+            }
         }
         NavigationAction::Stay if url.scheme() == "https" => NavigationAction::External,
         NavigationAction::Stay => NavigationAction::Block,
@@ -157,12 +189,36 @@ mod tests {
     }
 
     #[test]
-    fn new_windows_stay_only_for_console_pages() {
+    fn new_windows_send_documents_to_the_browser_and_keep_the_rest() {
         let decide = |value: &str| classify_new_window(&Url::parse(value).unwrap());
-        assert_eq!(
-            decide("https://sub2api.luchikey.com/api-docs"),
-            NavigationAction::Stay
-        );
+        // 文档、服务条款这些「另开一页看」的公开页面去浏览器：窗口没有返回键，原地打开就回不来了
+        for value in [
+            "https://sub2api.luchikey.com/api-docs",
+            "https://sub2api.luchikey.com/api-docs/",
+            "https://sub2api.luchikey.com/api-docs/chat?lang=zh#top",
+            "https://sub2api.luchikey.com/legal/terms",
+            "https://sub2api.luchikey.com/legal/privacy",
+            "https://sub2api.luchikey.com/tutorial",
+            "https://sub2api.luchikey.com/model-plaza",
+            "https://sub2api.luchikey.com/key-usage",
+        ] {
+            assert_eq!(decide(value), NavigationAction::External, "{value}");
+        }
+        // 其余的留在窗口里：付款流程开的那一步、要登录才能看的页面（浏览器里没有这份登录）
+        for value in [
+            "https://sub2api.luchikey.com/payment/stripe?order_id=7&resume_token=x",
+            "https://sub2api.luchikey.com/payment/result?out_trade_no=1",
+            "https://sub2api.luchikey.com/keys",
+            "https://sub2api.luchikey.com/monitor",
+            "https://sub2api.luchikey.com/admin/upstream-channels",
+            "https://sub2api.luchikey.com/",
+            // 只是名字像文档页
+            "https://sub2api.luchikey.com/api-docs-internal",
+            "https://sub2api.luchikey.com/legalese",
+            "https://sub2api.luchikey.com/keys/legal/terms",
+        ] {
+            assert_eq!(decide(value), NavigationAction::Stay, "{value}");
+        }
         // 新窗口里打开的 GitHub、Google 页面不是登录流程（登录是整页跳转），交给浏览器
         assert_eq!(
             decide("https://github.com/luchikey"),

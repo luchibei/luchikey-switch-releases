@@ -77,7 +77,15 @@ Claude Code 和 Gemini CLI 的会话不按供应商分组，切换不影响。
 
 - **单独的 WebView 数据目录**（`<应用本地数据目录>/relay-console`，Windows 上是 `%LOCALAPPDATA%\com.luchikey.switch\relay-console`）：控制台的登录状态和主界面的本地存储分开，网页读不到主界面的数据；「退出控制台登录」只清这个目录（`clear_all_browsing_data`），不影响主界面。它也是单独的 WebView2 进程，关掉控制台窗口就释放。
 - **应用命令只给应用自己的页面用**（`src-tauri/src/ipc_guard.rs`）：上游没有写应用命令的 ACL 清单，Tauri 只按 capability 检查插件命令，几百个应用命令对任何拿得到 IPC 的页面都开放；而 Tauri 会把 IPC 注入每个页面，远程网页也一样。所以 `lib.rs` 里 `generate_handler!` 外面包了一层 `ipc_guard::guard`：只放行 `Origin`（没有时看 webview 当前地址）是 `tauri://localhost`、`http(s)://tauri.localhost`（开发模式加 `devUrl`）的调用，控制台窗口一律拒绝。插件命令照旧由 capability 管，控制台窗口不在任何 capability 里。
-- **窗口里只放控制台**（`src-tauri/src/relay_console/policy.rs`）：窗口没有地址栏和返回键，只留控制台本身和 GitHub、Google 登录要经过的页面；商店、图片站、支付页等别的网站交给系统浏览器；`luchikey://`、`ccswitch://`（控制台「导入到 CCS」生成的）不交给系统，直接进本应用的导入流程（主窗口弹确认框，和从浏览器点进来的链接一样）；`cherrystudio://` 交给系统；其余拦下。新窗口（`target=_blank`、`window.open`）不建新 WebView：控制台自己的页面在控制台窗口里打开，其余交给系统。
+- **窗口里只放控制台**（`src-tauri/src/relay_console/policy.rs`）：窗口没有地址栏和返回键，只留控制台本身和 GitHub、Google 登录要经过的页面；商店、图片站、支付页等别的网站交给系统浏览器；`luchikey://`、`ccswitch://`（控制台「导入到 CCS」生成的）不交给系统，直接进本应用的导入流程（主窗口弹确认框，和从浏览器点进来的链接一样）；`cherrystudio://` 交给系统；其余拦下。
+- **新窗口（`target=_blank`、`window.open`、Ctrl / Shift / 中键点链接）不建第二个 WebView**（`policy.rs` 的 `classify_new_window`）：别的网站交给系统浏览器；控制台里不用登录、本来就是「另开一页对照着看」的页面（`READING_PAGES`：API 文档、服务条款和隐私政策、教程、模型广场、按 Key 查用量）也交给系统浏览器——窗口没有返回键，原地打开的话用户回不到刚才那一页，登录页上点开服务条款登录表单就没了；控制台其余的页面（付款流程用 `window.open` 开的那一步、要登录才能看的页面）在控制台窗口里打开，因为系统浏览器里没有这个窗口的登录。网关前端新增公开的文档类页面时，把路径加进 `READING_PAGES`。
+- **窗口从不给页面一个新窗口对象**：`window.open` 在页面里拿到的是 `null`（11-23 在真机上测过，`about:blank` 也一样）。控制台前端对此都有退路：付款页退回 `location.href`，顶栏的生图 / 对话入口（先开 `about:blank` 再跳转）退回直接 `window.open(目标地址)`，最后都由上面的规则交给系统浏览器。
+- **补上插件脚本在这个窗口里弄坏的东西**（`relay_console/page_fixes.js`，只注入控制台窗口）。Tauri 把每个插件的页面脚本注入应用的所有窗口，连页面里的子框架都有份（真机上测过：新建的 iframe、带 sandbox 的 iframe 里都已经被注入）；这些脚本把浏览器原有的行为换成调用插件命令，而控制台窗口没有任何 capability，命令一律被拒绝：
+  - **opener 插件**拦下 `target=_blank` 的链接和 Ctrl / Shift + 点击，改成调用 `plugin:opener|open_url`：控制台里所有「在新窗口打开」的链接点了都没反应（顶栏的商店、文档，会员代充页的商店链接，登录页的服务条款，付款页的备用链接）。`page_fixes.js` 挂在 `document` 上（插件挂在 `window` 上，冒泡时先到 `document`），接手同样的点击，改成 `window.open`，于是请求走到上面的新窗口规则；它调用过 `preventDefault`，插件就不再处理。页面元素上自己处理过的点击（`@click.prevent`，如顶栏的生图、对话入口）它不碰。
+  - **dialog 插件**把 `window.confirm` 换成一个 async 函数、把 `window.alert` 换成调用插件：`confirm()` 立刻返回一个 Promise（永远算「是」），页面里 `if (!confirm(...)) return` 这样的确认形同虚设——批量生图页的删除、付款页「实付金额和报价不一致」的确认、管理页的各种删除都被直接跳过，也不弹任何框；`alert()` 什么都不显示。原生的 `confirm` / `alert` 拿不回来（它们是 `window` 自己的属性，新建的 iframe 里同样被换过），插件没有动 `prompt`，所以 `page_fixes.js` 用原生的 `prompt` 顶上：对话框里多一个用不着的输入框，但「确定 / 取消」的含义、页面在用户回答之前停住这两点和原来一样。哪天插件不再动 `confirm` / `alert`，脚本自动让位给原生的。
+  - 测试 `tests/lib/luchikey/consolePageFixes.test.ts` 把这个脚本文件和两个插件脚本的逻辑放在一起跑；真机上用 `smoke-console-links.mjs`、`smoke-console-dialogs.mjs` 验证。合并上游时如果 opener / dialog 插件升级，看一眼它们的 `guest-js/init.ts` 有没有改；新加的插件如果也注入页面脚本，同样要在这里兜住。彻底的办法见「还没做的」里的单独进程。
+- **同一个地址两秒内只交给系统一次**（`relay_console/mod.rs` 的 `ExternalOpens`）：付款页先 `window.open(付款地址)`，窗口没开成（这里从不开新窗口）就退回 `location.href = 付款地址`，两次请求都会走到「交给系统浏览器」，不去重的话浏览器里会开出两个一样的付款页。
+- **窗口大小跟着屏幕走（目前只管得住第一次打开）**：默认 1200×820，主屏幕的工作区（去掉任务栏）放不下时缩到工作区以内，最小大小跟着缩（`fit_to_work_area`），再加上 Tauri 自带的 `prevent_overflow` 按真实标题栏高度把关。已知不足：上游的 window-state 插件会在窗口建好之后把上次记下的大小和位置恢复回来，盖掉这里算好的大小——旧版本记下的、或在另一块屏幕、另一个缩放比例下记下的大小，仍可能让窗口底部伸到任务栏下面（11-23 在真机上遇到过）。修法是建好之后、显示之前再收回工作区（用主窗口那一套 `window_fit`），改动已经写好，还没编译验证，验证后另行提交。
 - **关控制台窗口只关它自己**（`lib.rs` 的 `window_handles_own_close`）：不走主窗口的「最小化到托盘 / 退出」。轻量模式不强制关控制台（它是单独的 WebView2 进程，不拖住主界面那组进程）；在控制台里点导入时如果主窗口已被轻量模式销毁，先重建主窗口。
 - 窗口打不开时（系统的 WebView 组件出错之类）退回系统浏览器打开，并提示用户。
 
@@ -97,7 +105,7 @@ Claude Code 和 Gemini CLI 的会话不按供应商分组，切换不影响。
 - **钱包**：余额、充值（控制台窗口 `/purchase`，之后 10 分钟每 15 秒看一次余额，到账提示）、兑换码（原生）、订单 / 使用记录 / 邀请返利 / 会员代充 / 工单入口（控制台窗口）。
 - **退出登录**：先清本机（内存、凭据、索引），再请网关注销这次的会话，同时清掉控制台窗口的网页登录（不弹出控制台窗口）。已配置给工具的 Key 不受影响。登录、登录失效、退出时都丢掉缓存里的账号数据，换账号后不会看到上一个账号的余额和 Key。
 - **控制台窗口的登录是另一份**（P1 才做免登录）：在应用里登录时会清掉控制台窗口里的网页登录，免得窗口里留着别的账号、充值充到那个账号上；所以登录后第一次打开充值页要在控制台窗口里再登录一次。没在应用里登录的用户可以在「设置 › 关于」里点「退出控制台登录」。
-- **冒烟测试**：设了 `CC_SWITCH_TEST_HOME`（隔离的主目录）时，`LUCHIKEY_RELAY_ORIGIN` 可以把账号请求指到本机回环地址上的模拟网关（别的地址一律不认，正式使用不受影响）。脚本在 `C:\Users\luchi\luchikey-backup\luchikey-switch-account-20261123\smoke-scripts\`（`mock-gateway.mjs`、`smoke-client.mjs`）。
+- **冒烟测试**：设了 `CC_SWITCH_TEST_HOME`（隔离的主目录）时，`LUCHIKEY_RELAY_ORIGIN` 可以把账号请求指到本机回环地址上的模拟网关（别的地址一律不认，正式使用不受影响）；`LUCHIKEY_CONSOLE_OPEN_LOG` 指向这个主目录里的一个文件时，控制台窗口本该交给系统浏览器的地址只记到这个文件里、不真的打开（验证链接时不会在桌面上弹浏览器；`smoke-console-links.mjs`）。脚本在 `C:\Users\luchi\luchikey-backup\luchikey-switch-account-20261123\smoke-scripts\`（`mock-gateway.mjs`、`smoke-client.mjs`）。
 - 主题覆盖层 `src/components/luchikey/theme.css`（风格 A）在 `index.css` 之后引入，只覆盖变量、只加 `lk-` 开头的类，上游页面跟着变量统一配色。上游的「直连」模式色跟主色（品牌蓝）走，路由的青绿、聚合的紫不动。
 
 ### 名字
@@ -213,8 +221,13 @@ git merge v4.0.40          # 换成要合并的版本
 - **自动更新。** 要用的话需要：自己的发布地址、一对签名密钥（`pnpm tauri signer generate`），填进 `tauri.conf.json` 的 `plugins.updater`，把 `bundle.createUpdaterArtifacts` 改回 `true`，再把 `edition.rs` 的 `SELF_UPDATE_ENABLED` 和 `edition.ts` 的 `selfUpdateEnabled` 改成 `true`。
 - **下载页。** `DOWNLOAD_URL` / `downloadUrl` 暂时指向官网首页。
 - **浏览器里的控制台导入按钮。** 在应用里的控制台点「导入到 CCS」已经直接导入本应用。用户在系统浏览器里打开的控制台仍生成 `ccswitch://` 链接，只有装了上游 CC Switch 才会响应；要让它唤起本应用，把协议名换成 `luchikey://`（网关前端 `frontend/src/utils/ccswitchImport.ts`，要发网关），其余参数不用动。
-- **改版 P0 还没做完的**（见 `luchikey/REDESIGN.md`）：安装包和开始菜单的名字还是「LuchiKey Switch」（见「名字」一节，等老板定）；托盘菜单结构（现在只是把名字换成了「LuchiKey」，还没加「打开充值」等入口）；「有新版本」提示；控制台窗口的几处问题（跨站 `target=_blank` 被吞、先开空白页的支付弹窗、窗口尺寸随屏幕缩放）；`RelaySetupDialog` 改用共用的 `useApplyRelayKey`。
+- **改版 P0 还没做完的**（见 `luchikey/REDESIGN.md`）：安装包和开始菜单的名字还是「LuchiKey Switch」（见「名字」一节，等老板定）；「有新版本」提示（要先定版本信息放在哪）；`RelaySetupDialog` 改用共用的 `useApplyRelayKey`；托盘菜单加「打开充值」等入口（现在只是把名字换成了「LuchiKey」）。
+- **控制台窗口和主界面在同一个进程、同一套 Tauri 运行时里。** 这带来两类问题，上面已经兜住能兜的，根子还在：
+  - 插件的页面脚本会注入控制台窗口（见「补上插件脚本在这个窗口里弄坏的东西」）。链接和 `confirm` / `alert` 已经补上，但 `confirm` 是拿 `prompt` 顶替的（多一个输入框），以后新加的插件也可能再带来别的。
+  - 应用命令（`ipc_guard`）和插件命令（capability）控制台里的网页都调不了，但 Tauri 有一个不受权限检查的内部命令 `plugin:__TAURI_CHANNEL__|fetch`（`tauri` 2.10.3 的 `webview/mod.rs` 里写着 v3 才去掉这个例外）：任何拿得到 IPC 的页面都能按编号取走「通道」里排队的数据，编号是全局顺序号。本应用里正常走通道的大块数据只有「会话」页分块读取的对话记录（`stream_session_messages`）。也就是说，控制台的网页要是被人植入了脚本（网关前端或静态资源被攻破），在用户正好打开会话页的那一刻，它有机会抢到几块本机的对话记录。前提很苛刻，应用里也拦不了。
+  - 彻底的解法只有一个：把控制台窗口放到单独的进程里（用同一个可执行文件加参数启动，只建这一个窗口，不注册任何插件、不加载任何应用状态）。那样没有插件脚本，`confirm` / `alert` 和链接都是浏览器原样，通道里也没有东西可取，`page_fixes.js` 可以删掉。这是一次结构调整，要在真机上验证进程启动、窗口切换和退出清理，还没做。
+- **Stripe 付款。** 控制台现在的 Stripe 流程是 `window.open('/payment/stripe?...')`，这里在控制台窗口里原地打开，页面从本地存的恢复信息里取付款凭据，不依赖弹窗（读过前端源码，没有用真实订单试过；线上启用 Stripe 的话要试一次）。前端里还有一个没被任何页面引用的 `StripePaymentInline`，它开 `/payment/stripe-popup` 并靠 `window.opener` 回传：以后要是接进页面，在这个窗口里走不通（没有第二个窗口），到时要么在前端改用上面的流程，要么等控制台窗口支持真正的弹出窗口。
 - **GitHub / Google 登录（P1）。** 现在只能邮箱 + 密码；用第三方注册的用户用注册时设的密码登录（登录页有提示）。
 - **Google 登录。** Google 可能不允许在内嵌的 WebView 里登录（提示浏览器不安全）。用 GitHub / Google 注册的账号在注册时设过密码，可以用邮箱 + 密码登录；或者在系统浏览器里用控制台。上线前要用真实的 Google 账号试一次。
-- **支付页。** 控制台的支付页在新窗口打开，本应用把它交给系统浏览器；付款后回到控制台窗口刷新订单即可。浏览器里如果没登录控制台，以支付页自己的提示为准。
+- **支付页。** 第三方的付款页（支付宝、收银台等）交给系统浏览器打开，控制台窗口留在订单页上等结果；付款后回到控制台窗口即可。浏览器里如果没登录控制台，以付款页自己的提示为准。
 - **其他工具的预设。** OpenCode、Grok Build 等默认隐藏，打开后没有 LuchiKey 预设，要用「自定义配置」。
