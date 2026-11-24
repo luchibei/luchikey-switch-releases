@@ -1,0 +1,388 @@
+//! 发往网关的请求：固定 UA、15 秒超时、不跟随跳转、限制回应大小，解析网关的信封和两种错误格式。
+//!
+//! 网关成功时回 `{code: 0, message, data}`；处理函数里的错误回 `{code: <HTTP 状态>, message,
+//! reason}`，认证中间件的错误回 `{code: "TOKEN_EXPIRED", message, error: {...}}`（`code` 是字符串），
+//! 限流回 `{error: "rate limit exceeded", message}` 加 `Retry-After` 头。
+
+use std::time::Duration;
+
+use reqwest::{header, Method, StatusCode};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use super::error::{RelayError, RelayErrorKind};
+
+/// 不带版本号，也避开网关风控 UA 黑名单里的 `curl/`、`python-`、`httpx` 等子串。
+pub(crate) const USER_AGENT: &str = "LuchiKeyClient";
+const API_PREFIX: &str = "/api/v1";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// 网关正常的回应都很小（Key 列表一页 100 条也远不到 1 MB）
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// 网关原文最多留这么多字（只用于日志和兜底提示）
+const MAX_MESSAGE_CHARS: usize = 300;
+/// `Retry-After` 超过一天按一天算
+const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
+
+/// 一次网关请求。`path` 是 `/api/v1` 之后的部分，以 `/` 开头。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ApiRequest {
+    pub method: Method,
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    pub body: Option<Value>,
+    pub idempotency_key: Option<String>,
+}
+
+impl ApiRequest {
+    fn new(method: Method, path: impl Into<String>, body: Option<Value>) -> Self {
+        Self {
+            method,
+            path: path.into(),
+            query: Vec::new(),
+            body,
+            idempotency_key: None,
+        }
+    }
+
+    pub fn get(path: impl Into<String>) -> Self {
+        Self::new(Method::GET, path, None)
+    }
+
+    pub fn post(path: impl Into<String>, body: Value) -> Self {
+        Self::new(Method::POST, path, Some(body))
+    }
+
+    pub fn delete(path: impl Into<String>) -> Self {
+        Self::new(Method::DELETE, path, None)
+    }
+
+    pub fn with_query(self, key: &str, value: impl ToString) -> Self {
+        let mut query = self.query;
+        query.push((key.to_string(), value.to_string()));
+        Self { query, ..self }
+    }
+
+    pub fn with_idempotency_key(self, key: impl Into<String>) -> Self {
+        Self {
+            idempotency_key: Some(key.into()),
+            ..self
+        }
+    }
+}
+
+/// 指向一个网关（正式是 [`crate::edition::HOME_URL`]，测试是本机的模拟网关）。
+#[derive(Debug, Clone)]
+pub(crate) struct GatewayClient {
+    api_base: String,
+    host: String,
+}
+
+impl GatewayClient {
+    /// `origin` 只能是 `https://主机[:端口]`；本机地址（测试）可以用 http。
+    pub fn new(origin: &str) -> Result<Self, RelayError> {
+        let url = url::Url::parse(origin)
+            .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad gateway url: {e}")))?;
+        let host = url
+            .host_str()
+            .filter(|host| !host.is_empty())
+            .ok_or_else(|| RelayError::new(RelayErrorKind::Local, "gateway url has no host"))?
+            .to_ascii_lowercase();
+        let scheme_ok = url.scheme() == "https"
+            || (url.scheme() == "http" && crate::proxy::http_client::is_loopback_url(origin));
+        let plain_origin = url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none();
+        if !scheme_ok || !plain_origin {
+            return Err(RelayError::new(
+                RelayErrorKind::Local,
+                "gateway url must be a plain https origin",
+            ));
+        }
+        let origin = url.origin().ascii_serialization();
+        Ok(Self {
+            api_base: format!("{origin}{API_PREFIX}"),
+            host,
+        })
+    }
+
+    /// 网关主机名（凭据名、索引文件里用）
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// 发请求，成功时把信封里的 `data` 解析成 `T`。
+    pub async fn send<T: DeserializeOwned>(
+        &self,
+        request: &ApiRequest,
+        bearer: Option<&str>,
+    ) -> Result<T, RelayError> {
+        let url = format!("{}{}", self.api_base, request.path);
+        let http = crate::proxy::http_client::no_redirect_for_url(&url)
+            .map_err(|e| RelayError::new(RelayErrorKind::Local, e))?;
+        let mut builder = http
+            .request(request.method.clone(), &url)
+            .timeout(REQUEST_TIMEOUT)
+            .header(header::USER_AGENT, USER_AGENT)
+            .header(header::ACCEPT, "application/json")
+            .header(header::ACCEPT_LANGUAGE, accept_language());
+        if !request.query.is_empty() {
+            builder = builder.query(&request.query);
+        }
+        if let Some(token) = bearer {
+            builder = builder.bearer_auth(token);
+        }
+        if let Some(key) = &request.idempotency_key {
+            builder = builder.header("Idempotency-Key", key);
+        }
+        if let Some(body) = &request.body {
+            builder = builder.json(body);
+        }
+
+        let response = builder.send().await.map_err(transport_error)?;
+        let status = response.status();
+        let retry_after = parse_retry_after(response.headers());
+        let body = read_limited(response).await?;
+        decode(status, retry_after, &body)
+    }
+}
+
+/// 按应用的界面语言要网关的本地化文案（分组名、兑换结果）。
+fn accept_language() -> String {
+    match crate::settings::get_settings().language.as_deref() {
+        Some("zh-TW") => "zh-TW".to_string(),
+        Some("zh") | None => "zh-CN".to_string(),
+        Some(lang) if lang.len() <= 8 && lang.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            lang.to_string()
+        }
+        Some(_) => "zh-CN".to_string(),
+    }
+}
+
+fn transport_error(error: reqwest::Error) -> RelayError {
+    let kind = if error.is_timeout() {
+        RelayErrorKind::Timeout
+    } else {
+        RelayErrorKind::Network
+    };
+    RelayError::new(kind, error.without_url().to_string())
+}
+
+fn parse_retry_after(headers: &header::HeaderMap) -> Option<u64> {
+    headers
+        .get(header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|secs| secs.min(MAX_RETRY_AFTER_SECS))
+}
+
+async fn read_limited(mut response: reqwest::Response) -> Result<Vec<u8>, RelayError> {
+    let too_large = || RelayError::new(RelayErrorKind::UnexpectedResponse, "response is too large");
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_BODY_BYTES as u64)
+    {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+        if body.len() + chunk.len() > MAX_BODY_BYTES {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn decode<T: DeserializeOwned>(
+    status: StatusCode,
+    retry_after: Option<u64>,
+    body: &[u8],
+) -> Result<T, RelayError> {
+    let parsed: Option<Value> = serde_json::from_slice(body).ok();
+    if !status.is_success() {
+        let (reason, message) = error_fields(parsed.as_ref(), status);
+        return Err(RelayError::from_gateway(
+            status.as_u16(),
+            reason,
+            message,
+            retry_after,
+        ));
+    }
+
+    let unexpected = |message: String| RelayError {
+        status: Some(status.as_u16()),
+        ..RelayError::new(RelayErrorKind::UnexpectedResponse, message)
+    };
+    let Some(Value::Object(envelope)) = parsed else {
+        return Err(unexpected("response is not a JSON object".into()));
+    };
+    if envelope.get("code").and_then(Value::as_i64) != Some(0) {
+        let message = envelope
+            .get("message")
+            .and_then(Value::as_str)
+            .map(truncate)
+            .unwrap_or_else(|| "response has no success code".into());
+        return Err(unexpected(message));
+    }
+    let data = envelope.get("data").cloned().unwrap_or(Value::Null);
+    // 不带 serde 的原文：里面可能有回应里的值（令牌、Key）
+    serde_json::from_value(data)
+        .map_err(|e| unexpected(format!("unexpected data ({:?})", e.classify())))
+}
+
+/// 从错误回应里取原因码和原文，兼容网关的三种错误格式。
+fn error_fields(body: Option<&Value>, status: StatusCode) -> (Option<String>, String) {
+    let text = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let Some(body) = body else {
+        return (None, format!("HTTP {}", status.as_u16()));
+    };
+    let reason = text(body.get("reason"))
+        .or_else(|| text(body.get("code")))
+        .or_else(|| text(body.get("error").and_then(|e| e.get("code"))))
+        .filter(|r| r.len() <= 64 && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+    let message = text(body.get("message"))
+        .or_else(|| text(body.get("error").and_then(|e| e.get("message"))))
+        .or_else(|| text(body.get("error")))
+        .map(|m| truncate(&m))
+        .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+    (reason, message)
+}
+
+fn truncate(text: &str) -> String {
+    text.chars().take(MAX_MESSAGE_CHARS).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn decode_value(status: u16, body: &str) -> Result<Value, RelayError> {
+        decode(StatusCode::from_u16(status).unwrap(), None, body.as_bytes())
+    }
+
+    #[test]
+    fn origin_must_be_https_or_loopback() {
+        let client = GatewayClient::new("https://sub2api.luchikey.com").unwrap();
+        assert_eq!(client.api_base, "https://sub2api.luchikey.com/api/v1");
+        assert_eq!(client.host(), "sub2api.luchikey.com");
+        assert!(GatewayClient::new(crate::edition::HOME_URL).is_ok());
+        assert!(GatewayClient::new("http://127.0.0.1:8080").is_ok());
+
+        for bad in [
+            "http://sub2api.luchikey.com",
+            "https://sub2api.luchikey.com/api",
+            "https://user:pw@sub2api.luchikey.com",
+            "https://sub2api.luchikey.com/?a=1",
+            "ftp://sub2api.luchikey.com",
+            "not a url",
+        ] {
+            assert!(GatewayClient::new(bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn success_envelope_yields_data() {
+        let value = decode_value(200, r#"{"code":0,"message":"success","data":{"a":1}}"#).unwrap();
+        assert_eq!(value, json!({"a": 1}));
+        // 没有 data 的成功回应（如删除）解析成 null
+        assert!(decode::<()>(StatusCode::OK, None, br#"{"code":0,"message":"success"}"#).is_ok());
+    }
+
+    #[test]
+    fn success_status_without_zero_code_is_unexpected() {
+        let error = decode_value(200, r#"{"code":500,"message":"boom"}"#).unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::UnexpectedResponse);
+        assert_eq!(error.message, "boom");
+        let error = decode_value(200, "<html>").unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::UnexpectedResponse);
+    }
+
+    #[test]
+    fn handler_error_envelope() {
+        let error = decode_value(
+            409,
+            r#"{"code":409,"message":"redeem code already used","reason":"REDEEM_CODE_USED"}"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::Conflict);
+        assert_eq!(error.reason.as_deref(), Some("REDEEM_CODE_USED"));
+        assert_eq!(error.status, Some(409));
+    }
+
+    #[test]
+    fn middleware_error_with_string_code() {
+        let error = decode_value(
+            401,
+            r#"{"code":"TOKEN_EXPIRED","message":"Token has expired","error":{"type":"token_expired","message":"Token has expired","code":"TOKEN_EXPIRED"}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::SessionExpired);
+        assert_eq!(error.reason.as_deref(), Some("TOKEN_EXPIRED"));
+        assert!(error.is_unauthorized());
+    }
+
+    #[test]
+    fn rate_limit_body_and_retry_after() {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::RETRY_AFTER, "120".parse().unwrap());
+        let retry_after = parse_retry_after(&headers);
+        let error = decode::<Value>(
+            StatusCode::TOO_MANY_REQUESTS,
+            retry_after,
+            br#"{"error":"rate limit exceeded","message":"Too many requests, please try again later"}"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::RateLimited);
+        assert_eq!(error.retry_after, Some(120));
+        assert_eq!(
+            error.reason, None,
+            "free text in `error` is not a reason code"
+        );
+
+        headers.insert(header::RETRY_AFTER, "999999999".parse().unwrap());
+        assert_eq!(parse_retry_after(&headers), Some(MAX_RETRY_AFTER_SECS));
+        headers.insert(
+            header::RETRY_AFTER,
+            "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(parse_retry_after(&headers), None);
+    }
+
+    #[test]
+    fn non_json_error_keeps_the_status() {
+        let error = decode_value(502, "<html>Bad Gateway</html>").unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::Server);
+        assert_eq!(error.message, "HTTP 502");
+    }
+
+    #[test]
+    fn long_messages_are_truncated() {
+        let long = "x".repeat(2000);
+        let body = json!({"code": 400, "message": long}).to_string();
+        let error = decode_value(400, &body).unwrap_err();
+        assert_eq!(error.message.chars().count(), MAX_MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn request_builders_do_not_share_state() {
+        let base = ApiRequest::get("/keys");
+        let paged = base.clone().with_query("page", 2);
+        assert!(base.query.is_empty());
+        assert_eq!(paged.query, vec![("page".to_string(), "2".to_string())]);
+        let created = ApiRequest::post("/keys", json!({})).with_idempotency_key("abc");
+        assert_eq!(created.idempotency_key.as_deref(), Some("abc"));
+        assert_eq!(created.method, Method::POST);
+    }
+}

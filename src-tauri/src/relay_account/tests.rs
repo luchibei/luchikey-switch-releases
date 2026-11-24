@@ -1,0 +1,940 @@
+//! 对着本机的模拟网关走完整流程：登录、两步验证、刷新（单飞、轮换、被拒）、重启恢复、退出、
+//! Key 与兑换。模拟网关的回应格式照线上网关（v2.24.2）的处理函数和中间件。
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+use super::client::{GatewayClient, USER_AGENT};
+use super::error::RelayErrorKind;
+use super::secrets::memory::MemoryStore;
+use super::session::SessionStore;
+use super::types::CreateKeyInput;
+use super::{LoginInput, LoginOutcome, RelayAccount};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum RefreshMode {
+    #[default]
+    Rotate,
+    /// 网关说刷新令牌被重放（已用过）
+    Reused,
+    /// 网关暂时不可用
+    Unavailable,
+    /// 登录不给刷新令牌（网关 Redis 出问题时的回退）
+    NoRefreshToken,
+    /// 边缘（nginx、防火墙）回的 403，没有网关的原因码
+    EdgeForbidden,
+}
+
+#[derive(Debug, Default)]
+struct Mock {
+    generation: u32,
+    access: Option<String>,
+    refresh: Option<String>,
+    refresh_mode: RefreshMode,
+    refresh_delay_ms: u64,
+    refresh_calls: u32,
+    two_factor_expired: bool,
+    logout_fails: bool,
+    logout_tokens: Vec<String>,
+    user_agents: Vec<String>,
+    idempotency_keys: Vec<String>,
+    created: Vec<Value>,
+    deleted: Vec<i64>,
+    key_count: usize,
+}
+
+type Shared = Arc<Mutex<Mock>>;
+
+fn ok(data: Value) -> Response {
+    Json(json!({"code": 0, "message": "success", "data": data})).into_response()
+}
+
+fn handler_error(status: StatusCode, reason: &str, message: &str) -> Response {
+    let body = json!({"code": status.as_u16(), "message": message, "reason": reason});
+    (status, Json(body)).into_response()
+}
+
+fn plain_error(status: StatusCode, message: &str) -> Response {
+    (
+        status,
+        Json(json!({"code": status.as_u16(), "message": message})),
+    )
+        .into_response()
+}
+
+fn middleware_unauthorized(code: &str, message: &str) -> Response {
+    let body = json!({
+        "code": code,
+        "message": message,
+        "error": {"type": code.to_ascii_lowercase(), "message": message, "code": code},
+    });
+    (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+}
+
+fn record_agent(mock: &mut Mock, headers: &HeaderMap) {
+    let agent = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    mock.user_agents.push(agent);
+}
+
+fn issue_tokens(mock: &mut Mock, with_refresh: bool) -> Value {
+    mock.generation += 1;
+    let access = format!("at-{}", mock.generation);
+    let refresh = format!("rt_{:04}", mock.generation);
+    mock.access = Some(access.clone());
+    mock.refresh = with_refresh.then(|| refresh.clone());
+    let mut tokens = json!({
+        "access_token": access,
+        "expires_in": 3600,
+        "token_type": "Bearer",
+        "user": {"id": 42, "email": "user@example.com", "username": "lk", "role": "user"},
+    });
+    if with_refresh {
+        tokens["refresh_token"] = json!(refresh);
+    }
+    tokens
+}
+
+/// 认证中间件：访问令牌必须是当前有效的那一把
+fn check_auth(mock: &mut Mock, headers: &HeaderMap) -> Option<Response> {
+    record_agent(mock, headers);
+    let presented = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    if presented.is_some() && presented == mock.access.as_deref() {
+        None
+    } else {
+        Some(middleware_unauthorized(
+            "TOKEN_EXPIRED",
+            "Token has expired",
+        ))
+    }
+}
+
+async fn public_settings() -> Response {
+    ok(json!({
+        "site_name": "luchikey",
+        "login_agreement_enabled": true,
+        "login_agreement_mode": "checkbox",
+        "login_agreement_revision": "b7cd0958ac6ee4a7",
+        "login_agreement_updated_at": "2026-03-31",
+        "login_agreement_documents": [
+            {"id": "terms", "title": "服务条款", "content_md": "欢迎使用 luchikey。"},
+            {"id": "privacy", "title": "隐私政策", "content_md": "我们只收集必要的信息。"},
+        ],
+    }))
+}
+
+async fn captcha(State(mock): State<Shared>, headers: HeaderMap) -> Response {
+    record_agent(&mut mock.lock().unwrap(), &headers);
+    ok(json!({
+        "captcha_id": "cap_1",
+        "image_data_url": "data:image/png;base64,iVBORw0KGgo=",
+        "expires_in": 300,
+    }))
+}
+
+async fn login(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    record_agent(&mut mock, &headers);
+    if body["captcha_id"] != "cap_1" || body["captcha_answer"] != "GOOD" {
+        return plain_error(StatusCode::BAD_REQUEST, "Invalid or expired captcha");
+    }
+    match body["email"].as_str().unwrap_or_default() {
+        "limited@example.com" => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("Retry-After", "120")],
+            Json(json!({"error": "rate limit exceeded", "message": "Too many requests, please try again later"})),
+        )
+            .into_response(),
+        "totp@example.com" => ok(json!({
+            "requires_2fa": true,
+            "temp_token": "tmp-1",
+            "user_email_masked": "t***@example.com",
+        })),
+        _ if body["password"] != "pw" => handler_error(
+            StatusCode::UNAUTHORIZED,
+            "INVALID_CREDENTIALS",
+            "invalid email or password",
+        ),
+        _ => {
+            let with_refresh = mock.refresh_mode != RefreshMode::NoRefreshToken;
+            ok(issue_tokens(&mut mock, with_refresh))
+        }
+    }
+}
+
+async fn login_2fa(State(mock): State<Shared>, Json(body): Json<Value>) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if mock.two_factor_expired || body["temp_token"] != "tmp-1" {
+        return plain_error(StatusCode::BAD_REQUEST, "Invalid or expired 2FA session");
+    }
+    if body["totp_code"] != "123456" {
+        return handler_error(
+            StatusCode::BAD_REQUEST,
+            "TOTP_INVALID_CODE",
+            "invalid totp code",
+        );
+    }
+    ok(issue_tokens(&mut mock, true))
+}
+
+async fn refresh(State(shared): State<Shared>, Json(body): Json<Value>) -> Response {
+    let delay = {
+        let mut mock = shared.lock().unwrap();
+        mock.refresh_calls += 1;
+        mock.refresh_delay_ms
+    };
+    if delay > 0 {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    }
+    let mut mock = shared.lock().unwrap();
+    match mock.refresh_mode {
+        RefreshMode::Unavailable => {
+            return plain_error(StatusCode::SERVICE_UNAVAILABLE, "service unavailable")
+        }
+        RefreshMode::Reused => {
+            return handler_error(
+                StatusCode::UNAUTHORIZED,
+                "REFRESH_TOKEN_REUSED",
+                "refresh token reused",
+            )
+        }
+        RefreshMode::EdgeForbidden => {
+            return (StatusCode::FORBIDDEN, "<html>403 Forbidden</html>").into_response()
+        }
+        RefreshMode::Rotate | RefreshMode::NoRefreshToken => {}
+    }
+    if body["refresh_token"].as_str() != mock.refresh.as_deref() {
+        return handler_error(
+            StatusCode::UNAUTHORIZED,
+            "REFRESH_TOKEN_REUSED",
+            "refresh token reused",
+        );
+    }
+    let tokens = issue_tokens(&mut mock, true);
+    ok(json!({
+        "access_token": tokens["access_token"],
+        "refresh_token": tokens["refresh_token"],
+        "expires_in": 3600,
+        "token_type": "Bearer",
+    }))
+}
+
+async fn logout(State(mock): State<Shared>, Json(body): Json<Value>) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if mock.logout_fails {
+        return plain_error(StatusCode::BAD_GATEWAY, "bad gateway");
+    }
+    let token = body["refresh_token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if mock.refresh.as_deref() == Some(token.as_str()) {
+        mock.refresh = None;
+    }
+    mock.logout_tokens.push(token);
+    ok(json!({"message": "Logged out successfully"}))
+}
+
+async fn stats(State(mock): State<Shared>, headers: HeaderMap) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    ok(json!({
+        "balance": 12.5,
+        "available_balance": 10.25,
+        "active_temporary_balance": 1.0,
+        "temporary_balance_expires_at": "2026-12-01T00:00:00Z",
+        "total_api_keys": 3,
+        "active_api_keys": 2,
+        "today_requests": 17,
+        "today_actual_cost": 0.42,
+        "total_actual_cost": 9.9,
+        "field_added_by_a_later_gateway": {"x": 1},
+    }))
+}
+
+async fn keys_list(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    let page: usize = query["page"].parse().unwrap();
+    let size: usize = query["page_size"].parse().unwrap();
+    let total = mock.key_count;
+    let start = ((page - 1) * size).min(total);
+    let end = (start + size).min(total);
+    let items: Vec<Value> = (start..end)
+        .map(|i| {
+            json!({
+                "id": i + 1,
+                "key": format!("sk-test-{i:04}"),
+                "name": format!("key {i}"),
+                "group_id": 3,
+                "status": "active",
+                "group": {"id": 3, "name": "Claude", "platform": "anthropic", "rate_multiplier": 1.0},
+            })
+        })
+        .collect();
+    ok(
+        json!({"items": items, "total": total, "page": page, "page_size": size, "pages": total.div_ceil(size)}),
+    )
+}
+
+async fn keys_create(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    let idempotency_key = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    mock.idempotency_keys.push(idempotency_key);
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    mock.created.push(body.clone());
+    ok(
+        json!({"id": 99, "key": "sk-new", "name": body["name"], "group_id": body["group_id"], "status": "active"}),
+    )
+}
+
+async fn keys_delete(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    mock.deleted.push(id);
+    ok(json!({"message": "API key deleted successfully"}))
+}
+
+async fn groups(State(mock): State<Shared>, headers: HeaderMap) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    ok(json!([
+        {"id": 3, "name": "Claude", "platform": "anthropic", "rate_multiplier": 1.0},
+        {"id": 5, "name": "Codex", "platform": "openai", "rate_multiplier": 0.5, "allow_messages_dispatch": true},
+    ]))
+}
+
+async fn keys_usage(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    let stats: serde_json::Map<String, Value> = body["api_key_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| {
+            let id = id.as_i64().unwrap();
+            let usage = json!({"api_key_id": id, "today_actual_cost": id as f64 / 10.0, "total_actual_cost": 1.0});
+            (id.to_string(), usage)
+        })
+        .collect();
+    ok(json!({ "stats": stats }))
+}
+
+async fn redeem(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    match body["code"].as_str() {
+        Some("GOOD-CODE") => ok(json!({
+            "id": 1, "code": "GOOD-CODE", "type": "balance", "value": 20.0,
+            "status": "used", "validity_days": 0, "group_id": null,
+        })),
+        Some("USED") => handler_error(
+            StatusCode::CONFLICT,
+            "REDEEM_CODE_USED",
+            "redeem code already used",
+        ),
+        _ => handler_error(
+            StatusCode::NOT_FOUND,
+            "REDEEM_CODE_NOT_FOUND",
+            "redeem code not found",
+        ),
+    }
+}
+
+struct Gateway {
+    origin: String,
+    mock: Shared,
+}
+
+impl Gateway {
+    fn with<R>(&self, f: impl FnOnce(&mut Mock) -> R) -> R {
+        f(&mut self.mock.lock().unwrap())
+    }
+}
+
+async fn start_gateway() -> Gateway {
+    let mock = Shared::default();
+    let app = Router::new()
+        .route("/api/v1/settings/public", get(public_settings))
+        .route("/api/v1/auth/login-captcha", get(captcha))
+        .route("/api/v1/auth/login", post(login))
+        .route("/api/v1/auth/login/2fa", post(login_2fa))
+        .route("/api/v1/auth/refresh", post(refresh))
+        .route("/api/v1/auth/logout", post(logout))
+        .route("/api/v1/usage/dashboard/stats", get(stats))
+        .route("/api/v1/usage/dashboard/api-keys-usage", post(keys_usage))
+        .route("/api/v1/keys", get(keys_list).post(keys_create))
+        .route("/api/v1/keys/:id", delete(keys_delete))
+        .route("/api/v1/groups/available", get(groups))
+        .route("/api/v1/redeem", post(redeem))
+        .with_state(mock.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    Gateway { origin, mock }
+}
+
+struct Harness {
+    gateway: Gateway,
+    dir: TempDir,
+    secrets: MemoryStore,
+    account: RelayAccount,
+}
+
+impl Harness {
+    async fn new() -> Self {
+        let gateway = start_gateway().await;
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = MemoryStore::default();
+        let account = account_for(&gateway, &dir, &secrets);
+        Self {
+            gateway,
+            dir,
+            secrets,
+            account,
+        }
+    }
+
+    /// 同一个数据目录和凭据库上的新实例（模拟重启应用）
+    fn restarted(&self) -> RelayAccount {
+        account_for(&self.gateway, &self.dir, &self.secrets)
+    }
+
+    fn index_path(&self) -> std::path::PathBuf {
+        self.dir.path().join("relay-account.json")
+    }
+
+    async fn sign_in(&self) {
+        let outcome = self.account.login(good_login()).await.unwrap();
+        assert!(matches!(outcome, LoginOutcome::SignedIn { .. }));
+    }
+}
+
+fn account_for(gateway: &Gateway, dir: &TempDir, secrets: &MemoryStore) -> RelayAccount {
+    let client = GatewayClient::new(&gateway.origin).unwrap();
+    let host = client.host().to_string();
+    let store = SessionStore::new(
+        Some(dir.path().join("relay-account.json")),
+        Some(Box::new(secrets.clone())),
+        host,
+    );
+    RelayAccount::new(client, store)
+}
+
+fn login_input(email: &str, password: &str, answer: &str) -> LoginInput {
+    LoginInput {
+        email: email.into(),
+        password: password.into(),
+        captcha_id: "cap_1".into(),
+        captcha_answer: answer.into(),
+    }
+}
+
+fn good_login() -> LoginInput {
+    login_input("user@example.com", "pw", "GOOD")
+}
+
+#[tokio::test]
+async fn login_remembers_the_account_without_writing_tokens_to_disk() {
+    let h = Harness::new().await;
+    assert!(!h.account.status().await.signed_in);
+
+    let captcha = h.account.captcha().await.unwrap();
+    assert_eq!(captcha.captcha_id, "cap_1");
+
+    let LoginOutcome::SignedIn { account } = h.account.login(good_login()).await.unwrap() else {
+        panic!("expected a signed-in outcome");
+    };
+    assert!(account.signed_in && account.remembered);
+    assert_eq!(account.user.unwrap().email, "user@example.com");
+    assert_eq!(h.secrets.value().as_deref(), Some("rt_0001"));
+
+    let index = std::fs::read_to_string(h.index_path()).unwrap();
+    assert!(index.contains("user@example.com"));
+    assert!(!index.contains("rt_") && !index.contains("at-"), "{index}");
+
+    let stats = h.account.dashboard().await.unwrap();
+    assert_eq!(stats.available_balance, 10.25);
+    assert_eq!(stats.today_requests, 17);
+
+    let agents = h.gateway.with(|m| m.user_agents.clone());
+    assert!(!agents.is_empty());
+    assert!(agents.iter().all(|ua| ua == USER_AGENT), "{agents:?}");
+}
+
+async fn login_error(account: &RelayAccount, input: LoginInput) -> super::RelayError {
+    account.login(input).await.unwrap_err()
+}
+
+#[tokio::test]
+async fn the_login_agreement_comes_from_public_settings() {
+    let h = Harness::new().await;
+    let agreement = h.account.login_agreement().await.unwrap();
+    assert!(agreement.enabled);
+    assert_eq!(agreement.revision, "b7cd0958ac6ee4a7");
+    let titles: Vec<&str> = agreement
+        .documents
+        .iter()
+        .map(|d| d.title.as_str())
+        .collect();
+    assert_eq!(titles, vec!["服务条款", "隐私政策"]);
+}
+
+#[tokio::test]
+async fn login_errors_are_reported_by_kind() {
+    let h = Harness::new().await;
+
+    let wrong_captcha = login_error(&h.account, login_input("user@example.com", "pw", "BAD")).await;
+    assert_eq!(wrong_captcha.kind, RelayErrorKind::CaptchaInvalid);
+
+    let wrong_password =
+        login_error(&h.account, login_input("user@example.com", "nope", "GOOD")).await;
+    assert_eq!(wrong_password.kind, RelayErrorKind::InvalidCredentials);
+    assert_eq!(
+        wrong_password.reason.as_deref(),
+        Some("INVALID_CREDENTIALS")
+    );
+
+    let limited = login_error(&h.account, login_input("limited@example.com", "pw", "GOOD")).await;
+    assert_eq!(limited.kind, RelayErrorKind::RateLimited);
+    assert_eq!(limited.retry_after, Some(120));
+
+    assert!(!h.account.status().await.signed_in);
+    assert_eq!(h.secrets.value(), None);
+}
+
+#[tokio::test]
+async fn two_factor_codes_can_be_retried_until_right() {
+    let h = Harness::new().await;
+    let outcome = h
+        .account
+        .login(login_input("totp@example.com", "pw", "GOOD"))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        LoginOutcome::TwoFactorRequired {
+            email_masked: "t***@example.com".into()
+        }
+    );
+    let status = h.account.status().await;
+    assert!(status.two_factor_pending && !status.signed_in);
+
+    let wrong = h.account.login_two_factor("000000").await.unwrap_err();
+    assert_eq!(wrong.kind, RelayErrorKind::TwoFactorInvalid);
+    assert!(h.account.status().await.two_factor_pending);
+
+    let LoginOutcome::SignedIn { account } = h.account.login_two_factor("123 456").await.unwrap()
+    else {
+        panic!("expected a signed-in outcome");
+    };
+    assert!(account.signed_in && !account.two_factor_pending);
+}
+
+#[tokio::test]
+async fn an_expired_two_factor_step_needs_the_password_again() {
+    let h = Harness::new().await;
+    h.account
+        .login(login_input("totp@example.com", "pw", "GOOD"))
+        .await
+        .unwrap();
+    h.gateway.with(|m| m.two_factor_expired = true);
+
+    let expired = h.account.login_two_factor("123456").await.unwrap_err();
+    assert_eq!(expired.kind, RelayErrorKind::TwoFactorExpired);
+    assert!(!h.account.status().await.two_factor_pending);
+
+    let again = h.account.login_two_factor("123456").await.unwrap_err();
+    assert_eq!(again.kind, RelayErrorKind::TwoFactorExpired);
+    assert_eq!(again.status, None, "no request without a pending sign-in");
+}
+
+#[tokio::test]
+async fn concurrent_requests_share_one_refresh() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    h.gateway.with(|m| m.refresh_delay_ms = 150);
+    h.account.expire_access_token_for_test().await;
+
+    let (a, b, c, d, e) = tokio::join!(
+        h.account.dashboard(),
+        h.account.dashboard(),
+        h.account.dashboard(),
+        h.account.dashboard(),
+        h.account.dashboard(),
+    );
+    for result in [a, b, c, d, e] {
+        assert_eq!(result.unwrap().available_balance, 10.25);
+    }
+    assert_eq!(h.gateway.with(|m| m.refresh_calls), 1);
+    assert_eq!(h.secrets.value().as_deref(), Some("rt_0002"));
+}
+
+#[tokio::test]
+async fn a_rejected_access_token_is_refreshed_once_and_retried() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    // 网关那边访问令牌失效了（比如到期），刷新令牌还有效
+    h.gateway.with(|m| m.access = None);
+
+    assert!(h.account.dashboard().await.is_ok());
+    assert_eq!(h.gateway.with(|m| m.refresh_calls), 1);
+}
+
+#[tokio::test]
+async fn a_reused_refresh_token_signs_out() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    h.gateway.with(|m| m.refresh_mode = RefreshMode::Reused);
+    h.account.expire_access_token_for_test().await;
+
+    let error = h.account.dashboard().await.unwrap_err();
+    assert_eq!(error.kind, RelayErrorKind::SessionExpired);
+    assert_eq!(error.reason.as_deref(), Some("REFRESH_TOKEN_REUSED"));
+    assert!(!h.account.status().await.signed_in);
+    assert_eq!(h.secrets.value(), None);
+    assert!(!h.index_path().exists());
+}
+
+#[tokio::test]
+async fn a_gateway_outage_keeps_the_session() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    h.gateway
+        .with(|m| m.refresh_mode = RefreshMode::Unavailable);
+    h.account.expire_access_token_for_test().await;
+
+    let error = h.account.dashboard().await.unwrap_err();
+    assert_eq!(error.kind, RelayErrorKind::Server);
+    assert!(h.account.status().await.signed_in);
+    assert_eq!(h.secrets.value().as_deref(), Some("rt_0001"));
+
+    // 网关恢复后照常续期
+    h.gateway.with(|m| m.refresh_mode = RefreshMode::Rotate);
+    h.account.forget_refresh_failure_for_test().await;
+    assert!(h.account.dashboard().await.is_ok());
+}
+
+#[tokio::test]
+async fn waiting_requests_share_a_failed_refresh() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    h.gateway.with(|m| {
+        m.refresh_mode = RefreshMode::Unavailable;
+        m.refresh_delay_ms = 150;
+    });
+    h.account.expire_access_token_for_test().await;
+
+    let (a, b, c, d) = tokio::join!(
+        h.account.dashboard(),
+        h.account.dashboard(),
+        h.account.dashboard(),
+        h.account.dashboard(),
+    );
+    for result in [a, b, c, d] {
+        assert_eq!(result.unwrap_err().kind, RelayErrorKind::Server);
+    }
+    assert_eq!(
+        h.gateway.with(|m| m.refresh_calls),
+        1,
+        "the queued requests reuse the failure instead of refreshing one by one"
+    );
+    assert!(h.account.status().await.signed_in);
+}
+
+#[tokio::test]
+async fn a_restart_restores_the_remembered_sign_in() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+
+    let restarted = h.restarted();
+    let status = restarted.status().await;
+    assert!(status.signed_in && status.remembered);
+    assert_eq!(status.user.unwrap().email, "user@example.com");
+    assert_eq!(h.gateway.with(|m| m.refresh_calls), 0, "status is offline");
+
+    assert!(restarted.dashboard().await.is_ok());
+    assert_eq!(h.gateway.with(|m| m.refresh_calls), 1);
+    assert_eq!(h.secrets.value().as_deref(), Some("rt_0002"));
+}
+
+#[tokio::test]
+async fn without_a_credential_store_the_session_lives_in_memory_only() {
+    let h = Harness::new().await;
+    h.secrets.fail_writes(true);
+    let LoginOutcome::SignedIn { account } = h.account.login(good_login()).await.unwrap() else {
+        panic!("expected a signed-in outcome");
+    };
+    assert!(account.signed_in && !account.remembered);
+    assert!(!h.index_path().exists());
+    assert!(h.account.dashboard().await.is_ok());
+
+    assert!(!h.restarted().status().await.signed_in);
+}
+
+#[tokio::test]
+async fn a_failed_save_after_rotation_forgets_the_stale_token() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    h.secrets.fail_writes(true);
+    h.account.expire_access_token_for_test().await;
+
+    assert!(h.account.dashboard().await.is_ok());
+    let status = h.account.status().await;
+    assert!(status.signed_in && !status.remembered);
+    assert_eq!(
+        h.secrets.value(),
+        None,
+        "the used refresh token is not kept"
+    );
+    assert!(!h.index_path().exists());
+}
+
+#[tokio::test]
+async fn logout_clears_everything_and_revokes_the_gateway_session() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+
+    let outcome = h.account.logout().await;
+    assert!(outcome.server_signed_out);
+    assert_eq!(h.gateway.with(|m| m.logout_tokens.clone()), vec!["rt_0001"]);
+    assert!(!h.account.status().await.signed_in);
+    assert_eq!(h.secrets.value(), None);
+    assert!(!h.index_path().exists());
+
+    let error = h.account.dashboard().await.unwrap_err();
+    assert_eq!(error.kind, RelayErrorKind::NotSignedIn);
+}
+
+#[tokio::test]
+async fn logout_clears_locally_even_when_the_gateway_fails() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    h.gateway.with(|m| m.logout_fails = true);
+
+    assert!(!h.account.logout().await.server_signed_out);
+    assert!(!h.account.status().await.signed_in);
+    assert_eq!(h.secrets.value(), None);
+}
+
+#[tokio::test]
+async fn a_session_without_refresh_token_ends_with_its_access_token() {
+    let h = Harness::new().await;
+    h.gateway
+        .with(|m| m.refresh_mode = RefreshMode::NoRefreshToken);
+    let LoginOutcome::SignedIn { account } = h.account.login(good_login()).await.unwrap() else {
+        panic!("expected a signed-in outcome");
+    };
+    assert!(!account.remembered);
+    assert!(h.account.dashboard().await.is_ok());
+
+    h.gateway.with(|m| m.access = None);
+    let error = h.account.dashboard().await.unwrap_err();
+    assert_eq!(error.kind, RelayErrorKind::SessionExpired);
+    assert!(!h.account.status().await.signed_in);
+    assert_eq!(h.gateway.with(|m| m.refresh_calls), 0);
+}
+
+#[tokio::test]
+async fn requests_need_a_sign_in() {
+    let h = Harness::new().await;
+    let error = h.account.keys().await.unwrap_err();
+    assert_eq!(error.kind, RelayErrorKind::NotSignedIn);
+    assert!(h.gateway.with(|m| m.user_agents.is_empty()));
+}
+
+#[tokio::test]
+async fn a_remembered_sign_in_for_another_host_is_ignored() {
+    let h = Harness::new().await;
+    std::fs::write(
+        h.index_path(),
+        json!({"version": 1, "host": "other.example", "user": {"id": 1, "email": "x@y.z", "username": ""}, "signedInAt": "2026-11-23T00:00:00Z"})
+            .to_string(),
+    )
+    .unwrap();
+    h.secrets.set_value(Some("rt_9999"));
+
+    assert!(!h.account.status().await.signed_in);
+    assert_eq!(h.secrets.value(), None);
+    assert!(!h.index_path().exists());
+}
+
+#[tokio::test]
+async fn keys_are_fetched_across_pages() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    h.gateway.with(|m| m.key_count = 150);
+
+    let keys = h.account.keys().await.unwrap();
+    assert_eq!(keys.len(), 150);
+    assert_eq!(keys.first().unwrap().id, 1);
+    assert_eq!(keys.last().unwrap().id, 150);
+    assert_eq!(keys[0].group.as_ref().unwrap().platform, "anthropic");
+}
+
+#[tokio::test]
+async fn creating_a_key_sends_one_idempotency_key_even_when_retried() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    // 第一次被 401 拒（访问令牌在网关那边失效），刷新后用同一个幂等键重试
+    h.gateway.with(|m| m.access = None);
+
+    let input = CreateKeyInput {
+        name: " Codex ".into(),
+        group_id: Some(5),
+        quota: None,
+        expires_in_days: None,
+        request_id: None,
+    };
+    let key = h.account.create_key(&input).await.unwrap();
+    assert_eq!(key.id, 99);
+
+    let (keys, created) = h
+        .gateway
+        .with(|m| (m.idempotency_keys.clone(), m.created.clone()));
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], keys[1]);
+    assert_eq!(keys[0].len(), 36, "a UUID");
+    assert_eq!(created, vec![json!({"name": "Codex", "group_id": 5})]);
+}
+
+#[tokio::test]
+async fn a_retried_form_reuses_its_idempotency_key() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    let input = CreateKeyInput {
+        name: "k".into(),
+        group_id: Some(3),
+        quota: None,
+        expires_in_days: None,
+        request_id: Some("0f8fad5b-d9cb-469f-a165-70867728950e".into()),
+    };
+    h.account.create_key(&input).await.unwrap();
+    h.account.create_key(&input).await.unwrap();
+    let keys = h.gateway.with(|m| m.idempotency_keys.clone());
+    assert_eq!(
+        keys,
+        vec!["0f8fad5b-d9cb-469f-a165-70867728950e".to_string(); 2]
+    );
+}
+
+#[tokio::test]
+async fn a_bare_403_from_refresh_keeps_the_session() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    h.gateway
+        .with(|m| m.refresh_mode = RefreshMode::EdgeForbidden);
+    h.account.expire_access_token_for_test().await;
+
+    let error = h.account.dashboard().await.unwrap_err();
+    assert_eq!(error.kind, RelayErrorKind::Forbidden);
+    assert!(h.account.status().await.signed_in);
+    assert_eq!(h.secrets.value().as_deref(), Some("rt_0001"));
+}
+
+#[tokio::test]
+async fn a_401_retry_is_not_resent_for_another_account() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    let first = h.account.session_id_for_test().await.unwrap();
+    // 退出后用另一个账号登录（同一个模拟网关）
+    h.account.logout().await;
+    h.sign_in().await;
+    let second = h.account.session_id_for_test().await.unwrap();
+    assert_ne!(first, second);
+
+    let error = h
+        .account
+        .refresh_after_unauthorized("at-1", first)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, RelayErrorKind::SessionExpired);
+    assert_eq!(h.gateway.with(|m| m.refresh_calls), 0);
+    assert!(h.account.status().await.signed_in, "the new sign-in stays");
+}
+
+#[tokio::test]
+async fn groups_usage_delete_and_redeem() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+
+    let groups = h.account.groups().await.unwrap();
+    assert_eq!(groups.len(), 2);
+    assert!(groups[1].allow_messages_dispatch);
+
+    let usage = h.account.keys_usage(&[3, 1, 3]).await.unwrap();
+    let ids: Vec<i64> = usage.iter().map(|u| u.api_key_id).collect();
+    assert_eq!(ids, vec![1, 3]);
+    assert_eq!(usage[1].today_actual_cost, 0.3);
+    assert!(h.account.keys_usage(&[0]).await.is_err());
+
+    h.account.delete_key(5).await.unwrap();
+    assert_eq!(h.gateway.with(|m| m.deleted.clone()), vec![5]);
+
+    let redeemed = h.account.redeem(" GOOD-CODE ").await.unwrap();
+    assert_eq!((redeemed.kind.as_str(), redeemed.value), ("balance", 20.0));
+    let used = h.account.redeem("USED").await.unwrap_err();
+    assert_eq!(used.kind, RelayErrorKind::Conflict);
+    assert_eq!(used.reason.as_deref(), Some("REDEEM_CODE_USED"));
+    let missing = h.account.redeem("NOPE").await.unwrap_err();
+    assert_eq!(missing.kind, RelayErrorKind::NotFound);
+}

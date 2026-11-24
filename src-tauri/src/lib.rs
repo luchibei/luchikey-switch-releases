@@ -53,6 +53,8 @@ mod prompt_files;
 mod provider;
 mod provider_kind;
 mod proxy;
+// LuchiKey 版：应用里的中转站账号（登录、余额、Key）
+mod relay_account;
 // LuchiKey 版：应用里的中转站控制台窗口
 mod relay_console;
 mod services;
@@ -1347,6 +1349,14 @@ pub fn run() {
                 log::info!("✓ XaiOAuthManager initialized");
             }
 
+            // LuchiKey 版：中转站账号（会话在第一次用到时才从凭据库恢复）
+            match crate::relay_account::RelayAccount::for_app() {
+                Ok(account) => {
+                    app.manage(commands::RelayAccountState(Arc::new(account)));
+                }
+                Err(e) => log::error!("relay account unavailable: {e}"),
+            }
+
             // Antigravity 官方账号（授权中心加号、切 agy 的全局登录）
             {
                 use crate::services::agy_account::AgyAccountManager;
@@ -1745,6 +1755,20 @@ pub fn run() {
             // LuchiKey 版：中转站控制台窗口
             commands::open_relay_console,
             commands::clear_relay_console_data,
+            // LuchiKey 版：中转站账号（登录、余额、Key）
+            commands::relay_account_status,
+            commands::relay_login_agreement,
+            commands::relay_auth_captcha,
+            commands::relay_auth_login,
+            commands::relay_auth_login_2fa,
+            commands::relay_auth_logout,
+            commands::relay_dashboard,
+            commands::relay_keys_list,
+            commands::relay_keys_usage,
+            commands::relay_groups_list,
+            commands::relay_key_create,
+            commands::relay_key_delete,
+            commands::relay_redeem,
             update_tray_menu,
             // Environment variable management
             commands::check_env_conflicts,

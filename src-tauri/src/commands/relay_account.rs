@@ -1,0 +1,119 @@
+//! LuchiKey 版：中转站账号的命令（实现见 `crate::relay_account`）。
+//!
+//! 出错时返回结构化的 `RelayError`（`{kind, reason?, status?, retryAfter?, message}`），
+//! 前端按 `kind` 给出本地化提示。令牌从不经过这里返回给前端。
+
+use std::sync::Arc;
+
+use tauri::State;
+
+use crate::relay_account::types::{
+    CaptchaChallenge, CreateKeyInput, DashboardStats, KeyUsage, LoginAgreement, RedeemResult,
+    RelayApiKey, RelayGroup,
+};
+use crate::relay_account::{
+    AccountStatus, LoginInput, LoginOutcome, LogoutOutcome, RelayAccount, RelayError,
+};
+
+pub struct RelayAccountState(pub Arc<RelayAccount>);
+
+/// 当前账号状态（第一次调用时恢复上次记住的登录，不联网）
+#[tauri::command]
+pub async fn relay_account_status(
+    state: State<'_, RelayAccountState>,
+) -> Result<AccountStatus, RelayError> {
+    Ok(state.0.status().await)
+}
+
+/// 登录前要勾选同意的协议（和网页版登录页同一份）
+#[tauri::command]
+pub async fn relay_login_agreement(
+    state: State<'_, RelayAccountState>,
+) -> Result<LoginAgreement, RelayError> {
+    state.0.login_agreement().await
+}
+
+/// 换一张登录用的图形验证码
+#[tauri::command]
+pub async fn relay_auth_captcha(
+    state: State<'_, RelayAccountState>,
+) -> Result<CaptchaChallenge, RelayError> {
+    state.0.captcha().await
+}
+
+#[tauri::command]
+pub async fn relay_auth_login(
+    state: State<'_, RelayAccountState>,
+    input: LoginInput,
+) -> Result<LoginOutcome, RelayError> {
+    state.0.login(input).await
+}
+
+#[tauri::command]
+pub async fn relay_auth_login_2fa(
+    state: State<'_, RelayAccountState>,
+    code: String,
+) -> Result<LoginOutcome, RelayError> {
+    state.0.login_two_factor(&code).await
+}
+
+/// 退出登录；已配置给工具的 Key 不受影响
+#[tauri::command]
+pub async fn relay_auth_logout(
+    state: State<'_, RelayAccountState>,
+) -> Result<LogoutOutcome, RelayError> {
+    Ok(state.0.logout().await)
+}
+
+#[tauri::command]
+pub async fn relay_dashboard(
+    state: State<'_, RelayAccountState>,
+) -> Result<DashboardStats, RelayError> {
+    state.0.dashboard().await
+}
+
+#[tauri::command]
+pub async fn relay_keys_list(
+    state: State<'_, RelayAccountState>,
+) -> Result<Vec<RelayApiKey>, RelayError> {
+    state.0.keys().await
+}
+
+#[tauri::command]
+pub async fn relay_keys_usage(
+    state: State<'_, RelayAccountState>,
+    ids: Vec<i64>,
+) -> Result<Vec<KeyUsage>, RelayError> {
+    state.0.keys_usage(&ids).await
+}
+
+#[tauri::command]
+pub async fn relay_groups_list(
+    state: State<'_, RelayAccountState>,
+) -> Result<Vec<RelayGroup>, RelayError> {
+    state.0.groups().await
+}
+
+#[tauri::command]
+pub async fn relay_key_create(
+    state: State<'_, RelayAccountState>,
+    input: CreateKeyInput,
+) -> Result<RelayApiKey, RelayError> {
+    state.0.create_key(&input).await
+}
+
+#[tauri::command]
+pub async fn relay_key_delete(
+    state: State<'_, RelayAccountState>,
+    id: i64,
+) -> Result<(), RelayError> {
+    state.0.delete_key(id).await
+}
+
+#[tauri::command]
+pub async fn relay_redeem(
+    state: State<'_, RelayAccountState>,
+    code: String,
+) -> Result<RedeemResult, RelayError> {
+    state.0.redeem(&code).await
+}
