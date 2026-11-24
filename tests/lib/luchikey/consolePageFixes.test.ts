@@ -33,8 +33,10 @@ function nativeLike<T extends (...args: never[]) => unknown>(fn: T): T {
 }
 
 const frames: HTMLIFrameElement[] = [];
+const cleanups: Array<() => void> = [];
 
 afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
   for (const frame of frames.splice(0)) frame.remove();
 });
 
@@ -105,7 +107,7 @@ function installConsoleScript(page: Page) {
   );
 }
 
-type Order = "plugins-first" | "script-first" | "plugins-only";
+type Order = "plugins-first" | "script-first" | "plugins-only" | "script-only";
 
 /** 一个全新的页面：自己的 window 和 document，测试之间互不影响 */
 function newPage(order: Order): Page {
@@ -139,6 +141,8 @@ function newPage(order: Order): Page {
   } else if (order === "plugins-first") {
     // 真实的顺序：插件脚本先，窗口自己的脚本后
     plugins();
+    installConsoleScript(page);
+  } else if (order === "script-only") {
     installConsoleScript(page);
   } else {
     installConsoleScript(page);
@@ -181,6 +185,23 @@ function click(page: Page, target: Element, init: MouseEventInit = {}) {
     }),
   );
   return cancelled;
+}
+
+/**
+ * 监听器里抛出的异常不会从 dispatchEvent 冒出来，而是变成 window 上的 error 事件。
+ * 返回一个数组，之后抛出的都记在里面（并拦下来，不让测试环境再报一遍）。
+ */
+function uncaughtErrors(page: Page): unknown[] {
+  const errors: unknown[] = [];
+  for (const target of [page.win, window]) {
+    const record = (event: Event) => {
+      errors.push((event as ErrorEvent).error ?? event);
+      event.preventDefault();
+    };
+    target.addEventListener("error", record);
+    cleanups.push(() => target.removeEventListener("error", record));
+  }
+  return errors;
 }
 
 const OPEN_ARGS = ["_blank", "noopener,noreferrer"] as const;
@@ -308,22 +329,6 @@ describe("links that open a new window in the console window", () => {
         }
       });
 
-      it("leaves a link inside an SVG to the browser", () => {
-        const page = newPage(order);
-        const svg = page.doc.createElementNS(
-          "http://www.w3.org/2000/svg",
-          "svg",
-        );
-        const a = page.doc.createElementNS("http://www.w3.org/2000/svg", "a");
-        a.setAttribute("href", "https://shop.luchikey.com/");
-        a.setAttribute("target", "_blank");
-        svg.append(a);
-        page.doc.body.append(svg);
-        // 它的 href 不是字符串：脚本不认，也不能抛异常
-        expect(() => click(page, a)).not.toThrow();
-        expect(page.open).not.toHaveBeenCalled();
-      });
-
       it("does nothing when the page already handled the click itself", () => {
         const page = newPage(order);
         const a = link(page, {
@@ -350,6 +355,56 @@ describe("links that open a new window in the console window", () => {
       });
     });
   }
+});
+
+describe("links the console script cannot read", () => {
+  // 只装本脚本：照抄来的插件脚本没有 try，同样的链接它自己会先抛异常
+
+  it("leaves a link alone when its address cannot be parsed", () => {
+    const page = newPage("script-only");
+    const errors = uncaughtErrors(page);
+    const a = link(page, { href: "http://[x", target: "_blank" });
+    // 解析不了的地址：href 原样返回，脚本走到 new URL 抛异常，由它自己的 catch 接住
+    expect(a.href).toBe("http://[x");
+    const cancelled = click(page, a);
+    expect(errors).toEqual([]);
+    expect(page.open).not.toHaveBeenCalled();
+    expect(cancelled).toBe(false);
+  });
+
+  it("leaves a link alone when its href is not a string (an SVG link in a real browser)", () => {
+    const page = newPage("script-only");
+    const errors = uncaughtErrors(page);
+    // 真实浏览器里 SVG 的 <a>：href 和 target 都是 SVGAnimatedString 对象。这里的测试环境
+    // 没有实现它，用普通链接换上同样形状的属性
+    const a = link(page, {});
+    Object.defineProperty(a, "href", {
+      value: { baseVal: "https://shop.luchikey.com/" },
+    });
+    Object.defineProperty(a, "target", { value: { baseVal: "_blank" } });
+    // 普通点击：target 不是字符串 "_blank"，脚本不管
+    expect(click(page, a)).toBe(false);
+    // 按着 Ctrl 点：走到 new URL(对象) 抛异常，由 catch 接住
+    expect(click(page, a, { ctrlKey: true })).toBe(false);
+    expect(errors).toEqual([]);
+    expect(page.open).not.toHaveBeenCalled();
+  });
+
+  it("reports nothing either for a link the script does handle", () => {
+    // 对照：上面两条里 errors 为空不是因为记录不到异常
+    const page = newPage("script-only");
+    const errors = uncaughtErrors(page);
+    page.doc.addEventListener("click", () => {
+      throw new Error("from a page listener");
+    });
+    click(
+      page,
+      link(page, { href: "https://shop.luchikey.com/", target: "_blank" }),
+    );
+    expect(page.open).toHaveBeenCalledTimes(1);
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0])).toContain("from a page listener");
+  });
 });
 
 describe("confirm and alert in the console window", () => {
