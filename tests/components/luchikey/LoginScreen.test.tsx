@@ -35,6 +35,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
 vi.mock("@/lib/toast", () => ({ toast }));
 
 import { RelayAccountProvider } from "@/components/luchikey/account/RelayAccountProvider";
+import { AfterLogin } from "@/components/luchikey/account/AfterLogin";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
 
 const signedOut = {
@@ -60,6 +61,9 @@ function renderGate() {
       <RelayAccountProvider>
         <div>main-ui</div>
         <LoginOverlay />
+        <AfterLogin>
+          <div>first-run-notice</div>
+        </AfterLogin>
       </RelayAccountProvider>
     </QueryClientProvider>,
   );
@@ -102,6 +106,8 @@ describe("LoginScreen", () => {
     const user = userEvent.setup();
     renderGate();
     expect(await screen.findByTestId("luchikey-login-screen")).toBeTruthy();
+    // 首次启动的说明弹窗不挡在登录页上面
+    expect(screen.queryByText("first-run-notice")).toBeNull();
 
     await fillForm(user);
     await user.click(screen.getByRole("button", { name: "登录" }));
@@ -196,6 +202,8 @@ describe("LoginScreen", () => {
       expect(screen.queryByTestId("luchikey-login-screen")).toBeNull(),
     );
     expect(localStorage.getItem("luchikey-login-skipped")).toBe("1");
+    // 登录页关掉之后才出现
+    expect(screen.getByText("first-run-notice")).toBeTruthy();
   });
 
   it("does not show the login screen to a remembered account", async () => {

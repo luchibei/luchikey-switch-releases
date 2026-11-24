@@ -171,16 +171,11 @@ export function LuchiKeyDirectory({
           collapsed ? "mx-[18px]" : "mx-4",
         )}
       />
-      <div
-        className={cn(
-          "flex shrink-0 pb-2",
-          collapsed ? "flex-col" : "items-center gap-1 px-2",
-        )}
-      >
+      {/* 账号和设置各占一行：并排的话登录后邮箱会把「设置」挤得只剩一个字 */}
+      <div className="flex shrink-0 flex-col pb-2">
         <AccountButton collapsed={collapsed} />
         <NavItem
           collapsed={collapsed}
-          compact={!collapsed}
           selected={false}
           icon={Settings}
           label={t("nav.settings")}
@@ -220,7 +215,6 @@ function AccountButton({ collapsed }: { collapsed: boolean }) {
     return (
       <NavItem
         collapsed={collapsed}
-        compact={!collapsed}
         selected={false}
         icon={LogIn}
         label={t("luchikey.nav.signIn")}
@@ -246,7 +240,7 @@ function AccountButton({ collapsed }: { collapsed: boolean }) {
         "flex h-nav-row items-center gap-2 rounded-control text-start transition-colors hover:bg-subtle",
         collapsed
           ? "mx-auto w-10 justify-center"
-          : "min-w-0 flex-auto shrink px-2",
+          : "mx-2 w-[184px] shrink-0 px-2",
       )}
     >
       {avatar}

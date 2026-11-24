@@ -135,6 +135,7 @@ import { EDITION, isRelayApp } from "@/config/edition";
 import { RelayQuickBar } from "@/components/luchikey/RelayQuickBar";
 // LuchiKey 版：登录页、侧栏目录
 import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
+import { AfterLogin } from "@/components/luchikey/account/AfterLogin";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
 import { LuchiKeyDirectory } from "@/components/luchikey/shell/LuchiKeyDirectory";
 import { EditProviderHost } from "@/components/providers/EditProviderHost";
@@ -2138,7 +2139,14 @@ function App() {
       {/* LuchiKey 版：没登录时整窗盖上登录页（层级低于导入确认框） */}
       {LUCHIKEY_SHELL_ENABLED && <LoginOverlay />}
       <DeepLinkImportDialog />
-      <FirstRunNoticeDialog />
+      {/* LuchiKey 版：登录页开着时先不弹首次启动说明（会挡在登录页上面） */}
+      {LUCHIKEY_SHELL_ENABLED ? (
+        <AfterLogin>
+          <FirstRunNoticeDialog />
+        </AfterLogin>
+      ) : (
+        <FirstRunNoticeDialog />
+      )}
       {/* LuchiKey 版：这两个弹窗讲的是上游的界面改版和各版本更新摘要，不显示 */}
       {EDITION.showUpstreamNotices && <NewLayoutDialog />}
       {EDITION.showUpstreamNotices && <WhatsNewNotice />}

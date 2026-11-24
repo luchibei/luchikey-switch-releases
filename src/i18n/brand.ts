@@ -72,7 +72,7 @@ const zh: Messages = {
   firstRunNotice: {
     title: "欢迎使用 LuchiKey Switch",
     bodyDefault:
-      "LuchiKey Switch 帮你在 LuchiKey 中转站和官方账号之间一键切换 Claude Code / Codex / Gemini CLI。在工具页面顶部点「配置中转站」，粘贴控制台里的 API Key 就能用；想回官方账号时点「切到官方账号」。如果你之前已经配置过这些工具，现有设置会自动保存为名为 “default” 的供应商，不会丢失。",
+      "LuchiKey Switch 帮你在 LuchiKey 中转站和官方账号之间一键切换 Claude Code / Codex / Gemini CLI。登录后在「API Key」页选一把 Key，点「用于…」就能用（不登录也可以在工具页面顶部点「配置中转站」，粘贴 API Key）；想回官方账号时，在首页把开关拨到「官方」。如果你之前已经配置过这些工具，现有设置会自动保存为名为 “default” 的供应商，不会丢失。",
     bodyOfficial:
       "切换只改连接地址和密钥，本地的会话记录不动，切过去可以接着聊。Codex 的新旧会话默认合并成同一组（新版 Codex 只允许继续当前供应商那一组的会话），合并前会自动备份；不需要的话可以在「设置」里关闭「统一 Codex 会话历史」并按备份还原。例外：在中转站上聊过的 Codex 会话，切到官方继续时可能因为官方解不开其中的加密推理内容而报错，这类会话请在中转站继续，或在官方新开会话。",
   },
@@ -208,7 +208,7 @@ const zhTW: Messages = {
   firstRunNotice: {
     title: "歡迎使用 LuchiKey Switch",
     bodyDefault:
-      "LuchiKey Switch 幫你在 LuchiKey 中轉站和官方帳號之間一鍵切換 Claude Code / Codex / Gemini CLI。在工具頁面頂部點「設定中轉站」，貼上控制台裡的 API Key 就能用；想回官方帳號時點「切到官方帳號」。如果你之前已經設定過這些工具，現有設定會自動儲存為名為 “default” 的供應商，不會遺失。",
+      "LuchiKey Switch 幫你在 LuchiKey 中轉站和官方帳號之間一鍵切換 Claude Code / Codex / Gemini CLI。登入後在「API Key」頁選一把 Key，點「用於…」就能用（不登入也可以在工具頁面頂部點「設定中轉站」，貼上 API Key）；想回官方帳號時，在首頁把開關撥到「官方」。如果你之前已經設定過這些工具，現有設定會自動儲存為名為 “default” 的供應商，不會遺失。",
     bodyOfficial:
       "切換只改連線位址和金鑰，本機的對話記錄不動，切過去可以接著聊。Codex 的新舊對話預設合併成同一組（新版 Codex 只允許繼續目前供應商那一組的對話），合併前會自動備份；不需要的話可以在「設定」裡關閉「統一 Codex 會話歷史」並按備份還原。例外：在中轉站上聊過的 Codex 對話，切到官方繼續時可能因為官方解不開其中的加密推理內容而報錯，這類對話請在中轉站繼續，或在官方新開對話。",
   },
@@ -344,7 +344,7 @@ const en: Messages = {
   firstRunNotice: {
     title: "Welcome to LuchiKey Switch",
     bodyDefault:
-      "LuchiKey Switch switches Claude Code, Codex and Gemini CLI between the LuchiKey relay and your official accounts with one click. Click “Set up relay” at the top of a tool's page and paste the API key from the console; click “Use official account” to go back. If these tools were already configured, the existing setup is saved as a provider named “default”, so nothing is lost.",
+      "LuchiKey Switch switches Claude Code, Codex and Gemini CLI between the LuchiKey relay and your official accounts with one click. After signing in, pick a key on the API Keys page and choose “Use for…” (without signing in you can still click “Set up relay” at the top of a tool's page and paste an API key); to go back, flip the switch on Home to “Official”. If these tools were already configured, the existing setup is saved as a provider named “default”, so nothing is lost.",
     bodyOfficial:
       "Switching only changes the endpoint and the key. Your local sessions stay where they are, and you can keep chatting after a switch. Codex sessions are merged into one group by default (recent Codex versions only continue sessions of the provider group in use); a backup is made first, and you can turn off “Unify Codex session history” in Settings and restore it. One exception: a Codex session that was used on the relay may fail when continued on the official account, because the official backend cannot read its encrypted reasoning. Continue such a session on the relay, or start a new one on the official account.",
   },
