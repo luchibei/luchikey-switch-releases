@@ -81,6 +81,25 @@ Claude Code 和 Gemini CLI 的会话不按供应商分组，切换不影响。
 - **关控制台窗口只关它自己**（`lib.rs` 的 `window_handles_own_close`）：不走主窗口的「最小化到托盘 / 退出」。轻量模式不强制关控制台（它是单独的 WebView2 进程，不拖住主界面那组进程）；在控制台里点导入时如果主窗口已被轻量模式销毁，先重建主窗口。
 - 窗口打不开时（系统的 WebView 组件出错之类）退回系统浏览器打开，并提示用户。
 
+### 应用里的 LuchiKey 账号（原生界面，改版 P0）
+
+改版方案见 `luchikey/REDESIGN.md`。侧栏换成 LuchiKey 自己的目录：首页、API Key、钱包、用量 → 接入工具（在「更多工具」里显示着的工具，中转站支持的三个排前面；官方账号；更多工具）→ 扩展（技能、MCP、提示词、会话、插件）；底部是账号和设置。设置目录、侧栏收起、顶条沿用上游（`Sidebar.tsx` 只加了一个 `mainDirectory` 接入点；`App.tsx` 只有几行带标注的接入：三个页面、侧栏目录、登录页覆盖层）。
+
+测试环境（`import.meta.env.MODE === "test"`）不启用这层外壳（`edition.ts` 的 `LUCHIKEY_SHELL_ENABLED`）：上游的整机集成测试是按上游的侧栏和默认页写的，继续跑它们才能看住继承来的界面逻辑；外壳自己的测试在 `tests/components/luchikey/`。
+
+- **登录**：没登录、也没点过「先不登录」时整窗盖上登录页（覆盖层，主界面在下面不接收焦点；邮箱 + 密码 + 图形验证码 + 登录协议勾选，开了两步验证的再输 6 位验证码）。验证码一次性，每次失败都换新的；协议取自网关 `/settings/public`（和网页版同一份，按 revision 记住同意过哪一版）。注册、忘记密码在控制台窗口里打开。
+- **会话是应用自己的**（`src-tauri/src/relay_account/`），和控制台窗口里网页的会话互不相干：访问令牌只在内存；刷新令牌存系统凭据库（Windows 凭据管理器，目标名 `luchikey-switch-relay:sub2api.luchikey.com`；macOS 钥匙串）；`~/.luchikey-switch/relay-account.json`（0600）只记登录的是谁，不含令牌。前端拿不到任何令牌。
+- **刷新**：网关的刷新令牌一次性轮换，所以刷新单飞（持有状态锁），新令牌存好后才放锁；新令牌存不进凭据库时整个忘掉记住的登录（旧令牌已作废，下次启动拿它刷新会被当成重放）。到期前 2 分钟刷新；请求遇到 401 刷新一次再试一次（期间换了账号就不重试，免得替上一个账号发的请求落到新账号上）；刷新被拒就退出登录：401 一律算，400、403 只在带网关原因码时才算（没有原因码的可能是边缘限流或防火墙的页面）；断网、限流、5xx 保留会话，刚失败的结果在半秒内直接给排队的请求，不让它们各等一次超时。
+- **请求**：固定 UA `LuchiKeyClient`（避开网关风控里的 `curl/`、`python-` 等）、15 秒超时、不跟随跳转、回应最多 4 MB；兼容网关的三种错误格式（处理函数的 `{code, message, reason}`、认证中间件的 `{code: "TOKEN_EXPIRED", ...}`、限流的 `{error, message}` + `Retry-After`）。新建 Key 带 `Idempotency-Key`。
+- **错误给前端的是结构化的** `{kind, reason?, status?, retryAfter?, message}`，前端按 `kind` 显示本地化提示（`src/lib/luchikey/relayErrors.ts`），不直接显示网关原文。
+- **首页**：可用余额（含签到赠送与到期）、今日花费 / 今日请求 / 累计花费 / 可用 Key、三个工具卡（中转站 / 官方分段切换，正在用的 Key 名，Key 不属于当前账号或额度用完时提示）、常用操作。
+- **API Key**：列表（分组、能接哪些工具、状态、今日花费、限额进度、到期）、新建（选分组、额度、有效期，建好后问用于哪些工具；同一份表单重试用同一个幂等键，超时后再点不会建两把）、「用于…」（只开放分组支持的工具，不支持的说明原因；Antigravity 分组的 Key 请求地址写 `/antigravity`，换成别的分组的 Key 时改回根地址）、复制、删除（正在被工具用时先警告）。分组 → 工具的规则在 `src/lib/luchikey/keyTools.ts`：Claude Code、Gemini CLI 照控制台「使用密钥」弹窗（其余平台如 deepseek、kimi 都是标准的 Claude Code 配置），Codex 只开放 OpenAI 分组，Grok 分组暂不支持（Claude Code 要另配模型名）。
+- **钱包**：余额、充值（控制台窗口 `/purchase`，之后 10 分钟每 15 秒看一次余额，到账提示）、兑换码（原生）、订单 / 使用记录 / 邀请返利 / 会员代充 / 工单入口（控制台窗口）。
+- **退出登录**：先清本机（内存、凭据、索引），再请网关注销这次的会话，同时清掉控制台窗口的网页登录（不弹出控制台窗口）。已配置给工具的 Key 不受影响。登录、登录失效、退出时都丢掉缓存里的账号数据，换账号后不会看到上一个账号的余额和 Key。
+- **控制台窗口的登录是另一份**（P1 才做免登录）：在应用里登录时会清掉控制台窗口里的网页登录，免得窗口里留着别的账号、充值充到那个账号上；所以登录后第一次打开充值页要在控制台窗口里再登录一次。没在应用里登录的用户可以在「设置 › 关于」里点「退出控制台登录」。
+- **冒烟测试**：设了 `CC_SWITCH_TEST_HOME`（隔离的主目录）时，`LUCHIKEY_RELAY_ORIGIN` 可以把账号请求指到本机回环地址上的模拟网关（别的地址一律不认，正式使用不受影响）。脚本在 `C:\Users\luchi\luchikey-backup\luchikey-switch-account-20261123\smoke-scripts\`（`mock-gateway.mjs`、`smoke-client.mjs`）。
+- 主题覆盖层 `src/components/luchikey/theme.css`（风格 A）在 `index.css` 之后引入，只覆盖变量、只加 `lk-` 开头的类，上游页面跟着变量统一配色。上游的「直连」模式色跟主色（品牌蓝）走，路由的青绿、聚合的紫不动。
+
 ## 本版本新增的文件
 
 | 文件 | 内容 |
@@ -93,10 +112,15 @@ Claude Code 和 Gemini CLI 的会话不按供应商分组，切换不影响。
 | `src-tauri/src/relay_console/` | 控制台窗口：单独的数据目录、导航规则（`policy.rs`）、导入链接转给导入流程 |
 | `src-tauri/src/commands/relay_console.rs` | `open_relay_console`、`clear_relay_console_data` 两个命令 |
 | `src/lib/luchikey/console.ts`、`src/lib/api/relayConsole.ts` | 打开控制台某一页（打不开时改用浏览器）、退出控制台登录 |
+| `src-tauri/src/relay_account/` | 应用自己的 LuchiKey 账号会话：请求与错误解析（`client.rs`）、凭据库（`secrets.rs`）、会话与刷新（`session.rs`）、登录（`auth.rs`）、账户接口（`api.rs`）、模拟网关测试（`tests.rs`） |
+| `src-tauri/src/commands/relay_account.rs` | `relay_*` 命令（状态、协议、验证码、登录、两步验证、退出、首页统计、Key、分组、花费、兑换） |
+| `src/lib/api/relayAccount.ts` | 上面这些命令的前端封装和类型 |
+| `src/components/luchikey/{account,login,home,keys,wallet,shell}/` | 账号状态、登录页、首页、API Key、钱包、侧栏目录 |
+| `src/i18n/luchikeyClient.ts` | 客户端界面的文案（简体、繁体、英文） |
 | `src/config/edition.ts` | 前端的品牌常量、中转站卡片的内容、预设过滤规则 |
 | `src/i18n/brand.ts` | 加载语言包时把应用名、数据目录名换掉；本版本新增的文案 |
 | `src/lib/luchikey/relay.ts` | 识别 Key、配置中转站、切换的逻辑 |
-| `src/components/luchikey/` | 切换条、配置弹窗、关于页、「LuchiKey 账号」页 |
+| `src/components/luchikey/` | 切换条、配置弹窗、关于页 |
 | `luchikey/rebrand.mjs` | 把源码里写死的应用名、数据目录名换掉（见下） |
 | `luchikey/docker/` | 编译和测试用的容器 |
 | `luchikey/brand/` | 图标的原图 |
@@ -174,7 +198,8 @@ git merge v4.0.40          # 换成要合并的版本
 - **自动更新。** 要用的话需要：自己的发布地址、一对签名密钥（`pnpm tauri signer generate`），填进 `tauri.conf.json` 的 `plugins.updater`，把 `bundle.createUpdaterArtifacts` 改回 `true`，再把 `edition.rs` 的 `SELF_UPDATE_ENABLED` 和 `edition.ts` 的 `selfUpdateEnabled` 改成 `true`。
 - **下载页。** `DOWNLOAD_URL` / `downloadUrl` 暂时指向官网首页。
 - **浏览器里的控制台导入按钮。** 在应用里的控制台点「导入到 CCS」已经直接导入本应用。用户在系统浏览器里打开的控制台仍生成 `ccswitch://` 链接，只有装了上游 CC Switch 才会响应；要让它唤起本应用，把协议名换成 `luchikey://`（网关前端 `frontend/src/utils/ccswitchImport.ts`，要发网关），其余参数不用动。
-- **主界面显示账号信息。** 现在主界面不知道控制台里登录的是谁，余额、Key 列表只在控制台里看。要在主界面显示，可以用网关现有的交接码给应用换一个独立会话（见「应用里的中转站控制台」），刷新令牌要存进系统的凭据管理器。
+- **改版 P0 还没做完的**（见 `luchikey/REDESIGN.md`）：显示名统一改成「LuchiKey」（现在只有侧栏和登录页；上游文案里还有约 150 处「LuchiKey Switch」，要连同 `rebrand.mjs`、`brand.ts` 的规则一起改，安装包名 `productName` 先不动，免得覆盖安装变成并排安装）；托盘文案；「有新版本」提示；控制台窗口的几处问题（跨站 `target=_blank` 被吞、先开空白页的支付弹窗、窗口尺寸随屏幕缩放）；`RelaySetupDialog` 改用共用的 `useApplyRelayKey`。
+- **GitHub / Google 登录（P1）。** 现在只能邮箱 + 密码；用第三方注册的用户用注册时设的密码登录（登录页有提示）。
 - **Google 登录。** Google 可能不允许在内嵌的 WebView 里登录（提示浏览器不安全）。用 GitHub / Google 注册的账号在注册时设过密码，可以用邮箱 + 密码登录；或者在系统浏览器里用控制台。上线前要用真实的 Google 账号试一次。
 - **支付页。** 控制台的支付页在新窗口打开，本应用把它交给系统浏览器；付款后回到控制台窗口刷新订单即可。浏览器里如果没登录控制台，以支付页自己的提示为准。
 - **其他工具的预设。** OpenCode、Grok Build 等默认隐藏，打开后没有 LuchiKey 预设，要用「自定义配置」。
