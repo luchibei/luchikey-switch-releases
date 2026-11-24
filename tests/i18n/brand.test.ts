@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  BRAND_NAME,
   EDITION_MESSAGES,
+  ENGLISH_APP_WORDING,
   brandResources,
   brandText,
   editionTranslation,
@@ -32,11 +34,45 @@ function strings(node: unknown, pathSoFar = ""): Array<[string, string]> {
 
 describe("brandText", () => {
   it("renames the app in running text", () => {
-    expect(brandText("欢迎使用 CC Switch")).toBe("欢迎使用 LuchiKey Switch");
-    expect(brandText("CC Switch 和 CC Switch")).toBe(
-      "LuchiKey Switch 和 LuchiKey Switch",
+    expect(brandText("欢迎使用 CC Switch")).toBe("欢迎使用 LuchiKey");
+    expect(brandText("CC Switch 和 CC Switch")).toBe("LuchiKey 和 LuchiKey");
+    // 带连字符的写法在语言包里只有德语的复合词用，也是界面文案
+    expect(brandText("CC-Switch-Ordner", "de")).toBe("LuchiKey-Ordner");
+    expect(brandText("CC-Switch 未安装")).toBe("LuchiKey 未安装");
+  });
+
+  it("calls the app 本应用 in Chinese running text, without the spaces around the name", () => {
+    // 中转站也叫 LuchiKey：行文里写品牌名会分不清说的是应用还是中转站
+    expect(brandText("CC Switch 读取 {{path}} 下的会话数据", "zh")).toBe(
+      "本应用读取 {{path}} 下的会话数据",
     );
-    expect(brandText("CC-Switch 未安装")).toBe("LuchiKey-Switch 未安装");
+    expect(brandText("请求不再经过 CC Switch。", "zh")).toBe(
+      "请求不再经过本应用。",
+    );
+    expect(brandText("模型配置（CC Switch 格式）", "zh")).toBe(
+      "模型配置（本应用格式）",
+    );
+    // 挨着的不是汉字时空格留着
+    expect(brandText("设置 · CC Switch 有新版本", "zh")).toBe(
+      "设置 · 本应用有新版本",
+    );
+    expect(brandText("請求不再經過 CC Switch。", "zh-TW")).toBe(
+      "請求不再經過本應用程式。",
+    );
+    // 其他语言保持品牌名
+    expect(brandText("Quit CC Switch", "en")).toBe("Quit LuchiKey");
+    expect(brandText("CC Switch を終了", "ja")).toBe("LuchiKey を終了");
+  });
+
+  it("fixes the Turkish case suffix that followed the old name", () => {
+    expect(brandText("CC Switch'ten çık", "tr")).toBe("LuchiKey'den çık");
+    expect(brandText("CC Switch’te saklanır", "tr")).toBe(
+      "LuchiKey’de saklanır",
+    );
+    expect(brandText("CC Switch’teki kayıt", "tr")).toBe("LuchiKey’deki kayıt");
+    expect(brandText("CC Switch’in ayarları", "tr")).toBe(
+      "LuchiKey’in ayarları",
+    );
   });
 
   it("renames the data directory wherever a path mentions it", () => {
@@ -66,8 +102,10 @@ describe("brandText", () => {
   });
 
   it("is idempotent", () => {
-    const once = brandText("CC Switch 的数据在 ~/.cc-switch");
-    expect(brandText(once)).toBe(once);
+    for (const language of [undefined, "zh", "zh-TW", "tr", "de"]) {
+      const once = brandText("CC Switch 的数据在 ~/.cc-switch", language);
+      expect(brandText(once, language)).toBe(once);
+    }
   });
 });
 
@@ -79,11 +117,11 @@ describe("brandResources", () => {
     };
     const output = brandResources(input);
     expect(output).toEqual({
-      title: "LuchiKey Switch",
+      title: "LuchiKey",
       nested: {
         hint: "见 ~/.luchikey-switch",
         count: 3,
-        list: ["LuchiKey Switch", true],
+        list: ["LuchiKey", true],
       },
     });
     expect(input.title).toBe("CC Switch");
@@ -104,6 +142,47 @@ describe("editionTranslation", () => {
     },
   );
 
+  it("shows the brand name where a name belongs, and 本应用 in Chinese sentences", () => {
+    const zhText = editionTranslation("zh", zh) as Record<string, any>;
+    expect(zhText.app.title).toBe(BRAND_NAME);
+    expect(zhText.opencode.headerValuePlaceholder).toBe(BRAND_NAME);
+    expect(zhText.firstRunNotice.title).toBe("欢迎使用 LuchiKey");
+    // 同时提到应用和中转站的句子不再自相矛盾
+    expect(zhText.mode.help.direct).toContain("本应用不经手任何请求");
+    expect(zhText.mode.dialog.exitLead).toBe(
+      "{{app}} 会直接连接 {{provider}}，请求不再经过本应用。",
+    );
+    expect(zhText.sessionManager.helpBody).toMatch(/^本应用读取/);
+    const zhTwText = editionTranslation("zh-TW", zhTW) as Record<string, any>;
+    expect(zhTwText.app.title).toBe(BRAND_NAME);
+    expect(zhTwText.mode.dialog.exitLead).toContain("本應用程式");
+  });
+
+  it("rewrites the ambiguous English sentences to say this app", () => {
+    const enText = editionTranslation("en", en) as Record<string, any>;
+    expect(enText.mode.dialog.exitLead).toBe(
+      "{{app}} will connect to {{provider}} directly; requests no longer go through this app.",
+    );
+    expect(enText.sessionManager.helpBody).toMatch(/^This app reads/);
+    // 别的语言不套用英文的改写
+    const jaText = editionTranslation("ja", ja) as Record<string, any>;
+    expect(jaText.mode.dialog.exitLead).not.toContain("this app");
+  });
+
+  it("only rewrites English sentences that upstream still has, with the same placeholders", () => {
+    const placeholders = (text: string) =>
+      (text.match(/\{\{\w+\}\}/g) ?? []).sort();
+    const upstream = new Map(strings(en));
+    for (const [key, text] of strings(ENGLISH_APP_WORDING)) {
+      const original = upstream.get(key);
+      // 上游删了或改了这一句：照新原文重写（或删掉）这条改写
+      expect(original, `${key} is no longer in en.json`).toBeTruthy();
+      expect(original, `${key} no longer names the app`).toContain("CC Switch");
+      expect(placeholders(text), key).toEqual(placeholders(original ?? ""));
+      expect(text, key).not.toContain("LuchiKey");
+    }
+  });
+
   it("keeps every upstream key", () => {
     const upstreamKeys = strings(zh).map(([key]) => key);
     const editionKeys = new Set(
@@ -119,7 +198,7 @@ describe("editionTranslation", () => {
         LOCALES[language],
       ) as Record<string, any>;
       expect(translation.luchikey).toEqual(EDITION_MESSAGES[language].luchikey);
-      expect(translation.firstRunNotice.title).toContain("LuchiKey Switch");
+      expect(translation.firstRunNotice.title).toContain("LuchiKey");
       expect(translation.providerForm.partnerPromotion.luchikey).toBeTruthy();
       // 上游的同级键还在
       expect(translation.providerForm.partnerPromotion.kimi).toBeTruthy();
@@ -165,7 +244,9 @@ describe("editionTranslation", () => {
 });
 
 describe("rebrand script", () => {
-  // 语言包在运行时改写，源码里写死的字符串由脚本改写：两边的规则必须一样
+  // 语言包在运行时改写，源码里写死的字符串由脚本改写：数据目录和品牌名两边必须一样。
+  // （带连字符的写法两边不同：源码里是 User-Agent、日志标签，保持 LuchiKey-Switch；
+  // 语言包里是德语的复合词，属于界面文案，换成品牌名。）
   it("applies the same rules as the runtime rewrite", () => {
     const script = readFileSync(
       path.resolve(__dirname, "../../luchikey/rebrand.mjs"),
@@ -174,7 +255,7 @@ describe("rebrand script", () => {
     expect(script).toContain(
       '[/(?<![\\w])\\.cc-switch(?![-\\w])/g, ".luchikey-switch"]',
     );
-    expect(script).toContain('[/CC Switch/g, "LuchiKey Switch"]');
+    expect(script).toContain('[/CC Switch/g, "LuchiKey"]');
     expect(script).toContain('[/CC-Switch/g, "LuchiKey-Switch"]');
   });
 });

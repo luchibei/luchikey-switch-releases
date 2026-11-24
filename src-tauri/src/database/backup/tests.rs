@@ -325,10 +325,8 @@ fn import_rejects_header_only_sql_and_keeps_existing_database() -> Result<(), Ap
         .import_sql_string(&header_only)
         .expect_err("缺少原始 schema 的文件必须被拒绝");
     assert!(
-        error
-            .to_string()
-            .contains("required LuchiKey Switch tables")
-            || error.to_string().contains("LuchiKey Switch 必需表"),
+        error.to_string().contains("required LuchiKey tables")
+            || error.to_string().contains("LuchiKey 必需表"),
         "应由原始 schema 校验拒绝，实际错误: {error}"
     );
 
@@ -473,7 +471,7 @@ fn import_rejects_truncated_open_transaction_and_keeps_live_database() -> Result
     let exported = source.export_sql_string()?;
     let truncated = exported
         .strip_suffix("COMMIT;\nPRAGMA foreign_keys=ON;\n")
-        .expect("LuchiKey Switch export should end with a committed transaction");
+        .expect("LuchiKey export should end with a committed transaction");
 
     let target = Database::memory()?;
     {

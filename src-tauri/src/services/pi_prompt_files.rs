@@ -288,7 +288,7 @@ fn ensure_revision(path: &Path, expected: &str, label: &str) -> Result<(), AppEr
         Ok(())
     } else {
         Err(AppError::Conflict(format!(
-            "{label} changed outside LuchiKey Switch: {}",
+            "{label} changed outside LuchiKey: {}",
             path.display()
         )))
     }

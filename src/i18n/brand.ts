@@ -3,7 +3,8 @@
  *
  * 上游的八个语言包里有上千处写着应用名和数据目录。这里在加载时统一改写，语言包文件本身
  * 保持和上游一致，合并上游新版本时不会在这些行上冲突。源码里写死的字符串由
- * `luchikey/rebrand.mjs` 处理，两边的替换规则必须一致。
+ * `luchikey/rebrand.mjs` 处理（那边一律换成品牌名；这里的行文按语言另有称呼，见
+ * `APP_NAME_IN_TEXT`）。
  *
  * 本版本新增的文案（一键配置、切换条等）也放在这里，叠加在改写后的语言包上。只写了简体、
  * 繁体和英文；其余语言缺这些键时按 i18next 的 fallback 显示英文。
@@ -11,17 +12,65 @@
 
 import { CLIENT_MESSAGES } from "./luchikeyClient";
 
-const BRAND_RULES: ReadonlyArray<readonly [RegExp, string]> = [
-  // 数据目录。标识符不能动：`.cc-switch-official` 这类带后缀的，和
-  // `model_providers.cc-switch` 这类前面紧跟字母数字的（TOML 键路径，Codex 的 provider id）
-  [/(?<![\w])\.cc-switch(?![-\w])/g, ".luchikey-switch"],
-  [/CC Switch/g, "LuchiKey Switch"],
-  [/CC-Switch/g, "LuchiKey-Switch"],
+/** 品牌名：标题、侧栏、托盘这些要露出名字的地方用它（改版前是「LuchiKey Switch」）。 */
+export const BRAND_NAME = "LuchiKey";
+
+/**
+ * 行文里怎么称呼本应用。中转站（服务、供应商卡片）也叫 LuchiKey，句子里直接写品牌名会分不清
+ * 说的是哪个：「LuchiKey 读取本机的会话记录」「请求不再经过 LuchiKey」读起来像是在说中转站。
+ * 所以中文行文里一律写「本应用」，要露品牌名的几处（`app.title` 等）在下面的文案里单独写。
+ * 其他语言保持品牌名；英文里有歧义的几句见 `ENGLISH_APP_WORDING`。
+ */
+const APP_NAME_IN_TEXT: Readonly<Record<string, string>> = {
+  zh: "本应用",
+  "zh-TW": "本應用程式",
+};
+
+type BrandRule = readonly [RegExp, string];
+
+// 数据目录。标识符不能动：`.cc-switch-official` 这类带后缀的，和
+// `model_providers.cc-switch` 这类前面紧跟字母数字的（TOML 键路径，Codex 的 provider id）
+const DATA_DIR_RULE: BrandRule = [
+  /(?<![\w])\.cc-switch(?![-\w])/g,
+  ".luchikey-switch",
 ];
 
-/** 把一段文案里的上游应用名、数据目录名换成本版本的。 */
-export function brandText(text: string): string {
-  return BRAND_RULES.reduce(
+function brandRules(language?: string): BrandRule[] {
+  const inText = language ? APP_NAME_IN_TEXT[language] : undefined;
+  return [
+    DATA_DIR_RULE,
+    // 土耳其语的格词尾随前一个词的末音变化：接在 Switch 后面是 'te / 'ten / 'teki，
+    // 接在 LuchiKey 后面要写 'de / 'den / 'deki
+    ...(language === "tr"
+      ? [[/CC Switch(['’])te/g, `${BRAND_NAME}$1de`] as BrandRule]
+      : []),
+    // 中文里应用名和两边的汉字之间各有一个空格（「欢迎使用 CC Switch」「CC Switch 读取…」），
+    // 换成中文词后去掉；挨着的不是汉字（如「设置 · CC Switch 有新版本」的间隔号）就留着
+    ...(inText
+      ? ([
+          [
+            /(?<=[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]) CC Switch/g,
+            "CC Switch",
+          ],
+          [
+            /CC Switch (?=[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef])/g,
+            "CC Switch",
+          ],
+          [/CC Switch/g, inText],
+        ] as BrandRule[])
+      : ([[/CC Switch/g, BRAND_NAME]] as BrandRule[])),
+    // 带连字符的写法在语言包里只有德语的复合词用（CC-Switch-Ordner），也是界面文案。
+    // （源码里的 `CC-Switch` 是 User-Agent、日志标签，由 rebrand.mjs 换成 `LuchiKey-Switch`。）
+    [/CC-Switch/g, BRAND_NAME],
+  ];
+}
+
+/**
+ * 把一段文案里的上游应用名、数据目录名换成本版本的。`language` 是这段文案的界面语言，
+ * 不给时按品牌名换（源码里写死的字符串、测试用）。
+ */
+export function brandText(text: string, language?: string): string {
+  return brandRules(language).reduce(
     (result, [pattern, replacement]) => result.replace(pattern, replacement),
     text,
   );
@@ -30,9 +79,9 @@ export function brandText(text: string): string {
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 /** 递归改写语言包里的所有字符串，返回新对象，不改原对象。 */
-export function brandResources<T>(value: T): T {
+export function brandResources<T>(value: T, language?: string): T {
   const walk = (node: Json): Json => {
-    if (typeof node === "string") return brandText(node);
+    if (typeof node === "string") return brandText(node, language);
     if (Array.isArray(node)) return node.map(walk);
     if (node && typeof node === "object") {
       return Object.fromEntries(
@@ -59,20 +108,24 @@ function mergeMessages(base: Messages, extra: Messages): Messages {
 }
 
 const zh: Messages = {
+  // 要露品牌名的地方（行文里的应用名在中文里是「本应用」，见 APP_NAME_IN_TEXT）
+  app: { title: BRAND_NAME },
+  // 请求头的示例值：只能是 ASCII
+  opencode: { headerValuePlaceholder: BRAND_NAME },
   settings: {
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
           name: "Codex 中转站会话迁移备份",
-          hint: "把中转站旧分组（OpenAI、sub2api、luchikey）的会话并入共享组前留的副本。LuchiKey Switch 不会再读取。",
+          hint: "把中转站旧分组（OpenAI、sub2api、luchikey）的会话并入共享组前留的副本。应用不会再读取。",
         },
       },
     },
   },
   firstRunNotice: {
-    title: "欢迎使用 LuchiKey Switch",
+    title: "欢迎使用 LuchiKey",
     bodyDefault:
-      "LuchiKey Switch 帮你在 LuchiKey 中转站和官方账号之间一键切换 Claude Code / Codex / Gemini CLI。登录后在「API Key」页选一把 Key，点「用于…」就能用（不登录也可以在工具页面顶部点「配置中转站」，粘贴 API Key）；想回官方账号时，在首页把开关拨到「官方」。如果你之前已经配置过这些工具，现有设置会自动保存为名为 “default” 的供应商，不会丢失。",
+      "本应用帮你在 LuchiKey 中转站和官方账号之间一键切换 Claude Code / Codex / Gemini CLI。登录后在「API Key」页选一把 Key，点「用于…」就能用（不登录也可以在工具页面顶部点「配置中转站」，粘贴 API Key）；想回官方账号时，在首页把开关拨到「官方」。如果你之前已经配置过这些工具，现有设置会自动保存为名为 “default” 的供应商，不会丢失。",
     bodyOfficial:
       "切换只改连接地址和密钥，本地的会话记录不动，切过去可以接着聊。Codex 的新旧会话默认合并成同一组（新版 Codex 只允许继续当前供应商那一组的会话），合并前会自动备份；不需要的话可以在「设置」里关闭「统一 Codex 会话历史」并按备份还原。例外：在中转站上聊过的 Codex 会话，切到官方继续时可能因为官方解不开其中的加密推理内容而报错，这类会话请在中转站继续，或在官方新开会话。",
   },
@@ -195,20 +248,22 @@ const zh: Messages = {
 };
 
 const zhTW: Messages = {
+  app: { title: BRAND_NAME },
+  opencode: { headerValuePlaceholder: BRAND_NAME },
   settings: {
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
           name: "Codex 中轉站對話遷移備份",
-          hint: "把中轉站舊分組（OpenAI、sub2api、luchikey）的對話併入共享組前留的副本。LuchiKey Switch 不會再讀取。",
+          hint: "把中轉站舊分組（OpenAI、sub2api、luchikey）的對話併入共享組前留的副本。應用程式不會再讀取。",
         },
       },
     },
   },
   firstRunNotice: {
-    title: "歡迎使用 LuchiKey Switch",
+    title: "歡迎使用 LuchiKey",
     bodyDefault:
-      "LuchiKey Switch 幫你在 LuchiKey 中轉站和官方帳號之間一鍵切換 Claude Code / Codex / Gemini CLI。登入後在「API Key」頁選一把 Key，點「用於…」就能用（不登入也可以在工具頁面頂部點「設定中轉站」，貼上 API Key）；想回官方帳號時，在首頁把開關撥到「官方」。如果你之前已經設定過這些工具，現有設定會自動儲存為名為 “default” 的供應商，不會遺失。",
+      "本應用程式幫你在 LuchiKey 中轉站和官方帳號之間一鍵切換 Claude Code / Codex / Gemini CLI。登入後在「API Key」頁選一把 Key，點「用於…」就能用（不登入也可以在工具頁面頂部點「設定中轉站」，貼上 API Key）；想回官方帳號時，在首頁把開關撥到「官方」。如果你之前已經設定過這些工具，現有設定會自動儲存為名為 “default” 的供應商，不會遺失。",
     bodyOfficial:
       "切換只改連線位址和金鑰，本機的對話記錄不動，切過去可以接著聊。Codex 的新舊對話預設合併成同一組（新版 Codex 只允許繼續目前供應商那一組的對話），合併前會自動備份；不需要的話可以在「設定」裡關閉「統一 Codex 會話歷史」並按備份還原。例外：在中轉站上聊過的 Codex 對話，切到官方繼續時可能因為官方解不開其中的加密推理內容而報錯，這類對話請在中轉站繼續，或在官方新開對話。",
   },
@@ -331,20 +386,22 @@ const zhTW: Messages = {
 };
 
 const en: Messages = {
+  app: { title: BRAND_NAME },
+  opencode: { headerValuePlaceholder: BRAND_NAME },
   settings: {
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
           name: "Codex relay session migration backups",
-          hint: "Copies kept before sessions of the old relay groups (OpenAI, sub2api, luchikey) were moved into the shared group. LuchiKey Switch does not read them again.",
+          hint: "Copies kept before sessions of the old relay groups (OpenAI, sub2api, luchikey) were moved into the shared group. The app does not read them again.",
         },
       },
     },
   },
   firstRunNotice: {
-    title: "Welcome to LuchiKey Switch",
+    title: "Welcome to LuchiKey",
     bodyDefault:
-      "LuchiKey Switch switches Claude Code, Codex and Gemini CLI between the LuchiKey relay and your official accounts with one click. After signing in, pick a key on the API Keys page and choose “Use for…” (without signing in you can still click “Set up relay” at the top of a tool's page and paste an API key); to go back, flip the switch on Home to “Official”. If these tools were already configured, the existing setup is saved as a provider named “default”, so nothing is lost.",
+      "This app switches Claude Code, Codex and Gemini CLI between the LuchiKey relay and your official accounts with one click. After signing in, pick a key on the API Keys page and choose “Use for…” (without signing in you can still click “Set up relay” at the top of a tool's page and paste an API key); to go back, flip the switch on Home to “Official”. If these tools were already configured, the existing setup is saved as a provider named “default”, so nothing is lost.",
     bodyOfficial:
       "Switching only changes the endpoint and the key. Your local sessions stay where they are, and you can keep chatting after a switch. Codex sessions are merged into one group by default (recent Codex versions only continue sessions of the provider group in use); a backup is made first, and you can turn off “Unify Codex session history” in Settings and restore it. One exception: a Codex session that was used on the relay may fail when continued on the official account, because the official backend cannot read its encrypted reasoning. Continue such a session on the relay, or start a new one on the official account.",
   },
@@ -475,6 +532,57 @@ const en: Messages = {
 /** 本版本新增或覆盖的文案。其余语言只补新增的 `luchikey.*`（英文），不覆盖它们原有的键。 */
 export const EDITION_MESSAGES = { zh, "zh-TW": zhTW, en } as const;
 
+/**
+ * 英文里同时提到应用和中转站、或者读起来像是中转站在读本机数据的几句，把应用写成 this app。
+ * （中文由 `APP_NAME_IN_TEXT` 统一处理，不用逐句改。）键和占位符要跟上游的 en.json 对得上，
+ * `tests/i18n/brand.test.ts` 会检查；上游改了这些句子时照着新原文重写。
+ */
+export const ENGLISH_APP_WORDING: Messages = {
+  mode: {
+    help: {
+      direct:
+        "Direct: this app never touches your requests; the client talks to the chosen provider itself for the most native experience.",
+    },
+    dialog: {
+      exitLead:
+        "{{app}} will connect to {{provider}} directly; requests no longer go through this app.",
+      routeNoteFile:
+        "Rewrites the address and key in {{file}}. The real key stays in this app; other settings are untouched.",
+    },
+  },
+  provider: {
+    openTerminalDialog: {
+      isolationBody:
+        "It stays on \"{{name}}\": switching providers in this app later won't affect it, and it won't change the provider this app is currently using.",
+    },
+  },
+  confirm: {
+    removeProviderMessage:
+      'Are you sure you want to remove provider "{{name}}" from the configuration?\n\nAfter removal, this provider will no longer be active, but the configuration data will be retained in this app. You can re-add it at any time.',
+  },
+  sessionManager: {
+    helpBody:
+      "This app reads the session records each app keeps on this computer. See “Where sessions are stored” in the ⋯ menu. Claude Desktop has no session records of its own.",
+    whereLead:
+      "This app reads sessions from these locations. Claude Desktop has no session records of its own.",
+    emptyAppHint: "This app reads session data from {{path}}",
+  },
+  usage: {
+    sources: {
+      scanHelp:
+        "The conversation records each app writes on this computer. This app reads usage from them, so you get data even without routing.",
+    },
+  },
+  managedAuth: {
+    remove: {
+      leadOne:
+        "This deletes the sign-in credentials this app keeps for this account. This can’t be undone.",
+      leadAll:
+        "This deletes the sign-in credentials this app keeps for these {{count}} accounts. This can’t be undone.",
+    },
+  },
+};
+
 const NEW_KEYS_ONLY: Messages = {
   providerForm: en.providerForm,
   settings: en.settings,
@@ -488,8 +596,11 @@ export function editionTranslation<T extends object>(
   language: string,
   upstream: T,
 ): T {
-  const branded = brandResources(upstream) as unknown as Messages;
+  const branded = brandResources(upstream, language) as unknown as Messages;
   const extra =
     (EDITION_MESSAGES as Record<string, Messages>)[language] ?? NEW_KEYS_ONLY;
-  return mergeMessages(branded, extra) as unknown as T;
+  const merged = mergeMessages(branded, extra);
+  return (language === "en"
+    ? mergeMessages(merged, ENGLISH_APP_WORDING)
+    : merged) as unknown as T;
 }

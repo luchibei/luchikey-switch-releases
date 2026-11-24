@@ -16,7 +16,7 @@ describe("error utilities", () => {
 
     expect(
       translatePiProviderMutationError(
-        "Pi models.json changed outside LuchiKey Switch",
+        "Pi models.json changed outside LuchiKey",
         t,
       ),
     ).toBe("pi.provider.writeConflict");

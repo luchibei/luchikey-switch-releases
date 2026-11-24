@@ -103,7 +103,7 @@ describe("SkillsStorageSheet", () => {
     });
   });
 
-  it("shows the real LuchiKey Switch folder and opens it", async () => {
+  it("shows the real LuchiKey folder and opens it", async () => {
     m.openDir.mockResolvedValue(undefined);
     renderDialog();
 

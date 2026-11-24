@@ -261,11 +261,7 @@ describe("SessionMarkdown", () => {
 
   it("renders table rows using only semantic cell elements", () => {
     const { container } = renderMarkdown(
-      [
-        "| Name | Status |",
-        "| --- | --- |",
-        "| LuchiKey Switch | Ready |",
-      ].join("\n"),
+      ["| Name | Status |", "| --- | --- |", "| LuchiKey | Ready |"].join("\n"),
     );
     const rows = Array.from(container.querySelectorAll("tr"));
 

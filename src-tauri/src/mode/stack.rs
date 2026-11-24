@@ -667,10 +667,11 @@ impl StackMiss {
                 "聚合的模型 {model} 只能在聚合模式下使用，当前没有开启聚合模式，请在模型列表里重新选择 (Aggregated model {model} only works in Stack mode, which is off; pick a model from the model list again)"
             ),
             Self::Unknown => format!(
-                "聚合的模型 {model} 在 LuchiKey Switch 里不存在，请在模型列表里重新选择 (Aggregated model {model} is unknown to LuchiKey Switch; pick a model from the model list again)"
+                // LuchiKey 版：中转站也叫 LuchiKey，这两句不用应用名（否则读成中转站没有这个模型）
+                "聚合的模型 {model} 在本应用里不存在，请在模型列表里重新选择 (Aggregated model {model} is unknown to this app; pick a model from the model list again)"
             ),
             Self::Removed => format!(
-                "聚合的模型 {model} 已从 LuchiKey Switch 移除，请在模型列表里重新选择 (Aggregated model {model} was removed from LuchiKey Switch; pick a model from the model list again)"
+                "聚合的模型 {model} 已从本应用移除，请在模型列表里重新选择 (Aggregated model {model} was removed from this app; pick a model from the model list again)"
             ),
             Self::Deleted => format!(
                 "聚合的模型 {model} 对应的供应商已删除，请在模型列表里重新选择 (The provider of aggregated model {model} was deleted; pick a model from the model list again)"

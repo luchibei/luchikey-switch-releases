@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Re-applies the LuchiKey Switch branding to source text that upstream writes as
+// Re-applies the LuchiKey branding to source text that upstream writes as
 // "CC Switch" / "~/.cc-switch".
 //
 //   node luchikey/rebrand.mjs           rewrite files in place
@@ -14,8 +14,21 @@
 //   1. the app data directory   `.cc-switch`  ->  `.luchikey-switch`
 //      (not `.cc-switch-...` names such as `[model_providers.cc-switch-official]`, which
 //      are identifiers recorded in users' Codex sessions)
-//   2. the display name         `CC Switch`   ->  `LuchiKey Switch`
-//                               `CC-Switch`   ->  `LuchiKey-Switch`
+//   2. the display name         `CC Switch`   ->  `LuchiKey`
+//      (the app is shown as "LuchiKey" since the client redesign; earlier runs of this
+//      script wrote "LuchiKey Switch", which is folded into the short name as well)
+//   3. the machine-facing spelling `CC-Switch` -> `LuchiKey-Switch` (User-Agent strings,
+//      log tags: in source code this spelling is not text on screen, so it stays as first
+//      released; the German locale file does use it on screen, and brand.ts handles that)
+//
+// Sentences in the locale files are rewritten by `src/i18n/brand.ts` when they load, and
+// there the wording depends on the language (Chinese text says 本应用 rather than the brand
+// name, because the relay service is called LuchiKey too). This script knows none of that:
+// in source code the name is simply "LuchiKey".
+//
+// Exception: files in LEGACY_NAME_FILES use the name as an identifier stored on users'
+// machines (the autostart entry). They keep "LuchiKey Switch", or entries registered by
+// an earlier build would be orphaned.
 //
 // What it leaves alone:
 //   - comment-only lines (keeps the diff against upstream small)
@@ -61,15 +74,28 @@ const COMMENT_LINE = /^\s*(\/\/|\/\*|\*|<!--)/;
 
 const RULES = [
   [/(?<![\w])\.cc-switch(?![-\w])/g, ".luchikey-switch"],
+  [/CC Switch/g, "LuchiKey"],
+  [/CC-Switch/g, "LuchiKey-Switch"],
+  // Written by this script before the display name was shortened.
+  [/LuchiKey Switch/g, "LuchiKey"],
+];
+
+/** Files where the name is an identifier on users' machines: keep the first release's name. */
+const LEGACY_NAME_FILES = new Set(
+  ["src-tauri/src/auto_launch.rs"].map((path) => path.split("/").join(sep)),
+);
+
+const LEGACY_RULES = [
+  [/(?<![\w])\.cc-switch(?![-\w])/g, ".luchikey-switch"],
   [/CC Switch/g, "LuchiKey Switch"],
   [/CC-Switch/g, "LuchiKey-Switch"],
 ];
 
-function rewriteLine(line) {
+function rewriteLine(line, rules) {
   if (COMMENT_LINE.test(line)) return line;
   if (KEEP_LINE_MARKERS.some((marker) => line.includes(marker))) return line;
   let next = line;
-  for (const [pattern, replacement] of RULES) {
+  for (const [pattern, replacement] of rules) {
     next = next.replace(pattern, replacement);
   }
   return next;
@@ -99,8 +125,9 @@ for (const { dir, extensions } of TARGETS) {
     // Keep the file's own line endings: split on "\n" and leave any "\r" in place.
     const lines = original.split("\n");
     let fileChanges = 0;
+    const rules = LEGACY_NAME_FILES.has(rel) ? LEGACY_RULES : RULES;
     const rewritten = lines.map((line) => {
-      const next = rewriteLine(line);
+      const next = rewriteLine(line, rules);
       if (next !== line) fileChanges += 1;
       return next;
     });
@@ -127,7 +154,7 @@ if (checkOnly) {
 } else {
   console.log(`Rewrote ${changedLines} line(s) in ${changedFiles} file(s).`);
   if (changedFiles > 0) {
-    // The new name is longer, so some lines now exceed the formatters' width.
+    // The name differs in length from upstream's, so some lines no longer fit the formatters' width.
     console.log(
       "Now run the formatters: `cargo fmt --manifest-path src-tauri/Cargo.toml` and `pnpm format`.",
     );

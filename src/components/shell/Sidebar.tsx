@@ -794,7 +794,7 @@ function SettingsDirectory({
       </div>
       {!collapsed && version && (
         <div className="shrink-0 px-4 pb-4 text-caption text-fg-3">
-          LuchiKey Switch v{version}
+          LuchiKey v{version}
         </div>
       )}
     </>

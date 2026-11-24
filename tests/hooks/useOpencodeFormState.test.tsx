@@ -48,7 +48,7 @@ describe("useOpencodeFormState", () => {
       options: {
         headers: {
           "HTTP-Referer": "https://cc-switch.app",
-          "X-Title": "LuchiKey Switch",
+          "X-Title": "LuchiKey",
         },
       },
       models: {},
@@ -56,7 +56,7 @@ describe("useOpencodeFormState", () => {
 
     expect(result.current.opencodeHeaders).toEqual({
       "HTTP-Referer": "https://cc-switch.app",
-      "X-Title": "LuchiKey Switch",
+      "X-Title": "LuchiKey",
     });
   });
 
@@ -69,12 +69,12 @@ describe("useOpencodeFormState", () => {
 
     act(() => {
       result.current.handleOpencodeHeadersChange({
-        "X-Title": "LuchiKey Switch",
+        "X-Title": "LuchiKey",
       });
     });
 
     expect(JSON.parse(getSettingsConfig()).options.headers).toEqual({
-      "X-Title": "LuchiKey Switch",
+      "X-Title": "LuchiKey",
     });
   });
 
@@ -83,7 +83,7 @@ describe("useOpencodeFormState", () => {
       npm: "@ai-sdk/openai-compatible",
       options: {
         headers: {
-          "X-Title": "LuchiKey Switch",
+          "X-Title": "LuchiKey",
         },
       },
       models: {},

@@ -12,8 +12,8 @@ import type { Provider, UsageScript } from "@/types";
 const RELAY_ORIGIN = "https://sub2api.luchikey.com";
 
 export const EDITION = {
-  /** 应用显示名 */
-  appName: "LuchiKey Switch",
+  /** 应用显示名（安装包、开始菜单的名字是 tauri.conf.json 的 productName，另算） */
+  appName: "LuchiKey",
   /** 上游项目名（关于页的开源致谢用） */
   upstreamName: "CC Switch",
   upstreamUrl: "https://github.com/farion1231/cc-switch",

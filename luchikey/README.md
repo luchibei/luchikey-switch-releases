@@ -10,7 +10,7 @@
 
 | 方面 | 上游 CC Switch | LuchiKey Switch |
 |---|---|---|
-| 应用名、图标 | CC Switch | LuchiKey Switch，图标是中转站的 logo |
+| 应用名、图标 | CC Switch | 界面上显示「LuchiKey」（见下面「名字」一节），图标是中转站的 logo |
 | 数据目录 | `~/.cc-switch` | `~/.luchikey-switch`（两个应用可以装在同一台电脑上，互不影响） |
 | 应用标识 | `com.ccswitch.desktop` | `com.luchikey.switch` |
 | 深链接协议 | `ccswitch://` | `luchikey://`，参数格式完全相同；也能解析 `ccswitch://` 链接，但系统里只注册 `luchikey` |
@@ -100,6 +100,21 @@ Claude Code 和 Gemini CLI 的会话不按供应商分组，切换不影响。
 - **冒烟测试**：设了 `CC_SWITCH_TEST_HOME`（隔离的主目录）时，`LUCHIKEY_RELAY_ORIGIN` 可以把账号请求指到本机回环地址上的模拟网关（别的地址一律不认，正式使用不受影响）。脚本在 `C:\Users\luchi\luchikey-backup\luchikey-switch-account-20261123\smoke-scripts\`（`mock-gateway.mjs`、`smoke-client.mjs`）。
 - 主题覆盖层 `src/components/luchikey/theme.css`（风格 A）在 `index.css` 之后引入，只覆盖变量、只加 `lk-` 开头的类，上游页面跟着变量统一配色。上游的「直连」模式色跟主色（品牌蓝）走，路由的青绿、聚合的紫不动。
 
+### 名字
+
+- **品牌名是「LuchiKey」**（侧栏、托盘、窗口标题、登录页）。改版前显示的是「LuchiKey Switch」。
+- **句子里怎么称呼本应用，按语言分**（`src/i18n/brand.ts`）。中转站——服务本身、供应商卡片——也叫 LuchiKey，上游文案里的 `CC Switch` 如果一律换成品牌名，「LuchiKey 读取本机的会话记录」「请求不再经过 LuchiKey」这类句子就分不清说的是应用还是中转站（后一句在卡片也叫 LuchiKey 时还自相矛盾）。所以：
+  - 简体、繁体：加载语言包时把 `CC Switch` 换成「本应用」「本應用程式」（`APP_NAME_IN_TEXT`），并去掉它和汉字之间的空格；要露品牌名的几处（`app.title`、首次启动说明的标题、请求头示例值）单独写成「LuchiKey」。
+  - 英文：换成「LuchiKey」，有歧义的十来句单独改写成 this app（`ENGLISH_APP_WORDING`；测试会检查这些键在上游的 en.json 里还在、占位符一致，上游改了原文时照着重写）。
+  - 其余语言：换成「LuchiKey」。德语语言包里的复合词（`CC-Switch-Ordner`）换成 `LuchiKey-Ordner`；土耳其语接在名字后面的词尾 `'te / 'ten / 'teki` 换成 `'de / 'den / 'deki`。
+- **源码里写死的字符串**（托盘、错误提示等）由 `luchikey/rebrand.mjs` 一律换成「LuchiKey」，脚本也会把以前写的「LuchiKey Switch」收敛过来。同时提到应用和供应商的三句是手改的，不用应用名（`proxy/handlers.rs` 的 413 提示、`mode/stack.rs` 的两句聚合模型提示，带「LuchiKey 版」注释；土耳其语托盘菜单的词尾同理）。合并上游时这几行要保留本版本的写法。
+- **这些地方仍然是 `LuchiKey Switch` / `luchikey-switch`，不要改**（改了会和已安装的版本对不上）：
+  - 安装包和开始菜单的名字（`tauri.conf.json` 的 `productName`）：NSIS 安装器按它定安装目录和卸载项，改了的话旧版本不会被覆盖，会并排装成两个。要不要在正式发布前改成「LuchiKey」由老板定；
+  - 开机自启的注册名（`src-tauri/src/auto_launch.rs`，`rebrand.mjs` 的 `LEGACY_NAME_FILES`）；
+  - 数据目录 `~/.luchikey-switch`、应用标识 `com.luchikey.switch`、可执行文件 `luchikey-switch.exe`、凭据名 `luchikey-switch-relay:*`、同步目录 `luchikey-switch-sync`；
+  - 源码里机器之间用的写法 `LuchiKey-Switch`（下载技能、取图标时的 User-Agent，崩溃日志的标签；语言包里带连字符的写法是德语的界面文案，见上）；
+  - 仓库名和这些文档里的项目名。
+
 ## 本版本新增的文件
 
 | 文件 | 内容 |
@@ -180,7 +195,7 @@ git merge v4.0.40          # 换成要合并的版本
 
 冲突的处理：
 
-1. 只是应用名或数据目录名不同的行（`CC Switch` / `LuchiKey Switch`、`.cc-switch` / `.luchikey-switch`）：取上游那边，合并完跑一次 `node luchikey/rebrand.mjs`，脚本会重新改好。新名字更长，有些行会超出格式化工具的行宽，所以接着跑 `cargo fmt --manifest-path src-tauri/Cargo.toml` 和 `pnpm format`。`node luchikey/rebrand.mjs --check` 可以确认没有漏掉的。
+1. 只是应用名或数据目录名不同的行（`CC Switch` / `LuchiKey`、`.cc-switch` / `.luchikey-switch`）：取上游那边，合并完跑一次 `node luchikey/rebrand.mjs`，脚本会重新改好。名字长度和上游不一样，有些行的换行会变，所以接着跑 `cargo fmt --manifest-path src-tauri/Cargo.toml` 和 `pnpm format`。`node luchikey/rebrand.mjs --check` 可以确认没有漏掉的。
 2. 带 `LuchiKey 版` 注释的地方：保留本版本的改动，再把上游的改动合进去。
 3. 三个预设文件（`src/config/{claude,codex,gemini}ProviderPresets.ts`）：LuchiKey 的预设必须留在数组最后一个。预设的 id 带数组下标，放在前面会让后面的全部错位。`tests/config/edition.test.ts` 会检查。
 4. `src-tauri/tauri.conf.json`、`package.json`、`src-tauri/Cargo.toml` 的版本号：用本版本自己的，不跟上游。
@@ -198,7 +213,7 @@ git merge v4.0.40          # 换成要合并的版本
 - **自动更新。** 要用的话需要：自己的发布地址、一对签名密钥（`pnpm tauri signer generate`），填进 `tauri.conf.json` 的 `plugins.updater`，把 `bundle.createUpdaterArtifacts` 改回 `true`，再把 `edition.rs` 的 `SELF_UPDATE_ENABLED` 和 `edition.ts` 的 `selfUpdateEnabled` 改成 `true`。
 - **下载页。** `DOWNLOAD_URL` / `downloadUrl` 暂时指向官网首页。
 - **浏览器里的控制台导入按钮。** 在应用里的控制台点「导入到 CCS」已经直接导入本应用。用户在系统浏览器里打开的控制台仍生成 `ccswitch://` 链接，只有装了上游 CC Switch 才会响应；要让它唤起本应用，把协议名换成 `luchikey://`（网关前端 `frontend/src/utils/ccswitchImport.ts`，要发网关），其余参数不用动。
-- **改版 P0 还没做完的**（见 `luchikey/REDESIGN.md`）：显示名统一改成「LuchiKey」（现在只有侧栏和登录页；上游文案里还有约 150 处「LuchiKey Switch」，要连同 `rebrand.mjs`、`brand.ts` 的规则一起改，安装包名 `productName` 先不动，免得覆盖安装变成并排安装）；托盘文案；「有新版本」提示；控制台窗口的几处问题（跨站 `target=_blank` 被吞、先开空白页的支付弹窗、窗口尺寸随屏幕缩放）；`RelaySetupDialog` 改用共用的 `useApplyRelayKey`。
+- **改版 P0 还没做完的**（见 `luchikey/REDESIGN.md`）：安装包和开始菜单的名字还是「LuchiKey Switch」（见「名字」一节，等老板定）；托盘菜单结构（现在只是把名字换成了「LuchiKey」，还没加「打开充值」等入口）；「有新版本」提示；控制台窗口的几处问题（跨站 `target=_blank` 被吞、先开空白页的支付弹窗、窗口尺寸随屏幕缩放）；`RelaySetupDialog` 改用共用的 `useApplyRelayKey`。
 - **GitHub / Google 登录（P1）。** 现在只能邮箱 + 密码；用第三方注册的用户用注册时设的密码登录（登录页有提示）。
 - **Google 登录。** Google 可能不允许在内嵌的 WebView 里登录（提示浏览器不安全）。用 GitHub / Google 注册的账号在注册时设过密码，可以用邮箱 + 密码登录；或者在系统浏览器里用控制台。上线前要用真实的 Google 账号试一次。
 - **支付页。** 控制台的支付页在新窗口打开，本应用把它交给系统浏览器；付款后回到控制台窗口刷新订单即可。浏览器里如果没登录控制台，以支付页自己的提示为准。

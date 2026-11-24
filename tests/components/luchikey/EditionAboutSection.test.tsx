@@ -32,7 +32,7 @@ describe("EditionAboutSection", () => {
   it("shows this edition's name and version", async () => {
     render(<EditionAboutSection isPortable={false} />);
 
-    expect(screen.getByText("LuchiKey Switch")).toBeInTheDocument();
+    expect(screen.getByText("LuchiKey")).toBeInTheDocument();
     expect(await screen.findByText(/v1\.0\.0/)).toBeInTheDocument();
     expect(
       screen.getByText("本版本不自动更新，新版本请从官网获取。"),

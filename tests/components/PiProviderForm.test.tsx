@@ -568,7 +568,7 @@ describe("PiProviderForm", () => {
       target: { value: "json-provider" },
     });
     fireEvent.change(screen.getByLabelText("provider.name"), {
-      target: { value: "LuchiKey Switch label" },
+      target: { value: "LuchiKey label" },
     });
 
     const configEditor = screen.getByLabelText("provider.configJson");
@@ -867,7 +867,7 @@ describe("PiProviderForm", () => {
       baseUrl: "https://api.example.com/v1",
       headers: {
         "HTTP-Referer": "https://cc-switch.example",
-        "X-Title": "LuchiKey Switch",
+        "X-Title": "LuchiKey",
       },
       models: [completeModel("model-a", "Model A")],
     };
@@ -896,7 +896,7 @@ describe("PiProviderForm", () => {
       screen
         .getAllByLabelText("Value")
         .map((element) => element.getAttribute("value")),
-    ).toEqual(["https://cc-switch.example", "LuchiKey Switch"]);
+    ).toEqual(["https://cc-switch.example", "LuchiKey"]);
 
     fireEvent.click(
       screen.getByRole("button", { name: "Save existing headers" }),
@@ -2635,7 +2635,7 @@ describe("PiProviderForm", () => {
         submitLabel="Save unnamed provider"
         onSubmit={onSubmit}
         onCancel={() => {}}
-        initialData={{ name: "LuchiKey Switch label", settingsConfig: input }}
+        initialData={{ name: "LuchiKey label", settingsConfig: input }}
       />,
     );
 
@@ -2661,12 +2661,12 @@ describe("PiProviderForm", () => {
         submitLabel="Save independent name"
         onSubmit={onSubmit}
         onCancel={() => {}}
-        initialData={{ name: "LuchiKey Switch label", settingsConfig: input }}
+        initialData={{ name: "LuchiKey label", settingsConfig: input }}
       />,
     );
 
     expect(screen.getByLabelText("provider.name")).toHaveValue(
-      "LuchiKey Switch label",
+      "LuchiKey label",
     );
     fireEvent.click(
       screen.getByRole("button", { name: "Save independent name" }),
