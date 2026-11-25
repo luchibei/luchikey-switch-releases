@@ -36,6 +36,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { PillButton } from "@/components/luchikey/kit";
+import { useInLuchiKeyShell } from "@/components/shell/AppPageHeader";
 import type {
   CardButton,
   CardMenuItem,
@@ -117,7 +119,11 @@ export function ProviderCardActions({
           </span>
         )}
         {buttons.map((button) => (
-          <PrimaryButton key={button.key} button={button} />
+          <PrimaryButton
+            key={button.key}
+            button={button}
+            providerName={providerName}
+          />
         ))}
       </div>
 
@@ -318,7 +324,33 @@ function ModeMenuItem({ item }: { item: CardMenuItem }) {
   );
 }
 
-function PrimaryButton({ button }: { button: CardButton }) {
+function PrimaryButton({
+  button,
+  providerName,
+}: {
+  button: CardButton;
+  providerName: string;
+}) {
+  const { t } = useTranslation();
+  const inShell = useInLuchiKeyShell();
+  if (inShell && button.key === "switch") {
+    // LuchiKey 外壳里（效果图 D-Tool）：直连页的「切换」是带字的浅蓝胶囊「▶ 启用」
+    return (
+      <IconAction tip="" disabledReason={button.disabledReason}>
+        <PillButton
+          variant="soft"
+          size="sm"
+          icon={Play}
+          aria-label={t("luchikey.tools.enableProvider", {
+            name: providerName,
+          })}
+          onClick={button.onClick}
+        >
+          {t("luchikey.tools.enable")}
+        </PillButton>
+      </IconAction>
+    );
+  }
   const Icon = BUTTON_ICON[button.key] ?? CircleDot;
   const icon = <Icon className="h-4 w-4" strokeWidth={1.5} />;
   return (

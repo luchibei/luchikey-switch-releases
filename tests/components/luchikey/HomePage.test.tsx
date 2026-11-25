@@ -19,12 +19,14 @@ import type {
   RelayAccountStatus,
   RelayApiKey,
   RelayDashboardStats,
+  RelayUsageTrend,
 } from "@/lib/api/relayAccount";
 
 const relayAccountApi = vi.hoisted(() => ({
   status: vi.fn(),
   keys: vi.fn(),
   dashboard: vi.fn(),
+  usageTrend: vi.fn(),
 }));
 const providersApi = vi.hoisted(() => ({
   getAll: vi.fn(),
@@ -92,6 +94,23 @@ const stats: RelayDashboardStats = {
   todayRequests: 1284,
   todayActualCost: 6.42,
   totalActualCost: 312.77,
+};
+
+/**
+ * 网关按天的花费（截至网关的「今天」11-24，周二）：11-17 是第 8 天，不画；11-22 没有用量，
+ * 网关不给这一天。今天的 $1.50 故意和「今日花费」的 $6.42 不同，好分清两处。
+ */
+const trend: RelayUsageTrend = {
+  days: [
+    { date: "2026-11-17", requests: 9, actualCost: 9.99 },
+    { date: "2026-11-18", requests: 30, actualCost: 4.8 },
+    { date: "2026-11-19", requests: 40, actualCost: 7.15 },
+    { date: "2026-11-20", requests: 25, actualCost: 5.32 },
+    { date: "2026-11-21", requests: 50, actualCost: 8.9 },
+    { date: "2026-11-23", requests: 20, actualCost: 5.1 },
+    { date: "2026-11-24", requests: 10, actualCost: 1.5 },
+  ],
+  endDate: "2026-11-24",
 };
 
 const apiKey = (overrides: Partial<RelayApiKey>): RelayApiKey => ({
@@ -193,6 +212,7 @@ beforeEach(() => {
     }),
   ]);
   relayAccountApi.dashboard.mockReset().mockResolvedValue(stats);
+  relayAccountApi.usageTrend.mockReset().mockResolvedValue(trend);
   providersApi.getAll
     .mockReset()
     .mockImplementation(async (app: string) => providersByApp[app] ?? {});
@@ -261,6 +281,45 @@ describe("HomePage", () => {
     // 余额和常用操作在左边的钱包栏，首页不重复
     expect(screen.queryByText("$128.50")).not.toBeInTheDocument();
     expect(screen.queryByText("常用操作")).not.toBeInTheDocument();
+  });
+
+  it("draws the last 7 days of spending, ending on the gateway's today", async () => {
+    renderHome();
+    const chart = await screen.findByRole("img", { name: /^近 7 天花费：/ });
+    expect(chart).toHaveAccessibleName(
+      "近 7 天花费：周三 $4.80，周四 $7.15，周五 $5.32，周六 $8.90，周日 $0.00，周一 $5.10，今天 $1.50",
+    );
+    const card = screen.getByRole("region", { name: "近 7 天花费" });
+    expect(within(card).getByText("$32.77")).toBeInTheDocument();
+    expect(within(card).getByText("$1.50")).toBeInTheDocument();
+    expect(within(card).getByText("今天")).toBeInTheDocument();
+    // 纵轴：最高的一天 $8.90 → 顶上 $10，中间 $5
+    for (const tick of ["$0", "$5", "$10"]) {
+      expect(within(card).getByText(tick)).toBeInTheDocument();
+    }
+  });
+
+  it("keeps a problem with the chart inside the chart", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.usageTrend
+      .mockReset()
+      .mockRejectedValueOnce({ kind: "forbidden", message: "no" })
+      .mockResolvedValue(trend);
+    renderHome();
+
+    const card = await screen.findByRole("region", { name: "近 7 天花费" });
+    expect(
+      await within(card).findByText(
+        "近 7 天的花费没加载出来：没有权限做这个操作",
+      ),
+    ).toBeInTheDocument();
+    // 四格照常
+    expect(await screen.findByText("$6.42")).toBeInTheDocument();
+
+    await user.click(within(card).getByRole("button", { name: "重试" }));
+    expect(
+      await within(card).findByRole("img", { name: /^近 7 天花费：/ }),
+    ).toBeInTheDocument();
   });
 
   it("switches a tool to the official account and keeps the switch busy meanwhile", async () => {
@@ -410,6 +469,7 @@ describe("HomePage", () => {
     const refresh = screen.getByRole("button", { name: "刷新" });
     await waitFor(() => expect(refresh).toBeEnabled());
     const dashboardCalls = relayAccountApi.dashboard.mock.calls.length;
+    const trendCalls = relayAccountApi.usageTrend.mock.calls.length;
     const keysCalls = relayAccountApi.keys.mock.calls.length;
 
     await user.click(refresh);
@@ -417,6 +477,7 @@ describe("HomePage", () => {
       expect(relayAccountApi.dashboard).toHaveBeenCalledTimes(
         dashboardCalls + 1,
       );
+      expect(relayAccountApi.usageTrend).toHaveBeenCalledTimes(trendCalls + 1);
       expect(relayAccountApi.keys).toHaveBeenCalledTimes(keysCalls + 1);
     });
   });
@@ -461,6 +522,7 @@ describe("HomePage", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText("用量概览")).not.toBeInTheDocument();
     expect(relayAccountApi.dashboard).not.toHaveBeenCalled();
+    expect(relayAccountApi.usageTrend).not.toHaveBeenCalled();
 
     expect(screen.getByTestId("login-open")).toHaveTextContent("false");
     await user.click(screen.getByRole("button", { name: "登录" }));
@@ -481,6 +543,7 @@ describe("HomePage", () => {
       .mockResolvedValueOnce(signedInStatus)
       .mockResolvedValue(signedOutStatus);
     relayAccountApi.dashboard.mockReset().mockRejectedValue(expired);
+    relayAccountApi.usageTrend.mockReset().mockRejectedValue(expired);
     relayAccountApi.keys.mockReset().mockRejectedValue(expired);
     renderHome();
 

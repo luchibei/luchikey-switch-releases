@@ -9,6 +9,7 @@ use super::client::ApiRequest;
 use super::error::RelayError;
 use super::types::{
     CreateKeyInput, DashboardStats, KeyUsage, Paginated, RedeemResult, RelayApiKey, RelayGroup,
+    UsageTrend,
 };
 use super::RelayAccount;
 
@@ -23,6 +24,10 @@ const MAX_KEY_NAME_CHARS: usize = 100;
 const MAX_EXPIRES_IN_DAYS: u32 = 3650;
 const MAX_QUOTA_USD: f64 = 1_000_000.0;
 const MAX_REDEEM_CODE_LEN: usize = 128;
+/// 按天的花费。只带 `granularity=day`：不带日期时网关给截至它的「今天」的近 8 天；也不带
+/// `timezone`，日子按网关自己的时区切，和首页统计的「今日花费」对得上。
+const TREND_PATH: &str = "/usage/dashboard/trend";
+const TREND_GRANULARITY: &str = "day";
 
 #[derive(Debug, Deserialize)]
 struct UsageStats {
@@ -105,6 +110,12 @@ impl RelayAccount {
     /// 首页统计：可用余额、签到赠送、今日花费与请求……
     pub async fn dashboard(&self) -> Result<DashboardStats, RelayError> {
         self.authed(ApiRequest::get("/usage/dashboard/stats")).await
+    }
+
+    /// 近几天按天的花费（首页「近 7 天花费」图）
+    pub async fn usage_trend(&self) -> Result<UsageTrend, RelayError> {
+        self.authed(ApiRequest::get(TREND_PATH).with_query("granularity", TREND_GRANULARITY))
+            .await
     }
 
     /// 当前账号能用的分组（新建 Key 时选；也决定一把 Key 能接哪些工具）

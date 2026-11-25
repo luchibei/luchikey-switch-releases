@@ -114,6 +114,21 @@ export interface RelayDashboardStats {
   totalActualCost: number;
 }
 
+/** 一天的花费（首页「近 7 天花费」图） */
+export interface RelayUsageTrendDay {
+  /** `YYYY-MM-DD`，按网关的时区（和「今日花费」的「今日」一致） */
+  date: string;
+  requests: number;
+  actualCost: number;
+}
+
+/** 近几天按天的花费；没有用量的日子网关不给 */
+export interface RelayUsageTrend {
+  days: RelayUsageTrendDay[];
+  /** 网关的「今天」（`YYYY-MM-DD`） */
+  endDate: string;
+}
+
 export interface RelayGroup {
   id: number;
   name: string;
@@ -195,6 +210,9 @@ export const relayAccountApi = {
   logout: (): Promise<RelayLogoutOutcome> => invoke("relay_auth_logout"),
 
   dashboard: (): Promise<RelayDashboardStats> => invoke("relay_dashboard"),
+
+  /** 截至网关的「今天」近 8 天按天的花费（首页只画最后 7 天） */
+  usageTrend: (): Promise<RelayUsageTrend> => invoke("relay_usage_trend"),
 
   keys: (): Promise<RelayApiKey[]> => invoke("relay_keys_list"),
 

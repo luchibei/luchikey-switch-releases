@@ -23,6 +23,15 @@ export const WindowControlsContext = createContext<ReactNode>(null);
 export type ChromePlacement = "header" | "strip";
 export const ChromePlacementContext = createContext<ChromePlacement>("header");
 
+/**
+ * LuchiKey 外壳开着（窗口按钮在外壳的标题条上）。上游页面只在外壳里加的东西（接入工具页的
+ * 供应商小标题、「添加自定义供应商」虚线行……）看这个，不看 LUCHIKEY_SHELL_ENABLED：
+ * 测试里外壳关着，给一个 strip 的 ChromePlacementContext 就能测到。
+ */
+export function useInLuchiKeyShell(): boolean {
+  return useContext(ChromePlacementContext) === "strip";
+}
+
 /** LuchiKey 外壳的标题条：高度，和窗口按钮离窗口右缘的距离（遮罩上复刻的那组照这两个数摆） */
 export const TITLE_STRIP = { height: 44, controlsInset: 6 } as const;
 
@@ -66,6 +75,8 @@ interface AppPageHeaderProps {
   actions?: ReactNode;
   /** 标题可能很长（如会话阅读页的会话名）：标题占满剩余宽度，放不下就截断 */
   truncateTitle?: boolean;
+  /** LuchiKey 外壳里标题下面的一行小字（接入工具页的「接入工具」）；外壳关着时不显示 */
+  shellSubtitle?: ReactNode;
   className?: string;
 }
 
@@ -81,16 +92,42 @@ export function AppPageHeader({
   titleExtra,
   actions,
   truncateTitle = false,
+  shellSubtitle,
   className,
 }: AppPageHeaderProps) {
   const windowControls = useContext(WindowControlsContext);
+  const inShell = useInLuchiKeyShell();
   // LuchiKey 外壳里窗口按钮在标题条上，页头只放标题和操作
-  const controlsInHeader =
-    useContext(ChromePlacementContext) === "header" ? windowControls : null;
+  const controlsInHeader = inShell ? null : windowControls;
+  const stackedSubtitle = inShell ? shellSubtitle : undefined;
   // 自绘窗口按钮启用时没有系统标题栏，页头必须同时提供拖动入口。
   const dragRegionAttr = windowControls
     ? { "data-tauri-drag-region": true }
     : DRAG_REGION_ATTR;
+  const titleLine = (
+    <>
+      <h1
+        {...dragRegionAttr}
+        className={cn(
+          "m-0 whitespace-nowrap",
+          variant === "app" ? "text-title" : "text-page",
+          truncateTitle && "min-w-0 truncate",
+        )}
+      >
+        {title}
+      </h1>
+      {(subtitle || titleExtra) && (
+        <div className="flex min-w-0 items-center gap-1" style={NO_DRAG}>
+          {subtitle && (
+            <span className="whitespace-nowrap text-body text-fg-3">
+              {subtitle}
+            </span>
+          )}
+          {titleExtra}
+        </div>
+      )}
+    </>
+  );
   return (
     <header
       data-page-header=""
@@ -122,25 +159,24 @@ export function AppPageHeader({
             {icon}
           </span>
         )}
-        <h1
-          {...dragRegionAttr}
-          className={cn(
-            "m-0 whitespace-nowrap",
-            variant === "app" ? "text-title" : "text-page",
-            truncateTitle && "min-w-0 truncate",
-          )}
-        >
-          {title}
-        </h1>
-        {(subtitle || titleExtra) && (
-          <div className="flex min-w-0 items-center gap-1" style={NO_DRAG}>
-            {subtitle && (
-              <span className="whitespace-nowrap text-body text-fg-3">
-                {subtitle}
-              </span>
-            )}
-            {titleExtra}
+        {stackedSubtitle ? (
+          // 外壳里：标题一行（连同后面的状态胶囊），下面一行小字
+          <div {...dragRegionAttr} className="flex min-w-0 flex-1 flex-col">
+            <div
+              {...dragRegionAttr}
+              className="flex min-w-0 items-center gap-2.5"
+            >
+              {titleLine}
+            </div>
+            <p
+              {...dragRegionAttr}
+              className="m-0 truncate text-[13px] leading-[18px] text-[var(--lk-ink-3)]"
+            >
+              {stackedSubtitle}
+            </p>
           </div>
+        ) : (
+          titleLine
         )}
       </div>
       {!truncateTitle && <div {...dragRegionAttr} className="flex-1" />}

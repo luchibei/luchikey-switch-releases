@@ -5,7 +5,7 @@
  * 由 theme.css 第一行引入，排在 theme.css 自己的规则前面。规则一律限定在外壳里，
  * 写成 `:root[data-lk-shell="on"] …`：测试（外壳关着）和托盘面板（不加载 theme.css）都不受影响。
  * 颜色只用 theme.css 的变量（--lk-* 或映射过的上游变量），深浅两种主题都要成立；
- * 不改上游的 TSX、index.css 和 tailwind 配置。
+ * 不改上游的 index.css 和 tailwind 配置；上游的 TSX 只有下面「例外」里说的几处。
  *
  * 怎么认上游的元素：优先用角色和 data 属性（data-page-header、role="group" + aria-pressed、
  * role="dialog"）；上游的类名只挑组件独有、意思明确的一两个：Button 的 focus-visible:ring-1
@@ -13,6 +13,9 @@
  * 供应商卡片的 min-h-card、中转站横幅的 lk-banner。
  * 只改颜色、圆角、阴影和字重；尺寸只动页头和模式页签的高度，不改横向排版、不藏内容，
  * 白纸窄到 680px 也不会撑出横向滚动。
+ * 例外：效果图 D-Tool 里 CSS 做不出来的几处（页头标题下的「接入工具」、列表上方的「供应商 N」、
+ * 46 的供应商图标、带字的「启用」、列表最后的「添加自定义供应商」虚线行）在上游组件里加了
+ * 只在外壳里生效的分支，判断用 AppPageHeader 的 useInLuchiKeyShell()（测试里外壳关着，不受影响）。
  *
  * 权重：都带 `:root[data-lk-shell="on"]`，总高过 Tailwind 的工具类（包括 hover: / focus: 这种
  * 带一个伪类的）；这个文件排在 theme.css 之前，要压过 theme.css 的同类规则（如 rounded-control）
@@ -386,16 +389,20 @@
   color: var(--lk-link);
 }
 
-/* 透明底的供应商图标（带描边的那种）放进白色圆形底。自带底色的方块图标（如 LuchiKey）不带描边，
-   保持方圆角；深色下垫了白底的近黑图标（dark:bg-white）也不动，不然看不见 */
+/* 透明底的供应商图标（带描边的那种）放进 46 的白色圆形底（尺寸由 ProviderCard 在外壳里给），
+   和页头的图标一样一圈细线 + 一点投影。自带底色的方块图标（如 LuchiKey）不带描边，保持方圆角；
+   深色下垫了白底的近黑图标（dark:bg-white）也不动，不然看不见 */
 :root[data-lk-shell="on"]
   .lk-sheet
   .rounded-panel:has(> .min-h-card)
   > .min-h-card
   > span[aria-hidden="true"].border:not(.dark\:bg-white) {
-  border-color: var(--lk-line);
+  border-color: transparent;
   border-radius: var(--lk-radius-pill);
   background-color: var(--lk-page);
+  box-shadow:
+    inset 0 0 0 1.5px var(--lk-line),
+    var(--lk-mark-shadow);
 }
 
 /* 卡片右边的图标按钮（启用、在终端打开、编辑、⋯、排序，都是 quiet 的 icon-compact）：

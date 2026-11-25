@@ -48,6 +48,9 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { HelpTip } from "@/components/ui/help-tip";
 import { Notice } from "@/components/ui/notice";
+import { useInLuchiKeyShell } from "@/components/shell/AppPageHeader";
+import { DashedAddRow } from "@/components/luchikey/kit";
+import { isRelayApp } from "@/config/edition";
 import { cn } from "@/lib/utils";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { extractProviderBaseUrl } from "@/utils/codexConfigUtils";
@@ -137,6 +140,8 @@ export function ProviderList({
     providers,
     appId,
   );
+  // LuchiKey 外壳里的接入工具页（有模式页签的应用）：列表上方「供应商 N」，最后一行虚线「添加」
+  const shellToolList = useInLuchiKeyShell() && Boolean(switchMode);
 
   const {
     data: opencodeLiveIds,
@@ -686,6 +691,10 @@ export function ProviderList({
     (filteredProviders.length > 0 || showDshAccountCard);
   const showListHeader =
     !hostedSearch && (Boolean(leadSection?.title) || isSearchOpen);
+  // 只有一组、这组没有标题时（直连页、没开故障转移的路由页）才加「供应商 N」：
+  // 故障转移和聚合页的几组各有带数目的标题
+  const shellHeading =
+    shellToolList && sections.length === 1 && !leadSection?.title;
 
   // 卡片列表铺满主区域，和页头同宽
   return (
@@ -723,6 +732,14 @@ export function ProviderList({
         >
           {sections.map((section, index) => (
             <section key={section.key} className="space-y-2">
+              {shellHeading && (
+                <h2 className="m-0 flex items-center gap-2 text-[14px] font-extrabold leading-5 text-[var(--lk-ink-1)]">
+                  {t("luchikey.tools.providersHeading")}
+                  <span className="lk-num inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-full bg-[var(--lk-status-off-bg)] px-[7px] text-[12px] font-bold text-[var(--lk-status-off-fg)]">
+                    {section.items.length}
+                  </span>
+                </h2>
+              )}
               {section.title && !(index === 0 && liftLeadTitle) && (
                 <div className="pt-1">{renderSectionTitle(section)}</div>
               )}
@@ -746,6 +763,20 @@ export function ProviderList({
                     )}
                   </div>
                 </SortableContext>
+              )}
+              {shellToolList && onCreate && index === sections.length - 1 && (
+                // 和页头的「添加供应商」是同一个入口（表单跟着当前的模式页签）
+                <DashedAddRow
+                  tone="slate"
+                  label={t("luchikey.tools.addCustom")}
+                  // 中转站支持的三个工具上面有 LuchiKey 的横幅，提一句不用在这里加
+                  hint={t(
+                    isRelayApp(appId)
+                      ? "luchikey.tools.addCustomHintRelay"
+                      : "luchikey.tools.addCustomHint",
+                  )}
+                  onClick={onCreate}
+                />
               )}
             </section>
           ))}

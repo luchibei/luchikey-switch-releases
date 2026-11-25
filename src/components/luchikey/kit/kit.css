@@ -471,6 +471,17 @@
     background: Highlight;
   }
 
+  /* 首页「近 7 天花费」：柱子和横线也是底色画的，留住它们（今天用高亮色） */
+  .lk-chart-bar,
+  .lk-chart-line {
+    forced-color-adjust: none;
+    background: GrayText;
+  }
+
+  .lk-chart-bar[data-today] {
+    background: Highlight;
+  }
+
   /* 胶囊按钮、圆形按钮：没有边框，底色一没就只剩字 */
   .lk-pill-button {
     border: 1px solid ButtonText;

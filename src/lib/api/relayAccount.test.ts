@@ -30,6 +30,7 @@ describe("relayAccountApi", () => {
     await relayAccountApi.loginAgreement();
     await relayAccountApi.captcha();
     await relayAccountApi.dashboard();
+    await relayAccountApi.usageTrend();
     await relayAccountApi.keys();
     await relayAccountApi.groups();
     await relayAccountApi.logout();
@@ -38,6 +39,7 @@ describe("relayAccountApi", () => {
       "relay_login_agreement",
       "relay_auth_captcha",
       "relay_dashboard",
+      "relay_usage_trend",
       "relay_keys_list",
       "relay_groups_list",
       "relay_auth_logout",

@@ -50,6 +50,7 @@ struct Mock {
     created: Vec<Value>,
     deleted: Vec<i64>,
     key_count: usize,
+    trend_queries: Vec<HashMap<String, String>>,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -273,6 +274,29 @@ async fn stats(State(mock): State<Shared>, headers: HeaderMap) -> Response {
     }))
 }
 
+/// 按天的花费：和网关一样，没有用量的日子不给；有一行缺字段、多一个以后才有的字段
+async fn trend(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    mock.trend_queries.push(query);
+    ok(json!({
+        "trend": [
+            {"date": "2026-11-18", "requests": 5, "input_tokens": 10, "cost": 0.5, "actual_cost": 0.4},
+            {"date": "2026-11-21", "requests": 2, "actual_cost": 1.25, "field_added_by_a_later_gateway": 1},
+            {"date": "2026-11-24"},
+        ],
+        "start_date": "2026-11-17",
+        "end_date": "2026-11-24",
+        "granularity": "day",
+    }))
+}
+
 async fn keys_list(
     State(mock): State<Shared>,
     headers: HeaderMap,
@@ -419,6 +443,7 @@ async fn start_gateway() -> Gateway {
         .route("/api/v1/auth/refresh", post(refresh))
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/usage/dashboard/stats", get(stats))
+        .route("/api/v1/usage/dashboard/trend", get(trend))
         .route("/api/v1/usage/dashboard/api-keys-usage", post(keys_usage))
         .route("/api/v1/keys", get(keys_list).post(keys_create))
         .route("/api/v1/keys/:id", delete(keys_delete))
@@ -910,6 +935,51 @@ async fn a_401_retry_is_not_resent_for_another_account() {
     assert_eq!(error.kind, RelayErrorKind::SessionExpired);
     assert_eq!(h.gateway.with(|m| m.refresh_calls), 0);
     assert!(h.account.status().await.signed_in, "the new sign-in stays");
+}
+
+#[tokio::test]
+async fn the_daily_spend_comes_per_gateway_day() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+
+    let trend = h.account.usage_trend().await.unwrap();
+    assert_eq!(trend.end_date, "2026-11-24");
+    let days: Vec<(&str, i64, f64)> = trend
+        .days
+        .iter()
+        .map(|day| (day.date.as_str(), day.requests, day.actual_cost))
+        .collect();
+    assert_eq!(
+        days,
+        vec![
+            ("2026-11-18", 5, 0.4),
+            ("2026-11-21", 2, 1.25),
+            ("2026-11-24", 0, 0.0),
+        ],
+        "days without usage stay absent; missing fields are zero"
+    );
+
+    // 只要「日」粒度；不带日期（网关给截至它的今天的近 8 天），也不带本机时区
+    let queries = h.gateway.with(|m| m.trend_queries.clone());
+    assert_eq!(queries.len(), 1);
+    assert_eq!(
+        queries[0],
+        HashMap::from([("granularity".to_string(), "day".to_string())])
+    );
+
+    // 前端拿到的是 camelCase，网关的 `trend` 改叫 `days`
+    let sent = serde_json::to_value(&trend).unwrap();
+    assert_eq!(sent["endDate"], json!("2026-11-24"));
+    assert_eq!(sent["days"][1]["actualCost"], json!(1.25));
+    assert!(sent.get("trend").is_none());
+}
+
+#[tokio::test]
+async fn the_daily_spend_needs_a_session() {
+    let h = Harness::new().await;
+    let error = h.account.usage_trend().await.unwrap_err();
+    assert_eq!(error.kind, RelayErrorKind::NotSignedIn);
+    assert!(h.gateway.with(|m| m.trend_queries.is_empty()));
 }
 
 #[tokio::test]

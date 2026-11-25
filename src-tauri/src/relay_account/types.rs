@@ -92,6 +92,31 @@ pub struct DashboardStats {
     pub total_actual_cost: f64,
 }
 
+/// 一天的花费：`/usage/dashboard/trend` 的一行（首页「近 7 天花费」图只用这几项）。
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct UsageTrendDay {
+    /// `YYYY-MM-DD`，按网关的时区（和首页统计的「今日」是同一个时区）
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub requests: i64,
+    #[serde(default)]
+    pub actual_cost: f64,
+}
+
+/// 按天的花费（`/usage/dashboard/trend?granularity=day`）。网关不给没有用量的日子；
+/// 补齐成连续的几天由前端从 `end_date` 往前数。
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct UsageTrend {
+    #[serde(default, rename(deserialize = "trend"))]
+    pub days: Vec<UsageTrendDay>,
+    /// 网关的「今天」（`YYYY-MM-DD`）
+    #[serde(default)]
+    pub end_date: String,
+}
+
 /// 分组：决定一把 Key 能接哪些工具（`platform`、`claude_code_only`、`allow_messages_dispatch`）。
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all(serialize = "camelCase"))]

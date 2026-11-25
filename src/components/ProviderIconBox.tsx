@@ -6,11 +6,14 @@ import { isCustomIcon } from "@/utils/customIcon";
 // 透明 logo 在 32px 框里的尺寸：和铺满整框的 tile 图标放在一起时视觉分量相当，
 // 再大实心 logo 就顶到边框了
 const GLYPH_SIZE = 22;
+const BOX_SIZE = 32;
 
 interface ProviderIconBoxProps {
   icon?: string;
   name: string;
   color?: string;
+  /** 框的边长，默认 32；透明 logo 照旧 22，自带底色的图标铺满（LuchiKey 外壳的供应商卡片用 46） */
+  size?: number;
   /** 框的底色、透明度等 */
   className?: string;
   iconClassName?: string;
@@ -25,6 +28,7 @@ export function ProviderIconBox({
   icon,
   name,
   color,
+  size = BOX_SIZE,
   className,
   iconClassName,
   fallbackClassName,
@@ -36,6 +40,7 @@ export function ProviderIconBox({
   return (
     <span
       aria-hidden="true"
+      style={size === BOX_SIZE ? undefined : { width: size, height: size }}
       className={cn(
         "relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-[8px]",
         tile
@@ -50,7 +55,7 @@ export function ProviderIconBox({
         icon={icon}
         name={name}
         color={color}
-        size={tile ? 32 : GLYPH_SIZE}
+        size={tile ? size : GLYPH_SIZE}
         className={cn(iconClassName, tile && "object-cover")}
         fallbackClassName={fallbackClassName}
       />

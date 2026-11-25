@@ -16,6 +16,7 @@ import type { AppId } from "@/lib/api";
 import { authApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { ProviderIconBox } from "@/components/ProviderIconBox";
+import { useInLuchiKeyShell } from "@/components/shell/AppPageHeader";
 import { HoverTip } from "@/components/ui/hover-tip";
 import UsageFooter from "@/components/UsageFooter";
 import SubscriptionQuotaFooter from "@/components/SubscriptionQuotaFooter";
@@ -69,6 +70,8 @@ import type { CardChip, CardPresentation, CardTone } from "./presentation";
 import { appHas } from "@/config/appSpecs";
 
 const copilotPlan = (data: unknown) => (data as CopilotQuota).plan;
+/** LuchiKey 外壳里供应商图标的圆有多大（效果图 D-Tool） */
+const SHELL_ICON_SIZE = 46;
 
 interface DragHandleProps {
   attributes: DraggableAttributes;
@@ -235,6 +238,7 @@ export function ProviderCard({
   dragHandleProps,
 }: ProviderCardProps) {
   const { t } = useTranslation();
+  const inShell = useInLuchiKeyShell();
   const codexOfficialIdentity = resolveCodexOfficialIdentity(appId, provider);
   const isBoundCodexOfficial = codexOfficialIdentity === "managed_account";
   const isCodexOauth =
@@ -492,10 +496,13 @@ export function ProviderCard({
           icon={resolveProviderIcon(appId, provider.icon, provider.iconColor)}
           name={provider.name}
           color={provider.iconColor}
+          // LuchiKey 外壳里放大成 46 的圆（效果图 D-Tool；白底圆在 reskin.css），方块图标圆角跟着放大
+          size={inShell ? SHELL_ICON_SIZE : undefined}
           className={cn(
             // 不再垫白底：单色 / 近黑笔画的图标跟随文字色（ProviderIcon 里换成 currentColor），
             // 自带底色的 tile 图标铺满整框
             "bg-transparent text-fg-1",
+            inShell && "rounded-[12px]",
             presentation.dim && "opacity-60",
           )}
           fallbackClassName="bg-transparent text-fg-2"

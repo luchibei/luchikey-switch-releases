@@ -26,15 +26,17 @@ import { cn } from "@/lib/utils";
 import { bonusText } from "../account/bonusText";
 import { useRelayDashboard, useRelayKeys } from "../account/queries";
 import { HomeSection } from "./HomeSection";
+import { SpendChart } from "./SpendChart";
 
 const USAGE_HEADING_ID = "lk-home-usage";
 /**
- * 指标格两格一组：放得下两组（白纸约 720px 以上，如默认的 1100 宽窗口）时四格一排，放不下就
- * 2×2，不会排成 3+1。一组至少这么宽，一格才放得下「$1,234.56」这样的金额。
+ * 左边 2×2 的指标格、右边「近 7 天花费」图。一栏至少这么宽，一格才放得下「$1,234.56」这样的
+ * 金额：默认的 1100 宽窗口（白纸里约 716px）并排；最小的 1000×640 窗口（约 620px）放不下，
+ * 图换到指标格下面。
  */
-const STAT_GROUP_MIN_WIDTH = 320;
-const STAT_GRID_STYLE: CSSProperties = {
-  gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${STAT_GROUP_MIN_WIDTH}px), 1fr))`,
+const USAGE_COLUMN_MIN_WIDTH = 330;
+const USAGE_GRID_STYLE: CSSProperties = {
+  gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${USAGE_COLUMN_MIN_WIDTH}px), 1fr))`,
 };
 const QUOTA_EXHAUSTED = "quota_exhausted";
 const SKELETON_GROUPS = ["today", "totals"] as const;
@@ -122,8 +124,8 @@ interface UsageOverviewProps {
 }
 
 /**
- * 首页「用量概览」（登录后才有）：今日花费、今日请求、累计花费、可用 Key 四格，下面是签到赠送
- * 和「数据不是最新」的说明。中转站账号没有按天的用量接口，所以不画近 7 天的图。
+ * 首页「用量概览」（登录后才有）：今日花费、今日请求、累计花费、可用 Key 四格，旁边是近 7 天
+ * 花费的柱状图（数据单独取，取不到时只有图那一块报错），下面是签到赠送和「数据不是最新」的说明。
  */
 export function UsageOverview({ onOpenDetails }: UsageOverviewProps) {
   const { t, i18n } = useTranslation();
@@ -148,42 +150,76 @@ export function UsageOverview({ onOpenDetails }: UsageOverviewProps) {
         </PillButton>
       }
     >
-      {data ? (
-        <UsageStats
+      <div className="grid gap-3.5" style={USAGE_GRID_STYLE}>
+        {data ? (
+          <StatPanel
+            data={data}
+            locale={i18n.language}
+            exhaustedKeys={countExhausted(keys.data)}
+          />
+        ) : isError ? (
+          <UsageError
+            message={t("luchikey.home.usageLoadFailed", {
+              error: relayErrorMessage(t, error),
+            })}
+            retrying={dashboard.isFetching}
+            onRetry={() => void dashboard.refetch()}
+          />
+        ) : (
+          <StatSkeleton />
+        )}
+        <SpendChart />
+      </div>
+      {data && (
+        <UsageNotes
           data={data}
           locale={i18n.language}
-          exhaustedKeys={countExhausted(keys.data)}
           staleSince={isError ? dashboard.dataUpdatedAt : null}
         />
-      ) : isError ? (
-        <UsageError
-          message={t("luchikey.home.usageLoadFailed", {
-            error: relayErrorMessage(t, error),
-          })}
-          retrying={dashboard.isFetching}
-          onRetry={() => void dashboard.refetch()}
-        />
-      ) : (
-        <UsageSkeleton />
       )}
     </HomeSection>
   );
 }
 
-interface UsageStatsProps {
+interface StatPanelProps {
   data: RelayDashboardStats;
   locale: string;
   exhaustedKeys: number;
+}
+
+/** 四格：今日一行、累计一行（2×2） */
+function StatPanel({ data, locale, exhaustedKeys }: StatPanelProps) {
+  const { t } = useTranslation();
+  return (
+    <div className="lk-panel grid min-w-0 content-start gap-1.5 p-1.5">
+      {statGroups(t, data, locale, exhaustedKeys).map((group) => (
+        <div key={group.id} className="grid min-w-0 grid-cols-2 gap-1.5">
+          {group.tiles.map((tile) => (
+            <StatTile
+              key={tile.id}
+              label={tile.label}
+              value={tile.value}
+              icon={tile.icon}
+              tone={tile.tone}
+              hint={tile.hint}
+              hintTone={tile.hintTone}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+interface UsageNotesProps {
+  data: RelayDashboardStats;
+  locale: string;
   /** 刷新失败、显示的是上次的数据时：上次成功的时间 */
   staleSince: number | null;
 }
 
-function UsageStats({
-  data,
-  locale,
-  exhaustedKeys,
-  staleSince,
-}: UsageStatsProps) {
+/** 四格和图下面的小字：数据不是最新、余额里有签到赠送 */
+function UsageNotes({ data, locale, staleSince }: UsageNotesProps) {
   const { t } = useTranslation();
   const bonus = bonusText(t, data, locale, "hint");
   const stale =
@@ -192,46 +228,23 @@ function UsageStats({
       : t("luchikey.home.staleData", {
           time: new Date(staleSince).toLocaleTimeString(locale),
         });
+  if (!stale && !bonus) return null;
   return (
-    <>
-      <div className="lk-panel grid gap-1.5 p-1.5" style={STAT_GRID_STYLE}>
-        {statGroups(t, data, locale, exhaustedKeys).map((group) => (
-          <div key={group.id} className="grid min-w-0 grid-cols-2 gap-1.5">
-            {group.tiles.map((tile) => (
-              <StatTile
-                key={tile.id}
-                label={tile.label}
-                value={tile.value}
-                icon={tile.icon}
-                tone={tile.tone}
-                hint={tile.hint}
-                hintTone={tile.hintTone}
-              />
-            ))}
-          </div>
-        ))}
-      </div>
-      {(stale || bonus) && (
-        <div className="mt-2.5 flex flex-col gap-1 px-1">
-          {stale && (
-            <UsageNote
-              icon={CloudOff}
-              iconClassName="text-[var(--lk-status-warn-fg)]"
-            >
-              {stale}
-            </UsageNote>
-          )}
-          {bonus && (
-            <UsageNote
-              icon={Gift}
-              iconClassName="text-[var(--lk-badge-amber-fg)]"
-            >
-              {bonus}
-            </UsageNote>
-          )}
-        </div>
+    <div className="mt-2.5 flex flex-col gap-1 px-1">
+      {stale && (
+        <UsageNote
+          icon={CloudOff}
+          iconClassName="text-[var(--lk-status-warn-fg)]"
+        >
+          {stale}
+        </UsageNote>
       )}
-    </>
+      {bonus && (
+        <UsageNote icon={Gift} iconClassName="text-[var(--lk-badge-amber-fg)]">
+          {bonus}
+        </UsageNote>
+      )}
+    </div>
   );
 }
 
@@ -287,12 +300,11 @@ function UsageError({
 }
 
 /** 第一次加载：四格灰块（和指标格一样高），减少动态效果时不闪 */
-function UsageSkeleton() {
+function StatSkeleton() {
   return (
     <div
       aria-hidden="true"
-      className="lk-panel grid gap-1.5 p-1.5"
-      style={STAT_GRID_STYLE}
+      className="lk-panel grid min-w-0 content-start gap-1.5 p-1.5"
     >
       {SKELETON_GROUPS.map((group) => (
         <div key={group} className="grid min-w-0 grid-cols-2 gap-1.5">

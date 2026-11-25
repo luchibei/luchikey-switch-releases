@@ -1561,6 +1561,12 @@ function App() {
           ? undefined
           : appPageName
       }
+      // LuchiKey 外壳里，有模式页签的接入工具页在标题下写一行「接入工具」（效果图 D-Tool）
+      shellSubtitle={
+        currentView === "providers" && modeAppId
+          ? t("luchikey.tools.pageSubtitle")
+          : undefined
+      }
       actions={
         <>
           {currentView === "providers" &&

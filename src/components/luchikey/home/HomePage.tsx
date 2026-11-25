@@ -8,7 +8,11 @@ import type { VisibleApps } from "@/types";
 import { RelaySetupDialog } from "../RelaySetupDialog";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { useRelayDashboard, useRelayKeys } from "../account/queries";
+import {
+  useRelayDashboard,
+  useRelayKeys,
+  useRelayUsageTrend,
+} from "../account/queries";
 import { useHomeGreeting } from "./greeting";
 import { ExpiredNotice, SignedOutCard } from "./HomeNotices";
 import { HomeSection } from "./HomeSection";
@@ -32,7 +36,8 @@ interface HomePageProps {
 }
 
 /**
- * 客户端首页（风格 D，放在右边的白纸里）：页头问候 + 刷新、三个工具的状态与切换、今日用量。
+ * 客户端首页（风格 D，放在右边的白纸里）：页头问候 + 刷新、三个工具的状态与切换、用量概览
+ * （今日与累计四格、近 7 天花费图）。
  * 余额和常用操作（充值、兑换码、签到、新建 Key）在左边的钱包栏，这里不重复。
  */
 export function HomePage({
@@ -46,11 +51,13 @@ export function HomePage({
   const openConsole = useOpenRelayConsole();
   const keysQuery = useRelayKeys();
   const dashboardQuery = useRelayDashboard();
+  const trendQuery = useRelayUsageTrend();
   const greeting = useHomeGreeting(signedIn ? status?.user : null);
   const [setupApp, setSetupApp] = useState<RelayAppId | null>(null);
 
   const refresh = () => {
     void dashboardQuery.refetch();
+    void trendQuery.refetch();
     void keysQuery.refetch();
   };
 
@@ -65,7 +72,7 @@ export function HomePage({
             <PillButton
               variant="muted"
               icon={RefreshCw}
-              loading={dashboardQuery.isFetching}
+              loading={dashboardQuery.isFetching || trendQuery.isFetching}
               onClick={refresh}
             >
               {t("luchikey.home.refresh")}

@@ -11,6 +11,7 @@ export const relayQueryKeys = {
   status: ["luchikey-relay", "status"] as const,
   agreement: ["luchikey-relay", "agreement"] as const,
   dashboard: ["luchikey-relay", "dashboard"] as const,
+  usageTrend: ["luchikey-relay", "usage-trend"] as const,
   keys: ["luchikey-relay", "keys"] as const,
   groups: ["luchikey-relay", "groups"] as const,
   usage: (ids: readonly number[]) =>
@@ -50,6 +51,20 @@ export function useRelayDashboard() {
   return useQuery({
     queryKey: relayQueryKeys.dashboard,
     queryFn: () => relayAccountApi.dashboard(),
+    enabled: signedIn,
+    staleTime: DASHBOARD_STALE_MS,
+    refetchOnWindowFocus: true,
+    retry: retryTransient,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** 近 7 天花费图的数据：和余额一样多久算新鲜，「今天」那根柱子才跟得上「今日花费」 */
+export function useRelayUsageTrend() {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.usageTrend,
+    queryFn: () => relayAccountApi.usageTrend(),
     enabled: signedIn,
     staleTime: DASHBOARD_STALE_MS,
     refetchOnWindowFocus: true,

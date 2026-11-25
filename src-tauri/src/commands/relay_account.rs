@@ -9,7 +9,7 @@ use tauri::State;
 
 use crate::relay_account::types::{
     CaptchaChallenge, CreateKeyInput, DashboardStats, KeyUsage, LoginAgreement, RedeemResult,
-    RelayApiKey, RelayGroup,
+    RelayApiKey, RelayGroup, UsageTrend,
 };
 use crate::relay_account::{
     AccountStatus, LoginInput, LoginOutcome, LogoutOutcome, RelayAccount, RelayError,
@@ -70,6 +70,14 @@ pub async fn relay_dashboard(
     state: State<'_, RelayAccountState>,
 ) -> Result<DashboardStats, RelayError> {
     state.0.dashboard().await
+}
+
+/// 近几天按天的花费（首页「近 7 天花费」图）
+#[tauri::command]
+pub async fn relay_usage_trend(
+    state: State<'_, RelayAccountState>,
+) -> Result<UsageTrend, RelayError> {
+    state.0.usage_trend().await
 }
 
 #[tauri::command]
