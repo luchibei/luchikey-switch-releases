@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   ArrowUpRight,
   ChartColumn,
+  ChevronRight,
   Crown,
   LifeBuoy,
   ReceiptText,
@@ -17,7 +18,7 @@ import type { RelayConsolePage } from "@/config/edition";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { usePaymentCenter } from "./payment/PaymentCenter";
 
-/** 「订单与其他」：都在应用的控制台窗口里打开（右上角的斜箭头表示开到别的窗口） */
+/** 「订单与其他」：订单、使用记录在应用里；其余在控制台窗口里打开（斜箭头表示开到别的窗口） */
 const MORE_LINKS: ReadonlyArray<{
   page: RelayConsolePage;
   labelKey: string;
@@ -65,11 +66,27 @@ const LINK_GRID_STYLE: CSSProperties = {
   gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${LINK_TILE_MIN_WIDTH}px), 1fr))`,
 };
 
+/** 在应用里打开的（不画斜箭头） */
+const NATIVE_PAGES: ReadonlySet<RelayConsolePage> = new Set([
+  "orders",
+  "usage",
+]);
+
 /** 订单、使用记录、邀请返利、会员代充、网站工单：一格一个，纸宽了自动多排几列 */
-export function WalletMoreLinks() {
+export function WalletMoreLinks({
+  onOpenUsage,
+}: {
+  /** 打开应用里的用量页；没给时退回网页控制台 */
+  onOpenUsage?: () => void;
+}) {
   const { t } = useTranslation();
   const openConsole = useOpenRelayConsole();
   const { openOrders } = usePaymentCenter();
+  const open = (page: RelayConsolePage) => {
+    if (page === "orders") return openOrders();
+    if (page === "usage" && onOpenUsage) return onOpenUsage();
+    void openConsole(page);
+  };
 
   return (
     <section aria-labelledby="lk-wallet-more">
@@ -87,10 +104,7 @@ export function WalletMoreLinks() {
           <li key={page} className="min-w-0">
             <button
               type="button"
-              onClick={() =>
-                // 订单已经在应用里了；其余几项暂时还在网页控制台
-                page === "orders" ? openOrders() : void openConsole(page)
-              }
+              onClick={() => open(page)}
               title={
                 page === "membershipRecharge"
                   ? t("luchikey.wallet.membershipHint")
@@ -102,10 +116,17 @@ export function WalletMoreLinks() {
               <span className="min-w-0 flex-1 text-[14px] font-bold leading-[18px] text-[var(--lk-ink-1)]">
                 {t(labelKey)}
               </span>
-              <ArrowUpRight
-                aria-hidden="true"
-                className="lk-icon h-4 w-4 shrink-0 text-[var(--lk-ink-3)] group-hover:text-[var(--lk-ink-1)]"
-              />
+              {NATIVE_PAGES.has(page) && (page !== "usage" || onOpenUsage) ? (
+                <ChevronRight
+                  aria-hidden="true"
+                  className="lk-icon h-4 w-4 shrink-0 text-[var(--lk-ink-3)] group-hover:text-[var(--lk-ink-1)]"
+                />
+              ) : (
+                <ArrowUpRight
+                  aria-hidden="true"
+                  className="lk-icon h-4 w-4 shrink-0 text-[var(--lk-ink-3)] group-hover:text-[var(--lk-ink-1)]"
+                />
+              )}
             </button>
           </li>
         ))}

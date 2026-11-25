@@ -29,6 +29,7 @@ import { toast } from "@/lib/toast";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { ApplyKeyStep } from "./ApplyKeyStep";
+import { ExtraGroupsPicker, unavailableGroupIds } from "./ExtraGroupsPicker";
 import { groupLabel } from "./groupLabel";
 
 const MAX_EXPIRY_DAYS = 3650;
@@ -112,6 +113,8 @@ function FormStep({
   const [groupId, setGroupId] = useState<string>(
     groups.length === 1 ? String(groups[0].id) : "",
   );
+  // 「同时使用其他分组」（可选）
+  const [extraGroupIds, setExtraGroupIds] = useState<number[]>([]);
   const [quota, setQuota] = useState("");
   const [expiry, setExpiry] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -124,7 +127,7 @@ function FormStep({
   const requestId = useMemo(
     () => crypto.randomUUID(),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 表单内容变了才换新键
-    [name, groupId, quota, expiry],
+    [name, groupId, extraGroupIds, quota, expiry],
   );
 
   const submit = async () => {
@@ -132,6 +135,10 @@ function FormStep({
     const expiryValue = parseOptionalNumber(expiry);
     if (!name.trim()) return setError(t("luchikey.keys.needName"));
     if (!groupId) return setError(t("luchikey.keys.needGroup"));
+    // 勾着的其他分组在这期间停用了（分组列表刷新过）：先去掉
+    if (unavailableGroupIds(extraGroupIds, groups).length > 0) {
+      return setError(t("luchikey.extraGroups.unavailableHint"));
+    }
     if (quotaValue === "bad" || (quotaValue !== null && quotaValue < 0)) {
       return setError(t("luchikey.keys.badQuota"));
     }
@@ -144,9 +151,12 @@ function FormStep({
     setError(null);
     setSubmitting(true);
     try {
+      const primary = Number(groupId);
+      const extras = extraGroupIds.filter((id) => id !== primary);
       const key = await relayAccountApi.createKey({
         name: name.trim(),
-        groupId: Number(groupId),
+        groupId: primary,
+        groupIds: extras.length > 0 ? [primary, ...extras] : null,
         quota: quotaValue,
         expiresInDays: expiryValue,
         requestId,
@@ -174,7 +184,7 @@ function FormStep({
         title={t("luchikey.keys.createTitle")}
         description={t("luchikey.keys.createGroupHint")}
       />
-      <div className="flex flex-col gap-4 px-7 py-3">
+      <div className="flex max-h-[min(62vh,520px)] flex-col gap-4 overflow-y-auto px-7 py-3">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={ids.name} className={FIELD_LABEL_CLASS}>
             {t("luchikey.keys.createName")}
@@ -193,7 +203,16 @@ function FormStep({
           <Label className={FIELD_LABEL_CLASS}>
             {t("luchikey.keys.createGroup")}
           </Label>
-          <Select value={groupId} onValueChange={setGroupId}>
+          <Select
+            value={groupId}
+            onValueChange={(value) => {
+              setGroupId(value);
+              // 选成主分组的那个不再算「其他分组」
+              setExtraGroupIds((current) =>
+                current.filter((id) => String(id) !== value),
+              );
+            }}
+          >
             <SelectTrigger
               aria-label={t("luchikey.keys.createGroup")}
               className={FIELD_CLASS}
@@ -215,6 +234,14 @@ function FormStep({
             </SelectContent>
           </Select>
         </div>
+        {groupId && groups.length > 1 && (
+          <ExtraGroupsPicker
+            primaryId={Number(groupId)}
+            value={extraGroupIds}
+            onChange={setExtraGroupIds}
+            groups={groups}
+          />
+        )}
         <div className="grid grid-cols-2 gap-3">
           <div className="flex min-w-0 flex-col gap-1.5">
             <Label htmlFor={ids.quota} className={FIELD_LABEL_CLASS}>

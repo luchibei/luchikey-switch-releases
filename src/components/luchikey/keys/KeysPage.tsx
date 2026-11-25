@@ -5,6 +5,7 @@ import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import { formatAppList } from "@/lib/luchikey/relay";
+import { focusKeyInUsage } from "@/lib/luchikey/usageFilters";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
@@ -21,6 +22,7 @@ import {
 import { DeleteKeyDialog } from "./DeleteKeyDialog";
 import { EditKeyDialog } from "./EditKeyDialog";
 import { KeyList } from "./KeyList";
+import { KeyUsageDialog } from "./KeyUsageDialog";
 import { KeysHeader } from "./KeysHeader";
 import {
   KeysEmpty,
@@ -33,8 +35,13 @@ import { useCompactRows } from "./useCompactRows";
 import { toolsUsingKey, useToolKeys } from "./useToolKeys";
 import { useToggleKeyStatus } from "./useToggleKeyStatus";
 
-/** API Key 页（风格 D）：白纸页头 + 一张张 Key 卡；新建、编辑、启停、用于工具、复制、删除。 */
-export function KeysPage() {
+interface KeysPageProps {
+  /** 打开用量页（从一把 Key 的用量对话框「在用量页看明细」） */
+  onOpenUsage?: () => void;
+}
+
+/** API Key 页（风格 D）：白纸页头 + 一张张 Key 卡；新建、编辑、启停、用于工具、复制、删除、用量。 */
+export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const { loading, signedIn, openLogin } = useRelayAccount();
@@ -49,6 +56,8 @@ export function KeysPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [deleting, setDeleting] = useState<RelayApiKey | null>(null);
   const [editing, setEditing] = useState<RelayApiKey | null>(null);
+  // 看哪把 Key 近 30 天的用量
+  const [usageKey, setUsageKey] = useState<RelayApiKey | null>(null);
   // 停用一把正在用的 Key 之前先问一句
   const [disabling, setDisabling] = useState<RelayApiKey | null>(null);
   const canCreate = Boolean(groupsQuery.data);
@@ -150,6 +159,7 @@ export function KeysPage() {
         onUseFor={(key, app) => void applyKeyTo(key, app)}
         onDelete={setDeleting}
         onEdit={setEditing}
+        onShowUsage={setUsageKey}
         onToggleStatus={toggleStatus}
         togglingId={togglingId}
       />
@@ -202,6 +212,21 @@ export function KeysPage() {
         inUseBy={editing ? toolsUsingKey(toolKeys, editing.key) : []}
         onClose={() => setEditing(null)}
         onSaved={() => void refreshAll()}
+      />
+
+      <KeyUsageDialog
+        apiKey={usageKey}
+        onClose={() => setUsageKey(null)}
+        onViewRecords={
+          onOpenUsage
+            ? (key) => {
+                // 用量页记着的筛选换成只看这把 Key，再过去
+                focusKeyInUsage(key.id);
+                setUsageKey(null);
+                onOpenUsage();
+              }
+            : undefined
+        }
       />
 
       <ConfirmDialog

@@ -1,0 +1,134 @@
+import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { FileDown, X } from "lucide-react";
+import { PillButton } from "@/components/luchikey/kit";
+import {
+  USAGE_EXPORT_PAGE_SIZE,
+  usageApi,
+  type UsageQuery,
+} from "@/lib/api/relayUsage";
+import { formatCount } from "@/lib/luchikey/format";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import {
+  ExportCancelled,
+  buildUsageCsv,
+  collectUsage,
+  usageCsvName,
+  type ExportProgress,
+} from "@/lib/luchikey/usageCsv";
+import type { DateSpan } from "@/lib/luchikey/usageRange";
+import { toast } from "@/lib/toast";
+import { useRelayAccount } from "../account/RelayAccountProvider";
+
+/**
+ * 导出 CSV：按当前的时间段和筛选一页一页取（每页 1000 条，从旧到新、不并发），再弹保存
+ * 对话框；文件里从新到旧排。进行中显示第几页、可以取消；离开用量页也会停（切到「错误请求」不停）。
+ */
+export function ExportUsageButton({
+  query,
+  span,
+}: {
+  query: UsageQuery | null;
+  span: DateSpan | null;
+}) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
+  const { reportError } = useRelayAccount();
+  const [progress, setProgress] = useState<ExportProgress | null>(null);
+  const controller = useRef<AbortController | null>(null);
+
+  // 离开用量页：停掉还在取的导出
+  useEffect(() => () => controller.current?.abort(), []);
+
+  const run = async () => {
+    if (!query || !span || controller.current) return;
+    const abort = new AbortController();
+    controller.current = abort;
+    setProgress({ page: 0, pages: 0 });
+    try {
+      const result = await collectUsage(
+        (page) => usageApi.list(query, page, USAGE_EXPORT_PAGE_SIZE, "asc"),
+        { signal: abort.signal, onProgress: setProgress },
+      );
+      if (abort.signal.aborted) throw new ExportCancelled();
+      if (result.logs.length === 0) {
+        toast.info(t("luchikey.usage.export.empty"));
+        return;
+      }
+      const csv = buildUsageCsv([...result.logs].reverse(), (mode) =>
+        t(`luchikey.usage.billingMode.${mode}`, { defaultValue: mode }),
+      );
+      const path = await saveCsv(span, csv);
+      if (path === null) return;
+      const rows = formatCount(result.logs.length, locale);
+      toast.success(t("luchikey.usage.export.saved", { rows, path }));
+      if (result.truncated) {
+        toast.warning(t("luchikey.usage.export.truncated", { rows }));
+      }
+    } catch (error) {
+      if (error instanceof ExportCancelled) {
+        toast.info(t("luchikey.usage.export.cancelled"));
+        return;
+      }
+      toast.error(
+        t("luchikey.usage.export.failed", {
+          error: relayErrorMessage(t, error),
+        }),
+      );
+      reportError(error);
+    } finally {
+      controller.current = null;
+      setProgress(null);
+    }
+  };
+
+  const saveCsv = async (range: DateSpan, content: string) => {
+    try {
+      return await usageApi.saveCsv(usageCsvName(range), content);
+    } catch (error) {
+      toast.error(
+        t("luchikey.usage.export.saveFailed", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return null;
+    }
+  };
+
+  if (progress) {
+    return (
+      <div className="flex items-center gap-2">
+        <span
+          role="status"
+          className="lk-num text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
+        >
+          {progress.pages > 0
+            ? t("luchikey.usage.export.progress", {
+                page: progress.page,
+                pages: progress.pages,
+              })
+            : t("luchikey.usage.export.starting")}
+        </span>
+        <PillButton
+          size="sm"
+          variant="muted"
+          icon={X}
+          onClick={() => controller.current?.abort()}
+        >
+          {t("luchikey.usage.export.cancel")}
+        </PillButton>
+      </div>
+    );
+  }
+  return (
+    <PillButton
+      size="sm"
+      variant="outline"
+      icon={FileDown}
+      disabled={!query || !span}
+      onClick={() => void run()}
+    >
+      {t("luchikey.usage.export.button")}
+    </PillButton>
+  );
+}

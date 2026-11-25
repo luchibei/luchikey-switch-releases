@@ -22,6 +22,7 @@ import {
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Provider, VisibleApps } from "@/types";
 import { KNOWN_APP_TYPES, type AppTypeFilter } from "@/types/usage";
+import type { UsageTab } from "@/components/luchikey/usage/UsageSection";
 import type { EnvConflict } from "@/types/env";
 import type { SubscriptionQuota } from "@/types/subscription";
 import {
@@ -175,7 +176,12 @@ const UsagePage = lazy(() =>
     default: m.UsagePage,
   })),
 );
-// LuchiKey 版：客户端的首页、API Key、钱包
+// LuchiKey 版：客户端的首页、API Key、钱包、账户用量
+const UsageSection = lazy(() =>
+  import("@/components/luchikey/usage/UsageSection").then((m) => ({
+    default: m.UsageSection,
+  })),
+);
 const HomePage = lazy(() =>
   import("@/components/luchikey/home/HomePage").then((m) => ({
     default: m.HomePage,
@@ -1048,13 +1054,29 @@ function App() {
       openSettings("about");
       return;
     }
-    if (page === "usage") setUsageAppFilter("all");
+    if (page === "usage") {
+      // LuchiKey 外壳：从导航进用量页先看账户用量；已经在用量页上时只是换栏，
+      // 本机统计里有没保存的修改（定价）要先问一句
+      if (currentViewRef.current === "usage") {
+        changeUsageTab("account");
+        return;
+      }
+      setUsageAppFilter("all");
+      setUsageTab("account");
+    }
     openPage(page);
   };
 
   const openSettingsRef = useRef(openSettings);
   openSettingsRef.current = openSettings;
   const [usageAppFilter, setUsageAppFilter] = useState<AppTypeFilter>("all");
+  // LuchiKey 外壳里的用量页：账户用量（默认）或本机统计
+  const [usageTab, setUsageTab] = useState<UsageTab>("account");
+  // 换栏会卸掉另一栏（本机统计里可能开着没保存的定价编辑）：和换页一样先问
+  const changeUsageTab = (tab: UsageTab) => {
+    if (confirmLeave(() => setUsageTab(tab))) return;
+    setUsageTab(tab);
+  };
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1508,6 +1530,8 @@ function App() {
           <DropdownMenuItem
             onSelect={() => {
               setUsageAppFilter(activeUsageApp);
+              // 看某个工具的用量：本机统计才按工具分
+              setUsageTab("local");
               openPage("usage");
             }}
           >
@@ -1843,13 +1867,23 @@ function App() {
 
   const renderGlobalPage = () => {
     switch (currentView) {
-      case "usage":
-        return (
+      case "usage": {
+        const localUsage = (
           <UsagePage
             initialAppType={usageAppFilter}
             onOpenRoutingSettings={() => openSettings("routing")}
           />
         );
+        return LUCHIKEY_SHELL_ENABLED ? (
+          <UsageSection
+            tab={usageTab}
+            onTabChange={changeUsageTab}
+            local={localUsage}
+          />
+        ) : (
+          localUsage
+        );
+      }
       case "auth":
         return (
           <>
@@ -1942,9 +1976,9 @@ function App() {
           />
         );
       case "lkKeys":
-        return <KeysPage />;
+        return <KeysPage onOpenUsage={() => openPageFromNav("usage")} />;
       case "lkWallet":
-        return <WalletPage />;
+        return <WalletPage onOpenUsage={() => openPageFromNav("usage")} />;
       default:
         return null;
     }

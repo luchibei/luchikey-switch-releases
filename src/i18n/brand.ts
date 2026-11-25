@@ -11,6 +11,7 @@
  */
 
 import { CLIENT_MESSAGES } from "./luchikeyClient";
+import { USAGE_MESSAGES } from "./luchikeyUsage";
 
 /** 品牌名：标题、侧栏、托盘这些要露出名字的地方用它（改版前是「LuchiKey Switch」）。 */
 export const BRAND_NAME = "LuchiKey";
@@ -138,6 +139,7 @@ const zh: Messages = {
   luchikey: {
     // LuchiKey 客户端界面（侧栏、登录、首页、API Key、钱包）
     ...CLIENT_MESSAGES.zh,
+    ...USAGE_MESSAGES.zh,
     bar: {
       title: "LuchiKey 中转站",
       statusRelay: "当前：中转站",
@@ -276,6 +278,7 @@ const zhTW: Messages = {
   luchikey: {
     // LuchiKey 客户端界面（侧栏、登录、首页、API Key、钱包）
     ...CLIENT_MESSAGES["zh-TW"],
+    ...USAGE_MESSAGES["zh-TW"],
     bar: {
       title: "LuchiKey 中轉站",
       statusRelay: "目前：中轉站",
@@ -414,6 +417,7 @@ const en: Messages = {
   luchikey: {
     // LuchiKey 客户端界面（侧栏、登录、首页、API Key、钱包）
     ...CLIENT_MESSAGES.en,
+    ...USAGE_MESSAGES.en,
     bar: {
       title: "LuchiKey relay",
       statusRelay: "In use: relay",

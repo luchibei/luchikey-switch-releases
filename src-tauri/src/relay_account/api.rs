@@ -1,6 +1,6 @@
 //! 登录后的账户接口：首页统计、Key、分组、按 Key 的花费、兑换码。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -23,6 +23,8 @@ const MAX_USAGE_IDS: usize = 1000;
 const MAX_KEY_NAME_CHARS: usize = 100;
 const MAX_EXPIRES_IN_DAYS: u32 = 3650;
 const MAX_QUOTA_USD: f64 = 1_000_000.0;
+/// 一把 Key 最多几个分组（网关的 `maxAPIKeyGroups`，含主分组）
+const MAX_KEY_GROUPS: usize = 20;
 const MAX_REDEEM_CODE_LEN: usize = 128;
 /// 按天的花费。只带 `granularity=day`：不带日期时网关给截至它的「今天」的近 8 天；也不带
 /// `timezone`，日子按网关自己的时区切，和首页统计的「今日花费」对得上。
@@ -47,6 +49,18 @@ impl CreateKeyInput {
         if self.group_id.is_some_and(|id| id <= 0) {
             return Err(RelayError::invalid_input("invalid group"));
         }
+        if let Some(ids) = &self.group_ids {
+            // 和网关一样：正整数、不重复、最多 20 个、第一个就是主分组
+            let unique: HashSet<i64> = ids.iter().copied().collect();
+            let primary_first = ids.is_empty() || self.group_id == ids.first().copied();
+            if ids.len() > MAX_KEY_GROUPS
+                || unique.len() != ids.len()
+                || ids.iter().any(|id| *id <= 0)
+                || !primary_first
+            {
+                return Err(RelayError::invalid_input("invalid groups"));
+            }
+        }
         if self
             .quota
             .is_some_and(|q| !q.is_finite() || !(0.0..=MAX_QUOTA_USD).contains(&q))
@@ -66,6 +80,10 @@ impl CreateKeyInput {
         let mut body = json!({ "name": self.name.trim() });
         if let Some(group_id) = self.group_id {
             body["group_id"] = json!(group_id);
+        }
+        // 只有主分组时不用发（网关会当成只有 group_id 一个）
+        if let Some(ids) = self.group_ids.as_ref().filter(|ids| ids.len() > 1) {
+            body["group_ids"] = json!(ids);
         }
         // 0 = 不限额，和不填一样
         if let Some(quota) = self.quota.filter(|q| *q > 0.0) {
@@ -193,6 +211,7 @@ mod tests {
         CreateKeyInput {
             name: name.into(),
             group_id: Some(3),
+            group_ids: None,
             quota: None,
             expires_in_days: None,
             request_id: None,
@@ -245,7 +264,35 @@ mod tests {
                 expires_in_days: Some(MAX_EXPIRES_IN_DAYS + 1),
                 ..key_input("k")
             },
+            // 其余分组：主分组要排第一、不能重复、不能是 0、最多 20 个
+            CreateKeyInput {
+                group_ids: Some(vec![9, 3]),
+                ..key_input("k")
+            },
+            CreateKeyInput {
+                group_ids: Some(vec![3, 9, 9]),
+                ..key_input("k")
+            },
+            CreateKeyInput {
+                group_ids: Some(vec![3, 0]),
+                ..key_input("k")
+            },
+            CreateKeyInput {
+                group_ids: Some((3..3 + MAX_KEY_GROUPS as i64 + 1).collect()),
+                ..key_input("k")
+            },
+            CreateKeyInput {
+                group_id: None,
+                group_ids: Some(vec![3, 9]),
+                ..key_input("k")
+            },
         ];
+        assert!(CreateKeyInput {
+            group_ids: Some((3..3 + MAX_KEY_GROUPS as i64).collect()),
+            ..key_input("k")
+        }
+        .validate()
+        .is_ok());
         for input in bad {
             assert!(input.validate().is_err(), "{input:?} should be refused");
         }
@@ -256,6 +303,7 @@ mod tests {
         let body = CreateKeyInput {
             name: " Codex ".into(),
             group_id: Some(7),
+            group_ids: None,
             quota: Some(20.0),
             expires_in_days: Some(30),
             request_id: Some("0f8fad5b-d9cb-469f-a165-70867728950e".into()),
@@ -272,6 +320,22 @@ mod tests {
         }
         .body();
         assert_eq!(unlimited, json!({"name": "k"}));
+        let multi = CreateKeyInput {
+            group_ids: Some(vec![3, 9]),
+            ..key_input("k")
+        }
+        .body();
+        assert_eq!(
+            multi,
+            json!({"name": "k", "group_id": 3, "group_ids": [3, 9]})
+        );
+        // 只有主分组：照旧只发 group_id
+        let single = CreateKeyInput {
+            group_ids: Some(vec![3]),
+            ..key_input("k")
+        }
+        .body();
+        assert_eq!(single, json!({"name": "k", "group_id": 3}));
     }
 
     #[test]

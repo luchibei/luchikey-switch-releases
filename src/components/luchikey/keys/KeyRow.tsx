@@ -50,6 +50,7 @@ interface KeyRowProps {
   onUseFor: (app: RelayAppId) => void;
   onDelete: () => void;
   onEdit: () => void;
+  onShowUsage: () => void;
   onToggleStatus: () => void;
   /** 正在启用 / 停用这把 Key */
   toggling?: boolean;
@@ -70,6 +71,7 @@ export function KeyRow({
   onUseFor,
   onDelete,
   onEdit,
+  onShowUsage,
   onToggleStatus,
   toggling = false,
 }: KeyRowProps) {
@@ -140,6 +142,7 @@ export function KeyRow({
             onUseFor={onUseFor}
             onDelete={onDelete}
             onEdit={onEdit}
+            onShowUsage={onShowUsage}
             onToggleStatus={onToggleStatus}
             active={apiKey.status === "active"}
             toggleable={

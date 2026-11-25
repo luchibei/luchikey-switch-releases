@@ -8,6 +8,7 @@ import { num, optionalStr, relayCall, str } from "./relayGateway";
 import { checkinApi } from "./relayCheckin";
 import { keyEditApi } from "./relayKeyEdit";
 import { PAYMENT_RETURN_URL, paymentApi } from "./relayPayment";
+import { usageApi } from "./relayUsage";
 
 beforeEach(() => invoke.mockReset());
 
@@ -201,6 +202,213 @@ describe("typed console calls", () => {
     expect(invoke).toHaveBeenLastCalledWith("relay_call", {
       endpoint: "keys.update",
       args: { path: { id: "5" }, body: { status: "inactive", expires_at: "" } },
+    });
+  });
+});
+
+describe("usage calls", () => {
+  const query = {
+    startDate: "2026-11-18",
+    endDate: "2026-11-24",
+    timezone: "Asia/Shanghai",
+    apiKeyId: 5,
+    groupId: null,
+    model: "claude-sonnet-4-5",
+    requestType: null,
+    billingMode: null,
+    nativeCompaction: false,
+  };
+
+  it("pages through usage records with the filters", async () => {
+    invoke.mockResolvedValueOnce({
+      items: [
+        {
+          id: 1,
+          request_id: "req-1",
+          api_key: { id: 5, name: "我的电脑" },
+          model: "claude-sonnet-4-5",
+          input_tokens: 1200,
+          output_tokens: 340,
+          actual_cost: 0.009,
+          total_cost: 0.009,
+          net_actual_cost: null,
+          refund_status: null,
+          duration_ms: 2100,
+          first_token_ms: null,
+          created_at: "2026-11-24T07:30:00Z",
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 50,
+      pages: 1,
+    });
+    const page = await usageApi.list(query, 1);
+    expect(invoke).toHaveBeenLastCalledWith("relay_call", {
+      endpoint: "usage.list",
+      args: {
+        query: {
+          start_date: "2026-11-18",
+          end_date: "2026-11-24",
+          timezone: "Asia/Shanghai",
+          api_key_id: "5",
+          model: "claude-sonnet-4-5",
+          page: "1",
+          page_size: "50",
+          sort_by: "created_at",
+          sort_order: "desc",
+        },
+      },
+    });
+    expect(page.items[0]).toMatchObject({
+      id: 1,
+      apiKeyName: "我的电脑",
+      inputTokens: 1200,
+      durationMs: 2100,
+      firstTokenMs: null,
+      rateMultiplier: 1,
+    });
+  });
+
+  it("asks for the trend, models and groups in one call", async () => {
+    invoke.mockResolvedValueOnce({
+      trend: [{ date: "2026-11-24", requests: 3, actual_cost: 0.5 }],
+      models: [
+        { model: "gpt-5", requests: 3, total_tokens: 900, actual_cost: 0.5 },
+      ],
+      groups: null,
+    });
+    const snapshot = await usageApi.snapshot(
+      { ...query, apiKeyId: null, model: null },
+      "day",
+    );
+    expect(invoke).toHaveBeenLastCalledWith("relay_call", {
+      endpoint: "usage.snapshot",
+      args: {
+        query: {
+          start_date: "2026-11-18",
+          end_date: "2026-11-24",
+          timezone: "Asia/Shanghai",
+          granularity: "day",
+          include_trend: "true",
+          include_model_stats: "true",
+          include_group_stats: "true",
+        },
+      },
+    });
+    expect(snapshot.trend[0]).toMatchObject({
+      bucket: "2026-11-24",
+      actualCost: 0.5,
+    });
+    expect(snapshot.models[0]).toMatchObject({
+      name: "gpt-5",
+      totalTokens: 900,
+    });
+    expect(snapshot.groups).toEqual([]);
+  });
+
+  it("filters failed requests and reads their details", async () => {
+    invoke.mockResolvedValueOnce({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 50,
+      pages: 0,
+    });
+    await usageApi.errors(
+      {
+        startDate: "2026-11-18",
+        endDate: "2026-11-24",
+        timezone: "UTC",
+        apiKeyId: null,
+        model: "gpt",
+        category: "rate_limit",
+        statusCode: 429,
+      },
+      1,
+    );
+    expect(invoke).toHaveBeenLastCalledWith("relay_call", {
+      endpoint: "usage.errors",
+      args: {
+        query: {
+          start_date: "2026-11-18",
+          end_date: "2026-11-24",
+          timezone: "UTC",
+          model: "gpt",
+          category: "rate_limit",
+          status_code: "429",
+          page: "1",
+          page_size: "50",
+          sort_by: "created_at",
+          sort_order: "desc",
+        },
+      },
+    });
+    invoke.mockResolvedValueOnce({
+      id: 77,
+      created_at: "2026-11-24T07:30:00Z",
+      model: "gpt-5",
+      status_code: 429,
+      category: "rate_limit",
+      message: "slow down",
+      key_name: "old",
+      key_deleted: true,
+      request_id: "req-77",
+      upstream_status_code: 429,
+      error_body: "{}",
+    });
+    const detail = await usageApi.errorDetail(77);
+    expect(invoke).toHaveBeenLastCalledWith("relay_call", {
+      endpoint: "usage.errorDetail",
+      args: { path: { id: "77" } },
+    });
+    expect(detail).toMatchObject({
+      statusCode: 429,
+      keyDeleted: true,
+      requestId: "req-77",
+      upstreamStatusCode: 429,
+      errorBody: "{}",
+    });
+  });
+
+  it("reads one key's daily usage and the error-view switch", async () => {
+    invoke.mockResolvedValueOnce({
+      items: [
+        { date: "2026-11-24", requests: 2, total_tokens: 10, actual_cost: 0.1 },
+      ],
+      days: 30,
+      start_date: "2026-10-26",
+      end_date: "2026-11-24",
+    });
+    const daily = await usageApi.keyDaily(5, "UTC");
+    expect(invoke).toHaveBeenLastCalledWith("relay_call", {
+      endpoint: "keys.dailyUsage",
+      args: { path: { id: "5" }, query: { days: "30", timezone: "UTC" } },
+    });
+    expect(daily).toEqual({
+      days: [
+        { date: "2026-11-24", requests: 2, totalTokens: 10, actualCost: 0.1 },
+      ],
+      startDate: "2026-10-26",
+      endDate: "2026-11-24",
+    });
+    invoke.mockResolvedValueOnce({
+      allow_user_view_error_requests: true,
+      site_name: "x",
+    });
+    await expect(usageApi.publicSettings()).resolves.toEqual({
+      errorRequestsVisible: true,
+    });
+  });
+
+  it("saves a CSV through the app's own save dialog", async () => {
+    invoke.mockResolvedValueOnce("C:/Users/me/usage.csv");
+    await expect(usageApi.saveCsv("usage.csv", "a,b")).resolves.toBe(
+      "C:/Users/me/usage.csv",
+    );
+    expect(invoke).toHaveBeenLastCalledWith("relay_save_csv", {
+      defaultName: "usage.csv",
+      content: "a,b",
     });
   });
 });

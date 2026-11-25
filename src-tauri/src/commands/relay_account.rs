@@ -143,3 +143,80 @@ pub async fn relay_redeem(
 ) -> Result<RedeemResult, RelayError> {
     state.0.redeem(&code).await
 }
+
+/// 导出的 CSV 最多多少字节（约 30 万行用量明细）
+const MAX_CSV_BYTES: usize = 64 * 1024 * 1024;
+/// 默认文件名最长多少字
+const MAX_CSV_NAME_CHARS: usize = 80;
+
+/// 保存对话框里的默认文件名：只留字母、数字、`-`、`_`、`.`，不以 `.` 开头，结尾是 `.csv`
+fn csv_file_name(name: &str) -> String {
+    let kept: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    let trimmed = kept.trim_start_matches('.');
+    let stem = trimmed
+        .strip_suffix(".csv")
+        .or_else(|| trimmed.strip_suffix(".CSV"))
+        .unwrap_or(trimmed);
+    let stem: String = stem.chars().take(MAX_CSV_NAME_CHARS - 4).collect();
+    if stem.is_empty() {
+        "usage.csv".to_string()
+    } else {
+        format!("{stem}.csv")
+    }
+}
+
+/// 用量明细导出成 CSV：由后端弹出保存对话框并写入，路径只能是用户在对话框里选的。
+/// 用户取消时返回 `None`，否则返回保存的路径。
+#[tauri::command]
+pub async fn relay_save_csv<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    default_name: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    if content.len() > MAX_CSV_BYTES {
+        return Err("导出的内容太大".to_string());
+    }
+    let file_name = csv_file_name(&default_name);
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("CSV", &["csv"])
+            .set_file_name(&file_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| format!("打开保存对话框失败: {e}"))?;
+
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|e| format!("无效的保存路径: {e}"))?;
+    crate::config::write_text_file(&path, &content).map_err(|e| e.to_string())?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_file_names_are_plain_and_end_in_csv() {
+        assert_eq!(
+            csv_file_name("usage_2026-11-18_to_2026-11-24.csv"),
+            "usage_2026-11-18_to_2026-11-24.csv"
+        );
+        assert_eq!(csv_file_name("usage_today"), "usage_today.csv");
+        assert_eq!(csv_file_name("../../etc/passwd"), "etcpasswd.csv");
+        assert_eq!(csv_file_name(r"C:\Windows\x.CSV"), "CWindowsx.csv");
+        assert_eq!(csv_file_name("..."), "usage.csv");
+        assert_eq!(csv_file_name("用量"), "usage.csv");
+        assert_eq!(csv_file_name(&"a".repeat(200)).len(), MAX_CSV_NAME_CHARS);
+    }
+}

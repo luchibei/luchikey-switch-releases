@@ -482,18 +482,14 @@ describe("HomePage", () => {
     });
   });
 
-  it("opens the usage records in the console", async () => {
+  it("opens the usage records in the app, not the console", async () => {
     const user = userEvent.setup();
-    renderHome();
+    const { onNavigate } = renderHome();
     await user.click(
       await screen.findByRole("button", { name: "查看用量明细" }),
     );
-    await waitFor(() =>
-      expect(relayConsoleApi.open).toHaveBeenCalledWith(
-        "/usage",
-        "LuchiKey 控制台",
-      ),
-    );
+    expect(onNavigate).toHaveBeenCalledWith("usage");
+    expect(relayConsoleApi.open).not.toHaveBeenCalled();
   });
 
   it("offers a retry when the usage does not load", async () => {

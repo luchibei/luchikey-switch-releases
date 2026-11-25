@@ -31,6 +31,26 @@ export const relayQueryKeys = {
       "usage",
       [...ids].sort((a, b) => a - b).join(","),
     ] as const,
+  /** 用量页这一组（刷新时整组作废） */
+  accountUsage: ["luchikey-relay", "account-usage"] as const,
+  usageStats: (query: object) =>
+    ["luchikey-relay", "account-usage", "stats", query] as const,
+  usageSnapshot: (query: object, granularity: string) =>
+    [
+      "luchikey-relay",
+      "account-usage",
+      "snapshot",
+      query,
+      granularity,
+    ] as const,
+  usageLogs: (query: object) =>
+    ["luchikey-relay", "account-usage", "logs", query] as const,
+  usageErrors: (query: object) =>
+    ["luchikey-relay", "account-usage", "errors", query] as const,
+  usageErrorDetail: (id: number) =>
+    ["luchikey-relay", "account-usage", "error", id] as const,
+  keyDaily: (id: number) => ["luchikey-relay", "key-daily", id] as const,
+  publicSettings: ["luchikey-relay", "public-settings"] as const,
 };
 
 /** 断网、5xx 这类暂时的错误重试一次；限流不重试（越试越久） */

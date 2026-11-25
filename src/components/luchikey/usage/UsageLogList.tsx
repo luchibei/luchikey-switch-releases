@@ -1,0 +1,220 @@
+import { useId, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type {
+  InfiniteData,
+  UseInfiniteQueryResult,
+} from "@tanstack/react-query";
+import { ChevronDown, RotateCw } from "lucide-react";
+import {
+  FormErrorAlert,
+  PillButton,
+  StatusPill,
+} from "@/components/luchikey/kit";
+import type { Page } from "@/lib/api/relayGateway";
+import type { UsageLog } from "@/lib/api/relayUsage";
+import { formatCount, formatDateTime } from "@/lib/luchikey/format";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import {
+  formatCost,
+  formatDuration,
+  formatTokens,
+  modelChain,
+  netCost,
+  refundBadge,
+} from "@/lib/luchikey/usageFormat";
+import { cn } from "@/lib/utils";
+import { UsageLogDetail } from "./UsageLogDetail";
+import { uniqueById } from "./usageText";
+
+/** 列表里每条的花费写几位小数（和网页控制台的表格一样） */
+const ROW_COST_DIGITS = 6;
+
+export type UsageLogsQuery = UseInfiniteQueryResult<
+  InfiniteData<Page<UsageLog>>,
+  unknown
+>;
+
+/** 用量明细：一条一行，点开看详情；「加载更多」接着往下翻 */
+export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
+  const [open, setOpen] = useState<number | null>(null);
+  const pages = logs.data?.pages ?? [];
+  // 分页按偏移量：翻页之间有新记录时同一条会出现两次，按 id 去掉
+  const items = uniqueById(pages.flatMap((page) => page.items));
+  const total = pages[0]?.total ?? 0;
+
+  if (!logs.data) {
+    if (logs.isError) {
+      return (
+        <div className="flex flex-wrap items-center gap-3">
+          <FormErrorAlert>
+            {t("luchikey.usage.records.loadFailed", {
+              error: relayErrorMessage(t, logs.error),
+            })}
+          </FormErrorAlert>
+          <PillButton
+            variant="outline"
+            icon={RotateCw}
+            loading={logs.isFetching}
+            onClick={() => void logs.refetch()}
+          >
+            {t("luchikey.home.retry")}
+          </PillButton>
+        </div>
+      );
+    }
+    return (
+      <div aria-hidden="true" className="flex flex-col gap-2">
+        {[0, 1, 2, 3].map((index) => (
+          <div
+            key={index}
+            className="h-[58px] rounded-[16px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+          />
+        ))}
+      </div>
+    );
+  }
+
+  if (items.length === 0) {
+    return (
+      <p className="m-0 py-8 text-center text-[13px] text-[var(--lk-ink-3)]">
+        {t("luchikey.usage.records.empty")}
+      </p>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
+        {t("luchikey.usage.records.total", {
+          total: formatCount(total, locale),
+        })}
+      </p>
+      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {items.map((log) => (
+          <UsageLogRow
+            key={log.id}
+            log={log}
+            expanded={open === log.id}
+            onToggle={() =>
+              setOpen((current) => (current === log.id ? null : log.id))
+            }
+          />
+        ))}
+      </ul>
+      {logs.hasNextPage && (
+        <PillButton
+          variant="link"
+          className="self-center"
+          loading={logs.isFetchingNextPage}
+          onClick={() => void logs.fetchNextPage()}
+        >
+          {t("luchikey.usage.records.more")}
+        </PillButton>
+      )}
+      {logs.isError && (
+        <FormErrorAlert>
+          {t("luchikey.usage.records.loadFailed", {
+            error: relayErrorMessage(t, logs.error),
+          })}
+        </FormErrorAlert>
+      )}
+    </div>
+  );
+}
+
+function UsageLogRow({
+  log,
+  expanded,
+  onToggle,
+}: {
+  log: UsageLog;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
+  const detailId = useId();
+  const models = modelChain(log.model);
+  const refund = refundBadge(log);
+  const images = log.imageCount > 0;
+
+  return (
+    <li className="lk-row flex flex-col gap-2 px-3 py-2">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={expanded ? detailId : undefined}
+        onClick={onToggle}
+        className="grid w-full items-center gap-x-4 gap-y-1 text-start"
+        style={{
+          gridTemplateColumns:
+            "minmax(0,1.6fr) minmax(0,1.1fr) minmax(88px,auto) minmax(0,auto) 16px",
+        }}
+      >
+        <span className="flex min-w-0 flex-col">
+          <span
+            title={log.model}
+            className="truncate text-[13.5px] font-bold leading-5 text-[var(--lk-ink-1)]"
+          >
+            {models.join(" → ") || "—"}
+          </span>
+          <span className="truncate text-[12px] leading-4 text-[var(--lk-ink-3)]">
+            {[
+              formatDateTime(log.createdAt, locale),
+              log.apiKeyName ?? t("luchikey.usage.records.noKey"),
+            ].join(" · ")}
+          </span>
+        </span>
+        <span className="lk-num flex min-w-0 flex-col text-[12px] leading-4 text-[var(--lk-ink-2)]">
+          <span className="truncate">
+            {images
+              ? t("luchikey.usage.records.images", { count: log.imageCount })
+              : `↓${formatTokens(log.inputTokens, locale)} ↑${formatTokens(log.outputTokens, locale)}`}
+          </span>
+          <span className="truncate text-[var(--lk-ink-3)]">
+            {log.firstTokenMs !== null
+              ? t("luchikey.usage.records.firstToken", {
+                  value: formatDuration(log.firstTokenMs, locale),
+                })
+              : formatDuration(log.durationMs, locale)}
+          </span>
+        </span>
+        <span className="lk-num text-end text-[13px] font-extrabold text-[var(--lk-ink-1)]">
+          {formatCost(netCost(log), ROW_COST_DIGITS, locale)}
+        </span>
+        <span className="flex min-w-0 flex-wrap justify-end gap-1">
+          {refund && (
+            <StatusPill
+              tone={
+                refund === "pending" || refund === "partial" ? "warn" : "ok"
+              }
+              size="sm"
+            >
+              {t(`luchikey.usage.refund.${refund}`)}
+            </StatusPill>
+          )}
+          {log.longContext && (
+            <StatusPill tone="info" size="sm">
+              {t("luchikey.usage.records.longContext")}
+            </StatusPill>
+          )}
+          {log.billingType === 1 && (
+            <StatusPill tone="cyan" size="sm">
+              {t("luchikey.usage.records.subscription")}
+            </StatusPill>
+          )}
+        </span>
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            "lk-icon h-4 w-4 text-[var(--lk-ink-icon)] motion-safe:transition-transform",
+            expanded && "rotate-180",
+          )}
+        />
+      </button>
+      {expanded && <UsageLogDetail log={log} id={detailId} />}
+    </li>
+  );
+}

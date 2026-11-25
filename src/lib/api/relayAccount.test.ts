@@ -52,6 +52,7 @@ describe("relayAccountApi", () => {
       input: {
         name: "Codex",
         groupId: null,
+        groupIds: null,
         quota: null,
         expiresInDays: null,
         requestId: null,
@@ -60,6 +61,7 @@ describe("relayAccountApi", () => {
     await relayAccountApi.createKey({
       name: "Claude",
       groupId: 3,
+      groupIds: [3, 7],
       quota: 20,
       expiresInDays: 30,
       requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
@@ -68,6 +70,7 @@ describe("relayAccountApi", () => {
       input: {
         name: "Claude",
         groupId: 3,
+        groupIds: [3, 7],
         quota: 20,
         expiresInDays: 30,
         requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",

@@ -27,7 +27,13 @@ export type RelayEndpoint =
   | "payment.refundProviders"
   | "payment.requestRefund"
   | "keys.get"
-  | "keys.update";
+  | "keys.update"
+  | "keys.dailyUsage"
+  | "usage.list"
+  | "usage.stats"
+  | "usage.snapshot"
+  | "usage.errors"
+  | "usage.errorDetail";
 
 export interface RelayCallArgs {
   /** 路径参数：`id`（正整数）、`trade`（订单号） */

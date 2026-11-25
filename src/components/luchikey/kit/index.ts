@@ -4,6 +4,7 @@
  * 组件清单见 luchikey/REDESIGN.md 第五节，参数见各文件里 Props 的注释。
  * 这里只转出页面用得上的类型；其余 Props 类型需要时从组件文件里直接引。
  */
+export { BarChart } from "./BarChart";
 export { DashedAddRow } from "./DashedAddRow";
 export {
   DialogActions,

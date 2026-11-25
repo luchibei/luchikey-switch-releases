@@ -299,8 +299,6 @@ const zh: Messages = {
     confirmDisableTitle: "停用这把 Key？",
     confirmDisableMessage:
       "{{apps}} 正在用它，停用后它们的请求会失败。之后随时可以再启用。",
-    multiGroup:
-      "这把 Key 还同时用着另外 {{count}} 个分组（每次请求自动挑选），换这里的分组时它们会保留。",
   },
   pay: {
     title: "充值",
@@ -800,8 +798,6 @@ const zhTW: Messages = {
     confirmDisableTitle: "停用這把 Key？",
     confirmDisableMessage:
       "{{apps}} 正在用它，停用後它們的請求會失敗。之後隨時可以再啟用。",
-    multiGroup:
-      "這把 Key 還同時用著另外 {{count}} 個分組（每次請求自動挑選），換這裡的分組時它們會保留。",
   },
   pay: {
     title: "儲值",
@@ -1318,8 +1314,6 @@ const en: Messages = {
     confirmDisableTitle: "Disable this key?",
     confirmDisableMessage:
       "In use by {{apps}}; their requests will fail once it is disabled. You can enable it again any time.",
-    multiGroup:
-      "This key also uses {{count}} more groups (picked automatically per request); they stay when you change this group.",
   },
   pay: {
     title: "Top up",

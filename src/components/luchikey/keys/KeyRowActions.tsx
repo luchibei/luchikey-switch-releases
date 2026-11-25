@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import {
+  ChartColumn,
   ChevronDown,
   Copy,
   Ellipsis,
@@ -48,6 +49,8 @@ interface KeyRowActionsProps {
   onUseFor: (app: RelayAppId) => void;
   onDelete: () => void;
   onEdit: () => void;
+  /** 这把 Key 近 30 天的用量 */
+  onShowUsage: () => void;
   /** 启用 / 停用（看 `active`） */
   onToggleStatus: () => void;
   /** 这把 Key 现在是不是启用的（菜单里显示「停用」还是「启用」） */
@@ -67,6 +70,7 @@ export function KeyRowActions({
   onUseFor,
   onDelete,
   onEdit,
+  onShowUsage,
   onToggleStatus,
   active,
   toggleable,
@@ -84,6 +88,7 @@ export function KeyRowActions({
       <MoreActionsMenu
         onDelete={onDelete}
         onEdit={onEdit}
+        onShowUsage={onShowUsage}
         onToggleStatus={onToggleStatus}
         active={active}
         toggleable={toggleable}
@@ -182,6 +187,7 @@ function CopyKeyButton({ value }: { value: string }) {
 function MoreActionsMenu({
   onDelete,
   onEdit,
+  onShowUsage,
   onToggleStatus,
   active,
   toggleable,
@@ -190,6 +196,7 @@ function MoreActionsMenu({
   KeyRowActionsProps,
   | "onDelete"
   | "onEdit"
+  | "onShowUsage"
   | "onToggleStatus"
   | "active"
   | "toggleable"
@@ -214,6 +221,13 @@ function MoreActionsMenu({
             className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
           />
           {t("luchikey.keyEdit.menuEdit")}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={onShowUsage} className={MENU_ITEM_CLASS}>
+          <ChartColumn
+            aria-hidden="true"
+            className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
+          />
+          {t("luchikey.keyUsage.menu")}
         </DropdownMenuItem>
         {toggleable && (
           <DropdownMenuItem

@@ -1,0 +1,164 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
+import { ChartColumn, LogIn, RefreshCw } from "lucide-react";
+import { PillButton, SheetHeader } from "@/components/luchikey/kit";
+import {
+  filterSpan,
+  readUsageFilters,
+  saveUsageFilters,
+  usageQueryFor,
+  type UsageFilters,
+} from "@/lib/luchikey/usageFilters";
+import { granularityFor, localTimezone } from "@/lib/luchikey/usageRange";
+import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  relayQueryKeys,
+  useRelayGroups,
+  useRelayKeys,
+  useRelaySignedIn,
+} from "../account/queries";
+import { UsageBreakdown } from "./UsageBreakdown";
+import { UsageFilterBar } from "./UsageFilterBar";
+import { UsageRecords } from "./UsageRecords";
+import { UsageStatTiles } from "./UsageStatTiles";
+import { UsageTrend } from "./UsageTrend";
+import {
+  useUsageLogs,
+  useUsageSnapshot,
+  useUsageStats,
+} from "./useAccountUsage";
+
+/** 趋势和分布并排时一栏至少多宽 */
+const CHART_GRID_STYLE = {
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 340px), 1fr))",
+} as const;
+
+/**
+ * 账户用量（网页控制台「使用记录」，原生）：时间段和筛选（记在本机）、合计、趋势、分布、
+ * 明细和错误请求、导出 CSV。数据都来自网关，和网站上的一致。
+ */
+export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const signedIn = useRelaySignedIn();
+  const { loading, openLogin } = useRelayAccount();
+  const [filters, setFilters] = useState<UsageFilters>(readUsageFilters);
+  const timezone = useMemo(localTimezone, []);
+  const keys = useRelayKeys();
+  const groups = useRelayGroups();
+
+  // 记着的 Key 已经删了（或换了账号）：这次就不按它筛（不白查一轮），也从本机记的筛选里去掉
+  const keyIds = useMemo(() => keys.data?.map((key) => key.id), [keys.data]);
+  const staleKey =
+    keyIds !== undefined &&
+    filters.apiKeyId !== null &&
+    !keyIds.includes(filters.apiKeyId);
+  const effective = staleKey ? { ...filters, apiKeyId: null } : filters;
+  useEffect(() => {
+    if (!staleKey) return;
+    setFilters(effective);
+    saveUsageFilters(effective);
+  }, [staleKey, effective]);
+  // 按某把 Key 筛时，先等 Key 列表回来（看看它还在不在）再查
+  const keysKnown = filters.apiKeyId === null || !keys.isPending;
+
+  const now = new Date();
+  const span = filterSpan(effective, now);
+  const query =
+    keysKnown && span ? usageQueryFor(effective, now, timezone) : null;
+  const granularity = span ? granularityFor(span) : "day";
+  const stats = useUsageStats(query);
+  const snapshot = useUsageSnapshot(query, granularity);
+  const logs = useUsageLogs(query);
+
+  const update = (next: UsageFilters) => {
+    setFilters(next);
+    saveUsageFilters(next);
+  };
+
+  // 刷新：明细和错误请求回到第一页再取（不把加载过的几十页全重取一遍，限流很紧）
+  const refresh = () => {
+    void queryClient.resetQueries({
+      queryKey: [...relayQueryKeys.accountUsage, "logs"],
+    });
+    void queryClient.resetQueries({
+      queryKey: [...relayQueryKeys.accountUsage, "errors"],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: [...relayQueryKeys.accountUsage, "stats"],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: [...relayQueryKeys.accountUsage, "snapshot"],
+    });
+  };
+  const fetching = stats.isFetching || snapshot.isFetching || logs.isFetching;
+
+  return (
+    <>
+      <SheetHeader
+        icon={ChartColumn}
+        tone="purple"
+        title={t("luchikey.usage.title")}
+        subtitle={t("luchikey.usage.subtitle")}
+        titleAddon={switcher}
+        actions={
+          signedIn ? (
+            <PillButton
+              variant="muted"
+              icon={RefreshCw}
+              loading={fetching}
+              onClick={refresh}
+            >
+              {t("luchikey.usage.refresh")}
+            </PillButton>
+          ) : undefined
+        }
+        className="px-[30px] pt-6"
+      />
+      <div
+        id="main-content"
+        className="min-h-0 flex-1 overflow-y-auto scroll-stable"
+      >
+        <div className="flex flex-col gap-5 pb-6 pe-[22px] ps-[30px] pt-[18px]">
+          {!signedIn && !loading ? (
+            <div className="lk-panel flex flex-col items-center gap-3 px-6 py-10 text-center">
+              <p className="m-0 text-[14px] font-semibold text-[var(--lk-ink-2)]">
+                {t("luchikey.usage.signedOut")}
+              </p>
+              <PillButton icon={LogIn} onClick={openLogin}>
+                {t("luchikey.usage.signIn")}
+              </PillButton>
+            </div>
+          ) : (
+            <>
+              <UsageFilterBar
+                filters={effective}
+                onChange={update}
+                now={now}
+                keys={keys.data ?? []}
+                groups={groups.data ?? []}
+                models={snapshot.data?.models.map((model) => model.name) ?? []}
+              />
+              {span ? (
+                <>
+                  <UsageStatTiles query={stats} />
+                  <div className="grid gap-4" style={CHART_GRID_STYLE}>
+                    <UsageTrend query={snapshot} granularity={granularity} />
+                    <UsageBreakdown snapshot={snapshot} stats={stats} />
+                  </div>
+                  <UsageRecords query={query} logs={logs} span={span} />
+                </>
+              ) : (
+                // 自定义日期不对：上面已经说了哪里不对，这里不画旧数据
+                <p className="m-0 py-10 text-center text-[13px] text-[var(--lk-ink-3)]">
+                  {t("luchikey.usage.pickRange")}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}

@@ -70,6 +70,69 @@ const fn endpoint(
 
 const NO_QUERY: &[&str] = &[];
 const ORDER_LIST_QUERY: &[&str] = &["page", "page_size", "status", "order_type", "payment_type"];
+/// 用量的时间段和筛选（网关的 `parseUserUsageFilters`）：日期按 `timezone` 解释，结束日包含当天
+const USAGE_STATS_QUERY: &[&str] = &[
+    "start_date",
+    "end_date",
+    "timezone",
+    "api_key_id",
+    "group_id",
+    "model",
+    "request_type",
+    "billing_type",
+    "billing_mode",
+    "native_compaction_v2",
+];
+/// 用量明细：筛选 + 分页（每页最多 1000）+ 排序
+const USAGE_LIST_QUERY: &[&str] = &[
+    "start_date",
+    "end_date",
+    "timezone",
+    "api_key_id",
+    "group_id",
+    "model",
+    "request_type",
+    "billing_type",
+    "billing_mode",
+    "native_compaction_v2",
+    "page",
+    "page_size",
+    "sort_by",
+    "sort_order",
+];
+/// 趋势、模型和分组分布一次取回（省一次限流额度）
+const USAGE_SNAPSHOT_QUERY: &[&str] = &[
+    "start_date",
+    "end_date",
+    "timezone",
+    "api_key_id",
+    "group_id",
+    "model",
+    "request_type",
+    "billing_type",
+    "billing_mode",
+    "native_compaction_v2",
+    "granularity",
+    "include_trend",
+    "include_model_stats",
+    "include_group_stats",
+];
+/// 错误请求（每页最多 100）
+const USAGE_ERRORS_QUERY: &[&str] = &[
+    "start_date",
+    "end_date",
+    "timezone",
+    "api_key_id",
+    "model",
+    "category",
+    "status_code",
+    "page",
+    "page_size",
+    "sort_by",
+    "sort_order",
+];
+/// 一把 Key 近几天按天的用量（1–90 天）
+const KEY_DAILY_QUERY: &[&str] = &["days", "timezone"];
 
 /// 白名单。名字是前端用的；路径是 `/api/v1` 之后的部分，照线上网关（7fc980909）的路由。
 static ENDPOINTS: &[Endpoint] = &[
@@ -194,6 +257,55 @@ static ENDPOINTS: &[Endpoint] = &[
         "/payment/orders/{id}/refund-request",
         NO_QUERY,
         Body::Json,
+        Access::User,
+    ),
+    // 用量（网关这一组接口共用每分钟约 60 次的限流）
+    endpoint(
+        "usage.list",
+        Method::GET,
+        "/usage",
+        USAGE_LIST_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "usage.stats",
+        Method::GET,
+        "/usage/stats",
+        USAGE_STATS_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "usage.snapshot",
+        Method::GET,
+        "/usage/dashboard/snapshot-v2",
+        USAGE_SNAPSHOT_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "usage.errors",
+        Method::GET,
+        "/usage/errors",
+        USAGE_ERRORS_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "usage.errorDetail",
+        Method::GET,
+        "/usage/errors/{id}",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "keys.dailyUsage",
+        Method::GET,
+        "/user/api-keys/{id}/usage/daily",
+        KEY_DAILY_QUERY,
+        Body::None,
         Access::User,
     ),
     // API Key
@@ -401,6 +513,43 @@ mod tests {
                 assert_eq!(endpoint.body, Body::None, "{}", endpoint.name);
             }
         }
+    }
+
+    #[test]
+    fn usage_calls_take_their_filters_and_nothing_else() {
+        let request = build(
+            "usage.list",
+            args(
+                &[],
+                &[
+                    ("start_date", "2026-11-18"),
+                    ("end_date", "2026-11-24"),
+                    ("timezone", "Asia/Shanghai"),
+                    ("api_key_id", "5"),
+                    ("model", "claude-sonnet-4-5"),
+                    ("page", "2"),
+                    ("page_size", "50"),
+                ],
+                None,
+            ),
+        )
+        .unwrap();
+        assert_eq!(request.path, "/usage");
+        // 明细的分页参数不能拿去调统计，错误请求也没有分组筛选
+        refused(build("usage.stats", args(&[], &[("page", "1")], None)));
+        refused(build("usage.errors", args(&[], &[("group_id", "3")], None)));
+        let detail = build("usage.errorDetail", args(&[("id", "77")], &[], None)).unwrap();
+        assert_eq!(detail.path, "/usage/errors/77");
+        let daily = build(
+            "keys.dailyUsage",
+            args(&[("id", "5")], &[("days", "30")], None),
+        )
+        .unwrap();
+        assert_eq!(daily.path, "/user/api-keys/5/usage/daily");
+        refused(build(
+            "keys.dailyUsage",
+            args(&[("id", "../5")], &[("days", "30")], None),
+        ));
     }
 
     #[test]

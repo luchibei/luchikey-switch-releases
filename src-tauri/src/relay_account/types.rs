@@ -276,6 +276,9 @@ pub struct CreateKeyInput {
     pub name: String,
     #[serde(default)]
     pub group_id: Option<i64>,
+    /// 「同时使用其他分组」：全部分组，主分组排第一；不给就是只有 `group_id` 一个
+    #[serde(default)]
+    pub group_ids: Option<Vec<i64>>,
     /// 额度上限（美元），不给是不限
     #[serde(default)]
     pub quota: Option<f64>,

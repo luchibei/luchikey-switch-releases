@@ -6,7 +6,6 @@ import { RELAY_APPS, type RelayAppId } from "@/config/edition";
 import type { GlobalPage } from "@/lib/navigation";
 import type { VisibleApps } from "@/types";
 import { RelaySetupDialog } from "../RelaySetupDialog";
-import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   useRelayDashboard,
@@ -48,7 +47,6 @@ export function HomePage({
   const { t } = useTranslation();
   const { status, loading, signedIn, sessionExpired, sessionError, openLogin } =
     useRelayAccount();
-  const openConsole = useOpenRelayConsole();
   const keysQuery = useRelayKeys();
   const dashboardQuery = useRelayDashboard();
   const trendQuery = useRelayUsageTrend();
@@ -122,7 +120,7 @@ export function HomePage({
           </HomeSection>
 
           {signedIn && (
-            <UsageOverview onOpenDetails={() => void openConsole("usage")} />
+            <UsageOverview onOpenDetails={() => onNavigate("usage")} />
           )}
         </div>
       </div>

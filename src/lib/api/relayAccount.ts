@@ -173,6 +173,8 @@ export interface RelayKeyUsage {
 export interface RelayCreateKeyInput {
   name: string;
   groupId?: number | null;
+  /** 「同时使用其他分组」：全部分组，主分组排第一 */
+  groupIds?: number[] | null;
   /** 额度上限（美元），不填是不限 */
   quota?: number | null;
   /** 多少天后过期，不填是长期有效 */
@@ -226,6 +228,7 @@ export const relayAccountApi = {
       input: {
         name: input.name,
         groupId: input.groupId ?? null,
+        groupIds: input.groupIds ?? null,
         quota: input.quota ?? null,
         expiresInDays: input.expiresInDays ?? null,
         requestId: input.requestId ?? null,

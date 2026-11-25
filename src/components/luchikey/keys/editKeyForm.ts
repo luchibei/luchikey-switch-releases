@@ -10,8 +10,8 @@ export interface KeyFormValues {
   /** 没选时空串 */
   groupId: string;
   /**
-   * 「同时使用其他分组」的 Key 除主分组外的那些分组（网关自动分配）。这里不改，
-   * 换主分组时一起保留；只发 group_id 的话网关会把它们全清掉。
+   * 「同时使用其他分组」：除主分组外的那些分组（网关每次请求自动挑）。主分组或这里变了时
+   * 连主分组一起发 group_ids（只发 group_id 的话网关会把它们全清掉）。
    */
   extraGroupIds: readonly number[];
   active: boolean;
@@ -140,6 +140,24 @@ function ipList(raw: string): string[] | null {
 const sameList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((item, index) => item === b[index]);
 
+/** 两组分组是不是同一些（不看顺序） */
+const sameSet = (a: readonly number[], b: readonly number[]) => {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((id) => right.has(id));
+};
+
+/** 分组变了没有：主分组换了，或其余分组不是原来那些（不看顺序） */
+export function groupsChanged(
+  initial: Pick<KeyFormValues, "groupId" | "extraGroupIds">,
+  values: Pick<KeyFormValues, "groupId" | "extraGroupIds">,
+): boolean {
+  return (
+    values.groupId !== initial.groupId ||
+    !sameSet(values.extraGroupIds, initial.extraGroupIds)
+  );
+}
+
 type Diff = { update: KeyUpdate } | { problem: KeyFormProblem };
 
 /**
@@ -185,17 +203,18 @@ export function keyUpdateFromForm(
     values.neverExpires !== initial.neverExpires ||
     (!values.neverExpires && values.expiryDate !== initial.expiryDate);
   const groupId = Number(values.groupId);
+  const groupIds = [
+    ...new Set([
+      groupId,
+      ...values.extraGroupIds.filter((id) => id !== groupId),
+    ]),
+  ];
+  const changed = groupsChanged(initial, values);
 
   const update: KeyUpdate = {
     ...(name !== initial.name.trim() && { name }),
-    // 和网页控制台一样：主分组排第一（网关要求），其余分组原样保留
-    ...(values.groupId !== initial.groupId && {
-      groupId,
-      groupIds: [
-        groupId,
-        ...values.extraGroupIds.filter((id) => id !== groupId),
-      ],
-    }),
+    // 和网页控制台一样：主分组排第一（网关要求），其余分组跟在后面
+    ...(changed && { groupId, groupIds }),
     ...(values.active !== initial.active && {
       status: values.active ? "active" : "inactive",
     }),

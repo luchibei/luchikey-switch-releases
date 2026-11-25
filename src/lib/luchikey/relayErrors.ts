@@ -15,6 +15,9 @@ const REASON_KEYS: Record<string, string> = {
   REDEEM_CODE_INVALID: "luchikey.errors.redeemNotFound",
   REDEEM_CODE_LOCKED: "luchikey.errors.redeemLocked",
   API_KEY_CREATE_RATE_LIMITED: "luchikey.errors.keyCreateLimited",
+  // Key 的分组（新建、编辑）：停用或没权限的分组、分组列表不合规
+  GROUP_NOT_ALLOWED: "luchikey.extraGroups.notAllowed",
+  INVALID_API_KEY_GROUPS: "luchikey.extraGroups.invalid",
   TOTP_TOO_MANY_ATTEMPTS: "luchikey.errors.twoFactorTooMany",
   // 账号被停用：网关回的是 401 / 刷新被拒，后端按登录失效处理，提示要说真实原因
   USER_NOT_ACTIVE: "luchikey.errors.accountDisabled",

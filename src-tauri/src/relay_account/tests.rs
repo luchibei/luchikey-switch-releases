@@ -408,6 +408,29 @@ async fn my_orders(
     )
 }
 
+/// 用量这一组（明细、统计、分布、错误请求、单把 Key 的按天用量）：记下请求，回一份照线上格式的 `data`
+async fn usage_call(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let path = uri.path().trim_start_matches("/api/v1").to_string();
+    let data = if path == "/usage" || path == "/usage/errors" {
+        json!({"items": [], "total": 0, "page": 1, "page_size": 50, "pages": 1})
+    } else {
+        json!({"path": path})
+    };
+    console_call(
+        &mock,
+        &headers,
+        format!("GET {path}"),
+        query,
+        Value::Null,
+        data,
+    )
+}
+
 async fn keys_update(
     State(mock): State<Shared>,
     headers: HeaderMap,
@@ -573,6 +596,12 @@ async fn start_gateway() -> Gateway {
         .route("/api/v1/usage/dashboard/stats", get(stats))
         .route("/api/v1/usage/dashboard/trend", get(trend))
         .route("/api/v1/usage/dashboard/api-keys-usage", post(keys_usage))
+        .route("/api/v1/usage", get(usage_call))
+        .route("/api/v1/usage/stats", get(usage_call))
+        .route("/api/v1/usage/dashboard/snapshot-v2", get(usage_call))
+        .route("/api/v1/usage/errors", get(usage_call))
+        .route("/api/v1/usage/errors/:id", get(usage_call))
+        .route("/api/v1/user/api-keys/:id/usage/daily", get(usage_call))
         .route("/api/v1/keys", get(keys_list).post(keys_create))
         .route("/api/v1/keys/:id", delete(keys_delete).put(keys_update))
         .route(
@@ -1001,6 +1030,7 @@ async fn creating_a_key_sends_one_idempotency_key_even_when_retried() {
     let input = CreateKeyInput {
         name: " Codex ".into(),
         group_id: Some(5),
+        group_ids: None,
         quota: None,
         expires_in_days: None,
         request_id: None,
@@ -1024,6 +1054,7 @@ async fn a_retried_form_reuses_its_idempotency_key() {
     let input = CreateKeyInput {
         name: "k".into(),
         group_id: Some(3),
+        group_ids: None,
         quota: None,
         expires_in_days: None,
         request_id: Some("0f8fad5b-d9cb-469f-a165-70867728950e".into()),
@@ -1203,6 +1234,82 @@ async fn listed_console_calls_reach_the_gateway_as_checked() {
         ])
     );
     assert_eq!(calls[5].2, json!({"status": "inactive"}));
+}
+
+#[tokio::test]
+async fn usage_calls_reach_the_gateway_as_checked() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    let range = [
+        ("start_date", "2026-11-18"),
+        ("end_date", "2026-11-24"),
+        ("timezone", "Asia/Shanghai"),
+    ];
+    let list_query: Vec<(&str, &str)> = range
+        .iter()
+        .copied()
+        .chain([("api_key_id", "5"), ("page", "2"), ("page_size", "50")])
+        .collect();
+    let page = h
+        .account
+        .call("usage.list", call_args(&[], &list_query, None))
+        .await
+        .unwrap();
+    assert_eq!(page["page_size"], json!(50));
+    h.account
+        .call("usage.stats", call_args(&[], &range, None))
+        .await
+        .unwrap();
+    let snapshot_query: Vec<(&str, &str)> = range
+        .iter()
+        .copied()
+        .chain([("granularity", "day"), ("include_group_stats", "true")])
+        .collect();
+    h.account
+        .call("usage.snapshot", call_args(&[], &snapshot_query, None))
+        .await
+        .unwrap();
+    h.account
+        .call(
+            "usage.errors",
+            call_args(&[], &[("status_code", "429"), ("page", "1")], None),
+        )
+        .await
+        .unwrap();
+    h.account
+        .call("usage.errorDetail", call_args(&[("id", "77")], &[], None))
+        .await
+        .unwrap();
+    h.account
+        .call(
+            "keys.dailyUsage",
+            call_args(&[("id", "5")], &[("days", "30"), ("timezone", "UTC")], None),
+        )
+        .await
+        .unwrap();
+
+    let calls = h.gateway.with(|m| m.console_calls.clone());
+    let routes: Vec<&str> = calls.iter().map(|(route, _, _)| route.as_str()).collect();
+    assert_eq!(
+        routes,
+        vec![
+            "GET /usage",
+            "GET /usage/stats",
+            "GET /usage/dashboard/snapshot-v2",
+            "GET /usage/errors",
+            "GET /usage/errors/77",
+            "GET /user/api-keys/5/usage/daily",
+        ]
+    );
+    let owned = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    assert_eq!(calls[0].1, owned(&list_query));
+    assert_eq!(calls[2].1, owned(&snapshot_query));
+    assert_eq!(calls[5].1, owned(&[("days", "30"), ("timezone", "UTC")]));
 }
 
 #[tokio::test]

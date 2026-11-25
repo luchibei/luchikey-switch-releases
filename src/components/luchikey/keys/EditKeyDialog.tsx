@@ -28,7 +28,7 @@ import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { keyEditApi } from "@/lib/api/relayKeyEdit";
 import type { RelayAppId } from "@/config/edition";
 import { formatUsd } from "@/lib/luchikey/format";
-import { groupTools } from "@/lib/luchikey/keyTools";
+import { relayBaseUrlFor, supportedTools } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
@@ -37,10 +37,12 @@ import { useRelayAccount } from "../account/RelayAccountProvider";
 import { relayQueryKeys, retryTransient } from "../account/queries";
 import {
   formValuesFromKey,
+  groupsChanged,
   keyUpdateFromForm,
   MAX_KEY_NAME_LENGTH,
   type KeyFormValues,
 } from "./editKeyForm";
+import { ExtraGroupsPicker, unavailableGroupIds } from "./ExtraGroupsPicker";
 import { groupLabel } from "./groupLabel";
 
 interface EditKeyDialogProps {
@@ -186,12 +188,9 @@ function EditKeyForm({
     resetQuota: useId(),
     never: useId(),
   };
-  const multiGroupHintId = useId();
   // 打开时的样子是比较的基准（父组件每次渲染都会重新算一份 initial）
   const [baseline] = useState(initial);
   const [values, setValues] = useState(initial);
-  // 「同时使用其他分组」的 Key：换主分组时那些分组会保留，说一句
-  const extraGroups = baseline.extraGroupIds.length;
   const [moreOpen, setMoreOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -204,8 +203,26 @@ function EditKeyForm({
   };
 
   const warning = changeWarning(t, locale, baseline, values, groups, inUseBy);
+  // 主分组已经停用或没权限了（不在能用的分组里）：下拉框里单独列一项，说清楚
+  const primaryStale =
+    values.groupId !== "" &&
+    groups.length > 0 &&
+    !groups.some((group) => String(group.id) === values.groupId);
 
   const save = async () => {
+    // 分组要变时，其中停用或没权限的分组（主分组也算）先换掉或去掉，不然网关拒绝整个修改
+    if (groupsChanged(baseline, values) && groups.length > 0) {
+      if (primaryStale) {
+        setError(
+          t("luchikey.extraGroups.primaryUnavailable", { id: values.groupId }),
+        );
+        return;
+      }
+      if (unavailableGroupIds(values.extraGroupIds, groups).length > 0) {
+        setError(t("luchikey.extraGroups.unavailableHint"));
+        return;
+      }
+    }
     const diff = keyUpdateFromForm(baseline, values);
     if ("problem" in diff) {
       // 出错的输入在「更多设置」里时把它展开
@@ -257,11 +274,20 @@ function EditKeyForm({
         <Field label={t("luchikey.keyEdit.group")}>
           <Select
             value={values.groupId}
-            onValueChange={(value) => set("groupId", value)}
+            onValueChange={(value) => {
+              // 选了原来的一个其他分组当主分组：它不再算「其他分组」
+              setValues((current) => ({
+                ...current,
+                groupId: value,
+                extraGroupIds: current.extraGroupIds.filter(
+                  (id) => String(id) !== value,
+                ),
+              }));
+              setError(null);
+            }}
           >
             <SelectTrigger
               aria-label={t("luchikey.keyEdit.group")}
-              aria-describedby={extraGroups > 0 ? multiGroupHintId : undefined}
               className={FIELD_CLASS}
             >
               <SelectValue
@@ -269,6 +295,17 @@ function EditKeyForm({
               />
             </SelectTrigger>
             <SelectContent className="rounded-2xl p-1 shadow-v7-lg">
+              {primaryStale && (
+                <SelectItem
+                  value={values.groupId}
+                  disabled
+                  className="rounded-xl py-2"
+                >
+                  {t("luchikey.extraGroups.unavailable", {
+                    id: values.groupId,
+                  })}
+                </SelectItem>
+              )}
               {groups.map((group) => (
                 <SelectItem
                   key={group.id}
@@ -280,15 +317,20 @@ function EditKeyForm({
               ))}
             </SelectContent>
           </Select>
-          {extraGroups > 0 && (
-            <p
-              id={multiGroupHintId}
-              className="m-0 text-[12px] leading-4 text-[var(--lk-ink-3)]"
-            >
-              {t("luchikey.keyEdit.multiGroup", { count: extraGroups })}
+          {primaryStale && (
+            <p className="m-0 text-[12px] leading-4 text-[var(--lk-status-warn-fg)]">
+              {t("luchikey.extraGroups.primaryUnavailable", {
+                id: values.groupId,
+              })}
             </p>
           )}
         </Field>
+        <ExtraGroupsPicker
+          primaryId={values.groupId ? Number(values.groupId) : null}
+          value={values.extraGroupIds}
+          onChange={(next) => set("extraGroupIds", next)}
+          groups={groups}
+        />
         <Field label={t("luchikey.keyEdit.status")}>
           <SegmentedSwitch
             ariaLabel={t("luchikey.keyEdit.status")}
@@ -389,13 +431,29 @@ function changeWarning(
   if (initial.active && !values.active) {
     return t("luchikey.keyEdit.disableInUse", { apps: names(inUseBy) });
   }
-  if (values.groupId === initial.groupId) return null;
-  const group = groups.find((item) => String(item.id) === values.groupId);
-  if (!group) return null;
-  const supported = groupTools(group);
-  const lost = inUseBy.filter((app) => !supported.includes(app));
-  return lost.length > 0
-    ? t("luchikey.keyEdit.groupLosesTools", { apps: names(lost) })
+  const groupsOf = (form: KeyFormValues) => {
+    const primary = form.groupId ? Number(form.groupId) : null;
+    return {
+      groupId: primary,
+      groupIds: primary === null ? [] : [primary, ...form.extraGroupIds],
+      group: null,
+    };
+  };
+  const before = supportedTools(groupsOf(initial), groups);
+  const after = supportedTools(groupsOf(values), groups);
+  // 一把 Key 能接哪些工具看它全部分组（并集）；只说「原来能、现在不能」的
+  const lost = inUseBy.filter(
+    (app) => before.includes(app) && !after.includes(app),
+  );
+  if (lost.length > 0) {
+    return t("luchikey.keyEdit.groupLosesTools", { apps: names(lost) });
+  }
+  // 全是 Antigravity 分组的 Key 走 /antigravity：分组一变请求地址也要跟着变，已经配好的工具要重配
+  const urlChanges =
+    relayBaseUrlFor(groupsOf(initial), groups) !==
+    relayBaseUrlFor(groupsOf(values), groups);
+  return urlChanges
+    ? t("luchikey.extraGroups.baseUrlChanges", { apps: names(inUseBy) })
     : null;
 }
 

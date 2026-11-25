@@ -126,6 +126,23 @@ describe("editKeyForm", () => {
     ).toEqual([7]);
   });
 
+  it("sends the whole group list when only the other groups change", () => {
+    const multi = formValuesFromKey({ ...key, groupIds: [3, 8] }, detail);
+    // 加一个、去掉一个：主分组排第一
+    expect(keyUpdateFromForm(multi, { ...multi, extraGroupIds: [9] })).toEqual({
+      update: { groupId: 3, groupIds: [3, 9] },
+    });
+    // 全部去掉：只剩主分组
+    expect(keyUpdateFromForm(multi, { ...multi, extraGroupIds: [] })).toEqual({
+      update: { groupId: 3, groupIds: [3] },
+    });
+    // 顺序变了不算改
+    const two = formValuesFromKey({ ...key, groupIds: [3, 8, 9] }, detail);
+    expect(keyUpdateFromForm(two, { ...two, extraGroupIds: [9, 8] })).toEqual({
+      update: {},
+    });
+  });
+
   it("sets and clears the expiry date", () => {
     const set = keyUpdateFromForm(initial, {
       ...initial,

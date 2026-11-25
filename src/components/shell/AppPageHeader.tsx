@@ -32,6 +32,12 @@ export function useInLuchiKeyShell(): boolean {
   return useContext(ChromePlacementContext) === "strip";
 }
 
+/**
+ * LuchiKey 外壳：给页头标题后面加一个东西（用量页的「账户用量 / 本机统计」切换）。外面的页面
+ * 包一层 Provider 就行，上游页面不用改；外壳关着时不显示。
+ */
+export const ShellHeaderAddonContext = createContext<ReactNode>(null);
+
 /** LuchiKey 外壳的标题条：高度，和窗口按钮离窗口右缘的距离（遮罩上复刻的那组照这两个数摆） */
 export const TITLE_STRIP = { height: 44, controlsInset: 6 } as const;
 
@@ -100,6 +106,9 @@ export function AppPageHeader({
   // LuchiKey 外壳里窗口按钮在标题条上，页头只放标题和操作
   const controlsInHeader = inShell ? null : windowControls;
   const stackedSubtitle = inShell ? shellSubtitle : undefined;
+  const shellAddon = useContext(ShellHeaderAddonContext);
+  // 只放在页面级的页头上：同一页里的全屏面板、抽屉（variant="app"）不跟着放
+  const addon = inShell && variant === "page" ? shellAddon : null;
   // 自绘窗口按钮启用时没有系统标题栏，页头必须同时提供拖动入口。
   const dragRegionAttr = windowControls
     ? { "data-tauri-drag-region": true }
@@ -116,7 +125,7 @@ export function AppPageHeader({
       >
         {title}
       </h1>
-      {(subtitle || titleExtra) && (
+      {(subtitle || titleExtra || addon) && (
         <div className="flex min-w-0 items-center gap-1" style={NO_DRAG}>
           {subtitle && (
             <span className="whitespace-nowrap text-body text-fg-3">
@@ -124,6 +133,7 @@ export function AppPageHeader({
             </span>
           )}
           {titleExtra}
+          {addon && <span className="ms-2 flex shrink-0">{addon}</span>}
         </div>
       )}
     </>
