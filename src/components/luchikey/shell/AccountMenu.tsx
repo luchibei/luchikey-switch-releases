@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, LogIn, LogOut } from "lucide-react";
+import { ChevronDown, LifeBuoy, LogIn, LogOut } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { RoundBadge } from "@/components/luchikey/kit";
 import {
@@ -15,6 +15,8 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useTicketSummary } from "../account/supportQueries";
+import { useSupportCenter } from "../support/SupportCenter";
 
 /** 标题条上的白色小胶囊（账号、登录） */
 const CHIP_CLASS =
@@ -52,6 +54,8 @@ export function AccountMenu() {
 function AccountPill({ email }: { email: string }) {
   const { t } = useTranslation();
   const { signOut } = useRelayAccount();
+  const support = useSupportCenter();
+  const ticketUnread = useTicketSummary().data?.unreadCount ?? 0;
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const accountLabel = t("luchikey.nav.signedInAs", { email });
@@ -98,6 +102,23 @@ function AccountPill({ email }: { email: string }) {
             {accountLabel}
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
+          {/* 网关开了工单才有：客服回了的显示数字 */}
+          {support.enabled && (
+            <DropdownMenuItem onSelect={() => support.openTickets()}>
+              <LifeBuoy className="me-2 h-4 w-4" aria-hidden />
+              <span className="flex-1">{t("luchikey.nav.tickets")}</span>
+              {ticketUnread > 0 && (
+                <span
+                  aria-label={t("luchikey.nav.ticketsUnread", {
+                    n: ticketUnread,
+                  })}
+                  className="lk-num ms-3 rounded-full bg-[var(--lk-danger-bg)] px-1.5 text-[11px] font-bold leading-[18px] text-[var(--lk-danger-fg)]"
+                >
+                  {ticketUnread > 99 ? "99+" : ticketUnread}
+                </span>
+              )}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onSelect={() => setConfirming(true)}>
             <LogOut className="me-2 h-4 w-4" aria-hidden />
             {t("luchikey.nav.signOut")}

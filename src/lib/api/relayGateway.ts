@@ -33,7 +33,21 @@ export type RelayEndpoint =
   | "usage.stats"
   | "usage.snapshot"
   | "usage.errors"
-  | "usage.errorDetail";
+  | "usage.errorDetail"
+  | "announcements.list"
+  | "announcements.read"
+  | "tickets.summary"
+  | "tickets.list"
+  | "tickets.create"
+  | "tickets.get"
+  | "tickets.reply"
+  | "tickets.close"
+  | "tickets.reopen"
+  | "keyRisk.list"
+  | "keyRisk.acknowledge"
+  | "affiliate.detail"
+  | "affiliate.transfer"
+  | "redeem.history";
 
 export interface RelayCallArgs {
   /** 路径参数：`id`（正整数）、`trade`（订单号） */

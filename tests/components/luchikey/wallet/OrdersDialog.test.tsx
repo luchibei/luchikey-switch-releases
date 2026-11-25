@@ -2,7 +2,8 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { PaymentOrder } from "@/lib/api/relayPayment";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
@@ -20,6 +21,7 @@ const toast = vi.hoisted(() => ({
   error: vi.fn(),
   info: vi.fn(),
 }));
+const support = vi.hoisted(() => ({ enabled: false, openTickets: vi.fn() }));
 
 vi.mock("@/lib/api/relayPayment", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayPayment")>()),
@@ -33,6 +35,9 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
+vi.mock("@/components/luchikey/support/SupportCenter", () => ({
+  useSupportCenter: () => support,
+}));
 
 import { OrdersDialog } from "@/components/luchikey/wallet/payment/OrdersDialog";
 
@@ -77,12 +82,15 @@ function row(title: string): HTMLElement {
   return item;
 }
 
-function renderDialog() {
+function renderDialog(
+  onOpenChange = vi.fn(),
+  client: QueryClient = createTestQueryClient(),
+) {
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={client}>
       <OrdersDialog
         open
-        onOpenChange={vi.fn()}
+        onOpenChange={onOpenChange}
         onResume={vi.fn()}
         onTopUp={vi.fn()}
       />
@@ -116,6 +124,8 @@ beforeEach(() => {
   account.reportError.mockReset();
   toast.success.mockReset();
   toast.error.mockReset();
+  support.enabled = false;
+  support.openTickets.mockReset();
 });
 
 describe("OrdersDialog", () => {
@@ -184,6 +194,112 @@ describe("OrdersDialog", () => {
     );
     await waitFor(() => expect(paymentApi.cancel).toHaveBeenCalledWith(4));
     expect(toast.success).toHaveBeenCalledWith("订单已取消");
+  });
+
+  it("refreshes the balance and the redeem history when the order turns out to be paid", async () => {
+    paymentApi.cancel.mockResolvedValue({ alreadyPaid: true });
+    // 钱包页上已经取过的余额和兑换记录
+    const client = createTestQueryClient();
+    client.setQueryData(relayQueryKeys.dashboard, { availableBalance: 1 });
+    client.setQueryData(relayQueryKeys.redeemHistory, {
+      pages: [],
+      pageParams: [1],
+    });
+    const user = userEvent.setup();
+    renderDialog(vi.fn(), client);
+    await screen.findByText("充值 $4.00");
+    await user.click(
+      within(row("充值 $4.00")).getByRole("button", { name: "取消" }),
+    );
+    await user.click(
+      within(
+        await screen.findByRole("dialog", { name: "取消这笔订单？" }),
+      ).getByRole("button", { name: "取消订单" }),
+    );
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "这笔其实已经付了，余额会到账",
+      ),
+    );
+    // 入账时网关兑换了一张兑换码：兑换记录里多一条，和余额一起刷新
+    await waitFor(() =>
+      expect(
+        client.getQueryState(relayQueryKeys.redeemHistory)?.isInvalidated,
+      ).toBe(true),
+    );
+    expect(client.getQueryState(relayQueryKeys.dashboard)?.isInvalidated).toBe(
+      true,
+    );
+  });
+
+  it("opens a prefilled ticket of the kind its button names; only completed orders are invoices", async () => {
+    support.enabled = true;
+    paymentApi.myOrders.mockResolvedValue({
+      items: [
+        order(1, "COMPLETED"),
+        order(6, "FAILED"),
+        order(7, "CANCELLED"),
+        // 付了、还在入账：钱还没到余额里
+        order(8, "RECHARGING"),
+        order(9, "PAID"),
+      ],
+      total: 5,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+    });
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    renderDialog(onOpenChange);
+    await screen.findByText("充值 $1.00");
+    // 自己取消的不用开工单
+    expect(
+      within(row("充值 $7.00")).queryByRole("button", {
+        name: /开票|问题反馈/,
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(row("充值 $6.00")).getByRole("button", { name: "问题反馈" }),
+    ).toBeInTheDocument();
+    // 付了还没到账的是来问问题的，不是开票
+    for (const title of ["充值 $8.00", "充值 $9.00"]) {
+      expect(
+        within(row(title)).getByRole("button", { name: "问题反馈" }),
+      ).toBeInTheDocument();
+      expect(
+        within(row(title)).queryByRole("button", { name: "开票 / 售后" }),
+      ).not.toBeInTheDocument();
+    }
+    await user.click(
+      within(row("充值 $1.00")).getByRole("button", { name: "开票 / 售后" }),
+    );
+    // 先关掉订单，再开工单；订单号、金额、付款方式都预先填好
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(support.openTickets).toHaveBeenCalledTimes(1);
+    const draft = support.openTickets.mock.calls[0][0];
+    expect(draft.title).toBe("订单 LK2026112400001 开票 / 售后");
+    expect(draft.body).toContain("订单号: LK2026112400001");
+    expect(draft.body).toContain("付款方式: 支付宝");
+    expect(draft.category).toBe("账户与充值");
+
+    // 预填的和按钮上写的是同一种
+    await user.click(
+      within(row("充值 $8.00")).getByRole("button", { name: "问题反馈" }),
+    );
+    expect(support.openTickets).toHaveBeenCalledTimes(2);
+    const crediting = support.openTickets.mock.calls[1][0];
+    expect(crediting.title).toBe("订单 LK2026112400008 问题反馈");
+    expect(crediting.body).toContain("订单状态: RECHARGING");
+    expect(crediting.body.endsWith("请描述遇到的问题：")).toBe(true);
+    expect(crediting.category).toBe("账户与充值");
+  });
+
+  it("does not offer tickets when the gateway has them switched off", async () => {
+    renderDialog();
+    await screen.findByText("充值 $1.00");
+    expect(
+      screen.queryByRole("button", { name: "开票 / 售后" }),
+    ).not.toBeInTheDocument();
   });
 
   it("does not load anything while signed out", async () => {

@@ -18,6 +18,9 @@ const relayConsoleApi = vi.hoisted(() => ({
   open: vi.fn(),
   clearData: vi.fn(),
 }));
+// 钱包页下面的兑换记录、「订单与其他」看的网关开关（邀请返利、工单）
+const redeemHistoryApi = vi.hoisted(() => ({ history: vi.fn() }));
+const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -31,6 +34,18 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   relayConsoleApi,
+}));
+vi.mock("@/lib/api/relayRedeem", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayRedeem")>()),
+  redeemHistoryApi,
+}));
+vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
+  usageApi,
+}));
+// 工单对话框由 SupportCenterProvider 管（这里没挂）：工单入口按「没开」处理
+vi.mock("@/components/luchikey/support/SupportCenter", () => ({
+  useSupportCenter: () => ({ openTickets: vi.fn(), enabled: false }),
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 
@@ -117,6 +132,18 @@ beforeEach(() => {
   relayAccountApi.status.mockReset().mockResolvedValue(signedIn);
   relayAccountApi.dashboard.mockReset().mockResolvedValue(stats(128.5));
   relayAccountApi.redeem.mockReset();
+  redeemHistoryApi.history.mockReset().mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 20,
+    pages: 0,
+  });
+  usageApi.publicSettings.mockReset().mockResolvedValue({
+    errorRequestsVisible: false,
+    supportTicketsEnabled: false,
+    affiliateEnabled: false,
+  });
   relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
   toast.success.mockReset();
   toast.error.mockReset();
@@ -163,6 +190,10 @@ describe("WalletPage", () => {
     expect(relayAccountApi.redeem).toHaveBeenCalledWith("SMOKE-10");
     await waitFor(() => expect(card).toHaveTextContent("$138.50"));
     expect(input).toHaveValue("");
+    // 下面的兑换记录也重新取了（打开时一次，兑换后一次）
+    await waitFor(() =>
+      expect(redeemHistoryApi.history).toHaveBeenCalledTimes(2),
+    );
   });
 
   it("explains why a code did not work and keeps it for another try", async () => {

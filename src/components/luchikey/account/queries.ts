@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { isRelayError, relayAccountApi } from "@/lib/api/relayAccount";
 import { checkinApi } from "@/lib/api/relayCheckin";
+import { usageApi } from "@/lib/api/relayUsage";
 import { isTransientError } from "@/lib/luchikey/relayErrors";
 
 /**
@@ -51,6 +52,17 @@ export const relayQueryKeys = {
     ["luchikey-relay", "account-usage", "error", id] as const,
   keyDaily: (id: number) => ["luchikey-relay", "key-daily", id] as const,
   publicSettings: ["luchikey-relay", "public-settings"] as const,
+  // 第 3 批：公告、工单、Key 风险、邀请返利、兑换记录
+  announcements: ["luchikey-relay", "announcements"] as const,
+  /** 工单这一组（建、回、关、开之后整组刷新） */
+  tickets: ["luchikey-relay", "tickets"] as const,
+  ticketSummary: ["luchikey-relay", "tickets", "summary"] as const,
+  ticketList: (filter: string) =>
+    ["luchikey-relay", "tickets", "list", filter] as const,
+  ticket: (id: number) => ["luchikey-relay", "tickets", "detail", id] as const,
+  keyRisks: ["luchikey-relay", "key-risks"] as const,
+  affiliate: ["luchikey-relay", "affiliate"] as const,
+  redeemHistory: ["luchikey-relay", "redeem-history"] as const,
 };
 
 /** 断网、5xx 这类暂时的错误重试一次；限流不重试（越试越久） */
@@ -150,6 +162,21 @@ export function useCheckinStatus() {
     enabled: signedIn,
     staleTime: CHECKIN_STALE_MS,
     refetchOnWindowFocus: true,
+    retry: retryTransient,
+  });
+}
+
+/** 网关公开设置多久算新鲜（功能开关很少变） */
+const SETTINGS_STALE_MS = 10 * 60_000;
+
+/** 网关的公开设置：错误请求、工单、邀请返利开没开（没取到时都当没开） */
+export function usePublicSettings() {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.publicSettings,
+    queryFn: () => usageApi.publicSettings(),
+    enabled: signedIn,
+    staleTime: SETTINGS_STALE_MS,
     retry: retryTransient,
   });
 }

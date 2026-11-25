@@ -37,7 +37,12 @@ export function relayErrorMessage(t: TFunction, error: unknown): string {
       message: extractErrorMessage(error) || String(error),
     });
   }
-  const byReason = error.reason ? REASON_KEYS[error.reason] : undefined;
+  // 只认表里自己的键：原因码碰巧是 `constructor` 这类原型上的名字时不能取到函数
+  const byReason =
+    error.reason &&
+    Object.prototype.hasOwnProperty.call(REASON_KEYS, error.reason)
+      ? REASON_KEYS[error.reason]
+      : undefined;
   if (byReason) return t(byReason);
   switch (error.kind) {
     case "rateLimited":

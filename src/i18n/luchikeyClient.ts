@@ -31,6 +31,8 @@ const zh: Messages = {
     dockMore: "更多工具",
     collapseWallet: "收起钱包栏",
     expandWallet: "展开钱包栏",
+    tickets: "我的工单",
+    ticketsUnread: "{{n}} 张工单有新回复",
   },
   login: {
     tagline: "余额、Key、切换，一个客户端搞定",
@@ -445,6 +447,8 @@ const zh: Messages = {
       "取消后这笔订单就不能再付了。已经付了钱的话别取消，等它到账。",
     cancelConfirm: "取消订单",
     keepOrder: "不取消",
+    invoiceTicket: "开票 / 售后",
+    problemTicket: "问题反馈",
   },
   wallet: {
     title: "钱包",
@@ -468,7 +472,6 @@ const zh: Messages = {
     membership: "会员代充",
     membershipHint: "去 LuchiKey 商店代充 ChatGPT、Claude、Gemini 会员",
     usageRecords: "使用记录",
-    support: "网站工单",
   },
   kit: {
     memberCard: "会员卡",
@@ -531,6 +534,8 @@ const zhTW: Messages = {
     dockMore: "更多工具",
     collapseWallet: "收合錢包欄",
     expandWallet: "展開錢包欄",
+    tickets: "我的工單",
+    ticketsUnread: "{{n}} 張工單有新回覆",
   },
   login: {
     tagline: "餘額、Key、切換，一個用戶端搞定",
@@ -944,6 +949,8 @@ const zhTW: Messages = {
       "取消後這筆訂單就不能再付了。已經付了款的話別取消，等它入帳。",
     cancelConfirm: "取消訂單",
     keepOrder: "不取消",
+    invoiceTicket: "開票 / 售後",
+    problemTicket: "問題回報",
   },
   wallet: {
     title: "錢包",
@@ -967,7 +974,6 @@ const zhTW: Messages = {
     membership: "會員代儲",
     membershipHint: "去 LuchiKey 商店代儲 ChatGPT、Claude、Gemini 會員",
     usageRecords: "使用紀錄",
-    support: "網站工單",
   },
   kit: {
     memberCard: "會員卡",
@@ -1030,6 +1036,8 @@ const en: Messages = {
     dockMore: "More",
     collapseWallet: "Collapse the wallet column",
     expandWallet: "Expand the wallet column",
+    tickets: "My tickets",
+    ticketsUnread: "Tickets with new replies: {{n}}",
   },
   login: {
     tagline: "Balance, keys and switching in one app",
@@ -1474,6 +1482,8 @@ const en: Messages = {
       "A cancelled order can't be paid any more. If you already paid, don't cancel; wait for it to arrive.",
     cancelConfirm: "Cancel order",
     keepOrder: "Keep it",
+    invoiceTicket: "Invoice / after-sales",
+    problemTicket: "Report a problem",
   },
   wallet: {
     title: "Wallet",
@@ -1488,7 +1498,7 @@ const en: Messages = {
     redeeming: "Redeeming…",
     redeemedBalance: "Redeemed: balance +{{amount}}",
     redeemedConcurrency: "Redeemed: concurrency +{{value}}",
-    redeemedSubscription: "Redeemed: {{group}}, {{days}} days",
+    redeemedSubscription: "Redeemed: {{group}}, {{days}}-day subscription",
     redeemedOther: "Redeemed",
     redeemFailed: "Redeem failed: {{error}}",
     arrived: "Received {{amount}}",
@@ -1499,7 +1509,6 @@ const en: Messages = {
     membershipHint:
       "Top up ChatGPT, Claude or Gemini memberships in the LuchiKey shop",
     usageRecords: "Usage records",
-    support: "Support tickets",
   },
   kit: {
     memberCard: "Member card",

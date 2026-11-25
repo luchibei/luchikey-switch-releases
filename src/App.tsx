@@ -137,6 +137,7 @@ import { RelayQuickBar } from "@/components/luchikey/RelayQuickBar";
 // LuchiKey 版：登录页、外壳（标题条 + 钱包栏 + 白纸）
 import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
 import { AfterLogin } from "@/components/luchikey/account/AfterLogin";
+import { NoticePopup } from "@/components/luchikey/notices/NoticePopup";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
 import { LuchiKeyShell } from "@/components/luchikey/shell/LuchiKeyShell";
 import { EditProviderHost } from "@/components/providers/EditProviderHost";
@@ -2192,6 +2193,8 @@ function App() {
       {LUCHIKEY_SHELL_ENABLED ? (
         <AfterLogin>
           <FirstRunNoticeDialog />
+          {/* LuchiKey 版：登录后弹出要提醒的公告（一次一条，别的对话框开着时等它关了再弹） */}
+          <NoticePopup />
         </AfterLogin>
       ) : (
         <FirstRunNoticeDialog />

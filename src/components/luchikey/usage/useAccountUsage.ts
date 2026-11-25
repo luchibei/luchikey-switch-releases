@@ -12,6 +12,7 @@ import {
 import {
   relayQueryKeys,
   retryTransient,
+  usePublicSettings,
   useRelaySignedIn,
 } from "../account/queries";
 
@@ -21,8 +22,6 @@ import {
  * 时间段有效时）、被限流不自动重试；都要登录着才查。
  */
 const USAGE_STALE_MS = 60_000;
-/** 公开设置很少变 */
-const SETTINGS_STALE_MS = 10 * 60_000;
 
 export function useUsageStats(query: UsageQuery | null) {
   const signedIn = useRelaySignedIn();
@@ -98,15 +97,7 @@ export function useErrorDetail(id: number | null) {
 
 /** 管理员有没有开放「错误请求」（没取到时当没开放，不显示那一栏） */
 export function useErrorRequestsVisible(): boolean {
-  const signedIn = useRelaySignedIn();
-  const settings = useQuery({
-    queryKey: relayQueryKeys.publicSettings,
-    queryFn: () => usageApi.publicSettings(),
-    enabled: signedIn,
-    staleTime: SETTINGS_STALE_MS,
-    retry: retryTransient,
-  });
-  return settings.data?.errorRequestsVisible === true;
+  return usePublicSettings().data?.errorRequestsVisible === true;
 }
 
 export function useKeyDailyUsage(id: number | null, timezone: string) {

@@ -22,6 +22,8 @@ import {
 import { DeleteKeyDialog } from "./DeleteKeyDialog";
 import { EditKeyDialog } from "./EditKeyDialog";
 import { KeyList } from "./KeyList";
+import { KeyRiskNotices } from "./KeyRiskNotices";
+import { useOpenKeyRisks } from "./keyRiskQuery";
 import { KeyUsageDialog } from "./KeyUsageDialog";
 import { KeysHeader } from "./KeysHeader";
 import {
@@ -51,6 +53,9 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
   const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
   const usageQuery = useRelayKeysUsage(keys.map((key) => key.id));
   const toolKeys = useToolKeys();
+  // 风险提醒：页面顶上的提醒卡自己取同一份；这里要每把 Key 有几条（Key 卡上的「风险」），
+  // 页头「刷新」时也一起重取
+  const keyRisks = useOpenKeyRisks();
   const { applying, applyKeyTo } = useApplyKeyTo(groups);
   const [listRef, compact] = useCompactRows<HTMLDivElement>();
   const [createOpen, setCreateOpen] = useState(false);
@@ -110,6 +115,8 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
     void groupsQuery.refetch();
     // 没有 Key 时花费查询是关着的，refetch 会无视开关去查
     if (keys.length > 0) void usageQuery.refetch();
+    // 风险提醒也看一次（网关没有这项功能时只多一次 404，界面上什么都不显示）
+    void keyRisks.query.refetch();
   };
 
   const openCreate = () => setCreateOpen(true);
@@ -162,6 +169,7 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
         onShowUsage={setUsageKey}
         onToggleStatus={toggleStatus}
         togglingId={togglingId}
+        riskCounts={keyRisks.countsByKey}
       />
     );
   };
@@ -193,6 +201,16 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
           className="flex flex-col pb-8 pe-[22px] ps-[30px] pt-[18px]"
         >
           {groupsProblem}
+          {/* 网关那边还在 pending 的风险提醒（包括知晓过的）；没有、或网关没有这项功能时不占位置 */}
+          {signedIn && (
+            <KeyRiskNotices
+              className="mb-3"
+              keys={keys}
+              togglingId={togglingId}
+              onDisable={toggleStatus}
+              onEdit={setEditing}
+            />
+          )}
           {renderBody()}
         </div>
       </div>

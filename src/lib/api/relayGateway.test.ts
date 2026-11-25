@@ -394,10 +394,14 @@ describe("usage calls", () => {
     });
     invoke.mockResolvedValueOnce({
       allow_user_view_error_requests: true,
+      support_ticket_enabled: true,
       site_name: "x",
     });
     await expect(usageApi.publicSettings()).resolves.toEqual({
       errorRequestsVisible: true,
+      supportTicketsEnabled: true,
+      // 没给的开关当没开
+      affiliateEnabled: false,
     });
   });
 

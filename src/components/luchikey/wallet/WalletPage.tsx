@@ -1,13 +1,16 @@
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, Wallet } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { useRelayDashboard } from "../account/queries";
+import { relayQueryKeys, useRelayDashboard } from "../account/queries";
+import { RedeemHistory } from "./RedeemHistory";
 import { SignedOutWalletHero, WalletHero } from "./WalletHero";
 import { WalletMoreLinks } from "./WalletMoreLinks";
 
 /**
- * 钱包（风格 D）：大会员卡（余额）、充值（控制台窗口）、兑换码（原生）、订单等入口。
+ * 钱包（风格 D）：大会员卡（余额）、充值、兑换码、订单等入口，最下面是兑换记录（列表可能
+ * 很长，放在入口后面，免得把「订单与其他」挤到下面去）。
  * 页头固定在白纸顶上，下面的内容自己滚动；留白和首页一致，切页时内容不跳。
  */
 export function WalletPage({
@@ -19,6 +22,14 @@ export function WalletPage({
   const { t } = useTranslation();
   const { signedIn, loading } = useRelayAccount();
   const dashboard = useRelayDashboard();
+  const queryClient = useQueryClient();
+  // 刷新：余额和兑换记录一起（兑换记录在网页上兑换过也能看到）
+  const refresh = () => {
+    void dashboard.refetch();
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.redeemHistory,
+    });
+  };
 
   return (
     <>
@@ -34,7 +45,7 @@ export function WalletPage({
               variant="muted"
               icon={RefreshCw}
               loading={dashboard.isFetching}
-              onClick={() => void dashboard.refetch()}
+              onClick={refresh}
             >
               {t("luchikey.home.refresh")}
             </PillButton>
@@ -49,6 +60,7 @@ export function WalletPage({
         <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
           {signedIn && <WalletHero />}
           {signedIn && <WalletMoreLinks onOpenUsage={onOpenUsage} />}
+          {signedIn && <RedeemHistory />}
           {/* 还在读本机记住的登录时先不画：已登录的用户不会先闪一下「登录后查看…」 */}
           {!signedIn && !loading && <SignedOutWalletHero />}
         </div>

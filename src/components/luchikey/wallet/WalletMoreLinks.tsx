@@ -1,4 +1,10 @@
-import type { CSSProperties } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowUpRight,
@@ -14,48 +20,17 @@ import {
   type BadgeTone,
   type KitIcon,
 } from "@/components/luchikey/kit";
-import type { RelayConsolePage } from "@/config/edition";
+import { EDITION } from "@/config/edition";
+import { settingsApi } from "@/lib/api/settings";
+import { toast } from "@/lib/toast";
+import {
+  useAffiliateEnabled,
+  useTicketSummary,
+} from "../account/supportQueries";
+import { useSupportCenter } from "../support/SupportCenter";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
+import { AffiliateDialog } from "./AffiliateDialog";
 import { usePaymentCenter } from "./payment/PaymentCenter";
-
-/** 「订单与其他」：订单、使用记录在应用里；其余在控制台窗口里打开（斜箭头表示开到别的窗口） */
-const MORE_LINKS: ReadonlyArray<{
-  page: RelayConsolePage;
-  labelKey: string;
-  icon: KitIcon;
-  tone: BadgeTone;
-}> = [
-  {
-    page: "orders",
-    labelKey: "luchikey.wallet.orders",
-    icon: ReceiptText,
-    tone: "blue",
-  },
-  {
-    page: "usage",
-    labelKey: "luchikey.wallet.usageRecords",
-    icon: ChartColumn,
-    tone: "purple",
-  },
-  {
-    page: "affiliate",
-    labelKey: "luchikey.wallet.affiliate",
-    icon: Users,
-    tone: "green",
-  },
-  {
-    page: "membershipRecharge",
-    labelKey: "luchikey.wallet.membership",
-    icon: Crown,
-    tone: "amber",
-  },
-  {
-    page: "supportTickets",
-    labelKey: "luchikey.wallet.support",
-    icon: LifeBuoy,
-    tone: "cyan",
-  },
-];
 
 /**
  * 一格最窄多宽：Windows 默认和最小窗口（白纸约 680–780px）里一排三格，五个入口排成 3 + 2；
@@ -66,13 +41,48 @@ const LINK_GRID_STYLE: CSSProperties = {
   gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${LINK_TILE_MIN_WIDTH}px), 1fr))`,
 };
 
-/** 在应用里打开的（不画斜箭头） */
-const NATIVE_PAGES: ReadonlySet<RelayConsolePage> = new Set([
-  "orders",
-  "usage",
-]);
+/** 工单的新回复数最多写到 99+ */
+const UNREAD_DISPLAY_MAX = 99;
 
-/** 订单、使用记录、邀请返利、会员代充、网站工单：一格一个，纸宽了自动多排几列 */
+/** 「订单与其他」里的一格 */
+interface MoreLink {
+  id: "orders" | "usage" | "affiliate" | "membership" | "tickets";
+  label: string;
+  icon: KitIcon;
+  tone: BadgeTone;
+  /** 在应用里打开（画 ›）；开到浏览器或控制台窗口的画 ↗ */
+  native: boolean;
+  open: () => void;
+  /** 名字下面的一行小字 */
+  hint?: string;
+  /** 悬停时的说明 */
+  title?: string;
+  /** 右边的红色数字：几张工单有新回复 */
+  unread?: number;
+  /** 这一格的按钮（它打开的对话框关掉后把焦点还给它，见 useReturnFocus） */
+  buttonRef?: RefObject<HTMLButtonElement>;
+}
+
+/**
+ * 对话框关掉后把焦点还给打开它的那一格。邀请返利不是用 DialogTrigger 打开的，Radix 关掉时
+ * 不知道还给谁，焦点会落到 <body>，下一次 Tab 又从窗口最上面开始。
+ * effect 在对话框松开焦点陷阱之后才跑，这时候移焦点不会被拉回对话框里。
+ */
+function useReturnFocus(open: boolean): RefObject<HTMLButtonElement> {
+  const button = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    if (wasOpen.current && !open) button.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
+  return button;
+}
+
+/**
+ * 「订单与其他」：订单、使用记录、邀请返利、工单在应用里打开（›）；会员代充是另一个系统的
+ * 商店，在浏览器里打开（↗），下面提示买到的兑换码在上面的兑换码框里兑换。邀请返利、工单要
+ * 网关开了才显示。一格一个，纸宽了自动多排几列。
+ */
 export function WalletMoreLinks({
   onOpenUsage,
 }: {
@@ -82,11 +92,70 @@ export function WalletMoreLinks({
   const { t } = useTranslation();
   const openConsole = useOpenRelayConsole();
   const { openOrders } = usePaymentCenter();
-  const open = (page: RelayConsolePage) => {
-    if (page === "orders") return openOrders();
-    if (page === "usage" && onOpenUsage) return onOpenUsage();
-    void openConsole(page);
+  const support = useSupportCenter();
+  const affiliateOn = useAffiliateEnabled();
+  const ticketUnread = useTicketSummary().data?.unreadCount ?? 0;
+  const [affiliateOpen, setAffiliateOpen] = useState(false);
+  const affiliateButton = useReturnFocus(affiliateOpen);
+
+  // 商店是另一个系统，在系统浏览器里打开；打不开时把地址告诉用户
+  const openShop = () => {
+    void settingsApi.openExternal(EDITION.shopUrl).catch(() => {
+      toast.error(t("luchikey.shop.openFailed", { url: EDITION.shopUrl }));
+    });
   };
+
+  const candidates: ReadonlyArray<MoreLink | null> = [
+    {
+      id: "orders",
+      label: t("luchikey.wallet.orders"),
+      icon: ReceiptText,
+      tone: "blue",
+      native: true,
+      open: openOrders,
+    },
+    {
+      id: "usage",
+      label: t("luchikey.wallet.usageRecords"),
+      icon: ChartColumn,
+      tone: "purple",
+      native: Boolean(onOpenUsage),
+      open: onOpenUsage ?? (() => void openConsole("usage")),
+    },
+    affiliateOn
+      ? {
+          id: "affiliate",
+          label: t("luchikey.wallet.affiliate"),
+          icon: Users,
+          tone: "green",
+          native: true,
+          open: () => setAffiliateOpen(true),
+          buttonRef: affiliateButton,
+        }
+      : null,
+    {
+      id: "membership",
+      label: t("luchikey.wallet.membership"),
+      icon: Crown,
+      tone: "amber",
+      native: false,
+      hint: t("luchikey.shop.hint"),
+      title: t("luchikey.wallet.membershipHint"),
+      open: openShop,
+    },
+    support.enabled
+      ? {
+          id: "tickets",
+          label: t("luchikey.nav.tickets"),
+          icon: LifeBuoy,
+          tone: "cyan",
+          native: true,
+          unread: ticketUnread,
+          open: () => support.openTickets(),
+        }
+      : null,
+  ];
+  const links = candidates.filter((link): link is MoreLink => link !== null);
 
   return (
     <section aria-labelledby="lk-wallet-more">
@@ -100,37 +169,56 @@ export function WalletMoreLinks({
         className="m-0 mt-3 grid list-none gap-2.5 p-0"
         style={LINK_GRID_STYLE}
       >
-        {MORE_LINKS.map(({ page, labelKey, icon, tone }) => (
-          <li key={page} className="min-w-0">
-            <button
-              type="button"
-              onClick={() => open(page)}
-              title={
-                page === "membershipRecharge"
-                  ? t("luchikey.wallet.membershipHint")
-                  : undefined
-              }
-              className="lk-row group flex min-h-[60px] w-full items-center gap-3 py-2.5 pe-4 ps-2.5 text-start hover:bg-[var(--lk-fill-hover)] motion-safe:transition-colors"
-            >
-              <RoundBadge tone={tone} size={40} icon={icon} />
-              <span className="min-w-0 flex-1 text-[14px] font-bold leading-[18px] text-[var(--lk-ink-1)]">
-                {t(labelKey)}
-              </span>
-              {NATIVE_PAGES.has(page) && (page !== "usage" || onOpenUsage) ? (
-                <ChevronRight
-                  aria-hidden="true"
-                  className="lk-icon h-4 w-4 shrink-0 text-[var(--lk-ink-3)] group-hover:text-[var(--lk-ink-1)]"
-                />
-              ) : (
-                <ArrowUpRight
-                  aria-hidden="true"
-                  className="lk-icon h-4 w-4 shrink-0 text-[var(--lk-ink-3)] group-hover:text-[var(--lk-ink-1)]"
-                />
-              )}
-            </button>
+        {links.map((link) => (
+          <li key={link.id} className="min-w-0">
+            <MoreLinkButton link={link} />
           </li>
         ))}
       </ul>
+      <AffiliateDialog open={affiliateOpen} onOpenChange={setAffiliateOpen} />
     </section>
+  );
+}
+
+function MoreLinkButton({ link }: { link: MoreLink }) {
+  const { t } = useTranslation();
+  const TrailingIcon = link.native ? ChevronRight : ArrowUpRight;
+  const unread = link.unread ?? 0;
+  return (
+    <button
+      ref={link.buttonRef}
+      type="button"
+      // 不把点击事件传下去：openTickets(prefill?) 这类入口会把它当成参数
+      onClick={() => link.open()}
+      title={link.title}
+      className="lk-row group flex min-h-[60px] w-full items-center gap-3 py-2.5 pe-4 ps-2.5 text-start hover:bg-[var(--lk-fill-hover)] motion-safe:transition-colors"
+    >
+      <RoundBadge tone={link.tone} size={40} icon={link.icon} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-[14px] font-bold leading-[18px] text-[var(--lk-ink-1)]">
+          {link.label}
+        </span>
+        {link.hint && (
+          <span className="mt-0.5 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+            {link.hint}
+          </span>
+        )}
+      </span>
+      {unread > 0 && (
+        // 数字只给眼睛看；读屏念整句「N 张工单有新回复」
+        <span className="lk-num shrink-0 rounded-full bg-[var(--lk-danger-bg)] px-1.5 text-[11px] font-bold leading-[18px] text-[var(--lk-danger-fg)]">
+          <span aria-hidden="true">
+            {unread > UNREAD_DISPLAY_MAX ? `${UNREAD_DISPLAY_MAX}+` : unread}
+          </span>
+          <span className="sr-only">
+            {t("luchikey.nav.ticketsUnread", { n: unread })}
+          </span>
+        </span>
+      )}
+      <TrailingIcon
+        aria-hidden="true"
+        className="lk-icon h-4 w-4 shrink-0 text-[var(--lk-ink-3)] group-hover:text-[var(--lk-ink-1)]"
+      />
+    </button>
   );
 }

@@ -430,10 +430,19 @@ const KeyDailySchema = z
 export type KeyDailyUsage = z.output<typeof KeyDailySchema>;
 
 /** 网站的公开设置里和用量页有关的（管理员可以关掉「错误请求」） */
+/** 网关的公开设置里应用用得上的几个开关（没给时都当没开） */
 const PublicSettingsSchema = z
-  .object({ allow_user_view_error_requests: bool() })
+  .object({
+    allow_user_view_error_requests: bool(),
+    support_ticket_enabled: bool(),
+    affiliate_enabled: bool(),
+  })
   .transform((settings) => ({
     errorRequestsVisible: settings.allow_user_view_error_requests,
+    /** 工单 */
+    supportTicketsEnabled: settings.support_ticket_enabled,
+    /** 邀请返利 */
+    affiliateEnabled: settings.affiliate_enabled,
   }));
 
 /** 明细每页多少条（网关上限 1000；导出时用最大的） */

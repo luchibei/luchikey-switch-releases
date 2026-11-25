@@ -13,7 +13,8 @@ import { copyText } from "@/lib/clipboard";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
-import { useOpenRelayConsole } from "../useOpenRelayConsole";
+import { useSupportCenter } from "../support/SupportCenter";
+import { draftFromFailedRequest } from "../support/ticketDraft";
 import { useErrorDetail } from "./useAccountUsage";
 import { errorHintKey, statusTone } from "./usageText";
 
@@ -27,7 +28,14 @@ export function ErrorDetailDialog({
 }) {
   const { t } = useTranslation();
   const detail = useErrorDetail(id);
-  const openConsole = useOpenRelayConsole();
+  const support = useSupportCenter();
+  // 提交工单：关掉详情，直接进应用里的「提交工单」，模型、状态码、请求 ID 等都预先填好
+  const openTicket = () => {
+    if (!detail.data) return;
+    const draft = draftFromFailedRequest(t, detail.data);
+    onClose();
+    support.openTickets(draft);
+  };
 
   return (
     <Dialog
@@ -64,13 +72,16 @@ export function ErrorDetailDialog({
           )}
         </div>
         <DialogActions>
-          <PillButton
-            variant="outline"
-            icon={LifeBuoy}
-            onClick={() => void openConsole("supportTickets")}
-          >
-            {t("luchikey.usage.errors.contactSupport")}
-          </PillButton>
+          {support.enabled && (
+            <PillButton
+              variant="outline"
+              icon={LifeBuoy}
+              disabled={!detail.data}
+              onClick={openTicket}
+            >
+              {t("luchikey.usage.errors.contactSupport")}
+            </PillButton>
+          )}
           {detail.isError && (
             <PillButton
               variant="outline"

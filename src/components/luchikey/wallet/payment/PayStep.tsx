@@ -141,12 +141,16 @@ export function PayStep({
     watchRecharge,
     stopRechargeWatch,
   ]);
-  // 加到余额里了：刷新会员卡上的余额
+  // 加到余额里了：刷新会员卡上的余额和兑换记录（入账时网关生成一张兑换码当场兑换掉，
+  // 兑换记录里多一条「+$x」；扫码付款时窗口一直在前台，这里不刷新就要等用户自己点「刷新」）
   const refreshed = useRef(false);
   useEffect(() => {
     if (!credited || refreshed.current) return;
     refreshed.current = true;
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.redeemHistory,
+    });
   }, [credited, queryClient]);
 
   const cancel = async () => {

@@ -23,6 +23,10 @@ const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
 }));
+// 订单里的「开工单」按钮要公开设置：这里不测它（OrdersDialog.test.tsx 测）
+vi.mock("@/components/luchikey/support/SupportCenter", () => ({
+  useSupportCenter: () => ({ enabled: false, openTickets: vi.fn() }),
+}));
 vi.mock("@/components/luchikey/useOpenRelayConsole", () => ({
   useOpenRelayConsole: () => vi.fn(),
 }));

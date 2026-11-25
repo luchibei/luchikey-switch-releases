@@ -431,6 +431,38 @@ async fn usage_call(
     )
 }
 
+/// 第 3 批的接口（公告、工单、Key 风险、邀请返利、兑换记录）：记下方法、路径、查询和请求体
+async fn support_call(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    Query(query): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> Response {
+    let path = uri.path().trim_start_matches("/api/v1").to_string();
+    let body = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&body).unwrap_or(Value::Null)
+    };
+    let listing = method == axum::http::Method::GET
+        && (path == "/support-tickets" || path == "/redeem/history");
+    let data = if listing {
+        json!({"items": [], "total": 0, "page": 1, "page_size": 20, "pages": 1})
+    } else {
+        json!({"path": path})
+    };
+    console_call(
+        &mock,
+        &headers,
+        format!("{method} {path}"),
+        query,
+        body,
+        data,
+    )
+}
+
 async fn keys_update(
     State(mock): State<Shared>,
     headers: HeaderMap,
@@ -602,6 +634,22 @@ async fn start_gateway() -> Gateway {
         .route("/api/v1/usage/errors", get(usage_call))
         .route("/api/v1/usage/errors/:id", get(usage_call))
         .route("/api/v1/user/api-keys/:id/usage/daily", get(usage_call))
+        .route("/api/v1/announcements", get(support_call))
+        .route("/api/v1/announcements/:id/read", post(support_call))
+        .route(
+            "/api/v1/support-tickets",
+            get(support_call).post(support_call),
+        )
+        .route("/api/v1/support-tickets/summary", get(support_call))
+        .route("/api/v1/support-tickets/:id", get(support_call))
+        .route("/api/v1/support-tickets/:id/messages", post(support_call))
+        .route("/api/v1/support-tickets/:id/close", post(support_call))
+        .route("/api/v1/support-tickets/:id/reopen", post(support_call))
+        .route("/api/v1/user/key-risks", get(support_call))
+        .route("/api/v1/user/key-risks/:id/acknowledge", post(support_call))
+        .route("/api/v1/user/aff", get(support_call))
+        .route("/api/v1/user/aff/transfer", post(support_call))
+        .route("/api/v1/redeem/history", get(support_call))
         .route("/api/v1/keys", get(keys_list).post(keys_create))
         .route("/api/v1/keys/:id", delete(keys_delete).put(keys_update))
         .route(
@@ -1310,6 +1358,86 @@ async fn usage_calls_reach_the_gateway_as_checked() {
     assert_eq!(calls[0].1, owned(&list_query));
     assert_eq!(calls[2].1, owned(&snapshot_query));
     assert_eq!(calls[5].1, owned(&[("days", "30"), ("timezone", "UTC")]));
+}
+
+#[tokio::test]
+async fn support_calls_reach_the_gateway_as_checked() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    let calls: Vec<(&str, CallArgs)> = vec![
+        (
+            "announcements.list",
+            call_args(&[], &[("unread_only", "1")], None),
+        ),
+        ("announcements.read", call_args(&[("id", "7")], &[], None)),
+        ("tickets.summary", call_args(&[], &[], None)),
+        (
+            "tickets.list",
+            call_args(&[], &[("status", "open"), ("page", "1")], None),
+        ),
+        (
+            "tickets.create",
+            call_args(
+                &[],
+                &[],
+                Some(json!({"category": "其他", "title": "充值没到账", "body": "订单 #12"})),
+            ),
+        ),
+        ("tickets.get", call_args(&[("id", "12")], &[], None)),
+        (
+            "tickets.reply",
+            call_args(&[("id", "12")], &[], Some(json!({"body": "补充一句"}))),
+        ),
+        ("tickets.close", call_args(&[("id", "12")], &[], None)),
+        ("tickets.reopen", call_args(&[("id", "12")], &[], None)),
+        ("keyRisk.list", call_args(&[], &[("before", "0")], None)),
+        (
+            "keyRisk.acknowledge",
+            call_args(
+                &[("id", "88")],
+                &[],
+                Some(json!({"generation": 2, "confirm": true})),
+            ),
+        ),
+        ("affiliate.detail", call_args(&[], &[], None)),
+        ("affiliate.transfer", call_args(&[], &[], None)),
+        (
+            "redeem.history",
+            call_args(&[], &[("page", "1"), ("page_size", "20")], None),
+        ),
+    ];
+    for (name, args) in calls {
+        h.account.call(name, args).await.unwrap();
+    }
+
+    let seen = h.gateway.with(|m| m.console_calls.clone());
+    let routes: Vec<&str> = seen.iter().map(|(route, _, _)| route.as_str()).collect();
+    assert_eq!(
+        routes,
+        vec![
+            "GET /announcements",
+            "POST /announcements/7/read",
+            "GET /support-tickets/summary",
+            "GET /support-tickets",
+            "POST /support-tickets",
+            "GET /support-tickets/12",
+            "POST /support-tickets/12/messages",
+            "POST /support-tickets/12/close",
+            "POST /support-tickets/12/reopen",
+            "GET /user/key-risks",
+            "POST /user/key-risks/88/acknowledge",
+            "GET /user/aff",
+            "POST /user/aff/transfer",
+            "GET /redeem/history",
+        ]
+    );
+    // 请求体原样到网关；不收请求体的 POST 什么也不带
+    assert_eq!(seen[4].2["title"], json!("充值没到账"));
+    assert_eq!(seen[6].2, json!({"body": "补充一句"}));
+    assert_eq!(seen[10].2, json!({"generation": 2, "confirm": true}));
+    assert_eq!(seen[7].2, Value::Null);
+    assert_eq!(seen[12].2, Value::Null);
+    assert_eq!(seen[3].1.get("status"), Some(&"open".to_string()));
 }
 
 #[tokio::test]

@@ -29,6 +29,8 @@ interface KeyListProps {
   onToggleStatus: (key: RelayApiKey) => void;
   /** 正在启用 / 停用的那把 Key */
   togglingId: number | null;
+  /** 每把 Key 有几条没知晓的风险提醒（Key 卡上显示「风险」） */
+  riskCounts?: ReadonlyMap<number, number>;
 }
 
 /** 有 Key 时的页面主体：一句安全说明、一张张 Key、最后是虚线的「再加一张 Key」。 */
@@ -47,6 +49,7 @@ export function KeyList({
   onShowUsage,
   onToggleStatus,
   togglingId,
+  riskCounts,
 }: KeyListProps) {
   const { t } = useTranslation();
   return (
@@ -69,6 +72,7 @@ export function KeyList({
             onShowUsage={() => onShowUsage(key)}
             onToggleStatus={() => onToggleStatus(key)}
             toggling={togglingId === key.id}
+            riskCount={riskCounts?.get(key.id) ?? 0}
           />
         ))}
       </div>

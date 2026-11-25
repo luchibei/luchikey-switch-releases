@@ -16,7 +16,8 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { CheckoutInfo, CreatedOrder } from "@/lib/api/relayPayment";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
@@ -132,11 +133,14 @@ const order = (status: string) => ({
   providerInstanceId: null,
 });
 
-function renderDialog(resume: CreatedOrder | null = null) {
+function renderDialog(
+  resume: CreatedOrder | null = null,
+  client: QueryClient = createTestQueryClient(),
+) {
   const onOpenChange = vi.fn();
   const onOpenOrders = vi.fn();
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={client}>
       <TopUpDialog
         open
         resume={resume}
@@ -218,6 +222,36 @@ describe("TopUpDialog", () => {
     // 只提示一次：钱包那边盯余额的不再弹
     expect(toast.success).toHaveBeenCalledWith("到账 $7.00");
     expect(account.stopRechargeWatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes the redeem history once the money arrives", async () => {
+    // 钱包页上已经取过的兑换记录（扫码付款时窗口一直在前台，不会因为切回来重新取）
+    const client = createTestQueryClient();
+    client.setQueryData(relayQueryKeys.redeemHistory, {
+      pages: [],
+      pageParams: [1],
+    });
+    const redeemHistoryStale = () =>
+      client.getQueryState(relayQueryKeys.redeemHistory)?.isInvalidated;
+    const user = userEvent.setup();
+    renderDialog(null, client);
+    const dialog = await screen.findByTestId("lk-topup-dialog");
+    await user.click(
+      await within(dialog).findByRole("button", { name: "¥50" }),
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "去付 ¥50.50" }),
+    );
+    const paid = await within(dialog).findByRole("button", {
+      name: "我已付款",
+    });
+    // 还没付：不动
+    expect(redeemHistoryStale()).toBe(false);
+
+    await user.click(paid);
+    expect(await within(dialog).findByText("到账了")).toBeInTheDocument();
+    // 入账时网关兑换了一张兑换码，兑换记录里多一条「+$7.00」：跟余额一起刷新
+    await waitFor(() => expect(redeemHistoryStale()).toBe(true));
   });
 
   it("leaves the balance toast to the wallet while the payment is being credited", async () => {

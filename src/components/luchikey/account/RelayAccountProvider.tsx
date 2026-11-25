@@ -199,6 +199,10 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
               }),
               { duration: 8000 },
             );
+            // 加上的余额在网关那边记成一条兑换记录（充值入账也是当场兑换一张兑换码）：跟着刷新
+            void queryClient.invalidateQueries({
+              queryKey: relayQueryKeys.redeemHistory,
+            });
             setWatchUntil(0);
           }
         })

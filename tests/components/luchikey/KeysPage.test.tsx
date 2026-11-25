@@ -33,6 +33,11 @@ const keyEditApi = vi.hoisted(() => ({
   detail: vi.fn(),
   update: vi.fn(),
 }));
+// Key 风险提醒（页面顶上的提醒卡、Key 卡上的「风险」）：默认没有
+const keyRiskApi = vi.hoisted(() => ({
+  list: vi.fn(),
+  acknowledge: vi.fn(),
+}));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -55,6 +60,10 @@ vi.mock("@/lib/luchikey/relay", async (importOriginal) => ({
 vi.mock("@/lib/api/relayKeyEdit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayKeyEdit")>()),
   keyEditApi,
+}));
+vi.mock("@/lib/api/relayKeyRisk", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayKeyRisk")>()),
+  keyRiskApi,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 
@@ -148,6 +157,8 @@ beforeEach(() => {
     concurrencyLimit: 0,
   });
   keyEditApi.update.mockReset().mockResolvedValue(undefined);
+  keyRiskApi.list.mockReset().mockResolvedValue([]);
+  keyRiskApi.acknowledge.mockReset().mockResolvedValue(undefined);
   relayAccountApi.createKey.mockReset();
   providersApi.getAll
     .mockReset()

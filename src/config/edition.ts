@@ -28,6 +28,10 @@ export const EDITION = {
   purchaseUrl: `${RELAY_ORIGIN}/purchase`,
   docsUrl: `${RELAY_ORIGIN}/api-docs`,
   tutorialUrl: `${RELAY_ORIGIN}/tutorial`,
+  /** 邀请链接：注册页 + `?aff=邀请码`（网关只给邀请码，链接照控制台的写法拼） */
+  registerUrl: `${RELAY_ORIGIN}/register`,
+  /** 会员代充的商店（另一个系统；控制台里也是写死的这个地址） */
+  shopUrl: "https://shop.luchikey.com/",
   /** 新版本的获取入口（还没有单独的下载页，先指向官网；和后端 `DOWNLOAD_URL` 一致） */
   downloadUrl: RELAY_ORIGIN,
   /** 应用数据目录（展示用） */

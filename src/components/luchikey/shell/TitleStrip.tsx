@@ -11,6 +11,7 @@ import {
 import { EDITION } from "@/config/edition";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
+import { NoticeBell } from "../notices/NoticeBell";
 import { AccountMenu } from "./AccountMenu";
 
 /** 左边留白；macOS 左上角是红绿灯（约 70px），标志往右让开 */
@@ -100,6 +101,8 @@ export function TitleStrip({
       </span>
       <div className="flex shrink-0 items-center gap-1" style={NO_DRAG_STYLE}>
         <AccountMenu />
+        {/* 公告：未读的显示数字，点开看全部公告 */}
+        <NoticeBell />
         <span className="relative ms-1 inline-flex">
           <IconCircleButton
             aria-label={settingsLabel}

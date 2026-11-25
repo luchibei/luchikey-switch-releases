@@ -15,6 +15,7 @@ import { formatAppList } from "@/lib/luchikey/relay";
 import { cn } from "@/lib/utils";
 import { KeyFacts } from "./KeyFacts";
 import { KeyLimit } from "./KeyLimit";
+import { KeyRiskBadge } from "./keyRiskBadge";
 import { KeyRowActions } from "./KeyRowActions";
 import {
   keyCardTone,
@@ -54,6 +55,11 @@ interface KeyRowProps {
   onToggleStatus: () => void;
   /** 正在启用 / 停用这把 Key */
   toggling?: boolean;
+  /**
+   * 这把 Key 有几条没知晓的风险提醒（有就在名字旁边显示琥珀色的「风险」）。都知晓过、还没解除的，
+   * 「风险」自己从同一份查询里看出来，显示成灰色
+   */
+  riskCount?: number;
 }
 
 /**
@@ -74,6 +80,7 @@ export function KeyRow({
   onShowUsage,
   onToggleStatus,
   toggling = false,
+  riskCount = 0,
 }: KeyRowProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -123,6 +130,7 @@ export function KeyRow({
             >
               {statusText}
             </StatusPill>
+            <KeyRiskBadge keyId={apiKey.id} count={riskCount} />
             {inUseBy.length > 0 && (
               <StatusPill tone="cyan">
                 {t("luchikey.keys.inUse", {

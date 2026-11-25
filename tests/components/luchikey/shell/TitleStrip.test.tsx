@@ -26,6 +26,17 @@ vi.mock("@/contexts/UpdateContext", () => ({
   useUpdate: () => ({ hasUpdate: update.hasUpdate, updateInfo: null }),
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
+// 公告的铃铛要 react-query，自己有测试（tests/components/luchikey/notices/NoticeBell.test.tsx）
+vi.mock("@/components/luchikey/notices/NoticeBell", () => ({
+  NoticeBell: () => null,
+}));
+// 账号菜单里的「我的工单」要 react-query 和公开设置：这里当工单没开
+vi.mock("@/components/luchikey/support/SupportCenter", () => ({
+  useSupportCenter: () => ({ enabled: false, openTickets: vi.fn() }),
+}));
+vi.mock("@/components/luchikey/account/supportQueries", () => ({
+  useTicketSummary: () => ({ data: undefined }),
+}));
 
 import { TitleStrip } from "@/components/luchikey/shell/TitleStrip";
 

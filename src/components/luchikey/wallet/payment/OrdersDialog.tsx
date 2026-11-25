@@ -5,7 +5,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { CircleDollarSign, ListOrdered, Undo2 } from "lucide-react";
+import { CircleDollarSign, LifeBuoy, ListOrdered, Undo2 } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
@@ -25,6 +25,7 @@ import {
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import {
   formatPayAmount,
+  isCrediting,
   orderPhase,
   type OrderPhase,
 } from "@/lib/luchikey/payment";
@@ -33,6 +34,11 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useSupportCenter } from "../../support/SupportCenter";
+import {
+  draftFromOrder,
+  type OrderTicketKind,
+} from "../../support/ticketDraft";
 import {
   relayQueryKeys,
   retryTransient,
@@ -88,7 +94,24 @@ export function OrdersDialog({
   onResume,
   onTopUp,
 }: OrdersDialogProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const support = useSupportCenter();
+  // 开工单：关掉订单，进应用里的「提交工单」，订单号、金额、付款方式都预先填好；
+  // 开哪种是那一行按钮上写的那种（orderTicketKind 定的）
+  const openTicket = support.enabled
+    ? (order: PaymentOrder, kind: OrderTicketKind) => {
+        const draft = draftFromOrder(t, order, kind, {
+          method: methodLabel(t, order.paymentType),
+          amount: formatPayAmount(
+            order.payAmount,
+            order.currency,
+            i18n.language,
+          ),
+        });
+        onOpenChange(false);
+        support.openTickets(draft);
+      }
+    : null;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-[600px]" data-testid="lk-orders-dialog">
@@ -98,7 +121,13 @@ export function OrdersDialog({
           title={t("luchikey.orders.title")}
           description={t("luchikey.orders.subtitle")}
         />
-        {open && <OrdersBody onResume={onResume} onTopUp={onTopUp} />}
+        {open && (
+          <OrdersBody
+            onResume={onResume}
+            onTopUp={onTopUp}
+            onTicket={openTicket}
+          />
+        )}
         <DialogActions>
           <PillButton variant="muted" onClick={() => onOpenChange(false)}>
             {t("common.close")}
@@ -115,7 +144,11 @@ export function OrdersDialog({
 function OrdersBody({
   onResume,
   onTopUp,
-}: Pick<OrdersDialogProps, "onResume" | "onTopUp">) {
+  onTicket,
+}: Pick<OrdersDialogProps, "onResume" | "onTopUp"> & {
+  /** 开工单（网关没开工单时 null，不显示按钮） */
+  onTicket: ((order: PaymentOrder, kind: OrderTicketKind) => void) | null;
+}) {
   const { t } = useTranslation();
   const [filter, setFilter] = useState<OrderFilter>(readFilter);
   const [refunding, setRefunding] = useState<PaymentOrder | null>(null);
@@ -214,6 +247,7 @@ function OrdersBody({
               }
               onResume={onResume}
               onRefund={() => setRefunding(order)}
+              onTicket={onTicket ? (kind) => onTicket(order, kind) : null}
             />
           ))}
         </ul>
@@ -233,16 +267,39 @@ function OrdersBody({
   );
 }
 
+/** 各类订单开哪种工单（付了还在入账的另算，见 orderTicketKind）；没列出的不显示按钮 */
+const TICKET_PHASES: Partial<Record<OrderPhase, OrderTicketKind>> = {
+  paid: "invoice",
+  failed: "problem",
+  expired: "problem",
+  refunding: "problem",
+  refundFailed: "problem",
+};
+
+/**
+ * 这笔订单开哪种工单，按钮上的字和预填的内容都只看这里：只有已完成（COMPLETED）的是
+ * 「开票 / 售后」；付了还在入账的（PAID / RECHARGING）和失败、过期、退款中、退款失败的是
+ * 「问题反馈」；待支付、自己取消的、已退款的不用开（null）。
+ */
+function orderTicketKind(status: string): OrderTicketKind | null {
+  // orderPhase 把付了还在入账的也算成 paid：钱还没加到余额里，多半是来问为什么没到账，不是开票
+  if (isCrediting(status)) return "problem";
+  return TICKET_PHASES[orderPhase(status)] ?? null;
+}
+
 function OrderRow({
   order,
   canRefund,
   onResume,
   onRefund,
+  onTicket,
 }: {
   order: PaymentOrder;
   canRefund: boolean;
   onResume: (order: CreatedOrder) => void;
   onRefund: () => void;
+  /** 开这一种工单（就是按钮上写的那种） */
+  onTicket: ((kind: OrderTicketKind) => void) | null;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -252,6 +309,7 @@ function OrderRow({
   const [confirming, setConfirming] = useState(false);
   const phase = orderPhase(order.status);
   const stored = phase === "pending" ? recallPayment(order.id) : null;
+  const ticketKind = orderTicketKind(order.status);
 
   const cancel = async () => {
     setCancelling(true);
@@ -266,8 +324,12 @@ function OrderRow({
         queryKey: ["luchikey-relay", "payment-orders"],
       });
       if (result.alreadyPaid) {
+        // 其实已经付了：余额变了；入账时网关生成一张兑换码当场兑换掉，兑换记录里也多一条
         void queryClient.invalidateQueries({
           queryKey: relayQueryKeys.dashboard,
+        });
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.redeemHistory,
         });
       }
     } catch (error) {
@@ -323,6 +385,20 @@ function OrderRow({
         {canRefund && (
           <PillButton size="sm" variant="muted" icon={Undo2} onClick={onRefund}>
             {t("luchikey.orders.refund")}
+          </PillButton>
+        )}
+        {onTicket && ticketKind && (
+          <PillButton
+            size="sm"
+            variant="ghost"
+            icon={LifeBuoy}
+            onClick={() => onTicket(ticketKind)}
+          >
+            {t(
+              ticketKind === "invoice"
+                ? "luchikey.orders.invoiceTicket"
+                : "luchikey.orders.problemTicket",
+            )}
           </PillButton>
         )}
       </div>

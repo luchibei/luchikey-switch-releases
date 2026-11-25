@@ -133,6 +133,14 @@ const USAGE_ERRORS_QUERY: &[&str] = &[
 ];
 /// 一把 Key 近几天按天的用量（1–90 天）
 const KEY_DAILY_QUERY: &[&str] = &["days", "timezone"];
+/// 公告：只看未读（`1` / `true`）
+const ANNOUNCEMENTS_QUERY: &[&str] = &["unread_only"];
+/// 工单列表：状态筛选 + 分页（每页最多 100）
+const TICKET_LIST_QUERY: &[&str] = &["status", "page", "page_size"];
+/// Key 风险提醒：按事件号往前翻（`before` = 上一页最后一条的事件号，0 = 第一页）
+const KEY_RISK_QUERY: &[&str] = &["before"];
+/// 兑换记录：总是带分页（不带时网关回旧格式的最近 25 条）
+const REDEEM_HISTORY_QUERY: &[&str] = &["page", "page_size"];
 
 /// 白名单。名字是前端用的；路径是 `/api/v1` 之后的部分，照线上网关（7fc980909）的路由。
 static ENDPOINTS: &[Endpoint] = &[
@@ -323,6 +331,123 @@ static ENDPOINTS: &[Endpoint] = &[
         "/keys/{id}",
         NO_QUERY,
         Body::Json,
+        Access::User,
+    ),
+    // 第 3 批（照线上网关 eac24a9d4 的路由）：公告
+    endpoint(
+        "announcements.list",
+        Method::GET,
+        "/announcements",
+        ANNOUNCEMENTS_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "announcements.read",
+        Method::POST,
+        "/announcements/{id}/read",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    // 工单（网关关了工单时都回 403 SUPPORT_TICKET_DISABLED）
+    endpoint(
+        "tickets.summary",
+        Method::GET,
+        "/support-tickets/summary",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "tickets.list",
+        Method::GET,
+        "/support-tickets",
+        TICKET_LIST_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "tickets.create",
+        Method::POST,
+        "/support-tickets",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    endpoint(
+        "tickets.get",
+        Method::GET,
+        "/support-tickets/{id}",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "tickets.reply",
+        Method::POST,
+        "/support-tickets/{id}/messages",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    endpoint(
+        "tickets.close",
+        Method::POST,
+        "/support-tickets/{id}/close",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "tickets.reopen",
+        Method::POST,
+        "/support-tickets/{id}/reopen",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    // Key 风险提醒（同一把 Key 短时间里从多个 IP 来；只能「知晓」，不会自动解除）
+    endpoint(
+        "keyRisk.list",
+        Method::GET,
+        "/user/key-risks",
+        KEY_RISK_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "keyRisk.acknowledge",
+        Method::POST,
+        "/user/key-risks/{id}/acknowledge",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    // 邀请返利
+    endpoint(
+        "affiliate.detail",
+        Method::GET,
+        "/user/aff",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "affiliate.transfer",
+        Method::POST,
+        "/user/aff/transfer",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    // 兑换记录
+    endpoint(
+        "redeem.history",
+        Method::GET,
+        "/redeem/history",
+        REDEEM_HISTORY_QUERY,
+        Body::None,
         Access::User,
     ),
 ];
@@ -550,6 +675,53 @@ mod tests {
             "keys.dailyUsage",
             args(&[("id", "../5")], &[("days", "30")], None),
         ));
+    }
+
+    #[test]
+    fn support_calls_take_their_parameters_and_nothing_else() {
+        let list = build("tickets.list", args(&[], &[("status", "open")], None)).unwrap();
+        assert_eq!(list.path, "/support-tickets");
+        let reply = build(
+            "tickets.reply",
+            args(&[("id", "12")], &[], Some(json!({ "body": "还是不行" }))),
+        )
+        .unwrap();
+        assert_eq!(reply.method, Method::POST);
+        assert_eq!(reply.path, "/support-tickets/12/messages");
+        // 关闭、重开、标记已读、转入余额都不收请求体
+        refused(build(
+            "tickets.close",
+            args(&[("id", "12")], &[], Some(json!({}))),
+        ));
+        refused(build(
+            "affiliate.transfer",
+            args(&[], &[], Some(json!({ "amount": 5 }))),
+        ));
+        let read = build("announcements.read", args(&[("id", "7")], &[], None)).unwrap();
+        assert_eq!(read.path, "/announcements/7/read");
+        refused(build(
+            "announcements.list",
+            args(&[], &[("status", "all")], None),
+        ));
+        let ack = build(
+            "keyRisk.acknowledge",
+            args(
+                &[("id", "88")],
+                &[],
+                Some(json!({ "generation": 2, "confirm": true })),
+            ),
+        )
+        .unwrap();
+        assert_eq!(ack.path, "/user/key-risks/88/acknowledge");
+        refused(build("keyRisk.list", args(&[], &[("page", "1")], None)));
+        let history = build(
+            "redeem.history",
+            args(&[], &[("page", "1"), ("page_size", "20")], None),
+        )
+        .unwrap();
+        assert_eq!(history.path, "/redeem/history");
+        // 工单号是正整数
+        refused(build("tickets.get", args(&[("id", "summary")], &[], None)));
     }
 
     #[test]
