@@ -63,6 +63,8 @@ export interface RelayAccountContextValue {
   signOut: () => Promise<void>;
   /** 打开了充值页：接下来几分钟盯着余额，到账了提示 */
   watchRecharge: () => void;
+  /** 不再盯余额（应用里的充值对话框自己看到了到账，不用再提示一次） */
+  stopRechargeWatch: () => void;
   /**
    * 兑换、新建、删除这类不走查询的操作出错时调用：如果是登录失效，界面回到未登录状态
    * （查询的错误已经统一处理，不用调）。
@@ -166,6 +168,11 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     setWatchUntil(Date.now() + RECHARGE_WATCH_MS);
   }, [queryClient]);
 
+  const stopRechargeWatch = useCallback(() => {
+    baseline.current = null;
+    setWatchUntil(0);
+  }, []);
+
   useEffect(() => {
     if (!signedIn || watchUntil === 0) return;
     const timer = setInterval(() => {
@@ -215,6 +222,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       completeLogin,
       signOut,
       watchRecharge,
+      stopRechargeWatch,
       reportError,
     }),
     [
@@ -228,6 +236,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       completeLogin,
       signOut,
       watchRecharge,
+      stopRechargeWatch,
       reportError,
     ],
   );

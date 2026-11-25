@@ -32,6 +32,14 @@ vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   >()),
   useRelayDashboard: () => ({ data: undefined, isError: false }),
   useRelayKeys: () => ({ data: undefined }),
+  // 快捷入口上的「签到」要看今天签了没有：这里不去网关
+  useCheckinStatus: () => ({
+    data: undefined,
+    isError: false,
+    error: null,
+    isFetching: false,
+    refetch: vi.fn(),
+  }),
 }));
 vi.mock("@/hooks/useSidebarStatus", () => ({
   useSidebarStatus: () => ({

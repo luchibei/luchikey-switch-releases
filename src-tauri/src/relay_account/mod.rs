@@ -7,7 +7,9 @@
 mod api;
 mod auth;
 mod client;
+mod endpoints;
 mod error;
+pub mod qr;
 mod secrets;
 mod session;
 pub mod types;
@@ -18,6 +20,7 @@ mod tests;
 use tokio::sync::Mutex;
 
 pub use auth::{LoginInput, LoginOutcome, LogoutOutcome};
+pub use endpoints::CallArgs;
 pub use error::RelayError;
 pub use session::AccountStatus;
 

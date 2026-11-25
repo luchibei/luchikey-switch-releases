@@ -89,6 +89,8 @@ subtle = "2.6"
 json5 = "0.4"
 json-five = "0.3.1"
 sys-locale = "0.3"
+# LuchiKey 版：付款二维码、两步验证密钥的二维码在本机生成（MIT，无依赖）
+qrcodegen = "1.8"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2"

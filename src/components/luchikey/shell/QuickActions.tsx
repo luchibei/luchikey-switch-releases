@@ -1,5 +1,12 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CalendarCheck, CircleDollarSign, Gift, Plus } from "lucide-react";
+import {
+  CalendarCheck,
+  CircleCheck,
+  CircleDollarSign,
+  Gift,
+  Plus,
+} from "lucide-react";
 import {
   PillButton,
   RoundBadge,
@@ -9,9 +16,11 @@ import {
 import { HoverTip } from "@/components/ui/hover-tip";
 import type { GlobalPage } from "@/lib/navigation";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useCheckinStatus } from "../account/queries";
+import { CheckinDialog } from "../checkin/CheckinDialog";
+import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { requestCreateKey } from "../keys/createKeyIntent";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
-import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { useShellRail } from "./rail";
 
 interface QuickAction {
@@ -29,13 +38,15 @@ interface QuickActionsProps {
 /**
  * 会员卡下面 2×2 的白色快捷胶囊：充值、兑换码、每日签到、新建 Key（和首页原来的「常用操作」
  * 同样的去处）。这几样都要账号：没登录时点了先去登录。图标轨里是 2×2 的彩色小圆钮，名字在
- * 悬停提示里。
+ * 悬停提示里。每日签到在应用里直接转轮盘（今天签过了显示「今日已签」）。
  */
 export function QuickActions({ onSelectPage }: QuickActionsProps) {
   const { t } = useTranslation();
-  const { signedIn, openLogin, watchRecharge } = useRelayAccount();
-  const openConsole = useOpenRelayConsole();
+  const { signedIn, openLogin } = useRelayAccount();
+  const { openTopUp } = usePaymentCenter();
   const rail = useShellRail();
+  const [checkinOpen, setCheckinOpen] = useState(false);
+  const checkedInToday = Boolean(useCheckinStatus().data?.today);
 
   const actions: QuickAction[] = [
     {
@@ -43,11 +54,8 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
       label: t("luchikey.home.recharge"),
       icon: CircleDollarSign,
       tone: "green",
-      run: () => {
-        // 打开充值后盯着余额，到账了提示
-        watchRecharge();
-        void openConsole("purchase");
-      },
+      // 应用里直接付（二维码就在对话框里），到账了提示
+      run: openTopUp,
     },
     {
       id: "redeem",
@@ -62,10 +70,12 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
     },
     {
       id: "checkin",
-      label: t("luchikey.home.checkin"),
-      icon: CalendarCheck,
+      label: checkedInToday
+        ? t("luchikey.checkin.doneToday")
+        : t("luchikey.home.checkin"),
+      icon: checkedInToday ? CircleCheck : CalendarCheck,
       tone: "purple",
-      run: () => void openConsole("checkin"),
+      run: () => setCheckinOpen(true),
     },
     {
       id: "newKey",
@@ -80,57 +90,69 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
     },
   ];
 
+  const checkinDialog = (
+    <CheckinDialog open={checkinOpen} onOpenChange={setCheckinOpen} />
+  );
+
   if (rail) {
     return (
-      <div
-        role="group"
-        aria-label={t("luchikey.home.quickTitle")}
-        className="mt-[var(--lk-pane-gap-actions)] grid shrink-0 grid-cols-2 justify-items-center gap-1.5"
-      >
-        {actions.map((action) => (
-          <HoverTip
-            key={action.id}
-            content={action.label}
-            side="right"
-            disableHoverableContent
-          >
-            <button
-              type="button"
-              aria-label={action.label}
-              onClick={signedIn ? action.run : openLogin}
-              className="rounded-full motion-safe:transition-transform motion-safe:hover:-translate-y-px"
+      <>
+        <div
+          role="group"
+          aria-label={t("luchikey.home.quickTitle")}
+          className="mt-[var(--lk-pane-gap-actions)] grid shrink-0 grid-cols-2 justify-items-center gap-1.5"
+        >
+          {actions.map((action) => (
+            <HoverTip
+              key={action.id}
+              content={action.label}
+              side="right"
+              disableHoverableContent
             >
-              <RoundBadge tone={action.tone} size={32} icon={action.icon} />
-            </button>
-          </HoverTip>
-        ))}
-      </div>
+              <button
+                type="button"
+                aria-label={action.label}
+                onClick={signedIn ? action.run : openLogin}
+                className="rounded-full motion-safe:transition-transform motion-safe:hover:-translate-y-px"
+              >
+                <RoundBadge tone={action.tone} size={32} icon={action.icon} />
+              </button>
+            </HoverTip>
+          ))}
+        </div>
+        {checkinDialog}
+      </>
     );
   }
 
   return (
-    <div
-      role="group"
-      aria-label={t("luchikey.home.quickTitle")}
-      className="mt-[var(--lk-pane-gap-actions)] grid shrink-0 grid-cols-2 gap-2"
-    >
-      {actions.map((action) => (
-        <PillButton
-          key={action.id}
-          variant="white"
-          size="lg"
-          fullWidth
-          badge={<RoundBadge tone={action.tone} size={32} icon={action.icon} />}
-          // 字号照效果图 13.5；行高跟在字号后面写，不然 tailwind-merge 会把 leading-none 去掉
-          className="h-[var(--lk-pane-action-h)] justify-start text-[13.5px] leading-none"
-          onClick={signedIn ? action.run : openLogin}
-        >
-          {/* 按钮是 leading-none（文字居中），这里给回正常行高：truncate 会裁掉 y、g 的下半截 */}
-          <span className="min-w-0 truncate leading-[18px]">
-            {action.label}
-          </span>
-        </PillButton>
-      ))}
-    </div>
+    <>
+      <div
+        role="group"
+        aria-label={t("luchikey.home.quickTitle")}
+        className="mt-[var(--lk-pane-gap-actions)] grid shrink-0 grid-cols-2 gap-2"
+      >
+        {actions.map((action) => (
+          <PillButton
+            key={action.id}
+            variant="white"
+            size="lg"
+            fullWidth
+            badge={
+              <RoundBadge tone={action.tone} size={32} icon={action.icon} />
+            }
+            // 字号照效果图 13.5；行高跟在字号后面写，不然 tailwind-merge 会把 leading-none 去掉
+            className="h-[var(--lk-pane-action-h)] justify-start text-[13.5px] leading-none"
+            onClick={signedIn ? action.run : openLogin}
+          >
+            {/* 按钮是 leading-none（文字居中），这里给回正常行高：truncate 会裁掉 y、g 的下半截 */}
+            <span className="min-w-0 truncate leading-[18px]">
+              {action.label}
+            </span>
+          </PillButton>
+        ))}
+      </div>
+      {checkinDialog}
+    </>
   );
 }

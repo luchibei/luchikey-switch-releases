@@ -7,6 +7,7 @@ import "./index.css";
 // LuchiKey 版：主题覆盖层（风格 A），必须在 index.css 之后
 import "./components/luchikey/theme.css";
 import { RelayAccountProvider } from "./components/luchikey/account/RelayAccountProvider";
+import { PaymentCenterProvider } from "@/components/luchikey/wallet/payment/PaymentCenter";
 // 导入国际化配置
 import i18n, { syncLanguageFromSettings } from "./i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -150,7 +151,10 @@ async function bootstrap() {
                 <TooltipProvider delayDuration={0} skipDelayDuration={0}>
                   {/* LuchiKey 版：中转站账号（登录状态、登录页） */}
                   <RelayAccountProvider>
-                    <App />
+                    {/* LuchiKey 版：充值、订单对话框（应用里原生付款） */}
+                    <PaymentCenterProvider>
+                      <App />
+                    </PaymentCenterProvider>
                   </RelayAccountProvider>
                 </TooltipProvider>
               </MotionConfig>

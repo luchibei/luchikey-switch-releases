@@ -1,5 +1,13 @@
 import { useTranslation } from "react-i18next";
-import { AppWindow, ChevronDown, Copy, Ellipsis, Trash2 } from "lucide-react";
+import {
+  ChevronDown,
+  Copy,
+  Ellipsis,
+  Pencil,
+  Power,
+  PowerOff,
+  Trash2,
+} from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
   IconCircleButton,
@@ -39,10 +47,18 @@ interface KeyRowActionsProps {
   applyLocked: boolean;
   onUseFor: (app: RelayAppId) => void;
   onDelete: () => void;
-  onEditInConsole: () => void;
+  onEdit: () => void;
+  /** 启用 / 停用（看 `active`） */
+  onToggleStatus: () => void;
+  /** 这把 Key 现在是不是启用的（菜单里显示「停用」还是「启用」） */
+  active: boolean;
+  /** 只有启用、停用两种状态能一键切换；过期、额度用完的去「编辑」里改 */
+  toggleable: boolean;
+  /** 正在启用 / 停用这把 Key */
+  toggling: boolean;
 }
 
-/** Key 行右上角：「用于…」、复制、更多操作（在控制台编辑 / 删除）。 */
+/** Key 行右上角：「用于…」、复制、更多操作（编辑 / 启用或停用 / 删除）。 */
 export function KeyRowActions({
   apiKeyValue,
   options,
@@ -50,7 +66,11 @@ export function KeyRowActions({
   applyLocked,
   onUseFor,
   onDelete,
-  onEditInConsole,
+  onEdit,
+  onToggleStatus,
+  active,
+  toggleable,
+  toggling,
 }: KeyRowActionsProps) {
   return (
     <div className="ms-auto flex shrink-0 items-center gap-1.5">
@@ -61,7 +81,14 @@ export function KeyRowActions({
         onUseFor={onUseFor}
       />
       <CopyKeyButton value={apiKeyValue} />
-      <MoreActionsMenu onDelete={onDelete} onEditInConsole={onEditInConsole} />
+      <MoreActionsMenu
+        onDelete={onDelete}
+        onEdit={onEdit}
+        onToggleStatus={onToggleStatus}
+        active={active}
+        toggleable={toggleable}
+        toggling={toggling}
+      />
     </div>
   );
 }
@@ -154,8 +181,20 @@ function CopyKeyButton({ value }: { value: string }) {
 
 function MoreActionsMenu({
   onDelete,
-  onEditInConsole,
-}: Pick<KeyRowActionsProps, "onDelete" | "onEditInConsole">) {
+  onEdit,
+  onToggleStatus,
+  active,
+  toggleable,
+  toggling,
+}: Pick<
+  KeyRowActionsProps,
+  | "onDelete"
+  | "onEdit"
+  | "onToggleStatus"
+  | "active"
+  | "toggleable"
+  | "toggling"
+>) {
   const { t } = useTranslation();
   return (
     <DropdownMenu>
@@ -169,16 +208,35 @@ function MoreActionsMenu({
         align="end"
         className={cn(MENU_CLASS, "min-w-[180px]")}
       >
-        <DropdownMenuItem
-          onSelect={onEditInConsole}
-          className={MENU_ITEM_CLASS}
-        >
-          <AppWindow
+        <DropdownMenuItem onSelect={onEdit} className={MENU_ITEM_CLASS}>
+          <Pencil
             aria-hidden="true"
             className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
           />
-          {t("luchikey.keys.manageInConsole")}
+          {t("luchikey.keyEdit.menuEdit")}
         </DropdownMenuItem>
+        {toggleable && (
+          <DropdownMenuItem
+            disabled={toggling}
+            onSelect={onToggleStatus}
+            className={MENU_ITEM_CLASS}
+          >
+            {active ? (
+              <PowerOff
+                aria-hidden="true"
+                className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
+              />
+            ) : (
+              <Power
+                aria-hidden="true"
+                className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
+              />
+            )}
+            {active
+              ? t("luchikey.keyEdit.menuDisable")
+              : t("luchikey.keyEdit.menuEnable")}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           onSelect={onDelete}
           className={cn(

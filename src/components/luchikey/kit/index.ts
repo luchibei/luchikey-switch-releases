@@ -5,6 +5,12 @@
  * 这里只转出页面用得上的类型；其余 Props 类型需要时从组件文件里直接引。
  */
 export { DashedAddRow } from "./DashedAddRow";
+export {
+  DialogActions,
+  DialogHeading,
+  FormErrorAlert,
+  NARROW_DIALOG_CLASS,
+} from "./DialogParts";
 export { IconCircleButton } from "./IconCircleButton";
 export { KeyCardFace } from "./KeyCardFace";
 export { MemberCard } from "./MemberCard";

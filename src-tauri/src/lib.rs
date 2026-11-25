@@ -1764,6 +1764,8 @@ pub fn run() {
             commands::relay_auth_logout,
             commands::relay_dashboard,
             commands::relay_usage_trend,
+            commands::relay_call,
+            commands::relay_qr,
             commands::relay_keys_list,
             commands::relay_keys_usage,
             commands::relay_groups_list,

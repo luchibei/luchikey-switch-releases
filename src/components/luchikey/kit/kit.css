@@ -414,6 +414,13 @@
 
 /* ── 动效：只在用户没有要求减少动态效果时加 ──────────────────────── */
 @media (prefers-reduced-motion: no-preference) {
+  /* 签到轮盘转 2.2 秒（和 CheckinDialog 的 SPIN_MS 一样），先快后慢。写在这里而不是
+     Tailwind 的 duration-[2200ms]：项目里 tailwindcss-animate 也认 duration-*，
+     这种写法两边都匹配，Tailwind 就一条规则都不生成 */
+  .lk-checkin-wheel {
+    transition: transform 2200ms cubic-bezier(0.14, 0.7, 0.18, 1);
+  }
+
   .lk-seg > button {
     transition:
       background-color 150ms ease,
@@ -480,6 +487,16 @@
 
   .lk-chart-bar[data-today] {
     background: Highlight;
+  }
+
+  /* 付款二维码：保持白底黑格（反色的二维码有的扫码器认不出） */
+  .lk-qr {
+    forced-color-adjust: none;
+  }
+
+  /* 签到轮盘：扇形的底色没了，至少留一圈边，格子上的字照常 */
+  .lk-checkin-wheel {
+    border-color: CanvasText;
   }
 
   /* 胶囊按钮、圆形按钮：没有边框，底色一没就只剩字 */

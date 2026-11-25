@@ -2,7 +2,12 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PlugZap } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
-import { PillButton, ToolMark } from "@/components/luchikey/kit";
+import {
+  DialogActions,
+  DialogHeading,
+  PillButton,
+  ToolMark,
+} from "@/components/luchikey/kit";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayAppId } from "@/config/edition";
@@ -11,7 +16,6 @@ import { relayBaseUrlFor, supportedTools } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useApplyRelayKey } from "../useRelayActions";
-import { KeyDialogFooter, KeyDialogHeader } from "./keyDialogParts";
 
 const TOOL_MARK_SIZE = 32;
 
@@ -64,7 +68,7 @@ export function ApplyKeyStep({ apiKey, groups, onDone }: ApplyKeyStepProps) {
 
   return (
     <>
-      <KeyDialogHeader
+      <DialogHeading
         icon={PlugZap}
         tone="green"
         title={t("luchikey.keys.applyTitle", { name: apiKey.name })}
@@ -95,7 +99,7 @@ export function ApplyKeyStep({ apiKey, groups, onDone }: ApplyKeyStepProps) {
           ))}
         </div>
       )}
-      <KeyDialogFooter>
+      <DialogActions>
         <PillButton variant="muted" onClick={onDone} disabled={applying}>
           {t("luchikey.keys.applySkip")}
         </PillButton>
@@ -108,7 +112,7 @@ export function ApplyKeyStep({ apiKey, groups, onDone }: ApplyKeyStepProps) {
             {t("luchikey.keys.applySubmit")}
           </PillButton>
         )}
-      </KeyDialogFooter>
+      </DialogActions>
     </>
   );
 }

@@ -24,7 +24,10 @@ interface KeyListProps {
   onCreate: () => void;
   onUseFor: (key: RelayApiKey, app: RelayAppId) => void;
   onDelete: (key: RelayApiKey) => void;
-  onEditInConsole: () => void;
+  onEdit: (key: RelayApiKey) => void;
+  onToggleStatus: (key: RelayApiKey) => void;
+  /** 正在启用 / 停用的那把 Key */
+  togglingId: number | null;
 }
 
 /** 有 Key 时的页面主体：一句安全说明、一张张 Key、最后是虚线的「再加一张 Key」。 */
@@ -39,7 +42,9 @@ export function KeyList({
   onCreate,
   onUseFor,
   onDelete,
-  onEditInConsole,
+  onEdit,
+  onToggleStatus,
+  togglingId,
 }: KeyListProps) {
   const { t } = useTranslation();
   return (
@@ -58,7 +63,9 @@ export function KeyList({
             compact={compact}
             onUseFor={(app) => onUseFor(key, app)}
             onDelete={() => onDelete(key)}
-            onEditInConsole={onEditInConsole}
+            onEdit={() => onEdit(key)}
+            onToggleStatus={() => onToggleStatus(key)}
+            toggling={togglingId === key.id}
           />
         ))}
       </div>

@@ -1,10 +1,13 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { KeyRound } from "lucide-react";
-import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
+  DialogActions,
+  DialogHeading,
   FIELD_CLASS,
   FIELD_LABEL_CLASS,
+  FormErrorAlert,
+  NARROW_DIALOG_CLASS,
   PillButton,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -23,22 +26,13 @@ import {
   type RelayGroup,
 } from "@/lib/api/relayAccount";
 import { toast } from "@/lib/toast";
-import { formatAppList } from "@/lib/luchikey/relay";
-import { groupTools } from "@/lib/luchikey/keyTools";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { ApplyKeyStep } from "./ApplyKeyStep";
-import {
-  KEY_DIALOG_CLASS,
-  KeyDialogFooter,
-  KeyDialogHeader,
-  KeyFormAlert,
-} from "./keyDialogParts";
+import { groupLabel } from "./groupLabel";
 
 const MAX_EXPIRY_DAYS = 3650;
 const MAX_NAME_LENGTH = 100;
-/** 分组下拉里分组名、倍率、工具之间的分隔 */
-const GROUP_LABEL_SEPARATOR = " · ";
 
 interface CreateKeyDialogProps {
   open: boolean;
@@ -65,7 +59,7 @@ export function CreateKeyDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className={KEY_DIALOG_CLASS}
+        className={NARROW_DIALOG_CLASS}
         data-testid="lk-create-key-dialog"
       >
         {created ? (
@@ -133,20 +127,6 @@ function FormStep({
     [name, groupId, quota, expiry],
   );
 
-  const groupLabel = (group: RelayGroup) => {
-    const tools = groupTools(group);
-    return [
-      group.name,
-      t("luchikey.keys.rate", { rate: group.rateMultiplier }),
-      tools.length > 0
-        ? formatAppList(
-            tools.map((app) => APP_DISPLAY_NAME[app]),
-            i18n.language,
-          )
-        : t("luchikey.keys.noTools"),
-    ].join(GROUP_LABEL_SEPARATOR);
-  };
-
   const submit = async () => {
     const quotaValue = parseOptionalNumber(quota);
     const expiryValue = parseOptionalNumber(expiry);
@@ -189,7 +169,7 @@ function FormStep({
         void submit();
       }}
     >
-      <KeyDialogHeader
+      <DialogHeading
         icon={KeyRound}
         title={t("luchikey.keys.createTitle")}
         description={t("luchikey.keys.createGroupHint")}
@@ -229,7 +209,7 @@ function FormStep({
                   value={String(group.id)}
                   className="rounded-xl py-2"
                 >
-                  {groupLabel(group)}
+                  {groupLabel(t, group, i18n.language)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -263,9 +243,9 @@ function FormStep({
             />
           </div>
         </div>
-        {error && <KeyFormAlert>{error}</KeyFormAlert>}
+        {error && <FormErrorAlert>{error}</FormErrorAlert>}
       </div>
-      <KeyDialogFooter>
+      <DialogActions>
         <PillButton variant="muted" onClick={onCancel}>
           {t("luchikey.keys.cancel")}
         </PillButton>
@@ -274,7 +254,7 @@ function FormStep({
             ? t("luchikey.keys.creating")
             : t("luchikey.keys.createSubmit")}
         </PillButton>
-      </KeyDialogFooter>
+      </DialogActions>
     </form>
   );
 }

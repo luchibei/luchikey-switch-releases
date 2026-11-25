@@ -49,7 +49,10 @@ interface KeyRowProps {
   compact: boolean;
   onUseFor: (app: RelayAppId) => void;
   onDelete: () => void;
-  onEditInConsole: () => void;
+  onEdit: () => void;
+  onToggleStatus: () => void;
+  /** 正在启用 / 停用这把 Key */
+  toggling?: boolean;
 }
 
 /**
@@ -66,7 +69,9 @@ export function KeyRow({
   compact,
   onUseFor,
   onDelete,
-  onEditInConsole,
+  onEdit,
+  onToggleStatus,
+  toggling = false,
 }: KeyRowProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -134,7 +139,13 @@ export function KeyRow({
             applyLocked={applyLocked}
             onUseFor={onUseFor}
             onDelete={onDelete}
-            onEditInConsole={onEditInConsole}
+            onEdit={onEdit}
+            onToggleStatus={onToggleStatus}
+            active={apiKey.status === "active"}
+            toggleable={
+              apiKey.status === "active" || apiKey.status === "inactive"
+            }
+            toggling={toggling}
           />
         </div>
         <KeyFacts

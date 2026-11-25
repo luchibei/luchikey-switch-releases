@@ -7,6 +7,7 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 import { DEFAULT_VISIBLE_APPS } from "@/config/appConfig";
 import type { AppId } from "@/lib/api";
 import type { RelayApiKey, RelayDashboardStats } from "@/lib/api/relayAccount";
+import type { CheckinStatus } from "@/lib/api/relayCheckin";
 import type { View } from "@/lib/navigation";
 import { defaultView, isAppPage, parseView } from "@/lib/navigation";
 import type { VisibleApps } from "@/types";
@@ -25,6 +26,13 @@ const relay = vi.hoisted(() => ({
     dataUpdatedAt: 0,
   },
   keys: { data: undefined as RelayApiKey[] | undefined },
+  checkin: {
+    data: undefined as CheckinStatus | undefined,
+    isError: false,
+    error: null,
+    isFetching: false,
+    refetch: vi.fn(),
+  },
 }));
 const sidebar = vi.hoisted(() => ({
   modes: {} as Record<string, "direct" | "route" | "stack">,
@@ -42,6 +50,7 @@ vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   >()),
   useRelayDashboard: () => relay.dashboard,
   useRelayKeys: () => relay.keys,
+  useCheckinStatus: () => relay.checkin,
 }));
 vi.mock("@/hooks/useSidebarStatus", () => ({
   useSidebarStatus: () => ({
@@ -106,6 +115,20 @@ const keyOn = (id: number, platform: string): RelayApiKey => ({
     allowMessagesDispatch: false,
   },
 });
+
+/** 今天还没签的签到状态（轮盘两格） */
+const CHECKIN: CheckinStatus = {
+  currentDate: "2026-11-24",
+  wheel: [
+    { reward: 0.1, weight: 60 },
+    { reward: 1, weight: 40 },
+  ],
+  today: null,
+  totalDays: 3,
+  nextMilestoneDays: 7,
+  weekRecords: [],
+  temporaryExpiresAt: "2026-11-30T16:00:00Z",
+};
 
 const RELAY_TOOLS = {
   claude: true,
@@ -173,6 +196,13 @@ beforeEach(() => {
   account.status = undefined;
   relay.dashboard = { data: undefined, isError: false, dataUpdatedAt: 0 };
   relay.keys = { data: undefined };
+  relay.checkin = {
+    data: undefined,
+    isError: false,
+    error: null,
+    isFetching: false,
+    refetch: vi.fn(),
+  };
   sidebar.modes = {};
   sidebar.alerts = [];
   sidebar.authNeedsAttention = false;
@@ -276,6 +306,29 @@ describe("WalletPane member card", () => {
 });
 
 describe("WalletPane shortcuts", () => {
+  it("shows when today's check-in is done", () => {
+    signIn();
+    relay.checkin = {
+      ...relay.checkin,
+      data: {
+        ...CHECKIN,
+        today: {
+          id: 9,
+          signedDate: "2026-11-24",
+          dailyReward: 1,
+          milestoneDays: null,
+          milestoneReward: null,
+          totalReward: 1,
+          expiresAt: "2026-11-30T16:00:00Z",
+        },
+      },
+    };
+    renderPane();
+    expect(
+      within(shortcuts()).getByRole("button", { name: "今日已签" }),
+    ).toBeInTheDocument();
+  });
+
   it("tops up, checks in, redeems and creates a key", async () => {
     const user = userEvent.setup();
     signIn();
@@ -287,8 +340,15 @@ describe("WalletPane shortcuts", () => {
     expect(account.watchRecharge).toHaveBeenCalledTimes(1);
     expect(openConsole).toHaveBeenLastCalledWith("purchase");
 
+    // 签到在应用里转轮盘，不再打开网页控制台
+    relay.checkin = { ...relay.checkin, data: CHECKIN };
     await user.click(shortcut("每日签到"));
-    expect(openConsole).toHaveBeenLastCalledWith("checkin");
+    const checkin = await screen.findByRole("dialog", { name: "每日签到" });
+    expect(
+      within(checkin).getByRole("button", { name: "立即签到" }),
+    ).toBeEnabled();
+    expect(openConsole).not.toHaveBeenCalledWith("checkin");
+    await user.keyboard("{Escape}");
 
     await user.click(shortcut("兑换码"));
     expect(onSelectPage).toHaveBeenLastCalledWith("lkWallet");

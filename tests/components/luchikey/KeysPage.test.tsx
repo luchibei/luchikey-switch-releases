@@ -29,6 +29,10 @@ const relayHelpers = vi.hoisted(() => ({
   applyRelayKey: vi.fn(),
   checkRelayKey: vi.fn(),
 }));
+const keyEditApi = vi.hoisted(() => ({
+  detail: vi.fn(),
+  update: vi.fn(),
+}));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -47,6 +51,10 @@ vi.mock("@/lib/api", async (importOriginal) => ({
 vi.mock("@/lib/luchikey/relay", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/luchikey/relay")>()),
   ...relayHelpers,
+}));
+vi.mock("@/lib/api/relayKeyEdit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayKeyEdit")>()),
+  keyEditApi,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 
@@ -134,6 +142,12 @@ beforeEach(() => {
       { apiKeyId: 1, todayActualCost: 1.5, totalActualCost: 9 },
     ]);
   relayAccountApi.deleteKey.mockReset().mockResolvedValue(undefined);
+  keyEditApi.detail.mockReset().mockResolvedValue({
+    ipWhitelist: [],
+    ipBlacklist: [],
+    concurrencyLimit: 0,
+  });
+  keyEditApi.update.mockReset().mockResolvedValue(undefined);
   relayAccountApi.createKey.mockReset();
   providersApi.getAll
     .mockReset()
@@ -226,6 +240,61 @@ describe("KeysPage", () => {
       ),
     );
     expect(toast.success).toHaveBeenCalled();
+  });
+
+  it("edits a key in the app and sends only what changed", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const row = await screen.findByTestId("lk-key-1");
+    await user.click(within(row).getByRole("button", { name: "更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: /编辑/ }));
+
+    const dialog = await screen.findByTestId("lk-edit-key-dialog");
+    const name = await within(dialog).findByLabelText("名字");
+    expect(name).toHaveValue("我的电脑");
+    await user.clear(name);
+    await user.type(name, "办公室");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+
+    await waitFor(() =>
+      expect(keyEditApi.update).toHaveBeenCalledWith(1, { name: "办公室" }),
+    );
+    expect(toast.success).toHaveBeenCalledWith("已保存「办公室」");
+    expect(keyEditApi.detail).toHaveBeenCalledWith(1);
+  });
+
+  it("asks before disabling a key a tool is using", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const row = await screen.findByTestId("lk-key-1");
+    await user.click(within(row).getByRole("button", { name: "更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: "停用" }));
+
+    const confirm = await screen
+      .findByRole("alertdialog")
+      .catch(() => screen.findByRole("dialog"));
+    expect(confirm).toHaveTextContent("Claude Code 正在用它");
+    await user.click(within(confirm).getByRole("button", { name: "停用" }));
+    await waitFor(() =>
+      expect(keyEditApi.update).toHaveBeenCalledWith(1, { status: "inactive" }),
+    );
+    expect(toast.success).toHaveBeenCalledWith("已停用「我的电脑」");
+  });
+
+  it("offers no one-click toggle for an expired key", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const row = await screen.findByTestId("lk-key-2");
+    await user.click(within(row).getByRole("button", { name: "更多操作" }));
+    expect(
+      await screen.findByRole("menuitem", { name: /编辑/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: "启用" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: "停用" }),
+    ).not.toBeInTheDocument();
   });
 
   it("warns before deleting a key a tool is using", async () => {

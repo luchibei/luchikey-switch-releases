@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
+import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
+import { formatAppList } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
-import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   relayQueryKeys,
@@ -17,6 +19,7 @@ import {
   takeCreateKeyRequest,
 } from "./createKeyIntent";
 import { DeleteKeyDialog } from "./DeleteKeyDialog";
+import { EditKeyDialog } from "./EditKeyDialog";
 import { KeyList } from "./KeyList";
 import { KeysHeader } from "./KeysHeader";
 import {
@@ -28,13 +31,13 @@ import {
 import { useApplyKeyTo } from "./useApplyKeyTo";
 import { useCompactRows } from "./useCompactRows";
 import { toolsUsingKey, useToolKeys } from "./useToolKeys";
+import { useToggleKeyStatus } from "./useToggleKeyStatus";
 
-/** API Key 页（风格 D）：白纸页头 + 一张张 Key 卡；新建、用于工具、复制、删除。 */
+/** API Key 页（风格 D）：白纸页头 + 一张张 Key 卡；新建、编辑、启停、用于工具、复制、删除。 */
 export function KeysPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const { loading, signedIn, openLogin } = useRelayAccount();
-  const openConsole = useOpenRelayConsole();
   const keysQuery = useRelayKeys();
   const groupsQuery = useRelayGroups();
   const keys = useMemo(() => keysQuery.data ?? [], [keysQuery.data]);
@@ -45,6 +48,9 @@ export function KeysPage() {
   const [listRef, compact] = useCompactRows<HTMLDivElement>();
   const [createOpen, setCreateOpen] = useState(false);
   const [deleting, setDeleting] = useState<RelayApiKey | null>(null);
+  const [editing, setEditing] = useState<RelayApiKey | null>(null);
+  // 停用一把正在用的 Key 之前先问一句
+  const [disabling, setDisabling] = useState<RelayApiKey | null>(null);
   const canCreate = Boolean(groupsQuery.data);
   // 分组取不到（出错、也没有上次的）：别处点了「新建 Key」也不弹对话框（选不了分组），
   // 页面上那条「分组没加载出来」带着重试
@@ -75,6 +81,18 @@ export function KeysPage() {
   const refreshAll = async () => {
     await queryClient.invalidateQueries({ queryKey: relayQueryKeys.keys });
     await queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
+  };
+
+  const { busyId: togglingId, toggle } = useToggleKeyStatus(
+    () => void refreshAll(),
+  );
+  const toggleStatus = (key: RelayApiKey) => {
+    const disabling = key.status === "active";
+    if (disabling && toolsUsingKey(toolKeys, key.key).length > 0) {
+      setDisabling(key);
+      return;
+    }
+    void toggle(key);
   };
 
   const refreshList = () => {
@@ -131,7 +149,9 @@ export function KeysPage() {
         onCreate={openCreate}
         onUseFor={(key, app) => void applyKeyTo(key, app)}
         onDelete={setDeleting}
-        onEditInConsole={() => void openConsole("keys")}
+        onEdit={setEditing}
+        onToggleStatus={toggleStatus}
+        togglingId={togglingId}
       />
     );
   };
@@ -175,6 +195,34 @@ export function KeysPage() {
           onCreated={() => void refreshAll()}
         />
       )}
+
+      <EditKeyDialog
+        apiKey={editing}
+        groups={groups}
+        inUseBy={editing ? toolsUsingKey(toolKeys, editing.key) : []}
+        onClose={() => setEditing(null)}
+        onSaved={() => void refreshAll()}
+      />
+
+      <ConfirmDialog
+        isOpen={disabling !== null}
+        title={t("luchikey.keyEdit.confirmDisableTitle")}
+        message={t("luchikey.keyEdit.confirmDisableMessage", {
+          apps: formatAppList(
+            (disabling ? toolsUsingKey(toolKeys, disabling.key) : []).map(
+              (app) => APP_DISPLAY_NAME[app],
+            ),
+            i18n.language,
+          ),
+        })}
+        confirmText={t("luchikey.keyEdit.menuDisable")}
+        variant="destructive"
+        onConfirm={() => {
+          if (disabling) void toggle(disabling);
+          setDisabling(null);
+        }}
+        onCancel={() => setDisabling(null)}
+      />
 
       <DeleteKeyDialog
         apiKey={deleting}

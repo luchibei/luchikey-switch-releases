@@ -4,7 +4,7 @@ import { MemberCard, PillButton, maskEmail } from "@/components/luchikey/kit";
 import { formatUsd } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
-import { useOpenRelayConsole } from "../useOpenRelayConsole";
+import { usePaymentCenter } from "./payment/PaymentCenter";
 import { bonusText } from "../account/bonusText";
 import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -26,15 +26,12 @@ const ACTION_COLUMN_CLASS = "flex min-w-0 flex-[1_1_280px] flex-col";
 export function WalletHero() {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const { status, watchRecharge } = useRelayAccount();
-  const openConsole = useOpenRelayConsole();
+  const { status } = useRelayAccount();
+  const { openTopUp } = usePaymentCenter();
   const dashboard = useRelayDashboard();
   const { data } = dashboard;
 
-  const recharge = () => {
-    watchRecharge();
-    void openConsole("purchase");
-  };
+  const recharge = openTopUp;
 
   return (
     <div className="flex flex-wrap gap-5">

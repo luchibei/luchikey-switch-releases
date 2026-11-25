@@ -18,7 +18,7 @@ use super::error::RelayErrorKind;
 use super::secrets::memory::MemoryStore;
 use super::session::SessionStore;
 use super::types::CreateKeyInput;
-use super::{LoginInput, LoginOutcome, RelayAccount};
+use super::{CallArgs, LoginInput, LoginOutcome, RelayAccount};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum RefreshMode {
@@ -51,6 +51,8 @@ struct Mock {
     deleted: Vec<i64>,
     key_count: usize,
     trend_queries: Vec<HashMap<String, String>>,
+    /// 白名单接口收到的请求：`方法 路径`、查询参数、请求体
+    console_calls: Vec<(String, HashMap<String, String>, Value)>,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -297,6 +299,132 @@ async fn trend(
     }))
 }
 
+/// 白名单接口（签到、订单、改 Key）共用：记下请求，回一份照线上格式的 `data`
+fn console_call(
+    mock: &Shared,
+    headers: &HeaderMap,
+    route: String,
+    query: HashMap<String, String>,
+    body: Value,
+    data: Value,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, headers) {
+        return denied;
+    }
+    mock.console_calls.push((route, query, body));
+    ok(data)
+}
+
+fn checkin_data() -> Value {
+    json!({
+        "current_date": "2026-11-24",
+        "wheel": [{"reward": 0.1, "weight": 50}, {"reward": 1.0, "weight": 5}],
+        "today": null,
+        "total_days": 3,
+        "next_milestone_days": 7,
+        "week_records": [],
+        "temporary_expires_at": "2026-11-30T16:00:00Z",
+    })
+}
+
+async fn checkin_status(State(mock): State<Shared>, headers: HeaderMap) -> Response {
+    console_call(
+        &mock,
+        &headers,
+        "GET /user/check-in".into(),
+        HashMap::new(),
+        Value::Null,
+        checkin_data(),
+    )
+}
+
+/// 签到是不带请求体的 POST（网关只在 POST 上转轮盘）
+async fn checkin_do(State(mock): State<Shared>, headers: HeaderMap) -> Response {
+    console_call(
+        &mock,
+        &headers,
+        "POST /user/check-in".into(),
+        HashMap::new(),
+        Value::Null,
+        checkin_data(),
+    )
+}
+
+async fn create_order(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let data = json!({
+        "order_id": 1001,
+        "out_trade_no": "LK20261124ABC",
+        "amount": 7.0,
+        "pay_amount": 50.0,
+        "status": "PENDING",
+        "payment_type": body["payment_type"],
+        "qr_code": "https://qr.alipay.com/bax00000",
+        "expires_at": "2026-11-24T12:30:00Z",
+    });
+    console_call(
+        &mock,
+        &headers,
+        "POST /payment/orders".into(),
+        HashMap::new(),
+        body,
+        data,
+    )
+}
+
+async fn get_order(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let data = json!({"id": id, "out_trade_no": "LK20261124ABC", "status": "COMPLETED"});
+    console_call(
+        &mock,
+        &headers,
+        format!("GET /payment/orders/{id}"),
+        HashMap::new(),
+        Value::Null,
+        data,
+    )
+}
+
+async fn my_orders(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let data = json!({"items": [], "total": 0, "page": 2, "page_size": 20, "pages": 0});
+    console_call(
+        &mock,
+        &headers,
+        "GET /payment/orders/my".into(),
+        query,
+        Value::Null,
+        data,
+    )
+}
+
+async fn keys_update(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> Response {
+    let data = json!({"id": id, "name": "key", "status": body["status"]});
+    console_call(
+        &mock,
+        &headers,
+        format!("PUT /keys/{id}"),
+        HashMap::new(),
+        body,
+        data,
+    )
+}
+
 async fn keys_list(
     State(mock): State<Shared>,
     headers: HeaderMap,
@@ -446,7 +574,14 @@ async fn start_gateway() -> Gateway {
         .route("/api/v1/usage/dashboard/trend", get(trend))
         .route("/api/v1/usage/dashboard/api-keys-usage", post(keys_usage))
         .route("/api/v1/keys", get(keys_list).post(keys_create))
-        .route("/api/v1/keys/:id", delete(keys_delete))
+        .route("/api/v1/keys/:id", delete(keys_delete).put(keys_update))
+        .route(
+            "/api/v1/user/check-in",
+            get(checkin_status).post(checkin_do),
+        )
+        .route("/api/v1/payment/orders", post(create_order))
+        .route("/api/v1/payment/orders/my", get(my_orders))
+        .route("/api/v1/payment/orders/:id", get(get_order))
         .route("/api/v1/groups/available", get(groups))
         .route("/api/v1/redeem", post(redeem))
         .with_state(mock.clone());
@@ -980,6 +1115,138 @@ async fn the_daily_spend_needs_a_session() {
     let error = h.account.usage_trend().await.unwrap_err();
     assert_eq!(error.kind, RelayErrorKind::NotSignedIn);
     assert!(h.gateway.with(|m| m.trend_queries.is_empty()));
+}
+
+fn call_args(path: &[(&str, &str)], query: &[(&str, &str)], body: Option<Value>) -> CallArgs {
+    CallArgs {
+        path: path
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        query: query
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        body,
+    }
+}
+
+#[tokio::test]
+async fn listed_console_calls_reach_the_gateway_as_checked() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+
+    let status = h
+        .account
+        .call("checkin.status", CallArgs::default())
+        .await
+        .unwrap();
+    assert_eq!(status["total_days"], json!(3));
+    // 签到是不带请求体的 POST
+    h.account
+        .call("checkin.do", CallArgs::default())
+        .await
+        .unwrap();
+
+    let order = json!({"amount": 50, "payment_type": "alipay", "order_type": "balance"});
+    let created = h
+        .account
+        .call(
+            "payment.createOrder",
+            call_args(&[], &[], Some(order.clone())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["qr_code"], json!("https://qr.alipay.com/bax00000"));
+    let polled = h
+        .account
+        .call("payment.order", call_args(&[("id", "1001")], &[], None))
+        .await
+        .unwrap();
+    assert_eq!(polled["status"], json!("COMPLETED"));
+    h.account
+        .call(
+            "payment.myOrders",
+            call_args(&[], &[("page", "2"), ("status", "COMPLETED")], None),
+        )
+        .await
+        .unwrap();
+    let updated = h
+        .account
+        .call(
+            "keys.update",
+            call_args(&[("id", "5")], &[], Some(json!({"status": "inactive"}))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated["status"], json!("inactive"));
+
+    let calls = h.gateway.with(|m| m.console_calls.clone());
+    let routes: Vec<&str> = calls.iter().map(|(route, _, _)| route.as_str()).collect();
+    assert_eq!(
+        routes,
+        vec![
+            "GET /user/check-in",
+            "POST /user/check-in",
+            "POST /payment/orders",
+            "GET /payment/orders/1001",
+            "GET /payment/orders/my",
+            "PUT /keys/5",
+        ]
+    );
+    assert_eq!(calls[2].2, order, "the order body is sent as given");
+    assert_eq!(
+        calls[4].1,
+        HashMap::from([
+            ("page".to_string(), "2".to_string()),
+            ("status".to_string(), "COMPLETED".to_string()),
+        ])
+    );
+    assert_eq!(calls[5].2, json!({"status": "inactive"}));
+}
+
+#[tokio::test]
+async fn bad_console_calls_never_reach_the_gateway() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    for (name, args) in [
+        ("admin.users", CallArgs::default()),
+        (
+            "payment.order",
+            call_args(&[("id", "../../admin")], &[], None),
+        ),
+        (
+            "payment.myOrders",
+            call_args(&[], &[("user_id", "1")], None),
+        ),
+        ("checkin.do", call_args(&[], &[], Some(json!({"x": 1})))),
+        (
+            "keys.update",
+            call_args(&[("id", "5")], &[], Some(json!("inactive"))),
+        ),
+    ] {
+        let error = h.account.call(name, args).await.unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::InvalidRequest, "{name}");
+    }
+    assert!(h.gateway.with(|m| m.console_calls.is_empty()));
+}
+
+#[tokio::test]
+async fn public_console_calls_work_signed_out_and_user_calls_do_not() {
+    let h = Harness::new().await;
+    let settings = h
+        .account
+        .call("settings.public", CallArgs::default())
+        .await
+        .unwrap();
+    assert_eq!(settings["site_name"], json!("luchikey"));
+    let error = h
+        .account
+        .call("checkin.status", CallArgs::default())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, RelayErrorKind::NotSignedIn);
+    assert!(h.gateway.with(|m| m.console_calls.is_empty()));
 }
 
 #[tokio::test]

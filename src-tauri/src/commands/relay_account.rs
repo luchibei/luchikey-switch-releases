@@ -7,12 +7,13 @@ use std::sync::Arc;
 
 use tauri::State;
 
+use crate::relay_account::qr::QrMatrix;
 use crate::relay_account::types::{
     CaptchaChallenge, CreateKeyInput, DashboardStats, KeyUsage, LoginAgreement, RedeemResult,
     RelayApiKey, RelayGroup, UsageTrend,
 };
 use crate::relay_account::{
-    AccountStatus, LoginInput, LoginOutcome, LogoutOutcome, RelayAccount, RelayError,
+    AccountStatus, CallArgs, LoginInput, LoginOutcome, LogoutOutcome, RelayAccount, RelayError,
 };
 
 pub struct RelayAccountState(pub Arc<RelayAccount>);
@@ -70,6 +71,23 @@ pub async fn relay_dashboard(
     state: State<'_, RelayAccountState>,
 ) -> Result<DashboardStats, RelayError> {
     state.0.dashboard().await
+}
+
+/// 网页控制台里的其他用户操作（签到、充值、订单、改 Key……）：按名字调用白名单里的接口，
+/// 参数在 Rust 里检查（见 `relay_account/endpoints.rs`），回网关给的 `data`
+#[tauri::command]
+pub async fn relay_call(
+    state: State<'_, RelayAccountState>,
+    endpoint: String,
+    args: Option<CallArgs>,
+) -> Result<serde_json::Value, RelayError> {
+    state.0.call(&endpoint, args.unwrap_or_default()).await
+}
+
+/// 付款二维码、两步验证密钥的二维码（本机生成，不联网）
+#[tauri::command]
+pub fn relay_qr(text: String) -> Result<QrMatrix, RelayError> {
+    crate::relay_account::qr::qr_matrix(&text)
 }
 
 /// 近几天按天的花费（首页「近 7 天花费」图）

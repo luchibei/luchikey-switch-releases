@@ -34,7 +34,7 @@ pub(crate) struct ApiRequest {
 }
 
 impl ApiRequest {
-    fn new(method: Method, path: impl Into<String>, body: Option<Value>) -> Self {
+    pub(crate) fn new(method: Method, path: impl Into<String>, body: Option<Value>) -> Self {
         Self {
             method,
             path: path.into(),

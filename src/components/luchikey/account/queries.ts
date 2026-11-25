@@ -1,5 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { isRelayError, relayAccountApi } from "@/lib/api/relayAccount";
+import { checkinApi } from "@/lib/api/relayCheckin";
 import { isTransientError } from "@/lib/luchikey/relayErrors";
 
 /**
@@ -12,6 +13,16 @@ export const relayQueryKeys = {
   agreement: ["luchikey-relay", "agreement"] as const,
   dashboard: ["luchikey-relay", "dashboard"] as const,
   usageTrend: ["luchikey-relay", "usage-trend"] as const,
+  checkin: ["luchikey-relay", "checkin"] as const,
+  keyDetail: (id: number) => ["luchikey-relay", "key-detail", id] as const,
+  qr: (text: string) => ["luchikey-relay", "qr", text] as const,
+  paymentCheckout: ["luchikey-relay", "payment-checkout"] as const,
+  paymentConfig: ["luchikey-relay", "payment-config"] as const,
+  paymentOrder: (id: number) =>
+    ["luchikey-relay", "payment-order", id] as const,
+  paymentOrders: (status: string) =>
+    ["luchikey-relay", "payment-orders", status] as const,
+  refundProviders: ["luchikey-relay", "refund-providers"] as const,
   keys: ["luchikey-relay", "keys"] as const,
   groups: ["luchikey-relay", "groups"] as const,
   usage: (ids: readonly number[]) =>
@@ -32,6 +43,8 @@ export function retryTransient(failureCount: number, error: unknown): boolean {
 const DASHBOARD_STALE_MS = 30_000;
 const KEYS_STALE_MS = 30_000;
 const GROUPS_STALE_MS = 10 * 60_000;
+/** 签到状态一天才变一次（签到时直接用回应更新） */
+const CHECKIN_STALE_MS = 5 * 60_000;
 
 export function useRelayStatus() {
   return useQuery({
@@ -105,6 +118,19 @@ export function useRelayKeysUsage(ids: readonly number[]) {
     staleTime: DASHBOARD_STALE_MS,
     retry: retryTransient,
     placeholderData: keepPreviousData,
+  });
+}
+
+/** 每日签到：今天签了没有、本月累计几天、本周记录（快捷操作上的「今日已签」也看它） */
+export function useCheckinStatus() {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.checkin,
+    queryFn: () => checkinApi.status(),
+    enabled: signedIn,
+    staleTime: CHECKIN_STALE_MS,
+    refetchOnWindowFocus: true,
+    retry: retryTransient,
   });
 }
 

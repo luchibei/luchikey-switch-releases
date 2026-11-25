@@ -1,0 +1,99 @@
+import { useEffect, useRef } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { paymentApi, type PaymentOrder } from "@/lib/api/relayPayment";
+import {
+  canVerifyWithProvider,
+  isCrediting,
+  orderPhase,
+} from "@/lib/luchikey/payment";
+import { relayQueryKeys, useRelaySignedIn } from "../../account/queries";
+
+/** 付款中每隔多久查一次订单（和网页控制台一样） */
+const POLL_MS = 3000;
+/** 支付宝、微信：每隔多久让网关去渠道主动查一次，最多几次（和网页控制台一样） */
+const VERIFY_MS = 15_000;
+const MAX_VERIFIES = 6;
+
+/**
+ * 盯着一笔订单直到它不再是「待支付」：每 3 秒查一次状态；支付宝、微信还会每 15 秒让网关去
+ * 渠道主动查一次（最多 6 次），付了的话当场入账，不用等渠道回调。对话框关掉就停。
+ */
+export function useOrderWatch(
+  orderId: number | null,
+  outTradeNo: string,
+  paymentType: string,
+) {
+  const queryClient = useQueryClient();
+  const signedIn = useRelaySignedIn();
+  const query = useQuery({
+    queryKey: relayQueryKeys.paymentOrder(orderId ?? 0),
+    queryFn: () => paymentApi.order(orderId ?? 0),
+    enabled: orderId !== null && signedIn,
+    refetchInterval: (current) => {
+      const status = current.state.data?.status;
+      // 待支付、以及付了还在入账时接着查：真加到余额里了对话框才说「到账了」
+      if (!status || orderPhase(status) === "pending" || isCrediting(status)) {
+        return POLL_MS;
+      }
+      return false;
+    },
+    // 用户切到支付宝 / 微信去付款时窗口在后台，照样要查
+    refetchIntervalInBackground: true,
+    retry: 1,
+  });
+
+  const verifies = useRef(0);
+  const pending = !query.data || orderPhase(query.data.status) === "pending";
+  useEffect(() => {
+    verifies.current = 0;
+  }, [orderId]);
+  useEffect(() => {
+    if (
+      !signedIn ||
+      orderId === null ||
+      !outTradeNo ||
+      !canVerifyWithProvider(paymentType)
+    ) {
+      return;
+    }
+    if (!pending) return;
+    const timer = window.setInterval(() => {
+      if (verifies.current >= MAX_VERIFIES) return;
+      verifies.current += 1;
+      paymentApi
+        .verify(outTradeNo)
+        .then((order: PaymentOrder) => {
+          queryClient.setQueryData(relayQueryKeys.paymentOrder(orderId), order);
+        })
+        // 查不到不要紧：轮询照常
+        .catch(() => undefined);
+    }, VERIFY_MS);
+    return () => window.clearInterval(timer);
+  }, [orderId, outTradeNo, paymentType, pending, queryClient, signedIn]);
+
+  /** 「我付好了」：马上查一次（支付宝、微信顺带去渠道查） */
+  const checkNow = async () => {
+    if (orderId === null) return;
+    if (outTradeNo && canVerifyWithProvider(paymentType)) {
+      try {
+        const order = await paymentApi.verify(outTradeNo);
+        queryClient.setQueryData(relayQueryKeys.paymentOrder(orderId), order);
+        return;
+      } catch {
+        // 去渠道查失败就退回普通查询
+      }
+    }
+    await query.refetch();
+  };
+
+  const phase = query.data ? orderPhase(query.data.status) : "pending";
+  return {
+    order: query.data ?? null,
+    phase,
+    /** 已经加到余额里（付了还在入账时 false） */
+    credited:
+      phase === "paid" && !!query.data && !isCrediting(query.data.status),
+    checking: query.isFetching,
+    checkNow,
+  };
+}

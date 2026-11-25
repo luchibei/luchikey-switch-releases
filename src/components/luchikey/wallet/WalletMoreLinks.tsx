@@ -15,6 +15,7 @@ import {
 } from "@/components/luchikey/kit";
 import type { RelayConsolePage } from "@/config/edition";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
+import { usePaymentCenter } from "./payment/PaymentCenter";
 
 /** 「订单与其他」：都在应用的控制台窗口里打开（右上角的斜箭头表示开到别的窗口） */
 const MORE_LINKS: ReadonlyArray<{
@@ -68,6 +69,7 @@ const LINK_GRID_STYLE: CSSProperties = {
 export function WalletMoreLinks() {
   const { t } = useTranslation();
   const openConsole = useOpenRelayConsole();
+  const { openOrders } = usePaymentCenter();
 
   return (
     <section aria-labelledby="lk-wallet-more">
@@ -85,7 +87,10 @@ export function WalletMoreLinks() {
           <li key={page} className="min-w-0">
             <button
               type="button"
-              onClick={() => void openConsole(page)}
+              onClick={() =>
+                // 订单已经在应用里了；其余几项暂时还在网页控制台
+                page === "orders" ? openOrders() : void openConsole(page)
+              }
               title={
                 page === "membershipRecharge"
                   ? t("luchikey.wallet.membershipHint")

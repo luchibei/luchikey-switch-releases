@@ -1,10 +1,7 @@
 import type { ReactNode } from "react";
 import { CircleAlert } from "lucide-react";
-import {
-  RoundBadge,
-  type BadgeTone,
-  type KitIcon,
-} from "@/components/luchikey/kit";
+import { RoundBadge } from "./RoundBadge";
+import type { BadgeTone, KitIcon } from "./types";
 import {
   DialogDescription,
   DialogFooter,
@@ -13,15 +10,15 @@ import {
 } from "@/components/ui/dialog";
 
 /*
- * 新建 Key 对话框（两步：填表、用于工具）共用的卡包风格部件。
- * 输入框和标签的样子在套件里（FIELD_CLASS / FIELD_LABEL_CLASS），和登录页一样。
+ * 卡包风格的对话框部件（新建 Key、改 Key、签到、充值、订单……共用）：圆形图标的标题、
+ * 靠右的胶囊按钮、表单里的出错提示。输入框和标签的样子在 fieldStyles.ts，和登录页一样。
  */
 
-/** 对话框比上游默认的窄一点：表单只有四项 */
-export const KEY_DIALOG_CLASS = "max-w-[460px]";
+/** 表单不长的对话框比上游默认的窄一点 */
+export const NARROW_DIALOG_CLASS = "max-w-[460px]";
 
 /** 对话框顶部：44px 圆形图标 + 标题 + 一行说明 */
-export function KeyDialogHeader({
+export function DialogHeading({
   icon,
   tone = "blue",
   title,
@@ -48,14 +45,14 @@ export function KeyDialogHeader({
 }
 
 /** 对话框底部：胶囊按钮靠右 */
-export function KeyDialogFooter({ children }: { children: ReactNode }) {
+export function DialogActions({ children }: { children: ReactNode }) {
   return (
     <DialogFooter className="flex-wrap px-7 pb-6 pt-4">{children}</DialogFooter>
   );
 }
 
 /** 表单里的出错提示：浅红底、图标加文字（不只靠颜色）；role="alert" 读屏马上念 */
-export function KeyFormAlert({ children }: { children: ReactNode }) {
+export function FormErrorAlert({ children }: { children: ReactNode }) {
   return (
     <p
       role="alert"
