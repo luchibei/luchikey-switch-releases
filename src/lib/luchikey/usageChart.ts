@@ -1,6 +1,7 @@
 import { formatCount } from "./format";
 import { formatTick } from "./spendWeek";
 import { formatCost, formatTokens } from "./usageFormat";
+import { MAX_SPAN_DAYS, type DateSpan } from "./usageRange";
 
 /** 图和分布看哪一项 */
 export const USAGE_METRICS = ["cost", "tokens", "requests"] as const;
@@ -115,6 +116,78 @@ export function fillDays<T extends { date: string }>(
     const date = new Date(start + index * DAY_MS).toISOString().slice(0, 10);
     return byDate.get(date) ?? empty(date);
   });
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+/** 网关按小时的桶名（`YYYY-MM-DD HH:00`） */
+const GATEWAY_HOUR = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):00$/;
+/** 按小时只查一天；上限只防着怪数据 */
+const MAX_HOUR_BUCKETS = 7 * 24;
+
+/** 网关的小时桶名 → 按 UTC 记的毫秒数（只用来数隔了几个小时，不换时区）；认不出时 null */
+function hourStamp(bucket: string): number | null {
+  const match = GATEWAY_HOUR.exec(bucket);
+  if (!match) return null;
+  const [year, month, date, hour] = match.slice(1).map(Number);
+  const time = Date.UTC(year, month - 1, date, hour);
+  const parsed = new Date(time);
+  return parsed.getUTCDate() === date && parsed.getUTCHours() === hour
+    ? time
+    : null;
+}
+
+/** 网关第一个到最后一个小时桶之间的每个小时，用网关的写法；有认不出的桶名时不补（空列表） */
+function gatewayHours(gatewayBuckets: readonly string[]): string[] {
+  const stamps = gatewayBuckets.map(hourStamp);
+  if (stamps.length === 0 || stamps.some((stamp) => stamp === null)) return [];
+  const known = stamps as number[];
+  const first = Math.min(...known);
+  const count = Math.min(
+    Math.round((Math.max(...known) - first) / HOUR_MS) + 1,
+    MAX_HOUR_BUCKETS,
+  );
+  return Array.from({ length: count }, (_, index) => {
+    const iso = new Date(first + index * HOUR_MS).toISOString();
+    return `${iso.slice(0, 10)} ${iso.slice(11, 13)}:00`;
+  });
+}
+
+/**
+ * 趋势图该有的桶，写法和网关的桶名一样。网关只回有用量的桶，补齐了图上才看得出哪些天 / 小时没用。
+ * - 按天：时段里的每一天（`YYYY-MM-DD`，本机时区的日期，网关按天的桶也这么写）。
+ * - 按小时：网关第一个到最后一个桶之间的每个小时（`YYYY-MM-DD HH:00`）。不按本机的 0 点到现在补：
+ *   网关的小时桶按它数据库的时区写（默认北京时间），不管请求里带的时区，本机时区不一样时两套
+ *   钟点混在一张图上会错位、重复；也不补到「现在」，那几个小时还没查过。
+ * 日期认不出时空列表（照网关给的画）。
+ */
+export function trendBuckets(
+  span: DateSpan,
+  granularity: "hour" | "day",
+  gatewayBuckets: readonly string[],
+): string[] {
+  if (granularity === "hour") return gatewayHours(gatewayBuckets);
+  const start = utcDay(span.startDate);
+  if (start === null) return [];
+  const end = utcDay(span.endDate);
+  if (end === null || end < start) return [];
+  const count = Math.min(Math.round((end - start) / DAY_MS) + 1, MAX_SPAN_DAYS);
+  return Array.from({ length: count }, (_, index) =>
+    new Date(start + index * DAY_MS).toISOString().slice(0, 10),
+  );
+}
+
+/**
+ * 按 `buckets` 补上网关没给的桶（`empty(bucket)`）；网关多给的桶也留着。桶名按时间排序
+ * （`YYYY-MM-DD[ HH:00]` 的字面顺序就是时间顺序）。
+ */
+export function fillBuckets<T extends { bucket: string }>(
+  points: readonly T[],
+  buckets: readonly string[],
+  empty: (bucket: string) => T,
+): T[] {
+  const byBucket = new Map(points.map((point) => [point.bucket, point]));
+  const all = [...new Set([...buckets, ...byBucket.keys()])].sort();
+  return all.map((bucket) => byBucket.get(bucket) ?? empty(bucket));
 }
 
 /** 纵轴刻度：要短（$5、$0.25、2.5M、40），不像悬停提示那样补齐小数 */

@@ -66,9 +66,10 @@ export function StatTile({
           {value}
         </span>
         {hint && (
+          // 窄的时候折行，不伸出卡片（如「输入 · 输出 · 缓存」三段）
           <span
             className={cn(
-              "whitespace-nowrap text-[12px] font-semibold leading-4",
+              "min-w-0 max-w-full text-[12px] font-semibold leading-4",
               HINT_CLASS[hintTone],
             )}
           >

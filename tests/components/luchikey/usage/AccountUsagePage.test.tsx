@@ -106,11 +106,13 @@ const log = (id: number, model: string): UsageLog => ({
 const LOGS = [log(1, "claude-sonnet-4-5"), log(2, "gpt-5")];
 
 function renderPage() {
+  const client = createTestQueryClient();
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={client}>
       <AccountUsagePage switcher={<span>switch</span>} />
     </QueryClientProvider>,
   );
+  return client;
 }
 
 beforeAll(() => {
@@ -263,6 +265,36 @@ describe("AccountUsagePage", () => {
     );
   });
 
+  it("does not filter by a group the account can no longer use", async () => {
+    relayAccountApi.groups.mockResolvedValue([
+      {
+        id: 3,
+        name: "Claude 标准",
+        description: "",
+        platform: "anthropic",
+        rateMultiplier: 1,
+        subscriptionType: "standard",
+        claudeCodeOnly: false,
+        allowMessagesDispatch: false,
+      },
+    ]);
+    localStorage.setItem(
+      "luchikey-usage-filters",
+      JSON.stringify({ range: "7d", groupId: 99 }),
+    );
+    renderPage();
+    await screen.findByText("1,284");
+    // 等分组列表回来再查：没有按已经不能用的 99 号分组查
+    for (const call of usageApi.stats.mock.calls) {
+      expect(call[0]).toMatchObject({ groupId: null });
+    }
+    await waitFor(() =>
+      expect(
+        JSON.parse(localStorage.getItem("luchikey-usage-filters") ?? "{}"),
+      ).toMatchObject({ groupId: null }),
+    );
+  });
+
   it("remembers the period and asks the gateway again", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -360,5 +392,67 @@ describe("AccountUsagePage", () => {
     expect(
       within(dialog).getByText('{"error":"rate_limited"}'),
     ).toBeInTheDocument();
+  });
+
+  it("says so when more failed requests could not be loaded", async () => {
+    usageApi.publicSettings.mockResolvedValue({ errorRequestsVisible: true });
+    const item = (id: number) => ({
+      id,
+      createdAt: "2026-11-24T07:30:00Z",
+      model: "gpt-5",
+      endpoint: "/v1/responses",
+      statusCode: 502,
+      category: "transport_error",
+      platform: "openai",
+      message: `upstream reset ${id}`,
+      keyName: "我的电脑",
+      keyDeleted: false,
+      groupName: null,
+      clientIp: null,
+      userAgent: null,
+    });
+    usageApi.errors
+      .mockResolvedValueOnce({
+        items: [item(1)],
+        total: 2,
+        page: 1,
+        pageSize: 1,
+        pages: 2,
+      })
+      .mockRejectedValue(new Error("network down"));
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "错误请求" }));
+    expect(await screen.findByText("upstream reset 1")).toBeInTheDocument();
+    // 新加的类别有中文名
+    expect(screen.getByText(/gpt-5 · 连接中断/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "加载更多" }));
+    expect(await screen.findByText(/错误请求没加载出来/)).toBeInTheDocument();
+    // 已经显示的那条还在
+    expect(screen.getByText("upstream reset 1")).toBeInTheDocument();
+  });
+
+  it("does not claim there were no failed requests when a refetch failed", async () => {
+    usageApi.publicSettings.mockResolvedValue({ errorRequestsVisible: true });
+    usageApi.errors
+      .mockResolvedValueOnce({
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 50,
+        pages: 0,
+      })
+      .mockRejectedValue(new Error("network down"));
+    const user = userEvent.setup();
+    const client = renderPage();
+    await user.click(await screen.findByRole("button", { name: "错误请求" }));
+    expect(await screen.findByText("这段时间没有错误请求")).toBeInTheDocument();
+    // 手上是一页空的，重取失败：说失败、给重试，不再说「没有错误请求」
+    await client.invalidateQueries({
+      queryKey: ["luchikey-relay", "account-usage", "errors"],
+    });
+    expect(await screen.findByText(/错误请求没加载出来/)).toBeInTheDocument();
+    expect(screen.queryByText("这段时间没有错误请求")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
   });
 });

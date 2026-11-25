@@ -3,6 +3,8 @@ import {
   DEFAULT_USAGE_FILTERS,
   activeFilterCount,
   focusKeyInUsage,
+  modelScope,
+  nextModelChoices,
   normalizeFilters,
   readUsageFilters,
   saveUsageFilters,
@@ -90,5 +92,31 @@ describe("usage filters", () => {
         "UTC",
       ),
     ).toBeNull();
+  });
+
+  it("keeps the full model list while one model is picked", () => {
+    const base = usageQueryFor(DEFAULT_USAGE_FILTERS, NOW, "Asia/Shanghai");
+    if (!base) throw new Error("no query");
+    const picked = { ...base, model: "gpt-5" };
+    const scope = modelScope(base);
+    // 选模型只改模型：同一组筛选
+    expect(modelScope(picked)).toBe(scope);
+    expect(modelScope({ ...base, apiKeyId: 3 })).not.toBe(scope);
+
+    const all = nextModelChoices(null, scope, false, ["claude", "gpt-5"]);
+    expect(all.names).toEqual(["claude", "gpt-5"]);
+    // 按 gpt-5 筛：网关只回 gpt-5，候选照旧
+    expect(nextModelChoices(all, scope, true, ["gpt-5"]).names).toEqual([
+      "claude",
+      "gpt-5",
+    ]);
+    // 换了别的筛选又按模型筛：没有记着的完整列表，就用这次的
+    expect(nextModelChoices(all, "other", true, ["gpt-5"]).names).toEqual([
+      "gpt-5",
+    ]);
+    // 回到全部模型：以网关这次给的为准（下架的模型不再列出）
+    expect(nextModelChoices(all, scope, false, ["claude"]).names).toEqual([
+      "claude",
+    ]);
   });
 });

@@ -210,6 +210,11 @@ function EditKeyForm({
     !groups.some((group) => String(group.id) === values.groupId);
 
   const save = async () => {
+    // 分组列表没取到：看不出哪些分组还能用，这次不改分组（名字、状态等照常能改）
+    if (groupsChanged(baseline, values) && groups.length === 0) {
+      setError(t("luchikey.extraGroups.notLoaded"));
+      return;
+    }
     // 分组要变时，其中停用或没权限的分组（主分组也算）先换掉或去掉，不然网关拒绝整个修改
     if (groupsChanged(baseline, values) && groups.length > 0) {
       if (primaryStale) {
@@ -295,15 +300,20 @@ function EditKeyForm({
               />
             </SelectTrigger>
             <SelectContent className="rounded-2xl p-1 shadow-v7-lg">
-              {primaryStale && (
+              {(primaryStale ||
+                (groups.length === 0 && values.groupId !== "")) && (
                 <SelectItem
                   value={values.groupId}
                   disabled
                   className="rounded-xl py-2"
                 >
-                  {t("luchikey.extraGroups.unavailable", {
-                    id: values.groupId,
-                  })}
+                  {primaryStale
+                    ? t("luchikey.extraGroups.unavailable", {
+                        id: values.groupId,
+                      })
+                    : t("luchikey.extraGroups.unknown", {
+                        id: values.groupId,
+                      })}
                 </SelectItem>
               )}
               {groups.map((group) => (

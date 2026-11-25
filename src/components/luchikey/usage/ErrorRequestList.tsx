@@ -160,7 +160,8 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
         </div>
       </div>
 
-      {!errors.data ? (
+      {/* 还没有数据，或者手上只有一页空的、重取又失败了：说失败、给重试，别说「没有错误请求」 */}
+      {!errors.data || (errors.isError && items.length === 0) ? (
         errors.isError ? (
           <div className="flex flex-wrap items-center gap-3">
             <FormErrorAlert>
@@ -250,6 +251,14 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
             >
               {t("luchikey.usage.records.more")}
             </PillButton>
+          )}
+          {/* 已有数据时「加载更多」或重取失败：照样说出来，免得用户以为点了没反应 */}
+          {errors.isError && (
+            <FormErrorAlert>
+              {t("luchikey.usage.errors.loadFailed", {
+                error: relayErrorMessage(t, errors.error),
+              })}
+            </FormErrorAlert>
           )}
         </div>
       )}

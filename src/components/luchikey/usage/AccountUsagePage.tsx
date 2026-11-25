@@ -5,9 +5,12 @@ import { ChartColumn, LogIn, RefreshCw } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import {
   filterSpan,
+  modelScope,
+  nextModelChoices,
   readUsageFilters,
   saveUsageFilters,
   usageQueryFor,
+  type ModelChoices,
   type UsageFilters,
 } from "@/lib/luchikey/usageFilters";
 import { granularityFor, localTimezone } from "@/lib/luchikey/usageRange";
@@ -48,20 +51,38 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   const keys = useRelayKeys();
   const groups = useRelayGroups();
 
-  // 记着的 Key 已经删了（或换了账号）：这次就不按它筛（不白查一轮），也从本机记的筛选里去掉
+  // 记着的 Key 已经删了、分组不能用了（或换了账号）：这次就不按它筛（不白查一轮），也从本机记的
+  // 筛选里去掉。分组下拉框里只有能用的分组，不去掉的话下拉框是空的，数却全是 0，看不出为什么
   const keyIds = useMemo(() => keys.data?.map((key) => key.id), [keys.data]);
+  const groupIds = useMemo(
+    () => groups.data?.map((group) => group.id),
+    [groups.data],
+  );
   const staleKey =
     keyIds !== undefined &&
     filters.apiKeyId !== null &&
     !keyIds.includes(filters.apiKeyId);
-  const effective = staleKey ? { ...filters, apiKeyId: null } : filters;
+  const staleGroup =
+    groupIds !== undefined &&
+    filters.groupId !== null &&
+    !groupIds.includes(filters.groupId);
+  const stale = staleKey || staleGroup;
+  const effective = stale
+    ? {
+        ...filters,
+        apiKeyId: staleKey ? null : filters.apiKeyId,
+        groupId: staleGroup ? null : filters.groupId,
+      }
+    : filters;
   useEffect(() => {
-    if (!staleKey) return;
+    if (!stale) return;
     setFilters(effective);
     saveUsageFilters(effective);
-  }, [staleKey, effective]);
-  // 按某把 Key 筛时，先等 Key 列表回来（看看它还在不在）再查
-  const keysKnown = filters.apiKeyId === null || !keys.isPending;
+  }, [stale, effective]);
+  // 按某把 Key、某个分组筛时，先等列表回来（看看还在不在）再查
+  const keysKnown =
+    (filters.apiKeyId === null || !keys.isPending) &&
+    (filters.groupId === null || !groups.isPending);
 
   const now = new Date();
   const span = filterSpan(effective, now);
@@ -71,6 +92,22 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   const stats = useUsageStats(query);
   const snapshot = useUsageSnapshot(query, granularity);
   const logs = useUsageLogs(query);
+
+  // 模型下拉框的候选：按某个模型筛时网关只回这一个模型，沿用没按模型筛时的完整列表。
+  // 只认属于这次查询的数据（换筛选时先留着的旧数据不算）
+  const [modelChoices, setModelChoices] = useState<ModelChoices | null>(null);
+  const freshModels = snapshot.isPlaceholderData
+    ? undefined
+    : snapshot.data?.models;
+  const scope = query ? modelScope(query) : null;
+  const modelFiltered = query?.model != null;
+  useEffect(() => {
+    if (!freshModels || scope === null) return;
+    const names = freshModels.map((model) => model.name);
+    setModelChoices((previous) =>
+      nextModelChoices(previous, scope, modelFiltered, names),
+    );
+  }, [freshModels, scope, modelFiltered]);
 
   const update = (next: UsageFilters) => {
     setFilters(next);
@@ -138,13 +175,21 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
                 now={now}
                 keys={keys.data ?? []}
                 groups={groups.data ?? []}
-                models={snapshot.data?.models.map((model) => model.name) ?? []}
+                models={
+                  modelChoices?.names ??
+                  snapshot.data?.models.map((model) => model.name) ??
+                  []
+                }
               />
               {span ? (
                 <>
                   <UsageStatTiles query={stats} />
                   <div className="grid gap-4" style={CHART_GRID_STYLE}>
-                    <UsageTrend query={snapshot} granularity={granularity} />
+                    <UsageTrend
+                      query={snapshot}
+                      granularity={granularity}
+                      span={span}
+                    />
                     <UsageBreakdown snapshot={snapshot} stats={stats} />
                   </div>
                   <UsageRecords query={query} logs={logs} span={span} />

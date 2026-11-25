@@ -158,3 +158,32 @@ export function usageQueryFor(
     nativeCompaction: filters.nativeCompaction,
   };
 }
+
+/** 模型下拉框的候选，记着是在哪一组筛选（除模型以外）下取到的 */
+export interface ModelChoices {
+  scope: string;
+  names: readonly string[];
+}
+
+/** 除了模型以外的筛选；一样时模型候选可以沿用 */
+export function modelScope(query: UsageQuery): string {
+  return JSON.stringify({ ...query, model: null });
+}
+
+/**
+ * 网关回来一份模型分布以后，下拉框的候选怎么变。没按模型筛时就用这一份（完整的列表）；按某个
+ * 模型筛时网关只回这一个模型，所以沿用同一组筛选下记着的完整列表（再并上这次的），免得下拉框里
+ * 只剩选中的那个、要先改回「全部模型」才能换。
+ */
+export function nextModelChoices(
+  previous: ModelChoices | null,
+  scope: string,
+  modelFiltered: boolean,
+  names: readonly string[],
+): ModelChoices {
+  if (!modelFiltered || previous === null || previous.scope !== scope) {
+    return { scope, names: [...names] };
+  }
+  const added = names.filter((name) => !previous.names.includes(name));
+  return { scope, names: [...previous.names, ...added] };
+}

@@ -35,6 +35,8 @@ export function unavailableGroupIds(
 /**
  * 「同时使用其他分组」（和网页控制台一样）：每次请求自动挑能用、倍率低的分组，按实际用的
  * 分组计费。选中的在上面一排、可以一个个去掉；下面是可选的分组（多了可以筛），连主分组最多 20 个。
+ * 分组列表没取到（`groups` 为空）时只读：已有的分组照原样显示、不能去掉，免得把能用的分组
+ * 当成「已停用」删掉。
  */
 export function ExtraGroupsPicker({
   primaryId,
@@ -47,6 +49,8 @@ export function ExtraGroupsPicker({
   const legendId = useId();
   const searchId = useId();
   const [search, setSearch] = useState("");
+  // 列表没取到时什么都判断不了：只读，不把已有的分组说成停用
+  const loaded = groups.length > 0;
   const byId = new Map(groups.map((group) => [group.id, group]));
   const options = groups.filter((group) => group.id !== primaryId);
   const query = search.trim().toLowerCase();
@@ -77,44 +81,52 @@ export function ExtraGroupsPicker({
         <div className="flex flex-wrap items-center gap-1.5">
           {value.map((id) => {
             const group = byId.get(id);
+            const stale = loaded && !group;
             const name = group
               ? group.name
-              : t("luchikey.extraGroups.unavailable", { id });
+              : stale
+                ? t("luchikey.extraGroups.unavailable", { id })
+                : t("luchikey.extraGroups.unknown", { id });
             return (
               <span
                 key={id}
                 className={cn(
-                  "inline-flex max-w-full items-center gap-1 rounded-full py-0.5 pe-1 ps-2.5 text-[12px] font-semibold",
-                  group
-                    ? "bg-[var(--lk-selected)] text-[var(--lk-ink-1)]"
-                    : "bg-[var(--lk-status-warn-bg)] text-[var(--lk-status-warn-fg)]",
+                  "inline-flex max-w-full items-center gap-1 rounded-full py-0.5 text-[12px] font-semibold",
+                  loaded ? "pe-1 ps-2.5" : "px-2.5",
+                  stale
+                    ? "bg-[var(--lk-status-warn-bg)] text-[var(--lk-status-warn-fg)]"
+                    : "bg-[var(--lk-selected)] text-[var(--lk-ink-1)]",
                 )}
               >
-                {!group && (
+                {stale && (
                   <TriangleAlert
                     aria-hidden="true"
                     className="lk-icon h-3.5 w-3.5"
                   />
                 )}
                 <span className="truncate">{name}</span>
-                <button
-                  type="button"
-                  aria-label={t("luchikey.extraGroups.remove", { name })}
-                  onClick={() => toggle(id, false)}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:bg-[var(--lk-fill-hover)]"
-                >
-                  <X aria-hidden="true" className="lk-icon h-3.5 w-3.5" />
-                </button>
+                {loaded && (
+                  <button
+                    type="button"
+                    aria-label={t("luchikey.extraGroups.remove", { name })}
+                    onClick={() => toggle(id, false)}
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:bg-[var(--lk-fill-hover)]"
+                  >
+                    <X aria-hidden="true" className="lk-icon h-3.5 w-3.5" />
+                  </button>
+                )}
               </span>
             );
           })}
-          <button
-            type="button"
-            onClick={() => onChange([])}
-            className="text-[12px] font-semibold text-[var(--lk-link)] underline-offset-2 hover:underline"
-          >
-            {t("luchikey.extraGroups.clear")}
-          </button>
+          {loaded && (
+            <button
+              type="button"
+              onClick={() => onChange([])}
+              className="text-[12px] font-semibold text-[var(--lk-link)] underline-offset-2 hover:underline"
+            >
+              {t("luchikey.extraGroups.clear")}
+            </button>
+          )}
         </div>
       )}
       {options.length >= SEARCH_FROM && (
@@ -131,7 +143,11 @@ export function ExtraGroupsPicker({
           className={cn(FIELD_CLASS, "h-9")}
         />
       )}
-      {options.length === 0 ? (
+      {!loaded ? (
+        <p className="m-0 text-[12px] leading-4 text-[var(--lk-status-warn-fg)]">
+          {t("luchikey.extraGroups.notLoaded")}
+        </p>
+      ) : options.length === 0 ? (
         <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
           {t("luchikey.extraGroups.none")}
         </p>

@@ -311,6 +311,7 @@ export const ERROR_CATEGORIES = [
   "invalid_request",
   "service_unavailable",
   "upstream",
+  "transport_error",
   "internal",
   "cyber",
 ] as const;

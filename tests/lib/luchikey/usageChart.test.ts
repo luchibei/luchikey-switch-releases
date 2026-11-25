@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   bucketLabel,
+  fillBuckets,
   fillDays,
   formatMetric,
   metricValue,
   topShares,
+  trendBuckets,
 } from "@/lib/luchikey/usageChart";
 
 const item = (
@@ -67,5 +69,108 @@ describe("usage charts", () => {
     expect(fillDays(raw, "bad", 3, (date) => ({ date, value: 0 }))).toEqual(
       raw,
     );
+  });
+
+  it("lists every day of the period", () => {
+    expect(
+      trendBuckets(
+        { startDate: "2026-11-19", endDate: "2026-11-25" },
+        "day",
+        [],
+      ),
+    ).toEqual([
+      "2026-11-19",
+      "2026-11-20",
+      "2026-11-21",
+      "2026-11-22",
+      "2026-11-23",
+      "2026-11-24",
+      "2026-11-25",
+    ]);
+    // 跨月
+    expect(
+      trendBuckets(
+        { startDate: "2026-10-30", endDate: "2026-11-02" },
+        "day",
+        [],
+      ),
+    ).toEqual(["2026-10-30", "2026-10-31", "2026-11-01", "2026-11-02"]);
+    // 日期不对：空（照网关给的画）
+    expect(
+      trendBuckets({ startDate: "bad", endDate: "2026-11-25" }, "day", []),
+    ).toEqual([]);
+    expect(
+      trendBuckets(
+        { startDate: "2026-11-25", endDate: "2026-11-24" },
+        "day",
+        [],
+      ),
+    ).toEqual([]);
+  });
+
+  it("fills hours only between the gateway's own first and last bucket", () => {
+    const today = { startDate: "2026-11-25", endDate: "2026-11-25" };
+    // 网关只回有用量的小时，顺序也不一定：中间空着的补上，两头不补
+    expect(
+      trendBuckets(today, "hour", ["2026-11-25 09:00", "2026-11-25 06:00"]),
+    ).toEqual([
+      "2026-11-25 06:00",
+      "2026-11-25 07:00",
+      "2026-11-25 08:00",
+      "2026-11-25 09:00",
+    ]);
+    // 网关按它自己的时区写小时（默认北京时间）：本机在别的时区时，桶可以跨到前一天，
+    // 照网关的钟点数，不掺进本机的 0 点到现在
+    expect(
+      trendBuckets(today, "hour", ["2026-11-24 23:00", "2026-11-25 01:00"]),
+    ).toEqual(["2026-11-24 23:00", "2026-11-25 00:00", "2026-11-25 01:00"]);
+    // 没有桶、或者有认不出的桶名：不补，照网关给的画
+    expect(trendBuckets(today, "hour", [])).toEqual([]);
+    expect(
+      trendBuckets(today, "hour", ["2026-11-25 09:00", "2026-11-25T10:00"]),
+    ).toEqual([]);
+    expect(trendBuckets(today, "hour", ["2026-11-25 24:00"])).toEqual([]);
+  });
+
+  it("never mixes the gateway's hours with this PC's clock", () => {
+    // 纽约下午两点半看「今天」：网关回的是北京时间 13:00 到次日 03:00 的桶
+    const gateway = ["2026-11-25 13:00", "2026-11-26 03:00"];
+    const filled = fillBuckets(
+      gateway.map((bucket) => ({ bucket, value: 1 })),
+      trendBuckets(
+        { startDate: "2026-11-25", endDate: "2026-11-25" },
+        "hour",
+        gateway,
+      ),
+      (bucket) => ({ bucket, value: 0 }),
+    );
+    // 13:00 到次日 03:00 一共 15 个小时，每个钟点只出现一次
+    expect(filled).toHaveLength(15);
+    expect(new Set(filled.map((point) => point.bucket)).size).toBe(15);
+    expect(filled[0].bucket).toBe("2026-11-25 13:00");
+    expect(filled[14].bucket).toBe("2026-11-26 03:00");
+  });
+
+  it("fills the buckets the gateway left out and keeps extra ones", () => {
+    const point = (bucket: string, value: number) => ({ bucket, value });
+    const filled = fillBuckets(
+      [point("2026-11-23", 2), point("2026-11-27", 5)],
+      ["2026-11-22", "2026-11-23", "2026-11-24"],
+      (bucket) => point(bucket, 0),
+    );
+    expect(filled).toEqual([
+      point("2026-11-22", 0),
+      point("2026-11-23", 2),
+      point("2026-11-24", 0),
+      point("2026-11-27", 5),
+    ]);
+    // 没有该有的桶时照网关给的（按时间排好）
+    expect(
+      fillBuckets(
+        [point("2026-11-25 09:00", 1), point("2026-11-25 03:00", 4)],
+        [],
+        (bucket) => point(bucket, 0),
+      ),
+    ).toEqual([point("2026-11-25 03:00", 4), point("2026-11-25 09:00", 1)]);
   });
 });

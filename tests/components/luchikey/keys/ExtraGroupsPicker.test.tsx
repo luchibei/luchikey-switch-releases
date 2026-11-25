@@ -126,4 +126,23 @@ describe("ExtraGroupsPicker", () => {
     );
     expect(screen.getByText("没有匹配的分组")).toBeInTheDocument();
   });
+
+  it("keeps the current groups read-only when the group list did not load", () => {
+    render(
+      <ExtraGroupsPicker
+        primaryId={3}
+        value={[5, 7]}
+        onChange={vi.fn()}
+        groups={[]}
+      />,
+    );
+    // 不说成「已停用」，也不给去掉的按钮（去掉了就真的把能用的分组删了）
+    expect(screen.getByText("分组 #5")).toBeInTheDocument();
+    expect(screen.getByText("分组 #7")).toBeInTheDocument();
+    expect(screen.queryByText(/已停用或无权使用/)).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(
+      screen.getByText("分组列表没加载出来，暂时改不了分组，已有的照原样保留"),
+    ).toBeInTheDocument();
+  });
 });

@@ -12,30 +12,64 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import {
   USAGE_METRICS,
   bucketLabel,
+  fillBuckets,
   formatAxis,
   formatMetric,
   metricValue,
+  trendBuckets,
   type UsageMetric,
 } from "@/lib/luchikey/usageChart";
+import type { DateSpan } from "@/lib/luchikey/usageRange";
 import { ChipGroup } from "./ChipGroup";
 
 /** 读屏那一句最多念几个点 */
 const MAX_SPOKEN_POINTS = 62;
 
-/** 趋势：花费 / tokens / 请求按小时或按天的柱状图 */
+type TrendPoint = UsageSnapshot["trend"][number];
+
+/** 网关没给的桶 = 那段时间没有用量 */
+const emptyPoint = (bucket: string): TrendPoint => ({
+  bucket,
+  requests: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheCreationTokens: 0,
+  cacheReadTokens: 0,
+  totalTokens: 0,
+  standardCost: 0,
+  actualCost: 0,
+});
+
+/**
+ * 趋势：花费 / tokens / 请求按小时或按天的柱状图。没有用量的天 / 小时补成 0，
+ * 不然只用了几天也会画成挨着的几根柱子，看不出中间空着。
+ */
 export function UsageTrend({
   query,
   granularity,
+  span,
 }: {
   query: UseQueryResult<UsageSnapshot, unknown>;
   granularity: "hour" | "day";
+  /** 查的时间段（补空档用） */
+  span: DateSpan;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const titleId = useId();
   const [metric, setMetric] = useState<UsageMetric>("cost");
   const trend = query.data?.trend;
-  const points = (trend ?? []).map((point) => ({
+  // 换筛选时先留着的旧数据属于上一个时间段：不按新时间段补（不然新旧两段混在一张图里）
+  const buckets =
+    !trend || query.isPlaceholderData
+      ? []
+      : trendBuckets(
+          span,
+          granularity,
+          trend.map((point) => point.bucket),
+        );
+  const filled = trend ? fillBuckets(trend, buckets, emptyPoint) : [];
+  const points = filled.map((point) => ({
     key: point.bucket,
     label: bucketLabel(point.bucket, granularity),
     value: metricValue(point, metric),
