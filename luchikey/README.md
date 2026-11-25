@@ -36,7 +36,7 @@ Codex 桌面版 26.1103（CLI 0.167）起，一个会话记着它创建时的 pr
 1. 「统一 Codex 会话历史」默认开：官方卡也用 `custom` 这个 id 运行（认证仍走官方登录），官方会话迁进 `custom`。迁移前备份到 `~/.luchikey-switch/backups/codex-official-history-unify-v1/`，在设置里关掉开关时可以按备份还原。这是上游已有的功能，只是改了默认值。
 2. 新增 `src-tauri/src/codex_history_migration/relay.rs`：把上面三个中转站旧 id 下的会话迁进 `custom`，备份在 `~/.luchikey-switch/backups/codex-relay-history-provider-migration-v1/`。大小写精确匹配，不会碰官方的 `openai`。
 3. 两个迁移在启动时跑，也在每次切换 Codex 之后跑（主界面、托盘、导入时勾了「启用」的深链接），打开「统一会话历史」开关时也跑。上游只在启动和打开开关时跑。
-4. **Codex 开着的时候不迁。** Codex 一直开着当前会话的文件往后追加，迁移要替换会话文件（写临时文件再改名），替换后它再写的内容就丢了。所以迁移在后台等所有 Codex 进程退出（每 10 秒看一次，最多等 12 小时，等不到就留到下次启动或切换；迁的时候又来了请求，迁完再按新配置跑一轮），再动文件（`codex_history_migration/running.rs` 查进程）。看不出有没有在运行时照上游的做法直接迁。
+4. **Codex 开着的时候不迁。** Codex 一直开着当前会话的文件往后追加，迁移要替换会话文件（写临时文件再改名），替换后它再写的内容就丢了。所以迁移在后台等所有 Codex 进程退出（每 10 秒看一次，最多等 12 小时，等不到就留到下次启动或切换；迁的时候又来了请求，迁完再按新配置跑一轮），再动文件（`codex_history_migration/running.rs` 查进程）。只认会写会话的程序：`codex`（命令行、桌面版和编辑器插件的 app-server）、npm 版带平台后缀的 `codex-x86_64-…` 这类，以及从源码装时单独出的 `codex-exec` 等几个。应用商店版 Codex 装的 `codex-windows-sandbox-service.exe` 是开机自启的服务，Codex 关了它也一直在跑；`codex-code-mode-host` 等辅助程序也不写会话。这些都不算，算进来的话迁移永远等不到 Codex 退出（11-25 修过一次）。看不出有没有在运行时照上游的做法直接迁。
 
 迁完会弹提示，之后打开 Codex 就能继续旧会话。
 

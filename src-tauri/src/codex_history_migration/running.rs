@@ -9,8 +9,28 @@ pub(crate) fn codex_process_running() -> Option<bool> {
     running_process_names().map(|names| names.iter().any(|name| is_codex_process_name(name)))
 }
 
-/// 进程名是不是 Codex：`codex`、`codex.exe`（命令行、编辑器插件、桌面版），npm 包里带平台
-/// 后缀的 `codex-x86_64-pc-windows-msvc.exe` 这类。`CodexBar` 之类名字里带 codex 的别家工具不算。
+/// 会写会话文件的 Codex 程序（去掉 `.exe`、转成小写以后的名字）。命令行、桌面版和编辑器插件
+/// 的 app-server 都叫 `codex`，其余几个是从源码装时单独出的程序。
+const CODEX_PROGRAMS: [&str; 5] = [
+    "codex",
+    "codex-exec",
+    "codex-tui",
+    "codex-mcp-server",
+    "codex-app-server",
+];
+
+/// npm 包里的 Codex 带平台后缀（`codex-x86_64-pc-windows-msvc.exe` 这类），后缀以 CPU 架构开头。
+const NPM_TARGET_ARCHES: [&str; 5] = ["x86_64-", "aarch64-", "arm64-", "i686-", "armv7-"];
+
+/// Linux 的 `ps -o comm=` 只给进程名的前 15 个字符。
+const LINUX_COMM_LEN: usize = 15;
+
+/// 进程名是不是会写会话文件的 Codex。
+///
+/// `codex-` 开头的不全算：应用商店版 Codex 装的 `codex-windows-sandbox-service.exe` 是开机
+/// 自启的 Windows 服务，Codex 关了它也一直在跑；`codex-code-mode-host`、
+/// `codex-computer-use-swift` 这些辅助程序也不写会话。把它们算进来，迁移就永远等不到 Codex
+/// 退出。`CodexBar` 之类名字里带 codex 的别家工具也不算。
 pub(crate) fn is_codex_process_name(name: &str) -> bool {
     let base = name
         .rsplit(['/', '\\'])
@@ -18,7 +38,16 @@ pub(crate) fn is_codex_process_name(name: &str) -> bool {
         .unwrap_or(name)
         .trim()
         .to_ascii_lowercase();
-    base == "codex" || base == "codex.exe" || base.starts_with("codex-")
+    let stem = base.strip_suffix(".exe").unwrap_or(&base);
+    let known_program = CODEX_PROGRAMS.iter().any(|program| {
+        *program == stem || (stem.len() == LINUX_COMM_LEN && program.starts_with(stem))
+    });
+    known_program
+        || stem.strip_prefix("codex-").is_some_and(|target| {
+            NPM_TARGET_ARCHES
+                .iter()
+                .any(|arch| target.starts_with(arch))
+        })
 }
 
 #[cfg(windows)]
@@ -91,8 +120,14 @@ mod tests {
             "Codex.exe",
             "CODEX",
             "codex-x86_64-pc-windows-msvc.exe",
+            "codex-aarch64-pc-windows-msvc.exe",
+            "codex-aarch64-apple-darwin",
             "/usr/local/bin/codex",
             r"C:\Users\me\AppData\Local\Programs\Codex\Codex.exe",
+            "codex-exec",
+            "codex-tui.exe",
+            "codex-mcp-server",
+            "codex-app-server.exe",
         ] {
             assert!(is_codex_process_name(name), "{name} is Codex");
         }
@@ -103,7 +138,44 @@ mod tests {
             "node.exe",
             "code.exe",
             "",
+            "codex-",
+            "codex-.exe",
         ] {
+            assert!(!is_codex_process_name(name), "{name} is not Codex");
+        }
+    }
+
+    /// 应用商店版 Codex 装的 Windows 服务开机就跑、Codex 关了也不退；它和其他辅助程序都不写
+    /// 会话文件。算成 Codex 的话，迁移会一直等下去。
+    #[test]
+    fn codex_helpers_and_services_do_not_count() {
+        for name in [
+            "codex-windows-sandbox-service.exe",
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0\app\resources\codex-windows-sandbox-service.exe",
+            "codex-code-mode-host.exe",
+            "codex-computer-use-swift.exe",
+            "codex-linux-sandbox",
+            "codex-responses-api-proxy",
+        ] {
+            assert!(
+                !is_codex_process_name(name),
+                "{name} does not write sessions"
+            );
+        }
+    }
+
+    /// Linux 的 `ps -o comm=` 只给前 15 个字符。
+    #[test]
+    fn recognises_names_cut_to_fifteen_characters() {
+        for name in [
+            "codex-x86_64-un",
+            "codex-aarch64-u",
+            "codex-mcp-serve",
+            "codex-app-serve",
+        ] {
+            assert!(is_codex_process_name(name), "{name} is Codex");
+        }
+        for name in ["codex-windows-s", "codex-code-mode", "codex-linux-san"] {
             assert!(!is_codex_process_name(name), "{name} is not Codex");
         }
     }
