@@ -243,44 +243,47 @@ export function PayStep({
         title={t("luchikey.pay.waitingTitle", { method })}
         description={t(`luchikey.pay.waitingHint.${kind}`, { method })}
       />
-      <div className="flex flex-col items-center gap-3 px-7 py-3">
-        <div className="flex items-center gap-2">
-          <MethodBadge method={order.paymentType} size={28} />
-          <span className="lk-num text-[24px] font-extrabold leading-8 tracking-[-0.01em] text-[var(--lk-ink-1)]">
-            {kind === "crypto" && order.cryptoAmount
-              ? `${order.cryptoAmount} ${order.cryptoToken ?? "USDT"}`
-              : payAmount}
-          </span>
-        </div>
-        {kind === "qr" && order.qrCode && (
-          <QrCode
-            text={order.qrCode}
-            size={QR_SIZE}
-            label={t("luchikey.pay.qrLabel", { method })}
+      {/* 窗口矮时只滚这一块（USDT 有地址二维码和哈希输入，最高）：标题和底下的按钮一直看得见 */}
+      <div className="min-h-0 flex-auto overflow-y-auto">
+        <div className="flex flex-col items-center gap-3 px-7 py-3">
+          <div className="flex items-center gap-2">
+            <MethodBadge method={order.paymentType} size={28} />
+            <span className="lk-num text-[24px] font-extrabold leading-8 tracking-[-0.01em] text-[var(--lk-ink-1)]">
+              {kind === "crypto" && order.cryptoAmount
+                ? `${order.cryptoAmount} ${order.cryptoToken ?? "USDT"}`
+                : payAmount}
+            </span>
+          </div>
+          {kind === "qr" && order.qrCode && (
+            <QrCode
+              text={order.qrCode}
+              size={QR_SIZE}
+              label={t("luchikey.pay.qrLabel", { method })}
+            />
+          )}
+          {kind === "crypto" && <CryptoDetails order={order} />}
+          {kind === "browser" && order.payUrl && (
+            <PillButton
+              variant="outline"
+              icon={ExternalLink}
+              onClick={() =>
+                void settingsApi
+                  .openExternal(order.payUrl ?? "")
+                  .catch(() => undefined)
+              }
+            >
+              {t("luchikey.pay.reopen")}
+            </PillButton>
+          )}
+          {kind === "none" && (
+            <FormErrorAlert>{t("luchikey.pay.noInstructions")}</FormErrorAlert>
+          )}
+          <StatusLine
+            remaining={remaining}
+            credited={formatUsd(order.amount, locale)}
+            orderNo={order.outTradeNo}
           />
-        )}
-        {kind === "crypto" && <CryptoDetails order={order} />}
-        {kind === "browser" && order.payUrl && (
-          <PillButton
-            variant="outline"
-            icon={ExternalLink}
-            onClick={() =>
-              void settingsApi
-                .openExternal(order.payUrl ?? "")
-                .catch(() => undefined)
-            }
-          >
-            {t("luchikey.pay.reopen")}
-          </PillButton>
-        )}
-        {kind === "none" && (
-          <FormErrorAlert>{t("luchikey.pay.noInstructions")}</FormErrorAlert>
-        )}
-        <StatusLine
-          remaining={remaining}
-          credited={formatUsd(order.amount, locale)}
-          orderNo={order.outTradeNo}
-        />
+        </div>
       </div>
       <DialogActions>
         <PillButton

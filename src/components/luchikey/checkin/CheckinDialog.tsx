@@ -189,64 +189,67 @@ function CheckinBody({ onClose }: { onClose: () => void }) {
 
   return (
     <>
-      <div className="flex flex-col items-center px-7 pt-1">
-        <Wheel
-          slots={status.wheel}
-          rotation={rotation}
-          spinning={spinning}
-          locale={locale}
-        />
-        <div
-          role="status"
-          aria-live="polite"
-          className="mt-3 flex min-h-[64px] flex-col items-center text-center"
-        >
-          <p className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
-            {spinning
-              ? t("luchikey.checkin.spinning")
-              : done
-                ? t("luchikey.checkin.rewardReceived")
-                : t("luchikey.checkin.dailyRange")}
-          </p>
-          {!spinning && (
-            <p className="lk-num m-0 mt-0.5 text-[26px] font-extrabold leading-8 tracking-[-0.01em] text-[var(--lk-ink-1)]">
-              {done && status.today
-                ? formatUsd(status.today.dailyReward, locale)
-                : range
-                  ? t("luchikey.checkin.rangeValue", {
-                      min: formatUsd(range.min, locale),
-                      max: formatUsd(range.max, locale),
-                    })
-                  : null}
+      {/* 窗口矮时只滚这一块：标题和底下的按钮一直看得见 */}
+      <div className="min-h-0 flex-auto overflow-y-auto">
+        <div className="flex flex-col items-center px-7 pt-2">
+          <Wheel
+            slots={status.wheel}
+            rotation={rotation}
+            spinning={spinning}
+            locale={locale}
+          />
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-3 flex min-h-[64px] flex-col items-center text-center"
+          >
+            <p className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
+              {spinning
+                ? t("luchikey.checkin.spinning")
+                : done
+                  ? t("luchikey.checkin.rewardReceived")
+                  : t("luchikey.checkin.dailyRange")}
             </p>
-          )}
-          {done && (status.today?.milestoneReward ?? 0) > 0 && (
-            <p className="m-0 mt-0.5 text-[12.5px] font-semibold leading-[18px] text-[var(--lk-status-ok-fg)]">
-              {t("luchikey.checkin.milestoneReceived", {
-                amount: formatUsd(status.today?.milestoneReward ?? 0, locale),
+            {!spinning && (
+              <p className="lk-num m-0 mt-0.5 text-[26px] font-extrabold leading-8 tracking-[-0.01em] text-[var(--lk-ink-1)]">
+                {done && status.today
+                  ? formatUsd(status.today.dailyReward, locale)
+                  : range
+                    ? t("luchikey.checkin.rangeValue", {
+                        min: formatUsd(range.min, locale),
+                        max: formatUsd(range.max, locale),
+                      })
+                    : null}
+              </p>
+            )}
+            {done && (status.today?.milestoneReward ?? 0) > 0 && (
+              <p className="m-0 mt-0.5 text-[12.5px] font-semibold leading-[18px] text-[var(--lk-status-ok-fg)]">
+                {t("luchikey.checkin.milestoneReceived", {
+                  amount: formatUsd(status.today?.milestoneReward ?? 0, locale),
+                })}
+              </p>
+            )}
+          </div>
+          {status.temporaryExpiresAt && (
+            <p className="m-0 mt-1 text-center text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+              {t("luchikey.checkin.expiresAt", {
+                date: formatExpiry(status.temporaryExpiresAt, locale),
               })}
+              <br />
+              {t("luchikey.checkin.usageHint")}
             </p>
           )}
-        </div>
-        {status.temporaryExpiresAt && (
-          <p className="m-0 mt-1 text-center text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
-            {t("luchikey.checkin.expiresAt", {
-              date: formatExpiry(status.temporaryExpiresAt, locale),
-            })}
-            <br />
-            {t("luchikey.checkin.usageHint")}
+          <Milestones totalDays={status.totalDays} locale={locale} />
+          <p className="m-0 mt-2 text-center text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
+            {t("luchikey.checkin.progress", { days: status.totalDays })}
+            {remaining > 0 &&
+              ` · ${t("luchikey.checkin.nextMilestone", { days: remaining })}`}
           </p>
-        )}
-        <Milestones totalDays={status.totalDays} locale={locale} />
-        <p className="m-0 mt-2 text-center text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
-          {t("luchikey.checkin.progress", { days: status.totalDays })}
-          {remaining > 0 &&
-            ` · ${t("luchikey.checkin.nextMilestone", { days: remaining })}`}
-        </p>
-        <p className="m-0 mt-0.5 text-center text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-          {t("luchikey.checkin.monthlyReset")}
-        </p>
-        <WeekRecords status={status} locale={locale} />
+          <p className="m-0 mt-0.5 text-center text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+            {t("luchikey.checkin.monthlyReset")}
+          </p>
+          <WeekRecords status={status} locale={locale} />
+        </div>
       </div>
       <DialogActions>
         <PillButton variant="muted" onClick={onClose}>
