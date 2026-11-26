@@ -18,6 +18,7 @@ const order = (overrides: Partial<CreatedOrder>): CreatedOrder => ({
   bonusAmount: 0,
   status: "PENDING",
   paymentType: "alipay",
+  orderType: "balance",
   currency: "CNY",
   payUrl: null,
   qrCode: "https://qr.alipay.com/x",

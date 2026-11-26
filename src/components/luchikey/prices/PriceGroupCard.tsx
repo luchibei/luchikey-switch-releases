@@ -10,10 +10,12 @@ import type {
 } from "@/lib/api/relayPricing";
 import {
   formatMultiplier,
+  isValidPeakWindow,
   resolveBaseRate,
   resolvePeakMultiplier,
   type PriceDisplayCurrency,
 } from "@/lib/luchikey/modelPrice";
+import { formatPlatformName } from "@/lib/luchikey/relay";
 import { PriceModelRow } from "./PriceModelRow";
 
 interface PriceGroupCardProps {
@@ -27,6 +29,7 @@ interface PriceGroupCardProps {
   serverTimezone?: string;
   serverUtcOffset?: string;
   defaultExpanded?: boolean;
+  forceExpanded?: boolean;
   copiedModel: string | null;
   onCopyModel: (name: string) => void;
   onCreateKeyForGroup?: (groupId: number) => void;
@@ -43,12 +46,14 @@ export function PriceGroupCard({
   serverTimezone,
   serverUtcOffset,
   defaultExpanded = true,
+  forceExpanded = false,
   copiedModel,
   onCopyModel,
   onCreateKeyForGroup,
 }: PriceGroupCardProps) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const isOpen = forceExpanded || expanded;
 
   const baseRate = resolveBaseRate(group, groupRates);
   const personalOverride = groupRates?.[group.id] ?? group.userRateMultiplier;
@@ -66,9 +71,7 @@ export function PriceGroupCard({
   const peakValid =
     isSubscription &&
     group.peakRateEnabled &&
-    group.peakStart &&
-    group.peakEnd &&
-    group.peakStart < group.peakEnd;
+    isValidPeakWindow(group.peakStart, group.peakEnd);
 
   return (
     <section
@@ -77,21 +80,25 @@ export function PriceGroupCard({
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
-              aria-expanded={expanded}
-              className="inline-flex items-center gap-1.5 text-left text-[15px] font-bold text-[var(--lk-ink-1)] hover:text-[var(--lk-accent)]"
+              aria-expanded={isOpen}
+              className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-left text-[15px] font-bold text-[var(--lk-ink-1)] hover:text-[var(--lk-link)]"
             >
-              {expanded ? (
+              {isOpen ? (
                 <ChevronDown className="h-4 w-4 shrink-0" />
               ) : (
                 <ChevronRight className="h-4 w-4 shrink-0" />
               )}
-              <span className="truncate">{group.name}</span>
+              <span title={group.name} className="truncate">
+                {group.name}
+              </span>
             </button>
-            <StatusPill tone="off">{group.platform}</StatusPill>
+            <StatusPill tone="off">
+              {formatPlatformName(group.platform, t)}
+            </StatusPill>
             {baseRate === 0 ? (
               <StatusPill tone="ok">
                 {t("luchikey.pricing.freeRate")}
@@ -102,8 +109,10 @@ export function PriceGroupCard({
                   rate: formatMultiplier(baseRate),
                 })}
                 {hasPersonalDiff && (
-                  <span className="ml-1 line-through opacity-70">
-                    {formatMultiplier(group.rateMultiplier)}×
+                  <span className="lk-num ml-1 line-through opacity-70">
+                    {t("luchikey.pricing.rateBadge", {
+                      rate: formatMultiplier(group.rateMultiplier),
+                    })}
                   </span>
                 )}
               </StatusPill>
@@ -137,7 +146,7 @@ export function PriceGroupCard({
             </p>
           )}
           {peakValid && (
-            <p className="mt-1 text-[11.5px] text-[var(--lk-ink-3)]">
+            <p className="lk-num mt-1 text-[11.5px] text-[var(--lk-ink-3)]">
               {t("luchikey.pricing.peakDeferredNote", {
                 start: group.peakStart,
                 end: group.peakEnd,
@@ -148,23 +157,23 @@ export function PriceGroupCard({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <span className="text-[12px] text-[var(--lk-ink-3)]">
+          <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
             {t("luchikey.pricing.modelsCount", { n: models.length })}
           </span>
           {!showcaseOnly && onCreateKeyForGroup && (
             <PillButton
               size="sm"
               variant="outline"
+              icon={Plus}
               onClick={() => onCreateKeyForGroup(group.id)}
             >
-              <Plus className="h-3.5 w-3.5" />
               {t("luchikey.pricing.createKeyWithGroup")}
             </PillButton>
           )}
         </div>
       </div>
 
-      {expanded && (
+      {isOpen && (
         <div className="mt-3 flex flex-col gap-2">
           {models.map((model) => (
             <PriceModelRow

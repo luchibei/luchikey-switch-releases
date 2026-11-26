@@ -36,12 +36,46 @@ export function formatMultiplier(rate: number): string {
 }
 
 function parseClockMinutes(hhmm: string): number | null {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(hhmm.trim());
   if (!match) return null;
   const h = Number(match[1]);
   const m = Number(match[2]);
-  if (h < 0 || h > 24 || m < 0 || m > 59 || (h === 24 && m > 0)) return null;
+  const s = Number(match[3] ?? "0");
+  if (
+    h < 0 ||
+    h > 24 ||
+    m < 0 ||
+    m > 59 ||
+    s < 0 ||
+    s > 59 ||
+    (h === 24 && (m > 0 || s > 0))
+  ) {
+    return null;
+  }
   return h * 60 + m;
+}
+
+/** 判断两个 HH:mm / HH:mm:ss 时间构成的窗口是否为可解析的有效高峰时段 */
+export function isValidPeakWindow(
+  peakStart?: string | null,
+  peakEnd?: string | null,
+): boolean {
+  if (!peakStart || !peakEnd) return false;
+  return (
+    parseClockMinutes(peakStart) !== null && parseClockMinutes(peakEnd) !== null
+  );
+}
+
+function isClockInWindow(
+  startMinutes: number,
+  endMinutes: number,
+  nowMinutes: number,
+): boolean {
+  if (startMinutes === endMinutes) return true;
+  if (startMinutes < endMinutes) {
+    return nowMinutes >= startMinutes && nowMinutes < endMinutes;
+  }
+  return nowMinutes >= startMinutes || nowMinutes < endMinutes;
 }
 
 interface ZonedClock {
@@ -98,7 +132,7 @@ function clockInZone(
   };
 }
 
-/** 订阅分组高峰倍率（仅当 subscriptionType !== 'standard' 且 start < end 且服务器时间落入窗口） */
+/** 订阅分组高峰倍率（支持常规 [start, end) 与跨午夜窗口） */
 export function resolvePeakMultiplier(
   group: Pick<
     PricingGroup,
@@ -117,15 +151,19 @@ export function resolvePeakMultiplier(
     return { active: false, multiplier: 1, known: true };
   }
   const start = parseClockMinutes(group.peakStart);
-  const end = parseClockMinutes(group.peakEnd);
-  if (start === null || end === null || start >= end) {
+  const endRaw = parseClockMinutes(group.peakEnd);
+  if (start === null || endRaw === null) {
     return { active: false, multiplier: 1, known: true };
   }
+  const end =
+    endRaw === 0 && /^0{1,2}:00(?::00)?$/.test(group.peakEnd.trim())
+      ? 24 * 60
+      : endRaw;
   const clock = clockInZone(now, serverTimezone, serverUtcOffset);
   if (!clock) {
     return { active: false, multiplier: 1, known: false };
   }
-  const active = clock.minutes >= start && clock.minutes < end;
+  const active = isClockInWindow(start, end, clock.minutes);
   const mult =
     active &&
     Number.isFinite(group.peakRateMultiplier) &&
@@ -135,15 +173,22 @@ export function resolvePeakMultiplier(
   return { active, multiplier: mult, known: true };
 }
 
-/** 分时段倍率（按 `timePricing.timezone` 和 `weekdaysOnly` 判定） */
+/** 分时段倍率（优先使用 `timePricing.timezone`，缺失时回退服务器时区） */
 export function resolveTimePricingMultiplier(
   timePricing: ModelTimePricing | null,
   now: Date = new Date(),
+  serverTimezone?: string,
+  serverUtcOffset?: string,
 ): { active: boolean; multiplier: number } {
   if (!timePricing || timePricing.periods.length === 0) {
     return { active: false, multiplier: 1 };
   }
-  const clock = clockInZone(now, timePricing.timezone);
+  const ownTz = timePricing.timezone?.trim();
+  const clock = clockInZone(
+    now,
+    ownTz || serverTimezone,
+    ownTz ? undefined : serverUtcOffset,
+  );
   if (!clock) return { active: false, multiplier: 1 };
   if (timePricing.weekdaysOnly && clock.isWeekend) {
     return { active: false, multiplier: 1 };
@@ -152,10 +197,12 @@ export function resolveTimePricingMultiplier(
     const start = parseClockMinutes(period.startTime);
     const endRaw = parseClockMinutes(period.endTime);
     if (start === null || endRaw === null) continue;
-    // "00:00" 作结束时表示 24:00
+    // "00:00" / "00:00:00" 作结束时表示 24:00
     const end =
-      endRaw === 0 && period.endTime.trim() === "00:00" ? 24 * 60 : endRaw;
-    if (start < end && clock.minutes >= start && clock.minutes < end) {
+      endRaw === 0 && /^0{1,2}:00(?::00)?$/.test(period.endTime.trim())
+        ? 24 * 60
+        : endRaw;
+    if (isClockInWindow(start, end, clock.minutes)) {
       return {
         active: true,
         multiplier:
@@ -202,7 +249,12 @@ export function resolveEffectiveRates(
     options?.serverUtcOffset,
     options?.now,
   );
-  const period = resolveTimePricingMultiplier(model.timePricing, options?.now);
+  const period = resolveTimePricingMultiplier(
+    model.timePricing,
+    options?.now,
+    options?.serverTimezone,
+    options?.serverUtcOffset,
+  );
   const imageRate = group.imageRateIndependent
     ? Math.max(0, group.imageRateMultiplier)
     : baseRate;
@@ -297,15 +349,16 @@ export function formatModelAmount(
   const maxDigits = abs > 0 && abs < 0.01 ? 6 : 4;
   const sym = useCny ? "¥" : "$";
   if (amount === 0) return `${sym}0.00`;
-  const formatted = new Intl.NumberFormat("en-US", {
+  const sign = amount < 0 ? "-" : "";
+  const formattedAbs = new Intl.NumberFormat("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: maxDigits,
-  }).format(amount);
+  }).format(abs);
   // 非 0 的极小金额避免显示成 $0.0000
-  if (Number(formatted.replace(/,/g, "")) === 0 && abs > 0) {
-    return `<${sym}0.000001`;
+  if (Number(formattedAbs.replace(/,/g, "")) === 0 && abs > 0) {
+    return `${sign}<${sym}0.000001`;
   }
-  return `${sym}${formatted}`;
+  return `${sign}${sym}${formattedAbs}`;
 }
 
 export function officialDiscountLabel(
@@ -313,7 +366,7 @@ export function officialDiscountLabel(
   officialInputPrice: number | null,
   currency: PricingCurrency | null,
   usdToCnyRate: number,
-  officialCurrencyCode?: string,
+  _officialCurrencyCode?: string,
 ): number | null {
   if (
     ourInputPerMillion === null ||
@@ -322,28 +375,31 @@ export function officialDiscountLabel(
   ) {
     return null;
   }
-  const officialPerMillion = officialInputPrice * 1e6;
+  // 网关 official_pricing.* 永远以 USD 存储（official_currency 仅决定界面显示币种）
+  const officialUsd = officialInputPrice * 1e6;
   const walletUnit =
     currency?.walletUnitValue && currency.walletUnitValue > 0
       ? currency.walletUnitValue
       : 1;
-  const walletUsd = ourInputPerMillion * walletUnit;
-  const officialCode = (
-    officialCurrencyCode ||
-    currency?.officialCurrency ||
-    "USD"
-  ).toUpperCase();
-  const officialUsd =
-    officialCode === "CNY" && usdToCnyRate > 0
-      ? officialPerMillion / usdToCnyRate
-      : officialCode === "USD"
-        ? officialPerMillion
+  const walletCode = (currency?.walletCurrency || "USD").toUpperCase();
+  const walletCreditValue = ourInputPerMillion * walletUnit;
+  const walletUsd =
+    walletCode === "CNY"
+      ? usdToCnyRate > 0
+        ? walletCreditValue / usdToCnyRate
+        : null
+      : walletCode === "USD"
+        ? walletCreditValue
         : null;
-  if (officialUsd === null || officialUsd <= 0) return null;
-  const discount = (walletUsd / officialUsd) * 10;
-  if (!Number.isFinite(discount) || discount <= 0 || discount >= 9.95)
+  if (walletUsd === null || !Number.isFinite(officialUsd) || officialUsd <= 0) {
     return null;
-  return Math.round(discount * 10) / 10;
+  }
+  const discount = (walletUsd / officialUsd) * 10;
+  if (!Number.isFinite(discount) || discount <= 0 || discount >= 9.95) {
+    return null;
+  }
+  const rounded = Math.round(discount * 10) / 10;
+  return rounded >= 0.1 ? rounded : null;
 }
 
 /** 判断分组下的某个模型按当前账单口径的最低基准价（用于「按模型」找最划算分组） */
@@ -372,11 +428,19 @@ export function primaryComparisonCost(
     return base !== null ? base * imgRate : Number.POSITIVE_INFINITY;
   }
   if (pricing.billingMode === "video") {
-    const base = pricing.perRequestPrice ?? pricing.outputPrice;
     const vidRate = group.videoRateIndependent
       ? Math.max(0, group.videoRateMultiplier)
       : rate;
-    return base !== null ? base * vidRate : Number.POSITIVE_INFINITY;
+    if (pricing.perRequestPrice !== null) {
+      return pricing.perRequestPrice * vidRate;
+    }
+    if (pricing.outputPrice !== null) {
+      return pricing.outputPrice * 1e6 * vidRate;
+    }
+    if (pricing.inputPrice !== null) {
+      return pricing.inputPrice * 1e6 * vidRate;
+    }
+    return Number.POSITIVE_INFINITY;
   }
   if (pricing.inputPrice !== null) return pricing.inputPrice * 1e6 * rate;
   if (pricing.outputPrice !== null) return pricing.outputPrice * 1e6 * rate;

@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 
 export type ChannelHealthState = "ok" | "degraded" | "down" | "unknown";
@@ -26,7 +26,7 @@ const CELL_COLORS: Record<ChannelHealthState, string> = {
 
 /**
  * 通道健康条带（支持 V2 samples / V3 90 格 / V1 片段）：
- * hover 或键盘聚焦某格时显示当格时间、可用率或主要报错。
+ * hover 或键盘聚焦某格时显示当格时间、可用率或主要报错，使用 roving tabIndex + 左右方向键巡检。
  */
 export function StatusStrip({
   cells,
@@ -35,7 +35,11 @@ export function StatusStrip({
   className,
 }: StatusStripProps) {
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [focusIndex, setFocusIndex] = useState(0);
+  const cellRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const detailId = useId();
+  const safeFocusIndex =
+    cells.length > 0 ? Math.min(focusIndex, cells.length - 1) : 0;
   const active =
     activeIndex !== null && activeIndex >= 0 && activeIndex < cells.length
       ? cells[activeIndex]
@@ -45,7 +49,7 @@ export function StatusStrip({
     return (
       <div
         className={cn(
-          "flex h-6 items-center rounded-md bg-[var(--lk-surface-2)] px-2 text-[11px] text-[var(--lk-ink-3)]",
+          "flex h-6 items-center rounded-md bg-[var(--lk-fill)] px-2 text-[11px] text-[var(--lk-ink-3)]",
           className,
         )}
       >
@@ -53,6 +57,12 @@ export function StatusStrip({
       </div>
     );
   }
+
+  const moveFocus = (nextIdx: number) => {
+    setFocusIndex(nextIdx);
+    setActiveIndex(nextIdx);
+    cellRefs.current[nextIdx]?.focus();
+  };
 
   return (
     <div className={cn("min-w-0", className)}>
@@ -66,18 +76,39 @@ export function StatusStrip({
         {cells.map((cell, index) => (
           <button
             key={cell.key}
+            ref={(el) => {
+              cellRefs.current[index] = el;
+            }}
             type="button"
-            tabIndex={0}
+            tabIndex={index === safeFocusIndex ? 0 : -1}
             aria-label={
-              cell.detail ? `${cell.label}：${cell.detail}` : cell.label
+              cell.detail ? `${cell.label} · ${cell.detail}` : cell.label
             }
             onMouseEnter={() => setActiveIndex(index)}
-            onFocus={() => setActiveIndex(index)}
+            onFocus={() => {
+              setFocusIndex(index);
+              setActiveIndex(index);
+            }}
             onBlur={() =>
               setActiveIndex((prev) => (prev === index ? null : prev))
             }
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight") {
+                e.preventDefault();
+                moveFocus((index + 1) % cells.length);
+              } else if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                moveFocus((index - 1 + cells.length) % cells.length);
+              } else if (e.key === "Home") {
+                e.preventDefault();
+                moveFocus(0);
+              } else if (e.key === "End") {
+                e.preventDefault();
+                moveFocus(cells.length - 1);
+              }
+            }}
             className={cn(
-              "min-w-[2px] flex-1 rounded-[2px] transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-ring)]",
+              "lk-status-cell min-w-[2px] flex-1 rounded-[2px] motion-safe:transition-opacity",
               CELL_COLORS[cell.state],
               activeIndex !== null && activeIndex !== index && "opacity-65",
             )}
@@ -86,7 +117,7 @@ export function StatusStrip({
       </div>
       <div
         id={detailId}
-        className="mt-1 min-h-[16px] truncate text-[11px] leading-4 text-[var(--lk-ink-3)]"
+        className="lk-num mt-1 min-h-[16px] truncate text-[11px] leading-4 text-[var(--lk-ink-3)]"
       >
         {active
           ? `${active.label}${active.detail ? ` · ${active.detail}` : ""}`

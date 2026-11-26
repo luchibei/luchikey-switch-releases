@@ -62,6 +62,7 @@ struct Mock {
     mcp_grants: Vec<Value>,
     mcp_revoked_grants: Vec<String>,
     mcp_authorize_bodies: Vec<Value>,
+    mcp_authorize_decide_responses: Vec<(StatusCode, Value)>,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -780,6 +781,10 @@ async fn mcp_authorize_decide(
     if let Some(denied) = check_auth(&mut mock, &headers) {
         return denied;
     }
+    if !mock.mcp_authorize_decide_responses.is_empty() {
+        let (status, err_body) = mock.mcp_authorize_decide_responses.remove(0);
+        return (status, Json(err_body)).into_response();
+    }
     mock.mcp_authorize_bodies.push(body.clone());
     let auth = &body["authorization"];
     let redirect_uri = auth["redirect_uri"].as_str().unwrap_or_default();
@@ -793,8 +798,10 @@ async fn mcp_authorize_decide(
             .append_pair("code", &code)
             .append_pair("state", state);
         let client_id = auth["client_id"].as_str().unwrap_or_default().to_string();
+        // 每轮授权生成唯一 43 位 token，模拟真实网关签发新 grant，便于验证 before_ids 精准识别孤儿授权
+        let grant_id = format!("grant_{:03}_{}", mock.mcp_grants.len() + 1, "g".repeat(33));
         mock.mcp_grants.push(json!({
-            "id": "G".repeat(43),
+            "id": grant_id,
             "client_id": client_id,
             "client_name": "Claude Code",
             "scope": "user",
@@ -2206,11 +2213,12 @@ async fn studio_handoff_opens_url_retries_sk_prefix_and_falls_back_plain() {
         vec!["https://chat.luchikey.com/?handoff=handoff_retried_0123456"]
     );
 
-    // 3. 500 / 429 / 403 -> 打开裸地址并报告 plain + fallback_kind
+    // 3. 500 / 429 / 403 / 404 -> 打开裸地址并报告 plain + fallback_kind
     for (status, expected_kind) in [
         (StatusCode::INTERNAL_SERVER_ERROR, RelayErrorKind::Server),
         (StatusCode::TOO_MANY_REQUESTS, RelayErrorKind::RateLimited),
         (StatusCode::FORBIDDEN, RelayErrorKind::Forbidden),
+        (StatusCode::NOT_FOUND, RelayErrorKind::NotFound),
     ] {
         h.gateway.with(|m| {
             m.studio_handoff_responses = vec![(status, json!({"message": "unavailable"}))];
@@ -2379,7 +2387,7 @@ async fn mcp_consent_delivers_loopback_and_revokes_orphan_on_gone() {
     assert_eq!(outcome_gone.delivery, McpDeliveryKind::ToolGone);
     assert!(outcome_gone.grant_revoked);
     let revoked = h.gateway.with(|m| m.mcp_revoked_grants.clone());
-    assert_eq!(revoked, vec!["G".repeat(43)]);
+    assert_eq!(revoked, vec![format!("grant_{:03}_{}", 3, "g".repeat(33))]);
 
     // 5. 登出清空冻结的 consent handle
     let (port_logout, _) = spawn_callback(StatusCode::OK).await;
@@ -2398,4 +2406,61 @@ async fn mcp_consent_delivers_loopback_and_revokes_orphan_on_gone() {
         })
         .await
         .is_err());
+
+    // 6. 网关返 MCP_GRANT_LIMIT (409) 后不销毁 handle，清理旧授权后同一 handle 可重试成功，且兼容真三段 signed client_id
+    h.sign_in().await;
+    let (port_retry, seen_retry) = spawn_callback(StatusCode::OK).await;
+    let signed_client_id = format!(
+        "mcp_client_n12345.{}.sig0123456789",
+        "eyJjbGllbnRfbmFtZSI6IkNsYXVkZSBDb2RlIn0".repeat(4)
+    );
+    let mut signed_url =
+        url::Url::parse(&format!("{}/oauth/mcp/authorize", h.gateway.origin)).unwrap();
+    signed_url
+        .query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("client_id", &signed_client_id)
+        .append_pair(
+            "redirect_uri",
+            &format!("http://127.0.0.1:{port_retry}/callback"),
+        )
+        .append_pair("scope", "mcp")
+        .append_pair("state", "st_retry")
+        .append_pair("code_challenge", &"0123456789abcdef".repeat(3)[..43])
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("resource", &format!("{}/api/v1/mcp", h.gateway.origin));
+    let preview_retry = h
+        .account
+        .mcp_consent_open(signed_url.as_str())
+        .await
+        .unwrap();
+    h.gateway.with(|m| {
+        m.mcp_authorize_decide_responses.push((
+            StatusCode::CONFLICT,
+            json!({"code": 409, "reason": "MCP_GRANT_LIMIT", "message": "too many grants"}),
+        ));
+    });
+    let first_err = h
+        .account
+        .mcp_consent_decide(McpConsentDecideInput {
+            handle: preview_retry.handle.clone(),
+            approved: true,
+            read_only: false,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(first_err.reason.as_deref(), Some("MCP_GRANT_LIMIT"));
+
+    // 同一 handle 再次提交可成功
+    let second_ok = h
+        .account
+        .mcp_consent_decide(McpConsentDecideInput {
+            handle: preview_retry.handle.clone(),
+            approved: true,
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(second_ok.delivery, McpDeliveryKind::Direct);
+    assert_eq!(seen_retry.lock().unwrap().len(), 1);
 }

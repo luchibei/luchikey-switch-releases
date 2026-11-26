@@ -36,7 +36,8 @@
 
   /* 会员卡 176 → 134：卡是套件画的，这里只收上下内边距、顶部间距和余额字号 */
   .lk-pane .lk-member {
-    height: 134px;
+    min-height: 134px;
+    height: auto;
     padding-top: 8px;
     padding-bottom: 8px;
   }
@@ -45,9 +46,64 @@
     margin-top: 6px;
   }
 
+  .lk-pane .lk-member [data-lk-card-signed-out] {
+    margin-top: 8px;
+    line-height: 20px;
+  }
+
+  .lk-pane .lk-member [data-lk-card-actions] {
+    margin-top: 8px;
+  }
+
   .lk-pane .lk-member .lk-num {
     font-size: 22px;
     line-height: 28px;
+  }
+
+  .lk-pane [data-lk-pane-action] {
+    gap: 6px;
+    padding-inline-start: 4px;
+    padding-inline-end: 10px;
+  }
+
+  .lk-pane [data-lk-pane-action] [data-lk-badge] {
+    width: 24px;
+    height: 24px;
+  }
+
+  .lk-pane [data-lk-pane-action] [data-lk-badge] > svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .lk-pane [data-lk-pane-nav] {
+    gap: 8px;
+    padding-inline-start: 3px;
+  }
+
+  .lk-pane [data-lk-pane-nav] [data-lk-badge] {
+    width: 24px;
+    height: 24px;
+  }
+
+  .lk-pane [data-lk-pane-nav] [data-lk-badge] > svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .lk-pane [data-lk-pane-ext] {
+    gap: 8px;
+    padding-inline-start: 5px;
+  }
+
+  .lk-pane [data-lk-pane-ext] [data-lk-badge] {
+    width: 28px;
+    height: 28px;
+  }
+
+  .lk-pane [data-lk-pane-ext] [data-lk-badge] > svg {
+    width: 15px;
+    height: 15px;
   }
 }
 

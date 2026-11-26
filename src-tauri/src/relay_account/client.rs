@@ -4,6 +4,7 @@
 //! reason}`，认证中间件的错误回 `{code: "TOKEN_EXPIRED", message, error: {...}}`（`code` 是字符串），
 //! 限流回 `{error: "rate limit exceeded", message}` 加 `Retry-After` 头。
 
+use std::io::Read;
 use std::time::Duration;
 
 use reqwest::{header, Method, StatusCode};
@@ -16,6 +17,8 @@ use super::error::{RelayError, RelayErrorKind};
 pub(crate) const USER_AGENT: &str = "LuchiKeyClient";
 const API_PREFIX: &str = "/api/v1";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// 大列表/矩阵接口（model-pricing / monitor-v2Matrix）跨境弱网给足 30 秒
+const LARGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// 网关正常的回应都很小（Key 列表一页 100 条也远不到 1 MB）
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// 网关原文最多留这么多字（只用于日志和兜底提示）
@@ -155,13 +158,20 @@ impl GatewayClient {
         bearer: Option<&str>,
     ) -> Result<T, RelayError> {
         let url = format!("{}{}", self.api_base, request.path);
-        let http = crate::proxy::http_client::no_redirect_for_url(&url)
-            .map_err(|e| RelayError::new(RelayErrorKind::Local, e))?;
+        let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
+            RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e)
+        })?;
+        let timeout = if request.max_body_bytes.is_some() {
+            LARGE_REQUEST_TIMEOUT
+        } else {
+            REQUEST_TIMEOUT
+        };
         let mut builder = http
             .request(request.method.clone(), &url)
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(timeout)
             .header(header::USER_AGENT, USER_AGENT)
             .header(header::ACCEPT, "application/json")
+            .header(header::ACCEPT_ENCODING, "gzip, br")
             .header(header::ACCEPT_LANGUAGE, accept_language());
         if !request.query.is_empty() {
             builder = builder.query(&request.query);
@@ -179,8 +189,14 @@ impl GatewayClient {
         let response = builder.send().await.map_err(transport_error)?;
         let status = response.status();
         let retry_after = parse_retry_after(response.headers());
+        let content_encoding = response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_ascii_lowercase());
         let limit = request.max_body_bytes.unwrap_or(MAX_BODY_BYTES);
-        let body = read_limited(response, limit).await?;
+        let raw_body = read_limited(response, limit).await?;
+        let body = decompress_if_needed(content_encoding.as_deref(), raw_body, limit)?;
         decode(status, retry_after, &body)
     }
 }
@@ -230,12 +246,49 @@ async fn read_limited(
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
-        if body.len() + chunk.len() > max_bytes {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
             return Err(too_large());
         }
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+fn read_decoder_limited<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u8>, RelayError> {
+    let mut capped = (&mut reader).take((max_bytes as u64).saturating_add(1));
+    let mut out = Vec::new();
+    capped.read_to_end(&mut out).map_err(|_| {
+        RelayError::new(
+            RelayErrorKind::UnexpectedResponse,
+            "invalid compressed response",
+        )
+    })?;
+    if out.len() > max_bytes {
+        return Err(RelayError::new(
+            RelayErrorKind::UnexpectedResponse,
+            "response is too large",
+        ));
+    }
+    Ok(out)
+}
+
+fn decompress_if_needed(
+    encoding: Option<&str>,
+    body: Vec<u8>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, RelayError> {
+    match encoding {
+        None | Some("") | Some("identity") => Ok(body),
+        Some("gzip" | "x-gzip") => {
+            let decoder = flate2::read::GzDecoder::new(body.as_slice());
+            read_decoder_limited(decoder, max_bytes)
+        }
+        Some("br") => {
+            let decoder = brotli::Decompressor::new(body.as_slice(), 4096);
+            read_decoder_limited(decoder, max_bytes)
+        }
+        Some(_) => Ok(body),
+    }
 }
 
 fn decode<T: DeserializeOwned>(
@@ -445,5 +498,38 @@ mod tests {
         assert!(!printed.contains("setup-secret-value"));
         assert!(!printed.contains("idem-secret"));
         assert!(printed.contains("password"));
+    }
+
+    #[test]
+    fn decompresses_gzip_and_brotli_and_blocks_zip_bombs() {
+        use std::io::Write;
+        let payload = br#"{"code":0,"message":"ok","data":{"hello":"world"}}"#;
+
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(payload).unwrap();
+        let gz_bytes = gz.finish().unwrap();
+        assert_eq!(
+            decompress_if_needed(Some("gzip"), gz_bytes, 1024).unwrap(),
+            payload
+        );
+
+        let mut br_bytes = Vec::new();
+        {
+            let mut br = brotli::CompressorWriter::new(&mut br_bytes, 4096, 5, 22);
+            br.write_all(payload).unwrap();
+        }
+        assert_eq!(
+            decompress_if_needed(Some("br"), br_bytes, 1024).unwrap(),
+            payload
+        );
+
+        // 解压后超出 max_bytes 必须拒绝（防止压缩炸弹）
+        let huge = vec![b'a'; 4096];
+        let mut gz_huge = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        gz_huge.write_all(&huge).unwrap();
+        let gz_huge_bytes = gz_huge.finish().unwrap();
+        assert!(gz_huge_bytes.len() < 512);
+        let err = decompress_if_needed(Some("gzip"), gz_huge_bytes, 512).unwrap_err();
+        assert_eq!(err.kind, RelayErrorKind::UnexpectedResponse);
     }
 }

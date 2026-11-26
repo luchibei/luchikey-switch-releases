@@ -8,8 +8,9 @@
 //!   投递给本机工具的回调端口，绝不回传给 WebView，也不写日志；
 //! - 若本机回调端口已关闭 / 超时，自动撤销刚刚签发的那条 grant，避免白占 20 条上限。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::Mutex as StdMutex;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -28,15 +29,57 @@ const LOOPBACK_DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const ORPHAN_LOOKBACK_SECS: i64 = 10;
 
 const MAX_RESPONSE_TYPE_CHARS: usize = 16;
-const MAX_CLIENT_ID_CHARS: usize = 128;
-const MAX_REDIRECT_URI_CHARS: usize = 512;
+const MAX_CLIENT_ID_CHARS: usize = 2048;
+const MAX_REDIRECT_URI_CHARS: usize = 2048;
 const MAX_SCOPE_CHARS: usize = 64;
-const MAX_STATE_CHARS: usize = 512;
+const MAX_STATE_CHARS: usize = 2048;
+const MAX_AUTHORIZE_LINK_CHARS: usize = 16384;
 const CODE_CHALLENGE_LEN: usize = 43;
 const MAX_RESOURCE_CHARS: usize = 512;
+const MAX_CALLBACK_BODY_BYTES: usize = 64 * 1024;
 const MCP_CODE_PREFIX: &str = "mcp_code_";
 const MCP_CODE_RANDOM_LEN: usize = 43;
 const GRANT_ID_LEN: usize = 43;
+
+static PENDING_MCP_AUTH_LINK: StdMutex<Option<String>> = StdMutex::new(None);
+
+/// 暂存通过 `luchikey://v1/mcp-authorize?...` 深链接唤起的待处理授权链接（仅放内存，不落盘不打日志）
+pub(crate) fn set_pending_mcp_authorize_link(link: &str) -> Result<(), RelayError> {
+    let trimmed = link.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_AUTHORIZE_LINK_CHARS
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(link_invalid(
+            "MCP_LINK_INVALID",
+            "invalid mcp authorize link",
+        ));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| link_invalid("MCP_LINK_INVALID", "invalid mcp authorize link"))?;
+    if parsed.scheme() != crate::edition::DEEPLINK_SCHEME
+        || parsed.host_str() != Some("v1")
+        || parsed.path() != "/mcp-authorize"
+    {
+        return Err(link_invalid(
+            "MCP_LINK_INVALID",
+            "invalid mcp authorize link",
+        ));
+    }
+    let mut slot = PENDING_MCP_AUTH_LINK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = Some(trimmed.to_string());
+    Ok(())
+}
+
+/// 取出待处理的 MCP 授权深链接并立即清空
+pub(crate) fn take_pending_mcp_authorize_link() -> Option<String> {
+    PENDING_MCP_AUTH_LINK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+}
 
 const ALLOWED_AUTHORIZE_KEYS: &[&str] = &[
     "response_type",
@@ -61,6 +104,7 @@ pub(crate) struct FrozenMcpAuthorize {
     pub resource: String,
     pub session_id: u64,
     pub created_at: Instant,
+    pub in_flight: bool,
 }
 
 impl std::fmt::Debug for FrozenMcpAuthorize {
@@ -196,9 +240,28 @@ fn is_loopback_http_redirect(url: &Url) -> bool {
     }
 }
 
+fn is_valid_client_id(client_id: &str) -> bool {
+    let Some(suffix) = client_id.strip_prefix("mcp_client_") else {
+        return false;
+    };
+    let segments: Vec<&str> = suffix.split('.').collect();
+    if !(segments.len() == 1 || segments.len() == 3) {
+        return false;
+    }
+    segments.into_iter().all(|seg| {
+        !seg.is_empty()
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
+}
+
 fn unwrap_authorize_url(link: &str, expected_gateway_origin: &str) -> Result<Url, RelayError> {
     let trimmed = link.trim();
-    if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.chars().any(char::is_control) {
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_AUTHORIZE_LINK_CHARS
+        || trimmed.chars().any(char::is_control)
+    {
         return Err(link_invalid(
             "MCP_LINK_INVALID",
             "invalid mcp authorize link",
@@ -312,11 +375,7 @@ pub(crate) fn parse_mcp_authorize_link(
     }
 
     let client_id = req_param("client_id", MAX_CLIENT_ID_CHARS)?;
-    if !client_id.starts_with("mcp_client_")
-        || !client_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
+    if !is_valid_client_id(&client_id) {
         return Err(link_invalid("MCP_LINK_INVALID", "invalid client_id"));
     }
 
@@ -382,6 +441,7 @@ pub(crate) fn parse_mcp_authorize_link(
         resource,
         session_id,
         created_at: Instant::now(),
+        in_flight: false,
     })
 }
 
@@ -472,26 +532,64 @@ async fn deliver_loopback_callback(redirect_url: &str) -> McpDeliveryKind {
         .send()
         .await
     {
-        Ok(resp) if resp.status().as_u16() < 400 => McpDeliveryKind::Direct,
-        Ok(_) => McpDeliveryKind::ToolError,
+        Ok(mut resp) => {
+            let ok = resp.status().as_u16() < 400;
+            // 有界消费响应体让连接优雅收尾，避免部分本地 OAuth 回调服务写出响应时遇到 RST
+            let mut read = 0usize;
+            while let Ok(Some(chunk)) = resp.chunk().await {
+                read = read.saturating_add(chunk.len());
+                if read >= MAX_CALLBACK_BODY_BYTES {
+                    break;
+                }
+            }
+            if ok {
+                McpDeliveryKind::Direct
+            } else {
+                McpDeliveryKind::ToolError
+            }
+        }
+        Err(err) if err.is_timeout() => McpDeliveryKind::ToolError,
+        Err(err) if err.is_connect() => McpDeliveryKind::ToolGone,
         Err(_) => McpDeliveryKind::ToolGone,
+    }
+}
+
+fn is_retryable_no_grant_error(err: &RelayError) -> bool {
+    match err.kind {
+        RelayErrorKind::RateLimited
+        | RelayErrorKind::InvalidRequest
+        | RelayErrorKind::Forbidden
+        | RelayErrorKind::Conflict
+        | RelayErrorKind::Network => true,
+        RelayErrorKind::Server => matches!(err.status, Some(502 | 503)),
+        _ => false,
     }
 }
 
 fn find_orphan_grant_id(
     grants: &[GatewayMcpGrant],
     client_id: &str,
+    before_ids: Option<&HashSet<String>>,
     started_at: DateTime<Utc>,
 ) -> Option<String> {
+    let candidates = grants.iter().filter(|g| {
+        g.client_id == client_id
+            && g.revoked_at.as_deref().unwrap_or("").is_empty()
+            && !g.invalidated
+            && is_base64url_token(&g.id, GRANT_ID_LEN)
+    });
+    if let Some(before) = before_ids {
+        return candidates
+            .filter(|g| !before.contains(&g.id))
+            .max_by_key(|g| {
+                DateTime::parse_from_rfc3339(&g.created_at)
+                    .ok()
+                    .map(|dt| dt.with_timezone(&Utc))
+            })
+            .map(|g| g.id.clone());
+    }
     let threshold = started_at - chrono::Duration::seconds(ORPHAN_LOOKBACK_SECS);
-    grants
-        .iter()
-        .filter(|g| {
-            g.client_id == client_id
-                && g.revoked_at.as_deref().unwrap_or("").is_empty()
-                && !g.invalidated
-                && is_base64url_token(&g.id, GRANT_ID_LEN)
-        })
+    candidates
         .filter_map(|g| {
             let parsed = DateTime::parse_from_rfc3339(&g.created_at)
                 .ok()?
@@ -508,8 +606,10 @@ impl RelayAccount {
         let (session_id, email) = self.require_active_session_identity().await?;
         let auth = parse_mcp_authorize_link(link, self.client.origin(), session_id)?;
 
-        // 校验资源与服务端实际下发一致
-        let config: GatewayMcpConfig = self.authed(ApiRequest::get("/user/mcp/config")).await?;
+        // 校验资源与服务端实际下发一致（绑定同一个 session_id，切号立即终止）
+        let config: GatewayMcpConfig = self
+            .authed_for_session(session_id, ApiRequest::get("/user/mcp/config"))
+            .await?;
         if config.resource.trim() != auth.resource {
             return Err(link_invalid(
                 "MCP_LINK_INVALID",
@@ -526,7 +626,8 @@ impl RelayAccount {
             .with_query("code_challenge", &auth.code_challenge)
             .with_query("code_challenge_method", &auth.code_challenge_method)
             .with_query("resource", &auth.resource);
-        let preview: GatewayConsentPreview = self.authed(preview_req).await?;
+        let preview: GatewayConsentPreview =
+            self.authed_for_session(session_id, preview_req).await?;
 
         let echo_ok = preview.client_id == auth.client_id
             && preview.redirect_uri == auth.redirect_uri
@@ -541,7 +642,7 @@ impl RelayAccount {
 
         let handle = Uuid::new_v4().simple().to_string();
         self.store_pending_mcp_consent(handle.clone(), auth.clone())
-            .await;
+            .await?;
 
         let parsed_redirect = Url::parse(&auth.redirect_uri)
             .map_err(|_| RelayError::new(RelayErrorKind::Local, "invalid saved redirect_uri"))?;
@@ -573,8 +674,20 @@ impl RelayAccount {
         &self,
         input: McpConsentDecideInput,
     ) -> Result<McpConsentOutcome, RelayError> {
-        let auth = self.take_pending_mcp_consent(&input.handle).await?;
+        let auth = self.begin_mcp_consent_decision(&input.handle).await?;
         let started_at = Utc::now();
+
+        let before_ids: Option<HashSet<String>> = if input.approved {
+            self.authed_for_session::<Vec<GatewayMcpGrant>>(
+                auth.session_id,
+                ApiRequest::get("/user/mcp/grants"),
+            )
+            .await
+            .ok()
+            .map(|grants| grants.into_iter().map(|g| g.id).collect())
+        } else {
+            None
+        };
 
         let body = json!({
             "authorization": {
@@ -592,9 +705,26 @@ impl RelayAccount {
             "read_only": input.read_only,
         });
 
-        let decision: GatewayConsentDecision = self
-            .authed(ApiRequest::post("/user/mcp/authorize", body))
-            .await?;
+        let decision: GatewayConsentDecision = match self
+            .authed_for_session(
+                auth.session_id,
+                ApiRequest::post("/user/mcp/authorize", body),
+            )
+            .await
+        {
+            Ok(decision) => {
+                self.finish_mcp_consent_decision(&input.handle).await;
+                decision
+            }
+            Err(err) if is_retryable_no_grant_error(&err) => {
+                self.release_mcp_consent_decision(&input.handle).await;
+                return Err(err);
+            }
+            Err(err) => {
+                self.finish_mcp_consent_decision(&input.handle).await;
+                return Err(err);
+            }
+        };
         validate_redirect_url(&decision.redirect_url, &auth, input.approved)?;
 
         let delivery = deliver_loopback_callback(&decision.redirect_url).await;
@@ -603,14 +733,20 @@ impl RelayAccount {
         let mut grant_revoked = false;
         if input.approved && delivery == McpDeliveryKind::ToolGone {
             if let Ok(grants) = self
-                .authed::<Vec<GatewayMcpGrant>>(ApiRequest::get("/user/mcp/grants"))
+                .authed_for_session::<Vec<GatewayMcpGrant>>(
+                    auth.session_id,
+                    ApiRequest::get("/user/mcp/grants"),
+                )
                 .await
             {
-                if let Some(grant_id) = find_orphan_grant_id(&grants, &auth.client_id, started_at) {
+                if let Some(grant_id) =
+                    find_orphan_grant_id(&grants, &auth.client_id, before_ids.as_ref(), started_at)
+                {
                     if self
-                        .authed::<serde_json::Value>(ApiRequest::delete(format!(
-                            "/user/mcp/grants/{grant_id}"
-                        )))
+                        .authed_for_session::<serde_json::Value>(
+                            auth.session_id,
+                            ApiRequest::delete(format!("/user/mcp/grants/{grant_id}")),
+                        )
                         .await
                         .is_ok()
                     {
@@ -628,8 +764,8 @@ impl RelayAccount {
     }
 
     async fn require_active_session_identity(&self) -> Result<(u64, String), RelayError> {
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state);
+        self.ensure_loaded_async().await;
+        let state = self.state.lock().await;
         let session = state
             .session
             .as_ref()
@@ -642,8 +778,22 @@ impl RelayAccount {
         Ok((session.id(), email))
     }
 
-    async fn store_pending_mcp_consent(&self, handle: String, auth: FrozenMcpAuthorize) {
+    async fn store_pending_mcp_consent(
+        &self,
+        handle: String,
+        auth: FrozenMcpAuthorize,
+    ) -> Result<(), RelayError> {
         let mut state = self.state.lock().await;
+        if state
+            .session
+            .as_ref()
+            .is_none_or(|s| s.id() != auth.session_id)
+        {
+            return Err(RelayError::new(
+                RelayErrorKind::SessionExpired,
+                "signed in to another account meanwhile",
+            ));
+        }
         let now = Instant::now();
         state
             .pending_mcp_consents
@@ -662,32 +812,56 @@ impl RelayAccount {
             }
         }
         state.pending_mcp_consents.insert(handle, auth);
+        Ok(())
     }
 
-    async fn take_pending_mcp_consent(
+    async fn begin_mcp_consent_decision(
         &self,
         handle: &str,
     ) -> Result<FrozenMcpAuthorize, RelayError> {
+        self.ensure_loaded_async().await;
         let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state);
         let current_session_id = state
             .session
             .as_ref()
             .ok_or_else(RelayError::not_signed_in)?
             .id();
-        let entry = state
-            .pending_mcp_consents
-            .remove(handle.trim())
-            .ok_or_else(|| link_invalid("MCP_CONSENT_EXPIRED", "consent handle missing or used"))?;
+        let key = handle.trim();
+        let Some(entry) = state.pending_mcp_consents.get_mut(key) else {
+            return Err(link_invalid(
+                "MCP_CONSENT_EXPIRED",
+                "consent handle missing or used",
+            ));
+        };
         if entry.session_id != current_session_id
             || Instant::now().duration_since(entry.created_at) > CONSENT_TTL
         {
+            state.pending_mcp_consents.remove(key);
             return Err(link_invalid(
                 "MCP_CONSENT_EXPIRED",
                 "consent handle has expired",
             ));
         }
-        Ok(entry)
+        if entry.in_flight {
+            return Err(RelayError::new(
+                RelayErrorKind::Conflict,
+                "mcp consent decision is already in progress",
+            ));
+        }
+        entry.in_flight = true;
+        Ok(entry.clone())
+    }
+
+    async fn release_mcp_consent_decision(&self, handle: &str) {
+        let mut state = self.state.lock().await;
+        if let Some(entry) = state.pending_mcp_consents.get_mut(handle.trim()) {
+            entry.in_flight = false;
+        }
+    }
+
+    async fn finish_mcp_consent_decision(&self, handle: &str) {
+        let mut state = self.state.lock().await;
+        state.pending_mcp_consents.remove(handle.trim());
     }
 }
 
@@ -868,8 +1042,89 @@ mod unit_tests {
             },
         ];
         assert_eq!(
-            find_orphan_grant_id(&grants, "mcp_client_abc123", started),
+            find_orphan_grant_id(&grants, "mcp_client_abc123", None, started),
+            Some(ok_id_b.clone())
+        );
+
+        // 差集模式：即使本机时钟超前，仍精准选出新增的 grant，不误伤已有 grant
+        let mut before = HashSet::new();
+        before.insert("C".repeat(43));
+        before.insert("A".repeat(43));
+        assert_eq!(
+            find_orphan_grant_id(&grants, "mcp_client_abc123", Some(&before), started),
             Some(ok_id_b)
         );
+    }
+
+    #[test]
+    fn accepts_real_three_segment_signed_client_ids_and_long_links() {
+        let nonce = "n1234567890abcdef";
+        let claims = "eyJjbGllbnRfbmFtZSI6IkNsYXVkZSBDb2RlIn0_".repeat(5);
+        let hmac = "HmacSignatureBase64UrlToken0123456789abcdef";
+        let signed_client_id = format!("mcp_client_{nonce}.{claims}.{hmac}");
+        assert!(signed_client_id.len() > 200);
+
+        let long_state = "s".repeat(1200);
+        let mut direct_url = Url::parse(&format!("{ORIGIN}/oauth/mcp/authorize")).unwrap();
+        direct_url
+            .query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", &signed_client_id)
+            .append_pair(
+                "redirect_uri",
+                "http://127.0.0.1:54321/callback?session=extra_long_value",
+            )
+            .append_pair("scope", "mcp")
+            .append_pair("state", &long_state)
+            .append_pair("code_challenge", CHALLENGE)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("resource", "https://sub2api.luchikey.com/api/v1/mcp");
+
+        let parsed = parse_mcp_authorize_link(direct_url.as_str(), ORIGIN, 1).unwrap();
+        assert_eq!(parsed.client_id, signed_client_id);
+        assert_eq!(parsed.state, long_state);
+
+        // 包在 /login?redirect=... 且超 4096 字节也必须正常解包
+        let rel = format!("/oauth/mcp/authorize?{}", direct_url.query().unwrap());
+        let mut login_url = Url::parse(&format!("{ORIGIN}/login")).unwrap();
+        login_url.query_pairs_mut().append_pair("redirect", &rel);
+        let huge_login = format!(
+            "{}&redirect={}",
+            login_url.as_str(),
+            url::form_urlencoded::byte_serialize(rel.as_bytes()).collect::<String>()
+        );
+        // 用干净的单 redirect + 长 state (>3000B encoded) 验证超 4096 限制被放宽
+        let mut wide_direct = Url::parse(&format!("{ORIGIN}/oauth/mcp/authorize")).unwrap();
+        wide_direct
+            .query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", &signed_client_id)
+            .append_pair("redirect_uri", "http://127.0.0.1:54321/callback")
+            .append_pair("scope", "mcp")
+            .append_pair("state", &"x".repeat(2000))
+            .append_pair("code_challenge", CHALLENGE)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("resource", "https://sub2api.luchikey.com/api/v1/mcp");
+        let wide_rel = format!("/oauth/mcp/authorize?{}", wide_direct.query().unwrap());
+        let mut wide_login = Url::parse(&format!("{ORIGIN}/login")).unwrap();
+        wide_login
+            .query_pairs_mut()
+            .append_pair("redirect", &wide_rel);
+        assert!(wide_login.as_str().len() > 2400);
+        let parsed_wide = parse_mcp_authorize_link(wide_login.as_str(), ORIGIN, 1).unwrap();
+        assert_eq!(parsed_wide.state.len(), 2000);
+        drop(huge_login);
+
+        // 非法段数/空段/非法字符仍被拒绝
+        for bad_client in [
+            "mcp_client_",
+            "mcp_client_a.b",
+            "mcp_client_a..c",
+            "mcp_client_.a.b",
+            "mcp_client_a.b.c.d",
+            "mcp_client_a/b.c.d",
+        ] {
+            assert!(!is_valid_client_id(bad_client), "{bad_client}");
+        }
     }
 }

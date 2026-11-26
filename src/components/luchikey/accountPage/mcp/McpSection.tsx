@@ -7,6 +7,7 @@ import {
   KeyRound,
   Link2,
   PlugZap,
+  RotateCw,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
@@ -16,13 +17,13 @@ import {
   FormErrorAlert,
   PillButton,
   StatusPill,
+  useCopyFeedback,
 } from "@/components/luchikey/kit";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { mcpApi } from "@/lib/api/mcp";
 import { mcpGatewayApi, type RelayMcpGrant } from "@/lib/api/relayMcp";
 import { settingsApi } from "@/lib/api/settings";
-import { copyText } from "@/lib/clipboard";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
@@ -66,6 +67,8 @@ export function McpSection() {
   const [revoking, setRevoking] = useState<RelayMcpGrant | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
   const [savingTools, setSavingTools] = useState(false);
+  const [toolsDirty, setToolsDirty] = useState(false);
+  const { copied: copiedResource, copy: copyResource } = useCopyFeedback();
   const [selectedTools, setSelectedTools] = useState<
     Record<ManagedMcpTool, boolean>
   >({
@@ -91,14 +94,14 @@ export function McpSection() {
   });
 
   const localServersQuery = useQuery({
-    queryKey: ["luchikey-relay", "local-mcp-servers"],
+    queryKey: relayQueryKeys.mcpLocalServers,
     queryFn: () => mcpApi.getAllServers(),
     enabled: mcpEnabled,
     staleTime: 30_000,
   });
 
   const toolVersionsQuery = useQuery({
-    queryKey: ["luchikey-relay", "mcp-tool-versions"],
+    queryKey: relayQueryKeys.mcpToolVersions,
     queryFn: async () => {
       try {
         return await settingsApi.getToolVersions([...SUPPORTED_TOOLS]);
@@ -114,13 +117,13 @@ export function McpSection() {
   const existingServer = localServersQuery.data?.[MCP_SERVER_ID];
 
   useEffect(() => {
-    if (!existingServer) return;
+    if (!existingServer || toolsDirty) return;
     setSelectedTools({
       claude: Boolean(existingServer.apps?.claude),
       codex: Boolean(existingServer.apps?.codex),
       gemini: Boolean(existingServer.apps?.gemini),
     });
-  }, [existingServer]);
+  }, [existingServer, toolsDirty]);
 
   if (!settings.data?.mcpEnabled) return null;
 
@@ -130,8 +133,9 @@ export function McpSection() {
 
   const handleCopyResource = async () => {
     if (!resourceUrl) return;
-    await copyText(resourceUrl);
-    toast.success(t("luchikey.mcp.copiedResource"));
+    await copyResource(resourceUrl, {
+      successMessage: t("luchikey.mcp.copiedResource"),
+    });
   };
 
   const handleApplyToTools = async () => {
@@ -154,8 +158,9 @@ export function McpSection() {
         },
       };
       await mcpApi.upsertUnifiedServer(server);
+      setToolsDirty(false);
       await queryClient.invalidateQueries({
-        queryKey: ["luchikey-relay", "local-mcp-servers"],
+        queryKey: relayQueryKeys.mcpLocalServers,
       });
       await queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
       toast.success(t("luchikey.mcp.configuredSuccess"));
@@ -202,9 +207,25 @@ export function McpSection() {
     >
       {Boolean(activeError) && (
         <FormErrorAlert>
-          {t("luchikey.mcp.loadFailed", {
-            error: relayErrorMessage(t, activeError),
-          })}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {t("luchikey.mcp.loadFailed", {
+                error: relayErrorMessage(t, activeError),
+              })}
+            </span>
+            <PillButton
+              size="sm"
+              variant="outline"
+              icon={RotateCw}
+              loading={configQuery.isFetching || grantsQuery.isFetching}
+              onClick={() => {
+                void configQuery.refetch();
+                void grantsQuery.refetch();
+              }}
+            >
+              {t("luchikey.accountPage.retry")}
+            </PillButton>
+          </div>
         </FormErrorAlert>
       )}
 
@@ -213,7 +234,7 @@ export function McpSection() {
         tone="blue"
         title={t("luchikey.mcp.resourceLabel")}
         hint={
-          <span className="lk-num break-all">
+          <span className="lk-num break-all font-mono text-[12px]">
             {resourceUrl || (configQuery.isLoading ? "…" : "-")}
           </span>
         }
@@ -221,7 +242,7 @@ export function McpSection() {
           <PillButton
             size="sm"
             variant="soft"
-            icon={Copy}
+            icon={copiedResource ? Check : Copy}
             disabled={!resourceUrl}
             onClick={() => void handleCopyResource()}
           >
@@ -248,9 +269,12 @@ export function McpSection() {
           </PillButton>
         }
       >
-        <div className="flex flex-wrap gap-2">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,230px),1fr))] gap-2">
           {SUPPORTED_TOOLS.map((tool) => {
             const version = versionsByTool.get(tool) ?? null;
+            const versionText = version
+              ? t("luchikey.mcp.toolInstalled", { version })
+              : t("luchikey.mcp.toolNotDetected");
             const configured =
               Boolean(existingServer?.apps?.[tool]) &&
               existingServer?.server?.url === resourceUrl;
@@ -258,30 +282,33 @@ export function McpSection() {
             return (
               <div
                 key={tool}
-                className="flex min-w-[165px] flex-[1_1_170px] items-center justify-between gap-2 rounded-[14px] border border-[var(--lk-line)] bg-[var(--lk-surface-1)] px-3 py-2"
+                className="flex min-w-0 items-center justify-between gap-2 rounded-[14px] border border-[var(--lk-line)] bg-[var(--lk-page)] px-3 py-2"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <Checkbox
                     id={checkboxId}
                     checked={selectedTools[tool]}
-                    onCheckedChange={(checked) =>
+                    onCheckedChange={(checked) => {
+                      setToolsDirty(true);
                       setSelectedTools((prev) => ({
                         ...prev,
                         [tool]: checked === true,
-                      }))
-                    }
+                      }));
+                    }}
                   />
                   <div className="min-w-0">
                     <Label
                       htmlFor={checkboxId}
+                      title={APP_DISPLAY_NAME[tool]}
                       className="block truncate text-[12.5px] font-bold text-[var(--lk-ink-1)]"
                     >
                       {APP_DISPLAY_NAME[tool]}
                     </Label>
-                    <span className="block truncate text-[11px] text-[var(--lk-ink-3)]">
-                      {version
-                        ? t("luchikey.mcp.toolInstalled", { version })
-                        : t("luchikey.mcp.toolNotDetected")}
+                    <span
+                      title={versionText}
+                      className="lk-num block truncate text-[11px] text-[var(--lk-ink-3)]"
+                    >
+                      {versionText}
                     </span>
                   </div>
                 </div>
@@ -329,11 +356,14 @@ export function McpSection() {
                 <li
                   key={grant.id}
                   data-testid={`lk-mcp-grant-${grant.id}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[var(--lk-line)] bg-[var(--lk-surface-1)] px-3 py-2"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[var(--lk-line)] bg-[var(--lk-page)] px-3 py-2"
                 >
                   <div className="min-w-0 flex-[1_1_200px]">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-[13px] font-bold text-[var(--lk-ink-1)]">
+                      <span
+                        title={grant.clientName}
+                        className="truncate text-[13px] font-bold text-[var(--lk-ink-1)]"
+                      >
                         {grant.clientName}
                       </span>
                       <StatusPill tone={grant.readOnly ? "info" : "ok"}>
@@ -352,7 +382,7 @@ export function McpSection() {
                         </StatusPill>
                       )}
                     </div>
-                    <p className="m-0 mt-0.5 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                    <p className="lk-num m-0 mt-0.5 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
                       {t("luchikey.mcp.grantCreatedAt", {
                         time: formatDateTime(grant.createdAt, locale),
                       })}

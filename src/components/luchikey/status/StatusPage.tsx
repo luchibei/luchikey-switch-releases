@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   AlertCircle,
@@ -7,6 +8,8 @@ import {
   ChevronRight,
   ExternalLink,
   RefreshCw,
+  RotateCw,
+  WifiOff,
 } from "lucide-react";
 import {
   PillButton,
@@ -25,7 +28,11 @@ import type {
   V3StatusData,
 } from "@/lib/api/relayStatus";
 import { formatMultiplier } from "@/lib/luchikey/modelPrice";
+import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { toast } from "@/lib/toast";
+import { relayQueryKeys } from "../account/queries";
+import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   useChannelStatusOverview,
@@ -41,6 +48,22 @@ const TONE_FOR_HEALTH: Record<UnifiedChannelHealth, StatusTone> = {
   down: "exhausted",
   unknown: "off",
 };
+
+function healthLabel(
+  t: (k: string) => string,
+  health: UnifiedChannelHealth,
+): string {
+  switch (health) {
+    case "ok":
+      return t("luchikey.status.homeOk");
+    case "down":
+      return t("luchikey.status.toolGroupDown");
+    case "degraded":
+      return t("luchikey.status.toolGroupDegraded");
+    default:
+      return t("luchikey.status.unknownSummary");
+  }
+}
 
 function formatClock(iso?: string | null): string {
   if (!iso) return "";
@@ -69,29 +92,32 @@ function V1MonitorRow({
 
   return (
     <section className="lk-row rounded-[20px] p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <button
             type="button"
+            aria-expanded={expanded}
             onClick={() => setExpanded((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-left text-[14.5px] font-bold text-[var(--lk-ink-1)]"
+            className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-left text-[14.5px] font-bold text-[var(--lk-ink-1)] hover:text-[var(--lk-link)]"
           >
             {expanded ? (
               <ChevronDown className="h-4 w-4 shrink-0" />
             ) : (
               <ChevronRight className="h-4 w-4 shrink-0" />
             )}
-            <span className="truncate">{item.name}</span>
+            <span title={item.name} className="truncate">
+              {item.name}
+            </span>
           </button>
           <StatusPill tone={TONE_FOR_HEALTH[item.health]}>
-            {item.provider}
+            {formatPlatformName(item.provider, t)}
           </StatusPill>
           {item.primaryModel && (
             <StatusPill tone="off">{item.primaryModel}</StatusPill>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--lk-ink-2)]">
-          <span>
+          <span className="lk-num">
             {t("luchikey.status.availabilityPercent", {
               percent: Math.round(item.availability7d * 10) / 10,
             })}
@@ -118,7 +144,26 @@ function V1MonitorRow({
       {expanded && (
         <div className="mt-2.5 border-t border-[var(--lk-line)] pt-2.5 text-[12px]">
           {detailQuery.isLoading ? (
-            <span className="text-[var(--lk-ink-3)]">…</span>
+            <span role="status" className="text-[var(--lk-ink-3)]">
+              {t("luchikey.status.loadingDetail")}
+            </span>
+          ) : detailQuery.isError ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--lk-status-exhausted-fg)]">
+              <span>
+                {t("luchikey.status.errors.loadFailed", {
+                  error: relayErrorMessage(t, detailQuery.error),
+                })}
+              </span>
+              <PillButton
+                size="sm"
+                variant="outline"
+                icon={RotateCw}
+                loading={detailQuery.isFetching}
+                onClick={() => void detailQuery.refetch()}
+              >
+                {t("luchikey.status.retry")}
+              </PillButton>
+            </div>
           ) : (
             <div className="grid gap-1.5">
               {(detailQuery.data?.models ?? []).map((m) => (
@@ -131,10 +176,12 @@ function V1MonitorRow({
                       {m.model}
                     </StatusPill>
                   </div>
-                  <div className="flex items-center gap-3 text-[var(--lk-ink-3)]">
+                  <div className="lk-num flex items-center gap-3 text-[var(--lk-ink-3)]">
                     <span>
-                      7d {m.availability7d.toFixed(1)}% / 30d{" "}
-                      {m.availability30d.toFixed(1)}%
+                      {t("luchikey.status.v1WindowAvailability", {
+                        a7: m.availability7d.toFixed(1),
+                        a30: m.availability30d.toFixed(1),
+                      })}
                     </span>
                     {m.latestLatencyMs !== null && (
                       <span>{Math.round(m.latestLatencyMs)} ms</span>
@@ -179,8 +226,8 @@ function V2MatrixView({
 
       {Array.from(groupedByPlatform.entries()).map(([platform, items]) => (
         <div key={platform} className="flex flex-col gap-2.5">
-          <h2 className="m-0 text-[13px] font-bold uppercase tracking-wide text-[var(--lk-ink-3)]">
-            {platform}
+          <h2 className="m-0 text-[13px] font-bold text-[var(--lk-ink-3)]">
+            {formatPlatformName(platform, t)}
           </h2>
           {items.map((item, idx) => {
             const cells: StatusStripCell[] = item.buckets.map((bucket) => ({
@@ -207,19 +254,13 @@ function V2MatrixView({
                 data-testid={`lk-status-group-${item.groupId ?? idx}`}
                 className="lk-row rounded-[20px] p-4"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                     <span className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]">
-                      {item.groupName || platform}
+                      {item.groupName || formatPlatformName(platform, t)}
                     </span>
                     <StatusPill tone={TONE_FOR_HEALTH[item.health.health]}>
-                      {item.health.health === "ok"
-                        ? t("luchikey.status.homeOk")
-                        : item.health.health === "down"
-                          ? t("luchikey.status.toolGroupDown")
-                          : item.health.health === "degraded"
-                            ? t("luchikey.status.toolGroupDegraded")
-                            : t("luchikey.status.unknownSummary")}
+                      {healthLabel(t, item.health.health)}
                     </StatusPill>
                     {item.groupRateMultiplier !== null && (
                       <StatusPill tone="info">
@@ -228,31 +269,8 @@ function V2MatrixView({
                         })}
                       </StatusPill>
                     )}
-                    {item.candyChecks.map((candy) => {
-                      const latest = candy.results[0];
-                      if (!latest) return null;
-                      return (
-                        <StatusPill
-                          key={`${candy.model}-${candy.reasoningEffort}`}
-                          tone={
-                            latest.verdict === "ok" || latest.verdict === "pass"
-                              ? "ok"
-                              : "warn"
-                          }
-                        >
-                          {latest.verdict === "ok" || latest.verdict === "pass"
-                            ? t("luchikey.status.candyVerdictOk", {
-                                model: candy.model,
-                              })
-                            : t("luchikey.status.candyVerdictWarn", {
-                                model: candy.model,
-                                verdict: latest.verdict,
-                              })}
-                        </StatusPill>
-                      );
-                    })}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--lk-ink-2)]">
+                  <div className="lk-num flex shrink-0 flex-wrap items-center gap-2 text-[12px] text-[var(--lk-ink-2)]">
                     {item.metrics.hasSamples ? (
                       <>
                         <span>
@@ -289,6 +307,45 @@ function V2MatrixView({
                       )}
                   </div>
                 </div>
+                {item.candyChecks.length > 0 && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    {item.candyChecks.map((candy) => {
+                      const latest = candy.results[candy.results.length - 1];
+                      if (!latest) return null;
+                      const verdict = latest.verdict.trim().toLowerCase();
+                      const passed =
+                        verdict === "correct" ||
+                        verdict === "ok" ||
+                        verdict === "pass";
+                      const verdictText = passed
+                        ? t("luchikey.status.candyVerdictOk", {
+                            model: candy.model,
+                          })
+                        : verdict === "incorrect" ||
+                            verdict === "fail" ||
+                            verdict === "failed"
+                          ? t("luchikey.status.candyVerdictIncorrect", {
+                              model: candy.model,
+                            })
+                          : verdict === "error"
+                            ? t("luchikey.status.candyVerdictError", {
+                                model: candy.model,
+                              })
+                            : t("luchikey.status.candyVerdictWarn", {
+                                model: candy.model,
+                                verdict: latest.verdict,
+                              });
+                      return (
+                        <StatusPill
+                          key={`${candy.model}-${candy.reasoningEffort}`}
+                          tone={passed ? "ok" : "warn"}
+                        >
+                          {verdictText}
+                        </StatusPill>
+                      );
+                    })}
+                  </div>
+                )}
                 <StatusStrip
                   className="mt-2.5"
                   cells={cells}
@@ -322,7 +379,7 @@ function V3StatusView({
               {cat.name}
             </h2>
             {cat.availability !== null && (
-              <span className="text-[12px] text-[var(--lk-ink-3)]">
+              <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
                 {t("luchikey.status.availabilityPercent", {
                   percent: cat.availability.toFixed(1),
                 })}
@@ -338,7 +395,9 @@ function V3StatusView({
                     state: cell.health,
                     label: formatClock(cell.start) || cell.start,
                     detail: [
-                      `${cell.successRate.toFixed(1)}%`,
+                      cell.insufficient
+                        ? t("luchikey.status.unknownSummary")
+                        : `${(cell.successRate * 100).toFixed(1)}%`,
                       cell.ttftP50Ms
                         ? `${Math.round(cell.ttftP50Ms)} ms`
                         : null,
@@ -361,13 +420,13 @@ function V3StatusView({
 
             return (
               <section key={comp.id} className="lk-row rounded-[20px] p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                     <span className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]">
                       {comp.name}
                     </span>
                     <StatusPill tone={TONE_FOR_HEALTH[comp.health]}>
-                      {comp.model ?? comp.health}
+                      {comp.model || healthLabel(t, comp.health)}
                     </StatusPill>
                     {comp.multiplier !== null && (
                       <StatusPill tone="info">
@@ -377,7 +436,7 @@ function V3StatusView({
                       </StatusPill>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--lk-ink-2)]">
+                  <div className="lk-num flex shrink-0 flex-wrap items-center gap-2 text-[12px] text-[var(--lk-ink-2)]">
                     {comp.availability !== null && (
                       <span>
                         {t("luchikey.status.availabilityPercent", {
@@ -414,7 +473,8 @@ function V3StatusView({
 }
 
 export function StatusPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const queryClient = useQueryClient();
   const { signedIn, openLogin } = useRelayAccount();
   const status = useChannelStatusOverview(60_000);
   const support = useSupportCenter();
@@ -422,6 +482,23 @@ export function StatusPage() {
   const [incidentsOpen, setIncidentsOpen] = useState(false);
 
   const overview = status.data;
+  const staleMsg =
+    signedIn && status.isError && overview
+      ? staleText(t, status, i18n.language)
+      : undefined;
+
+  const refreshStatus = () => {
+    void status.refetch();
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.publicSettings,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.pelicanList,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: [...relayQueryKeys.channelStatus, "v1-detail"],
+    });
+  };
 
   const openSupportWithContext = (channelName: string) => {
     if (!support.enabled) return;
@@ -453,9 +530,9 @@ export function StatusPage() {
                 <PillButton
                   size="sm"
                   variant="outline"
+                  icon={AlertCircle}
                   onClick={() => setIncidentsOpen(true)}
                 >
-                  <AlertCircle className="h-3.5 w-3.5" />
                   {t("luchikey.status.incidentsButton")}
                   {overview.v3.openIncidents > 0
                     ? ` (${overview.v3.openIncidents})`
@@ -463,11 +540,11 @@ export function StatusPage() {
                 </PillButton>
               )}
               <PillButton
-                size="sm"
+                size="md"
                 variant="muted"
                 icon={RefreshCw}
                 loading={status.isFetching}
-                onClick={() => void status.refetch()}
+                onClick={refreshStatus}
               >
                 {t("luchikey.status.refresh")}
               </PillButton>
@@ -490,6 +567,15 @@ export function StatusPage() {
                 {t("luchikey.status.signIn")}
               </PillButton>
             </div>
+          ) : status.isSettingsPending ? (
+            <div className="flex flex-col gap-3">
+              {[0, 1].map((i) => (
+                <div
+                  key={i}
+                  className="lk-row h-24 rounded-[20px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+                />
+              ))}
+            </div>
           ) : !status.monitorEnabled ? (
             <div className="lk-row rounded-[22px] p-5 text-[13.5px] text-[var(--lk-ink-2)]">
               {t("luchikey.status.disabled")}
@@ -499,7 +585,7 @@ export function StatusPage() {
               {[0, 1].map((i) => (
                 <div
                   key={i}
-                  className="lk-row h-24 animate-pulse rounded-[20px] bg-[var(--lk-surface-2)]"
+                  className="lk-row h-24 rounded-[20px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
                 />
               ))}
             </div>
@@ -513,14 +599,39 @@ export function StatusPage() {
               <PillButton
                 size="sm"
                 variant="outline"
-                onClick={() => void status.refetch()}
+                icon={RotateCw}
+                loading={status.isFetching}
+                onClick={refreshStatus}
               >
-                {t("luchikey.status.refresh")}
+                {t("luchikey.status.retry")}
               </PillButton>
             </div>
           ) : (
             overview && (
               <>
+                {staleMsg && (
+                  <div
+                    role="alert"
+                    className="lk-row flex flex-wrap items-center gap-3 px-4 py-3"
+                  >
+                    <WifiOff
+                      aria-hidden="true"
+                      className="lk-icon h-4 w-4 shrink-0 text-[var(--lk-status-warn-fg)]"
+                    />
+                    <p className="m-0 min-w-0 flex-1 text-[13px] text-[var(--lk-ink-2)]">
+                      {staleMsg}
+                    </p>
+                    <PillButton
+                      size="sm"
+                      variant="outline"
+                      icon={RotateCw}
+                      loading={status.isFetching}
+                      onClick={refreshStatus}
+                    >
+                      {t("luchikey.status.retry")}
+                    </PillButton>
+                  </div>
+                )}
                 <div className="lk-panel flex flex-wrap items-center justify-between gap-3 rounded-[22px] p-4">
                   <div className="flex items-center gap-2.5">
                     <StatusPill tone={TONE_FOR_HEALTH[overview.overallHealth]}>
@@ -538,7 +649,7 @@ export function StatusPage() {
                     </StatusPill>
                   </div>
                   {overview.dataThrough && (
-                    <span className="text-[12px] text-[var(--lk-ink-3)]">
+                    <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
                       {t("luchikey.status.dataThrough", {
                         time: formatClock(overview.dataThrough),
                       })}
@@ -590,13 +701,15 @@ export function StatusPage() {
                       <PillButton
                         size="sm"
                         variant="outline"
+                        icon={ExternalLink}
                         onClick={() =>
-                          void settingsApi.openExternal(
-                            EDITION.pelicanShowcaseUrl,
-                          )
+                          void settingsApi
+                            .openExternal(EDITION.pelicanShowcaseUrl)
+                            .catch((error) =>
+                              toast.error(relayErrorMessage(t, error)),
+                            )
                         }
                       >
-                        <ExternalLink className="h-3.5 w-3.5" />
                         {t("luchikey.status.pelicanOpenBrowser")}
                       </PillButton>
                     </div>
@@ -605,7 +718,7 @@ export function StatusPage() {
                         {pelicanQuery.data.slice(0, 6).map((item) => (
                           <li
                             key={item.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--lk-surface-2)] px-3 py-1.5 text-[12px]"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--lk-fill)] px-3 py-1.5 text-[12px]"
                           >
                             <span className="font-medium text-[var(--lk-ink-1)]">
                               {item.groupName} · {item.model}
@@ -613,7 +726,7 @@ export function StatusPage() {
                                 ? ` (${item.reasoningEffort})`
                                 : ""}
                             </span>
-                            <span className="text-[var(--lk-ink-3)]">
+                            <span className="lk-num text-[var(--lk-ink-3)]">
                               {formatClock(item.checkedAt) || item.checkedAt}
                             </span>
                           </li>

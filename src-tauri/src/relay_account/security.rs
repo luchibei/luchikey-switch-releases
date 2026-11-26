@@ -189,15 +189,7 @@ impl RelayAccount {
     /// 只在当前会话仍为发出请求的 `session_id` 时才忘掉本机登录；期间已退出或换账号则不动新会话。
     /// 网关那边已经作废了旧令牌，不再去调 `/auth/logout`。
     async fn sign_out_if_session(&self, session_id: u64) -> bool {
-        let mut state = self.state.lock().await;
-        let same_session = state
-            .session
-            .as_ref()
-            .is_some_and(|session| session.id() == session_id);
-        if same_session {
-            self.forget_session(&mut state);
-        }
-        same_session
+        self.forget_session_if_id(session_id).await
     }
 
     /// 改密码。成功后网关作废了所有令牌（包括这个应用的），本机随即退出登录。
@@ -294,10 +286,8 @@ impl RelayAccount {
             .send(&ApiRequest::post("/auth/register", body), None)
             .await?;
         check_tokens(&tokens)?;
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state);
         Ok(LoginOutcome::SignedIn {
-            account: self.establish(&mut state, tokens),
+            account: self.establish_async(tokens, None).await?,
         })
     }
 
@@ -318,16 +308,7 @@ impl RelayAccount {
             .client
             .send(&ApiRequest::post("/auth/reset-password", body), None)
             .await?;
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state);
-        let same_account = state
-            .session
-            .as_ref()
-            .and_then(|session| session.user.as_ref())
-            .is_some_and(|user| user.email.eq_ignore_ascii_case(&email));
-        if same_account {
-            self.forget_session(&mut state);
-        }
+        let same_account = self.forget_if_email_matches(&email).await;
         Ok(SignedOutOutcome {
             signed_out: same_account,
         })

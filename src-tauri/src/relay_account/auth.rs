@@ -212,8 +212,6 @@ impl RelayAccount {
             .send(&ApiRequest::post("/auth/login", body), None)
             .await?;
 
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state);
         if data.get("requires_2fa").and_then(Value::as_bool) == Some(true) {
             let challenge: TwoFactorChallenge = serde_json::from_value(data).map_err(unexpected)?;
             if challenge.temp_token.is_empty() {
@@ -222,7 +220,8 @@ impl RelayAccount {
                     "two-factor challenge without a token",
                 ));
             }
-            state.pending_two_factor = Some(challenge.temp_token);
+            self.ensure_loaded_async().await;
+            self.state.lock().await.pending_two_factor = Some(challenge.temp_token);
             return Ok(LoginOutcome::TwoFactorRequired {
                 email_masked: challenge.user_email_masked,
             });
@@ -230,7 +229,7 @@ impl RelayAccount {
         let tokens: AuthTokens = serde_json::from_value(data).map_err(unexpected)?;
         check_tokens(&tokens)?;
         Ok(LoginOutcome::SignedIn {
-            account: self.establish(&mut state, tokens),
+            account: self.establish_async(tokens, None).await?,
         })
     }
 
@@ -255,45 +254,43 @@ impl RelayAccount {
             .send::<AuthTokens>(&ApiRequest::post("/auth/login/2fa", body), None)
             .await;
 
-        let mut state = self.state.lock().await;
-        // 等回应期间重新登录或退出了：这次的结果作废
-        if state.pending_two_factor.as_deref() != Some(temp_token.as_str()) {
-            return Err(RelayError::new(
-                RelayErrorKind::TwoFactorExpired,
-                "the sign-in was restarted",
-            ));
-        }
         match result {
             Ok(tokens) => match check_tokens(&tokens) {
                 Ok(()) => Ok(LoginOutcome::SignedIn {
-                    account: self.establish(&mut state, tokens),
+                    account: self.establish_async(tokens, Some(&temp_token)).await?,
                 }),
                 Err(error) => {
-                    state.pending_two_factor = None;
+                    let mut state = self.state.lock().await;
+                    if state.pending_two_factor.as_deref() == Some(temp_token.as_str()) {
+                        state.pending_two_factor = None;
+                    }
                     Err(error)
                 }
             },
             Err(error) if error.kind == RelayErrorKind::TwoFactorExpired => {
-                state.pending_two_factor = None;
+                let mut state = self.state.lock().await;
+                if state.pending_two_factor.as_deref() == Some(temp_token.as_str()) {
+                    state.pending_two_factor = None;
+                }
                 Err(error)
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                let state = self.state.lock().await;
+                if state.pending_two_factor.as_deref() != Some(temp_token.as_str()) {
+                    return Err(RelayError::new(
+                        RelayErrorKind::TwoFactorExpired,
+                        "the sign-in was restarted",
+                    ));
+                }
+                Err(error)
+            }
         }
     }
 
     /// 退出登录：先清本机（内存、凭据库、索引），再请网关注销这次的会话。
     /// 已配置给工具的 Key 不受影响。
     pub async fn logout(&self) -> LogoutOutcome {
-        let refresh_token = {
-            let mut state = self.state.lock().await;
-            self.ensure_loaded(&mut state);
-            let refresh_token = state
-                .session
-                .as_ref()
-                .and_then(|s| s.refresh_token().map(str::to_string));
-            self.forget_session(&mut state);
-            refresh_token
-        };
+        let refresh_token = self.take_refresh_token_and_forget_async().await;
         let Some(refresh_token) = refresh_token else {
             return LogoutOutcome {
                 server_signed_out: false,

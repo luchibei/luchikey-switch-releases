@@ -16,6 +16,7 @@ import { RELAY_CONSOLE_PAGES } from "@/config/edition";
 import {
   clearRelayConsoleLogin,
   openRelayConsole,
+  openRelayConsolePath,
   relayConsoleUrl,
 } from "@/lib/luchikey/console";
 
@@ -72,6 +73,20 @@ describe("openRelayConsole", () => {
     relayConsoleApi.open.mockRejectedValue(new Error("webview failed"));
     settingsApi.openExternal.mockRejectedValue(new Error("no browser"));
     await expect(openRelayConsole("keys", "x")).resolves.toBe("failed");
+  });
+
+  it("refuses unsafe external or protocol-relative paths in openRelayConsolePath", async () => {
+    await expect(
+      openRelayConsolePath("https://evil.example/steal", "x"),
+    ).resolves.toBe("failed");
+    await expect(
+      openRelayConsolePath("//evil.example/steal", "x"),
+    ).resolves.toBe("failed");
+    expect(relayConsoleApi.open).not.toHaveBeenCalled();
+    expect(settingsApi.openExternal).not.toHaveBeenCalled();
+
+    await expect(openRelayConsolePath("/usage", "x")).resolves.toBe("app");
+    expect(relayConsoleApi.open).toHaveBeenCalledWith("/usage", "x");
   });
 });
 

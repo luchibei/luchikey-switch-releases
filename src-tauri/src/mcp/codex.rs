@@ -51,7 +51,10 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
 
     let root: toml::Table = toml::from_str(&text)
         .map_err(|e| AppError::McpValidation(format!("解析 ~/.codex/config.toml 失败: {e}")))?;
+    import_codex_table(config, &root)
+}
 
+fn import_codex_table(config: &mut MultiAppConfig, root: &toml::Table) -> Result<usize, AppError> {
     // 确保新结构存在
     let servers = config.mcp.servers.get_or_insert_with(HashMap::new);
 
@@ -138,15 +141,31 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
                 }
                 _ => {
                     log::warn!("跳过未知类型 '{typ}' 的 Codex MCP 项 '{id}'");
-                    return changed;
+                    continue;
                 }
             }
 
             // 2. 处理扩展字段和其他未知字段（通用 TOML → JSON 转换）
+            let luchikey_url = (typ == "http")
+                .then(|| entry_tbl.get("url").and_then(|v| v.as_str()).map(str::trim))
+                .flatten()
+                .filter(|u| is_luchikey_mcp_url(u));
             for (key, toml_val) in entry_tbl.iter() {
                 // 跳过已处理的核心字段
                 if core_fields.contains(&key.as_str()) {
                     continue;
+                }
+                // `oauth_resource` 只在写给 Codex 时由程序自动投影：若导入条目就是 LuchiKey MCP
+                // 且 `oauth_resource` 与自身 URL 一致，导入时剥离该投影字段，避免回环污染其它工具，
+                // 也避免用户日后修改 URL 时旧 `oauth_resource` 滞留。
+                if key == "oauth_resource" {
+                    if let (Some(expected_url), Some(val_str)) =
+                        (luchikey_url, toml_val.as_str().map(str::trim))
+                    {
+                        if val_str.trim_end_matches('/') == expected_url.trim_end_matches('/') {
+                            continue;
+                        }
+                    }
                 }
 
                 // 通用 TOML 值到 JSON 值转换
@@ -364,11 +383,21 @@ pub fn sync_single_server_to_codex(id: &str, server_spec: &Value) -> Result<(), 
         toml_edit::DocumentMut::new()
     };
 
-    // 清理可能存在的错误格式 [mcp.servers]
+    // 清理可能存在的错误格式 [mcp.servers] 中仅与当前 `id` 重复的条目（保留其余条目不误删）
     if let Some(mcp_item) = doc.get_mut("mcp") {
         if let Some(tbl) = mcp_item.as_table_like_mut() {
-            if tbl.contains_key("servers") {
-                log::warn!("检测到错误的 MCP 格式 [mcp.servers]，正在清理并迁移到 [mcp_servers]");
+            let empty_servers =
+                if let Some(servers) = tbl.get_mut("servers").and_then(|s| s.as_table_like_mut()) {
+                    if servers.remove(id).is_some() {
+                        log::warn!(
+                        "检测到错误的 MCP 格式 [mcp.servers]，已清理并迁移 '{id}' 到 [mcp_servers]"
+                    );
+                    }
+                    servers.is_empty()
+                } else {
+                    false
+                };
+            if empty_servers {
                 tbl.remove("servers");
             }
         }
@@ -378,9 +407,9 @@ pub fn sync_single_server_to_codex(id: &str, server_spec: &Value) -> Result<(), 
     let toml_table = codex_mcp_server_table(id, server_spec)?;
     upsert_mcp_server_table(&mut doc, id, toml_table)?;
 
-    // 写回文件
+    // 写回文件（Unix 下 0600 仅本人可读）
     let new_text = doc.to_string();
-    crate::config::write_text_file(&config_path, &new_text)?;
+    crate::config::write_text_file_private(&config_path, &new_text)?;
 
     Ok(())
 }
@@ -411,9 +440,9 @@ pub fn remove_server_from_codex(id: &str) -> Result<(), AppError> {
 
     remove_mcp_server_from_doc(&mut doc, id);
 
-    // 写回文件
+    // 写回文件（Unix 下 0600 仅本人可读）
     let new_text = doc.to_string();
-    crate::config::write_text_file(&config_path, &new_text)?;
+    crate::config::write_text_file_private(&config_path, &new_text)?;
 
     Ok(())
 }
@@ -549,28 +578,32 @@ fn is_luchikey_mcp_url(url_str: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url_str.trim()) else {
         return false;
     };
-    if parsed.path() != "/api/v1/mcp" || parsed.query().is_some() || parsed.fragment().is_some() {
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
         return false;
     }
-    let Some(host) = parsed.host_str() else {
+    if parsed.path().trim_end_matches('/') != "/api/v1/mcp" {
+        return false;
+    }
+    let Ok(home) = url::Url::parse(crate::edition::HOME_URL) else {
         return false;
     };
-    let expected_host = url::Url::parse(crate::edition::HOME_URL)
-        .ok()
-        .and_then(|home| home.host_str().map(str::to_string));
-    match expected_host {
-        Some(expected) => parsed.scheme() == "https" && host.eq_ignore_ascii_case(&expected),
-        None => false,
-    }
+    parsed.scheme() == "https" && parsed.origin() == home.origin()
 }
 
 /// 生成写入 Codex `[mcp_servers.<id>]` 的 TOML 表；对 LuchiKey MCP 的 streamable HTTP 条目
 /// 补充 `oauth_resource = <url>`（仅投影到 Codex，不修改 DB 中的共享 server JSON）。
-pub(super) fn codex_mcp_server_table(id: &str, spec: &Value) -> Result<toml_edit::Table, AppError> {
+pub(super) fn codex_mcp_server_table(
+    _id: &str,
+    spec: &Value,
+) -> Result<toml_edit::Table, AppError> {
     let mut table = json_server_to_codex_toml_table(spec)?;
     if spec_transport_type(spec) == "http" && !table.contains_key("oauth_resource") {
         if let Some(url) = spec.get("url").and_then(|v| v.as_str()).map(str::trim) {
-            if !url.is_empty() && (id == "luchikey" || is_luchikey_mcp_url(url)) {
+            if !url.is_empty() && is_luchikey_mcp_url(url) {
                 table["oauth_resource"] = toml_edit::value(url);
             }
         }
@@ -1090,5 +1123,61 @@ mod tests {
             codex_mcp_server_table("luchikey", &json!({ "type": "stdio", "command": "npx" }))
                 .unwrap();
         assert!(stdio.get("oauth_resource").is_none());
+
+        // id="luchikey" 但 URL 为第三方/非默认端口/带 userinfo 时不得误注 oauth_resource
+        for bad in [
+            "https://other.example.com/api/v1/mcp",
+            "https://sub2api.luchikey.com:8443/api/v1/mcp",
+            "https://user@sub2api.luchikey.com/api/v1/mcp",
+            "https://sub2api.luchikey.com/api/v1/mcp?x=1",
+        ] {
+            let t =
+                codex_mcp_server_table("luchikey", &json!({ "type": "http", "url": bad })).unwrap();
+            assert!(t.get("oauth_resource").is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn luchikey_mcp_url_matcher_checks_origin_and_userinfo() {
+        assert!(is_luchikey_mcp_url(
+            "https://sub2api.luchikey.com/api/v1/mcp"
+        ));
+        assert!(is_luchikey_mcp_url(
+            "https://sub2api.luchikey.com/api/v1/mcp/"
+        ));
+        assert!(!is_luchikey_mcp_url(
+            "http://sub2api.luchikey.com/api/v1/mcp"
+        ));
+        assert!(!is_luchikey_mcp_url(
+            "https://sub2api.luchikey.com:8443/api/v1/mcp"
+        ));
+        assert!(!is_luchikey_mcp_url(
+            "https://tok@sub2api.luchikey.com/api/v1/mcp"
+        ));
+    }
+
+    #[test]
+    fn import_continues_past_unknown_type_and_strips_projected_oauth_resource() {
+        let toml_text = r#"
+[mcp_servers.weird]
+type = "websocket"
+url = "wss://example.com/ws"
+
+[mcp_servers.luchikey-mcp]
+url = "https://sub2api.luchikey.com/api/v1/mcp"
+oauth_resource = "https://sub2api.luchikey.com/api/v1/mcp"
+
+[mcp_servers.after]
+command = "npx"
+args = ["-y", "echo"]
+"#;
+        let root: toml::Table = toml::from_str(toml_text).unwrap();
+        let mut config = MultiAppConfig::default();
+        let changed = import_codex_table(&mut config, &root).unwrap();
+        assert_eq!(changed, 2);
+        let servers = config.mcp.servers.as_ref().unwrap();
+        assert!(servers.contains_key("after"));
+        let lk = servers.get("luchikey-mcp").unwrap();
+        assert!(lk.server.get("oauth_resource").is_none());
     }
 }

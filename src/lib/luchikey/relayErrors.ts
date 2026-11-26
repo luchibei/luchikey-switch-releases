@@ -66,6 +66,9 @@ const REASON_KEYS: Record<string, string> = {
   // 第 5 批：价格、状态监控、订阅、支付余额、MCP 接入
   MODEL_PRICING_UNAVAILABLE: "luchikey.pricing.errors.unavailable",
   CHANNEL_MONITOR_DISABLED: "luchikey.status.errors.disabled",
+  CHANNEL_MONITOR_MODE_MISMATCH: "luchikey.status.errors.modeMismatch",
+  STUDIO_OPEN_FAILED: "luchikey.studio.errors.openFailed",
+  HTTP_CLIENT_INIT_FAILED: "luchikey.mcp.errors.httpInitFailed",
   MCP_GRANT_LIMIT: "luchikey.mcp.errors.grantLimit",
   MCP_GRANT_NOT_FOUND: "luchikey.mcp.errors.grantNotFound",
   MCP_LINK_INVALID: "luchikey.mcp.errors.linkInvalid",

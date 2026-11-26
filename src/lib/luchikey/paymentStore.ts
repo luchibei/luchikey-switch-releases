@@ -88,3 +88,8 @@ export function recallPayment(
 export function forgetPayment(orderId: number): void {
   write(read().filter((entry) => entry.order.orderId !== orderId));
 }
+
+/** 退出登录或切换账号时清空本机暂存的待支付订单 */
+export function clearStoredPayments(): void {
+  write([]);
+}

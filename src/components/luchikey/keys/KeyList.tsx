@@ -98,7 +98,7 @@ export function KeyList({
       {managed.length > 0 && (
         <div
           data-testid="lk-studio-managed-keys"
-          className="mt-4 rounded-[22px] border border-[var(--lk-line)] bg-[var(--lk-surface-1)] p-3.5"
+          className="mt-4 rounded-[22px] border border-[var(--lk-line)] bg-[var(--lk-page)] p-3.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
@@ -125,7 +125,7 @@ export function KeyList({
               {t("luchikey.studio.imageTitle")}
             </PillButton>
           </div>
-          <p className="m-0 mt-1 ps-5.5 text-[12px] text-[var(--lk-ink-3)]">
+          <p className="m-0 mt-1 ps-[22px] text-[12px] text-[var(--lk-ink-3)]">
             {t("luchikey.studio.managedGroupHint")}
           </p>
           {managedExpanded && (

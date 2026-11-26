@@ -510,3 +510,25 @@ export async function switchRelayMode(
     };
   }
 }
+
+const PLATFORM_LABELS: Record<string, string> = {
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  gemini: "Gemini",
+  antigravity: "Antigravity",
+};
+
+/** 把分组 / 配额 / 状态里返回的原始平台标识转换成统一展示名 */
+export function formatPlatformName(
+  platform: string | null | undefined,
+  t: (key: string) => string,
+): string {
+  const normalized = platform?.trim().toLowerCase() ?? "";
+  if (!normalized || normalized === "other") {
+    return t("luchikey.tools.other");
+  }
+  if (Object.prototype.hasOwnProperty.call(PLATFORM_LABELS, normalized)) {
+    return PLATFORM_LABELS[normalized];
+  }
+  return platform?.trim() || t("luchikey.tools.other");
+}

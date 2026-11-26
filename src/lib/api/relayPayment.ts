@@ -195,6 +195,7 @@ const CreatedSchema = z
     bonus_amount: num(),
     status: str("PENDING"),
     payment_type: str(),
+    order_type: optionalStr(),
     currency: optionalStr(),
     pay_url: optionalStr(),
     qr_code: optionalStr(),
@@ -217,6 +218,9 @@ const CreatedSchema = z
     bonusAmount: order.bonus_amount,
     status: order.status,
     paymentType: order.payment_type,
+    orderType: (order.order_type === "subscription"
+      ? "subscription"
+      : "balance") as "balance" | "subscription",
     currency: order.currency,
     payUrl: order.pay_url,
     qrCode: order.qr_code,
@@ -344,8 +348,10 @@ export const paymentApi = {
     }),
 
   /** 购买或续费订阅下单 */
-  createSubscription: (input: CreateSubscriptionInput): Promise<CreatedOrder> =>
-    relayCall("payment.createOrder", CreatedSchema, {
+  createSubscription: async (
+    input: CreateSubscriptionInput,
+  ): Promise<CreatedOrder> => {
+    const order = await relayCall("payment.createOrder", CreatedSchema, {
       body: {
         amount: input.price,
         payment_type: input.paymentType,
@@ -356,7 +362,9 @@ export const paymentApi = {
         payment_source: "hosted_redirect",
         return_url: PAYMENT_RETURN_URL,
       },
-    }),
+    });
+    return { ...order, orderType: "subscription" };
+  },
 
   order: (id: number): Promise<PaymentOrder> =>
     relayCall("payment.order", OrderSchema, { path: orderPath(id) }),

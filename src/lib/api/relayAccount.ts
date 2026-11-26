@@ -279,6 +279,8 @@ export const relayAccountApi = {
         quota: input.quota ?? null,
         expiresInDays: input.expiresInDays ?? null,
         requestId: input.requestId ?? null,
+        openaiDefaultServiceTier: input.openaiDefaultServiceTier ?? null,
+        openaiDefaultFastMode: input.openaiDefaultFastMode ?? null,
       },
     }),
 

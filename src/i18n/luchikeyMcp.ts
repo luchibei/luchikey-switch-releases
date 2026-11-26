@@ -12,7 +12,7 @@ const zh: Messages = {
       "自动在选定工具的 MCP 配置中写入或更新 LuchiKey MCP（Codex 将附带 oauth_resource）",
     applyToolConfig: "写入配置",
     applyingToolConfig: "正在写入…",
-    configuredBadge: "已写入配置",
+    configuredBadge: "已配置",
     notConfiguredBadge: "未配置",
     toolInstalled: "已安装 {{version}}",
     toolNotDetected: "未检测到安装",
@@ -25,7 +25,7 @@ const zh: Messages = {
     dialogTitle: "MCP 工具授权确认",
     dialogDesc: "请核对请求授权的本地客户端信息与权限范围。",
     linkLabel: "授权链接（包含 /oauth/mcp/authorize）",
-    linkPlaceholder: "https://sub2api.luchikey.com/oauth/mcp/authorize?...",
+    linkPlaceholder: "https://sub2api.luchikey.com/oauth/mcp/authorize?…",
     parseLink: "解析授权请求",
     parsing: "正在解析…",
     clientLabel: "请求客户端",
@@ -34,6 +34,8 @@ const zh: Messages = {
     accountLabel: "授权账号",
     readOnlyLabel: "仅授予只读权限",
     readOnlyHint: "开启后工具仅可读取余额、Key 与用量，不能修改或扣费",
+    readWriteNotice:
+      "未勾选「仅授予只读权限」时，该工具将获得账户的读写权限（包含管理 Key 等操作），请确认信任该本地客户端。",
     approveAction: "允许授权",
     denyAction: "拒绝",
     submitting: "正在提交…",
@@ -63,6 +65,15 @@ const zh: Messages = {
     securityResetHint:
       "注意：修改密码或更换登录邮箱后，已建立的 MCP 授权会话也会一并失效，需要在工具中重新授权。",
     loadFailed: "读取 MCP 配置或授权列表失败：{{error}}",
+    errors: {
+      grantLimit: "MCP 已授权连接数已达上限，请先撤销不再使用的授权后重试",
+      grantNotFound: "找不到对应的 MCP 授权记录（可能已被撤销或过期）",
+      linkInvalid: "MCP 授权链接格式无效，请检查是否完整复制了终端输出链接",
+      redirectNotLoopback:
+        "MCP 授权回调地址必须指向本机回环地址（127.0.0.1 / localhost）",
+      consentExpired: "本次授权预览已过期，请重新粘贴或唤起授权链接",
+      httpInitFailed: "无法初始化网络请求客户端，请检查本机代理配置后重试",
+    },
   },
   keyConcurrency: {
     active: "并发 {{n}}",
@@ -70,10 +81,10 @@ const zh: Messages = {
   },
   openaiTier: {
     label: "OpenAI 默认服务档位",
-    hint: "影响使用该 Key 请求 OpenAI 模型时的默认响应速率与计费倍率",
+    hint: "影响使用该 Key 请求 OpenAI 模型时的默认响应速率与计费倍率（实际倍率以模型定价为准）",
     tierDefault: "标准",
     tierPriority: "Priority（×2）",
-    tierUltrafast: "UltraFast（×2）",
+    tierUltrafast: "UltraFast（×3~×6）",
   },
   aboutExtra: {
     tutorial: "使用教程",
@@ -92,7 +103,7 @@ const zhTW: Messages = {
       "自動在選定工具的 MCP 設定中寫入或更新 LuchiKey MCP（Codex 將附帶 oauth_resource）",
     applyToolConfig: "寫入設定",
     applyingToolConfig: "正在寫入…",
-    configuredBadge: "已寫入設定",
+    configuredBadge: "已設定",
     notConfiguredBadge: "未設定",
     toolInstalled: "已安裝 {{version}}",
     toolNotDetected: "未偵測到安裝",
@@ -105,7 +116,7 @@ const zhTW: Messages = {
     dialogTitle: "MCP 工具授權確認",
     dialogDesc: "請核對請求授權的本機用戶端資訊與權限範圍。",
     linkLabel: "授權連結（包含 /oauth/mcp/authorize）",
-    linkPlaceholder: "https://sub2api.luchikey.com/oauth/mcp/authorize?...",
+    linkPlaceholder: "https://sub2api.luchikey.com/oauth/mcp/authorize?…",
     parseLink: "解析授權請求",
     parsing: "正在解析…",
     clientLabel: "請求用戶端",
@@ -114,6 +125,8 @@ const zhTW: Messages = {
     accountLabel: "授權帳號",
     readOnlyLabel: "僅授予唯讀權限",
     readOnlyHint: "開啟後工具僅可讀取餘額、Key 與用量，無法修改或扣費",
+    readWriteNotice:
+      "未勾選「僅授予唯讀權限」時，該工具將獲得帳號的讀寫權限（包含管理 Key 等操作），請確認信任該本機用戶端。",
     approveAction: "允許授權",
     denyAction: "拒絕",
     submitting: "正在送出…",
@@ -122,7 +135,7 @@ const zhTW: Messages = {
     deliveryToolGoneRevoked:
       "本機工具已結束未收到回呼，本應用程式已自動撤銷剛建立的授權紀錄。",
     deliveryToolGonePendingRevoke:
-      "本機工具已結束未收到回呼，自動撤銷授權紀錄失敗，請在已授權列表中手動撤銷。",
+      "本機工具已結束未收到回呼，自動撤銷授權紀錄失敗，請在已授權清單中手動撤銷。",
     deniedDone: "已拒絕此次授權請求。",
     grantsTitle: "已授權的連線",
     grantsEmpty: "目前還沒有已授權的 MCP 用戶端",
@@ -142,18 +155,27 @@ const zhTW: Messages = {
     revokeFailed: "撤銷授權失敗：{{error}}",
     securityResetHint:
       "注意：修改密碼或更換登入信箱後，已建立的 MCP 授權工作階段也會一併失效，需要在工具中重新授權。",
-    loadFailed: "讀取 MCP 設定或授權列表失敗：{{error}}",
+    loadFailed: "讀取 MCP 設定或授權清單失敗：{{error}}",
+    errors: {
+      grantLimit: "MCP 已授權連線數已達上限，請先撤銷不再使用的授權後重試",
+      grantNotFound: "找不到對應的 MCP 授權紀錄（可能已被撤銷或過期）",
+      linkInvalid: "MCP 授權連結格式無效，請檢查是否完整複製了終端輸出連結",
+      redirectNotLoopback:
+        "MCP 授權回呼位址必須指向本機迴環位址（127.0.0.1 / localhost）",
+      consentExpired: "本次授權預覽已過期，請重新貼上或喚起授權連結",
+      httpInitFailed: "無法初始化網路請求用戶端，請檢查本機代理設定後重試",
+    },
   },
   keyConcurrency: {
-    active: "並發 {{n}}",
+    active: "並行 {{n}}",
     waiting: "排隊 {{n}}",
   },
   openaiTier: {
     label: "OpenAI 預設服務檔位",
-    hint: "影響使用該 Key 請求 OpenAI 模型時的預設回應速率與計費倍率",
+    hint: "影響使用該 Key 請求 OpenAI 模型時的預設回應速率與計費倍率（實際倍率以模型定價為準）",
     tierDefault: "標準",
     tierPriority: "Priority（×2）",
-    tierUltrafast: "UltraFast（×2）",
+    tierUltrafast: "UltraFast（×3~×6）",
   },
   aboutExtra: {
     tutorial: "使用教學",
@@ -186,7 +208,7 @@ const en: Messages = {
     dialogTitle: "MCP Tool Authorization",
     dialogDesc: "Verify the requesting client and requested permissions.",
     linkLabel: "Authorization URL (/oauth/mcp/authorize)",
-    linkPlaceholder: "https://sub2api.luchikey.com/oauth/mcp/authorize?...",
+    linkPlaceholder: "https://sub2api.luchikey.com/oauth/mcp/authorize?…",
     parseLink: "Inspect request",
     parsing: "Inspecting…",
     clientLabel: "Client",
@@ -196,6 +218,8 @@ const en: Messages = {
     readOnlyLabel: "Read-only access only",
     readOnlyHint:
       "Restricts this tool to reading balance, keys, and usage with no mutations",
+    readWriteNotice:
+      "Without read-only mode, this tool receives read & write access to your account (including key management). Only approve trusted local clients.",
     approveAction: "Authorize",
     denyAction: "Deny",
     submitting: "Submitting…",
@@ -227,6 +251,20 @@ const en: Messages = {
     securityResetHint:
       "Note: Changing your password or login email also invalidates existing MCP grants; re-authorize your tools afterward.",
     loadFailed: "Failed to load MCP config or grants: {{error}}",
+    errors: {
+      grantLimit:
+        "MCP grant limit reached; revoke an unused authorization and retry",
+      grantNotFound:
+        "MCP authorization record not found (it may already be revoked)",
+      linkInvalid:
+        "Invalid MCP authorization URL; check that the full URL was copied",
+      redirectNotLoopback:
+        "MCP callback URL must point to a local loopback address (127.0.0.1 / localhost)",
+      consentExpired:
+        "Authorization preview expired; paste or launch the authorization URL again",
+      httpInitFailed:
+        "Failed to initialize the HTTP client; check local proxy settings and try again",
+    },
   },
   keyConcurrency: {
     active: "{{n}} active",
@@ -234,10 +272,10 @@ const en: Messages = {
   },
   openaiTier: {
     label: "OpenAI default service tier",
-    hint: "Controls default speed tier and multiplier when calling OpenAI models with this key",
+    hint: "Controls default speed tier and multiplier when calling OpenAI models (see model pricing for exact rates)",
     tierDefault: "Standard",
     tierPriority: "Priority (×2)",
-    tierUltrafast: "UltraFast (×2)",
+    tierUltrafast: "UltraFast (×3~×6)",
   },
   aboutExtra: {
     tutorial: "Tutorial",

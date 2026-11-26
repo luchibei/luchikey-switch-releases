@@ -279,7 +279,7 @@ describe("KeysPage", () => {
     await user.click(await screen.findByRole("menuitem", { name: /编辑/ }));
 
     const dialog = await screen.findByTestId("lk-edit-key-dialog");
-    const name = await within(dialog).findByLabelText("名字");
+    const name = await within(dialog).findByLabelText("名称");
     expect(name).toHaveValue("我的电脑");
     await user.clear(name);
     await user.type(name, "办公室");
@@ -364,7 +364,7 @@ describe("KeysPage", () => {
     const nearlyFull = await screen.findByRole("progressbar", {
       name: "5 小时额度 已用 92%",
     });
-    expect(nearlyFull).toHaveAttribute("data-tone", "normal");
+    expect(nearlyFull).toHaveAttribute("data-tone", "warn");
     expect(nearlyFull.parentElement).toHaveAttribute("data-level", "warn");
 
     const usedUp = screen.getByRole("progressbar", { name: "额度 已用 100%" });

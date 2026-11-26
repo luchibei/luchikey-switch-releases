@@ -270,6 +270,9 @@ describe("McpSection", () => {
       });
     });
     expect(toast.success).toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
 
     // 模拟 toolGone 且自动撤销成功
     setupInvokeMocks({

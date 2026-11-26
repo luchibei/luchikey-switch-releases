@@ -32,9 +32,9 @@ export function TitleStatusDot({ onOpenStatus }: { onOpenStatus: () => void }) {
     <button
       type="button"
       onClick={onOpenStatus}
-      aria-label={`${t("luchikey.status.homeLabel")}：${label}`}
+      aria-label={`${t("luchikey.status.homeLabel")} ${label}`}
       title={label}
-      className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[var(--lk-surface-2)] px-2.5 text-[11.5px] font-semibold text-[var(--lk-ink-1)] transition-colors hover:bg-[var(--lk-fill-hover)]"
+      className="lk-num inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--lk-fill)] px-3 text-[12px] font-semibold text-[var(--lk-ink-1)] motion-safe:transition-colors hover:bg-[var(--lk-fill-hover)]"
     >
       <span
         aria-hidden="true"
@@ -71,7 +71,7 @@ export function HomeDownBanner({
     <div
       role="alert"
       data-testid="lk-home-outage-banner"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[var(--lk-status-exhausted-dot)]/30 bg-[var(--lk-status-exhausted-bg)] px-4 py-3 text-[var(--lk-status-exhausted-fg)]"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[color-mix(in_srgb,var(--lk-status-exhausted-dot)_30%,transparent)] bg-[var(--lk-status-exhausted-bg)] px-4 py-3 text-[var(--lk-status-exhausted-fg)]"
     >
       <div className="flex min-w-0 items-start gap-2.5">
         <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -122,12 +122,12 @@ export function HomeStatusRow({ onOpenStatus }: { onOpenStatus: () => void }) {
       type="button"
       data-testid="lk-home-status-row"
       onClick={onOpenStatus}
-      className="lk-row flex w-full items-center justify-between gap-3 rounded-[18px] px-4 py-2.5 text-left transition-colors hover:bg-[var(--lk-fill)]"
+      className="lk-row flex w-full items-center justify-between gap-3 rounded-[18px] px-4 py-2.5 text-left motion-safe:transition-colors hover:bg-[var(--lk-fill)]"
     >
       <div className="flex min-w-0 items-center gap-2.5">
         <Activity
           aria-hidden="true"
-          className="h-4 w-4 shrink-0 text-[var(--lk-accent)]"
+          className="h-4 w-4 shrink-0 text-[var(--lk-link)]"
         />
         <span className="text-[13px] font-semibold text-[var(--lk-ink-1)]">
           {t("luchikey.status.homeLabel")}

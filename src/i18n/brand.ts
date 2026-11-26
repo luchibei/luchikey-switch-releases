@@ -195,7 +195,7 @@ const zh: Messages = {
       description:
         "粘贴控制台里的 API Key，选好要用的工具，保存后就能用。Key 只保存在这台电脑上。",
       apiKeyLabel: "API Key",
-      apiKeyPlaceholder: "sk-...",
+      apiKeyPlaceholder: "sk-…",
       showKey: "显示 Key",
       hideKey: "隐藏 Key",
       getKey: "去控制台获取 Key",
@@ -353,7 +353,7 @@ const zhTW: Messages = {
       description:
         "貼上控制台裡的 API Key，選好要用的工具，儲存後就能用。Key 只儲存在這台電腦上。",
       apiKeyLabel: "API Key",
-      apiKeyPlaceholder: "sk-...",
+      apiKeyPlaceholder: "sk-…",
       showKey: "顯示 Key",
       hideKey: "隱藏 Key",
       getKey: "去控制台取得 Key",
@@ -512,7 +512,7 @@ const en: Messages = {
       description:
         "Paste the API key from the console and pick the tools to use it with. The key is stored on this computer only.",
       apiKeyLabel: "API key",
-      apiKeyPlaceholder: "sk-...",
+      apiKeyPlaceholder: "sk-…",
       showKey: "Show key",
       hideKey: "Hide key",
       getKey: "Get a key in the console",

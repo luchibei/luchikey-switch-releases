@@ -73,12 +73,15 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
     groupIds !== undefined &&
     filters.groupId !== null &&
     !groupIds.includes(filters.groupId);
-  const stale = staleKey || staleGroup;
+  const staleBillingType =
+    settings.isSuccess && !showBillingType && filters.billingType !== null;
+  const stale = staleKey || staleGroup || staleBillingType;
   const effective = stale
     ? {
         ...filters,
         apiKeyId: staleKey ? null : filters.apiKeyId,
         groupId: staleGroup ? null : filters.groupId,
+        billingType: staleBillingType ? null : filters.billingType,
       }
     : filters;
   useEffect(() => {

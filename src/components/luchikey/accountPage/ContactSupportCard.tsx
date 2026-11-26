@@ -1,9 +1,11 @@
 import { Fragment, useId } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, Headset } from "lucide-react";
-import { PillButton, RoundBadge } from "@/components/luchikey/kit";
-import { copyText } from "@/lib/clipboard";
-import { toast } from "@/lib/toast";
+import { Check, Copy, Headset } from "lucide-react";
+import {
+  PillButton,
+  RoundBadge,
+  useCopyFeedback,
+} from "@/components/luchikey/kit";
 import { useGatewaySettings } from "../account/queries";
 
 /**
@@ -68,30 +70,19 @@ function contactSegments(text: string): Segment[] {
     : [...segments];
 }
 
-/** 复制并提示；剪贴板写不进去时也说一声，不悄悄失败 */
-function useCopyWithToast() {
-  const { t } = useTranslation();
-  return async (text: string, done: string) => {
-    try {
-      await copyText(text);
-      toast.success(done);
-    } catch {
-      toast.error(t("luchikey.contactSupport.copyFailed"));
-    }
-  };
-}
-
-/**
- * 联系客服（浅蓝的小卡）：站长在网关设置里写的联系方式，没写时整块不显示。
- * 这是站长写的自由文字：只当纯文本显示（不当 HTML、不自动变成链接），保留换行；
- * 网址、QQ 号这些点一下就整段复制，右边的「复制」复制全文。
- */
 export function ContactSupportCard() {
   const { t } = useTranslation();
   const titleId = useId();
-  const copy = useCopyWithToast();
+  const { copied, copy } = useCopyFeedback();
   const contact = useGatewaySettings().data?.contactInfo ?? "";
   if (!contact) return null;
+
+  const copyWithFeedback = (text: string, done: string) => {
+    void copy(text, {
+      successMessage: done,
+      errorMessage: t("luchikey.contactSupport.copyFailed"),
+    });
+  };
 
   return (
     <section
@@ -117,7 +108,7 @@ export function ContactSupportCard() {
                 key={index}
                 text={segment.text}
                 onCopy={() =>
-                  void copy(
+                  copyWithFeedback(
                     segment.text,
                     t("luchikey.contactSupport.partCopied"),
                   )
@@ -133,9 +124,11 @@ export function ContactSupportCard() {
       <PillButton
         variant="white"
         size="sm"
-        icon={Copy}
+        icon={copied ? Check : Copy}
         aria-label={t("luchikey.contactSupport.copyAll")}
-        onClick={() => void copy(contact, t("luchikey.contactSupport.copied"))}
+        onClick={() =>
+          copyWithFeedback(contact, t("luchikey.contactSupport.copied"))
+        }
       >
         {t("luchikey.contactSupport.copy")}
       </PillButton>

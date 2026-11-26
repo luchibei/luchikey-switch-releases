@@ -57,16 +57,35 @@ export interface ChannelStatusOverview {
   v1?: V1ListData;
 }
 
+const HEALTH_SEVERITY: Record<UnifiedChannelHealth, number> = {
+  unknown: 0,
+  ok: 1,
+  degraded: 2,
+  down: 3,
+};
+
+function mergeHealth(
+  existing: UnifiedChannelHealth | undefined,
+  incoming: UnifiedChannelHealth,
+): UnifiedChannelHealth {
+  if (!existing) return incoming;
+  return HEALTH_SEVERITY[incoming] >= HEALTH_SEVERITY[existing]
+    ? incoming
+    : existing;
+}
+
 function summarizeHealth(items: readonly UnifiedChannelHealth[]): {
   overallHealth: UnifiedChannelHealth;
   degradedCount: number;
   downCount: number;
   totalCount: number;
 } {
+  let okCount = 0;
   let degradedCount = 0;
   let downCount = 0;
   for (const h of items) {
-    if (h === "degraded") degradedCount += 1;
+    if (h === "ok") okCount += 1;
+    else if (h === "degraded") degradedCount += 1;
     else if (h === "down") downCount += 1;
   }
   const overallHealth: UnifiedChannelHealth =
@@ -74,7 +93,7 @@ function summarizeHealth(items: readonly UnifiedChannelHealth[]): {
       ? "down"
       : degradedCount > 0
         ? "degraded"
-        : items.length > 0
+        : okCount > 0
           ? "ok"
           : "unknown";
   return { overallHealth, degradedCount, downCount, totalCount: items.length };
@@ -88,10 +107,11 @@ export function buildOverviewFromV2(data: V2MatrixData): ChannelStatusOverview {
     const h = item.health.health;
     healths.push(h);
     if (item.groupId !== null && item.groupId !== undefined) {
-      byGroupId.set(item.groupId, h);
+      byGroupId.set(item.groupId, mergeHealth(byGroupId.get(item.groupId), h));
     }
     if (item.groupName) {
-      byGroupName.set(item.groupName.trim().toLowerCase(), h);
+      const nameKey = item.groupName.trim().toLowerCase();
+      byGroupName.set(nameKey, mergeHealth(byGroupName.get(nameKey), h));
     }
   }
   return {
@@ -108,15 +128,31 @@ export function buildOverviewFromV3(data: V3StatusData): ChannelStatusOverview {
   const byGroupId = new Map<number, UnifiedChannelHealth>();
   const byGroupName = new Map<string, UnifiedChannelHealth>();
   const healths: UnifiedChannelHealth[] = [];
-  for (const cat of data.categories) {
-    for (const comp of cat.components) {
-      healths.push(comp.health);
-      if (comp.groupId !== null && comp.groupId !== undefined) {
-        byGroupId.set(comp.groupId, comp.health);
-      }
-      if (comp.name) {
-        byGroupName.set(comp.name.trim().toLowerCase(), comp.health);
-      }
+  const seen = new Set<string>();
+  const allComponents = [
+    ...(data.featured ? [data.featured] : []),
+    ...data.categories.flatMap((cat) => cat.components),
+  ];
+  for (const comp of allComponents) {
+    const dedupKey =
+      comp.id > 0
+        ? `id:${comp.id}`
+        : `name:${comp.groupId ?? ""}:${comp.name.trim().toLowerCase()}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    healths.push(comp.health);
+    if (comp.groupId !== null && comp.groupId !== undefined) {
+      byGroupId.set(
+        comp.groupId,
+        mergeHealth(byGroupId.get(comp.groupId), comp.health),
+      );
+    }
+    if (comp.name) {
+      const nameKey = comp.name.trim().toLowerCase();
+      byGroupName.set(
+        nameKey,
+        mergeHealth(byGroupName.get(nameKey), comp.health),
+      );
     }
   }
   return {
@@ -134,13 +170,26 @@ export function buildOverviewFromV1(data: V1ListData): ChannelStatusOverview {
   const byGroupName = new Map<string, UnifiedChannelHealth>();
   const healths: UnifiedChannelHealth[] = [];
   let newest: string | null = null;
+  let newestMs = Number.NEGATIVE_INFINITY;
   for (const item of data.items) {
     healths.push(item.health);
     if (item.groupName) {
-      byGroupName.set(item.groupName.trim().toLowerCase(), item.health);
+      const nameKey = item.groupName.trim().toLowerCase();
+      byGroupName.set(
+        nameKey,
+        mergeHealth(byGroupName.get(nameKey), item.health),
+      );
     }
     for (const slot of item.timeline) {
-      if (!newest || slot.checkedAt > newest) newest = slot.checkedAt;
+      const ms = Date.parse(slot.checkedAt);
+      if (Number.isFinite(ms)) {
+        if (ms > newestMs) {
+          newestMs = ms;
+          newest = slot.checkedAt;
+        }
+      } else if (!newest || slot.checkedAt > newest) {
+        newest = slot.checkedAt;
+      }
     }
   }
   return {
@@ -197,6 +246,8 @@ export function useChannelStatusOverview(pollIntervalMs: number = 5 * 60_000) {
     mode,
     monitorEnabled: Boolean(settings.data?.channelMonitorEnabled),
     pelicanEnabled: Boolean(settings.data?.pelicanShowcaseEnabled),
+    isSettingsPending: settings.isLoading,
+    isSettingsError: settings.isError,
   };
 }
 

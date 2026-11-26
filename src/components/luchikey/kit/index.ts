@@ -39,4 +39,5 @@ export {
   keyToneForPlatform,
   maskEmail,
 } from "./helpers";
+export { useCopyFeedback } from "./useCopyFeedback";
 export type { BadgeTone, KeyTone, KitIcon, StatusTone } from "./types";

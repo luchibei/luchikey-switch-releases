@@ -104,10 +104,19 @@ export function SubscriptionNotices({
     if (days !== null && days >= 0 && days <= 7) {
       notices.push({
         id: sub.id,
-        text: t("luchikey.subscriptions.homeNoticeExpiring", {
-          group: groupName,
-          n: days,
-        }),
+        text:
+          days === 0
+            ? t("luchikey.subscriptions.homeNoticeExpiringToday", {
+                group: groupName,
+              })
+            : days === 1
+              ? t("luchikey.subscriptions.homeNoticeExpiringOne", {
+                  group: groupName,
+                })
+              : t("luchikey.subscriptions.homeNoticeExpiring", {
+                  group: groupName,
+                  n: days,
+                }),
       });
     }
   }

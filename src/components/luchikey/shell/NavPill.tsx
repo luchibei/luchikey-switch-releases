@@ -91,6 +91,7 @@ export function NavPill({
   return (
     <button
       type="button"
+      data-lk-pane-nav=""
       onClick={onClick}
       aria-label={label}
       aria-current={current ? "page" : undefined}

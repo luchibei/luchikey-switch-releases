@@ -9,8 +9,9 @@ beforeAll(() => {
 });
 import { PricesPage } from "@/components/luchikey/prices/PricesPage";
 
-const { mockInvoke } = vi.hoisted(() => ({
+const { mockInvoke, accountState } = vi.hoisted(() => ({
   mockInvoke: vi.fn(),
+  accountState: { signedIn: true },
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -19,7 +20,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({
-    signedIn: true,
+    signedIn: accountState.signedIn,
     openLogin: vi.fn(),
     reportError: vi.fn(),
   }),
@@ -27,6 +28,7 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
 
 describe("PricesPage", () => {
   beforeEach(() => {
+    accountState.signedIn = true;
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(
       async (cmd: string, args?: { endpoint?: string }) => {
@@ -46,7 +48,11 @@ describe("PricesPage", () => {
             server_utc_offset: "+08:00",
           };
         }
-        if (cmd === "relay_call" && args?.endpoint === "pricing.list") {
+        if (
+          cmd === "relay_call" &&
+          (args?.endpoint === "pricing.list" ||
+            args?.endpoint === "pricing.plaza")
+        ) {
           return {
             description: "",
             usd_to_cny_rate: 7.2,
@@ -122,5 +128,202 @@ describe("PricesPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /按模型|By model/ }));
     expect(screen.getByText(/Claude 特价/)).toBeInTheDocument();
+  });
+
+  it("loads public model plaza while signed out via gateway settings", async () => {
+    accountState.signedIn = false;
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={client}>
+        <PricesPage onNavigate={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Claude 特价")).toBeInTheDocument();
+    });
+    expect(screen.getByText("claude-sonnet-4")).toBeInTheDocument();
+    expect(mockInvoke).toHaveBeenCalledWith(
+      "relay_call",
+      expect.objectContaining({ endpoint: "pricing.plaza" }),
+    );
+  });
+
+  it("converts official CNY prices using usd_to_cny_rate and renders English discount label", async () => {
+    i18n.addResourceBundle(
+      "en",
+      "translation",
+      EDITION_MESSAGES.en,
+      true,
+      true,
+    );
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_account_status") {
+          return {
+            signedIn: true,
+            remembered: true,
+            twoFactorPending: false,
+            host: "sub2api.luchikey.com",
+            user: { id: 1, email: "user@example.com", username: "" },
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          return { model_plaza_enabled: true };
+        }
+        if (
+          cmd === "relay_call" &&
+          (args?.endpoint === "pricing.list" ||
+            args?.endpoint === "pricing.plaza")
+        ) {
+          return {
+            description: "",
+            usd_to_cny_rate: 7.2,
+            usd_to_cny_rate_defaulted: false,
+            currency: {
+              wallet_currency: "USD",
+              wallet_unit_value: 1,
+              customer_currency: "CNY",
+              official_currency: "CNY",
+            },
+            groups: [
+              {
+                id: 5,
+                name: "Claude 特价",
+                description: "",
+                platform: "anthropic",
+                subscription_type: "standard",
+                rate_multiplier: 1,
+                user_rate_multiplier: 0.5,
+                models: [
+                  {
+                    name: "claude-sonnet-4",
+                    platform: "anthropic",
+                    pricing: {
+                      billing_mode: "token",
+                      input_price: 0.000003,
+                      output_price: 0.000015,
+                    },
+                    official_pricing: {
+                      input_price: 0.000003,
+                      output_price: 0.000015,
+                    },
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "groups.rates") {
+          return { "5": 0.5 };
+        }
+        if (cmd === "relay_groups_list") {
+          return [];
+        }
+        return null;
+      },
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    await i18n.changeLanguage("en");
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <PricesPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/¥21\.60/)).toBeInTheDocument();
+      });
+      expect(screen.getByText(/~50% of official/)).toBeInTheDocument();
+    } finally {
+      await i18n.changeLanguage("zh");
+    }
+  });
+
+  it("expands collapsed groups beyond the first two when searching", async () => {
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_account_status") {
+          return {
+            signedIn: true,
+            remembered: true,
+            twoFactorPending: false,
+            host: "sub2api.luchikey.com",
+            user: { id: 1, email: "user@example.com", username: "" },
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          return { model_plaza_enabled: true };
+        }
+        if (
+          cmd === "relay_call" &&
+          (args?.endpoint === "pricing.list" ||
+            args?.endpoint === "pricing.plaza")
+        ) {
+          return {
+            description: "",
+            usd_to_cny_rate: 7.2,
+            usd_to_cny_rate_defaulted: false,
+            currency: { wallet_currency: "USD", wallet_unit_value: 1 },
+            groups: [1, 2, 3].map((id) => ({
+              id,
+              name: `Group ${id}`,
+              description: "",
+              platform: id === 3 ? "gemini" : "anthropic",
+              subscription_type: "standard",
+              rate_multiplier: 1,
+              user_rate_multiplier: 1,
+              models: [
+                {
+                  name: id === 3 ? "gemini-2.5-pro" : `claude-model-${id}`,
+                  platform: id === 3 ? "gemini" : "anthropic",
+                  pricing: {
+                    billing_mode: "token",
+                    input_price: 0.000001,
+                    output_price: 0.000002,
+                  },
+                },
+              ],
+            })),
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "groups.rates") {
+          return {};
+        }
+        if (cmd === "relay_groups_list") {
+          return [];
+        }
+        return null;
+      },
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <PricesPage onNavigate={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Group 3")).toBeInTheDocument();
+    });
+    // 第 3 个分组默认折叠，搜模型名后自动展开并展示匹配模型
+    expect(screen.queryByText("gemini-2.5-pro")).toBeNull();
+
+    const search = screen.getByPlaceholderText(/搜索模型/);
+    fireEvent.change(search, { target: { value: "gemini-2.5-pro" } });
+
+    await waitFor(() => {
+      expect(screen.getByText("gemini-2.5-pro")).toBeInTheDocument();
+    });
   });
 });

@@ -13,6 +13,7 @@ import {
 import {
   formatModelAmount,
   formatMultiplier,
+  isValidPeakWindow,
   officialDiscountLabel,
   primaryComparisonCost,
   resolveBaseRate,
@@ -259,5 +260,75 @@ describe("modelPrice schemas and calculations", () => {
     });
     expect(takePriceViewPayload()).toBeNull();
     unsub();
+  });
+
+  it("computes official discount with CNY wallet credits and enforces 0.1 floor", () => {
+    const usdCurrency = {
+      walletCurrency: "USD",
+      walletUnitValue: 1,
+      customerCurrency: "CNY",
+      officialCurrency: "CNY",
+      officialPlatformCurrencies: {},
+      officialModelCurrencies: {},
+    };
+    expect(officialDiscountLabel(1.5, 0.000003, usdCurrency, 7.2)).toBe(5);
+
+    const cnyCurrency = { ...usdCurrency, walletCurrency: "CNY" };
+    expect(officialDiscountLabel(10.8, 0.000003, cnyCurrency, 7.2)).toBe(5);
+    expect(officialDiscountLabel(0.01, 0.000003, usdCurrency, 7.2)).toBeNull();
+  });
+
+  it("handles midnight-crossing HH:mm:ss peak windows and server timezone fallback", () => {
+    expect(isValidPeakWindow("22:00:00", "02:30:00")).toBe(true);
+    expect(isValidPeakWindow("25:00", "02:00")).toBe(false);
+
+    // UTC 17:00 = +08:00 次日 01:00，落在 22:00:00–02:30:00 跨午夜峰谷内
+    const utc17 = new Date("2026-11-26T17:00:00Z");
+    expect(
+      resolvePeakMultiplier(
+        makeGroup({
+          subscriptionType: "subscription",
+          peakRateEnabled: true,
+          peakStart: "22:00:00",
+          peakEnd: "02:30:00",
+          peakRateMultiplier: 1.5,
+        }),
+        "Asia/Shanghai",
+        "+08:00",
+        utc17,
+      ),
+    ).toEqual({ active: true, multiplier: 1.5, known: true });
+
+    expect(
+      resolveTimePricingMultiplier(
+        {
+          timezone: "",
+          weekdaysOnly: false,
+          periods: [
+            { startTime: "22:00:00", endTime: "02:00", multiplier: 0.7 },
+          ],
+        },
+        utc17,
+        "Asia/Shanghai",
+        "+08:00",
+      ),
+    ).toEqual({ active: true, multiplier: 0.7 });
+  });
+
+  it("formats negative model amounts with leading minus and compares video output per million", () => {
+    expect(formatModelAmount(-3, "USD", 7.2)).toBe("-$3.00");
+    expect(formatModelAmount(-3, "CNY", 7.2)).toBe("-¥21.60");
+
+    const videoModel = makeModel({
+      name: "video-gen",
+      pricing: {
+        ...makeModel().pricing!,
+        billingMode: "video",
+        inputPrice: null,
+        outputPrice: 0.000002,
+        perRequestPrice: null,
+      },
+    });
+    expect(primaryComparisonCost(makeGroup(), videoModel, { 1: 0.5 })).toBe(1);
   });
 });

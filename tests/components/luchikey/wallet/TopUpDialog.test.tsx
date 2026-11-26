@@ -8,8 +8,10 @@ import {
   vi,
 } from "vitest";
 import {
+  act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -19,7 +21,11 @@ import i18n from "i18next";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import { EDITION_MESSAGES } from "@/i18n/brand";
-import type { CheckoutInfo, CreatedOrder } from "@/lib/api/relayPayment";
+import type {
+  CheckoutInfo,
+  CreatedOrder,
+  PaymentOrder,
+} from "@/lib/api/relayPayment";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 const paymentApi = vi.hoisted(() => ({
@@ -64,6 +70,7 @@ vi.mock("@/components/luchikey/useOpenRelayConsole", () => ({
 vi.mock("@/lib/toast", () => ({ toast }));
 
 import { TopUpDialog } from "@/components/luchikey/wallet/payment/TopUpDialog";
+import { useOrderWatch } from "@/components/luchikey/wallet/payment/useOrderWatch";
 
 const method = (currency = "CNY") => ({
   displayName: "",
@@ -104,6 +111,7 @@ const CREATED: CreatedOrder = {
   bonusAmount: 0,
   status: "PENDING",
   paymentType: "alipay",
+  orderType: "balance",
   currency: "CNY",
   payUrl: null,
   qrCode: "https://qr.alipay.com/bax00000",
@@ -116,7 +124,10 @@ const CREATED: CreatedOrder = {
   cryptoToken: null,
 };
 
-const order = (status: string) => ({
+const order = (
+  status: string,
+  extra: Partial<PaymentOrder> = {},
+): PaymentOrder => ({
   id: 1001,
   outTradeNo: "LK20261124ABC",
   amount: 7,
@@ -133,6 +144,7 @@ const order = (status: string) => ({
   completedAt: null,
   refundAmount: null,
   providerInstanceId: null,
+  ...extra,
 });
 
 function renderDialog(
@@ -477,5 +489,101 @@ describe("TopUpDialog", () => {
     expect(
       await within(dialog).findByText("已收到，正在链上确认"),
     ).toBeInTheDocument();
+  });
+
+  it("shows payAmount and subPaidNotice on subscription PayStep orders", async () => {
+    const user = userEvent.setup();
+    const subCreated: CreatedOrder = {
+      ...CREATED,
+      amount: 98,
+      payAmount: 98,
+      feeRate: 0,
+      orderType: "subscription",
+    };
+    paymentApi.order.mockResolvedValueOnce(
+      order("PENDING", {
+        amount: 98,
+        payAmount: 98,
+        orderType: "subscription",
+      }),
+    );
+    const client = createTestQueryClient();
+    client.setQueryData(relayQueryKeys.status, {
+      signedIn: true,
+      remembered: true,
+      twoFactorPending: false,
+      host: "sub2api.luchikey.com",
+      user: { id: 1, email: "user@example.com", username: "" },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <TopUpDialog
+          open
+          resume={subCreated}
+          onOpenChange={vi.fn()}
+          onOpenOrders={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByTestId("lk-topup-dialog");
+    expect(
+      await within(dialog).findByText(/订阅购买 · ¥98\.00/),
+    ).toBeInTheDocument();
+
+    paymentApi.order.mockResolvedValue(
+      order("COMPLETED", {
+        amount: 98,
+        payAmount: 98,
+        orderType: "subscription",
+      }),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "我已付款" }));
+
+    expect(
+      await screen.findByText("订阅订单已到账，套餐额度已刷新"),
+    ).toBeInTheDocument();
+    expect(toast.success).toHaveBeenCalledWith(
+      "订阅订单已到账，套餐额度已刷新",
+    );
+  });
+
+  it("clears the verify interval in useOrderWatch after six checks", async () => {
+    const client = createTestQueryClient();
+    client.setQueryData(relayQueryKeys.status, {
+      signedIn: true,
+      remembered: true,
+      twoFactorPending: false,
+      host: "sub2api.luchikey.com",
+      user: { id: 1, email: "user@example.com", username: "" },
+    });
+    client.setQueryData(relayQueryKeys.paymentOrder(1001), order("PENDING"));
+    paymentApi.order.mockResolvedValue(order("PENDING"));
+    paymentApi.verify.mockResolvedValue(order("PENDING"));
+
+    vi.useFakeTimers();
+    try {
+      renderHook(() => useOrderWatch(1001, "LK20261124ABC", "alipay"), {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      });
+
+      for (let i = 0; i < 6; i += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15_000);
+        });
+      }
+      expect(paymentApi.verify).toHaveBeenCalledTimes(6);
+
+      for (let i = 0; i < 2; i += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15_000);
+        });
+      }
+      expect(paymentApi.verify).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

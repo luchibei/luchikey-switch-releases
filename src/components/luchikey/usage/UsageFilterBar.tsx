@@ -62,12 +62,15 @@ export function UsageFilterBar({
   const { t } = useTranslation();
   const [moreOpen, setMoreOpen] = useState(false);
   const panelId = useId();
+  const extraFilters = showBillingType
+    ? filters
+    : { ...filters, billingType: null };
   const extra = activeFilterCount({
-    ...filters,
+    ...extraFilters,
     apiKeyId: null,
     model: null,
   });
-  const anyFilter = activeFilterCount(filters) > 0;
+  const anyFilter = activeFilterCount(extraFilters) > 0;
   const set = (patch: Partial<UsageFilters>) =>
     onChange({ ...filters, ...patch });
 

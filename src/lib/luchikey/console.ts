@@ -23,11 +23,27 @@ export function relayConsoleUrl(page?: RelayConsolePage): string {
   ).toString();
 }
 
+function isSafeConsolePath(path: string): boolean {
+  if (!path.startsWith("/") || path.startsWith("//") || /[\r\n\\]/.test(path)) {
+    return false;
+  }
+  try {
+    const base = new URL(EDITION.consoleUrl);
+    return new URL(path, base).origin === base.origin;
+  } catch {
+    return false;
+  }
+}
+
 /** 在应用的控制台窗口里打开站内路径（支持带 query 参数）；打不开时退到系统浏览器。 */
 export async function openRelayConsolePath(
   path: string | undefined,
   title: string,
 ): Promise<RelayConsoleOpenResult> {
+  if (path !== undefined && !isSafeConsolePath(path)) {
+    console.error("[luchikey] Refusing unsafe console path");
+    return "failed";
+  }
   try {
     await relayConsoleApi.open(path, title);
     return "app";

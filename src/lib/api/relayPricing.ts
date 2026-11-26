@@ -66,7 +66,7 @@ const PricingDetailsSchema = z
     image_minimum_charge: optionalNum(),
     max_reasoning_effort_multiplier: optionalNum(),
     reasoning_effort_multipliers: z
-      .record(z.string(), z.number())
+      .record(z.string(), num())
       .nullish()
       .transform((v) => v ?? {}),
     intervals: list(IntervalSchema),

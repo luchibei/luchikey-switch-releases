@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -20,6 +21,8 @@ use super::RelayAccount;
 
 /// 访问令牌到期前这么久就先刷新
 const REFRESH_MARGIN: Duration = Duration::from_secs(120);
+/// `expires_in` 上限（1 年），避免网关返回极端数值时 `Instant + Duration` 在 Windows 下溢出 panic
+const MAX_TOKEN_TTL_SECS: u64 = 365 * 24 * 60 * 60;
 /// 刷新刚因为断网、超时之类失败时，排在后面等锁的请求在这段时间内直接拿同一个结果，不再
 /// 各自等一次 15 秒的超时（否则首页几个并发请求要排队等上一分钟，状态和退出也被堵在后面）。
 /// 比前端重试的间隔（约 1 秒）短，不影响重试。
@@ -83,10 +86,9 @@ impl Session {
     ) -> Self {
         Self {
             id,
-            access_expires_at: tokens
-                .expires_in
-                .filter(|secs| *secs > 0)
-                .map(|secs| now + Duration::from_secs(secs)),
+            access_expires_at: tokens.expires_in.filter(|secs| *secs > 0).and_then(|secs| {
+                now.checked_add(Duration::from_secs(secs.min(MAX_TOKEN_TTL_SECS)))
+            }),
             access_token: Some(tokens.access_token),
             refresh_token: tokens.refresh_token.filter(|t| !t.is_empty()),
             user,
@@ -104,11 +106,12 @@ impl Session {
             Duration::ZERO
         };
         match self.access_expires_at {
-            Some(expires_at) if now + margin >= expires_at => None,
+            Some(expires_at) if now.checked_add(margin).is_none_or(|t| t >= expires_at) => None,
             _ => Some(token),
         }
     }
 
+    #[cfg(test)]
     fn without_access_token(self) -> Self {
         Self {
             access_token: None,
@@ -163,10 +166,11 @@ struct SessionIndex {
 }
 
 /// 记住的登录放在哪：索引文件 + 系统凭据库里的刷新令牌。
+#[derive(Clone)]
 pub(crate) struct SessionStore {
     /// `None` = 应用数据目录下的 [`INDEX_FILE`]（每次现取，跟随数据目录设置）
     index_path: Option<PathBuf>,
-    secrets: Option<Box<dyn SecretStore>>,
+    secrets: Option<Arc<dyn SecretStore>>,
     host: String,
 }
 
@@ -178,7 +182,7 @@ impl SessionStore {
     ) -> Self {
         Self {
             index_path,
-            secrets,
+            secrets: secrets.map(Arc::from),
             host,
         }
     }
@@ -335,11 +339,34 @@ fn ends_session(error: &RelayError) -> bool {
 }
 
 impl RelayAccount {
-    pub(crate) fn ensure_loaded(&self, state: &mut SessionState) {
+    /// 将系统凭据库/索引文件读取移到阻塞线程池，仅在加载完成写入内存状态时短时持 `state` 锁。
+    /// 锁顺序严格遵循 `refresh_gate -> store_gate -> state`，杜绝阻塞 I/O 与跨 `.await` 持锁。
+    pub(crate) async fn ensure_loaded_async(&self) {
+        {
+            let state = self.state.lock().await;
+            if state.loaded {
+                return;
+            }
+        }
+        let _store_guard = self.store_gate.lock().await;
+        {
+            let state = self.state.lock().await;
+            if state.loaded {
+                return;
+            }
+        }
+        let store = self.store.clone();
+        let loaded = tokio::task::spawn_blocking(move || store.load())
+            .await
+            .unwrap_or_else(|e| {
+                log::warn!("relay account: failed to restore saved session: {e}");
+                None
+            });
+        let mut state = self.state.lock().await;
         if !state.loaded {
             state.loaded = true;
             if state.session.is_none() {
-                state.session = self.store.load();
+                state.session = loaded;
             }
         }
     }
@@ -356,17 +383,47 @@ impl RelayAccount {
 
     /// 当前账号状态（第一次调用时恢复上次记住的登录，不发网络请求）。
     pub async fn status(&self) -> AccountStatus {
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state);
+        self.ensure_loaded_async().await;
+        let state = self.state.lock().await;
         self.status_of(&state)
     }
 
-    /// 用登录或两步验证拿到的令牌建立会话，取代原来的。
-    pub(crate) fn establish(&self, state: &mut SessionState, tokens: AuthTokens) -> AccountStatus {
+    /// 用登录、两步验证或注册拿到的令牌建立会话，取代原来的（凭据存储落阻塞线程池）。
+    pub(crate) async fn establish_async(
+        &self,
+        tokens: AuthTokens,
+        expected_pending_2fa: Option<&str>,
+    ) -> Result<AccountStatus, RelayError> {
+        self.ensure_loaded_async().await;
+        let _store_guard = self.store_gate.lock().await;
+        if let Some(expected) = expected_pending_2fa {
+            let state = self.state.lock().await;
+            if state.pending_two_factor.as_deref() != Some(expected) {
+                return Err(RelayError::new(
+                    RelayErrorKind::TwoFactorExpired,
+                    "the sign-in was restarted",
+                ));
+            }
+        }
         let user = tokens.user.clone();
-        let remembered = self
-            .store
-            .remember(user.as_ref(), tokens.refresh_token.as_deref());
+        let refresh = tokens.refresh_token.clone();
+        let store = self.store.clone();
+        let user_for_store = user.clone();
+        let remembered = tokio::task::spawn_blocking(move || {
+            store.remember(user_for_store.as_ref(), refresh.as_deref())
+        })
+        .await
+        .unwrap_or(false);
+
+        let mut state = self.state.lock().await;
+        if let Some(expected) = expected_pending_2fa {
+            if state.pending_two_factor.as_deref() != Some(expected) {
+                return Err(RelayError::new(
+                    RelayErrorKind::TwoFactorExpired,
+                    "the sign-in was restarted",
+                ));
+            }
+        }
         state.loaded = true;
         state.pending_two_factor = None;
         state.pending_mcp_consents.clear();
@@ -378,16 +435,98 @@ impl RelayAccount {
             remembered,
             Instant::now(),
         ));
-        self.status_of(state)
+        Ok(self.status_of(&state))
     }
 
-    /// 清掉会话（内存和记住的）。
-    pub(crate) fn forget_session(&self, state: &mut SessionState) {
+    fn clear_session_fields(state: &mut SessionState) {
         state.session = None;
         state.pending_two_factor = None;
         state.pending_mcp_consents.clear();
         state.last_refresh_failure = None;
-        self.store.forget();
+    }
+
+    async fn forget_store_blocking(&self) {
+        let store = self.store.clone();
+        let _ = tokio::task::spawn_blocking(move || store.forget()).await;
+    }
+
+    /// 退出登录用：先取出当前的刷新令牌并清除本机内存和凭据库。
+    pub(crate) async fn take_refresh_token_and_forget_async(&self) -> Option<String> {
+        self.ensure_loaded_async().await;
+        let _store_guard = self.store_gate.lock().await;
+        let refresh_token = {
+            let mut state = self.state.lock().await;
+            let token = state
+                .session
+                .as_ref()
+                .and_then(|s| s.refresh_token().map(str::to_string));
+            Self::clear_session_fields(&mut state);
+            token
+        };
+        self.forget_store_blocking().await;
+        refresh_token
+    }
+
+    /// 仅当当前会话 id 仍等于 `expected_id` 时忘掉本机登录。
+    pub(crate) async fn forget_session_if_id(&self, expected_id: u64) -> bool {
+        let _store_guard = self.store_gate.lock().await;
+        let matched = {
+            let mut state = self.state.lock().await;
+            let same = state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.id() == expected_id);
+            if same {
+                Self::clear_session_fields(&mut state);
+            }
+            same
+        };
+        if matched {
+            self.forget_store_blocking().await;
+        }
+        matched
+    }
+
+    /// 仅当当前访问令牌仍为 `rejected` 时忘掉本机登录。
+    async fn forget_if_access_token_matches(&self, rejected: &str) {
+        let _store_guard = self.store_gate.lock().await;
+        let matched = {
+            let mut state = self.state.lock().await;
+            let still_current = state
+                .session
+                .as_ref()
+                .and_then(|s| s.access_token.as_deref())
+                == Some(rejected);
+            if still_current {
+                Self::clear_session_fields(&mut state);
+            }
+            still_current
+        };
+        if matched {
+            self.forget_store_blocking().await;
+        }
+    }
+
+    /// 重设密码后：仅当当前登录邮箱一致时清除本机会话。
+    pub(crate) async fn forget_if_email_matches(&self, email: &str) -> bool {
+        self.ensure_loaded_async().await;
+        let _store_guard = self.store_gate.lock().await;
+        let matched = {
+            let mut state = self.state.lock().await;
+            let same_account = state
+                .session
+                .as_ref()
+                .and_then(|session| session.user.as_ref())
+                .is_some_and(|user| user.email.eq_ignore_ascii_case(email));
+            if same_account {
+                Self::clear_session_fields(&mut state);
+            }
+            same_account
+        };
+        if matched {
+            self.forget_store_blocking().await;
+        }
+        matched
     }
 
     /// 带访问令牌的请求。网关回 401 时刷新一次再试一次；还是 401 就当登录已失效。
@@ -400,12 +539,42 @@ impl RelayAccount {
         Ok(value)
     }
 
+    /// 绑定指定 `expected_session_id` 的认证请求：发请求前与 401 重试前若发生切号或登出，立即拒绝。
+    pub(crate) async fn authed_for_session<T: DeserializeOwned>(
+        &self,
+        expected_session_id: u64,
+        request: ApiRequest,
+    ) -> Result<T, RelayError> {
+        let token = self
+            .access_token_for_session(Some(expected_session_id))
+            .await?
+            .0;
+        match self.client.send(&request, Some(&token)).await {
+            Err(error) if error.is_unauthorized() => {}
+            other => return other,
+        }
+        let token = self
+            .refresh_after_unauthorized(&token, expected_session_id)
+            .await?;
+        match self.client.send(&request, Some(&token)).await {
+            Err(error) if error.is_unauthorized() => {
+                log::info!("relay account: gateway keeps rejecting the session ({error})");
+                self.forget_if_access_token_matches(&token).await;
+                Err(RelayError {
+                    kind: RelayErrorKind::SessionExpired,
+                    ..error
+                })
+            }
+            other => other,
+        }
+    }
+
     /// 同 [`Self::authed`]，同时返回实际承载该请求的 `session_id`，供事后按会话精确登出。
     pub(crate) async fn authed_with_session<T: DeserializeOwned>(
         &self,
         request: ApiRequest,
     ) -> Result<(T, u64), RelayError> {
-        let (token, session_id) = self.access_token().await?;
+        let (token, session_id) = self.access_token_for_session(None).await?;
         match self.client.send(&request, Some(&token)).await {
             Err(error) if error.is_unauthorized() => {}
             other => return other.map(|value| (value, session_id)),
@@ -413,16 +582,8 @@ impl RelayAccount {
         let token = self.refresh_after_unauthorized(&token, session_id).await?;
         match self.client.send(&request, Some(&token)).await {
             Err(error) if error.is_unauthorized() => {
-                let mut state = self.state.lock().await;
-                let still_current = state
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.access_token.as_deref())
-                    == Some(token.as_str());
-                if still_current {
-                    log::info!("relay account: gateway keeps rejecting the session ({error})");
-                    self.forget_session(&mut state);
-                }
+                log::info!("relay account: gateway keeps rejecting the session ({error})");
+                self.forget_if_access_token_matches(&token).await;
                 Err(RelayError {
                     kind: RelayErrorKind::SessionExpired,
                     ..error
@@ -432,110 +593,163 @@ impl RelayAccount {
         }
     }
 
-    /// 能用的访问令牌和这次登录的编号（到期了先刷新）。
-    async fn access_token(&self) -> Result<(String, u64), RelayError> {
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state);
-        let session = state
-            .session
-            .as_ref()
-            .ok_or_else(RelayError::not_signed_in)?;
-        let session_id = session.id;
-        if let Some(token) = session.usable_access_token(Instant::now()) {
-            return Ok((token.to_string(), session_id));
+    /// 能用的访问令牌和这次登录的编号（到期了先走单飞刷新，不持 `state` 锁等网络与磁盘）。
+    async fn access_token_for_session(
+        &self,
+        expected_session_id: Option<u64>,
+    ) -> Result<(String, u64), RelayError> {
+        self.ensure_loaded_async().await;
+        {
+            let state = self.state.lock().await;
+            let session = state
+                .session
+                .as_ref()
+                .ok_or_else(RelayError::not_signed_in)?;
+            if expected_session_id.is_some_and(|eid| eid != session.id) {
+                return Err(RelayError::new(
+                    RelayErrorKind::SessionExpired,
+                    "signed in to another account meanwhile",
+                ));
+            }
+            if let Some(token) = session.usable_access_token(Instant::now()) {
+                return Ok((token.to_string(), session.id));
+            }
         }
-        let token = self.refresh_locked(&mut state).await?;
-        Ok((token, session_id))
+        self.refresh_singleflight(expected_session_id, None).await
     }
 
-    /// 网关拒了 `rejected` 这个访问令牌：别的请求已经刷新过就用新的，否则刷新。
+    /// 网关拒了 `rejected` 这个访问令牌：别的请求已经刷新过就用新的，否则单飞刷新。
     /// 期间退出又登录了（不是 `session_id` 这次登录了）就不重试：请求是替上一个账号发的。
     pub(super) async fn refresh_after_unauthorized(
         &self,
         rejected: &str,
         session_id: u64,
     ) -> Result<String, RelayError> {
-        let mut state = self.state.lock().await;
-        let session = state.session.take().ok_or_else(RelayError::not_signed_in)?;
-        if session.id != session_id {
-            state.session = Some(session);
-            return Err(RelayError::new(
-                RelayErrorKind::SessionExpired,
-                "signed in to another account meanwhile",
-            ));
-        }
-        if session.access_token.as_deref() != Some(rejected) {
-            if let Some(token) = session.usable_access_token(Instant::now()) {
-                let token = token.to_string();
-                state.session = Some(session);
-                return Ok(token);
-            }
-        }
-        state.session = Some(session.without_access_token());
-        self.refresh_locked(&mut state).await
+        let (token, _) = self
+            .refresh_singleflight(Some(session_id), Some(rejected))
+            .await?;
+        Ok(token)
     }
 
-    /// 拿刷新令牌换新令牌。调用方持有状态锁。
-    async fn refresh_locked(&self, state: &mut SessionState) -> Result<String, RelayError> {
-        let Some(session) = state.session.clone() else {
-            return Err(RelayError::not_signed_in());
-        };
-        let Some(refresh_token) = session.refresh_token.clone() else {
-            // 不能续期的会话：访问令牌真正过期就结束
-            if let Some(token) = session.usable_access_token(Instant::now()) {
-                return Ok(token.to_string());
+    /// 通过独立 `refresh_gate` 保证单飞刷新，仅在读出上下文或回写结果时短时持 `state` 锁。
+    async fn refresh_singleflight(
+        &self,
+        expected_session_id: Option<u64>,
+        rejected: Option<&str>,
+    ) -> Result<(String, u64), RelayError> {
+        let _refresh_guard = self.refresh_gate.lock().await;
+        let (session_id, refresh_token, user, remembered) = {
+            let mut state = self.state.lock().await;
+            let Some(session) = state.session.as_mut() else {
+                return Err(RelayError::not_signed_in());
+            };
+            if expected_session_id.is_some_and(|eid| eid != session.id) {
+                return Err(RelayError::new(
+                    RelayErrorKind::SessionExpired,
+                    "signed in to another account meanwhile",
+                ));
             }
-            self.forget_session(state);
-            return Err(RelayError::session_expired());
-        };
+            let session_id = session.id;
+            if let Some(rejected_tok) = rejected {
+                if session.access_token.as_deref() != Some(rejected_tok) {
+                    if let Some(fresh) = session.usable_access_token(Instant::now()) {
+                        return Ok((fresh.to_string(), session_id));
+                    }
+                } else {
+                    session.access_token = None;
+                    session.access_expires_at = None;
+                }
+            } else if let Some(fresh) = session.usable_access_token(Instant::now()) {
+                return Ok((fresh.to_string(), session_id));
+            }
 
-        if let Some((failed_at, error)) = &state.last_refresh_failure {
-            if failed_at.elapsed() < REFRESH_FAILURE_REUSE {
-                return Err(error.clone());
+            let Some(refresh_token) = session.refresh_token.clone() else {
+                drop(state);
+                self.forget_session_if_id(session_id).await;
+                return Err(RelayError::session_expired());
+            };
+            let user = session.user.clone();
+            let remembered = session.remembered;
+            if let Some((failed_at, error)) = &state.last_refresh_failure {
+                if failed_at.elapsed() < REFRESH_FAILURE_REUSE {
+                    return Err(error.clone());
+                }
             }
-        }
+            (session_id, refresh_token, user, remembered)
+        };
 
         let request = ApiRequest::post("/auth/refresh", json!({ "refresh_token": refresh_token }));
         let tokens = match self.client.send::<AuthTokens>(&request, None).await {
             Ok(tokens) => tokens,
             Err(error) if ends_session(&error) => {
                 log::info!("relay account: refresh rejected ({error}); signing out");
-                self.forget_session(state);
+                self.forget_session_if_id(session_id).await;
                 return Err(RelayError {
                     kind: RelayErrorKind::SessionExpired,
                     ..error
                 });
             }
             Err(error) => {
-                state.last_refresh_failure = Some((Instant::now(), error.clone()));
+                let mut state = self.state.lock().await;
+                if state.session.as_ref().is_some_and(|s| s.id == session_id) {
+                    state.last_refresh_failure = Some((Instant::now(), error.clone()));
+                }
                 return Err(error);
             }
         };
-        state.last_refresh_failure = None;
+
         if let Err(error) = check_tokens(&tokens) {
-            self.forget_session(state);
+            self.forget_session_if_id(session_id).await;
             return Err(error);
         }
 
-        let remembered = match tokens.refresh_token.as_deref().filter(|t| !t.is_empty()) {
-            Some(rotated) if session.remembered => self.store.replace_refresh_token(rotated),
+        let _store_guard = self.store_gate.lock().await;
+        {
+            let state = self.state.lock().await;
+            if state.session.as_ref().is_none_or(|s| s.id != session_id) {
+                return Err(RelayError::new(
+                    RelayErrorKind::SessionExpired,
+                    "signed in to another account meanwhile",
+                ));
+            }
+        }
+
+        let rotated = tokens
+            .refresh_token
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .map(str::to_string);
+        let store = self.store.clone();
+        let next_remembered = tokio::task::spawn_blocking(move || match rotated {
+            Some(ref r) if remembered => store.replace_refresh_token(r),
             Some(_) => false,
             None => {
-                if session.remembered {
-                    self.store.forget();
+                if remembered {
+                    store.forget();
                 }
                 false
             }
-        };
+        })
+        .await
+        .unwrap_or(false);
+
+        let mut state = self.state.lock().await;
+        if state.session.as_ref().is_none_or(|s| s.id != session_id) {
+            return Err(RelayError::new(
+                RelayErrorKind::SessionExpired,
+                "signed in to another account meanwhile",
+            ));
+        }
+        state.last_refresh_failure = None;
         let access_token = tokens.access_token.clone();
         state.session = Some(Session::from_tokens(
-            session.id,
+            session_id,
             tokens,
-            session.user,
-            remembered,
+            user,
+            next_remembered,
             Instant::now(),
         ));
-        Ok(access_token)
+        Ok((access_token, session_id))
     }
 }
 
@@ -650,6 +864,18 @@ mod tests {
         };
         let printed = format!("{state:?}");
         assert!(!printed.contains("secret"), "{printed}");
+    }
+
+    #[test]
+    fn expires_in_is_capped_and_never_panics_on_huge_values() {
+        let now = Instant::now();
+        let session =
+            Session::from_tokens(1, tokens(Some("rt_1"), Some(u64::MAX)), None, false, now);
+        assert_eq!(session.usable_access_token(now), Some("at"));
+        assert_eq!(
+            session.usable_access_token(now + Duration::from_secs(MAX_TOKEN_TTL_SECS)),
+            None
+        );
     }
 
     #[test]

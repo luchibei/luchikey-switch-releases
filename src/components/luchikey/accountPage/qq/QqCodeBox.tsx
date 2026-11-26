@@ -1,9 +1,7 @@
 import { useId, type Ref } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy } from "lucide-react";
-import { PillButton } from "@/components/luchikey/kit";
-import { copyText } from "@/lib/clipboard";
-import { toast } from "@/lib/toast";
+import { Check, Copy } from "lucide-react";
+import { PillButton, useCopyFeedback } from "@/components/luchikey/kit";
 import { RowNote } from "../parts";
 import { formatCountdown, formatDeadline } from "./qqCode";
 
@@ -26,15 +24,14 @@ export function QqCodeBox({
 }) {
   const { t, i18n } = useTranslation();
   const labelId = useId();
+  const { copied, copy: copyValue } = useCopyFeedback();
 
-  const copy = async () => {
-    try {
-      await copyText(command);
-      toast.success(t("luchikey.qqBot.commandCopied"));
-    } catch {
+  const copy = () => {
+    void copyValue(command, {
+      successMessage: t("luchikey.qqBot.commandCopied"),
       // 系统剪贴板的报错不往界面上放：用户可以手动选中那句话复制
-      toast.error(t("luchikey.qqBot.copyFailed"));
-    }
+      errorMessage: t("luchikey.qqBot.copyFailed"),
+    });
   };
 
   return (
@@ -52,7 +49,7 @@ export function QqCodeBox({
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <code
           data-testid="lk-qq-command"
-          className="min-w-0 flex-1 basis-[220px] select-all break-all font-mono text-[14px] font-bold leading-5 text-[var(--lk-ink-1)]"
+          className="min-w-0 flex-1 basis-[220px] select-all break-all font-mono text-[14px] font-semibold leading-5 text-[var(--lk-ink-1)]"
         >
           {command}
         </code>
@@ -60,9 +57,9 @@ export function QqCodeBox({
           ref={copyRef}
           size="sm"
           variant="outline"
-          icon={Copy}
+          icon={copied ? Check : Copy}
           aria-label={t("luchikey.qqBot.copyCommand")}
-          onClick={() => void copy()}
+          onClick={copy}
         >
           {t("luchikey.qqBot.copy")}
         </PillButton>

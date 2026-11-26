@@ -16,7 +16,7 @@ import {
 import { HoverTip } from "@/components/ui/hover-tip";
 import type { GlobalPage } from "@/lib/navigation";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { useCheckinStatus } from "../account/queries";
+import { useCheckinStatus, usePublicSettings } from "../account/queries";
 import { CheckinDialog } from "../checkin/CheckinDialog";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { requestCreateKey } from "../keys/createKeyIntent";
@@ -44,19 +44,25 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
   const { t } = useTranslation();
   const { signedIn, openLogin } = useRelayAccount();
   const { openTopUp } = usePaymentCenter();
+  const settings = usePublicSettings();
+  const balanceDisabled = Boolean(settings.data?.paymentBalanceDisabled);
   const rail = useShellRail();
   const [checkinOpen, setCheckinOpen] = useState(false);
   const checkedInToday = Boolean(useCheckinStatus().data?.today);
 
   const actions: QuickAction[] = [
-    {
-      id: "recharge",
-      label: t("luchikey.home.recharge"),
-      icon: CircleDollarSign,
-      tone: "green",
-      // 应用里直接付（二维码就在对话框里），到账了提示
-      run: openTopUp,
-    },
+    ...(balanceDisabled
+      ? []
+      : [
+          {
+            id: "recharge" as const,
+            label: t("luchikey.home.recharge"),
+            icon: CircleDollarSign,
+            tone: "green" as const,
+            // 应用里直接付（二维码就在对话框里），到账了提示
+            run: openTopUp,
+          },
+        ]),
     {
       id: "redeem",
       label: t("luchikey.home.redeem"),
@@ -135,6 +141,7 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
         {actions.map((action) => (
           <PillButton
             key={action.id}
+            data-lk-pane-action=""
             variant="white"
             size="lg"
             fullWidth

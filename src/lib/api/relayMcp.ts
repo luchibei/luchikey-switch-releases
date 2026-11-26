@@ -44,6 +44,18 @@ const McpConfigSchema = z
   .object({
     resource: str(),
   })
+  .superRefine((d, ctx) => {
+    try {
+      validateMcpResourceUrl(d.resource);
+    } catch (error) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["resource"],
+        message:
+          error instanceof Error ? error.message : "INVALID_MCP_RESOURCE_URL",
+      });
+    }
+  })
   .transform((d) => ({
     resource: validateMcpResourceUrl(d.resource),
   }));
@@ -123,4 +135,7 @@ export const mcpGatewayApi = {
     readOnly: boolean;
   }): Promise<McpConsentDecisionResult> =>
     invoke("relay_mcp_consent_decide", { input }),
+
+  takePendingAuthLink: (): Promise<string | null> =>
+    invoke("relay_take_pending_mcp_authorize_link"),
 };

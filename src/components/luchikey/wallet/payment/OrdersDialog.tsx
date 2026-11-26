@@ -331,6 +331,14 @@ function OrderRow({
         void queryClient.invalidateQueries({
           queryKey: relayQueryKeys.redeemHistory,
         });
+        if (order.orderType === "subscription") {
+          void queryClient.invalidateQueries({
+            queryKey: relayQueryKeys.subscriptions,
+          });
+          void queryClient.invalidateQueries({
+            queryKey: relayQueryKeys.platformQuotas,
+          });
+        }
       }
     } catch (error) {
       toast.error(
@@ -443,7 +451,7 @@ function RefundDialog({
   };
 
   const submit = async () => {
-    if (!order) return;
+    if (!order || sending) return;
     const text = reason.trim();
     if (!text) {
       setError(t("luchikey.orders.needReason"));

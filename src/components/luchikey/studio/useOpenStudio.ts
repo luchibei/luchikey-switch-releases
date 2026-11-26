@@ -18,7 +18,7 @@ export function studioTargetUrl(target: StudioTarget): string {
 /** 工作台一键跳转：登录时走 Rust 换票码 + 2 秒防重击，未登录提示后支持裸开浏览器。 */
 export function useOpenStudio() {
   const { t } = useTranslation();
-  const { signedIn, status, openLogin } = useRelayAccount();
+  const { signedIn, status, openLogin, reportError } = useRelayAccount();
   const [openingTarget, setOpeningTarget] = useState<StudioTarget | null>(null);
   const lastOpenedAt = useRef<Record<StudioTarget, number>>({
     image: 0,
@@ -77,6 +77,7 @@ export function useOpenStudio() {
         isRelayError(error) &&
         (error.kind === "notSignedIn" || error.kind === "sessionExpired")
       ) {
+        reportError(error);
         openLogin();
       } else {
         toast.error(

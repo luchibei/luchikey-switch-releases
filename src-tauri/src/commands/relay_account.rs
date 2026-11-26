@@ -19,14 +19,20 @@ use crate::relay_account::{
     StudioTarget,
 };
 
-pub struct RelayAccountState(pub Arc<RelayAccount>);
+pub struct RelayAccountState(pub Result<Arc<RelayAccount>, RelayError>);
+
+impl RelayAccountState {
+    fn account(&self) -> Result<&Arc<RelayAccount>, RelayError> {
+        self.0.as_ref().map_err(Clone::clone)
+    }
+}
 
 /// 当前账号状态（第一次调用时恢复上次记住的登录，不联网）
 #[tauri::command]
 pub async fn relay_account_status(
     state: State<'_, RelayAccountState>,
 ) -> Result<AccountStatus, RelayError> {
-    Ok(state.0.status().await)
+    Ok(state.account()?.status().await)
 }
 
 /// 登录前要勾选同意的协议（和网页版登录页同一份）
@@ -34,7 +40,7 @@ pub async fn relay_account_status(
 pub async fn relay_login_agreement(
     state: State<'_, RelayAccountState>,
 ) -> Result<LoginAgreement, RelayError> {
-    state.0.login_agreement().await
+    state.account()?.login_agreement().await
 }
 
 /// 换一张登录用的图形验证码
@@ -42,7 +48,7 @@ pub async fn relay_login_agreement(
 pub async fn relay_auth_captcha(
     state: State<'_, RelayAccountState>,
 ) -> Result<CaptchaChallenge, RelayError> {
-    state.0.captcha().await
+    state.account()?.captcha().await
 }
 
 #[tauri::command]
@@ -50,7 +56,7 @@ pub async fn relay_auth_login(
     state: State<'_, RelayAccountState>,
     input: LoginInput,
 ) -> Result<LoginOutcome, RelayError> {
-    state.0.login(input).await
+    state.account()?.login(input).await
 }
 
 #[tauri::command]
@@ -58,7 +64,7 @@ pub async fn relay_auth_login_2fa(
     state: State<'_, RelayAccountState>,
     code: String,
 ) -> Result<LoginOutcome, RelayError> {
-    state.0.login_two_factor(&code).await
+    state.account()?.login_two_factor(&code).await
 }
 
 /// 退出登录；已配置给工具的 Key 不受影响
@@ -66,14 +72,14 @@ pub async fn relay_auth_login_2fa(
 pub async fn relay_auth_logout(
     state: State<'_, RelayAccountState>,
 ) -> Result<LogoutOutcome, RelayError> {
-    Ok(state.0.logout().await)
+    Ok(state.account()?.logout().await)
 }
 
 #[tauri::command]
 pub async fn relay_dashboard(
     state: State<'_, RelayAccountState>,
 ) -> Result<DashboardStats, RelayError> {
-    state.0.dashboard().await
+    state.account()?.dashboard().await
 }
 
 /// 网页控制台里的其他用户操作（签到、充值、订单、改 Key……）：按名字调用白名单里的接口，
@@ -84,7 +90,10 @@ pub async fn relay_call(
     endpoint: String,
     args: Option<CallArgs>,
 ) -> Result<serde_json::Value, RelayError> {
-    state.0.call(&endpoint, args.unwrap_or_default()).await
+    state
+        .account()?
+        .call(&endpoint, args.unwrap_or_default())
+        .await
 }
 
 /// 付款二维码、两步验证密钥的二维码（本机生成，不联网）
@@ -98,14 +107,14 @@ pub fn relay_qr(text: String) -> Result<QrMatrix, RelayError> {
 pub async fn relay_usage_trend(
     state: State<'_, RelayAccountState>,
 ) -> Result<UsageTrend, RelayError> {
-    state.0.usage_trend().await
+    state.account()?.usage_trend().await
 }
 
 #[tauri::command]
 pub async fn relay_keys_list(
     state: State<'_, RelayAccountState>,
 ) -> Result<Vec<RelayApiKey>, RelayError> {
-    state.0.keys().await
+    state.account()?.keys().await
 }
 
 #[tauri::command]
@@ -113,14 +122,14 @@ pub async fn relay_keys_usage(
     state: State<'_, RelayAccountState>,
     ids: Vec<i64>,
 ) -> Result<Vec<KeyUsage>, RelayError> {
-    state.0.keys_usage(&ids).await
+    state.account()?.keys_usage(&ids).await
 }
 
 #[tauri::command]
 pub async fn relay_groups_list(
     state: State<'_, RelayAccountState>,
 ) -> Result<Vec<RelayGroup>, RelayError> {
-    state.0.groups().await
+    state.account()?.groups().await
 }
 
 #[tauri::command]
@@ -128,7 +137,7 @@ pub async fn relay_key_create(
     state: State<'_, RelayAccountState>,
     input: CreateKeyInput,
 ) -> Result<RelayApiKey, RelayError> {
-    state.0.create_key(&input).await
+    state.account()?.create_key(&input).await
 }
 
 #[tauri::command]
@@ -136,7 +145,7 @@ pub async fn relay_key_delete(
     state: State<'_, RelayAccountState>,
     id: i64,
 ) -> Result<(), RelayError> {
-    state.0.delete_key(id).await
+    state.account()?.delete_key(id).await
 }
 
 // 账号与安全（第 4 批）：带密码、重设令牌，或者会让网关作废这个应用登录的几件事。
@@ -147,14 +156,14 @@ pub async fn relay_change_password(
     state: State<'_, RelayAccountState>,
     input: ChangePasswordInput,
 ) -> Result<SignedOutOutcome, RelayError> {
-    state.0.change_password(input).await
+    state.account()?.change_password(input).await
 }
 
 #[tauri::command]
 pub async fn relay_revoke_all_sessions(
     state: State<'_, RelayAccountState>,
 ) -> Result<SignedOutOutcome, RelayError> {
-    state.0.revoke_all_sessions().await
+    state.account()?.revoke_all_sessions().await
 }
 
 #[tauri::command]
@@ -162,7 +171,7 @@ pub async fn relay_bind_email(
     state: State<'_, RelayAccountState>,
     input: BindEmailInput,
 ) -> Result<SignedOutOutcome, RelayError> {
-    state.0.bind_email(input).await
+    state.account()?.bind_email(input).await
 }
 
 #[tauri::command]
@@ -171,7 +180,7 @@ pub async fn relay_delete_passkey(
     id: i64,
     password: String,
 ) -> Result<(), RelayError> {
-    state.0.delete_passkey(id, password).await
+    state.account()?.delete_passkey(id, password).await
 }
 
 /// 注册：成功后直接登录（和登录一样记住刷新令牌）
@@ -180,7 +189,7 @@ pub async fn relay_register(
     state: State<'_, RelayAccountState>,
     input: RegisterInput,
 ) -> Result<LoginOutcome, RelayError> {
-    state.0.register(input).await
+    state.account()?.register(input).await
 }
 
 /// 用邮件里的链接重设密码
@@ -189,7 +198,7 @@ pub async fn relay_reset_password(
     state: State<'_, RelayAccountState>,
     input: ResetPasswordInput,
 ) -> Result<SignedOutOutcome, RelayError> {
-    state.0.reset_password(input).await
+    state.account()?.reset_password(input).await
 }
 
 #[tauri::command]
@@ -197,7 +206,7 @@ pub async fn relay_redeem(
     state: State<'_, RelayAccountState>,
     code: String,
 ) -> Result<RedeemResult, RelayError> {
-    state.0.redeem(&code).await
+    state.account()?.redeem(&code).await
 }
 
 #[tauri::command]
@@ -206,7 +215,7 @@ pub async fn relay_open_studio(
     state: State<'_, RelayAccountState>,
     target: StudioTarget,
 ) -> Result<StudioOpenOutcome, RelayError> {
-    state.0.open_studio(&app, target).await
+    state.account()?.open_studio(&app, target).await
 }
 
 #[tauri::command]
@@ -214,7 +223,7 @@ pub async fn relay_mcp_consent_open(
     state: State<'_, RelayAccountState>,
     link: String,
 ) -> Result<McpConsentPreview, RelayError> {
-    state.0.mcp_consent_open(&link).await
+    state.account()?.mcp_consent_open(&link).await
 }
 
 #[tauri::command]
@@ -222,7 +231,12 @@ pub async fn relay_mcp_consent_decide(
     state: State<'_, RelayAccountState>,
     input: McpConsentDecideInput,
 ) -> Result<McpConsentOutcome, RelayError> {
-    state.0.mcp_consent_decide(input).await
+    state.account()?.mcp_consent_decide(input).await
+}
+
+#[tauri::command]
+pub fn relay_take_pending_mcp_authorize_link() -> Option<String> {
+    crate::relay_account::take_pending_mcp_authorize_link()
 }
 
 /// 导出的 CSV 最多多少字节（约 30 万行用量明细）

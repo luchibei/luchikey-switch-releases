@@ -289,11 +289,55 @@ fn record_instead_of_opening(log_file: &Path, url: &str) {
     }
 }
 
+const CLEAR_RETRY_DELAYS_MS: &[u64] = &[50, 150, 300];
+
+fn pending_clear_marker(data_dir: &Path) -> PathBuf {
+    data_dir.with_file_name("relay-console.pending-clear")
+}
+
+fn consume_pending_clear(data_dir: &Path) {
+    let marker = pending_clear_marker(data_dir);
+    if !marker.exists() {
+        return;
+    }
+    match std::fs::remove_dir_all(data_dir) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&marker);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let _ = std::fs::remove_file(&marker);
+        }
+        Err(e) => {
+            log::warn!("relay console: failed to execute deferred data dir removal: {e}");
+        }
+    }
+}
+
+fn remove_dir_all_with_retry(data_dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(data_dir) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {}
+    }
+    for delay_ms in CLEAR_RETRY_DELAYS_MS {
+        std::thread::sleep(Duration::from_millis(*delay_ms));
+        match std::fs::remove_dir_all(data_dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => {}
+        }
+    }
+    std::fs::remove_dir_all(data_dir)
+}
+
 /// 打开控制台窗口；已经开着就切过去。`path` 是站内路径（如 `/keys`），给了就跳到那一页。
 pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<(), String> {
     let target = policy::console_url(path)?;
     let _one_at_a_time = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(window) = app.get_webview_window(CONSOLE_LABEL) {
+        if let Some(next_title) = title.map(str::trim).filter(|value| !value.is_empty()) {
+            let _ = window.set_title(next_title);
+        }
         if path.is_some_and(|value| !value.trim().is_empty()) {
             window
                 .navigate(target)
@@ -307,6 +351,8 @@ pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<
         reveal(&window);
         return Ok(());
     }
+    let data_dir = data_dir(app)?;
+    consume_pending_clear(&data_dir);
     let window = build(app, target, title)?;
     reveal(&window);
     Ok(())
@@ -316,8 +362,8 @@ pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<
 /// 目录，主界面不受影响。不把窗口弹出来：
 ///
 /// - 窗口开着：清掉数据，页面回到登录页（用户正看着的话会看到它退出了）；
-/// - 窗口没开：直接删数据目录。WebView2 进程还没退干净、文件删不掉时，建一个不显示的窗口
-///   来清（下次打开控制台用的就是它）。
+/// - 窗口没开：带短暂退避重试直接删数据目录；若文件仍被占用则写入待清理标记，
+///   必要时借临时隐藏窗口清 browsing data 后立即销毁（不留永久常驻的隐藏 WebView2）。
 pub fn clear_data(app: &AppHandle, title: Option<&str>) -> Result<(), String> {
     let login = policy::console_url(Some("/login"))?;
     let _one_at_a_time = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -325,15 +371,25 @@ pub fn clear_data(app: &AppHandle, title: Option<&str>) -> Result<(), String> {
         return clear_window(&window, login);
     }
     let data_dir = data_dir(app)?;
-    match std::fs::remove_dir_all(&data_dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    match remove_dir_all_with_retry(&data_dir) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(pending_clear_marker(&data_dir));
+            Ok(())
+        }
         Err(e) => {
             log::warn!(
-                "relay console: data directory is busy ({e}); clearing through a hidden window"
+                "relay console: data directory is busy after retries ({e}); marking pending clear and running transient clear"
             );
+            let marker = pending_clear_marker(&data_dir);
+            if let Some(parent) = marker.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&marker, b"1");
             let window = build(app, login.clone(), title)?;
-            clear_window(&window, login)
+            let res = clear_window(&window, login);
+            std::thread::sleep(Duration::from_millis(150));
+            let _ = window.destroy();
+            res
         }
     }
 }
@@ -740,5 +796,20 @@ mod tests {
         assert!(PAGE_FIXES_SCRIPT.contains("window.alert = "));
         assert!(!PAGE_FIXES_SCRIPT.contains("__TAURI"));
         assert!(!PAGE_FIXES_SCRIPT.contains("invoke("));
+    }
+
+    #[test]
+    fn pending_clear_marker_removes_leftover_data_dir_before_next_open() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join(DATA_DIR_NAME);
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join("cookies.sqlite"), b"leftover").unwrap();
+        let marker = pending_clear_marker(&data_dir);
+        std::fs::write(&marker, b"1").unwrap();
+
+        consume_pending_clear(&data_dir);
+
+        assert!(!data_dir.exists());
+        assert!(!marker.exists());
     }
 }

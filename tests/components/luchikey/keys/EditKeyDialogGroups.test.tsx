@@ -157,7 +157,7 @@ describe("EditKeyDialog other groups", () => {
     const user = userEvent.setup();
     renderDialog();
     const dialog = await screen.findByTestId("lk-edit-key-dialog");
-    const name = await within(dialog).findByLabelText("名字");
+    const name = await within(dialog).findByLabelText("名称");
     await user.clear(name);
     await user.type(name, "办公室");
     await user.click(within(dialog).getByRole("button", { name: "保存" }));

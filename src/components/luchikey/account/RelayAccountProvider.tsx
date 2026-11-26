@@ -19,6 +19,7 @@ import {
 import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
 import { formatUsd } from "@/lib/luchikey/format";
+import { clearStoredPayments } from "@/lib/luchikey/paymentStore";
 import { isSignedOutError } from "@/lib/luchikey/relayErrors";
 import { relayQueryKeys, useRelayStatus } from "./queries";
 import { clearPendingProfileWrites } from "./accountQueries";
@@ -126,10 +127,16 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   /** 丢掉缓存里的账号数据（余额、Key……），免得换了账号还显示上一个的 */
   const dropAccountData = useCallback(() => {
     clearPendingProfileWrites(queryClient);
+    clearStoredPayments();
+    const predicate = (query: { queryKey: readonly unknown[] }) =>
+      !KEPT_ACROSS_ACCOUNTS.has(String(query.queryKey[1]));
+    void queryClient.cancelQueries({
+      queryKey: relayQueryKeys.all,
+      predicate,
+    });
     queryClient.removeQueries({
       queryKey: relayQueryKeys.all,
-      predicate: (query) =>
-        !KEPT_ACROSS_ACCOUNTS.has(String(query.queryKey[1])),
+      predicate,
     });
     baseline.current = null;
     setWatchUntil(0);
@@ -196,8 +203,9 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     await relayAccountApi.logout();
     await clearConsoleLogin();
-    dropAccountData();
+    // 先让状态失效通知界面切为未登录，再清空账号缓存，避免活跃查询趁间隙重取报失效
     await queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
+    dropAccountData();
     setSessionError(null);
     setLoginNotice(null);
     setLoginRequested(false);
@@ -237,6 +245,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
         setWatchUntil(0);
         return;
       }
+      if (typeof document !== "undefined" && document.hidden) return;
       void queryClient
         .fetchQuery({
           queryKey: relayQueryKeys.dashboard,

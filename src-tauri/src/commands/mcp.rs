@@ -56,17 +56,33 @@ pub async fn get_unreadable_mcp_servers(
     McpService::list_unreadable(&state)
 }
 
+async fn lock_all_mcp_apps(state: &AppState) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    let mut guards = Vec::new();
+    for app in McpService::live_sync_apps() {
+        guards.push(state.proxy_service.lock_switch_for_app(app.as_str()).await);
+    }
+    guards
+}
+
 #[tauri::command]
 pub async fn upsert_mcp_server(
     state: State<'_, AppState>,
     server: McpServer,
 ) -> Result<(), AppError> {
-    McpService::upsert_server(&state, server)
+    let _guards = lock_all_mcp_apps(&state).await;
+    let state_cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || McpService::upsert_server(&state_cloned, server))
+        .await
+        .map_err(|e| AppError::Message(format!("同步 MCP 服务器失败: {e}")))?
 }
 
 #[tauri::command]
 pub async fn delete_mcp_server(state: State<'_, AppState>, id: String) -> Result<bool, AppError> {
-    McpService::delete_server(&state, &id)
+    let _guards = lock_all_mcp_apps(&state).await;
+    let state_cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || McpService::delete_server(&state_cloned, &id))
+        .await
+        .map_err(|e| AppError::Message(format!("删除 MCP 服务器失败: {e}")))?
 }
 
 /// 切换 MCP 服务器在指定应用的启用状态

@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import {
   ChartColumn,
+  Check,
   ChevronDown,
   Copy,
   Ellipsis,
@@ -14,6 +15,7 @@ import {
   IconCircleButton,
   PillButton,
   ToolMark,
+  useCopyFeedback,
 } from "@/components/luchikey/kit";
 import {
   DropdownMenu,
@@ -22,8 +24,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { RelayAppId } from "@/config/edition";
-import { copyText } from "@/lib/clipboard";
-import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
@@ -163,23 +163,21 @@ function UseForMenu({
 
 function CopyKeyButton({ value }: { value: string }) {
   const { t } = useTranslation();
-  const copy = async () => {
-    try {
-      await copyText(value);
-      toast.success(t("luchikey.keys.copied"));
-    } catch (error) {
-      toast.error(
+  const { copied, copy: copyValue } = useCopyFeedback();
+  const copy = () => {
+    void copyValue(value, {
+      successMessage: t("luchikey.keys.copied"),
+      errorMessage: (error) =>
         t("luchikey.keys.copyFailed", {
           error: extractErrorMessage(error) || String(error),
         }),
-      );
-    }
+    });
   };
   return (
     <IconCircleButton
       aria-label={t("luchikey.keys.copy")}
-      icon={Copy}
-      onClick={() => void copy()}
+      icon={copied ? Check : Copy}
+      onClick={copy}
     />
   );
 }

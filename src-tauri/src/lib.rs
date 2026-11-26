@@ -342,6 +342,27 @@ fn handle_deeplink_url(
         url_for_log(url_str)
     );
 
+    // LuchiKey MCP OAuth 授权确认深链接：不进通用 /import 解析，转交专用内存队列与弹窗
+    if let Ok(parsed) = url::Url::parse(url_str) {
+        if parsed.scheme() == crate::edition::DEEPLINK_SCHEME
+            && parsed.host_str() == Some("v1")
+            && parsed.path() == "/mcp-authorize"
+        {
+            if let Err(e) = crate::relay_account::set_pending_mcp_authorize_link(url_str) {
+                log::warn!("✗ Ignored invalid MCP authorize deep link: {e}");
+            } else if let Err(e) = app.emit("luchikey-mcp-authorize-link", ()) {
+                log::error!("✗ Failed to emit luchikey-mcp-authorize-link event: {e}");
+            }
+            if focus_main_window {
+                if let Some(window) = app.get_webview_window("main") {
+                    tray::reveal_main_window(&window, "deeplink");
+                    log::info!("✓ Window shown and focused");
+                }
+            }
+            return true;
+        }
+    }
+
     let pending = match crate::deeplink::parse_deeplink_url(url_str) {
         Ok(request) => {
             log::info!(
@@ -357,7 +378,7 @@ fn handle_deeplink_url(
         Err(e) => {
             log::error!("✗ Failed to parse deep link URL: {e}");
             crate::deeplink::PendingDeepLink::Error {
-                url: url_str.to_string(),
+                url: redact_url_for_log(url_str),
                 error: e.to_string(),
             }
         }
@@ -670,6 +691,16 @@ pub fn run() {
             // 也能向前端推送 `usage-log-recorded`。
             // 放在日志系统初始化之后，确保 init 的日志能正常输出。
             usage_events::init(app.handle().clone());
+
+            // 尽早托管 LuchiKey 账号状态（先于数据库版本过新早退分支），避免前端调用 relay_* 时报裸 "state not managed"
+            let relay_state = match crate::relay_account::RelayAccount::for_app() {
+                Ok(account) => Ok(Arc::new(account)),
+                Err(e) => {
+                    log::error!("relay account unavailable: {e}");
+                    Err(e)
+                }
+            };
+            app.manage(commands::RelayAccountState(relay_state));
 
             // 初始化数据库
             let app_config_dir = crate::config::get_app_config_dir();
@@ -1349,14 +1380,6 @@ pub fn run() {
                 log::info!("✓ XaiOAuthManager initialized");
             }
 
-            // LuchiKey 版：中转站账号（会话在第一次用到时才从凭据库恢复）
-            match crate::relay_account::RelayAccount::for_app() {
-                Ok(account) => {
-                    app.manage(commands::RelayAccountState(Arc::new(account)));
-                }
-                Err(e) => log::error!("relay account unavailable: {e}"),
-            }
-
             // Antigravity 官方账号（授权中心加号、切 agy 的全局登录）
             {
                 use crate::services::agy_account::AgyAccountManager;
@@ -1782,6 +1805,7 @@ pub fn run() {
             commands::relay_open_studio,
             commands::relay_mcp_consent_open,
             commands::relay_mcp_consent_decide,
+            commands::relay_take_pending_mcp_authorize_link,
             commands::relay_save_text,
             commands::copy_secret_to_clipboard,
             update_tray_menu,

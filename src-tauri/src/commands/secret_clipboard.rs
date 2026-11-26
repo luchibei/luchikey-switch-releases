@@ -30,6 +30,7 @@ struct PendingSecret {
 }
 
 static PENDING_SECRET: Mutex<Option<PendingSecret>> = Mutex::new(None);
+static CLIPBOARD_OP_LOCK: Mutex<()> = Mutex::new(());
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(target_os = "linux")]
@@ -162,13 +163,16 @@ pub fn clear_pending_secret() {
         return;
     };
     let (tx, rx) = std::sync::mpsc::channel();
-    let _ = std::thread::Builder::new()
+    if std::thread::Builder::new()
         .name("clear-pending-secret".to_string())
         .spawn(move || {
             clear_if_digest_matches(digest);
             let _ = tx.send(());
-        });
-    let _ = rx.recv_timeout(EXIT_CLEAR_TIMEOUT);
+        })
+        .is_ok()
+    {
+        let _ = rx.recv_timeout(EXIT_CLEAR_TIMEOUT);
+    }
 }
 
 /// 复制一段秘密；`clear_after_secs` 秒后（默认 60，最多 600）剪贴板里还是它就清掉。
@@ -183,10 +187,15 @@ pub async fn copy_secret_to_clipboard(
     let delay = clear_delay(clear_after_secs);
     let digest = secret_digest(&text);
     let secret = text;
-    tokio::task::spawn_blocking(move || write_secret(&secret))
-        .await
-        .map_err(|e| format!("剪贴板任务执行失败: {e}"))??;
-    let generation = set_pending_secret(digest);
+    let generation = tokio::task::spawn_blocking(move || {
+        let _op_guard = CLIPBOARD_OP_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        write_secret(&secret)?;
+        Ok::<u64, String>(set_pending_secret(digest))
+    })
+    .await
+    .map_err(|e| format!("剪贴板任务执行失败: {e}"))??;
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(delay).await;
         if let Some(pending_digest) = take_pending_if_generation(generation) {

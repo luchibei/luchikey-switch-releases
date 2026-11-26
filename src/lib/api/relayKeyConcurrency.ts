@@ -39,6 +39,32 @@ export type KeyConcurrencyItem = z.output<typeof ConcurrencyItemSchema>;
 export type KeysConcurrencySnapshot = z.output<typeof KeysConcurrencySchema>;
 
 const MAX_IDS_PER_QUERY = 100;
+const MAX_IDS_QUERY_CHARS = 1500;
+
+function chunkConcurrencyIds(ids: readonly number[]): number[][] {
+  const chunks: number[][] = [];
+  let current: number[] = [];
+  let currentChars = 0;
+
+  for (const id of ids) {
+    const tokenLen = String(id).length;
+    const nextChars =
+      current.length === 0 ? tokenLen : currentChars + 1 + tokenLen;
+    if (
+      current.length >= MAX_IDS_PER_QUERY ||
+      (current.length > 0 && nextChars > MAX_IDS_QUERY_CHARS)
+    ) {
+      chunks.push(current);
+      current = [id];
+      currentChars = tokenLen;
+    } else {
+      current.push(id);
+      currentChars = nextChars;
+    }
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
 
 export const keyConcurrencyApi = {
   list: async (ids: readonly number[]): Promise<KeysConcurrencySnapshot> => {
@@ -48,8 +74,7 @@ export const keyConcurrencyApi = {
     }
     const items: KeyConcurrencyItem[] = [];
     let queuePolicy = { maxWaiting: 0, timeoutSeconds: 0 };
-    for (let i = 0; i < unique.length; i += MAX_IDS_PER_QUERY) {
-      const chunk = unique.slice(i, i + MAX_IDS_PER_QUERY);
+    for (const chunk of chunkConcurrencyIds(unique)) {
       const res = await relayCall("keys.concurrency", KeysConcurrencySchema, {
         query: { ids: chunk.join(",") },
       });

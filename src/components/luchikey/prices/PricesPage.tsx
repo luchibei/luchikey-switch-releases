@@ -12,7 +12,7 @@ import {
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { usePublicSettings, useRelayGroups } from "../account/queries";
+import { useGatewaySettings, useRelayGroups } from "../account/queries";
 import {
   useGroupRates,
   useModelPlaza,
@@ -31,7 +31,7 @@ interface PricesPageProps {
 export function PricesPage({ onNavigate }: PricesPageProps) {
   const { t } = useTranslation();
   const { signedIn, openLogin } = useRelayAccount();
-  const publicSettingsQuery = usePublicSettings();
+  const publicSettingsQuery = useGatewaySettings(true);
   const publicSettings = publicSettingsQuery.data;
 
   const canShowPublicPlaza =
@@ -93,8 +93,8 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
         () => setCopiedModel(null),
         1500,
       );
-    } catch {
-      // ignore clipboard denial in headless environment
+    } catch (error) {
+      toast.error(relayErrorMessage(t, error));
     }
   };
 
@@ -189,7 +189,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
           {[0, 1, 2].map((i) => (
             <div
               key={i}
-              className="lk-row h-28 animate-pulse rounded-[22px] bg-[var(--lk-surface-2)] p-4"
+              className="lk-row h-28 rounded-[22px] bg-[var(--lk-fill)] p-4 motion-safe:animate-pulse"
             />
           ))}
         </div>
@@ -298,6 +298,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             serverTimezone={publicSettings?.serverTimezone}
             serverUtcOffset={publicSettings?.serverUtcOffset}
             defaultExpanded={idx < 2 || Boolean(queryLower || keyScope)}
+            forceExpanded={Boolean(queryLower || keyScope)}
             copiedModel={copiedModel}
             onCopyModel={(name) => void handleCopyModel(name)}
             onCreateKeyForGroup={
@@ -328,14 +329,18 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
         }
         actions={
           <PillButton
-            size="sm"
+            size="md"
             variant="muted"
             icon={RefreshCw}
             loading={activeQuery.isFetching}
             disabled={!signedIn && !canShowPublicPlaza}
             onClick={() => {
               void activeQuery.refetch();
-              if (signedIn) void groupRatesQuery.refetch();
+              void publicSettingsQuery.refetch();
+              if (signedIn) {
+                void groupRatesQuery.refetch();
+                void groupsQuery.refetch();
+              }
             }}
           >
             {t("luchikey.pricing.refresh")}
@@ -351,7 +356,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
           {canShowPublicPlaza && (
             <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--lk-notice-bg)] px-4 py-2.5 text-[12.5px] text-[var(--lk-ink-2)]">
               <div className="flex items-center gap-2">
-                <Tags className="h-4 w-4 shrink-0 text-[var(--lk-accent)]" />
+                <Tags className="h-4 w-4 shrink-0 text-[var(--lk-link)]" />
                 <span>{t("luchikey.pricing.plazaNotice")}</span>
               </div>
               <PillButton size="sm" onClick={() => openLogin()}>

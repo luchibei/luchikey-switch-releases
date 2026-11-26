@@ -220,6 +220,8 @@
   --lk-quota-from: #2453c9;
   --lk-quota-to: #3f72f0;
   --lk-quota-track: #dce4f8;
+  --lk-quota-warn-from: #c8740c;
+  --lk-quota-warn-to: #e69d2a;
   --lk-quota-out-from: #c2410c;
   --lk-quota-out-to: #e0631f;
   --lk-quota-out-track: #fbe3d3;
@@ -371,6 +373,8 @@
   --lk-quota-from: #3f6fea;
   --lk-quota-to: #6f95ff;
   --lk-quota-track: #26304d;
+  --lk-quota-warn-from: #d89624;
+  --lk-quota-warn-to: #f5c26b;
   --lk-quota-out-from: #d9530f;
   --lk-quota-out-to: #f28a4b;
   --lk-quota-out-track: #3a2416;

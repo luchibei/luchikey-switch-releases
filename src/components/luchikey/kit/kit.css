@@ -186,8 +186,8 @@
 .lk-quota[data-tone="warn"] .lk-quota-fill {
   background: linear-gradient(
     90deg,
-    var(--lk-status-warn-dot) 0%,
-    var(--lk-status-warn-dot) 100%
+    var(--lk-quota-warn-from) 0%,
+    var(--lk-quota-warn-to) 100%
   );
 }
 
@@ -524,5 +524,15 @@
   .lk-member,
   .lk-keyface {
     border: 1px solid CanvasText;
+  }
+
+  .lk-status-cell {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+  }
+
+  .lk-status-cell:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
   }
 }

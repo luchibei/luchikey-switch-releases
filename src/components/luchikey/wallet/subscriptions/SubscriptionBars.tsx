@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { QuotaBar } from "@/components/luchikey/kit";
 import type { RelaySubscription } from "@/lib/api/relaySubscriptions";
@@ -9,12 +10,21 @@ import {
 
 export function SubscriptionBars({
   subscription,
+  nowMs,
 }: {
   subscription: RelaySubscription;
+  nowMs?: number;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const rows = subscriptionWindowProgress(subscription);
+  const [fallbackNow, setFallbackNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (nowMs !== undefined) return;
+    const timer = window.setInterval(() => setFallbackNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [nowMs]);
+  const effectiveNow = nowMs ?? fallbackNow;
+  const rows = subscriptionWindowProgress(subscription, effectiveNow);
 
   if (rows.length === 0) {
     return (
@@ -42,7 +52,7 @@ export function SubscriptionBars({
             ? row.remainingMs < 60_000
               ? t("luchikey.subscriptions.resettingSoon")
               : t("luchikey.subscriptions.resetsIn", {
-                  time: formatResetCountdown(row.remainingMs),
+                  time: formatResetCountdown(row.remainingMs, t),
                 })
             : undefined;
         const tone =

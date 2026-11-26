@@ -65,6 +65,28 @@ describe("relayErrorMessage", () => {
     ).toContain("disk full");
     expect(relayErrorMessage(t, new Error("boom"))).toContain("boom");
   });
+
+  it("maps MCP, status monitor, studio, and http init reason codes", () => {
+    const reasons = [
+      "MCP_GRANT_LIMIT",
+      "MCP_GRANT_NOT_FOUND",
+      "MCP_LINK_INVALID",
+      "MCP_REDIRECT_NOT_LOOPBACK",
+      "MCP_CONSENT_EXPIRED",
+      "CHANNEL_MONITOR_MODE_MISMATCH",
+      "STUDIO_OPEN_FAILED",
+      "HTTP_CLIENT_INIT_FAILED",
+    ];
+    for (const reason of reasons) {
+      const msg = relayErrorMessage(t, {
+        kind: "unknown",
+        reason,
+        message: "raw-fallback",
+      });
+      expect(msg).not.toBe("raw-fallback");
+      expect(msg.trim().length).toBeGreaterThan(0);
+    }
+  });
 });
 
 describe("error classes", () => {

@@ -53,13 +53,21 @@ export function AccountPage() {
     target.focus();
   };
 
-  // 刷新：资料、两步验证状态、通行密钥一起（在网页上改过也能看到）
+  // 刷新：资料、两步验证状态、通行密钥、MCP、公开设置一起（在网页上改过也能看到）
   const refresh = () => {
     void profile.refetch();
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.totpStatus });
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.passkeys });
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.security });
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.qqBinding });
+    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.mcpConfig });
+    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.mcpGrants });
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.mcpLocalServers,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.publicSettings,
+    });
   };
 
   return (
@@ -91,9 +99,19 @@ export function AccountPage() {
         <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
           {!signedIn && !loading && <SignedOutAccount />}
           {signedIn && profile.isPending && (
-            <p role="status" className="m-0 text-[13px] text-[var(--lk-ink-3)]">
-              {t("luchikey.accountPage.loading")}
-            </p>
+            <div role="status" className="flex flex-col gap-3">
+              <p className="m-0 text-[13px] text-[var(--lk-ink-3)]">
+                {t("luchikey.accountPage.loading")}
+              </p>
+              <div
+                aria-hidden="true"
+                className="lk-row h-24 rounded-[20px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+              />
+              <div
+                aria-hidden="true"
+                className="lk-row h-28 rounded-[20px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+              />
+            </div>
           )}
           {signedIn && profile.isError && !profile.data && (
             <div

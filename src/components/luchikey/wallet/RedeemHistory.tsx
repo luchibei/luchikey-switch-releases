@@ -2,6 +2,7 @@ import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import {
   CalendarClock,
+  Check,
   CircleDollarSign,
   Copy,
   Gauge,
@@ -14,14 +15,13 @@ import {
   IconCircleButton,
   PillButton,
   RoundBadge,
+  useCopyFeedback,
   type BadgeTone,
   type KitIcon,
 } from "@/components/luchikey/kit";
 import type { RedeemRecord } from "@/lib/api/relayRedeem";
-import { copyText } from "@/lib/clipboard";
 import { formatCount } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
-import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useRedeemHistory } from "../account/supportQueries";
 import { uniqueById } from "../usage/usageText";
@@ -201,13 +201,12 @@ function RedeemRow({ record }: { record: RedeemRecord }) {
   const masked = maskRedeemCode(record.code);
   const usedAt = formatRedeemTime(record.usedAt, locale);
 
-  const copy = async () => {
-    try {
-      await copyText(record.code);
-      toast.success(t("luchikey.redeemHistory.codeCopied"));
-    } catch {
-      toast.error(t("luchikey.redeemHistory.copyFailed"));
-    }
+  const { copied, copy: copyValue } = useCopyFeedback();
+  const copy = () => {
+    void copyValue(record.code, {
+      successMessage: t("luchikey.redeemHistory.codeCopied"),
+      errorMessage: t("luchikey.redeemHistory.copyFailed"),
+    });
   };
 
   return (
@@ -243,9 +242,9 @@ function RedeemRow({ record }: { record: RedeemRecord }) {
         <IconCircleButton
           size={32}
           variant="ghost"
-          icon={Copy}
+          icon={copied ? Check : Copy}
           aria-label={t("luchikey.redeemHistory.copyCode", { code: masked })}
-          onClick={() => void copy()}
+          onClick={copy}
         />
       )}
     </li>

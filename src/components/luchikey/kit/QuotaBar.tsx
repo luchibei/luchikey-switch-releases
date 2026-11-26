@@ -36,7 +36,7 @@ export function QuotaBar({
   return (
     <div className={cn("min-w-0", className)} {...rest}>
       {hasCaption && (
-        <div className="flex min-w-0 items-baseline justify-between gap-3 text-[12.5px] leading-[18px]">
+        <div className="lk-num flex min-w-0 items-baseline justify-between gap-3 text-[12.5px] leading-[18px]">
           <span className="min-w-0 truncate text-[var(--lk-ink-2)]">
             {label}
           </span>

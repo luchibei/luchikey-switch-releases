@@ -157,6 +157,7 @@ function CardBody({
         />
       ) : (
         <span
+          data-lk-card-signed-out=""
           className={cn(
             "relative mt-4 block shrink-0 font-bold",
             large ? "text-[17px] leading-6" : "text-[15px] leading-[22px]",
@@ -166,7 +167,10 @@ function CardBody({
         </span>
       )}
       {children && (
-        <span className="relative mt-3 flex shrink-0 flex-wrap items-center gap-2">
+        <span
+          data-lk-card-actions=""
+          className="relative mt-3 flex shrink-0 flex-wrap items-center gap-2"
+        >
           {children}
         </span>
       )}

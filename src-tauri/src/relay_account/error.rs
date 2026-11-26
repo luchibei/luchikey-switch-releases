@@ -161,7 +161,9 @@ fn classify(status: u16, reason: Option<&str>, message: &str) -> RelayErrorKind 
         403 if message.contains("backend mode") => RelayErrorKind::AccountDisabled,
         403 => RelayErrorKind::Forbidden,
         404 => RelayErrorKind::NotFound,
+        408 => RelayErrorKind::Timeout,
         409 => RelayErrorKind::Conflict,
+        300..=399 => RelayErrorKind::UnexpectedResponse,
         500..=599 => RelayErrorKind::Server,
         _ => RelayErrorKind::InvalidRequest,
     }
@@ -239,6 +241,8 @@ mod tests {
             RelayErrorKind::Conflict
         );
         assert_eq!(kind(502, None, "HTTP 502"), RelayErrorKind::Server);
+        assert_eq!(kind(408, None, "Request Timeout"), RelayErrorKind::Timeout);
+        assert_eq!(kind(302, None, "Found"), RelayErrorKind::UnexpectedResponse);
         assert_eq!(
             kind(400, None, "Invalid request: name required"),
             RelayErrorKind::InvalidRequest

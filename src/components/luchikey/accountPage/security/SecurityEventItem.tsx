@@ -1,15 +1,17 @@
 import { Fragment, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, ChevronUp, Copy, RotateCw } from "lucide-react";
-import { FormErrorAlert, PillButton } from "@/components/luchikey/kit";
+import { Check, ChevronDown, ChevronUp, Copy, RotateCw } from "lucide-react";
+import {
+  FormErrorAlert,
+  PillButton,
+  useCopyFeedback,
+} from "@/components/luchikey/kit";
 import {
   securityRecordsApi,
   type SecurityEvent,
 } from "@/lib/api/relaySecurityRecords";
-import { copyText } from "@/lib/clipboard";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
-import { toast } from "@/lib/toast";
 import {
   relayQueryKeys,
   retryTransient,
@@ -133,15 +135,7 @@ function EventPrompt({ id }: { id: number }) {
  */
 function PromptText({ text }: { text: string }) {
   const { t } = useTranslation();
-
-  const copy = async () => {
-    try {
-      await copyText(text);
-      toast.success(t("luchikey.securityRecords.promptCopied"));
-    } catch {
-      toast.error(t("luchikey.securityRecords.copyFailed"));
-    }
-  };
+  const { copied, copy } = useCopyFeedback();
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -152,9 +146,14 @@ function PromptText({ text }: { text: string }) {
         <PillButton
           variant="outline"
           size="sm"
-          icon={Copy}
+          icon={copied ? Check : Copy}
           aria-label={t("luchikey.securityRecords.copyPrompt")}
-          onClick={() => void copy()}
+          onClick={() =>
+            void copy(text, {
+              successMessage: t("luchikey.securityRecords.promptCopied"),
+              errorMessage: t("luchikey.securityRecords.copyFailed"),
+            })
+          }
         >
           {t("luchikey.securityRecords.copy")}
         </PillButton>

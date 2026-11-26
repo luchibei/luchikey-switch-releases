@@ -15,12 +15,15 @@ const zh: Messages = {
     openedPlain: "暂未完成免密登录，已直接打开工作台网页",
     openFailed: "打不开工作台网页：{{error}}",
     needSignIn: "请先登录 LuchiKey 账号后再一键进入工作台",
-    managedGroupTitle: "工作台自动管理的 Key（{{n}} 把）",
+    managedGroupTitle: "工作台自动管理的 Key（{{n}} 张）",
     managedGroupHint: "这些 Key 由在线工作室自动创建与维护，正常无需手动修改。",
     managedDisableWarn:
       "这把 Key 由工作台自动使用，停用后正在进行的生成任务或生图工作台将立即失败。",
     managedDeleteWarn:
       "这把 Key 由工作台自动管理，删除后可能影响工作台当前会话，下次使用会自动重建。",
+    errors: {
+      openFailed: "无法打开系统浏览器前往工作台，请检查默认浏览器设置后重试",
+    },
   },
 };
 
@@ -39,12 +42,15 @@ const zhTW: Messages = {
     openedPlain: "暫未完成免密登入，已直接開啟工作台網頁",
     openFailed: "打不開工作台網頁：{{error}}",
     needSignIn: "請先登入 LuchiKey 帳號後再一鍵進入工作台",
-    managedGroupTitle: "工作台自動管理的 Key（{{n}} 把）",
+    managedGroupTitle: "工作台自動管理的 Key（{{n}} 張）",
     managedGroupHint: "這些 Key 由線上工作室自動建立與維護，正常無需手動修改。",
     managedDisableWarn:
       "這把 Key 由工作台自動使用，停用後進行中的生成任務或生圖工作台將立即失敗。",
     managedDeleteWarn:
       "這把 Key 由工作台自動管理，刪除後可能影響工作台目前工作階段，下次使用會自動重建。",
+    errors: {
+      openFailed: "無法開啟系統瀏覽器前往工作台，請檢查預設瀏覽器設定後重試",
+    },
   },
 };
 
@@ -72,6 +78,10 @@ const en: Messages = {
       "This key is managed by a studio. Disabling it will immediately fail studio requests.",
     managedDeleteWarn:
       "This key is managed by a studio. Deleting it may disrupt active studio sessions until recreated.",
+    errors: {
+      openFailed:
+        "Could not launch your system browser for the studio; check default browser settings and try again",
+    },
   },
 };
 

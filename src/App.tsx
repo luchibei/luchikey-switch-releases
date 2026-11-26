@@ -137,6 +137,7 @@ import { RelayQuickBar } from "@/components/luchikey/RelayQuickBar";
 // LuchiKey 版：登录页、外壳（标题条 + 钱包栏 + 白纸）
 import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
 import { AfterLogin } from "@/components/luchikey/account/AfterLogin";
+import { McpDeepLinkDialog } from "@/components/luchikey/accountPage/mcp/McpDeepLinkDialog";
 import { NoticePopup } from "@/components/luchikey/notices/NoticePopup";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
 import { LuchiKeyShell } from "@/components/luchikey/shell/LuchiKeyShell";
@@ -2221,6 +2222,8 @@ function App() {
           <FirstRunNoticeDialog />
           {/* LuchiKey 版：登录后弹出要提醒的公告（一次一条，别的对话框开着时等它关了再弹） */}
           <NoticePopup />
+          {/* LuchiKey 版：监听 luchikey://v1/mcp-authorize 深链接并弹出授权确认 */}
+          <McpDeepLinkDialog />
         </AfterLogin>
       ) : (
         <FirstRunNoticeDialog />

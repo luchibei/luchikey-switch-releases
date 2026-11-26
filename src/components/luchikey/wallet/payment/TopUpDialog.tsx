@@ -12,7 +12,6 @@ import {
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
   paymentApi,
-  type CheckoutInfo,
   type CreatedOrder,
   type PayMethod,
 } from "@/lib/api/relayPayment";
@@ -25,7 +24,6 @@ import {
   isCardMethod,
   orderMethods,
   quoteTopUp,
-  visibleMethod,
   type BonusMode,
   type TopUpQuote,
 } from "@/lib/luchikey/payment";
@@ -37,7 +35,12 @@ import { useRelayAccount } from "../../account/RelayAccountProvider";
 import { relayQueryKeys, retryTransient } from "../../account/queries";
 import { MethodBadge } from "./MethodBadge";
 import { PayStep } from "./PayStep";
-import { isTooManyPending, methodLabel, paymentErrorText } from "./paymentText";
+import {
+  isTooManyPending,
+  methodLabel,
+  methodsByName,
+  paymentErrorText,
+} from "./paymentText";
 
 /** 上次充值的金额和方式（本机记一下，下次默认选上） */
 const LAST_CHOICE_KEY = "luchikey-topup-last";
@@ -115,15 +118,6 @@ export function TopUpDialog({
       </DialogContent>
     </Dialog>
   );
-}
-
-/** 用户看到的付款方式 → 网关给的限制（别名合并，正名优先） */
-function methodsByName(info: CheckoutInfo): Map<string, PayMethod> {
-  return Object.entries(info.methods).reduce((byName, [type, limits]) => {
-    const name = visibleMethod(type);
-    if (byName.has(name) && name !== type) return byName;
-    return new Map(byName).set(name, limits);
-  }, new Map<string, PayMethod>());
 }
 
 function AmountStep({

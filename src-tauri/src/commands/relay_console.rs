@@ -12,11 +12,19 @@ pub async fn open_relay_console(
     path: Option<String>,
     title: Option<String>,
 ) -> Result<(), String> {
-    crate::relay_console::open(&app, path.as_deref(), title.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::relay_console::open(&app, path.as_deref(), title.as_deref())
+    })
+    .await
+    .map_err(|e| format!("打开控制台任务失败: {e}"))?
 }
 
 /// 清除控制台窗口的登录状态和缓存（应用里退出登录、换账号时用），不把窗口弹出来。
 #[tauri::command]
 pub async fn clear_relay_console_data(app: AppHandle, title: Option<String>) -> Result<(), String> {
-    crate::relay_console::clear_data(&app, title.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::relay_console::clear_data(&app, title.as_deref())
+    })
+    .await
+    .map_err(|e| format!("清除控制台数据任务失败: {e}"))?
 }

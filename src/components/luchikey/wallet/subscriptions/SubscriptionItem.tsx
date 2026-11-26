@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RefreshCw } from "lucide-react";
 import {
@@ -7,6 +8,7 @@ import {
 } from "@/components/luchikey/kit";
 import type { RelaySubscription } from "@/lib/api/relaySubscriptions";
 import { formatDate } from "@/lib/luchikey/format";
+import { formatPlatformName } from "@/lib/luchikey/relay";
 import {
   canRenewSubscription,
   daysUntilExpiry,
@@ -44,7 +46,12 @@ export function SubscriptionItem({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const days = daysUntilExpiry(subscription.expiresAt);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const days = daysUntilExpiry(subscription.expiresAt, nowMs);
   const canRenew = canRenewSubscription(subscription) && Boolean(onRenew);
 
   return (
@@ -61,16 +68,18 @@ export function SubscriptionItem({
             {statusLabel(t, subscription.status)}
           </StatusPill>
           {subscription.group?.platform && (
-            <StatusPill tone="off">{subscription.group.platform}</StatusPill>
+            <StatusPill tone="off">
+              {formatPlatformName(subscription.group.platform, t)}
+            </StatusPill>
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
           {subscription.expiresAt && (
-            <span className="text-[12px] text-[var(--lk-ink-3)]">
+            <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
               {days === 0
                 ? t("luchikey.subscriptions.expiresToday")
-                : days !== null
+                : days !== null && days > 0
                   ? t("luchikey.subscriptions.daysLeft", { n: days })
                   : t("luchikey.subscriptions.expiresAt", {
                       date: formatDate(subscription.expiresAt, locale),
@@ -90,7 +99,7 @@ export function SubscriptionItem({
         </div>
       </div>
 
-      <SubscriptionBars subscription={subscription} />
+      <SubscriptionBars subscription={subscription} nowMs={nowMs} />
     </article>
   );
 }

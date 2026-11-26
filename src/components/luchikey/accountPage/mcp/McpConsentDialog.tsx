@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { KeyRound, ShieldCheck } from "lucide-react";
 import {
@@ -27,6 +27,8 @@ import { DialogForm, FormField, NoticeBox } from "../profile/formParts";
 export interface McpConsentDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** 从深链接唤起时自动代入并解析的 `/mcp/authorize` 链接 */
+  initialLink?: string | null;
   onCompleted?: (result: McpConsentDecisionResult) => void;
 }
 
@@ -39,6 +41,7 @@ export interface McpConsentDialogProps {
 export function McpConsentDialog({
   open,
   onOpenChange,
+  initialLink,
   onCompleted,
 }: McpConsentDialogProps) {
   const { t } = useTranslation();
@@ -51,6 +54,12 @@ export function McpConsentDialog({
       setGeneration((g) => g + 1);
     }
     onOpenChange(next);
+  };
+
+  const forceClose = () => {
+    setBusy(false);
+    setGeneration((g) => g + 1);
+    onOpenChange(false);
   };
 
   return (
@@ -67,9 +76,11 @@ export function McpConsentDialog({
         {open && (
           <McpConsentInner
             key={generation}
+            initialLink={initialLink}
             busy={busy}
             onBusyChange={setBusy}
             onClose={() => handleOpenChange(false)}
+            onForceClose={forceClose}
             onCompleted={onCompleted}
           />
         )}
@@ -79,24 +90,57 @@ export function McpConsentDialog({
 }
 
 function McpConsentInner({
+  initialLink,
   busy,
   onBusyChange,
   onClose,
+  onForceClose,
   onCompleted,
 }: {
+  initialLink?: string | null;
   busy: boolean;
   onBusyChange: (busy: boolean) => void;
   onClose: () => void;
+  onForceClose: () => void;
   onCompleted?: (result: McpConsentDecisionResult) => void;
 }) {
   const { t } = useTranslation();
   const { reportError } = useRelayAccount();
   const linkId = useId();
   const readOnlyId = useId();
-  const [link, setLink] = useState("");
+  const trimmedInitial = initialLink?.trim() ?? "";
+  const [link, setLink] = useState(trimmedInitial);
   const [preview, setPreview] = useState<McpConsentPreview | null>(null);
   const [readOnly, setReadOnly] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const latestRef = useRef({ onBusyChange, reportError, t });
+  latestRef.current = { onBusyChange, reportError, t };
+
+  useEffect(() => {
+    if (!trimmedInitial) return;
+    let active = true;
+    setError(null);
+    latestRef.current.onBusyChange(true);
+    void mcpGatewayApi
+      .openConsent(trimmedInitial)
+      .then((inspected) => {
+        if (!active) return;
+        setPreview(inspected);
+        setLink("");
+      })
+      .catch((err) => {
+        if (!active) return;
+        latestRef.current.reportError(err);
+        setError(relayErrorMessage(latestRef.current.t, err));
+      })
+      .finally(() => {
+        if (active) latestRef.current.onBusyChange(false);
+      });
+    return () => {
+      active = false;
+      latestRef.current.onBusyChange(false);
+    };
+  }, [trimmedInitial]);
 
   const inspectLink = async (event: FormEvent) => {
     event.preventDefault();
@@ -139,7 +183,7 @@ function McpConsentInner({
       } else {
         toast.error(t("luchikey.mcp.deliveryToolGonePendingRevoke"));
       }
-      onClose();
+      onForceClose();
     } catch (err) {
       reportError(err);
       setError(relayErrorMessage(t, err));
@@ -211,7 +255,7 @@ function McpConsentInner({
         </DialogActions>
       }
     >
-      <div className="flex flex-col gap-2 rounded-[16px] border border-[var(--lk-line)] bg-[var(--lk-surface-1)] p-3.5 text-[13px]">
+      <div className="flex flex-col gap-2 rounded-[16px] border border-[var(--lk-line)] bg-[var(--lk-page)] p-3.5 text-[13px]">
         <PreviewRow
           label={t("luchikey.mcp.clientLabel")}
           value={preview.clientName}
@@ -251,7 +295,7 @@ function McpConsentInner({
         </div>
       </div>
       {!readOnly && (
-        <NoticeBox tone="info">{t("luchikey.mcp.authorizeHint")}</NoticeBox>
+        <NoticeBox tone="warn">{t("luchikey.mcp.readWriteNotice")}</NoticeBox>
       )}
       {error && <FormErrorAlert>{error}</FormErrorAlert>}
     </DialogForm>
@@ -273,9 +317,10 @@ function PreviewRow({
         {label}
       </span>
       <span
+        title={value}
         className={cn(
           "min-w-0 truncate font-semibold text-[var(--lk-ink-1)]",
-          mono && "lk-num text-[12px]",
+          mono && "lk-num font-mono text-[12px]",
         )}
       >
         {value}

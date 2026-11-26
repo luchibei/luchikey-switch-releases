@@ -101,6 +101,8 @@ export const relayQueryKeys = {
     ] as const,
   mcpConfig: ["luchikey-relay", "mcp", "config"] as const,
   mcpGrants: ["luchikey-relay", "mcp", "grants"] as const,
+  mcpLocalServers: ["luchikey-relay", "local-mcp-servers"] as const,
+  mcpToolVersions: ["luchikey-relay", "mcp-tool-versions"] as const,
 };
 
 /** 断网、5xx 这类暂时的错误重试一次；限流不重试（越试越久） */

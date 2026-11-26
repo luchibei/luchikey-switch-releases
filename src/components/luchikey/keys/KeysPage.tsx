@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { RotateCw, WifiOff } from "lucide-react";
+import { PillButton } from "@/components/luchikey/kit";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
@@ -9,6 +11,7 @@ import { formatAppList } from "@/lib/luchikey/relay";
 import { focusKeyInUsage } from "@/lib/luchikey/usageFilters";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
+import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   relayQueryKeys,
@@ -191,26 +194,55 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
     if (keys.length === 0) {
       return <KeysEmpty canCreate={canCreate} onCreate={openCreate} />;
     }
+    const keysStale =
+      signedIn && keysQuery.isError && keys.length > 0
+        ? staleText(t, keysQuery, i18n.language)
+        : undefined;
     return (
-      <KeyList
-        keys={keys}
-        groups={groups}
-        groupRates={groupRates}
-        usageById={usageById}
-        concurrencyById={concurrencyById}
-        toolKeys={toolKeys}
-        applying={applying}
-        compact={compact}
-        canCreate={canCreate}
-        onCreate={openCreate}
-        onUseFor={(key, app) => void applyKeyTo(key, app)}
-        onDelete={setDeleting}
-        onEdit={setEditing}
-        onShowUsage={setUsageKey}
-        onToggleStatus={toggleStatus}
-        togglingId={togglingId}
-        riskCounts={keyRisks.countsByKey}
-      />
+      <div className="flex flex-col gap-3">
+        {keysStale && (
+          <div
+            role="alert"
+            className="lk-row flex flex-wrap items-center gap-3 px-4 py-3"
+          >
+            <WifiOff
+              aria-hidden="true"
+              className="lk-icon h-4 w-4 shrink-0 text-[var(--lk-status-warn-fg)]"
+            />
+            <p className="m-0 min-w-0 flex-1 text-[13px] text-[var(--lk-ink-2)]">
+              {keysStale}
+            </p>
+            <PillButton
+              variant="outline"
+              size="sm"
+              icon={RotateCw}
+              loading={keysQuery.isFetching}
+              onClick={() => void keysQuery.refetch()}
+            >
+              {t("luchikey.home.retry")}
+            </PillButton>
+          </div>
+        )}
+        <KeyList
+          keys={keys}
+          groups={groups}
+          groupRates={groupRates}
+          usageById={usageById}
+          concurrencyById={concurrencyById}
+          toolKeys={toolKeys}
+          applying={applying}
+          compact={compact}
+          canCreate={canCreate}
+          onCreate={openCreate}
+          onUseFor={(key, app) => void applyKeyTo(key, app)}
+          onDelete={setDeleting}
+          onEdit={setEditing}
+          onShowUsage={setUsageKey}
+          onToggleStatus={toggleStatus}
+          togglingId={togglingId}
+          riskCounts={keyRisks.countsByKey}
+        />
+      </div>
     );
   };
 

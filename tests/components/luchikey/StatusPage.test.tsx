@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
@@ -123,5 +123,244 @@ describe("StatusPage V2 mode", () => {
     expect(
       screen.getByRole("button", { name: /Open showcase|在浏览器中查看作品/ }),
     ).toBeInTheDocument();
+  });
+
+  it("renders V2 candyChecks latest correct verdict as passing", async () => {
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_account_status") {
+          return {
+            signedIn: true,
+            remembered: true,
+            twoFactorPending: false,
+            host: "sub2api.luchikey.com",
+            user: { id: 1, email: "user@example.com", username: "" },
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          return {
+            channel_monitor_enabled: true,
+            channel_monitor_mode: "v2",
+            pelican_showcase_enabled: false,
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "monitor.v2Matrix") {
+          return {
+            group_by: "platform_group",
+            coverage: {
+              requested_start: "2026-11-26T00:00:00Z",
+              data_through: "2026-11-26T01:30:00Z",
+              coverage_complete: true,
+              bucket_seconds: 300,
+            },
+            items: [
+              {
+                platform: "anthropic",
+                group_id: 3,
+                group_name: "Claude 标准",
+                group_rate_multiplier: 1,
+                metrics: {
+                  has_samples: true,
+                  error_rate: 0.01,
+                  success_rate: 0.99,
+                  cache_rate: 0.4,
+                  ttft: { p50_ms: 820 },
+                },
+                health: {
+                  overall: "healthy",
+                  error_rate: "healthy",
+                  ttft: "healthy",
+                  minimum_sample: 1,
+                },
+                buckets: [],
+                candy_checks: [
+                  {
+                    model: "claude-sonnet-4-5",
+                    reasoning_effort: "medium",
+                    interval_minutes: 30,
+                    history_limit: 5,
+                    results: [
+                      {
+                        checked_at: "2026-11-26T01:00:00Z",
+                        verdict: "incorrect",
+                        latency_ms: 900,
+                      },
+                      {
+                        checked_at: "2026-11-26T01:25:00Z",
+                        verdict: "correct",
+                        latency_ms: 750,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        return null;
+      },
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <StatusPage />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("测智 claude-sonnet-4-5 正常"),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/未通过/)).toBeNull();
+  });
+
+  it("formats V3 cell successRate as percentage and retries V1 load errors", async () => {
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_account_status") {
+          return {
+            signedIn: true,
+            remembered: true,
+            twoFactorPending: false,
+            host: "sub2api.luchikey.com",
+            user: { id: 1, email: "user@example.com", username: "" },
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          return {
+            channel_monitor_enabled: true,
+            channel_monitor_mode: "v3",
+            pelican_showcase_enabled: false,
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "monitor.v3Status") {
+          return {
+            generated_at: "2026-11-26T01:30:00Z",
+            interval_minutes: 5,
+            cells: 1,
+            availability_range: "7d",
+            down_error_rate: 0.2,
+            degraded_error_rate: 0.05,
+            degraded_ttft_ms: 10000,
+            min_requests: 1,
+            data_through: "2026-11-26T01:30:00Z",
+            footer_note: "",
+            window: { start: "", end: "", latest: true, has_older: false },
+            featured: null,
+            open_incidents: 0,
+            idle_probe: false,
+            categories: [
+              {
+                id: 1,
+                name: "Claude",
+                description: null,
+                availability: 99.5,
+                components: [
+                  {
+                    id: 10,
+                    name: "Claude API",
+                    description: null,
+                    model: "claude-sonnet-4",
+                    multiplier: 1,
+                    status: "operational",
+                    availability: 99.5,
+                    last_data_at: null,
+                    group_id: 3,
+                    cells: [
+                      {
+                        start: "2026-11-26T01:25:00Z",
+                        status: "operational",
+                        success_rate: 0.995,
+                        ttft_p50_ms: 320,
+                        probed: false,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        return null;
+      },
+    );
+
+    const v3Client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { unmount } = render(
+      <QueryClientProvider client={v3Client}>
+        <StatusPage />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByRole("button", { name: /99\.5% · 320 ms/ }),
+    ).toBeInTheDocument();
+    unmount();
+
+    let v1Attempts = 0;
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_account_status") {
+          return {
+            signedIn: true,
+            remembered: true,
+            twoFactorPending: false,
+            host: "sub2api.luchikey.com",
+            user: { id: 1, email: "user@example.com", username: "" },
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          return {
+            channel_monitor_enabled: true,
+            channel_monitor_mode: "v1",
+            pelican_showcase_enabled: false,
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "monitor.v1List") {
+          v1Attempts += 1;
+          if (v1Attempts === 1) {
+            throw new Error("gateway temporarily unreachable");
+          }
+          return {
+            items: [
+              {
+                id: 7,
+                name: "Claude V1",
+                provider: "anthropic",
+                group_name: "Claude",
+                primary_model: "claude-sonnet-4",
+                primary_status: "operational",
+                availability_7d: 99.8,
+                extra_models: [],
+                timeline: [],
+              },
+            ],
+          };
+        }
+        return null;
+      },
+    );
+
+    const v1Client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={v1Client}>
+        <StatusPage />
+      </QueryClientProvider>,
+    );
+
+    const retry = await screen.findByRole("button", { name: /重试|Retry/ });
+    fireEvent.click(retry);
+
+    await waitFor(() => {
+      expect(screen.getByText("Claude V1")).toBeInTheDocument();
+    });
   });
 });

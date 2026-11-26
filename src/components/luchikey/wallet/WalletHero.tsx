@@ -80,7 +80,7 @@ export function WalletHero({
       <div className={cn(ACTION_COLUMN_CLASS, "justify-between gap-3")}>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           {!balanceDisabled && (
-            <PillButton size="lg" icon={CircleDollarSign} onClick={recharge}>
+            <PillButton size="md" icon={CircleDollarSign} onClick={recharge}>
               {t("luchikey.wallet.recharge")}
             </PillButton>
           )}

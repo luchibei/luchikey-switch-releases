@@ -91,7 +91,10 @@ export function daysUntilExpiry(
   if (!expiresAtIso) return null;
   const exp = Date.parse(expiresAtIso);
   if (!Number.isFinite(exp)) return null;
-  return Math.max(0, Math.ceil((exp - nowMs) / DAY_MS));
+  const diff = exp - nowMs;
+  if (diff <= 0) return -1;
+  if (diff <= DAY_MS) return 0;
+  return Math.ceil(diff / DAY_MS);
 }
 
 export function canRenewSubscription(sub: RelaySubscription): boolean {
@@ -134,17 +137,44 @@ export function primarySubscriptionMeter(
   return chosen;
 }
 
-export function formatResetCountdown(remainingMs: number): string {
+export function formatResetCountdown(
+  remainingMs: number,
+  t?: (key: string, opts?: Record<string, unknown>) => string,
+): string {
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+    return t ? t("luchikey.subscriptions.countdownMinutes", { mins: 1 }) : "1m";
+  }
   const totalMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
   const hours = Math.floor(totalMinutes / 60);
   const mins = totalMinutes % 60;
   if (hours >= 24) {
     const days = Math.floor(hours / 24);
     const remHours = hours % 24;
-    return `${days}d ${remHours}h`;
+    if (remHours === 0) {
+      return t
+        ? t("luchikey.subscriptions.countdownDays", { days })
+        : `${days}d`;
+    }
+    return t
+      ? t("luchikey.subscriptions.countdownDaysHours", {
+          days,
+          hours: remHours,
+        })
+      : `${days}d ${remHours}h`;
   }
-  if (hours > 0) return `${hours}h ${mins}m`;
-  return `${mins}m`;
+  if (hours > 0) {
+    if (mins === 0) {
+      return t
+        ? t("luchikey.subscriptions.countdownHours", { hours })
+        : `${hours}h`;
+    }
+    return t
+      ? t("luchikey.subscriptions.countdownHoursMinutes", { hours, mins })
+      : `${hours}h ${mins}m`;
+  }
+  return t
+    ? t("luchikey.subscriptions.countdownMinutes", { mins })
+    : `${mins}m`;
 }
 
 export function gatewayValidityDays(days: number, unit: string): number {

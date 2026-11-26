@@ -1,4 +1,3 @@
-import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { Clock, Infinity as InfinityIcon, TriangleAlert } from "lucide-react";
 import { QuotaBar } from "@/components/luchikey/kit";
@@ -23,16 +22,6 @@ const LABEL_KEYS: Record<KeyLimitKind, string> = {
 
 /** 「$3.20 / $5.00」中间的斜线：只是符号，不分语言 */
 const AMOUNT_SEPARATOR = " / ";
-
-/**
- * 快用完（90% 起）的额度条：套件的额度条只有正常、用完两种，这里把条的颜色变量换成提醒色
- * （变量会继承到条里面；深浅主题跟着 --lk-status-warn-* 变）。
- */
-const WARN_BAR_STYLE = {
-  "--lk-quota-from": "var(--lk-status-warn-dot)",
-  "--lk-quota-to": "var(--lk-status-warn-dot)",
-  "--lk-quota-track": "var(--lk-status-warn-bg)",
-} as CSSProperties;
 
 const HINT_CLASS: Record<KeyLimitLevel, string> = {
   normal: "font-semibold text-[var(--lk-ink-3)]",
@@ -89,7 +78,7 @@ export function KeyLimit({ apiKey }: { apiKey: RelayApiKey }) {
         </span>
         <span
           className={cn(
-            "flex shrink-0 items-center gap-[5px] whitespace-nowrap",
+            "lk-num flex shrink-0 items-center gap-[5px] whitespace-nowrap",
             HINT_CLASS[level],
           )}
         >
@@ -115,10 +104,9 @@ export function KeyLimit({ apiKey }: { apiKey: RelayApiKey }) {
       <QuotaBar
         className="mt-2"
         percent={quotaBarPercent(view.percent)}
-        tone={level === "exhausted" ? "exhausted" : "normal"}
+        tone={level}
         ariaLabel={`${label} ${usedText}`}
         data-level={level}
-        style={level === "warn" ? WARN_BAR_STYLE : undefined}
       />
     </div>
   );

@@ -16,6 +16,7 @@ import {
   resolveIntervalPrices,
   type PriceDisplayCurrency,
 } from "@/lib/luchikey/modelPrice";
+import { formatPlatformName } from "@/lib/luchikey/relay";
 import { CopyModelButton } from "./PriceFilters";
 
 interface PriceModelRowProps {
@@ -111,11 +112,16 @@ export function PriceModelRow({
       });
     }
   } else if (pricing.billingMode === "video") {
-    const vidBase = pricing.perRequestPrice ?? pricing.outputPrice;
-    if (vidBase !== null) {
+    if (pricing.perRequestPrice !== null) {
       primaryLines.push(
         t("luchikey.pricing.videoPrice", {
-          price: fmt(vidBase * rates.videoRate),
+          price: fmt(pricing.perRequestPrice * rates.videoRate),
+        }),
+      );
+    } else if (pricing.outputPrice !== null) {
+      primaryLines.push(
+        t("luchikey.pricing.videoPerM", {
+          price: fmt(pricing.outputPrice * 1e6 * rates.videoRate),
         }),
       );
     } else {
@@ -148,10 +154,31 @@ export function PriceModelRow({
         }),
       );
     }
+    if (pricing.cacheWrite1hPrice !== null) {
+      primaryLines.push(
+        t("luchikey.pricing.cacheWrite1hPerM", {
+          price: fmt(pricing.cacheWrite1hPrice * 1e6 * rates.standardRate),
+        }),
+      );
+    }
+    if (pricing.cacheWrite12hPrice !== null) {
+      primaryLines.push(
+        t("luchikey.pricing.cacheWrite12hPerM", {
+          price: fmt(pricing.cacheWrite12hPrice * 1e6 * rates.standardRate),
+        }),
+      );
+    }
     if (pricing.cacheReadPrice !== null) {
       primaryLines.push(
         t("luchikey.pricing.cacheReadPerM", {
           price: fmt(pricing.cacheReadPrice * 1e6 * rates.standardRate),
+        }),
+      );
+    }
+    if (pricing.imageMinimumCharge !== null) {
+      primaryLines.push(
+        t("luchikey.pricing.imageMinCharge", {
+          price: fmt(pricing.imageMinimumCharge),
         }),
       );
     }
@@ -166,19 +193,37 @@ export function PriceModelRow({
     pricing && pricing.billingMode === "token" && pricing.inputPrice !== null
       ? pricing.inputPrice * 1e6 * rates.standardRate
       : null;
-  const officialCurrencyCode =
-    currencyMeta?.officialModelCurrencies[model.name] ??
-    currencyMeta?.officialPlatformCurrencies[
-      model.platform || group.platform
-    ] ??
-    currencyMeta?.officialCurrency;
+  const modelNameKey = model.name.trim().toLowerCase();
+  const platformKey = (model.platform || group.platform || "")
+    .trim()
+    .toLowerCase();
+  const modelCurrencies = currencyMeta?.officialModelCurrencies;
+  const platformCurrencies = currencyMeta?.officialPlatformCurrencies;
+  const hasOwn = (map: Record<string, string> | undefined, key: string) =>
+    Boolean(map && Object.prototype.hasOwnProperty.call(map, key));
+  const officialCurrencyCode = (
+    (hasOwn(modelCurrencies, modelNameKey)
+      ? modelCurrencies?.[modelNameKey]
+      : undefined) ??
+    (hasOwn(modelCurrencies, model.name)
+      ? modelCurrencies?.[model.name]
+      : undefined) ??
+    (hasOwn(platformCurrencies, platformKey)
+      ? platformCurrencies?.[platformKey]
+      : undefined) ??
+    currencyMeta?.officialCurrency ??
+    "USD"
+  )
+    .trim()
+    .toUpperCase();
   const discount = officialDiscountLabel(
     ourInputPerM,
     official?.inputPrice ?? null,
     currencyMeta,
     usdToCnyRate,
-    officialCurrencyCode,
   );
+  const officialDisplayCurrency: PriceDisplayCurrency =
+    officialCurrencyCode === "CNY" && usdToCnyRate > 0 ? "CNY" : "USD";
 
   const officialSummary =
     official && (official.inputPrice !== null || official.outputPrice !== null)
@@ -186,28 +231,31 @@ export function PriceModelRow({
           official.inputPrice !== null
             ? formatModelAmount(
                 official.inputPrice * 1e6,
-                officialCurrencyCode?.toUpperCase() === "CNY" ? "CNY" : "USD",
-                1,
+                officialDisplayCurrency,
+                usdToCnyRate,
               )
             : "—",
           official.outputPrice !== null
             ? formatModelAmount(
                 official.outputPrice * 1e6,
-                officialCurrencyCode?.toUpperCase() === "CNY" ? "CNY" : "USD",
-                1,
+                officialDisplayCurrency,
+                usdToCnyRate,
               )
             : "—",
-        ].join(" / ") + " /1M"
+        ].join(" / ") + " / 1M"
       : null;
 
   const intervals =
     pricing && group.longContextPricingEnabled ? pricing.intervals : [];
 
   return (
-    <div className="rounded-2xl border border-[var(--lk-line)] bg-[var(--lk-surface-1)] px-3.5 py-2.5">
+    <div className="rounded-2xl border border-[var(--lk-line)] bg-[var(--lk-page)] px-3.5 py-2.5">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="truncate font-mono text-[13px] font-semibold text-[var(--lk-ink-1)]">
+          <span
+            title={model.name}
+            className="truncate font-mono text-[13px] font-semibold text-[var(--lk-ink-1)]"
+          >
             {model.name}
           </span>
           <CopyModelButton
@@ -215,7 +263,9 @@ export function PriceModelRow({
             onCopy={() => onCopyModel(model.name)}
           />
           {model.platform && model.platform !== group.platform && (
-            <StatusPill tone="off">{model.platform}</StatusPill>
+            <StatusPill tone="off">
+              {formatPlatformName(model.platform, t)}
+            </StatusPill>
           )}
           {specialBadge && <StatusPill tone="info">{specialBadge}</StatusPill>}
           {rates.periodActive && (
@@ -227,12 +277,15 @@ export function PriceModelRow({
           )}
           {discount !== null && (
             <StatusPill tone="ok">
-              {t("luchikey.pricing.officialDiscount", { discount })}
+              {t("luchikey.pricing.officialDiscount", {
+                discount,
+                percent: Math.round(discount * 10),
+              })}
             </StatusPill>
           )}
         </div>
 
-        <div className="flex flex-col items-end gap-0.5 text-right text-[12.5px]">
+        <div className="lk-num flex flex-col items-end gap-0.5 text-right text-[12.5px]">
           <div className="flex flex-wrap justify-end gap-x-3 gap-y-0.5 font-semibold text-[var(--lk-ink-1)]">
             {primaryLines.map((line) => (
               <span key={line}>{line}</span>
@@ -249,12 +302,12 @@ export function PriceModelRow({
       {(effortEntries.length > 0 ||
         (model.timePricing && model.timePricing.periods.length > 0) ||
         intervals.length > 0) && (
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--lk-ink-3)]">
+        <div className="lk-num mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--lk-ink-3)]">
           {effortEntries.length > 0 && (
             <span>
               {t("luchikey.pricing.reasoningEffortNote", {
                 items: effortEntries
-                  .map(([k, v]) => `${k} ×${formatMultiplier(v)}`)
+                  .map(([k, v]) => `${k} ${formatMultiplier(v)}×`)
                   .join(" · "),
               })}
             </span>
@@ -275,8 +328,9 @@ export function PriceModelRow({
           {intervals.length > 0 && (
             <button
               type="button"
+              aria-expanded={intervalsOpen}
               onClick={() => setIntervalsOpen((v) => !v)}
-              className="inline-flex items-center gap-1 font-medium text-[var(--lk-accent)] hover:underline"
+              className="inline-flex items-center gap-1 font-medium text-[var(--lk-link)] hover:underline"
             >
               {intervalsOpen ? (
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -308,6 +362,16 @@ export function PriceModelRow({
                     price: fmt(resolved.outputPerMillion),
                   })
                 : null,
+              resolved.cacheWritePerMillion !== null
+                ? t("luchikey.pricing.cacheWritePerM", {
+                    price: fmt(resolved.cacheWritePerMillion),
+                  })
+                : null,
+              resolved.cacheReadPerMillion !== null
+                ? t("luchikey.pricing.cacheReadPerM", {
+                    price: fmt(resolved.cacheReadPerMillion),
+                  })
+                : null,
               resolved.perRequest !== null
                 ? t("luchikey.pricing.perRequestPrice", {
                     price: fmt(resolved.perRequest),
@@ -322,7 +386,7 @@ export function PriceModelRow({
                 <span className="font-medium">
                   {interval.tierLabel || `${interval.minTokens}+`}
                 </span>
-                <span>{parts.join(" · ")}</span>
+                <span className="lk-num">{parts.join(" · ")}</span>
               </div>
             );
           })}

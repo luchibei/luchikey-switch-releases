@@ -110,6 +110,7 @@ fn can_fallback_plain(kind: RelayErrorKind) -> bool {
     matches!(
         kind,
         RelayErrorKind::Forbidden
+            | RelayErrorKind::NotFound
             | RelayErrorKind::RateLimited
             | RelayErrorKind::Server
             | RelayErrorKind::Timeout
@@ -124,10 +125,19 @@ impl RelayAccount {
         app: &tauri::AppHandle,
         target: StudioTarget,
     ) -> Result<StudioOpenOutcome, RelayError> {
-        self.open_studio_with(target, |url| crate::host_open::open_url(app, url))
-            .await
+        self.open_studio_with_async(target, |url| {
+            let app = app.clone();
+            let url = url.to_string();
+            async move {
+                tokio::task::spawn_blocking(move || crate::host_open::open_url(&app, &url))
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+        })
+        .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn open_studio_with<F>(
         &self,
         target: StudioTarget,
@@ -136,18 +146,40 @@ impl RelayAccount {
     where
         F: FnMut(&str) -> Result<(), String>,
     {
+        self.open_studio_with_async(target, |url| {
+            let result = open_url(url);
+            async move { result }
+        })
+        .await
+    }
+
+    async fn open_studio_with_async<F, Fut>(
+        &self,
+        target: StudioTarget,
+        mut open_url: F,
+    ) -> Result<StudioOpenOutcome, RelayError>
+    where
+        F: FnMut(&str) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
+        let open_failed = |err: String| {
+            // 只记录裸站点地址，绝不带一次性换票码
+            let bare = target.fallback_url();
+            log::warn!("failed to open studio at {bare}: {err}");
+            RelayError::with_reason(
+                RelayErrorKind::Local,
+                "STUDIO_OPEN_FAILED",
+                format!("failed to open studio at {bare}"),
+            )
+        };
         match self.mint_handoff_code(target).await {
             Ok(code) => {
                 let handoff_url = build_handoff_url(target, &code)?;
-                let opened = open_url(&handoff_url);
+                let opened = open_url(&handoff_url).await;
                 drop(handoff_url);
                 drop(code);
-                if opened.is_err() {
-                    // 错误消息里只留裸站点地址，绝不带一次性换票码
-                    return Err(RelayError::new(
-                        RelayErrorKind::Local,
-                        format!("failed to open studio at {}", target.fallback_url()),
-                    ));
+                if let Err(err) = opened {
+                    return Err(open_failed(err));
                 }
                 Ok(StudioOpenOutcome {
                     outcome: StudioOpenKind::SignedIn,
@@ -156,11 +188,8 @@ impl RelayAccount {
             }
             Err(error) if can_fallback_plain(error.kind) => {
                 let fallback_url = target.fallback_url();
-                if open_url(&fallback_url).is_err() {
-                    return Err(RelayError::new(
-                        RelayErrorKind::Local,
-                        format!("failed to open studio at {fallback_url}"),
-                    ));
+                if let Err(err) = open_url(&fallback_url).await {
+                    return Err(open_failed(err));
                 }
                 Ok(StudioOpenOutcome {
                     outcome: StudioOpenKind::Plain,

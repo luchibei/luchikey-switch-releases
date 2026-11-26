@@ -67,6 +67,7 @@ export function KeyFacts({ groupText, usable, todayText }: KeyFactsProps) {
       </Fact>
       <Fact
         label={t("luchikey.keys.spent")}
+        title={todayText ?? EMPTY_VALUE}
         className="flex-[0.7_1_84px]"
         valueClassName="lk-num"
       >

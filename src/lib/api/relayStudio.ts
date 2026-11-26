@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { z } from "zod";
+import type { RelayError } from "./relayAccount";
 import { optionalStr } from "./relayGateway";
 
 export type StudioTarget = "image" | "chat";
@@ -16,5 +17,16 @@ export async function openRelayStudio(
   target: StudioTarget,
 ): Promise<StudioOpenResult> {
   const raw = await invoke<unknown>("relay_open_studio", { target });
-  return StudioOpenResultSchema.parse(raw);
+  const parsed = StudioOpenResultSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const error: RelayError = {
+      kind: "unexpectedResponse",
+      message: issue
+        ? `relay_open_studio: ${issue.path.join(".")} ${issue.message}`
+        : "relay_open_studio: invalid response",
+    };
+    throw error;
+  }
+  return parsed.data;
 }

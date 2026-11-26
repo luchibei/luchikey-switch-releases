@@ -20,6 +20,11 @@ vi.mock("@/lib/api", async (importOriginal) => ({
 }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "1.0.0" }));
 vi.mock("@/components/luchikey/account/queries", () => ({
+  useGatewaySettings: () => ({
+    data: publicSettingsState.docUrl
+      ? { docUrl: publicSettingsState.docUrl }
+      : undefined,
+  }),
   usePublicSettings: () => ({
     data: publicSettingsState.docUrl
       ? { docUrl: publicSettingsState.docUrl }

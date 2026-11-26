@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Pencil, RotateCw, TriangleAlert } from "lucide-react";
@@ -70,11 +70,13 @@ export function EditKeyDialog({
   onClose,
   onSaved,
 }: EditKeyDialogProps) {
+  const [saving, setSaving] = useState(false);
+
   return (
     <Dialog
       open={apiKey !== null}
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open && !saving) onClose();
       }}
     >
       <DialogContent className="max-w-[520px]" data-testid="lk-edit-key-dialog">
@@ -86,6 +88,7 @@ export function EditKeyDialog({
             groupRates={groupRates}
             inUseBy={inUseBy}
             onClose={onClose}
+            onSavingChange={setSaving}
             onSaved={onSaved}
           />
         )}
@@ -100,8 +103,12 @@ function EditKeyBody({
   groupRates,
   inUseBy,
   onClose,
+  onSavingChange,
   onSaved,
-}: Omit<EditKeyDialogProps, "apiKey"> & { apiKey: RelayApiKey }) {
+}: Omit<EditKeyDialogProps, "apiKey"> & {
+  apiKey: RelayApiKey;
+  onSavingChange?: (busy: boolean) => void;
+}) {
   const { t } = useTranslation();
   // IP 名单、并发在列表里没有：打开时取一次这把 Key 的完整设置
   const detail = useQuery({
@@ -167,6 +174,7 @@ function EditKeyBody({
         groupRates={groupRates}
         inUseBy={inUseBy}
         onClose={onClose}
+        onSavingChange={onSavingChange}
         onSaved={onSaved}
       />
     </>
@@ -180,10 +188,12 @@ function EditKeyForm({
   groupRates,
   inUseBy,
   onClose,
+  onSavingChange,
   onSaved,
 }: Omit<EditKeyDialogProps, "apiKey"> & {
   apiKey: RelayApiKey;
   initial: KeyFormValues;
+  onSavingChange?: (busy: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -201,6 +211,10 @@ function EditKeyForm({
   const [moreOpen, setMoreOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    onSavingChange?.(saving);
+    return () => onSavingChange?.(false);
+  }, [saving, onSavingChange]);
   const set = <K extends keyof KeyFormValues>(
     field: K,
     value: KeyFormValues[K],
@@ -217,6 +231,7 @@ function EditKeyForm({
     !groups.some((group) => String(group.id) === values.groupId);
 
   const save = async () => {
+    if (saving) return;
     // 分组列表没取到：看不出哪些分组还能用，这次不改分组（名字、状态等照常能改）
     if (groupsChanged(baseline, values) && groups.length === 0) {
       setError(t("luchikey.extraGroups.notLoaded"));
@@ -420,7 +435,7 @@ function EditKeyForm({
         {error && <FormErrorAlert>{error}</FormErrorAlert>}
       </div>
       <DialogActions>
-        <PillButton variant="muted" onClick={onClose}>
+        <PillButton variant="muted" disabled={saving} onClick={onClose}>
           {t("common.cancel")}
         </PillButton>
         <PillButton type="submit" loading={saving}>

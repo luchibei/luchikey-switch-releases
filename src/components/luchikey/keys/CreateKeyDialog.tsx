@@ -9,6 +9,7 @@ import {
   FormErrorAlert,
   NARROW_DIALOG_CLASS,
   PillButton,
+  SegmentedSwitch,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -57,13 +58,21 @@ export function CreateKeyDialog({
 }: CreateKeyDialogProps) {
   const { t } = useTranslation();
   const [created, setCreated] = useState<RelayApiKey | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (open) setCreated(null);
   }, [open]);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && submitting) return;
+        if (!next) setCreated(null);
+        onOpenChange(next);
+      }}
+    >
       <DialogContent
         className={NARROW_DIALOG_CLASS}
         data-testid="lk-create-key-dialog"
@@ -80,6 +89,7 @@ export function CreateKeyDialog({
             groupRates={groupRates}
             initialGroupId={initialGroupId}
             onCancel={() => onOpenChange(false)}
+            onSubmittingChange={setSubmitting}
             onCreated={(key) => {
               setCreated(key);
               onCreated();
@@ -109,12 +119,14 @@ function FormStep({
   groupRates,
   initialGroupId,
   onCancel,
+  onSubmittingChange,
   onCreated,
 }: {
   groups: RelayGroup[];
   groupRates?: RelayGroupRates;
   initialGroupId?: number | null;
   onCancel: () => void;
+  onSubmittingChange?: (busy: boolean) => void;
   onCreated: (key: RelayApiKey) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -136,6 +148,10 @@ function FormStep({
   >("default");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  useEffect(() => {
+    onSubmittingChange?.(submitting);
+    return () => onSubmittingChange?.(false);
+  }, [submitting, onSubmittingChange]);
   // 分组列表晚于对话框到达时（从别处点「新建 Key」过来）：只有一个分组就替用户选上
   useEffect(() => {
     if (groupId) return;
@@ -153,6 +169,7 @@ function FormStep({
   );
 
   const submit = async () => {
+    if (submitting) return;
     const quotaValue = parseOptionalNumber(quota);
     const expiryValue = parseOptionalNumber(expiry);
     if (!name.trim()) return setError(t("luchikey.keys.needName"));
@@ -301,37 +318,38 @@ function FormStep({
           <Label className={FIELD_LABEL_CLASS}>
             {t("luchikey.openaiTier.label")}
           </Label>
-          <Select
+          <SegmentedSwitch
+            ariaLabel={t("luchikey.openaiTier.label")}
             value={openaiServiceTier}
-            onValueChange={(value) =>
+            options={[
+              {
+                value: "default",
+                label: t("luchikey.openaiTier.tierDefault"),
+              },
+              {
+                value: "priority",
+                label: t("luchikey.openaiTier.tierPriority"),
+              },
+              {
+                value: "ultrafast",
+                label: t("luchikey.openaiTier.tierUltrafast"),
+              },
+            ]}
+            onChange={(value) =>
               setOpenaiServiceTier(
                 value as "default" | "priority" | "ultrafast",
               )
             }
-          >
-            <SelectTrigger
-              aria-label={t("luchikey.openaiTier.label")}
-              className={FIELD_CLASS}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent className="rounded-2xl p-1 shadow-v7-lg">
-              <SelectItem value="default" className="rounded-xl py-2">
-                {t("luchikey.openaiTier.tierDefault")}
-              </SelectItem>
-              <SelectItem value="priority" className="rounded-xl py-2">
-                {t("luchikey.openaiTier.tierPriority")}
-              </SelectItem>
-              <SelectItem value="ultrafast" className="rounded-xl py-2">
-                {t("luchikey.openaiTier.tierUltrafast")}
-              </SelectItem>
-            </SelectContent>
-          </Select>
+            className="self-start"
+          />
+          <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+            {t("luchikey.openaiTier.hint")}
+          </p>
         </div>
         {error && <FormErrorAlert>{error}</FormErrorAlert>}
       </div>
       <DialogActions>
-        <PillButton variant="muted" onClick={onCancel}>
+        <PillButton variant="muted" disabled={submitting} onClick={onCancel}>
           {t("luchikey.keys.cancel")}
         </PillButton>
         <PillButton type="submit" loading={submitting}>

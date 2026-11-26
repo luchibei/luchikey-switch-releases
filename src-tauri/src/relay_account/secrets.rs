@@ -208,12 +208,21 @@ mod wincred {
 
     pub fn write(target: &str, user: &str, value: &str) -> Result<()> {
         let blob = value.as_bytes();
+        if blob.len() > super::MAX_SECRET_LEN {
+            return Err(anyhow!(
+                "credential blob length {} exceeds max {}",
+                blob.len(),
+                super::MAX_SECRET_LEN
+            ));
+        }
+        let blob_size = u32::try_from(blob.len())
+            .map_err(|_| anyhow!("credential blob length overflows u32"))?;
         let mut target = wide(target);
         let mut user = wide(user);
         let credential = CREDENTIALW {
             Type: CRED_TYPE_GENERIC,
             TargetName: target.as_mut_ptr(),
-            CredentialBlobSize: blob.len() as u32,
+            CredentialBlobSize: blob_size,
             CredentialBlob: blob.as_ptr() as *mut u8,
             Persist: CRED_PERSIST_LOCAL_MACHINE,
             UserName: user.as_mut_ptr(),

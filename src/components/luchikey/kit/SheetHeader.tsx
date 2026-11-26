@@ -5,12 +5,14 @@ import {
   type ReactNode,
 } from "react";
 import { WindowControlsContext } from "@/components/shell/AppPageHeader";
-import { DRAG_REGION_ATTR, DRAG_REGION_STYLE } from "@/lib/platform";
+import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { RoundBadge } from "./RoundBadge";
 import type { BadgeTone, KitIcon } from "./types";
 
-const NO_DRAG = { WebkitAppRegion: "no-drag" } as CSSProperties;
+const NO_DRAG: CSSProperties = isMac()
+  ? ({ WebkitAppRegion: "no-drag" } as CSSProperties)
+  : {};
 
 export interface SheetHeaderProps {
   /** 页面标题，渲染成 <h1> */

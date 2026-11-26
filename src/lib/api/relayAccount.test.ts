@@ -56,6 +56,8 @@ describe("relayAccountApi", () => {
         quota: null,
         expiresInDays: null,
         requestId: null,
+        openaiDefaultServiceTier: null,
+        openaiDefaultFastMode: null,
       },
     });
     await relayAccountApi.createKey({
@@ -65,6 +67,8 @@ describe("relayAccountApi", () => {
       quota: 20,
       expiresInDays: 30,
       requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+      openaiDefaultServiceTier: "priority",
+      openaiDefaultFastMode: true,
     });
     expect(invoke).toHaveBeenLastCalledWith("relay_key_create", {
       input: {
@@ -74,6 +78,8 @@ describe("relayAccountApi", () => {
         quota: 20,
         expiresInDays: 30,
         requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+        openaiDefaultServiceTier: "priority",
+        openaiDefaultFastMode: true,
       },
     });
   });

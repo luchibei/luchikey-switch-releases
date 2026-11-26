@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   CircleCheck,
+  Check,
   Clock,
   Copy,
   ExternalLink,
@@ -18,11 +19,11 @@ import {
   FormErrorAlert,
   IconCircleButton,
   PillButton,
+  useCopyFeedback,
 } from "@/components/luchikey/kit";
 import { Input } from "@/components/ui/input";
 import { paymentApi, type CreatedOrder } from "@/lib/api/relayPayment";
 import { settingsApi } from "@/lib/api/settings";
-import { copyText } from "@/lib/clipboard";
 import { formatUsd } from "@/lib/luchikey/format";
 import { formatPayAmount, type OrderPhase } from "@/lib/luchikey/payment";
 import { forgetPayment } from "@/lib/luchikey/paymentStore";
@@ -55,8 +56,14 @@ function useRemaining(expiresAt: string | null): number | null {
   const deadline = expiresAt ? Date.parse(expiresAt) : Number.NaN;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!Number.isFinite(deadline)) return;
-    const timer = window.setInterval(() => setNow(Date.now()), SECOND_MS);
+    if (!Number.isFinite(deadline) || Date.now() >= deadline) return;
+    const timer = window.setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= deadline) {
+        window.clearInterval(timer);
+      }
+    }, SECOND_MS);
     return () => window.clearInterval(timer);
   }, [deadline]);
   return Number.isFinite(deadline) ? Math.max(0, deadline - now) : null;
@@ -99,6 +106,7 @@ export function PayStep({
   const [cancelled, setCancelled] = useState(false);
   const phase: OrderPhase = cancelled ? "cancelled" : watch.phase;
   const credited = !cancelled && watch.credited;
+  const isSubscription = order.orderType === "subscription";
   const method = methodLabel(t, order.paymentType);
   const payAmount = formatPayAmount(order.payAmount, order.currency, locale);
 
@@ -124,7 +132,11 @@ export function PayStep({
       // 已经加到余额里：这里提示一次，钱包那边的「到账」不用再弹
       stopRechargeWatch();
       toast.success(
-        t("luchikey.pay.arrived", { amount: formatUsd(order.amount, locale) }),
+        isSubscription
+          ? t("luchikey.subscriptions.subPaidNotice")
+          : t("luchikey.pay.arrived", {
+              amount: formatUsd(order.amount, locale),
+            }),
       );
     } else {
       // 付了、网关还在入账：让钱包接着盯余额，真加上时由它提示（现在刷新余额可能还是旧数）
@@ -133,6 +145,7 @@ export function PayStep({
   }, [
     phase,
     credited,
+    isSubscription,
     order.orderId,
     order.amount,
     locale,
@@ -191,16 +204,20 @@ export function PayStep({
           title={t(
             credited ? "luchikey.pay.paidTitle" : "luchikey.pay.creditingTitle",
           )}
-          description={t(
-            credited
-              ? "luchikey.pay.paidSubtitle"
-              : "luchikey.pay.creditingSubtitle",
-            { amount: formatUsd(order.amount, locale) },
-          )}
+          description={
+            isSubscription
+              ? t("luchikey.subscriptions.subPaidNotice")
+              : t(
+                  credited
+                    ? "luchikey.pay.paidSubtitle"
+                    : "luchikey.pay.creditingSubtitle",
+                  { amount: formatUsd(order.amount, locale) },
+                )
+          }
         />
         <div className="px-7 py-3">
           <p className="lk-num m-0 text-center text-[32px] font-extrabold leading-10 text-[var(--lk-status-ok-fg)]">
-            +{formatUsd(order.amount, locale)}
+            {isSubscription ? payAmount : `+${formatUsd(order.amount, locale)}`}
           </p>
         </div>
         <DialogActions>
@@ -235,7 +252,7 @@ export function PayStep({
           <PillButton variant="muted" onClick={onClose}>
             {t("common.close")}
           </PillButton>
-          {!refund && (
+          {!refund && !isSubscription && (
             <PillButton icon={RotateCcw} onClick={onRestart}>
               {t("luchikey.pay.again")}
             </PillButton>
@@ -290,7 +307,10 @@ export function PayStep({
           )}
           <StatusLine
             remaining={remaining}
-            credited={formatUsd(order.amount, locale)}
+            isSubscription={isSubscription}
+            credited={
+              isSubscription ? payAmount : formatUsd(order.amount, locale)
+            }
             orderNo={order.outTradeNo}
           />
         </div>
@@ -321,10 +341,12 @@ export function PayStep({
 /** 等待付款时的一行：读屏在状态变化时念出来 */
 function StatusLine({
   remaining,
+  isSubscription,
   credited,
   orderNo,
 }: {
   remaining: number | null;
+  isSubscription?: boolean;
   credited: string;
   orderNo: string;
 }) {
@@ -334,13 +356,15 @@ function StatusLine({
       <p
         role="status"
         aria-live="polite"
-        className="m-0 flex items-center gap-1.5 text-[12.5px] font-semibold leading-[18px] text-[var(--lk-ink-2)]"
+        className="lk-num m-0 flex items-center gap-1.5 text-[12.5px] font-semibold leading-[18px] text-[var(--lk-ink-2)]"
       >
         <span
           aria-hidden="true"
           className="h-2 w-2 rounded-full bg-[var(--lk-link)] motion-safe:animate-pulse"
         />
-        {t("luchikey.pay.waiting", { credited })}
+        {isSubscription
+          ? `${t("luchikey.subscriptions.orderTypeSubscription")} · ${credited}`
+          : t("luchikey.pay.waiting", { credited })}
       </p>
       <p className="lk-num m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
         {remaining !== null
@@ -367,6 +391,7 @@ function CryptoDetails({ order }: { order: CreatedOrder }) {
     .join(" · ");
 
   const submit = async () => {
+    if (submitting) return;
     const value = hash.trim();
     if (!TX_HASH_PATTERN.test(value)) {
       setError(t("luchikey.pay.badHash"));
@@ -458,27 +483,26 @@ function CopyRow({
   mono?: boolean;
 }) {
   const { t } = useTranslation();
-  const copy = async () => {
-    try {
-      await copyText(value);
-      toast.success(t("luchikey.pay.copied", { what: label }));
-    } catch {
-      toast.error(t("luchikey.pay.copyFailed"));
-    }
+  const { copied, copy: copyValue } = useCopyFeedback();
+  const copy = () => {
+    void copyValue(value, {
+      successMessage: t("luchikey.pay.copied", { what: label }),
+      errorMessage: t("luchikey.pay.copyFailed"),
+    });
   };
   return (
     <>
       <dt className="text-[12px] leading-4 text-[var(--lk-ink-3)]">{label}</dt>
       <dd
-        className={`m-0 min-w-0 break-all text-[13px] font-bold leading-[18px] text-[var(--lk-ink-1)] ${mono ? "font-mono" : "lk-num"}`}
+        className={`m-0 min-w-0 break-all text-[13px] leading-[18px] text-[var(--lk-ink-1)] ${mono ? "font-mono font-semibold" : "lk-num font-bold"}`}
       >
         {value}
       </dd>
       <IconCircleButton
         aria-label={t("luchikey.pay.copyWhat", { what: label })}
-        icon={Copy}
+        icon={copied ? Check : Copy}
         size={32}
-        onClick={() => void copy()}
+        onClick={copy}
       />
     </>
   );

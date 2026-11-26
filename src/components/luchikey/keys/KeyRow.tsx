@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { KeyFacts } from "./KeyFacts";
 import { KeyLimit } from "./KeyLimit";
 import { KeyRiskBadge } from "./keyRiskBadge";
+import { useAcknowledgedKeyRiskCount } from "./keyRiskQuery";
 import { KeyRowActions } from "./KeyRowActions";
 import {
   keyCardTone,
@@ -91,9 +92,11 @@ export function KeyRow({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const titleId = useId();
+  const acknowledgedRiskCount = useAcknowledgedKeyRiskCount(apiKey.id);
   const statusText = keyStatusText(t, apiKey.status);
   const primaryGroup = groups.find((g) => g.id === apiKey.groupId);
-  const isSubscriptionGroup = primaryGroup?.subscriptionType === "subscription";
+  const subType = (primaryGroup ?? apiKey.group)?.subscriptionType;
+  const isSubscriptionGroup = Boolean(subType && subType !== "standard");
   const expiresAtMs = apiKey.expiresAt ? Date.parse(apiKey.expiresAt) : NaN;
   const isExpiredByTime =
     Number.isFinite(expiresAtMs) &&
@@ -126,57 +129,71 @@ export function KeyRow({
         width={compact ? FACE_WIDTH_COMPACT : FACE_WIDTH}
       />
       <div className="min-w-0 flex-[1_1_280px]">
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          <div className="flex min-w-0 flex-[1_1_160px] flex-wrap items-center gap-x-2.5 gap-y-1.5">
-            <h2
-              id={titleId}
-              title={apiKey.name}
-              className="m-0 min-w-0 max-w-full truncate text-[17px] font-extrabold leading-6 text-[var(--lk-ink-1)]"
-            >
-              {apiKey.name}
-            </h2>
-            <StatusPill
-              tone={keyStatusPillTone(apiKey.status)}
-              icon={
-                apiKey.status === "quota_exhausted" ? CircleAlert : undefined
-              }
-            >
-              {statusText}
-            </StatusPill>
-            {isSubscriptionGroup && (
-              <StatusPill tone="info">
-                {t("luchikey.subscriptions.keySubTag")}
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+          <div className="min-w-0 flex-[1_1_160px]">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
+              <h2
+                id={titleId}
+                title={apiKey.name}
+                className="m-0 min-w-0 max-w-full truncate text-[17px] font-extrabold leading-6 text-[var(--lk-ink-1)]"
+              >
+                {apiKey.name}
+              </h2>
+              <StatusPill
+                tone={keyStatusPillTone(apiKey.status)}
+                icon={
+                  apiKey.status === "quota_exhausted" ? CircleAlert : undefined
+                }
+              >
+                {statusText}
               </StatusPill>
-            )}
-            {isExpiredByTime && (
-              <StatusPill tone="warn">
-                {t("luchikey.subscriptions.keyExpiredTag")}
-              </StatusPill>
-            )}
-            {concurrency && concurrency.currentConcurrency > 0 && (
-              <StatusPill tone="info">
-                {t("luchikey.keyConcurrency.active", {
-                  n: concurrency.currentConcurrency,
-                })}
-              </StatusPill>
-            )}
-            {concurrency && concurrency.currentWaiting > 0 && (
-              <StatusPill tone="warn">
-                {t("luchikey.keyConcurrency.waiting", {
-                  n: concurrency.currentWaiting,
-                })}
-              </StatusPill>
-            )}
-            <KeyRiskBadge keyId={apiKey.id} count={riskCount} />
-            {inUseBy.length > 0 && (
-              <StatusPill tone="cyan">
-                {t("luchikey.keys.inUse", {
-                  apps: formatAppList(
-                    inUseBy.map((app) => APP_DISPLAY_NAME[app]),
-                    locale,
-                  ),
-                })}
-              </StatusPill>
+              {isSubscriptionGroup && (
+                <StatusPill tone="info">
+                  {t("luchikey.subscriptions.keySubTag")}
+                </StatusPill>
+              )}
+              {isExpiredByTime && (
+                <StatusPill tone="warn">
+                  {t("luchikey.subscriptions.keyExpiredTag")}
+                </StatusPill>
+              )}
+            </div>
+            {(inUseBy.length > 0 ||
+              riskCount > 0 ||
+              acknowledgedRiskCount > 0 ||
+              (concurrency?.currentConcurrency ?? 0) > 0 ||
+              (concurrency?.currentWaiting ?? 0) > 0) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                {concurrency && concurrency.currentConcurrency > 0 && (
+                  <StatusPill tone="info">
+                    <span className="lk-num">
+                      {t("luchikey.keyConcurrency.active", {
+                        n: concurrency.currentConcurrency,
+                      })}
+                    </span>
+                  </StatusPill>
+                )}
+                {concurrency && concurrency.currentWaiting > 0 && (
+                  <StatusPill tone="warn">
+                    <span className="lk-num">
+                      {t("luchikey.keyConcurrency.waiting", {
+                        n: concurrency.currentWaiting,
+                      })}
+                    </span>
+                  </StatusPill>
+                )}
+                <KeyRiskBadge keyId={apiKey.id} count={riskCount} />
+                {inUseBy.length > 0 && (
+                  <StatusPill tone="cyan">
+                    {t("luchikey.keys.inUse", {
+                      apps: formatAppList(
+                        inUseBy.map((app) => APP_DISPLAY_NAME[app]),
+                        locale,
+                      ),
+                    })}
+                  </StatusPill>
+                )}
+              </div>
             )}
           </div>
           <KeyRowActions

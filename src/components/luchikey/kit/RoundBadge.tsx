@@ -60,6 +60,7 @@ export function RoundBadge({
 }: RoundBadgeProps) {
   return (
     <span
+      data-lk-badge=""
       aria-hidden={ariaHidden}
       className={cn(
         "inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full",

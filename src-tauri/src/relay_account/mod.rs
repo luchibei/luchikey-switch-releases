@@ -25,6 +25,7 @@ use tokio::sync::Mutex;
 pub use auth::{LoginInput, LoginOutcome, LogoutOutcome};
 pub use endpoints::CallArgs;
 pub use error::RelayError;
+pub(crate) use mcp::{set_pending_mcp_authorize_link, take_pending_mcp_authorize_link};
 pub use mcp::{McpConsentDecideInput, McpConsentOutcome, McpConsentPreview};
 pub use security::{
     BindEmailInput, ChangePasswordInput, RegisterInput, ResetPasswordInput, SignedOutOutcome,
@@ -42,6 +43,8 @@ pub struct RelayAccount {
     client: GatewayClient,
     store: SessionStore,
     state: Mutex<SessionState>,
+    refresh_gate: Mutex<()>,
+    store_gate: Mutex<()>,
 }
 
 /// 用哪个网关。正式使用永远是 [`crate::edition::HOME_URL`]。只有在隔离的测试主目录里运行
@@ -83,6 +86,8 @@ impl RelayAccount {
             client,
             store,
             state: Mutex::new(SessionState::default()),
+            refresh_gate: Mutex::new(()),
+            store_gate: Mutex::new(()),
         }
     }
 }

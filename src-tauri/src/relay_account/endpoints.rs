@@ -15,8 +15,13 @@ use super::client::ApiRequest;
 use super::error::RelayError;
 use super::RelayAccount;
 
-/// 查询参数值最长多少字
+/// 查询参数值默认最长多少字
 const MAX_QUERY_VALUE_CHARS: usize = 200;
+/// `keys.concurrency` `ids` 最多 100 个整数 ID 逗号拼接，放宽字符上限
+const MAX_CONCURRENCY_IDS: usize = 100;
+const MAX_CONCURRENCY_IDS_CHARS: usize = 2000;
+/// `monitor.v2*` 多选筛选（model / group_id / platform）上限
+const MAX_MONITOR_MULTI_FILTER_CHARS: usize = 1024;
 /// 请求体最大多少字节（网页控制台最大的请求是改 Key，带 IP 名单也远小于这个）
 const MAX_BODY_BYTES: usize = 32 * 1024;
 /// 订单号这类路径参数最长多少字
@@ -718,6 +723,7 @@ static ENDPOINTS: &[Endpoint] = &[
         Access::User,
         LARGE_RESPONSE_BYTES,
     ),
+    // 注：`pricing.plaza` 仅由匿名公开广场调用（已登录页面使用 `pricing.list`），保持 `Access::Public`
     large_endpoint(
         "pricing.plaza",
         Method::GET,
@@ -886,16 +892,37 @@ fn find(name: &str) -> Result<&'static Endpoint, RelayError> {
         .ok_or_else(|| RelayError::invalid_input("unknown endpoint"))
 }
 
+fn is_valid_positive_int_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 19
+        && !value.starts_with('0')
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && value.parse::<u64>().is_ok()
+}
+
+fn is_valid_concurrency_ids(value: &str) -> bool {
+    if value.is_empty() || value.len() > MAX_CONCURRENCY_IDS_CHARS {
+        return false;
+    }
+    if !value.bytes().all(|b| b.is_ascii_digit() || b == b',') {
+        return false;
+    }
+    let mut count = 0usize;
+    for part in value.split(',') {
+        count += 1;
+        if count > MAX_CONCURRENCY_IDS || !is_valid_positive_int_id(part) {
+            return false;
+        }
+    }
+    true
+}
+
 /// 路径参数：`{id}` 是不以 0 开头的正整数，`{trade}` 是订单号，`{grant}` 是 43 位 base64url 授权 ID
 fn path_value(placeholder: &str, value: &str) -> Result<String, RelayError> {
     let bad = || RelayError::invalid_input(format!("invalid path parameter {placeholder}"));
     match placeholder {
         "id" => {
-            let digits = !value.is_empty()
-                && value.len() <= 19
-                && !value.starts_with('0')
-                && value.bytes().all(|b| b.is_ascii_digit());
-            if digits && value.parse::<u64>().is_ok() {
+            if is_valid_positive_int_id(value) {
                 Ok(value.to_string())
             } else {
                 Err(bad())
@@ -955,25 +982,38 @@ fn fill_path(template: &str, params: &HashMap<String, String>) -> Result<String,
 }
 
 fn check_query(
-    allowed: &[&str],
+    endpoint: &Endpoint,
     query: &BTreeMap<String, String>,
 ) -> Result<Vec<(String, String)>, RelayError> {
     query
         .iter()
         .map(|(key, value)| {
-            if !allowed.contains(&key.as_str()) {
+            if !endpoint.query.contains(&key.as_str()) {
                 return Err(RelayError::invalid_input(format!(
                     "unexpected query parameter {key}"
                 )));
             }
-            let clean = value.chars().count() <= MAX_QUERY_VALUE_CHARS
-                && !value.chars().any(char::is_control);
-            if clean {
+            let invalid = || RelayError::invalid_input(format!("invalid query parameter {key}"));
+            if value.chars().any(char::is_control) {
+                return Err(invalid());
+            }
+            if endpoint.name == "keys.concurrency" && key == "ids" {
+                if !is_valid_concurrency_ids(value) {
+                    return Err(invalid());
+                }
+                return Ok((key.clone(), value.clone()));
+            }
+            let max_chars = if matches!(endpoint.name, "monitor.v2Matrix" | "monitor.v2Snapshot")
+                && matches!(key.as_str(), "model" | "group_id" | "platform")
+            {
+                MAX_MONITOR_MULTI_FILTER_CHARS
+            } else {
+                MAX_QUERY_VALUE_CHARS
+            };
+            if value.chars().count() <= max_chars {
                 Ok((key.clone(), value.clone()))
             } else {
-                Err(RelayError::invalid_input(format!(
-                    "invalid query parameter {key}"
-                )))
+                Err(invalid())
             }
         })
         .collect()
@@ -1001,7 +1041,7 @@ fn check_body(rule: Body, body: Option<Value>) -> Result<Option<Value>, RelayErr
 /// 白名单里的接口加上检查过的参数，组成一次请求；不合规时不发请求，直接报 `InvalidRequest`。
 fn build_request(endpoint: &Endpoint, args: CallArgs) -> Result<ApiRequest, RelayError> {
     let path = fill_path(endpoint.path, &args.path)?;
-    let query = check_query(endpoint.query, &args.query)?;
+    let query = check_query(endpoint, &args.query)?;
     let body = check_body(endpoint.body, args.body)?;
     let mut request = ApiRequest::new(endpoint.method.clone(), path, body);
     if let Some(limit) = endpoint.max_body_bytes {
@@ -1418,6 +1458,39 @@ mod tests {
         )
         .is_ok());
         assert!(build("keys.concurrency", args(&[], &[("ids", "1,2,3")], None)).is_ok());
+        // 100 个 6 位 Key ID（约 700 字符）必须在 keys.concurrency 白名单内放行
+        let hundred_ids = (100_000..100_100)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(hundred_ids.len() > 600);
+        assert!(build(
+            "keys.concurrency",
+            args(&[], &[("ids", &hundred_ids)], None)
+        )
+        .is_ok());
+        // 超过 100 个、空项或非法字符必须拒绝
+        let over_hundred_ids = (100_000..100_101)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        for bad_ids in ["", "1,,2", "0,1", "1,abc", over_hundred_ids.as_str()] {
+            refused(build(
+                "keys.concurrency",
+                args(&[], &[("ids", bad_ids)], None),
+            ));
+        }
+        // monitor.v2Matrix 多选模型筛选超过 200 字符也应放行
+        let many_models = (0..30)
+            .map(|i| format!("claude-sonnet-4-model-{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(many_models.len() > MAX_QUERY_VALUE_CHARS);
+        assert!(build(
+            "monitor.v2Matrix",
+            args(&[], &[("model", &many_models)], None)
+        )
+        .is_ok());
         refused(build(
             "keys.concurrency",
             args(&[], &[("user_id", "1")], None),

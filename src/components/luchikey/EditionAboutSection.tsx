@@ -19,7 +19,7 @@ import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { usePublicSettings } from "./account/queries";
+import { useGatewaySettings } from "./account/queries";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
 
 interface EditionAboutSectionProps {
@@ -50,7 +50,7 @@ export function safeDocUrl(raw?: string | null): string {
 export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
   const { t } = useTranslation();
   const [version, setVersion] = useState<string | null>(appVersionCache);
-  const publicSettings = usePublicSettings();
+  const publicSettings = useGatewaySettings(true);
   const docsUrl = safeDocUrl(publicSettings.data?.docUrl);
 
   useEffect(() => {

@@ -31,10 +31,16 @@ export function HomeStudioSection() {
           <div className="flex min-w-0 items-center gap-3">
             <RoundBadge tone="purple" size={40} icon={Sparkles} />
             <div className="min-w-0">
-              <div className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]">
+              <div
+                title={t("luchikey.studio.imageTitle")}
+                className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]"
+              >
                 {t("luchikey.studio.imageTitle")}
               </div>
-              <div className="truncate text-[12px] text-[var(--lk-ink-3)]">
+              <div
+                title={t("luchikey.studio.imageDesc")}
+                className="line-clamp-2 text-[12px] leading-4 text-[var(--lk-ink-3)]"
+              >
                 {t("luchikey.studio.imageDesc")}
               </div>
             </div>
@@ -42,6 +48,7 @@ export function HomeStudioSection() {
           <PillButton
             size="sm"
             variant="outline"
+            disabled={openingTarget !== null}
             loading={openingTarget === "image"}
             trailingIcon={ArrowUpRight}
             onClick={() => launch("image")}
@@ -57,10 +64,16 @@ export function HomeStudioSection() {
           <div className="flex min-w-0 items-center gap-3">
             <RoundBadge tone="cyan" size={40} icon={MessagesSquare} />
             <div className="min-w-0">
-              <div className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]">
+              <div
+                title={t("luchikey.studio.chatTitle")}
+                className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]"
+              >
                 {t("luchikey.studio.chatTitle")}
               </div>
-              <div className="truncate text-[12px] text-[var(--lk-ink-3)]">
+              <div
+                title={t("luchikey.studio.chatDesc")}
+                className="line-clamp-2 text-[12px] leading-4 text-[var(--lk-ink-3)]"
+              >
                 {t("luchikey.studio.chatDesc")}
               </div>
             </div>
@@ -68,6 +81,7 @@ export function HomeStudioSection() {
           <PillButton
             size="sm"
             variant="outline"
+            disabled={openingTarget !== null}
             loading={openingTarget === "chat"}
             trailingIcon={ArrowUpRight}
             onClick={() => launch("chat")}

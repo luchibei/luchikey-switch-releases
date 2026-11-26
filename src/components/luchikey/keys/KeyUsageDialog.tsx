@@ -152,7 +152,10 @@ function KeyUsageBody({ apiKey }: { apiKey: RelayApiKey }) {
 
   return (
     <div className="flex flex-col gap-4 px-7 py-3">
-      <div className="grid gap-3" style={TILE_GRID_STYLE}>
+      <div
+        className="lk-panel grid gap-3 rounded-[20px] p-3"
+        style={TILE_GRID_STYLE}
+      >
         <StatTile
           label={t("luchikey.keyUsage.requests")}
           value={formatCount(totals.requests, locale)}

@@ -107,20 +107,56 @@ export function ByModelList({
         const best = options[0];
         const rest = options.slice(1);
         const bestRate = resolveBaseRate(best.group, groupRates);
+        const bp = best.model.pricing;
+        const bestEffectiveRate =
+          bp?.billingMode === "image" && best.group.imageRateIndependent
+            ? Math.max(0, best.group.imageRateMultiplier)
+            : bp?.billingMode === "video" && best.group.videoRateIndependent
+              ? Math.max(0, best.group.videoRateMultiplier)
+              : bestRate;
         const expanded = Boolean(expandedKeys[key]);
         const fmt = (usd: number) =>
           formatModelAmount(usd, currency, usdToCnyRate);
 
         let quickPrice = t("luchikey.pricing.noPrice");
-        const bp = best.model.pricing;
         if (bp?.billingMode === "per_request" && bp.perRequestPrice !== null) {
           quickPrice = t("luchikey.pricing.perRequestPrice", {
-            price: fmt(bp.perRequestPrice * bestRate),
+            price: fmt(bp.perRequestPrice * bestEffectiveRate),
           });
-        } else if (bp?.billingMode === "token" && bp.inputPrice !== null) {
-          quickPrice = t("luchikey.pricing.inputPerM", {
-            price: fmt(bp.inputPrice * 1e6 * bestRate),
-          });
+        } else if (bp?.billingMode === "image") {
+          if (bp.imageOutputPrice !== null) {
+            quickPrice = t("luchikey.pricing.imageOutPrice", {
+              price: fmt(bp.imageOutputPrice * bestEffectiveRate),
+            });
+          } else if (bp.imageInputPrice !== null) {
+            quickPrice = t("luchikey.pricing.imageInPrice", {
+              price: fmt(bp.imageInputPrice * bestEffectiveRate),
+            });
+          } else if (bp.perRequestPrice !== null) {
+            quickPrice = t("luchikey.pricing.perRequestPrice", {
+              price: fmt(bp.perRequestPrice * bestEffectiveRate),
+            });
+          }
+        } else if (bp?.billingMode === "video") {
+          if (bp.perRequestPrice !== null) {
+            quickPrice = t("luchikey.pricing.videoPrice", {
+              price: fmt(bp.perRequestPrice * bestEffectiveRate),
+            });
+          } else if (bp.outputPrice !== null) {
+            quickPrice = t("luchikey.pricing.videoPerM", {
+              price: fmt(bp.outputPrice * 1e6 * bestEffectiveRate),
+            });
+          }
+        } else if (bp?.billingMode === "token") {
+          if (bp.inputPrice !== null) {
+            quickPrice = t("luchikey.pricing.inputPerM", {
+              price: fmt(bp.inputPrice * 1e6 * bestEffectiveRate),
+            });
+          } else if (bp.outputPrice !== null) {
+            quickPrice = t("luchikey.pricing.outputPerM", {
+              price: fmt(bp.outputPrice * 1e6 * bestEffectiveRate),
+            });
+          }
         } else if (Number.isFinite(best.cost)) {
           quickPrice = fmt(best.cost);
         }
@@ -129,7 +165,10 @@ export function ByModelList({
           <div key={key} className="lk-row rounded-[20px] px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <span className="truncate font-mono text-[13.5px] font-bold text-[var(--lk-ink-1)]">
+                <span
+                  title={name}
+                  className="truncate font-mono text-[13.5px] font-semibold text-[var(--lk-ink-1)]"
+                >
                   {name}
                 </span>
                 <CopyModelButton
@@ -142,11 +181,11 @@ export function ByModelList({
                   </StatusPill>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+              <div className="lk-num flex flex-wrap items-center gap-2 text-[12.5px]">
                 <span className="text-[var(--lk-ink-2)]">
                   {t("luchikey.pricing.cheapestLabel", {
                     group: best.group.name,
-                    rate: formatMultiplier(bestRate),
+                    rate: formatMultiplier(bestEffectiveRate),
                   })}
                 </span>
                 <span className="font-bold text-[var(--lk-ink-1)]">
@@ -155,8 +194,9 @@ export function ByModelList({
                 {rest.length > 0 && (
                   <button
                     type="button"
+                    aria-expanded={expanded}
                     onClick={() => toggle(key)}
-                    className="inline-flex items-center gap-0.5 text-[12px] font-medium text-[var(--lk-accent)] hover:underline"
+                    className="inline-flex items-center gap-0.5 text-[12px] font-medium text-[var(--lk-link)] hover:underline"
                   >
                     {expanded ? (
                       <ChevronDown className="h-3.5 w-3.5" />

@@ -1,12 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import i18n from "i18next";
+import { EDITION_MESSAGES } from "@/i18n/brand";
 import { SubscriptionListSchema } from "@/lib/api/relaySubscriptions";
 import {
   canRenewSubscription,
   daysUntilExpiry,
+  formatResetCountdown,
   gatewayValidityDays,
   primarySubscriptionMeter,
   subscriptionWindowProgress,
 } from "@/lib/luchikey/subscription";
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+  i18n.addResourceBundle("en", "translation", EDITION_MESSAGES.en, true, true);
+});
 
 describe("subscription helpers and schema", () => {
   it("parses subscriptions and computes windows, expiry, and renewal rules", () => {
@@ -75,5 +83,24 @@ describe("subscription helpers and schema", () => {
     expect(gatewayValidityDays(2, "weeks")).toBe(14);
     expect(gatewayValidityDays(1, "month")).toBe(30);
     expect(gatewayValidityDays(15, "day")).toBe(15);
+  });
+
+  it("distinguishes expired from <24h and formats localized reset countdowns", () => {
+    const base = Date.parse("2026-11-26T12:00:00Z");
+    expect(daysUntilExpiry("2026-11-26T11:59:59Z", base)).toBe(-1);
+    expect(daysUntilExpiry("2026-11-26T12:00:00Z", base)).toBe(-1);
+    expect(daysUntilExpiry("2026-11-26T18:00:00Z", base)).toBe(0);
+
+    const tZh = i18n.getFixedT("zh");
+    const tEn = i18n.getFixedT("en");
+    expect(formatResetCountdown(3 * 3600_000, tZh)).toBe("3 小时");
+    expect(formatResetCountdown(3 * 3600_000, tEn)).toBe("3h");
+    expect(formatResetCountdown((2 * 60 + 15) * 60_000, tZh)).toBe(
+      "2 小时 15 分",
+    );
+    expect(formatResetCountdown(48 * 3600_000, tZh)).toBe("2 天");
+    expect(formatResetCountdown(25 * 3600_000, tEn)).toBe("1d 1h");
+    expect(formatResetCountdown(Number.NaN, tEn)).toBe("1m");
+    expect(formatResetCountdown(-5000, tZh)).toBe("1 分钟");
   });
 });

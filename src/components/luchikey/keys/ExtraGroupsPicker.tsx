@@ -155,7 +155,7 @@ export function ExtraGroupsPicker({
           {t("luchikey.extraGroups.none")}
         </p>
       ) : (
-        <ul className="m-0 flex max-h-48 list-none flex-col gap-0.5 overflow-y-auto rounded-[14px] bg-[var(--lk-page)] p-1.5">
+        <ul className="lk-shadow-hairline m-0 flex max-h-48 list-none flex-col gap-0.5 overflow-y-auto rounded-[14px] bg-[var(--lk-page)] p-1.5">
           {shown.length === 0 && (
             <li className="px-2 py-1.5 text-[12px] text-[var(--lk-ink-3)]">
               {t("luchikey.extraGroups.noMatch")}

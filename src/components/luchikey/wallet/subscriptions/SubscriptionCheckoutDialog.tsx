@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Crown } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Crown, RotateCw } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
@@ -13,13 +14,26 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
   paymentApi,
   type CreatedOrder,
+  type PayMethod,
   type SubscriptionPlan,
 } from "@/lib/api/relayPayment";
 import { formatMultiplier } from "@/lib/luchikey/modelPrice";
-import { orderMethods } from "@/lib/luchikey/payment";
-import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
-import { useQuery } from "@tanstack/react-query";
+import {
+  formatPayAmount,
+  isCardMethod,
+  orderMethods,
+} from "@/lib/luchikey/payment";
+import { rememberPayment } from "@/lib/luchikey/paymentStore";
+import { canRenewSubscription } from "@/lib/luchikey/subscription";
+import { useOpenRelayConsole } from "../../useOpenRelayConsole";
+import { useRelayAccount } from "../../account/RelayAccountProvider";
 import { relayQueryKeys, retryTransient } from "../../account/queries";
+import { useSubscriptions } from "../../account/subscriptionQueries";
+import {
+  methodLabel,
+  methodsByName,
+  paymentErrorText,
+} from "../payment/paymentText";
 
 export function SubscriptionCheckoutDialog({
   open,
@@ -32,7 +46,11 @@ export function SubscriptionCheckoutDialog({
   onOpenChange: (open: boolean) => void;
   onOrderCreated: (order: CreatedOrder) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
+  const { reportError, watchRecharge } = useRelayAccount();
+  const openConsole = useOpenRelayConsole();
+  const subs = useSubscriptions();
   const checkout = useQuery({
     queryKey: relayQueryKeys.paymentCheckout,
     queryFn: () => paymentApi.checkoutInfo(),
@@ -45,12 +63,19 @@ export function SubscriptionCheckoutDialog({
     () => checkout.data?.plans ?? [],
     [checkout.data?.plans],
   );
+  const methodsMap = useMemo(
+    () =>
+      checkout.data
+        ? methodsByName(checkout.data)
+        : new Map<string, PayMethod>(),
+    [checkout.data],
+  );
   const methodKeys = useMemo(() => {
-    const raw = Object.entries(checkout.data?.methods ?? {})
+    const raw = Array.from(methodsMap.entries())
       .filter(([, m]) => m.available !== false)
       .map(([k]) => k);
     return orderMethods(raw);
-  }, [checkout.data?.methods]);
+  }, [methodsMap]);
 
   const [selectedPlanId, setSelectedPlanId] = useState<number | null>(null);
   const [renewalMode, setRenewalMode] = useState<"extend" | "restart">(
@@ -59,6 +84,14 @@ export function SubscriptionCheckoutDialog({
   const [selectedMethod, setSelectedMethod] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setSelectedPlanId(null);
+    setRenewalMode("extend");
+    setSelectedMethod(null);
+    setError(null);
+  }, [open, initialGroupId]);
 
   const effectivePlan = useMemo(() => {
     if (selectedPlanId !== null) {
@@ -76,9 +109,31 @@ export function SubscriptionCheckoutDialog({
     selectedMethod && methodKeys.includes(selectedMethod)
       ? selectedMethod
       : (methodKeys[0] ?? null);
+  const cardMethod = effectiveMethod ? isCardMethod(effectiveMethod) : false;
+
+  const hasExistingSub = useMemo(() => {
+    if (!effectivePlan) return false;
+    if (subs.data !== undefined) {
+      return subs.data.some(
+        (s) => s.groupId === effectivePlan.groupId && canRenewSubscription(s),
+      );
+    }
+    return Boolean(initialGroupId);
+  }, [effectivePlan, subs.data, initialGroupId]);
+
+  const handleOpenChange = (next: boolean) => {
+    if (!next && submitting) return;
+    onOpenChange(next);
+  };
 
   const submit = async () => {
     if (!effectivePlan || !effectiveMethod || submitting) return;
+    if (cardMethod) {
+      watchRecharge();
+      onOpenChange(false);
+      void openConsole("purchase");
+      return;
+    }
     setError(null);
     setSubmitting(true);
     try {
@@ -86,19 +141,22 @@ export function SubscriptionCheckoutDialog({
         planId: effectivePlan.id,
         price: effectivePlan.price,
         paymentType: effectiveMethod,
-        renewalMode,
+        renewalMode: hasExistingSub ? renewalMode : "extend",
       });
+      rememberPayment(order);
+      watchRecharge();
       onOpenChange(false);
       onOrderCreated(order);
     } catch (err) {
-      setError(relayErrorMessage(t, err));
+      setError(paymentErrorText(t, err));
+      reportError(err);
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className={NARROW_DIALOG_CLASS}>
         <DialogHeading
           icon={Crown}
@@ -107,7 +165,26 @@ export function SubscriptionCheckoutDialog({
         />
         <div className="flex max-h-[min(60vh,460px)] flex-col gap-4 overflow-y-auto px-7 py-3">
           {checkout.isLoading ? (
-            <div className="h-32 animate-pulse rounded-2xl bg-[var(--lk-surface-2)]" />
+            <div className="h-32 rounded-2xl bg-[var(--lk-fill)] motion-safe:animate-pulse" />
+          ) : checkout.isError ? (
+            <FormErrorAlert>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  {t("luchikey.subscriptions.errors.checkoutLoadFailed", {
+                    error: paymentErrorText(t, checkout.error),
+                  })}
+                </span>
+                <PillButton
+                  size="sm"
+                  variant="outline"
+                  icon={RotateCw}
+                  loading={checkout.isFetching}
+                  onClick={() => void checkout.refetch()}
+                >
+                  {t("luchikey.subscriptions.retry")}
+                </PillButton>
+              </div>
+            </FormErrorAlert>
           ) : plans.length === 0 ? (
             <p className="m-0 text-[13px] text-[var(--lk-ink-3)]">
               {t("luchikey.subscriptions.errors.noPlans")}
@@ -120,36 +197,47 @@ export function SubscriptionCheckoutDialog({
                 </span>
                 {plans.map((plan) => {
                   const active = effectivePlan?.id === plan.id;
+                  const priceLabel = formatPayAmount(
+                    plan.price,
+                    plan.currency,
+                    locale,
+                  );
                   return (
                     <button
                       key={plan.id}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => setSelectedPlanId(plan.id)}
-                      className={`rounded-2xl border p-3 text-left transition-colors ${
+                      className={`rounded-2xl border p-3 text-left motion-safe:transition-colors ${
                         active
-                          ? "border-[var(--lk-accent)] bg-[var(--lk-selected)]"
-                          : "border-[var(--lk-line)] bg-[var(--lk-surface-1)] hover:border-[var(--lk-line-strong)]"
+                          ? "border-[var(--lk-link)] bg-[var(--lk-selected)]"
+                          : "border-[var(--lk-line)] bg-[var(--lk-page)] hover:border-[var(--lk-line-strong)]"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[14px] font-bold text-[var(--lk-ink-1)]">
                           {plan.productName || plan.name}
                         </span>
-                        <span className="text-[14px] font-extrabold text-[var(--lk-accent)]">
-                          ¥{plan.price}
+                        <span className="lk-num text-[14px] font-extrabold text-[var(--lk-link)]">
+                          {priceLabel}
                         </span>
                       </div>
-                      <div className="mt-1 text-[12px] text-[var(--lk-ink-3)]">
+                      <div className="lk-num mt-1 text-[12px] text-[var(--lk-ink-3)]">
                         {plan.groupName} ·{" "}
-                        {formatMultiplier(plan.rateMultiplier)}× ·{" "}
-                        {plan.effectiveDays}d
+                        {t("luchikey.pricing.rateBadge", {
+                          rate: formatMultiplier(plan.rateMultiplier),
+                        })}{" "}
+                        ·{" "}
+                        {t("luchikey.subscriptions.effectiveDays", {
+                          n: plan.effectiveDays,
+                        })}
                       </div>
                     </button>
                   );
                 })}
               </div>
 
-              {initialGroupId && (
+              {hasExistingSub && (
                 <div className="flex flex-col gap-1.5">
                   <span className="text-[12px] font-semibold text-[var(--lk-ink-2)]">
                     {t("luchikey.subscriptions.renewalLabel")}
@@ -175,20 +263,26 @@ export function SubscriptionCheckoutDialog({
               {methodKeys.length > 0 && (
                 <div className="flex flex-wrap gap-2">
                   {methodKeys.map((key: string) => {
-                    const info = checkout.data?.methods[key];
+                    const info = methodsMap.get(key);
                     const selected = effectiveMethod === key;
                     return (
                       <PillButton
                         key={key}
                         size="sm"
+                        aria-pressed={selected}
                         variant={selected ? "primary" : "outline"}
                         onClick={() => setSelectedMethod(key)}
                       >
-                        {info?.displayName || key}
+                        {methodLabel(t, key, info?.displayName)}
                       </PillButton>
                     );
                   })}
                 </div>
+              )}
+              {cardMethod && (
+                <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
+                  {t("luchikey.subscriptions.cardMethodRedirect")}
+                </p>
               )}
             </>
           )}
@@ -197,7 +291,11 @@ export function SubscriptionCheckoutDialog({
         </div>
 
         <DialogActions>
-          <PillButton variant="muted" onClick={() => onOpenChange(false)}>
+          <PillButton
+            variant="muted"
+            disabled={submitting}
+            onClick={() => handleOpenChange(false)}
+          >
             {t("common.cancel", { defaultValue: "取消" })}
           </PillButton>
           <PillButton
@@ -207,7 +305,11 @@ export function SubscriptionCheckoutDialog({
           >
             {effectivePlan
               ? t("luchikey.subscriptions.submitOrder", {
-                  amount: `¥${effectivePlan.price}`,
+                  amount: formatPayAmount(
+                    effectivePlan.price,
+                    effectivePlan.currency,
+                    locale,
+                  ),
                 })
               : t("luchikey.subscriptions.buyPlanAction")}
           </PillButton>

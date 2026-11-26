@@ -58,7 +58,10 @@ export function useOrderWatch(
     }
     if (!pending) return;
     const timer = window.setInterval(() => {
-      if (verifies.current >= MAX_VERIFIES) return;
+      if (verifies.current >= MAX_VERIFIES) {
+        window.clearInterval(timer);
+        return;
+      }
       verifies.current += 1;
       paymentApi
         .verify(outTradeNo)

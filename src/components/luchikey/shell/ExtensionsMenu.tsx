@@ -124,6 +124,7 @@ export function ExtensionsMenu({ view, onSelectPage }: ExtensionsMenuProps) {
       <DropdownMenuTrigger asChild>
         <button
           type="button"
+          data-lk-pane-ext=""
           aria-label={t("luchikey.nav.extensionsGroup")}
           aria-describedby={summaryId}
           aria-current={inExtension ? "page" : undefined}

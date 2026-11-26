@@ -326,7 +326,7 @@ describe("KeysPage key risk alerts", () => {
     );
 
     const dialog = await screen.findByTestId("lk-edit-key-dialog");
-    expect(await within(dialog).findByLabelText("名字")).toHaveValue(
+    expect(await within(dialog).findByLabelText("名称")).toHaveValue(
       "我的电脑",
     );
     expect(keyEditApi.detail).toHaveBeenCalledWith(1);
