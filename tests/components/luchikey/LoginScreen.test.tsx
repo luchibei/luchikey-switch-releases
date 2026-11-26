@@ -5,6 +5,15 @@ import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
+import {
+  AGREEMENT,
+  SIGNED_OUT,
+  gatewaySettings,
+  relayError,
+  signedInAs,
+} from "./login/authFixtures";
+
+// 注册、找回密码、重设密码在应用里的流程见 login/LoginScreenFlows.test.tsx
 
 const relayAccountApi = vi.hoisted(() => ({
   status: vi.fn(),
@@ -19,6 +28,7 @@ const relayConsoleApi = vi.hoisted(() => ({
   open: vi.fn(),
   clearData: vi.fn(),
 }));
+const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -33,6 +43,11 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   relayConsoleApi,
 }));
+// 登录页要看网关的公开设置：注册、找回密码在应用里做还是开网页
+vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
+  usageApi,
+}));
 vi.mock("@/lib/toast", () => ({ toast }));
 
 import { RelayAccountProvider } from "@/components/luchikey/account/RelayAccountProvider";
@@ -40,19 +55,10 @@ import { AfterLogin } from "@/components/luchikey/account/AfterLogin";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
 import { WindowControlsContext } from "@/components/shell/AppPageHeader";
 
-const signedOut = {
-  signedIn: false,
-  user: null,
-  remembered: false,
-  twoFactorPending: false,
-  host: "sub2api.luchikey.com",
-};
-const signedIn = {
-  ...signedOut,
-  signedIn: true,
-  remembered: true,
-  user: { id: 42, email: "user@example.com", username: "lk" },
-};
+const signedIn = signedInAs("user@example.com");
+const WRONG_PASSWORD = relayError("invalidCredentials", "INVALID_CREDENTIALS", {
+  status: 401,
+});
 
 /** windowControls：应用内画的窗口按钮（Windows 上由外壳给），默认没有 */
 function renderGate(windowControls: ReactNode = null) {
@@ -86,14 +92,8 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear();
-  relayAccountApi.status.mockReset().mockResolvedValue(signedOut);
-  relayAccountApi.loginAgreement.mockReset().mockResolvedValue({
-    enabled: true,
-    mode: "checkbox",
-    revision: "r1",
-    updatedAt: "2026-03-31",
-    documents: [{ id: "terms", title: "服务条款", contentMd: "条款正文" }],
-  });
+  relayAccountApi.status.mockReset().mockResolvedValue(SIGNED_OUT);
+  relayAccountApi.loginAgreement.mockReset().mockResolvedValue(AGREEMENT);
   relayAccountApi.captcha.mockReset().mockResolvedValue({
     captchaId: "cap_1",
     imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
@@ -102,6 +102,8 @@ beforeEach(() => {
   relayAccountApi.login.mockReset();
   relayAccountApi.loginTwoFactor.mockReset();
   relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
+  relayConsoleApi.clearData.mockReset().mockResolvedValue(undefined);
+  usageApi.publicSettings.mockReset().mockResolvedValue(gatewaySettings());
   toast.success.mockReset();
   toast.error.mockReset();
 });
@@ -145,17 +147,15 @@ describe("LoginScreen", () => {
       expect(screen.queryByTestId("luchikey-login-screen")).toBeNull(),
     );
     expect(localStorage.getItem("luchikey-login-agreement")).toBe("r1");
-    expect(toast.success).toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith(
+      "已登录 user@example.com",
+      expect.anything(),
+    );
   });
 
   it("gets a new captcha after a failed attempt", async () => {
     const user = userEvent.setup();
-    relayAccountApi.login.mockRejectedValue({
-      kind: "invalidCredentials",
-      reason: "INVALID_CREDENTIALS",
-      status: 401,
-      message: "invalid email or password",
-    });
+    relayAccountApi.login.mockRejectedValue(WRONG_PASSWORD);
     localStorage.setItem("luchikey-login-agreement", "r1");
     renderGate();
     await fillForm(user);
@@ -187,7 +187,7 @@ describe("LoginScreen", () => {
     await waitFor(() => expect(screen.getByRole("checkbox")).toBeChecked());
     await user.click(screen.getByRole("button", { name: "登录" }));
 
-    const code = await screen.findByLabelText("6 位验证码");
+    const code = await screen.findByLabelText("6 位动态码");
     await user.type(code, "123456");
     await waitFor(() =>
       expect(relayAccountApi.loginTwoFactor).toHaveBeenCalledWith("123456"),
@@ -258,8 +258,9 @@ describe("LoginScreen", () => {
     );
   });
 
-  it("opens register and forgot password in the console window", async () => {
+  it("opens register and forgot password in the console window when the site settings did not load", async () => {
     const user = userEvent.setup();
+    usageApi.publicSettings.mockRejectedValue(relayError("unexpectedResponse"));
     renderGate();
 
     await user.click(await screen.findByRole("button", { name: "注册账号" }));
@@ -276,16 +277,25 @@ describe("LoginScreen", () => {
         expect.any(String),
       ),
     );
+    // 还在登录页
+    expect(
+      screen.getByRole("heading", { name: "登录 LuchiKey" }),
+    ).toBeInTheDocument();
+  });
+
+  it("says sign-up is closed instead of linking to it", async () => {
+    usageApi.publicSettings.mockResolvedValue(
+      gatewaySettings({ registrationEnabled: false }),
+    );
+    renderGate();
+
+    expect(await screen.findByText("暂不开放注册")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "注册账号" })).toBeNull();
   });
 
   it("suggests resetting the password after two wrong ones", async () => {
     const user = userEvent.setup();
-    relayAccountApi.login.mockRejectedValue({
-      kind: "invalidCredentials",
-      reason: "INVALID_CREDENTIALS",
-      status: 401,
-      message: "invalid email or password",
-    });
+    relayAccountApi.login.mockRejectedValue(WRONG_PASSWORD);
     localStorage.setItem("luchikey-login-agreement", "r1");
     renderGate();
     await fillForm(user);
@@ -319,7 +329,7 @@ describe("LoginScreen", () => {
     await user.click(screen.getByRole("button", { name: "登录" }));
     expect(
       await screen.findByText(
-        "输入 u***@example.com 绑定的验证器里的 6 位验证码",
+        "输入 u***@example.com 绑定的验证器上的 6 位动态码",
       ),
     ).toBeTruthy();
 

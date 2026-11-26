@@ -47,7 +47,36 @@ export type RelayEndpoint =
   | "keyRisk.acknowledge"
   | "affiliate.detail"
   | "affiliate.transfer"
-  | "redeem.history";
+  | "redeem.history"
+  // 第 4 批：账号与安全
+  | "profile.get"
+  | "profile.update"
+  | "notifyEmail.sendCode"
+  | "notifyEmail.verify"
+  | "notifyEmail.toggle"
+  | "notifyEmail.remove"
+  | "totp.status"
+  | "totp.method"
+  | "totp.sendCode"
+  | "totp.setup"
+  | "totp.enable"
+  | "totp.disable"
+  | "totp.regenerate"
+  | "passkeys.list"
+  | "passkeys.rename"
+  | "emailBinding.sendCode"
+  // 登录页上的（不用登录）
+  | "auth.sendVerifyCode"
+  | "auth.forgotPassword"
+  | "auth.validateInvitation"
+  | "auth.validatePromo"
+  // 安全记录、QQ 群账号绑定
+  | "security.summary"
+  | "security.events"
+  | "security.event"
+  | "qqbot.binding"
+  | "qqbot.createCode"
+  | "qqbot.confirm";
 
 export interface RelayCallArgs {
   /** 路径参数：`id`（正整数）、`trade`（订单号） */

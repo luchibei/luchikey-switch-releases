@@ -402,7 +402,48 @@ describe("usage calls", () => {
       supportTicketsEnabled: true,
       // 没给的开关当没开
       affiliateEnabled: false,
+      registrationEnabled: false,
+      emailVerifyEnabled: false,
+      invitationCodeEnabled: false,
+      promoCodeEnabled: false,
+      passwordResetEnabled: false,
+      emailSuffixWhitelist: [],
+      emailDomainQuotaEnabled: false,
+      lotteryAffiliateCompatEnabled: false,
+      totpEnabled: false,
+      passkeyEnabled: false,
+      externalCaptcha: false,
+      balanceLowNotifyEnabled: false,
+      balanceLowNotifyThreshold: 0,
+      contactInfo: "",
     });
+  });
+
+  it("reads the sign-up, reset and alert switches (API-only sites never offer sign-up)", async () => {
+    invoke.mockResolvedValueOnce({
+      registration_enabled: true,
+      backend_mode_enabled: true,
+      email_verify_enabled: true,
+      password_reset_enabled: true,
+      registration_email_suffix_whitelist: ["@qq.com"],
+      tencent_captcha_enabled: true,
+      balance_low_notify_enabled: true,
+      balance_low_notify_threshold: "5",
+    });
+    const settings = await usageApi.publicSettings();
+    expect(settings.registrationEnabled).toBe(false);
+    expect(settings.passwordResetEnabled).toBe(false);
+    expect(settings.emailSuffixWhitelist).toEqual(["@qq.com"]);
+    expect(settings.externalCaptcha).toBe(true);
+    expect(settings.balanceLowNotifyThreshold).toBe(5);
+
+    invoke.mockResolvedValueOnce({
+      backend_mode_enabled: false,
+      email_verify_enabled: true,
+      password_reset_enabled: true,
+    });
+    const nonBackend = await usageApi.publicSettings();
+    expect(nonBackend.passwordResetEnabled).toBe(true);
   });
 
   it("saves a CSV through the app's own save dialog", async () => {

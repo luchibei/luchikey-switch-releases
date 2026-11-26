@@ -15,6 +15,7 @@ export type PillVariant =
   | "ghost"
   | "white"
   | "muted"
+  | "danger"
   | "link";
 
 /** sm 高 32、md 高 36、lg 高 44 */
@@ -32,6 +33,8 @@ const VARIANT_CLASS: Record<PillVariant, string> = {
     "lk-shadow-raised bg-[var(--lk-raised)] font-bold text-[var(--lk-ink-1)] hover:bg-[var(--lk-raised-hover)]",
   muted:
     "bg-[var(--lk-fill)] font-semibold text-[var(--lk-ink-icon)] hover:bg-[var(--lk-fill-hover)]",
+  danger:
+    "bg-[var(--lk-danger-bg)] font-bold text-[var(--lk-danger-fg)] hover:brightness-95 dark:hover:brightness-110",
   link: "bg-transparent font-bold text-[var(--lk-link)] hover:bg-[var(--lk-selected)] hover:text-[var(--lk-link-hover)]",
 };
 

@@ -13,7 +13,8 @@ use crate::relay_account::types::{
     RelayApiKey, RelayGroup, UsageTrend,
 };
 use crate::relay_account::{
-    AccountStatus, CallArgs, LoginInput, LoginOutcome, LogoutOutcome, RelayAccount, RelayError,
+    AccountStatus, BindEmailInput, CallArgs, ChangePasswordInput, LoginInput, LoginOutcome,
+    LogoutOutcome, RegisterInput, RelayAccount, RelayError, ResetPasswordInput, SignedOutOutcome,
 };
 
 pub struct RelayAccountState(pub Arc<RelayAccount>);
@@ -136,6 +137,59 @@ pub async fn relay_key_delete(
     state.0.delete_key(id).await
 }
 
+// 账号与安全（第 4 批）：带密码、重设令牌，或者会让网关作废这个应用登录的几件事。
+// 返回 `signedOut: true` 时本机已经忘掉了会话，前端回到登录页。
+
+#[tauri::command]
+pub async fn relay_change_password(
+    state: State<'_, RelayAccountState>,
+    input: ChangePasswordInput,
+) -> Result<SignedOutOutcome, RelayError> {
+    state.0.change_password(input).await
+}
+
+#[tauri::command]
+pub async fn relay_revoke_all_sessions(
+    state: State<'_, RelayAccountState>,
+) -> Result<SignedOutOutcome, RelayError> {
+    state.0.revoke_all_sessions().await
+}
+
+#[tauri::command]
+pub async fn relay_bind_email(
+    state: State<'_, RelayAccountState>,
+    input: BindEmailInput,
+) -> Result<SignedOutOutcome, RelayError> {
+    state.0.bind_email(input).await
+}
+
+#[tauri::command]
+pub async fn relay_delete_passkey(
+    state: State<'_, RelayAccountState>,
+    id: i64,
+    password: String,
+) -> Result<(), RelayError> {
+    state.0.delete_passkey(id, password).await
+}
+
+/// 注册：成功后直接登录（和登录一样记住刷新令牌）
+#[tauri::command]
+pub async fn relay_register(
+    state: State<'_, RelayAccountState>,
+    input: RegisterInput,
+) -> Result<LoginOutcome, RelayError> {
+    state.0.register(input).await
+}
+
+/// 用邮件里的链接重设密码
+#[tauri::command]
+pub async fn relay_reset_password(
+    state: State<'_, RelayAccountState>,
+    input: ResetPasswordInput,
+) -> Result<SignedOutOutcome, RelayError> {
+    state.0.reset_password(input).await
+}
+
 #[tauri::command]
 pub async fn relay_redeem(
     state: State<'_, RelayAccountState>,
@@ -149,43 +203,53 @@ const MAX_CSV_BYTES: usize = 64 * 1024 * 1024;
 /// 默认文件名最长多少字
 const MAX_CSV_NAME_CHARS: usize = 80;
 
-/// 保存对话框里的默认文件名：只留字母、数字、`-`、`_`、`.`，不以 `.` 开头，结尾是 `.csv`
-fn csv_file_name(name: &str) -> String {
+/// 保存对话框里的默认文件名：只留字母、数字、`-`、`_`、`.`，不以 `.` 开头，结尾是 `.{extension}`
+fn plain_file_name(name: &str, extension: &str, fallback: &str) -> String {
     let kept: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         .collect();
     let trimmed = kept.trim_start_matches('.');
-    let stem = trimmed
-        .strip_suffix(".csv")
-        .or_else(|| trimmed.strip_suffix(".CSV"))
-        .unwrap_or(trimmed);
-    let stem: String = stem.chars().take(MAX_CSV_NAME_CHARS - 4).collect();
-    if stem.is_empty() {
-        "usage.csv".to_string()
+    let suffix = format!(".{extension}");
+    // 只剩 ASCII：按字节切不会切坏字符
+    let stem = if trimmed.to_ascii_lowercase().ends_with(&suffix) {
+        &trimmed[..trimmed.len() - suffix.len()]
     } else {
-        format!("{stem}.csv")
+        trimmed
+    };
+    let stem: String = stem
+        .chars()
+        .take(MAX_CSV_NAME_CHARS - suffix.len())
+        .collect();
+    if stem.is_empty() {
+        format!("{fallback}{suffix}")
+    } else {
+        format!("{stem}{suffix}")
     }
 }
 
-/// 用量明细导出成 CSV：由后端弹出保存对话框并写入，路径只能是用户在对话框里选的。
-/// 用户取消时返回 `None`，否则返回保存的路径。
-#[tauri::command]
-pub async fn relay_save_csv<R: tauri::Runtime>(
+fn csv_file_name(name: &str) -> String {
+    plain_file_name(name, "csv", "usage")
+}
+
+fn txt_file_name(name: &str) -> String {
+    plain_file_name(name, "txt", "luchikey")
+}
+
+/// 弹出保存对话框、写入用户选的文件：路径只能是用户在对话框里选的。用户取消时返回 `None`。
+async fn save_with_dialog<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
-    default_name: String,
+    file_name: String,
+    filter: (&'static str, &'static str),
     content: String,
+    private: bool,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
-    if content.len() > MAX_CSV_BYTES {
-        return Err("导出的内容太大".to_string());
-    }
-    let file_name = csv_file_name(&default_name);
     let picked = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
-            .add_filter("CSV", &["csv"])
+            .add_filter(filter.0, &[filter.1])
             .set_file_name(&file_name)
             .blocking_save_file()
     })
@@ -198,8 +262,57 @@ pub async fn relay_save_csv<R: tauri::Runtime>(
     let path = picked
         .into_path()
         .map_err(|e| format!("无效的保存路径: {e}"))?;
-    crate::config::write_text_file(&path, &content).map_err(|e| e.to_string())?;
+    if private {
+        crate::config::write_text_file_private(&path, &content)
+    } else {
+        crate::config::write_text_file(&path, &content)
+    }
+    .map_err(|e| e.to_string())?;
     Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// 用量明细导出成 CSV：由后端弹出保存对话框并写入，路径只能是用户在对话框里选的。
+/// 用户取消时返回 `None`，否则返回保存的路径。
+#[tauri::command]
+pub async fn relay_save_csv<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    default_name: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    if content.len() > MAX_CSV_BYTES {
+        return Err("导出的内容太大".to_string());
+    }
+    save_with_dialog(
+        app,
+        csv_file_name(&default_name),
+        ("CSV", "csv"),
+        content,
+        false,
+    )
+    .await
+}
+
+/// 文本文件最多多大（两步验证的恢复码只有几百字节）
+const MAX_TEXT_BYTES: usize = 64 * 1024;
+
+/// 两步验证的恢复码存成 TXT（用户点了「保存为 TXT」）：同 `relay_save_csv`，Unix 下按仅本人可读（0600）保存，内容不进日志。
+#[tauri::command]
+pub async fn relay_save_text<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    default_name: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    if content.len() > MAX_TEXT_BYTES {
+        return Err("要保存的内容太大".to_string());
+    }
+    save_with_dialog(
+        app,
+        txt_file_name(&default_name),
+        ("TXT", "txt"),
+        content,
+        true,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -218,5 +331,16 @@ mod tests {
         assert_eq!(csv_file_name("..."), "usage.csv");
         assert_eq!(csv_file_name("用量"), "usage.csv");
         assert_eq!(csv_file_name(&"a".repeat(200)).len(), MAX_CSV_NAME_CHARS);
+    }
+
+    #[test]
+    fn txt_file_names_are_plain_and_end_in_txt() {
+        assert_eq!(
+            txt_file_name("luchikey-2fa-recovery-codes.txt"),
+            "luchikey-2fa-recovery-codes.txt"
+        );
+        assert_eq!(txt_file_name("codes.TXT"), "codes.txt");
+        assert_eq!(txt_file_name("../x"), "x.txt");
+        assert_eq!(txt_file_name("恢复码"), "luchikey.txt");
     }
 }

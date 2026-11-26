@@ -105,17 +105,28 @@ pub struct LogoutOutcome {
     pub server_signed_out: bool,
 }
 
-/// 两步验证码：去掉空格后必须是 6 位数字。
+/// 恢复码：8 位字母数字，网关给的写法是 `XXXX-XXXX`（中间的短横可有可无）
+const RECOVERY_CODE_CHARS: usize = 8;
+
+/// 两步验证码：去掉空格后是 6 位数字（认证器上的码），或者 8 位字母数字的恢复码（可以带一个
+/// 短横，大小写都行，发给网关时转成大写；网关登录这一步两种都认，恢复码用一次就作废）。
 fn normalize_totp(code: &str) -> Result<String, RelayError> {
-    let digits: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-    if digits.len() == TOTP_DIGITS && digits.bytes().all(|b| b.is_ascii_digit()) {
-        Ok(digits)
-    } else {
-        Err(RelayError::new(
-            RelayErrorKind::TwoFactorInvalid,
-            "the code must be 6 digits",
-        ))
+    let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.len() == TOTP_DIGITS && compact.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(compact);
     }
+    let recovery: String = compact.chars().filter(|c| *c != '-').collect();
+    let dashes = compact.len() - recovery.len();
+    let recovery_shaped = recovery.len() == RECOVERY_CODE_CHARS
+        && recovery.bytes().all(|b| b.is_ascii_alphanumeric())
+        && (dashes == 0 || (dashes == 1 && compact.as_bytes().get(4) == Some(&b'-')));
+    if recovery_shaped {
+        return Ok(recovery.to_ascii_uppercase());
+    }
+    Err(RelayError::new(
+        RelayErrorKind::TwoFactorInvalid,
+        "the code must be 6 digits or a recovery code",
+    ))
 }
 
 /// 不带 serde 的原文：里面可能有回应里的值（令牌）
@@ -350,9 +361,21 @@ mod tests {
     }
 
     #[test]
-    fn totp_codes_are_six_digits() {
+    fn totp_codes_are_six_digits_or_recovery_codes() {
         assert_eq!(normalize_totp(" 123 456 ").unwrap(), "123456");
-        for bad in ["12345", "1234567", "12a456", ""] {
+        // 恢复码：带不带短横、大小写都行，发出去的是 8 位大写
+        assert_eq!(normalize_totp("abcd-ef23").unwrap(), "ABCDEF23");
+        assert_eq!(normalize_totp(" ABCD EF23 ").unwrap(), "ABCDEF23");
+        for bad in [
+            "12345",
+            "1234567",
+            "12a456",
+            "",
+            "ABC-DEF23",
+            "ABCD--EF23",
+            "ABCDEF2",
+            "ABCD-EF2!",
+        ] {
             assert_eq!(
                 normalize_totp(bad).unwrap_err().kind,
                 RelayErrorKind::TwoFactorInvalid

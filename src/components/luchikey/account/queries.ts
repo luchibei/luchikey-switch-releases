@@ -63,6 +63,18 @@ export const relayQueryKeys = {
   keyRisks: ["luchikey-relay", "key-risks"] as const,
   affiliate: ["luchikey-relay", "affiliate"] as const,
   redeemHistory: ["luchikey-relay", "redeem-history"] as const,
+  // 第 4 批：账号与安全（两步验证的密钥、恢复码不进缓存，只有状态）
+  profile: ["luchikey-relay", "profile"] as const,
+  totpStatus: ["luchikey-relay", "totp-status"] as const,
+  passkeys: ["luchikey-relay", "passkeys"] as const,
+  /** 安全记录这一组（刷新时整组作废） */
+  security: ["luchikey-relay", "security"] as const,
+  securitySummary: ["luchikey-relay", "security", "summary"] as const,
+  securityEvents: (page: number) =>
+    ["luchikey-relay", "security", "events", page] as const,
+  securityEvent: (id: number) =>
+    ["luchikey-relay", "security", "event", id] as const,
+  qqBinding: ["luchikey-relay", "qq-binding"] as const,
 };
 
 /** 断网、5xx 这类暂时的错误重试一次；限流不重试（越试越久） */
@@ -172,10 +184,18 @@ const SETTINGS_STALE_MS = 10 * 60_000;
 /** 网关的公开设置：错误请求、工单、邀请返利开没开（没取到时都当没开） */
 export function usePublicSettings() {
   const signedIn = useRelaySignedIn();
+  return useGatewaySettings(signedIn);
+}
+
+/**
+ * 同一份公开设置，不用登录也能查（登录页上的注册、找回密码要看开没开）。
+ * 和 {@link usePublicSettings} 共用缓存。
+ */
+export function useGatewaySettings(enabled = true) {
   return useQuery({
     queryKey: relayQueryKeys.publicSettings,
     queryFn: () => usageApi.publicSettings(),
-    enabled: signedIn,
+    enabled,
     staleTime: SETTINGS_STALE_MS,
     retry: retryTransient,
   });

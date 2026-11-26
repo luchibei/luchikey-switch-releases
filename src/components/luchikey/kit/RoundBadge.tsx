@@ -29,6 +29,7 @@ const TONE_CLASS: Record<BadgeTone, string> = {
   cyan: "bg-[var(--lk-badge-cyan-bg)] text-[var(--lk-badge-cyan-fg)]",
   slate: "bg-[var(--lk-badge-slate-bg)] text-[var(--lk-badge-slate-fg)]",
   navy: "bg-[var(--lk-badge-navy-bg)] text-[var(--lk-badge-navy-fg)]",
+  danger: "bg-[var(--lk-danger-bg)] text-[var(--lk-danger-fg)]",
   light:
     "lk-shadow-card bg-[var(--lk-badge-light-bg)] text-[var(--lk-badge-light-fg)]",
 };

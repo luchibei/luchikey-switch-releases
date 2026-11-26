@@ -30,6 +30,7 @@ mod provider;
 mod proxy;
 // LuchiKey 版：中转站账号
 mod relay_account;
+mod secret_clipboard;
 // LuchiKey 版：中转站控制台窗口
 mod relay_console;
 mod session_manager;
@@ -84,6 +85,7 @@ pub use provider::*;
 pub use proxy::*;
 pub use relay_account::*;
 pub use relay_console::*;
+pub use secret_clipboard::*;
 pub use session_manager::*;
 pub use settings::*;
 pub use skill::*;

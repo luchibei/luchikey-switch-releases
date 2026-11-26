@@ -52,9 +52,17 @@ export function DialogActions({ children }: { children: ReactNode }) {
 }
 
 /** 表单里的出错提示：浅红底、图标加文字（不只靠颜色）；role="alert" 读屏马上念 */
-export function FormErrorAlert({ children }: { children: ReactNode }) {
+export function FormErrorAlert({
+  id,
+  children,
+}: {
+  /** 给了时输入框可以用 `aria-describedby` 指向它：焦点回到输入框时还能读到原因 */
+  id?: string;
+  children: ReactNode;
+}) {
   return (
     <p
+      id={id}
       role="alert"
       className="m-0 flex items-start gap-2 rounded-[14px] bg-[var(--lk-danger-bg)] px-3 py-2 text-[12.5px] font-medium leading-[18px] text-[var(--lk-danger-fg)]"
     >

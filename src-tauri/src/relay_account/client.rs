@@ -24,13 +24,33 @@ const MAX_MESSAGE_CHARS: usize = 300;
 const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
 
 /// 一次网关请求。`path` 是 `/api/v1` 之后的部分，以 `/` 开头。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct ApiRequest {
     pub method: Method,
     pub path: String,
     pub query: Vec<(String, String)>,
     pub body: Option<Value>,
     pub idempotency_key: Option<String>,
+}
+
+/// 不打印请求体字段值和请求查询参数值，避免密码/令牌/验证码进入日志
+impl std::fmt::Debug for ApiRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let body_summary: Option<String> = self.body.as_ref().map(|v| match v {
+            Value::Object(map) => {
+                let keys: Vec<&str> = map.keys().map(String::as_str).collect();
+                format!("<redacted keys={keys:?}>")
+            }
+            _ => "<redacted>".to_string(),
+        });
+        f.debug_struct("ApiRequest")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("query_count", &self.query.len())
+            .field("body", &body_summary)
+            .field("has_idempotency_key", &self.idempotency_key.is_some())
+            .finish()
+    }
 }
 
 impl ApiRequest {
@@ -384,5 +404,26 @@ mod tests {
         let created = ApiRequest::post("/keys", json!({})).with_idempotency_key("abc");
         assert_eq!(created.idempotency_key.as_deref(), Some("abc"));
         assert_eq!(created.method, Method::POST);
+    }
+
+    #[test]
+    fn request_debug_redacts_body_values() {
+        let req = ApiRequest::post(
+            "/user/totp/setup",
+            json!({
+                "password": "pw-secret-value",
+                "refresh_token": "rt-secret-value",
+                "totp_code": "654321",
+                "setup_token": "setup-secret-value",
+            }),
+        )
+        .with_idempotency_key("idem-secret");
+        let printed = format!("{req:?}");
+        assert!(!printed.contains("pw-secret-value"));
+        assert!(!printed.contains("rt-secret-value"));
+        assert!(!printed.contains("654321"));
+        assert!(!printed.contains("setup-secret-value"));
+        assert!(!printed.contains("idem-secret"));
+        assert!(printed.contains("password"));
     }
 }

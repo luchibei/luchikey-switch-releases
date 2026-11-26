@@ -436,6 +436,24 @@ const PublicSettingsSchema = z
     allow_user_view_error_requests: bool(),
     support_ticket_enabled: bool(),
     affiliate_enabled: bool(),
+    // 第 4 批：注册、找回密码、两步验证、通行密钥、余额提醒的开关
+    registration_enabled: bool(),
+    email_verify_enabled: bool(),
+    invitation_code_enabled: bool(),
+    promo_code_enabled: bool(),
+    password_reset_enabled: bool(),
+    registration_email_suffix_whitelist: list(z.string()),
+    registration_email_domain_quota_enabled: bool(),
+    lottery_affiliate_compat_enabled: bool(),
+    totp_enabled: bool(),
+    passkey_enabled: bool(),
+    turnstile_enabled: bool(),
+    tencent_captcha_enabled: bool(),
+    aliyun_captcha_enabled: bool(),
+    backend_mode_enabled: bool(),
+    balance_low_notify_enabled: bool(),
+    balance_low_notify_threshold: num(),
+    contact_info: str(),
   })
   .transform((settings) => ({
     errorRequestsVisible: settings.allow_user_view_error_requests,
@@ -443,7 +461,47 @@ const PublicSettingsSchema = z
     supportTicketsEnabled: settings.support_ticket_enabled,
     /** 邀请返利 */
     affiliateEnabled: settings.affiliate_enabled,
+    /** 开放注册（站点只给 API 用、不开放注册时都是 false） */
+    registrationEnabled:
+      settings.registration_enabled && !settings.backend_mode_enabled,
+    /** 注册要邮箱验证码 */
+    emailVerifyEnabled: settings.email_verify_enabled,
+    /** 注册必须填邀请码 */
+    invitationCodeEnabled: settings.invitation_code_enabled,
+    /** 注册时可以填优惠码 */
+    promoCodeEnabled: settings.promo_code_enabled,
+    /** 能用邮件重设密码（网关要邮件验证和重设两个开关都开，且没开仅 API 后端模式） */
+    passwordResetEnabled:
+      settings.password_reset_enabled &&
+      settings.email_verify_enabled &&
+      !settings.backend_mode_enabled,
+    /** 只允许这些后缀的邮箱注册（空的是不限） */
+    emailSuffixWhitelist: settings.registration_email_suffix_whitelist,
+    /** 「域名限量注册」：白名单外的域名也能注册（网关判定），这时不在本机预检后缀 */
+    emailDomainQuotaEnabled: settings.registration_email_domain_quota_enabled,
+    /** 邀请码和推荐人的邀请返利码可以一起用（没开时开了邀请码就不让填推荐人） */
+    lotteryAffiliateCompatEnabled: settings.lottery_affiliate_compat_enabled,
+    /** 站点开了两步验证功能 */
+    totpEnabled: settings.totp_enabled,
+    /** 站点开了通行密钥 */
+    passkeyEnabled: settings.passkey_enabled,
+    /**
+     * 注册、发验证码、找回密码要过外部人机验证（Turnstile、腾讯、阿里云）：应用里做不了，
+     * 这时这几件事改在网页上做
+     */
+    externalCaptcha:
+      settings.turnstile_enabled ||
+      settings.tencent_captcha_enabled ||
+      settings.aliyun_captcha_enabled,
+    /** 站点开了余额不足提醒 */
+    balanceLowNotifyEnabled: settings.balance_low_notify_enabled,
+    /** 站点默认的提醒阈值（美元） */
+    balanceLowNotifyThreshold: settings.balance_low_notify_threshold,
+    /** 站长写的联系方式（客服 QQ 群、微信……；没写时空串） */
+    contactInfo: settings.contact_info.trim(),
   }));
+
+export type GatewaySettings = z.output<typeof PublicSettingsSchema>;
 
 /** 明细每页多少条（网关上限 1000；导出时用最大的） */
 export const USAGE_PAGE_SIZE = 50;

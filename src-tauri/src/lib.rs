@@ -1773,6 +1773,14 @@ pub fn run() {
             commands::relay_key_create,
             commands::relay_key_delete,
             commands::relay_redeem,
+            commands::relay_change_password,
+            commands::relay_revoke_all_sessions,
+            commands::relay_bind_email,
+            commands::relay_delete_passkey,
+            commands::relay_register,
+            commands::relay_reset_password,
+            commands::relay_save_text,
+            commands::copy_secret_to_clipboard,
             update_tray_menu,
             // Environment variable management
             commands::check_env_conflicts,
@@ -2101,6 +2109,7 @@ pub fn run() {
 /// 把接上代理的客户端都指回直连（模式和代理路由保留，下次启动再接上），再停止代理。
 /// 客户端不能一直指着代理：开机自启默认关闭，CC Switch 一关客户端就连不上了。
 pub async fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
+    commands::clear_pending_secret();
     if let Some(state) = app_handle.try_state::<store::AppState>() {
         crate::mode::controller::detach_all(state.inner()).await;
         // 切换后几秒内退出：给开着的 Claude Code 会话写的空值墓碑现在删掉（刚写的最多等 3 秒），
@@ -2451,6 +2460,7 @@ pub fn destroy_single_instance_lock(app_handle: &tauri::AppHandle) {
 /// 图标，而 macOS 的 NSStatusItem 操作要求主线程；`set_visible(false)` 走
 /// `run_item_main_thread` 代理，跨线程安全（见 `remove_tray_icon_before_exit`）。
 pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
+    commands::clear_pending_secret();
     remove_tray_icon_before_exit(app_handle);
     destroy_single_instance_lock(app_handle);
     let env = app_handle.env();

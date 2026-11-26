@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -18,7 +18,10 @@ use super::error::RelayErrorKind;
 use super::secrets::memory::MemoryStore;
 use super::session::SessionStore;
 use super::types::CreateKeyInput;
-use super::{CallArgs, LoginInput, LoginOutcome, RelayAccount};
+use super::{
+    BindEmailInput, CallArgs, ChangePasswordInput, LoginInput, LoginOutcome, RegisterInput,
+    RelayAccount, ResetPasswordInput,
+};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum RefreshMode {
@@ -463,6 +466,85 @@ async fn support_call(
     )
 }
 
+/// 不用登录的接口（注册的验证码、忘记密码、检查邀请码 / 优惠码）：记下来，回成功
+async fn public_call(
+    State(mock): State<Shared>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    body: axum::body::Bytes,
+) -> Response {
+    let path = uri.path().trim_start_matches("/api/v1").to_string();
+    let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let mut mock = mock.lock().unwrap();
+    mock.console_calls
+        .push((format!("{method} {path}"), HashMap::new(), body));
+    ok(json!({"message": "ok"}))
+}
+
+/// 第 4 批里有类型的命令：改密码（当前密码要是 "pw"）、退出所有设备、换邮箱、删通行密钥、
+/// 注册（taken@ 已被占用）、重设密码（令牌要是 64 个 a）
+async fn security_call(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    body: axum::body::Bytes,
+) -> Response {
+    let path = uri.path().trim_start_matches("/api/v1").to_string();
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let route = format!("{method} {path}");
+    if route == "POST /auth/reset-password" {
+        let mut mock = mock.lock().unwrap();
+        mock.console_calls
+            .push((route, HashMap::new(), body.clone()));
+        return if body["token"] == json!("a".repeat(64)) {
+            ok(json!({"message": "Password reset successfully"}))
+        } else {
+            handler_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_RESET_TOKEN",
+                "invalid or expired reset token",
+            )
+        };
+    }
+    if route == "POST /auth/register" {
+        let mut mock = mock.lock().unwrap();
+        mock.console_calls
+            .push((route, HashMap::new(), body.clone()));
+        if body["email"] == "taken@example.com" {
+            return handler_error(StatusCode::CONFLICT, "EMAIL_EXISTS", "email already exists");
+        }
+        let mut tokens = issue_tokens(&mut mock, true);
+        if let Some(email) = body["email"]
+            .as_str()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            tokens["user"]["email"] = json!(email);
+        }
+        return ok(tokens);
+    }
+    if route == "PUT /user/password" && body["old_password"] != "pw" {
+        let mut mock = mock.lock().unwrap();
+        if let Some(denied) = check_auth(&mut mock, &headers) {
+            return denied;
+        }
+        return handler_error(
+            StatusCode::BAD_REQUEST,
+            "PASSWORD_INCORRECT",
+            "current password is incorrect",
+        );
+    }
+    console_call(
+        &mock,
+        &headers,
+        route,
+        HashMap::new(),
+        body,
+        json!({"message": "ok"}),
+    )
+}
+
 async fn keys_update(
     State(mock): State<Shared>,
     headers: HeaderMap,
@@ -650,6 +732,48 @@ async fn start_gateway() -> Gateway {
         .route("/api/v1/user/aff", get(support_call))
         .route("/api/v1/user/aff/transfer", post(support_call))
         .route("/api/v1/redeem/history", get(support_call))
+        // 第 4 批：账号与安全
+        .route("/api/v1/user/profile", get(support_call))
+        .route("/api/v1/user", put(support_call))
+        .route("/api/v1/user/notify-email/send-code", post(support_call))
+        .route("/api/v1/user/notify-email/verify", post(support_call))
+        .route("/api/v1/user/notify-email/toggle", put(support_call))
+        .route("/api/v1/user/notify-email", delete(support_call))
+        .route("/api/v1/user/totp/status", get(support_call))
+        .route("/api/v1/user/totp/verification-method", get(support_call))
+        .route("/api/v1/user/totp/send-code", post(support_call))
+        .route("/api/v1/user/totp/setup", post(support_call))
+        .route("/api/v1/user/totp/enable", post(support_call))
+        .route("/api/v1/user/totp/disable", post(support_call))
+        .route(
+            "/api/v1/user/totp/recovery-codes/regenerate",
+            post(support_call),
+        )
+        .route("/api/v1/user/passkeys", get(support_call))
+        .route(
+            "/api/v1/user/passkeys/:id",
+            patch(support_call).delete(security_call),
+        )
+        .route(
+            "/api/v1/user/account-bindings/email/send-code",
+            post(support_call),
+        )
+        .route("/api/v1/user/account-bindings/email", post(security_call))
+        .route("/api/v1/user/password", put(security_call))
+        .route("/api/v1/auth/revoke-all-sessions", post(security_call))
+        .route("/api/v1/auth/register", post(security_call))
+        .route("/api/v1/auth/reset-password", post(security_call))
+        .route("/api/v1/auth/send-verify-code", post(public_call))
+        .route("/api/v1/auth/forgot-password", post(public_call))
+        .route("/api/v1/auth/validate-invitation-code", post(public_call))
+        .route("/api/v1/auth/validate-promo-code", post(public_call))
+        // 安全记录、QQ 群账号绑定
+        .route("/api/v1/user/security/summary", get(support_call))
+        .route("/api/v1/user/security/events", get(support_call))
+        .route("/api/v1/user/security/events/:id", get(support_call))
+        .route("/api/v1/user/qqbot/binding", get(support_call))
+        .route("/api/v1/user/qqbot/binding-code", post(support_call))
+        .route("/api/v1/user/qqbot/binding-confirm", post(support_call))
         .route("/api/v1/keys", get(keys_list).post(keys_create))
         .route("/api/v1/keys/:id", delete(keys_delete).put(keys_update))
         .route(
@@ -1509,4 +1633,302 @@ async fn groups_usage_delete_and_redeem() {
     assert_eq!(used.reason.as_deref(), Some("REDEEM_CODE_USED"));
     let missing = h.account.redeem("NOPE").await.unwrap_err();
     assert_eq!(missing.kind, RelayErrorKind::NotFound);
+}
+
+#[tokio::test]
+async fn changing_the_password_signs_this_app_out_at_once() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    // 当前密码不对：网关回 400，登录还在
+    let error = h
+        .account
+        .change_password(ChangePasswordInput {
+            old_password: "nope".into(),
+            new_password: "newpass1".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason.as_deref(), Some("PASSWORD_INCORRECT"));
+    assert!(h.account.status().await.signed_in);
+    // 新密码太短、和旧的一样：不发请求
+    for (old, new) in [("pw", "12345"), ("samepass", "samepass")] {
+        let error = h
+            .account
+            .change_password(ChangePasswordInput {
+                old_password: old.into(),
+                new_password: new.into(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::InvalidRequest);
+    }
+    assert!(h.gateway.with(|m| m.console_calls.is_empty()));
+
+    let outcome = h
+        .account
+        .change_password(ChangePasswordInput {
+            old_password: "pw".into(),
+            new_password: "newpass1".into(),
+        })
+        .await
+        .unwrap();
+    assert!(outcome.signed_out);
+    // 网关已经作废了所有令牌：本机马上忘掉，不等下一个请求 401
+    assert!(!h.account.status().await.signed_in);
+    assert_eq!(h.secrets.value(), None);
+    assert!(!h.index_path().exists());
+    let calls = h.gateway.with(|m| m.console_calls.clone());
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "PUT /user/password");
+    assert_eq!(
+        calls[0].2,
+        json!({"old_password": "pw", "new_password": "newpass1"})
+    );
+}
+
+#[tokio::test]
+async fn signing_out_everywhere_and_changing_the_email_also_sign_out() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    assert!(h.account.revoke_all_sessions().await.unwrap().signed_out);
+    assert!(!h.account.status().await.signed_in);
+    assert_eq!(h.secrets.value(), None);
+
+    h.sign_in().await;
+    let outcome = h
+        .account
+        .bind_email(BindEmailInput {
+            email: " new@example.com ".into(),
+            verify_code: " 123 456".into(),
+            password: "pw".into(),
+            first_bind: false,
+        })
+        .await
+        .unwrap();
+    assert!(outcome.signed_out);
+    assert!(!h.account.status().await.signed_in);
+    let calls = h.gateway.with(|m| m.console_calls.clone());
+    let routes: Vec<&str> = calls.iter().map(|(route, _, _)| route.as_str()).collect();
+    assert_eq!(
+        routes,
+        vec![
+            "POST /auth/revoke-all-sessions",
+            "POST /user/account-bindings/email"
+        ]
+    );
+    assert_eq!(
+        calls[1].2,
+        json!({"email": "new@example.com", "verify_code": "123456", "password": "pw"})
+    );
+    // 第一次绑定时密码是新设的：至少 6 个字符
+    h.sign_in().await;
+    let error = h
+        .account
+        .bind_email(BindEmailInput {
+            email: "a@b.co".into(),
+            verify_code: "123456".into(),
+            password: "12345".into(),
+            first_bind: true,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, RelayErrorKind::InvalidRequest);
+    assert!(h.account.status().await.signed_in);
+}
+
+#[tokio::test]
+async fn deleting_a_passkey_keeps_the_session() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    h.account.delete_passkey(7, "pw".into()).await.unwrap();
+    assert!(h.account.status().await.signed_in);
+    let calls = h.gateway.with(|m| m.console_calls.clone());
+    assert_eq!(calls.last().unwrap().0, "DELETE /user/passkeys/7");
+    assert_eq!(calls.last().unwrap().2, json!({"password": "pw"}));
+    // 编号、密码不对的不发请求
+    for (id, password) in [(0, "pw"), (7, "")] {
+        let error = h
+            .account
+            .delete_passkey(id, password.into())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::InvalidRequest);
+    }
+    assert_eq!(h.gateway.with(|m| m.console_calls.len()), 1);
+}
+
+#[tokio::test]
+async fn registering_signs_in_and_a_reset_signs_out_only_the_same_account() {
+    let h = Harness::new().await;
+    let outcome = h
+        .account
+        .register(RegisterInput {
+            email: " new@example.com".into(),
+            password: "secret1".into(),
+            verify_code: Some("123456".into()),
+            invitation_code: Some("  ".into()),
+            promo_code: None,
+            aff_code: Some(" AFF1 ".into()),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(outcome, LoginOutcome::SignedIn { .. }));
+    let status = h.account.status().await;
+    assert!(status.signed_in);
+    assert_eq!(
+        status.user.as_ref().map(|user| user.email.as_str()),
+        Some("new@example.com")
+    );
+    // 和登录一样记住刷新令牌
+    assert!(h.secrets.value().is_some());
+    let calls = h.gateway.with(|m| m.console_calls.clone());
+    assert_eq!(calls[0].0, "POST /auth/register");
+    assert_eq!(
+        calls[0].2,
+        json!({"email": "new@example.com", "password": "secret1", "verify_code": "123456", "aff_code": "AFF1"})
+    );
+    let taken = h
+        .account
+        .register(RegisterInput {
+            email: "taken@example.com".into(),
+            password: "secret1".into(),
+            verify_code: None,
+            invitation_code: None,
+            promo_code: None,
+            aff_code: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(taken.reason.as_deref(), Some("EMAIL_EXISTS"));
+    assert!(h.account.status().await.signed_in);
+
+    let reset = |email: &str, token: String| ResetPasswordInput {
+        email: email.into(),
+        token,
+        new_password: "newpass1".into(),
+    };
+    // 别的账号的密码重设了：这个应用的登录不受影响
+    let other = h
+        .account
+        .reset_password(reset("someone@example.com", "a".repeat(64)))
+        .await
+        .unwrap();
+    assert!(!other.signed_out);
+    assert!(h.account.status().await.signed_in);
+    // 链接里的令牌不对：在本机就拦下，不发给网关
+    let error = h
+        .account
+        .reset_password(reset("new@example.com", "not-a-token".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, RelayErrorKind::InvalidRequest);
+    let expired = h
+        .account
+        .reset_password(reset("new@example.com", "b".repeat(64)))
+        .await
+        .unwrap_err();
+    assert_eq!(expired.reason.as_deref(), Some("INVALID_RESET_TOKEN"));
+    assert!(h.account.status().await.signed_in);
+    // 正登录着的就是这个账号：网关作废了它的所有登录，本机也退出
+    let same = h
+        .account
+        .reset_password(reset("NEW@example.com", "a".repeat(64)))
+        .await
+        .unwrap();
+    assert!(same.signed_out);
+    assert!(!h.account.status().await.signed_in);
+    assert_eq!(h.secrets.value(), None);
+}
+
+#[tokio::test]
+async fn account_calls_reach_the_gateway_as_checked() {
+    let h = Harness::new().await;
+    // 登录页上的几个不用登录
+    h.account
+        .call(
+            "auth.forgotPassword",
+            call_args(&[], &[], Some(json!({"email": "a@b.co"}))),
+        )
+        .await
+        .unwrap();
+    h.sign_in().await;
+    let calls: Vec<(&str, CallArgs)> = vec![
+        ("profile.get", call_args(&[], &[], None)),
+        (
+            "profile.update",
+            call_args(&[], &[], Some(json!({"balance_notify_threshold": 5}))),
+        ),
+        (
+            "notifyEmail.remove",
+            call_args(&[], &[], Some(json!({"email": "x@y.z"}))),
+        ),
+        (
+            "totp.setup",
+            call_args(&[], &[], Some(json!({"password": "pw"}))),
+        ),
+        ("totp.sendCode", call_args(&[], &[], None)),
+        (
+            "passkeys.rename",
+            call_args(&[("id", "3")], &[], Some(json!({"name": "笔记本"}))),
+        ),
+    ];
+    for (name, args) in calls {
+        h.account.call(name, args).await.unwrap();
+    }
+    let seen = h.gateway.with(|m| m.console_calls.clone());
+    let routes: Vec<&str> = seen.iter().map(|(route, _, _)| route.as_str()).collect();
+    assert_eq!(
+        routes,
+        vec![
+            "POST /auth/forgot-password",
+            "GET /user/profile",
+            "PUT /user",
+            "DELETE /user/notify-email",
+            "POST /user/totp/setup",
+            "POST /user/totp/send-code",
+            "PATCH /user/passkeys/3",
+        ]
+    );
+    assert_eq!(seen[0].2, json!({"email": "a@b.co"}));
+    assert_eq!(seen[3].2, json!({"email": "x@y.z"}));
+    assert_eq!(seen[5].2, Value::Null);
+}
+
+#[tokio::test]
+async fn security_records_and_qq_binding_reach_the_gateway_as_checked() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+    let calls: Vec<(&str, CallArgs)> = vec![
+        ("security.summary", call_args(&[], &[], None)),
+        (
+            "security.events",
+            call_args(&[], &[("page", "1"), ("page_size", "10")], None),
+        ),
+        ("security.event", call_args(&[("id", "9")], &[], None)),
+        ("qqbot.binding", call_args(&[], &[], None)),
+        ("qqbot.createCode", call_args(&[], &[], None)),
+        (
+            "qqbot.confirm",
+            call_args(&[], &[], Some(json!({"member_id": "M1"}))),
+        ),
+    ];
+    for (name, args) in calls {
+        h.account.call(name, args).await.unwrap();
+    }
+    let seen = h.gateway.with(|m| m.console_calls.clone());
+    let routes: Vec<&str> = seen.iter().map(|(route, _, _)| route.as_str()).collect();
+    assert_eq!(
+        routes,
+        vec![
+            "GET /user/security/summary",
+            "GET /user/security/events",
+            "GET /user/security/events/9",
+            "GET /user/qqbot/binding",
+            "POST /user/qqbot/binding-code",
+            "POST /user/qqbot/binding-confirm",
+        ]
+    );
+    assert_eq!(seen[1].1.get("page_size").map(String::as_str), Some("10"));
+    assert_eq!(seen[4].2, Value::Null);
+    assert_eq!(seen[5].2, json!({"member_id": "M1"}));
 }

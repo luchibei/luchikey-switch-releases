@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, LifeBuoy, LogIn, LogOut } from "lucide-react";
+import {
+  ChevronDown,
+  LifeBuoy,
+  LogIn,
+  LogOut,
+  UserRoundCog,
+} from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { RoundBadge } from "@/components/luchikey/kit";
 import {
@@ -29,10 +35,15 @@ function initialOf(email: string): string {
 }
 
 /**
- * 标题条右边的账号：没登录是「登录」；登录了是头像 + 邮箱的胶囊，点开菜单里是账号和退出登录
- * （退出前确认：已配置给工具的 Key 不受影响）。
+ * 标题条右边的账号：没登录是「登录」；登录了是头像 + 邮箱的胶囊，点开菜单里是账号与安全、
+ * 我的工单和退出登录（退出前确认：已配置给工具的 Key 不受影响）。
  */
-export function AccountMenu() {
+export function AccountMenu({
+  onOpenAccount,
+}: {
+  /** 打开「账号与安全」页（不给时菜单里没有这一项） */
+  onOpenAccount?: () => void;
+} = {}) {
   const { t } = useTranslation();
   const { signedIn, status, openLogin } = useRelayAccount();
 
@@ -48,10 +59,21 @@ export function AccountMenu() {
       </button>
     );
   }
-  return <AccountPill email={status?.user?.email ?? ""} />;
+  return (
+    <AccountPill
+      email={status?.user?.email ?? ""}
+      onOpenAccount={onOpenAccount}
+    />
+  );
 }
 
-function AccountPill({ email }: { email: string }) {
+function AccountPill({
+  email,
+  onOpenAccount,
+}: {
+  email: string;
+  onOpenAccount?: () => void;
+}) {
   const { t } = useTranslation();
   const { signOut } = useRelayAccount();
   const support = useSupportCenter();
@@ -102,6 +124,12 @@ function AccountPill({ email }: { email: string }) {
             {accountLabel}
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
+          {onOpenAccount && (
+            <DropdownMenuItem onSelect={onOpenAccount}>
+              <UserRoundCog className="me-2 h-4 w-4" aria-hidden />
+              {t("luchikey.nav.accountSecurity")}
+            </DropdownMenuItem>
+          )}
           {/* 网关开了工单才有：客服回了的显示数字 */}
           {support.enabled && (
             <DropdownMenuItem onSelect={() => support.openTickets()}>

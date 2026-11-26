@@ -15,6 +15,7 @@ export type BadgeTone =
   | "cyan"
   | "slate"
   | "navy"
+  | "danger"
   | "light";
 
 /** 圆形图标底的边长（px）：26 指标格、28 导航、32 快捷操作、36 / 40 列表、44 页头 */

@@ -45,12 +45,17 @@ function renderStrip({
   controls = null,
 }: { inSettings?: boolean; controls?: ReactNode } = {}) {
   const onOpenSettings = vi.fn();
+  const onOpenAccount = vi.fn();
   render(
     <WindowControlsContext.Provider value={controls}>
-      <TitleStrip inSettings={inSettings} onOpenSettings={onOpenSettings} />
+      <TitleStrip
+        inSettings={inSettings}
+        onOpenSettings={onOpenSettings}
+        onOpenAccount={onOpenAccount}
+      />
     </WindowControlsContext.Provider>,
   );
-  return { onOpenSettings };
+  return { onOpenSettings, onOpenAccount };
 }
 
 /** 登录着：点开账号胶囊的菜单，选「退出登录」，等确认框出来 */
@@ -121,6 +126,20 @@ describe("TitleStrip", () => {
     );
     expect(account.signOut).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("opens Account & security from the account menu", async () => {
+    const user = userEvent.setup();
+    account.signedIn = true;
+    account.status = { user: { email: "smoke@example.com" } };
+    const { onOpenAccount } = renderStrip();
+    await user.click(
+      screen.getByRole("button", { name: "已登录：smoke@example.com" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "账号与安全" }),
+    );
+    expect(onOpenAccount).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the confirmation open and explains a failed sign-out", async () => {

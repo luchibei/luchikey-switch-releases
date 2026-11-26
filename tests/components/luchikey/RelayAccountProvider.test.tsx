@@ -155,4 +155,47 @@ describe("RelayAccountProvider", () => {
     expect(screen.getByTestId("state")).toHaveTextContent("signed-out");
     expect(context.sessionExpired).toBe(false);
   });
+
+  it("ends a session the gateway already revoked: login screen with a notice, no 'expired' banner", async () => {
+    const queryClient = renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
+    );
+    queryClient.setQueryData(relayQueryKeys.profile, { id: 1 });
+    // 后端已经忘掉了会话：再查状态就是未登录
+    relayAccountApi.status.mockResolvedValue(signedOut);
+
+    await act(() =>
+      context.endSession({ kind: "passwordChanged", email: "a@x.io" }),
+    );
+
+    // 网关那边已经作废了，不再去调退出登录
+    expect(relayAccountApi.logout).not.toHaveBeenCalled();
+    expect(relayConsoleApi.clearData).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(relayQueryKeys.profile)).toBeUndefined();
+    expect(screen.getByTestId("state")).toHaveTextContent("signed-out");
+    expect(context.sessionExpired).toBe(false);
+    expect(context.loginOpen).toBe(true);
+    expect(context.loginNotice).toEqual({
+      kind: "passwordChanged",
+      email: "a@x.io",
+    });
+
+    // 重新登录后说明就不要了
+    act(() => context.completeLogin(account(1, "a@x.io")));
+    expect(context.loginNotice).toBeNull();
+  });
+
+  it("clears the notice when the user skips signing in", async () => {
+    renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
+    );
+    act(() =>
+      context.showLoginNotice({ kind: "passwordReset", email: "a@x.io" }),
+    );
+    expect(context.loginNotice?.kind).toBe("passwordReset");
+    act(() => context.skipLogin());
+    expect(context.loginNotice).toBeNull();
+  });
 });

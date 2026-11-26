@@ -30,6 +30,8 @@ interface TitleStripProps {
   /** 正在看设置：设置钮显示成藏青色 */
   inSettings: boolean;
   onOpenSettings: () => void;
+  /** 打开「账号与安全」页（账号菜单里的一项） */
+  onOpenAccount?: () => void;
   /** 「收起 / 展开钱包栏」（窗口窄、钱包栏已经自动收起时不给，按钮不出现） */
   walletToggle?: { collapsed: boolean; onToggle: () => void };
 }
@@ -41,6 +43,7 @@ interface TitleStripProps {
 export function TitleStrip({
   inSettings,
   onOpenSettings,
+  onOpenAccount,
   walletToggle,
 }: TitleStripProps) {
   const { t } = useTranslation();
@@ -100,7 +103,7 @@ export function TitleStrip({
         )}
       </span>
       <div className="flex shrink-0 items-center gap-1" style={NO_DRAG_STYLE}>
-        <AccountMenu />
+        <AccountMenu onOpenAccount={onOpenAccount} />
         {/* 公告：未读的显示数字，点开看全部公告 */}
         <NoticeBell />
         <span className="relative ms-1 inline-flex">

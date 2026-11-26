@@ -26,6 +26,7 @@ interface ConfirmDialogProps {
   pending?: boolean;
   onConfirm: (checkboxChecked: boolean) => void;
   onCancel: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 export function ConfirmDialog({
@@ -41,6 +42,7 @@ export function ConfirmDialog({
   pending = false,
   onConfirm,
   onCancel,
+  onCloseAutoFocus,
 }: ConfirmDialogProps) {
   const { t } = useTranslation();
   const [checkboxChecked, setCheckboxChecked] = useState(
@@ -66,7 +68,11 @@ export function ConfirmDialog({
         }
       }}
     >
-      <DialogContent className="max-w-sm" zIndex={zIndex}>
+      <DialogContent
+        className="max-w-sm"
+        zIndex={zIndex}
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         <DialogHeader className="space-y-3 border-b-0 bg-transparent pb-0">
           <DialogTitle className="flex items-center gap-2 text-lg font-semibold">
             <IconComponent className={iconClass} />

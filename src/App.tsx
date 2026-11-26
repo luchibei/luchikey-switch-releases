@@ -198,6 +198,11 @@ const WalletPage = lazy(() =>
     default: m.WalletPage,
   })),
 );
+const AccountPage = lazy(() =>
+  import("@/components/luchikey/accountPage/AccountPage").then((m) => ({
+    default: m.AccountPage,
+  })),
+);
 const SessionManagerPage = lazy(() =>
   import("@/components/sessions/SessionManagerPage").then((m) => ({
     default: m.SessionManagerPage,
@@ -1980,6 +1985,8 @@ function App() {
         return <KeysPage onOpenUsage={() => openPageFromNav("usage")} />;
       case "lkWallet":
         return <WalletPage onOpenUsage={() => openPageFromNav("usage")} />;
+      case "lkAccount":
+        return <AccountPage />;
       default:
         return null;
     }

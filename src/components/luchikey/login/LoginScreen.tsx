@@ -1,34 +1,110 @@
-import { useId } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowRight, LogIn } from "lucide-react";
-import { PillButton, RoundBadge } from "@/components/luchikey/kit";
+import {
+  ArrowLeft,
+  ArrowRight,
+  KeyRound,
+  LockKeyhole,
+  LogIn,
+  UserPlus,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  IconCircleButton,
+  PillButton,
+  RoundBadge,
+  isImeComposing,
+} from "@/components/luchikey/kit";
 import type { RelayAccountStatus } from "@/lib/api/relayAccount";
+import type { GatewaySettings } from "@/lib/api/relayUsage";
 import { toast } from "@/lib/toast";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
+import { useGatewaySettings } from "../account/queries";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import { ForgotPasswordForm } from "./ForgotPasswordForm";
 import { LoginBrandPanel } from "./LoginBrandPanel";
 import { LoginForm } from "./LoginForm";
+import { LoginNotice } from "./LoginNotice";
 import { LoginTitleBar } from "./LoginTitleBar";
+import { RegisterForm } from "./RegisterForm";
+import { ResetPasswordForm } from "./ResetPasswordForm";
+import { entryModes, type EntryMode } from "./loginEntries";
 
 /** 登录成功的提示停多久：登录没能保存在这台电脑上时多停一会儿，让用户看清 */
 const SIGNED_IN_TOAST_MS = 3000;
 const NOT_REMEMBERED_TOAST_MS = 8000;
 
+/** 注册页带着打开时的站点设置：设置正好在重新读取时（没有数据）表单也不会空掉 */
+type LoginView =
+  | { name: "login" }
+  | { name: "register"; settings: GatewaySettings }
+  | { name: "forgot" }
+  | { name: "reset" };
+
+type ViewName = LoginView["name"];
+type Intent = "register" | "forgot";
+
+const HEADERS: Record<
+  ViewName,
+  { icon: LucideIcon; title: string; subtitle: string }
+> = {
+  login: {
+    icon: LogIn,
+    title: "luchikey.login.title",
+    subtitle: "luchikey.login.subtitle",
+  },
+  register: {
+    icon: UserPlus,
+    title: "luchikey.auth.registerTitle",
+    subtitle: "luchikey.auth.registerSubtitle",
+  },
+  forgot: {
+    icon: KeyRound,
+    title: "luchikey.auth.forgotTitle",
+    subtitle: "luchikey.auth.forgotSubtitle",
+  },
+  reset: {
+    icon: LockKeyhole,
+    title: "luchikey.auth.resetTitle",
+    subtitle: "luchikey.auth.resetSubtitle",
+  },
+};
+
 /**
  * 整窗的登录页（风格 D）：顶上 44px 标题条（标志 + 窗口按钮），左边铺在窗口底色上的品牌区，
- * 右边一张圆角 28 的白纸放登录表单。没登录、也没点过「先不登录」时启动就显示；
- * 在别处点「登录」也会打开它。
+ * 右边一张圆角 28 的白纸。白纸上依次是登录、注册、找回密码（发邮件）、重设密码（贴链接）
+ * 四个视图；站点设置决定注册、找回密码在应用里做还是打开网页。没登录、也没点过「先不登录」
+ * 时启动就显示；在别处点「登录」、改密码等之后应用自己退出时也会打开它。
  */
 export function LoginScreen() {
   const { t } = useTranslation();
-  const { completeLogin, skipLogin } = useRelayAccount();
+  const { completeLogin, skipLogin, loginNotice, showLoginNotice } =
+    useRelayAccount();
   const openConsole = useOpenRelayConsole();
+  const settingsQuery = useGatewaySettings(true);
+  const settings = settingsQuery.data;
+  const modes = entryModes(settings, settingsQuery.isError);
   const titleId = useId();
+  const noticeId = useId();
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<LoginView>({ name: "login" });
+  // 各个视图带着同一个邮箱：登录页填了的，到找回密码、注册里接着用，反过来也一样
+  const [email, setEmail] = useState(() => loginNotice?.email ?? "");
+  // 站点设置还没读到时点了「注册」「忘记密码」：先转圈，读到后接着办
+  const [queued, setQueued] = useState<Intent | null>(null);
 
-  const handleSignedIn = (status: RelayAccountStatus) => {
+  const handleSignedIn = (
+    status: RelayAccountStatus,
+    via: "login" | "register",
+  ) => {
     completeLogin(status);
     toast.success(
-      t("luchikey.login.signedIn", { email: status.user?.email ?? "" }),
+      t(
+        via === "register"
+          ? "luchikey.auth.register.signedIn"
+          : "luchikey.login.signedIn",
+        { email: status.user?.email ?? "" },
+      ),
       {
         description: status.remembered
           ? undefined
@@ -39,6 +115,95 @@ export function LoginScreen() {
       },
     );
   };
+
+  const openIntent = useCallback(
+    (intent: Intent, mode: EntryMode) => {
+      if (mode === "pending") {
+        setQueued(intent);
+      } else if (mode === "web") {
+        void openConsole(intent === "register" ? "register" : "forgotPassword");
+      } else if (mode === "native" && settings) {
+        setView(
+          intent === "register"
+            ? { name: "register", settings }
+            : { name: "forgot" },
+        );
+      }
+      // closed：注册那里换成一句「暂不开放注册」，忘记密码那里登录表单自己说明
+    },
+    [openConsole, settings],
+  );
+
+  useEffect(() => {
+    if (queued === null) return;
+    const mode = queued === "register" ? modes.register : modes.forgot;
+    if (mode === "pending") return;
+    setQueued(null);
+    openIntent(queued, mode);
+  }, [queued, modes.register, modes.forgot, openIntent]);
+
+  const showView = (next: LoginView, nextEmail?: string) => {
+    if (nextEmail !== undefined) setEmail(nextEmail);
+    setView(next);
+  };
+
+  const dismissNotice = () => {
+    showLoginNotice(null);
+    // 关掉的按钮带着焦点一起没了：交给表单第一格，键盘用户不会掉回页面最前面
+    sheetRef.current?.querySelector<HTMLInputElement>("form input")?.focus();
+  };
+
+  const body = (() => {
+    switch (view.name) {
+      case "register":
+        return (
+          <RegisterForm
+            settings={settings ?? view.settings}
+            initialEmail={email}
+            onEmailChange={setEmail}
+            onRegistered={(status) => handleSignedIn(status, "register")}
+            onSignIn={(address) => showView({ name: "login" }, address)}
+          />
+        );
+      case "forgot":
+        return (
+          <ForgotPasswordForm
+            initialEmail={email}
+            onEmailChange={setEmail}
+            onReset={() => showView({ name: "reset" })}
+            onOpenWeb={() => void openConsole("forgotPassword")}
+          />
+        );
+      case "reset":
+        return (
+          <ResetPasswordForm
+            onDone={(address) => showView({ name: "login" }, address)}
+            onResend={(address) => showView({ name: "forgot" }, address)}
+          />
+        );
+      default:
+        return (
+          <>
+            {loginNotice && (
+              <LoginNotice
+                id={noticeId}
+                notice={loginNotice}
+                onDismiss={dismissNotice}
+              />
+            )}
+            <LoginForm
+              initialEmail={email}
+              onEmailChange={setEmail}
+              onSignedIn={(status) => handleSignedIn(status, "login")}
+              onForgot={() => openIntent("forgot", modes.forgot)}
+              forgotClosed={modes.forgot === "closed"}
+              forgotBusy={queued === "forgot"}
+              noticeId={loginNotice ? noticeId : undefined}
+            />
+          </>
+        );
+    }
+  })();
 
   return (
     <div
@@ -56,21 +221,39 @@ export function LoginScreen() {
             aria-labelledby={titleId}
             className="lk-shadow-sheet flex min-w-0 flex-[1_1_460px] flex-col rounded-[var(--lk-radius-sheet)] bg-[var(--lk-page)]"
           >
-            <div className="m-auto flex w-full max-w-[408px] flex-col gap-4 px-7 py-5">
-              <LoginSheetHeader titleId={titleId} />
-              <LoginForm onSignedIn={handleSignedIn} />
+            <div
+              ref={sheetRef}
+              onKeyDown={(event) => {
+                if (
+                  view.name !== "login" &&
+                  event.key === "Escape" &&
+                  !event.defaultPrevented &&
+                  !isImeComposing(event)
+                ) {
+                  event.preventDefault();
+                  showView({ name: "login" });
+                }
+              }}
+              className="m-auto flex w-full max-w-[408px] flex-col gap-4 px-7 py-5"
+            >
+              <LoginSheetHeader
+                titleId={titleId}
+                view={view.name}
+                onBack={() => showView({ name: "login" })}
+              />
+              {body}
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--lk-line)] pt-2.5">
-                <PillButton
-                  variant="link"
-                  className="-ms-4"
-                  onClick={() => void openConsole("register")}
-                >
-                  {t("luchikey.login.register")}
-                </PillButton>
+                {view.name === "login" ? (
+                  <RegisterEntry
+                    mode={modes.register}
+                    busy={queued === "register"}
+                    onOpen={() => openIntent("register", modes.register)}
+                  />
+                ) : null}
                 <PillButton
                   variant="ghost"
                   trailingIcon={ArrowRight}
-                  className="-me-4"
+                  className={view.name === "login" ? "-me-4" : "-me-4 ms-auto"}
                   onClick={skipLogin}
                 >
                   {t("luchikey.login.skip")}
@@ -84,23 +267,72 @@ export function LoginScreen() {
   );
 }
 
-/** 白纸上的表头：圆形图标 + 标题 + 副标题（副标题可以换行，不截断） */
-function LoginSheetHeader({ titleId }: { titleId: string }) {
+/** 白纸上的表头：返回箭头（二级视图）+ 圆形图标 + 标题 + 副标题（副标题可以换行，不截断） */
+function LoginSheetHeader({
+  titleId,
+  view,
+  onBack,
+}: {
+  titleId: string;
+  view: ViewName;
+  onBack: () => void;
+}) {
   const { t } = useTranslation();
+  const header = HEADERS[view];
   return (
     <header className="flex items-center gap-3.5">
-      <RoundBadge tone="navy" size={44} icon={LogIn} />
+      {view !== "login" && (
+        <IconCircleButton
+          variant="ghost"
+          size={36}
+          icon={ArrowLeft}
+          aria-label={t("luchikey.auth.backToLogin")}
+          className="-ms-2 shrink-0"
+          onClick={onBack}
+        />
+      )}
+      <RoundBadge tone="navy" size={44} icon={header.icon} />
       <div className="min-w-0">
         <h1
           id={titleId}
           className="m-0 text-[22px] font-extrabold leading-7 tracking-[-0.01em] text-[var(--lk-ink-1)]"
         >
-          {t("luchikey.login.title")}
+          {t(header.title)}
         </h1>
         <p className="m-0 mt-px text-[13px] leading-[18px] text-[var(--lk-ink-3)]">
-          {t("luchikey.login.subtitle")}
+          {t(header.subtitle)}
         </p>
       </div>
     </header>
+  );
+}
+
+/** 底部的「注册账号」：站点没开放注册时换成一句灰字，设置还在读时点了先转圈 */
+function RegisterEntry({
+  mode,
+  busy,
+  onOpen,
+}: {
+  mode: EntryMode;
+  busy: boolean;
+  onOpen: () => void;
+}) {
+  const { t } = useTranslation();
+  if (mode === "closed") {
+    return (
+      <span className="flex h-9 items-center text-[13px] font-semibold text-[var(--lk-ink-3)]">
+        {t("luchikey.auth.registerClosed")}
+      </span>
+    );
+  }
+  return (
+    <PillButton
+      variant="link"
+      className="-ms-4"
+      loading={busy}
+      onClick={onOpen}
+    >
+      {t("luchikey.login.register")}
+    </PillButton>
   );
 }

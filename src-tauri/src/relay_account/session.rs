@@ -117,6 +117,10 @@ impl Session {
         }
     }
 
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     pub(crate) fn refresh_token(&self) -> Option<&str> {
         self.refresh_token.as_deref()
     }
@@ -386,10 +390,19 @@ impl RelayAccount {
         &self,
         request: ApiRequest,
     ) -> Result<T, RelayError> {
+        let (value, _) = self.authed_with_session(request).await?;
+        Ok(value)
+    }
+
+    /// 同 [`Self::authed`]，同时返回实际承载该请求的 `session_id`，供事后按会话精确登出。
+    pub(crate) async fn authed_with_session<T: DeserializeOwned>(
+        &self,
+        request: ApiRequest,
+    ) -> Result<(T, u64), RelayError> {
         let (token, session_id) = self.access_token().await?;
         match self.client.send(&request, Some(&token)).await {
             Err(error) if error.is_unauthorized() => {}
-            other => return other,
+            other => return other.map(|value| (value, session_id)),
         }
         let token = self.refresh_after_unauthorized(&token, session_id).await?;
         match self.client.send(&request, Some(&token)).await {
@@ -409,7 +422,7 @@ impl RelayAccount {
                     ..error
                 })
             }
-            other => other,
+            other => other.map(|value| (value, session_id)),
         }
     }
 

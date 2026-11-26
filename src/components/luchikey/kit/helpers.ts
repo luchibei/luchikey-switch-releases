@@ -49,3 +49,10 @@ export function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return PERCENT_MIN;
   return Math.min(PERCENT_MAX, Math.max(PERCENT_MIN, value));
 }
+
+/** 输入法正在选字时的回车、Esc 是给输入法的（WebKit 选字后 isComposing 已为 false，只剩 229） */
+export function isImeComposing(event: {
+  nativeEvent: { isComposing: boolean; keyCode: number };
+}): boolean {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+}

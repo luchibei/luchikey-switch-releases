@@ -141,6 +141,8 @@ const TICKET_LIST_QUERY: &[&str] = &["status", "page", "page_size"];
 const KEY_RISK_QUERY: &[&str] = &["before"];
 /// 兑换记录：总是带分页（不带时网关回旧格式的最近 25 条）
 const REDEEM_HISTORY_QUERY: &[&str] = &["page", "page_size"];
+/// 安全记录：每页最多 100 条
+const SECURITY_EVENTS_QUERY: &[&str] = &["page", "page_size"];
 
 /// 白名单。名字是前端用的；路径是 `/api/v1` 之后的部分，照线上网关（7fc980909）的路由。
 static ENDPOINTS: &[Endpoint] = &[
@@ -450,10 +452,228 @@ static ENDPOINTS: &[Endpoint] = &[
         Body::None,
         Access::User,
     ),
+    // 第 4 批：账号与安全。改密码、退出所有设备、换邮箱、删通行密钥、注册、重设密码走
+    // `security.rs` 里有类型的命令（带密码，或者成功后要马上忘掉本机的会话），不在这里。
+    // 个人资料（用户名）和余额提醒（开关、阈值）
+    endpoint(
+        "profile.get",
+        Method::GET,
+        "/user/profile",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "profile.update",
+        Method::PUT,
+        "/user",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    // 余额提醒的通知邮箱（最多 3 个，每个要验证）
+    endpoint(
+        "notifyEmail.sendCode",
+        Method::POST,
+        "/user/notify-email/send-code",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    endpoint(
+        "notifyEmail.verify",
+        Method::POST,
+        "/user/notify-email/verify",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    endpoint(
+        "notifyEmail.toggle",
+        Method::PUT,
+        "/user/notify-email/toggle",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    endpoint(
+        "notifyEmail.remove",
+        Method::DELETE,
+        "/user/notify-email",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    // 两步验证（开启时的密钥和恢复码只在回应里，前端不缓存、不记日志）
+    endpoint(
+        "totp.status",
+        Method::GET,
+        "/user/totp/status",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "totp.method",
+        Method::GET,
+        "/user/totp/verification-method",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "totp.sendCode",
+        Method::POST,
+        "/user/totp/send-code",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "totp.setup",
+        Method::POST,
+        "/user/totp/setup",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    endpoint(
+        "totp.enable",
+        Method::POST,
+        "/user/totp/enable",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    endpoint(
+        "totp.disable",
+        Method::POST,
+        "/user/totp/disable",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    endpoint(
+        "totp.regenerate",
+        Method::POST,
+        "/user/totp/recovery-codes/regenerate",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    // 通行密钥：列表和改名（新增、用通行密钥登录要 WebAuthn，只能在浏览器里）
+    endpoint(
+        "passkeys.list",
+        Method::GET,
+        "/user/passkeys",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "passkeys.rename",
+        Method::PATCH,
+        "/user/passkeys/{id}",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    // 绑定 / 更换登录邮箱：先给新邮箱发验证码
+    endpoint(
+        "emailBinding.sendCode",
+        Method::POST,
+        "/user/account-bindings/email/send-code",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    // 登录页（不用登录）：注册的邮件验证码、忘记密码、检查邀请码和优惠码
+    endpoint(
+        "auth.sendVerifyCode",
+        Method::POST,
+        "/auth/send-verify-code",
+        NO_QUERY,
+        Body::Json,
+        Access::Public,
+    ),
+    endpoint(
+        "auth.forgotPassword",
+        Method::POST,
+        "/auth/forgot-password",
+        NO_QUERY,
+        Body::Json,
+        Access::Public,
+    ),
+    endpoint(
+        "auth.validateInvitation",
+        Method::POST,
+        "/auth/validate-invitation-code",
+        NO_QUERY,
+        Body::Json,
+        Access::Public,
+    ),
+    endpoint(
+        "auth.validatePromo",
+        Method::POST,
+        "/auth/validate-promo-code",
+        NO_QUERY,
+        Body::Json,
+        Access::Public,
+    ),
+    // 安全记录：模型请求有没有被限制、为什么、到什么时候，以及触发审核的那条提示词（只有本人看得到）
+    endpoint(
+        "security.summary",
+        Method::GET,
+        "/user/security/summary",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "security.events",
+        Method::GET,
+        "/user/security/events",
+        SECURITY_EVENTS_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "security.event",
+        Method::GET,
+        "/user/security/events/{id}",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    // QQ 群账号绑定：生成绑定码（在群里发「绑定 码」），再核对、确认群里认领的那个 QQ 身份
+    endpoint(
+        "qqbot.binding",
+        Method::GET,
+        "/user/qqbot/binding",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "qqbot.createCode",
+        Method::POST,
+        "/user/qqbot/binding-code",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "qqbot.confirm",
+        Method::POST,
+        "/user/qqbot/binding-confirm",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
 ];
 
 /// 前端给的参数：路径参数、查询参数、请求体。
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CallArgs {
     #[serde(default)]
@@ -462,6 +682,24 @@ pub struct CallArgs {
     pub query: BTreeMap<String, String>,
     #[serde(default)]
     pub body: Option<Value>,
+}
+
+/// 不打印 `body` 里的值（TOTP 等白名单接口会在这里带密码、验证码或 setup_token）
+impl std::fmt::Debug for CallArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let body_summary: Option<String> = self.body.as_ref().map(|v| match v {
+            Value::Object(map) => {
+                let keys: Vec<&str> = map.keys().map(String::as_str).collect();
+                format!("<redacted keys={keys:?}>")
+            }
+            _ => "<redacted>".to_string(),
+        });
+        f.debug_struct("CallArgs")
+            .field("path", &self.path)
+            .field("query_keys", &self.query.keys().collect::<Vec<_>>())
+            .field("body", &body_summary)
+            .finish()
+    }
 }
 
 fn find(name: &str) -> Result<&'static Endpoint, RelayError> {
@@ -725,6 +963,84 @@ mod tests {
     }
 
     #[test]
+    fn account_calls_take_their_parameters_and_nothing_else() {
+        let update = build(
+            "profile.update",
+            args(&[], &[], Some(json!({ "username": "小明" }))),
+        )
+        .unwrap();
+        assert_eq!(update.method, Method::PUT);
+        assert_eq!(update.path, "/user");
+        // 删除通知邮箱是带请求体的 DELETE
+        let remove = build(
+            "notifyEmail.remove",
+            args(&[], &[], Some(json!({ "email": "a@b.co" }))),
+        )
+        .unwrap();
+        assert_eq!(remove.method, Method::DELETE);
+        assert_eq!(remove.body, Some(json!({ "email": "a@b.co" })));
+        let rename = build(
+            "passkeys.rename",
+            args(&[("id", "3")], &[], Some(json!({ "name": "笔记本" }))),
+        )
+        .unwrap();
+        assert_eq!(rename.method, Method::PATCH);
+        assert_eq!(rename.path, "/user/passkeys/3");
+        // 发两步验证的邮件验证码不收请求体；查状态不收查询参数
+        refused(build("totp.sendCode", args(&[], &[], Some(json!({})))));
+        refused(build("totp.status", args(&[], &[("x", "1")], None)));
+        let regenerate = build(
+            "totp.regenerate",
+            args(&[], &[], Some(json!({ "password": "pw" }))),
+        )
+        .unwrap();
+        assert_eq!(regenerate.path, "/user/totp/recovery-codes/regenerate");
+        // 改密码、换邮箱、删通行密钥这类带密码或会作废登录的，不在通用白名单里
+        for name in [
+            "auth.register",
+            "auth.resetPassword",
+            "user.password",
+            "passkeys.delete",
+            "emailBinding.bind",
+            "auth.revokeAllSessions",
+        ] {
+            refused(build(name, CallArgs::default()));
+        }
+        let forgot = build(
+            "auth.forgotPassword",
+            args(&[], &[], Some(json!({ "email": "a@b.co" }))),
+        )
+        .unwrap();
+        assert_eq!(forgot.path, "/auth/forgot-password");
+    }
+
+    #[test]
+    fn security_records_and_qq_binding_take_their_parameters_and_nothing_else() {
+        let events = build(
+            "security.events",
+            args(&[], &[("page", "2"), ("page_size", "10")], None),
+        )
+        .unwrap();
+        assert_eq!(events.path, "/user/security/events");
+        refused(build(
+            "security.events",
+            args(&[], &[("user_id", "7")], None),
+        ));
+        let event = build("security.event", args(&[("id", "15")], &[], None)).unwrap();
+        assert_eq!(event.path, "/user/security/events/15");
+        refused(build("security.event", args(&[("id", "x")], &[], None)));
+        // 生成绑定码是不带请求体的 POST；确认要带 member_id
+        refused(build("qqbot.createCode", args(&[], &[], Some(json!({})))));
+        let confirm = build(
+            "qqbot.confirm",
+            args(&[], &[], Some(json!({ "member_id": "ABC" }))),
+        )
+        .unwrap();
+        assert_eq!(confirm.method, Method::POST);
+        assert_eq!(confirm.path, "/user/qqbot/binding-confirm");
+    }
+
+    #[test]
     fn fills_checked_path_parameters() {
         let request = build("payment.order", args(&[("id", "42")], &[], None)).unwrap();
         assert_eq!(request.method, Method::GET);
@@ -831,5 +1147,23 @@ mod tests {
     fn refuses_unknown_endpoints() {
         refused(build("admin.users", CallArgs::default()));
         refused(build("", CallArgs::default()));
+    }
+
+    #[test]
+    fn call_args_debug_never_prints_secret_body_values() {
+        let call = args(
+            &[],
+            &[],
+            Some(json!({
+                "password": "pw-secret-value",
+                "totp_code": "123456",
+                "setup_token": "tok-secret-value",
+            })),
+        );
+        let printed = format!("{call:?}");
+        assert!(!printed.contains("pw-secret-value"));
+        assert!(!printed.contains("123456"));
+        assert!(!printed.contains("tok-secret-value"));
+        assert!(printed.contains("password"));
     }
 }

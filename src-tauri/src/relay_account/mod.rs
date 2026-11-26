@@ -11,6 +11,7 @@ mod endpoints;
 mod error;
 pub mod qr;
 mod secrets;
+mod security;
 mod session;
 pub mod types;
 
@@ -22,6 +23,9 @@ use tokio::sync::Mutex;
 pub use auth::{LoginInput, LoginOutcome, LogoutOutcome};
 pub use endpoints::CallArgs;
 pub use error::RelayError;
+pub use security::{
+    BindEmailInput, ChangePasswordInput, RegisterInput, ResetPasswordInput, SignedOutOutcome,
+};
 pub use session::AccountStatus;
 
 use client::GatewayClient;

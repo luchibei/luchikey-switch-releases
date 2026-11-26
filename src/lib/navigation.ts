@@ -30,7 +30,9 @@ export type GlobalPage =
   // LuchiKey 版：客户端的首页、API Key、钱包
   | "lkHome"
   | "lkKeys"
-  | "lkWallet";
+  | "lkWallet"
+  // LuchiKey 版：账号与安全（资料、密码、登录邮箱、两步验证、通知、通行密钥）
+  | "lkAccount";
 
 export type View = AppPage | GlobalPage | "settings";
 
@@ -72,6 +74,7 @@ const GLOBAL_PAGES: GlobalPage[] = [
   "lkHome",
   "lkKeys",
   "lkWallet",
+  "lkAccount",
 ];
 
 export const VIEW_STORAGE_KEY = "cc-switch-last-view";

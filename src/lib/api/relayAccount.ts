@@ -191,6 +191,47 @@ export interface RelayRedeemResult {
   group: { name: string } | null;
 }
 
+/**
+ * 改密码、退出所有设备、换登录邮箱、重设密码之后：这个应用的登录是不是也没了。
+ * `true` 时后端已经忘掉了会话（内存、凭据库），界面回到登录页。
+ */
+export interface RelaySignedOutOutcome {
+  signedOut: boolean;
+}
+
+export interface RelayChangePasswordInput {
+  oldPassword: string;
+  newPassword: string;
+}
+
+/** 绑定或更换登录邮箱：第一次绑定时 `password` 是新设的密码，换邮箱时是当前密码 */
+export interface RelayBindEmailInput {
+  email: string;
+  /** 发到新邮箱的 6 位验证码 */
+  verifyCode: string;
+  password: string;
+  /** 账号还没有真的邮箱（第三方登录注册的） */
+  firstBind: boolean;
+}
+
+export interface RelayRegisterInput {
+  email: string;
+  password: string;
+  /** 网关开了邮件验证时要带 */
+  verifyCode?: string | null;
+  invitationCode?: string | null;
+  promoCode?: string | null;
+  /** 邀请返利码（朋友的邀请链接里的 `aff`） */
+  affCode?: string | null;
+}
+
+/** 用邮件里的重设链接改密码：邮箱和令牌从链接里取（{@link parseResetLink}） */
+export interface RelayResetPasswordInput {
+  email: string;
+  token: string;
+  newPassword: string;
+}
+
 export const relayAccountApi = {
   /** 当前账号状态（第一次调用时恢复上次记住的登录，不联网） */
   status: (): Promise<RelayAccountStatus> => invoke("relay_account_status"),
@@ -239,4 +280,43 @@ export const relayAccountApi = {
 
   redeem: (code: string): Promise<RelayRedeemResult> =>
     invoke("relay_redeem", { code }),
+
+  // ── 账号与安全（第 4 批）：带密码或令牌的、会让网关作废这个应用登录的，走单独的命令 ──
+
+  /** 改密码：成功后所有设备（包括这个应用）都要重新登录 */
+  changePassword: (
+    input: RelayChangePasswordInput,
+  ): Promise<RelaySignedOutOutcome> =>
+    invoke("relay_change_password", { input }),
+
+  /** 退出所有设备（网页、别的电脑、这个应用；MCP 授权也收回，API Key 不受影响） */
+  revokeAllSessions: (): Promise<RelaySignedOutOutcome> =>
+    invoke("relay_revoke_all_sessions"),
+
+  /** 绑定或更换登录邮箱：成功后所有设备都要重新登录 */
+  bindEmail: (input: RelayBindEmailInput): Promise<RelaySignedOutOutcome> =>
+    invoke("relay_bind_email", { input }),
+
+  /** 删除一个通行密钥（要当前密码；不影响登录） */
+  deletePasskey: (id: number, password: string): Promise<void> =>
+    invoke("relay_delete_passkey", { id, password }),
+
+  /** 注册：成功后直接登录（和登录一样记住登录） */
+  register: (input: RelayRegisterInput): Promise<RelayLoginOutcome> =>
+    invoke("relay_register", {
+      input: {
+        email: input.email,
+        password: input.password,
+        verifyCode: input.verifyCode ?? null,
+        invitationCode: input.invitationCode ?? null,
+        promoCode: input.promoCode ?? null,
+        affCode: input.affCode ?? null,
+      },
+    }),
+
+  /** 用邮件里的链接重设密码；应用正登录着同一个账号时也会退出 */
+  resetPassword: (
+    input: RelayResetPasswordInput,
+  ): Promise<RelaySignedOutOutcome> =>
+    invoke("relay_reset_password", { input }),
 };

@@ -1,13 +1,13 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
-import { Eye, EyeOff, KeyRound } from "lucide-react";
+import { Info } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   FIELD_CLASS,
   FIELD_LABEL_CLASS,
-  IconCircleButton,
+  PasswordInput,
   PillButton,
 } from "@/components/luchikey/kit";
 import {
@@ -17,16 +17,11 @@ import {
 } from "@/lib/api/relayAccount";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
-import { useOpenRelayConsole } from "../useOpenRelayConsole";
-import { relayQueryKeys, useLoginAgreement } from "../account/queries";
-import {
-  AgreementField,
-  AgreementLoadFailed,
-  AgreementLoading,
-  readAgreedRevision,
-  storeAgreedRevision,
-} from "./AgreementField";
+import { relayQueryKeys } from "../account/queries";
+import { AgreementGateField, useAgreementGate } from "./AgreementGate";
 import { CaptchaImage } from "./CaptchaImage";
+import { InlineNote } from "./FieldNotes";
+import { ForgotNudge } from "./ForgotNudge";
 import { FormAlert } from "./FormAlert";
 import { TwoFactorStep } from "./TwoFactorStep";
 
@@ -41,33 +36,43 @@ const CAPTCHA_MAX_LENGTH = 16;
 
 interface LoginFormProps {
   onSignedIn: (status: RelayAccountStatus) => void;
+  /** 预先填好的邮箱（改密码后回来、从注册或找回密码回来）：填了时光标直接放在密码框 */
+  initialEmail?: string;
+  /** 邮箱改了：登录页记着，到注册、找回密码里接着用 */
+  onEmailChange?: (email: string) => void;
+  /** 点了「忘记密码」：在应用里找回还是打开网页，由登录页决定 */
+  onForgot: () => void;
+  /** 站点没开放找回密码：点「忘记密码」只显示一句说明 */
+  forgotClosed?: boolean;
+  /** 「忘记密码」正等着站点设置（转圈，读到后接着办） */
+  forgotBusy?: boolean;
+  /** 上面摆着重新登录的说明：密码框带上它的 id，切过去时读屏一起念出原因 */
+  noticeId?: string;
 }
 
-export function LoginForm({ onSignedIn }: LoginFormProps) {
+export function LoginForm({
+  onSignedIn,
+  initialEmail = "",
+  onEmailChange,
+  onForgot,
+  forgotClosed = false,
+  forgotBusy = false,
+  noticeId,
+}: LoginFormProps) {
   const { t } = useTranslation();
-  const openConsole = useOpenRelayConsole();
   const ids = { email: useId(), password: useId(), captcha: useId() };
+  // 只看打开时：邮箱带过来了，下一步是输密码
+  const prefilled = initialEmail.trim() !== "";
 
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
   const [captchaAnswer, setCaptchaAnswer] = useState("");
-  const [agreed, setAgreed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [wrongPasswords, setWrongPasswords] = useState(0);
   const [twoFactorEmail, setTwoFactorEmail] = useState<string | null>(null);
-
-  const agreementQuery = useLoginAgreement(true);
-  const agreement = agreementQuery.data;
-  const agreementRequired = agreement?.enabled === true;
-
-  // 同意过这一版协议的直接勾上
-  useEffect(() => {
-    if (agreement?.enabled && readAgreedRevision() === agreement.revision) {
-      setAgreed(true);
-    }
-  }, [agreement]);
+  const [forgotAsked, setForgotAsked] = useState(false);
+  const agreement = useAgreementGate();
 
   const captchaQuery = useQuery({
     queryKey: [...relayQueryKeys.all, "captcha"],
@@ -100,16 +105,12 @@ export function LoginForm({ onSignedIn }: LoginFormProps) {
     return () => clearTimeout(timer);
   }, [captcha, refetchCaptcha]);
 
-  const canSubmit =
-    !submitting &&
-    !agreementQuery.isLoading &&
-    !agreementQuery.isError &&
-    captcha !== undefined;
+  const canSubmit = !submitting && agreement.ready && captcha !== undefined;
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (!captcha) return;
-    if (agreementRequired && !agreed) {
+    if (agreement.missing) {
       setError(t("luchikey.login.agreementNeeded"));
       return;
     }
@@ -122,9 +123,7 @@ export function LoginForm({ onSignedIn }: LoginFormProps) {
         captchaId: captcha.captchaId,
         captchaAnswer: captchaAnswer.trim(),
       });
-      if (agreementRequired && agreement) {
-        storeAgreedRevision(agreement.revision);
-      }
+      agreement.remember();
       if (outcome.status === "twoFactorRequired") {
         setTwoFactorEmail(outcome.emailMasked || email.trim());
       } else {
@@ -158,7 +157,12 @@ export function LoginForm({ onSignedIn }: LoginFormProps) {
     );
   }
 
-  const openForgot = () => void openConsole("forgotPassword");
+  // 站点没开放找回密码时点了也没处去：就地说一句（设置还没读到时先记下，读到后再判断）
+  const askForgot = () => {
+    setForgotAsked(true);
+    if (!forgotClosed) onForgot();
+  };
+  const nudging = wrongPasswords >= FORGOT_NUDGE_AFTER;
 
   return (
     <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>
@@ -170,11 +174,14 @@ export function LoginForm({ onSignedIn }: LoginFormProps) {
           id={ids.email}
           type="email"
           autoComplete="username"
-          autoFocus
+          autoFocus={!prefilled}
           className={FIELD_CLASS}
           placeholder={t("luchikey.login.emailPlaceholder")}
           value={email}
-          onChange={(event) => setEmail(event.target.value)}
+          onChange={(event) => {
+            setEmail(event.target.value);
+            onEmailChange?.(event.target.value);
+          }}
         />
       </div>
 
@@ -187,32 +194,26 @@ export function LoginForm({ onSignedIn }: LoginFormProps) {
           <PillButton
             variant="link"
             className="-my-[9px] -me-4"
-            onClick={openForgot}
+            loading={forgotBusy}
+            onClick={askForgot}
           >
             {t("luchikey.login.forgot")}
           </PillButton>
         </div>
-        <div className="relative">
-          <Input
-            id={ids.password}
-            type={showPassword ? "text" : "password"}
-            autoComplete="current-password"
-            className={cn(FIELD_CLASS, "pe-11")}
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
-          <span className="absolute inset-y-0 end-0.5 flex items-center">
-            <IconCircleButton
-              variant="ghost"
-              icon={showPassword ? EyeOff : Eye}
-              aria-label={
-                showPassword
-                  ? t("luchikey.login.hidePassword")
-                  : t("luchikey.login.showPassword")
-              }
-              onClick={() => setShowPassword((value) => !value)}
-            />
-          </span>
+        <PasswordInput
+          id={ids.password}
+          autoComplete="current-password"
+          autoFocus={prefilled}
+          aria-describedby={noticeId}
+          value={password}
+          onValueChange={setPassword}
+        />
+        <div aria-live="polite" className="empty:hidden">
+          {forgotClosed && forgotAsked && !nudging && (
+            <InlineNote icon={Info}>
+              {t("luchikey.accountErrors.passwordResetDisabled")}
+            </InlineNote>
+          )}
         </div>
       </div>
 
@@ -243,26 +244,14 @@ export function LoginForm({ onSignedIn }: LoginFormProps) {
         </div>
       </div>
 
-      {agreementQuery.isLoading ? (
-        <AgreementLoading />
-      ) : agreementQuery.isError ? (
-        <AgreementLoadFailed onRetry={() => void agreementQuery.refetch()} />
-      ) : agreement && agreementRequired ? (
-        <AgreementField
-          agreement={agreement}
-          checked={agreed}
-          disabled={submitting}
-          onCheckedChange={(value) => {
-            setAgreed(value);
-            if (value) setError(null);
-          }}
-        />
-      ) : null}
+      <AgreementGateField
+        gate={agreement}
+        disabled={submitting}
+        onAgreed={() => setError(null)}
+      />
 
       {error && <FormAlert>{error}</FormAlert>}
-      {wrongPasswords >= FORGOT_NUDGE_AFTER && (
-        <ForgotNudge onForgot={openForgot} />
-      )}
+      {nudging && <ForgotNudge closed={forgotClosed} onForgot={askForgot} />}
 
       <PillButton
         type="submit"
@@ -281,28 +270,5 @@ export function LoginForm({ onSignedIn }: LoginFormProps) {
         {t("luchikey.login.oauthHint")}
       </p>
     </form>
-  );
-}
-
-/** 密码连着输错后的提醒：再错会被暂时锁定，可以先去重设密码 */
-function ForgotNudge({ onForgot }: { onForgot: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <div className="flex items-start gap-2.5 rounded-[16px] bg-[var(--lk-notice-bg)] px-3 py-2.5 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
-      <KeyRound
-        aria-hidden="true"
-        className="lk-icon mt-px h-4 w-4 shrink-0 text-[var(--lk-badge-amber-fg)]"
-      />
-      <p className="min-w-0">
-        {t("luchikey.login.forgotNudge")}{" "}
-        <button
-          type="button"
-          className="rounded-[6px] font-bold text-[var(--lk-link)] underline hover:text-[var(--lk-link-hover)]"
-          onClick={onForgot}
-        >
-          {t("luchikey.login.forgot")}
-        </button>
-      </p>
-    </div>
   );
 }
