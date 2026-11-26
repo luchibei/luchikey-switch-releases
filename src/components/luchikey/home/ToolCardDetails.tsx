@@ -5,6 +5,7 @@ import {
   type StatusTone,
 } from "@/components/luchikey/kit";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
+import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
 import type { RelayMode } from "@/lib/luchikey/relay";
 import { isKnownKeyStatus, keyStatusTone } from "@/lib/luchikey/keyTools";
 import { cn } from "@/lib/utils";
@@ -58,6 +59,9 @@ interface ToolCardDetailsProps {
   keyNotYours: boolean;
   /** 中转站卡片上的模型（Claude Code 自己挑模型，没有） */
   model: string | undefined;
+  /** 当前 Key 主分组在监控里的健康状态（仅异常 / 波动时提示） */
+  groupHealth?: UnifiedChannelHealth;
+  onOpenStatus?: () => void;
   /** 正在用的 Key 有问题时的「去处理」 */
   onFixKey: () => void;
 }
@@ -73,6 +77,8 @@ export function ToolCardDetails({
   accountKey,
   keyNotYours,
   model,
+  groupHealth,
+  onOpenStatus,
   onFixKey,
 }: ToolCardDetailsProps) {
   const { t } = useTranslation();
@@ -85,10 +91,36 @@ export function ToolCardDetails({
         ? t(`luchikey.keys.status.${keyInUse.status}`)
         : t("luchikey.keys.status.unknown", { status: keyInUse.status })
       : null;
+  const groupIssue =
+    mode === "relay" && (groupHealth === "down" || groupHealth === "degraded")
+      ? groupHealth
+      : null;
 
-  if (!keyInUse && !keyNotYours && !modelInUse) return null;
+  if (!keyInUse && !keyNotYours && !modelInUse && !groupIssue) return null;
   return (
     <div className="mt-2 flex min-w-0 flex-col gap-0.5">
+      {groupIssue && (
+        <div className="mb-0.5 flex min-w-0 flex-wrap items-center gap-x-1">
+          <StatusPill
+            tone={groupIssue === "down" ? "exhausted" : "warn"}
+            size="sm"
+            className="max-w-full"
+          >
+            {groupIssue === "down"
+              ? t("luchikey.status.toolGroupDown")
+              : t("luchikey.status.toolGroupDegraded")}
+          </StatusPill>
+          {onOpenStatus && (
+            <PillButton
+              variant="link"
+              className="-my-1.5 px-2 text-[12px] leading-none"
+              onClick={onOpenStatus}
+            >
+              {t("luchikey.status.viewDetails")}
+            </PillButton>
+          )}
+        </div>
+      )}
       {keyInUse && (
         <p
           className={cn(LINE_CLASS, "text-[var(--lk-ink-3)]")}

@@ -167,6 +167,10 @@
   background: var(--lk-quota-track);
 }
 
+.lk-quota[data-tone="warn"] {
+  background: var(--lk-status-warn-bg);
+}
+
 .lk-quota[data-tone="exhausted"] {
   background: var(--lk-quota-out-track);
 }
@@ -176,6 +180,14 @@
     90deg,
     var(--lk-quota-from) 0%,
     var(--lk-quota-to) 100%
+  );
+}
+
+.lk-quota[data-tone="warn"] .lk-quota-fill {
+  background: linear-gradient(
+    90deg,
+    var(--lk-status-warn-dot) 0%,
+    var(--lk-status-warn-dot) 100%
   );
 }
 

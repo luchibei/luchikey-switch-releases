@@ -197,4 +197,44 @@ describe("editKeyForm", () => {
     expect(localDate("garbage")).toBe("");
     expect(endOfLocalDay("31/12/2026")).toBeNull();
   });
+
+  it("pairs openaiDefaultServiceTier and openaiDefaultFastMode on change", () => {
+    const priority = keyUpdateFromForm(initial, {
+      ...initial,
+      openaiServiceTier: "priority",
+    });
+    expect(priority).toEqual({
+      update: {
+        openaiDefaultServiceTier: "priority",
+        openaiDefaultFastMode: true,
+      },
+    });
+    if ("update" in priority) {
+      expect(keyUpdateBody(priority.update)).toEqual({
+        openai_default_service_tier: "priority",
+        openai_default_fast_mode: true,
+      });
+    }
+
+    const fromFast = formValuesFromKey(
+      {
+        ...key,
+        openaiDefaultServiceTier: "ultrafast",
+        openaiDefaultFastMode: true,
+      },
+      detail,
+    );
+    expect(fromFast.openaiServiceTier).toBe("ultrafast");
+
+    const backToDefault = keyUpdateFromForm(fromFast, {
+      ...fromFast,
+      openaiServiceTier: "default",
+    });
+    expect(backToDefault).toEqual({
+      update: {
+        openaiDefaultServiceTier: "default",
+        openaiDefaultFastMode: false,
+      },
+    });
+  });
 });

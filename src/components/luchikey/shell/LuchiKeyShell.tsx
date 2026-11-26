@@ -72,6 +72,7 @@ export function LuchiKeyShell({
             inSettings={inSettings}
             onOpenSettings={() => pane.onSelectPage("settings")}
             onOpenAccount={() => pane.onSelectPage("lkAccount")}
+            onOpenStatus={() => pane.onSelectPage("lkStatus")}
             walletToggle={
               narrow
                 ? undefined

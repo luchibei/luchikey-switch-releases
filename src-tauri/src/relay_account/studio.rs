@@ -1,0 +1,253 @@
+//! LuchiKey Studio（生图 / 对话）一键免密跳转。
+//!
+//! 桌面端用自己的会话向网关申请一次性 45 秒 `handoff` 换票码，在系统浏览器里打开
+//! `https://image.luchikey.com/?handoff=...` 或 `https://chat.luchikey.com/?handoff=...`。
+//!
+//! 换票码是强凭证（45 秒内可换出一个完整的网页会话），所以走强类型命令而不是通用
+//! `relay_call`：前端拿不到 `code`，日志也绝不打印带 query 的完整链接。
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use url::Url;
+
+use super::client::ApiRequest;
+use super::error::{RelayError, RelayErrorKind};
+use super::RelayAccount;
+
+/// 生图工作台 / 对话工作台。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StudioTarget {
+    Image,
+    Chat,
+}
+
+impl StudioTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Chat => "chat",
+        }
+    }
+
+    pub fn origin(self) -> &'static str {
+        match self {
+            Self::Image => crate::edition::IMAGE_STUDIO_URL,
+            Self::Chat => crate::edition::CHAT_STUDIO_URL,
+        }
+    }
+
+    fn fallback_url(self) -> String {
+        Url::parse(self.origin())
+            .map(|url| url.to_string())
+            .unwrap_or_else(|_| format!("{}/", self.origin().trim_end_matches('/')))
+    }
+}
+
+/// 打开工作台的结果：要么带一次性换票码免密登录，要么降级只打开站点首页。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StudioOpenKind {
+    SignedIn,
+    Plain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioOpenOutcome {
+    pub outcome: StudioOpenKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_kind: Option<RelayErrorKind>,
+}
+
+/// 网关签发的一次性换票码，手写 `Debug` 绝不打印 `code`。
+#[derive(Deserialize)]
+struct StudioHandoff {
+    code: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    expires_in: Option<i64>,
+}
+
+impl std::fmt::Debug for StudioHandoff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StudioHandoff")
+            .field("code", &"[redacted]")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandoffCodeCheck {
+    Valid,
+    LooksLikeApiKey,
+    Malformed,
+}
+
+/// 检查换票码格式：16-128 个 `[A-Za-z0-9_-]`；`sk-` 开头会被工作台误认成 API Key。
+fn check_handoff_code(code: &str) -> HandoffCodeCheck {
+    let valid_chars = (16..=128).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !valid_chars {
+        return HandoffCodeCheck::Malformed;
+    }
+    if code.starts_with("sk-") {
+        return HandoffCodeCheck::LooksLikeApiKey;
+    }
+    HandoffCodeCheck::Valid
+}
+
+fn build_handoff_url(target: StudioTarget, code: &str) -> Result<String, RelayError> {
+    let mut url = Url::parse(target.origin())
+        .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad studio origin: {e}")))?;
+    url.query_pairs_mut().append_pair("handoff", code);
+    Ok(url.to_string())
+}
+
+fn can_fallback_plain(kind: RelayErrorKind) -> bool {
+    matches!(
+        kind,
+        RelayErrorKind::Forbidden
+            | RelayErrorKind::RateLimited
+            | RelayErrorKind::Server
+            | RelayErrorKind::Timeout
+            | RelayErrorKind::UnexpectedResponse
+    )
+}
+
+impl RelayAccount {
+    /// 申请工作台一次性换票码并用系统浏览器打开。
+    pub async fn open_studio(
+        &self,
+        app: &tauri::AppHandle,
+        target: StudioTarget,
+    ) -> Result<StudioOpenOutcome, RelayError> {
+        self.open_studio_with(target, |url| crate::host_open::open_url(app, url))
+            .await
+    }
+
+    pub(crate) async fn open_studio_with<F>(
+        &self,
+        target: StudioTarget,
+        mut open_url: F,
+    ) -> Result<StudioOpenOutcome, RelayError>
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
+        match self.mint_handoff_code(target).await {
+            Ok(code) => {
+                let handoff_url = build_handoff_url(target, &code)?;
+                let opened = open_url(&handoff_url);
+                drop(handoff_url);
+                drop(code);
+                if opened.is_err() {
+                    // 错误消息里只留裸站点地址，绝不带一次性换票码
+                    return Err(RelayError::new(
+                        RelayErrorKind::Local,
+                        format!("failed to open studio at {}", target.fallback_url()),
+                    ));
+                }
+                Ok(StudioOpenOutcome {
+                    outcome: StudioOpenKind::SignedIn,
+                    fallback_kind: None,
+                })
+            }
+            Err(error) if can_fallback_plain(error.kind) => {
+                let fallback_url = target.fallback_url();
+                if open_url(&fallback_url).is_err() {
+                    return Err(RelayError::new(
+                        RelayErrorKind::Local,
+                        format!("failed to open studio at {fallback_url}"),
+                    ));
+                }
+                Ok(StudioOpenOutcome {
+                    outcome: StudioOpenKind::Plain,
+                    fallback_kind: Some(error.kind),
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn mint_handoff_code(&self, target: StudioTarget) -> Result<String, RelayError> {
+        for attempt in 0..2 {
+            let request =
+                ApiRequest::post("/auth/studio-handoff", json!({ "target": target.as_str() }));
+            let handoff: StudioHandoff = self.authed(request).await?;
+            match check_handoff_code(&handoff.code) {
+                HandoffCodeCheck::Valid => return Ok(handoff.code),
+                HandoffCodeCheck::LooksLikeApiKey if attempt == 0 => {
+                    log::warn!("studio handoff code starts with sk-; retrying once");
+                    continue;
+                }
+                HandoffCodeCheck::LooksLikeApiKey | HandoffCodeCheck::Malformed => {
+                    return Err(RelayError::new(
+                        RelayErrorKind::UnexpectedResponse,
+                        "invalid studio handoff code",
+                    ));
+                }
+            }
+        }
+        Err(RelayError::new(
+            RelayErrorKind::UnexpectedResponse,
+            "invalid studio handoff code",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn validates_handoff_code_format_and_sk_prefix() {
+        assert_eq!(
+            check_handoff_code("abcdef0123456789_-XY"),
+            HandoffCodeCheck::Valid
+        );
+        assert_eq!(
+            check_handoff_code("sk-0123456789abcdef"),
+            HandoffCodeCheck::LooksLikeApiKey
+        );
+        for bad in [
+            "",
+            "too_short_15chr",
+            &"a".repeat(129),
+            "bad+slash/char=1234",
+            "has space 12345678",
+        ] {
+            assert_eq!(
+                check_handoff_code(bad),
+                HandoffCodeCheck::Malformed,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn builds_handoff_url_using_url_query_builder() {
+        let img = build_handoff_url(StudioTarget::Image, "handoff_token_012345").unwrap();
+        assert_eq!(
+            img,
+            "https://image.luchikey.com/?handoff=handoff_token_012345"
+        );
+        let chat = build_handoff_url(StudioTarget::Chat, "handoff_token_012345").unwrap();
+        assert_eq!(
+            chat,
+            "https://chat.luchikey.com/?handoff=handoff_token_012345"
+        );
+    }
+
+    #[test]
+    fn handoff_debug_never_prints_code() {
+        let handoff = StudioHandoff {
+            code: "secret-handoff-code-value".into(),
+            expires_in: Some(45),
+        };
+        let printed = format!("{handoff:?}");
+        assert!(!printed.contains("secret-handoff-code-value"));
+        assert!(printed.contains("[redacted]"));
+    }
+}

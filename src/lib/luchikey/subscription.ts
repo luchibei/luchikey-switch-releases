@@ -1,0 +1,155 @@
+import type { RelaySubscription } from "@/lib/api/relaySubscriptions";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WINDOW_DAYS: Record<"daily" | "weekly" | "monthly", number> = {
+  daily: 1,
+  weekly: 7,
+  monthly: 30,
+};
+
+export interface QuotaWindowProgress {
+  kind: "daily" | "weekly" | "monthly";
+  usedUsd: number;
+  limitUsd: number | null;
+  percent: number;
+  resetsAtMs: number | null;
+  remainingMs: number | null;
+}
+
+export function computeWindowResetMs(
+  windowStartIso: string | null,
+  kind: "daily" | "weekly" | "monthly",
+): number | null {
+  if (!windowStartIso) return null;
+  const startMs = Date.parse(windowStartIso);
+  if (!Number.isFinite(startMs)) return null;
+  return startMs + WINDOW_DAYS[kind] * DAY_MS;
+}
+
+export function subscriptionWindowProgress(
+  sub: RelaySubscription,
+  nowMs: number = Date.now(),
+): QuotaWindowProgress[] {
+  const g = sub.group;
+  const defs: Array<{
+    kind: "daily" | "weekly" | "monthly";
+    used: number;
+    limit: number | null;
+    start: string | null;
+  }> = [
+    {
+      kind: "daily",
+      used: sub.dailyUsageUsd,
+      limit: g?.dailyLimitUsd && g.dailyLimitUsd > 0 ? g.dailyLimitUsd : null,
+      start: sub.dailyWindowStart,
+    },
+    {
+      kind: "weekly",
+      used: sub.weeklyUsageUsd,
+      limit:
+        g?.weeklyLimitUsd && g.weeklyLimitUsd > 0 ? g.weeklyLimitUsd : null,
+      start: sub.weeklyWindowStart,
+    },
+    {
+      kind: "monthly",
+      used: sub.monthlyUsageUsd,
+      limit:
+        g?.monthlyLimitUsd && g.monthlyLimitUsd > 0 ? g.monthlyLimitUsd : null,
+      start: sub.monthlyWindowStart,
+    },
+  ];
+
+  const rows: QuotaWindowProgress[] = [];
+  for (const d of defs) {
+    if (d.limit === null && d.used <= 0) continue;
+    const resetsAtMs = computeWindowResetMs(d.start, d.kind);
+    const expiredWindow = resetsAtMs !== null && nowMs >= resetsAtMs;
+    const effectiveUsed = expiredWindow ? 0 : d.used;
+    const percent =
+      d.limit !== null && d.limit > 0
+        ? Math.min(100, Math.max(0, (effectiveUsed / d.limit) * 100))
+        : 0;
+    rows.push({
+      kind: d.kind,
+      usedUsd: effectiveUsed,
+      limitUsd: d.limit,
+      percent,
+      resetsAtMs,
+      remainingMs:
+        resetsAtMs !== null && !expiredWindow
+          ? Math.max(0, resetsAtMs - nowMs)
+          : null,
+    });
+  }
+  return rows;
+}
+
+export function daysUntilExpiry(
+  expiresAtIso: string | null,
+  nowMs: number = Date.now(),
+): number | null {
+  if (!expiresAtIso) return null;
+  const exp = Date.parse(expiresAtIso);
+  if (!Number.isFinite(exp)) return null;
+  return Math.max(0, Math.ceil((exp - nowMs) / DAY_MS));
+}
+
+export function canRenewSubscription(sub: RelaySubscription): boolean {
+  return sub.status === "active" || sub.status === "expired";
+}
+
+/** 从激活订阅里选最贴近代表性的一条作会员卡进度条（优先剩余额度比例最低的受限周期） */
+export function primarySubscriptionMeter(
+  subs: readonly RelaySubscription[],
+  nowMs: number = Date.now(),
+): {
+  groupName: string;
+  usedPercent: number;
+  remainingPercent: number;
+} | null {
+  const active = subs.filter((s) => s.status === "active");
+  if (active.length === 0) return null;
+  let chosen: {
+    groupName: string;
+    usedPercent: number;
+    remainingPercent: number;
+  } | null = null;
+
+  for (const sub of active) {
+    const windows = subscriptionWindowProgress(sub, nowMs).filter(
+      (w) => w.limitUsd !== null && w.limitUsd > 0,
+    );
+    if (windows.length === 0) continue;
+    const tightest = [...windows].sort((a, b) => b.percent - a.percent)[0];
+    const usedPercent = Math.round(tightest.percent);
+    const remainingPercent = Math.max(0, 100 - usedPercent);
+    if (!chosen || usedPercent > chosen.usedPercent) {
+      chosen = {
+        groupName: sub.group?.name || `#${sub.groupId}`,
+        usedPercent,
+        remainingPercent,
+      };
+    }
+  }
+  return chosen;
+}
+
+export function formatResetCountdown(remainingMs: number): string {
+  const totalMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return `${days}d ${remHours}h`;
+  }
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins}m`;
+}
+
+export function gatewayValidityDays(days: number, unit: string): number {
+  const cleanUnit = unit.trim().toLowerCase();
+  if (cleanUnit === "week" || cleanUnit === "weeks") return days * 7;
+  if (cleanUnit === "month" || cleanUnit === "months") return days * 30;
+  return days;
+}

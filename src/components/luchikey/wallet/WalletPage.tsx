@@ -5,27 +5,38 @@ import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { relayQueryKeys, useRelayDashboard } from "../account/queries";
 import { RedeemHistory } from "./RedeemHistory";
+import { PlatformQuotasSection } from "./PlatformQuotasSection";
+import { SubscriptionSection } from "./subscriptions/SubscriptionSection";
 import { SignedOutWalletHero, WalletHero } from "./WalletHero";
 import { WalletMoreLinks } from "./WalletMoreLinks";
 
 /**
- * 钱包（风格 D）：大会员卡（余额）、充值、兑换码、订单等入口，最下面是兑换记录（列表可能
+ * 钱包（风格 D）：大会员卡（余额）、充值、兑换码、订阅与平台限额、订单等入口，最下面是兑换记录（列表可能
  * 很长，放在入口后面，免得把「订单与其他」挤到下面去）。
  * 页头固定在白纸顶上，下面的内容自己滚动；留白和首页一致，切页时内容不跳。
  */
 export function WalletPage({
   onOpenUsage,
+  onOpenPrices,
 }: {
   /** 打开应用里的用量页（「使用记录」） */
   onOpenUsage?: () => void;
+  /** 打开应用里的模型价格页 */
+  onOpenPrices?: () => void;
 } = {}) {
   const { t } = useTranslation();
   const { signedIn, loading } = useRelayAccount();
   const dashboard = useRelayDashboard();
   const queryClient = useQueryClient();
-  // 刷新：余额和兑换记录一起（兑换记录在网页上兑换过也能看到）
+  // 刷新：余额、订阅、平台限额和兑换记录一起
   const refresh = () => {
     void dashboard.refetch();
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.subscriptions,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.platformQuotas,
+    });
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.redeemHistory,
     });
@@ -58,8 +69,15 @@ export function WalletPage({
       >
         {/* 右边少 8px：常显的滚动条槽占着 8px，内容右边和页头右边对齐 */}
         <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
-          {signedIn && <WalletHero />}
-          {signedIn && <WalletMoreLinks onOpenUsage={onOpenUsage} />}
+          {signedIn && <WalletHero onOpenPrices={onOpenPrices} />}
+          {signedIn && <SubscriptionSection />}
+          {signedIn && <PlatformQuotasSection />}
+          {signedIn && (
+            <WalletMoreLinks
+              onOpenUsage={onOpenUsage}
+              onOpenPrices={onOpenPrices}
+            />
+          )}
           {signedIn && <RedeemHistory />}
           {/* 还在读本机记住的登录时先不画：已登录的用户不会先闪一下「登录后查看…」 */}
           {!signedIn && !loading && <SignedOutWalletHero />}

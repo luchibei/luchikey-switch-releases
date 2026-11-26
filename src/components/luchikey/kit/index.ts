@@ -16,6 +16,7 @@ export {
 export { IconCircleButton } from "./IconCircleButton";
 export { KeyCardFace } from "./KeyCardFace";
 export { MemberCard } from "./MemberCard";
+export { MemberCardMeter } from "./MemberCardParts";
 export { PasswordInput } from "./PasswordInput";
 export { PillButton, type PillVariant } from "./PillButton";
 export { QuotaBar } from "./QuotaBar";
@@ -29,6 +30,7 @@ export { SendCodeButton } from "./SendCodeButton";
 export { SheetHeader } from "./SheetHeader";
 export { StatTile, type StatHintTone } from "./StatTile";
 export { StatusPill } from "./StatusPill";
+export { StatusStrip, type StatusStripCell } from "./StatusStrip";
 export { ToolGlyph, ToolMark } from "./ToolMark";
 export { FIELD_CLASS, FIELD_LABEL_CLASS } from "./fieldStyles";
 export {

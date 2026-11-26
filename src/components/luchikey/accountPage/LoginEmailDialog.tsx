@@ -1,5 +1,6 @@
-import { useId, useState } from "react";
+import { useContext, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { QueryClientContext } from "@tanstack/react-query";
 import { Mail, MailPlus } from "lucide-react";
 import {
   CodeInput,
@@ -15,6 +16,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { Profile } from "@/lib/api/relayProfile";
 import { cn } from "@/lib/utils";
+import { usePublicSettings } from "../account/queries";
 import { useOpenGeneration, type DialogControl } from "./profile/dialogState";
 import {
   DialogForm,
@@ -110,6 +112,7 @@ function LoginEmailForm({
   ...control
 }: DialogControl & { mode: BindMode }) {
   const { t } = useTranslation();
+  const queryClient = useContext(QueryClientContext);
   const ids: FieldIds = {
     email: useId(),
     code: useId(),
@@ -142,6 +145,7 @@ function LoginEmailForm({
       <BindPasswordFields form={form} ids={ids} firstBind={mode.firstBind} />
       <NoticeBox>
         <NoteList items={notes} />
+        {queryClient && <McpEmailResetHint />}
       </NoticeBox>
       {form.errors.form && <FormErrorAlert>{form.errors.form}</FormErrorAlert>}
     </DialogForm>
@@ -297,5 +301,16 @@ function BindActions({
           : t("luchikey.loginEmail.submitChange")}
       </PillButton>
     </DialogActions>
+  );
+}
+
+function McpEmailResetHint() {
+  const { t } = useTranslation();
+  const settings = usePublicSettings();
+  if (!settings.data?.mcpEnabled) return null;
+  return (
+    <p className="m-0 mt-1 text-[12px] leading-4 text-[var(--lk-ink-2)]">
+      {t("luchikey.mcp.securityResetHint")}
+    </p>
   );
 }

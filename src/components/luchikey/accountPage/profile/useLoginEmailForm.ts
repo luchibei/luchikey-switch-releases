@@ -1,5 +1,12 @@
-import { useRef, useState, type FormEvent, type RefObject } from "react";
+import {
+  useContext,
+  useRef,
+  useState,
+  type FormEvent,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
+import { QueryClientContext } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { relayAccountApi } from "@/lib/api/relayAccount";
 import {
@@ -8,6 +15,7 @@ import {
 } from "@/lib/api/relayProfile";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
+import { relayQueryKeys } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
   codeProblem,
@@ -130,6 +138,7 @@ function shownErrors(
 
 export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
   const { t } = useTranslation();
+  const queryClient = useContext(QueryClientContext);
   const { endSession, reportError } = useRelayAccount();
   const refs: Record<BindField, RefObject<HTMLInputElement>> = {
     email: useRef<HTMLInputElement>(null),
@@ -233,6 +242,7 @@ export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
       return;
     }
     control.onClose();
+    void queryClient?.invalidateQueries({ queryKey: relayQueryKeys.mcpGrants });
     // 网关已经作废了所有登录：回到登录页，填好新邮箱（网关存的是小写）
     if (result.value.signedOut) {
       await endSession({

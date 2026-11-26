@@ -73,6 +73,18 @@ impl CreateKeyInput {
         {
             return Err(RelayError::invalid_input("invalid expiry"));
         }
+        if let Some(tier) = self.openai_default_service_tier.as_deref() {
+            if !matches!(tier, "default" | "priority" | "ultrafast") {
+                return Err(RelayError::invalid_input("invalid service tier"));
+            }
+            if let Some(fast) = self.openai_default_fast_mode {
+                if fast != (tier != "default") {
+                    return Err(RelayError::invalid_input(
+                        "fast mode and service tier must agree",
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -91,6 +103,12 @@ impl CreateKeyInput {
         }
         if let Some(days) = self.expires_in_days {
             body["expires_in_days"] = json!(days);
+        }
+        if let Some(tier) = self.openai_default_service_tier.as_deref() {
+            body["openai_default_service_tier"] = json!(tier);
+        }
+        if let Some(fast) = self.openai_default_fast_mode {
+            body["openai_default_fast_mode"] = json!(fast);
         }
         body
     }
@@ -215,6 +233,8 @@ mod tests {
             quota: None,
             expires_in_days: None,
             request_id: None,
+            openai_default_service_tier: None,
+            openai_default_fast_mode: None,
         }
     }
 
@@ -307,6 +327,8 @@ mod tests {
             quota: Some(20.0),
             expires_in_days: Some(30),
             request_id: Some("0f8fad5b-d9cb-469f-a165-70867728950e".into()),
+            openai_default_service_tier: None,
+            openai_default_fast_mode: None,
         }
         .body();
         assert_eq!(

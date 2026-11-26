@@ -15,6 +15,10 @@ pub const ACCEPTED_DEEPLINK_SCHEMES: &[&str] = &[DEEPLINK_SCHEME, "ccswitch"];
 /// 中转站官网（托盘菜单、关于页的入口）。
 pub const HOME_URL: &str = "https://sub2api.luchikey.com";
 
+/// 在线生图 / 对话工作室地址（一键带登录进入用，见 `relay_account::studio`）。
+pub const IMAGE_STUDIO_URL: &str = "https://image.luchikey.com";
+pub const CHAT_STUDIO_URL: &str = "https://chat.luchikey.com";
+
 /// 新版本的获取入口。本版本不走上游的自动更新通道（见 [`SELF_UPDATE_ENABLED`]）；
 /// 还没有单独的下载页，先指向官网，定了发布地址后改这里和前端的 `EDITION.downloadUrl`。
 pub const DOWNLOAD_URL: &str = HOME_URL;

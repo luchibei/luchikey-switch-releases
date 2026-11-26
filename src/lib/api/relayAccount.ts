@@ -160,6 +160,8 @@ export interface RelayApiKey {
   usage1d: number;
   rateLimit7d: number;
   usage7d: number;
+  openaiDefaultServiceTier?: "default" | "priority" | "ultrafast" | null;
+  openaiDefaultFastMode?: boolean;
   group: RelayGroup | null;
 }
 
@@ -181,6 +183,10 @@ export interface RelayCreateKeyInput {
   expiresInDays?: number | null;
   /** 这一次新建的幂等键（UUID）：同一份表单重试时给同一个，不会建出两把 */
   requestId?: string | null;
+  /** OpenAI 默认服务档位（`default` / `priority` / `ultrafast`） */
+  openaiDefaultServiceTier?: "default" | "priority" | "ultrafast" | null;
+  /** OpenAI 默认快速模式（须与档位一致：`tier !== "default"`） */
+  openaiDefaultFastMode?: boolean | null;
 }
 
 export interface RelayRedeemResult {

@@ -8,12 +8,22 @@ import type { VisibleApps } from "@/types";
 import { RelaySetupDialog } from "../RelaySetupDialog";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
+  usePublicSettings,
   useRelayDashboard,
   useRelayKeys,
   useRelayUsageTrend,
 } from "../account/queries";
+import { useChannelStatusOverview } from "../account/statusQueries";
+import { useSubscriptions } from "../account/subscriptionQueries";
+import { HomeDownBanner, HomeStatusRow } from "../status/HomeStatusRow";
+import { HomeStudioSection } from "../studio/HomeStudioSection";
+import { useSupportCenter } from "../support/SupportCenter";
 import { useHomeGreeting } from "./greeting";
-import { ExpiredNotice, SignedOutCard } from "./HomeNotices";
+import {
+  ExpiredNotice,
+  SignedOutCard,
+  SubscriptionNotices,
+} from "./HomeNotices";
 import { HomeSection } from "./HomeSection";
 import { ToolCard } from "./ToolCard";
 import { UsageOverview } from "./UsageOverview";
@@ -50,6 +60,10 @@ export function HomePage({
   const keysQuery = useRelayKeys();
   const dashboardQuery = useRelayDashboard();
   const trendQuery = useRelayUsageTrend();
+  const settings = usePublicSettings();
+  const subscriptionsQuery = useSubscriptions();
+  const statusQuery = useChannelStatusOverview(5 * 60_000);
+  const support = useSupportCenter();
   const greeting = useHomeGreeting(signedIn ? status?.user : null);
   const [setupApp, setSetupApp] = useState<RelayAppId | null>(null);
 
@@ -57,6 +71,8 @@ export function HomePage({
     void dashboardQuery.refetch();
     void trendQuery.refetch();
     void keysQuery.refetch();
+    if (statusQuery.monitorEnabled) void statusQuery.refetch();
+    if (settings.data?.subscriptionEnabled) void subscriptionsQuery.refetch();
   };
 
   return (
@@ -85,6 +101,22 @@ export function HomePage({
       >
         {/* 右边少 8px：常显的滚动条占了这一条，内容左右看起来还是各留 30px */}
         <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
+          {signedIn && (
+            <HomeDownBanner
+              onOpenStatus={() => onNavigate("lkStatus")}
+              onOpenSupport={
+                support.enabled ? () => support.openTickets() : undefined
+              }
+            />
+          )}
+          {signedIn &&
+            settings.data?.subscriptionEnabled &&
+            subscriptionsQuery.data && (
+              <SubscriptionNotices
+                subscriptions={subscriptionsQuery.data}
+                onOpenWallet={() => onNavigate("lkWallet")}
+              />
+            )}
           {sessionExpired && (
             <ExpiredNotice error={sessionError} onSignIn={openLogin} />
           )}
@@ -109,6 +141,8 @@ export function HomePage({
                   key={appId}
                   appId={appId}
                   accountKeys={signedIn ? keysQuery.data : undefined}
+                  statusOverview={signedIn ? statusQuery.data : undefined}
+                  onOpenStatus={() => onNavigate("lkStatus")}
                   onOpenToolPage={visibleApps[appId] ? onOpenApp : undefined}
                   onSetUp={(app) =>
                     signedIn ? onNavigate("lkKeys") : setSetupApp(app)
@@ -117,7 +151,14 @@ export function HomePage({
                 />
               ))}
             </div>
+            {signedIn && (
+              <div className="mt-3">
+                <HomeStatusRow onOpenStatus={() => onNavigate("lkStatus")} />
+              </div>
+            )}
           </HomeSection>
+
+          <HomeStudioSection />
 
           {signedIn && (
             <UsageOverview onOpenDetails={() => onNavigate("usage")} />

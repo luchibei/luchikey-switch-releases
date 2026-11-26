@@ -31,6 +31,7 @@ pub(crate) struct ApiRequest {
     pub query: Vec<(String, String)>,
     pub body: Option<Value>,
     pub idempotency_key: Option<String>,
+    pub max_body_bytes: Option<usize>,
 }
 
 /// 不打印请求体字段值和请求查询参数值，避免密码/令牌/验证码进入日志
@@ -61,6 +62,7 @@ impl ApiRequest {
             query: Vec::new(),
             body,
             idempotency_key: None,
+            max_body_bytes: None,
         }
     }
 
@@ -88,11 +90,19 @@ impl ApiRequest {
             ..self
         }
     }
+
+    pub fn with_max_body_bytes(self, max_bytes: usize) -> Self {
+        Self {
+            max_body_bytes: Some(max_bytes),
+            ..self
+        }
+    }
 }
 
 /// 指向一个网关（正式是 [`crate::edition::HOME_URL`]，测试是本机的模拟网关）。
 #[derive(Debug, Clone)]
 pub(crate) struct GatewayClient {
+    origin: String,
     api_base: String,
     host: String,
 }
@@ -123,8 +133,14 @@ impl GatewayClient {
         let origin = url.origin().ascii_serialization();
         Ok(Self {
             api_base: format!("{origin}{API_PREFIX}"),
+            origin,
             host,
         })
+    }
+
+    /// 网关站点 origin（例如 `https://sub2api.luchikey.com`）
+    pub fn origin(&self) -> &str {
+        &self.origin
     }
 
     /// 网关主机名（凭据名、索引文件里用）
@@ -163,7 +179,8 @@ impl GatewayClient {
         let response = builder.send().await.map_err(transport_error)?;
         let status = response.status();
         let retry_after = parse_retry_after(response.headers());
-        let body = read_limited(response).await?;
+        let limit = request.max_body_bytes.unwrap_or(MAX_BODY_BYTES);
+        let body = read_limited(response, limit).await?;
         decode(status, retry_after, &body)
     }
 }
@@ -200,17 +217,20 @@ fn parse_retry_after(headers: &header::HeaderMap) -> Option<u64> {
         .map(|secs| secs.min(MAX_RETRY_AFTER_SECS))
 }
 
-async fn read_limited(mut response: reqwest::Response) -> Result<Vec<u8>, RelayError> {
+async fn read_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, RelayError> {
     let too_large = || RelayError::new(RelayErrorKind::UnexpectedResponse, "response is too large");
     if response
         .content_length()
-        .is_some_and(|len| len > MAX_BODY_BYTES as u64)
+        .is_some_and(|len| len > max_bytes as u64)
     {
         return Err(too_large());
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
-        if body.len() + chunk.len() > MAX_BODY_BYTES {
+        if body.len() + chunk.len() > max_bytes {
             return Err(too_large());
         }
         body.extend_from_slice(&chunk);

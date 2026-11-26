@@ -27,6 +27,7 @@ export interface UsageFilters {
   model: string | null;
   requestType: UsageRequestType | null;
   billingMode: UsageBillingMode | null;
+  billingType?: 0 | 1 | null;
   nativeCompaction: boolean;
 }
 
@@ -38,6 +39,7 @@ export const DEFAULT_USAGE_FILTERS: UsageFilters = {
   model: null,
   requestType: null,
   billingMode: null,
+  billingType: null,
   nativeCompaction: false,
 };
 
@@ -87,6 +89,8 @@ export function normalizeFilters(value: unknown): UsageFilters {
     model,
     requestType: oneOf(USAGE_REQUEST_TYPES, raw.requestType),
     billingMode: oneOf(USAGE_BILLING_MODES, raw.billingMode),
+    billingType:
+      raw.billingType === 0 || raw.billingType === 1 ? raw.billingType : null,
     nativeCompaction: raw.nativeCompaction === true,
   };
 }
@@ -127,6 +131,7 @@ export function activeFilterCount(filters: UsageFilters): number {
     filters.model !== null,
     filters.requestType !== null,
     filters.billingMode !== null,
+    filters.billingType !== undefined && filters.billingType !== null,
     filters.nativeCompaction,
   ].filter(Boolean).length;
 }
@@ -155,6 +160,7 @@ export function usageQueryFor(
     model: filters.model,
     requestType: filters.requestType,
     billingMode: filters.billingMode,
+    billingType: filters.billingType ?? null,
     nativeCompaction: filters.nativeCompaction,
   };
 }

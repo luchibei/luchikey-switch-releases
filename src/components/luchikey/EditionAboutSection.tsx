@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   BookOpen,
+  Compass,
   Download,
   Github,
   Globe,
@@ -18,6 +19,7 @@ import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { usePublicSettings } from "./account/queries";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
 
 interface EditionAboutSectionProps {
@@ -26,6 +28,18 @@ interface EditionAboutSectionProps {
 
 // 版本号本地读取、不走网络；缓存一份只是为了重新进入页面时不闪一下加载态
 let appVersionCache: string | null = null;
+
+/** 仅接受公开设置中合法的 https:// 文档链接，其它协议或格式回退内置默认地址。 */
+export function safeDocUrl(raw?: string | null): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return EDITION.docsUrl;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? parsed.toString() : EDITION.docsUrl;
+  } catch {
+    return EDITION.docsUrl;
+  }
+}
 
 /**
  * 设置 → 关于（LuchiKey 版）：版本、获取新版本的入口、中转站的常用链接、开源致谢。
@@ -36,6 +50,8 @@ let appVersionCache: string | null = null;
 export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
   const { t } = useTranslation();
   const [version, setVersion] = useState<string | null>(appVersionCache);
+  const publicSettings = usePublicSettings();
+  const docsUrl = safeDocUrl(publicSettings.data?.docUrl);
 
   useEffect(() => {
     let active = true;
@@ -136,10 +152,19 @@ export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
           type="button"
           variant="neutral"
           size="compact"
-          onClick={() => open(EDITION.docsUrl)}
+          onClick={() => open(docsUrl)}
         >
           <BookOpen className="h-3.5 w-3.5" />
           {t("luchikey.about.docs")}
+        </Button>
+        <Button
+          type="button"
+          variant="neutral"
+          size="compact"
+          onClick={() => void openConsole("tutorial")}
+        >
+          <Compass className="h-3.5 w-3.5" />
+          {t("luchikey.aboutExtra.tutorial")}
         </Button>
         <Button
           type="button"

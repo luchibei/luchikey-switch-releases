@@ -1,5 +1,6 @@
-import { useId, useState } from "react";
+import { useContext, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { QueryClientContext } from "@tanstack/react-query";
 import { KeyRound } from "lucide-react";
 import {
   DialogActions,
@@ -10,6 +11,7 @@ import {
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { usePublicSettings } from "../account/queries";
 import { useOpenGeneration, type DialogControl } from "./profile/dialogState";
 import { DialogForm, NoticeBox, PasswordField } from "./profile/formParts";
 import {
@@ -81,6 +83,7 @@ function ChangePasswordForm({
   ...control
 }: DialogControl & { email: string }) {
   const { t } = useTranslation();
+  const queryClient = useContext(QueryClientContext);
   const ids: Record<ChangePasswordField, string> = {
     current: useId(),
     next: useId(),
@@ -113,7 +116,10 @@ function ChangePasswordForm({
         </DialogActions>
       }
     >
-      <NoticeBox tone="warn">{t("luchikey.password.notice")}</NoticeBox>
+      <NoticeBox tone="warn">
+        <p className="m-0">{t("luchikey.password.notice")}</p>
+        {queryClient && <McpSecurityResetHint />}
+      </NoticeBox>
       <PasswordField
         {...field("current")}
         label={t("luchikey.password.current")}
@@ -133,4 +139,11 @@ function ChangePasswordForm({
       {form.formError && <FormErrorAlert>{form.formError}</FormErrorAlert>}
     </DialogForm>
   );
+}
+
+function McpSecurityResetHint() {
+  const { t } = useTranslation();
+  const settings = usePublicSettings();
+  if (!settings.data?.mcpEnabled) return null;
+  return <p className="m-0 mt-1">{t("luchikey.mcp.securityResetHint")}</p>;
 }

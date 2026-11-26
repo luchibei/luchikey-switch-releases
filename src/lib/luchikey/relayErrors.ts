@@ -63,6 +63,17 @@ const REASON_KEYS: Record<string, string> = {
   PASSWORD_RESET_DISABLED: "luchikey.accountErrors.passwordResetDisabled",
   TURNSTILE_NOT_CONFIGURED: "luchikey.accountErrors.captchaNotConfigured",
   EMAIL_NOT_CONFIGURED: "luchikey.accountErrors.emailNotConfigured",
+  // 第 5 批：价格、状态监控、订阅、支付余额、MCP 接入
+  MODEL_PRICING_UNAVAILABLE: "luchikey.pricing.errors.unavailable",
+  CHANNEL_MONITOR_DISABLED: "luchikey.status.errors.disabled",
+  MCP_GRANT_LIMIT: "luchikey.mcp.errors.grantLimit",
+  MCP_GRANT_NOT_FOUND: "luchikey.mcp.errors.grantNotFound",
+  MCP_LINK_INVALID: "luchikey.mcp.errors.linkInvalid",
+  MCP_REDIRECT_NOT_LOOPBACK: "luchikey.mcp.errors.redirectNotLoopback",
+  MCP_CONSENT_EXPIRED: "luchikey.mcp.errors.consentExpired",
+  SUBSCRIPTION_DISABLED: "luchikey.subscriptions.errors.disabled",
+  SUBSCRIPTION_NOT_FOUND: "luchikey.subscriptions.errors.notFound",
+  PAYMENT_BALANCE_DISABLED: "luchikey.subscriptions.errors.balanceDisabled",
 };
 
 /** 要等多久：一分半以内按秒，再长按分钟（向上取整）。 */

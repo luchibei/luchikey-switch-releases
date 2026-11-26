@@ -48,9 +48,22 @@ vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/components/luchikey/account/queries")
   >()),
+  useRelaySignedIn: () => account.signedIn,
+  usePublicSettings: () => ({
+    data: undefined,
+    isLoading: false,
+    isError: false,
+  }),
   useRelayDashboard: () => relay.dashboard,
   useRelayKeys: () => relay.keys,
   useCheckinStatus: () => relay.checkin,
+}));
+vi.mock("@/components/luchikey/account/subscriptionQueries", () => ({
+  useSubscriptions: () => ({
+    data: undefined,
+    isLoading: false,
+    isError: false,
+  }),
 }));
 vi.mock("@/hooks/useSidebarStatus", () => ({
   useSidebarStatus: () => ({

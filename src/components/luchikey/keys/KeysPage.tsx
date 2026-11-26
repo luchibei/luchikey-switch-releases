@@ -1,23 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
+import { keyConcurrencyApi } from "@/lib/api/relayKeyConcurrency";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { focusKeyInUsage } from "@/lib/luchikey/usageFilters";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   relayQueryKeys,
+  retryTransient,
   useRelayGroups,
   useRelayKeys,
   useRelayKeysUsage,
 } from "../account/queries";
+import { useGroupRates } from "../account/pricingQueries";
 import { CreateKeyDialog } from "./CreateKeyDialog";
 import {
   subscribeCreateKeyRequest,
-  takeCreateKeyRequest,
+  takeCreateKeyPayload,
 } from "./createKeyIntent";
 import { DeleteKeyDialog } from "./DeleteKeyDialog";
 import { EditKeyDialog } from "./EditKeyDialog";
@@ -49,9 +53,21 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
   const { loading, signedIn, openLogin } = useRelayAccount();
   const keysQuery = useRelayKeys();
   const groupsQuery = useRelayGroups();
+  const groupRatesQuery = useGroupRates();
   const keys = useMemo(() => keysQuery.data ?? [], [keysQuery.data]);
+  const keyIds = useMemo(() => keys.map((key) => key.id), [keys]);
   const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
-  const usageQuery = useRelayKeysUsage(keys.map((key) => key.id));
+  const groupRates = groupRatesQuery.data;
+  const usageQuery = useRelayKeysUsage(keyIds);
+  const concurrencyQuery = useQuery({
+    queryKey: relayQueryKeys.keysConcurrency(keyIds),
+    queryFn: () => keyConcurrencyApi.list(keyIds),
+    enabled: signedIn && keyIds.length > 0,
+    staleTime: 15_000,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
+    retry: retryTransient,
+  });
   const toolKeys = useToolKeys();
   // 风险提醒：页面顶上的提醒卡自己取同一份；这里要每把 Key 有几条（Key 卡上的「风险」），
   // 页头「刷新」时也一起重取
@@ -59,6 +75,9 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
   const { applying, applyKeyTo } = useApplyKeyTo(groups);
   const [listRef, compact] = useCompactRows<HTMLDivElement>();
   const [createOpen, setCreateOpen] = useState(false);
+  const [createInitialGroupId, setCreateInitialGroupId] = useState<
+    number | null
+  >(null);
   const [deleting, setDeleting] = useState<RelayApiKey | null>(null);
   const [editing, setEditing] = useState<RelayApiKey | null>(null);
   // 看哪把 Key 近 30 天的用量
@@ -78,7 +97,9 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
   useEffect(() => {
     if (!signedIn) return;
     const openIfRequested = () => {
-      if (takeCreateKeyRequest() && !groupsUnavailableRef.current) {
+      const payload = takeCreateKeyPayload();
+      if (payload && !groupsUnavailableRef.current) {
+        setCreateInitialGroupId(payload.groupId ?? null);
         setCreateOpen(true);
       }
     };
@@ -89,6 +110,13 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
   const usageById = useMemo(
     () => new Map((usageQuery.data ?? []).map((item) => [item.apiKeyId, item])),
     [usageQuery.data],
+  );
+  const concurrencyById = useMemo(
+    () =>
+      new Map(
+        (concurrencyQuery.data?.items ?? []).map((item) => [item.id, item]),
+      ),
+    [concurrencyQuery.data?.items],
   );
 
   // 新建、删除之后：Key 列表和首页的 Key 计数都要重新取
@@ -101,8 +129,11 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
     () => void refreshAll(),
   );
   const toggleStatus = (key: RelayApiKey) => {
-    const disabling = key.status === "active";
-    if (disabling && toolsUsingKey(toolKeys, key.key).length > 0) {
+    const disablingKey = key.status === "active";
+    if (
+      disablingKey &&
+      (toolsUsingKey(toolKeys, key.key).length > 0 || isStudioManagedKey(key))
+    ) {
       setDisabling(key);
       return;
     }
@@ -113,13 +144,20 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
     void keysQuery.refetch();
     // 分组也重取：分组没取到时「新建 Key」是灰的，刷新要能把它救回来
     void groupsQuery.refetch();
+    void groupRatesQuery.refetch();
     // 没有 Key 时花费查询是关着的，refetch 会无视开关去查
-    if (keys.length > 0) void usageQuery.refetch();
+    if (keys.length > 0) {
+      void usageQuery.refetch();
+      void concurrencyQuery.refetch();
+    }
     // 风险提醒也看一次（网关没有这项功能时只多一次 404，界面上什么都不显示）
     void keyRisks.query.refetch();
   };
 
-  const openCreate = () => setCreateOpen(true);
+  const openCreate = () => {
+    setCreateInitialGroupId(null);
+    setCreateOpen(true);
+  };
   // 分组取不到：说清楚为什么「新建 Key」点不了，给重试（Key 列表照常显示）
   const groupsProblem =
     signedIn && groupsUnavailable ? (
@@ -157,7 +195,9 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
       <KeyList
         keys={keys}
         groups={groups}
+        groupRates={groupRates}
         usageById={usageById}
+        concurrencyById={concurrencyById}
         toolKeys={toolKeys}
         applying={applying}
         compact={compact}
@@ -220,6 +260,8 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
           open={createOpen}
           onOpenChange={setCreateOpen}
           groups={groups}
+          groupRates={groupRates}
+          initialGroupId={createInitialGroupId}
           onCreated={() => void refreshAll()}
         />
       )}
@@ -227,6 +269,7 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
       <EditKeyDialog
         apiKey={editing}
         groups={groups}
+        groupRates={groupRates}
         inUseBy={editing ? toolsUsingKey(toolKeys, editing.key) : []}
         onClose={() => setEditing(null)}
         onSaved={() => void refreshAll()}
@@ -250,14 +293,18 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
       <ConfirmDialog
         isOpen={disabling !== null}
         title={t("luchikey.keyEdit.confirmDisableTitle")}
-        message={t("luchikey.keyEdit.confirmDisableMessage", {
-          apps: formatAppList(
-            (disabling ? toolsUsingKey(toolKeys, disabling.key) : []).map(
-              (app) => APP_DISPLAY_NAME[app],
-            ),
-            i18n.language,
-          ),
-        })}
+        message={
+          disabling && isStudioManagedKey(disabling)
+            ? t("luchikey.studio.managedDisableWarn")
+            : t("luchikey.keyEdit.confirmDisableMessage", {
+                apps: formatAppList(
+                  (disabling ? toolsUsingKey(toolKeys, disabling.key) : []).map(
+                    (app) => APP_DISPLAY_NAME[app],
+                  ),
+                  i18n.language,
+                ),
+              })
+        }
         confirmText={t("luchikey.keyEdit.menuDisable")}
         variant="destructive"
         onConfirm={() => {

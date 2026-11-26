@@ -1,14 +1,21 @@
 import { useTranslation } from "react-i18next";
-import { CircleDollarSign, LogIn, RefreshCw } from "lucide-react";
-import { MemberCard, PillButton, maskEmail } from "@/components/luchikey/kit";
+import { CircleDollarSign, LogIn, RefreshCw, Tags } from "lucide-react";
+import {
+  MemberCard,
+  MemberCardMeter,
+  PillButton,
+  maskEmail,
+} from "@/components/luchikey/kit";
 import { formatUsd } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
 import { cn } from "@/lib/utils";
 import { usePaymentCenter } from "./payment/PaymentCenter";
 import { bonusText } from "../account/bonusText";
 import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { useRelayDashboard } from "../account/queries";
+import { usePublicSettings, useRelayDashboard } from "../account/queries";
+import { useSubscriptions } from "../account/subscriptionQueries";
 import { RedeemBox } from "./RedeemBox";
 
 /** 余额还没取到（加载中、没取到）时卡上的占位 */
@@ -22,14 +29,22 @@ const CARD_COLUMN_CLASS =
   "flex min-w-0 max-w-[400px] flex-[1_1_300px] flex-col";
 const ACTION_COLUMN_CLASS = "flex min-w-0 flex-[1_1_280px] flex-col";
 
-/** 已登录：大会员卡（余额、签到赠送、打码的账号）+ 充值 + 兑换码 */
-export function WalletHero() {
+/** 已登录：大会员卡（余额、签到赠送、主订阅进度、打码的账号）+ 充值 + 兑换码 */
+export function WalletHero({
+  onOpenPrices,
+}: { onOpenPrices?: () => void } = {}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const { status } = useRelayAccount();
   const { openTopUp } = usePaymentCenter();
+  const settings = usePublicSettings();
   const dashboard = useRelayDashboard();
+  const subscriptions = useSubscriptions();
   const { data } = dashboard;
+  const meter = subscriptions.data
+    ? primarySubscriptionMeter(subscriptions.data)
+    : null;
+  const balanceDisabled = Boolean(settings.data?.paymentBalanceDisabled);
 
   const recharge = openTopUp;
 
@@ -44,18 +59,45 @@ export function WalletHero() {
           account={maskEmail(status?.user?.email ?? "")}
           // 连不上时显示上次的余额：卡上有「断网」图标，下面写是什么时候的数据
           stale={staleText(t, dashboard, locale)}
+          meter={
+            meter ? (
+              <MemberCardMeter
+                percent={meter.usedPercent}
+                label={t("luchikey.subscriptions.memberMeterLabel", {
+                  group: meter.groupName,
+                })}
+                hint={t("luchikey.subscriptions.memberMeterLeft", {
+                  percent: meter.remainingPercent,
+                })}
+              />
+            ) : undefined
+          }
         />
         <BalanceProblem />
       </div>
 
       {/* 和卡等高时上下撑开：充值贴着卡顶，兑换码贴着卡底 */}
       <div className={cn(ACTION_COLUMN_CLASS, "justify-between gap-3")}>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <PillButton size="lg" icon={CircleDollarSign} onClick={recharge}>
-            {t("luchikey.wallet.recharge")}
-          </PillButton>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          {!balanceDisabled && (
+            <PillButton size="lg" icon={CircleDollarSign} onClick={recharge}>
+              {t("luchikey.wallet.recharge")}
+            </PillButton>
+          )}
+          {onOpenPrices && (
+            <PillButton
+              variant="outline"
+              size="md"
+              icon={Tags}
+              onClick={onOpenPrices}
+            >
+              {t("luchikey.pricing.viewPrices")}
+            </PillButton>
+          )}
           <p className="min-w-0 flex-[1_1_180px] text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
-            {t("luchikey.wallet.rechargeHint")}
+            {balanceDisabled
+              ? t("luchikey.subscriptions.errors.balanceDisabled")
+              : t("luchikey.wallet.rechargeHint")}
           </p>
         </div>
         <RedeemBox />

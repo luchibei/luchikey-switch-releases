@@ -15,6 +15,8 @@ import { TopUpDialog } from "./TopUpDialog";
 interface PaymentCenter {
   /** 打开充值对话框 */
   openTopUp: () => void;
+  /** 用已有待支付订单（例如订阅购买）继续支付 */
+  resumeOrder?: (order: CreatedOrder) => void;
   /** 打开「我的订单」 */
   openOrders: () => void;
 }
@@ -48,6 +50,7 @@ export function PaymentCenterProvider({ children }: { children: ReactNode }) {
           resume: null,
           session: current.session + 1,
         })),
+      resumeOrder: (order) => startTopUp(order),
       openOrders: () => setOrdersOpen(true),
     }),
     [],

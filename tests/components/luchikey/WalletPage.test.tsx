@@ -43,6 +43,10 @@ vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
   usageApi,
 }));
+vi.mock("@/lib/api/relayPlatformQuotas", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayPlatformQuotas")>()),
+  platformQuotasApi: { list: vi.fn(async () => []) },
+}));
 // 工单对话框由 SupportCenterProvider 管（这里没挂）：工单入口按「没开」处理
 vi.mock("@/components/luchikey/support/SupportCenter", () => ({
   useSupportCenter: () => ({ openTickets: vi.fn(), enabled: false }),

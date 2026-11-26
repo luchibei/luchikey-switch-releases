@@ -13,6 +13,7 @@ import {
   Crown,
   LifeBuoy,
   ReceiptText,
+  Tags,
   Users,
 } from "lucide-react";
 import {
@@ -46,7 +47,7 @@ const UNREAD_DISPLAY_MAX = 99;
 
 /** 「订单与其他」里的一格 */
 interface MoreLink {
-  id: "orders" | "usage" | "affiliate" | "membership" | "tickets";
+  id: "orders" | "usage" | "prices" | "affiliate" | "membership" | "tickets";
   label: string;
   icon: KitIcon;
   tone: BadgeTone;
@@ -79,15 +80,18 @@ function useReturnFocus(open: boolean): RefObject<HTMLButtonElement> {
 }
 
 /**
- * 「订单与其他」：订单、使用记录、邀请返利、工单在应用里打开（›）；会员代充是另一个系统的
+ * 「订单与其他」：订单、使用记录、模型价格、邀请返利、工单在应用里打开（›）；会员代充是另一个系统的
  * 商店，在浏览器里打开（↗），下面提示买到的兑换码在上面的兑换码框里兑换。邀请返利、工单要
  * 网关开了才显示。一格一个，纸宽了自动多排几列。
  */
 export function WalletMoreLinks({
   onOpenUsage,
+  onOpenPrices,
 }: {
   /** 打开应用里的用量页；没给时退回网页控制台 */
   onOpenUsage?: () => void;
+  /** 打开应用里的模型价格页 */
+  onOpenPrices?: () => void;
 }) {
   const { t } = useTranslation();
   const openConsole = useOpenRelayConsole();
@@ -121,6 +125,14 @@ export function WalletMoreLinks({
       tone: "purple",
       native: Boolean(onOpenUsage),
       open: onOpenUsage ?? (() => void openConsole("usage")),
+    },
+    {
+      id: "prices",
+      label: t("luchikey.pricing.viewPrices"),
+      icon: Tags,
+      tone: "cyan",
+      native: Boolean(onOpenPrices),
+      open: onOpenPrices ?? (() => void openConsole("price")),
     },
     affiliateOn
       ? {

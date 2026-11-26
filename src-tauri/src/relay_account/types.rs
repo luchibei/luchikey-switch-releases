@@ -174,6 +174,10 @@ pub struct RelayApiKey {
     #[serde(default)]
     pub usage_7d: f64,
     #[serde(default)]
+    pub openai_default_service_tier: Option<String>,
+    #[serde(default)]
+    pub openai_default_fast_mode: bool,
+    #[serde(default)]
     pub group: Option<RelayGroup>,
 }
 
@@ -288,4 +292,9 @@ pub struct CreateKeyInput {
     /// 这一次新建的幂等键（UUID）：同一份表单重试时前端给同一个，网关不会建两把
     #[serde(default)]
     pub request_id: Option<String>,
+    /// OpenAI 默认服务等级：`default` / `priority` / `ultrafast`
+    #[serde(default)]
+    pub openai_default_service_tier: Option<String>,
+    #[serde(default)]
+    pub openai_default_fast_mode: Option<bool>,
 }

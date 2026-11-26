@@ -17,10 +17,12 @@ import { granularityFor, localTimezone } from "@/lib/luchikey/usageRange";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   relayQueryKeys,
+  usePublicSettings,
   useRelayGroups,
   useRelayKeys,
   useRelaySignedIn,
 } from "../account/queries";
+import { useSubscriptions } from "../account/subscriptionQueries";
 import { UsageBreakdown } from "./UsageBreakdown";
 import { UsageFilterBar } from "./UsageFilterBar";
 import { UsageRecords } from "./UsageRecords";
@@ -50,6 +52,11 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   const timezone = useMemo(localTimezone, []);
   const keys = useRelayKeys();
   const groups = useRelayGroups();
+  const settings = usePublicSettings();
+  const subscriptions = useSubscriptions();
+  const showBillingType =
+    Boolean(settings.data?.subscriptionEnabled) ||
+    (subscriptions.data?.length ?? 0) > 0;
 
   // 记着的 Key 已经删了、分组不能用了（或换了账号）：这次就不按它筛（不白查一轮），也从本机记的
   // 筛选里去掉。分组下拉框里只有能用的分组，不去掉的话下拉框是空的，数却全是 0，看不出为什么
@@ -180,6 +187,7 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
                   snapshot.data?.models.map((model) => model.name) ??
                   []
                 }
+                showBillingType={showBillingType}
               />
               {span ? (
                 <>

@@ -23,27 +23,36 @@ export function relayConsoleUrl(page?: RelayConsolePage): string {
   ).toString();
 }
 
-/** 在应用的控制台窗口里打开某一页；打不开时改用系统浏览器。不抛错，结果由返回值说明。 */
-export async function openRelayConsole(
-  page: RelayConsolePage | undefined,
+/** 在应用的控制台窗口里打开站内路径（支持带 query 参数）；打不开时退到系统浏览器。 */
+export async function openRelayConsolePath(
+  path: string | undefined,
   title: string,
 ): Promise<RelayConsoleOpenResult> {
   try {
-    await relayConsoleApi.open(
-      page ? RELAY_CONSOLE_PAGES[page] : undefined,
-      title,
-    );
+    await relayConsoleApi.open(path, title);
     return "app";
   } catch (error) {
     console.error("[luchikey] Failed to open the console window", error);
   }
   try {
-    await settingsApi.openExternal(relayConsoleUrl(page));
+    const url = new URL(path ?? "/", EDITION.consoleUrl).toString();
+    await settingsApi.openExternal(url);
     return "browser";
   } catch (error) {
     console.error("[luchikey] Failed to open the console in a browser", error);
     return "failed";
   }
+}
+
+/** 在应用的控制台窗口里打开某一页；打不开时改用系统浏览器。不抛错，结果由返回值说明。 */
+export async function openRelayConsole(
+  page: RelayConsolePage | undefined,
+  title: string,
+): Promise<RelayConsoleOpenResult> {
+  return openRelayConsolePath(
+    page ? RELAY_CONSOLE_PAGES[page] : undefined,
+    title,
+  );
 }
 
 /** 清除控制台窗口的登录状态（退出登录）。失败时把错误交给调用方提示。 */

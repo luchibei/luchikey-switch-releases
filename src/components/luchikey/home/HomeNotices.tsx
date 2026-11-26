@@ -2,7 +2,12 @@ import { useTranslation } from "react-i18next";
 import { LogIn, TriangleAlert, Wallet } from "lucide-react";
 import { PillButton, RoundBadge } from "@/components/luchikey/kit";
 import type { RelayError } from "@/lib/api/relayAccount";
+import type { RelaySubscription } from "@/lib/api/relaySubscriptions";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import {
+  daysUntilExpiry,
+  subscriptionWindowProgress,
+} from "@/lib/luchikey/subscription";
 
 /** 账号被停用（网关按登录失效处理）：横幅要说真实原因，不说「登录已过期」 */
 const ACCOUNT_DISABLED_REASONS: ReadonlySet<string> = new Set([
@@ -68,5 +73,70 @@ export function SignedOutCard({ onSignIn }: { onSignIn: () => void }) {
         {t("luchikey.home.signIn")}
       </PillButton>
     </section>
+  );
+}
+
+/** 首页订阅异常提醒：仅对有效订阅提示“当前周期额度用尽”或“7 天内即将到期”。 */
+export function SubscriptionNotices({
+  subscriptions,
+  onOpenWallet,
+}: {
+  subscriptions: readonly RelaySubscription[];
+  onOpenWallet: () => void;
+}) {
+  const { t } = useTranslation();
+  const notices: Array<{ id: number; text: string }> = [];
+
+  for (const sub of subscriptions) {
+    if (sub.status !== "active") continue;
+    const groupName = sub.group?.name ?? `#${sub.groupId}`;
+    const windows = subscriptionWindowProgress(sub);
+    if (windows.some((w) => w.limitUsd !== null && w.percent >= 100)) {
+      notices.push({
+        id: sub.id,
+        text: t("luchikey.subscriptions.homeNoticeExhausted", {
+          group: groupName,
+        }),
+      });
+      continue;
+    }
+    const days = daysUntilExpiry(sub.expiresAt);
+    if (days !== null && days >= 0 && days <= 7) {
+      notices.push({
+        id: sub.id,
+        text: t("luchikey.subscriptions.homeNoticeExpiring", {
+          group: groupName,
+          n: days,
+        }),
+      });
+    }
+  }
+
+  if (notices.length === 0) return null;
+
+  return (
+    <div
+      data-testid="lk-home-subscription-notices"
+      className="flex flex-col gap-2"
+    >
+      {notices.map((notice) => (
+        <div
+          key={notice.id}
+          role="status"
+          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[20px] bg-[var(--lk-status-warn-bg)] py-2.5 pe-2.5 ps-4"
+        >
+          <TriangleAlert
+            aria-hidden="true"
+            className="lk-icon h-[18px] w-[18px] shrink-0 text-[var(--lk-status-warn-fg)]"
+          />
+          <p className="m-0 min-w-0 flex-[1_1_240px] text-[13px] font-semibold leading-5 text-[var(--lk-ink-1)]">
+            {notice.text}
+          </p>
+          <PillButton size="sm" onClick={onOpenWallet}>
+            {t("luchikey.subscriptions.renewAction")}
+          </PillButton>
+        </div>
+      ))}
+    </div>
   );
 }

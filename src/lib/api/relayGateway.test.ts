@@ -416,6 +416,18 @@ describe("usage calls", () => {
       balanceLowNotifyEnabled: false,
       balanceLowNotifyThreshold: 0,
       contactInfo: "",
+      docUrl: "",
+      channelMonitorEnabled: false,
+      channelMonitorMode: "v1",
+      subscriptionEnabled: false,
+      modelPlazaEnabled: false,
+      modelPlazaRequireAuth: false,
+      pelicanShowcaseEnabled: false,
+      mcpEnabled: false,
+      paymentEnabled: false,
+      paymentBalanceDisabled: false,
+      serverTimezone: "",
+      serverUtcOffset: "",
     });
   });
 

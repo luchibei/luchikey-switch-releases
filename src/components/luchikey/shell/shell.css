@@ -19,31 +19,35 @@
 }
 
 /* 紧凑：标准尺寸的钱包栏要窗口高约 730px 才放得下（Windows 默认窗口 1100×650）。
-   紧凑的一组在最小的 640 高里也不用滚动；「接入工具」超过一排时才会滚 */
+   加入第 5 颗「模型价格」胶囊后，紧凑尺寸在 600–640 高里也不用滚动；「接入工具」超过一排时才会滚 */
 @media (max-height: 729px) {
   .lk-pane {
-    --lk-pane-action-h: 38px;
-    --lk-pane-nav-h: 36px;
-    --lk-pane-dock: 40px;
-    --lk-pane-ext-h: 44px;
-    --lk-pane-signin-h: 28px;
-    --lk-pane-gap-actions: 10px;
-    --lk-pane-gap-nav: 12px;
-    --lk-pane-gap-tools: 12px;
+    --lk-pane-action-h: 32px;
+    --lk-pane-nav-h: 30px;
+    --lk-pane-dock: 36px;
+    --lk-pane-ext-h: 38px;
+    --lk-pane-signin-h: 26px;
+    --lk-pane-gap-actions: 6px;
+    --lk-pane-gap-nav: 6px;
+    --lk-pane-gap-tools: 6px;
     --lk-pane-gap-dock: 6px;
-    --lk-pane-gap-ext: 10px;
+    --lk-pane-gap-ext: 6px;
   }
 
-  /* 会员卡 176 → 150：卡是套件画的，这里只收上下内边距和余额的字号 */
+  /* 会员卡 176 → 134：卡是套件画的，这里只收上下内边距、顶部间距和余额字号 */
   .lk-pane .lk-member {
-    height: 150px;
-    padding-top: 10px;
-    padding-bottom: 10px;
+    height: 134px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .lk-pane .lk-member [data-lk-card-label] {
+    margin-top: 6px;
   }
 
   .lk-pane .lk-member .lk-num {
-    font-size: 26px;
-    line-height: 32px;
+    font-size: 22px;
+    line-height: 28px;
   }
 }
 

@@ -66,6 +66,24 @@ vi.mock("@/lib/api/relayKeyRisk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayKeyRisk")>()),
   keyRiskApi,
 }));
+vi.mock("@/lib/api/relayPricing", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayPricing")>()),
+  pricingApi: { groupRates: vi.fn(async () => ({})) },
+}));
+vi.mock("@/lib/api/relayKeyConcurrency", () => ({
+  keyConcurrencyApi: {
+    list: vi.fn(async () => ({
+      queuePolicy: { maxWaiting: 0, timeoutSeconds: 0 },
+      items: [],
+    })),
+  },
+}));
+vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
+  usageApi: {
+    publicSettings: vi.fn(async () => ({ mcpEnabled: false })),
+  },
+}));
 vi.mock("@/lib/toast", () => ({ toast }));
 
 import { RelayAccountProvider } from "@/components/luchikey/account/RelayAccountProvider";

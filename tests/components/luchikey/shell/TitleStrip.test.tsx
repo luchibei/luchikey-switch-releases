@@ -37,6 +37,9 @@ vi.mock("@/components/luchikey/support/SupportCenter", () => ({
 vi.mock("@/components/luchikey/account/supportQueries", () => ({
   useTicketSummary: () => ({ data: undefined }),
 }));
+vi.mock("@/components/luchikey/account/statusQueries", () => ({
+  useChannelStatusOverview: () => ({ data: undefined, monitorEnabled: false }),
+}));
 
 import { TitleStrip } from "@/components/luchikey/shell/TitleStrip";
 

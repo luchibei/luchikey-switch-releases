@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
+import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { keyEditApi } from "@/lib/api/relayKeyEdit";
 import type { RelayAppId } from "@/config/edition";
 import { formatUsd } from "@/lib/luchikey/format";
@@ -49,6 +50,7 @@ interface EditKeyDialogProps {
   /** 要改的 Key；null 时对话框关着 */
   apiKey: RelayApiKey | null;
   groups: RelayGroup[];
+  groupRates?: RelayGroupRates;
   /** 正在用这把 Key 的工具（换分组、停用时提醒） */
   inUseBy: readonly RelayAppId[];
   onClose: () => void;
@@ -63,6 +65,7 @@ interface EditKeyDialogProps {
 export function EditKeyDialog({
   apiKey,
   groups,
+  groupRates,
   inUseBy,
   onClose,
   onSaved,
@@ -80,6 +83,7 @@ export function EditKeyDialog({
             key={apiKey.id}
             apiKey={apiKey}
             groups={groups}
+            groupRates={groupRates}
             inUseBy={inUseBy}
             onClose={onClose}
             onSaved={onSaved}
@@ -93,6 +97,7 @@ export function EditKeyDialog({
 function EditKeyBody({
   apiKey,
   groups,
+  groupRates,
   inUseBy,
   onClose,
   onSaved,
@@ -159,6 +164,7 @@ function EditKeyBody({
         apiKey={apiKey}
         initial={formValuesFromKey(apiKey, detail.data)}
         groups={groups}
+        groupRates={groupRates}
         inUseBy={inUseBy}
         onClose={onClose}
         onSaved={onSaved}
@@ -171,6 +177,7 @@ function EditKeyForm({
   apiKey,
   initial,
   groups,
+  groupRates,
   inUseBy,
   onClose,
   onSaved,
@@ -322,7 +329,7 @@ function EditKeyForm({
                   value={String(group.id)}
                   className="rounded-xl py-2"
                 >
-                  {groupLabel(t, group, locale)}
+                  {groupLabel(t, group, locale, groupRates)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -340,6 +347,7 @@ function EditKeyForm({
           value={values.extraGroupIds}
           onChange={(next) => set("extraGroupIds", next)}
           groups={groups}
+          groupRates={groupRates}
         />
         <Field label={t("luchikey.keyEdit.status")}>
           <SegmentedSwitch
@@ -581,6 +589,36 @@ function MoreSettings({
           >
             {t("luchikey.keyEdit.resetRateLimit")}
           </CheckRow>
+          <Field label={t("luchikey.openaiTier.label")}>
+            <SegmentedSwitch
+              ariaLabel={t("luchikey.openaiTier.label")}
+              value={values.openaiServiceTier}
+              options={[
+                {
+                  value: "default",
+                  label: t("luchikey.openaiTier.tierDefault"),
+                },
+                {
+                  value: "priority",
+                  label: t("luchikey.openaiTier.tierPriority"),
+                },
+                {
+                  value: "ultrafast",
+                  label: t("luchikey.openaiTier.tierUltrafast"),
+                },
+              ]}
+              onChange={(value) =>
+                set(
+                  "openaiServiceTier",
+                  value as "default" | "priority" | "ultrafast",
+                )
+              }
+              className="self-start"
+            />
+            <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+              {t("luchikey.openaiTier.hint")}
+            </p>
+          </Field>
         </div>
       )}
     </div>

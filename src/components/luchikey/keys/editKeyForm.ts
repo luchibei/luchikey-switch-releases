@@ -28,6 +28,7 @@ export interface KeyFormValues {
   rateLimit1d: string;
   rateLimit7d: string;
   resetRateLimitUsage: boolean;
+  openaiServiceTier: "default" | "priority" | "ultrafast";
 }
 
 export type KeyFormProblem =
@@ -90,6 +91,15 @@ export function formValuesFromKey(
   detail: KeyDetail | null,
 ): KeyFormValues {
   const groups = currentGroups(key, detail);
+  const rawTier =
+    detail?.openaiDefaultServiceTier ?? key.openaiDefaultServiceTier;
+  const rawFast = detail?.openaiDefaultFastMode ?? key.openaiDefaultFastMode;
+  const openaiServiceTier: "default" | "priority" | "ultrafast" =
+    rawTier === "priority" || rawTier === "ultrafast" || rawTier === "default"
+      ? rawTier
+      : rawFast
+        ? "priority"
+        : "default";
   return {
     name: key.name,
     groupId: groups.groupId === null ? "" : String(groups.groupId),
@@ -106,6 +116,7 @@ export function formValuesFromKey(
     rateLimit1d: limitText(key.rateLimit1d),
     rateLimit7d: limitText(key.rateLimit7d),
     resetRateLimitUsage: false,
+    openaiServiceTier,
   };
 }
 
@@ -230,6 +241,10 @@ export function keyUpdateFromForm(
     ...(rate1d !== before.rate1d && { rateLimit1d: rate1d }),
     ...(rate7d !== before.rate7d && { rateLimit7d: rate7d }),
     ...(values.resetRateLimitUsage && { resetRateLimitUsage: true }),
+    ...(values.openaiServiceTier !== initial.openaiServiceTier && {
+      openaiDefaultServiceTier: values.openaiServiceTier,
+      openaiDefaultFastMode: values.openaiServiceTier !== "default",
+    }),
   };
   return { update };
 }

@@ -28,10 +28,11 @@ beforeEach(() => {
 describe("RELAY_CONSOLE_PAGES", () => {
   it("lists site paths of the relay console", () => {
     for (const path of Object.values(RELAY_CONSOLE_PAGES)) {
-      expect(path).toMatch(/^\/[a-z-]+$/);
+      expect(path).toMatch(/^\/[a-z-]+(?:\/[a-z-]+)*$/);
     }
     expect(RELAY_CONSOLE_PAGES.keys).toBe("/keys");
     expect(RELAY_CONSOLE_PAGES.purchase).toBe("/purchase");
+    expect(RELAY_CONSOLE_PAGES.mcpSettings).toBe("/settings/mcp");
   });
 });
 

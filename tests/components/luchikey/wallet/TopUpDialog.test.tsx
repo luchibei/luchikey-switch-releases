@@ -91,6 +91,8 @@ const CHECKOUT: CheckoutInfo = {
   bonusNotice: null,
   campaign: null,
   helpText: null,
+  plans: [],
+  subscriptionUsdToCnyRate: 7.2,
 };
 
 const CREATED: CreatedOrder = {

@@ -616,6 +616,15 @@ export const handlers = [
     success(""),
   ),
   http.post(`${TAURI_ENDPOINT}/get_claude_default_plan`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/relay_account_status`, () =>
+    success({
+      signedIn: false,
+      remembered: false,
+      twoFactorPending: false,
+      host: "sub2api.luchikey.com",
+      user: null,
+    }),
+  ),
   http.post(`${TAURI_ENDPOINT}/dsh_account_status`, () =>
     success({
       signedIn: false,

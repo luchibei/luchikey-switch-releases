@@ -56,6 +56,12 @@ struct Mock {
     trend_queries: Vec<HashMap<String, String>>,
     /// 白名单接口收到的请求：`方法 路径`、查询参数、请求体
     console_calls: Vec<(String, HashMap<String, String>, Value)>,
+    origin: String,
+    studio_handoff_responses: Vec<(StatusCode, Value)>,
+    studio_targets: Vec<String>,
+    mcp_grants: Vec<Value>,
+    mcp_revoked_grants: Vec<String>,
+    mcp_authorize_bodies: Vec<Value>,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -687,6 +693,126 @@ async fn redeem(
     }
 }
 
+async fn studio_handoff(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    mock.studio_targets
+        .push(body["target"].as_str().unwrap_or_default().to_string());
+    if !mock.studio_handoff_responses.is_empty() {
+        let (status, payload) = mock.studio_handoff_responses.remove(0);
+        if status.is_success() {
+            return ok(payload);
+        }
+        return (status, Json(payload)).into_response();
+    }
+    ok(json!({"code": "handoff_abc0123456789xyz", "expires_in": 45}))
+}
+
+async fn mcp_config(State(mock): State<Shared>, headers: HeaderMap) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    let origin = mock.origin.clone();
+    drop(mock);
+    ok(json!({ "resource": format!("{origin}/api/v1/mcp") }))
+}
+
+async fn mcp_grants(State(mock): State<Shared>, headers: HeaderMap) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    let items = mock.mcp_grants.clone();
+    mock.console_calls
+        .push(("GET /user/mcp/grants".into(), HashMap::new(), Value::Null));
+    ok(Value::Array(items))
+}
+
+async fn mcp_revoke_grant(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Path(grant): Path<String>,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    mock.mcp_revoked_grants.push(grant.clone());
+    mock.console_calls.push((
+        format!("DELETE /user/mcp/grants/{grant}"),
+        HashMap::new(),
+        Value::Null,
+    ));
+    ok(json!({ "revoked": true }))
+}
+
+async fn mcp_authorize_preview(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    ok(json!({
+        "client_id": query.get("client_id").cloned().unwrap_or_default(),
+        "client_name": "Claude Code",
+        "redirect_uri": query.get("redirect_uri").cloned().unwrap_or_default(),
+        "resource": query.get("resource").cloned().unwrap_or_default(),
+        "scope": "mcp",
+    }))
+}
+
+async fn mcp_authorize_decide(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    mock.mcp_authorize_bodies.push(body.clone());
+    let auth = &body["authorization"];
+    let redirect_uri = auth["redirect_uri"].as_str().unwrap_or_default();
+    let state = auth["state"].as_str().unwrap_or_default();
+    let approved = body["approved"].as_bool().unwrap_or(false);
+    let mut parsed = url::Url::parse(redirect_uri).unwrap();
+    if approved {
+        let code = format!("mcp_code_{}", "a".repeat(43));
+        parsed
+            .query_pairs_mut()
+            .append_pair("code", &code)
+            .append_pair("state", state);
+        let client_id = auth["client_id"].as_str().unwrap_or_default().to_string();
+        mock.mcp_grants.push(json!({
+            "id": "G".repeat(43),
+            "client_id": client_id,
+            "client_name": "Claude Code",
+            "scope": "user",
+            "read_only": body["read_only"].as_bool().unwrap_or(true),
+            "created_at": chrono::Utc::now().to_rfc3339(),
+            "expires_at": (chrono::Utc::now() + chrono::Duration::days(30)).to_rfc3339(),
+            "revoked_at": null,
+            "invalidated": false,
+        }));
+    } else {
+        parsed
+            .query_pairs_mut()
+            .append_pair("error", "access_denied")
+            .append_pair("state", state);
+    }
+    ok(json!({ "redirect_url": parsed.to_string() }))
+}
+
 struct Gateway {
     origin: String,
     mock: Shared,
@@ -774,6 +900,28 @@ async fn start_gateway() -> Gateway {
         .route("/api/v1/user/qqbot/binding", get(support_call))
         .route("/api/v1/user/qqbot/binding-code", post(support_call))
         .route("/api/v1/user/qqbot/binding-confirm", post(support_call))
+        // 第 5 批：价格、状态、订阅、MCP、平台额度、Key 并发、Studio
+        .route("/api/v1/model-pricing", get(support_call))
+        .route("/api/v1/model-plaza", get(public_call))
+        .route("/api/v1/groups/rates", get(support_call))
+        .route("/api/v1/channel-monitor-v2/matrix", get(support_call))
+        .route("/api/v1/channel-monitor-v2/snapshot", get(support_call))
+        .route("/api/v1/channel-monitor-v3/status", get(support_call))
+        .route("/api/v1/channel-monitor-v3/incidents", get(support_call))
+        .route("/api/v1/channel-monitors", get(support_call))
+        .route("/api/v1/channel-monitors/:id/status", get(support_call))
+        .route("/api/v1/pelican-showcase", get(support_call))
+        .route("/api/v1/subscriptions", get(support_call))
+        .route("/api/v1/user/platform-quotas", get(support_call))
+        .route("/api/v1/keys/concurrency", get(support_call))
+        .route("/api/v1/auth/studio-handoff", post(studio_handoff))
+        .route("/api/v1/user/mcp/config", get(mcp_config))
+        .route("/api/v1/user/mcp/grants", get(mcp_grants))
+        .route("/api/v1/user/mcp/grants/:grant", delete(mcp_revoke_grant))
+        .route(
+            "/api/v1/user/mcp/authorize",
+            get(mcp_authorize_preview).post(mcp_authorize_decide),
+        )
         .route("/api/v1/keys", get(keys_list).post(keys_create))
         .route("/api/v1/keys/:id", delete(keys_delete).put(keys_update))
         .route(
@@ -788,6 +936,7 @@ async fn start_gateway() -> Gateway {
         .with_state(mock.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    mock.lock().unwrap().origin = origin.clone();
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
@@ -1206,6 +1355,8 @@ async fn creating_a_key_sends_one_idempotency_key_even_when_retried() {
         quota: None,
         expires_in_days: None,
         request_id: None,
+        openai_default_service_tier: None,
+        openai_default_fast_mode: None,
     };
     let key = h.account.create_key(&input).await.unwrap();
     assert_eq!(key.id, 99);
@@ -1230,6 +1381,8 @@ async fn a_retried_form_reuses_its_idempotency_key() {
         quota: None,
         expires_in_days: None,
         request_id: Some("0f8fad5b-d9cb-469f-a165-70867728950e".into()),
+        openai_default_service_tier: None,
+        openai_default_fast_mode: None,
     };
     h.account.create_key(&input).await.unwrap();
     h.account.create_key(&input).await.unwrap();
@@ -1931,4 +2084,318 @@ async fn security_records_and_qq_binding_reach_the_gateway_as_checked() {
     assert_eq!(seen[1].1.get("page_size").map(String::as_str), Some("10"));
     assert_eq!(seen[4].2, Value::Null);
     assert_eq!(seen[5].2, json!({"member_id": "M1"}));
+}
+
+#[tokio::test]
+async fn batch5_endpoints_reach_the_gateway_with_checked_params() {
+    let h = Harness::new().await;
+    // 未登录可调公开广场
+    h.account
+        .call("pricing.plaza", CallArgs::default())
+        .await
+        .unwrap();
+
+    h.sign_in().await;
+    let grant_id = "G".repeat(43);
+    let calls: Vec<(&str, CallArgs)> = vec![
+        ("pricing.list", call_args(&[], &[], None)),
+        ("groups.rates", call_args(&[], &[], None)),
+        (
+            "monitor.v2Matrix",
+            call_args(
+                &[],
+                &[
+                    ("range", "7d"),
+                    ("group_by", "group"),
+                    ("recent_samples", "12"),
+                ],
+                None,
+            ),
+        ),
+        (
+            "monitor.v2Snapshot",
+            call_args(&[], &[("range", "24h")], None),
+        ),
+        (
+            "monitor.v3Status",
+            call_args(&[], &[("end", "1700000000")], None),
+        ),
+        (
+            "monitor.v3Incidents",
+            call_args(&[], &[("page", "1"), ("page_size", "20")], None),
+        ),
+        ("monitor.v1List", call_args(&[], &[], None)),
+        ("monitor.v1Detail", call_args(&[("id", "4")], &[], None)),
+        ("pelican.list", call_args(&[], &[], None)),
+        ("subscriptions.list", call_args(&[], &[], None)),
+        ("user.platformQuotas", call_args(&[], &[], None)),
+        ("keys.concurrency", call_args(&[], &[("ids", "1,2")], None)),
+        ("mcp.config", call_args(&[], &[], None)),
+        ("mcp.grants", call_args(&[], &[], None)),
+        (
+            "mcp.revokeGrant",
+            call_args(&[("grant", &grant_id)], &[], None),
+        ),
+    ];
+    for (name, args) in calls {
+        h.account.call(name, args).await.unwrap();
+    }
+    let seen = h.gateway.with(|m| m.console_calls.clone());
+    let routes: Vec<&str> = seen.iter().map(|(route, _, _)| route.as_str()).collect();
+    assert!(routes.contains(&"GET /model-pricing"));
+    assert!(routes.contains(&"GET /groups/rates"));
+    assert!(routes.contains(&"GET /channel-monitor-v2/matrix"));
+    assert!(routes.contains(&"GET /channel-monitor-v3/status"));
+    assert!(routes.contains(&"GET /subscriptions"));
+    assert!(routes.contains(&"GET /user/platform-quotas"));
+    assert!(routes.contains(&"GET /keys/concurrency"));
+    assert!(routes.contains(&"GET /user/mcp/grants"));
+    assert!(routes.contains(&format!("DELETE /user/mcp/grants/{grant_id}").as_str()));
+}
+
+#[tokio::test]
+async fn studio_handoff_opens_url_retries_sk_prefix_and_falls_back_plain() {
+    use super::studio::{StudioOpenKind, StudioTarget};
+
+    let h = Harness::new().await;
+    let err = h
+        .account
+        .open_studio_with(StudioTarget::Image, |_| Ok(()))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, RelayErrorKind::NotSignedIn);
+
+    h.sign_in().await;
+
+    // 1. 正常签发换票码 -> 带 ?handoff= 打开
+    let mut opened = Vec::new();
+    let res = h
+        .account
+        .open_studio_with(StudioTarget::Image, |url| {
+            opened.push(url.to_string());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.outcome, StudioOpenKind::SignedIn);
+    assert_eq!(res.fallback_kind, None);
+    assert_eq!(
+        opened,
+        vec!["https://image.luchikey.com/?handoff=handoff_abc0123456789xyz"]
+    );
+
+    // 2. 首次返回 sk- 开头（会被工作台误认成 API Key），自动重试 1 次
+    h.gateway.with(|m| {
+        m.studio_handoff_responses = vec![
+            (StatusCode::OK, json!({"code": "sk-looks-like-key-12345"})),
+            (StatusCode::OK, json!({"code": "handoff_retried_0123456"})),
+        ];
+    });
+    opened.clear();
+    let res = h
+        .account
+        .open_studio_with(StudioTarget::Chat, |url| {
+            opened.push(url.to_string());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.outcome, StudioOpenKind::SignedIn);
+    assert_eq!(
+        opened,
+        vec!["https://chat.luchikey.com/?handoff=handoff_retried_0123456"]
+    );
+
+    // 3. 500 / 429 / 403 -> 打开裸地址并报告 plain + fallback_kind
+    for (status, expected_kind) in [
+        (StatusCode::INTERNAL_SERVER_ERROR, RelayErrorKind::Server),
+        (StatusCode::TOO_MANY_REQUESTS, RelayErrorKind::RateLimited),
+        (StatusCode::FORBIDDEN, RelayErrorKind::Forbidden),
+    ] {
+        h.gateway.with(|m| {
+            m.studio_handoff_responses = vec![(status, json!({"message": "unavailable"}))];
+        });
+        opened.clear();
+        let res = h
+            .account
+            .open_studio_with(StudioTarget::Image, |url| {
+                opened.push(url.to_string());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(res.outcome, StudioOpenKind::Plain);
+        assert_eq!(res.fallback_kind, Some(expected_kind));
+        assert_eq!(opened, vec!["https://image.luchikey.com/"]);
+    }
+
+    // 4. opener 自身失败：错误信息仅含裸 URL，绝不泄漏换票码
+    let opener_err = h
+        .account
+        .open_studio_with(StudioTarget::Image, |_| Err("xdg-open missing".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(opener_err.kind, RelayErrorKind::Local);
+    assert!(!opener_err.message.contains("handoff_abc0123456789xyz"));
+    assert!(opener_err.message.contains("https://image.luchikey.com/"));
+}
+
+#[tokio::test]
+async fn mcp_consent_delivers_loopback_and_revokes_orphan_on_gone() {
+    use super::mcp::{McpConsentDecideInput, McpDeliveryKind};
+    use axum::http::Uri;
+
+    let h = Harness::new().await;
+    h.sign_in().await;
+
+    let spawn_callback = |status: StatusCode| async move {
+        let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured_clone = captured.clone();
+        let router = Router::new().route(
+            "/callback",
+            get(move |uri: Uri| {
+                let captured_inner = captured_clone.clone();
+                async move {
+                    captured_inner.lock().unwrap().push(uri.to_string());
+                    (status, "done")
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (port, captured)
+    };
+
+    let make_link = |port: u16, state: &str| {
+        let mut u = url::Url::parse(&format!("{}/oauth/mcp/authorize", h.gateway.origin)).unwrap();
+        u.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", "mcp_client_test123")
+            .append_pair("redirect_uri", &format!("http://127.0.0.1:{port}/callback"))
+            .append_pair("scope", "mcp")
+            .append_pair("state", state)
+            .append_pair("code_challenge", &"0123456789abcdef".repeat(3)[..43])
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("resource", &format!("{}/api/v1/mcp", h.gateway.origin));
+        u.to_string()
+    };
+
+    // 1. Direct 200 投递成功
+    let (port_ok, seen_ok) = spawn_callback(StatusCode::OK).await;
+    let preview = h
+        .account
+        .mcp_consent_open(&make_link(port_ok, "st_ok"))
+        .await
+        .unwrap();
+    assert_eq!(preview.client_name, "Claude Code");
+    assert!(preview.loopback);
+    let outcome = h
+        .account
+        .mcp_consent_decide(McpConsentDecideInput {
+            handle: preview.handle.clone(),
+            approved: true,
+            read_only: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.delivery, McpDeliveryKind::Direct);
+    assert!(!outcome.grant_revoked);
+    let callbacks = seen_ok.lock().unwrap().clone();
+    assert_eq!(callbacks.len(), 1);
+    assert!(callbacks[0].contains("code=mcp_code_"));
+    assert!(callbacks[0].contains("state=st_ok"));
+
+    // 同一个 handle 不能重复使用
+    assert!(h
+        .account
+        .mcp_consent_decide(McpConsentDecideInput {
+            handle: preview.handle,
+            approved: true,
+            read_only: true,
+        })
+        .await
+        .is_err());
+
+    // 2. Deny 投递 error=access_denied
+    let (port_deny, seen_deny) = spawn_callback(StatusCode::OK).await;
+    let preview_deny = h
+        .account
+        .mcp_consent_open(&make_link(port_deny, "st_deny"))
+        .await
+        .unwrap();
+    let outcome_deny = h
+        .account
+        .mcp_consent_decide(McpConsentDecideInput {
+            handle: preview_deny.handle,
+            approved: false,
+            read_only: true,
+        })
+        .await
+        .unwrap();
+    assert!(!outcome_deny.approved);
+    assert_eq!(outcome_deny.delivery, McpDeliveryKind::Direct);
+    assert!(seen_deny.lock().unwrap()[0].contains("error=access_denied"));
+
+    // 3. ToolError (500): 不自动撤销 grant
+    let (port_err, _) = spawn_callback(StatusCode::INTERNAL_SERVER_ERROR).await;
+    let preview_err = h
+        .account
+        .mcp_consent_open(&make_link(port_err, "st_500"))
+        .await
+        .unwrap();
+    let outcome_err = h
+        .account
+        .mcp_consent_decide(McpConsentDecideInput {
+            handle: preview_err.handle,
+            approved: true,
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome_err.delivery, McpDeliveryKind::ToolError);
+    assert!(!outcome_err.grant_revoked);
+
+    // 4. ToolGone (端口已关闭): 自动撤销刚产生的孤儿 grant
+    let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+    let preview_gone = h
+        .account
+        .mcp_consent_open(&make_link(closed_port, "st_gone"))
+        .await
+        .unwrap();
+    let outcome_gone = h
+        .account
+        .mcp_consent_decide(McpConsentDecideInput {
+            handle: preview_gone.handle,
+            approved: true,
+            read_only: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome_gone.delivery, McpDeliveryKind::ToolGone);
+    assert!(outcome_gone.grant_revoked);
+    let revoked = h.gateway.with(|m| m.mcp_revoked_grants.clone());
+    assert_eq!(revoked, vec!["G".repeat(43)]);
+
+    // 5. 登出清空冻结的 consent handle
+    let (port_logout, _) = spawn_callback(StatusCode::OK).await;
+    let preview_logout = h
+        .account
+        .mcp_consent_open(&make_link(port_logout, "st_logout"))
+        .await
+        .unwrap();
+    h.account.logout().await;
+    assert!(h
+        .account
+        .mcp_consent_decide(McpConsentDecideInput {
+            handle: preview_logout.handle,
+            approved: true,
+            read_only: true,
+        })
+        .await
+        .is_err());
 }

@@ -69,6 +69,20 @@ impl RelayError {
         }
     }
 
+    pub fn with_reason(
+        kind: RelayErrorKind,
+        reason: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            reason: Some(reason.into()),
+            status: None,
+            retry_after: None,
+            message: message.into(),
+        }
+    }
+
     pub fn invalid_input(message: impl Into<String>) -> Self {
         Self::new(RelayErrorKind::InvalidRequest, message)
     }

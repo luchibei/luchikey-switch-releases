@@ -45,6 +45,8 @@ interface UsageFilterBarProps {
   groups: readonly RelayGroup[];
   /** 这段时间里出现过的模型 */
   models: readonly string[];
+  /** 开启订阅时显示计费来源（余额 / 订阅）筛选 */
+  showBillingType?: boolean;
 }
 
 /** 时间段（快捷范围 / 自定义日期）、Key、模型；「更多筛选」里是分组、请求方式、计费方式 */
@@ -55,6 +57,7 @@ export function UsageFilterBar({
   keys,
   groups,
   models,
+  showBillingType = false,
 }: UsageFilterBarProps) {
   const { t } = useTranslation();
   const [moreOpen, setMoreOpen] = useState(false);
@@ -301,6 +304,40 @@ export function UsageFilterBar({
               </SelectContent>
             </Select>
           </FilterField>
+          {showBillingType && (
+            <FilterField label={t("luchikey.subscriptions.billingTypeLabel")}>
+              <Select
+                value={
+                  filters.billingType === 0 || filters.billingType === 1
+                    ? String(filters.billingType)
+                    : ALL
+                }
+                onValueChange={(value) =>
+                  set({
+                    billingType: value === "0" ? 0 : value === "1" ? 1 : null,
+                  })
+                }
+              >
+                <SelectTrigger
+                  aria-label={t("luchikey.subscriptions.billingTypeLabel")}
+                  className={cn(FIELD_CLASS, "w-[160px]")}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className={SELECT_CONTENT_CLASS}>
+                  <SelectItem value={ALL} className={SELECT_ITEM_CLASS}>
+                    {t("luchikey.subscriptions.billingTypeAll")}
+                  </SelectItem>
+                  <SelectItem value="0" className={SELECT_ITEM_CLASS}>
+                    {t("luchikey.subscriptions.billingTypeBalance")}
+                  </SelectItem>
+                  <SelectItem value="1" className={SELECT_ITEM_CLASS}>
+                    {t("luchikey.subscriptions.billingTypeSubscription")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </FilterField>
+          )}
           <NativeCompactionToggle
             checked={filters.nativeCompaction}
             onChange={(nativeCompaction) => set({ nativeCompaction })}

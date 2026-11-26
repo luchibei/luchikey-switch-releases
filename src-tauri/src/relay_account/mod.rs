@@ -9,10 +9,12 @@ mod auth;
 mod client;
 mod endpoints;
 mod error;
+mod mcp;
 pub mod qr;
 mod secrets;
 mod security;
 mod session;
+mod studio;
 pub mod types;
 
 #[cfg(test)]
@@ -23,10 +25,12 @@ use tokio::sync::Mutex;
 pub use auth::{LoginInput, LoginOutcome, LogoutOutcome};
 pub use endpoints::CallArgs;
 pub use error::RelayError;
+pub use mcp::{McpConsentDecideInput, McpConsentOutcome, McpConsentPreview};
 pub use security::{
     BindEmailInput, ChangePasswordInput, RegisterInput, ResetPasswordInput, SignedOutOutcome,
 };
 pub use session::AccountStatus;
+pub use studio::{StudioOpenOutcome, StudioTarget};
 
 use client::GatewayClient;
 use session::{SessionState, SessionStore};

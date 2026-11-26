@@ -1,0 +1,96 @@
+import { useTranslation } from "react-i18next";
+import { RefreshCw } from "lucide-react";
+import {
+  PillButton,
+  StatusPill,
+  type StatusTone,
+} from "@/components/luchikey/kit";
+import type { RelaySubscription } from "@/lib/api/relaySubscriptions";
+import { formatDate } from "@/lib/luchikey/format";
+import {
+  canRenewSubscription,
+  daysUntilExpiry,
+} from "@/lib/luchikey/subscription";
+import { SubscriptionBars } from "./SubscriptionBars";
+
+const STATUS_TONE: Record<string, StatusTone> = {
+  active: "ok",
+  expired: "off",
+  suspended: "exhausted",
+  revoked: "off",
+};
+
+function statusLabel(t: (k: string) => string, status: string): string {
+  switch (status) {
+    case "active":
+      return t("luchikey.subscriptions.statusActive");
+    case "expired":
+      return t("luchikey.subscriptions.statusExpired");
+    case "suspended":
+      return t("luchikey.subscriptions.statusSuspended");
+    case "revoked":
+      return t("luchikey.subscriptions.statusRevoked");
+    default:
+      return status;
+  }
+}
+
+export function SubscriptionItem({
+  subscription,
+  onRenew,
+}: {
+  subscription: RelaySubscription;
+  onRenew?: (sub: RelaySubscription) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
+  const days = daysUntilExpiry(subscription.expiresAt);
+  const canRenew = canRenewSubscription(subscription) && Boolean(onRenew);
+
+  return (
+    <article
+      data-testid={`lk-subscription-${subscription.id}`}
+      className="lk-row flex flex-col gap-3 rounded-[22px] p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 className="m-0 truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]">
+            {subscription.group?.name || `#${subscription.groupId}`}
+          </h3>
+          <StatusPill tone={STATUS_TONE[subscription.status] ?? "warn"}>
+            {statusLabel(t, subscription.status)}
+          </StatusPill>
+          {subscription.group?.platform && (
+            <StatusPill tone="off">{subscription.group.platform}</StatusPill>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {subscription.expiresAt && (
+            <span className="text-[12px] text-[var(--lk-ink-3)]">
+              {days === 0
+                ? t("luchikey.subscriptions.expiresToday")
+                : days !== null
+                  ? t("luchikey.subscriptions.daysLeft", { n: days })
+                  : t("luchikey.subscriptions.expiresAt", {
+                      date: formatDate(subscription.expiresAt, locale),
+                    })}
+            </span>
+          )}
+          {canRenew && (
+            <PillButton
+              size="sm"
+              variant="soft"
+              icon={RefreshCw}
+              onClick={() => onRenew?.(subscription)}
+            >
+              {t("luchikey.subscriptions.renewAction")}
+            </PillButton>
+          )}
+        </div>
+      </div>
+
+      <SubscriptionBars subscription={subscription} />
+    </article>
+  );
+}

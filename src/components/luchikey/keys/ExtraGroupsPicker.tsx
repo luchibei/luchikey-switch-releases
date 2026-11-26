@@ -5,6 +5,7 @@ import { FIELD_CLASS, FIELD_LABEL_CLASS } from "@/components/luchikey/kit";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import type { RelayGroup } from "@/lib/api/relayAccount";
+import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { cn } from "@/lib/utils";
 import { groupLabel } from "./groupLabel";
 
@@ -21,6 +22,7 @@ interface ExtraGroupsPickerProps {
   onChange: (next: number[]) => void;
   /** 能用的分组（网关 `/groups/available`） */
   groups: readonly RelayGroup[];
+  groupRates?: RelayGroupRates;
 }
 
 /** 选中的其他分组里，不在「能用的分组」里的（已停用或没权限了）：要去掉才能保存 */
@@ -43,6 +45,7 @@ export function ExtraGroupsPicker({
   value,
   onChange,
   groups,
+  groupRates,
 }: ExtraGroupsPickerProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -161,7 +164,7 @@ export function ExtraGroupsPicker({
           {shown.map((group) => (
             <GroupOption
               key={group.id}
-              label={groupLabel(t, group, locale)}
+              label={groupLabel(t, group, locale, groupRates)}
               checked={selected.has(group.id)}
               disabled={!selected.has(group.id) && full}
               onChange={(checked) => toggle(group.id, checked)}

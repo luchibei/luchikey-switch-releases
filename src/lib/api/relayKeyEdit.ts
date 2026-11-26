@@ -27,6 +27,10 @@ export interface KeyUpdate {
   rateLimit7d?: number;
   /** 把三个限速窗口的用量清零 */
   resetRateLimitUsage?: boolean;
+  /** OpenAI 默认服务档位（default / priority / ultrafast） */
+  openaiDefaultServiceTier?: "default" | "priority" | "ultrafast" | null;
+  /** OpenAI 默认快速模式（必须与档位一致：`tier !== "default"`） */
+  openaiDefaultFastMode?: boolean;
 }
 
 /** 前端的字段名换成网关的；没给的不发 */
@@ -50,6 +54,8 @@ export function keyUpdateBody(update: KeyUpdate): Record<string, unknown> {
     ["rate_limit_1d", update.rateLimit1d],
     ["rate_limit_7d", update.rateLimit7d],
     ["reset_rate_limit_usage", update.resetRateLimitUsage],
+    ["openai_default_service_tier", update.openaiDefaultServiceTier],
+    ["openai_default_fast_mode", update.openaiDefaultFastMode],
   ];
   return Object.fromEntries(fields.filter(([, value]) => value !== undefined));
 }
@@ -62,16 +68,37 @@ const DetailSchema = z
     concurrency_limit: num(),
     group_id: z.number().int().positive().nullish(),
     group_ids: z.array(z.number().int().positive()).nullish(),
+    openai_default_service_tier: z.string().nullish(),
+    openai_default_fast_mode: z.boolean().optional(),
   })
-  .transform((key) => ({
-    ipWhitelist: key.ip_whitelist,
-    ipBlacklist: key.ip_blacklist,
-    /** 0 = 不限 */
-    concurrencyLimit: key.concurrency_limit,
-    // 分组：网关给了才有（主分组排第一）；没给时编辑框用列表里的
-    ...(key.group_id !== undefined && { groupId: key.group_id }),
-    ...(key.group_ids != null && { groupIds: key.group_ids }),
-  }));
+  .transform((key) => {
+    const rawTier = key.openai_default_service_tier;
+    const openaiDefaultServiceTier:
+      | "default"
+      | "priority"
+      | "ultrafast"
+      | null =
+      rawTier === "default" || rawTier === "priority" || rawTier === "ultrafast"
+        ? rawTier
+        : null;
+    const openaiDefaultFastMode =
+      key.openai_default_fast_mode ??
+      (openaiDefaultServiceTier !== null &&
+        openaiDefaultServiceTier !== "default");
+    return {
+      ipWhitelist: key.ip_whitelist,
+      ipBlacklist: key.ip_blacklist,
+      /** 0 = 不限 */
+      concurrencyLimit: key.concurrency_limit,
+      ...(rawTier !== undefined && { openaiDefaultServiceTier }),
+      ...(key.openai_default_fast_mode !== undefined && {
+        openaiDefaultFastMode,
+      }),
+      // 分组：网关给了才有（主分组排第一）；没给时编辑框用列表里的
+      ...(key.group_id !== undefined && { groupId: key.group_id }),
+      ...(key.group_ids != null && { groupIds: key.group_ids }),
+    };
+  });
 
 export type KeyDetail = z.output<typeof DetailSchema>;
 

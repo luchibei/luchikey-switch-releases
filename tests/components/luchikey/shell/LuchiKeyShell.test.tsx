@@ -30,6 +30,12 @@ vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/components/luchikey/account/queries")
   >()),
+  useRelaySignedIn: () => account.signedIn,
+  usePublicSettings: () => ({
+    data: undefined,
+    isLoading: false,
+    isError: false,
+  }),
   useRelayDashboard: () => ({ data: undefined, isError: false }),
   useRelayKeys: () => ({ data: undefined }),
   // 快捷入口上的「签到」要看今天签了没有：这里不去网关
@@ -39,6 +45,21 @@ vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
     error: null,
     isFetching: false,
     refetch: vi.fn(),
+  }),
+}));
+vi.mock("@/components/luchikey/account/statusQueries", () => ({
+  useChannelStatusOverview: () => ({
+    monitorEnabled: false,
+    data: undefined,
+    isLoading: false,
+    isError: false,
+  }),
+}));
+vi.mock("@/components/luchikey/account/subscriptionQueries", () => ({
+  useSubscriptions: () => ({
+    data: undefined,
+    isLoading: false,
+    isError: false,
   }),
 }));
 vi.mock("@/hooks/useSidebarStatus", () => ({

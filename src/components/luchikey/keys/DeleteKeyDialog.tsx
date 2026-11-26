@@ -7,6 +7,7 @@ import type { RelayAppId } from "@/config/edition";
 import { toast } from "@/lib/toast";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 
 interface DeleteKeyDialogProps {
@@ -48,22 +49,26 @@ export function DeleteKeyDialog({
     }
   };
 
-  const message = t("luchikey.keys.deleteMessage");
-  const inUseText =
-    inUseBy.length > 0
-      ? t("luchikey.keys.deleteInUse", {
-          apps: formatAppList(
-            inUseBy.map((app) => APP_DISPLAY_NAME[app]),
-            i18n.language,
-          ),
-        })
-      : null;
+  const parts = [t("luchikey.keys.deleteMessage")];
+  if (apiKey && isStudioManagedKey(apiKey)) {
+    parts.push(t("luchikey.studio.managedDeleteWarn"));
+  }
+  if (inUseBy.length > 0) {
+    parts.push(
+      t("luchikey.keys.deleteInUse", {
+        apps: formatAppList(
+          inUseBy.map((app) => APP_DISPLAY_NAME[app]),
+          i18n.language,
+        ),
+      }),
+    );
+  }
 
   return (
     <ConfirmDialog
       isOpen={apiKey !== null}
       title={t("luchikey.keys.deleteTitle", { name: apiKey?.name ?? "" })}
-      message={inUseText ? `${message}\n\n${inUseText}` : message}
+      message={parts.join("\n\n")}
       confirmText={t("luchikey.keys.deleteConfirm")}
       variant="destructive"
       pending={pending}

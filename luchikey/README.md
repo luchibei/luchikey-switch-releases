@@ -136,6 +136,7 @@ Claude Code 和 Gemini CLI 的会话不按供应商分组，切换不影响。
 - **第 2 批已做**：账户用量页、Key 用量、Key 的其他分组（见上面几条）。
 - **第 3 批已做**：公告、工单、Key 风险提醒、邀请返利、兑换记录、会员代充（见上面几条）。没做的：网页控制台铃铛里的「待抽奖」（抽奖在第 6 批）；返利功能被关掉、手上还有可转额度的用户在应用里没有入口转（要不要给入口等老板定）。没做的：明细里 IP 的归属地查询、表格列的显示设置（应用里是卡片行，用不着）、订阅计费筛选（线上没开订阅）；流量记录在第 6 批。钱包栏、钱包页、Key 页上的这几个入口改成应用里的对话框，不再打开控制台窗口（银行卡付款除外）；控制台窗口本身还在，别的页面照旧从那里打开。
 - **第 4 批已做**：账户与安全（资料修改与本机裁剪头像、改密码、绑定/更换登录邮箱、退出所有设备、余额提醒总开关/阈值/多邮箱验证、两步验证开启/关闭/重新生成恢复码并防入剪贴板历史、通行密钥列表/改名/删除、QQ 群绑定轮询确认、安全触发记录与限流状态、联系客服卡片）与原生登录流扩展（应用内注册含邀请码/优惠码与后缀规则、忘记密码与重设链接粘贴）。
+- **第 5 批已做**：订阅（会员卡上的多周期用量条、续费/新购下单与支付续单、平台可用额度限制 `platformQuotas`、首页到期/额度用尽提醒、Key 订阅/过期标识与用量 `billing_type` 筛选）、模型价格（按分组 / 按模型、个人折后倍率、广场只读模式、`USD/CNY` 币种切换与 `Keys` 页个人倍率展示）、服务状态（自适应 `V2` / `V3` / `V1`、首页状态行/工具健康点/标题条红黄点/异常横幅与 `Pelican` 浏览器外链）、生图与对话工作室免密一键进入（一次性 `handoff` 换票码仅在 Rust 内存拼接系统浏览器跳转、自动管理的 Key 列表折叠及停用/删除确认提醒）、MCP 连接与 OAuth 授权（统一 MCP 服务一键写入、Codex `oauth_resource` 自动注入、`loopback` 回调授权确认、未投递自动撤销与已授权列表撤销）；并顺带纳入 Key 实时并发/排队标签、OpenAI 默认服务档位 / Fast Mode（`default` / `priority` / `ultrafast`）与关于页动态文档链接及使用教程入口。
 - **冒烟用的模拟网关**（`luchikey-backup\…\smoke-scripts\mock-gateway.mjs`，不在仓库里）补了签到、充值、订单、改 Key；`GET /api/v1/__pay/<订单号>` 把一笔订单标成已付款（模拟渠道回调）。
 
 ### 名字
@@ -165,7 +166,7 @@ Claude Code 和 Gemini CLI 的会话不按供应商分组，切换不影响。
 | `src-tauri/src/relay_console/` | 控制台窗口：单独的数据目录、导航规则（`policy.rs`）、导入链接转给导入流程 |
 | `src-tauri/src/commands/relay_console.rs` | `open_relay_console`、`clear_relay_console_data` 两个命令 |
 | `src/lib/luchikey/console.ts`、`src/lib/api/relayConsole.ts` | 打开控制台某一页（打不开时改用浏览器）、退出控制台登录 |
-| `src-tauri/src/relay_account/` | 应用自己的 LuchiKey 账号会话：请求与错误解析（`client.rs`）、凭据库（`secrets.rs`）、会话与刷新（`session.rs`）、登录（`auth.rs`）、账户接口（`api.rs`）、模拟网关测试（`tests.rs`） |
+| `src-tauri/src/relay_account/` | 应用自己的 LuchiKey 账号会话：请求与错误解析（`client.rs`）、凭据库（`secrets.rs`）、会话与刷新（`session.rs`）、登录（`auth.rs`）、账户接口（`api.rs`）、白名单调用（`endpoints.rs`）、工作室换票跳转（`studio.rs`）、MCP loopback 授权（`mcp.rs`）、模拟网关测试（`tests.rs`） |
 | `src-tauri/src/commands/relay_account.rs` | `relay_*` 命令（状态、协议、验证码、登录、两步验证、退出、首页统计、Key、分组、花费、兑换） |
 | `src/lib/api/relayAccount.ts` | 上面这些命令的前端封装和类型 |
 | `src/components/luchikey/{account,login,home,keys,wallet,shell,kit}/` | 账号状态、登录页、首页、API Key、钱包、外壳（标题条 + 钱包栏）、组件套件 |

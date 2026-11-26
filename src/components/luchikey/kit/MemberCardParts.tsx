@@ -107,6 +107,49 @@ export function PeekStack({
   );
 }
 
+interface MemberCardMeterProps {
+  /** 百分比 0–100 */
+  percent: number;
+  /** 主说明文字（如「Claude 月度订阅」） */
+  label: string;
+  /** 右侧补充（如「剩 42% · 12 天后到期」） */
+  hint?: string;
+}
+
+/** 会员卡底部紧凑订阅额度条：半透明轨道+白条，适配深浅两色主题下的蓝色卡面。 */
+export function MemberCardMeter({
+  percent,
+  label,
+  hint,
+}: MemberCardMeterProps) {
+  const clamped = Math.max(0, Math.min(100, percent));
+  return (
+    <div className="mt-1.5 min-w-0">
+      <div className="flex min-w-0 items-baseline justify-between gap-2 text-[10.5px] leading-[14px] text-white/85">
+        <span className="min-w-0 truncate font-medium">{label}</span>
+        {hint && (
+          <span className="shrink-0 whitespace-nowrap font-semibold text-white">
+            {hint}
+          </span>
+        )}
+      </div>
+      <div
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(clamped)}
+        aria-label={label}
+        className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/20"
+      >
+        <span
+          className="block h-full rounded-full bg-white/90 transition-[width] duration-200"
+          style={{ width: `${clamped}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
 interface MiniMemberCardProps {
   /** 显示在小卡上的余额（没登录时传「—」） */
   balance: string;

@@ -28,6 +28,11 @@ export const EDITION = {
   purchaseUrl: `${RELAY_ORIGIN}/purchase`,
   docsUrl: `${RELAY_ORIGIN}/api-docs`,
   tutorialUrl: `${RELAY_ORIGIN}/tutorial`,
+  /** 生图工作台与对话工作台地址（带一次性 ?handoff= 跳转） */
+  imageStudioUrl: "https://image.luchikey.com/",
+  chatStudioUrl: "https://chat.luchikey.com/",
+  /** 鹈鹕测智作品展示页（返回不可信 HTML/SVG，始终在外部系统浏览器中查看） */
+  pelicanShowcaseUrl: `${RELAY_ORIGIN}/pelican-showcase`,
   /** 邀请链接：注册页 + `?aff=邀请码`（网关只给邀请码，链接照控制台的写法拼） */
   registerUrl: `${RELAY_ORIGIN}/register`,
   /** 会员代充的商店（另一个系统；控制台里也是写死的这个地址） */
@@ -68,6 +73,10 @@ export const RELAY_CONSOLE_PAGES = {
   usage: "/usage",
   checkin: "/checkin",
   membershipRecharge: "/membership-recharge",
+  subscriptions: "/subscriptions",
+  channelStatus: "/channel-status",
+  pelicanShowcase: "/pelican-showcase",
+  mcpSettings: "/settings/mcp",
   affiliate: "/affiliate",
   supportTickets: "/support-tickets",
   price: "/price",

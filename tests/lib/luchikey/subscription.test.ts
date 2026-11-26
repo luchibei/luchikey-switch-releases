@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import { SubscriptionListSchema } from "@/lib/api/relaySubscriptions";
+import {
+  canRenewSubscription,
+  daysUntilExpiry,
+  gatewayValidityDays,
+  primarySubscriptionMeter,
+  subscriptionWindowProgress,
+} from "@/lib/luchikey/subscription";
+
+describe("subscription helpers and schema", () => {
+  it("parses subscriptions and computes windows, expiry, and renewal rules", () => {
+    const now = Date.parse("2026-11-26T12:00:00Z");
+    const parsed = SubscriptionListSchema.parse([
+      {
+        id: 1,
+        group_id: 5,
+        status: "active",
+        expires_at: "2026-11-30T12:00:00Z",
+        daily_usage_usd: 8,
+        weekly_usage_usd: 20,
+        monthly_usage_usd: 40,
+        daily_window_start: "2026-11-26T00:00:00Z",
+        group: {
+          id: 5,
+          name: "Claude 订阅",
+          platform: "anthropic",
+          daily_limit_usd: 10,
+          weekly_limit_usd: 50,
+          monthly_limit_usd: 0,
+          rate_multiplier: 1,
+        },
+      },
+      {
+        id: 2,
+        group_id: 6,
+        status: "suspended",
+        expires_at: "2026-11-28T12:00:00Z",
+        group: { id: 6, name: "Paused", platform: "openai" },
+      },
+    ]);
+
+    expect(parsed).toHaveLength(2);
+    expect(canRenewSubscription(parsed[0])).toBe(true);
+    expect(canRenewSubscription(parsed[1])).toBe(false);
+    expect(daysUntilExpiry(parsed[0].expiresAt, now)).toBe(4);
+
+    const windows = subscriptionWindowProgress(parsed[0], now);
+    expect(windows[0].kind).toBe("daily");
+    expect(windows[0].percent).toBeCloseTo(80);
+    expect(windows[0].remainingMs).toBe(12 * 60 * 60 * 1000);
+
+    const meter = primarySubscriptionMeter(parsed, now);
+    expect(meter).toEqual({
+      groupName: "Claude 订阅",
+      usedPercent: 80,
+      remainingPercent: 20,
+    });
+  });
+
+  it("treats passed reset window as zero effective usage and resolves validity days", () => {
+    const now = Date.parse("2026-11-27T01:00:00Z");
+    const [sub] = SubscriptionListSchema.parse([
+      {
+        id: 10,
+        group_id: 2,
+        status: "active",
+        daily_usage_usd: 9,
+        daily_window_start: "2026-11-25T23:00:00Z",
+        group: { id: 2, name: "Plan", platform: "openai", daily_limit_usd: 10 },
+      },
+    ]);
+    const windows = subscriptionWindowProgress(sub, now);
+    expect(windows[0].usedUsd).toBe(0);
+    expect(gatewayValidityDays(2, "weeks")).toBe(14);
+    expect(gatewayValidityDays(1, "month")).toBe(30);
+    expect(gatewayValidityDays(15, "day")).toBe(15);
+  });
+});

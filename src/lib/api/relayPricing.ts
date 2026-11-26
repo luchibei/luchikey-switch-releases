@@ -1,0 +1,273 @@
+import { z } from "zod";
+import {
+  bool,
+  list,
+  num,
+  optionalNum,
+  optionalStr,
+  relayCall,
+  str,
+} from "./relayGateway";
+
+const IntervalSchema = z
+  .object({
+    min_tokens: num(),
+    max_tokens: optionalNum(),
+    tier_label: str(),
+    input_price: optionalNum(),
+    output_price: optionalNum(),
+    cache_write_price: optionalNum(),
+    cache_write_1h_price: optionalNum(),
+    cache_write_12h_price: optionalNum(),
+    cache_read_price: optionalNum(),
+    input_multiplier: optionalNum(),
+    output_multiplier: optionalNum(),
+    cache_write_multiplier: optionalNum(),
+    cache_read_multiplier: optionalNum(),
+    per_request_price: optionalNum(),
+  })
+  .transform((i) => ({
+    minTokens: i.min_tokens,
+    maxTokens: i.max_tokens,
+    tierLabel: i.tier_label,
+    inputPrice: i.input_price,
+    outputPrice: i.output_price,
+    cacheWritePrice: i.cache_write_price,
+    cacheWrite1hPrice: i.cache_write_1h_price,
+    cacheWrite12hPrice: i.cache_write_12h_price,
+    cacheReadPrice: i.cache_read_price,
+    inputMultiplier: i.input_multiplier,
+    outputMultiplier: i.output_multiplier,
+    cacheWriteMultiplier: i.cache_write_multiplier,
+    cacheReadMultiplier: i.cache_read_multiplier,
+    perRequestPrice: i.per_request_price,
+  }));
+
+const BILLING_MODES = ["token", "per_request", "image", "video"] as const;
+export type PricingBillingMode = (typeof BILLING_MODES)[number] | "other";
+
+const PricingDetailsSchema = z
+  .object({
+    billing_mode: str("token").transform(
+      (m): PricingBillingMode =>
+        (BILLING_MODES as readonly string[]).includes(m)
+          ? (m as (typeof BILLING_MODES)[number])
+          : "other",
+    ),
+    input_price: optionalNum(),
+    output_price: optionalNum(),
+    cache_write_price: optionalNum(),
+    cache_write_1h_price: optionalNum(),
+    cache_write_12h_price: optionalNum(),
+    cache_read_price: optionalNum(),
+    image_input_price: optionalNum(),
+    image_output_price: optionalNum(),
+    per_request_price: optionalNum(),
+    image_minimum_charge: optionalNum(),
+    max_reasoning_effort_multiplier: optionalNum(),
+    reasoning_effort_multipliers: z
+      .record(z.string(), z.number())
+      .nullish()
+      .transform((v) => v ?? {}),
+    intervals: list(IntervalSchema),
+  })
+  .transform((p) => ({
+    billingMode: p.billing_mode,
+    inputPrice: p.input_price,
+    outputPrice: p.output_price,
+    cacheWritePrice: p.cache_write_price,
+    cacheWrite1hPrice: p.cache_write_1h_price,
+    cacheWrite12hPrice: p.cache_write_12h_price,
+    cacheReadPrice: p.cache_read_price,
+    imageInputPrice: p.image_input_price,
+    imageOutputPrice: p.image_output_price,
+    perRequestPrice: p.per_request_price,
+    imageMinimumCharge: p.image_minimum_charge,
+    maxReasoningEffortMultiplier: p.max_reasoning_effort_multiplier,
+    reasoningEffortMultipliers: p.reasoning_effort_multipliers,
+    intervals: p.intervals,
+  }))
+  .nullish()
+  .transform((v) => v ?? null);
+
+const OfficialPricingSchema = z
+  .object({
+    input_price: optionalNum(),
+    output_price: optionalNum(),
+    cache_write_price: optionalNum(),
+    cache_write_1h_price: optionalNum(),
+    cache_write_12h_price: optionalNum(),
+    cache_read_price: optionalNum(),
+    intervals: list(IntervalSchema),
+  })
+  .transform((o) => ({
+    inputPrice: o.input_price,
+    outputPrice: o.output_price,
+    cacheWritePrice: o.cache_write_price,
+    cacheWrite1hPrice: o.cache_write_1h_price,
+    cacheWrite12hPrice: o.cache_write_12h_price,
+    cacheReadPrice: o.cache_read_price,
+    intervals: o.intervals,
+  }))
+  .nullish()
+  .transform((v) => v ?? null);
+
+const TimePricingPeriodSchema = z
+  .object({
+    start_time: str(),
+    end_time: str(),
+    multiplier: num(1),
+  })
+  .transform((p) => ({
+    startTime: p.start_time,
+    endTime: p.end_time,
+    multiplier: p.multiplier,
+  }));
+
+const TimePricingSchema = z
+  .object({
+    timezone: str(),
+    weekdays_only: bool(),
+    periods: list(TimePricingPeriodSchema),
+  })
+  .transform((tp) => ({
+    timezone: tp.timezone,
+    weekdaysOnly: tp.weekdays_only,
+    periods: tp.periods,
+  }))
+  .nullish()
+  .transform((v) => v ?? null);
+
+const ModelPricingRowSchema = z
+  .object({
+    name: z.string().min(1),
+    platform: str(),
+    pricing: PricingDetailsSchema,
+    official_pricing: OfficialPricingSchema,
+    long_context_basis: optionalStr(),
+    time_pricing: TimePricingSchema,
+  })
+  .transform((m) => ({
+    name: m.name,
+    platform: m.platform,
+    pricing: m.pricing,
+    officialPricing: m.official_pricing,
+    longContextBasis: m.long_context_basis,
+    timePricing: m.time_pricing,
+  }));
+
+const GroupPricingSchema = z
+  .object({
+    id: z.number().int().positive(),
+    name: str(),
+    description: str(),
+    platform: str(),
+    subscription_type: str("standard"),
+    rate_multiplier: num(1),
+    user_rate_multiplier: optionalNum(),
+    peak_rate_enabled: bool(),
+    peak_start: str(),
+    peak_end: str(),
+    peak_rate_multiplier: num(1),
+    is_exclusive: bool(),
+    image_rate_independent: bool(),
+    image_rate_multiplier: num(1),
+    video_rate_independent: bool(),
+    video_rate_multiplier: num(1),
+    long_context_pricing_enabled: bool(true),
+    models: list(ModelPricingRowSchema),
+  })
+  .transform((g) => ({
+    id: g.id,
+    name: g.name,
+    description: g.description,
+    platform: g.platform,
+    subscriptionType: g.subscription_type,
+    rateMultiplier: g.rate_multiplier,
+    userRateMultiplier: g.user_rate_multiplier,
+    peakRateEnabled: g.peak_rate_enabled,
+    peakStart: g.peak_start,
+    peakEnd: g.peak_end,
+    peakRateMultiplier: g.peak_rate_multiplier,
+    isExclusive: g.is_exclusive,
+    imageRateIndependent: g.image_rate_independent,
+    imageRateMultiplier: g.image_rate_multiplier,
+    videoRateIndependent: g.video_rate_independent,
+    videoRateMultiplier: g.video_rate_multiplier,
+    longContextPricingEnabled: g.long_context_pricing_enabled,
+    models: g.models,
+  }));
+
+const CurrencySchema = z
+  .object({
+    wallet_currency: str(),
+    wallet_unit_value: num(0),
+    customer_currency: str(),
+    official_currency: str(),
+    official_platform_currencies: z
+      .record(z.string(), z.string())
+      .nullish()
+      .transform((v) => v ?? {}),
+    official_model_currencies: z
+      .record(z.string(), z.string())
+      .nullish()
+      .transform((v) => v ?? {}),
+  })
+  .transform((c) => ({
+    walletCurrency: c.wallet_currency,
+    walletUnitValue: c.wallet_unit_value,
+    customerCurrency: c.customer_currency,
+    officialCurrency: c.official_currency,
+    officialPlatformCurrencies: c.official_platform_currencies,
+    officialModelCurrencies: c.official_model_currencies,
+  }))
+  .nullish()
+  .transform((v) => v ?? null);
+
+export const ModelPricingSchema = z
+  .object({
+    description: str(),
+    usd_to_cny_rate: num(0),
+    usd_to_cny_rate_defaulted: bool(),
+    currency: CurrencySchema,
+    groups: list(GroupPricingSchema),
+  })
+  .transform((d) => ({
+    description: d.description,
+    usdToCnyRate: d.usd_to_cny_rate,
+    usdToCnyRateDefaulted: d.usd_to_cny_rate_defaulted,
+    currency: d.currency,
+    groups: d.groups,
+  }));
+
+export const GroupRatesSchema = z
+  .record(z.string(), num())
+  .nullish()
+  .transform(
+    (rates) =>
+      Object.fromEntries(
+        Object.entries(rates ?? {})
+          .filter(([id, r]) => /^[1-9]\d*$/.test(id) && r >= 0)
+          .map(([id, r]) => [Number(id), r]),
+      ) as Record<number, number>,
+  );
+
+export type PricingInterval = z.output<typeof IntervalSchema>;
+export type ModelPricingDetails = NonNullable<
+  z.output<typeof PricingDetailsSchema>
+>;
+export type ModelTimePricing = NonNullable<z.output<typeof TimePricingSchema>>;
+export type PricingModel = z.output<typeof ModelPricingRowSchema>;
+export type PricingGroup = z.output<typeof GroupPricingSchema>;
+export type PricingCurrency = NonNullable<z.output<typeof CurrencySchema>>;
+export type RelayModelPricing = z.output<typeof ModelPricingSchema>;
+export type RelayGroupRates = z.output<typeof GroupRatesSchema>;
+
+export const pricingApi = {
+  list: (): Promise<RelayModelPricing> =>
+    relayCall("pricing.list", ModelPricingSchema),
+  plaza: (): Promise<RelayModelPricing> =>
+    relayCall("pricing.plaza", ModelPricingSchema),
+  groupRates: (): Promise<RelayGroupRates> =>
+    relayCall("groups.rates", GroupRatesSchema),
+};

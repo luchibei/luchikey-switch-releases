@@ -133,6 +133,9 @@ pub(crate) struct SessionState {
     pub(crate) session: Option<Session>,
     /// 等两步验证码的临时令牌（只在后端，不给前端）
     pub(crate) pending_two_factor: Option<String>,
+    /// 应用内 MCP 授权确认中冻存的 authorize 请求（按随机 handle 索引，退出或切号时清空）
+    pub(crate) pending_mcp_consents:
+        std::collections::HashMap<String, super::mcp::FrozenMcpAuthorize>,
     /// 最近一次失败了、但没让会话失效的刷新（断网、超时、限流、5xx）
     last_refresh_failure: Option<(Instant, RelayError)>,
 }
@@ -144,6 +147,7 @@ impl std::fmt::Debug for SessionState {
             .field("loaded", &self.loaded)
             .field("session", &self.session)
             .field("two_factor_pending", &self.pending_two_factor.is_some())
+            .field("pending_mcp_consents", &self.pending_mcp_consents.len())
             .finish()
     }
 }
@@ -365,6 +369,7 @@ impl RelayAccount {
             .remember(user.as_ref(), tokens.refresh_token.as_deref());
         state.loaded = true;
         state.pending_two_factor = None;
+        state.pending_mcp_consents.clear();
         state.last_refresh_failure = None;
         state.session = Some(Session::from_tokens(
             next_session_id(),
@@ -380,6 +385,7 @@ impl RelayAccount {
     pub(crate) fn forget_session(&self, state: &mut SessionState) {
         state.session = None;
         state.pending_two_factor = None;
+        state.pending_mcp_consents.clear();
         state.last_refresh_failure = None;
         self.store.forget();
     }
@@ -639,6 +645,7 @@ mod tests {
             loaded: true,
             session: Some(session),
             pending_two_factor: Some("tmp-secret".into()),
+            pending_mcp_consents: std::collections::HashMap::new(),
             last_refresh_failure: None,
         };
         let printed = format!("{state:?}");

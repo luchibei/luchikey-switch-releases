@@ -86,10 +86,15 @@ export function RedeemBox() {
       const result = await relayAccountApi.redeem(trimmed);
       toast.success(redeemedMessage(t, result, i18n.language));
       setCode("");
-      // 兑换记录里多了这一条（钱包页下面的列表开着时马上重新取；不等它，按钮只等余额）
+      // 兑换记录里多了这一条；订阅兑换也刷新我的订阅
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.redeemHistory,
       });
+      if (result.type === "subscription") {
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.subscriptions,
+        });
+      }
       await queryClient.invalidateQueries({
         queryKey: relayQueryKeys.dashboard,
       });

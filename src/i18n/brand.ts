@@ -22,6 +22,11 @@ import { TWO_FACTOR_MESSAGES } from "./luchikeyTwoFactor";
 import { NOTIFY_MESSAGES } from "./luchikeyNotify";
 import { AUTH_MESSAGES } from "./luchikeyAuth";
 import { SECURITY_RECORDS_MESSAGES } from "./luchikeySecurityRecords";
+import { PRICING_MESSAGES } from "./luchikeyPricing";
+import { STATUS_MESSAGES } from "./luchikeyStatus";
+import { STUDIO_MESSAGES } from "./luchikeyStudio";
+import { SUBSCRIPTIONS_MESSAGES } from "./luchikeySubscriptions";
+import { MCP_MESSAGES } from "./luchikeyMcp";
 
 /** 品牌名：标题、侧栏、托盘这些要露出名字的地方用它（改版前是「LuchiKey Switch」）。 */
 export const BRAND_NAME = "LuchiKey";
@@ -160,6 +165,15 @@ const zh: Messages = {
     ...NOTIFY_MESSAGES.zh,
     ...AUTH_MESSAGES.zh,
     ...SECURITY_RECORDS_MESSAGES.zh,
+    ...PRICING_MESSAGES.zh,
+    ...STATUS_MESSAGES.zh,
+    ...STUDIO_MESSAGES.zh,
+    ...SUBSCRIPTIONS_MESSAGES.zh,
+    ...MCP_MESSAGES.zh,
+    nav: {
+      ...(CLIENT_MESSAGES.zh.nav as Messages),
+      ...(PRICING_MESSAGES.zh.nav as Messages),
+    },
     bar: {
       title: "LuchiKey 中转站",
       statusRelay: "当前：中转站",
@@ -309,6 +323,15 @@ const zhTW: Messages = {
     ...NOTIFY_MESSAGES["zh-TW"],
     ...AUTH_MESSAGES["zh-TW"],
     ...SECURITY_RECORDS_MESSAGES["zh-TW"],
+    ...PRICING_MESSAGES["zh-TW"],
+    ...STATUS_MESSAGES["zh-TW"],
+    ...STUDIO_MESSAGES["zh-TW"],
+    ...SUBSCRIPTIONS_MESSAGES["zh-TW"],
+    ...MCP_MESSAGES["zh-TW"],
+    nav: {
+      ...(CLIENT_MESSAGES["zh-TW"].nav as Messages),
+      ...(PRICING_MESSAGES["zh-TW"].nav as Messages),
+    },
     bar: {
       title: "LuchiKey 中轉站",
       statusRelay: "目前：中轉站",
@@ -458,6 +481,15 @@ const en: Messages = {
     ...NOTIFY_MESSAGES.en,
     ...AUTH_MESSAGES.en,
     ...SECURITY_RECORDS_MESSAGES.en,
+    ...PRICING_MESSAGES.en,
+    ...STATUS_MESSAGES.en,
+    ...STUDIO_MESSAGES.en,
+    ...SUBSCRIPTIONS_MESSAGES.en,
+    ...MCP_MESSAGES.en,
+    nav: {
+      ...(CLIENT_MESSAGES.en.nav as Messages),
+      ...(PRICING_MESSAGES.en.nav as Messages),
+    },
     bar: {
       title: "LuchiKey relay",
       statusRelay: "In use: relay",

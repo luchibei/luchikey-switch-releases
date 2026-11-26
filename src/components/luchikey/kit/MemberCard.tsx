@@ -44,6 +44,8 @@ interface MemberCardBaseProps {
    * 余额旁边画一个「断网」小图标，悬停看得到这句话，读屏跟在名字后面读出。文字不变淡（对比度）。
    */
   stale?: string;
+  /** 会员卡底部紧凑指标条（如主订阅额度进度） */
+  meter?: ReactNode;
   className?: string;
 }
 
@@ -81,6 +83,7 @@ export function MemberCard(props: MemberCardProps) {
       ariaLabel={props.ariaLabel}
       signedOutText={props.signedOutText}
       stale={props.stale}
+      meter={props.meter}
       onClick={props.onClick}
       className={withPeeks ? undefined : className}
     >
@@ -105,6 +108,7 @@ interface CardBodyProps {
   ariaLabel?: string;
   signedOutText?: ReactNode;
   stale?: string;
+  meter?: ReactNode;
   onClick?: MouseEventHandler<HTMLButtonElement>;
   children?: ReactNode;
   className?: string;
@@ -119,6 +123,7 @@ function CardBody({
   ariaLabel,
   signedOutText,
   stale,
+  meter,
   onClick,
   children,
   className,
@@ -134,7 +139,7 @@ function CardBody({
   const content = (
     <>
       <CardDecor large={large} />
-      <span className="relative flex h-[27px] items-center justify-between gap-3">
+      <span className="relative flex h-[27px] shrink-0 items-center justify-between gap-3">
         <span className="flex min-w-0 items-center gap-2">
           <CardLogo size={large ? "lg" : "md"} />
           <span className="truncate text-[12px] font-bold tracking-[0.06em] text-[var(--lk-card-ink-label)]">
@@ -153,7 +158,7 @@ function CardBody({
       ) : (
         <span
           className={cn(
-            "relative mt-4 block font-bold",
+            "relative mt-4 block shrink-0 font-bold",
             large ? "text-[17px] leading-6" : "text-[15px] leading-[22px]",
           )}
         >
@@ -161,11 +166,14 @@ function CardBody({
         </span>
       )}
       {children && (
-        <span className="relative mt-3 flex flex-wrap items-center gap-2">
+        <span className="relative mt-3 flex shrink-0 flex-wrap items-center gap-2">
           {children}
         </span>
       )}
-      <span className="relative mt-auto flex items-end justify-between gap-3 pt-2">
+      {signedIn && meter && (
+        <span className="relative block shrink-0">{meter}</span>
+      )}
+      <span className="relative mt-auto flex shrink-0 items-end justify-between gap-3 pt-2">
         <span className="min-w-0 truncate font-mono text-[12px] font-medium leading-4 tracking-[0.03em] text-[var(--lk-card-ink-mono)]">
           {account}
         </span>
@@ -218,9 +226,10 @@ function CardBalance({
   return (
     <>
       <span
+        data-lk-card-label=""
         title={stale}
         className={cn(
-          "relative flex items-center gap-1.5 font-semibold tracking-[0.02em] text-[var(--lk-card-ink-2)]",
+          "relative flex shrink-0 items-center gap-1.5 font-semibold tracking-[0.02em] text-[var(--lk-card-ink-2)]",
           large ? "mt-5" : "mt-3.5",
           small,
         )}
@@ -238,7 +247,7 @@ function CardBalance({
       </span>
       <span
         className={cn(
-          "lk-num relative mt-px block truncate font-extrabold tracking-[-0.02em]",
+          "lk-num relative mt-px block shrink-0 truncate font-extrabold tracking-[-0.02em]",
           large ? "text-[40px] leading-[48px]" : "text-[30px] leading-9",
         )}
       >
@@ -247,7 +256,7 @@ function CardBalance({
       {bonus && (
         <span
           className={cn(
-            "relative mt-px block truncate font-medium text-[var(--lk-card-ink-2)]",
+            "relative mt-px block shrink-0 truncate font-medium text-[var(--lk-card-ink-2)]",
             small,
           )}
         >

@@ -10,6 +10,7 @@ import {
   type SegmentedOption,
 } from "@/components/luchikey/kit";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
+import type { ChannelStatusOverview } from "../account/statusQueries";
 import type { RelayAppId } from "@/config/edition";
 import { ToolCardDetails, ToolStatusLine } from "./ToolCardDetails";
 import {
@@ -25,6 +26,9 @@ interface ToolCardProps {
   appId: RelayAppId;
   /** 登录了才有：用来认出工具正在用的是账号里的哪把 Key */
   accountKeys: RelayApiKey[] | undefined;
+  /** 当前服务状态总览（用于识别此工具所用分组是否波动或异常） */
+  statusOverview?: ChannelStatusOverview;
+  onOpenStatus?: () => void;
   /** 不给时不显示「高级设置」 */
   onOpenToolPage?: (appId: RelayAppId) => void;
   /** 「配置中转站」：还没配置时是藏青主按钮，配置过了是换 Key 的次按钮 */
@@ -40,6 +44,8 @@ interface ToolCardProps {
 export function ToolCard({
   appId,
   accountKeys,
+  statusOverview,
+  onOpenStatus,
   onOpenToolPage,
   onSetUp,
   onFixKey,
@@ -52,6 +58,21 @@ export function ToolCard({
   const name = APP_DISPLAY_NAME[appId];
   // 读完配置才知道配没配：读的时候先画成次按钮，免得藏青色一闪而过
   const needsSetUp = !isLoading && !state.configured;
+  const primaryGroupId =
+    mode === "relay"
+      ? (state.accountKey?.groupId ?? state.accountKey?.group?.id ?? null)
+      : null;
+  const primaryGroupName =
+    mode === "relay"
+      ? state.accountKey?.group?.name?.trim().toLowerCase()
+      : undefined;
+  const groupHealth =
+    (primaryGroupId !== null
+      ? statusOverview?.byGroupId.get(primaryGroupId)
+      : undefined) ??
+    (primaryGroupName
+      ? statusOverview?.byGroupName.get(primaryGroupName)
+      : undefined);
 
   const options: readonly SegmentedOption<SwitchTarget>[] = [
     { value: "relay", label: t("luchikey.tools.relay") },
@@ -107,6 +128,8 @@ export function ToolCard({
         accountKey={state.accountKey}
         keyNotYours={state.keyNotYours}
         model={state.model}
+        groupHealth={groupHealth}
+        onOpenStatus={onOpenStatus}
         onFixKey={onFixKey}
       />
 

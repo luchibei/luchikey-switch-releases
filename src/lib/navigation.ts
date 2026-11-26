@@ -27,10 +27,12 @@ export type GlobalPage =
   | "apps"
   // LuchiKey 版：LuchiKey 账号页（在应用里打开中转站控制台；旧视图，打开时转到首页）
   | "luchikeyAccount"
-  // LuchiKey 版：客户端的首页、API Key、钱包
+  // LuchiKey 版：客户端的首页、API Key、钱包、模型价格、服务状态
   | "lkHome"
   | "lkKeys"
   | "lkWallet"
+  | "lkPrices"
+  | "lkStatus"
   // LuchiKey 版：账号与安全（资料、密码、登录邮箱、两步验证、通知、通行密钥）
   | "lkAccount";
 
@@ -74,6 +76,8 @@ const GLOBAL_PAGES: GlobalPage[] = [
   "lkHome",
   "lkKeys",
   "lkWallet",
+  "lkPrices",
+  "lkStatus",
   "lkAccount",
 ];
 

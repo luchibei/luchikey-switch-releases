@@ -1,12 +1,12 @@
 import { useTranslation } from "react-i18next";
-import { ChartColumn, House, KeyRound, Wallet } from "lucide-react";
+import { ChartColumn, House, KeyRound, Tags, Wallet } from "lucide-react";
 import type { BadgeTone, KitIcon } from "@/components/luchikey/kit";
 import type { GlobalPage, View } from "@/lib/navigation";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayKeys } from "../account/queries";
 import { NavPill } from "./NavPill";
 
-type ClientPage = "lkHome" | "lkKeys" | "lkWallet" | "usage";
+type ClientPage = "lkHome" | "lkKeys" | "lkWallet" | "usage" | "lkPrices";
 
 const PAGES: readonly {
   page: ClientPage;
@@ -37,6 +37,12 @@ const PAGES: readonly {
     labelKey: "luchikey.nav.usage",
     icon: ChartColumn,
     tone: "purple",
+  },
+  {
+    page: "lkPrices",
+    labelKey: "luchikey.nav.prices",
+    icon: Tags,
+    tone: "cyan",
   },
 ];
 

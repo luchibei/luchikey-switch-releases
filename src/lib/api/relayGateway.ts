@@ -76,10 +76,27 @@ export type RelayEndpoint =
   | "security.event"
   | "qqbot.binding"
   | "qqbot.createCode"
-  | "qqbot.confirm";
+  | "qqbot.confirm"
+  // 第 5 批：价格、状态、订阅、MCP、平台额度、Key 并发
+  | "pricing.list"
+  | "pricing.plaza"
+  | "groups.rates"
+  | "monitor.v2Matrix"
+  | "monitor.v2Snapshot"
+  | "monitor.v3Status"
+  | "monitor.v3Incidents"
+  | "monitor.v1List"
+  | "monitor.v1Detail"
+  | "pelican.list"
+  | "subscriptions.list"
+  | "mcp.config"
+  | "mcp.grants"
+  | "mcp.revokeGrant"
+  | "user.platformQuotas"
+  | "keys.concurrency";
 
 export interface RelayCallArgs {
-  /** 路径参数：`id`（正整数）、`trade`（订单号） */
+  /** 路径参数：`id`（正整数）、`trade`（订单号）、`grant`（43 位 MCP 授权 ID） */
   path?: Record<string, string>;
   query?: Record<string, string>;
   body?: Record<string, unknown>;

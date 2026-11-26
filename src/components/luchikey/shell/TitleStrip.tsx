@@ -12,6 +12,8 @@ import { EDITION } from "@/config/edition";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
 import { NoticeBell } from "../notices/NoticeBell";
+import { TitleStatusDot } from "../status/HomeStatusRow";
+import { StudioMenu } from "../studio/StudioMenu";
 import { AccountMenu } from "./AccountMenu";
 
 /** 左边留白；macOS 左上角是红绿灯（约 70px），标志往右让开 */
@@ -32,6 +34,8 @@ interface TitleStripProps {
   onOpenSettings: () => void;
   /** 打开「账号与安全」页（账号菜单里的一项） */
   onOpenAccount?: () => void;
+  /** 打开「服务状态」页 */
+  onOpenStatus?: () => void;
   /** 「收起 / 展开钱包栏」（窗口窄、钱包栏已经自动收起时不给，按钮不出现） */
   walletToggle?: { collapsed: boolean; onToggle: () => void };
 }
@@ -44,6 +48,7 @@ export function TitleStrip({
   inSettings,
   onOpenSettings,
   onOpenAccount,
+  onOpenStatus,
   walletToggle,
 }: TitleStripProps) {
   const { t } = useTranslation();
@@ -103,7 +108,12 @@ export function TitleStrip({
         )}
       </span>
       <div className="flex shrink-0 items-center gap-1" style={NO_DRAG_STYLE}>
-        <AccountMenu onOpenAccount={onOpenAccount} />
+        {onOpenStatus && <TitleStatusDot onOpenStatus={onOpenStatus} />}
+        <AccountMenu
+          onOpenAccount={onOpenAccount}
+          onOpenStatus={onOpenStatus}
+        />
+        <StudioMenu />
         {/* 公告：未读的显示数字，点开看全部公告 */}
         <NoticeBell />
         <span className="relative ms-1 inline-flex">

@@ -374,8 +374,8 @@ pub fn sync_single_server_to_codex(id: &str, server_spec: &Value) -> Result<(), 
         }
     }
 
-    // 将 JSON 服务器规范转换为 TOML 表
-    let toml_table = json_server_to_codex_toml_table(server_spec)?;
+    // 将 JSON 服务器规范转换为 TOML 表（LuchiKey MCP 对 Codex 额外补齐 oauth_resource）
+    let toml_table = codex_mcp_server_table(id, server_spec)?;
     upsert_mcp_server_table(&mut doc, id, toml_table)?;
 
     // 写回文件
@@ -539,6 +539,41 @@ fn json_server_to_codex_toml_table(spec: &Value) -> Result<toml_edit::Table, App
     let mut table = json_server_to_toml_table(spec)?;
     for key in NON_CODEX_SERVER_FIELDS {
         table.remove(key);
+    }
+    Ok(table)
+}
+
+/// 判断是否应按 LuchiKey MCP 服务在 Codex TOML 中补写 `oauth_resource`。
+/// 共享 JSON 规范保持干净（不写入 Claude/Gemini 配置文件）。
+fn is_luchikey_mcp_url(url_str: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url_str.trim()) else {
+        return false;
+    };
+    if parsed.path() != "/api/v1/mcp" || parsed.query().is_some() || parsed.fragment().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let expected_host = url::Url::parse(crate::edition::HOME_URL)
+        .ok()
+        .and_then(|home| home.host_str().map(str::to_string));
+    match expected_host {
+        Some(expected) => parsed.scheme() == "https" && host.eq_ignore_ascii_case(&expected),
+        None => false,
+    }
+}
+
+/// 生成写入 Codex `[mcp_servers.<id>]` 的 TOML 表；对 LuchiKey MCP 的 streamable HTTP 条目
+/// 补充 `oauth_resource = <url>`（仅投影到 Codex，不修改 DB 中的共享 server JSON）。
+pub(super) fn codex_mcp_server_table(id: &str, spec: &Value) -> Result<toml_edit::Table, AppError> {
+    let mut table = json_server_to_codex_toml_table(spec)?;
+    if spec_transport_type(spec) == "http" && !table.contains_key("oauth_resource") {
+        if let Some(url) = spec.get("url").and_then(|v| v.as_str()).map(str::trim) {
+            if !url.is_empty() && (id == "luchikey" || is_luchikey_mcp_url(url)) {
+                table["oauth_resource"] = toml_edit::value(url);
+            }
+        }
     }
     Ok(table)
 }
@@ -1016,5 +1051,44 @@ mod tests {
             toml::from_str("command = \"npx\"\nargs = [\"-y\", \"server\"]\n")
                 .expect("fixture parses");
         assert_eq!(codex_entry_transport_type(&stdio), "stdio");
+    }
+
+    #[test]
+    fn codex_projection_adds_oauth_resource_only_for_luchikey_http() {
+        let luchikey = codex_mcp_server_table(
+            "luchikey",
+            &json!({ "type": "http", "url": "https://sub2api.luchikey.com/api/v1/mcp" }),
+        )
+        .unwrap();
+        assert_eq!(
+            luchikey.get("oauth_resource").and_then(|v| v.as_str()),
+            Some("https://sub2api.luchikey.com/api/v1/mcp")
+        );
+        assert!(luchikey.get("type").is_none());
+
+        // 即使换了 id，只要 URL 是主站的 MCP 端点，也应只向 Codex 补 oauth_resource
+        let by_url = codex_mcp_server_table(
+            "custom-alias",
+            &json!({ "type": "http", "url": "https://sub2api.luchikey.com/api/v1/mcp" }),
+        )
+        .unwrap();
+        assert_eq!(
+            by_url.get("oauth_resource").and_then(|v| v.as_str()),
+            Some("https://sub2api.luchikey.com/api/v1/mcp")
+        );
+
+        // 其他第三方 HTTP MCP 服务不注入
+        let third_party = codex_mcp_server_table(
+            "context7",
+            &json!({ "type": "http", "url": "https://mcp.example.com/api/v1/mcp" }),
+        )
+        .unwrap();
+        assert!(third_party.get("oauth_resource").is_none());
+
+        // 共享 JSON 转 stdio 条目不受影响
+        let stdio =
+            codex_mcp_server_table("luchikey", &json!({ "type": "stdio", "command": "npx" }))
+                .unwrap();
+        assert!(stdio.get("oauth_resource").is_none());
     }
 }

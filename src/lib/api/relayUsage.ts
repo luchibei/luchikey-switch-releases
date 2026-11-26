@@ -45,6 +45,8 @@ export interface UsageQuery {
   model: string | null;
   requestType: UsageRequestType | null;
   billingMode: UsageBillingMode | null;
+  /** 计费账户类型：`0` 钱包余额，`1` 订阅套餐 */
+  billingType?: 0 | 1 | null;
   /** 只看 Codex 原生压缩的请求 */
   nativeCompaction: boolean;
 }
@@ -62,6 +64,10 @@ function filterQuery(query: UsageQuery): Record<string, string> {
     ...(query.model && { model: query.model }),
     ...(query.requestType && { request_type: query.requestType }),
     ...(query.billingMode && { billing_mode: query.billingMode }),
+    ...(query.billingType !== undefined &&
+      query.billingType !== null && {
+        billing_type: String(query.billingType),
+      }),
     ...(query.nativeCompaction && { native_compaction_v2: "true" }),
   };
 }
@@ -454,6 +460,19 @@ const PublicSettingsSchema = z
     balance_low_notify_enabled: bool(),
     balance_low_notify_threshold: num(),
     contact_info: str(),
+    // 第 5 批：状态监控、模型广场、订阅、支付、MCP 接入、文档与服务器时区
+    channel_monitor_enabled: bool(),
+    channel_monitor_mode: str("v1"),
+    pelican_showcase_enabled: bool(),
+    model_plaza_enabled: bool(),
+    model_plaza_require_auth: bool(),
+    subscription_enabled: bool(),
+    payment_enabled: bool(),
+    payment_balance_disabled: bool(),
+    mcp_enabled: bool(),
+    doc_url: str(),
+    server_timezone: str(),
+    server_utc_offset: str(),
   })
   .transform((settings) => ({
     errorRequestsVisible: settings.allow_user_view_error_requests,
@@ -499,6 +518,26 @@ const PublicSettingsSchema = z
     balanceLowNotifyThreshold: settings.balance_low_notify_threshold,
     /** 站长写的联系方式（客服 QQ 群、微信……；没写时空串） */
     contactInfo: settings.contact_info.trim(),
+    /** 服务 / 渠道状态监控总开关与模式（v1 / v2 / v3） */
+    channelMonitorEnabled: settings.channel_monitor_enabled,
+    channelMonitorMode: settings.channel_monitor_mode,
+    /** 鹈鹕测智作品展示页开关（仅外跳浏览器） */
+    pelicanShowcaseEnabled: settings.pelican_showcase_enabled,
+    /** 模型广场开关与是否要求登录 */
+    modelPlazaEnabled: settings.model_plaza_enabled,
+    modelPlazaRequireAuth: settings.model_plaza_require_auth,
+    /** 订阅中心开关（线上可能为 false） */
+    subscriptionEnabled: settings.subscription_enabled,
+    /** 在线支付与余额直充关闭开关 */
+    paymentEnabled: settings.payment_enabled,
+    paymentBalanceDisabled: settings.payment_balance_disabled,
+    /** MCP 接入与 OAuth 授权开关 */
+    mcpEnabled: settings.mcp_enabled,
+    /** 动态文档地址（前端须校 https:// 后使用，空时回退 EDITION.docsUrl） */
+    docUrl: settings.doc_url.trim(),
+    /** 网关服务器时区 */
+    serverTimezone: settings.server_timezone.trim(),
+    serverUtcOffset: settings.server_utc_offset.trim(),
   }));
 
 export type GatewaySettings = z.output<typeof PublicSettingsSchema>;

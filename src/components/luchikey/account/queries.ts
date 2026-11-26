@@ -75,6 +75,32 @@ export const relayQueryKeys = {
   securityEvent: (id: number) =>
     ["luchikey-relay", "security", "event", id] as const,
   qqBinding: ["luchikey-relay", "qq-binding"] as const,
+  // 第 5 批：模型价格、服务状态、订阅、平台限额、Key 并发、MCP
+  pricing: ["luchikey-relay", "pricing"] as const,
+  pricingPlaza: ["luchikey-relay", "pricing", "plaza"] as const,
+  groupRates: ["luchikey-relay", "groups", "rates"] as const,
+  statusV2Matrix: (params: Record<string, string>) =>
+    ["luchikey-relay", "channel-status", "v2-matrix", params] as const,
+  statusV2Snapshot: (params: Record<string, string>) =>
+    ["luchikey-relay", "channel-status", "v2-snapshot", params] as const,
+  channelStatus: ["luchikey-relay", "channel-status"] as const,
+  statusV3: ["luchikey-relay", "channel-status", "v3"] as const,
+  statusV3Incidents: (page: number) =>
+    ["luchikey-relay", "channel-status", "v3-incidents", page] as const,
+  statusV1List: ["luchikey-relay", "channel-status", "v1-list"] as const,
+  statusV1Detail: (id: number) =>
+    ["luchikey-relay", "channel-status", "v1-detail", id] as const,
+  pelicanList: ["luchikey-relay", "pelican-list"] as const,
+  subscriptions: ["luchikey-relay", "subscriptions"] as const,
+  platformQuotas: ["luchikey-relay", "platform-quotas"] as const,
+  keysConcurrency: (ids: readonly number[]) =>
+    [
+      "luchikey-relay",
+      "keys-concurrency",
+      [...ids].sort((a, b) => a - b).join(","),
+    ] as const,
+  mcpConfig: ["luchikey-relay", "mcp", "config"] as const,
+  mcpGrants: ["luchikey-relay", "mcp", "grants"] as const,
 };
 
 /** 断网、5xx 这类暂时的错误重试一次；限流不重试（越试越久） */

@@ -65,6 +65,68 @@ const TierSchema = z
     }),
   );
 
+const PlanSchema = z
+  .object({
+    id: z.number().int().positive(),
+    group_id: num(),
+    group_platform: str(),
+    group_name: str(),
+    rate_multiplier: num(1),
+    peak_rate_enabled: bool(),
+    peak_start: str(),
+    peak_end: str(),
+    peak_rate_multiplier: num(1),
+    daily_limit_usd: optionalNum(),
+    weekly_limit_usd: optionalNum(),
+    monthly_limit_usd: optionalNum(),
+    supported_model_scopes: list(z.string()),
+    name: str(),
+    description: str(),
+    product_name: str(),
+    price: num(),
+    original_price: optionalNum(),
+    currency: str(),
+    validity_days: num(30),
+    validity_unit: str("day"),
+    features: list(z.string()),
+  })
+  .transform((p) => {
+    const unit = p.validity_unit.trim().toLowerCase();
+    const effectiveDays =
+      unit === "week" || unit === "weeks"
+        ? p.validity_days * 7
+        : unit === "month" || unit === "months"
+          ? p.validity_days * 30
+          : p.validity_days;
+    return {
+      id: p.id,
+      groupId: p.group_id,
+      groupPlatform: p.group_platform,
+      groupName: p.group_name,
+      rateMultiplier: p.rate_multiplier,
+      peakRateEnabled: p.peak_rate_enabled,
+      peakStart: p.peak_start,
+      peakEnd: p.peak_end,
+      peakRateMultiplier: p.peak_rate_multiplier,
+      dailyLimitUsd: p.daily_limit_usd,
+      weeklyLimitUsd: p.weekly_limit_usd,
+      monthlyLimitUsd: p.monthly_limit_usd,
+      supportedModelScopes: p.supported_model_scopes,
+      name: p.name,
+      description: p.description,
+      productName: p.product_name,
+      price: p.price,
+      originalPrice: p.original_price,
+      currency: p.currency,
+      validityDays: p.validity_days,
+      validityUnit: p.validity_unit,
+      effectiveDays,
+      features: p.features,
+    };
+  });
+
+export type SubscriptionPlan = z.output<typeof PlanSchema>;
+
 const CheckoutSchema = z
   .object({
     methods: z.record(z.string(), MethodSchema).nullish(),
@@ -78,6 +140,8 @@ const CheckoutSchema = z
     campaign_bonus_active: bool(),
     campaign_bonus_rate: num(),
     help_text: optionalStr(),
+    plans: list(PlanSchema),
+    subscription_usd_to_cny_rate: num(0),
   })
   .transform((info) => ({
     /** 付款方式名 → 限制和费率 */
@@ -98,6 +162,8 @@ const CheckoutSchema = z
         }
       : null,
     helpText: info.help_text,
+    plans: info.plans,
+    subscriptionUsdToCnyRate: Math.max(0, info.subscription_usd_to_cny_rate),
   }));
 
 export type CheckoutInfo = z.output<typeof CheckoutSchema>;
@@ -241,6 +307,13 @@ export interface CreateOrderInput {
   paymentType: string;
 }
 
+export interface CreateSubscriptionInput {
+  planId: number;
+  price: number;
+  paymentType: string;
+  renewalMode: "extend" | "restart";
+}
+
 export interface OrderListQuery {
   page: number;
   pageSize: number;
@@ -264,6 +337,21 @@ export const paymentApi = {
         amount: input.amount,
         payment_type: input.paymentType,
         order_type: "balance",
+        is_mobile: false,
+        payment_source: "hosted_redirect",
+        return_url: PAYMENT_RETURN_URL,
+      },
+    }),
+
+  /** 购买或续费订阅下单 */
+  createSubscription: (input: CreateSubscriptionInput): Promise<CreatedOrder> =>
+    relayCall("payment.createOrder", CreatedSchema, {
+      body: {
+        amount: input.price,
+        payment_type: input.paymentType,
+        order_type: "subscription",
+        plan_id: input.planId,
+        renewal_mode: input.renewalMode,
         is_mobile: false,
         payment_source: "hosted_redirect",
         return_url: PAYMENT_RETURN_URL,

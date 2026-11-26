@@ -78,6 +78,7 @@ describe("usage filters", () => {
       model: "gpt-5",
       requestType: null,
       billingMode: null,
+      billingType: null,
       nativeCompaction: true,
     });
     // 自定义日期不对：不发请求

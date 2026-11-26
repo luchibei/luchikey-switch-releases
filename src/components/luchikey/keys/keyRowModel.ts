@@ -11,12 +11,14 @@ import {
   type StatusTone,
 } from "@/components/luchikey/kit";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
+import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { formatDate } from "@/lib/luchikey/format";
 import {
   isKnownKeyStatus,
   keyGroups,
   type ToolSupport,
 } from "@/lib/luchikey/keyTools";
+import { formatGroupRateLabel } from "./groupLabel";
 
 /** 分组之间、分组名和倍率之间的分隔 */
 const GROUP_SEPARATOR = " / ";
@@ -72,20 +74,20 @@ export function keyCardTone(
   return platforms.length === 1 ? keyToneForPlatform(platforms[0]) : "default";
 }
 
-/** 分组一栏：「分组名 · 倍率」，多个分组用斜线隔开 */
+/** 分组一栏：「分组名 · 倍率」，多个分组用斜线隔开（含个人倍率覆写） */
 export function keyGroupText(
   t: TFunction,
   key: KeyGroupFields,
   groups: readonly RelayGroup[],
+  groupRates?: RelayGroupRates,
 ): string {
   const resolved = keyGroups(key, groups);
   if (resolved.length === 0) return t("luchikey.keys.noGroup");
   return resolved
     .map((group) =>
-      [
-        group.name,
-        t("luchikey.keys.rate", { rate: group.rateMultiplier }),
-      ].join(PART_SEPARATOR),
+      [group.name, formatGroupRateLabel(t, group, groupRates)].join(
+        PART_SEPARATOR,
+      ),
     )
     .join(GROUP_SEPARATOR);
 }

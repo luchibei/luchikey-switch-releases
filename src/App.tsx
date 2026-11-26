@@ -193,6 +193,16 @@ const KeysPage = lazy(() =>
     default: m.KeysPage,
   })),
 );
+const PricesPage = lazy(() =>
+  import("@/components/luchikey/prices/PricesPage").then((m) => ({
+    default: m.PricesPage,
+  })),
+);
+const StatusPage = lazy(() =>
+  import("@/components/luchikey/status/StatusPage").then((m) => ({
+    default: m.StatusPage,
+  })),
+);
 const WalletPage = lazy(() =>
   import("@/components/luchikey/wallet/WalletPage").then((m) => ({
     default: m.WalletPage,
@@ -1983,8 +1993,17 @@ function App() {
         );
       case "lkKeys":
         return <KeysPage onOpenUsage={() => openPageFromNav("usage")} />;
+      case "lkPrices":
+        return <PricesPage onNavigate={openPageFromNav} />;
+      case "lkStatus":
+        return <StatusPage />;
       case "lkWallet":
-        return <WalletPage onOpenUsage={() => openPageFromNav("usage")} />;
+        return (
+          <WalletPage
+            onOpenUsage={() => openPageFromNav("usage")}
+            onOpenPrices={() => openPageFromNav("lkPrices")}
+          />
+        );
       case "lkAccount":
         return <AccountPage />;
       default:

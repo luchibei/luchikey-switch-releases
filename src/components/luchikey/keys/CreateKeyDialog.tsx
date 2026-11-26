@@ -25,6 +25,7 @@ import {
   type RelayApiKey,
   type RelayGroup,
 } from "@/lib/api/relayAccount";
+import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { toast } from "@/lib/toast";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -39,6 +40,8 @@ interface CreateKeyDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   groups: RelayGroup[];
+  groupRates?: RelayGroupRates;
+  initialGroupId?: number | null;
   /** 建好之后（刷新列表） */
   onCreated: () => void;
 }
@@ -48,6 +51,8 @@ export function CreateKeyDialog({
   open,
   onOpenChange,
   groups,
+  groupRates,
+  initialGroupId,
   onCreated,
 }: CreateKeyDialogProps) {
   const { t } = useTranslation();
@@ -72,6 +77,8 @@ export function CreateKeyDialog({
         ) : (
           <FormStep
             groups={groups}
+            groupRates={groupRates}
+            initialGroupId={initialGroupId}
             onCancel={() => onOpenChange(false)}
             onCreated={(key) => {
               setCreated(key);
@@ -99,10 +106,14 @@ function isValidExpiryDays(days: number): boolean {
 
 function FormStep({
   groups,
+  groupRates,
+  initialGroupId,
   onCancel,
   onCreated,
 }: {
   groups: RelayGroup[];
+  groupRates?: RelayGroupRates;
+  initialGroupId?: number | null;
   onCancel: () => void;
   onCreated: (key: RelayApiKey) => void;
 }) {
@@ -110,24 +121,35 @@ function FormStep({
   const { reportError } = useRelayAccount();
   const ids = { name: useId(), quota: useId(), expiry: useId() };
   const [name, setName] = useState("");
-  const [groupId, setGroupId] = useState<string>(
-    groups.length === 1 ? String(groups[0].id) : "",
-  );
+  const [groupId, setGroupId] = useState<string>(() => {
+    if (initialGroupId && groups.some((group) => group.id === initialGroupId)) {
+      return String(initialGroupId);
+    }
+    return groups.length === 1 ? String(groups[0].id) : "";
+  });
   // 「同时使用其他分组」（可选）
   const [extraGroupIds, setExtraGroupIds] = useState<number[]>([]);
   const [quota, setQuota] = useState("");
   const [expiry, setExpiry] = useState("");
+  const [openaiServiceTier, setOpenaiServiceTier] = useState<
+    "default" | "priority" | "ultrafast"
+  >("default");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   // 分组列表晚于对话框到达时（从别处点「新建 Key」过来）：只有一个分组就替用户选上
   useEffect(() => {
-    if (!groupId && groups.length === 1) setGroupId(String(groups[0].id));
-  }, [groupId, groups]);
+    if (groupId) return;
+    if (initialGroupId && groups.some((group) => group.id === initialGroupId)) {
+      setGroupId(String(initialGroupId));
+    } else if (groups.length === 1) {
+      setGroupId(String(groups[0].id));
+    }
+  }, [groupId, groups, initialGroupId]);
   // 同一份表单（内容没改）再点一次用同一个幂等键：上次其实建成了、只是回应超时，也不会建两把
   const requestId = useMemo(
     () => crypto.randomUUID(),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 表单内容变了才换新键
-    [name, groupId, extraGroupIds, quota, expiry],
+    [name, groupId, extraGroupIds, quota, expiry, openaiServiceTier],
   );
 
   const submit = async () => {
@@ -160,6 +182,10 @@ function FormStep({
         quota: quotaValue,
         expiresInDays: expiryValue,
         requestId,
+        ...(openaiServiceTier !== "default" && {
+          openaiDefaultServiceTier: openaiServiceTier,
+          openaiDefaultFastMode: true,
+        }),
       });
       onCreated(key);
     } catch (err) {
@@ -228,7 +254,7 @@ function FormStep({
                   value={String(group.id)}
                   className="rounded-xl py-2"
                 >
-                  {groupLabel(t, group, i18n.language)}
+                  {groupLabel(t, group, i18n.language, groupRates)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -240,6 +266,7 @@ function FormStep({
             value={extraGroupIds}
             onChange={setExtraGroupIds}
             groups={groups}
+            groupRates={groupRates}
           />
         )}
         <div className="grid grid-cols-2 gap-3">
@@ -269,6 +296,37 @@ function FormStep({
               onChange={(event) => setExpiry(event.target.value)}
             />
           </div>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Label className={FIELD_LABEL_CLASS}>
+            {t("luchikey.openaiTier.label")}
+          </Label>
+          <Select
+            value={openaiServiceTier}
+            onValueChange={(value) =>
+              setOpenaiServiceTier(
+                value as "default" | "priority" | "ultrafast",
+              )
+            }
+          >
+            <SelectTrigger
+              aria-label={t("luchikey.openaiTier.label")}
+              className={FIELD_CLASS}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="rounded-2xl p-1 shadow-v7-lg">
+              <SelectItem value="default" className="rounded-xl py-2">
+                {t("luchikey.openaiTier.tierDefault")}
+              </SelectItem>
+              <SelectItem value="priority" className="rounded-xl py-2">
+                {t("luchikey.openaiTier.tierPriority")}
+              </SelectItem>
+              <SelectItem value="ultrafast" className="rounded-xl py-2">
+                {t("luchikey.openaiTier.tierUltrafast")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         {error && <FormErrorAlert>{error}</FormErrorAlert>}
       </div>

@@ -48,6 +48,8 @@ struct Endpoint {
     query: &'static [&'static str],
     body: Body,
     access: Access,
+    /// 大响应接口（价格表、通道监控全量矩阵等）的响应体上限；`None` 用默认 4 MiB
+    max_body_bytes: Option<usize>,
 }
 
 const fn endpoint(
@@ -65,10 +67,46 @@ const fn endpoint(
         query,
         body,
         access,
+        max_body_bytes: None,
+    }
+}
+
+/// 第 5 批大响应白名单上限（16 MiB）
+const LARGE_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+const fn large_endpoint(
+    name: &'static str,
+    method: Method,
+    path: &'static str,
+    query: &'static [&'static str],
+    body: Body,
+    access: Access,
+    max_body_bytes: usize,
+) -> Endpoint {
+    Endpoint {
+        name,
+        method,
+        path,
+        query,
+        body,
+        access,
+        max_body_bytes: Some(max_body_bytes),
     }
 }
 
 const NO_QUERY: &[&str] = &[];
+const MONITOR_V3_STATUS_QUERY: &[&str] = &["end"];
+const MONITOR_V3_INCIDENTS_QUERY: &[&str] = &["page", "page_size"];
+const MONITOR_V2_MATRIX_QUERY: &[&str] = &[
+    "range",
+    "group_by",
+    "recent_samples",
+    "platform",
+    "group_id",
+    "model",
+];
+const MONITOR_V2_SNAPSHOT_QUERY: &[&str] = &["range", "platform", "group_id", "model"];
+const KEY_CONCURRENCY_QUERY: &[&str] = &["ids"];
 const ORDER_LIST_QUERY: &[&str] = &["page", "page_size", "status", "order_type", "payment_type"];
 /// 用量的时间段和筛选（网关的 `parseUserUsageFilters`）：日期按 `timezone` 解释，结束日包含当天
 const USAGE_STATS_QUERY: &[&str] = &[
@@ -670,6 +708,145 @@ static ENDPOINTS: &[Endpoint] = &[
         Body::Json,
         Access::User,
     ),
+    // 第 5 批：模型价格 & 个人分组倍率
+    large_endpoint(
+        "pricing.list",
+        Method::GET,
+        "/model-pricing",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+        LARGE_RESPONSE_BYTES,
+    ),
+    large_endpoint(
+        "pricing.plaza",
+        Method::GET,
+        "/model-plaza",
+        NO_QUERY,
+        Body::None,
+        Access::Public,
+        LARGE_RESPONSE_BYTES,
+    ),
+    large_endpoint(
+        "groups.rates",
+        Method::GET,
+        "/groups/rates",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+        LARGE_RESPONSE_BYTES,
+    ),
+    // 第 5 批：渠道 / 服务状态监控（V2 矩阵 / V3 看板 / V1 列表）与鹈鹕作品列表
+    large_endpoint(
+        "monitor.v2Matrix",
+        Method::GET,
+        "/channel-monitor-v2/matrix",
+        MONITOR_V2_MATRIX_QUERY,
+        Body::None,
+        Access::User,
+        LARGE_RESPONSE_BYTES,
+    ),
+    large_endpoint(
+        "monitor.v2Snapshot",
+        Method::GET,
+        "/channel-monitor-v2/snapshot",
+        MONITOR_V2_SNAPSHOT_QUERY,
+        Body::None,
+        Access::User,
+        LARGE_RESPONSE_BYTES,
+    ),
+    large_endpoint(
+        "monitor.v3Status",
+        Method::GET,
+        "/channel-monitor-v3/status",
+        MONITOR_V3_STATUS_QUERY,
+        Body::None,
+        Access::User,
+        LARGE_RESPONSE_BYTES,
+    ),
+    endpoint(
+        "monitor.v3Incidents",
+        Method::GET,
+        "/channel-monitor-v3/incidents",
+        MONITOR_V3_INCIDENTS_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "monitor.v1List",
+        Method::GET,
+        "/channel-monitors",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "monitor.v1Detail",
+        Method::GET,
+        "/channel-monitors/{id}/status",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "pelican.list",
+        Method::GET,
+        "/pelican-showcase",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    // 第 5 批：订阅中心
+    endpoint(
+        "subscriptions.list",
+        Method::GET,
+        "/subscriptions",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    // 第 5 批：MCP 接入配置与 OAuth 授权管理（预览与批准走 mcp.rs 强类型命令）
+    endpoint(
+        "mcp.config",
+        Method::GET,
+        "/user/mcp/config",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "mcp.grants",
+        Method::GET,
+        "/user/mcp/grants",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "mcp.revokeGrant",
+        Method::DELETE,
+        "/user/mcp/grants/{grant}",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    // 第 5 批 / gaps.md S 级：平台限额与 Key 实时并发排队
+    endpoint(
+        "user.platformQuotas",
+        Method::GET,
+        "/user/platform-quotas",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "keys.concurrency",
+        Method::GET,
+        "/keys/concurrency",
+        KEY_CONCURRENCY_QUERY,
+        Body::None,
+        Access::User,
+    ),
 ];
 
 /// 前端给的参数：路径参数、查询参数、请求体。
@@ -709,7 +886,7 @@ fn find(name: &str) -> Result<&'static Endpoint, RelayError> {
         .ok_or_else(|| RelayError::invalid_input("unknown endpoint"))
 }
 
-/// 路径参数：`{id}` 是不以 0 开头的正整数，`{trade}` 是订单号
+/// 路径参数：`{id}` 是不以 0 开头的正整数，`{trade}` 是订单号，`{grant}` 是 43 位 base64url 授权 ID
 fn path_value(placeholder: &str, value: &str) -> Result<String, RelayError> {
     let bad = || RelayError::invalid_input(format!("invalid path parameter {placeholder}"));
     match placeholder {
@@ -731,6 +908,17 @@ fn path_value(placeholder: &str, value: &str) -> Result<String, RelayError> {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
             if token {
+                Ok(value.to_string())
+            } else {
+                Err(bad())
+            }
+        }
+        "grant" => {
+            let valid = value.len() == 43
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+            if valid {
                 Ok(value.to_string())
             } else {
                 Err(bad())
@@ -815,7 +1003,10 @@ fn build_request(endpoint: &Endpoint, args: CallArgs) -> Result<ApiRequest, Rela
     let path = fill_path(endpoint.path, &args.path)?;
     let query = check_query(endpoint.query, &args.query)?;
     let body = check_body(endpoint.body, args.body)?;
-    let request = ApiRequest::new(endpoint.method.clone(), path, body);
+    let mut request = ApiRequest::new(endpoint.method.clone(), path, body);
+    if let Some(limit) = endpoint.max_body_bytes {
+        request = request.with_max_body_bytes(limit);
+    }
     Ok(query.into_iter().fold(request, |request, (key, value)| {
         request.with_query(&key, value)
     }))
@@ -1165,5 +1356,71 @@ mod tests {
         assert!(!printed.contains("123456"));
         assert!(!printed.contains("tok-secret-value"));
         assert!(printed.contains("password"));
+    }
+
+    #[test]
+    fn grant_path_param_requires_43_base64url_chars_and_large_cap() {
+        let valid_grant = "aB3_-67890123456789012345678901234567890123";
+        assert_eq!(valid_grant.len(), 43);
+        let req = build(
+            "mcp.revokeGrant",
+            args(&[("grant", valid_grant)], &[], None),
+        )
+        .unwrap();
+        assert_eq!(
+            (req.method, req.path.as_str()),
+            (
+                Method::DELETE,
+                format!("/user/mcp/grants/{valid_grant}").as_str()
+            )
+        );
+        refused(build(
+            "mcp.revokeGrant",
+            args(&[("grant", valid_grant)], &[], Some(json!({}))),
+        ));
+        for bad in [
+            "a".repeat(42),
+            "a".repeat(44),
+            "../x".to_string(),
+            format!("{}%2F", "a".repeat(40)),
+        ] {
+            refused(build(
+                "mcp.revokeGrant",
+                args(&[("grant", &bad)], &[], None),
+            ));
+        }
+
+        let pricing = build("pricing.list", CallArgs::default()).unwrap();
+        assert_eq!(pricing.max_body_bytes, Some(LARGE_RESPONSE_BYTES));
+        let plaza = build("pricing.plaza", CallArgs::default()).unwrap();
+        assert_eq!(plaza.max_body_bytes, Some(LARGE_RESPONSE_BYTES));
+        refused(build("pricing.list", args(&[], &[("group_id", "1")], None)));
+
+        assert!(build(
+            "monitor.v2Matrix",
+            args(
+                &[],
+                &[
+                    ("range", "7d"),
+                    ("group_by", "group"),
+                    ("recent_samples", "12"),
+                    ("platform", "anthropic"),
+                    ("group_id", "3"),
+                    ("model", "claude-sonnet-4"),
+                ],
+                None
+            )
+        )
+        .is_ok());
+        assert!(build(
+            "monitor.v3Status",
+            args(&[], &[("end", "1700000000")], None)
+        )
+        .is_ok());
+        assert!(build("keys.concurrency", args(&[], &[("ids", "1,2,3")], None)).is_ok());
+        refused(build(
+            "keys.concurrency",
+            args(&[], &[("user_id", "1")], None),
+        ));
     }
 }

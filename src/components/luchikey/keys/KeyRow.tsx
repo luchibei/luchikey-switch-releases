@@ -8,6 +8,8 @@ import type {
   RelayGroup,
   RelayKeyUsage,
 } from "@/lib/api/relayAccount";
+import type { KeyConcurrencyItem } from "@/lib/api/relayKeyConcurrency";
+import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import type { RelayAppId } from "@/config/edition";
 import { formatUsd } from "@/lib/luchikey/format";
 import { keyToolSupport, maskKey } from "@/lib/luchikey/keyTools";
@@ -39,7 +41,9 @@ const ROW_RADIUS_CLASS = "[--lk-radius-card:26px]";
 interface KeyRowProps {
   apiKey: RelayApiKey;
   groups: RelayGroup[];
+  groupRates?: RelayGroupRates;
   usage: RelayKeyUsage | undefined;
+  concurrency?: KeyConcurrencyItem;
   /** 正在用这把 Key 的工具 */
   inUseBy: RelayAppId[];
   /** 正在给哪个工具配置（这一行的「用于…」显示转圈） */
@@ -69,7 +73,9 @@ interface KeyRowProps {
 export function KeyRow({
   apiKey,
   groups,
+  groupRates,
   usage,
+  concurrency,
   inUseBy,
   applying,
   applyLocked = false,
@@ -86,6 +92,13 @@ export function KeyRow({
   const locale = i18n.language;
   const titleId = useId();
   const statusText = keyStatusText(t, apiKey.status);
+  const primaryGroup = groups.find((g) => g.id === apiKey.groupId);
+  const isSubscriptionGroup = primaryGroup?.subscriptionType === "subscription";
+  const expiresAtMs = apiKey.expiresAt ? Date.parse(apiKey.expiresAt) : NaN;
+  const isExpiredByTime =
+    Number.isFinite(expiresAtMs) &&
+    expiresAtMs <= Date.now() &&
+    apiKey.status !== "expired";
   const support = keyToolSupport(apiKey, groups);
   const usable = support
     .filter((item) => item.supported)
@@ -130,6 +143,30 @@ export function KeyRow({
             >
               {statusText}
             </StatusPill>
+            {isSubscriptionGroup && (
+              <StatusPill tone="info">
+                {t("luchikey.subscriptions.keySubTag")}
+              </StatusPill>
+            )}
+            {isExpiredByTime && (
+              <StatusPill tone="warn">
+                {t("luchikey.subscriptions.keyExpiredTag")}
+              </StatusPill>
+            )}
+            {concurrency && concurrency.currentConcurrency > 0 && (
+              <StatusPill tone="info">
+                {t("luchikey.keyConcurrency.active", {
+                  n: concurrency.currentConcurrency,
+                })}
+              </StatusPill>
+            )}
+            {concurrency && concurrency.currentWaiting > 0 && (
+              <StatusPill tone="warn">
+                {t("luchikey.keyConcurrency.waiting", {
+                  n: concurrency.currentWaiting,
+                })}
+              </StatusPill>
+            )}
             <KeyRiskBadge keyId={apiKey.id} count={riskCount} />
             {inUseBy.length > 0 && (
               <StatusPill tone="cyan">
@@ -160,7 +197,7 @@ export function KeyRow({
           />
         </div>
         <KeyFacts
-          groupText={keyGroupText(t, apiKey, groups)}
+          groupText={keyGroupText(t, apiKey, groups, groupRates)}
           usable={usable}
           todayText={
             usage

@@ -149,6 +149,12 @@ export function PayStep({
     refreshed.current = true;
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
     void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.subscriptions,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.platformQuotas,
+    });
+    void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.redeemHistory,
     });
   }, [credited, queryClient]);

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  Activity,
   ChevronDown,
   LifeBuoy,
   LogIn,
@@ -40,9 +41,12 @@ function initialOf(email: string): string {
  */
 export function AccountMenu({
   onOpenAccount,
+  onOpenStatus,
 }: {
   /** 打开「账号与安全」页（不给时菜单里没有这一项） */
   onOpenAccount?: () => void;
+  /** 打开「服务状态」页 */
+  onOpenStatus?: () => void;
 } = {}) {
   const { t } = useTranslation();
   const { signedIn, status, openLogin } = useRelayAccount();
@@ -63,6 +67,7 @@ export function AccountMenu({
     <AccountPill
       email={status?.user?.email ?? ""}
       onOpenAccount={onOpenAccount}
+      onOpenStatus={onOpenStatus}
     />
   );
 }
@@ -70,9 +75,11 @@ export function AccountMenu({
 function AccountPill({
   email,
   onOpenAccount,
+  onOpenStatus,
 }: {
   email: string;
   onOpenAccount?: () => void;
+  onOpenStatus?: () => void;
 }) {
   const { t } = useTranslation();
   const { signOut } = useRelayAccount();
@@ -128,6 +135,12 @@ function AccountPill({
             <DropdownMenuItem onSelect={onOpenAccount}>
               <UserRoundCog className="me-2 h-4 w-4" aria-hidden />
               {t("luchikey.nav.accountSecurity")}
+            </DropdownMenuItem>
+          )}
+          {onOpenStatus && (
+            <DropdownMenuItem onSelect={onOpenStatus}>
+              <Activity className="me-2 h-4 w-4" aria-hidden />
+              {t("luchikey.status.title")}
             </DropdownMenuItem>
           )}
           {/* 网关开了工单才有：客服回了的显示数字 */}

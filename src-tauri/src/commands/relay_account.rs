@@ -14,7 +14,9 @@ use crate::relay_account::types::{
 };
 use crate::relay_account::{
     AccountStatus, BindEmailInput, CallArgs, ChangePasswordInput, LoginInput, LoginOutcome,
-    LogoutOutcome, RegisterInput, RelayAccount, RelayError, ResetPasswordInput, SignedOutOutcome,
+    LogoutOutcome, McpConsentDecideInput, McpConsentOutcome, McpConsentPreview, RegisterInput,
+    RelayAccount, RelayError, ResetPasswordInput, SignedOutOutcome, StudioOpenOutcome,
+    StudioTarget,
 };
 
 pub struct RelayAccountState(pub Arc<RelayAccount>);
@@ -196,6 +198,31 @@ pub async fn relay_redeem(
     code: String,
 ) -> Result<RedeemResult, RelayError> {
     state.0.redeem(&code).await
+}
+
+#[tauri::command]
+pub async fn relay_open_studio(
+    app: tauri::AppHandle,
+    state: State<'_, RelayAccountState>,
+    target: StudioTarget,
+) -> Result<StudioOpenOutcome, RelayError> {
+    state.0.open_studio(&app, target).await
+}
+
+#[tauri::command]
+pub async fn relay_mcp_consent_open(
+    state: State<'_, RelayAccountState>,
+    link: String,
+) -> Result<McpConsentPreview, RelayError> {
+    state.0.mcp_consent_open(&link).await
+}
+
+#[tauri::command]
+pub async fn relay_mcp_consent_decide(
+    state: State<'_, RelayAccountState>,
+    input: McpConsentDecideInput,
+) -> Result<McpConsentOutcome, RelayError> {
+    state.0.mcp_consent_decide(input).await
 }
 
 /// 导出的 CSV 最多多少字节（约 30 万行用量明细）

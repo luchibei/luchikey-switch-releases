@@ -17,6 +17,7 @@ import { useRelayAccount } from "../account/RelayAccountProvider";
 import { BalanceNotifySection } from "./BalanceNotifySection";
 import { ContactSupportCard } from "./ContactSupportCard";
 import { LoginEmailRow } from "./LoginEmailRow";
+import { McpSection } from "./mcp/McpSection";
 import { AccountSection } from "./parts";
 import { PasskeysRow } from "./PasskeysRow";
 import { PasswordRow } from "./PasswordRow";
@@ -173,6 +174,7 @@ export function AccountPage() {
                 <TwoFactorRow />
                 <PasskeysRow profile={profile.data} />
               </AccountSection>
+              <McpSection />
               <BalanceNotifySection profile={profile.data} />
               <QqBotSection />
               <SecurityRecordsSection />

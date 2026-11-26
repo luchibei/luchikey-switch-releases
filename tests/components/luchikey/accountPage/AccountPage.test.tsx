@@ -60,6 +60,9 @@ vi.mock("@/components/luchikey/accountPage/QqBotSection", () => ({
 vi.mock("@/components/luchikey/accountPage/SecurityRecordsSection", () => ({
   SecurityRecordsSection: () => <div data-testid="security-records" />,
 }));
+vi.mock("@/components/luchikey/accountPage/mcp/McpSection", () => ({
+  McpSection: () => <div data-testid="mcp-section" />,
+}));
 
 import { AccountPage } from "@/components/luchikey/accountPage/AccountPage";
 
@@ -70,6 +73,7 @@ const OTHER_SECTIONS = [
   "balance-notify",
   "qq-bot",
   "security-records",
+  "mcp-section",
 ];
 
 /** 网关回了认不出的内容：不是暂时的错误，查询不自动重试 */

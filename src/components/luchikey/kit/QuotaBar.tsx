@@ -3,13 +3,13 @@ import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { clampPercent } from "./helpers";
 
-export type QuotaTone = "normal" | "exhausted";
+export type QuotaTone = "normal" | "warn" | "exhausted";
 
 export interface QuotaBarProps
   extends Omit<HTMLAttributes<HTMLDivElement>, "children"> {
   /** 已用百分比，夹到 0–100 */
   percent: number;
-  /** exhausted：橙色（额度用完） */
+  /** warn：接近上限（琥珀）；exhausted：橙红（额度用完） */
   tone?: QuotaTone;
   /** 条上方左边的说明，如「5 小时额度 $3.20 / $5.00」 */
   label?: ReactNode;
@@ -46,7 +46,9 @@ export function QuotaBar({
                 "shrink-0 whitespace-nowrap font-semibold",
                 tone === "exhausted"
                   ? "text-[var(--lk-status-exhausted-fg)]"
-                  : "text-[var(--lk-ink-3)]",
+                  : tone === "warn"
+                    ? "text-[var(--lk-status-warn-fg)]"
+                    : "text-[var(--lk-ink-3)]",
               )}
             >
               {hint}
