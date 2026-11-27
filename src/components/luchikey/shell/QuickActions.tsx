@@ -109,6 +109,7 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
 
   const checkinDialog = (
     <CheckinDialog
+      key={currentOwner ?? "guest"}
       open={checkinOpen && signedIn}
       onOpenChange={(next) => {
         if (next && !signedIn) {

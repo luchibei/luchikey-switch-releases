@@ -230,7 +230,7 @@ describe("LuchiKeyShell", () => {
     const listeners = new Set<() => void>();
     window.matchMedia = ((query: string) => ({
       get matches() {
-        return query === "(max-width: 999px)" && narrow;
+        return query === "(max-width: 979px)" && narrow;
       },
       media: query,
       onchange: null,

@@ -33,31 +33,49 @@ const getInitialLanguage = (): Language => {
   return languageFromLocale(navigatorLang ?? "");
 };
 
-// LuchiKey 版：语言包文件和上游保持一致，应用名、数据目录名在这里统一改写，
-// 再叠加本版本新增的文案（见 ./brand）。
-const resources = {
-  de: { translation: editionTranslation("de", de) },
-  ko: { translation: editionTranslation("ko", ko) },
-  ru: { translation: editionTranslation("ru", ru) },
-  tr: { translation: editionTranslation("tr", tr) },
-  en: {
-    translation: editionTranslation("en", en),
-  },
-  ja: {
-    translation: editionTranslation("ja", ja),
-  },
-  zh: {
-    translation: editionTranslation("zh", zh),
-  },
-  "zh-TW": {
-    translation: editionTranslation("zh-TW", zhTW),
-  },
+const INITIAL_LANGUAGE: Language = getInitialLanguage();
+
+const RAW_LOCALES: Record<Language, Record<string, unknown>> = {
+  de,
+  ko,
+  ru,
+  tr,
+  en,
+  ja,
+  zh,
+  "zh-TW": zhTW,
 };
+
+const transformedLanguages = new Set<Language>();
+
+function getTransformedTranslation(
+  language: Language,
+): Record<string, unknown> {
+  return editionTranslation(language, RAW_LOCALES[language]);
+}
+
+// LuchiKey 版：冷启动仅同步转换当前语言和 fallback ("en")，其余语言首次切换时按需同步注入，
+// 避免启动期对 8 套完整语言 JSON 同步跑上万次品牌正则。
+const startupLanguages = new Set<Language>(["en", INITIAL_LANGUAGE]);
+const resources: Record<string, { translation: Record<string, unknown> }> = {};
+for (const lng of startupLanguages) {
+  resources[lng] = { translation: getTransformedTranslation(lng) };
+  transformedLanguages.add(lng);
+}
+
+function ensureLanguageBundle(language?: string | null): void {
+  if (!isLanguage(language) || transformedLanguages.has(language)) return;
+  transformedLanguages.add(language);
+  const bundle = getTransformedTranslation(language);
+  if (i18n.isInitialized) {
+    i18n.addResourceBundle(language, "translation", bundle, true, true);
+  }
+}
 
 i18n.use(initReactI18next).init({
   resources,
-  lng: getInitialLanguage(), // 根据本地存储或系统语言选择默认语言
-  fallbackLng: "en", // 如果缺少中文翻译则退回英文
+  lng: INITIAL_LANGUAGE, // 根据本地存储或系统语言选择默认语言
+  fallbackLng: "en", // 如果缺少对应语言翻译则退回英文
 
   interpolation: {
     escapeValue: false, // React 已经默认转义
@@ -66,6 +84,15 @@ i18n.use(initReactI18next).init({
   // 开发模式下显示调试信息
   debug: false,
 });
+
+const rawChangeLanguage = i18n.changeLanguage.bind(i18n);
+i18n.changeLanguage = ((
+  lng?: string,
+  callback?: Parameters<typeof i18n.changeLanguage>[1],
+) => {
+  ensureLanguageBundle(lng);
+  return rawChangeLanguage(lng, callback);
+}) as typeof i18n.changeLanguage;
 
 /**
  * 用后端 settings.json 里保存的语言校正界面语言。
@@ -77,6 +104,7 @@ i18n.use(initReactI18next).init({
 export const syncLanguageFromSettings = (language?: string | null): void => {
   if (!isLanguage(language)) return;
 
+  ensureLanguageBundle(language);
   if (i18n.language !== language) {
     void i18n.changeLanguage(language);
   }

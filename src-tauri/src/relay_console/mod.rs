@@ -438,21 +438,33 @@ fn build(
     let navigation_app = app.clone();
     let popup_app = app.clone();
     let (size, minimum) = first_sizes(primary_inner_area(app), smallest_inner_area(app));
-    let window = WebviewWindowBuilder::new(app, CONSOLE_LABEL, WebviewUrl::External(url))
+    let mut builder = WebviewWindowBuilder::new(app, CONSOLE_LABEL, WebviewUrl::External(url))
         .title(title)
         .inner_size(size.0, size.1)
         .min_inner_size(minimum.0, minimum.1)
         .center()
         .visible(false)
         .data_directory(data_dir)
-        .initialization_script(PAGE_FIXES_SCRIPT)
+        .initialization_script(PAGE_FIXES_SCRIPT);
+    if let Some(proxy) = crate::proxy::http_client::get_current_proxy_url()
+        .as_deref()
+        .and_then(|raw| Url::parse(raw).ok())
+    {
+        builder = builder.proxy_url(proxy);
+    }
+    let window = builder
         .on_navigation(move |url| handle_navigation(&navigation_app, url))
         .on_new_window(move |url, _features| {
             handle_new_window(&popup_app, url);
             NewWindowResponse::Deny
         })
         .build()
-        .map_err(|e| format!("创建控制台窗口失败: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "创建控制台窗口失败: {}",
+                crate::error_for_log(&e.to_string())
+            )
+        })?;
     // 走到这里时 window-state 插件已经把上次的大小和位置恢复完了：Tauri 在建窗口时把插件的
     // 回调排进界面线程的队列（manager/window.rs 的 attach_window），下面读窗口大小的调用
     // 排在它后面（这个函数跑在后台线程上；在界面线程上的话回调是当场执行的，同样在前）。
@@ -533,11 +545,27 @@ fn dispatch_elsewhere(app: &AppHandle, url: &Url, action: NavigationAction) {
             }
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = crate::host_open::open_url(&app, &target) {
-                    log::warn!(
-                        "[relay_console] 用浏览器打开 {} 失败: {e}",
-                        crate::url_for_log(&target)
-                    );
+                let target_for_open = target.clone();
+                let app_for_open = app.clone();
+                let opened = tauri::async_runtime::spawn_blocking(move || {
+                    crate::host_open::open_url(&app_for_open, &target_for_open)
+                })
+                .await;
+                match opened {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        log::warn!(
+                            "[relay_console] 用浏览器打开 {} 失败: {}",
+                            crate::url_for_log(&target),
+                            crate::error_for_log(&e)
+                        );
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "[relay_console] 用浏览器打开 {} 任务失败: {e}",
+                            crate::url_for_log(&target)
+                        );
+                    }
                 }
             });
         }

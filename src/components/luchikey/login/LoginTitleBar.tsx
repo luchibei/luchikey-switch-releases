@@ -38,9 +38,9 @@ export function LoginTitleBar() {
     isMac() && !windowControls ? MAC_TRAFFIC_LIGHTS_PADDING : START_PADDING;
 
   return (
-    <div
+    <header
       {...dragAttr}
-      className="flex shrink-0 items-center justify-between gap-4"
+      className="lk-on-window flex shrink-0 items-center justify-between gap-4"
       style={{
         height: TITLE_STRIP.height,
         paddingInlineStart: startPadding,
@@ -68,6 +68,6 @@ export function LoginTitleBar() {
           {windowControls}
         </div>
       )}
-    </div>
+    </header>
   );
 }

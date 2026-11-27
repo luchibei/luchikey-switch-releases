@@ -1,5 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listen } from "@tauri-apps/api/event";
+import { settingsApi } from "@/lib/api/settings";
 import { UpdateProvider, useUpdate } from "@/contexts/UpdateContext";
 
 const mocks = vi.hoisted(() => ({
@@ -71,7 +73,7 @@ describe("UpdateProvider auto update", () => {
     mocks.checkForUpdate.mockResolvedValue(available("4.1.0"));
 
     render(
-      <UpdateProvider>
+      <UpdateProvider enabled>
         <Probe />
       </UpdateProvider>,
     );
@@ -93,7 +95,7 @@ describe("UpdateProvider auto update", () => {
     mocks.checkForUpdate.mockResolvedValue(available("4.1.0"));
 
     render(
-      <UpdateProvider>
+      <UpdateProvider enabled>
         <Probe />
       </UpdateProvider>,
     );
@@ -110,7 +112,7 @@ describe("UpdateProvider auto update", () => {
     mocks.checkForUpdate.mockRejectedValue(new Error("offline"));
 
     render(
-      <UpdateProvider>
+      <UpdateProvider enabled>
         <Probe />
       </UpdateProvider>,
     );
@@ -125,7 +127,7 @@ describe("UpdateProvider auto update", () => {
     mocks.checkForUpdate.mockRejectedValue(new Error("offline"));
 
     render(
-      <UpdateProvider>
+      <UpdateProvider enabled>
         <Probe />
       </UpdateProvider>,
     );
@@ -140,5 +142,30 @@ describe("UpdateProvider auto update", () => {
       });
     }
     expect(mocks.checkForUpdate.mock.calls.length).toBe(callsAfterFirstRecheck);
+  });
+
+  it("stays idle without IPC or polling when EDITION disables selfUpdateEnabled", async () => {
+    vi.useFakeTimers();
+    const listenMock = vi.mocked(listen);
+    const getStatusMock = vi.mocked(settingsApi.getAutoUpdateStatus);
+    listenMock.mockClear();
+    getStatusMock.mockClear();
+
+    render(
+      <UpdateProvider>
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+      await Promise.resolve();
+    });
+
+    expect(getStatusMock).not.toHaveBeenCalled();
+    expect(listenMock).not.toHaveBeenCalled();
+    expect(mocks.checkForUpdate).not.toHaveBeenCalled();
+    expect(await ctx.checkUpdate()).toBe(false);
+    expect(screen.getByTestId("probe")).toHaveTextContent("false:-");
   });
 });

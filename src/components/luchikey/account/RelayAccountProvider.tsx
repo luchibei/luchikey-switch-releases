@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { focusManager, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   isRelayError,
@@ -23,7 +23,9 @@ import { formatUsd } from "@/lib/luchikey/format";
 import { clearStoredPayments } from "@/lib/luchikey/paymentStore";
 import { isSignedOutError } from "@/lib/luchikey/relayErrors";
 import { clearCreateKeyIntent } from "../keys/createKeyIntent";
+import { clearNoticePreviewCache } from "../notices/noticeMarkdownPreview";
 import { clearPriceViewIntent } from "../prices/priceIntent";
+import { resetStudioLaunchState } from "../studio/useOpenStudio";
 import { clearRedeemFocusIntent } from "../wallet/redeemIntent";
 import { relayQueryKeys, useRelayStatus } from "./queries";
 import { clearPendingProfileWrites } from "./accountQueries";
@@ -145,6 +147,8 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     clearCreateKeyIntent();
     clearPriceViewIntent();
     clearRedeemFocusIntent();
+    clearNoticePreviewCache();
+    resetStudioLaunchState();
     for (const key of ACCOUNT_LOCAL_STORAGE_KEYS) {
       try {
         localStorage.removeItem(key);
@@ -306,13 +310,21 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!signedIn || watchUntil === 0) return;
     let active = true;
+    let probing = false;
     const ownerId = watchOwnerId;
-    const timer = setInterval(() => {
+    const probeBalance = () => {
       if (Date.now() > watchUntil) {
         setWatchUntil(0);
         return;
       }
-      if (typeof document !== "undefined" && document.hidden) return;
+      if (
+        probing ||
+        !focusManager.isFocused() ||
+        (typeof document !== "undefined" && document.hidden)
+      ) {
+        return;
+      }
+      probing = true;
       void queryClient
         .fetchQuery({
           queryKey: relayQueryKeys.dashboard,
@@ -348,11 +360,19 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
         })
         .catch(() => {
           // 暂时连不上：下一轮再看（登录失效由查询缓存那边统一处理）
+        })
+        .finally(() => {
+          probing = false;
         });
-    }, RECHARGE_POLL_MS);
+    };
+    const timer = setInterval(probeBalance, RECHARGE_POLL_MS);
+    const unsubscribeFocus = focusManager.subscribe((focused) => {
+      if (focused !== false) probeBalance();
+    });
     return () => {
       active = false;
       clearInterval(timer);
+      unsubscribeFocus();
     };
   }, [signedIn, watchOwnerId, watchUntil, queryClient, t, i18n.language]);
 
@@ -406,4 +426,8 @@ export function useRelayAccount(): RelayAccountContextValue {
     throw new Error("useRelayAccount must be used inside RelayAccountProvider");
   }
   return value;
+}
+
+export function useOptionalRelayAccount(): RelayAccountContextValue | null {
+  return useContext(RelayAccountContext);
 }

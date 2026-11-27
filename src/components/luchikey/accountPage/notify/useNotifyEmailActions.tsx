@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { isRelayError } from "@/lib/api/relayAccount";
@@ -13,6 +13,7 @@ import {
   addPendingProfilePatch,
   captureProfileTarget,
   enqueueProfileWrite,
+  isSameSessionTarget,
   isStaleProfileTargetError,
 } from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
@@ -64,6 +65,13 @@ export function useEmailToggle() {
   const fail = useNotifyFailure();
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const toggle = async (email: string, disabled: boolean) => {
     if (inFlight.current) return;
@@ -92,13 +100,16 @@ export function useEmailToggle() {
         target,
         pendingId,
       );
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       const reason = fail(error);
       if (reason !== null) {
         toast.error(t("luchikey.notify.toggleFailed", { reason }));
       }
     } finally {
       inFlight.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -112,6 +123,13 @@ export function useEmailRemove() {
   const fail = useNotifyFailure();
   const [removing, setRemoving] = useState(false);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const remove = async (email: string): Promise<void> => {
     if (inFlight.current) return;
@@ -128,15 +146,21 @@ export function useEmailRemove() {
         },
         target,
       );
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       toast.success(t("luchikey.notify.emails.removed", { email }));
     } catch (error) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       const reason = fail(error);
       if (reason !== null) {
         toast.error(t("luchikey.notify.emails.removeFailed", { reason }));
       }
     } finally {
       inFlight.current = false;
-      setRemoving(false);
+      if (mountedRef.current) setRemoving(false);
     }
   };
 

@@ -8,11 +8,14 @@ beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
 });
 
-const { mockInvoke, accountState, listeners } = vi.hoisted(() => ({
-  mockInvoke: vi.fn(),
-  accountState: { signedIn: true },
-  listeners: new Map<string, (payload: unknown) => void | Promise<void>>(),
-}));
+const { mockInvoke, accountState, openLoginMock, listeners } = vi.hoisted(
+  () => ({
+    mockInvoke: vi.fn(),
+    accountState: { signedIn: true },
+    openLoginMock: vi.fn(),
+    listeners: new Map<string, (payload: unknown) => void | Promise<void>>(),
+  }),
+);
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: mockInvoke,
@@ -39,7 +42,7 @@ vi.mock("@/hooks/useTauriEvent", () => ({
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({
     signedIn: accountState.signedIn,
-    openLogin: vi.fn(),
+    openLogin: openLoginMock,
     reportError: vi.fn(),
   }),
 }));
@@ -55,6 +58,7 @@ describe("McpDeepLinkDialog", () => {
     accountState.signedIn = true;
     listeners.clear();
     mockInvoke.mockReset();
+    openLoginMock.mockReset();
   });
 
   it("pulls pending deep link on mount and auto-inspects it into the consent dialog", async () => {
@@ -138,5 +142,55 @@ describe("McpDeepLinkDialog", () => {
     await waitFor(() => {
       expect(screen.getByText("event@example.com")).toBeInTheDocument();
     });
+  });
+
+  it("opens login without consuming the pending link when signed out, then resumes after sign-in", async () => {
+    accountState.signedIn = false;
+    let pending: string | null = SAMPLE_LINK;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "relay_take_pending_mcp_authorize_link") {
+        const next = pending;
+        pending = null;
+        return next;
+      }
+      if (cmd === "relay_mcp_consent_open") {
+        return {
+          handle: "h-resumed",
+          clientName: "Claude Code CLI",
+          clientIdShort: "mcp_cl...c",
+          redirectUri: "http://127.0.0.1:54321/callback",
+          redirectOrigin: "http://127.0.0.1:54321",
+          loopback: true,
+          resource: "https://sub2api.luchikey.com/api/v1/mcp",
+          email: "resumed@example.com",
+        };
+      }
+      return null;
+    });
+
+    const client = createTestQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <McpDeepLinkDialog />
+      </QueryClientProvider>,
+    );
+
+    await act(async () => {
+      await listeners.get("luchikey-mcp-authorize-link")?.(null);
+    });
+
+    expect(openLoginMock).toHaveBeenCalledTimes(1);
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      "relay_take_pending_mcp_authorize_link",
+    );
+
+    accountState.signedIn = true;
+    rerender(
+      <QueryClientProvider client={client}>
+        <McpDeepLinkDialog />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("resumed@example.com")).toBeInTheDocument();
   });
 });

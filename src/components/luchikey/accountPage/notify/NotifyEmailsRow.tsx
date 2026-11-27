@@ -15,8 +15,16 @@ import { NotifyEmailItem } from "./NotifyEmailItem";
  */
 export function NotifyEmailsRow({ profile }: { profile: Profile }) {
   const { t } = useTranslation();
+  const lastProfileIdRef = useRef(profile.id);
   const emails = profile.balanceNotify.extraEmails;
   const [adding, setAdding] = useState(false);
+
+  useEffect(() => {
+    if (lastProfileIdRef.current !== profile.id) {
+      lastProfileIdRef.current = profile.id;
+      setAdding(false);
+    }
+  }, [profile.id]);
   const addButton = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);

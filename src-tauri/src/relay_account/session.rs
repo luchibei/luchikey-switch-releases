@@ -464,7 +464,8 @@ impl RelayAccount {
             .as_ref()
             .and_then(|s| s.user.as_ref())
             .map(|u| u.id);
-        if prev_user_id.is_some_and(|pid| Some(pid) != next_user_id) {
+        let switched_account = prev_user_id.is_some_and(|pid| Some(pid) != next_user_id);
+        if switched_account {
             super::mcp::clear_pending_mcp_authorize_link();
         }
         state.loaded = true;
@@ -479,7 +480,13 @@ impl RelayAccount {
             remembered,
             Instant::now(),
         ));
-        Ok(self.status_of(&state))
+        let status = self.status_of(&state);
+        drop(state);
+        if switched_account {
+            #[cfg(not(test))]
+            let _ = tokio::task::spawn_blocking(crate::commands::clear_pending_secret).await;
+        }
+        Ok(status)
     }
 
     fn clear_session_fields(state: &mut SessionState) {
@@ -492,7 +499,12 @@ impl RelayAccount {
 
     async fn forget_store_blocking(&self) {
         let store = self.store.clone();
-        let _ = tokio::task::spawn_blocking(move || store.forget()).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            store.forget();
+            #[cfg(not(test))]
+            crate::commands::clear_pending_secret();
+        })
+        .await;
     }
 
     /// 退出登录用：按 `refresh_gate -> store_gate -> state` 持锁取出最新刷新令牌并清除本机内存与凭据库，

@@ -30,6 +30,10 @@ import { formatPayAmount, type OrderPhase } from "@/lib/luchikey/payment";
 import { forgetPayment } from "@/lib/luchikey/paymentStore";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
 import { MethodBadge } from "./MethodBadge";
 import { QrCode } from "./QrCode";
@@ -106,6 +110,13 @@ export function PayStep({
   const [cancelling, setCancelling] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelled, setCancelled] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const phase: OrderPhase = cancelled ? "cancelled" : watch.phase;
   const credited = !cancelled && watch.credited;
   const isSubscription = order.orderType === "subscription";
@@ -200,26 +211,31 @@ export function PayStep({
   const cancel = async () => {
     if (cancelling) return;
     setCancelling(true);
+    const target = captureProfileTarget(queryClient);
     try {
       const result = await paymentApi.cancel(order.orderId);
+      if (!isSameSessionTarget(queryClient, target)) return;
       if (result.alreadyPaid) {
         toast.info(t("luchikey.orders.alreadyPaid"));
         // 渠道那边其实已经付了：再查一次，按已付款处理
         await watch.checkNow();
       } else {
         forgetPayment(order.orderId);
-        setCancelled(true);
+        if (mountedRef.current) setCancelled(true);
         void queryClient.invalidateQueries({
           queryKey: ["luchikey-relay", "payment-orders"],
         });
       }
     } catch (error) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       toast.error(
         t("luchikey.pay.cancelFailed", { error: paymentErrorText(t, error) }),
       );
       reportError(error);
     } finally {
-      setCancelling(false);
+      if (mountedRef.current) setCancelling(false);
     }
   };
 
@@ -537,6 +553,7 @@ function CryptoHashForm({
   onCheckNow: () => void;
 }) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const hashId = useId();
   const [hash, setHash] = useState("");
@@ -546,6 +563,13 @@ function CryptoHashForm({
   const [blocked, setBlocked] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -567,8 +591,12 @@ function CryptoHashForm({
     setResult(null);
     inFlightRef.current = true;
     setSubmitting(true);
+    const target = captureProfileTarget(queryClient);
     try {
       const outcome = await paymentApi.submitTransaction(order.orderId, value);
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       if (outcome.retryAfter && outcome.retryAfter > 0) {
         setCooldown(Math.ceil(outcome.retryAfter));
       }
@@ -583,11 +611,14 @@ function CryptoHashForm({
         );
       }
     } catch (err) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       setError(paymentErrorText(t, err));
       reportError(err);
     } finally {
       inFlightRef.current = false;
-      setSubmitting(false);
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   useInfiniteQuery,
@@ -36,6 +36,10 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { useSupportCenter } from "../../support/SupportCenter";
 import {
   draftFromOrder,
@@ -355,6 +359,13 @@ function OrderRow({
   const { reportError } = useRelayAccount();
   const [cancelling, setCancelling] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const phase = orderPhase(order.status);
   const currentUserId = queryClient.getQueryData<RelayAccountStatus>(
     relayQueryKeys.status,
@@ -369,8 +380,10 @@ function OrderRow({
 
   const cancel = async () => {
     setCancelling(true);
+    const target = captureProfileTarget(queryClient);
     try {
       const result = await paymentApi.cancel(order.id);
+      if (!isSameSessionTarget(queryClient, target)) return;
       forgetPayment(order.id);
       toast.success(
         result.alreadyPaid
@@ -398,12 +411,15 @@ function OrderRow({
         }
       }
     } catch (error) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       toast.error(
         t("luchikey.pay.cancelFailed", { error: paymentErrorText(t, error) }),
       );
       reportError(error);
     } finally {
-      setCancelling(false);
+      if (mountedRef.current) setCancelling(false);
     }
   };
 
@@ -502,6 +518,13 @@ function RefundDialog({
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const close = () => {
     setReason("");
@@ -517,18 +540,25 @@ function RefundDialog({
       return;
     }
     setSending(true);
+    const target = captureProfileTarget(queryClient);
     try {
       await paymentApi.requestRefund(order.id, text);
+      if (!isSameSessionTarget(queryClient, target)) return;
       toast.success(t("luchikey.orders.refundRequested"));
       await queryClient.invalidateQueries({
         queryKey: ["luchikey-relay", "payment-orders"],
       });
-      close();
+      if (mountedRef.current && isSameSessionTarget(queryClient, target)) {
+        close();
+      }
     } catch (err) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       setError(paymentErrorText(t, err));
       reportError(err);
     } finally {
-      setSending(false);
+      if (mountedRef.current) setSending(false);
     }
   };
 

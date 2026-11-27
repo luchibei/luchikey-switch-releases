@@ -24,10 +24,16 @@ const MANAGED_AUTH_PROVIDERS: ManagedAuthProvider[] = [
   "xai_oauth",
 ];
 
+export interface UseSidebarStatusOptions {
+  /** 是否订阅今日本地 SQLite 用量统计（LuchiKey 外壳侧栏不展示今日用量，设为 false 以免每分钟空轮询） */
+  includeUsage?: boolean;
+}
+
 /**
  * 侧栏需要的状态：每个应用的模式标签和提醒、今日花费与 Token、授权中心是否有账号要重新登录。
  */
-export function useSidebarStatus() {
+export function useSidebarStatus(options?: UseSidebarStatusOptions) {
+  const includeUsage = options?.includeUsage ?? true;
   const { data: proxyStatus } = useProxyStatusQuery();
   // 和应用页的模式行同一份数据（["providers", app, "mode"]），进出模式时一起刷新
   const modeQueries = useQueries({
@@ -37,7 +43,8 @@ export function useSidebarStatus() {
     })),
   });
   const { data: todaySummary } = useUsageSummary(TODAY, undefined, {
-    refetchInterval: 60_000,
+    enabled: includeUsage,
+    refetchInterval: includeUsage ? 60_000 : false,
   });
 
   const authStatuses = useQueries({

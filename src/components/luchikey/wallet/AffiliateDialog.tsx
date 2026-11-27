@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDownToLine, RotateCw, Users } from "lucide-react";
@@ -22,6 +22,10 @@ import {
 } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 import { useAffiliate } from "../account/supportQueries";
 import {
@@ -71,10 +75,19 @@ function AffiliateBody({ onClose }: { onClose: () => void }) {
   const { transferring, transfer } = useAffiliateTransfer();
   // 确认框里的金额在打开时记下：转完缓存里变成 0，关闭的动画里也不会跳成 $0.00
   const [confirm, setConfirm] = useState({ open: false, amount: 0 });
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const confirmTransfer = async () => {
-    await transfer();
-    setConfirm((current) => ({ ...current, open: false }));
+    const settled = await transfer();
+    if (mountedRef.current && settled) {
+      setConfirm((current) => ({ ...current, open: false }));
+    }
   };
 
   return (
@@ -165,16 +178,28 @@ function useAffiliateTransfer() {
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const [transferring, setTransferring] = useState(false);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.affiliate });
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
   };
 
-  const transfer = async () => {
+  const transfer = async (): Promise<boolean> => {
+    if (inFlightRef.current) return false;
+    inFlightRef.current = true;
     setTransferring(true);
+    const target = captureProfileTarget(queryClient);
     try {
       const result = await affiliateApi.transfer();
+      if (!isSameSessionTarget(queryClient, target)) return false;
       toast.success(
         t("luchikey.affiliate.transferred", {
           amount: formatUsd(result.transferred, i18n.language),
@@ -189,11 +214,13 @@ function useAffiliateTransfer() {
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.redeemHistory,
       });
+      return true;
     } catch (error) {
+      if (!isSameSessionTarget(queryClient, target)) return false;
       // 登录失效：界面回到未登录（交给 reportError），不另外提示
       if (isSignedOutError(error)) {
         reportError(error);
-        return;
+        return true;
       }
       // 转没转成以网关为准：重新取一次（连接断在半路时可能其实已经转了）
       refresh();
@@ -206,8 +233,10 @@ function useAffiliateTransfer() {
           }),
         );
       }
+      return true;
     } finally {
-      setTransferring(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) setTransferring(false);
     }
   };
 

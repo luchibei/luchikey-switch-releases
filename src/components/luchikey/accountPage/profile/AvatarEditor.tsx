@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { CircleAlert, ImageUp, Trash2 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -15,7 +16,11 @@ import type { Profile } from "@/lib/api/relayProfile";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
-import { isStaleProfileTargetError } from "../../account/accountQueries";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+  isStaleProfileTargetError,
+} from "../../account/accountQueries";
 import { RowNote } from "../parts";
 import {
   AVATAR_ACCEPT,
@@ -77,6 +82,7 @@ export function AvatarEditor({
   children: ReactNode;
 }) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const save = useProfileSave();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -84,6 +90,13 @@ export function AvatarEditor({
   const removeButtonRef = useRef<HTMLButtonElement>(null);
   const removedInlineRef = useRef(false);
   const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const errorId = useId();
   const [task, setTask] = useState<AvatarTask | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -112,18 +125,29 @@ export function AvatarEditor({
     inFlightRef.current = true;
     setTask("upload");
     setError(null);
+    // 在读取并压缩图片之前即锁定发起时的账号快照，防止切号后把旧图片传给新账号
+    const target = captureProfileTarget(queryClient);
     try {
       const avatarUrl = await prepareAvatar(file);
-      await save({ avatarUrl }, { avatarUrl });
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
+      await save({ avatarUrl }, { avatarUrl }, target);
+      if (!isSameSessionTarget(queryClient, target)) return;
       toast.success(t("luchikey.profile.avatarSaved"));
     } catch (failure) {
-      if (isStaleProfileTargetError(failure)) return;
-      setError(uploadErrorMessage(t, failure));
+      if (
+        isStaleProfileTargetError(failure) ||
+        !isSameSessionTarget(queryClient, target)
+      ) {
+        return;
+      }
+      if (mountedRef.current) setError(uploadErrorMessage(t, failure));
       // 读图的问题是本机的，不是登录失效
       if (!isAvatarImageError(failure)) reportError(failure);
     } finally {
       inFlightRef.current = false;
-      setTask(null);
+      if (mountedRef.current) setTask(null);
     }
   };
 
@@ -133,24 +157,33 @@ export function AvatarEditor({
     removedInlineRef.current = inline;
     setTask("remove");
     setError(null);
+    const target = captureProfileTarget(queryClient);
     try {
       // 空串是删掉头像
-      await save({ avatarUrl: "" }, { avatarUrl: null });
+      await save({ avatarUrl: "" }, { avatarUrl: null }, target);
+      if (!isSameSessionTarget(queryClient, target)) return false;
       toast.success(t("luchikey.profile.avatarRemoved"));
       return true;
     } catch (failure) {
       removedInlineRef.current = false;
-      if (isStaleProfileTargetError(failure)) return false;
-      setError(
-        t("luchikey.profile.removeFailed", {
-          error: relayErrorMessage(t, failure),
-        }),
-      );
+      if (
+        isStaleProfileTargetError(failure) ||
+        !isSameSessionTarget(queryClient, target)
+      ) {
+        return false;
+      }
+      if (mountedRef.current) {
+        setError(
+          t("luchikey.profile.removeFailed", {
+            error: relayErrorMessage(t, failure),
+          }),
+        );
+      }
       reportError(failure);
       return false;
     } finally {
       inFlightRef.current = false;
-      setTask(null);
+      if (mountedRef.current) setTask(null);
     }
   };
 

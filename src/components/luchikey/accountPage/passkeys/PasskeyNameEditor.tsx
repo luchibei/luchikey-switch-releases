@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { FIELD_CLASS, isImeComposing } from "@/components/luchikey/kit";
@@ -17,6 +17,10 @@ import {
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
 import { FieldError } from "../notify/NoteParts";
 
@@ -116,19 +120,29 @@ function useRenamePasskey() {
   const { reportError } = useRelayAccount();
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const rename = async (id: number, name: string): Promise<RenameOutcome> => {
     if (inFlight.current) return { kind: "busy" };
     inFlight.current = true;
     setSaving(true);
+    const target = captureProfileTarget(queryClient);
     try {
       await passkeysApi.rename(id, name);
+      if (!isSameSessionTarget(queryClient, target)) return { kind: "close" };
       queryClient.setQueryData<Passkey[]>(relayQueryKeys.passkeys, (list) =>
         list?.map((item) => (item.id === id ? { ...item, name } : item)),
       );
       void queryClient.invalidateQueries({ queryKey: relayQueryKeys.passkeys });
       return { kind: "close" };
     } catch (error) {
+      if (!isSameSessionTarget(queryClient, target)) return { kind: "close" };
       reportError(error);
       if (isSignedOutError(error)) return { kind: "close" };
       if (isRelayError(error) && error.reason === "PASSKEY_NOT_FOUND") {
@@ -146,7 +160,7 @@ function useRenamePasskey() {
       };
     } finally {
       inFlight.current = false;
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 

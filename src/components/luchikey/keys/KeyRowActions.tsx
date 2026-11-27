@@ -171,6 +171,7 @@ function CopyKeyButton({ value }: { value: string }) {
   const { copied, copy: copyValue } = useCopyFeedback();
   const copy = () => {
     void copyValue(value, {
+      secret: true,
       successMessage: t("luchikey.keys.copied"),
       errorMessage: (error) =>
         t("luchikey.keys.copyFailed", {

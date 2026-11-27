@@ -15,6 +15,7 @@ import {
   useCopyFeedback,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { focusManager } from "@tanstack/react-query";
 import { popupQueue, type Announcement } from "@/lib/api/relayNotices";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -51,6 +52,7 @@ function anotherDialogOpen(): boolean {
 function shouldHoldPopup(): boolean {
   return (
     document.visibilityState === "hidden" ||
+    !focusManager.isFocused() ||
     anotherDialogOpen() ||
     isTextEditableTarget(document.activeElement)
   );
@@ -99,15 +101,18 @@ function SignedInNoticePopup({ userId }: { userId: number }) {
   const nextId = queue[0]?.id ?? null;
   if (current && current !== lastShown) setLastShown(current);
 
-  // 一次只弹一条：没在弹、队里还有，等一会儿再弹；窗口在后台、开着别的对话框、正在打字时再等等
+  // 一次只弹一条：没在弹、队里还有，等一会儿再弹；窗口在后台、未聚焦、开着别的对话框、正在打字时再等等
   useEffect(() => {
     if (currentId !== null || nextId === null) return;
     let timer = 0;
+    let held = false;
     const attempt = () => {
       if (shouldHoldPopup()) {
+        held = true;
         timer = window.setTimeout(attempt, POPUP_RECHECK_MS);
         return;
       }
+      held = false;
       shownOnce.current = true;
       returnFocus.current = focusedElement();
       setCurrentId(nextId);
@@ -116,7 +121,16 @@ function SignedInNoticePopup({ userId }: { userId: number }) {
       attempt,
       shownOnce.current ? NEXT_POPUP_DELAY_MS : FIRST_POPUP_DELAY_MS,
     );
-    return () => window.clearTimeout(timer);
+    const unsubscribeFocus = focusManager.subscribe((focused) => {
+      if (held && focused !== false && !shouldHoldPopup()) {
+        window.clearTimeout(timer);
+        attempt();
+      }
+    });
+    return () => {
+      window.clearTimeout(timer);
+      unsubscribeFocus();
+    };
   }, [currentId, nextId]);
 
   // 弹着的那条刷新后没了（下线了）：关掉，接着弹下一条

@@ -9,9 +9,10 @@ import {
 /**
  * 窗口窄（按 CSS 像素，已经算上「界面缩放」）时钱包栏收成一条图标轨，白纸多出 200 多像素：
  * 280 宽的钱包栏在 1000 宽的窗口里只给页面留 676，放大到 110% / 125%（或 macOS 900 宽）就
- * 只剩 500 多，上游页面挤不下。100% 缩放、最小 1000 宽的窗口不收。
+ * 只剩 500 多，上游页面挤不下。100% 缩放、最小 1000 宽的窗口不收；留 20px 余量避免 Windows
+ * 边框或亚像素舍入（innerWidth = 999）误触发收起。
  */
-const RAIL_QUERY = "(max-width: 999px)";
+const RAIL_QUERY = "(max-width: 979px)";
 
 function subscribe(onChange: () => void): () => void {
   const list = window.matchMedia?.(RAIL_QUERY);

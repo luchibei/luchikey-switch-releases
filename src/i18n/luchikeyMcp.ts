@@ -22,6 +22,8 @@ const zh: Messages = {
     authorizeHint:
       "将工具终端提示的 MCP 授权链接粘贴到下方，在本应用内安全确认授权。",
     openConsentButton: "粘贴工具授权链接",
+    signInToAuthorize:
+      "请先登录 LuchiKey 账号，登录后将自动弹出 MCP 工具授权确认。",
     dialogTitle: "MCP 工具授权确认",
     dialogDesc: "请核对请求授权的本地客户端信息与权限范围。",
     linkLabel: "授权链接（包含 /oauth/mcp/authorize）",
@@ -113,6 +115,8 @@ const zhTW: Messages = {
     authorizeHint:
       "將工具終端提示的 MCP 授權連結貼到下方，於本應用程式內安全確認授權。",
     openConsentButton: "貼上工具授權連結",
+    signInToAuthorize:
+      "請先登入 LuchiKey 帳號，登入後將自動彈出 MCP 工具授權確認。",
     dialogTitle: "MCP 工具授權確認",
     dialogDesc: "請核對請求授權的本機用戶端資訊與權限範圍。",
     linkLabel: "授權連結（包含 /oauth/mcp/authorize）",
@@ -205,6 +209,8 @@ const en: Messages = {
     authorizeHint:
       "Paste the MCP authorization URL printed by your tool to inspect and approve it safely.",
     openConsentButton: "Paste authorization link",
+    signInToAuthorize:
+      "Sign in to your LuchiKey account to inspect and approve this MCP tool authorization request.",
     dialogTitle: "MCP Tool Authorization",
     dialogDesc: "Verify the requesting client and requested permissions.",
     linkLabel: "Authorization URL (/oauth/mcp/authorize)",

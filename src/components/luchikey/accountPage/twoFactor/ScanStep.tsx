@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { Label } from "@/components/ui/label";
 import {
   CODE_DIGITS,
@@ -13,6 +14,10 @@ import { totpApi, type TotpSetup } from "@/lib/api/relayTotp";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { ManualEntry } from "./ManualEntry";
 import { brandedOtpauthUrl, formatCountdown, otpauthAccount } from "./otpauth";
 import { SecretQr } from "./SecretQr";
@@ -53,6 +58,7 @@ export function ScanStep({
   onBusyChange,
 }: ScanStepProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const codeId = useId();
   const errorId = useId();
@@ -60,6 +66,13 @@ export function ScanStep({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const inputRef = useRef<HTMLInputElement>(null);
   const secondsLeft = useSecondsLeft(expiresAt);
   const account = otpauthAccount(setup.otpauthUrl, email);
@@ -82,10 +95,17 @@ export function ScanStep({
     setSubmitting(true);
     onBusyChange(true);
     setError(null);
+    const target = captureProfileTarget(queryClient);
     try {
-      onEnabled(await totpApi.enable(value, setup.setupToken));
+      const codes = await totpApi.enable(value, setup.setupToken);
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
+      onEnabled(codes);
     } catch (err) {
+      if (!isSameSessionTarget(queryClient, target)) return;
       reportError(err);
+      if (!mountedRef.current) return;
       if (hasReason(err, "TOTP_SETUP_EXPIRED")) {
         onExpired();
       } else if (hasReason(err, "TOTP_ALREADY_ENABLED", "TOTP_NOT_ENABLED")) {
@@ -96,8 +116,10 @@ export function ScanStep({
       }
     } finally {
       inFlight.current = false;
-      setSubmitting(false);
-      onBusyChange(false);
+      if (mountedRef.current) {
+        setSubmitting(false);
+        onBusyChange(false);
+      }
     }
   };
 

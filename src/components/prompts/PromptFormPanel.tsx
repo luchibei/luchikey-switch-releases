@@ -166,7 +166,9 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
         title={title}
         closeLabel={t("common.back")}
         onEscapeKeyDown={(event) => {
-          if (savingRef.current) event.preventDefault();
+          if (event.isComposing || event.keyCode === 229 || savingRef.current) {
+            event.preventDefault();
+          }
         }}
       >
         <SheetDescription className="sr-only">

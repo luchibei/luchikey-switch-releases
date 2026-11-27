@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { relayAccountApi, type RelayApiKey } from "@/lib/api/relayAccount";
@@ -9,6 +10,10 @@ import { formatAppList } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 
 interface DeleteKeyDialogProps {
   /** 要删的 Key；null 时对话框关着 */
@@ -28,27 +33,42 @@ export function DeleteKeyDialog({
   onDeleted,
 }: DeleteKeyDialogProps) {
   const { t, i18n } = useTranslation();
+  const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const [pending, setPending] = useState(false);
   const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const confirm = async () => {
     if (!apiKey || inFlightRef.current) return;
     inFlightRef.current = true;
     setPending(true);
+    const target = captureProfileTarget(queryClient);
     try {
       await relayAccountApi.deleteKey(apiKey.id);
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       toast.success(t("luchikey.keys.deleted", { name: apiKey.name }));
       onClose();
       onDeleted();
     } catch (error) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       toast.error(
         t("luchikey.keys.deleteFailed", { error: relayErrorMessage(t, error) }),
       );
       reportError(error);
     } finally {
       inFlightRef.current = false;
-      setPending(false);
+      if (mountedRef.current) setPending(false);
     }
   };
 

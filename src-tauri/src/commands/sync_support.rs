@@ -216,6 +216,17 @@ pub(crate) fn run_post_import_sync(app_state: &AppState) -> Result<(), AppError>
         failures.push(format!("settings cache: {error}"));
     }
 
+    match app_state.db.get_global_proxy_url() {
+        Ok(proxy_url) => {
+            if let Err(error) = crate::proxy::http_client::apply_proxy(proxy_url.as_deref()) {
+                failures.push(format!("global proxy: {}", crate::error_for_log(&error)));
+            }
+        }
+        Err(error) => {
+            failures.push(format!("global proxy setting: {error}"));
+        }
+    }
+
     match app_state.db.get_log_config() {
         Ok(log_config) => log::set_max_level(log_config.to_level_filter()),
         Err(error) => {

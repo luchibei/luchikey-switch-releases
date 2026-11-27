@@ -35,6 +35,8 @@ function isSafeConsolePath(path: string): boolean {
   }
 }
 
+let pendingClear: Promise<void> = Promise.resolve();
+
 /** 在应用的控制台窗口里打开站内路径（支持带 query 参数）；打不开时退到系统浏览器。 */
 export async function openRelayConsolePath(
   path: string | undefined,
@@ -44,6 +46,7 @@ export async function openRelayConsolePath(
     console.error("[luchikey] Refusing unsafe console path");
     return "failed";
   }
+  await pendingClear;
   try {
     await relayConsoleApi.open(path, title);
     return "app";
@@ -71,7 +74,9 @@ export async function openRelayConsole(
   );
 }
 
-/** 清除控制台窗口的登录状态（退出登录）。失败时把错误交给调用方提示。 */
+/** 清除控制台窗口的登录状态（退出登录）。失败时把错误交给调用方提示，并串行化避免与并发打开竞争。 */
 export async function clearRelayConsoleLogin(title: string): Promise<void> {
-  await relayConsoleApi.clearData(title);
+  const run = pendingClear.then(() => relayConsoleApi.clearData(title));
+  pendingClear = run.catch(() => undefined);
+  await run;
 }

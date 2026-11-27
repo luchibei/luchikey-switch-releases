@@ -1,5 +1,6 @@
 import {
   useContext,
+  useEffect,
   useRef,
   useState,
   type FormEvent,
@@ -15,6 +16,10 @@ import {
 } from "@/lib/api/relayProfile";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
@@ -153,6 +158,13 @@ export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
   const [sentTo, setSentTo] = useState<string | null>(null);
   // 按钮要等下一次渲染才变灰：连点、连按回车在那之前也只发一次
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const emailRef = useRef(values.email);
   emailRef.current = values.email;
 
@@ -177,10 +189,21 @@ export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
 
   /** 给新邮箱发验证码：成功后光标去验证码框；出错由 `sendFailed` 说 */
   const sendCode = async (): Promise<number> => {
-    const target = emailRef.current.trim();
+    const targetEmail = emailRef.current.trim();
+    const sessionTarget = queryClient
+      ? captureProfileTarget(queryClient)
+      : null;
     setServer((previous) => ({ ...previous, email: null, code: null }));
-    await emailBindingApi.sendCode(target);
-    setSentTo(normalizeEmail(target));
+    await emailBindingApi.sendCode(targetEmail);
+    if (
+      !mountedRef.current ||
+      (queryClient &&
+        sessionTarget &&
+        !isSameSessionTarget(queryClient, sessionTarget))
+    ) {
+      return EMAIL_CODE_COOLDOWN_SECONDS;
+    }
+    setSentTo(normalizeEmail(targetEmail));
     refs.code.current?.focus();
     return EMAIL_CODE_COOLDOWN_SECONDS;
   };
@@ -229,6 +252,9 @@ export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
       return;
     }
     const email = values.email.trim();
+    const sessionTarget = queryClient
+      ? captureProfileTarget(queryClient)
+      : null;
     setServer(NO_ERRORS);
     inFlight.current = true;
     control.onBusyChange(true);
@@ -241,12 +267,19 @@ export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
       }),
     );
     inFlight.current = false;
-    control.onBusyChange(false);
-    if (!result.ok) {
-      bindFailed(result.error);
+    if (mountedRef.current) control.onBusyChange(false);
+    if (
+      queryClient &&
+      sessionTarget &&
+      !isSameSessionTarget(queryClient, sessionTarget)
+    ) {
       return;
     }
-    control.onClose();
+    if (!result.ok) {
+      if (mountedRef.current) bindFailed(result.error);
+      return;
+    }
+    if (mountedRef.current) control.onClose();
     // 网关已经作废了所有登录：回到登录页，填好新邮箱（网关存的是小写）
     if (result.value.signedOut) {
       await endSession({

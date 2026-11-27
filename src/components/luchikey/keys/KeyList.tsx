@@ -68,7 +68,7 @@ export function KeyList({
 }: KeyListProps) {
   const { t } = useTranslation();
   const [managedExpanded, setManagedExpanded] = useState(false);
-  const { open: openStudio } = useOpenStudio();
+  const { open: openStudio, isOpening } = useOpenStudio();
   const { regular, managed } = splitStudioManagedKeys(keys);
 
   const renderRow = (key: RelayApiKey) => (
@@ -123,6 +123,8 @@ export function KeyList({
               size="sm"
               variant="ghost"
               icon={Sparkles}
+              loading={isOpening("image")}
+              disabled={isOpening("image")}
               onClick={() => void openStudio("image")}
             >
               {t("luchikey.studio.imageTitle")}

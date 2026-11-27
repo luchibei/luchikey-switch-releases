@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { KeyRound, ListRestart } from "lucide-react";
@@ -12,6 +12,10 @@ import {
 } from "@/lib/api/relayTotp";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
 import { IdentityStep } from "./IdentityStep";
 import { RecoveryCodesStep } from "./RecoveryCodesStep";
@@ -47,16 +51,30 @@ export function RegenerateCodesDialog({
     : (status?.user?.email ?? "");
   const [phase, setPhase] = useState<RegeneratePhase>({ kind: "identity" });
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const { refresh, close, leaveBecause } = useTotpDialogExit(onClose);
   // 旧码已经作废了：新码存好之前不能关
   const locked = busy || phase.kind === "codes";
 
   const regenerate = async (identity: TotpIdentity) => {
+    const target = captureProfileTarget(queryClient);
     try {
       const codes = await totpApi.regenerate(identity);
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       refresh();
       setPhase({ kind: "codes", codes });
     } catch (error) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       // 两步验证已经关了或者站点暂停了该功能：刷新状态后关掉
       if (!hasReason(error, "TOTP_NOT_SETUP", "TOTP_NOT_ENABLED")) throw error;
       leaveBecause(error);

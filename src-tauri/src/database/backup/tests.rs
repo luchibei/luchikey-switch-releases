@@ -1274,6 +1274,54 @@ fn sync_import_preserves_local_only_tables() -> Result<(), AppError> {
 
 #[test]
 #[serial]
+fn sync_export_and_import_exclude_and_preserve_global_proxy_url() -> Result<(), AppError> {
+    let _test_home = TestHomeGuard::new();
+    let remote_db = Database::memory()?;
+    remote_db.set_setting("language", "en")?;
+    remote_db.set_global_proxy_url(Some("http://alice:secret@remote-proxy.test:7890"))?;
+
+    // 云同步导出必须剔除本机 global_proxy_url 及其凭据，但保留通用 settings
+    let sync_sql = remote_db.export_sql_string_for_sync()?;
+    assert!(!sync_sql.contains("remote-proxy.test"));
+    assert!(!sync_sql.contains("alice:secret"));
+    let exported = Connection::open_in_memory()?;
+    exported.execute_batch(&sync_sql)?;
+    let sync_proxy: Option<String> = exported
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'global_proxy_url'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    assert_eq!(sync_proxy, None);
+
+    // 同步导入到有自己代理配置的本地库时，必须保留本地 global_proxy_url；无代理的本地库也不能被远端覆盖
+    let local_with_proxy = Database::memory()?;
+    local_with_proxy.set_global_proxy_url(Some("http://127.0.0.1:7890"))?;
+    let full_remote_sql = remote_db.export_sql_string()?;
+    assert!(full_remote_sql.contains("remote-proxy.test"));
+    local_with_proxy.import_sql_string_for_sync(&full_remote_sql)?;
+    assert_eq!(
+        local_with_proxy.get_global_proxy_url()?,
+        Some("http://127.0.0.1:7890".to_string())
+    );
+    assert_eq!(local_with_proxy.get_setting("language")?, Some("en".into()));
+
+    let local_direct = Database::memory()?;
+    local_direct.import_sql_string_for_sync(&full_remote_sql)?;
+    assert_eq!(local_direct.get_global_proxy_url()?, None);
+
+    // 普通本地 SQL 导入/导出仍完整保留 global_proxy_url
+    local_direct.import_sql_string(&full_remote_sql)?;
+    assert_eq!(
+        local_direct.get_global_proxy_url()?,
+        Some("http://alice:secret@remote-proxy.test:7890".to_string())
+    );
+    Ok(())
+}
+
+#[test]
+#[serial]
 fn failed_backup_publish_leaves_no_visible_or_temporary_file() -> Result<(), AppError> {
     let _test_home = TestHomeGuard::new();
     let db = Database::init()?;

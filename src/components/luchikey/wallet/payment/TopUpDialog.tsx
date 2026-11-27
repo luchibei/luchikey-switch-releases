@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleDollarSign, ExternalLink, ListOrdered } from "lucide-react";
@@ -33,6 +33,10 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
 import { useOpenRelayConsole } from "../../useOpenRelayConsole";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import {
   relayQueryKeys,
   retryTransient,
@@ -162,6 +166,13 @@ function AmountStep({
   const [error, setError] = useState<string | null>(null);
   const [pendingLimit, setPendingLimit] = useState(false);
   const [creating, setCreating] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const amountId = useId();
   const legendId = useId();
 
@@ -280,11 +291,15 @@ function AmountStep({
     setError(null);
     setPendingLimit(false);
     setCreating(true);
+    const target = captureProfileTarget(queryClient);
     try {
       const order = await paymentApi.createTopUp({
         amount,
         paymentType: method,
       });
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       const userId = queryClient.getQueryData<RelayAccountStatus>(
         relayQueryKeys.status,
       )?.user?.id;
@@ -294,13 +309,16 @@ function AmountStep({
       watchRecharge();
       onCreated(order);
     } catch (err) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       setError(
         t("luchikey.pay.createFailed", { error: paymentErrorText(t, err) }),
       );
       setPendingLimit(isTooManyPending(err));
       reportError(err);
     } finally {
-      setCreating(false);
+      if (mountedRef.current) setCreating(false);
     }
   };
 

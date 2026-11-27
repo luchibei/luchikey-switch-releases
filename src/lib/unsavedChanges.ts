@@ -31,11 +31,10 @@ const EDIT_CONTROL_SELECTOR = [
 ].join(",");
 
 /**
- * 挂到编辑器内容区：文字输入、原生选择变化、以及点到上面那些控件时登记为有未保存改动。
- * React 的合成事件沿组件树冒泡，渲染到 body 的下拉选项也能收到。
- * `enabled` 为 false 时不登记（例如新增供应商还在选预设）。
+ * 挂到编辑器内容区：文字输入、原生选择变化、以及点到上面那些控件时登记为有未保存改动，
+ * 并暴露当前作用域自己的 `isDirty` / `clearDirty`（供整页返回或 Esc 关闭前拦截确认）。
  */
-export function useUnsavedChangesTracker(enabled = true) {
+export function useScopedUnsavedChangesTracker(enabled = true) {
   const token = useRef({}).current;
   useEffect(() => {
     if (!enabled) dirtyEditors.delete(token);
@@ -47,6 +46,15 @@ export function useUnsavedChangesTracker(enabled = true) {
   const markDirty = useCallback(() => {
     if (enabled) dirtyEditors.add(token);
   }, [enabled, token]);
+
+  const isDirty = useCallback(
+    () => enabled && dirtyEditors.has(token),
+    [enabled, token],
+  );
+
+  const clearDirty = useCallback(() => {
+    dirtyEditors.delete(token);
+  }, [token]);
 
   const onInputOrChangeCapture = useCallback(
     (event: SyntheticEvent) => {
@@ -72,8 +80,20 @@ export function useUnsavedChangesTracker(enabled = true) {
   );
 
   return {
-    onInputCapture: onInputOrChangeCapture,
-    onChangeCapture: onInputOrChangeCapture,
-    onClickCapture,
+    handlers: {
+      onInputCapture: onInputOrChangeCapture,
+      onChangeCapture: onInputOrChangeCapture,
+      onClickCapture,
+    },
+    isDirty,
+    clearDirty,
   };
+}
+
+/**
+ * 返回可直接展开到元素上的事件处理器对象，保持与既有测试/调用点完全兼容。
+ * `enabled` 为 false 时不登记（例如新增供应商还在选预设）。
+ */
+export function useUnsavedChangesTracker(enabled = true) {
+  return useScopedUnsavedChangesTracker(enabled).handlers;
 }

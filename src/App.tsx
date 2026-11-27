@@ -49,6 +49,7 @@ import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
 import {
   useTrayAppPageSeen,
   useTrayNavigation,
+  type TrayNavigation,
 } from "@/hooks/useTrayNavigation";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import {
@@ -142,6 +143,8 @@ import { AfterLogin } from "@/components/luchikey/account/AfterLogin";
 import { McpDeepLinkDialog } from "@/components/luchikey/accountPage/mcp/McpDeepLinkDialog";
 import { NoticePopup } from "@/components/luchikey/notices/NoticePopup";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
+import { useOptionalRelayAccount } from "@/components/luchikey/account/RelayAccountProvider";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import { LuchiKeyShell } from "@/components/luchikey/shell/LuchiKeyShell";
 import { EditProviderHost } from "@/components/providers/EditProviderHost";
 import { preloadOnIdle } from "@/lib/preloadOnIdle";
@@ -281,6 +284,12 @@ function App() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { hasUpdate } = useUpdate();
+  const relayAccount = useOptionalRelayAccount();
+  const authCovering =
+    LUCHIKEY_SHELL_ENABLED &&
+    Boolean(relayAccount && (relayAccount.loading || relayAccount.loginOpen));
+  const authCoveringRef = useRef(authCovering);
+  authCoveringRef.current = authCovering;
 
   const [activeApp, setActiveApp] = useState<AppId>(getInitialApp);
   const sharedFeatureApp = sharedFeatureAppOf(activeApp);
@@ -928,7 +937,13 @@ function App() {
     checkSkillsMigration();
   }, [t, queryClient]);
 
+  // 启动时 checkAllEnvConflicts 已查过全部应用，挂载首帧跳过 checkEnvOnSwitch 的重复查询
+  const isFirstAppSwitchRef = useRef(true);
   useEffect(() => {
+    if (isFirstAppSwitchRef.current) {
+      isFirstAppSwitchRef.current = false;
+      return;
+    }
     const checkEnvOnSwitch = async () => {
       try {
         if (
@@ -997,17 +1012,16 @@ function App() {
     return true;
   };
 
-  const openSettings = (
-    section: SettingsSection = "general",
-    appConfigTarget?: AppId,
-  ) => {
+  const openSettings = (section?: SettingsSection, appConfigTarget?: AppId) => {
     if (managementBusyRef.current) return;
     if (confirmLeave(() => openSettings(section, appConfigTarget))) return;
     closeProviderPanels();
     if (currentViewRef.current !== "settings") {
       settingsReturnViewRef.current = currentViewRef.current;
     }
-    setSettingsSection(section);
+    if (section !== undefined) {
+      setSettingsSection(section);
+    }
     setAppConfigScrollTarget(appConfigTarget);
     setCurrentView("settings");
   };
@@ -1043,7 +1057,7 @@ function App() {
     beforeEnter?: () => void,
   ) => {
     if (page === "settings") {
-      openSettings("general");
+      openSettings();
       return;
     }
     if (managementBusyRef.current) return;
@@ -1062,7 +1076,8 @@ function App() {
   };
   useTrayAppPageSeen(currentView === "providers" ? activeApp : null);
 
-  useTrayNavigation((navigation) => {
+  const pendingTrayNavRef = useRef<TrayNavigation | null>(null);
+  const applyTrayNavigation = (navigation: TrayNavigation) => {
     const navigate = () => {
       if (navigation.section) {
         openSettings(navigation.section);
@@ -1081,7 +1096,25 @@ function App() {
       }
     };
     if (managementBusyRef.current || !confirmLeave(navigate)) navigate();
+  };
+  const applyTrayNavigationRef = useRef(applyTrayNavigation);
+  applyTrayNavigationRef.current = applyTrayNavigation;
+
+  useTrayNavigation((navigation) => {
+    if (authCoveringRef.current) {
+      pendingTrayNavRef.current = navigation;
+      return;
+    }
+    applyTrayNavigation(navigation);
   });
+
+  useEffect(() => {
+    if (authCovering) return;
+    const pending = pendingTrayNavRef.current;
+    if (!pending) return;
+    pendingTrayNavRef.current = null;
+    applyTrayNavigationRef.current(pending);
+  }, [authCovering]);
 
   // 侧栏、⌘K 进用量统计看全部应用；只有应用页 ⋯ 进来时带应用筛选
   const openPageFromNav = (page: GlobalPage | "settings") => {
@@ -1122,7 +1155,9 @@ function App() {
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key === ",") {
         event.preventDefault();
-        openSettingsRef.current("general");
+        if (!authCoveringRef.current) {
+          openSettingsRef.current();
+        }
         return;
       }
       // 界面缩放：= / +（含小键盘）放大、- 缩小、0 复原，档位见 ZOOM_LEVELS
@@ -1145,6 +1180,7 @@ function App() {
       }
 
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (authCoveringRef.current) return;
       if (document.body.style.overflow === "hidden") return;
       if (managementBusyRef.current) return;
       if (isTextEditableTarget(event.target)) return;
@@ -1509,6 +1545,12 @@ function App() {
       console.error("[App] Failed to refresh providers after import", error);
       await refetch();
     }
+    await Promise.allSettled([
+      queryClient.invalidateQueries({ queryKey: ["settings"] }),
+      queryClient.invalidateQueries({ queryKey: ["globalProxyUrl"] }),
+      queryClient.invalidateQueries({ queryKey: ["upstreamProxyStatus"] }),
+      queryClient.invalidateQueries({ queryKey: relayQueryKeys.all }),
+    ]);
     try {
       await providersApi.updateTrayMenu();
     } catch (error) {
@@ -2253,8 +2295,9 @@ function App() {
         onCancel={() => setLaunchDashboardOpen(false)}
       />
 
-      {/* LuchiKey 版：没登录时整窗盖上登录页（层级低于导入确认框） */}
+      {/* LuchiKey 版：没登录时整窗盖上登录页（层级低于导入确认框与 MCP 授权提示） */}
       {LUCHIKEY_SHELL_ENABLED && <LoginOverlay />}
+      {LUCHIKEY_SHELL_ENABLED && <McpDeepLinkDialog />}
       <DeepLinkImportDialog />
       {/* LuchiKey 版：登录页开着时先不弹首次启动说明（会挡在登录页上面） */}
       {LUCHIKEY_SHELL_ENABLED ? (
@@ -2262,8 +2305,6 @@ function App() {
           <FirstRunNoticeDialog />
           {/* LuchiKey 版：登录后弹出要提醒的公告（一次一条，别的对话框开着时等它关了再弹） */}
           <NoticePopup />
-          {/* LuchiKey 版：监听 luchikey://v1/mcp-authorize 深链接并弹出授权确认 */}
-          <McpDeepLinkDialog />
         </AfterLogin>
       ) : (
         <FirstRunNoticeDialog />

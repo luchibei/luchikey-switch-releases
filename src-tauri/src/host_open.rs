@@ -21,15 +21,41 @@ use std::path::Path;
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
+/// 校验外链格式与字符安全性：仅允许非空的 http / https（带 host）或 mailto，拒绝控制字符。
+pub(crate) fn validate_open_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err("链接包含非法控制字符或为空".to_string());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| "链接格式无效".to_string())?;
+    if matches!(parsed.scheme(), "http" | "https") {
+        let rest = trimmed
+            .split_once(':')
+            .map(|(_, after_colon)| after_colon)
+            .unwrap_or("");
+        if !rest.starts_with("//") || rest.starts_with("///") {
+            return Err("链接格式无效".to_string());
+        }
+    }
+    match parsed.scheme() {
+        "http" | "https" if parsed.host_str().is_some_and(|h| !h.is_empty()) => Ok(parsed.into()),
+        "mailto" if !parsed.path().trim().is_empty() => Ok(parsed.into()),
+        "http" | "https" | "mailto" => Err("链接格式无效".to_string()),
+        _ => Err("只能打开 http、https 或 mailto 链接".to_string()),
+    }
+}
+
 /// 用系统浏览器打开 `http:` / `https:` / `mailto:` 链接。
 pub fn open_url(app: &AppHandle, url: &str) -> Result<(), String> {
+    let safe_url = validate_open_url(url)?;
+
     #[cfg(target_os = "linux")]
     if let Some(root) = appimage::mount_root() {
-        return appimage::open_with_host_launcher(std::ffi::OsStr::new(url), &root);
+        return appimage::open_with_host_launcher(std::ffi::OsStr::new(&safe_url), &root);
     }
 
     app.opener()
-        .open_url(url, None::<String>)
+        .open_url(&safe_url, None::<String>)
         .map_err(|e| e.to_string())
 }
 
@@ -426,6 +452,39 @@ mod appimage {
             // 宿主浏览器自己选后端和主题，不继承 AppImage 的 WebKit 补丁。
             assert_eq!(env_of(&cmd, "GDK_BACKEND"), Some(None));
             assert_eq!(env_of(&cmd, "GTK_THEME"), Some(None));
+        }
+    }
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::validate_open_url;
+
+    #[test]
+    fn allows_valid_web_and_mailto_urls() {
+        assert_eq!(
+            validate_open_url("https://sub2api.luchikey.com/pricing?tab=all").unwrap(),
+            "https://sub2api.luchikey.com/pricing?tab=all"
+        );
+        assert_eq!(
+            validate_open_url("  mailto:support@luchikey.com  ").unwrap(),
+            "mailto:support@luchikey.com"
+        );
+    }
+
+    #[test]
+    fn rejects_control_chars_and_dangerous_schemes() {
+        for bad in [
+            "",
+            "   ",
+            "https://example.com/\nopen",
+            "https://example.com/\0evil",
+            "javascript:alert(1)",
+            "file:///C:/Windows/System32/calc.exe",
+            "https:///no-host",
+            "mailto:",
+        ] {
+            assert!(validate_open_url(bad).is_err(), "{bad}");
         }
     }
 }

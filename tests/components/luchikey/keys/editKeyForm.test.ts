@@ -170,8 +170,17 @@ describe("editKeyForm", () => {
     expect(keyUpdateFromForm(initial, { ...initial, quota: "-1" })).toEqual({
       problem: "badQuota",
     });
+    expect(keyUpdateFromForm(initial, { ...initial, quota: "0x10" })).toEqual({
+      problem: "badQuota",
+    });
+    expect(keyUpdateFromForm(initial, { ...initial, quota: "1e5" })).toEqual({
+      problem: "badQuota",
+    });
     expect(
       keyUpdateFromForm(initial, { ...initial, concurrencyLimit: "1.5" }),
+    ).toEqual({ problem: "badConcurrency" });
+    expect(
+      keyUpdateFromForm(initial, { ...initial, concurrencyLimit: "+3" }),
     ).toEqual({ problem: "badConcurrency" });
     expect(
       keyUpdateFromForm(initial, { ...initial, rateLimit7d: "x" }),

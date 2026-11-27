@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { focusManager, useQuery } from "@tanstack/react-query";
 import { Info } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -102,13 +102,17 @@ export function LoginForm({
   });
   const captcha = captchaQuery.data;
   const refetchCaptcha = captchaQuery.refetch;
+  const captchaExpiredWhileHiddenRef = useRef(false);
+
   const refreshCaptcha = () => {
+    captchaExpiredWhileHiddenRef.current = false;
     setCaptchaAnswer("");
     void refetchCaptcha();
   };
 
   // 验证码 5 分钟过期：快到期时自动换一张，免得用户填完才发现过期。
-  // 已经填的答案对应旧图，一起清掉；进入两步验证时暂停定时刷新
+  // 已经填的答案对应旧图，一起清掉；进入两步验证时暂停定时刷新；
+  // 窗口未聚焦或在后台时不空转拉取新验证码，回到前台聚焦时再补刷。
   useEffect(() => {
     if (twoFactorEmail !== null || !captcha?.expiresIn) return;
     const delay = Math.max(
@@ -116,11 +120,36 @@ export function LoginForm({
       captcha.expiresIn * 1000 - CAPTCHA_RENEW_BEFORE_MS,
     );
     const timer = setTimeout(() => {
+      if (
+        !focusManager.isFocused() ||
+        (typeof document !== "undefined" && document.hidden)
+      ) {
+        captchaExpiredWhileHiddenRef.current = true;
+        return;
+      }
+      captchaExpiredWhileHiddenRef.current = false;
       setCaptchaAnswer("");
       void refetchCaptcha();
     }, delay);
     return () => clearTimeout(timer);
   }, [captcha, refetchCaptcha, twoFactorEmail]);
+
+  useEffect(() => {
+    return focusManager.subscribe((focused) => {
+      if (
+        focused === false ||
+        !focusManager.isFocused() ||
+        twoFactorEmail !== null ||
+        !captchaExpiredWhileHiddenRef.current ||
+        (typeof document !== "undefined" && document.hidden)
+      ) {
+        return;
+      }
+      captchaExpiredWhileHiddenRef.current = false;
+      setCaptchaAnswer("");
+      void refetchCaptcha();
+    });
+  }, [refetchCaptcha, twoFactorEmail]);
 
   const canSubmit = !submitting && agreement.ready && captcha !== undefined;
 

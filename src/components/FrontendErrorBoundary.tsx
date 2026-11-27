@@ -54,7 +54,7 @@ export class FrontendErrorBoundary extends React.Component<
         });
 
     return (
-      <main className="relative flex min-h-screen items-center justify-center bg-surface p-6 text-fg-1">
+      <main className="relative flex min-h-screen items-center justify-center bg-[var(--lk-window,var(--bg-app))] p-6 text-fg-1">
         {/* 无边框窗口崩溃时保留顶部可拖拽区域，避免用户拖不动窗口 */}
         <div
           data-tauri-drag-region="true"
@@ -62,10 +62,10 @@ export class FrontendErrorBoundary extends React.Component<
         />
         <section
           role="alert"
-          className="w-full max-w-md space-y-5 rounded-lg border border-border bg-surface p-6 shadow-sm"
+          className="w-full max-w-md space-y-5 rounded-[var(--lk-radius-card,18px)] border border-border bg-[var(--lk-page,hsl(var(--card)))] p-6 shadow-md"
         >
           <div className="flex items-start gap-3">
-            <TriangleAlert className="mt-0.5 size-5 shrink-0 text-destructive" />
+            <TriangleAlert className="mt-0.5 size-5 shrink-0 text-danger-text" />
             <div className="space-y-1.5">
               <h1 className="text-base font-semibold">
                 {i18n.t("errors.frontendCrashTitle", {

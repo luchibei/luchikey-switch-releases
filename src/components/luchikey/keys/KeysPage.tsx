@@ -373,9 +373,12 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         }
         confirmText={t("luchikey.keyEdit.menuDisable")}
         variant="destructive"
+        pending={disabling !== null && togglingId === disabling.id}
         onConfirm={() => {
-          if (disabling) void toggle(disabling);
+          if (!disabling || togglingId === disabling.id) return;
+          const target = disabling;
           setDisabling(null);
+          void toggle(target);
         }}
         onCancel={() => setDisabling(null)}
       />

@@ -1,5 +1,6 @@
 import {
   useContext,
+  useEffect,
   useRef,
   useState,
   type FormEvent,
@@ -11,6 +12,10 @@ import type { TFunction } from "i18next";
 import { relayAccountApi } from "@/lib/api/relayAccount";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
@@ -84,6 +89,13 @@ export function useChangePasswordForm(email: string, control: DialogControl) {
   const [formError, setFormError] = useState<string | null>(null);
   // 按钮要等下一次渲染才变灰：连点、连按回车在那之前也只发一次
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const problems = changePasswordProblems(values);
   const local = problemMessages(t, problems);
@@ -123,6 +135,9 @@ export function useChangePasswordForm(email: string, control: DialogControl) {
     }
     setWrongCurrent(null);
     setFormError(null);
+    const sessionTarget = queryClient
+      ? captureProfileTarget(queryClient)
+      : null;
     inFlight.current = true;
     control.onBusyChange(true);
     const result = await attempt(() =>
@@ -132,12 +147,19 @@ export function useChangePasswordForm(email: string, control: DialogControl) {
       }),
     );
     inFlight.current = false;
-    control.onBusyChange(false);
-    if (!result.ok) {
-      showFailure(result.error);
+    if (mountedRef.current) control.onBusyChange(false);
+    if (
+      queryClient &&
+      sessionTarget &&
+      !isSameSessionTarget(queryClient, sessionTarget)
+    ) {
       return;
     }
-    control.onClose();
+    if (!result.ok) {
+      if (mountedRef.current) showFailure(result.error);
+      return;
+    }
+    if (mountedRef.current) control.onClose();
     // 网关已经作废了所有登录（后端也忘掉了会话）：回到登录页，说明为什么、邮箱填好
     if (result.value.signedOut) {
       await endSession({ kind: "passwordChanged", email });

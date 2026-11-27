@@ -1,6 +1,6 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Pencil, RotateCw, TriangleAlert } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
@@ -35,6 +35,10 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys, retryTransient } from "../account/queries";
 import {
   formValuesFromKey,
@@ -200,7 +204,16 @@ function EditKeyForm({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
+  const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const ids = {
     name: useId(),
     quota: useId(),
@@ -234,7 +247,7 @@ function EditKeyForm({
     !groups.some((group) => String(group.id) === values.groupId);
 
   const save = async () => {
-    if (saving) return;
+    if (saving || inFlightRef.current) return;
     // 分组列表没取到：看不出哪些分组还能用，这次不改分组（名字、状态等照常能改）
     if (groupsChanged(baseline, values) && groups.length === 0) {
       setError(t("luchikey.extraGroups.notLoaded"));
@@ -266,21 +279,30 @@ function EditKeyForm({
       onClose();
       return;
     }
+    inFlightRef.current = true;
     setSaving(true);
+    const target = captureProfileTarget(queryClient);
     try {
       await keyEditApi.update(apiKey.id, diff.update);
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       toast.success(
         t("luchikey.keyEdit.saved", { name: diff.update.name ?? apiKey.name }),
       );
       onClose();
       onSaved();
     } catch (err) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       setError(
         t("luchikey.keyEdit.saveFailed", { error: relayErrorMessage(t, err) }),
       );
       reportError(err);
     } finally {
-      setSaving(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -291,7 +313,7 @@ function EditKeyForm({
         void save();
       }}
     >
-      <div className="flex max-h-[min(62vh,520px)] flex-col gap-4 overflow-y-auto px-7 py-3">
+      <div className="flex max-h-[min(54vh,480px)] flex-col gap-4 overflow-y-auto px-7 py-3">
         <Field id={ids.name} label={t("luchikey.keyEdit.name")}>
           <Input
             id={ids.name}

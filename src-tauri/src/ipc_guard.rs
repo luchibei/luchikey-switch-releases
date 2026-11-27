@@ -25,6 +25,20 @@ pub const DENIED_MESSAGE: &str = "command not allowed from this page";
 /// 无论来源如何都不许调用应用命令的 webview：专门用来显示远程网页的窗口。
 pub const UNTRUSTED_WEBVIEW_LABELS: &[&str] = &[crate::relay_console::CONSOLE_LABEL];
 
+/// `tray-panel`（独立快速切换与用量弹窗）只允许调用其实际使用的最小只读/面板命令集，
+/// 防止该 webview 被误用触发高危配置、认证、外链或导出命令。
+pub const TRAY_PANEL_ALLOWED_COMMANDS: &[&str] = &[
+    "tray_panel_state",
+    "tray_panel_placement",
+    "tray_panel_layout",
+    "tray_panel_hide",
+    "tray_panel_action",
+    "get_usage_first_date",
+    "get_usage_summary",
+    "get_usage_trends",
+    "get_settings",
+];
+
 /// 地址是不是应用自己的页面。
 ///
 /// - `tauri://localhost`：macOS、Linux 上的应用页面；
@@ -63,6 +77,11 @@ fn origin_header<R: Runtime>(invoke: &Invoke<R>) -> Option<Option<Url>> {
 pub fn is_trusted_invoke<R: Runtime>(invoke: &Invoke<R>) -> bool {
     let webview = invoke.message.webview_ref();
     if UNTRUSTED_WEBVIEW_LABELS.contains(&webview.label()) {
+        return false;
+    }
+    if webview.label() == crate::tray_panel::PANEL_LABEL
+        && !TRAY_PANEL_ALLOWED_COMMANDS.contains(&invoke.message.command())
+    {
         return false;
     }
     let dev_url = if tauri::is_dev() {
@@ -192,13 +211,18 @@ mod tests {
         "pong"
     }
 
-    fn request(origin: Option<&str>, page_url: &str) -> InvokeRequest {
+    #[tauri::command]
+    fn tray_panel_state() -> &'static str {
+        "ok"
+    }
+
+    fn request(cmd: &str, origin: Option<&str>, page_url: &str) -> InvokeRequest {
         let mut headers = tauri::http::HeaderMap::new();
         if let Some(origin) = origin {
             headers.insert("Origin", origin.parse().unwrap());
         }
         InvokeRequest {
-            cmd: "ping".into(),
+            cmd: cmd.into(),
             callback: CallbackFn(0),
             error: CallbackFn(1),
             url: url(page_url),
@@ -210,7 +234,7 @@ mod tests {
 
     fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
         mock_builder()
-            .invoke_handler(guard(tauri::generate_handler![ping]))
+            .invoke_handler(guard(tauri::generate_handler![ping, tray_panel_state]))
             .build(mock_context(noop_assets()))
             .unwrap()
     }
@@ -220,7 +244,16 @@ mod tests {
         origin: Option<&str>,
         page_url: &str,
     ) -> Result<String, String> {
-        get_ipc_response(webview, request(origin, page_url))
+        call_cmd(webview, "ping", origin, page_url)
+    }
+
+    fn call_cmd(
+        webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+        cmd: &str,
+        origin: Option<&str>,
+        page_url: &str,
+    ) -> Result<String, String> {
+        get_ipc_response(webview, request(cmd, origin, page_url))
             .map(|body| body.deserialize::<String>().unwrap())
             .map_err(|error| error.as_str().unwrap_or_default().to_string())
     }
@@ -321,5 +354,45 @@ mod tests {
             call(&console, Some("tauri://localhost"), "tauri://localhost"),
             Err(DENIED_MESSAGE.to_string())
         );
+    }
+
+    #[test]
+    fn tray_panel_can_only_call_allowlisted_commands() {
+        let app = mock_app();
+        let tray_panel = WebviewWindowBuilder::new(
+            &app,
+            crate::tray_panel::PANEL_LABEL,
+            WebviewUrl::App("tray-panel.html".into()),
+        )
+        .build()
+        .unwrap();
+        assert_eq!(
+            call_cmd(
+                &tray_panel,
+                "tray_panel_state",
+                Some("tauri://localhost"),
+                "tauri://localhost/tray-panel.html",
+            ),
+            Ok("ok".to_string())
+        );
+        assert_eq!(
+            call_cmd(
+                &tray_panel,
+                "ping",
+                Some("tauri://localhost"),
+                "tauri://localhost/tray-panel.html",
+            ),
+            Err(DENIED_MESSAGE.to_string())
+        );
+        for blocked in [
+            "relay_call",
+            "export_config_to_file",
+            "copy_secret_to_clipboard",
+        ] {
+            assert!(
+                !TRAY_PANEL_ALLOWED_COMMANDS.contains(&blocked),
+                "{blocked} must not be allowed from tray-panel"
+            );
+        }
     }
 }

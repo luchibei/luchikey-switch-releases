@@ -7,6 +7,7 @@ import React, {
   useRef,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { EDITION } from "../config/edition";
 import type { ReadyUpdate, UpdateInfo } from "../lib/updater";
 import { UPDATE_READY_EVENT, checkForUpdate } from "../lib/updater";
 import { settingsApi } from "../lib/api/settings";
@@ -44,7 +45,13 @@ interface UpdateContextValue {
 
 const UpdateContext = createContext<UpdateContextValue | undefined>(undefined);
 
-export function UpdateProvider({ children }: { children: React.ReactNode }) {
+export function UpdateProvider({
+  children,
+  enabled = EDITION.selfUpdateEnabled,
+}: {
+  children: React.ReactNode;
+  enabled?: boolean;
+}) {
   const DISMISSED_VERSION_KEY = "ccswitch:update:dismissedVersion";
 
   const [hasUpdate, setHasUpdate] = useState(false);
@@ -69,6 +76,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   const [downloadRequested, setDownloadRequested] = useState(false);
 
   const refreshAutoUpdate = useCallback(async () => {
+    if (!enabled) return;
     try {
       const status = await settingsApi.getAutoUpdateStatus();
       setAutoUpdateSupported(status.supported);
@@ -79,11 +87,11 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       console.error("读取自动更新状态失败:", err);
     }
-  }, []);
+  }, [enabled]);
 
   const downloadInFlightRef = useRef(false);
   const startAutoDownload = useCallback(async () => {
-    if (downloadInFlightRef.current) return;
+    if (!enabled || downloadInFlightRef.current) return;
     downloadInFlightRef.current = true;
     setDownloadRequested(true);
     try {
@@ -96,10 +104,11 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       // 后台循环可能正好也在下（这次调用会立即返回），以后端的下载状态为准
       await refreshAutoUpdate();
     }
-  }, [refreshAutoUpdate]);
+  }, [enabled, refreshAutoUpdate]);
 
   // 后台下载在后端进行：挂载时取一次（轻量模式下主窗口会重建），之后听下载完成的事件
   useEffect(() => {
+    if (!enabled) return;
     void refreshAutoUpdate();
     let unlisten: (() => void) | undefined;
     let disposed = false;
@@ -117,11 +126,12 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       disposed = true;
       unlisten?.();
     };
-  }, [refreshAutoUpdate]);
+  }, [enabled, refreshAutoUpdate]);
 
   const isCheckingRef = useRef(false);
 
   const checkUpdate = useCallback(async () => {
+    if (!enabled) return false;
     if (isCheckingRef.current) return false;
     isCheckingRef.current = true;
     setIsChecking(true);
@@ -155,7 +165,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       setIsChecking(false);
       isCheckingRef.current = false;
     }
-  }, []);
+  }, [enabled]);
 
   // 后台下好了新版本，但启动时那次检查没看到（应用开着期间才发版）：补查一次，
   // 让更新说明跟上。每个下好的版本只补查一次：安装提示每 5 秒轮询一次状态，
@@ -164,6 +174,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   const recheckedVersionRef = useRef<string | null>(null);
   useEffect(() => {
     if (
+      enabled &&
       readyVersion &&
       updateInfo?.availableVersion !== readyVersion &&
       recheckedVersionRef.current !== readyVersion
@@ -171,7 +182,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       recheckedVersionRef.current = readyVersion;
       checkUpdate().catch(console.error);
     }
-  }, [readyVersion, updateInfo?.availableVersion, checkUpdate]);
+  }, [enabled, readyVersion, updateInfo?.availableVersion, checkUpdate]);
 
   // 启动检查发现了新版本、开关开着：马上让后端下载。后端自己的循环要等启动 60 秒后才查，
   // 这段时间关于页只有「更新到 vX」，看上去像开关没生效。每个版本只主动触发一次，
@@ -181,6 +192,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   const kickedVersionRef = useRef<string | null>(null);
   useEffect(() => {
     if (
+      enabled &&
       !import.meta.env.DEV &&
       availableVersion &&
       autoUpdateEnabled &&
@@ -193,6 +205,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       void startAutoDownload();
     }
   }, [
+    enabled,
     availableVersion,
     autoUpdateEnabled,
     autoUpdateSupported,
@@ -215,13 +228,14 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
 
   // 应用启动时自动检查更新
   useEffect(() => {
+    if (!enabled) return;
     // 延迟1秒后检查，避免影响启动体验
     const timer = setTimeout(() => {
       checkUpdate().catch(console.error);
     }, 1000);
 
     return () => clearTimeout(timer);
-  }, [checkUpdate]);
+  }, [enabled, checkUpdate]);
 
   // 后端手里有下好的包，就算有更新：离线、或主窗口重建后联网检查还没成功，
   // 侧栏红点和关于页的安装按钮也要在（安装命令离线时会直接装缓存的包）

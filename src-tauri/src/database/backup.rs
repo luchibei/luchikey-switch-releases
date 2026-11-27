@@ -111,6 +111,9 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "session_usage_dedup",
 ];
 
+/// Device-local `settings` keys skipped when exporting/importing cloud sync snapshots.
+const SYNC_SKIP_SETTINGS_KEYS: &[&str] = &["global_proxy_url"];
+
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,7 +133,7 @@ impl Database {
     /// Export SQL for sync (WebDAV), skipping local-only tables' data
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
-        Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
+        Self::dump_sql_with_settings_filter(&snapshot, SYNC_SKIP_TABLES, SYNC_SKIP_SETTINGS_KEYS)
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
@@ -141,7 +144,7 @@ impl Database {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
-        crate::config::atomic_write(target_path, dump.as_bytes())
+        crate::config::atomic_write_private(target_path, dump.as_bytes())
     }
 
     /// 从 SQL 文件导入，返回生成的备份 ID（若无备份则为空字符串）
@@ -166,7 +169,12 @@ impl Database {
     /// Import SQL generated for sync, then restore local-only tables from the
     /// current live database before replacing it.
     pub(crate) fn import_sql_string_for_sync(&self, sql_raw: &str) -> Result<String, AppError> {
-        self.import_sql_string_inner(sql_raw, SYNC_PRESERVE_TABLES)
+        self.import_sql_string_inner_with_hook_and_settings(
+            sql_raw,
+            SYNC_PRESERVE_TABLES,
+            SYNC_SKIP_SETTINGS_KEYS,
+            || Ok(()),
+        )
     }
 
     fn import_sql_string_inner(
@@ -181,6 +189,24 @@ impl Database {
         &self,
         sql_raw: &str,
         preserve_tables: &[&str],
+        on_staging_ready: F,
+    ) -> Result<String, AppError>
+    where
+        F: FnOnce() -> Result<(), AppError>,
+    {
+        self.import_sql_string_inner_with_hook_and_settings(
+            sql_raw,
+            preserve_tables,
+            &[],
+            on_staging_ready,
+        )
+    }
+
+    fn import_sql_string_inner_with_hook_and_settings<F>(
+        &self,
+        sql_raw: &str,
+        preserve_tables: &[&str],
+        preserve_settings_keys: &[&str],
         on_staging_ready: F,
     ) -> Result<String, AppError>
     where
@@ -243,6 +269,9 @@ impl Database {
                 Self::backup_database_file_from_conn(&backup_file_guard, &main_conn, &[])?;
             if !preserve_tables.is_empty() {
                 Self::restore_tables(&main_conn, &temp_conn, preserve_tables)?;
+            }
+            if !preserve_settings_keys.is_empty() {
+                Self::restore_settings_keys(&main_conn, &temp_conn, preserve_settings_keys)?;
             }
             let backup = Backup::new(&temp_conn, &mut main_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
@@ -371,6 +400,54 @@ impl Database {
 
         tx.commit()
             .map_err(|e| AppError::Database(format!("提交恢复事务失败: {e}")))?;
+        Ok(())
+    }
+
+    fn restore_settings_keys(
+        source_conn: &Connection,
+        target_conn: &Connection,
+        keys: &[&str],
+    ) -> Result<(), AppError> {
+        if !Self::table_exists(source_conn, "settings")?
+            || !Self::table_exists(target_conn, "settings")?
+        {
+            return Ok(());
+        }
+
+        let tx = target_conn
+            .unchecked_transaction()
+            .map_err(|e| AppError::Database(format!("开启设置键恢复事务失败: {e}")))?;
+        let mut select_stmt = source_conn
+            .prepare("SELECT value FROM settings WHERE key = ?1")
+            .map_err(|e| AppError::Database(format!("准备读取本机设置键失败: {e}")))?;
+        let mut delete_stmt = tx
+            .prepare("DELETE FROM settings WHERE key = ?1")
+            .map_err(|e| AppError::Database(format!("准备清理暂存设置键失败: {e}")))?;
+        let mut insert_stmt = tx
+            .prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)")
+            .map_err(|e| AppError::Database(format!("准备写入本机设置键失败: {e}")))?;
+
+        for key in keys {
+            delete_stmt
+                .execute([*key])
+                .map_err(|e| AppError::Database(format!("清理设置键 {key} 失败: {e}")))?;
+            let mut rows = select_stmt
+                .query([*key])
+                .map_err(|e| AppError::Database(format!("读取本机设置键 {key} 失败: {e}")))?;
+            if let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+                let value = row
+                    .get::<_, rusqlite::types::Value>(0)
+                    .map_err(|e| AppError::Database(format!("解析本机设置键 {key} 失败: {e}")))?;
+                insert_stmt
+                    .execute(rusqlite::params![*key, value])
+                    .map_err(|e| AppError::Database(format!("恢复本机设置键 {key} 失败: {e}")))?;
+            }
+        }
+
+        drop(delete_stmt);
+        drop(insert_stmt);
+        tx.commit()
+            .map_err(|e| AppError::Database(format!("提交设置键恢复事务失败: {e}")))?;
         Ok(())
     }
 
@@ -806,6 +883,14 @@ impl Database {
 
     /// 导出数据库为 SQL 文本
     fn dump_sql(conn: &Connection, skip_tables: &[&str]) -> Result<String, AppError> {
+        Self::dump_sql_with_settings_filter(conn, skip_tables, &[])
+    }
+
+    fn dump_sql_with_settings_filter(
+        conn: &Connection,
+        skip_tables: &[&str],
+        skip_settings_keys: &[&str],
+    ) -> Result<String, AppError> {
         let mut output = String::new();
         let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let user_version: i64 = conn
@@ -865,6 +950,11 @@ impl Database {
             if columns.is_empty() {
                 continue;
             }
+            let settings_key_idx = if table == "settings" && !skip_settings_keys.is_empty() {
+                columns.iter().position(|column| column == "key")
+            } else {
+                None
+            };
 
             // 每行一条 INSERT 是导入慢的根源：恢复侧要为每条语句单独
             // 解析/准备/收尾，2 万行实测 21 秒（内存库上一样慢，说明是
@@ -889,6 +979,18 @@ impl Database {
             let mut pending_rows = 0usize;
             let mut batch = String::new();
             while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+                if let Some(key_idx) = settings_key_idx {
+                    if let ValueRef::Text(raw_key) = row
+                        .get_ref(key_idx)
+                        .map_err(|e| AppError::Database(e.to_string()))?
+                    {
+                        if let Ok(key) = std::str::from_utf8(raw_key) {
+                            if skip_settings_keys.contains(&key) {
+                                continue;
+                            }
+                        }
+                    }
+                }
                 let mut values = Vec::with_capacity(columns.len());
                 for idx in 0..columns.len() {
                     let value = row

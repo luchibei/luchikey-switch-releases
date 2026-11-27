@@ -94,7 +94,7 @@ export function ApplyKeyStep({
         }
       />
       {tools.length > 0 && (
-        <div className="flex flex-col gap-2 px-7 py-3">
+        <div className="flex max-h-[min(50vh,420px)] flex-col gap-2 overflow-y-auto px-7 py-3">
           {tools.map((app) => (
             <label
               key={app}

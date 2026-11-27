@@ -149,6 +149,35 @@ describe("FullScreenPanel Escape", () => {
     expect(onOuterClose).toHaveBeenCalledTimes(1);
     expect(onInnerClose).toHaveBeenCalledTimes(1);
   });
+
+  it("ignores Escape during IME composition and asks before discarding dirty edits", async () => {
+    const onClose = vi.fn();
+    render(
+      <FullScreenPanel
+        isOpen
+        title="Edit Provider"
+        onClose={onClose}
+        trackUnsavedChanges
+      >
+        <input aria-label="provider-name" />
+      </FullScreenPanel>,
+    );
+
+    fireEvent.keyDown(document.body, { key: "Escape", keyCode: 229 });
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.input(screen.getByLabelText("provider-name"), {
+      target: { value: "changed" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText("common.unsavedLeaveTitle")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "common.unsavedLeaveConfirm" }),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("FullScreenPanel header", () => {

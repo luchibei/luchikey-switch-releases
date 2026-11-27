@@ -287,6 +287,58 @@ describe("frontendLogger", () => {
     expect(message).toContain("[REDACTED]");
   });
 
+  it("redacts LuchiKey account credentials and prefixed payloads without stripping benign code", () => {
+    reportFrontendError("unhandledrejection", {
+      code: 400,
+      message: "auth failed",
+      oldPassword: "old-secret-value",
+      newPassword: "new-secret-value",
+      setupToken: "setup-secret-1",
+      tempToken: "temp-secret-2",
+      recoveryCodes: ["AAAA-BBBB", "CCCC-DDDD"],
+      totpCode: "123456",
+      otpauthUrl: "otpauth://totp/LuchiKey:a@b.c?secret=JBSWY3DPEHPK3PXP",
+      verifyCode: "654321",
+      bindingCode: "bind-9988",
+      payUrl: "https://pay.example.test/p/secret",
+      qrCode: "weixin://wxpay/bizpayurl?pr=secretqr",
+      handoffCode: "handoff_secret_123456",
+      rtSample: `rt_${"a1b2".repeat(8)}`,
+      mcpSample: "mcp_code_AbCdEf0123456789_xyz",
+    });
+
+    reportFrontendError(
+      "unhandledrejection",
+      'Login error: {"tempToken":"temp-json-secret","recoveryCodes":["REC-1111"],"verifyCode":"887766"}',
+    );
+
+    const first = writeErrorLog.mock.calls[0][0];
+    expect(first).toContain('"code":400');
+    expect(first).toContain('"message":"auth failed"');
+    for (const leaked of [
+      "old-secret-value",
+      "new-secret-value",
+      "setup-secret-1",
+      "temp-secret-2",
+      "AAAA-BBBB",
+      "123456",
+      "JBSWY3DPEHPK3PXP",
+      "654321",
+      "bind-9988",
+      "secretqr",
+      "handoff_secret_123456",
+      `rt_${"a1b2".repeat(8)}`,
+      "mcp_code_AbCdEf0123456789_xyz",
+    ]) {
+      expect(first).not.toContain(leaked);
+    }
+
+    const second = writeErrorLog.mock.calls[1][0];
+    expect(second).not.toContain("temp-json-secret");
+    expect(second).not.toContain("REC-1111");
+    expect(second).not.toContain("887766");
+  });
+
   it("handles circular rejection objects", () => {
     const reason: Record<string, unknown> = { message: "failed" };
     reason.self = reason;

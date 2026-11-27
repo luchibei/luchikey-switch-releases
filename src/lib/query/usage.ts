@@ -183,6 +183,7 @@ export function useUsageSummary(
   options?: UsageQueryOptions,
 ) {
   const effective = normalizeScopeFilters(filters);
+  const enabled = options?.enabled ?? true;
   return useQuery({
     queryKey: usageKeys.summary(
       range.preset,
@@ -201,8 +202,11 @@ export function useUsageSummary(
         effective.model,
       );
     },
+    enabled,
     placeholderData: keepPreviousData,
-    refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS,
+    refetchInterval: enabled
+      ? (options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS)
+      : false,
     refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
   });
 }

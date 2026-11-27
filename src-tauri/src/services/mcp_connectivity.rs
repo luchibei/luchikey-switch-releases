@@ -193,12 +193,20 @@ async fn connect(
                     reqwest::header::HeaderValue::from_str(value)?,
                 );
             }
-            let client = reqwest::Client::builder()
+            let client_builder = reqwest::Client::builder()
                 .default_headers(headers)
                 .connect_timeout(CHECK_TIMEOUT)
                 .timeout(CHECK_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?;
+                .redirect(reqwest::redirect::Policy::none());
+            let client = if crate::proxy::http_client::is_loopback_url(url) {
+                client_builder.no_proxy().build()?
+            } else {
+                crate::proxy::http_client::build_client_from(
+                    client_builder,
+                    crate::proxy::http_client::get_current_proxy_url().as_deref(),
+                )
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?
+            };
             if transport == "sse" {
                 let transport = SseClientTransport::start_with_client(
                     SameOriginSseClient {

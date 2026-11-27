@@ -41,7 +41,7 @@ describe("TrayPanel backgrounds stay scoped to each platform", () => {
   it.each([false, true])("keeps Windows cards opaque (dark=%s)", (dark) => {
     const style = cardFor("windows", dark);
     expect(style.backgroundColor).toBe(
-      dark ? "rgb(36, 36, 40)" : "rgb(235, 235, 237)",
+      dark ? "rgb(28, 34, 54)" : "rgb(243, 245, 251)",
     );
     expect(getComputedStyle(root).backgroundColor).toBe("rgba(0, 0, 0, 0)");
   });
@@ -51,7 +51,7 @@ describe("TrayPanel backgrounds stay scoped to each platform", () => {
     (dark) => {
       const style = cardFor("linux", dark);
       expect(style.backgroundColor).toBe(
-        dark ? "rgb(36, 36, 40)" : "rgb(235, 235, 237)",
+        dark ? "rgb(28, 34, 54)" : "rgb(243, 245, 251)",
       );
       expect(getComputedStyle(canvas).backgroundColor).toBe(
         style.backgroundColor,
@@ -64,7 +64,7 @@ describe("TrayPanel backgrounds stay scoped to each platform", () => {
     (dark) => {
       const style = cardFor("macos", dark);
       expect(style.backgroundColor).toBe(
-        dark ? "rgba(30, 30, 33, 0.62)" : "rgba(246, 246, 248, 0.72)",
+        dark ? "rgba(28, 34, 54, 0.72)" : "rgba(243, 245, 251, 0.78)",
       );
       expect(style.boxShadow).toContain("0 6px 16px");
       expect(getComputedStyle(root).backgroundColor).toBe("rgba(0, 0, 0, 0)");

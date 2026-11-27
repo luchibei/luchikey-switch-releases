@@ -370,7 +370,7 @@ fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
     build_client_from(base_builder(), proxy_url)
 }
 
-fn build_client_from(
+pub(crate) fn build_client_from(
     mut builder: reqwest::ClientBuilder,
     proxy_url: Option<&str>,
 ) -> Result<Client, String> {
@@ -464,17 +464,8 @@ pub fn mask_url(url: &str) -> String {
             None => format!("{}://{}", parsed.scheme(), host),
         }
     } else {
-        // URL 解析失败，返回部分内容。截断点回退到最近的字符边界，
-        // 避免在多字节 UTF-8 字符中间切割导致 panic。
-        if url.len() > 20 {
-            let cut = (0..=20)
-                .rev()
-                .find(|&i| url.is_char_boundary(i))
-                .unwrap_or(0);
-            format!("{}...", &url[..cut])
-        } else {
-            url.to_string()
-        }
+        // 解析失败时不要回显前缀，以免 `http://user:secret@bad host` 之类的畸形输入泄露凭据
+        "[invalid proxy url]".to_string()
     }
 }
 
@@ -513,11 +504,15 @@ mod tests {
     #[test]
     fn test_mask_url_does_not_panic_on_multibyte_boundary() {
         // 一个无法被 Url::parse 解析、且在字节 20 处正好切在多字节字符中间的字符串。
-        // 回归 https://github.com/farion1231/cc-switch 的 mask_url 越界 panic。
         let bad = "这是一个无效的代理地址不能解析";
         assert!(bad.len() > 20 && !bad.is_char_boundary(20));
-        let masked = mask_url(bad);
-        assert!(masked.ends_with("..."));
+        assert_eq!(mask_url(bad), "[invalid proxy url]");
+
+        let bad_with_creds = "http://alice:supersecret@bad host:7890";
+        let masked_creds = mask_url(bad_with_creds);
+        assert_eq!(masked_creds, "[invalid proxy url]");
+        assert!(!masked_creds.contains("alice"));
+        assert!(!masked_creds.contains("supersecret"));
     }
 
     #[test]

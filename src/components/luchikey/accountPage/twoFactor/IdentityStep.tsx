@@ -8,7 +8,7 @@ import {
   type Ref,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import {
@@ -29,6 +29,10 @@ import {
 } from "@/lib/api/relayTotp";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import {
   relayQueryKeys,
   retryTransient,
@@ -123,6 +127,7 @@ export function IdentityStep({
   lead,
 }: IdentityStepProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { status, reportError } = useRelayAccount();
   const method = useTotpMethod();
   const errorId = useId();
@@ -132,6 +137,13 @@ export function IdentityStep({
   const [failure, setFailure] = useState<Failure | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const fieldRef = useRef<HTMLInputElement>(null);
   const identity = identityFrom(method.data, emailCode, password);
 
@@ -144,6 +156,7 @@ export function IdentityStep({
 
   const fail = (error: unknown) => {
     reportError(error);
+    if (!mountedRef.current) return;
     setFailure({
       message: relayErrorMessage(t, error),
       field: hasReason(error, ...FIELD_REASONS),
@@ -158,21 +171,31 @@ export function IdentityStep({
     setSubmitting(true);
     onBusyChange(true);
     setFailure(null);
+    const target = captureProfileTarget(queryClient);
     try {
       await onVerify(identity);
     } catch (error) {
+      if (!isSameSessionTarget(queryClient, target)) return;
       fail(error);
-      if (hasReason(error, ...CODE_GONE_REASONS)) setEmailCode("");
+      if (mountedRef.current && hasReason(error, ...CODE_GONE_REASONS)) {
+        setEmailCode("");
+      }
     } finally {
       inFlight.current = false;
-      setSubmitting(false);
-      onBusyChange(false);
+      if (mountedRef.current) {
+        setSubmitting(false);
+        onBusyChange(false);
+      }
     }
   };
 
   const sendCode = async () => {
     setFailure(null);
+    const target = captureProfileTarget(queryClient);
     await totpApi.sendCode();
+    if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+      return;
+    }
     setSent(true);
     // 发出去了：光标放进输入框，收到邮件直接输
     fieldRef.current?.focus();

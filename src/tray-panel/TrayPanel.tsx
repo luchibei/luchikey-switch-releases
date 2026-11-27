@@ -647,6 +647,11 @@ export function TrayPanel() {
   useEffect(() => {
     let disposed = false;
     const offs: Array<() => void> = [];
+    syncLanguage();
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === LANGUAGE_KEY) syncLanguage();
+    };
+    window.addEventListener("storage", onStorage);
     void (async () => {
       const offShow = await listen<PanelPlacement>(SHOW_EVENT, (event) => {
         void begin(event.payload);
@@ -664,6 +669,7 @@ export function TrayPanel() {
     })();
     return () => {
       disposed = true;
+      window.removeEventListener("storage", onStorage);
       offs.forEach((off) => off());
     };
   }, [begin, load]);

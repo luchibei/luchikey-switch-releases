@@ -165,7 +165,10 @@ impl RelayAccount {
         let open_failed = |err: String| {
             // 只记录裸站点地址，绝不带一次性换票码
             let bare = target.fallback_url();
-            log::warn!("failed to open studio at {bare}: {err}");
+            log::warn!(
+                "failed to open studio at {bare}: {}",
+                crate::error_for_log(&err)
+            );
             RelayError::with_reason(
                 RelayErrorKind::Local,
                 "STUDIO_OPEN_FAILED",
@@ -173,7 +176,21 @@ impl RelayAccount {
             )
         };
         match self.mint_handoff_code(target).await {
-            Ok(code) => {
+            Ok((code, session_id)) => {
+                // 发码和真正调系统浏览器之间若发生切号或退出，不再用旧账号的一次性链接打开工作台
+                let still_same_session = {
+                    let state = self.state.lock().await;
+                    state
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.id() == session_id)
+                };
+                if !still_same_session {
+                    return Err(RelayError::new(
+                        RelayErrorKind::SessionExpired,
+                        "signed in to another account meanwhile",
+                    ));
+                }
                 let handoff_url = build_handoff_url(target, &code)?;
                 let opened = open_url(&handoff_url).await;
                 drop(handoff_url);
@@ -200,13 +217,14 @@ impl RelayAccount {
         }
     }
 
-    async fn mint_handoff_code(&self, target: StudioTarget) -> Result<String, RelayError> {
+    async fn mint_handoff_code(&self, target: StudioTarget) -> Result<(String, u64), RelayError> {
         for attempt in 0..2 {
             let request =
                 ApiRequest::post("/auth/studio-handoff", json!({ "target": target.as_str() }));
-            let handoff: StudioHandoff = self.authed(request).await?;
+            let (handoff, session_id): (StudioHandoff, u64) =
+                self.authed_with_session(request).await?;
             match check_handoff_code(&handoff.code) {
-                HandoffCodeCheck::Valid => return Ok(handoff.code),
+                HandoffCodeCheck::Valid => return Ok((handoff.code, session_id)),
                 HandoffCodeCheck::LooksLikeApiKey if attempt == 0 => {
                     log::warn!("studio handoff code starts with sk-; retrying once");
                     continue;

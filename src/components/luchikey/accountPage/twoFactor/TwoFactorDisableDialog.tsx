@@ -1,11 +1,16 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { ShieldOff } from "lucide-react";
 import { DialogHeading, NARROW_DIALOG_CLASS } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { totpApi, type TotpIdentity } from "@/lib/api/relayTotp";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { IdentityStep } from "./IdentityStep";
 import { StepNotice } from "./StepNotice";
 import {
@@ -23,16 +28,31 @@ export function TwoFactorDisableDialog({
   onCloseAutoFocus,
 }: TotpDialogProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const { close, leaveBecause } = useTotpDialogExit(onClose);
 
   const disable = async (identity: TotpIdentity) => {
+    const target = captureProfileTarget(queryClient);
     try {
       await totpApi.disable(identity);
     } catch (error) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       // 已经关了（在网页上关的）：刷新后关掉，说一声
       if (!hasReason(error, "TOTP_NOT_SETUP")) throw error;
       leaveBecause(error);
+      return;
+    }
+    if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
       return;
     }
     toast.success(t("luchikey.twoFactor.disable.done"));

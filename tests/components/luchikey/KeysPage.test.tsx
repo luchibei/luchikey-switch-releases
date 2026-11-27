@@ -43,6 +43,7 @@ const toast = vi.hoisted(() => ({
   error: vi.fn(),
   info: vi.fn(),
 }));
+const copySecret = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
@@ -84,6 +85,7 @@ vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   },
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
+vi.mock("@/lib/luchikey/secretClipboard", () => ({ copySecret }));
 
 import { RelayAccountProvider } from "@/components/luchikey/account/RelayAccountProvider";
 import { KeysPage } from "@/components/luchikey/keys/KeysPage";
@@ -200,6 +202,7 @@ beforeEach(() => {
     .mockResolvedValue([{ appId: "claude", ok: true }]);
   toast.success.mockReset();
   toast.error.mockReset();
+  copySecret.mockReset().mockResolvedValue(undefined);
 });
 
 describe("KeysPage", () => {

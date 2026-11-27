@@ -120,10 +120,14 @@ export function formValuesFromKey(
   };
 }
 
-/** 留空 = 0（不限）；不是不小于 0 的数时 null */
+const STRICT_INT_RE = /^\d+$/;
+const STRICT_DECIMAL_RE = /^\d+(?:\.\d+)?$/;
+
+/** 留空 = 0（不限）；不是合法的非负数字（拒绝 0x/1e/+/- 等写法）时 null */
 function limitValue(raw: string, integer = false): number | null {
   const text = raw.trim();
   if (!text) return 0;
+  if (!(integer ? STRICT_INT_RE : STRICT_DECIMAL_RE).test(text)) return null;
   const value = Number(text);
   if (!Number.isFinite(value) || value < 0) return null;
   if (integer && !Number.isInteger(value)) return null;

@@ -3,6 +3,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -28,7 +29,9 @@ const PaymentCenterContext = createContext<PaymentCenter | null>(null);
  * 挂在 `RelayAccountProvider` 里面（main.tsx）。
  */
 export function PaymentCenterProvider({ children }: { children: ReactNode }) {
-  const { signedIn } = useRelayAccount();
+  const { signedIn, status } = useRelayAccount();
+  const userId = status?.user?.id ?? null;
+  const lastUserIdRef = useRef<number | null>(userId);
   // 每次打开都换一个 session：对话框整个重新挂载，不会先闪出上一单（再开一次付款页、再提示一次到账）
   const [topUp, setTopUp] = useState<{
     open: boolean;
@@ -55,21 +58,23 @@ export function PaymentCenterProvider({ children }: { children: ReactNode }) {
     }),
     [],
   );
-  // 退出、登录失效：对话框都关掉并重置 resume（不留在登录页上面，也不拿新账号去查上一个账号的订单）
+  // 退出、登录失效或切换账号：对话框都关掉并重置 resume（不留在登录页上面，也不拿新账号去查上一个账号的订单）
   useEffect(() => {
-    if (signedIn) return;
+    const userChanged = lastUserIdRef.current !== userId;
+    lastUserIdRef.current = userId;
+    if (signedIn && !userChanged) return;
     setTopUp((current) => ({
       open: false,
       resume: null,
       session: current.session + 1,
     }));
     setOrdersOpen(false);
-  }, [signedIn]);
+  }, [signedIn, userId]);
   return (
     <PaymentCenterContext.Provider value={value}>
       {children}
       <TopUpDialog
-        key={topUp.session}
+        key={`${userId ?? "guest"}:${topUp.session}`}
         open={topUp.open && signedIn}
         resume={topUp.resume}
         onOpenChange={(open) => setTopUp((current) => ({ ...current, open }))}
@@ -79,6 +84,7 @@ export function PaymentCenterProvider({ children }: { children: ReactNode }) {
         }}
       />
       <OrdersDialog
+        key={userId ?? "guest"}
         open={ordersOpen && signedIn}
         onOpenChange={setOrdersOpen}
         onResume={(order) => {

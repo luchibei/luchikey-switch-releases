@@ -1,4 +1,4 @@
-import { Fragment, useId } from "react";
+import { Fragment, useId, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, Headset } from "lucide-react";
 import {
@@ -6,6 +6,8 @@ import {
   RoundBadge,
   useCopyFeedback,
 } from "@/components/luchikey/kit";
+import { copyText } from "@/lib/clipboard";
+import { toast } from "@/lib/toast";
 import { useGatewaySettings } from "../account/queries";
 
 /**
@@ -75,13 +77,17 @@ export function ContactSupportCard() {
   const titleId = useId();
   const { copied, copy } = useCopyFeedback();
   const contact = useGatewaySettings().data?.contactInfo ?? "";
+  const segments = useMemo(() => contactSegments(contact), [contact]);
   if (!contact) return null;
 
-  const copyWithFeedback = (text: string, done: string) => {
-    void copy(text, {
-      successMessage: done,
-      errorMessage: t("luchikey.contactSupport.copyFailed"),
-    });
+  const copyPart = (text: string) => {
+    void copyText(text)
+      .then(() => {
+        toast.success(t("luchikey.contactSupport.partCopied"));
+      })
+      .catch(() => {
+        toast.error(t("luchikey.contactSupport.copyFailed"));
+      });
   };
 
   return (
@@ -101,18 +107,13 @@ export function ContactSupportCard() {
           data-testid="lk-contact-text"
           className="m-0 whitespace-pre-wrap break-words text-[13px] leading-5 text-[var(--lk-ink-1)]"
         >
-          {contactSegments(contact).map((segment, index) =>
+          {segments.map((segment, index) =>
             segment.copyable ? (
               <CopyablePart
                 // 同一段文字切出来的顺序固定，用位置当键就够了
                 key={index}
                 text={segment.text}
-                onCopy={() =>
-                  copyWithFeedback(
-                    segment.text,
-                    t("luchikey.contactSupport.partCopied"),
-                  )
-                }
+                onCopy={() => copyPart(segment.text)}
               />
             ) : (
               <Fragment key={index}>{segment.text}</Fragment>
@@ -127,7 +128,10 @@ export function ContactSupportCard() {
         icon={copied ? Check : Copy}
         aria-label={t("luchikey.contactSupport.copyAll")}
         onClick={() =>
-          copyWithFeedback(contact, t("luchikey.contactSupport.copied"))
+          void copy(contact, {
+            successMessage: t("luchikey.contactSupport.copied"),
+            errorMessage: t("luchikey.contactSupport.copyFailed"),
+          })
         }
       >
         {t("luchikey.contactSupport.copy")}

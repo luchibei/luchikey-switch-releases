@@ -7,6 +7,10 @@ import {
   isCrediting,
   orderPhase,
 } from "@/lib/luchikey/payment";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { relayQueryKeys, useRelaySignedIn } from "../../account/queries";
 
 /** 付款中每隔多久查一次订单（和网页控制台一样） */
@@ -98,6 +102,7 @@ export function useOrderWatch(
       return;
     }
     if (!pending) return;
+    const target = captureProfileTarget(queryClient);
     const timer = window.setInterval(() => {
       if (verifies.current >= MAX_VERIFIES) {
         window.clearInterval(timer);
@@ -107,6 +112,7 @@ export function useOrderWatch(
       paymentApi
         .verify(outTradeNo)
         .then((order: PaymentOrder) => {
+          if (!isSameSessionTarget(queryClient, target)) return;
           queryClient.setQueryData(relayQueryKeys.paymentOrder(orderId), order);
         })
         // 查不到不要紧：轮询照常
@@ -119,8 +125,10 @@ export function useOrderWatch(
   const checkNow = async () => {
     if (orderId === null) return;
     if (outTradeNo && canVerifyWithProvider(paymentType)) {
+      const target = captureProfileTarget(queryClient);
       try {
         const order = await paymentApi.verify(outTradeNo);
+        if (!isSameSessionTarget(queryClient, target)) return;
         queryClient.setQueryData(relayQueryKeys.paymentOrder(orderId), order);
         return;
       } catch {

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { KeyRound, ShieldCheck } from "lucide-react";
@@ -11,6 +11,10 @@ import {
   type TotpSetup,
 } from "@/lib/api/relayTotp";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
 import { IdentityStep } from "./IdentityStep";
 import { RecoveryCodesStep } from "./RecoveryCodesStep";
@@ -58,18 +62,32 @@ export function TwoFactorSetupDialog({
     notice: null,
   });
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const { refresh, close, leaveBecause } = useTotpDialogExit(onClose);
   const locked = busy || phase.kind === "codes";
 
   const startSetup = async (identity: TotpIdentity) => {
+    const target = captureProfileTarget(queryClient);
     try {
       const setup = await totpApi.setup(identity);
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       setPhase({
         kind: "scan",
         setup,
         expiresAt: Date.now() + setup.expiresInSeconds * 1000,
       });
     } catch (error) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       // 在别处已经开了、站点关了这个功能：这次做不下去，刷新状态后关掉
       if (!hasReason(error, "TOTP_ALREADY_ENABLED", "TOTP_NOT_ENABLED")) {
         throw error;

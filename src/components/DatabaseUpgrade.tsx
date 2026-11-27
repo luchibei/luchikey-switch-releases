@@ -33,7 +33,13 @@ interface DatabaseUpgradeProps {
 // incompatible: 已是最新版本但数据库仍过新（可能来自第三方客户端），升级无法解决
 // updating: 正在下载/安装更新
 // error: 升级过程出错
-type Phase = "checking" | "upgradable" | "incompatible" | "updating" | "error";
+type Phase =
+  | "checking"
+  | "upgradable"
+  | "incompatible"
+  | "manualUpgrade"
+  | "updating"
+  | "error";
 
 interface DownloadProgress {
   downloaded: number;
@@ -44,13 +50,16 @@ interface DownloadProgress {
  * 数据库版本过新（应用过旧）时的应用内恢复界面。
  *
  * 启动时先检查是否有可用更新：
- * - 有 → 提供「升级应用」一键下载+安装+重启，并展示下载进度条。
+ * - 不支持应用内自更新的版本（如 LuchiKey）→ 直接引导前往官网下载新版；
+ * - 有 → 提供「升级应用」一键下载+安装+重启，并展示下载进度条；
  * - 无 → 说明当前已是最新版本但数据库仍不兼容（通常由第三方客户端或更高版本创建），
  *   升级无法解决，及时提醒用户备份后改用兼容客户端或等待官方支持。
  */
 export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
   const { t } = useTranslation();
-  const [phase, setPhase] = useState<Phase>("checking");
+  const [phase, setPhase] = useState<Phase>(() =>
+    EDITION.selfUpdateEnabled ? "checking" : "manualUpgrade",
+  );
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -61,6 +70,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
 
   // 启动时检查可用更新，决定 upgradable / incompatible
   useEffect(() => {
+    if (!EDITION.selfUpdateEnabled) return;
     let cancelled = false;
     (async () => {
       try {
@@ -136,8 +146,13 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
   const AccentIcon = accent.Icon;
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-surface p-6 text-fg-1">
-      <div className="w-full max-w-lg space-y-5 rounded-2xl border border-border/60 bg-surface p-7 shadow-xl">
+    <div className="relative flex min-h-screen items-center justify-center bg-[var(--lk-window,var(--bg-app))] p-6 text-fg-1">
+      {/* 无边框窗口下保留顶部可拖拽区域 */}
+      <div
+        data-tauri-drag-region="true"
+        className="fixed inset-x-0 top-0 h-11"
+      />
+      <div className="w-full max-w-lg space-y-5 rounded-[var(--lk-radius-card,18px)] border border-border/60 bg-[var(--lk-page,hsl(var(--card)))] p-7 shadow-xl">
         <div className="flex items-start gap-4">
           <div
             className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${accent.chip}`}
@@ -210,6 +225,20 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
           </div>
         )}
 
+        {phase === "manualUpgrade" && (
+          <div className="space-y-2 rounded-lg border border-transparent bg-warning-soft p-3 text-sm text-warning-text">
+            <p className="font-medium">
+              {t("dbUpgrade.manualTitle", "需要下载新版客户端")}
+            </p>
+            <p className="leading-relaxed">
+              {t(
+                "dbUpgrade.manualDescription",
+                "当前版本不支持应用内自动更新。请前往官网下载安装最新版 LuchiKey，安装后即可继续使用你的本地数据。",
+              )}
+            </p>
+          </div>
+        )}
+
         {phase === "updating" && (
           <div className="space-y-2">
             <div className="flex items-center justify-between text-sm">
@@ -247,6 +276,19 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
         )}
 
         <div className="flex flex-wrap items-center gap-2">
+          {phase === "manualUpgrade" && (
+            <Button
+              variant="solid"
+              className="gap-2"
+              onClick={() =>
+                void invoke("open_external", { url: RELEASES_URL })
+              }
+            >
+              <ExternalLink className="h-4 w-4" />
+              {t("dbUpgrade.openDownloadPage", "前往下载最新版")}
+            </Button>
+          )}
+
           {(phase === "upgradable" || phase === "error") && (
             <Button
               onClick={startUpgrade}

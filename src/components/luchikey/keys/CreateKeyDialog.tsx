@@ -1,5 +1,6 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { KeyRound } from "lucide-react";
 import {
   DialogActions,
@@ -30,6 +31,10 @@ import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { toast } from "@/lib/toast";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { ApplyKeyStep } from "./ApplyKeyStep";
 import { ExtraGroupsPicker, unavailableGroupIds } from "./ExtraGroupsPicker";
 import { groupLabel } from "./groupLabel";
@@ -110,9 +115,12 @@ export function CreateKeyDialog({
   );
 }
 
+const STRICT_DECIMAL_RE = /^\d+(?:\.\d+)?$/;
+
 function parseOptionalNumber(raw: string): number | null | "bad" {
   const value = raw.trim();
   if (!value) return null;
+  if (!STRICT_DECIMAL_RE.test(value)) return "bad";
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : "bad";
 }
@@ -138,7 +146,16 @@ function FormStep({
   onCreated: (key: RelayApiKey) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const ids = { name: useId(), quota: useId(), expiry: useId() };
   const [name, setName] = useState("");
   const [groupId, setGroupId] = useState<string>(() => {
@@ -177,7 +194,7 @@ function FormStep({
   );
 
   const submit = async () => {
-    if (submitting) return;
+    if (submitting || inFlightRef.current) return;
     const quotaValue = parseOptionalNumber(quota);
     const expiryValue = parseOptionalNumber(expiry);
     if (!name.trim()) return setError(t("luchikey.keys.needName"));
@@ -196,7 +213,9 @@ function FormStep({
       return setError(t("luchikey.keys.badExpiry"));
     }
     setError(null);
+    inFlightRef.current = true;
     setSubmitting(true);
+    const target = captureProfileTarget(queryClient);
     try {
       const primary = Number(groupId);
       const extras = extraGroupIds.filter((id) => id !== primary);
@@ -212,14 +231,21 @@ function FormStep({
           openaiDefaultFastMode: true,
         }),
       });
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       onCreated(key);
     } catch (err) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       setError(
         t("luchikey.keys.createFailed", { error: relayErrorMessage(t, err) }),
       );
       reportError(err);
     } finally {
-      setSubmitting(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 
@@ -235,7 +261,7 @@ function FormStep({
         title={t("luchikey.keys.createTitle")}
         description={t("luchikey.keys.createGroupHint")}
       />
-      <div className="flex max-h-[min(62vh,520px)] flex-col gap-4 overflow-y-auto px-7 py-3">
+      <div className="flex max-h-[min(54vh,480px)] flex-col gap-4 overflow-y-auto px-7 py-3">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={ids.name} className={FIELD_LABEL_CLASS}>
             {t("luchikey.keys.createName")}

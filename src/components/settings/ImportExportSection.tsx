@@ -58,7 +58,8 @@ export function ImportExportSection({
           <div className="relative">
             <Button
               type="button"
-              className={`w-full h-auto py-3 px-4 bg-action hover:bg-action-hover text-action-fg ${selectedFile && !isImporting ? "flex-col items-start" : "items-center"}`}
+              variant="solid"
+              className={`w-full h-auto py-3 px-4 ${selectedFile && !isImporting ? "flex-col items-start" : "items-center"}`}
               onClick={!selectedFile ? onSelectFile : onImport}
               disabled={isImporting}
             >
@@ -90,7 +91,7 @@ export function ImportExportSection({
               <button
                 type="button"
                 onClick={onClear}
-                className="absolute -top-2 -right-2 h-6 w-6 rounded-full bg-danger hover:bg-danger text-white flex items-center justify-center shadow-lg transition-colors z-10"
+                className="absolute -top-2 -right-2 h-6 w-6 rounded-full bg-danger hover:brightness-110 text-white flex items-center justify-center shadow-lg transition-colors z-10"
                 aria-label={t("common.clear")}
               >
                 <XCircle className="h-4 w-4" />
@@ -102,7 +103,8 @@ export function ImportExportSection({
           <div>
             <Button
               type="button"
-              className="w-full h-full py-3 px-4 bg-action hover:bg-action-hover text-action-fg items-center"
+              variant="neutral"
+              className="w-full h-full py-3 px-4 items-center"
               onClick={onExport}
             >
               <Save className="h-4 w-4" />

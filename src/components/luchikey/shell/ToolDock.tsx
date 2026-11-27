@@ -81,7 +81,9 @@ export function ToolDock({
   const { t } = useTranslation();
   const labelId = useId();
   const rail = useShellRail();
-  const { appStatus, authNeedsAttention } = useSidebarStatus();
+  const { appStatus, authNeedsAttention } = useSidebarStatus({
+    includeUsage: false,
+  });
   const { data: settings } = useSettingsQuery();
   const apps = dockApps(
     settings?.appOrder,

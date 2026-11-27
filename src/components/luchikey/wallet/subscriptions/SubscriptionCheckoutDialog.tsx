@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Crown, RotateCw } from "lucide-react";
 import {
   DialogActions,
@@ -32,6 +32,10 @@ import { rememberPayment } from "@/lib/luchikey/paymentStore";
 import { canRenewSubscription } from "@/lib/luchikey/subscription";
 import { useOpenRelayConsole } from "../../useOpenRelayConsole";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { relayQueryKeys, retryTransient } from "../../account/queries";
 import { useSubscriptions } from "../../account/subscriptionQueries";
 import {
@@ -53,7 +57,15 @@ export function SubscriptionCheckoutDialog({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
+  const queryClient = useQueryClient();
   const { status, signedIn, reportError, watchRecharge } = useRelayAccount();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const openConsole = useOpenRelayConsole();
   const subs = useSubscriptions();
   const checkout = useQuery({
@@ -188,6 +200,7 @@ export function SubscriptionCheckoutDialog({
     }
     setError(null);
     setSubmitting(true);
+    const target = captureProfileTarget(queryClient);
     try {
       const order = await paymentApi.createSubscription({
         planId: effectivePlan.id,
@@ -195,15 +208,21 @@ export function SubscriptionCheckoutDialog({
         paymentType: effectiveMethod,
         renewalMode: hasExistingSub ? renewalMode : "extend",
       });
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       rememberPayment(order, Date.now(), status?.user?.id);
       watchRecharge();
       onOpenChange(false);
       onOrderCreated(order);
     } catch (err) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       setError(paymentErrorText(t, err));
       reportError(err);
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 

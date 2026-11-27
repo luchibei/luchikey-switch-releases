@@ -142,11 +142,12 @@ impl RunningLogin {
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|error| AppError::Message(error.to_string()))?;
-        client
-            .get(&target)
-            .send()
-            .await
-            .map_err(|error| AppError::Message(format!("Claude Code 没有接收这个地址: {error}")))?;
+        client.get(&target).send().await.map_err(|error| {
+            AppError::Message(format!(
+                "Claude Code 没有接收这个地址: {}",
+                error.without_url()
+            ))
+        })?;
         Ok(())
     }
 }

@@ -33,6 +33,13 @@ export function NotifyEmailItem({
   const itemRef = useRef<HTMLLIElement>(null);
   const switchRef = useRef<HTMLButtonElement>(null);
   const removeButtonRef = useRef<HTMLButtonElement>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const focusSwitchOnVerify = useRef(false);
   const wasVerified = useRef(entry.verified);
   const flow = useNotifyEmailCode((email) => {
@@ -56,7 +63,7 @@ export function NotifyEmailItem({
 
   const confirmRemove = async () => {
     await remove(entry.email);
-    setConfirming(false);
+    if (mountedRef.current) setConfirming(false);
   };
 
   const switchDisabled = busy || removing;

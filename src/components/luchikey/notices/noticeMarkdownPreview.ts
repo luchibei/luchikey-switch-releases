@@ -59,3 +59,8 @@ export function cachedMarkdownPreview(source: string): string {
   previewCache.set(key, preview);
   return preview;
 }
+
+/** 退出或切换账号时清空摘要缓存 */
+export function clearNoticePreviewCache(): void {
+  previewCache.clear();
+}

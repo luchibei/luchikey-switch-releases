@@ -12,12 +12,6 @@ export function PlatformQuotasSection() {
   const locale = i18n.language;
   const query = usePlatformQuotas();
   const quotas = query.data ?? [];
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
-
   // 仅当后端为当前账号返回了至少 1 条实际限额（limit > 0）时显示，不打扰无限额用户
   const configured = quotas.filter(
     (item) =>
@@ -25,6 +19,39 @@ export function PlatformQuotasSection() {
       item.weeklyLimitUsd > 0 ||
       item.monthlyLimitUsd > 0,
   );
+  const hasResetCountdown = configured.some(
+    (item) =>
+      (item.dailyLimitUsd > 0 && Boolean(item.dailyWindowResetsAt)) ||
+      (item.weeklyLimitUsd > 0 && Boolean(item.weeklyWindowResetsAt)) ||
+      (item.monthlyLimitUsd > 0 && Boolean(item.monthlyWindowResetsAt)),
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasResetCountdown) return;
+    let timer: number | null = null;
+    const tick = () => {
+      if (document.hidden) return;
+      setNowMs(Date.now());
+    };
+    const syncVisibility = () => {
+      if (!document.hidden) {
+        setNowMs(Date.now());
+        if (timer === null) {
+          timer = window.setInterval(tick, 60_000);
+        }
+      } else if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => {
+      if (timer !== null) window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncVisibility);
+    };
+  }, [hasResetCountdown]);
+
   if (configured.length === 0) return null;
 
   return (

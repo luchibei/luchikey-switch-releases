@@ -94,7 +94,7 @@ function KeyUsageBody({ apiKey }: { apiKey: RelayApiKey }) {
 
   if (!daily.data) {
     return (
-      <div className="max-h-[min(62vh,540px)] overflow-y-auto px-7 py-3">
+      <div className="max-h-[min(54vh,480px)] overflow-y-auto px-7 py-3">
         {daily.isError ? (
           <div className="flex flex-col items-start gap-2">
             <FormErrorAlert>
@@ -151,7 +151,7 @@ function KeyUsageBody({ apiKey }: { apiKey: RelayApiKey }) {
     .join(t("luchikey.home.weekListSeparator"));
 
   return (
-    <div className="flex max-h-[min(62vh,540px)] flex-col gap-4 overflow-y-auto px-7 py-3">
+    <div className="flex max-h-[min(54vh,480px)] flex-col gap-4 overflow-y-auto px-7 py-3">
       <div
         className="lk-panel grid gap-3 rounded-[20px] p-3"
         style={TILE_GRID_STYLE}

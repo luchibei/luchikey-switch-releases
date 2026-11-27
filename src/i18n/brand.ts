@@ -51,10 +51,17 @@ const DATA_DIR_RULE: BrandRule = [
   ".luchikey-switch",
 ];
 
+const BRAND_RULES_CACHE = new Map<string, BrandRule[]>();
+
 function brandRules(language?: string): BrandRule[] {
+  const key = language ?? "";
+  const cached = BRAND_RULES_CACHE.get(key);
+  if (cached) return cached;
+
   const inText = language ? APP_NAME_IN_TEXT[language] : undefined;
-  return [
+  const rules: BrandRule[] = [
     DATA_DIR_RULE,
+    [/\bmy-cc-switch-bucket\b/g, "my-luchikey-bucket"],
     // 土耳其语的格词尾随前一个词的末音变化：接在 Switch 后面是 'te / 'ten / 'teki，
     // 接在 LuchiKey 后面要写 'de / 'den / 'deki
     ...(language === "tr"
@@ -79,6 +86,8 @@ function brandRules(language?: string): BrandRule[] {
     // （源码里的 `CC-Switch` 是 User-Agent、日志标签，由 rebrand.mjs 换成 `LuchiKey-Switch`。）
     [/CC-Switch/g, BRAND_NAME],
   ];
+  BRAND_RULES_CACHE.set(key, rules);
+  return rules;
 }
 
 /**
@@ -128,7 +137,15 @@ const zh: Messages = {
   app: { title: BRAND_NAME },
   // 请求头的示例值：只能是 ASCII
   opencode: { headerValuePlaceholder: BRAND_NAME },
+  dbUpgrade: {
+    manualTitle: "需要下载新版客户端",
+    manualDescription:
+      "当前版本不支持应用内自动更新。请前往官网下载安装最新版 LuchiKey，安装后即可继续使用你的本地数据。",
+    openDownloadPage: "前往下载最新版",
+  },
   settings: {
+    importExportHint:
+      "导入/导出数据库 SQL 备份（仅支持导入由 LuchiKey 导出的备份）。备份包含明文 API Key 与代理配置（不含 LuchiKey 账号登录态），导入会覆盖本机配置与工具已绑定的 Key。",
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
@@ -287,7 +304,15 @@ const zh: Messages = {
 const zhTW: Messages = {
   app: { title: BRAND_NAME },
   opencode: { headerValuePlaceholder: BRAND_NAME },
+  dbUpgrade: {
+    manualTitle: "需要下載新版用戶端",
+    manualDescription:
+      "目前版本不支援應用程式內自動更新。請前往官網下載安裝最新版 LuchiKey，安裝後即可繼續使用你的本機資料。",
+    openDownloadPage: "前往下載最新版",
+  },
   settings: {
+    importExportHint:
+      "匯入/匯出資料庫 SQL 備份（僅支援匯入由 LuchiKey 匯出的備份）。備份包含明文 API Key 與代理設定（不含 LuchiKey 帳號登入態），匯入會覆寫本機設定與工具已綁定的 Key。",
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
@@ -446,7 +471,15 @@ const zhTW: Messages = {
 const en: Messages = {
   app: { title: BRAND_NAME },
   opencode: { headerValuePlaceholder: BRAND_NAME },
+  dbUpgrade: {
+    manualTitle: "Download a newer client version",
+    manualDescription:
+      "This edition does not support in-app auto-updates. Download and install the latest LuchiKey from the website to continue using your local data.",
+    openDownloadPage: "Download latest version",
+  },
   settings: {
+    importExportHint:
+      "Import or export database SQL backups (only backups exported by LuchiKey are supported). Backups include plaintext API keys and proxy settings (excluding your LuchiKey account sign-in), and importing overwrites local settings and tool-bound keys.",
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {

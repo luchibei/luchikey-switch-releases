@@ -6,8 +6,9 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { isTextEditableTarget } from "@/utils/domUtils";
-import { useUnsavedChangesTracker } from "@/lib/unsavedChanges";
+import { useScopedUnsavedChangesTracker } from "@/lib/unsavedChanges";
 import { cn } from "@/lib/utils";
 
 interface FullScreenPanelProps {
@@ -30,7 +31,7 @@ interface FullScreenPanelProps {
    */
   contentClassName?: string;
   /**
-   * 编辑表单：用户改过内容后，从侧栏、托盘、⌘, 离开当前页前会先确认。
+   * 编辑表单：用户改过内容后，从侧栏、托盘、⌘, 离开或点返回/按 Esc 关闭前会先确认。
    * 只给编辑页打开；授权中心、测速这类页面不需要。
    */
   trackUnsavedChanges?: boolean;
@@ -84,17 +85,25 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   trackUnsavedChanges = false,
 }) => {
   // 面板关掉后组件可能还挂着：只在打开时登记，关掉即撤销
-  const unsavedChangesHandlers = useUnsavedChangesTracker(
-    trackUnsavedChanges && isOpen,
-  );
+  const {
+    handlers: unsavedChangesHandlers,
+    isDirty,
+    clearDirty,
+  } = useScopedUnsavedChangesTracker(trackUnsavedChanges && isOpen);
   const { t } = useTranslation();
   const prefersReducedMotion = useReducedMotion();
   const disableMotion = motionPreset === "none" || prefersReducedMotion;
   const shouldSlideFromRight =
     motionPreset === "slide-from-right" && !prefersReducedMotion;
+  const [confirmingDiscard, setConfirmingDiscard] = React.useState(false);
+  const confirmingDiscardRef = React.useRef(false);
+  confirmingDiscardRef.current = confirmingDiscard;
 
   React.useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setConfirmingDiscard(false);
+      return;
+    }
 
     lockBodyScroll();
     return unlockBodyScroll;
@@ -107,6 +116,16 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     onCloseRef.current = onClose;
   }, [onClose]);
 
+  const requestClose = React.useCallback(() => {
+    if (trackUnsavedChanges && isDirty()) {
+      setConfirmingDiscard(true);
+      return;
+    }
+    onCloseRef.current();
+  }, [trackUnsavedChanges, isDirty]);
+  const requestCloseRef = React.useRef(requestClose);
+  requestCloseRef.current = requestClose;
+
   React.useEffect(() => {
     if (!isOpen) return;
 
@@ -115,6 +134,13 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        // 输入法正在组字时，Esc 应交给输入法消候选，不得直接关闭整页
+        if (event.isComposing || event.keyCode === 229) {
+          return;
+        }
+        if (confirmingDiscardRef.current) {
+          return;
+        }
         // 上面还叠着别的面板：交给最上面那层
         if (openPanelStack[openPanelStack.length - 1] !== entry) {
           return;
@@ -130,7 +156,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
         }
 
         event.stopPropagation(); // 阻止事件继续冒泡到 window，避免触发 App.tsx 的全局监听
-        onCloseRef.current();
+        requestCloseRef.current();
       }
     };
 
@@ -149,74 +175,91 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
       : null;
 
   return createPortal(
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          initial={
-            disableMotion
-              ? false
-              : shouldSlideFromRight
-                ? { x: "100%" }
-                : { opacity: 0 }
-          }
-          animate={shouldSlideFromRight ? { x: 0 } : { opacity: 1 }}
-          exit={
-            disableMotion
-              ? { opacity: 1 }
-              : shouldSlideFromRight
-                ? { x: "100%" }
-                : { opacity: 0 }
-          }
-          transition={
-            shouldSlideFromRight
-              ? { duration: 0.26, ease: [0.22, 1, 0.36, 1] }
-              : { duration: disableMotion ? 0 : 0.2 }
-          }
-          className={cn(
-            "inset-0 z-[60] flex flex-col bg-app",
-            host ? "absolute" : "fixed",
-          )}
-        >
-          <AppPageHeader
-            variant="app"
-            title={title}
-            // 标题里常带用户起的名字，不限长度；必须能收缩截断，否则会把窗口按钮挤出可视区
-            truncateTitle
-            subtitle={subtitle}
-            actions={actions}
-            leading={
-              <HoverTip content={backLabel ?? t("common.back")}>
-                <Button
-                  type="button"
-                  variant="quiet"
-                  size="icon-compact"
-                  className="h-8 w-8"
-                  onClick={onClose}
-                  aria-label={backLabel ?? t("common.back")}
-                >
-                  <ChevronLeft className="h-4 w-4" strokeWidth={1.5} />
-                </Button>
-              </HoverTip>
+    <>
+      <AnimatePresence>
+        {isOpen && (
+          <motion.div
+            initial={
+              disableMotion
+                ? false
+                : shouldSlideFromRight
+                  ? { x: "100%" }
+                  : { opacity: 0 }
             }
-          />
+            animate={shouldSlideFromRight ? { x: 0 } : { opacity: 1 }}
+            exit={
+              disableMotion
+                ? { opacity: 1 }
+                : shouldSlideFromRight
+                  ? { x: "100%" }
+                  : { opacity: 0 }
+            }
+            transition={
+              shouldSlideFromRight
+                ? { duration: 0.26, ease: [0.22, 1, 0.36, 1] }
+                : { duration: disableMotion ? 0 : 0.2 }
+            }
+            className={cn(
+              "inset-0 z-[60] flex flex-col bg-app",
+              host ? "absolute" : "fixed",
+            )}
+          >
+            <AppPageHeader
+              variant="app"
+              title={title}
+              // 标题里常带用户起的名字，不限长度；必须能收缩截断，否则会把窗口按钮挤出可视区
+              truncateTitle
+              subtitle={subtitle}
+              actions={actions}
+              leading={
+                <HoverTip content={backLabel ?? t("common.back")}>
+                  <Button
+                    type="button"
+                    variant="quiet"
+                    size="icon-compact"
+                    className="h-8 w-8"
+                    onClick={requestClose}
+                    aria-label={backLabel ?? t("common.back")}
+                  >
+                    <ChevronLeft className="h-4 w-4" strokeWidth={1.5} />
+                  </Button>
+                </HoverTip>
+              }
+            />
 
-          <div className="flex-1 overflow-y-auto scroll-stable">
-            <div
-              className={cn("w-full space-y-6 px-6 py-6", contentClassName)}
-              {...unsavedChangesHandlers}
-            >
-              {children}
+            <div className="flex-1 overflow-y-auto scroll-stable">
+              <div
+                className={cn("w-full space-y-6 px-6 py-6", contentClassName)}
+                {...unsavedChangesHandlers}
+              >
+                {children}
+              </div>
             </div>
-          </div>
 
-          {footer && (
-            <div className="flex h-14 shrink-0 items-center justify-end gap-2 border-t border-border px-6">
-              {footer}
-            </div>
-          )}
-        </motion.div>
-      )}
-    </AnimatePresence>,
+            {footer && (
+              <div className="flex h-14 shrink-0 items-center justify-end gap-2 border-t border-border px-6">
+                {footer}
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <ConfirmDialog
+        isOpen={confirmingDiscard}
+        title={t("common.unsavedLeaveTitle")}
+        message={t("common.unsavedLeaveMessage")}
+        confirmText={t("common.unsavedLeaveConfirm")}
+        cancelText={t("common.unsavedLeaveCancel")}
+        zIndex="top"
+        onConfirm={() => {
+          setConfirmingDiscard(false);
+          clearDirty();
+          onCloseRef.current();
+        }}
+        onCancel={() => setConfirmingDiscard(false)}
+      />
+    </>,
     host ?? document.body,
   );
 };

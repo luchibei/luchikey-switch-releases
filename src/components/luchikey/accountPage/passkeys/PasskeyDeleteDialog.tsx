@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
@@ -22,6 +22,10 @@ import {
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
 import { FieldError } from "../notify/NoteParts";
 import { useOpenGeneration } from "../profile/dialogState";
@@ -206,6 +210,13 @@ function useDeletePasskey() {
   const { reportError } = useRelayAccount();
   const [deleting, setDeleting] = useState(false);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refreshList = () =>
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.passkeys });
@@ -218,8 +229,10 @@ function useDeletePasskey() {
     if (inFlight.current) return { kind: "busy" };
     inFlight.current = true;
     setDeleting(true);
+    const target = captureProfileTarget(queryClient);
     try {
       await passkeysApi.remove(passkey.id, password);
+      if (!isSameSessionTarget(queryClient, target)) return { kind: "close" };
       queryClient.setQueryData<Passkey[]>(relayQueryKeys.passkeys, (list) =>
         list?.filter((item) => item.id !== passkey.id),
       );
@@ -227,6 +240,7 @@ function useDeletePasskey() {
       toast.success(t("luchikey.passkeys.deleted", { name }));
       return { kind: "close" };
     } catch (error) {
+      if (!isSameSessionTarget(queryClient, target)) return { kind: "close" };
       reportError(error);
       if (isSignedOutError(error)) return { kind: "close" };
       const reason = isRelayError(error) ? error.reason : undefined;
@@ -246,7 +260,7 @@ function useDeletePasskey() {
       };
     } finally {
       inFlight.current = false;
-      setDeleting(false);
+      if (mountedRef.current) setDeleting(false);
     }
   };
 

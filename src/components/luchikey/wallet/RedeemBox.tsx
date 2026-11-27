@@ -13,6 +13,10 @@ import { toast } from "@/lib/toast";
 import { formatUsd } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 import {
   subscribeRedeemFocusRequest,
@@ -66,6 +70,14 @@ export function RedeemBox() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // 钱包栏的「兑换码」快捷操作：进钱包页时（或已经在钱包页上）把光标放进输入框
   useEffect(() => {
@@ -79,13 +91,16 @@ export function RedeemBox() {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = code.trim();
-    if (!trimmed || pending) return;
+    if (!trimmed || pending || inFlightRef.current) return;
+    inFlightRef.current = true;
     setPending(true);
     setError(null);
+    const target = captureProfileTarget(queryClient);
     try {
       const result = await relayAccountApi.redeem(trimmed);
+      if (!isSameSessionTarget(queryClient, target)) return;
       toast.success(redeemedMessage(t, result, i18n.language));
-      setCode("");
+      if (mountedRef.current) setCode("");
       // 兑换记录里多了这一条；订阅兑换也刷新我的订阅
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.redeemHistory,
@@ -99,10 +114,12 @@ export function RedeemBox() {
         queryKey: relayQueryKeys.dashboard,
       });
     } catch (err) {
-      setError(relayErrorMessage(t, err));
+      if (!isSameSessionTarget(queryClient, target)) return;
+      if (mountedRef.current) setError(relayErrorMessage(t, err));
       reportError(err);
     } finally {
-      setPending(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) setPending(false);
     }
   };
 

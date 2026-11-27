@@ -61,6 +61,16 @@ pub fn exit_lightweight_mode(app: &tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| format!("创建主窗口失败: {e}"))?;
 
     if let Some(window) = app.get_webview_window("main") {
+        #[cfg(target_os = "linux")]
+        {
+            let _ =
+                window.set_decorations(!crate::settings::get_settings().use_app_window_controls);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = window.set_decorations(false);
+            let _ = window.set_shadow(true);
+        }
         // 重建时 window-state 插件同样会恢复旧位置和尺寸，reveal_main_window 会在显示前调用 fit_to_work_area
         crate::tray::reveal_main_window(&window, "lightweight-recreated");
     }

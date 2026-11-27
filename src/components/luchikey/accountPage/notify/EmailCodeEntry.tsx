@@ -16,6 +16,7 @@ import {
 import {
   captureProfileTarget,
   enqueueProfileWrite,
+  isSameSessionTarget,
   isStaleProfileTargetError,
 } from "../../account/accountQueries";
 import { FieldError, describedBy } from "./NoteParts";
@@ -67,8 +68,16 @@ export function useNotifyEmailCode(
   const [error, setError] = useState<CodeError | null>(null);
   const [verifying, setVerifying] = useState(false);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const showFailure = (cause: unknown, onCode: boolean) => {
+    if (!mountedRef.current) return;
     const message = fail(cause);
     setError(message === null ? null : { message, onCode });
   };
@@ -98,11 +107,17 @@ export function useNotifyEmailCode(
         },
         target,
       );
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       setCode("");
       setSentTo(null);
       onVerified(email);
     } catch (cause) {
       if (isStaleProfileTargetError(cause)) return;
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       const rejected =
         isRelayError(cause) &&
         cause.reason !== undefined &&
@@ -111,7 +126,7 @@ export function useNotifyEmailCode(
       showFailure(cause, rejected);
     } finally {
       inFlight.current = false;
-      setVerifying(false);
+      if (mountedRef.current) setVerifying(false);
     }
   };
 
@@ -126,7 +141,11 @@ export function useNotifyEmailCode(
     },
     send: async (email) => {
       setError(null);
+      const target = captureProfileTarget(queryClient);
       await notifyEmailApi.sendCode(email);
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return EMAIL_CODE_COOLDOWN_SECONDS;
+      }
       setSentTo(email);
       setCode("");
       return EMAIL_CODE_COOLDOWN_SECONDS;

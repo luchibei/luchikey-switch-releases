@@ -112,6 +112,8 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fmt, sync::Arc};
+
+static STARTUP_DEEPLINK: AtomicBool = AtomicBool::new(false);
 use tauri::tray::TrayIconBuilder;
 use tauri::RunEvent;
 use tauri::{Emitter, Manager};
@@ -477,11 +479,17 @@ fn handle_second_instance(app: &tauri::AppHandle, args: Vec<String>) {
         log::debug!("  arg[{i}]: {}", url_for_log(arg));
     }
 
-    if crate::lightweight::is_lightweight_mode() {
-        if let Err(e) = crate::lightweight::exit_lightweight_mode(app) {
-            log::error!("退出轻量模式重建窗口失败: {e}");
+    let exited_lightweight = if crate::lightweight::is_lightweight_mode() {
+        match crate::lightweight::exit_lightweight_mode(app) {
+            Ok(()) => true,
+            Err(e) => {
+                log::error!("退出轻量模式重建窗口失败: {e}");
+                false
+            }
         }
-    }
+    } else {
+        false
+    };
 
     // Check for deep link URLs in args (mainly for Windows/Linux command line)
     let mut found_deeplink = false;
@@ -497,9 +505,11 @@ fn handle_second_instance(app: &tauri::AppHandle, args: Vec<String>) {
         );
     }
 
-    // Show and focus window regardless
-    if let Some(window) = app.get_webview_window("main") {
-        tray::reveal_main_window(&window, "single-instance");
+    // exit_lightweight_mode 已经显示并聚焦主窗口；未走该分支时再显式唤回
+    if !exited_lightweight {
+        if let Some(window) = app.get_webview_window("main") {
+            tray::reveal_main_window(&window, "single-instance");
+        }
     }
 }
 
@@ -554,8 +564,9 @@ pub fn run() {
             if webview.label() == "main"
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
                 && payload.url().scheme() != "about"
+                && (!crate::settings::get_settings().silent_startup
+                    || STARTUP_DEEPLINK.load(Ordering::Acquire))
                 && !startup_page_handled.swap(true, Ordering::Relaxed)
-                && !crate::settings::get_settings().silent_startup
             {
                 let window = webview.window();
                 if let Some(main) = webview.app_handle().get_webview_window("main") {
@@ -1300,6 +1311,9 @@ pub fn run() {
                     }
                 }
             }
+            if startup_deeplink {
+                STARTUP_DEEPLINK.store(true, Ordering::Release);
+            }
 
             // 构建托盘：Windows 左键打开主界面，右键默认弹出面板；macOS 左右键默认都弹出面板。
             // 设置里打开「原生托盘菜单」就挂原生菜单（`tray::apply_tray_style` 运行时切换）。
@@ -1489,9 +1503,12 @@ pub fn run() {
                 let db_for_timer = state.db.clone();
                 tauri::async_runtime::spawn(async move {
                     const PERIODIC_MAINTENANCE_INTERVAL_SECS: u64 = 24 * 60 * 60;
-                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(
-                        PERIODIC_MAINTENANCE_INTERVAL_SECS,
-                    ));
+                    // 启动错峰：延后 15 秒再运行首次周期备份与清理，避免和首屏 IPC 争抢数据库锁
+                    let start = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+                    let mut interval = tokio::time::interval_at(
+                        start,
+                        std::time::Duration::from_secs(PERIODIC_MAINTENANCE_INTERVAL_SECS),
+                    );
                     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     loop {
                         interval.tick().await;
@@ -1542,7 +1559,8 @@ pub fn run() {
                         }
                     }
 
-                    // 首次同步（含费用回填）
+                    // 启动错峰：延迟 8 秒执行首次同步与费用回填，让首屏配置与账号查询先落库
+                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
                     run_session_sync(db_for_session_sync.clone(), true).await;
 
                     // 定期同步

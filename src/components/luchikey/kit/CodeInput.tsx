@@ -6,6 +6,14 @@ import { FIELD_CLASS } from "./fieldStyles";
 /** 6 位数字验证码 */
 export const CODE_DIGITS = 6;
 
+function extractCodeDigits(text: string): string {
+  const contiguous = /(?<!\d)(\d{6})(?!\d)/.exec(text);
+  if (contiguous) return contiguous[1];
+  const split = /(?<!\d)(\d{3})[-\s](\d{3})(?!\d)/.exec(text);
+  if (split) return `${split[1]}${split[2]}`;
+  return text.replace(/\D/g, "").slice(0, CODE_DIGITS);
+}
+
 /**
  * 大号字的 6 位验证码框（邮件验证码、认证器上的动态码）。字距会在最后一位后面也留一截，
  * 左边多补同样宽的内边距，数字才居中（0.875rem 是 FIELD_CLASS 的 px-3.5）。
@@ -28,7 +36,7 @@ type CodeInputProps = Omit<
 
 export const CodeInput = forwardRef<HTMLInputElement, CodeInputProps>(
   function CodeInput(
-    { value, onValueChange, onComplete, compact, className, ...props },
+    { value, onValueChange, onComplete, compact, className, onPaste, ...props },
     ref,
   ) {
     return (
@@ -37,7 +45,6 @@ export const CodeInput = forwardRef<HTMLInputElement, CodeInputProps>(
         inputMode="numeric"
         autoComplete="one-time-code"
         spellCheck={false}
-        maxLength={CODE_DIGITS + 8}
         {...props}
         className={cn(
           FIELD_CLASS,
@@ -47,6 +54,17 @@ export const CodeInput = forwardRef<HTMLInputElement, CodeInputProps>(
           className,
         )}
         value={value}
+        onPaste={(event) => {
+          onPaste?.(event);
+          if (event.defaultPrevented || props.readOnly || props.disabled) {
+            return;
+          }
+          const digits = extractCodeDigits(event.clipboardData.getData("text"));
+          if (!digits) return;
+          event.preventDefault();
+          onValueChange(digits);
+          if (digits.length === CODE_DIGITS) onComplete?.(digits);
+        }}
         onChange={(event) => {
           const digits = event.target.value
             .replace(/\D/g, "")

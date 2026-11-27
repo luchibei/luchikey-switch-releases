@@ -4,8 +4,11 @@
 //! 便于用户和开发者诊断闪退问题。
 
 use crate::sync_utils::MutexExt;
+use regex::Regex;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -33,6 +36,34 @@ fn get_app_config_dir() -> PathBuf {
         .get()
         .cloned()
         .unwrap_or_else(default_app_config_dir)
+}
+
+/// 脱敏 panic 文本和 backtrace：剥离 TOML 源码行、URL 凭据与查询参数、常见认证头与密钥字样。
+fn sanitize_panic_text(text: &str) -> String {
+    static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        [
+            (r"(?i)\b((?:https?|socks5h?)://)[^/@\s]+@", "${1}[REDACTED]@"),
+            (r#"([?&][A-Za-z0-9_.~-]+)=([^&#\s"'<>]*)"#, "$1=[REDACTED]"),
+            (
+                r#"(?i)\b(Bearer|Basic|Token|ApiKey|Digest)\s+[^\s"',}\]]+"#,
+                "$1 [REDACTED]",
+            ),
+            (
+                r"(?:sk-[A-Za-z0-9._~+/-]{6,}|AIza[A-Za-z0-9_-]{8,}|rt_[0-9a-f]{32,}|mcp_code_[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{6,}|gh[pousr]_[A-Za-z0-9_]{6,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|otpauth://[^\s'\x22]+)",
+                "[REDACTED]",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(pat, rep)| Regex::new(pat).ok().map(|re| (re, rep)))
+        .collect()
+    });
+
+    let mut sanitized = crate::error_for_log(text);
+    for (regex, replacement) in patterns {
+        sanitized = regex.replace_all(&sanitized, *replacement).into_owned();
+    }
+    sanitized
 }
 
 /// 获取崩溃日志文件路径
@@ -158,7 +189,7 @@ pub fn setup_panic_hook() {
             .unwrap_or_else(|_| "Failed to get system info".to_string());
 
         // 获取 panic 消息（尝试多种方式提取）
-        let message = if let Some(s) = panic_info.payload().downcast_ref::<&str>() {
+        let raw_message = if let Some(s) = panic_info.payload().downcast_ref::<&str>() {
             s.to_string()
         } else if let Some(s) = panic_info.payload().downcast_ref::<String>() {
             s.clone()
@@ -166,6 +197,8 @@ pub fn setup_panic_hook() {
             // 尝试使用 Display trait
             format!("{panic_info}")
         };
+        let message = std::panic::catch_unwind(|| sanitize_panic_text(&raw_message))
+            .unwrap_or_else(|_| "[panic message redaction failed]".to_string());
 
         // 获取位置信息
         let location = if let Some(loc) = panic_info.location() {
@@ -181,7 +214,9 @@ pub fn setup_panic_hook() {
 
         // 捕获 backtrace（完整调用栈）
         let backtrace = std::backtrace::Backtrace::force_capture();
-        let backtrace_str = format!("{backtrace}");
+        let raw_backtrace = format!("{backtrace}");
+        let backtrace_str = std::panic::catch_unwind(|| sanitize_panic_text(&raw_backtrace))
+            .unwrap_or_else(|_| "[backtrace redaction failed]".to_string());
 
         // 格式化日志条目
         let separator = "=".repeat(80);
@@ -217,14 +252,17 @@ Stack Trace (Backtrace)
         // 时两个 hook 竞争 rename 而丢失归档。
         let crash_log_guard = CRASH_LOG_LOCK.lock_recover();
         let _ = rotate_crash_log_if_needed(&log_path);
-        let saved =
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
-                let _ = file.write_all(crash_entry.as_bytes());
-                let _ = file.flush();
-                true
-            } else {
-                false
-            };
+        let mut open_options = OpenOptions::new();
+        open_options.create(true).append(true);
+        #[cfg(unix)]
+        open_options.mode(0o600);
+        let saved = if let Ok(mut file) = open_options.open(&log_path) {
+            let _ = file.write_all(crash_entry.as_bytes());
+            let _ = file.flush();
+            true
+        } else {
+            false
+        };
         drop(crash_log_guard);
 
         if saved {
@@ -296,5 +334,16 @@ mod tests {
             b"second"
         );
         assert!(!rotated_crash_log_path(&path, 3).exists());
+    }
+
+    #[test]
+    fn sanitize_panic_text_redacts_secrets_and_proxy_credentials() {
+        let raw = "failed proxy http://alice:supersecret@127.0.0.1:7890 with Bearer jwt-token-123 and sk-ant-api03-secret999 and https://gw.test/cb?code=abc&state=xyz";
+        let sanitized = sanitize_panic_text(raw);
+        assert!(!sanitized.contains("alice:supersecret"), "{sanitized}");
+        assert!(!sanitized.contains("jwt-token-123"), "{sanitized}");
+        assert!(!sanitized.contains("sk-ant-api03-secret999"), "{sanitized}");
+        assert!(!sanitized.contains("=abc"), "{sanitized}");
+        assert!(sanitized.contains("[REDACTED]"), "{sanitized}");
     }
 }

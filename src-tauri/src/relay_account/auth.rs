@@ -300,7 +300,10 @@ impl RelayAccount {
         let server_signed_out = match self.client.send::<Value>(&request, None).await {
             Ok(_) => true,
             Err(error) => {
-                log::warn!("relay account: server sign-out failed: {error}");
+                log::warn!(
+                    "relay account: server sign-out failed: {}",
+                    crate::error_for_log(&error.to_string())
+                );
                 false
             }
         };

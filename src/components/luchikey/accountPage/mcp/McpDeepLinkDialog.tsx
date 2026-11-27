@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { mcpGatewayApi } from "@/lib/api/relayMcp";
+import { toast } from "@/lib/toast";
 import { relayQueryKeys } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import { McpConsentDialog } from "./McpConsentDialog";
@@ -11,7 +13,8 @@ import { McpConsentDialog } from "./McpConsentDialog";
  * 直接弹出 MCP 工具 OAuth 授权确认弹窗（不在路由层截断界面，也不将链接落盘）。
  */
 export function McpDeepLinkDialog() {
-  const { signedIn, status } = useRelayAccount();
+  const { t } = useTranslation();
+  const { signedIn, loginOpen, status, openLogin } = useRelayAccount();
   const userId = status?.user?.id ?? null;
   const queryClient = useQueryClient();
   const lastOwnerRef = useRef<number | null>(null);
@@ -22,7 +25,7 @@ export function McpDeepLinkDialog() {
   }>({ open: false, link: null, session: 0 });
 
   const pullPending = useCallback(async () => {
-    if (!signedIn) return;
+    if (!signedIn || loginOpen) return;
     try {
       const pending = await mcpGatewayApi.takePendingAuthLink();
       const trimmed = pending?.trim();
@@ -35,7 +38,7 @@ export function McpDeepLinkDialog() {
     } catch {
       // 单测环境或未注册命令时静默忽略
     }
-  }, [signedIn]);
+  }, [signedIn, loginOpen]);
 
   useEffect(() => {
     const ownerChanged = lastOwnerRef.current !== (signedIn ? userId : null);
@@ -47,12 +50,19 @@ export function McpDeepLinkDialog() {
           : prev,
       );
     }
-    if (!signedIn) return;
+    if (!signedIn || loginOpen) return;
     void pullPending();
-  }, [signedIn, userId, pullPending]);
+  }, [signedIn, loginOpen, userId, pullPending]);
 
   useTauriEvent("luchikey-mcp-authorize-link", () => {
-    void pullPending();
+    if (signedIn && !loginOpen) {
+      void pullPending();
+      return;
+    }
+    if (!signedIn) {
+      openLogin();
+      toast.info(t("luchikey.mcp.signInToAuthorize"));
+    }
   });
 
   if (!signedIn) return null;

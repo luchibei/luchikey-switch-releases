@@ -13,7 +13,7 @@ use objc2_app_kit::{
     NSWindow, NSWindowDidExitFullScreenNotification, NSWindowWillCloseNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
-use tauri::{Manager, WebviewWindow, Window};
+use tauri::{Emitter, Manager, WebviewWindow, Window};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -140,6 +140,7 @@ pub fn show(window: &WebviewWindow) {
             log::warn!("Could not show the main window: {error}");
             return;
         }
+        let _ = handle.emit("main-window-visibility-changed", ());
         let _ = handle.set_focus();
         let Ok(ptr) = handle.ns_window() else { return };
         let window_id = ptr as usize;
