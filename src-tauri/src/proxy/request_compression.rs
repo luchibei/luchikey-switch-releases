@@ -1,0 +1,243 @@
+//! Large-payload gzip request compression for LuchiKey upstream endpoints.
+
+use flate2::{write::GzEncoder, Compression};
+use std::io::Write;
+
+const MIN_COMPRESS_BYTES: usize = 16 * 1024;
+const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
+const ALLOWED_HOSTS: [&str; 2] = ["sub2api.luchikey.com", "api.luchikey.com"];
+const GENERATION_PATHS: [&str; 6] = [
+    "/v1/responses",
+    "/v1/chat/completions",
+    "/v1/messages",
+    "/responses",
+    "/chat/completions",
+    "/messages",
+];
+
+fn is_gzip_disabled_by_env(val: Option<&str>) -> bool {
+    match val.map(str::trim) {
+        Some("1") => true,
+        Some(v) if v.eq_ignore_ascii_case("true") => true,
+        _ => false,
+    }
+}
+
+fn is_allowed_host(uri: &http::Uri) -> bool {
+    let Some(host) = uri.host() else {
+        return false;
+    };
+    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    ALLOWED_HOSTS.iter().any(|allowed| normalized == *allowed)
+}
+
+fn is_generation_path(uri: &http::Uri) -> bool {
+    let path = uri.path().trim_end_matches('/').to_ascii_lowercase();
+    GENERATION_PATHS.iter().any(|candidate| path == *candidate)
+}
+
+fn is_json_content_type(headers: &http::HeaderMap) -> bool {
+    let Some(ct) = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let media_type = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    media_type == "application/json" || media_type.ends_with("+json")
+}
+
+/// Conditionally gzip-compresses large JSON POST request bodies targeting
+/// `sub2api.luchikey.com` or `api.luchikey.com` generation endpoints.
+///
+/// Updates `Content-Encoding` and `Content-Length` in `headers` only when the
+/// compressed payload is strictly smaller than the original body.
+pub(crate) fn maybe_compress_request_body(
+    uri: &http::Uri,
+    method: &http::Method,
+    headers: &mut http::HeaderMap,
+    body: &mut Vec<u8>,
+) -> bool {
+    let disabled = std::env::var(DISABLE_GZIP_ENV).ok();
+    maybe_compress_request_body_with_disabled(uri, method, headers, body, is_gzip_disabled_by_env(disabled.as_deref()))
+}
+
+fn maybe_compress_request_body_with_disabled(
+    uri: &http::Uri,
+    method: &http::Method,
+    headers: &mut http::HeaderMap,
+    body: &mut Vec<u8>,
+    disabled: bool,
+) -> bool {
+    if disabled
+        || *method != http::Method::POST
+        || body.len() < MIN_COMPRESS_BYTES
+        || headers.contains_key(http::header::CONTENT_ENCODING)
+        || headers.contains_key(http::header::TRANSFER_ENCODING)
+        || !is_allowed_host(uri)
+        || !is_generation_path(uri)
+        || !is_json_content_type(headers)
+    {
+        return false;
+    }
+
+    let mut encoder = GzEncoder::new(Vec::with_capacity(body.len() / 2), Compression::fast());
+    if encoder.write_all(body).is_err() {
+        return false;
+    }
+    let Ok(compressed) = encoder.finish() else {
+        return false;
+    };
+    if compressed.len() >= body.len() {
+        return false;
+    }
+
+    let Ok(len_header) = http::HeaderValue::from_str(&compressed.len().to_string()) else {
+        return false;
+    };
+    headers.insert(
+        http::header::CONTENT_ENCODING,
+        http::HeaderValue::from_static("gzip"),
+    );
+    headers.insert(http::header::CONTENT_LENGTH, len_header);
+    *body = compressed;
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+
+    fn large_json_payload(len_hint: usize) -> Vec<u8> {
+        let chunk = r#"{"role":"user","content":"repetitive context window text for compression benchmark "},"#;
+        let mut s = String::from(r#"{"model":"gpt-5.4","input":["#);
+        while s.len() + chunk.len() < len_hint {
+            s.push_str(chunk);
+        }
+        s.push_str(r#"{"role":"user","content":"done"}]}"#);
+        s.into_bytes()
+    }
+
+    fn json_headers(len: usize) -> http::HeaderMap {
+        let mut h = http::HeaderMap::new();
+        h.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json; charset=utf-8"),
+        );
+        h.insert(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_str(&len.to_string()).unwrap(),
+        );
+        h
+    }
+
+    #[test]
+    fn compresses_large_luchikey_generation_post_and_roundtrips() {
+        let uri: http::Uri = "https://SUB2API.LuchiKey.com/v1/responses".parse().unwrap();
+        let orig = large_json_payload(24 * 1024);
+        let mut headers = json_headers(orig.len());
+        let mut body = orig.clone();
+
+        assert!(maybe_compress_request_body_with_disabled(
+            &uri,
+            &http::Method::POST,
+            &mut headers,
+            &mut body,
+            false
+        ));
+        assert_eq!(headers.get(http::header::CONTENT_ENCODING).unwrap(), "gzip");
+        assert_eq!(
+            headers.get(http::header::CONTENT_LENGTH).unwrap().to_str().unwrap(),
+            body.len().to_string()
+        );
+        assert!(body.len() < orig.len());
+
+        let mut decoded = Vec::new();
+        GzDecoder::new(&body[..]).read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, orig);
+    }
+
+    #[test]
+    fn skips_small_body_non_allowlisted_host_existing_encoding_and_disabled_flag() {
+        let orig = large_json_payload(24 * 1024);
+
+        // < 16 KiB skipped
+        let small = vec![b'a'; 16 * 1024 - 1];
+        let mut h_small = json_headers(small.len());
+        let mut b_small = small.clone();
+        let uri_ok: http::Uri = "https://api.luchikey.com/v1/chat/completions".parse().unwrap();
+        assert!(!maybe_compress_request_body_with_disabled(
+            &uri_ok,
+            &http::Method::POST,
+            &mut h_small,
+            &mut b_small,
+            false
+        ));
+        assert!(h_small.get(http::header::CONTENT_ENCODING).is_none());
+
+        // Non-allowlisted host skipped
+        let uri_other: http::Uri = "https://api.openai.com/v1/responses".parse().unwrap();
+        let mut h_other = json_headers(orig.len());
+        let mut b_other = orig.clone();
+        assert!(!maybe_compress_request_body_with_disabled(
+            &uri_other,
+            &http::Method::POST,
+            &mut h_other,
+            &mut b_other,
+            false
+        ));
+        assert_eq!(b_other, orig);
+
+        // Already Content-Encoding present skipped
+        let mut h_enc = json_headers(orig.len());
+        h_enc.insert(
+            http::header::CONTENT_ENCODING,
+            http::HeaderValue::from_static("zstd"),
+        );
+        let mut b_enc = orig.clone();
+        assert!(!maybe_compress_request_body_with_disabled(
+            &uri_ok,
+            &http::Method::POST,
+            &mut h_enc,
+            &mut b_enc,
+            false
+        ));
+        assert_eq!(headers_ce(&h_enc), Some("zstd"));
+
+        // Non-generation path skipped
+        let uri_models: http::Uri = "https://sub2api.luchikey.com/v1/models".parse().unwrap();
+        let mut h_models = json_headers(orig.len());
+        let mut b_models = orig.clone();
+        assert!(!maybe_compress_request_body_with_disabled(
+            &uri_models,
+            &http::Method::POST,
+            &mut h_models,
+            &mut b_models,
+            false
+        ));
+
+        // Disabled flag skips
+        let mut h_dis = json_headers(orig.len());
+        let mut b_dis = orig.clone();
+        assert!(!maybe_compress_request_body_with_disabled(
+            &uri_ok,
+            &http::Method::POST,
+            &mut h_dis,
+            &mut b_dis,
+            true
+        ));
+        assert_eq!(b_dis, orig);
+    }
+
+    fn headers_ce(h: &http::HeaderMap) -> Option<&str> {
+        h.get(http::header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+    }
+}

@@ -268,12 +268,13 @@ pub async fn send_request(
     uri: http::Uri,
     log_display: &str,
     method: http::Method,
-    headers: http::HeaderMap,
+    mut headers: http::HeaderMap,
     original_extensions: http::Extensions,
-    body: Vec<u8>,
+    mut body: Vec<u8>,
     timeout: std::time::Duration,
     proxy_url: Option<&str>,
 ) -> Result<ProxyResponse, ProxyError> {
+    super::request_compression::maybe_compress_request_body(&uri, &method, &mut headers, &mut body);
     // Extract our own OriginalHeaderCases if available
     let original_cases = original_extensions.get::<OriginalHeaderCases>().cloned();
     let has_cases = original_cases
@@ -2049,6 +2050,119 @@ mod tests {
 
         assert_eq!(connect_count.load(Ordering::SeqCst), 1);
         assert_eq!(up_accepts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn send_request_gzip_compresses_large_luchikey_json_and_preserves_header_case() {
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let captured: Arc<Mutex<Option<(Vec<(String, String)>, Vec<u8>)>>> =
+            Arc::new(Mutex::new(None));
+        let cap_clone = Arc::clone(&captured);
+
+        let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = up_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = up_listener.accept().await {
+                if let Some((_, hdrs, body)) = read_http1_request_raw(&mut socket).await {
+                    *cap_clone.lock().unwrap() = Some((hdrs, body));
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .await;
+                }
+            }
+        });
+
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((client_sock, _)) = proxy_listener.accept().await {
+                let mut reader = BufReader::new(client_sock);
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    line.clear();
+                }
+                let mut client_sock = reader.into_inner();
+                let mut upstream_sock =
+                    tokio::net::TcpStream::connect(("127.0.0.1", up_port))
+                        .await
+                        .unwrap();
+                let _ = client_sock
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await;
+                let _ = tokio::io::copy_bidirectional(&mut client_sock, &mut upstream_sock).await;
+            }
+        });
+
+        let chunk = r#"{"role":"user","content":"repetitive prompt text for wire gzip roundtrip "},"#;
+        let mut orig = String::from(r#"{"model":"gpt-5.4","input":["#);
+        while orig.len() + chunk.len() < 24 * 1024 {
+            orig.push_str(chunk);
+        }
+        orig.push_str(r#"{"role":"user","content":"end"}]}"#);
+        let orig_bytes = orig.into_bytes();
+
+        let uri: http::Uri = "http://sub2api.luchikey.com/v1/responses".parse().unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_static("sub2api.luchikey.com"),
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        headers.insert(
+            http::HeaderName::from_static("x-custom-mixed"),
+            http::HeaderValue::from_static("v1"),
+        );
+        let mut ext = http::Extensions::new();
+        ext.insert(OriginalHeaderCases {
+            cases: vec![
+                ("host".into(), b"Host".to_vec()),
+                ("content-type".into(), b"Content-Type".to_vec()),
+                ("x-custom-mixed".into(), b"X-Custom-Mixed".to_vec()),
+            ],
+        });
+
+        let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+        let resp = send_request(
+            uri,
+            "sub2api.luchikey.com/v1/responses",
+            http::Method::POST,
+            headers,
+            ext,
+            orig_bytes.clone(),
+            Duration::from_secs(10),
+            Some(proxy_url.as_str()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_full_body(resp).await, b"ok");
+
+        let (seen_hdrs, wire_body) = captured.lock().unwrap().take().expect("upstream captured");
+        assert!(seen_hdrs.iter().any(|(k, _)| k == "X-Custom-Mixed"));
+        assert!(seen_hdrs
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && v == "gzip"));
+        assert!(wire_body.len() < orig_bytes.len());
+        let cl = seen_hdrs
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+            .map(|(_, v)| v.parse::<usize>().unwrap())
+            .unwrap();
+        assert_eq!(cl, wire_body.len());
+
+        let mut decoded = Vec::new();
+        GzDecoder::new(&wire_body[..])
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, orig_bytes);
     }
 }
 
