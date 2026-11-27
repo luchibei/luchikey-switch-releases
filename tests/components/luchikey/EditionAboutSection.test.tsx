@@ -135,7 +135,7 @@ describe("EditionAboutSection", () => {
   });
 
   it.each([
-    ["获取新版本", "https://sub2api.luchikey.com"],
+    ["获取新版本", "https://static.luchikey.com/luchikey-switch/"],
     ["接口文档", "https://sub2api.luchikey.com/api-docs"],
   ])("opens %s at %s, never an upstream download", async (name, url) => {
     const user = userEvent.setup();

@@ -1,0 +1,882 @@
+#!/usr/bin/env python3
+"""Render the self-contained LuchiKey Switch static download page."""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import html
+import json
+import pathlib
+import sys
+
+
+def parse_sha256sums(sums_path: pathlib.Path) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    if not sums_path.is_file():
+        return mapping
+    for raw_line in sums_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) >= 2:
+            digest = parts[0].strip().lower()
+            filename = parts[-1].lstrip("*").strip()
+            mapping[filename] = digest
+    return mapping
+
+
+def format_size(num_bytes: int) -> str:
+    mib = num_bytes / (1024 * 1024)
+    return f"{mib:.1f} MB ({num_bytes:,} 字节)"
+
+
+def format_pub_date(raw_date: str) -> str:
+    raw = (raw_date or "").strip()
+    if not raw:
+        return "待发布"
+    try:
+        dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        bjt = dt.astimezone(datetime.timezone(datetime.timedelta(hours=8)))
+        return bjt.strftime("%Y-%m-%d %H:%M (北京时间)")
+    except ValueError:
+        return raw
+
+
+def normalize_notes(raw_notes: str, version: str) -> list[str]:
+    lines = [
+        line.strip().lstrip("-*•").strip()
+        for line in (raw_notes or "").splitlines()
+        if line.strip()
+    ]
+    if lines and not (len(lines) == 1 and lines[0] == f"LuchiKey Switch v{version}"):
+        return lines
+    return [
+        "应用内直连 static.luchikey.com 自动检测更新并校验证书签名",
+        "支持 Windows 安装版静默覆盖升级与便携版免安装运行",
+        "本地直连与模型代理自动复用长连接并在中转节点启用大请求压缩",
+    ]
+
+
+def build_html(
+    *,
+    version: str,
+    pub_date: str,
+    setup_name: str,
+    setup_size: int,
+    setup_sha: str,
+    portable_name: str,
+    portable_size: int,
+    portable_sha: str,
+    notes: list[str],
+    has_mac_arm: bool,
+    has_mac_x64: bool,
+) -> str:
+    ver_esc = html.escape(version)
+    pub_esc = html.escape(format_pub_date(pub_date))
+    setup_name_esc = html.escape(setup_name)
+    portable_name_esc = html.escape(portable_name)
+    setup_sha_esc = html.escape(setup_sha)
+    portable_sha_esc = html.escape(portable_sha)
+    setup_size_esc = html.escape(format_size(setup_size))
+    portable_size_esc = html.escape(format_size(portable_size))
+    setup_href = html.escape(f"./v{version}/{setup_name}")
+    portable_href = html.escape(f"./v{version}/{portable_name}")
+    sums_href = html.escape(f"./v{version}/SHA256SUMS.txt")
+    ps_cmd = html.escape(
+        f"Get-FileHash .\\{setup_name} -Algorithm SHA256"
+    )
+    notes_items = "".join(f"<li>{html.escape(item)}</li>" for item in notes)
+    mac_status = (
+        "已提供签名归档，见 latest.json"
+        if (has_mac_arm or has_mac_x64)
+        else "随后续多平台构建发布，当前 Windows x64 已可下载"
+    )
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>下载 LuchiKey Switch v{ver_esc} — 桌面客户端</title>
+  <link rel="icon" type="image/png" href="./logo.png">
+  <style>
+    :root {{
+      --lk-window: #f3f5fb;
+      --lk-window-glow: rgba(47, 91, 234, 0.08);
+      --lk-page: #ffffff;
+      --lk-panel: #f2f4fa;
+      --lk-panel-2: #f6f8fc;
+      --lk-line: #e4e8f1;
+      --lk-line-strong: #d5dceb;
+      --lk-ink-1: #141b34;
+      --lk-ink-2: #3b4462;
+      --lk-ink-3: #5a6380;
+      --lk-navy: #16224a;
+      --lk-navy-hover: #22306a;
+      --lk-navy-fg: #ffffff;
+      --lk-accent: #2f5bea;
+      --lk-green-bg: #e7f6ee;
+      --lk-green-fg: #116943;
+      --lk-amber-bg: #fff5e4;
+      --lk-amber-fg: #855200;
+      --lk-font-sans: "Segoe UI Variable Text", "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --lk-font-mono: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, monospace;
+    }}
+
+    @media (prefers-color-scheme: dark) {{
+      :root {{
+        --lk-window: #0f1424;
+        --lk-window-glow: rgba(91, 134, 245, 0.14);
+        --lk-page: #161c2e;
+        --lk-panel: #1c2236;
+        --lk-panel-2: #191f32;
+        --lk-line: #27304b;
+        --lk-line-strong: #323e61;
+        --lk-ink-1: #f0f4ff;
+        --lk-ink-2: #b9c3de;
+        --lk-ink-3: #8c98ba;
+        --lk-navy: #4f77ff;
+        --lk-navy-hover: #678aff;
+        --lk-navy-fg: #ffffff;
+        --lk-accent: #7aa0ff;
+        --lk-green-bg: rgba(31, 179, 114, 0.16);
+        --lk-green-fg: #7de2b1;
+        --lk-amber-bg: rgba(245, 166, 35, 0.14);
+        --lk-amber-fg: #ffd27a;
+      }}
+    }}
+
+    * {{
+      box-sizing: border-box;
+    }}
+
+    body {{
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--lk-font-sans);
+      color: var(--lk-ink-1);
+      background:
+        radial-gradient(960px 420px at 14% -4%, var(--lk-window-glow), transparent 65%),
+        var(--lk-window);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }}
+
+    a {{
+      color: var(--lk-accent);
+      text-decoration: none;
+    }}
+
+    a:hover {{
+      text-decoration: underline;
+    }}
+
+    button {{
+      font: inherit;
+      cursor: pointer;
+    }}
+
+    .shell {{
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 20px 20px 44px;
+    }}
+
+    .topbar {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 4px 6px 18px;
+      flex-wrap: wrap;
+    }}
+
+    .brand {{
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      color: var(--lk-ink-1);
+    }}
+
+    .brand img {{
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      box-shadow: 0 2px 8px rgba(14, 27, 66, 0.22);
+      flex-shrink: 0;
+    }}
+
+    .brand-name {{
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }}
+
+    .brand-sub {{
+      font-size: 13px;
+      color: var(--lk-ink-3);
+      margin-left: 8px;
+      font-weight: 500;
+    }}
+
+    .top-links {{
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }}
+
+    .nav-pill {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 999px;
+      border: 1px solid var(--lk-line-strong);
+      background: var(--lk-page);
+      color: var(--lk-ink-2);
+      font-size: 13px;
+      font-weight: 500;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }}
+
+    .nav-pill:hover {{
+      text-decoration: none;
+      background: var(--lk-panel);
+      color: var(--lk-ink-1);
+    }}
+
+    .sheet {{
+      background: var(--lk-page);
+      border: 1px solid var(--lk-line);
+      border-radius: 28px;
+      box-shadow: 0 12px 36px rgba(17, 26, 56, 0.06);
+      padding: 32px;
+    }}
+
+    .hero {{
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+      gap: 28px;
+      align-items: start;
+    }}
+
+    .status-tag {{
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: var(--lk-green-bg);
+      color: var(--lk-green-fg);
+      font-size: 13px;
+      font-weight: 600;
+    }}
+
+    .status-dot {{
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }}
+
+    h1 {{
+      margin: 14px 0 10px;
+      font-size: clamp(26px, 3.2vw, 34px);
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      font-weight: 800;
+    }}
+
+    .lead {{
+      margin: 0 0 22px;
+      color: var(--lk-ink-2);
+      font-size: 15px;
+      max-width: 58ch;
+    }}
+
+    .cta-group {{
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      max-width: 460px;
+    }}
+
+    .btn-primary,
+    .btn-secondary {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      width: 100%;
+      min-height: 56px;
+      padding: 12px 18px;
+      border-radius: 16px;
+      text-decoration: none;
+      transition: transform 120ms ease, background-color 140ms ease, border-color 140ms ease;
+    }}
+
+    .btn-primary:hover,
+    .btn-secondary:hover {{
+      text-decoration: none;
+    }}
+
+    .btn-primary {{
+      background: var(--lk-navy);
+      color: var(--lk-navy-fg);
+      border: 1px solid transparent;
+      box-shadow: 0 8px 20px rgba(22, 34, 74, 0.18);
+    }}
+
+    .btn-primary:hover {{
+      background: var(--lk-navy-hover);
+      transform: translateY(-1px);
+    }}
+
+    .btn-secondary {{
+      background: var(--lk-panel-2);
+      color: var(--lk-ink-1);
+      border: 1px solid var(--lk-line-strong);
+    }}
+
+    .btn-secondary:hover {{
+      background: var(--lk-panel);
+      border-color: var(--lk-accent);
+    }}
+
+    .btn-main {{
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }}
+
+    .btn-title {{
+      display: block;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.3;
+    }}
+
+    .btn-sub {{
+      display: block;
+      font-size: 12.5px;
+      opacity: 0.84;
+      font-variant-numeric: tabular-nums;
+    }}
+
+    .btn-badge {{
+      flex-shrink: 0;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.16);
+    }}
+
+    .btn-secondary .btn-badge {{
+      background: var(--lk-page);
+      color: var(--lk-ink-2);
+      border: 1px solid var(--lk-line);
+    }}
+
+    .mode-notes {{
+      margin: 18px 0 0;
+      padding: 0;
+      list-style: none;
+      display: grid;
+      gap: 8px;
+      font-size: 13.5px;
+      color: var(--lk-ink-2);
+    }}
+
+    .mode-notes strong {{
+      color: var(--lk-ink-1);
+    }}
+
+    .spec-panel {{
+      background: var(--lk-panel);
+      border: 1px solid var(--lk-line);
+      border-radius: 22px;
+      padding: 20px 22px;
+    }}
+
+    .spec-panel h2 {{
+      margin: 0 0 14px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--lk-ink-1);
+    }}
+
+    .spec-grid {{
+      margin: 0;
+      display: grid;
+      gap: 11px;
+    }}
+
+    .spec-row {{
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13.5px;
+      border-bottom: 1px solid var(--lk-line);
+      padding-bottom: 9px;
+    }}
+
+    .spec-row:last-child {{
+      border-bottom: 0;
+      padding-bottom: 0;
+    }}
+
+    .spec-row dt {{
+      color: var(--lk-ink-3);
+      flex-shrink: 0;
+    }}
+
+    .spec-row dd {{
+      margin: 0;
+      color: var(--lk-ink-1);
+      font-weight: 600;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }}
+
+    .notes-box {{
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--lk-line-strong);
+    }}
+
+    .notes-box h3 {{
+      margin: 0 0 8px;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--lk-ink-1);
+    }}
+
+    .notes-box ul {{
+      margin: 0;
+      padding-left: 18px;
+      font-size: 13px;
+      color: var(--lk-ink-2);
+      display: grid;
+      gap: 5px;
+    }}
+
+    .smartscreen-note {{
+      margin-top: 14px;
+      padding: 11px 13px;
+      border-radius: 14px;
+      background: var(--lk-amber-bg);
+      color: var(--lk-amber-fg);
+      font-size: 12.5px;
+      line-height: 1.5;
+    }}
+
+    .verify-section {{
+      margin-top: 28px;
+      padding-top: 24px;
+      border-top: 1px solid var(--lk-line);
+    }}
+
+    .verify-head {{
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }}
+
+    .verify-head h2 {{
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+    }}
+
+    .verify-links {{
+      display: flex;
+      gap: 16px;
+      font-size: 13px;
+      flex-wrap: wrap;
+    }}
+
+    .hash-list {{
+      display: grid;
+      gap: 10px;
+    }}
+
+    .hash-item {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 14px;
+      border-radius: 16px;
+      background: var(--lk-panel-2);
+      border: 1px solid var(--lk-line);
+      flex-wrap: wrap;
+    }}
+
+    .hash-meta {{
+      min-width: 0;
+      flex: 1 1 360px;
+    }}
+
+    .hash-file {{
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--lk-ink-1);
+      word-break: break-word;
+    }}
+
+    .hash-code {{
+      display: block;
+      margin-top: 4px;
+      font-family: var(--lk-font-mono);
+      font-size: 12px;
+      color: var(--lk-ink-2);
+      word-break: break-all;
+    }}
+
+    .copy-btn {{
+      flex-shrink: 0;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--lk-line-strong);
+      background: var(--lk-page);
+      color: var(--lk-ink-2);
+      font-size: 12.5px;
+      font-weight: 500;
+    }}
+
+    .copy-btn:hover {{
+      background: var(--lk-panel);
+      color: var(--lk-ink-1);
+    }}
+
+    .copy-btn[data-copied="1"] {{
+      border-color: var(--lk-green-fg);
+      color: var(--lk-green-fg);
+    }}
+
+    .cmd-box {{
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 14px;
+      border-radius: 14px;
+      background: var(--lk-panel);
+      border: 1px solid var(--lk-line);
+      flex-wrap: wrap;
+    }}
+
+    .cmd-box code {{
+      font-family: var(--lk-font-mono);
+      font-size: 12.5px;
+      color: var(--lk-ink-1);
+      word-break: break-all;
+    }}
+
+    .footer {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 18px;
+      padding: 0 6px;
+      font-size: 12.5px;
+      color: var(--lk-ink-3);
+    }}
+
+    @media (max-width: 820px) {{
+      .shell {{
+        padding: 14px 12px 32px;
+      }}
+      .sheet {{
+        padding: 20px 18px;
+        border-radius: 22px;
+      }}
+      .hero {{
+        grid-template-columns: 1fr;
+        gap: 20px;
+      }}
+    }}
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="./logo.png" alt="LuchiKey" width="34" height="34">
+        <div>
+          <span class="brand-name">LuchiKey Switch</span>
+          <span class="brand-sub">官方静态分发站</span>
+        </div>
+      </div>
+      <nav class="top-links" aria-label="常用入口">
+        <a class="nav-pill" href="https://sub2api.luchikey.com" target="_blank" rel="noopener noreferrer">控制台首页</a>
+        <a class="nav-pill" href="https://sub2api.luchikey.com/api-docs" target="_blank" rel="noopener noreferrer">接口文档</a>
+      </nav>
+    </header>
+
+    <section class="sheet">
+      <div class="hero">
+        <div>
+          <span class="status-tag">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="lk-version-badge">当前最新版本 v{ver_esc}</span>
+          </span>
+          <h1>下载 LuchiKey 桌面客户端</h1>
+          <p class="lead">
+            在一个轻量桌面应用中查看中转站余额、创建与管理 API Key，并一键切换 Claude Code、Codex 与 Gemini CLI 配置。所有安装包均托管于 LuchiKey 自建静态加速源。
+          </p>
+
+          <div class="cta-group">
+            <a id="lk-setup-link" class="btn-primary" href="{setup_href}" download="{setup_name_esc}">
+              <span class="btn-main">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="7 10 12 15 17 10"/>
+                  <line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+                <span>
+                  <span class="btn-title">下载 Windows 安装版</span>
+                  <span class="btn-sub">{setup_name_esc} · {setup_size_esc}</span>
+                </span>
+              </span>
+              <span class="btn-badge">推荐 · 自动更新</span>
+            </a>
+
+            <a id="lk-portable-link" class="btn-secondary" href="{portable_href}" download="{portable_name_esc}">
+              <span class="btn-main">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="3"/>
+                  <path d="M8 10h8"/>
+                  <path d="M8 14h5"/>
+                </svg>
+                <span>
+                  <span class="btn-title">下载 Windows 便携压缩包</span>
+                  <span class="btn-sub">{portable_name_esc} · {portable_size_esc}</span>
+                </span>
+              </span>
+              <span class="btn-badge">免安装 ZIP</span>
+            </a>
+          </div>
+
+          <ul class="mode-notes">
+            <li><strong>安装版 (.exe)</strong>：支持应用内检测新版本、Ed25519 验签与一键静默覆盖升级，不丢失现有配置与登录状态。</li>
+            <li><strong>便携版 (.zip)</strong>：内含 <code>portable.ini</code> 标记，解压后即开即用，升级时请回本页下载覆盖。</li>
+          </ul>
+        </div>
+
+        <aside class="spec-panel" aria-label="版本信息">
+          <h2>发布规格</h2>
+          <dl class="spec-grid">
+            <div class="spec-row">
+              <dt>版本号</dt>
+              <dd id="lk-spec-version">v{ver_esc}</dd>
+            </div>
+            <div class="spec-row">
+              <dt>发布时间</dt>
+              <dd id="lk-spec-date">{pub_esc}</dd>
+            </div>
+            <div class="spec-row">
+              <dt>运行系统</dt>
+              <dd>Windows 10 / 11 (x64)</dd>
+            </div>
+            <div class="spec-row">
+              <dt>更新验签</dt>
+              <dd>Ed25519 (minisign)</dd>
+            </div>
+            <div class="spec-row">
+              <dt>macOS / Linux</dt>
+              <dd>{html.escape(mac_status)}</dd>
+            </div>
+          </dl>
+
+          <div class="notes-box">
+            <h3>版本更新说明</h3>
+            <ul id="lk-release-notes">
+              {notes_items}
+            </ul>
+          </div>
+
+          <div class="smartscreen-note">
+            提示：首次安装若遇 Windows SmartScreen 拦截提示，可点击“更多信息 → 仍要运行”，并在下方比对安装包 SHA-256 摘要确认文件完整一致。
+          </div>
+        </aside>
+      </div>
+
+      <section class="verify-section" aria-label="完整性校验">
+        <div class="verify-head">
+          <h2>文件完整性校验 (SHA-256)</h2>
+          <div class="verify-links">
+            <a href="{sums_href}">查看 SHA256SUMS.txt</a>
+            <a href="./latest.json">查看更新清单 latest.json</a>
+          </div>
+        </div>
+
+        <div class="hash-list">
+          <div class="hash-item">
+            <div class="hash-meta">
+              <div class="hash-file">{setup_name_esc}</div>
+              <code class="hash-code">{setup_sha_esc}</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy="{setup_sha_esc}">复制摘要</button>
+          </div>
+
+          <div class="hash-item">
+            <div class="hash-meta">
+              <div class="hash-file">{portable_name_esc}</div>
+              <code class="hash-code">{portable_sha_esc}</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy="{portable_sha_esc}">复制摘要</button>
+          </div>
+        </div>
+
+        <div class="cmd-box">
+          <code>{ps_cmd}</code>
+          <button type="button" class="copy-btn" data-copy="{ps_cmd}">复制 PowerShell 校验命令</button>
+        </div>
+      </section>
+    </section>
+
+    <footer class="footer">
+      <span>基于开源项目 <a href="https://github.com/farion1231/cc-switch" target="_blank" rel="noopener noreferrer">CC Switch</a>（MIT License）构建。</span>
+      <span>更新来源：static.luchikey.com/luchikey-switch</span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {{
+      function fallbackCopy(text) {{
+        var area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        try {{
+          document.execCommand("copy");
+        }} finally {{
+          document.body.removeChild(area);
+        }}
+      }}
+
+      document.querySelectorAll("[data-copy]").forEach(function (btn) {{
+        var originalText = btn.textContent;
+        btn.addEventListener("click", function () {{
+          var value = btn.getAttribute("data-copy") || "";
+          var done = function () {{
+            btn.setAttribute("data-copied", "1");
+            btn.textContent = "已复制";
+            setTimeout(function () {{
+              btn.removeAttribute("data-copied");
+              btn.textContent = originalText;
+            }}, 1800);
+          }};
+          if (navigator.clipboard && navigator.clipboard.writeText) {{
+            navigator.clipboard.writeText(value).then(done).catch(function () {{
+              fallbackCopy(value);
+              done();
+            }});
+          }} else {{
+            fallbackCopy(value);
+            done();
+          }}
+        }});
+      }});
+
+      fetch("./latest.json", {{ cache: "no-store" }})
+        .then(function (resp) {{
+          return resp.ok ? resp.json() : null;
+        }})
+        .then(function (manifest) {{
+          if (!manifest || !manifest.version) return;
+          var ver = String(manifest.version);
+          var badge = document.getElementById("lk-version-badge");
+          var specVer = document.getElementById("lk-spec-version");
+          if (badge) badge.textContent = "当前最新版本 v" + ver;
+          if (specVer) specVer.textContent = "v" + ver;
+          var win = manifest.platforms && (manifest.platforms["windows-x86_64-nsis"] || manifest.platforms["windows-x86_64"]);
+          var setupLink = document.getElementById("lk-setup-link");
+          if (win && win.url && setupLink) {{
+            setupLink.setAttribute("href", win.url);
+          }}
+        }})
+        .catch(function () {{}});
+    }})();
+  </script>
+</body>
+</html>
+"""
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, type=pathlib.Path)
+    parser.add_argument("--version-dir", required=True, type=pathlib.Path)
+    parser.add_argument("--out", required=True, type=pathlib.Path)
+    parser.add_argument("--notes", default="")
+    parser.add_argument("--notes-file", type=pathlib.Path)
+    args = parser.parse_args(argv)
+
+    manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+    version = str(manifest.get("version") or "").strip()
+    if not version:
+        raise SystemExit(f"Missing version in {args.manifest}")
+
+    setup_name = f"LuchiKey-Switch_{version}_x64-setup.exe"
+    portable_name = f"LuchiKey-Switch_{version}_x64-portable.zip"
+    setup_path = args.version_dir / setup_name
+    portable_path = args.version_dir / portable_name
+    if not setup_path.is_file():
+        raise SystemExit(f"Missing installer: {setup_path}")
+    if not portable_path.is_file():
+        raise SystemExit(f"Missing portable archive: {portable_path}")
+
+    sums = parse_sha256sums(args.version_dir / "SHA256SUMS.txt")
+    setup_sha = sums.get(setup_name)
+    portable_sha = sums.get(portable_name)
+    if not setup_sha or not portable_sha:
+        raise SystemExit(
+            f"Missing SHA-256 entries in {args.version_dir / 'SHA256SUMS.txt'}"
+        )
+
+    raw_notes = args.notes
+    if args.notes_file is not None:
+        raw_notes = args.notes_file.read_text(encoding="utf-8")
+    elif not raw_notes:
+        raw_notes = str(manifest.get("notes") or "")
+
+    platforms = manifest.get("platforms") or {}
+    rendered = build_html(
+        version=version,
+        pub_date=str(manifest.get("pub_date") or ""),
+        setup_name=setup_name,
+        setup_size=setup_path.stat().st_size,
+        setup_sha=setup_sha,
+        portable_name=portable_name,
+        portable_size=portable_path.stat().st_size,
+        portable_sha=portable_sha,
+        notes=normalize_notes(raw_notes, version),
+        has_mac_arm="darwin-aarch64" in platforms,
+        has_mac_x64="darwin-x86_64" in platforms,
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(rendered, encoding="utf-8", newline="\n")
+    print(f"RENDERED_DOWNLOAD_PAGE={args.out} version={version}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

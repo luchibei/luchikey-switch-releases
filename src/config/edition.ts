@@ -37,8 +37,8 @@ export const EDITION = {
   registerUrl: `${RELAY_ORIGIN}/register`,
   /** 会员代充的商店（另一个系统；控制台里也是写死的这个地址） */
   shopUrl: "https://shop.luchikey.com/",
-  /** 新版本的获取入口（还没有单独的下载页，先指向官网；和后端 `DOWNLOAD_URL` 一致） */
-  downloadUrl: RELAY_ORIGIN,
+  /** 新版本的获取入口（客户端独立静态下载页；和后端 `DOWNLOAD_URL` 一致） */
+  downloadUrl: "https://static.luchikey.com/luchikey-switch/",
   /** 应用数据目录（展示用） */
   dataDir: "~/.luchikey-switch",
   /**

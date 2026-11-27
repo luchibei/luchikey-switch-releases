@@ -41,6 +41,9 @@ describe("edition constants", () => {
     expect(EDITION.dataDir).toBe("~/.luchikey-switch");
     expect(EDITION.deepLinkScheme).toBe("luchikey");
     expect(EDITION.selfUpdateEnabled).toBe(true);
+    expect(EDITION.downloadUrl).toBe(
+      "https://static.luchikey.com/luchikey-switch/",
+    );
   });
 
   it("knows the three relay tools and their fixed card ids", () => {

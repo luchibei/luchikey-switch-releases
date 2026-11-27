@@ -64,7 +64,13 @@ pub(crate) fn maybe_compress_request_body(
     body: &mut Vec<u8>,
 ) -> bool {
     let disabled = std::env::var(DISABLE_GZIP_ENV).ok();
-    maybe_compress_request_body_with_disabled(uri, method, headers, body, is_gzip_disabled_by_env(disabled.as_deref()))
+    maybe_compress_request_body_with_disabled(
+        uri,
+        method,
+        headers,
+        body,
+        is_gzip_disabled_by_env(disabled.as_deref()),
+    )
 }
 
 fn maybe_compress_request_body_with_disabled(
@@ -154,7 +160,11 @@ mod tests {
         ));
         assert_eq!(headers.get(http::header::CONTENT_ENCODING).unwrap(), "gzip");
         assert_eq!(
-            headers.get(http::header::CONTENT_LENGTH).unwrap().to_str().unwrap(),
+            headers
+                .get(http::header::CONTENT_LENGTH)
+                .unwrap()
+                .to_str()
+                .unwrap(),
             body.len().to_string()
         );
         assert!(body.len() < orig.len());
@@ -172,7 +182,9 @@ mod tests {
         let small = vec![b'a'; 16 * 1024 - 1];
         let mut h_small = json_headers(small.len());
         let mut b_small = small.clone();
-        let uri_ok: http::Uri = "https://api.luchikey.com/v1/chat/completions".parse().unwrap();
+        let uri_ok: http::Uri = "https://api.luchikey.com/v1/chat/completions"
+            .parse()
+            .unwrap();
         assert!(!maybe_compress_request_body_with_disabled(
             &uri_ok,
             &http::Method::POST,

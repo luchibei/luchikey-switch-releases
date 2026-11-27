@@ -495,11 +495,7 @@ struct RawConnectionPool {
 }
 
 impl RawConnectionPool {
-    fn with_config(
-        idle_timeout: Duration,
-        max_idle_per_key: usize,
-        max_idle_total: usize,
-    ) -> Self {
+    fn with_config(idle_timeout: Duration, max_idle_per_key: usize, max_idle_total: usize) -> Self {
         Self {
             idle_timeout,
             max_idle_per_key,
@@ -978,7 +974,8 @@ fn build_raw_request_with_reuse(
     raw.extend_from_slice(b" HTTP/1.1\r\n");
 
     let mut emitted: HashSet<String> = HashSet::with_capacity(original_cases.cases.len());
-    let mut value_cursor: HashMap<String, usize> = HashMap::with_capacity(original_cases.cases.len());
+    let mut value_cursor: HashMap<String, usize> =
+        HashMap::with_capacity(original_cases.cases.len());
 
     for (lower_name, orig_name_bytes) in &original_cases.cases {
         if let Ok(header_name) = http::header::HeaderName::from_bytes(lower_name.as_bytes()) {
@@ -987,9 +984,7 @@ fn build_raw_request_with_reuse(
             if let Some(value) = all_values.get(*cursor) {
                 *cursor += 1;
                 emitted.insert(lower_name.clone());
-                if strip_close
-                    && (lower_name == "connection" || lower_name == "proxy-connection")
-                {
+                if strip_close && (lower_name == "connection" || lower_name == "proxy-connection") {
                     if let Some(filtered) = filter_connection_header_value(value.as_bytes()) {
                         raw.extend_from_slice(orig_name_bytes);
                         raw.extend_from_slice(b": ");
@@ -1108,9 +1103,7 @@ async fn do_hyper_response_pooled(
         let mut reuse_rx = reuse_rx;
         let mut body_ok = false;
         let mut conn_parts: Option<
-            hyper::client::conn::http1::Parts<
-                hyper_util::rt::TokioIo<WriteFilter<UpstreamStream>>,
-            >,
+            hyper::client::conn::http1::Parts<hyper_util::rt::TokioIo<WriteFilter<UpstreamStream>>>,
         > = None;
         let mut allow_reuse = None;
 
@@ -1195,7 +1188,9 @@ async fn do_hyper_response_pooled(
                         let _ = tx.send(false);
                     }
                     return Some((
-                        Err(std::io::Error::other(super::error::describe_error_chain(&e))),
+                        Err(std::io::Error::other(super::error::describe_error_chain(
+                            &e,
+                        ))),
                         st,
                     ));
                 }
@@ -1521,8 +1516,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let accept_count = Arc::new(AtomicUsize::new(0));
-        let seen_headers: Arc<Mutex<Vec<Vec<(String, String)>>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        type HeaderPairs = Vec<(String, String)>;
+        let seen_headers: Arc<Mutex<Vec<HeaderPairs>>> = Arc::new(Mutex::new(Vec::new()));
         let accept_clone = Arc::clone(&accept_count);
         let hdr_clone = Arc::clone(&seen_headers);
 
@@ -1556,7 +1551,9 @@ mod tests {
             16,
             64,
         ));
-        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/responses").parse().unwrap();
+        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/responses")
+            .parse()
+            .unwrap();
         let mut headers = http::HeaderMap::new();
         headers.insert(
             http::HeaderName::from_static("x-custom-mixed"),
@@ -1634,10 +1631,10 @@ mod tests {
                 let c_inner = Arc::clone(&c_clone);
                 tokio::spawn(async move {
                     while let Some((_, hdrs, _)) = read_http1_request_raw(&mut socket).await {
-                        if hdrs
-                            .iter()
-                            .any(|(k, v)| k.eq_ignore_ascii_case("connection") && v.to_ascii_lowercase().contains("close"))
-                        {
+                        if hdrs.iter().any(|(k, v)| {
+                            k.eq_ignore_ascii_case("connection")
+                                && v.to_ascii_lowercase().contains("close")
+                        }) {
                             c_inner.fetch_add(1, Ordering::SeqCst);
                         }
                         if socket
@@ -1659,7 +1656,10 @@ mod tests {
         ));
         let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/chat").parse().unwrap();
         let mut headers = http::HeaderMap::new();
-        headers.insert(http::header::CONNECTION, http::HeaderValue::from_static("close"));
+        headers.insert(
+            http::header::CONNECTION,
+            http::HeaderValue::from_static("close"),
+        );
         headers.insert(
             http::header::HOST,
             http::HeaderValue::from_str(&format!("127.0.0.1:{port}")).unwrap(),
@@ -1672,9 +1672,17 @@ mod tests {
         };
 
         for _ in 0..2 {
-            let r = send_raw_request_with_pool(&uri, &http::Method::POST, &headers, &cases, b"hi", None, &pool)
-                .await
-                .unwrap();
+            let r = send_raw_request_with_pool(
+                &uri,
+                &http::Method::POST,
+                &headers,
+                &cases,
+                b"hi",
+                None,
+                &pool,
+            )
+            .await
+            .unwrap();
             assert_eq!(read_full_body(r).await, b"ok");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -1723,16 +1731,32 @@ mod tests {
             cases: vec![("host".into(), b"Host".to_vec())],
         };
 
-        let r1 = send_raw_request_with_pool(&uri, &http::Method::POST, &headers, &cases, b"1", None, &pool)
-            .await
-            .unwrap();
+        let r1 = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"1",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
         assert_eq!(read_full_body(r1).await, b"ok");
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(pool.idle_len(), 0);
 
-        let r2 = send_raw_request_with_pool(&uri, &http::Method::POST, &headers, &cases, b"2", None, &pool)
-            .await
-            .unwrap();
+        let r2 = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"2",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
         assert_eq!(read_full_body(r2).await, b"ok");
         assert_eq!(accept_count.load(Ordering::SeqCst), 2);
     }
@@ -1786,16 +1810,32 @@ mod tests {
             cases: vec![("host".into(), b"Host".to_vec())],
         };
 
-        let r1 = send_raw_request_with_pool(&uri, &http::Method::POST, &headers, &cases, b"1", None, &pool)
-            .await
-            .unwrap();
+        let r1 = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"1",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
         assert_eq!(read_full_body(r1).await, b"one");
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(pool.idle_len(), 1);
 
-        let r2 = send_raw_request_with_pool(&uri, &http::Method::POST, &headers, &cases, b"2", None, &pool)
-            .await
-            .unwrap();
+        let r2 = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"2",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
         assert_eq!(read_full_body(r2).await, b"retry");
         assert_eq!(accept_count.load(Ordering::SeqCst), 2);
     }
@@ -1824,7 +1864,8 @@ mod tests {
                 tokio::spawn(async move {
                     if read_http1_request_raw(&mut socket).await.is_some() {
                         if idx == 0 {
-                            let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {BODY_LEN}\r\n\r\n");
+                            let hdr =
+                                format!("HTTP/1.1 200 OK\r\nContent-Length: {BODY_LEN}\r\n\r\n");
                             if socket.write_all(hdr.as_bytes()).await.is_err() {
                                 return;
                             }
@@ -1863,17 +1904,33 @@ mod tests {
             cases: vec![("host".into(), b"Host".to_vec())],
         };
 
-        let r1 = send_raw_request_with_pool(&uri, &http::Method::POST, &headers, &cases, b"1", None, &pool)
-            .await
-            .unwrap();
+        let r1 = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"1",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
         let res = r1.bytes_with_limit(LIMIT).await;
         assert!(matches!(res, Err(ProxyError::ResponseBodyTooLarge(_))));
         assert_server_aborted_early(written, BODY_LEN).await;
         assert_eq!(pool.idle_len(), 0);
 
-        let r2 = send_raw_request_with_pool(&uri, &http::Method::POST, &headers, &cases, b"2", None, &pool)
-            .await
-            .unwrap();
+        let r2 = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"2",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
         assert_eq!(read_full_body(r2).await, b"ok");
         assert_eq!(accept_count.load(Ordering::SeqCst), 2);
     }
@@ -1923,15 +1980,31 @@ mod tests {
             cases: vec![("host".into(), b"Host".to_vec())],
         };
 
-        let r1 = send_raw_request_with_pool(&uri, &http::Method::POST, &headers, &cases, b"1", None, &pool)
-            .await
-            .unwrap();
+        let r1 = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"1",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
         assert_eq!(read_full_body(r1).await, b"ok");
         tokio::time::sleep(Duration::from_millis(130)).await;
 
-        let r2 = send_raw_request_with_pool(&uri, &http::Method::POST, &headers, &cases, b"2", None, &pool)
-            .await
-            .unwrap();
+        let r2 = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"2",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
         assert_eq!(read_full_body(r2).await, b"ok");
         assert_eq!(accept_count.load(Ordering::SeqCst), 2);
     }
@@ -1988,18 +2061,22 @@ mod tests {
                     let target = req_line.split_whitespace().nth(1).unwrap_or("").to_string();
                     loop {
                         let mut line = String::new();
-                        if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line.trim().is_empty() {
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0
+                            || line.trim().is_empty()
+                        {
                             break;
                         }
                     }
                     let mut client_sock = reader.into_inner();
-                    let Ok(mut upstream_sock) = tokio::net::TcpStream::connect(&target).await else {
+                    let Ok(mut upstream_sock) = tokio::net::TcpStream::connect(&target).await
+                    else {
                         return;
                     };
                     let _ = client_sock
                         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                         .await;
-                    let _ = tokio::io::copy_bidirectional(&mut client_sock, &mut upstream_sock).await;
+                    let _ =
+                        tokio::io::copy_bidirectional(&mut client_sock, &mut upstream_sock).await;
                 });
             }
         });
@@ -2009,7 +2086,9 @@ mod tests {
             16,
             64,
         ));
-        let uri: http::Uri = format!("http://127.0.0.1:{up_port}/v1/proxy").parse().unwrap();
+        let uri: http::Uri = format!("http://127.0.0.1:{up_port}/v1/proxy")
+            .parse()
+            .unwrap();
         let proxy_url = format!("http://127.0.0.1:{proxy_port}");
         let mut headers = http::HeaderMap::new();
         headers.insert(
@@ -2058,8 +2137,8 @@ mod tests {
         use std::io::Read;
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-        let captured: Arc<Mutex<Option<(Vec<(String, String)>, Vec<u8>)>>> =
-            Arc::new(Mutex::new(None));
+        type CapturedRequest = (Vec<(String, String)>, Vec<u8>);
+        let captured: Arc<Mutex<Option<CapturedRequest>>> = Arc::new(Mutex::new(None));
         let cap_clone = Arc::clone(&captured);
 
         let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2088,10 +2167,9 @@ mod tests {
                     line.clear();
                 }
                 let mut client_sock = reader.into_inner();
-                let mut upstream_sock =
-                    tokio::net::TcpStream::connect(("127.0.0.1", up_port))
-                        .await
-                        .unwrap();
+                let mut upstream_sock = tokio::net::TcpStream::connect(("127.0.0.1", up_port))
+                    .await
+                    .unwrap();
                 let _ = client_sock
                     .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     .await;
@@ -2099,7 +2177,8 @@ mod tests {
             }
         });
 
-        let chunk = r#"{"role":"user","content":"repetitive prompt text for wire gzip roundtrip "},"#;
+        let chunk =
+            r#"{"role":"user","content":"repetitive prompt text for wire gzip roundtrip "},"#;
         let mut orig = String::from(r#"{"model":"gpt-5.4","input":["#);
         while orig.len() + chunk.len() < 24 * 1024 {
             orig.push_str(chunk);
@@ -2165,4 +2244,3 @@ mod tests {
         assert_eq!(decoded, orig_bytes);
     }
 }
-

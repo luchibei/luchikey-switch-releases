@@ -19,8 +19,8 @@ pub const HOME_URL: &str = "https://sub2api.luchikey.com";
 pub const IMAGE_STUDIO_URL: &str = "https://image.luchikey.com";
 pub const CHAT_STUDIO_URL: &str = "https://chat.luchikey.com";
 
-/// 新版本的获取入口（应用无法自更新时的手动下载地址，如便携版和官网引导）。
-pub const DOWNLOAD_URL: &str = HOME_URL;
+/// 新版本的获取入口（应用无法自更新或便携版手动升级时的静态下载页，与前端 `EDITION.downloadUrl` 一致）。
+pub const DOWNLOAD_URL: &str = "https://static.luchikey.com/luchikey-switch/";
 
 /// 应用内自动更新。已指向 LuchiKey 自建静态更新源 `https://static.luchikey.com/luchikey-switch/latest.json`
 /// 并配置专属 Ed25519 公钥，因此启用应用内检查与更新安装，不走上游发布通道。
@@ -137,6 +137,7 @@ mod tests {
     #[test]
     fn self_update_points_to_luchikey_static_endpoint_with_configured_pubkey() {
         const { assert!(SELF_UPDATE_ENABLED) };
+        assert_eq!(DOWNLOAD_URL, "https://static.luchikey.com/luchikey-switch/");
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
             .expect("valid tauri.conf.json");
         assert_eq!(
