@@ -1,20 +1,26 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   BookOpen,
+  CheckCircle2,
   Compass,
   Download,
   Github,
   Globe,
   Info,
   KeyRound,
+  Loader2,
   LogOut,
+  RefreshCw,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { settingsApi } from "@/lib/api";
+import { Switch } from "@/components/ui/switch";
+import { SettingsRow } from "@/components/settings/SettingsLayout";
+import { providersApi, settingsApi } from "@/lib/api";
 import { EDITION } from "@/config/edition";
+import { useOptionalUpdate } from "@/contexts/UpdateContext";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
@@ -24,6 +30,8 @@ import { useOpenRelayConsole } from "./useOpenRelayConsole";
 
 interface EditionAboutSectionProps {
   isPortable: boolean;
+  autoUpdateEnabled?: boolean;
+  onAutoSave?: (updates: { autoUpdateEnabled: boolean }) => Promise<boolean>;
 }
 
 // 版本号本地读取、不走网络；缓存一份只是为了重新进入页面时不闪一下加载态
@@ -42,16 +50,34 @@ export function safeDocUrl(raw?: string | null): string {
 }
 
 /**
- * 设置 → 关于（LuchiKey 版）：版本、获取新版本的入口、中转站的常用链接、开源致谢。
+ * 设置 → 关于（LuchiKey 版）：版本、应用内更新 / 自动下载开关、手动获取入口、中转站常用链接与开源致谢。
  *
- * 取代上游的 AboutSection：那里的检查更新、更新说明和邀 Star 都指向上游的发布通道，
- * 本版本不走那条通道（见 `EDITION.selfUpdateEnabled`）。
+ * 始终取代上游 AboutSection：不显示上游 CC Switch Logo、Star 引导或上游 GitHub Releases 链接，
+ * 所有应用内更新请求指向 LuchiKey 自建静态分发源并校验证书签名。
  */
-export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
+export function EditionAboutSection({
+  isPortable,
+  autoUpdateEnabled = false,
+  onAutoSave,
+}: EditionAboutSectionProps) {
   const { t } = useTranslation();
   const [version, setVersion] = useState<string | null>(appVersionCache);
+  const [isDownloading, setIsDownloading] = useState(false);
   const publicSettings = useGatewaySettings(true);
   const docsUrl = safeDocUrl(publicSettings.data?.docUrl);
+  const updateCtx = useOptionalUpdate();
+  const selfUpdateActive = EDITION.selfUpdateEnabled && Boolean(updateCtx);
+
+  const hasUpdate = updateCtx?.hasUpdate ?? false;
+  const updateInfo = updateCtx?.updateInfo ?? null;
+  const isChecking = updateCtx?.isChecking ?? false;
+  const autoUpdateSupported = updateCtx?.autoUpdateSupported ?? false;
+  const autoUpdateDownloading = updateCtx?.autoUpdateDownloading ?? false;
+  const readyUpdate = updateCtx?.readyUpdate ?? null;
+  const checkUpdate = updateCtx?.checkUpdate;
+  const resetDismiss = updateCtx?.resetDismiss;
+  const refreshAutoUpdate = updateCtx?.refreshAutoUpdate;
+  const startAutoDownload = updateCtx?.startAutoDownload;
 
   useEffect(() => {
     let active = true;
@@ -92,6 +118,81 @@ export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
     }
   };
 
+  const handleAutoUpdateChange = useCallback(
+    async (enabled: boolean) => {
+      if (!onAutoSave || !refreshAutoUpdate || !startAutoDownload) return;
+      const saved = await onAutoSave({ autoUpdateEnabled: enabled });
+      if (!saved) return;
+      await refreshAutoUpdate();
+      providersApi.updateTrayMenu().catch(console.error);
+      if (enabled) void startAutoDownload();
+    },
+    [onAutoSave, refreshAutoUpdate, startAutoDownload],
+  );
+
+  const handleCheckUpdate = useCallback(async () => {
+    if (!checkUpdate || !resetDismiss) return;
+    if (hasUpdate) {
+      if (isPortable) {
+        try {
+          await settingsApi.openPortableUpdateDownload(
+            updateInfo?.availableVersion ?? "",
+          );
+        } catch (error) {
+          console.error("[EditionAboutSection] Portable update failed", error);
+          toast.error(extractErrorMessage(error) || String(error));
+        }
+        return;
+      }
+
+      setIsDownloading(true);
+      try {
+        resetDismiss();
+        const installed = await settingsApi.installUpdateAndRestart();
+        if (!installed) {
+          toast.success(t("settings.upToDate"), { closeButton: true });
+        }
+      } catch (error) {
+        console.error("[EditionAboutSection] Update failed", error);
+        toast.error(t("settings.updateFailed"), {
+          description: extractErrorMessage(error) || undefined,
+          closeButton: true,
+        });
+        try {
+          await settingsApi.checkUpdates();
+        } catch (fallbackError) {
+          console.error(
+            "[EditionAboutSection] Failed to open fallback updater",
+            fallbackError,
+          );
+        }
+      } finally {
+        setIsDownloading(false);
+      }
+      return;
+    }
+
+    try {
+      const available = await checkUpdate();
+      if (!available) {
+        toast.success(t("settings.upToDate"), { closeButton: true });
+      }
+    } catch (error) {
+      console.error("[EditionAboutSection] Check update failed", error);
+      toast.error(t("settings.checkUpdateFailed"), {
+        description: extractErrorMessage(error) || undefined,
+        closeButton: true,
+      });
+    }
+  }, [
+    checkUpdate,
+    hasUpdate,
+    isPortable,
+    resetDismiss,
+    t,
+    updateInfo?.availableVersion,
+  ]);
+
   return (
     <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-surface">
       <div className="flex flex-wrap items-center gap-4 px-5 py-4">
@@ -118,20 +219,109 @@ export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
             )}
           </div>
         </div>
-        <Button
-          type="button"
-          variant="neutral"
-          size="regular"
-          onClick={() => open(EDITION.downloadUrl)}
-        >
-          <Download className="h-3.5 w-3.5" />
-          {t("luchikey.about.getNewVersion")}
-        </Button>
+        {selfUpdateActive ? (
+          <Button
+            type="button"
+            variant={hasUpdate ? "solid" : "neutral"}
+            size="regular"
+            onClick={() => void handleCheckUpdate()}
+            disabled={isChecking || isDownloading}
+          >
+            {isDownloading ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {t("settings.updating")}
+              </>
+            ) : hasUpdate ? (
+              <>
+                <Download className="h-3.5 w-3.5" />
+                {t("settings.updateTo", {
+                  version: updateInfo?.availableVersion ?? "",
+                })}
+              </>
+            ) : isChecking ? (
+              <>
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                {t("settings.checking")}
+              </>
+            ) : (
+              <>
+                <RefreshCw className="h-3.5 w-3.5" />
+                {t("settings.checkForUpdates")}
+              </>
+            )}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            variant="neutral"
+            size="regular"
+            onClick={() => open(EDITION.downloadUrl)}
+          >
+            <Download className="h-3.5 w-3.5" />
+            {t("luchikey.about.getNewVersion")}
+          </Button>
+        )}
       </div>
 
-      <p className="px-5 py-3 text-caption text-fg-2">
-        {t("luchikey.about.noSelfUpdate")}
-      </p>
+      {selfUpdateActive && hasUpdate && updateInfo && (
+        <div className="space-y-1 px-5 py-4 text-body">
+          <p className="font-medium text-fg-1">
+            {t("settings.updateAvailable", {
+              version: updateInfo.availableVersion,
+            })}
+          </p>
+          {updateInfo.notes && (
+            <p className="line-clamp-3 text-fg-2">{updateInfo.notes}</p>
+          )}
+          {isPortable && (
+            <p className="text-fg-2">{t("settings.portableUpdateHint")}</p>
+          )}
+          {autoUpdateEnabled && autoUpdateSupported && !isPortable && (
+            <>
+              {readyUpdate?.version === updateInfo.availableVersion ? (
+                <p className="flex items-center gap-1.5 text-fg-2">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success-text" />
+                  {t("autoUpdate.downloadedInline")}
+                </p>
+              ) : autoUpdateDownloading ? (
+                <p className="flex items-center gap-1.5 text-fg-2">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  {t("autoUpdate.downloadingInline")}
+                </p>
+              ) : null}
+            </>
+          )}
+        </div>
+      )}
+
+      {!EDITION.selfUpdateEnabled && (
+        <p className="px-5 py-3 text-caption text-fg-2">
+          {t("luchikey.about.noSelfUpdate")}
+        </p>
+      )}
+
+      {selfUpdateActive && onAutoSave && (
+        <SettingsRow
+          className="px-5 py-4"
+          label={t("autoUpdate.toggle")}
+          help={{
+            title: t("autoUpdate.toggle"),
+            body: t("autoUpdate.toggleHelp"),
+          }}
+          description={
+            autoUpdateSupported ? undefined : t("autoUpdate.unsupported")
+          }
+          control={
+            <Switch
+              checked={autoUpdateEnabled && autoUpdateSupported}
+              disabled={!autoUpdateSupported}
+              onCheckedChange={(value) => void handleAutoUpdateChange(value)}
+              aria-label={t("autoUpdate.toggle")}
+            />
+          }
+        />
+      )}
 
       <div className="flex flex-wrap items-center gap-2 px-5 py-4">
         <Button
@@ -170,6 +360,17 @@ export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
           <Compass className="h-3.5 w-3.5" />
           {t("luchikey.aboutExtra.tutorial")}
         </Button>
+        {selfUpdateActive && (
+          <Button
+            type="button"
+            variant="neutral"
+            size="compact"
+            onClick={() => open(EDITION.downloadUrl)}
+          >
+            <Download className="h-3.5 w-3.5" />
+            {t("luchikey.about.getNewVersion")}
+          </Button>
+        )}
         <Button
           type="button"
           variant="quiet"

@@ -35,9 +35,7 @@ import { DirectoryInput } from "@/components/settings/DirectorySettings";
 import { ImportExportSection } from "@/components/settings/ImportExportSection";
 import { BackupListSection } from "@/components/settings/BackupListSection";
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
-import { AboutSection } from "@/components/settings/AboutSection";
 import { EditionAboutSection } from "@/components/luchikey/EditionAboutSection";
-import { EDITION } from "@/config/edition";
 import { RoutingSection } from "@/components/settings/sections/RoutingSection";
 import { PrivacyFilterConfigPanel } from "@/components/settings/PrivacyFilterConfigPanel";
 import { GlobalProxySettings } from "@/components/settings/GlobalProxySettings";
@@ -540,17 +538,13 @@ export function SettingsPage({
         );
       case "about":
         return (
-          // LuchiKey 版：上游的关于页（检查更新、更新说明、邀 Star）指向上游的发布通道，
-          // 开了应用内更新才用它，否则用本版本自己的关于页。
-          EDITION.selfUpdateEnabled ? (
-            <AboutSection
-              isPortable={isPortable}
-              autoUpdateEnabled={settings?.autoUpdateEnabled ?? false}
-              onAutoSave={handleAutoSave}
-            />
-          ) : (
-            <EditionAboutSection isPortable={isPortable} />
-          )
+          // LuchiKey 版始终渲染定制关于页：已将检查更新、下载安装重启与自动更新开关集成在内，
+          // 不切回硬编码上游 CC Switch Logo / Star / GitHub Releases 的 AboutSection。
+          <EditionAboutSection
+            isPortable={isPortable}
+            autoUpdateEnabled={settings?.autoUpdateEnabled ?? false}
+            onAutoSave={handleAutoSave}
+          />
         );
     }
   };

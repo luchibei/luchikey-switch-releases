@@ -40,7 +40,7 @@ describe("edition constants", () => {
   it("uses its own data directory and link scheme, not upstream's", () => {
     expect(EDITION.dataDir).toBe("~/.luchikey-switch");
     expect(EDITION.deepLinkScheme).toBe("luchikey");
-    expect(EDITION.selfUpdateEnabled).toBe(false);
+    expect(EDITION.selfUpdateEnabled).toBe(true);
   });
 
   it("knows the three relay tools and their fixed card ids", () => {

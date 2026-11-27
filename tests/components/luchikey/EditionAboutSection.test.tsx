@@ -5,7 +5,39 @@ import i18n from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import { EDITION } from "@/config/edition";
 
-const settingsApi = vi.hoisted(() => ({ openExternal: vi.fn() }));
+const settingsApi = vi.hoisted(() => ({
+  openExternal: vi.fn(),
+  installUpdateAndRestart: vi.fn(),
+  openPortableUpdateDownload: vi.fn(),
+  checkUpdates: vi.fn(),
+}));
+const providersApi = vi.hoisted(() => ({
+  updateTrayMenu: vi.fn(),
+}));
+const updateState = vi.hoisted(() => ({
+  value: undefined as
+    | {
+        hasUpdate: boolean;
+        updateInfo: {
+          currentVersion: string;
+          availableVersion: string;
+          notes?: string;
+        } | null;
+        isChecking: boolean;
+        error: string | null;
+        isDismissed: boolean;
+        dismissUpdate: () => void;
+        checkUpdate: () => Promise<boolean>;
+        resetDismiss: () => void;
+        readyUpdate: { version: string; notes?: string | null } | null;
+        autoUpdateSupported: boolean;
+        routingInUse: boolean;
+        autoUpdateDownloading: boolean;
+        refreshAutoUpdate: () => Promise<void>;
+        startAutoDownload: () => Promise<void>;
+      }
+    | undefined,
+}));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -21,7 +53,12 @@ const publicSettingsState = vi.hoisted(() => ({
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   settingsApi,
+  providersApi,
   relayConsoleApi,
+}));
+vi.mock("@/contexts/UpdateContext", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/contexts/UpdateContext")>()),
+  useOptionalUpdate: () => updateState.value,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "1.0.0" }));
@@ -49,7 +86,14 @@ beforeAll(() => {
 
 beforeEach(() => {
   publicSettingsState.docUrl = null;
+  updateState.value = undefined;
   settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
+  settingsApi.installUpdateAndRestart.mockReset().mockResolvedValue(true);
+  settingsApi.openPortableUpdateDownload
+    .mockReset()
+    .mockResolvedValue(undefined);
+  settingsApi.checkUpdates.mockReset().mockResolvedValue(undefined);
+  providersApi.updateTrayMenu.mockReset().mockResolvedValue(undefined);
   relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
   toast.success.mockReset();
   toast.error.mockReset();
@@ -62,8 +106,8 @@ describe("EditionAboutSection", () => {
     expect(screen.getByText("LuchiKey")).toBeInTheDocument();
     expect(await screen.findByText(/v1\.0\.0/)).toBeInTheDocument();
     expect(
-      screen.getByText("本版本不自动更新，新版本请从官网获取。"),
-    ).toBeInTheDocument();
+      screen.queryByText("本版本不自动更新，新版本请从官网获取。"),
+    ).not.toBeInTheDocument();
     expect(screen.queryByText("settings.portableMode")).not.toBeInTheDocument();
   });
 
@@ -145,5 +189,112 @@ describe("EditionAboutSection", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("checks for updates and notifies when already up to date", async () => {
+    const checkUpdate = vi.fn().mockResolvedValue(false);
+    updateState.value = {
+      hasUpdate: false,
+      updateInfo: null,
+      isChecking: false,
+      error: null,
+      isDismissed: false,
+      dismissUpdate: vi.fn(),
+      checkUpdate,
+      resetDismiss: vi.fn(),
+      readyUpdate: null,
+      autoUpdateSupported: true,
+      routingInUse: false,
+      autoUpdateDownloading: false,
+      refreshAutoUpdate: vi.fn().mockResolvedValue(undefined),
+      startAutoDownload: vi.fn().mockResolvedValue(undefined),
+    };
+    const user = userEvent.setup();
+    render(<EditionAboutSection isPortable={false} />);
+
+    await user.click(
+      screen.getByRole("button", { name: "settings.checkForUpdates" }),
+    );
+    expect(checkUpdate).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalledWith("settings.upToDate", {
+      closeButton: true,
+    });
+  });
+
+  it("installs update in place or opens portable download when an update exists", async () => {
+    const resetDismiss = vi.fn();
+    updateState.value = {
+      hasUpdate: true,
+      updateInfo: {
+        currentVersion: "1.0.0",
+        availableVersion: "1.0.1",
+        notes: "Release 1.0.1",
+      },
+      isChecking: false,
+      error: null,
+      isDismissed: false,
+      dismissUpdate: vi.fn(),
+      checkUpdate: vi.fn().mockResolvedValue(true),
+      resetDismiss,
+      readyUpdate: { version: "1.0.1" },
+      autoUpdateSupported: true,
+      routingInUse: false,
+      autoUpdateDownloading: false,
+      refreshAutoUpdate: vi.fn().mockResolvedValue(undefined),
+      startAutoDownload: vi.fn().mockResolvedValue(undefined),
+    };
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <EditionAboutSection isPortable={false} autoUpdateEnabled />,
+    );
+
+    expect(screen.getByText("Release 1.0.1")).toBeInTheDocument();
+    expect(screen.getByText("autoUpdate.downloadedInline")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "settings.updateTo" }));
+    expect(resetDismiss).toHaveBeenCalledTimes(1);
+    expect(settingsApi.installUpdateAndRestart).toHaveBeenCalledTimes(1);
+
+    rerender(<EditionAboutSection isPortable />);
+    expect(screen.getByText("settings.portableUpdateHint")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "settings.updateTo" }));
+    expect(settingsApi.openPortableUpdateDownload).toHaveBeenCalledWith(
+      "1.0.1",
+    );
+  });
+
+  it("saves autoUpdateEnabled toggle and triggers background download", async () => {
+    const refreshAutoUpdate = vi.fn().mockResolvedValue(undefined);
+    const startAutoDownload = vi.fn().mockResolvedValue(undefined);
+    const onAutoSave = vi.fn().mockResolvedValue(true);
+    updateState.value = {
+      hasUpdate: false,
+      updateInfo: null,
+      isChecking: false,
+      error: null,
+      isDismissed: false,
+      dismissUpdate: vi.fn(),
+      checkUpdate: vi.fn().mockResolvedValue(false),
+      resetDismiss: vi.fn(),
+      readyUpdate: null,
+      autoUpdateSupported: true,
+      routingInUse: false,
+      autoUpdateDownloading: false,
+      refreshAutoUpdate,
+      startAutoDownload,
+    };
+    const user = userEvent.setup();
+    render(
+      <EditionAboutSection
+        isPortable={false}
+        autoUpdateEnabled={false}
+        onAutoSave={onAutoSave}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "autoUpdate.toggle" }));
+    expect(onAutoSave).toHaveBeenCalledWith({ autoUpdateEnabled: true });
+    expect(refreshAutoUpdate).toHaveBeenCalledTimes(1);
+    expect(providersApi.updateTrayMenu).toHaveBeenCalledTimes(1);
+    expect(startAutoDownload).toHaveBeenCalledTimes(1);
   });
 });

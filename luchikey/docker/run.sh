@@ -48,10 +48,18 @@ if [ -n "${LUCHIKEY_OUT_DIR:-}" ]; then
   mounts+=(-v "$out_dir:/out")
 fi
 
+extra_env=()
+if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+  extra_env+=(-e TAURI_SIGNING_PRIVATE_KEY)
+fi
+if [ -n "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
+  extra_env+=(-e TAURI_SIGNING_PRIVATE_KEY_PASSWORD)
+fi
+
 sync_cmd='rsync -a --delete \
   --exclude .git --exclude node_modules --exclude dist --exclude src-tauri/target \
   /src/ /work/'
 
 # MSYS_NO_PATHCONV keeps Git Bash from rewriting the container paths (/src, /work, ...).
-MSYS_NO_PATHCONV=1 exec docker run --rm "${mounts[@]}" "$image" \
+MSYS_NO_PATHCONV=1 exec docker run --rm "${mounts[@]}" ${extra_env[@]+"${extra_env[@]}"} "$image" \
   bash -c "set -euo pipefail; $sync_cmd; cd /work; $*"

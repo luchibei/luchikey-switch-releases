@@ -3,6 +3,7 @@
   "ignoreExportsUsedInFile": true,
   "ignore": [
     "src/components/ui/**",
+    "src/components/settings/AboutSection.tsx",
     "luchikey/rebrand.mjs",
     "src-tauri/src/relay_console/page_fixes.js"
   ],

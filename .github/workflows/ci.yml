@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   changes:
+    if: github.repository == 'farion1231/cc-switch'
     name: Detect changed areas
     runs-on: ubuntu-latest
     permissions:
@@ -332,7 +333,7 @@ jobs:
     name: CI gate
     runs-on: ubuntu-latest
     needs: [changes, frontend, frontend-tests, backend, backend-windows-wsl2]
-    if: always()
+    if: github.repository == 'farion1231/cc-switch' && always()
     permissions: {}
     steps:
       - name: Require every job to pass or be skipped

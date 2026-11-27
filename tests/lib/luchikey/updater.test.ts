@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const check = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/plugin-updater", () => ({ check }));
@@ -8,12 +8,34 @@ import { checkForUpdate } from "@/lib/updater";
 import { EDITION } from "@/config/edition";
 
 describe("in-app update check", () => {
-  // 上游的更新地址发的是 CC Switch 的安装包：本版本不能去问它，更不能装它
-  it("never asks the updater while self-update is off", async () => {
-    expect(EDITION.selfUpdateEnabled).toBe(false);
-    check.mockResolvedValue({ version: "9.9.9" });
+  beforeEach(() => {
+    check.mockReset();
+  });
+
+  it("checks the LuchiKey updater endpoint when self-update is enabled", async () => {
+    expect(EDITION.selfUpdateEnabled).toBe(true);
+    check.mockResolvedValue(null);
 
     await expect(checkForUpdate()).resolves.toEqual({ status: "up-to-date" });
-    expect(check).not.toHaveBeenCalled();
+    expect(check).toHaveBeenCalledWith({ timeout: 30000 });
+  });
+
+  it("returns available update metadata when the updater finds a newer release", async () => {
+    check.mockResolvedValue({
+      version: "1.0.1",
+      notes: "Bug fixes",
+      date: "2026-11-27T00:00:00Z",
+    });
+
+    await expect(checkForUpdate({ timeout: 15000 })).resolves.toEqual({
+      status: "available",
+      info: {
+        currentVersion: "1.0.0",
+        availableVersion: "1.0.1",
+        notes: "Bug fixes",
+        pubDate: "2026-11-27T00:00:00Z",
+      },
+    });
+    expect(check).toHaveBeenCalledWith({ timeout: 15000 });
   });
 });

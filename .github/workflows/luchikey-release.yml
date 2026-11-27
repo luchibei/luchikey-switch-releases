@@ -1,0 +1,348 @@
+name: LuchiKey Multi-Platform Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_macos_x64:
+        description: "同时构建 macOS x86_64（Intel）包"
+        required: false
+        default: false
+        type: boolean
+      skip_rust_tests:
+        description: "跳过发布流内附带的 Rust 冒烟检查（如已由 GZ033 全量验证）"
+        required: false
+        default: true
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: luchikey-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    if: github.repository == 'luchibei/luchikey-switch'
+    name: Resolve build matrix and version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      macos_targets: ${{ steps.meta.outputs.macos_targets }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Resolve version and macOS matrix
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          conf_version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ -z "$conf_version" ]; then
+            echo "❌ Failed to read version from src-tauri/tauri.conf.json" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            tag_version="${GITHUB_REF_NAME#v}"
+            if [ "$tag_version" != "$conf_version" ]; then
+              echo "❌ Tag version ($tag_version) does not match tauri.conf.json ($conf_version)" >&2
+              exit 1
+            fi
+          fi
+          if [[ "${{ inputs.include_macos_x64 }}" == "true" || "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            targets='["aarch64-apple-darwin","x86_64-apple-darwin"]'
+          else
+            targets='["aarch64-apple-darwin"]'
+          fi
+          echo "version=$conf_version" >> "$GITHUB_OUTPUT"
+          echo "macos_targets=$targets" >> "$GITHUB_OUTPUT"
+
+  build-windows-msvc:
+    if: github.repository == 'luchibei/luchikey-switch'
+    name: Build Windows MSVC (x64)
+    needs: setup
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        shell: bash
+        run: |
+          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+          cache: pnpm
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: luchikey-win-msvc
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Prepare Tauri signing key
+        uses: ./.github/actions/prepare-tauri-signing-key
+        with:
+          private-key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          password: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Run Rust edition smoke tests
+        if: ${{ github.event_name == 'push' || !inputs.skip_rust_tests }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          cargo test --manifest-path src-tauri/Cargo.toml --lib edition::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Tauri App (Windows MSVC)
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64)) {
+            Write-Host "Using configured Windows Authenticode certificate via signCommand"
+            $signCfgPath = Join-Path $env:RUNNER_TEMP "tauri-win-sign.json"
+            @{
+              bundle = @{
+                windows = @{
+                  signCommand = "powershell -NoProfile -ExecutionPolicy Bypass -File luchikey/scripts/sign-windows.ps1 -Files `"%1`""
+                }
+              }
+            } | ConvertTo-Json -Depth 5 | Set-Content -Path $signCfgPath -Encoding utf8
+            pnpm tauri build --config $signCfgPath --bundles msi,nsis
+          } else {
+            Write-Host "No WINDOWS_CERT_PFX_BASE64 secret configured; building without commercial Authenticode signature"
+            pnpm tauri build --bundles msi,nsis
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect and verify Windows artifacts
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.setup.outputs.version }}
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $targetRoot = 'src-tauri/target/release'
+          $outWin = 'release-artifacts/windows'
+          $outRaw = 'release-artifacts/raw'
+          New-Item -ItemType Directory -Force -Path $outWin, $outRaw | Out-Null
+
+          $exePath = Join-Path $targetRoot 'luchikey-switch.exe'
+          if (-not (Test-Path -LiteralPath $exePath)) {
+            throw "Built executable not found: $exePath"
+          }
+          if ((Get-Item -LiteralPath $exePath).Length -le 0) {
+            throw "Built executable is empty: $exePath"
+          }
+
+          $msi = Get-ChildItem -Path (Join-Path $targetRoot 'bundle/msi') -Recurse -Filter '*.msi' | Select-Object -First 1
+          if (-not $msi) { throw "No MSI bundle found" }
+
+          # Verify REBOOT=ReallySuppress in MSI Property table
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($msi.FullName, 0))
+          $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @('SELECT `Value` FROM `Property` WHERE `Property`=''REBOOT'''))
+          $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+          $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+          $reboot = if ($null -ne $record) { $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, 1) } else { $null }
+          $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+          if ($reboot -ne 'ReallySuppress') {
+            throw "MSI Property table must set REBOOT=ReallySuppress (found: '$reboot')"
+          }
+
+          $nsis = Get-ChildItem -Path (Join-Path $targetRoot 'bundle/nsis') -Recurse -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $nsis) { throw "No NSIS setup executable found" }
+
+          $msiDest = "LuchiKey-Switch_${env:VERSION}_x64_en-US.msi"
+          $nsisDest = "LuchiKey-Switch_${env:VERSION}_x64-setup.exe"
+          Copy-Item -LiteralPath $msi.FullName -Destination (Join-Path $outWin $msiDest)
+          Copy-Item -LiteralPath $nsis.FullName -Destination (Join-Path $outWin $nsisDest)
+
+          if ($env:HAS_SIGNING_KEY -eq 'true') {
+            $msiSig = "$($msi.FullName).sig"
+            $nsisSig = "$($nsis.FullName).sig"
+            if (-not (Test-Path -LiteralPath $msiSig) -or (Get-Item -LiteralPath $msiSig).Length -le 0) {
+              throw "Missing or empty MSI updater signature: $msiSig"
+            }
+            if (-not (Test-Path -LiteralPath $nsisSig) -or (Get-Item -LiteralPath $nsisSig).Length -le 0) {
+              throw "Missing or empty NSIS updater signature: $nsisSig"
+            }
+            Copy-Item -LiteralPath $msiSig -Destination (Join-Path $outWin "$msiDest.sig")
+            Copy-Item -LiteralPath $nsisSig -Destination (Join-Path $outWin "$nsisDest.sig")
+          }
+
+          # Portable zip + standalone exe
+          $portableTmp = Join-Path $env:RUNNER_TEMP 'luchikey-portable'
+          New-Item -ItemType Directory -Force -Path $portableTmp | Out-Null
+          Copy-Item -LiteralPath $exePath -Destination (Join-Path $portableTmp 'luchikey-switch.exe')
+          @(
+            '# LuchiKey Switch portable build marker',
+            'portable=true'
+          ) | Set-Content -Path (Join-Path $portableTmp 'portable.ini') -Encoding utf8
+          Compress-Archive -Path "$portableTmp\*" -DestinationPath (Join-Path $outWin "LuchiKey-Switch_${env:VERSION}_x64-portable.zip") -Force
+          Remove-Item -Recurse -Force $portableTmp
+
+          Copy-Item -LiteralPath $exePath -Destination (Join-Path $outRaw 'luchikey-switch.exe')
+          Get-ChildItem -Path $outWin, $outRaw | Format-Table Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: luchikey-windows-x64
+          path: release-artifacts/**
+          if-no-files-found: error
+
+  build-macos:
+    if: github.repository == 'luchibei/luchikey-switch'
+    name: Build macOS (${{ matrix.target }})
+    needs: setup
+    runs-on: macos-14
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.setup.outputs.macos_targets) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        shell: bash
+        run: |
+          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          targets: ${{ matrix.target }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+          cache: pnpm
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: luchikey-macos-${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Prepare Tauri signing key
+        uses: ./.github/actions/prepare-tauri-signing-key
+        with:
+          private-key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          password: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Build Tauri App (macOS ${{ matrix.target }})
+        run: pnpm tauri build --target ${{ matrix.target }} --bundles dmg,app
+
+      - name: Collect and verify macOS artifacts
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.setup.outputs.version }}
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          arch="${TARGET%%-*}"
+          bundle_root="src-tauri/target/$TARGET/release/bundle"
+          out_dir="release-artifacts/macos-${arch}"
+          mkdir -p "$out_dir"
+
+          dmg=$(find "$bundle_root/dmg" -maxdepth 1 -name '*.dmg' -type f | head -1 || true)
+          tar_gz=$(find "$bundle_root/macos" -maxdepth 1 -name '*.app.tar.gz' -type f | head -1 || true)
+          test -s "$dmg" || { echo "❌ Missing or empty .dmg under $bundle_root/dmg" >&2; exit 1; }
+          test -s "$tar_gz" || { echo "❌ Missing or empty .app.tar.gz under $bundle_root/macos" >&2; exit 1; }
+
+          cp -v "$dmg" "$out_dir/LuchiKey-Switch_${VERSION}_${arch}.dmg"
+          cp -v "$tar_gz" "$out_dir/LuchiKey-Switch_${VERSION}_${arch}.app.tar.gz"
+
+          if [ "$HAS_SIGNING_KEY" = "true" ]; then
+            sig="${tar_gz}.sig"
+            test -s "$sig" || { echo "❌ Missing or empty .app.tar.gz.sig: $sig" >&2; exit 1; }
+            cp -v "$sig" "$out_dir/LuchiKey-Switch_${VERSION}_${arch}.app.tar.gz.sig"
+          fi
+          ls -la "$out_dir"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: luchikey-macos-${{ matrix.target }}
+          path: release-artifacts/**
+          if-no-files-found: error
+
+  generate-manifest:
+    if: github.repository == 'luchibei/luchikey-switch'
+    name: Generate latest.json and SHA256SUMS
+    needs: [setup, build-windows-msvc, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: luchikey-windows-x64
+          path: downloaded/win
+
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: luchikey-macos-*
+          path: downloaded/mac
+          merge-multiple: true
+
+      - name: Assemble release bundle and generate latest.json
+        env:
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 luchikey/scripts/generate-updater-manifest.py \
+            --version "$VERSION" \
+            --win-dir downloaded/win/windows \
+            --mac-dir downloaded/mac \
+            --out-dir final-bundle
+
+      - name: Upload unified release bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: luchikey-release-bundle
+          path: final-bundle/**
+          if-no-files-found: error

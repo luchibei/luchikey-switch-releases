@@ -39,7 +39,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "createUpdaterArtifacts": false,
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -63,9 +63,9 @@
       }
     },
     "updater": {
-      "pubkey": "LUCHIKEY_UPDATER_PUBKEY_NOT_CONFIGURED",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlEQTJEM0NGMkIxMjBFMjIKUldRaURoSXJ6OU9pbldNeDhLV0lROVlFOS9WWXM4M3B6QzVsaGxUSE8xcWJUeitmSnluTHJ2emIK",
       "endpoints": [
-        "https://sub2api.luchikey.com/luchikey-switch/latest.json"
+        "https://static.luchikey.com/luchikey-switch/latest.json"
       ]
     }
   }

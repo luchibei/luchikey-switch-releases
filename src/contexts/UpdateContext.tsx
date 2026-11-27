@@ -271,6 +271,10 @@ export function UpdateProvider({
   );
 }
 
+export function useOptionalUpdate(): UpdateContextValue | undefined {
+  return useContext(UpdateContext);
+}
+
 export function useUpdate() {
   const context = useContext(UpdateContext);
   if (!context) {

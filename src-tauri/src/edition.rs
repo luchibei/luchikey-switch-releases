@@ -19,13 +19,12 @@ pub const HOME_URL: &str = "https://sub2api.luchikey.com";
 pub const IMAGE_STUDIO_URL: &str = "https://image.luchikey.com";
 pub const CHAT_STUDIO_URL: &str = "https://chat.luchikey.com";
 
-/// 新版本的获取入口。本版本不走上游的自动更新通道（见 [`SELF_UPDATE_ENABLED`]）；
-/// 还没有单独的下载页，先指向官网，定了发布地址后改这里和前端的 `EDITION.downloadUrl`。
+/// 新版本的获取入口（应用无法自更新时的手动下载地址，如便携版和官网引导）。
 pub const DOWNLOAD_URL: &str = HOME_URL;
 
-/// 应用内自动更新。上游的更新地址和签名公钥指向上游的安装包，装上就变回 CC Switch，所以
-/// 关闭；等有了自己的发布地址和签名密钥，再在 `tauri.conf.json` 里配置并改成 `true`。
-pub const SELF_UPDATE_ENABLED: bool = false;
+/// 应用内自动更新。已指向 LuchiKey 自建静态更新源 `https://static.luchikey.com/luchikey-switch/latest.json`
+/// 并配置专属 Ed25519 公钥，因此启用应用内检查与更新安装，不走上游发布通道。
+pub const SELF_UPDATE_ENABLED: bool = true;
 
 /// WebDAV / S3 同步默认的远端目录。上游用 `cc-switch-sync`：同一个网盘账号里两个应用用
 /// 同一个目录的话，会互相覆盖对方的数据库快照。用户可以在设置里改。
@@ -133,6 +132,34 @@ mod tests {
             crate::deeplink::parse_deeplink_url("evil://v1/import?resource=provider&app=codex")
                 .expect_err("foreign scheme must be refused");
         assert!(error.to_string().contains("expected 'luchikey'"), "{error}");
+    }
+
+    #[test]
+    fn self_update_points_to_luchikey_static_endpoint_with_configured_pubkey() {
+        const { assert!(SELF_UPDATE_ENABLED) };
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("valid tauri.conf.json");
+        assert_eq!(
+            conf.pointer("/bundle/createUpdaterArtifacts")
+                .and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+        let pubkey = conf
+            .pointer("/plugins/updater/pubkey")
+            .and_then(serde_json::Value::as_str)
+            .expect("updater pubkey string");
+        assert!(!pubkey.trim().is_empty());
+        assert_ne!(pubkey, "LUCHIKEY_UPDATER_PUBKEY_NOT_CONFIGURED");
+        let endpoints = conf
+            .pointer("/plugins/updater/endpoints")
+            .and_then(serde_json::Value::as_array)
+            .expect("updater endpoints array");
+        assert!(
+            endpoints
+                .iter()
+                .any(|v| v.as_str()
+                    == Some("https://static.luchikey.com/luchikey-switch/latest.json"))
+        );
     }
 
     mod defaults {

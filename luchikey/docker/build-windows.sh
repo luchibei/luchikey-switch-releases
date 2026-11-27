@@ -30,6 +30,9 @@ pnpm tauri build --target "$target" --bundles nsis
 rm -rf /out/portable
 mkdir -p /out/portable
 cp -v "$release"/bundle/nsis/*-setup.exe /out/
+if ls "$release"/bundle/nsis/*-setup.exe.sig >/dev/null 2>&1; then
+  cp -v "$release"/bundle/nsis/*-setup.exe.sig /out/
+fi
 cp -v "$release"/luchikey-switch.exe /out/portable/
 # The GNU target cannot link the WebView2 loader statically; it has to sit next to the exe.
 find "$release" -maxdepth 1 -name "WebView2Loader.dll" -exec cp -v {} /out/portable/ \;
@@ -45,6 +48,10 @@ fi
 grep -E "luchikey-switch.exe|WebView2Loader.dll" /tmp/installer-contents.txt
 
 cd /out
-sha256sum *-setup.exe portable/* > SHA256SUMS.txt
+sum_files=(*-setup.exe portable/*)
+if ls *-setup.exe.sig >/dev/null 2>&1; then
+  sum_files+=(*-setup.exe.sig)
+fi
+sha256sum "${sum_files[@]}" > SHA256SUMS.txt
 ls -la /out /out/portable
 '

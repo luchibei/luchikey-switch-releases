@@ -144,7 +144,7 @@ describe("UpdateProvider auto update", () => {
     expect(mocks.checkForUpdate.mock.calls.length).toBe(callsAfterFirstRecheck);
   });
 
-  it("stays idle without IPC or polling when EDITION disables selfUpdateEnabled", async () => {
+  it("stays idle without IPC or polling when enabled is false", async () => {
     vi.useFakeTimers();
     const listenMock = vi.mocked(listen);
     const getStatusMock = vi.mocked(settingsApi.getAutoUpdateStatus);
@@ -152,7 +152,7 @@ describe("UpdateProvider auto update", () => {
     getStatusMock.mockClear();
 
     render(
-      <UpdateProvider>
+      <UpdateProvider enabled={false}>
         <Probe />
       </UpdateProvider>,
     );
@@ -167,5 +167,19 @@ describe("UpdateProvider auto update", () => {
     expect(mocks.checkForUpdate).not.toHaveBeenCalled();
     expect(await ctx.checkUpdate()).toBe(false);
     expect(screen.getByTestId("probe")).toHaveTextContent("false:-");
+  });
+
+  it("enables startup update check by default when EDITION enables selfUpdateEnabled", async () => {
+    mocks.checkForUpdate.mockResolvedValue({ status: "up-to-date" });
+
+    render(
+      <UpdateProvider>
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    await waitFor(() => expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1), {
+      timeout: 3000,
+    });
   });
 });

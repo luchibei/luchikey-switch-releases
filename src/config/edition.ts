@@ -49,10 +49,10 @@ export const EDITION = {
   /** 深链接协议名，和后端 `DEEPLINK_SCHEME` 一致 */
   deepLinkScheme: "luchikey",
   /**
-   * 应用内自动更新。上游的更新地址和签名公钥指向上游的安装包，所以关闭；
+   * 应用内自动更新。已指向 LuchiKey 自建静态更新源并配置专属签名公钥，启用应用内检查与更新安装；
    * 和后端 `SELF_UPDATE_ENABLED` 一致，两边要一起改。
    */
-  selfUpdateEnabled: false,
+  selfUpdateEnabled: true,
   /** 上游的「界面改版了」「更新摘要」弹窗（内容讲的是 CC Switch 各版本的变化） */
   showUpstreamNotices: false,
   /** 本版本所基于的上游版本（关于页展示；合并上游新版本时更新） */
