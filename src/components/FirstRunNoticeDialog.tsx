@@ -1,7 +1,9 @@
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { getVersion } from "@tauri-apps/api/app";
 import { Sparkles } from "lucide-react";
+import { deferPopupsThisSession } from "@/components/luchikey/notices/noticeSession";
 import {
   Dialog,
   DialogContent,
@@ -24,6 +26,12 @@ export function FirstRunNoticeDialog() {
   // 后端启动时已经决定好要不要弹：条件不满足的话字段会立即被写成 true，
   // 所以前端这里只需要判空即可——与其他既有确认标记的模式一致。
   const isOpen = settings != null && settings.firstRunNoticeConfirmed !== true;
+
+  useEffect(() => {
+    if (isOpen) {
+      deferPopupsThisSession();
+    }
+  }, [isOpen]);
 
   const handleAcknowledge = async () => {
     if (!settings) return;

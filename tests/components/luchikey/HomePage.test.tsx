@@ -27,6 +27,11 @@ const relayAccountApi = vi.hoisted(() => ({
   keys: vi.fn(),
   dashboard: vi.fn(),
   usageTrend: vi.fn(),
+  groups: vi.fn(),
+  createKey: vi.fn(),
+}));
+const pricingApi = vi.hoisted(() => ({
+  groupRates: vi.fn(),
 }));
 const providersApi = vi.hoisted(() => ({
   getAll: vi.fn(),
@@ -37,8 +42,14 @@ const relayConsoleApi = vi.hoisted(() => ({
   open: vi.fn(),
   clearData: vi.fn(),
 }));
+const settingsApi = vi.hoisted(() => ({
+  getToolVersions: vi.fn(),
+  openExternal: vi.fn(),
+}));
 const relayHelpers = vi.hoisted(() => ({
   switchRelayMode: vi.fn(),
+  applyRelayKey: vi.fn(),
+  checkRelayKey: vi.fn(),
 }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
@@ -49,6 +60,14 @@ const toast = vi.hoisted(() => ({
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
+}));
+vi.mock("@/lib/api/relayPricing", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayPricing")>()),
+  pricingApi,
+}));
+vi.mock("@/lib/api/settings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/settings")>()),
+  settingsApi,
 }));
 vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
@@ -249,6 +268,31 @@ beforeEach(() => {
   ]);
   relayAccountApi.dashboard.mockReset().mockResolvedValue(stats);
   relayAccountApi.usageTrend.mockReset().mockResolvedValue(trend);
+  relayAccountApi.groups.mockReset().mockResolvedValue([]);
+  relayAccountApi.createKey.mockReset().mockResolvedValue(
+    apiKey({
+      id: 99,
+      key: "sk-gemini-9999zzzz",
+      name: "gemini",
+      group: {
+        id: 2,
+        name: "Gemini",
+        platform: "gemini",
+        description: "",
+        rateMultiplier: 1,
+        subscriptionType: "standard",
+        claudeCodeOnly: false,
+        allowMessagesDispatch: false,
+      },
+    }),
+  );
+  pricingApi.groupRates.mockReset().mockResolvedValue({});
+  settingsApi.getToolVersions.mockReset().mockResolvedValue([
+    { name: "claude", version: "1.0.0", latestVersion: null, error: null },
+    { name: "codex", version: "1.0.0", latestVersion: null, error: null },
+    { name: "gemini", version: "1.0.0", latestVersion: null, error: null },
+  ]);
+  settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
   providersApi.getAll
     .mockReset()
     .mockImplementation(async (app: string) => providersByApp[app] ?? {});
@@ -260,6 +304,17 @@ beforeEach(() => {
   relayHelpers.switchRelayMode
     .mockReset()
     .mockImplementation(async (appId: string) => ({ appId, ok: true }));
+  relayHelpers.applyRelayKey
+    .mockReset()
+    .mockImplementation(async ({ apps }: { apps: readonly string[] }) =>
+      apps.map((appId) => ({ appId, ok: true })),
+    );
+  relayHelpers.checkRelayKey.mockReset().mockResolvedValue({
+    status: "ok",
+    apps: ["claude"],
+    models: {},
+    catalog: { codex: [], gemini: [] },
+  });
   toast.success.mockReset();
   toast.error.mockReset();
   toast.info.mockReset();
@@ -442,23 +497,34 @@ describe("HomePage", () => {
     }
   });
 
-  it("sends tools without a relay to set-up and opens advanced settings for visible tools", async () => {
+  it("opens quick setup dialog for tools without a relay and falls back to API Keys page", async () => {
     const user = userEvent.setup();
     const { onNavigate, onOpenApp } = renderHome({
       visibleApps: { ...DEFAULT_VISIBLE_APPS, gemini: false },
     });
-    // 登录了：「配置中转站」去 Key 页选一把 Key
+    // 登录了：点无 Key 的工具打开首页一键配置弹窗，也可跳转 Key 页
     await screen.findByText(/，smoke$/);
     await waitForTools();
     const gemini = tile("gemini");
 
     await user.click(within(gemini).getByRole("button", { name: "中转站" }));
-    expect(onNavigate).toHaveBeenCalledWith("lkKeys");
+    const quickDialog = await screen.findByTestId("lk-home-quick-setup-dialog");
     expect(relayHelpers.switchRelayMode).not.toHaveBeenCalled();
+
+    await user.click(
+      within(quickDialog).getByRole("button", { name: "去 API Key 页管理" }),
+    );
+    expect(onNavigate).toHaveBeenCalledWith("lkKeys");
 
     onNavigate.mockClear();
     await user.click(
       within(gemini).getByRole("button", { name: "配置中转站" }),
+    );
+    const secondDialog = await screen.findByTestId(
+      "lk-home-quick-setup-dialog",
+    );
+    await user.click(
+      within(secondDialog).getByRole("button", { name: "去 API Key 页管理" }),
     );
     expect(onNavigate).toHaveBeenCalledWith("lkKeys");
 
@@ -588,5 +654,123 @@ describe("HomePage", () => {
     expect(screen.queryByText("登录后查看余额和 Key")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重新登录" }));
     expect(screen.getByTestId("login-open")).toHaveTextContent("true");
+  });
+
+  it("picks an existing key inline from quick setup", async () => {
+    const user = userEvent.setup();
+    const geminiGroup = {
+      id: 2,
+      name: "Gemini",
+      platform: "gemini",
+      description: "",
+      rateMultiplier: 1,
+      subscriptionType: "standard",
+      claudeCodeOnly: false,
+      allowMessagesDispatch: false,
+    };
+    relayAccountApi.groups.mockResolvedValue([geminiGroup]);
+    relayAccountApi.keys.mockResolvedValue([
+      apiKey({
+        id: 10,
+        groupId: 2,
+        key: "sk-gemini-existing",
+        name: "Gemini 已有",
+        group: geminiGroup,
+      }),
+    ]);
+
+    renderHome();
+    await screen.findByText(/，smoke$/);
+    await waitForTools();
+
+    await user.click(
+      within(tile("gemini")).getByRole("button", { name: "配置中转站" }),
+    );
+    const pickDialog = await screen.findByTestId("lk-home-quick-setup-dialog");
+    await user.click(
+      within(pickDialog).getByRole("button", { name: "一键配置并启用" }),
+    );
+    await waitFor(() =>
+      expect(relayHelpers.applyRelayKey).toHaveBeenCalledWith(
+        expect.objectContaining({
+          apiKey: "sk-gemini-existing",
+          apps: ["gemini"],
+        }),
+      ),
+    );
+  });
+
+  it("creates and applies a new key inline when no compatible key exists", async () => {
+    const user = userEvent.setup();
+    const geminiGroup = {
+      id: 2,
+      name: "Gemini",
+      platform: "gemini",
+      description: "",
+      rateMultiplier: 1,
+      subscriptionType: "standard",
+      claudeCodeOnly: false,
+      allowMessagesDispatch: false,
+    };
+    relayAccountApi.groups.mockResolvedValue([geminiGroup]);
+    relayAccountApi.keys.mockResolvedValue([]);
+
+    renderHome();
+    await screen.findByText(/，smoke$/);
+    await waitForTools();
+
+    await user.click(
+      within(tile("gemini")).getByRole("button", { name: "配置中转站" }),
+    );
+    const createDialog = await screen.findByTestId(
+      "lk-home-quick-setup-dialog",
+    );
+    await user.click(
+      within(createDialog).getByRole("button", {
+        name: "建 Key 并配置到 Gemini CLI",
+      }),
+    );
+    await waitFor(() =>
+      expect(relayAccountApi.createKey).toHaveBeenCalledWith(
+        expect.objectContaining({ groupId: 2, name: "Gemini CLI" }),
+      ),
+    );
+    await waitFor(() =>
+      expect(relayHelpers.applyRelayKey).toHaveBeenCalledWith(
+        expect.objectContaining({
+          apiKey: "sk-gemini-9999zzzz",
+          apps: ["gemini"],
+        }),
+      ),
+    );
+  });
+
+  it("tests connectivity inline and shows CLI install hint when missing", async () => {
+    const user = userEvent.setup();
+    settingsApi.getToolVersions.mockResolvedValue([
+      { name: "claude", version: "1.0.0", latestVersion: null, error: null },
+      { name: "codex", version: "1.0.0", latestVersion: null, error: null },
+      { name: "gemini", version: null, latestVersion: null, error: null },
+    ]);
+    const { onNavigate } = renderHome();
+    await waitForTools();
+
+    const claude = tile("claude");
+    await user.click(
+      within(claude).getByRole("button", { name: "测试连通性" }),
+    );
+    expect(relayHelpers.checkRelayKey).toHaveBeenCalledWith(
+      "sk-claude-0001aaaa",
+    );
+    expect(
+      await within(claude).findByText(/连通正常（1 个模型/),
+    ).toBeInTheDocument();
+
+    const gemini = tile("gemini");
+    expect(
+      await within(gemini).findByText("未检测到本机 CLI"),
+    ).toBeInTheDocument();
+    await user.click(within(gemini).getByRole("button", { name: "去安装" }));
+    expect(onNavigate).toHaveBeenCalledWith("apps");
   });
 });

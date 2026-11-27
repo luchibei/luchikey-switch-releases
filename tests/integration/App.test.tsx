@@ -8,7 +8,7 @@ import {
   fireEvent,
   within,
 } from "@testing-library/react";
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { providersApi } from "@/lib/api/providers";
 import {
@@ -228,6 +228,10 @@ const renderApp = (AppComponent: ComponentType) => {
 };
 
 describe("App integration with MSW", () => {
+  beforeAll(async () => {
+    await import("@/App");
+  }, 30_000);
+
   beforeEach(() => {
     resetProviderState();
     toastSuccessMock.mockReset();
@@ -1260,6 +1264,110 @@ describe("App integration with MSW", () => {
       expect(documentMouseDown).toHaveBeenCalledTimes(3);
     } finally {
       document.removeEventListener("mousedown", documentMouseDown);
+    }
+  });
+
+  it("navigates LuchiKey pages on Ctrl/Cmd+1..5 unless editing or in a dialog", async () => {
+    setSettings({ firstRunNoticeConfirmed: true });
+    vi.resetModules();
+    vi.doMock("@/config/edition", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("@/config/edition")>()),
+      LUCHIKEY_SHELL_ENABLED: true,
+      DEFAULT_VIEW: "lkHome",
+    }));
+    vi.doMock("@/components/luchikey/account/RelayAccountProvider", () => ({
+      RelayAccountProvider: ({ children }: { children: unknown }) => children,
+      useRelayAccount: () => ({
+        signedIn: false,
+        loading: false,
+        loginOpen: false,
+        status: undefined,
+        openLogin: vi.fn(),
+        skipLogin: vi.fn(),
+        completeLogin: vi.fn(),
+        signOut: vi.fn(),
+        endSession: vi.fn(),
+        loginNotice: null,
+        showLoginNotice: vi.fn(),
+        watchRecharge: vi.fn(),
+        stopRechargeWatch: vi.fn(),
+        reportError: vi.fn(),
+        gatewayError: null,
+        retryGateway: vi.fn(),
+        dismissGatewayError: vi.fn(),
+      }),
+      useOptionalRelayAccount: () => null,
+    }));
+    vi.doMock("@/components/luchikey/account/LoginOverlay", () => ({
+      LoginOverlay: () => null,
+    }));
+    vi.doMock("@/components/luchikey/account/AfterLogin", () => ({
+      AfterLogin: ({ children }: { children: unknown }) => children,
+    }));
+    vi.doMock(
+      "@/components/luchikey/accountPage/mcp/McpDeepLinkDialog",
+      () => ({
+        McpDeepLinkDialog: () => null,
+      }),
+    );
+    vi.doMock("@/components/luchikey/shell/LuchiKeyShell", () => ({
+      LuchiKeyShell: ({ children }: { children: any }) => (
+        <div data-testid="lk-shell-stub">{children}</div>
+      ),
+    }));
+    vi.doMock("@/components/luchikey/home/HomePage", () => ({
+      HomePage: () => (
+        <div data-testid="lk-home-page">
+          <input aria-label="hotkey-input" />
+        </div>
+      ),
+    }));
+    vi.doMock("@/components/luchikey/keys/KeysPage", () => ({
+      KeysPage: () => <div data-testid="lk-keys-page" />,
+    }));
+    vi.doMock("@/components/luchikey/wallet/WalletPage", () => ({
+      WalletPage: () => <div data-testid="lk-wallet-page" />,
+    }));
+
+    let dialogEl: HTMLDivElement | null = null;
+    try {
+      const { default: App } = await import("@/App");
+      renderApp(App);
+
+      expect(await screen.findByTestId("lk-home-page")).toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "2", ctrlKey: true });
+      expect(await screen.findByTestId("lk-keys-page")).toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "3", metaKey: true });
+      expect(await screen.findByTestId("lk-wallet-page")).toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "1", ctrlKey: true });
+      expect(await screen.findByTestId("lk-home-page")).toBeInTheDocument();
+
+      const input = screen.getByLabelText("hotkey-input");
+      input.focus();
+      fireEvent.keyDown(input, { key: "2", ctrlKey: true, bubbles: true });
+      expect(screen.queryByTestId("lk-keys-page")).not.toBeInTheDocument();
+
+      input.blur();
+      dialogEl = document.createElement("div");
+      dialogEl.setAttribute("role", "dialog");
+      document.body.appendChild(dialogEl);
+      fireEvent.keyDown(window, { key: "2", ctrlKey: true });
+      expect(screen.queryByTestId("lk-keys-page")).not.toBeInTheDocument();
+    } finally {
+      dialogEl?.remove();
+      vi.doUnmock("@/config/edition");
+      vi.doUnmock("@/components/luchikey/account/RelayAccountProvider");
+      vi.doUnmock("@/components/luchikey/account/LoginOverlay");
+      vi.doUnmock("@/components/luchikey/account/AfterLogin");
+      vi.doUnmock("@/components/luchikey/accountPage/mcp/McpDeepLinkDialog");
+      vi.doUnmock("@/components/luchikey/shell/LuchiKeyShell");
+      vi.doUnmock("@/components/luchikey/home/HomePage");
+      vi.doUnmock("@/components/luchikey/keys/KeysPage");
+      vi.doUnmock("@/components/luchikey/wallet/WalletPage");
+      vi.resetModules();
     }
   });
 });

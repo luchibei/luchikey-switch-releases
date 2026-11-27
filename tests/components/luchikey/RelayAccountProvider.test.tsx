@@ -198,4 +198,39 @@ describe("RelayAccountProvider", () => {
     act(() => context.skipLogin());
     expect(context.loginNotice).toBeNull();
   });
+
+  it("tracks recoverable gateway network errors and clears them on dismiss or success", async () => {
+    relayAccountApi.dashboard.mockRejectedValue({
+      kind: "network",
+      message: "offline",
+    });
+    const queryClient = renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
+    );
+
+    await queryClient
+      .fetchQuery({
+        queryKey: relayQueryKeys.dashboard,
+        queryFn: () => relayAccountApi.dashboard(),
+      })
+      .catch(() => {});
+
+    await waitFor(() => expect(context.gatewayError).not.toBeNull());
+
+    act(() => context.dismissGatewayError());
+    expect(context.gatewayError).toBeNull();
+
+    await queryClient
+      .fetchQuery({
+        queryKey: relayQueryKeys.dashboard,
+        queryFn: () => relayAccountApi.dashboard(),
+      })
+      .catch(() => {});
+    await waitFor(() => expect(context.gatewayError).not.toBeNull());
+
+    relayAccountApi.dashboard.mockResolvedValue({ availableBalance: 10 });
+    act(() => context.retryGateway());
+    await waitFor(() => expect(context.gatewayError).toBeNull());
+  });
 });

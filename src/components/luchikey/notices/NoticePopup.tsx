@@ -23,6 +23,7 @@ import { useAnnouncements } from "../account/supportQueries";
 import { NoticeMarkdown } from "./NoticeMarkdown";
 import { noticeCopyText } from "./noticeMarkdownCopy";
 import {
+  isPopupsDeferredThisSession,
   popupMemory,
   rememberPopup,
   shownPopupIds,
@@ -101,12 +102,14 @@ function SignedInNoticePopup({ userId }: { userId: number }) {
   const nextId = queue[0]?.id ?? null;
   if (current && current !== lastShown) setLastShown(current);
 
-  // 一次只弹一条：没在弹、队里还有，等一会儿再弹；窗口在后台、未聚焦、开着别的对话框、正在打字时再等等
+  // 一次只弹一条：没在弹、队里还有，等一会儿再弹；窗口在后台、未聚焦、开着别的对话框、正在打字或首次运行说明刚打开时再等等
   useEffect(() => {
     if (currentId !== null || nextId === null) return;
+    if (isPopupsDeferredThisSession()) return;
     let timer = 0;
     let held = false;
     const attempt = () => {
+      if (isPopupsDeferredThisSession()) return;
       if (shouldHoldPopup()) {
         held = true;
         timer = window.setTimeout(attempt, POPUP_RECHECK_MS);

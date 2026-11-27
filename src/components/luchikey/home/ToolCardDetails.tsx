@@ -1,4 +1,6 @@
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Activity } from "lucide-react";
 import {
   PillButton,
   StatusPill,
@@ -6,8 +8,9 @@ import {
 } from "@/components/luchikey/kit";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
-import type { RelayMode } from "@/lib/luchikey/relay";
+import { checkRelayKey, type RelayMode } from "@/lib/luchikey/relay";
 import { isKnownKeyStatus, keyStatusTone } from "@/lib/luchikey/keyTools";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
 const LINE_CLASS = "m-0 truncate text-[12.5px] leading-[18px]";
@@ -53,6 +56,8 @@ export function ToolStatusLine({ mode, loading }: ToolStatusLineProps) {
 
 interface ToolCardDetailsProps {
   mode: RelayMode;
+  /** 中转站卡片上当前配置好的完整 Key（用来测试连通性） */
+  configuredKey?: string;
   /** 工具正在用的、认出来是账号里的哪把 Key（没登录或认不出时为空） */
   accountKey: RelayApiKey | undefined;
   /** 工具里配的 Key 不是当前账号的 */
@@ -61,27 +66,91 @@ interface ToolCardDetailsProps {
   model: string | undefined;
   /** 当前 Key 主分组在监控里的健康状态（仅异常 / 波动时提示） */
   groupHealth?: UnifiedChannelHealth;
+  /** 本机是否检测到该 CLI 工具（未查出时 undefined，明确未装才 false） */
+  cliInstalled?: boolean;
+  onInstallCli?: () => void;
   onOpenStatus?: () => void;
   /** 正在用的 Key 有问题时的「去处理」 */
   onFixKey: () => void;
 }
+
+type TestResultState =
+  | { kind: "ok"; models: number; ms: number }
+  | { kind: "invalid" }
+  | { kind: "error"; message: string };
 
 /** 额度用完用橙色（和 Key 页一致），其余状态沿用 Key 页的语气 */
 function problemTone(status: string): StatusTone {
   return status === "quota_exhausted" ? "exhausted" : keyStatusTone(status);
 }
 
-/** 工具色块里状态行下面的几行小字：用的哪把 Key、模型、Key 有问题时的提示和「去处理」。 */
+/** 工具色块里状态行下面的几行小字：用的哪把 Key、模型、Key 有问题时的提示、连通性测试与 CLI 安装状态。 */
 export function ToolCardDetails({
   mode,
+  configuredKey,
   accountKey,
   keyNotYours,
   model,
   groupHealth,
+  cliInstalled,
+  onInstallCli,
   onOpenStatus,
   onFixKey,
 }: ToolCardDetailsProps) {
   const { t } = useTranslation();
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<TestResultState | null>(null);
+  const mountedRef = useRef(true);
+  const testingRef = useRef(false);
+  const latestKeyRef = useRef<string | undefined>(configuredKey);
+  latestKeyRef.current = mode === "relay" ? configuredKey : undefined;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setTestResult(null);
+  }, [mode, configuredKey]);
+
+  const canTestConnection = mode === "relay" && Boolean(configuredKey);
+
+  const handleTestConnection = async () => {
+    if (!configuredKey || testingRef.current || testing) return;
+    const targetKey = configuredKey;
+    testingRef.current = true;
+    setTesting(true);
+    setTestResult(null);
+    const startedAt = Date.now();
+    try {
+      const res = await checkRelayKey(targetKey);
+      if (!mountedRef.current || latestKeyRef.current !== targetKey) return;
+      const ms = Math.max(1, Date.now() - startedAt);
+      if (res.status === "ok") {
+        const models = Math.max(
+          res.catalog.codex.length + res.catalog.gemini.length,
+          res.apps.length,
+        );
+        setTestResult({ kind: "ok", models, ms });
+        toast.success(t("luchikey.tools.connectionOk", { models, ms }));
+      } else if (res.status === "invalid") {
+        setTestResult({ kind: "invalid" });
+        toast.error(t("luchikey.tools.connectionInvalid"));
+      } else {
+        setTestResult({ kind: "error", message: res.message });
+        toast.error(
+          t("luchikey.tools.connectionFailed", { error: res.message }),
+        );
+      }
+    } finally {
+      testingRef.current = false;
+      if (mountedRef.current) setTesting(false);
+    }
+  };
+
   // Key 和模型只在正在用中转站时显示：切在官方账号时写着中转站的模型，会被当成官方在用的模型
   const keyInUse = mode === "relay" ? accountKey : undefined;
   const modelInUse = mode === "relay" ? model : undefined;
@@ -95,8 +164,18 @@ export function ToolCardDetails({
     mode === "relay" && (groupHealth === "down" || groupHealth === "degraded")
       ? groupHealth
       : null;
+  const missingCli = cliInstalled === false;
 
-  if (!keyInUse && !keyNotYours && !modelInUse && !groupIssue) return null;
+  if (
+    !keyInUse &&
+    !keyNotYours &&
+    !modelInUse &&
+    !groupIssue &&
+    !canTestConnection &&
+    !missingCli
+  ) {
+    return null;
+  }
   return (
     <div className="mt-2 flex min-w-0 flex-col gap-0.5">
       {groupIssue && (
@@ -174,6 +253,56 @@ export function ToolCardDetails({
           >
             {t("luchikey.tools.fixKey")}
           </PillButton>
+        </div>
+      )}
+      {missingCli && (
+        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5">
+          <StatusPill tone="off" size="sm">
+            {t("luchikey.tools.cliNotInstalled")}
+          </StatusPill>
+          {onInstallCli && (
+            <PillButton
+              variant="link"
+              className="-my-1.5 px-2 text-[12px] leading-none"
+              onClick={onInstallCli}
+            >
+              {t("luchikey.tools.installCli")}
+            </PillButton>
+          )}
+        </div>
+      )}
+      {canTestConnection && (
+        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+          <PillButton
+            variant="link"
+            icon={Activity}
+            loading={testing}
+            disabled={testing}
+            className="-ms-1 -my-1 px-1.5 text-[12px] leading-none"
+            onClick={() => void handleTestConnection()}
+          >
+            {testing
+              ? t("luchikey.tools.testingConnection")
+              : t("luchikey.tools.testConnection")}
+          </PillButton>
+          {testResult && (
+            <StatusPill
+              tone={testResult.kind === "ok" ? "ok" : "warn"}
+              size="sm"
+              className="max-w-full"
+            >
+              {testResult.kind === "ok"
+                ? t("luchikey.tools.connectionOk", {
+                    models: testResult.models,
+                    ms: testResult.ms,
+                  })
+                : testResult.kind === "invalid"
+                  ? t("luchikey.tools.connectionInvalid")
+                  : t("luchikey.tools.connectionFailed", {
+                      error: testResult.message,
+                    })}
+            </StatusPill>
+          )}
         </div>
       )}
     </div>

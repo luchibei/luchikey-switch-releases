@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { ArrowUpRight, MessagesSquare, Sparkles } from "lucide-react";
 import { IconCircleButton } from "@/components/luchikey/kit";
+import { HoverTip } from "@/components/ui/hover-tip";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,13 +23,19 @@ export function StudioMenu() {
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <IconCircleButton
-          aria-label={t("luchikey.studio.menuLabel")}
-          icon={Sparkles}
-          variant="white"
-        />
-      </DropdownMenuTrigger>
+      <HoverTip
+        content={t("luchikey.studio.menuLabel")}
+        disableHoverableContent
+      >
+        <DropdownMenuTrigger asChild>
+          <IconCircleButton
+            aria-label={t("luchikey.studio.menuLabel")}
+            title=""
+            icon={Sparkles}
+            variant="white"
+          />
+        </DropdownMenuTrigger>
+      </HoverTip>
       <DropdownMenuContent align="end" className="min-w-[230px]">
         <DropdownMenuLabel className="text-[12px] font-semibold text-fg-2">
           {t("luchikey.studio.sectionTitle")}

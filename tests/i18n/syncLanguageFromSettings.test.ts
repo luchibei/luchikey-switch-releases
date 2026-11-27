@@ -32,6 +32,8 @@ describe("syncLanguageFromSettings", () => {
     syncLanguageFromSettings("tr");
     expect(i18n.language).toBe("tr");
     expect(localStorage.getItem("language")).toBe("tr");
+    await i18n.changeLanguage("tr");
+    expect(i18n.t("common.save")).toBe("Kaydet");
   });
 
   it("leaves the current language alone when nothing is saved", async () => {

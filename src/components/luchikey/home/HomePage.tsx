@@ -1,15 +1,21 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
 import { House, RefreshCw } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { RELAY_APPS, type RelayAppId } from "@/config/edition";
+import { settingsApi } from "@/lib/api/settings";
 import type { GlobalPage } from "@/lib/navigation";
 import type { VisibleApps } from "@/types";
 import { RelaySetupDialog } from "../RelaySetupDialog";
+import { HomeQuickSetupDialog } from "./HomeQuickSetupDialog";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useGroupRates } from "../account/pricingQueries";
 import {
+  relayQueryKeys,
   usePublicSettings,
   useRelayDashboard,
+  useRelayGroups,
   useRelayKeys,
   useRelayUsageTrend,
 } from "../account/queries";
@@ -58,19 +64,49 @@ export function HomePage({
   const { status, loading, signedIn, sessionExpired, sessionError, openLogin } =
     useRelayAccount();
   const keysQuery = useRelayKeys();
+  const groupsQuery = useRelayGroups();
+  const groupRatesQuery = useGroupRates();
   const dashboardQuery = useRelayDashboard();
   const trendQuery = useRelayUsageTrend();
   const settings = usePublicSettings();
   const subscriptionsQuery = useSubscriptions();
   const statusQuery = useChannelStatusOverview(5 * 60_000);
+  const toolVersionsQuery = useQuery({
+    queryKey: relayQueryKeys.mcpToolVersions,
+    queryFn: async () => {
+      try {
+        return await settingsApi.getToolVersions([...RELAY_APPS]);
+      } catch {
+        return null;
+      }
+    },
+    staleTime: 5 * 60_000,
+  });
+  const cliInstalledByApp = new Map(
+    (toolVersionsQuery.data ?? []).map((item) => [
+      item.name,
+      Boolean(item.version),
+    ]),
+  );
   const support = useSupportCenter();
   const greeting = useHomeGreeting(signedIn ? status?.user : null);
   const [setupApp, setSetupApp] = useState<RelayAppId | null>(null);
+  const [quickSetup, setQuickSetup] = useState<{
+    appId: RelayAppId;
+    currentKey?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!signedIn) setQuickSetup(null);
+  }, [signedIn]);
 
   const refresh = () => {
     void dashboardQuery.refetch();
     void trendQuery.refetch();
     void keysQuery.refetch();
+    void groupsQuery.refetch();
+    void groupRatesQuery.refetch();
+    void toolVersionsQuery.refetch();
     if (statusQuery.monitorEnabled) void statusQuery.refetch();
     if (settings.data?.subscriptionEnabled) void subscriptionsQuery.refetch();
   };
@@ -142,10 +178,14 @@ export function HomePage({
                   appId={appId}
                   accountKeys={signedIn ? keysQuery.data : undefined}
                   statusOverview={signedIn ? statusQuery.data : undefined}
+                  cliInstalled={cliInstalledByApp.get(appId)}
+                  onInstallCli={() => onNavigate("apps")}
                   onOpenStatus={() => onNavigate("lkStatus")}
                   onOpenToolPage={visibleApps[appId] ? onOpenApp : undefined}
-                  onSetUp={(app) =>
-                    signedIn ? onNavigate("lkKeys") : setSetupApp(app)
+                  onSetUp={(app, currentKey) =>
+                    signedIn
+                      ? setQuickSetup({ appId: app, currentKey })
+                      : setSetupApp(app)
                   }
                   onFixKey={() => onNavigate("lkKeys")}
                 />
@@ -171,6 +211,24 @@ export function HomePage({
           open
           initialApp={setupApp}
           onOpenChange={(open) => !open && setSetupApp(null)}
+        />
+      )}
+
+      {signedIn && (
+        <HomeQuickSetupDialog
+          appId={quickSetup?.appId ?? null}
+          currentKey={quickSetup?.currentKey}
+          keys={keysQuery.data ?? []}
+          groups={groupsQuery.data ?? []}
+          groupRates={groupRatesQuery.data}
+          loading={keysQuery.isLoading || groupsQuery.isLoading}
+          loadError={keysQuery.error ?? groupsQuery.error}
+          onRetry={() => {
+            void keysQuery.refetch();
+            void groupsQuery.refetch();
+          }}
+          onOpenKeysPage={() => onNavigate("lkKeys")}
+          onOpenChange={(open) => !open && setQuickSetup(null)}
         />
       )}
     </>

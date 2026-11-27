@@ -11,6 +11,7 @@ import {
 } from "@/components/shell/AppPageHeader";
 import type { SettingsSection, View } from "@/lib/navigation";
 import type { VisibleApps } from "@/types";
+import type { LuchiKeyShellProps } from "@/components/luchikey/shell/LuchiKeyShell";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 const account = vi.hoisted(() => ({
@@ -333,5 +334,78 @@ describe("LuchiKeyShell", () => {
     expect(root).toContainElement(
       screen.getByRole("link", { name: "nav.skipToContent" }),
     );
+  });
+
+  it("shows a recoverable gateway offline banner outside settings and wires actions", async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    const onOpenProxy = vi.fn();
+    const onDismiss = vi.fn();
+    const mainRef = createRef<HTMLElement>();
+    const client = createTestQueryClient();
+    client.setQueryDefaults(["settings"], { staleTime: Infinity });
+    client.setQueryData(["settings"], {});
+    const gatewayBanner: LuchiKeyShellProps["gatewayBanner"] = {
+      error: "连接超时",
+      onRetry,
+      onOpenProxy,
+      onDismiss,
+    };
+
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <WindowChromeProvider controls={null} placement="strip">
+          <LuchiKeyShell
+            view="lkHome"
+            activeApp="claude"
+            visibleApps={RELAY_TOOLS}
+            settingsSection="general"
+            mainRef={mainRef}
+            onSelectApp={vi.fn()}
+            onSelectPage={vi.fn()}
+            onSelectSettingsSection={vi.fn()}
+            onExitSettings={vi.fn()}
+            gatewayBanner={gatewayBanner}
+          >
+            <p>page-body</p>
+          </LuchiKeyShell>
+        </WindowChromeProvider>
+      </QueryClientProvider>,
+    );
+
+    const banner = screen.getByTestId("lk-gateway-offline-banner");
+    expect(banner).toHaveTextContent("暂时连不上 LuchiKey：连接超时");
+    await user.click(
+      within(banner).getByRole("button", { name: "检查代理设置" }),
+    );
+    await user.click(within(banner).getByRole("button", { name: "重试" }));
+    await user.click(within(banner).getByRole("button", { name: "关闭提示" }));
+    expect(onOpenProxy).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <WindowChromeProvider controls={null} placement="strip">
+          <LuchiKeyShell
+            view="settings"
+            activeApp="claude"
+            visibleApps={RELAY_TOOLS}
+            settingsSection="network"
+            mainRef={mainRef}
+            onSelectApp={vi.fn()}
+            onSelectPage={vi.fn()}
+            onSelectSettingsSection={vi.fn()}
+            onExitSettings={vi.fn()}
+            gatewayBanner={gatewayBanner}
+          >
+            <p>settings-body</p>
+          </LuchiKeyShell>
+        </WindowChromeProvider>
+      </QueryClientProvider>,
+    );
+    expect(
+      screen.queryByTestId("lk-gateway-offline-banner"),
+    ).not.toBeInTheDocument();
   });
 });

@@ -27,6 +27,8 @@ interface ToolRelayState {
   mode: RelayMode;
   /** 有指向中转站的卡片（配过中转站） */
   configured: boolean;
+  /** 正在用的 Key 是账号里的哪一把，还没登录或认不出时为空 */
+  configuredKey: string | undefined;
   /**
    * 中转站卡片上的 Key 认出来是账号里的哪一把（没登录或认不出时为空）。正在用中转站时看的是
    * 正在用的那张卡（可能不止一张中转站卡片），否则看切过去时会用的那张。
@@ -63,6 +65,7 @@ export function useToolRelayState(
     isLoading,
     mode,
     configured: relayProvider !== undefined,
+    configuredKey,
     accountKey,
     keyNotYours:
       mode === "relay" &&

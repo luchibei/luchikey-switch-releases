@@ -252,7 +252,7 @@ describe("KeysPage", () => {
     const user = userEvent.setup();
     renderPage();
     const row = await screen.findByTestId("lk-key-1");
-    await user.click(within(row).getByRole("button", { name: /用于…/ }));
+    await user.click(within(row).getByRole("button", { name: /配置到/ }));
 
     const codex = await screen.findByRole("menuitem", { name: /用于 Codex/ });
     expect(codex).toHaveAttribute("aria-disabled", "true");

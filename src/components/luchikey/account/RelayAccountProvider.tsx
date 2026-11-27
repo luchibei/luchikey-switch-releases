@@ -21,7 +21,10 @@ import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
 import { formatUsd } from "@/lib/luchikey/format";
 import { clearStoredPayments } from "@/lib/luchikey/paymentStore";
-import { isSignedOutError } from "@/lib/luchikey/relayErrors";
+import {
+  isSignedOutError,
+  relayErrorMessage,
+} from "@/lib/luchikey/relayErrors";
 import { clearCreateKeyIntent } from "../keys/createKeyIntent";
 import { clearNoticePreviewCache } from "../notices/noticeMarkdownPreview";
 import { clearPriceViewIntent } from "../prices/priceIntent";
@@ -120,6 +123,10 @@ export interface RelayAccountContextValue {
    * （查询的错误已经统一处理，不用调）。
    */
   reportError: (error: unknown) => void;
+  /** 网关离线 / 5xx（不阻塞整页操作，用于顶部提示引导重试或检查代理） */
+  gatewayError: string | null;
+  retryGateway: () => void;
+  dismissGatewayError: () => void;
 }
 
 const RelayAccountContext = createContext<RelayAccountContextValue | null>(
@@ -134,6 +141,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   const [loginRequested, setLoginRequested] = useState<boolean | null>(null);
   const [sessionError, setSessionError] = useState<RelayError | null>(null);
   const [loginNotice, setLoginNotice] = useState<LoginNotice | null>(null);
+  const [gatewayError, setGatewayError] = useState<string | null>(null);
   const [watchUntil, setWatchUntil] = useState(0);
   const baseline = useRef<number | null>(null);
   const signOutInFlightRef = useRef(false);
@@ -149,6 +157,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     clearRedeemFocusIntent();
     clearNoticePreviewCache();
     resetStudioLaunchState();
+    setGatewayError(null);
     for (const key of ACCOUNT_LOCAL_STORAGE_KEYS) {
       try {
         localStorage.removeItem(key);
@@ -225,16 +234,42 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     [queryClient, dropAccountData, clearConsoleLogin],
   );
 
-  // 任何账号查询报「登录已失效」都走同一处
+  // 任何账号查询报「登录已失效」或网关离线/服务异常都走同一处
   useEffect(() => {
     const cache = queryClient.getQueryCache();
     return cache.subscribe((event) => {
       if (event.type !== "updated") return;
       const [scope, name] = event.query.queryKey as readonly unknown[];
-      if (scope !== relayQueryKeys.all[0] || name === "status") return;
-      reportError(event.query.state.error);
+      if (scope !== relayQueryKeys.all[0]) return;
+      if (event.query.state.status === "success") {
+        setGatewayError(null);
+        return;
+      }
+      const err = event.query.state.error;
+      if (!err) return;
+      if (name !== "status") {
+        reportError(err);
+      }
+      if (
+        event.query.state.status === "error" &&
+        isRelayError(err) &&
+        (err.kind === "network" || err.kind === "server")
+      ) {
+        setGatewayError(relayErrorMessage(t, err));
+      }
     });
-  }, [queryClient, reportError]);
+  }, [queryClient, reportError, t]);
+
+  const retryGateway = useCallback(() => {
+    void queryClient.refetchQueries({
+      queryKey: relayQueryKeys.all,
+      predicate: (query) => query.state.status === "error",
+    });
+  }, [queryClient]);
+
+  const dismissGatewayError = useCallback(() => {
+    setGatewayError(null);
+  }, []);
 
   const signedIn = status?.signedIn === true;
   // 启动时：没登录、也没选过「先不登录」，先显示登录页
@@ -394,6 +429,9 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       watchRecharge,
       stopRechargeWatch,
       reportError,
+      gatewayError,
+      retryGateway,
+      dismissGatewayError,
     }),
     [
       status,
@@ -410,6 +448,9 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       watchRecharge,
       stopRechargeWatch,
       reportError,
+      gatewayError,
+      retryGateway,
+      dismissGatewayError,
     ],
   );
 

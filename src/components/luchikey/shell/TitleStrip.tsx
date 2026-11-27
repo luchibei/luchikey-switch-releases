@@ -1,6 +1,12 @@
 import { useContext, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
-import { PanelLeftClose, PanelLeftOpen, Settings } from "lucide-react";
+import {
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
+  Sun,
+} from "lucide-react";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { IconCircleButton } from "@/components/luchikey/kit";
 import {
@@ -8,6 +14,8 @@ import {
   TITLE_STRIP,
   WindowControlsContext,
 } from "@/components/shell/AppPageHeader";
+import { useOptionalTheme } from "@/components/theme-provider";
+import { HoverTip } from "@/components/ui/hover-tip";
 import { EDITION } from "@/config/edition";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
@@ -54,6 +62,7 @@ export function TitleStrip({
   const { t } = useTranslation();
   const windowControls = useContext(WindowControlsContext);
   const { hasUpdate } = useUpdate();
+  const themeCtx = useOptionalTheme();
   // 自绘窗口按钮时没有系统标题栏，标题条必须能拖（Linux 也强制带上，同 AppPageHeader）
   const dragAttr = windowControls
     ? { "data-tauri-drag-region": true }
@@ -63,6 +72,18 @@ export function TitleStrip({
   const settingsLabel = hasUpdate
     ? t("nav.settingsHasUpdate")
     : t("nav.settings");
+  const resolvedDark =
+    themeCtx != null &&
+    (themeCtx.theme === "dark" ||
+      (themeCtx.theme === "system" &&
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true));
+  const themeLabel = resolvedDark
+    ? t("luchikey.nav.switchToLight")
+    : t("luchikey.nav.switchToDark");
+  const walletToggleLabel = walletToggle?.collapsed
+    ? t("luchikey.nav.expandWallet")
+    : t("luchikey.nav.collapseWallet");
 
   return (
     <header
@@ -92,18 +113,17 @@ export function TitleStrip({
             className="pointer-events-auto ms-1 inline-flex"
             style={NO_DRAG_STYLE}
           >
-            <IconCircleButton
-              aria-label={
-                walletToggle.collapsed
-                  ? t("luchikey.nav.expandWallet")
-                  : t("luchikey.nav.collapseWallet")
-              }
-              aria-expanded={!walletToggle.collapsed}
-              icon={walletToggle.collapsed ? PanelLeftOpen : PanelLeftClose}
-              variant="ghost"
-              size={32}
-              onClick={walletToggle.onToggle}
-            />
+            <HoverTip content={walletToggleLabel} disableHoverableContent>
+              <IconCircleButton
+                aria-label={walletToggleLabel}
+                title=""
+                aria-expanded={!walletToggle.collapsed}
+                icon={walletToggle.collapsed ? PanelLeftOpen : PanelLeftClose}
+                variant="ghost"
+                size={32}
+                onClick={walletToggle.onToggle}
+              />
+            </HoverTip>
           </span>
         )}
       </span>
@@ -119,14 +139,28 @@ export function TitleStrip({
         <StudioMenu />
         {/* 公告：未读的显示数字，点开看全部公告 */}
         <NoticeBell />
+        {themeCtx && (
+          <HoverTip content={themeLabel} disableHoverableContent>
+            <IconCircleButton
+              aria-label={themeLabel}
+              title=""
+              icon={resolvedDark ? Sun : Moon}
+              variant="white"
+              onClick={() => themeCtx.setTheme(resolvedDark ? "light" : "dark")}
+            />
+          </HoverTip>
+        )}
         <span className="relative ms-1 inline-flex">
-          <IconCircleButton
-            aria-label={settingsLabel}
-            aria-current={inSettings ? "page" : undefined}
-            icon={Settings}
-            variant={inSettings ? "primary" : "white"}
-            onClick={onOpenSettings}
-          />
+          <HoverTip content={settingsLabel} disableHoverableContent>
+            <IconCircleButton
+              aria-label={settingsLabel}
+              title=""
+              aria-current={inSettings ? "page" : undefined}
+              icon={Settings}
+              variant={inSettings ? "primary" : "white"}
+              onClick={onOpenSettings}
+            />
+          </HoverTip>
           {hasUpdate && (
             <span
               aria-hidden="true"

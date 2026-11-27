@@ -5,7 +5,21 @@
  */
 
 let shown: ReadonlySet<string> = new Set();
+let deferredThisSession = false;
 const listeners = new Set<() => void>();
+
+/** 首次运行欢迎窗出现时延后本次运行的公告自动弹窗（顶栏红点仍保留） */
+export function deferPopupsThisSession(): void {
+  deferredThisSession = true;
+}
+
+export function isPopupsDeferredThisSession(): boolean {
+  return deferredThisSession;
+}
+
+export function resetPopupDeferForTest(): void {
+  deferredThisSession = false;
+}
 
 function keyOf(userId: number, noticeId: number): string {
   return `${userId}:${noticeId}`;

@@ -168,3 +168,7 @@ export function useTheme() {
   }
   return context;
 }
+
+export function useOptionalTheme() {
+  return useContext(ThemeProviderContext);
+}

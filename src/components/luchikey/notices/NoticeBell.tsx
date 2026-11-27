@@ -2,6 +2,7 @@ import { useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { Bell } from "lucide-react";
 import { IconCircleButton } from "@/components/luchikey/kit";
+import { HoverTip } from "@/components/ui/hover-tip";
 import { isMac } from "@/lib/platform";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useAnnouncements } from "../account/supportQueries";
@@ -39,14 +40,17 @@ function SignedInBell() {
 
   return (
     <span className="relative ms-1 inline-flex" style={NO_DRAG_STYLE}>
-      <IconCircleButton
-        ref={bellRef}
-        aria-label={label}
-        aria-haspopup="dialog"
-        icon={Bell}
-        variant="white"
-        onClick={() => setOpen(true)}
-      />
+      <HoverTip content={label} disableHoverableContent>
+        <IconCircleButton
+          ref={bellRef}
+          aria-label={label}
+          title=""
+          aria-haspopup="dialog"
+          icon={Bell}
+          variant="white"
+          onClick={() => setOpen(true)}
+        />
+      </HoverTip>
       {unread > 0 && (
         <span
           aria-hidden="true"

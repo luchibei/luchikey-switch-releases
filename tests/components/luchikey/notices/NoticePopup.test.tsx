@@ -54,6 +54,10 @@ vi.mock("@/components/luchikey/notices/popupTiming", () => ({
 }));
 
 import { NoticePopup } from "@/components/luchikey/notices/NoticePopup";
+import {
+  deferPopupsThisSession,
+  resetPopupDeferForTest,
+} from "@/components/luchikey/notices/noticeSession";
 
 /** 「这次运行里弹过的」记在内存里、按账号分：每个用例用自己的账号，互不影响 */
 function signInAs(userId: number) {
@@ -296,5 +300,21 @@ describe("NoticePopup", () => {
     expect(noticesApi.markRead).not.toHaveBeenCalled();
     // 焦点回到弹出前的按钮上
     await waitFor(() => expect(before).toHaveFocus());
+  });
+
+  it("defers announcement popups for the session when first-run notice is active", async () => {
+    signInAs(110);
+    noticesApi.list.mockResolvedValue([
+      notice(101, { title: "首启时不抢焦点的公告", popup: true }),
+    ]);
+    deferPopupsThisSession();
+    try {
+      renderPopup();
+      await waitFor(() => expect(noticesApi.list).toHaveBeenCalled());
+      await pause(60);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    } finally {
+      resetPopupDeferForTest();
+    }
   });
 });

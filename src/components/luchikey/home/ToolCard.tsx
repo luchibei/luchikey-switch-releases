@@ -29,11 +29,14 @@ interface ToolCardProps {
   accountKeys: RelayApiKey[] | undefined;
   /** 当前服务状态总览（用于识别此工具所用分组是否波动或异常） */
   statusOverview?: ChannelStatusOverview;
+  /** 本机是否检测到该 CLI 工具（undefined 表示未知/加载中） */
+  cliInstalled?: boolean;
+  onInstallCli?: () => void;
   onOpenStatus?: () => void;
   /** 不给时不显示「高级设置」 */
   onOpenToolPage?: (appId: RelayAppId) => void;
   /** 「配置中转站」：还没配置时是藏青主按钮，配置过了是换 Key 的次按钮 */
-  onSetUp: (appId: RelayAppId) => void;
+  onSetUp: (appId: RelayAppId, currentKey?: string) => void;
   /** 正在用的 Key 有问题时的「去处理」 */
   onFixKey: () => void;
 }
@@ -46,6 +49,8 @@ export function ToolCard({
   appId,
   accountKeys,
   statusOverview,
+  cliInstalled,
+  onInstallCli,
   onOpenStatus,
   onOpenToolPage,
   onSetUp,
@@ -54,7 +59,9 @@ export function ToolCard({
   const { t } = useTranslation();
   const headingId = useId();
   const state = useToolRelayState(appId, accountKeys);
-  const { busy, switchTo } = useToolSwitch(appId, state, onSetUp);
+  const handleSetUpTarget = (id: RelayAppId) =>
+    onSetUp(id, state.configuredKey);
+  const { busy, switchTo } = useToolSwitch(appId, state, handleSetUpTarget);
   const { isLoading, mode } = state;
   const name = APP_DISPLAY_NAME[appId];
   // 读完配置才知道配没配：读的时候先画成次按钮，免得藏青色一闪而过
@@ -107,7 +114,7 @@ export function ToolCard({
           disabled={busy !== null}
           // sm 的字号和内边距 + 36px 的高度（点击区域不小于 36）
           className="h-9"
-          onClick={() => onSetUp(appId)}
+          onClick={() => handleSetUpTarget(appId)}
         >
           {t("luchikey.tools.setUp")}
         </PillButton>
@@ -137,10 +144,13 @@ export function ToolCard({
 
       <ToolCardDetails
         mode={mode}
+        configuredKey={state.configuredKey}
         accountKey={state.accountKey}
         keyNotYours={state.keyNotYours}
         model={state.model}
         groupHealth={groupHealth}
+        cliInstalled={cliInstalled}
+        onInstallCli={onInstallCli}
         onOpenStatus={onOpenStatus}
         onFixKey={onFixKey}
       />

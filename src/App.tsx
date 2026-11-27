@@ -1141,6 +1141,8 @@ function App() {
 
   const openSettingsRef = useRef(openSettings);
   openSettingsRef.current = openSettings;
+  const openPageFromNavRef = useRef(openPageFromNav);
+  openPageFromNavRef.current = openPageFromNav;
   const [usageAppFilter, setUsageAppFilter] = useState<AppTypeFilter>("all");
   // LuchiKey 外壳里的用量页：账户用量（默认）或本机统计
   const [usageTab, setUsageTab] = useState<UsageTab>("account");
@@ -1151,6 +1153,13 @@ function App() {
   };
 
   useEffect(() => {
+    const shellHotkeyPages: readonly GlobalPage[] = [
+      "lkHome",
+      "lkKeys",
+      "lkWallet",
+      "usage",
+      "lkPrices",
+    ];
     const handleKeyDown = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key === ",") {
@@ -1159,6 +1168,30 @@ function App() {
           openSettingsRef.current();
         }
         return;
+      }
+      if (
+        LUCHIKEY_SHELL_ENABLED &&
+        mod &&
+        !event.altKey &&
+        !event.shiftKey &&
+        !event.defaultPrevented &&
+        event.key >= "1" &&
+        event.key <= "5"
+      ) {
+        if (
+          authCoveringRef.current ||
+          document.body.style.overflow === "hidden" ||
+          document.querySelector('[role="dialog"]') !== null ||
+          isTextEditableTarget(event.target)
+        ) {
+          return;
+        }
+        const targetPage = shellHotkeyPages[Number(event.key) - 1];
+        if (targetPage) {
+          event.preventDefault();
+          openPageFromNavRef.current(targetPage);
+          return;
+        }
       }
       // 界面缩放：= / +（含小键盘）放大、- 缩小、0 复原，档位见 ZOOM_LEVELS
       if (mod && !event.altKey) {
@@ -2176,6 +2209,16 @@ function App() {
           onExitSettings={exitSettings}
           appsUpdateAvailable={appsUpdateAvailable}
           mainRef={mainScrollRef}
+          gatewayBanner={
+            relayAccount?.gatewayError
+              ? {
+                  error: relayAccount.gatewayError,
+                  onRetry: relayAccount.retryGateway,
+                  onOpenProxy: () => openSettings("network"),
+                  onDismiss: relayAccount.dismissGatewayError,
+                }
+              : undefined
+          }
         >
           {mainContent}
         </LuchiKeyShell>

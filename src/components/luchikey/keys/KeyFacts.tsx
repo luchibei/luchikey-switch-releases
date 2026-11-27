@@ -38,14 +38,14 @@ export function KeyFacts({ groupText, usable, todayText }: KeyFactsProps) {
       <Fact
         label={t("luchikey.keys.group")}
         title={groupText}
-        className="flex-[1.2_1_130px]"
+        className="flex-[1.15_1_128px]"
       >
         {groupText}
       </Fact>
       <Fact
         label={t("luchikey.keys.tools")}
         title={toolsText}
-        className="flex-[1_1_110px]"
+        className="flex-[1.25_1_146px]"
       >
         {usable.length > 0 ? (
           <span className="flex min-w-0 items-center gap-1.5">
@@ -68,7 +68,7 @@ export function KeyFacts({ groupText, usable, todayText }: KeyFactsProps) {
       <Fact
         label={t("luchikey.keys.spent")}
         title={todayText ?? EMPTY_VALUE}
-        className="flex-[0.7_1_84px]"
+        className="flex-[0.65_1_80px]"
         valueClassName="lk-num"
       >
         {todayText ?? EMPTY_VALUE}

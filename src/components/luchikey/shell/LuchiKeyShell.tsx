@@ -1,5 +1,7 @@
 import { useLayoutEffect, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
+import { WifiOff, X } from "lucide-react";
+import { PillButton } from "@/components/luchikey/kit";
 import { ChromePlacementContext } from "@/components/shell/AppPageHeader";
 import type { SettingsSection } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
@@ -16,6 +18,13 @@ export interface LuchiKeyShellProps extends WalletPaneProps {
   onExitSettings: () => void;
   /** 白纸 main#content-area 的 ref（App 切页时用它把滚动位置归零） */
   mainRef: RefObject<HTMLElement>;
+  /** 网关离线 / 5xx 提示条（不阻塞页面切换与设置操作） */
+  gatewayBanner?: {
+    error: string;
+    onRetry: () => void;
+    onOpenProxy: () => void;
+    onDismiss: () => void;
+  };
   /** 白纸里的内容（环境变量警告条、当前页、更新提示） */
   children: ReactNode;
 }
@@ -43,6 +52,7 @@ export function LuchiKeyShell({
   onSelectSettingsSection,
   onExitSettings,
   mainRef,
+  gatewayBanner,
   children,
   ...pane
 }: LuchiKeyShellProps) {
@@ -104,6 +114,46 @@ export function LuchiKeyShell({
               tabIndex={-1}
               className="lk-sheet relative isolate flex min-w-0 flex-1 flex-col overflow-hidden focus:outline-none"
             >
+              {!inSettings && gatewayBanner && (
+                <div
+                  role="status"
+                  data-testid="lk-gateway-offline-banner"
+                  className="mx-5 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[color-mix(in_srgb,var(--lk-status-warn-dot)_32%,transparent)] bg-[var(--lk-status-warn-bg)] px-3.5 py-2 text-[var(--lk-status-warn-fg)]"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 truncate text-[12.5px] font-medium">
+                      {t("luchikey.nav.gatewayOffline", {
+                        error: gatewayBanner.error,
+                      })}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <PillButton
+                      size="sm"
+                      variant="outline"
+                      onClick={gatewayBanner.onOpenProxy}
+                    >
+                      {t("luchikey.nav.checkProxy")}
+                    </PillButton>
+                    <PillButton
+                      size="sm"
+                      variant="outline"
+                      onClick={gatewayBanner.onRetry}
+                    >
+                      {t("luchikey.home.retry")}
+                    </PillButton>
+                    <button
+                      type="button"
+                      aria-label={t("luchikey.nav.dismissNotice")}
+                      onClick={gatewayBanner.onDismiss}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-full text-current/75 motion-safe:transition-colors hover:bg-black/5 hover:text-current dark:hover:bg-white/10"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
               {children}
             </main>
           </div>

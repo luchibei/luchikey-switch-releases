@@ -18,6 +18,48 @@
   --lk-pane-gap-ext: 14px;
 }
 
+.lk-pane[data-overflow-top="true"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 22px,
+    #000 100%
+  );
+  mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%);
+}
+
+.lk-pane[data-overflow-bottom="true"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+}
+
+.lk-pane[data-overflow-top="true"][data-overflow-bottom="true"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 22px,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 22px,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+}
+
 /* 紧凑：标准尺寸的钱包栏要窗口高约 730px 才放得下（Windows 默认窗口 1100×650）。
    加入第 5 颗「模型价格」胶囊后，紧凑尺寸在 600–640 高里也不用滚动；「接入工具」超过一排时才会滚 */
 @media (max-height: 729px) {
