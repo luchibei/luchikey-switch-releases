@@ -8,5 +8,6 @@ const redeemIntent = createPageIntent();
 
 export const requestRedeemFocus = redeemIntent.request;
 export const takeRedeemFocusRequest = redeemIntent.take;
+export const clearRedeemFocusIntent = redeemIntent.clear;
 /** 开着的兑换码框订阅请求；返回退订函数（给 useEffect 的清理用） */
 export const subscribeRedeemFocusRequest = redeemIntent.subscribe;

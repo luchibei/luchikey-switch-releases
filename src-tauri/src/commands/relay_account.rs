@@ -303,13 +303,18 @@ async fn save_with_dialog<R: tauri::Runtime>(
     let path = picked
         .into_path()
         .map_err(|e| format!("无效的保存路径: {e}"))?;
-    if private {
-        crate::config::write_text_file_private(&path, &content)
-    } else {
-        crate::config::write_text_file(&path, &content)
-    }
+    let path_str = path.to_string_lossy().into_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        if private {
+            crate::config::write_text_file_private(&path, &content)
+        } else {
+            crate::config::write_text_file(&path, &content)
+        }
+    })
+    .await
+    .map_err(|e| format!("保存文件任务执行失败: {e}"))?
     .map_err(|e| e.to_string())?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    Ok(Some(path_str))
 }
 
 /// 用量明细导出成 CSV：由后端弹出保存对话框并写入，路径只能是用户在对话框里选的。

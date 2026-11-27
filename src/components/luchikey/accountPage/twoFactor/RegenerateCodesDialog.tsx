@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { KeyRound, ListRestart } from "lucide-react";
 import { DialogHeading, NARROW_DIALOG_CLASS } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import type { Profile } from "@/lib/api/relayProfile";
 import {
   RECOVERY_CODE_COUNT,
   totpApi,
@@ -10,6 +12,7 @@ import {
 } from "@/lib/api/relayTotp";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { relayQueryKeys } from "../../account/queries";
 import { IdentityStep } from "./IdentityStep";
 import { RecoveryCodesStep } from "./RecoveryCodesStep";
 import { StepNotice } from "./StepNotice";
@@ -32,7 +35,16 @@ export function RegenerateCodesDialog({
   onCloseAutoFocus,
 }: TotpDialogProps) {
   const { t } = useTranslation();
-  const email = useRelayAccount().status?.user?.email ?? "";
+  const queryClient = useQueryClient();
+  const { status } = useRelayAccount();
+  const cachedProfile = queryClient.getQueryData<Profile>(
+    relayQueryKeys.profile,
+  );
+  const email = cachedProfile
+    ? cachedProfile.emailBound
+      ? cachedProfile.email
+      : cachedProfile.username
+    : (status?.user?.email ?? "");
   const [phase, setPhase] = useState<RegeneratePhase>({ kind: "identity" });
   const [busy, setBusy] = useState(false);
   const { refresh, close, leaveBecause } = useTotpDialogExit(onClose);

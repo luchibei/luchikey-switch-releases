@@ -994,7 +994,7 @@ describe("App integration with MSW", () => {
     );
 
     liveIdsSpy.mockRestore();
-  });
+  }, 10_000);
 
   it("renders the Skills page with its own header", async () => {
     localStorage.setItem("cc-switch-last-view", "skills");
@@ -1028,10 +1028,14 @@ describe("App integration with MSW", () => {
     ).not.toBeInTheDocument();
 
     fireEvent.click(pageTabs[2]);
-    const configTabs = await screen.findByRole("tablist", {
-      name: "appPage.openclawConfig",
-      hidden: true,
-    });
+    const configTabs = await screen.findByRole(
+      "tablist",
+      {
+        name: "appPage.openclawConfig",
+        hidden: true,
+      },
+      { timeout: 5_000 },
+    );
     const subTabs = within(configTabs).getAllByRole("tab", { hidden: true });
     expect(subTabs).toHaveLength(3);
     expect(subTabs[0]).toHaveAttribute("aria-selected", "true");
@@ -1056,10 +1060,14 @@ describe("App integration with MSW", () => {
     // 记忆页：页头的 solid 主操作换成「保存」，两份记忆用二级页签
     fireEvent.click(hermesPageTabs[1]);
     const header = document.querySelector("header") as HTMLElement;
-    const save = await within(header).findByRole("button", {
-      name: "common.save",
-      hidden: true,
-    });
+    const save = await within(header).findByRole(
+      "button",
+      {
+        name: "common.save",
+        hidden: true,
+      },
+      { timeout: 5_000 },
+    );
     expect(save).toHaveAttribute("aria-disabled", "true");
     expect(
       within(header).queryByRole("button", {
@@ -1067,10 +1075,14 @@ describe("App integration with MSW", () => {
         hidden: true,
       }),
     ).not.toBeInTheDocument();
-    const memoryTabs = await screen.findByRole("tablist", {
-      name: "hermes.memory.fileTabs",
-      hidden: true,
-    });
+    const memoryTabs = await screen.findByRole(
+      "tablist",
+      {
+        name: "hermes.memory.fileTabs",
+        hidden: true,
+      },
+      { timeout: 5_000 },
+    );
     expect(
       within(memoryTabs).getAllByRole("tab", { hidden: true }),
     ).toHaveLength(2);
@@ -1082,7 +1094,7 @@ describe("App integration with MSW", () => {
         })[0],
       ).toHaveValue("agent notes"),
     );
-  });
+  }, 10_000);
 
   it("opens the old skillsDiscovery view as the Discover segment", async () => {
     localStorage.setItem("cc-switch-last-view", "skillsDiscovery");

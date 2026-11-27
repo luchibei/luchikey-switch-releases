@@ -75,6 +75,7 @@ function useTotpMethod() {
     queryFn: () => totpApi.method(),
     enabled: signedIn,
     staleTime: 0,
+    refetchOnWindowFocus: false,
     retry: retryTransient,
   });
 }
@@ -194,7 +195,10 @@ export function IdentityStep({
           {method.data === "email" && (
             <EmailCodeField
               value={emailCode}
-              onValueChange={setEmailCode}
+              onValueChange={(next) => {
+                setEmailCode(next);
+                if (failure) setFailure(null);
+              }}
               email={status?.user?.email ?? ""}
               sent={sent}
               inputRef={fieldRef}
@@ -208,7 +212,10 @@ export function IdentityStep({
           {method.data === "password" && (
             <PasswordField
               value={password}
-              onValueChange={setPassword}
+              onValueChange={(next) => {
+                setPassword(next);
+                if (failure) setFailure(null);
+              }}
               inputRef={fieldRef}
               invalid={invalid}
               errorId={failureId}

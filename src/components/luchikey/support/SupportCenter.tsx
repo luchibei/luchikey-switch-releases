@@ -33,6 +33,7 @@ const SupportCenterContext = createContext<SupportCenter | null>(null);
  */
 export function SupportCenterProvider({ children }: { children: ReactNode }) {
   const { signedIn } = useRelayAccount();
+  const userId = useRelayAccount().status?.user?.id ?? null;
   const enabled = useTicketsEnabled();
   // 每次打开换一个 session：对话框整个重新挂载，预填的内容不会混进上一次没提交的草稿
   const [state, setState] = useState<{
@@ -40,6 +41,8 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     prefill: TicketPrefill | null;
     session: number;
   }>({ open: false, prefill: null, session: 0 });
+  const currentOwner = signedIn ? userId : null;
+  const lastOwnerRef = useRef<number | null>(currentOwner);
   // 打开工单时焦点在哪儿（钱包页的入口、账号菜单的按钮……）：关掉以后回到那里
   const returnFocus = useRef<HTMLElement | null>(null);
   const value = useMemo<SupportCenter>(
@@ -56,11 +59,18 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     }),
     [enabled],
   );
-  // 退出、登录失效：关掉（不拿新账号去查上一个账号的工单）
+  // 退出、登录失效或切换账号：关掉并清掉上个账号的 prefill/session
   useEffect(() => {
-    if (signedIn) return;
-    setState((current) => ({ ...current, open: false }));
-  }, [signedIn]);
+    const prevOwner = lastOwnerRef.current;
+    lastOwnerRef.current = currentOwner;
+    const switchedAccount = prevOwner !== null && prevOwner !== currentOwner;
+    if (signedIn && !switchedAccount) return;
+    setState((current) =>
+      current.open || current.prefill !== null
+        ? { open: false, prefill: null, session: current.session + 1 }
+        : current,
+    );
+  }, [signedIn, currentOwner]);
   // 对话框没有 DialogTrigger，Radix 关掉时不知道把焦点还给谁（落到 body，键盘用户得从头 Tab）：
   // 还给打开它的那个元素。它已经不在页面上了（比如是从随后关掉的对话框里打开的）就照默认
   const restoreFocus = useCallback((event: Event) => {

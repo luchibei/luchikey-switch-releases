@@ -5,8 +5,10 @@
  * 配置文件怎么改、官方登录怎么保留、Codex 会话怎么归组，都由它负责。
  */
 import { providersApi, settingsApi } from "@/lib/api";
+import type { CodexHistorySplitHint, SwitchResult } from "@/lib/api/providers";
 import { fetchModelsForConfig } from "@/lib/api/model-fetch";
 import type { Provider } from "@/types";
+import type { RouteSwitchResult } from "@/types/proxy";
 import {
   EDITION,
   OFFICIAL_PROVIDER_IDS,
@@ -195,6 +197,7 @@ export function withRelayKey(
   apiKey: string,
   options: { model?: string; baseUrl?: string } = {},
 ): Record<string, any> {
+  const normalizedKey = apiKey.trim();
   const settings = settingsConfig ?? {};
   const relayUrl = (current: unknown) =>
     options.baseUrl ??
@@ -202,17 +205,27 @@ export function withRelayKey(
   switch (appId) {
     case "claude": {
       const env = { ...(settings.env ?? {}) };
-      // 卡片原来用哪个变量放 Key 就还用哪个，默认 ANTHROPIC_AUTH_TOKEN
-      const keyField =
-        "ANTHROPIC_API_KEY" in env && !("ANTHROPIC_AUTH_TOKEN" in env)
-          ? "ANTHROPIC_API_KEY"
-          : "ANTHROPIC_AUTH_TOKEN";
+      // 卡片原来用哪个变量放 Key 就还用哪个（优先非空），默认 ANTHROPIC_AUTH_TOKEN；并清除另一个避免残留旧 Key
+      const hasToken =
+        typeof env.ANTHROPIC_AUTH_TOKEN === "string" &&
+        env.ANTHROPIC_AUTH_TOKEN.trim() !== "";
+      const hasApiKey =
+        typeof env.ANTHROPIC_API_KEY === "string" &&
+        env.ANTHROPIC_API_KEY.trim() !== "";
+      const useApiKey = hasApiKey
+        ? !hasToken
+        : "ANTHROPIC_API_KEY" in env && !("ANTHROPIC_AUTH_TOKEN" in env);
+      const keyField = useApiKey ? "ANTHROPIC_API_KEY" : "ANTHROPIC_AUTH_TOKEN";
+      const staleField = useApiKey
+        ? "ANTHROPIC_AUTH_TOKEN"
+        : "ANTHROPIC_API_KEY";
+      delete env[staleField];
       return {
         ...settings,
         env: {
           ...env,
           ANTHROPIC_BASE_URL: relayUrl(env.ANTHROPIC_BASE_URL),
-          [keyField]: apiKey,
+          [keyField]: normalizedKey,
         },
       };
     }
@@ -233,9 +246,9 @@ export function withRelayKey(
           : base;
       return {
         ...settings,
-        auth: { ...(settings.auth ?? {}), OPENAI_API_KEY: apiKey },
+        auth: { ...(settings.auth ?? {}), OPENAI_API_KEY: normalizedKey },
         // 链接导入的卡把 Key 也写在 config 里；有就一起换，没有不新增
-        config: updateCodexExperimentalBearerToken(withModel, apiKey),
+        config: updateCodexExperimentalBearerToken(withModel, normalizedKey),
       };
     }
     case "gemini": {
@@ -245,7 +258,7 @@ export function withRelayKey(
         env: {
           ...env,
           GOOGLE_GEMINI_BASE_URL: relayUrl(env.GOOGLE_GEMINI_BASE_URL),
-          GEMINI_API_KEY: apiKey,
+          GEMINI_API_KEY: normalizedKey,
           ...(options.model ? { GEMINI_MODEL: options.model } : {}),
         },
       };
@@ -350,6 +363,36 @@ export interface RelayAppResult {
   /** 没出错但什么都没改：已经是目标状态 */
   unchanged?: boolean;
   error?: string;
+  warnings?: string[];
+  route?: RouteSwitchResult;
+  codexHistorySplit?: CodexHistorySplitHint;
+  providerName?: string;
+}
+
+function attachSwitchExtras(
+  base: RelayAppResult,
+  result: SwitchResult | undefined,
+  providerName?: string,
+): RelayAppResult {
+  if (!result) return base;
+  const next: RelayAppResult = { ...base };
+  let hasMeta = false;
+  if (result.warnings && result.warnings.length > 0) {
+    next.warnings = result.warnings;
+    hasMeta = true;
+  }
+  if (result.route !== undefined) {
+    next.route = result.route;
+    hasMeta = true;
+  }
+  if (result.codexHistorySplit !== undefined) {
+    next.codexHistorySplit = result.codexHistorySplit;
+    hasMeta = true;
+  }
+  if (hasMeta && providerName) {
+    next.providerName = providerName;
+  }
+  return next;
 }
 
 export interface ApplyRelayKeyOptions {
@@ -400,7 +443,9 @@ export async function applyRelayKey({
   for (const appId of apps) {
     try {
       const providers = await providersApi.getAll(appId);
-      const existing = providers[RELAY_PROVIDER_IDS[appId]];
+      const existing = findRelayProvider(appId, providers);
+      const targetId = existing?.id ?? RELAY_PROVIDER_IDS[appId];
+      let providerName = existing?.name;
       if (existing) {
         const model = replacementModel(appId, existing, models, catalog);
         await providersApi.update(
@@ -414,23 +459,31 @@ export async function applyRelayKey({
           appId,
         );
       } else {
-        await providersApi.add(
-          buildRelayProvider(appId, key, models, Date.now(), baseUrl),
+        const created = buildRelayProvider(
           appId,
+          key,
+          models,
+          Date.now(),
+          baseUrl,
         );
+        providerName = created.name;
+        await providersApi.add(created, appId);
       }
       if (appId === "claude") {
         await skipClaudeOnboarding();
       }
+      let switchResult: SwitchResult | undefined;
       if (activate) {
         const current = await providersApi.getCurrent(appId);
         // 已经在用这张卡时，上面的更新已经把新 Key 写进配置文件了
-        if (current !== RELAY_PROVIDER_IDS[appId]) {
-          await providersApi.switch(RELAY_PROVIDER_IDS[appId], appId);
+        if (current !== targetId) {
+          switchResult = await providersApi.switch(targetId, appId);
           if (appId === "claude") await syncClaudePlugin(false);
         }
       }
-      results.push({ appId, ok: true });
+      results.push(
+        attachSwitchExtras({ appId, ok: true }, switchResult, providerName),
+      );
     } catch (error) {
       results.push({
         appId,
@@ -499,9 +552,9 @@ export async function switchRelayMode(
     if (provider.id === current) {
       return { appId, ok: true, unchanged: true };
     }
-    await providersApi.switch(provider.id, appId);
+    const switchResult = await providersApi.switch(provider.id, appId);
     if (appId === "claude") await syncClaudePlugin(target === "official");
-    return { appId, ok: true };
+    return attachSwitchExtras({ appId, ok: true }, switchResult, provider.name);
   } catch (error) {
     return {
       appId,

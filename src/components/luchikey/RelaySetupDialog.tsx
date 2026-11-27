@@ -34,7 +34,10 @@ import {
   type RelayKeyCheck,
 } from "@/lib/luchikey/relay";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
-import { useAccountKeyBaseUrl } from "./useRelayActions";
+import {
+  notifySwitchResultExtras,
+  useAccountKeyBaseUrl,
+} from "./useRelayActions";
 
 /** 输入停下来这么久之后再去识别 Key，免得边粘贴边发请求 */
 const CHECK_DEBOUNCE_MS = 500;
@@ -81,6 +84,9 @@ export function RelaySetupDialog({
   const [formError, setFormError] = useState<string | null>(null);
   // 只认最后一次输入对应的识别结果
   const latestKey = useRef("");
+  // 用户手动改过工具勾选后，不再被自动识别结果覆盖
+  const manualSelectionRef = useRef(false);
+  const savingRef = useRef(false);
 
   // 每次打开都从头开始：不把上次粘贴的 Key 留在界面上
   useEffect(() => {
@@ -93,6 +99,8 @@ export function RelaySetupDialog({
     setSaving(false);
     setFormError(null);
     latestKey.current = "";
+    manualSelectionRef.current = false;
+    savingRef.current = false;
   }, [open, initialApp]);
 
   const trimmedKey = apiKey.trim();
@@ -108,7 +116,11 @@ export function RelaySetupDialog({
       void checkRelayKey(trimmedKey).then((result) => {
         if (latestKey.current !== trimmedKey) return;
         setCheck(result);
-        if (result.status === "ok" && result.apps.length > 0) {
+        if (
+          !manualSelectionRef.current &&
+          result.status === "ok" &&
+          result.apps.length > 0
+        ) {
           setSelected(result.apps);
         }
       });
@@ -117,6 +129,7 @@ export function RelaySetupDialog({
   }, [open, trimmedKey]);
 
   const toggleApp = (app: RelayAppId, checked: boolean) => {
+    manualSelectionRef.current = true;
     setFormError(null);
     setSelected((current) =>
       RELAY_APPS.filter((item) =>
@@ -128,6 +141,7 @@ export function RelaySetupDialog({
   const detectedApps = check.status === "ok" ? check.apps : null;
 
   const handleSave = async () => {
+    if (savingRef.current || saving) return;
     if (!trimmedKey) {
       setFormError(t("luchikey.setup.needKey"));
       return;
@@ -137,20 +151,27 @@ export function RelaySetupDialog({
       return;
     }
     setFormError(null);
+    savingRef.current = true;
     setSaving(true);
     try {
       // 识别还没出结果（刚粘贴就点了保存）：等这一次识别，不拿默认模型去建卡；
-      // 识别出能用的工具时按识别结果来，和识别完成时自动勾选的一样
+      // 若用户没手动改过勾选且识别出能用的工具，按识别结果来
       let verified: CheckState = check;
       let apps = selected;
       if (verified.status === "idle" || verified.status === "checking") {
         verified = await checkRelayKey(trimmedKey);
-        if (verified.status === "ok" && verified.apps.length > 0) {
+        if (
+          !manualSelectionRef.current &&
+          verified.status === "ok" &&
+          verified.apps.length > 0
+        ) {
           apps = verified.apps;
+          if (latestKey.current === trimmedKey) {
+            setSelected(apps);
+          }
         }
         if (latestKey.current === trimmedKey) {
           setCheck(verified);
-          setSelected(apps);
         }
       }
       if (verified.status === "invalid") {
@@ -209,11 +230,13 @@ export function RelaySetupDialog({
             closeButton: true,
           },
         );
+        notifySwitchResultExtras(succeeded, t);
       }
       if (failed.length === 0) {
         onOpenChange(false);
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -233,7 +256,7 @@ export function RelaySetupDialog({
           </div>
         </DialogHeader>
 
-        <div className="space-y-4 px-6 py-2">
+        <div className="max-h-[min(62vh,520px)] space-y-4 overflow-y-auto px-6 py-2">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-3">
               <Label htmlFor={keyInputId} className={FIELD_LABEL_CLASS}>
@@ -244,6 +267,7 @@ export function RelaySetupDialog({
                 // 文字和下面输入框的右边对齐，悬停底往外伸
                 className="-me-4"
                 trailingIcon={AppWindow}
+                disabled={saving}
                 // LuchiKey 版：控制台在应用自己的窗口里打开
                 onClick={() => void openConsole("keys")}
               >
@@ -258,6 +282,7 @@ export function RelaySetupDialog({
                 placeholder={t("luchikey.setup.apiKeyPlaceholder")}
                 aria-invalid={check.status === "invalid"}
                 className={cn(FIELD_CLASS, "h-11 pe-12 font-mono")}
+                disabled={saving}
                 autoFocus
                 onChange={(event) => {
                   setFormError(null);
@@ -270,6 +295,7 @@ export function RelaySetupDialog({
                 // 输入框本身是浅灰底：悬停底再深一档才看得出来
                 className="absolute end-1 top-1/2 -translate-y-1/2 hover:bg-[var(--lk-fill-hover)]"
                 icon={showKey ? EyeOff : Eye}
+                disabled={saving}
                 aria-label={
                   showKey
                     ? t("luchikey.setup.hideKey")
@@ -290,6 +316,7 @@ export function RelaySetupDialog({
                 key={app}
                 app={app}
                 checked={selected.includes(app)}
+                disabled={saving}
                 notInKey={
                   detectedApps !== null &&
                   detectedApps.length > 0 &&
@@ -310,6 +337,7 @@ export function RelaySetupDialog({
             <Switch
               id={activateId}
               checked={activate}
+              disabled={saving}
               onCheckedChange={setActivate}
             />
           </div>
@@ -352,6 +380,7 @@ export function RelaySetupDialog({
 interface AppOptionProps {
   app: RelayAppId;
   checked: boolean;
+  disabled?: boolean;
   /** 识别出这把 Key 的分组里没有这个工具能用的模型 */
   notInKey: boolean;
   onCheckedChange: (checked: boolean) => void;
@@ -361,6 +390,7 @@ interface AppOptionProps {
 function AppOption({
   app,
   checked,
+  disabled = false,
   notInKey,
   onCheckedChange,
 }: AppOptionProps) {
@@ -370,6 +400,7 @@ function AppOption({
     <label className="lk-row flex min-h-[52px] cursor-pointer items-center gap-3 px-3.5 py-2 has-[:checked]:bg-[var(--lk-selected)]">
       <Checkbox
         checked={checked}
+        disabled={disabled}
         onCheckedChange={onCheckedChange}
         aria-label={name}
       />

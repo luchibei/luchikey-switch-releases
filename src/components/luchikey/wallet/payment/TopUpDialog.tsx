@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleDollarSign, ExternalLink, ListOrdered } from "lucide-react";
 import {
   DialogActions,
@@ -10,6 +10,7 @@ import {
   PillButton,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import type { RelayAccountStatus } from "@/lib/api/relayAccount";
 import {
   paymentApi,
   type CreatedOrder,
@@ -32,7 +33,11 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
 import { useOpenRelayConsole } from "../../useOpenRelayConsole";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
-import { relayQueryKeys, retryTransient } from "../../account/queries";
+import {
+  relayQueryKeys,
+  retryTransient,
+  useRelaySignedIn,
+} from "../../account/queries";
 import { MethodBadge } from "./MethodBadge";
 import { PayStep } from "./PayStep";
 import {
@@ -131,11 +136,14 @@ function AmountStep({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
+  const queryClient = useQueryClient();
+  const signedIn = useRelaySignedIn();
   const { watchRecharge, reportError } = useRelayAccount();
   const openConsole = useOpenRelayConsole();
   const checkout = useQuery({
     queryKey: relayQueryKeys.paymentCheckout,
     queryFn: () => paymentApi.checkoutInfo(),
+    enabled: signedIn,
     staleTime: CHECKOUT_STALE_MS,
     retry: retryTransient,
   });
@@ -143,6 +151,7 @@ function AmountStep({
   const config = useQuery({
     queryKey: relayQueryKeys.paymentConfig,
     queryFn: () => paymentApi.config(),
+    enabled: signedIn,
     staleTime: CONFIG_STALE_MS,
     retry: false,
   });
@@ -276,8 +285,11 @@ function AmountStep({
         amount,
         paymentType: method,
       });
+      const userId = queryClient.getQueryData<RelayAccountStatus>(
+        relayQueryKeys.status,
+      )?.user?.id;
       saveLastChoice({ amount: amountText.trim(), method });
-      rememberPayment(order);
+      rememberPayment(order, Date.now(), userId);
       // 对话框关了也接着盯余额，到账了提示
       watchRecharge();
       onCreated(order);

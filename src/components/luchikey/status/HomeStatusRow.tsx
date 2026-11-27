@@ -34,14 +34,14 @@ export function TitleStatusDot({ onOpenStatus }: { onOpenStatus: () => void }) {
       onClick={onOpenStatus}
       aria-label={`${t("luchikey.status.homeLabel")} ${label}`}
       title={label}
-      className="lk-num inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--lk-fill)] px-3 text-[12px] font-semibold text-[var(--lk-ink-1)] motion-safe:transition-colors hover:bg-[var(--lk-fill-hover)]"
+      className="lk-num inline-flex h-9 min-w-0 max-w-[156px] shrink items-center gap-1.5 rounded-full bg-[var(--lk-fill)] px-3 text-[12px] font-semibold text-[var(--lk-ink-1)] motion-safe:transition-colors hover:bg-[var(--lk-fill-hover)]"
     >
       <span
         aria-hidden="true"
         className={
           overallHealth === "down"
-            ? "h-2 w-2 rounded-full bg-[var(--lk-status-exhausted-dot)]"
-            : "h-2 w-2 rounded-full bg-[var(--lk-status-warn-dot)]"
+            ? "h-2 w-2 shrink-0 rounded-full bg-[var(--lk-status-exhausted-dot)]"
+            : "h-2 w-2 shrink-0 rounded-full bg-[var(--lk-status-warn-dot)]"
         }
       />
       <span className="truncate">{label}</span>

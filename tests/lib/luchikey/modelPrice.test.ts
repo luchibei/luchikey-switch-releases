@@ -331,4 +331,34 @@ describe("modelPrice schemas and calculations", () => {
     });
     expect(primaryComparisonCost(makeGroup(), videoModel, { 1: 0.5 })).toBe(1);
   });
+
+  it("includes 1h and 12h cache write prices in resolveIntervalPrices", () => {
+    const pricing = {
+      ...makeModel().pricing!,
+      cacheWrite1hPrice: 0.000004,
+      cacheWrite12hPrice: 0.000006,
+    };
+    const resolved = resolveIntervalPrices(
+      pricing,
+      {
+        minTokens: 200_000,
+        maxTokens: null,
+        tierLabel: "200k+",
+        inputPrice: 0.000005,
+        outputPrice: 0.00002,
+        cacheWritePrice: null,
+        cacheWrite1hPrice: 0.000008,
+        cacheWrite12hPrice: null,
+        cacheReadPrice: null,
+        inputMultiplier: null,
+        outputMultiplier: null,
+        cacheWriteMultiplier: 1.5,
+        cacheReadMultiplier: null,
+        perRequestPrice: null,
+      },
+      1,
+    );
+    expect(resolved.cacheWrite1hPerMillion).toBeCloseTo(8);
+    expect(resolved.cacheWrite12hPerMillion).toBeCloseTo(9);
+  });
 });

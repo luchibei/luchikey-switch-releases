@@ -8,11 +8,19 @@ use crate::error::AppError;
 use std::collections::HashMap;
 use url::Url;
 
+/// 深链接整条 URL 上限（64 KiB），防止超大 URL 在 Base64/查询解码阶段消耗过多内存
+const MAX_DEEPLINK_URL_BYTES: usize = 64 * 1024;
+
 /// Parse a ccswitch:// URL into a DeepLinkImportRequest
 ///
 /// Expected format:
 /// ccswitch://v1/import?resource={type}&...
 pub fn parse_deeplink_url(url_str: &str) -> Result<DeepLinkImportRequest, AppError> {
+    if url_str.len() > MAX_DEEPLINK_URL_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "Deep link URL too long (max {MAX_DEEPLINK_URL_BYTES} bytes)"
+        )));
+    }
     // Parse URL
     let url = Url::parse(url_str)
         .map_err(|e| AppError::InvalidInput(format!("Invalid deep link URL: {e}")))?;
@@ -47,8 +55,16 @@ pub fn parse_deeplink_url(url_str: &str) -> Result<DeepLinkImportRequest, AppErr
         )));
     }
 
-    // Parse query parameters
-    let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    // Parse query parameters (reject duplicate keys rather than silently overwriting)
+    let mut params: HashMap<String, String> = HashMap::new();
+    for (k, v) in url.query_pairs() {
+        let key = k.into_owned();
+        if params.insert(key.clone(), v.into_owned()).is_some() {
+            return Err(AppError::InvalidInput(format!(
+                "Duplicate query parameter: '{key}'"
+            )));
+        }
+    }
 
     // Extract and validate resource type
     let resource = params

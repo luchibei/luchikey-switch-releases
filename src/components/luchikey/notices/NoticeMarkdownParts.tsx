@@ -1,9 +1,8 @@
 import type { MouseEvent, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowUpRight, Copy, Image as ImageIcon } from "lucide-react";
-import { IconCircleButton } from "@/components/luchikey/kit";
+import { ArrowUpRight, Check, Copy, Image as ImageIcon } from "lucide-react";
+import { IconCircleButton, useCopyFeedback } from "@/components/luchikey/kit";
 import { settingsApi } from "@/lib/api/settings";
-import { copyText } from "@/lib/clipboard";
 import { toast } from "@/lib/toast";
 import { hostOf } from "./noticeLinks";
 
@@ -107,14 +106,7 @@ export function NoticeCodeBlock({
   lang: string;
 }) {
   const { t } = useTranslation();
-  const copy = async () => {
-    try {
-      await copyText(code);
-      toast.success(t("luchikey.notices.codeCopied"));
-    } catch {
-      toast.error(t("luchikey.notices.copyFailed"));
-    }
-  };
+  const { copied, copy } = useCopyFeedback();
   return (
     <div className="relative my-2 first:mt-0 last:mb-0">
       <pre className="m-0 overflow-x-auto rounded-[12px] bg-[var(--lk-fill)] py-2.5 pe-11 ps-3 font-mono text-[12px] leading-[18px] text-[var(--lk-ink-1)]">
@@ -127,11 +119,16 @@ export function NoticeCodeBlock({
       </pre>
       <IconCircleButton
         aria-label={t("luchikey.notices.copyCode")}
-        icon={Copy}
+        icon={copied ? Check : Copy}
         variant="ghost"
         size={32}
-        className="absolute end-1 top-1"
-        onClick={() => void copy()}
+        className="absolute end-1.5 top-1.5 bg-[var(--lk-fill)] hover:bg-[var(--lk-fill-hover)]"
+        onClick={() =>
+          void copy(code, {
+            successMessage: t("luchikey.notices.codeCopied"),
+            errorMessage: t("luchikey.notices.copyFailed"),
+          })
+        }
       />
     </div>
   );

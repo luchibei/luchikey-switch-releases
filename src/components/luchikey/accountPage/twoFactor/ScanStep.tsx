@@ -144,7 +144,10 @@ export function ScanStep({
               ref={inputRef}
               autoFocus
               value={code}
-              onValueChange={setCode}
+              onValueChange={(next) => {
+                setCode(next);
+                if (error) setError(null);
+              }}
               onComplete={(digits) => void enable(digits)}
               // 验证时只读不禁用：禁用会丢掉焦点，码错了还要再点一下才能输
               readOnly={submitting}

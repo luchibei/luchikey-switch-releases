@@ -1,4 +1,11 @@
-import { useId, useRef, useState, type FormEvent, type RefObject } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { LogIn } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -91,6 +98,8 @@ interface RegisterFormProps {
   onRegistered: (status: RelayAccountStatus) => void;
   /** 邮箱注册过了：回登录页，邮箱带过去 */
   onSignIn: (email: string) => void;
+  /** 正在提交注册：登录页锁住返回与「先不登录」 */
+  onBusyChange?: (busy: boolean) => void;
 }
 
 interface FormError {
@@ -110,6 +119,7 @@ export function RegisterForm({
   onEmailChange,
   onRegistered,
   onSignIn,
+  onBusyChange,
 }: RegisterFormProps) {
   const { t, i18n } = useTranslation();
   const ids = {
@@ -143,9 +153,43 @@ export function RegisterForm({
   const [codeSentTo, setCodeSentTo] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
+  const emailRef = useRef(draft.email);
+  emailRef.current = draft.email;
+  const pendingFocusRef = useRef<HTMLInputElement | null>(null);
   const gate = useAgreementGate();
   const invitation = useCodeCheck(checkInvitationCode);
   const promo = useCodeCheck(checkPromoCode);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
+
+  useEffect(() => {
+    onBusyChange?.(submitting);
+  }, [submitting, onBusyChange]);
+
+  useEffect(() => {
+    if (submitting || !pendingFocusRef.current) return;
+    const target = pendingFocusRef.current;
+    pendingFocusRef.current = null;
+    target.focus();
+  }, [submitting]);
+
+  const focusField = (input: HTMLInputElement | null) => {
+    if (!input) return;
+    // 提交期间输入框处于 disabled，browser/jsdom 会忽略同步 focus()；等 submitting 解除后再补焦点
+    if (input.disabled) {
+      pendingFocusRef.current = input;
+      return;
+    }
+    pendingFocusRef.current = null;
+    input.focus();
+  };
 
   const suffixes = settings.emailDomainQuotaEnabled
     ? []
@@ -198,7 +242,7 @@ export function RegisterForm({
       setFormError(null);
       setErrors((current) => ({ ...current, email: message }));
       setEmailExists(exists);
-      refs.email.current?.focus();
+      focusField(refs.email.current);
       return;
     }
     if (reason && CODE_REASONS.has(reason)) {
@@ -208,11 +252,11 @@ export function RegisterForm({
         update("code", "");
       }
       setErrors((current) => ({ ...current, code: message }));
-      refs.code.current?.focus();
+      focusField(refs.code.current);
       return;
     }
     setFormError({ message: relayErrorMessage(t, error) });
-    if (fromSendCode) refs.email.current?.focus();
+    if (fromSendCode) focusField(refs.email.current);
   };
 
   const sendCode = async () => {
@@ -225,9 +269,12 @@ export function RegisterForm({
         : current,
     );
     const { cooldownSeconds } = await authApi.sendVerifyCode(target);
-    setCodeSentTo(target);
-    // 发送按钮倒计时中是禁用的，焦点不能留在那儿：放到验证码框，接着输
-    refs.code.current?.focus();
+    if (!mountedRef.current) return cooldownSeconds;
+    if (emailRef.current.trim() === target) {
+      setCodeSentTo(target);
+      // 发送按钮倒计时中是禁用的，焦点不能留在那儿：放到验证码框，接着输
+      focusField(refs.code.current);
+    }
     return cooldownSeconds;
   };
 
@@ -244,7 +291,7 @@ export function RegisterForm({
     setErrors(problems);
     const first = REGISTER_FIELD_ORDER.find((field) => problems[field]);
     if (first) {
-      refs[first].current?.focus();
+      focusField(refs[first].current);
       return;
     }
     if (gate.missing) {
@@ -255,21 +302,24 @@ export function RegisterForm({
       return;
     }
     inFlight.current = true;
+    pendingFocusRef.current = null;
     setSubmitting(true);
     setFormError(null);
     try {
       const outcome = await relayAccountApi.register(
         registerInput(draft, settings),
       );
+      if (!mountedRef.current) return;
       gate.remember();
       if (outcome.status === "signedIn") onRegistered(outcome.account);
       // 新注册的账号不会要两步验证；万一要了，回登录页正常登录一次
       else onSignIn(draft.email.trim());
     } catch (error) {
+      if (!mountedRef.current) return;
       showError(error);
     } finally {
       inFlight.current = false;
-      setSubmitting(false);
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 
@@ -294,6 +344,7 @@ export function RegisterForm({
           type="email"
           autoComplete="username"
           autoFocus
+          disabled={submitting}
           className={FIELD_CLASS}
           placeholder={t("luchikey.login.emailPlaceholder")}
           value={draft.email}
@@ -316,6 +367,7 @@ export function RegisterForm({
           <PillButton
             variant="soft"
             icon={LogIn}
+            disabled={submitting}
             className="self-start"
             onClick={() => onSignIn(draft.email.trim())}
           >
@@ -341,6 +393,7 @@ export function RegisterForm({
               ref={refs.code}
               id={ids.code}
               compact
+              disabled={submitting}
               className="min-w-0 flex-1 placeholder:font-sans placeholder:tracking-normal"
               placeholder={t("luchikey.auth.register.codePlaceholder")}
               value={draft.code}
@@ -378,6 +431,7 @@ export function RegisterForm({
         confirmError={errors.confirm}
         passwordRef={refs.password}
         confirmRef={refs.confirm}
+        disabled={submitting}
       />
 
       {settings.invitationCodeEnabled && (
@@ -393,6 +447,7 @@ export function RegisterForm({
           onBlur={() => void invitation.start(draft.invitation)}
           error={errors.invitation}
           note={invitationNote(t, invitation.check, draft.invitation)}
+          disabled={submitting}
         />
       )}
 
@@ -409,6 +464,7 @@ export function RegisterForm({
           onBlur={() => void promo.start(draft.promo)}
           error={errors.promo}
           note={promoNote(t, promo.check, draft.promo, i18n.language)}
+          disabled={submitting}
         />
       )}
 
@@ -421,6 +477,7 @@ export function RegisterForm({
           value={draft.aff}
           onValueChange={(value) => update("aff", value)}
           error={errors.aff}
+          disabled={submitting}
         />
       )}
 
@@ -440,7 +497,7 @@ export function RegisterForm({
         fullWidth
         className="mt-1"
         loading={submitting}
-        disabled={!gate.ready}
+        disabled={submitting || !gate.ready}
       >
         {submitting
           ? t("luchikey.auth.register.submitting")

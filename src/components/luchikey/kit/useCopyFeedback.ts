@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "@/lib/clipboard";
+import { copySecret } from "@/lib/luchikey/secretClipboard";
 import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 const COPY_FEEDBACK_MS = 1500;
 
 interface CopyFeedbackOptions {
+  /** 敏感内容（绑定码、密钥、恢复码等）跳过 Windows 剪贴板历史与云同步 */
+  secret?: boolean;
   successMessage?: string;
   errorMessage?: string | ((error: unknown) => string);
 }
@@ -26,7 +29,11 @@ export function useCopyFeedback() {
   const copy = useCallback(
     async (text: string, options?: CopyFeedbackOptions): Promise<boolean> => {
       try {
-        await copyText(text);
+        if (options?.secret) {
+          await copySecret(text);
+        } else {
+          await copyText(text);
+        }
         setCopied(true);
         if (timerRef.current !== null) {
           window.clearTimeout(timerRef.current);

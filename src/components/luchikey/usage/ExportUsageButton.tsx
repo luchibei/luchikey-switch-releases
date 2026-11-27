@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileDown, X } from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
@@ -19,6 +19,11 @@ import {
 import type { DateSpan } from "@/lib/luchikey/usageRange";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import { ExportBusyContext } from "./useAccountUsage";
+
+/** 与 Rust 端 `MAX_CSV_BYTES` 保持一致（64 MiB） */
+const MAX_CSV_BYTES = 64 * 1024 * 1024;
+const MAX_CSV_MB = 64;
 
 /**
  * 导出 CSV：按当前的时间段和筛选一页一页取（每页 1000 条，从旧到新、不并发），再弹保存
@@ -34,16 +39,24 @@ export function ExportUsageButton({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const { reportError } = useRelayAccount();
+  const reportExportBusy = useContext(ExportBusyContext);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const controller = useRef<AbortController | null>(null);
 
-  // 离开用量页：停掉还在取的导出
-  useEffect(() => () => controller.current?.abort(), []);
+  // 离开用量页：停掉还在取的导出，并重置忙状态
+  useEffect(
+    () => () => {
+      controller.current?.abort();
+      reportExportBusy(false);
+    },
+    [reportExportBusy],
+  );
 
   const run = async () => {
     if (!query || !span || controller.current) return;
     const abort = new AbortController();
     controller.current = abort;
+    reportExportBusy(true);
     setProgress({ page: 0, pages: 0 });
     try {
       const result = await collectUsage(
@@ -58,6 +71,10 @@ export function ExportUsageButton({
       const csv = buildUsageCsv([...result.logs].reverse(), (mode) =>
         t(`luchikey.usage.billingMode.${mode}`, { defaultValue: mode }),
       );
+      if (new Blob([csv]).size > MAX_CSV_BYTES) {
+        toast.error(t("luchikey.usage.export.tooLarge", { maxMb: MAX_CSV_MB }));
+        return;
+      }
       const path = await saveCsv(span, csv);
       if (path === null) return;
       const rows = formatCount(result.logs.length, locale);
@@ -79,6 +96,7 @@ export function ExportUsageButton({
     } finally {
       controller.current = null;
       setProgress(null);
+      reportExportBusy(false);
     }
   };
 

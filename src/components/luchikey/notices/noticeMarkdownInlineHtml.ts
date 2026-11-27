@@ -14,6 +14,7 @@ import {
   type Step,
 } from "./noticeMarkdownScan";
 import { MAX_URL_CHARS } from "./noticeMarkdownUrls";
+import { linkChildrenOrUrl } from "./noticeMarkdownText";
 import type { MdInline } from "./noticeMarkdownTypes";
 
 /**
@@ -97,7 +98,13 @@ function readTag(scan: Scan, tag: HtmlTag): Step {
       const label = scan.source.slice(tag.end, close.start);
       return {
         kind: "nodes",
-        nodes: [{ type: "link", href, children: scan.nested(label) }],
+        nodes: [
+          {
+            type: "link",
+            href,
+            children: linkChildrenOrUrl(scan.nested(label), href),
+          },
+        ],
         end: close.end,
       };
     }

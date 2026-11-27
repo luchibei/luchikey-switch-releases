@@ -386,6 +386,11 @@ const zh: Messages = {
     submitHash: "提交",
     badHash: "这不像交易哈希",
     hashSubmitted: "已提交，正在确认",
+    qrExpired: "订单已超时，请勿向过期收款码转账；如已付款请点「我已付款」核验",
+    expiredCryptoHint:
+      "如您在过期前已发出 USDT 转账，仍可在此补交交易哈希以核验入账",
+    retryCooldown: "{{seconds}} 秒后可重试",
+    watchFailed: "查询订单状态失败（{{error}}），可点「我已付款」重试",
     copied: "已复制{{what}}",
     copyFailed: "复制失败",
     copyWhat: "复制{{what}}",
@@ -433,6 +438,7 @@ const zh: Messages = {
       refundFailed: "退款失败",
     },
     resume: "继续支付",
+    submitHashResume: "补交哈希",
     cancel: "取消",
     refund: "申请退款",
     alreadyPaid: "这笔其实已经付了，余额会到账",
@@ -470,6 +476,7 @@ const zh: Messages = {
     moreTitle: "订单与其他",
     orders: "我的订单",
     affiliate: "邀请返利",
+    affiliateTransferable: "可转入 {{amount}}",
     membership: "会员代充",
     membershipHint: "去 LuchiKey 商店代充 ChatGPT、Claude、Gemini 会员",
     usageRecords: "使用记录",
@@ -506,6 +513,10 @@ const zh: Messages = {
     redeemNotFound: "兑换码不存在，请检查后重试",
     redeemLocked: "这个兑换码正在被使用，请稍后再试",
     keyCreateLimited: "新建 Key 太频繁，请稍后再试",
+    crashRecoveryHint:
+      "已尝试记录诊断信息。点击下方按钮将重置回首页并重新加载；如果问题持续，请在桌面端内提交工单反馈。",
+    pageCrashHint: "当前页面遇到意外错误，侧栏和其余功能仍可正常切换使用。",
+    backHome: "回到首页",
     unknown: "出错了：{{message}}",
   },
 };
@@ -889,6 +900,11 @@ const zhTW: Messages = {
     submitHash: "提交",
     badHash: "這不像交易雜湊",
     hashSubmitted: "已提交，正在確認",
+    qrExpired: "訂單已逾時，請勿向過期收款碼轉帳；如已付款請點「我已付款」核驗",
+    expiredCryptoHint:
+      "如您在過期前已發出 USDT 轉帳，仍可在此補交交易雜湊以核驗入帳",
+    retryCooldown: "{{seconds}} 秒後可重試",
+    watchFailed: "查詢訂單狀態失敗（{{error}}），可點「我已付款」重試",
     copied: "已複製{{what}}",
     copyFailed: "複製失敗",
     copyWhat: "複製{{what}}",
@@ -936,6 +952,7 @@ const zhTW: Messages = {
       refundFailed: "退款失敗",
     },
     resume: "繼續付款",
+    submitHashResume: "補交雜湊",
     cancel: "取消",
     refund: "申請退款",
     alreadyPaid: "這筆其實已經付了，餘額會入帳",
@@ -973,6 +990,7 @@ const zhTW: Messages = {
     moreTitle: "訂單與其他",
     orders: "我的訂單",
     affiliate: "邀請返利",
+    affiliateTransferable: "可轉入 {{amount}}",
     membership: "會員代儲",
     membershipHint: "去 LuchiKey 商店代儲 ChatGPT、Claude、Gemini 會員",
     usageRecords: "使用紀錄",
@@ -1009,6 +1027,10 @@ const zhTW: Messages = {
     redeemNotFound: "兌換碼不存在，請檢查後重試",
     redeemLocked: "這個兌換碼正在被使用，請稍後再試",
     keyCreateLimited: "建立 Key 太頻繁，請稍後再試",
+    crashRecoveryHint:
+      "已嘗試記錄診斷資訊。點擊下方按鈕將重設回首頁並重新載入；如果問題持續，請在桌面端內提交工單回報。",
+    pageCrashHint: "目前頁面遇到意外錯誤，側欄和其餘功能仍可正常切換使用。",
+    backHome: "回到首頁",
     unknown: "出錯了：{{message}}",
   },
 };
@@ -1416,6 +1438,13 @@ const en: Messages = {
     submitHash: "Submit",
     badHash: "That does not look like a transaction hash",
     hashSubmitted: "Submitted, checking now",
+    qrExpired:
+      "This order timed out. Do not send funds to the expired code; click I have paid to check.",
+    expiredCryptoHint:
+      "If you sent the USDT transfer before expiry, you can still submit the transaction hash below.",
+    retryCooldown: "Retry in {{seconds}}s",
+    watchFailed:
+      "Could not check order status ({{error}}). Click I have paid to retry.",
     copied: "Copied {{what}}",
     copyFailed: "Could not copy",
     copyWhat: "Copy {{what}}",
@@ -1470,6 +1499,7 @@ const en: Messages = {
       refundFailed: "Refund failed",
     },
     resume: "Continue paying",
+    submitHashResume: "Submit hash",
     cancel: "Cancel",
     refund: "Request refund",
     alreadyPaid: "This one was already paid; the credit will arrive",
@@ -1508,6 +1538,7 @@ const en: Messages = {
     moreTitle: "Orders and more",
     orders: "My orders",
     affiliate: "Referrals",
+    affiliateTransferable: "{{amount}} ready to transfer",
     membership: "Membership top-up",
     membershipHint:
       "Top up ChatGPT, Claude or Gemini memberships in the LuchiKey shop",
@@ -1546,6 +1577,11 @@ const en: Messages = {
     redeemNotFound: "No such code. Check it and try again",
     redeemLocked: "This code is being redeemed. Try again later",
     keyCreateLimited: "Too many new keys. Try again later",
+    crashRecoveryHint:
+      "Diagnostic details have been logged. Reloading will reset to the home screen; if the issue persists, open a support ticket in the app.",
+    pageCrashHint:
+      "This view ran into an unexpected error. Other tabs and sidebar pages still work.",
+    backHome: "Go home",
     unknown: "Something went wrong: {{message}}",
   },
 };

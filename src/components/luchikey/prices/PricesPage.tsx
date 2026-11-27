@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { RefreshCw, Tags } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import type { PricingGroup, PricingModel } from "@/lib/api/relayPricing";
+import { isRelayError } from "@/lib/api/relayAccount";
 import { copyText } from "@/lib/clipboard";
 import type { GlobalPage } from "@/lib/navigation";
 import {
@@ -30,7 +31,9 @@ interface PricesPageProps {
 
 export function PricesPage({ onNavigate }: PricesPageProps) {
   const { t } = useTranslation();
-  const { signedIn, openLogin } = useRelayAccount();
+  const { loading, signedIn, status, openLogin } = useRelayAccount();
+  const currentOwner = signedIn ? (status?.user?.id ?? null) : null;
+  const lastOwnerRef = useRef<number | null>(currentOwner);
   const publicSettingsQuery = useGatewaySettings(true);
   const publicSettings = publicSettingsQuery.data;
 
@@ -57,6 +60,14 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   } | null>(null);
   const [copiedModel, setCopiedModel] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const prevOwner = lastOwnerRef.current;
+    lastOwnerRef.current = currentOwner;
+    const switchedAccount = prevOwner !== null && prevOwner !== currentOwner;
+    if (signedIn && !switchedAccount) return;
+    setKeyScope(null);
+  }, [signedIn, currentOwner]);
 
   useEffect(() => {
     const applyIntent = () => {
@@ -170,6 +181,42 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   };
 
   const renderState = () => {
+    if (
+      loading ||
+      (!signedIn && publicSettingsQuery.isLoading && !publicSettings)
+    ) {
+      return (
+        <div className="flex flex-col gap-3">
+          {[0, 1, 2].map((i) => (
+            <div
+              key={i}
+              className="lk-row h-28 rounded-[22px] bg-[var(--lk-fill)] p-4 motion-safe:animate-pulse"
+            />
+          ))}
+        </div>
+      );
+    }
+
+    if (!signedIn && publicSettingsQuery.isError && !publicSettings) {
+      return (
+        <div className="lk-row flex flex-col items-start gap-3 rounded-[22px] p-5">
+          <p className="m-0 text-[13.5px] font-medium text-[var(--lk-ink-1)]">
+            {t("luchikey.pricing.errors.loadFailed", {
+              error: relayErrorMessage(t, publicSettingsQuery.error),
+            })}
+          </p>
+          <PillButton
+            size="sm"
+            variant="outline"
+            loading={publicSettingsQuery.isFetching}
+            onClick={() => void publicSettingsQuery.refetch()}
+          >
+            {t("luchikey.pricing.refresh")}
+          </PillButton>
+        </div>
+      );
+    }
+
     if (!signedIn && !canShowPublicPlaza) {
       return (
         <div className="lk-row flex flex-col items-start gap-3 rounded-[22px] p-6">
@@ -197,12 +244,17 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     }
 
     if (activeQuery.isError && !pricingData) {
+      const backendOnly =
+        isRelayError(activeQuery.error) &&
+        activeQuery.error.reason === "BACKEND_MODE_ADMIN_ONLY";
       return (
         <div className="lk-row flex flex-col items-start gap-3 rounded-[22px] p-5">
           <p className="m-0 text-[13.5px] font-medium text-[var(--lk-ink-1)]">
-            {t("luchikey.pricing.errors.loadFailed", {
-              error: relayErrorMessage(t, activeQuery.error),
-            })}
+            {backendOnly
+              ? t("luchikey.pricing.errors.backendOnly")
+              : t("luchikey.pricing.errors.loadFailed", {
+                  error: relayErrorMessage(t, activeQuery.error),
+                })}
           </p>
           <PillButton
             size="sm"
@@ -332,8 +384,14 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             size="md"
             variant="muted"
             icon={RefreshCw}
-            loading={activeQuery.isFetching}
-            disabled={!signedIn && !canShowPublicPlaza}
+            loading={
+              activeQuery.isFetching ||
+              (!signedIn && publicSettingsQuery.isFetching)
+            }
+            disabled={
+              loading ||
+              (!signedIn && !canShowPublicPlaza && !publicSettingsQuery.isError)
+            }
             onClick={() => {
               void activeQuery.refetch();
               void publicSettingsQuery.refetch();

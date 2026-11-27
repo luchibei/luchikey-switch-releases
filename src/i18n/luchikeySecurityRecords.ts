@@ -132,7 +132,7 @@ const zhTW: Messages = {
     restricted: "模型請求受限",
     viewRecords: "查看安全紀錄",
     loginUnaffected: "限制只針對模型 API 請求，不影響登入和查看個人資料。",
-    observeOnly: "目前為觀察模式，只記錄，不新增處罰。",
+    observeOnly: "目前為觀察模式，只紀錄，不新增處罰。",
     empty: "暫無安全紀錄",
     statesLabel: "限制詳情",
     scopes: {

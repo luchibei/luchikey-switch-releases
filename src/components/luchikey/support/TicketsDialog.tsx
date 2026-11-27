@@ -67,11 +67,25 @@ export function TicketsDialog({
   prefill,
   onCloseAutoFocus,
 }: TicketsDialogProps) {
+  const [creating, setCreating] = useState(false);
+  const [threadBusy, setThreadBusy] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && (creating || threadBusy)) return;
+        onOpenChange(next);
+      }}
+    >
       <TicketsBody
         prefill={prefill}
-        onClose={() => onOpenChange(false)}
+        creating={creating}
+        onCreatingChange={setCreating}
+        threadBusy={threadBusy}
+        onThreadBusyChange={setThreadBusy}
+        onClose={() => {
+          if (!creating && !threadBusy) onOpenChange(false);
+        }}
         onCloseAutoFocus={onCloseAutoFocus}
       />
     </Dialog>
@@ -80,6 +94,10 @@ export function TicketsDialog({
 
 interface TicketsBodyProps {
   prefill: TicketPrefill | null;
+  creating: boolean;
+  onCreatingChange: (creating: boolean) => void;
+  threadBusy: boolean;
+  onThreadBusyChange: (busy: boolean) => void;
   onClose: () => void;
   onCloseAutoFocus?: (event: Event) => void;
 }
@@ -89,7 +107,15 @@ interface TicketsBodyProps {
  * 它在 DialogContent 外面（Esc 要看现在是哪一页）：对话框关着时什么都不画，下一次打开时
  * `SupportCenterProvider` 换 key，这些都从头来。
  */
-function TicketsBody({ prefill, onClose, onCloseAutoFocus }: TicketsBodyProps) {
+function TicketsBody({
+  prefill,
+  creating,
+  onCreatingChange,
+  threadBusy,
+  onThreadBusyChange,
+  onClose,
+  onCloseAutoFocus,
+}: TicketsBodyProps) {
   const [view, setView] = useState<TicketView>(() =>
     prefill ? { kind: "create" } : { kind: "list" },
   );
@@ -98,24 +124,29 @@ function TicketsBody({ prefill, onClose, onCloseAutoFocus }: TicketsBodyProps) {
     draftFromPrefill(prefill),
   );
   const [replies, setReplies] = useState<Readonly<Record<number, string>>>({});
-  // 工单正在提交：提交完之前留在「提交工单」（「返回」、Esc 都不走），成功了进新工单，
-  // 失败了就在那一页说；同一张不会因为回到列表再点「提交工单」而发两次
-  const [creating, setCreating] = useState(false);
 
   const chooseFilter = (next: TicketFilter) => {
     setFilter(next);
     writeFilter(next);
   };
-  const showList = () => setView({ kind: "list" });
-  const openCreate = () => setView({ kind: "create" });
-  const openThread = (id: number, preview: Ticket | null = null) =>
+  const showList = () => {
+    onThreadBusyChange(false);
+    setView({ kind: "list" });
+  };
+  const openCreate = () => {
+    onThreadBusyChange(false);
+    setView({ kind: "create" });
+  };
+  const openThread = (id: number, preview: Ticket | null = null) => {
+    onThreadBusyChange(false);
     setView({ kind: "thread", id, preview });
+  };
 
   // Esc：提交工单、对话里先回到列表（和左上角的「返回」一样），在列表里才关掉对话框
   const handleEscape = (event: KeyboardEvent) => {
     if (view.kind === "list") return;
     event.preventDefault();
-    if (!creating) showList();
+    if (!creating && !threadBusy) showList();
   };
 
   const renderView = () => {
@@ -126,7 +157,7 @@ function TicketsBody({ prefill, onClose, onCloseAutoFocus }: TicketsBodyProps) {
             draft={draft}
             onDraftChange={setDraft}
             sending={creating}
-            onSendingChange={setCreating}
+            onSendingChange={onCreatingChange}
             onBack={showList}
             onShowOpen={() => {
               chooseFilter("open");
@@ -154,6 +185,7 @@ function TicketsBody({ prefill, onClose, onCloseAutoFocus }: TicketsBodyProps) {
             onBack={showList}
             onNewTicket={openCreate}
             onClose={onClose}
+            onBusyChange={onThreadBusyChange}
           />
         );
       }

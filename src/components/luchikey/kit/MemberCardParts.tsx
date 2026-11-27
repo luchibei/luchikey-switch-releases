@@ -142,7 +142,7 @@ export function MemberCardMeter({
         className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/20"
       >
         <span
-          className="block h-full rounded-full bg-white/90 transition-[width] duration-200"
+          className="block h-full rounded-full bg-white/90 motion-safe:transition-[width] motion-safe:duration-200"
           style={{ width: `${clamped}%` }}
         />
       </div>

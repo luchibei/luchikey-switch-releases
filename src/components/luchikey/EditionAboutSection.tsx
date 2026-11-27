@@ -71,7 +71,11 @@ export function EditionAboutSection({ isPortable }: EditionAboutSectionProps) {
     };
   }, []);
 
-  const open = (url: string) => void settingsApi.openExternal(url);
+  const open = (url: string) =>
+    void settingsApi.openExternal(url).catch((error: unknown) => {
+      console.error("[EditionAboutSection] Failed to open external URL", error);
+      toast.error(extractErrorMessage(error) || String(error));
+    });
   // 控制台在应用自己的窗口里打开；下载页、文档、开源项目仍用浏览器
   const openConsole = useOpenRelayConsole();
   // 控制台窗口里的网页登录是单独的一份：公用电脑上用完、或想换账号时清掉

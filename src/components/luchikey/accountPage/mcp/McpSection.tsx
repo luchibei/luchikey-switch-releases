@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -27,6 +27,7 @@ import { settingsApi } from "@/lib/api/settings";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import type { McpApps, McpServer } from "@/types";
 import {
   relayQueryKeys,
@@ -66,7 +67,9 @@ export function McpSection() {
   const [consentOpen, setConsentOpen] = useState(false);
   const [revoking, setRevoking] = useState<RelayMcpGrant | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
+  const revokeInFlightRef = useRef(false);
   const [savingTools, setSavingTools] = useState(false);
+  const saveToolsInFlightRef = useRef(false);
   const [toolsDirty, setToolsDirty] = useState(false);
   const { copied: copiedResource, copy: copyResource } = useCopyFeedback();
   const [selectedTools, setSelectedTools] = useState<
@@ -139,7 +142,8 @@ export function McpSection() {
   };
 
   const handleApplyToTools = async () => {
-    if (!resourceUrl || savingTools) return;
+    if (!resourceUrl || saveToolsInFlightRef.current || savingTools) return;
+    saveToolsInFlightRef.current = true;
     setSavingTools(true);
     try {
       const server: McpServer = {
@@ -159,23 +163,24 @@ export function McpSection() {
       };
       await mcpApi.upsertUnifiedServer(server);
       setToolsDirty(false);
+      toast.success(t("luchikey.mcp.configuredSuccess"));
+    } catch (err) {
+      reportError(err);
+      const detail = extractErrorMessage(err) || relayErrorMessage(t, err);
+      toast.error(t("luchikey.mcp.configureFailed", { error: detail }));
+    } finally {
       await queryClient.invalidateQueries({
         queryKey: relayQueryKeys.mcpLocalServers,
       });
       await queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
-      toast.success(t("luchikey.mcp.configuredSuccess"));
-    } catch (err) {
-      reportError(err);
-      toast.error(
-        t("luchikey.mcp.configureFailed", { error: relayErrorMessage(t, err) }),
-      );
-    } finally {
+      saveToolsInFlightRef.current = false;
       setSavingTools(false);
     }
   };
 
   const confirmRevoke = async () => {
-    if (!revoking || revokeBusy) return;
+    if (!revoking || revokeInFlightRef.current || revokeBusy) return;
+    revokeInFlightRef.current = true;
     setRevokeBusy(true);
     try {
       await mcpGatewayApi.revokeGrant(revoking.id);
@@ -192,6 +197,7 @@ export function McpSection() {
         t("luchikey.mcp.revokeFailed", { error: relayErrorMessage(t, err) }),
       );
     } finally {
+      revokeInFlightRef.current = false;
       setRevokeBusy(false);
     }
   };

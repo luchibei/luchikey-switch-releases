@@ -26,7 +26,7 @@ use super::RelayAccount;
 const CONSENT_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_PENDING_CONSENTS: usize = 16;
 const LOOPBACK_DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
-const ORPHAN_LOOKBACK_SECS: i64 = 10;
+const PENDING_MCP_AUTH_LINK_TTL: Duration = Duration::from_secs(5 * 60);
 
 const MAX_RESPONSE_TYPE_CHARS: usize = 16;
 const MAX_CLIENT_ID_CHARS: usize = 2048;
@@ -41,7 +41,7 @@ const MCP_CODE_PREFIX: &str = "mcp_code_";
 const MCP_CODE_RANDOM_LEN: usize = 43;
 const GRANT_ID_LEN: usize = 43;
 
-static PENDING_MCP_AUTH_LINK: StdMutex<Option<String>> = StdMutex::new(None);
+static PENDING_MCP_AUTH_LINK: StdMutex<Option<(String, Instant)>> = StdMutex::new(None);
 
 /// 暂存通过 `luchikey://v1/mcp-authorize?...` 深链接唤起的待处理授权链接（仅放内存，不落盘不打日志）
 pub(crate) fn set_pending_mcp_authorize_link(link: &str) -> Result<(), RelayError> {
@@ -69,16 +69,24 @@ pub(crate) fn set_pending_mcp_authorize_link(link: &str) -> Result<(), RelayErro
     let mut slot = PENDING_MCP_AUTH_LINK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *slot = Some(trimmed.to_string());
+    *slot = Some((trimmed.to_string(), Instant::now()));
     Ok(())
 }
 
-/// 取出待处理的 MCP 授权深链接并立即清空
+/// 取出待处理的 MCP 授权深链接并立即清空；超时（5 分钟）未消费则丢弃
 pub(crate) fn take_pending_mcp_authorize_link() -> Option<String> {
-    PENDING_MCP_AUTH_LINK
+    let entry = PENDING_MCP_AUTH_LINK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
+        .take()?;
+    (entry.1.elapsed() <= PENDING_MCP_AUTH_LINK_TTL).then_some(entry.0)
+}
+
+/// 清空暂存的 MCP 授权深链接（退出登录或切换到另一账号时调用，防止跨号误弹授权框）
+pub(crate) fn clear_pending_mcp_authorize_link() {
+    *PENDING_MCP_AUTH_LINK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
 const ALLOWED_AUTHORIZE_KEYS: &[&str] = &[
@@ -459,6 +467,8 @@ fn validate_redirect_url(
         )
     })?;
     if actual.fragment().is_some()
+        || !actual.username().is_empty()
+        || actual.password().is_some()
         || !same_origin(&actual, &expected)
         || actual.path() != expected.path()
     {
@@ -570,34 +580,24 @@ fn find_orphan_grant_id(
     grants: &[GatewayMcpGrant],
     client_id: &str,
     before_ids: Option<&HashSet<String>>,
-    started_at: DateTime<Utc>,
+    _started_at: DateTime<Utc>,
 ) -> Option<String> {
-    let candidates = grants.iter().filter(|g| {
-        g.client_id == client_id
-            && g.revoked_at.as_deref().unwrap_or("").is_empty()
-            && !g.invalidated
-            && is_base64url_token(&g.id, GRANT_ID_LEN)
-    });
-    if let Some(before) = before_ids {
-        return candidates
-            .filter(|g| !before.contains(&g.id))
-            .max_by_key(|g| {
-                DateTime::parse_from_rfc3339(&g.created_at)
-                    .ok()
-                    .map(|dt| dt.with_timezone(&Utc))
-            })
-            .map(|g| g.id.clone());
-    }
-    let threshold = started_at - chrono::Duration::seconds(ORPHAN_LOOKBACK_SECS);
-    candidates
-        .filter_map(|g| {
-            let parsed = DateTime::parse_from_rfc3339(&g.created_at)
-                .ok()?
-                .with_timezone(&Utc);
-            (parsed >= threshold).then_some((parsed, g.id.clone()))
+    let before = before_ids?;
+    grants
+        .iter()
+        .filter(|g| {
+            g.client_id == client_id
+                && g.revoked_at.as_deref().unwrap_or("").is_empty()
+                && !g.invalidated
+                && is_base64url_token(&g.id, GRANT_ID_LEN)
+                && !before.contains(&g.id)
         })
-        .max_by_key(|(ts, _)| *ts)
-        .map(|(_, id)| id)
+        .max_by_key(|g| {
+            DateTime::parse_from_rfc3339(&g.created_at)
+                .ok()
+                .map(|dt| dt.with_timezone(&Utc))
+        })
+        .map(|g| g.id.clone())
 }
 
 impl RelayAccount {
@@ -1007,6 +1007,7 @@ mod unit_tests {
             "http://127.0.0.1:54321/callback?state=st_123".to_string(),
             format!("http://127.0.0.1:54321/callback?code={ok_code}&code={ok_code}&state=st_123"),
             format!("http://127.0.0.1:54321/callback?code={ok_code}&state=st_123#frag"),
+            format!("http://user@127.0.0.1:54321/callback?code={ok_code}&state=st_123"),
             "http://127.0.0.1:54321/callback?code=bad&state=st_123".to_string(),
         ] {
             assert!(validate_redirect_url(&bad, &auth, true).is_err(), "{bad}");
@@ -1041,9 +1042,10 @@ mod unit_tests {
                 invalidated: false,
             },
         ];
+        // 缺少事前快照时不凭本机时钟猜测，避免误删有效授权
         assert_eq!(
             find_orphan_grant_id(&grants, "mcp_client_abc123", None, started),
-            Some(ok_id_b.clone())
+            None
         );
 
         // 差集模式：即使本机时钟超前，仍精准选出新增的 grant，不误伤已有 grant

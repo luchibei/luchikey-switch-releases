@@ -16,6 +16,7 @@ import {
 import {
   captureProfileTarget,
   enqueueProfileWrite,
+  isStaleProfileTargetError,
 } from "../../account/accountQueries";
 import { FieldError, describedBy } from "./NoteParts";
 import {
@@ -83,20 +84,25 @@ export function useNotifyEmailCode(
     setError(null);
     const target = captureProfileTarget(queryClient);
     try {
-      await enqueueProfileWrite(queryClient, async () => {
-        await stopProfileRefetch(queryClient);
-        const updated = await notifyEmailApi.verify(email, digits);
-        applyProfileChange(
-          queryClient,
-          updated,
-          withVerifiedEmail(email),
-          target,
-        );
-      });
+      await enqueueProfileWrite(
+        queryClient,
+        async () => {
+          await stopProfileRefetch(queryClient);
+          const updated = await notifyEmailApi.verify(email, digits);
+          applyProfileChange(
+            queryClient,
+            updated,
+            withVerifiedEmail(email),
+            target,
+          );
+        },
+        target,
+      );
       setCode("");
       setSentTo(null);
       onVerified(email);
     } catch (cause) {
+      if (isStaleProfileTargetError(cause)) return;
       const rejected =
         isRelayError(cause) &&
         cause.reason !== undefined &&

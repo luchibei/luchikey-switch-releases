@@ -1,4 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { isRelayError } from "@/lib/api/relayAccount";
 import { affiliateApi } from "@/lib/api/relayAffiliate";
 import {
   isKeyRiskUnavailable,
@@ -40,6 +41,38 @@ const KEY_RISK_POLL_MS = 5 * 60_000;
 const AFFILIATE_STALE_MS = 30_000;
 const REDEEM_STALE_MS = 60_000;
 
+function isPermanentRelayError(error: unknown): boolean {
+  if (!isRelayError(error)) return false;
+  return (
+    error.status === 403 ||
+    error.status === 404 ||
+    error.kind === "forbidden" ||
+    error.kind === "notFound" ||
+    error.kind === "notSignedIn" ||
+    error.kind === "sessionExpired" ||
+    error.kind === "accountDisabled"
+  );
+}
+
+export function relayPollInterval(
+  baseMs: number,
+  isTerminal?: (error: unknown) => boolean,
+) {
+  return (query: { state: { error: unknown } }): number | false => {
+    const error = query.state.error;
+    if (isPermanentRelayError(error) || isTerminal?.(error)) {
+      return false;
+    }
+    if (
+      isRelayError(error) &&
+      (error.status === 429 || error.kind === "rateLimited")
+    ) {
+      return Math.max(baseMs, (error.retryAfter ?? 60) * 1000);
+    }
+    return baseMs;
+  };
+}
+
 export function useAnnouncements() {
   const signedIn = useRelaySignedIn();
   return useQuery({
@@ -47,10 +80,11 @@ export function useAnnouncements() {
     queryFn: () => noticesApi.list(),
     enabled: signedIn,
     staleTime: ANNOUNCEMENTS_STALE_MS,
-    refetchInterval: ANNOUNCEMENTS_POLL_MS,
+    refetchInterval: relayPollInterval(ANNOUNCEMENTS_POLL_MS),
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
-    retry: retryTransient,
+    retry: (count, error) =>
+      !isPermanentRelayError(error) && retryTransient(count, error),
   });
 }
 
@@ -73,11 +107,16 @@ export function useTicketSummary() {
     queryFn: () => ticketsApi.summary(),
     enabled: signedIn && ticketsOn,
     staleTime: TICKET_SUMMARY_STALE_MS,
-    refetchInterval: TICKET_SUMMARY_POLL_MS,
+    refetchInterval: relayPollInterval(
+      TICKET_SUMMARY_POLL_MS,
+      isTicketsDisabled,
+    ),
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: (count, error) =>
-      !isTicketsDisabled(error) && retryTransient(count, error),
+      !isTicketsDisabled(error) &&
+      !isPermanentRelayError(error) &&
+      retryTransient(count, error),
   });
 }
 
@@ -92,25 +131,51 @@ export function useTickets(filter: TicketFilter, enabled = true) {
       hasMoreTickets(last) ? last.page + 1 : undefined,
     enabled: signedIn && enabled,
     staleTime: TICKET_SUMMARY_STALE_MS,
-    refetchInterval: TICKET_SUMMARY_POLL_MS,
+    refetchInterval: relayPollInterval(
+      TICKET_SUMMARY_POLL_MS,
+      isTicketsDisabled,
+    ),
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: (count, error) =>
-      !isTicketsDisabled(error) && retryTransient(count, error),
+      !isTicketsDisabled(error) &&
+      !isPermanentRelayError(error) &&
+      retryTransient(count, error),
   });
 }
 
-/** 一张工单和它的对话；开着时每 30 秒刷新（打开会清掉「有新回复」） */
+function isTerminalTicketQueryError(error: unknown): boolean {
+  return isTicketsDisabled(error) || isPermanentRelayError(error);
+}
+
+function ticketPollInterval(query: {
+  state: { data?: { ticket: { status: string } }; error: unknown };
+}): number | false {
+  const { data, error } = query.state;
+  if (isTerminalTicketQueryError(error)) return false;
+  if (
+    isRelayError(error) &&
+    (error.status === 429 || error.kind === "rateLimited")
+  ) {
+    return Math.max(TICKET_THREAD_POLL_MS, (error.retryAfter ?? 60) * 1000);
+  }
+  if (data?.ticket.status === "closed") return false;
+  return TICKET_THREAD_POLL_MS;
+}
+
+/** 一张工单和它的对话；开着时每 30 秒刷新（关闭、403/404/功能关闭停刷，429 退避） */
 export function useTicket(id: number | null) {
   const signedIn = useRelaySignedIn();
   return useQuery({
     queryKey: relayQueryKeys.ticket(id ?? 0),
     queryFn: () => ticketsApi.get(id ?? 0),
     enabled: signedIn && id !== null,
-    refetchInterval: TICKET_THREAD_POLL_MS,
+    staleTime: 10_000,
+    refetchInterval: ticketPollInterval,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
-    retry: retryTransient,
+    retry: (count, error) =>
+      !isTerminalTicketQueryError(error) && retryTransient(count, error),
   });
 }
 
@@ -129,11 +194,13 @@ export function useKeyRisks({ readOnly = false }: { readOnly?: boolean } = {}) {
     queryFn: () => readKeyRiskPages((before) => keyRiskApi.list(before)),
     enabled: signedIn && !readOnly,
     staleTime: KEY_RISK_POLL_MS,
-    refetchInterval: KEY_RISK_POLL_MS,
+    refetchInterval: relayPollInterval(KEY_RISK_POLL_MS, isKeyRiskUnavailable),
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: (count, error) =>
-      !isKeyRiskUnavailable(error) && retryTransient(count, error),
+      !isKeyRiskUnavailable(error) &&
+      !isPermanentRelayError(error) &&
+      retryTransient(count, error),
   });
 }
 

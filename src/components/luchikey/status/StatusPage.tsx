@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -65,18 +65,23 @@ function healthLabel(
   }
 }
 
-function formatClock(iso?: string | null): string {
+function formatClock(iso?: string | null, locale?: string): string {
   if (!iso) return "";
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return dt.toLocaleTimeString(locale || undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 function V1MonitorRow({
   item,
+  locale,
   onReportIssue,
 }: {
   item: V1ListData["items"][number];
+  locale: string;
   onReportIssue?: (name: string) => void;
 }) {
   const { t } = useTranslation();
@@ -86,7 +91,7 @@ function V1MonitorRow({
   const cells: StatusStripCell[] = item.timeline.map((slot, idx) => ({
     key: `${slot.checkedAt}-${idx}`,
     state: slot.health,
-    label: formatClock(slot.checkedAt) || slot.checkedAt,
+    label: formatClock(slot.checkedAt, locale) || slot.checkedAt,
     detail: slot.latencyMs ? `${Math.round(slot.latencyMs)} ms` : undefined,
   }));
 
@@ -199,9 +204,11 @@ function V1MonitorRow({
 
 function V2MatrixView({
   data,
+  locale,
   onReportIssue,
 }: {
   data: V2MatrixData;
+  locale: string;
   onReportIssue?: (name: string) => void;
 }) {
   const { t } = useTranslation();
@@ -230,12 +237,15 @@ function V2MatrixView({
             {formatPlatformName(platform, t)}
           </h2>
           {items.map((item, idx) => {
+            const displayName =
+              item.groupName || formatPlatformName(platform, t);
             const cells: StatusStripCell[] = item.buckets.map((bucket) => ({
               key: bucket.bucketStart,
               state: bucket.metrics.hasSamples
                 ? bucket.health.health
                 : "unknown",
-              label: formatClock(bucket.bucketStart) || bucket.bucketStart,
+              label:
+                formatClock(bucket.bucketStart, locale) || bucket.bucketStart,
               detail: bucket.metrics.hasSamples
                 ? [
                     `${(bucket.metrics.successRate * 100).toFixed(1)}%`,
@@ -257,7 +267,7 @@ function V2MatrixView({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                     <span className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]">
-                      {item.groupName || formatPlatformName(platform, t)}
+                      {displayName}
                     </span>
                     <StatusPill tone={TONE_FOR_HEALTH[item.health.health]}>
                       {healthLabel(t, item.health.health)}
@@ -300,7 +310,7 @@ function V2MatrixView({
                         <PillButton
                           size="sm"
                           variant="outline"
-                          onClick={() => onReportIssue(item.groupName)}
+                          onClick={() => onReportIssue(displayName)}
                         >
                           {t("luchikey.status.reportIssue")}
                         </PillButton>
@@ -349,7 +359,7 @@ function V2MatrixView({
                 <StatusStrip
                   className="mt-2.5"
                   cells={cells}
-                  ariaLabel={item.groupName}
+                  ariaLabel={displayName}
                   emptyText={t("luchikey.status.v2SamplesEmpty")}
                 />
               </section>
@@ -363,15 +373,103 @@ function V2MatrixView({
 
 function V3StatusView({
   data,
+  locale,
   onReportIssue,
 }: {
   data: V3StatusData;
+  locale: string;
   onReportIssue?: (name: string) => void;
 }) {
   const { t } = useTranslation();
 
+  const renderComponent = (
+    comp: V3StatusData["categories"][number]["components"][number],
+  ) => {
+    const cells: StatusStripCell[] = comp.cells.map((cell, idx) =>
+      cell
+        ? {
+            key: `${cell.start}-${idx}`,
+            state: cell.health,
+            label: formatClock(cell.start, locale) || cell.start,
+            detail: [
+              cell.insufficient
+                ? t("luchikey.status.unknownSummary")
+                : `${(cell.successRate * 100).toFixed(1)}%`,
+              cell.ttftP50Ms ? `${Math.round(cell.ttftP50Ms)} ms` : null,
+              cell.probed && cell.probeLatencyMs
+                ? t("luchikey.status.probedBadge", {
+                    ms: Math.round(cell.probeLatencyMs),
+                  })
+                : null,
+              cell.topError,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          }
+        : {
+            key: `empty-${idx}`,
+            state: "unknown",
+            label: "—",
+          },
+    );
+
+    return (
+      <section key={comp.id} className="lk-row rounded-[20px] p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <span className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]">
+              {comp.name}
+            </span>
+            <StatusPill tone={TONE_FOR_HEALTH[comp.health]}>
+              {comp.model || healthLabel(t, comp.health)}
+            </StatusPill>
+            {comp.multiplier !== null && (
+              <StatusPill tone="info">
+                {t("luchikey.status.multiplierBadge", {
+                  rate: formatMultiplier(comp.multiplier),
+                })}
+              </StatusPill>
+            )}
+          </div>
+          <div className="lk-num flex shrink-0 flex-wrap items-center gap-2 text-[12px] text-[var(--lk-ink-2)]">
+            {comp.availability !== null && (
+              <span>
+                {t("luchikey.status.availabilityPercent", {
+                  percent: comp.availability.toFixed(1),
+                })}
+              </span>
+            )}
+            {onReportIssue &&
+              (comp.health === "down" || comp.health === "degraded") && (
+                <PillButton
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onReportIssue(comp.name)}
+                >
+                  {t("luchikey.status.reportIssue")}
+                </PillButton>
+              )}
+          </div>
+        </div>
+        <StatusStrip
+          className="mt-2.5"
+          cells={cells}
+          ariaLabel={comp.name}
+          emptyText={t("luchikey.status.unknownSummary")}
+        />
+      </section>
+    );
+  };
+
+  const featuredListed =
+    data.featured !== null &&
+    data.categories.some((cat) =>
+      cat.components.some((comp) => comp.id === data.featured?.id),
+    );
+
   return (
     <div className="flex flex-col gap-4">
+      {data.featured && !featuredListed && renderComponent(data.featured)}
       {data.categories.map((cat) => (
         <div key={cat.id} className="flex flex-col gap-2.5">
           <div className="flex items-center justify-between">
@@ -387,85 +485,7 @@ function V3StatusView({
             )}
           </div>
 
-          {cat.components.map((comp) => {
-            const cells: StatusStripCell[] = comp.cells.map((cell, idx) =>
-              cell
-                ? {
-                    key: `${cell.start}-${idx}`,
-                    state: cell.health,
-                    label: formatClock(cell.start) || cell.start,
-                    detail: [
-                      cell.insufficient
-                        ? t("luchikey.status.unknownSummary")
-                        : `${(cell.successRate * 100).toFixed(1)}%`,
-                      cell.ttftP50Ms
-                        ? `${Math.round(cell.ttftP50Ms)} ms`
-                        : null,
-                      cell.probed && cell.probeLatencyMs
-                        ? t("luchikey.status.probedBadge", {
-                            ms: Math.round(cell.probeLatencyMs),
-                          })
-                        : null,
-                      cell.topError,
-                    ]
-                      .filter(Boolean)
-                      .join(" · "),
-                  }
-                : {
-                    key: `empty-${idx}`,
-                    state: "unknown",
-                    label: "—",
-                  },
-            );
-
-            return (
-              <section key={comp.id} className="lk-row rounded-[20px] p-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                    <span className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]">
-                      {comp.name}
-                    </span>
-                    <StatusPill tone={TONE_FOR_HEALTH[comp.health]}>
-                      {comp.model || healthLabel(t, comp.health)}
-                    </StatusPill>
-                    {comp.multiplier !== null && (
-                      <StatusPill tone="info">
-                        {t("luchikey.status.multiplierBadge", {
-                          rate: formatMultiplier(comp.multiplier),
-                        })}
-                      </StatusPill>
-                    )}
-                  </div>
-                  <div className="lk-num flex shrink-0 flex-wrap items-center gap-2 text-[12px] text-[var(--lk-ink-2)]">
-                    {comp.availability !== null && (
-                      <span>
-                        {t("luchikey.status.availabilityPercent", {
-                          percent: comp.availability.toFixed(1),
-                        })}
-                      </span>
-                    )}
-                    {onReportIssue &&
-                      (comp.health === "down" ||
-                        comp.health === "degraded") && (
-                        <PillButton
-                          size="sm"
-                          variant="outline"
-                          onClick={() => onReportIssue(comp.name)}
-                        >
-                          {t("luchikey.status.reportIssue")}
-                        </PillButton>
-                      )}
-                  </div>
-                </div>
-                <StatusStrip
-                  className="mt-2.5"
-                  cells={cells}
-                  ariaLabel={comp.name}
-                  emptyText={t("luchikey.status.unknownSummary")}
-                />
-              </section>
-            );
-          })}
+          {cat.components.map(renderComponent)}
         </div>
       ))}
     </div>
@@ -475,11 +495,26 @@ function V3StatusView({
 export function StatusPage() {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
-  const { signedIn, openLogin } = useRelayAccount();
+  const {
+    loading,
+    signedIn,
+    status: accountStatus,
+    openLogin,
+  } = useRelayAccount();
+  const currentOwner = signedIn ? (accountStatus?.user?.id ?? null) : null;
+  const lastOwnerRef = useRef<number | null>(currentOwner);
   const status = useChannelStatusOverview(60_000);
   const support = useSupportCenter();
   const pelicanQuery = usePelicanList(signedIn && status.pelicanEnabled);
   const [incidentsOpen, setIncidentsOpen] = useState(false);
+
+  useEffect(() => {
+    const prevOwner = lastOwnerRef.current;
+    lastOwnerRef.current = currentOwner;
+    const switchedAccount = prevOwner !== null && prevOwner !== currentOwner;
+    if (!loading && signedIn && !switchedAccount) return;
+    setIncidentsOpen(false);
+  }, [loading, signedIn, currentOwner]);
 
   const overview = status.data;
   const staleMsg =
@@ -497,6 +532,9 @@ export function StatusPage() {
     });
     void queryClient.invalidateQueries({
       queryKey: [...relayQueryKeys.channelStatus, "v1-detail"],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: [...relayQueryKeys.channelStatus, "v3-incidents"],
     });
   };
 
@@ -651,7 +689,7 @@ export function StatusPage() {
                   {overview.dataThrough && (
                     <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
                       {t("luchikey.status.dataThrough", {
-                        time: formatClock(overview.dataThrough),
+                        time: formatClock(overview.dataThrough, i18n.language),
                       })}
                     </span>
                   )}
@@ -660,6 +698,7 @@ export function StatusPage() {
                 {overview.mode === "v2" && overview.v2 && (
                   <V2MatrixView
                     data={overview.v2}
+                    locale={i18n.language}
                     onReportIssue={
                       support.enabled ? openSupportWithContext : undefined
                     }
@@ -668,6 +707,7 @@ export function StatusPage() {
                 {overview.mode === "v3" && overview.v3 && (
                   <V3StatusView
                     data={overview.v3}
+                    locale={i18n.language}
                     onReportIssue={
                       support.enabled ? openSupportWithContext : undefined
                     }
@@ -679,6 +719,7 @@ export function StatusPage() {
                       <V1MonitorRow
                         key={item.id}
                         item={item}
+                        locale={i18n.language}
                         onReportIssue={
                           support.enabled ? openSupportWithContext : undefined
                         }
@@ -727,7 +768,8 @@ export function StatusPage() {
                                 : ""}
                             </span>
                             <span className="lk-num text-[var(--lk-ink-3)]">
-                              {formatClock(item.checkedAt) || item.checkedAt}
+                              {formatClock(item.checkedAt, i18n.language) ||
+                                item.checkedAt}
                             </span>
                           </li>
                         ))}
@@ -741,7 +783,7 @@ export function StatusPage() {
         </div>
       </div>
 
-      {status.mode === "v3" && (
+      {signedIn && !loading && status.mode === "v3" && (
         <IncidentsDialog open={incidentsOpen} onOpenChange={setIncidentsOpen} />
       )}
     </>

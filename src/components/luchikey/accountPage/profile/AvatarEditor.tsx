@@ -15,6 +15,7 @@ import type { Profile } from "@/lib/api/relayProfile";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { isStaleProfileTargetError } from "../../account/accountQueries";
 import { RowNote } from "../parts";
 import {
   AVATAR_ACCEPT,
@@ -57,7 +58,7 @@ function AvatarCircle({ profile }: { profile: Profile }) {
       aria-hidden="true"
       className="lk-avatar flex h-14 w-14 shrink-0 items-center justify-center rounded-full text-[22px] font-extrabold"
     >
-      {initialOf(profile.email)}
+      {initialOf(profile.emailBound ? profile.email : profile.username)}
     </span>
   );
 }
@@ -82,6 +83,7 @@ export function AvatarEditor({
   const changeButtonRef = useRef<HTMLButtonElement>(null);
   const removeButtonRef = useRef<HTMLButtonElement>(null);
   const removedInlineRef = useRef(false);
+  const inFlightRef = useRef(false);
   const errorId = useId();
   const [task, setTask] = useState<AvatarTask | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -106,6 +108,8 @@ export function AvatarEditor({
   }, [task, profile.avatarUrl]);
 
   const upload = async (file: File) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setTask("upload");
     setError(null);
     try {
@@ -113,15 +117,19 @@ export function AvatarEditor({
       await save({ avatarUrl }, { avatarUrl });
       toast.success(t("luchikey.profile.avatarSaved"));
     } catch (failure) {
+      if (isStaleProfileTargetError(failure)) return;
       setError(uploadErrorMessage(t, failure));
       // 读图的问题是本机的，不是登录失效
       if (!isAvatarImageError(failure)) reportError(failure);
     } finally {
+      inFlightRef.current = false;
       setTask(null);
     }
   };
 
   const remove = async (inline: boolean): Promise<boolean> => {
+    if (inFlightRef.current) return false;
+    inFlightRef.current = true;
     removedInlineRef.current = inline;
     setTask("remove");
     setError(null);
@@ -132,6 +140,7 @@ export function AvatarEditor({
       return true;
     } catch (failure) {
       removedInlineRef.current = false;
+      if (isStaleProfileTargetError(failure)) return false;
       setError(
         t("luchikey.profile.removeFailed", {
           error: relayErrorMessage(t, failure),
@@ -140,6 +149,7 @@ export function AvatarEditor({
       reportError(failure);
       return false;
     } finally {
+      inFlightRef.current = false;
       setTask(null);
     }
   };

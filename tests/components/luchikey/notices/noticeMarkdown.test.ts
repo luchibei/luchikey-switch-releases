@@ -397,6 +397,29 @@ describe("parseInline", () => {
       ),
     ).toEqual([text("<b> & *不是斜体* 你好 &bogus; �")]);
   });
+  it("falls back empty markdown and html links to their destination url", () => {
+    expect(
+      parseInline('[](https://example.com) <a href="https://a.example/x"></a>'),
+    ).toEqual([
+      {
+        type: "link",
+        href: "https://example.com/",
+        children: [text("https://example.com/")],
+      },
+      text(" "),
+      {
+        type: "link",
+        href: "https://a.example/x",
+        children: [text("https://a.example/x")],
+      },
+    ]);
+  });
+
+  it("avoids turning empty comment blocks followed by dashes into headings", () => {
+    expect(parseMarkdown("<!-- only comment -->\n---")).toEqual([
+      { type: "hr" },
+    ]);
+  });
 });
 
 describe("markdownPreview", () => {

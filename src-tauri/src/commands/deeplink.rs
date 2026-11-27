@@ -49,7 +49,13 @@ pub async fn import_from_deeplink_unified(
             // 导入后立即切换的 Codex 供应商：和手动切换一样，随后把留在别的组里的旧会话迁进来。
             let switches_codex =
                 request.app.as_deref() == Some("codex") && request.enabled == Some(true);
-            let provider_id = import_provider_from_deeplink(&state, request)?;
+            let state_cloned = state.inner().clone();
+            let provider_id = tauri::async_runtime::spawn_blocking(move || {
+                import_provider_from_deeplink(&state_cloned, request)
+            })
+            .await
+            .map_err(|e| format!("导入供应商任务执行失败: {e}"))?
+            .map_err(|e| e.to_string())?;
             if switches_codex {
                 crate::codex_history_migration::schedule_codex_history_migration(app);
             }
@@ -59,14 +65,27 @@ pub async fn import_from_deeplink_unified(
             }))
         }
         "prompt" => {
-            let prompt_id = import_prompt_from_deeplink(&state, request)?;
+            let state_cloned = state.inner().clone();
+            let prompt_id = tauri::async_runtime::spawn_blocking(move || {
+                import_prompt_from_deeplink(&state_cloned, request)
+            })
+            .await
+            .map_err(|e| format!("导入提示词任务执行失败: {e}"))?
+            .map_err(|e| e.to_string())?;
             Ok(serde_json::json!({
                 "type": "prompt",
                 "id": prompt_id
             }))
         }
         "mcp" => {
-            let result = import_mcp_from_deeplink(&state, request)?;
+            let _guards = super::mcp::lock_all_mcp_apps(&state).await;
+            let state_cloned = state.inner().clone();
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                import_mcp_from_deeplink(&state_cloned, request)
+            })
+            .await
+            .map_err(|e| format!("导入 MCP 任务执行失败: {e}"))?
+            .map_err(|e| e.to_string())?;
             // Add type field to the result
             Ok(serde_json::json!({
                 "type": "mcp",
@@ -76,7 +95,13 @@ pub async fn import_from_deeplink_unified(
             }))
         }
         "skill" => {
-            let skill_key = import_skill_from_deeplink(&state, request)?;
+            let state_cloned = state.inner().clone();
+            let skill_key = tauri::async_runtime::spawn_blocking(move || {
+                import_skill_from_deeplink(&state_cloned, request)
+            })
+            .await
+            .map_err(|e| format!("导入技能任务执行失败: {e}"))?
+            .map_err(|e| e.to_string())?;
             Ok(serde_json::json!({
                 "type": "skill",
                 "key": skill_key

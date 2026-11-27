@@ -39,21 +39,24 @@ const IDLE: CodeCheck = {
 export function useCodeCheck(run: (code: string) => Promise<CodeCheckResult>) {
   const [check, setCheck] = useState<CodeCheck>(IDLE);
   const latest = useRef("");
+  const seqRef = useRef(0);
 
   const start = useCallback(
     async (raw: string) => {
       const code = raw.trim();
       if (!code) {
+        seqRef.current += 1;
         latest.current = "";
         setCheck(IDLE);
         return;
       }
       if (code === latest.current) return;
+      const seq = ++seqRef.current;
       latest.current = code;
       setCheck({ ...IDLE, state: "checking", code });
       try {
         const result = await run(code);
-        if (latest.current !== code) return;
+        if (seqRef.current !== seq) return;
         setCheck({
           state: result.valid ? "valid" : "invalid",
           code,
@@ -61,7 +64,7 @@ export function useCodeCheck(run: (code: string) => Promise<CodeCheckResult>) {
           bonusAmount: result.bonusAmount ?? 0,
         });
       } catch {
-        if (latest.current !== code) return;
+        if (seqRef.current !== seq) return;
         latest.current = "";
         setCheck({ ...IDLE, state: "unknown", code });
       }
@@ -71,6 +74,7 @@ export function useCodeCheck(run: (code: string) => Promise<CodeCheckResult>) {
 
   /** 码改了：旧结论作废 */
   const reset = useCallback(() => {
+    seqRef.current += 1;
     latest.current = "";
     setCheck(IDLE);
   }, []);

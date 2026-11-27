@@ -15,6 +15,7 @@ import {
   addPendingProfilePatch,
   captureProfileTarget,
   enqueueProfileWrite,
+  isStaleProfileTargetError,
 } from "../../account/accountQueries";
 import { AccountRow } from "../parts";
 import {
@@ -144,11 +145,17 @@ function useNotifyToggle(profile: Profile) {
       await stopProfileRefetch(queryClient);
       pendingId = addPendingProfilePatch(queryClient, target, patch);
       patchCachedProfile(queryClient, patch, target);
-      await enqueueProfileWrite(queryClient, async () => {
-        await stopProfileRefetch(queryClient);
-        const updated = await profileApi.update({ balanceNotifyEnabled: next });
-        applyProfileChange(queryClient, updated, patch, target, pendingId);
-      });
+      await enqueueProfileWrite(
+        queryClient,
+        async () => {
+          await stopProfileRefetch(queryClient);
+          const updated = await profileApi.update({
+            balanceNotifyEnabled: next,
+          });
+          applyProfileChange(queryClient, updated, patch, target, pendingId);
+        },
+        target,
+      );
     } catch (error) {
       rollbackProfileChange(
         queryClient,
@@ -156,6 +163,7 @@ function useNotifyToggle(profile: Profile) {
         target,
         pendingId,
       );
+      if (isStaleProfileTargetError(error)) return;
       reportError(error);
       if (!isSignedOutError(error)) {
         toast.error(

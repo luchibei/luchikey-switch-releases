@@ -23,6 +23,7 @@ import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   enqueueProfileWrite,
+  isStaleProfileTargetError,
 } from "../../account/accountQueries";
 import { RowNote } from "../parts";
 import { FieldError, describedBy } from "./NoteParts";
@@ -142,6 +143,7 @@ function FixedThreshold({
   };
 
   const restoreDefault = async () => {
+    if (saving !== null) return;
     restoreFocusToInput.current = true;
     await save(0, "default");
   };
@@ -274,18 +276,22 @@ function useThresholdSave() {
     setSaveError(null);
     const target = captureProfileTarget(queryClient);
     try {
-      await enqueueProfileWrite(queryClient, async () => {
-        await stopProfileRefetch(queryClient);
-        const updated = await profileApi.update({
-          balanceNotifyThreshold: value,
-        });
-        applyProfileChange(
-          queryClient,
-          updated,
-          withNotify({ threshold: value > 0 ? value : null }),
-          target,
-        );
-      });
+      await enqueueProfileWrite(
+        queryClient,
+        async () => {
+          await stopProfileRefetch(queryClient);
+          const updated = await profileApi.update({
+            balanceNotifyThreshold: value,
+          });
+          applyProfileChange(
+            queryClient,
+            updated,
+            withNotify({ threshold: value > 0 ? value : null }),
+            target,
+          );
+        },
+        target,
+      );
       toast.success(
         value > 0
           ? t("luchikey.notify.threshold.saved", {
@@ -294,6 +300,7 @@ function useThresholdSave() {
           : t("luchikey.notify.threshold.restored"),
       );
     } catch (error) {
+      if (isStaleProfileTargetError(error)) return;
       reportError(error);
       if (!isSignedOutError(error)) {
         setSaveError(

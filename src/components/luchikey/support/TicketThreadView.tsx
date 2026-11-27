@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { RotateCcw, Send } from "lucide-react";
@@ -35,6 +35,8 @@ interface TicketThreadViewProps {
   /** 已关闭的工单里点「提交新工单」 */
   onNewTicket: () => void;
   onClose: () => void;
+  /** 正在发消息、关单或重开：对话壳锁住返回/关闭 */
+  onBusyChange?: (busy: boolean) => void;
 }
 
 /**
@@ -50,6 +52,7 @@ export function TicketThreadView({
   onBack,
   onNewTicket,
   onClose,
+  onBusyChange,
 }: TicketThreadViewProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -65,6 +68,14 @@ export function TicketThreadView({
   });
   const [confirming, setConfirming] = useState(false);
 
+  useEffect(() => {
+    onBusyChange?.(actions.running);
+  }, [actions.running, onBusyChange]);
+
+  useEffect(() => {
+    return () => onBusyChange?.(false);
+  }, [onBusyChange]);
+
   const disabled = isTicketsDisabled(ticket.error);
   const closed = detail ? isClosedStatus(detail.ticket.status) : false;
   const ready = detail !== undefined && !disabled;
@@ -76,6 +87,7 @@ export function TicketThreadView({
         id={id}
         ticket={detail?.ticket ?? preview ?? undefined}
         onBack={onBack}
+        backDisabled={actions.running}
         closing={actions.busy === "close"}
         closeDisabled={actions.running}
         onCloseTicket={ready && !closed ? () => setConfirming(true) : undefined}
@@ -110,7 +122,11 @@ export function TicketThreadView({
         <ThreadPlaceholder ticket={ticket} />
       )}
       <DialogActions>
-        <PillButton variant="muted" onClick={onClose}>
+        <PillButton
+          variant="muted"
+          disabled={actions.running}
+          onClick={onClose}
+        >
           {t("luchikey.tickets.close")}
         </PillButton>
         {ready &&

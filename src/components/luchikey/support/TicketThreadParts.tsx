@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, Lock, MessagesSquare, RotateCw } from "lucide-react";
 import {
@@ -23,6 +24,7 @@ export function ThreadHeader({
   id,
   ticket,
   onBack,
+  backDisabled = false,
   onCloseTicket,
   closing,
   closeDisabled = false,
@@ -31,6 +33,8 @@ export function ThreadHeader({
   /** 取到的工单，或者列表里的那一行 */
   ticket: Ticket | undefined;
   onBack: () => void;
+  /** 正在发消息/关单/重开：锁住返回列表 */
+  backDisabled?: boolean;
   /** 没给就不显示「关闭工单」（已关闭、还没取到） */
   onCloseTicket?: () => void;
   closing: boolean;
@@ -64,6 +68,7 @@ export function ThreadHeader({
     <TicketsHeader
       icon={MessagesSquare}
       onBack={onBack}
+      backDisabled={backDisabled}
       title={ticket?.title || number}
       description={meta}
       descriptionAside={
@@ -170,17 +175,42 @@ export function ThreadPlaceholder({ ticket }: { ticket: TicketQuery }) {
   );
 }
 
-/** 对话最下面：「每 30 秒自动刷新 · 刷新」；刷新失败时说出来（手上的对话照样显示） */
+function subscribeOnlineStatus(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("online", callback);
+  window.addEventListener("offline", callback);
+  return () => {
+    window.removeEventListener("online", callback);
+    window.removeEventListener("offline", callback);
+  };
+}
+
+function readOnlineStatus(): boolean {
+  return typeof navigator === "undefined" ? true : navigator.onLine;
+}
+
+/** 对话最下面：「每 30 秒自动刷新 · 刷新」；离线、已关闭或刷新失败时明确说明 */
 export function RefreshNote({ ticket }: { ticket: TicketQuery }) {
   const { t } = useTranslation();
+  const online = useSyncExternalStore(
+    subscribeOnlineStatus,
+    readOnlineStatus,
+    () => true,
+  );
+  const closed = ticket.data?.ticket.status === "closed";
   const seconds = Math.round(TICKET_THREAD_POLL_MS / 1000);
+  const statusText = !online
+    ? t("luchikey.tickets.thread.offline")
+    : ticket.isRefetchError
+      ? t("luchikey.tickets.thread.refreshFailed", {
+          error: ticketErrorMessage(t, ticket.error),
+        })
+      : closed
+        ? t("luchikey.tickets.thread.closedRefresh")
+        : t("luchikey.tickets.thread.autoRefresh", { seconds });
   return (
     <p className="m-0 mt-4 text-center text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-      {ticket.isRefetchError
-        ? t("luchikey.tickets.thread.refreshFailed", {
-            error: ticketErrorMessage(t, ticket.error),
-          })
-        : t("luchikey.tickets.thread.autoRefresh", { seconds })}
+      {statusText}
       {" · "}
       <button
         type="button"

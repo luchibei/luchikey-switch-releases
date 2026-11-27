@@ -31,6 +31,7 @@ interface ResetPasswordFormProps {
   onDone: (email: string) => void;
   /** 链接失效了：回「找回密码」再发一封 */
   onResend: (email: string) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 interface FormError {
@@ -46,6 +47,7 @@ interface FormError {
 export function ResetPasswordForm({
   onDone,
   onResend,
+  onBusyChange,
 }: ResetPasswordFormProps) {
   const { t } = useTranslation();
   const { status, showLoginNotice } = useRelayAccount();
@@ -61,10 +63,23 @@ export function ResetPasswordForm({
   const [formError, setFormError] = useState<FormError | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
   const focusPasswordNext = useRef(false);
   const linkRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const confirmRef = useRef<HTMLInputElement>(null);
+
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+      onBusyChange?.(false);
+    },
+    [onBusyChange],
+  );
+
+  useEffect(() => {
+    onBusyChange?.(submitting);
+  }, [submitting, onBusyChange]);
 
   const link = useMemo(
     () => parseResetLink(linkText, status?.host),
@@ -130,9 +145,11 @@ export function ResetPasswordForm({
         token: link.token,
         newPassword: password,
       });
+      if (!mountedRef.current) return;
       showLoginNotice({ kind: "passwordReset", email: link.email });
       onDone(link.email);
     } catch (error) {
+      if (!mountedRef.current) return;
       setFormError({
         message: relayErrorMessage(t, error),
         tokenInvalid:
@@ -140,7 +157,7 @@ export function ResetPasswordForm({
       });
     } finally {
       inFlight.current = false;
-      setSubmitting(false);
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 
@@ -157,6 +174,7 @@ export function ResetPasswordForm({
             autoFocus
             autoComplete="off"
             spellCheck={false}
+            disabled={submitting}
             className={cn(FIELD_CLASS, "min-w-0 flex-1")}
             placeholder={t("luchikey.auth.reset.linkPlaceholder")}
             value={linkText}
@@ -172,6 +190,7 @@ export function ResetPasswordForm({
             variant="soft"
             icon={ClipboardPaste}
             className="h-10"
+            disabled={submitting}
             onClick={() => void paste()}
           >
             {t("luchikey.auth.reset.paste")}
@@ -223,6 +242,7 @@ export function ResetPasswordForm({
             confirmError={errors.confirm}
             passwordRef={passwordRef}
             confirmRef={confirmRef}
+            disabled={submitting}
           />
           <FieldNote>{t("luchikey.auth.reset.signOutHint")}</FieldNote>
         </>
@@ -234,6 +254,7 @@ export function ResetPasswordForm({
           variant="soft"
           icon={Send}
           className="self-start"
+          disabled={submitting}
           onClick={() => onResend(link.email)}
         >
           {t("luchikey.auth.reset.resend")}

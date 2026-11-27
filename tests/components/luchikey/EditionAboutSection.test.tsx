@@ -6,6 +6,11 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 import { EDITION } from "@/config/edition";
 
 const settingsApi = vi.hoisted(() => ({ openExternal: vi.fn() }));
+const toast = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}));
 const relayConsoleApi = vi.hoisted(() => ({
   open: vi.fn(),
   clearData: vi.fn(),
@@ -18,6 +23,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   settingsApi,
   relayConsoleApi,
 }));
+vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "1.0.0" }));
 vi.mock("@/components/luchikey/account/queries", () => ({
   useGatewaySettings: () => ({
@@ -45,6 +51,8 @@ beforeEach(() => {
   publicSettingsState.docUrl = null;
   settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
   relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
+  toast.success.mockReset();
+  toast.error.mockReset();
 });
 
 describe("EditionAboutSection", () => {
@@ -124,5 +132,18 @@ describe("EditionAboutSection", () => {
     expect(settingsApi.openExternal).toHaveBeenCalledWith(
       "https://docs.luchikey.com/guide",
     );
+  });
+
+  it("shows an error toast instead of leaking rejection when external launch fails", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    settingsApi.openExternal.mockRejectedValue(new Error("no browser found"));
+    const user = userEvent.setup();
+    try {
+      render(<EditionAboutSection isPortable={false} />);
+      await user.click(screen.getByRole("button", { name: "接口文档" }));
+      expect(toast.error).toHaveBeenCalledWith("no browser found");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -223,14 +223,18 @@ fn transport_error(error: reqwest::Error) -> RelayError {
 }
 
 fn parse_retry_after(headers: &header::HeaderMap) -> Option<u64> {
-    headers
-        .get(header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(|secs| secs.min(MAX_RETRY_AFTER_SECS))
+    let raw = headers.get(header::RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(secs.min(MAX_RETRY_AFTER_SECS));
+    }
+    let target = chrono::DateTime::parse_from_rfc2822(raw).ok()?;
+    let wait_secs = target
+        .signed_duration_since(chrono::Utc::now())
+        .num_seconds();
+    if wait_secs <= 0 {
+        return None;
+    }
+    Some((wait_secs as u64).min(MAX_RETRY_AFTER_SECS))
 }
 
 async fn read_limited(
@@ -320,7 +324,16 @@ fn decode<T: DeserializeOwned>(
             .and_then(Value::as_str)
             .map(truncate)
             .unwrap_or_else(|| "response has no success code".into());
-        return Err(unexpected(message));
+        let reason = envelope
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        return Err(RelayError {
+            reason,
+            ..unexpected(message)
+        });
     }
     let data = envelope.get("data").cloned().unwrap_or(Value::Null);
     // 不带 serde 的原文：里面可能有回应里的值（令牌、Key）

@@ -223,6 +223,7 @@ const zh: Messages = {
       alreadyRelay: "{{apps}} 已经在用中转站",
       alreadyOfficial: "{{apps}} 已经在用官方账号",
       noRelay: "还没有配置中转站，先粘贴 API Key",
+      partialNoRelay: "{{apps}} 还没配置中转站，已跳过",
       failed: "{{app}} 切换失败：{{error}}",
       restartHint:
         "Codex、Gemini CLI 重启后生效；Claude Code 已打开的会话会自动跟随。",
@@ -381,6 +382,7 @@ const zhTW: Messages = {
       alreadyRelay: "{{apps}} 已經在用中轉站",
       alreadyOfficial: "{{apps}} 已經在用官方帳號",
       noRelay: "還沒有設定中轉站，先貼上 API Key",
+      partialNoRelay: "{{apps}} 尚未設定中轉站，已略過",
       failed: "{{app}} 切換失敗：{{error}}",
       restartHint:
         "Codex、Gemini CLI 重新啟動後生效；Claude Code 已開啟的對話會自動跟隨。",
@@ -543,6 +545,7 @@ const en: Messages = {
       alreadyRelay: "{{apps}} already on the relay",
       alreadyOfficial: "{{apps}} already on the official account",
       noRelay: "The relay is not set up yet. Paste an API key first.",
+      partialNoRelay: "Skipped {{apps}} because the relay is not set up yet.",
       failed: "{{app}} switch failed: {{error}}",
       restartHint:
         "Restart Codex and Gemini CLI to apply. Open Claude Code sessions follow automatically.",

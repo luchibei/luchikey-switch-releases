@@ -106,6 +106,9 @@ export function PriceModelRow({
         }),
       );
     }
+    if (primaryLines.length === 0) {
+      primaryLines.push(t("luchikey.pricing.noPrice"));
+    }
     if (group.imageRateIndependent) {
       specialBadge = t("luchikey.pricing.imageIndependentRate", {
         rate: formatMultiplier(group.imageRateMultiplier),
@@ -365,6 +368,16 @@ export function PriceModelRow({
               resolved.cacheWritePerMillion !== null
                 ? t("luchikey.pricing.cacheWritePerM", {
                     price: fmt(resolved.cacheWritePerMillion),
+                  })
+                : null,
+              resolved.cacheWrite1hPerMillion !== null
+                ? t("luchikey.pricing.cacheWrite1hPerM", {
+                    price: fmt(resolved.cacheWrite1hPerMillion),
+                  })
+                : null,
+              resolved.cacheWrite12hPerMillion !== null
+                ? t("luchikey.pricing.cacheWrite12hPerM", {
+                    price: fmt(resolved.cacheWrite12hPerMillion),
                   })
                 : null,
               resolved.cacheReadPerMillion !== null

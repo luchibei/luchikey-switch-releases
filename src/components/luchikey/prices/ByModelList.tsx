@@ -23,6 +23,7 @@ interface ModelOption {
   model: PricingModel;
   cost: number;
   bindable: boolean;
+  showcaseOnly: boolean;
 }
 
 interface ByModelListProps {
@@ -59,6 +60,7 @@ export function ByModelList({
 
   for (const group of groups) {
     const bindable = bindableGroupIds ? bindableGroupIds.has(group.id) : true;
+    const showcaseOnly = group.subscriptionType !== "standard" && !bindable;
     for (const model of group.models) {
       if (!filterFn(group, model)) continue;
       const platform = (model.platform || group.platform || "").toLowerCase();
@@ -68,6 +70,7 @@ export function ByModelList({
         model,
         cost: primaryComparisonCost(group, model, groupRates),
         bindable,
+        showcaseOnly,
       };
       const existing = byModel.get(key);
       if (existing) {
@@ -175,10 +178,16 @@ export function ByModelList({
                   copied={copiedModel === name}
                   onCopy={() => onCopyModel(name)}
                 />
-                {!best.bindable && (
+                {best.showcaseOnly ? (
                   <StatusPill tone="warn">
                     {t("luchikey.pricing.showcaseOnlyTag")}
                   </StatusPill>
+                ) : (
+                  !best.bindable && (
+                    <StatusPill tone="off">
+                      {t("luchikey.pricing.exclusiveTag")}
+                    </StatusPill>
+                  )
                 )}
               </div>
               <div className="lk-num flex flex-wrap items-center gap-2 text-[12.5px]">
@@ -191,23 +200,25 @@ export function ByModelList({
                 <span className="font-bold text-[var(--lk-ink-1)]">
                   {quickPrice}
                 </span>
-                {rest.length > 0 && (
-                  <button
-                    type="button"
-                    aria-expanded={expanded}
-                    onClick={() => toggle(key)}
-                    className="inline-flex items-center gap-0.5 text-[12px] font-medium text-[var(--lk-link)] hover:underline"
-                  >
-                    {expanded ? (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    )}
-                    {expanded
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => toggle(key)}
+                  className="inline-flex items-center gap-0.5 text-[12px] font-medium text-[var(--lk-link)] hover:underline"
+                >
+                  {expanded ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                  {rest.length > 0
+                    ? expanded
                       ? t("luchikey.pricing.collapseGroups")
-                      : t("luchikey.pricing.otherGroups", { n: rest.length })}
-                  </button>
-                )}
+                      : t("luchikey.pricing.otherGroups", { n: rest.length })
+                    : expanded
+                      ? t("luchikey.pricing.hideDetails")
+                      : t("luchikey.pricing.showDetails")}
+                </button>
               </div>
             </div>
 
@@ -220,10 +231,16 @@ export function ByModelList({
                   >
                     <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--lk-ink-2)]">
                       <span>{opt.group.name}</span>
-                      {!opt.bindable && (
+                      {opt.showcaseOnly ? (
                         <StatusPill tone="warn">
                           {t("luchikey.pricing.showcaseOnlyTag")}
                         </StatusPill>
+                      ) : (
+                        !opt.bindable && (
+                          <StatusPill tone="off">
+                            {t("luchikey.pricing.exclusiveTag")}
+                          </StatusPill>
+                        )
                       )}
                     </div>
                     <PriceModelRow

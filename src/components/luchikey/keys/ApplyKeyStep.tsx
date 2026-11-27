@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PlugZap } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
@@ -22,16 +22,28 @@ const TOOL_MARK_SIZE = 32;
 interface ApplyKeyStepProps {
   apiKey: RelayApiKey;
   groups: RelayGroup[];
+  onApplyingChange?: (busy: boolean) => void;
   onDone: () => void;
 }
 
 /** 新建对话框的第二步：问「用于哪些工具」，选好后写配置并切到中转站。 */
-export function ApplyKeyStep({ apiKey, groups, onDone }: ApplyKeyStepProps) {
+export function ApplyKeyStep({
+  apiKey,
+  groups,
+  onApplyingChange,
+  onDone,
+}: ApplyKeyStepProps) {
   const { t, i18n } = useTranslation();
   const applyKey = useApplyRelayKey();
   const tools = supportedTools(apiKey, groups);
   const [selected, setSelected] = useState<RelayAppId[]>(tools);
   const [applying, setApplying] = useState(false);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    onApplyingChange?.(applying);
+    return () => onApplyingChange?.(false);
+  }, [applying, onApplyingChange]);
 
   // 勾选后仍按工具的固定顺序排，不按点的先后
   const toggle = (app: RelayAppId, checked: boolean) =>
@@ -42,6 +54,8 @@ export function ApplyKeyStep({ apiKey, groups, onDone }: ApplyKeyStepProps) {
     );
 
   const apply = async () => {
+    if (inFlightRef.current || applying) return;
+    inFlightRef.current = true;
     setApplying(true);
     try {
       const results = await applyKey({
@@ -62,6 +76,7 @@ export function ApplyKeyStep({ apiKey, groups, onDone }: ApplyKeyStepProps) {
         }),
       );
     } finally {
+      inFlightRef.current = false;
       setApplying(false);
     }
   };

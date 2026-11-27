@@ -37,11 +37,17 @@ fn is_console_page(url: &Url) -> bool {
     Url::parse(CONSOLE_ORIGIN).is_ok_and(|console| url.origin() == console.origin())
 }
 
-/// GitHub、Google 登录（整页跳转）要经过的网站。
+/// 控制台当前顶层页面是否仍位于本控制台站点源站。
+pub(crate) fn is_console_origin(url: &Url) -> bool {
+    url.scheme() == "https" && is_console_page(url)
+}
+
+/// GitHub、Google 登录（整页跳转）要经过的精确主机名（避免开放 `*.github.com` / `*.google.com` 的任意用户托管子域）。
 fn is_sign_in_host(host: &str) -> bool {
-    let host = host.to_ascii_lowercase();
-    let within = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
-    within("github.com") || within("google.com") || host == "accounts.youtube.com"
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "github.com" | "accounts.google.com" | "www.google.com" | "accounts.youtube.com"
+    )
 }
 
 /// 页面在控制台窗口里要跳转到这个地址时怎么处理。

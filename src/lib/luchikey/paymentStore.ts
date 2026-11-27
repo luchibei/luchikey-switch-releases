@@ -18,6 +18,8 @@ export interface StoredPayment {
   order: CreatedOrder;
   /** 记下的时间（毫秒） */
   savedAt: number;
+  /** 下单时的账号 id，避免切号后带给另一个账号 */
+  userId?: number;
 }
 
 function keepUntil(entry: StoredPayment): number {
@@ -37,7 +39,8 @@ function isStoredPayment(value: unknown): value is StoredPayment {
     typeof entry.savedAt === "number" &&
     typeof entry.order === "object" &&
     entry.order !== null &&
-    typeof entry.order.orderId === "number"
+    typeof entry.order.orderId === "number" &&
+    (entry.userId === undefined || typeof entry.userId === "number")
   );
 }
 
@@ -66,21 +69,38 @@ function live(entries: readonly StoredPayment[], now: number): StoredPayment[] {
 }
 
 /** 记下一笔刚下的单（同一个订单号覆盖旧的） */
-export function rememberPayment(order: CreatedOrder, now = Date.now()): void {
+export function rememberPayment(
+  order: CreatedOrder,
+  now = Date.now(),
+  userId?: number,
+): void {
   const others = live(read(), now).filter(
     (entry) => entry.order.orderId !== order.orderId,
   );
-  write([{ order, savedAt: now }, ...others].slice(0, MAX_ENTRIES));
+  const next: StoredPayment =
+    userId !== undefined
+      ? { order, savedAt: now, userId }
+      : { order, savedAt: now };
+  write([next, ...others].slice(0, MAX_ENTRIES));
 }
 
-/** 这一单的付款信息；没记过或已过期时 null */
+/** 这一单的付款信息；没记过、已过期或不属于当前账号时 null（顺便清理过期条目） */
 export function recallPayment(
   orderId: number,
   now = Date.now(),
+  userId?: number,
 ): CreatedOrder | null {
+  const all = read();
+  const alive = live(all, now);
+  if (alive.length !== all.length) {
+    write(alive);
+  }
   return (
-    live(read(), now).find((entry) => entry.order.orderId === orderId)?.order ??
-    null
+    alive.find(
+      (entry) =>
+        entry.order.orderId === orderId &&
+        (userId === undefined || entry.userId === userId),
+    )?.order ?? null
   );
 }
 

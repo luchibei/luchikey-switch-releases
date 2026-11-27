@@ -85,6 +85,7 @@ export function TicketCreateView({
   const categoryRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const submittingRef = useRef(false);
   useInitialFocus(titleRef, bodyRef);
 
   const categories = summary.data?.categories ?? [];
@@ -128,12 +129,13 @@ export function TicketCreateView({
 
   const submit = async () => {
     // 概况还没取到（不知道要不要选分类）、到了上限、正在提交：不发
-    if (sending || atLimit || summaryMissing) return;
+    if (submittingRef.current || sending || atLimit || summaryMissing) return;
     if (hasProblems(problems)) {
       setShowProblems(true);
       focusProblem(problems);
       return;
     }
+    submittingRef.current = true;
     onSendingChange(true);
     setSubmitError(null);
     try {
@@ -155,6 +157,7 @@ export function TicketCreateView({
       // 分类改了、未关闭的满了：取一次新的概况，界面跟着变
       if (summaryIsStale(error)) void summary.refetch();
     } finally {
+      submittingRef.current = false;
       onSendingChange(false);
     }
   };
@@ -254,7 +257,7 @@ export function TicketCreateView({
         )}
       </div>
       <DialogActions>
-        <PillButton variant="muted" onClick={onClose}>
+        <PillButton variant="muted" disabled={sending} onClick={onClose}>
           {t("luchikey.tickets.close")}
         </PillButton>
         {!disabled && (

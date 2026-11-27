@@ -7,6 +7,10 @@ import { keyRiskApi, type KeyRiskNotice } from "@/lib/api/relayKeyRisk";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 import { isNotFoundError, markAcknowledged } from "./keyRiskModel";
 
@@ -54,12 +58,14 @@ export function KeyRiskAcknowledge({
 
   const acknowledge = async () => {
     if (busy) return;
+    const target = captureProfileTarget(queryClient);
     setBusy(true);
     try {
       await keyRiskApi.acknowledge({
         id: notice.id,
         generation: notice.generation,
       });
+      if (!isSameSessionTarget(queryClient, target)) return;
       // 网关已经记上了：缓存里先标成已知晓（这一条马上变成「已知晓」），告诉提醒卡挪焦点，再重新取一次
       queryClient.setQueryData<KeyRiskNotice[]>(
         relayQueryKeys.keyRisks,
@@ -70,6 +76,7 @@ export function KeyRiskAcknowledge({
       toast.success(t("luchikey.keyRisk.acknowledged"));
       refetchNotices();
     } catch (error) {
+      if (!isSameSessionTarget(queryClient, target)) return;
       if (isNotFoundError(error)) {
         // 这条在网关那边已经变了（又扫到一次、已解除）：按新的重新显示
         collapse();

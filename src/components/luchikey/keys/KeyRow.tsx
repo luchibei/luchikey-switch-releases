@@ -57,6 +57,7 @@ interface KeyRowProps {
   onDelete: () => void;
   onEdit: () => void;
   onShowUsage: () => void;
+  onShowPrices?: () => void;
   onToggleStatus: () => void;
   /** 正在启用 / 停用这把 Key */
   toggling?: boolean;
@@ -85,6 +86,7 @@ export function KeyRow({
   onDelete,
   onEdit,
   onShowUsage,
+  onShowPrices,
   onToggleStatus,
   toggling = false,
   riskCount = 0,
@@ -102,13 +104,22 @@ export function KeyRow({
     Number.isFinite(expiresAtMs) &&
     expiresAtMs <= Date.now() &&
     apiKey.status !== "expired";
+  const effectiveStatus = isExpiredByTime ? "expired" : apiKey.status;
+  const effectiveStatusText = isExpiredByTime
+    ? keyStatusText(t, "expired")
+    : statusText;
   const support = keyToolSupport(apiKey, groups);
   const usable = support
     .filter((item) => item.supported)
     .map((item) => item.app);
   const options = support.map((item) => ({
     app: item.app,
-    blockedReason: toolBlockedReason(t, item, apiKey.status, statusText),
+    blockedReason: toolBlockedReason(
+      t,
+      item,
+      effectiveStatus,
+      effectiveStatusText,
+    ),
   }));
 
   return (
@@ -205,6 +216,7 @@ export function KeyRow({
             onDelete={onDelete}
             onEdit={onEdit}
             onShowUsage={onShowUsage}
+            onShowPrices={onShowPrices}
             onToggleStatus={onToggleStatus}
             active={apiKey.status === "active"}
             toggleable={

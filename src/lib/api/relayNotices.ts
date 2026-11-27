@@ -83,6 +83,7 @@ export const noticesApi = {
 export async function markAllRead(
   ids: readonly number[],
   markRead: (id: number) => Promise<void> = noticesApi.markRead,
+  shouldStop?: () => boolean,
 ): Promise<MarkAllReadResult> {
   const queue = [...new Set(ids)];
   const failed: number[] = [];
@@ -90,7 +91,8 @@ export async function markAllRead(
   let stopped = false;
   const worker = async () => {
     for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-      if (stopped) {
+      if (stopped || shouldStop?.()) {
+        stopped = true;
         failed.push(id);
         continue;
       }
@@ -99,7 +101,7 @@ export async function markAllRead(
       } catch (error) {
         failed.push(id);
         errors.push(error);
-        if (stopsMarkingAll(error)) stopped = true;
+        if (stopsMarkingAll(error) || shouldStop?.()) stopped = true;
       }
     }
   };

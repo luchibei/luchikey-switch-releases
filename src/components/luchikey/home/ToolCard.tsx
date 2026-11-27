@@ -10,6 +10,7 @@ import {
   type SegmentedOption,
 } from "@/components/luchikey/kit";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
+import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
 import type { ChannelStatusOverview } from "../account/statusQueries";
 import type { RelayAppId } from "@/config/edition";
 import { ToolCardDetails, ToolStatusLine } from "./ToolCardDetails";
@@ -58,21 +59,30 @@ export function ToolCard({
   const name = APP_DISPLAY_NAME[appId];
   // 读完配置才知道配没配：读的时候先画成次按钮，免得藏青色一闪而过
   const needsSetUp = !isLoading && !state.configured;
-  const primaryGroupId =
-    mode === "relay"
-      ? (state.accountKey?.groupId ?? state.accountKey?.group?.id ?? null)
-      : null;
-  const primaryGroupName =
-    mode === "relay"
-      ? state.accountKey?.group?.name?.trim().toLowerCase()
-      : undefined;
-  const groupHealth =
-    (primaryGroupId !== null
-      ? statusOverview?.byGroupId.get(primaryGroupId)
-      : undefined) ??
-    (primaryGroupName
-      ? statusOverview?.byGroupName.get(primaryGroupName)
-      : undefined);
+  const groupHealth = (() => {
+    if (mode !== "relay" || !state.accountKey || !statusOverview) {
+      return undefined;
+    }
+    const candidates: UnifiedChannelHealth[] = [];
+    const ids = new Set<number>();
+    if (state.accountKey.groupId != null) ids.add(state.accountKey.groupId);
+    for (const id of state.accountKey.groupIds ?? []) ids.add(id);
+    if (state.accountKey.group?.id != null) ids.add(state.accountKey.group.id);
+    for (const id of ids) {
+      const h = statusOverview.byGroupId.get(id);
+      if (h) candidates.push(h);
+    }
+    const primaryName = state.accountKey.group?.name?.trim().toLowerCase();
+    if (primaryName) {
+      const h = statusOverview.byGroupName.get(primaryName);
+      if (h) candidates.push(h);
+    }
+    return (
+      candidates.find((h) => h === "down") ??
+      candidates.find((h) => h === "degraded") ??
+      candidates[0]
+    );
+  })();
 
   const options: readonly SegmentedOption<SwitchTarget>[] = [
     { value: "relay", label: t("luchikey.tools.relay") },
@@ -94,6 +104,7 @@ export function ToolCard({
           variant={needsSetUp ? "primary" : "outline"}
           size="sm"
           icon={SlidersHorizontal}
+          disabled={busy !== null}
           // sm 的字号和内边距 + 36px 的高度（点击区域不小于 36）
           className="h-9"
           onClick={() => onSetUp(appId)}
@@ -114,6 +125,7 @@ export function ToolCard({
             aria-label={t("luchikey.tools.advanced")}
             icon={Settings}
             variant="ghost"
+            disabled={busy !== null}
             // 36px 的按钮不撑高 22px 的标题行
             className="-my-[7px]"
             onClick={() => onOpenToolPage(appId)}

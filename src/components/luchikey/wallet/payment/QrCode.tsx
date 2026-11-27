@@ -51,7 +51,7 @@ export function QrCode({ text, label, size = 200 }: QrCodeProps) {
       height={size}
       viewBox={`${-QUIET_ZONE} ${-QUIET_ZONE} ${extent} ${extent}`}
       shapeRendering="crispEdges"
-      className="lk-qr rounded-[14px] shadow-[0_1px_0_rgba(20,30,60,0.06),0_8px_20px_-12px_rgba(20,30,60,0.35)]"
+      className="lk-qr lk-shadow-raised rounded-[14px] border border-[var(--lk-line)] dark:border-transparent"
     >
       <rect
         x={-QUIET_ZONE}

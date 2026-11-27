@@ -27,6 +27,7 @@ interface ForgotPasswordFormProps {
   onReset: () => void;
   /** 在网页控制台的找回密码页办 */
   onOpenWeb: () => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 /**
@@ -38,6 +39,7 @@ export function ForgotPasswordForm({
   onEmailChange,
   onReset,
   onOpenWeb,
+  onBusyChange,
 }: ForgotPasswordFormProps) {
   const { t } = useTranslation();
   const ids = { email: useId(), emailNote: useId() };
@@ -49,11 +51,24 @@ export function ForgotPasswordForm({
   const [sends, setSends] = useState(0);
   const [sending, setSending] = useState(false);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
   const emailRef = useRef<HTMLInputElement>(null);
   const resetRef = useRef<HTMLButtonElement>(null);
   const { remaining, start } = useCooldown();
   const emailCooldown =
     remaining > 0 && email.trim().toLowerCase() === cooldownEmail;
+
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+      onBusyChange?.(false);
+    },
+    [onBusyChange],
+  );
+
+  useEffect(() => {
+    onBusyChange?.(sending);
+  }, [sending, onBusyChange]);
 
   // 发出去以后发送按钮要等 30 秒（禁用的按钮留不住焦点）：焦点交给下一步「去重设」
   useEffect(() => {
@@ -76,11 +91,13 @@ export function ForgotPasswordForm({
     setError(null);
     try {
       await authApi.forgotPassword(target);
+      if (!mountedRef.current) return;
       setSentTo(target);
       setCooldownEmail(key);
       setSends((count) => count + 1);
       start(RESEND_WAIT_SECONDS);
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(relayErrorMessage(t, err));
       if (isRelayError(err) && err.kind === "rateLimited") {
         setCooldownEmail(key);
@@ -88,7 +105,7 @@ export function ForgotPasswordForm({
       }
     } finally {
       inFlight.current = false;
-      setSending(false);
+      if (mountedRef.current) setSending(false);
     }
   };
 
@@ -112,6 +129,7 @@ export function ForgotPasswordForm({
           type="email"
           autoComplete="username"
           autoFocus
+          disabled={sending}
           className={FIELD_CLASS}
           placeholder={t("luchikey.login.emailPlaceholder")}
           value={email}
@@ -141,7 +159,13 @@ export function ForgotPasswordForm({
 
       {/* 发出去以后下一步是去粘贴链接：它变成主按钮，重发退到描边按钮 */}
       {sentTo && (
-        <PillButton ref={resetRef} size="lg" fullWidth onClick={onReset}>
+        <PillButton
+          ref={resetRef}
+          size="lg"
+          fullWidth
+          disabled={sending}
+          onClick={onReset}
+        >
           {t("luchikey.auth.forgot.gotEmail")}
         </PillButton>
       )}
@@ -151,7 +175,7 @@ export function ForgotPasswordForm({
         fullWidth
         variant={sentTo ? "outline" : "primary"}
         loading={sending}
-        disabled={emailCooldown}
+        disabled={emailCooldown || sending}
       >
         <span className="lk-num">{sendLabel}</span>
       </PillButton>
@@ -162,6 +186,7 @@ export function ForgotPasswordForm({
             variant="link"
             size="sm"
             className="-ms-3"
+            disabled={sending}
             onClick={onReset}
           >
             {t("luchikey.auth.forgot.haveEmail")}
@@ -172,6 +197,7 @@ export function ForgotPasswordForm({
           size="sm"
           className="-ms-3"
           trailingIcon={ArrowUpRight}
+          disabled={sending}
           onClick={onOpenWeb}
         >
           {t("luchikey.auth.forgot.openWeb")}

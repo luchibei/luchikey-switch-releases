@@ -196,7 +196,9 @@ export function AccountPage() {
               <BalanceNotifySection profile={profile.data} />
               <QqBotSection />
               <SecurityRecordsSection />
-              <SessionsSection email={profile.data.email} />
+              <SessionsSection
+                email={profile.data.emailBound ? profile.data.email : ""}
+              />
             </>
           )}
         </div>

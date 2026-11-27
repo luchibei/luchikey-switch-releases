@@ -3,7 +3,7 @@ import type { NotifyEmail, Profile } from "@/lib/api/relayProfile";
 import {
   applyProfile,
   captureProfileTarget,
-  currentProfileUserId,
+  isSameTarget,
   removePendingProfilePatch,
   replayPendingProfilePatches,
   type ProfilePatch,
@@ -77,10 +77,7 @@ export function patchCachedProfile(
   target?: ProfileWriteTarget,
 ): void {
   const effectiveTarget = target ?? captureProfileTarget(queryClient);
-  if (
-    effectiveTarget.userId === null ||
-    currentProfileUserId(queryClient) !== effectiveTarget.userId
-  ) {
+  if (!isSameTarget(queryClient, effectiveTarget)) {
     return;
   }
   queryClient.setQueryData<Profile>(relayQueryKeys.profile, (current) => {

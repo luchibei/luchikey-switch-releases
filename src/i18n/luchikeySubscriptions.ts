@@ -57,6 +57,8 @@ const zh: Messages = {
     keyExpiredTag: "已过期",
     retry: "重试",
     cardMethodRedirect: "银行卡支付将在网页控制台完成，提交后将打开控制台。",
+    fxRate: "参考汇率",
+    fxRateValue: "1 USD = {{rate}} CNY",
     errors: {
       disabled: "站点当前未开启订阅功能",
       notFound: "找不到对应的订阅套餐",
@@ -125,6 +127,8 @@ const zhTW: Messages = {
     keyExpiredTag: "已過期",
     retry: "重試",
     cardMethodRedirect: "銀行卡付款將在網頁控制台完成，送出後將開啟控制台。",
+    fxRate: "參考匯率",
+    fxRateValue: "1 USD = {{rate}} CNY",
     errors: {
       disabled: "站點目前未開啟訂閱功能",
       notFound: "找不到對應的訂閱方案",
@@ -196,6 +200,8 @@ const en: Messages = {
     retry: "Retry",
     cardMethodRedirect:
       "Card payments complete in the web console; submitting opens checkout.",
+    fxRate: "FX rate",
+    fxRateValue: "1 USD = {{rate}} CNY",
     errors: {
       disabled: "Subscriptions are disabled on this site",
       notFound: "Subscription plan not found",

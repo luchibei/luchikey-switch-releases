@@ -55,10 +55,14 @@ export function PaymentCenterProvider({ children }: { children: ReactNode }) {
     }),
     [],
   );
-  // 退出、登录失效：对话框都关掉（不留在登录页上面，也不拿新账号去查上一个账号的订单）
+  // 退出、登录失效：对话框都关掉并重置 resume（不留在登录页上面，也不拿新账号去查上一个账号的订单）
   useEffect(() => {
     if (signedIn) return;
-    setTopUp((current) => ({ ...current, open: false }));
+    setTopUp((current) => ({
+      open: false,
+      resume: null,
+      session: current.session + 1,
+    }));
     setOrdersOpen(false);
   }, [signedIn]);
   return (
@@ -66,7 +70,7 @@ export function PaymentCenterProvider({ children }: { children: ReactNode }) {
       {children}
       <TopUpDialog
         key={topUp.session}
-        open={topUp.open}
+        open={topUp.open && signedIn}
         resume={topUp.resume}
         onOpenChange={(open) => setTopUp((current) => ({ ...current, open }))}
         onOpenOrders={() => {
@@ -75,7 +79,7 @@ export function PaymentCenterProvider({ children }: { children: ReactNode }) {
         }}
       />
       <OrdersDialog
-        open={ordersOpen}
+        open={ordersOpen && signedIn}
         onOpenChange={setOrdersOpen}
         onResume={(order) => {
           setOrdersOpen(false);

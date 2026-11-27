@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -30,9 +30,11 @@ export function DeleteKeyDialog({
   const { t, i18n } = useTranslation();
   const { reportError } = useRelayAccount();
   const [pending, setPending] = useState(false);
+  const inFlightRef = useRef(false);
 
   const confirm = async () => {
-    if (!apiKey) return;
+    if (!apiKey || inFlightRef.current) return;
+    inFlightRef.current = true;
     setPending(true);
     try {
       await relayAccountApi.deleteKey(apiKey.id);
@@ -45,6 +47,7 @@ export function DeleteKeyDialog({
       );
       reportError(error);
     } finally {
+      inFlightRef.current = false;
       setPending(false);
     }
   };
@@ -73,7 +76,9 @@ export function DeleteKeyDialog({
       variant="destructive"
       pending={pending}
       onConfirm={() => void confirm()}
-      onCancel={onClose}
+      onCancel={() => {
+        if (!pending && !inFlightRef.current) onClose();
+      }}
     />
   );
 }

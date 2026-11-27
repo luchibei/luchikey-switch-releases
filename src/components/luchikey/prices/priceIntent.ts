@@ -24,6 +24,10 @@ export function takePriceViewPayload(): PriceIntentPayload | null {
   return value;
 }
 
+export function clearPriceViewIntent(): void {
+  pending = null;
+}
+
 export function subscribePriceViewRequest(listener: () => void): () => void {
   listeners = [...listeners, listener];
   return () => {

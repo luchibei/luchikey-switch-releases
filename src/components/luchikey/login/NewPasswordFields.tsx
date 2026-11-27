@@ -16,6 +16,7 @@ interface NewPasswordFieldsProps {
   confirmError?: string;
   passwordRef?: Ref<HTMLInputElement>;
   confirmRef?: Ref<HTMLInputElement>;
+  disabled?: boolean;
 }
 
 /**
@@ -34,6 +35,7 @@ export function NewPasswordFields({
   confirmError,
   passwordRef,
   confirmRef,
+  disabled = false,
 }: NewPasswordFieldsProps) {
   const { t } = useTranslation();
   const ids = {
@@ -52,6 +54,7 @@ export function NewPasswordFields({
           ref={passwordRef}
           id={ids.password}
           autoComplete="new-password"
+          disabled={disabled}
           value={password}
           onValueChange={onPasswordChange}
           aria-invalid={passwordError ? true : undefined}
@@ -72,6 +75,7 @@ export function NewPasswordFields({
           ref={confirmRef}
           id={ids.confirm}
           autoComplete="new-password"
+          disabled={disabled}
           placeholder={confirmPlaceholder}
           value={confirm}
           onValueChange={onConfirmChange}

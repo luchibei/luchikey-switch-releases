@@ -28,6 +28,7 @@ export function QqCodeBox({
 
   const copy = () => {
     void copyValue(command, {
+      secret: true,
       successMessage: t("luchikey.qqBot.commandCopied"),
       // 系统剪贴板的报错不往界面上放：用户可以手动选中那句话复制
       errorMessage: t("luchikey.qqBot.copyFailed"),

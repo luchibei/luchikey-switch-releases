@@ -5,6 +5,7 @@
  */
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { EDITION, RELAY_APPS, type RelayAppId } from "@/config/edition";
+import { extractCodexExperimentalBearerToken } from "@/utils/codexConfigUtils";
 
 export type UnsupportedReason =
   | "noGroup"
@@ -152,11 +153,25 @@ export function relayProviderKey(
   settingsConfig: Record<string, any> | undefined,
 ): string | undefined {
   const settings = settingsConfig ?? {};
-  const value =
-    appId === "claude"
-      ? (settings.env?.ANTHROPIC_AUTH_TOKEN ?? settings.env?.ANTHROPIC_API_KEY)
-      : appId === "codex"
-        ? settings.auth?.OPENAI_API_KEY
-        : settings.env?.GEMINI_API_KEY;
+  let value: unknown;
+  if (appId === "claude") {
+    const token =
+      typeof settings.env?.ANTHROPIC_AUTH_TOKEN === "string"
+        ? settings.env.ANTHROPIC_AUTH_TOKEN.trim()
+        : "";
+    const apiKey =
+      typeof settings.env?.ANTHROPIC_API_KEY === "string"
+        ? settings.env.ANTHROPIC_API_KEY.trim()
+        : "";
+    value = token || apiKey || undefined;
+  } else if (appId === "codex") {
+    const authKey =
+      typeof settings.auth?.OPENAI_API_KEY === "string"
+        ? settings.auth.OPENAI_API_KEY.trim()
+        : "";
+    value = authKey || extractCodexExperimentalBearerToken(settings.config);
+  } else {
+    value = settings.env?.GEMINI_API_KEY;
+  }
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }

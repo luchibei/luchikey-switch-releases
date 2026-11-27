@@ -107,7 +107,10 @@ export function TitleStrip({
           </span>
         )}
       </span>
-      <div className="flex shrink-0 items-center gap-1" style={NO_DRAG_STYLE}>
+      <div
+        className="flex min-w-0 shrink items-center gap-1"
+        style={NO_DRAG_STYLE}
+      >
         {onOpenStatus && <TitleStatusDot onOpenStatus={onOpenStatus} />}
         <AccountMenu
           onOpenAccount={onOpenAccount}

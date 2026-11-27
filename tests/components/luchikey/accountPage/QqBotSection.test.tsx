@@ -34,6 +34,7 @@ const qqBotApi = vi.hoisted(() => ({
 }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
 const copyText = vi.hoisted(() => vi.fn());
+const copySecret = vi.hoisted(() => vi.fn());
 const account = vi.hoisted(() => ({ signedIn: true, reportError: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
@@ -50,6 +51,7 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   relayAccountApi,
 }));
 vi.mock("@/lib/clipboard", () => ({ copyText }));
+vi.mock("@/lib/luchikey/secretClipboard", () => ({ copySecret }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
 }));
@@ -195,6 +197,7 @@ beforeEach(() => {
     .mockImplementation(async () => ({ code: CODE, expiresAt: inMinutes(10) }));
   qqBotApi.confirm.mockReset().mockResolvedValue(undefined);
   copyText.mockReset().mockResolvedValue(undefined);
+  copySecret.mockReset().mockResolvedValue(undefined);
   account.reportError.mockReset();
   toast.success.mockReset();
   toast.error.mockReset();
@@ -304,7 +307,8 @@ describe("QqBotSection: binding with a code", () => {
 
     // 复制的是整句话；提示里不带绑定码
     await user.click(screen.getByRole("button", { name: "复制绑定指令" }));
-    expect(copyText).toHaveBeenCalledWith(COMMAND);
+    expect(copySecret).toHaveBeenCalledWith(COMMAND);
+    expect(copyText).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(toast.success).toHaveBeenCalledWith("绑定指令已复制"),
     );

@@ -27,8 +27,8 @@ export interface BarChartProps {
 const MIN_BAR_PX = 2;
 /** 横轴最多写几个日期 */
 const MAX_LABELS = 8;
-/** 图的格子：左边留刻度（54px，写得下 $40,000），底下留横轴的字 */
-const PLOT_BOX = "absolute bottom-6 end-0 start-[54px] top-2";
+/** 图的格子：左边留刻度（62px，容纳较大金额与千分位），底下留横轴的字 */
+const PLOT_BOX = "absolute bottom-6 end-0 start-[62px] top-2";
 
 /** 整数的刻度：中间那条也是整数（niceScale 是按金额设计的，1 次请求会出现 0.5） */
 function integerScale(max: number) {
@@ -62,7 +62,8 @@ export function BarChart({
 }: BarChartProps) {
   const max = Math.max(0, ...points.map((point) => point.value));
   const scale = integer ? integerScale(max) : niceScale(max);
-  const dense = points.length > 40;
+  const gapClass =
+    points.length > 90 ? "gap-0" : points.length > 40 ? "gap-px" : "gap-1";
 
   return (
     <div
@@ -86,7 +87,10 @@ export function BarChart({
           />
         ))}
       </div>
-      <div aria-hidden="true" className="absolute bottom-6 start-0 top-2 w-12">
+      <div
+        aria-hidden="true"
+        className="absolute bottom-6 start-0 top-2 w-[56px]"
+      >
         {scale.ticks.map((tick) => (
           <span
             key={tick}
@@ -101,11 +105,7 @@ export function BarChart({
       </div>
       <div
         aria-hidden="true"
-        className={cn(
-          PLOT_BOX,
-          "flex items-stretch",
-          dense ? "gap-px" : "gap-1",
-        )}
+        className={cn(PLOT_BOX, "flex items-stretch", gapClass)}
       >
         {points.map((point, index) => {
           const last = highlightLast && index === points.length - 1;
@@ -113,7 +113,7 @@ export function BarChart({
             <div
               key={point.key}
               title={`${point.label} · ${formatValue(point.value)}`}
-              className="flex min-w-0 flex-1 flex-col items-center justify-end"
+              className="group flex min-w-0 flex-1 flex-col items-center justify-end transition-opacity hover:opacity-80"
             >
               <span
                 data-highlight={last || undefined}
@@ -134,12 +134,19 @@ export function BarChart({
       </div>
       <div
         aria-hidden="true"
-        className="absolute bottom-0 end-0 start-[54px] flex h-[18px]"
+        className="absolute bottom-0 end-0 start-[62px] flex h-[18px]"
       >
         {points.map((point, index) => (
           <span
             key={point.key}
-            className="min-w-0 flex-1 overflow-visible whitespace-nowrap text-center text-[11px] leading-[18px] text-[var(--lk-ink-3)]"
+            className={cn(
+              "min-w-0 flex-1 overflow-visible whitespace-nowrap text-[11px] leading-[18px] text-[var(--lk-ink-3)]",
+              points.length > MAX_LABELS && index === 0
+                ? "text-start"
+                : points.length > MAX_LABELS && index === points.length - 1
+                  ? "text-end"
+                  : "text-center",
+            )}
           >
             {labelVisible(index, points.length) ? point.label : ""}
           </span>

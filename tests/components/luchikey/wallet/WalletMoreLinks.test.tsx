@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import type { AffiliateDetail } from "@/lib/api/relayAffiliate";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 
@@ -243,5 +244,25 @@ describe("WalletMoreLinks", () => {
     expect(trailing(fallback)).toBe("external");
     await user.click(fallback);
     expect(openConsole).toHaveBeenCalledWith("usage");
+  });
+
+  it("keeps referrals visible from cache without eager fetch when transferable balance exists", async () => {
+    usageApi.publicSettings.mockResolvedValue(settings(false));
+    support.enabled = false;
+    const client = createTestQueryClient();
+    client.setQueryData<AffiliateDetail>(relayQueryKeys.affiliate, {
+      ...DETAIL,
+      available: 12.5,
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <WalletMoreLinks onOpenUsage={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    const referrals = await screen.findByRole("button", { name: /邀请返利/ });
+    expect(referrals).toHaveTextContent("可转入 $12.50");
+    await waitFor(() => expect(usageApi.publicSettings).toHaveBeenCalled());
+    expect(affiliateApi.detail).not.toHaveBeenCalled();
   });
 });

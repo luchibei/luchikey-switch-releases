@@ -63,7 +63,7 @@
   // 看到 defaultPrevented 就不再处理。
 
   // 和插件处理的协议一致：别的（javascript:、blob: 等）它不拦，这里也不碰
-  var PROTOCOLS = ['http:', 'https:', 'mailto:', 'tel:']
+  var PROTOCOLS = ['http:', 'https:', 'mailto:']
 
   function linkOf(evt) {
     var path = typeof evt.composedPath === 'function' ? evt.composedPath() : []

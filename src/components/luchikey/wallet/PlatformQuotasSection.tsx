@@ -79,9 +79,15 @@ export function PlatformQuotasSection() {
                 {formatPlatformName(item.platform, t)}
               </div>
               {bars.map((bar) => {
+                const resetMs = bar.resetsAt
+                  ? Date.parse(bar.resetsAt)
+                  : Number.NaN;
+                const expiredWindow =
+                  Number.isFinite(resetMs) && nowMs >= resetMs;
+                const effectiveUsed = expiredWindow ? 0 : bar.used;
                 const percent = Math.max(
                   0,
-                  Math.min(100, (bar.used / bar.limit) * 100),
+                  Math.min(100, (effectiveUsed / bar.limit) * 100),
                 );
                 const tone =
                   percent >= 100
@@ -89,12 +95,10 @@ export function PlatformQuotasSection() {
                     : percent >= 80
                       ? "warn"
                       : "normal";
-                const resetMs = bar.resetsAt
-                  ? Date.parse(bar.resetsAt)
-                  : Number.NaN;
-                const remMs = Number.isFinite(resetMs)
-                  ? Math.max(0, resetMs - nowMs)
-                  : null;
+                const remMs =
+                  Number.isFinite(resetMs) && !expiredWindow
+                    ? Math.max(0, resetMs - nowMs)
+                    : null;
                 const resetText =
                   remMs !== null
                     ? remMs < 60_000
@@ -111,7 +115,7 @@ export function PlatformQuotasSection() {
                     key={bar.key}
                     percent={percent}
                     tone={tone}
-                    label={`${bar.label} ${formatUsd(bar.used, locale)} / ${formatUsd(bar.limit, locale)}`}
+                    label={`${bar.label} ${formatUsd(effectiveUsed, locale)} / ${formatUsd(bar.limit, locale)}`}
                     hint={hint}
                   />
                 );

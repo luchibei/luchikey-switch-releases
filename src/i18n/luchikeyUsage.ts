@@ -208,6 +208,9 @@ const zh: Messages = {
       saved: "已导出 {{rows}} 条到 {{path}}",
       truncated: "记录太多，只导出了前 {{rows}} 条；请缩短时间段分几次导出",
       failed: "导出失败：{{error}}",
+      tooLarge:
+        "导出的文件超过 {{maxMb}} MB 上限，请缩短时间段或加筛选后再导出",
+      busySwitchTab: "正在导出 CSV，请等完成或点「取消导出」再切页",
       empty: "这段时间没有可导出的记录",
       saveFailed: "文件没保存成功：{{error}}",
     },
@@ -451,6 +454,9 @@ const zhTW: Messages = {
       saved: "已匯出 {{rows}} 筆到 {{path}}",
       truncated: "紀錄太多，只匯出了前 {{rows}} 筆；請縮短時間段分幾次匯出",
       failed: "匯出失敗：{{error}}",
+      tooLarge:
+        "匯出的檔案超過 {{maxMb}} MB 上限，請縮短時間段或加篩選後再匯出",
+      busySwitchTab: "正在匯出 CSV，請等完成或點「取消匯出」再切換",
       empty: "這段時間沒有可匯出的紀錄",
       saveFailed: "檔案沒有儲存成功：{{error}}",
     },
@@ -700,6 +706,10 @@ const en: Messages = {
       truncated:
         "Too many rows: only the first {{rows}} were exported; export shorter periods",
       failed: "Export failed: {{error}}",
+      tooLarge:
+        "The CSV exceeds the {{maxMb}} MB limit; pick a shorter period or filter more narrowly",
+      busySwitchTab:
+        "CSV export is running; wait for it to finish or cancel it before switching tabs",
       empty: "Nothing to export in this period",
       saveFailed: "The file was not saved: {{error}}",
     },

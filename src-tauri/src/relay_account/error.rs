@@ -103,6 +103,11 @@ impl RelayError {
         retry_after: Option<u64>,
     ) -> Self {
         let kind = classify(status, reason.as_deref(), &message);
+        let reason = if status == 403 && reason.is_none() && is_backend_mode_message(&message) {
+            Some("BACKEND_MODE_ADMIN_ONLY".to_string())
+        } else {
+            reason
+        };
         Self {
             kind,
             reason,
@@ -139,26 +144,42 @@ impl std::fmt::Display for RelayError {
 
 impl std::error::Error for RelayError {}
 
-/// 网关的回应分到哪一类。验证码错和两步验证过期没有原因码，只能看原文（网关固定的英文）。
+fn is_backend_mode_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("backend mode") || message.contains("后台模式") || message.contains("仅管理员")
+}
+
+/// 网关的回应分到哪一类。部分老接口的验证码错和两步验证过期没有原因码，需结合常见中英文提示识别。
 fn classify(status: u16, reason: Option<&str>, message: &str) -> RelayErrorKind {
-    let message = message.to_ascii_lowercase();
+    let lower = message.to_ascii_lowercase();
     match status {
         429 => RelayErrorKind::RateLimited,
         400 if reason == Some("TOTP_INVALID_CODE") => RelayErrorKind::TwoFactorInvalid,
-        400 if reason.is_some_and(|r| r.contains("CAPTCHA")) || message.contains("captcha") => {
+        400 if reason.is_some_and(|r| r.contains("CAPTCHA"))
+            || lower.contains("captcha")
+            || message.contains("图形验证码")
+            || message.contains("图片验证码") =>
+        {
             RelayErrorKind::CaptchaInvalid
         }
-        400 if message.contains("2fa session") => RelayErrorKind::TwoFactorExpired,
+        400 if lower.contains("2fa session")
+            || ((lower.contains("2fa")
+                || message.contains("两步验证")
+                || message.contains("二步验证"))
+                && (message.contains("过期")
+                    || message.contains("失效")
+                    || lower.contains("expired"))) =>
+        {
+            RelayErrorKind::TwoFactorExpired
+        }
         401 if reason == Some("INVALID_CREDENTIALS") => RelayErrorKind::InvalidCredentials,
         401 => RelayErrorKind::SessionExpired,
-        403 if matches!(
-            reason,
-            Some("USER_NOT_ACTIVE" | "USER_INACTIVE" | "BACKEND_MODE_ADMIN_ONLY")
-        ) =>
-        {
+        403 if matches!(reason, Some("USER_NOT_ACTIVE" | "USER_INACTIVE")) => {
             RelayErrorKind::AccountDisabled
         }
-        403 if message.contains("backend mode") => RelayErrorKind::AccountDisabled,
+        403 if reason == Some("BACKEND_MODE_ADMIN_ONLY") || is_backend_mode_message(message) => {
+            RelayErrorKind::Forbidden
+        }
         403 => RelayErrorKind::Forbidden,
         404 => RelayErrorKind::NotFound,
         408 => RelayErrorKind::Timeout,
@@ -225,7 +246,21 @@ mod tests {
                 None,
                 "Backend mode is active. Only admin or observer login is allowed."
             ),
-            RelayErrorKind::AccountDisabled
+            RelayErrorKind::Forbidden
+        );
+        let backend_mode = RelayError::from_gateway(
+            403,
+            None,
+            "Backend mode is active. Only admin or observer login is allowed.".into(),
+            None,
+        );
+        assert_eq!(
+            backend_mode.reason.as_deref(),
+            Some("BACKEND_MODE_ADMIN_ONLY")
+        );
+        assert_eq!(
+            kind(403, Some("BACKEND_MODE_ADMIN_ONLY"), "admin only"),
+            RelayErrorKind::Forbidden
         );
         assert_eq!(kind(403, None, "forbidden"), RelayErrorKind::Forbidden);
     }

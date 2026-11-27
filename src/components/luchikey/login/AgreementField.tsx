@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { PillButton } from "@/components/luchikey/kit";
+import { cn } from "@/lib/utils";
 import type {
   RelayAgreementDocument,
   RelayLoginAgreement,
@@ -59,7 +60,10 @@ export function AgreementField({
         <label
           htmlFor="lk-login-agreement"
           aria-hidden="true"
-          className="absolute -inset-2.5 cursor-pointer rounded-full"
+          className={cn(
+            "absolute -inset-2.5 rounded-full",
+            disabled ? "cursor-not-allowed" : "cursor-pointer",
+          )}
         />
         <Checkbox
           id="lk-login-agreement"
@@ -70,7 +74,12 @@ export function AgreementField({
         />
       </span>
       <div className="min-w-0">
-        <label htmlFor="lk-login-agreement" className="cursor-pointer">
+        <label
+          htmlFor="lk-login-agreement"
+          className={cn(
+            disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+          )}
+        >
           {t("luchikey.login.agreePrefix")}{" "}
         </label>
         {agreement.documents.map((doc, index) => (
@@ -78,7 +87,8 @@ export function AgreementField({
             {index > 0 && t("luchikey.login.agreeSeparator")}
             <button
               type="button"
-              className="rounded-[6px] font-semibold text-[var(--lk-link)] hover:text-[var(--lk-link-hover)] hover:underline"
+              disabled={disabled}
+              className="rounded-[6px] font-semibold text-[var(--lk-link)] hover:text-[var(--lk-link-hover)] hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline"
               onClick={() => setReading(doc)}
             >
               {t("luchikey.login.agreementTitle", { title: doc.title })}
@@ -112,6 +122,7 @@ export function AgreementField({
               {t("luchikey.login.agreementClose")}
             </PillButton>
             <PillButton
+              disabled={disabled}
               onClick={() => {
                 onCheckedChange(true);
                 setReading(null);

@@ -76,54 +76,79 @@ fn take_any_pending() -> Option<[u8; 32]> {
     guard.take().map(|pending| pending.digest)
 }
 
+#[cfg(windows)]
+fn retry_clipboard_op<T>(
+    mut op: impl FnMut() -> Result<T, arboard::Error>,
+) -> Result<T, arboard::Error> {
+    const RETRY_DELAYS_MS: &[u64] = &[20, 40, 60, 80];
+    let mut attempt = 0;
+    loop {
+        match op() {
+            Ok(v) => return Ok(v),
+            Err(err) if attempt < RETRY_DELAYS_MS.len() => {
+                std::thread::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt]));
+                attempt += 1;
+                let _ = err;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 fn write_secret(text: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
         return Err("Wayland 暂不支持通过 X11 标记秘密剪贴板".to_string());
     }
 
-    let mut clipboard =
-        arboard::Clipboard::new().map_err(|e| format!("访问系统剪贴板失败: {e}"))?;
     #[cfg(windows)]
     {
         use arboard::SetExtWindows;
-        clipboard
-            .set()
-            .exclude_from_history()
-            .exclude_from_cloud()
-            .exclude_from_monitoring()
-            .text(text)
-            .map_err(|e| format!("写入系统剪贴板失败: {e}"))
+        retry_clipboard_op(|| {
+            let mut clipboard = arboard::Clipboard::new()?;
+            clipboard
+                .set()
+                .exclude_from_history()
+                .exclude_from_cloud()
+                .exclude_from_monitoring()
+                .text(text)
+        })
+        .map_err(|e| format!("写入系统剪贴板失败: {e}"))
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     {
-        use arboard::SetExtApple;
-        clipboard
-            .set()
-            .exclude_from_history()
-            .text(text)
-            .map_err(|e| format!("写入系统剪贴板失败: {e}"))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use arboard::SetExtLinux;
-        clipboard
-            .set()
-            .exclude_from_history()
-            .text(text)
-            .map_err(|e| format!("写入系统剪贴板失败: {e}"))?;
-        // X11 下剪贴板管理器跳过历史条目时，需要保留 Clipboard 所有者，否则 drop 会直接清空剪贴板
-        let mut holder = LINUX_CLIPBOARD_HOLDER
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *holder = Some(clipboard);
-        Ok(())
-    }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        clipboard
-            .set_text(text)
-            .map_err(|e| format!("写入系统剪贴板失败: {e}"))
+        let mut clipboard =
+            arboard::Clipboard::new().map_err(|e| format!("访问系统剪贴板失败: {e}"))?;
+        #[cfg(target_os = "macos")]
+        {
+            use arboard::SetExtApple;
+            clipboard
+                .set()
+                .exclude_from_history()
+                .text(text)
+                .map_err(|e| format!("写入系统剪贴板失败: {e}"))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use arboard::SetExtLinux;
+            clipboard
+                .set()
+                .exclude_from_history()
+                .text(text)
+                .map_err(|e| format!("写入系统剪贴板失败: {e}"))?;
+            // X11 下剪贴板管理器跳过历史条目时，需要保留 Clipboard 所有者，否则 drop 会直接清空剪贴板
+            let mut holder = LINUX_CLIPBOARD_HOLDER
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *holder = Some(clipboard);
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            clipboard
+                .set_text(text)
+                .map_err(|e| format!("写入系统剪贴板失败: {e}"))
+        }
     }
 }
 
@@ -145,28 +170,54 @@ fn clear_if_digest_matches(expected_digest: [u8; 32]) {
             return;
         }
     }
-    let Ok(mut clipboard) = arboard::Clipboard::new() else {
-        return;
-    };
-    if clipboard
-        .get_text()
-        .ok()
-        .is_some_and(|current| secret_digest(&current) == expected_digest)
+    #[cfg(windows)]
     {
-        let _ = clipboard.clear();
+        let _ = retry_clipboard_op(|| {
+            let mut clipboard = arboard::Clipboard::new()?;
+            if clipboard
+                .get_text()
+                .ok()
+                .is_some_and(|current| secret_digest(&current) == expected_digest)
+            {
+                clipboard.clear()?;
+            }
+            Ok(())
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let Ok(mut clipboard) = arboard::Clipboard::new() else {
+            return;
+        };
+        if clipboard
+            .get_text()
+            .ok()
+            .is_some_and(|current| secret_digest(&current) == expected_digest)
+        {
+            let _ = clipboard.clear();
+        }
     }
 }
 
 /// 应用退出或重启前调用：如果 60 秒清理还没到点、剪贴板里仍是刚复制的秘密，则立刻清掉。
 pub fn clear_pending_secret() {
-    let Some(digest) = take_any_pending() else {
+    let has_pending = PENDING_SECRET
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .is_some();
+    if !has_pending {
         return;
-    };
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     if std::thread::Builder::new()
         .name("clear-pending-secret".to_string())
         .spawn(move || {
-            clear_if_digest_matches(digest);
+            let _op_guard = CLIPBOARD_OP_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(digest) = take_any_pending() {
+                clear_if_digest_matches(digest);
+            }
             let _ = tx.send(());
         })
         .is_ok()
@@ -198,10 +249,15 @@ pub async fn copy_secret_to_clipboard(
     .map_err(|e| format!("剪贴板任务执行失败: {e}"))??;
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(delay).await;
-        if let Some(pending_digest) = take_pending_if_generation(generation) {
-            let _ =
-                tokio::task::spawn_blocking(move || clear_if_digest_matches(pending_digest)).await;
-        }
+        let _ = tokio::task::spawn_blocking(move || {
+            let _op_guard = CLIPBOARD_OP_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(pending_digest) = take_pending_if_generation(generation) {
+                clear_if_digest_matches(pending_digest);
+            }
+        })
+        .await;
     });
     Ok(true)
 }

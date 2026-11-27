@@ -7,11 +7,12 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Megaphone } from "lucide-react";
+import { Check, Copy, Megaphone } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
   PillButton,
+  useCopyFeedback,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { popupQueue, type Announcement } from "@/lib/api/relayNotices";
@@ -19,6 +20,7 @@ import { isTextEditableTarget } from "@/utils/domUtils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useAnnouncements } from "../account/supportQueries";
 import { NoticeMarkdown } from "./NoticeMarkdown";
+import { noticeCopyText } from "./noticeMarkdownCopy";
 import {
   popupMemory,
   rememberPopup,
@@ -188,6 +190,7 @@ function PopupBody({
   onAcknowledge: () => void;
 }) {
   const { t, i18n } = useTranslation();
+  const { copied, copy } = useCopyFeedback();
   const time = noticeTimeLabel(notice.createdAt, i18n.language, t);
   const description =
     others > 0
@@ -206,6 +209,19 @@ function PopupBody({
         <NoticeMarkdown text={notice.content} />
       </div>
       <DialogActions>
+        <PillButton
+          variant="ghost"
+          icon={copied ? Check : Copy}
+          className="me-auto"
+          onClick={() =>
+            void copy(noticeCopyText(notice.title, notice.content), {
+              successMessage: t("luchikey.notices.copied"),
+              errorMessage: t("luchikey.notices.copyFailed"),
+            })
+          }
+        >
+          {t("luchikey.notices.copy")}
+        </PillButton>
         <PillButton
           ref={laterRef}
           variant="muted"

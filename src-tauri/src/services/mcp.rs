@@ -160,17 +160,31 @@ impl McpService {
             save_with_pi()?;
         }
 
-        // 处理禁用：若旧版本启用但新版本取消，则需要从该应用的 live 配置移除
+        // 处理禁用与启用同步：对非 DB 原子绑定应用逐个尽力执行，单个应用配置损坏不阻断其余应用，最后聚合上报
+        let mut failures: Vec<String> = Vec::new();
         for app in AppType::all().filter(|app| !commits_with_db(app)) {
             if prev_apps.is_enabled_for(&app) && !server.apps.is_enabled_for(&app) {
-                Self::remove_server_from_app(&server.id, &app)?;
+                if let Err(err) = Self::remove_server_from_app(&server.id, &app) {
+                    log::warn!(
+                        "从 {} 移除 MCP 服务器 '{}' 失败: {err}",
+                        app.as_str(),
+                        server.id
+                    );
+                    failures.push(format!("{}: {err}", app.as_str()));
+                }
             }
         }
 
         // 同步到各个启用的应用
-        Self::sync_server_to_apps(&server)?;
+        if let Err(err) = Self::sync_server_to_apps(&server) {
+            failures.push(err.to_string());
+        }
 
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(AppError::Message(failures.join("; ")))
+        }
     }
 
     /// 删除 MCP 服务器
@@ -280,7 +294,13 @@ impl McpService {
         enabled: bool,
     ) -> Result<(), AppError> {
         let _guard = state.proxy_service.lock_switch_for_app(app.as_str()).await;
-        Self::toggle_app(state, server_id, app, enabled)
+        let state_cloned = state.clone();
+        let server_id = server_id.to_string();
+        tauri::async_runtime::spawn_blocking(move || {
+            Self::toggle_app(&state_cloned, &server_id, app, enabled)
+        })
+        .await
+        .map_err(|e| AppError::Message(format!("切换 MCP 应用状态失败: {e}")))?
     }
 
     /// 切换指定应用的启用状态。调用方负责先拿这个应用的切换锁（见 [`Self::toggle_app_locked`]）。
@@ -346,16 +366,31 @@ impl McpService {
         Ok(())
     }
 
-    /// 将 MCP 服务器同步到所有启用的应用
+    /// 将 MCP 服务器同步到所有启用的应用（逐应用尽力执行，聚合失败不阻断其余应用）
     fn sync_server_to_apps(server: &McpServer) -> Result<(), AppError> {
+        let mut failures: Vec<String> = Vec::new();
         for app in server.apps.enabled_apps() {
             if commits_with_db(&app) {
                 continue; // Already written before saving the managed state.
             }
-            Self::sync_server_to_app(server, &app)?;
+            if let Err(err) = Self::sync_server_to_app(server, &app) {
+                log::warn!(
+                    "同步 MCP 服务器 '{}' 到 {} 失败: {err}",
+                    server.id,
+                    app.as_str()
+                );
+                failures.push(format!("{}: {err}", app.as_str()));
+            }
         }
 
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(AppError::Message(format!(
+                "部分应用 MCP 同步失败: {}",
+                failures.join("; ")
+            )))
+        }
     }
 
     /// 将 MCP 服务器同步到指定应用
@@ -404,16 +439,26 @@ impl McpService {
         Ok(())
     }
 
-    /// 从所有曾启用过该服务器的应用中移除
+    /// 从所有曾启用过该服务器的应用中移除（逐应用尽力执行，聚合失败不阻断其余应用）
     fn remove_server_from_all_apps(id: &str, server: &McpServer) -> Result<(), AppError> {
-        // 从所有曾启用的应用中移除
+        let mut failures: Vec<String> = Vec::new();
         for app in server.apps.enabled_apps() {
             if commits_with_db(&app) {
                 continue; // Already removed before deleting the managed record.
             }
-            Self::remove_server_from_app(id, &app)?;
+            if let Err(err) = Self::remove_server_from_app(id, &app) {
+                log::warn!("从 {} 移除 MCP 服务器 '{id}' 失败: {err}", app.as_str());
+                failures.push(format!("{}: {err}", app.as_str()));
+            }
         }
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(AppError::Message(format!(
+                "部分应用 MCP 移除失败: {}",
+                failures.join("; ")
+            )))
+        }
     }
 
     fn remove_server_from_app(id: &str, app: &AppType) -> Result<(), AppError> {

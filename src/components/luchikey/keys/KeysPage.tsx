@@ -7,6 +7,7 @@ import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import { keyConcurrencyApi } from "@/lib/api/relayKeyConcurrency";
+import { keyGroups } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { focusKeyInUsage } from "@/lib/luchikey/usageFilters";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -21,6 +22,7 @@ import {
   useRelayKeysUsage,
 } from "../account/queries";
 import { useGroupRates } from "../account/pricingQueries";
+import { relayPollInterval } from "../account/supportQueries";
 import { CreateKeyDialog } from "./CreateKeyDialog";
 import {
   subscribeCreateKeyRequest,
@@ -33,6 +35,7 @@ import { KeyRiskNotices } from "./KeyRiskNotices";
 import { useOpenKeyRisks } from "./keyRiskQuery";
 import { KeyUsageDialog } from "./KeyUsageDialog";
 import { KeysHeader } from "./KeysHeader";
+import { requestPriceView } from "../prices/priceIntent";
 import {
   KeysEmpty,
   KeysLoadError,
@@ -47,13 +50,18 @@ import { useToggleKeyStatus } from "./useToggleKeyStatus";
 interface KeysPageProps {
   /** 打开用量页（从一把 Key 的用量对话框「在用量页看明细」） */
   onOpenUsage?: () => void;
+  /** 打开模型价格页（从一把 Key 的菜单「查看模型价格」） */
+  onOpenPrices?: () => void;
 }
 
 /** API Key 页（风格 D）：白纸页头 + 一张张 Key 卡；新建、编辑、启停、用于工具、复制、删除、用量。 */
-export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
+export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
-  const { loading, signedIn, openLogin } = useRelayAccount();
+  const { loading, signedIn, status, openLogin } = useRelayAccount();
+  const userId = status?.user?.id ?? null;
+  const currentOwner = signedIn ? userId : null;
+  const lastOwnerRef = useRef<number | null>(currentOwner);
   const keysQuery = useRelayKeys();
   const groupsQuery = useRelayGroups();
   const groupRatesQuery = useGroupRates();
@@ -67,7 +75,7 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
     queryFn: () => keyConcurrencyApi.list(keyIds),
     enabled: signedIn && keyIds.length > 0,
     staleTime: 15_000,
-    refetchInterval: 15_000,
+    refetchInterval: relayPollInterval(15_000),
     refetchIntervalInBackground: false,
     retry: retryTransient,
   });
@@ -95,6 +103,20 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
   useEffect(() => {
     groupsUnavailableRef.current = groupsUnavailable;
   }, [groupsUnavailable]);
+
+  // 退出、登录失效或切换账号：关掉所有开着的弹窗并清掉编辑/删除目标
+  useEffect(() => {
+    const prevOwner = lastOwnerRef.current;
+    lastOwnerRef.current = currentOwner;
+    const switchedAccount = prevOwner !== null && prevOwner !== currentOwner;
+    if (signedIn && !switchedAccount) return;
+    setCreateOpen(false);
+    setCreateInitialGroupId(null);
+    setDeleting(null);
+    setEditing(null);
+    setUsageKey(null);
+    setDisabling(null);
+  }, [signedIn, currentOwner]);
 
   // 别处点了「新建 Key」：进页面（或刚登录）时看一次；页面已经开着时由订阅马上收到
   useEffect(() => {
@@ -238,6 +260,18 @@ export function KeysPage({ onOpenUsage }: KeysPageProps = {}) {
           onDelete={setDeleting}
           onEdit={setEditing}
           onShowUsage={setUsageKey}
+          onShowPrices={
+            onOpenPrices
+              ? (key) => {
+                  const matched = keyGroups(key, groups);
+                  requestPriceView({
+                    groupIds: matched.map((group) => group.id),
+                    keyName: key.name,
+                  });
+                  onOpenPrices();
+                }
+              : undefined
+          }
           onToggleStatus={toggleStatus}
           togglingId={togglingId}
           riskCounts={keyRisks.countsByKey}

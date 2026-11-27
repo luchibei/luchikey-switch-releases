@@ -92,7 +92,18 @@ export function captureProfileTarget(
   };
 }
 
-function isSameTarget(
+export class StaleProfileTargetError extends Error {
+  constructor() {
+    super("Stale profile write target");
+    this.name = "StaleProfileTargetError";
+  }
+}
+
+export function isStaleProfileTargetError(error: unknown): boolean {
+  return error instanceof StaleProfileTargetError;
+}
+
+export function isSameTarget(
   queryClient: QueryClient,
   target: ProfileWriteTarget,
   profileId?: number,
@@ -105,16 +116,32 @@ function isSameTarget(
   return profileId === undefined || profileId === target.userId;
 }
 
+/** 校验异步请求发起时的账号/会话代次是否仍有效；当测试环境未注入账号身份（userId 为 null）时仅校验代次未递增 */
+export function isSameSessionTarget(
+  queryClient: QueryClient,
+  target: ProfileWriteTarget,
+): boolean {
+  if (target.userId !== null) return isSameTarget(queryClient, target);
+  return (
+    getWriteState(queryClient).epoch === target.epoch &&
+    currentProfileUserId(queryClient) === null
+  );
+}
+
 /** 串行执行对同一账号资料的写请求（避免网关无行锁丢更新与客户端旧快照覆盖） */
 export function enqueueProfileWrite<T>(
   queryClient: QueryClient,
   task: () => Promise<T>,
+  target?: ProfileWriteTarget,
 ): Promise<T> {
   const state = getWriteState(queryClient);
   const wait = state.inFlightCount > 0 ? state.queue : null;
   state.inFlightCount += 1;
   const run = (async () => {
     if (wait) await wait;
+    if (target && !isSameTarget(queryClient, target)) {
+      throw new StaleProfileTargetError();
+    }
     return await task();
   })();
   state.queue = run.then(

@@ -13,6 +13,7 @@ import {
   addPendingProfilePatch,
   captureProfileTarget,
   enqueueProfileWrite,
+  isStaleProfileTargetError,
 } from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
 import {
@@ -39,6 +40,7 @@ export function useNotifyFailure(): (error: unknown) => string | null {
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   return (error) => {
+    if (isStaleProfileTargetError(error)) return null;
     reportError(error);
     if (isSignedOutError(error)) return null;
     if (
@@ -74,11 +76,15 @@ export function useEmailToggle() {
       await stopProfileRefetch(queryClient);
       pendingId = addPendingProfilePatch(queryClient, target, patch);
       patchCachedProfile(queryClient, patch, target);
-      await enqueueProfileWrite(queryClient, async () => {
-        await stopProfileRefetch(queryClient);
-        const updated = await notifyEmailApi.toggle(email, disabled);
-        applyProfileChange(queryClient, updated, patch, target, pendingId);
-      });
+      await enqueueProfileWrite(
+        queryClient,
+        async () => {
+          await stopProfileRefetch(queryClient);
+          const updated = await notifyEmailApi.toggle(email, disabled);
+          applyProfileChange(queryClient, updated, patch, target, pendingId);
+        },
+        target,
+      );
     } catch (error) {
       rollbackProfileChange(
         queryClient,
@@ -113,11 +119,15 @@ export function useEmailRemove() {
     setRemoving(true);
     const target = captureProfileTarget(queryClient);
     try {
-      await enqueueProfileWrite(queryClient, async () => {
-        await stopProfileRefetch(queryClient);
-        const updated = await notifyEmailApi.remove(email);
-        applyProfileChange(queryClient, updated, withoutEmail(email), target);
-      });
+      await enqueueProfileWrite(
+        queryClient,
+        async () => {
+          await stopProfileRefetch(queryClient);
+          const updated = await notifyEmailApi.remove(email);
+          applyProfileChange(queryClient, updated, withoutEmail(email), target);
+        },
+        target,
+      );
       toast.success(t("luchikey.notify.emails.removed", { email }));
     } catch (error) {
       const reason = fail(error);

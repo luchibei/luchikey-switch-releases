@@ -37,6 +37,7 @@ interface KeyListProps {
   onDelete: (key: RelayApiKey) => void;
   onEdit: (key: RelayApiKey) => void;
   onShowUsage: (key: RelayApiKey) => void;
+  onShowPrices?: (key: RelayApiKey) => void;
   onToggleStatus: (key: RelayApiKey) => void;
   /** 正在启用 / 停用的那把 Key */
   togglingId: number | null;
@@ -60,6 +61,7 @@ export function KeyList({
   onDelete,
   onEdit,
   onShowUsage,
+  onShowPrices,
   onToggleStatus,
   togglingId,
   riskCounts,
@@ -85,6 +87,7 @@ export function KeyList({
       onDelete={() => onDelete(key)}
       onEdit={() => onEdit(key)}
       onShowUsage={() => onShowUsage(key)}
+      onShowPrices={onShowPrices ? () => onShowPrices(key) : undefined}
       onToggleStatus={() => onToggleStatus(key)}
       toggling={togglingId === key.id}
       riskCount={riskCounts?.get(key.id) ?? 0}

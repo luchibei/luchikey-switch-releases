@@ -23,17 +23,21 @@ export function useProfileSave() {
   return useCallback(
     async (update: ProfileUpdate, expected: Partial<Profile>) => {
       const target = captureProfileTarget(queryClient);
-      await enqueueProfileWrite(queryClient, async () => {
-        const saved = await profileApi.update(update);
-        if (!saved) {
-          patchCachedProfile(
-            queryClient,
-            (current) => ({ ...current, ...expected }),
-            target,
-          );
-        }
-        applyProfile(queryClient, saved, target);
-      });
+      await enqueueProfileWrite(
+        queryClient,
+        async () => {
+          const saved = await profileApi.update(update);
+          if (!saved) {
+            patchCachedProfile(
+              queryClient,
+              (current) => ({ ...current, ...expected }),
+              target,
+            );
+          }
+          applyProfile(queryClient, saved, target);
+        },
+        target,
+      );
     },
     [queryClient],
   );

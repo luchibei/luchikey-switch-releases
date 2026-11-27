@@ -49,8 +49,12 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
         return Ok(0);
     }
 
-    let root: toml::Table = toml::from_str(&text)
-        .map_err(|e| AppError::McpValidation(format!("解析 ~/.codex/config.toml 失败: {e}")))?;
+    let root: toml::Table = toml::from_str(&text).map_err(|e| {
+        AppError::McpValidation(format!(
+            "解析 ~/.codex/config.toml 失败: {}",
+            crate::error_for_log(&e.to_string())
+        ))
+    })?;
     import_codex_table(config, &root)
 }
 
@@ -322,31 +326,43 @@ fn upsert_mcp_server_table(
         .get_mut("mcp_servers")
         .and_then(toml_edit::Item::as_table_like_mut)
         .ok_or_else(|| AppError::McpValidation("config.toml 的 mcp_servers 不是表".to_string()))?;
-    servers.insert(id, toml_edit::Item::Table(table));
+    if let Some(toml_edit::Item::Table(existing)) = servers.get_mut(id) {
+        existing.retain(|k, _| table.contains_key(k));
+        for (k, new_item) in table {
+            if let Some(slot) = existing.get_mut(&k) {
+                if let (toml_edit::Item::Value(old_val), toml_edit::Item::Value(mut new_val)) =
+                    (&*slot, new_item.clone())
+                {
+                    *new_val.decor_mut() = old_val.decor().clone();
+                    *slot = toml_edit::Item::Value(new_val);
+                } else {
+                    *slot = new_item;
+                }
+            } else {
+                existing.insert(&k, new_item);
+            }
+        }
+    } else {
+        servers.insert(id, toml_edit::Item::Table(table));
+    }
     Ok(())
 }
 
 /// 从 `[mcp_servers]`（以及历史错误格式 `[mcp.servers]`）中删除单个 MCP server。
 ///
-/// 与 `upsert_mcp_server_table` 对称地使用 `as_table_like_mut`：用户若把配置写成
-/// inline table（`mcp_servers = { foo = {...} }`，TOML 合法），`as_table_mut` 会返回
-/// None 导致删除**静默失效**——界面提示已移除，条目却还在文件里，Codex 下次启动照样
-/// 加载。这比 panic 更隐蔽，因为用户往往正是发现某个 MCP 有问题才来关它的。
-///
-/// 与写入分离成纯 doc 级函数，使守卫可脱离真实 `~/.codex/config.toml` 单测。
-fn remove_mcp_server_from_doc(doc: &mut toml_edit::DocumentMut, id: &str) {
+/// 返回是否确实移除了条目；未命中时返回 `false`，避免上层做无意义的全量文件重写。
+fn remove_mcp_server_from_doc(doc: &mut toml_edit::DocumentMut, id: &str) -> bool {
+    let mut removed = false;
     if let Some(item) = doc.get_mut("mcp_servers") {
         // `Item::None` 是 toml_edit 的占位形态，不是用户写下的值——对它告警是噪音。
         // 必须在取可变借用之前算出来。
         let user_authored = !item.is_none();
-        match item.as_table_like_mut() {
-            Some(mcp_servers) => {
-                mcp_servers.remove(id);
+        if let Some(mcp_servers) = item.as_table_like_mut() {
+            if mcp_servers.remove(id).is_some() {
+                removed = true;
             }
-            None if user_authored => {
-                log::warn!("config.toml 的 mcp_servers 不是表，无法删除服务器 '{id}'");
-            }
-            None => {}
+        } else if user_authored {
+            log::warn!("config.toml 的 mcp_servers 不是表，无法删除服务器 '{id}'");
         }
     }
 
@@ -357,10 +373,12 @@ fn remove_mcp_server_from_doc(doc: &mut toml_edit::DocumentMut, id: &str) {
             .and_then(|s| s.as_table_like_mut())
         {
             if servers.remove(id).is_some() {
+                removed = true;
                 log::warn!("从错误的 MCP 格式 [mcp.servers] 中清理了服务器 '{id}'");
             }
         }
     }
+    removed
 }
 
 pub fn sync_single_server_to_codex(id: &str, server_spec: &Value) -> Result<(), AppError> {
@@ -376,9 +394,12 @@ pub fn sync_single_server_to_codex(id: &str, server_spec: &Value) -> Result<(), 
             std::fs::read_to_string(&config_path).map_err(|e| AppError::io(&config_path, e))?;
         // 解析失败必须报错而不是用空文档顶替：写回空文档会把用户
         // config.toml 里的其它段落（model/model_providers/注释等）整体清空
-        content
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|e| AppError::McpValidation(format!("解析 config.toml 失败: {e}")))?
+        content.parse::<toml_edit::DocumentMut>().map_err(|e| {
+            AppError::McpValidation(format!(
+                "解析 config.toml 失败: {}",
+                crate::error_for_log(&e.to_string())
+            ))
+        })?
     } else {
         toml_edit::DocumentMut::new()
     };
@@ -429,16 +450,16 @@ pub fn remove_server_from_codex(id: &str) -> Result<(), AppError> {
     let content =
         std::fs::read_to_string(&config_path).map_err(|e| AppError::io(&config_path, e))?;
 
-    // 尝试解析现有配置，如果失败则直接返回（无法删除不存在的内容）
-    let mut doc = match content.parse::<toml_edit::DocumentMut>() {
-        Ok(doc) => doc,
-        Err(e) => {
-            log::warn!("解析 Codex config.toml 失败: {e}，跳过删除操作");
-            return Ok(());
-        }
-    };
+    let mut doc = content.parse::<toml_edit::DocumentMut>().map_err(|e| {
+        AppError::McpValidation(format!(
+            "解析 Codex config.toml 失败: {}",
+            crate::error_for_log(&e.to_string())
+        ))
+    })?;
 
-    remove_mcp_server_from_doc(&mut doc, id);
+    if !remove_mcp_server_from_doc(&mut doc, id) {
+        return Ok(());
+    }
 
     // 写回文件（Unix 下 0600 仅本人可读）
     let new_text = doc.to_string();

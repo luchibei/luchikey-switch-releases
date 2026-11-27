@@ -9,6 +9,10 @@ import {
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 import { withReadAt } from "./noticeModel";
 
@@ -62,11 +66,13 @@ export function useNoticeActions(): NoticeActions {
 
   const markRead = useCallback(
     async (id: number) => {
+      const target = captureProfileTarget(queryClient);
       const readAt = new Date().toISOString();
       await patchReadAt([id], readAt);
       try {
         await noticesApi.markRead(id);
       } catch (error) {
+        if (!isSameSessionTarget(queryClient, target)) return false;
         settleReadAt([], [id], readAt);
         toast.error(
           t("luchikey.notices.markFailed", {
@@ -77,19 +83,26 @@ export function useNoticeActions(): NoticeActions {
         reportError(error);
         return false;
       }
+      if (!isSameSessionTarget(queryClient, target)) return false;
       settleReadAt([id], [], readAt);
       return true;
     },
-    [patchReadAt, settleReadAt, reportError, t],
+    [queryClient, patchReadAt, settleReadAt, reportError, t],
   );
 
   const markAll = useCallback(
     async (ids: readonly number[]) => {
       if (ids.length === 0) return;
+      const target = captureProfileTarget(queryClient);
       const readAt = new Date().toISOString();
       await patchReadAt(ids, readAt);
       // 明确传入 noticesApi.markRead：测试替换的是导出的 noticesApi
-      const { failed, error } = await markAllRead(ids, noticesApi.markRead);
+      const { failed, error } = await markAllRead(
+        ids,
+        noticesApi.markRead,
+        () => !isSameSessionTarget(queryClient, target),
+      );
+      if (!isSameSessionTarget(queryClient, target)) return;
       const missed = new Set(failed);
       settleReadAt(
         ids.filter((id) => !missed.has(id)),
@@ -108,7 +121,7 @@ export function useNoticeActions(): NoticeActions {
       );
       reportError(error);
     },
-    [patchReadAt, settleReadAt, reportError, t],
+    [queryClient, patchReadAt, settleReadAt, reportError, t],
   );
 
   return useMemo(

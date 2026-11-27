@@ -533,6 +533,37 @@
   --chart-1: #7d9bff;
 }
 
+/* 深色弹窗与抽屉本体已是 --lk-panel (#1c2236)，内部次级面板、按钮填色和提示框须抬高一档
+   才能看出分层（--lk-page #151a2b 的输入框保留深凹对比） */
+.dark :is([role="dialog"], [role="alertdialog"]) {
+  --lk-panel: #232a42;
+  --lk-panel-2: #20273d;
+  --lk-fill: #262e48;
+  --lk-fill-hover: #303958;
+  --lk-notice-bg: #212a46;
+  --lk-raised: #29324e;
+  --lk-raised-hover: #333d5e;
+  --lk-status-off-bg: #272f47;
+}
+
+/* 深色下分段控件轨道保持沉底、选中滑块亮一档，避免轨道比滑块更亮 */
+.dark
+  :is(.lk-sheet, [role="dialog"], [role="alertdialog"])
+  [role="group"]:not(.bg-surface):has(
+    > span[aria-hidden="true"] + button[aria-pressed]
+  ) {
+  background-color: var(--lk-page);
+}
+
+.dark
+  :is(.lk-sheet, [role="dialog"], [role="alertdialog"])
+  [role="group"]:not(.bg-surface):has(
+    > span[aria-hidden="true"] + button[aria-pressed]
+  )
+  > span[aria-hidden="true"] {
+  background-color: var(--lk-fill-hover);
+}
+
 /* ── 全局：字体 ──────────────────────────────────────────────────── */
 html {
   font-family: var(--lk-font-sans);

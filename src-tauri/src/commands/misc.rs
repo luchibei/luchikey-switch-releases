@@ -47,6 +47,9 @@ fn validate_external_url(raw: &str) -> Result<String, String> {
         }
         Err(_) => return Err("链接格式无效".to_string()),
     };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("链接不能包含用户名或密码".to_string());
+    }
     match parsed.scheme() {
         "http" | "https" if parsed.host_str().is_some_and(|h| !h.is_empty()) => Ok(parsed.into()),
         "mailto" => Ok(parsed.into()),

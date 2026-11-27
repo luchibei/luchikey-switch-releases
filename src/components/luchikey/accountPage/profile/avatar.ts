@@ -44,10 +44,16 @@ export function isAvatarImageError(error: unknown): error is AvatarImageError {
 }
 
 /**
- * 只显示内嵌的图片（`data:image/...`）。网址的头像不去取：一取就把用户的 IP 告诉了那个网站。
+ * 只显示内嵌的图片（只收 png/jpeg/webp/gif 的 base64 data URL，排除 SVG 等脚本载体）。
+ * 网址的头像不去取：一取就把用户的 IP 告诉了那个网站。
  */
 export function isInlineImage(url: string | null | undefined): url is string {
-  return typeof url === "string" && /^data:image\/[\w.+-]+[;,]/i.test(url);
+  return (
+    typeof url === "string" &&
+    /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i.test(
+      url,
+    )
+  );
 }
 
 /** 没有头像时圆圈里的字：邮箱的第一个字（按码位取，不切半个 emoji；和标题条的账号胶囊一样） */

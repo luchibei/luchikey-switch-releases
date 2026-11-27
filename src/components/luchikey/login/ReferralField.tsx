@@ -14,6 +14,7 @@ interface ReferralFieldProps {
   value: string;
   onValueChange: (value: string) => void;
   error?: string;
+  disabled?: boolean;
 }
 
 /**
@@ -22,7 +23,10 @@ interface ReferralFieldProps {
  * 也行：取出里面的码，用户看得到最后交上去的是什么。
  */
 export const ReferralField = forwardRef<HTMLInputElement, ReferralFieldProps>(
-  function ReferralField({ value, onValueChange, error }, ref) {
+  function ReferralField(
+    { value, onValueChange, error, disabled = false },
+    ref,
+  ) {
     const { t } = useTranslation();
     const id = useId();
     const errorId = useId();
@@ -34,6 +38,7 @@ export const ReferralField = forwardRef<HTMLInputElement, ReferralFieldProps>(
           variant="link"
           size="sm"
           className="-ms-3 self-start"
+          disabled={disabled}
           onClick={() => setOpen(true)}
         >
           {t("luchikey.auth.register.affToggle")}
@@ -52,6 +57,7 @@ export const ReferralField = forwardRef<HTMLInputElement, ReferralFieldProps>(
           autoFocus
           autoComplete="off"
           spellCheck={false}
+          disabled={disabled}
           className={FIELD_CLASS}
           placeholder={t("luchikey.auth.register.affPlaceholder")}
           value={value}

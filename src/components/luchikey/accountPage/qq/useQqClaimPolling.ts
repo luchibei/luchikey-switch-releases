@@ -5,6 +5,7 @@ import {
   retryTransient,
   useRelaySignedIn,
 } from "../../account/queries";
+import { relayPollInterval } from "../../account/supportQueries";
 
 /** 绑定码显示着时，多久看一次群里有没有人认领 */
 const QQ_CLAIM_POLL_MS = 5_000;
@@ -24,7 +25,7 @@ export function useQqClaimPolling(active: boolean): void {
     queryFn: () => qqBotApi.binding(),
     enabled: signedIn && active,
     staleTime: Infinity,
-    refetchInterval: active ? QQ_CLAIM_POLL_MS : false,
+    refetchInterval: active ? relayPollInterval(QQ_CLAIM_POLL_MS) : false,
     refetchIntervalInBackground: false,
     retry: retryTransient,
   });

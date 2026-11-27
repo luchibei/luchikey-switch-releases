@@ -16,7 +16,7 @@ import {
   type Scan,
   type Step,
 } from "./noticeMarkdownScan";
-import { inlinePlainText } from "./noticeMarkdownText";
+import { inlinePlainText, linkChildrenOrUrl } from "./noticeMarkdownText";
 import type { MdInline } from "./noticeMarkdownTypes";
 import { findBareUrl, readDestination } from "./noticeMarkdownUrls";
 
@@ -215,7 +215,9 @@ function readLink(scan: Scan, index: number): Step | null {
   // 地址不是 http(s)（javascript:、相对路径……）：只留文字，不做成链接
   return {
     kind: "nodes",
-    nodes: href ? [{ type: "link", href, children }] : children,
+    nodes: href
+      ? [{ type: "link", href, children: linkChildrenOrUrl(children, href) }]
+      : children,
     end: parts.end,
   };
 }

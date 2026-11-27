@@ -83,8 +83,8 @@ const zh: Messages = {
     label: "OpenAI 默认服务档位",
     hint: "影响使用该 Key 请求 OpenAI 模型时的默认响应速率与计费倍率（实际倍率以模型定价为准）",
     tierDefault: "标准",
-    tierPriority: "Priority（×2）",
-    tierUltrafast: "UltraFast（×3~×6）",
+    tierPriority: "Priority（2×）",
+    tierUltrafast: "UltraFast（3×~6×）",
   },
   aboutExtra: {
     tutorial: "使用教程",
@@ -174,8 +174,8 @@ const zhTW: Messages = {
     label: "OpenAI 預設服務檔位",
     hint: "影響使用該 Key 請求 OpenAI 模型時的預設回應速率與計費倍率（實際倍率以模型定價為準）",
     tierDefault: "標準",
-    tierPriority: "Priority（×2）",
-    tierUltrafast: "UltraFast（×3~×6）",
+    tierPriority: "Priority（2×）",
+    tierUltrafast: "UltraFast（3×~6×）",
   },
   aboutExtra: {
     tutorial: "使用教學",
@@ -274,8 +274,8 @@ const en: Messages = {
     label: "OpenAI default service tier",
     hint: "Controls default speed tier and multiplier when calling OpenAI models (see model pricing for exact rates)",
     tierDefault: "Standard",
-    tierPriority: "Priority (×2)",
-    tierUltrafast: "UltraFast (×3~×6)",
+    tierPriority: "Priority (2×)",
+    tierUltrafast: "UltraFast (3×~6×)",
   },
   aboutExtra: {
     tutorial: "Tutorial",

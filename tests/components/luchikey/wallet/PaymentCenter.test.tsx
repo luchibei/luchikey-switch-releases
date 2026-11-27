@@ -19,6 +19,7 @@ const paymentApi = vi.hoisted(() => ({
   config: vi.fn(),
 }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
+const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -37,6 +38,10 @@ vi.mock("@/lib/api/relayPayment", async (importOriginal) => ({
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
+}));
+vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
+  usageApi,
 }));
 
 import {
@@ -73,6 +78,10 @@ beforeEach(() => {
     twoFactorPending: false,
     host: "sub2api.luchikey.com",
     user: { id: 1, email: "user@example.com", username: "" },
+  });
+  usageApi.publicSettings.mockReset().mockResolvedValue({
+    errorRequestsVisible: false,
+    paymentBalanceDisabled: false,
   });
   paymentApi.myOrders.mockReset().mockResolvedValue({
     items: [],

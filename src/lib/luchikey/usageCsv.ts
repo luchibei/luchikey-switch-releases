@@ -14,7 +14,7 @@ import type { DateSpan } from "./usageRange";
 const BOM = "\uFEFF";
 const LINE_END = "\r\n";
 /** 文字以这些字符开头时表格软件会当公式 */
-const FORMULA_START = /^[=+\-@\t\r]/;
+const FORMULA_START = /^[\t\r\n ]*[=+\-@\t\r]/;
 
 /** 最多导出多少条（约 100 页；再多请缩短时间段分几次导） */
 export const MAX_EXPORT_ROWS = 100_000;

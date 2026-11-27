@@ -309,13 +309,17 @@ function readParagraph(
   while (index < lines.length) {
     const line = lines[index];
     if (isSeparatorLine(line)) break;
-    // 下一行全是 = 或 -：上面这段是标题
+    // 下一行全是 = 或 -：上面这段有正文时才是标题（纯空/纯标签不当标题）
     if (SETEXT.test(line)) {
+      const children = parseInlineContent(body.join("\n"));
+      if (children.length === 0) {
+        return { block: null, next: index };
+      }
       return {
         block: {
           type: "heading",
           level: line.trim().startsWith("=") ? 1 : 2,
-          children: parseInlineContent(body.join("\n")),
+          children,
         },
         next: index + 1,
       };

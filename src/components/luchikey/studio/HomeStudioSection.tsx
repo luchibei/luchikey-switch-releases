@@ -6,7 +6,7 @@ import { useOpenStudio } from "./useOpenStudio";
 
 export function HomeStudioSection() {
   const { t } = useTranslation();
-  const { open, openPlain, signedIn, openingTarget } = useOpenStudio();
+  const { open, openPlain, signedIn, isOpening } = useOpenStudio();
 
   const launch = (target: "image" | "chat") => {
     if (signedIn) void open(target);
@@ -48,8 +48,8 @@ export function HomeStudioSection() {
           <PillButton
             size="sm"
             variant="outline"
-            disabled={openingTarget !== null}
-            loading={openingTarget === "image"}
+            disabled={isOpening("image")}
+            loading={isOpening("image")}
             trailingIcon={ArrowUpRight}
             onClick={() => launch("image")}
           >
@@ -81,8 +81,8 @@ export function HomeStudioSection() {
           <PillButton
             size="sm"
             variant="outline"
-            disabled={openingTarget !== null}
-            loading={openingTarget === "chat"}
+            disabled={isOpening("chat")}
+            loading={isOpening("chat")}
             trailingIcon={ArrowUpRight}
             onClick={() => launch("chat")}
           >

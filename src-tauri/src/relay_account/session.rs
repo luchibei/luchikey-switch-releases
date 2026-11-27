@@ -27,6 +27,8 @@ const MAX_TOKEN_TTL_SECS: u64 = 365 * 24 * 60 * 60;
 /// 各自等一次 15 秒的超时（否则首页几个并发请求要排队等上一分钟，状态和退出也被堵在后面）。
 /// 比前端重试的间隔（约 1 秒）短，不影响重试。
 const REFRESH_FAILURE_REUSE: Duration = Duration::from_millis(500);
+/// 凭据库暂时无法读取（如钥匙串未解锁、系统凭据服务繁忙）时的短退避重试间隔
+const LOAD_FAILURE_RETRY: Duration = Duration::from_secs(5);
 const INDEX_FILE: &str = "relay-account.json";
 const INDEX_VERSION: u32 = 1;
 /// 访问令牌是 JWT，几百字节；放进请求头前检查一下
@@ -141,6 +143,8 @@ pub(crate) struct SessionState {
         std::collections::HashMap<String, super::mcp::FrozenMcpAuthorize>,
     /// 最近一次失败了、但没让会话失效的刷新（断网、超时、限流、5xx）
     last_refresh_failure: Option<(Instant, RelayError)>,
+    /// 最近一次凭据库临时读取失败的时间（不永久锁死 `loaded`，允许短退避后重试恢复）
+    last_load_failure: Option<Instant>,
 }
 
 /// 不打印令牌
@@ -153,6 +157,12 @@ impl std::fmt::Debug for SessionState {
             .field("pending_mcp_consents", &self.pending_mcp_consents.len())
             .finish()
     }
+}
+
+enum LoadOutcome {
+    Loaded(Session),
+    Empty,
+    TransientError,
 }
 
 /// 索引文件：只记登录的是哪个账号，不含任何令牌
@@ -198,26 +208,26 @@ impl SessionStore {
     }
 
     /// 上次记住的登录：索引和凭据都在才算，访问令牌要现刷。
-    fn load(&self) -> Option<Session> {
+    fn load(&self) -> LoadOutcome {
         let index = match self.read_index() {
             Ok(Some(index)) => index,
-            Ok(None) => return None,
+            Ok(None) => return LoadOutcome::Empty,
             Err(e) => {
                 log::warn!("relay account: unreadable sign-in index, forgetting it: {e}");
                 self.forget();
-                return None;
+                return LoadOutcome::Empty;
             }
         };
         if index.version != INDEX_VERSION || index.host != self.host {
             self.forget();
-            return None;
+            return LoadOutcome::Empty;
         }
         let Some(secrets) = &self.secrets else {
             self.forget();
-            return None;
+            return LoadOutcome::Empty;
         };
         match secrets.read() {
-            Ok(Some(token)) if secrets::is_storable(&token) => Some(Session {
+            Ok(Some(token)) if secrets::is_storable(&token) => LoadOutcome::Loaded(Session {
                 id: next_session_id(),
                 access_token: None,
                 access_expires_at: None,
@@ -227,12 +237,12 @@ impl SessionStore {
             }),
             Ok(_) => {
                 self.forget();
-                None
+                LoadOutcome::Empty
             }
-            // 凭据库暂时读不了：不删，下次启动再试
+            // 凭据库暂时读不了：不删索引、也不把状态锁死为 loaded=true，短退避后再试
             Err(e) => {
                 log::warn!("relay account: cannot read the saved sign-in: {e}");
-                None
+                LoadOutcome::TransientError
             }
         }
     }
@@ -344,29 +354,49 @@ impl RelayAccount {
     pub(crate) async fn ensure_loaded_async(&self) {
         {
             let state = self.state.lock().await;
-            if state.loaded {
+            if state.loaded
+                || state
+                    .last_load_failure
+                    .is_some_and(|at| at.elapsed() < LOAD_FAILURE_RETRY)
+            {
                 return;
             }
         }
         let _store_guard = self.store_gate.lock().await;
         {
             let state = self.state.lock().await;
-            if state.loaded {
+            if state.loaded
+                || state
+                    .last_load_failure
+                    .is_some_and(|at| at.elapsed() < LOAD_FAILURE_RETRY)
+            {
                 return;
             }
         }
         let store = self.store.clone();
-        let loaded = tokio::task::spawn_blocking(move || store.load())
+        let outcome = tokio::task::spawn_blocking(move || store.load())
             .await
             .unwrap_or_else(|e| {
                 log::warn!("relay account: failed to restore saved session: {e}");
-                None
+                LoadOutcome::TransientError
             });
         let mut state = self.state.lock().await;
         if !state.loaded {
-            state.loaded = true;
-            if state.session.is_none() {
-                state.session = loaded;
+            match outcome {
+                LoadOutcome::Loaded(session) => {
+                    state.loaded = true;
+                    state.last_load_failure = None;
+                    if state.session.is_none() {
+                        state.session = Some(session);
+                    }
+                }
+                LoadOutcome::Empty => {
+                    state.loaded = true;
+                    state.last_load_failure = None;
+                }
+                LoadOutcome::TransientError => {
+                    state.last_load_failure = Some(Instant::now());
+                }
             }
         }
     }
@@ -406,6 +436,7 @@ impl RelayAccount {
             }
         }
         let user = tokens.user.clone();
+        let next_user_id = user.as_ref().map(|u| u.id);
         let refresh = tokens.refresh_token.clone();
         let store = self.store.clone();
         let user_for_store = user.clone();
@@ -418,13 +449,26 @@ impl RelayAccount {
         let mut state = self.state.lock().await;
         if let Some(expected) = expected_pending_2fa {
             if state.pending_two_factor.as_deref() != Some(expected) {
+                drop(state);
+                if remembered {
+                    self.forget_store_blocking().await;
+                }
                 return Err(RelayError::new(
                     RelayErrorKind::TwoFactorExpired,
                     "the sign-in was restarted",
                 ));
             }
         }
+        let prev_user_id = state
+            .session
+            .as_ref()
+            .and_then(|s| s.user.as_ref())
+            .map(|u| u.id);
+        if prev_user_id.is_some_and(|pid| Some(pid) != next_user_id) {
+            super::mcp::clear_pending_mcp_authorize_link();
+        }
         state.loaded = true;
+        state.last_load_failure = None;
         state.pending_two_factor = None;
         state.pending_mcp_consents.clear();
         state.last_refresh_failure = None;
@@ -443,6 +487,7 @@ impl RelayAccount {
         state.pending_two_factor = None;
         state.pending_mcp_consents.clear();
         state.last_refresh_failure = None;
+        super::mcp::clear_pending_mcp_authorize_link();
     }
 
     async fn forget_store_blocking(&self) {
@@ -450,9 +495,11 @@ impl RelayAccount {
         let _ = tokio::task::spawn_blocking(move || store.forget()).await;
     }
 
-    /// 退出登录用：先取出当前的刷新令牌并清除本机内存和凭据库。
+    /// 退出登录用：按 `refresh_gate -> store_gate -> state` 持锁取出最新刷新令牌并清除本机内存与凭据库，
+    /// 避免并发刷新在飞行期换出新 refresh_token 却被登出漏掉注销。
     pub(crate) async fn take_refresh_token_and_forget_async(&self) -> Option<String> {
         self.ensure_loaded_async().await;
+        let _refresh_guard = self.refresh_gate.lock().await;
         let _store_guard = self.store_gate.lock().await;
         let refresh_token = {
             let mut state = self.state.lock().await;
@@ -742,10 +789,15 @@ impl RelayAccount {
         }
         state.last_refresh_failure = None;
         let access_token = tokens.access_token.clone();
+        let latest_user = tokens
+            .user
+            .clone()
+            .or_else(|| state.session.as_ref().and_then(|s| s.user.clone()))
+            .or(user);
         state.session = Some(Session::from_tokens(
             session_id,
             tokens,
-            user,
+            latest_user,
             next_remembered,
             Instant::now(),
         ));
@@ -861,6 +913,7 @@ mod tests {
             pending_two_factor: Some("tmp-secret".into()),
             pending_mcp_consents: std::collections::HashMap::new(),
             last_refresh_failure: None,
+            last_load_failure: None,
         };
         let printed = format!("{state:?}");
         assert!(!printed.contains("secret"), "{printed}");

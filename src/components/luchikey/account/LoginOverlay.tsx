@@ -32,14 +32,14 @@ export function LoginOverlay() {
   if (loading) {
     return (
       <div
-        className="fixed inset-0 z-40 bg-app"
+        className="fixed inset-0 z-30 bg-app"
         data-testid="luchikey-login-loading"
       />
     );
   }
   if (!loginOpen) return null;
   return (
-    <div className="fixed inset-0 z-40">
+    <div className="fixed inset-0 z-30">
       <Suspense fallback={<div className="h-screen bg-app" />}>
         <LoginScreen />
       </Suspense>

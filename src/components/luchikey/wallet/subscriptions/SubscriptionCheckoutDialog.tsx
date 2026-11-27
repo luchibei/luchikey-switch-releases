@@ -19,9 +19,14 @@ import {
 } from "@/lib/api/relayPayment";
 import { formatMultiplier } from "@/lib/luchikey/modelPrice";
 import {
+  currencyDigits,
+  feeRange,
   formatPayAmount,
   isCardMethod,
+  normalizeCurrency,
   orderMethods,
+  quotePaymentFee,
+  roundAmount,
 } from "@/lib/luchikey/payment";
 import { rememberPayment } from "@/lib/luchikey/paymentStore";
 import { canRenewSubscription } from "@/lib/luchikey/subscription";
@@ -48,13 +53,13 @@ export function SubscriptionCheckoutDialog({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const { reportError, watchRecharge } = useRelayAccount();
+  const { status, signedIn, reportError, watchRecharge } = useRelayAccount();
   const openConsole = useOpenRelayConsole();
   const subs = useSubscriptions();
   const checkout = useQuery({
     queryKey: relayQueryKeys.paymentCheckout,
     queryFn: () => paymentApi.checkoutInfo(),
-    enabled: open,
+    enabled: open && signedIn,
     staleTime: 60_000,
     retry: retryTransient,
   });
@@ -105,11 +110,58 @@ export function SubscriptionCheckoutDialog({
     return plans[0] ?? null;
   }, [plans, selectedPlanId, initialGroupId]);
 
+  const preferredMethod =
+    methodKeys.find((key) => !isCardMethod(key)) ?? methodKeys[0] ?? null;
   const effectiveMethod =
     selectedMethod && methodKeys.includes(selectedMethod)
       ? selectedMethod
-      : (methodKeys[0] ?? null);
+      : preferredMethod;
   const cardMethod = effectiveMethod ? isCardMethod(effectiveMethod) : false;
+
+  const preview = useMemo(() => {
+    if (!effectivePlan) return null;
+    const planCurrency = normalizeCurrency(effectivePlan.currency);
+    const methodInfo = effectiveMethod
+      ? methodsMap.get(effectiveMethod)
+      : undefined;
+    const methodCurrency = methodInfo
+      ? normalizeCurrency(methodInfo.currency)
+      : planCurrency;
+    const usdToCnyRate = checkout.data?.subscriptionUsdToCnyRate ?? 0;
+    const fxApplied =
+      planCurrency === "USD" && methodCurrency === "CNY" && usdToCnyRate > 0;
+    const payCurrency = fxApplied ? "CNY" : methodCurrency;
+    const digits = currencyDigits(payCurrency);
+    const basePay = fxApplied
+      ? roundAmount(effectivePlan.price * usdToCnyRate, digits)
+      : effectivePlan.price;
+    const rates =
+      !cardMethod && methodInfo
+        ? feeRange(methodInfo, checkout.data?.globalFeeRate ?? 0)
+        : { min: 0, max: 0 };
+    const low = quotePaymentFee(basePay, rates.min, digits);
+    const high = quotePaymentFee(basePay, rates.max, digits);
+    const money = (amount: number) =>
+      formatPayAmount(amount, payCurrency, locale);
+    const rangeText = (min: number, max: number) =>
+      min === max ? money(min) : `${money(min)} – ${money(max)}`;
+    return {
+      fxApplied,
+      usdToCnyRate,
+      baseText: money(basePay),
+      feeMax: rates.max,
+      feeText: rangeText(low.fee, high.fee),
+      totalText: rangeText(low.total, high.total),
+    };
+  }, [
+    effectivePlan,
+    effectiveMethod,
+    methodsMap,
+    checkout.data?.subscriptionUsdToCnyRate,
+    checkout.data?.globalFeeRate,
+    cardMethod,
+    locale,
+  ]);
 
   const hasExistingSub = useMemo(() => {
     if (!effectivePlan) return false;
@@ -143,7 +195,7 @@ export function SubscriptionCheckoutDialog({
         paymentType: effectiveMethod,
         renewalMode: hasExistingSub ? renewalMode : "extend",
       });
-      rememberPayment(order);
+      rememberPayment(order, Date.now(), status?.user?.id);
       watchRecharge();
       onOpenChange(false);
       onOrderCreated(order);
@@ -206,6 +258,7 @@ export function SubscriptionCheckoutDialog({
                     <button
                       key={plan.id}
                       type="button"
+                      disabled={submitting}
                       aria-pressed={active}
                       onClick={() => setSelectedPlanId(plan.id)}
                       className={`rounded-2xl border p-3 text-left motion-safe:transition-colors ${
@@ -269,6 +322,7 @@ export function SubscriptionCheckoutDialog({
                       <PillButton
                         key={key}
                         size="sm"
+                        disabled={submitting}
                         aria-pressed={selected}
                         variant={selected ? "primary" : "outline"}
                         onClick={() => setSelectedMethod(key)}
@@ -279,6 +333,43 @@ export function SubscriptionCheckoutDialog({
                   })}
                 </div>
               )}
+              {preview &&
+                (preview.fxApplied || preview.feeMax > 0) &&
+                !cardMethod && (
+                  <dl className="lk-panel m-0 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 px-4 py-2.5 text-[12px]">
+                    {preview.fxApplied && (
+                      <div className="contents">
+                        <dt className="text-[var(--lk-ink-3)]">
+                          {t("luchikey.subscriptions.fxRate")}
+                        </dt>
+                        <dd className="lk-num m-0 text-end font-semibold text-[var(--lk-ink-2)]">
+                          {t("luchikey.subscriptions.fxRateValue", {
+                            rate: preview.usdToCnyRate,
+                          })}{" "}
+                          · {preview.baseText}
+                        </dd>
+                      </div>
+                    )}
+                    {preview.feeMax > 0 && (
+                      <div className="contents">
+                        <dt className="text-[var(--lk-ink-3)]">
+                          {t("luchikey.pay.fee")}
+                        </dt>
+                        <dd className="lk-num m-0 text-end font-semibold text-[var(--lk-ink-2)]">
+                          {preview.feeText}
+                        </dd>
+                      </div>
+                    )}
+                    <div className="contents">
+                      <dt className="font-semibold text-[var(--lk-ink-2)]">
+                        {t("luchikey.pay.total")}
+                      </dt>
+                      <dd className="lk-num m-0 text-end font-extrabold text-[var(--lk-ink-1)]">
+                        {preview.totalText}
+                      </dd>
+                    </div>
+                  </dl>
+                )}
               {cardMethod && (
                 <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
                   {t("luchikey.subscriptions.cardMethodRedirect")}
@@ -296,22 +387,26 @@ export function SubscriptionCheckoutDialog({
             disabled={submitting}
             onClick={() => handleOpenChange(false)}
           >
-            {t("common.cancel", { defaultValue: "取消" })}
+            {t("common.cancel")}
           </PillButton>
           <PillButton
             disabled={!effectivePlan || !effectiveMethod}
             loading={submitting}
             onClick={() => void submit()}
           >
-            {effectivePlan
-              ? t("luchikey.subscriptions.submitOrder", {
-                  amount: formatPayAmount(
-                    effectivePlan.price,
-                    effectivePlan.currency,
-                    locale,
-                  ),
-                })
-              : t("luchikey.subscriptions.buyPlanAction")}
+            {cardMethod
+              ? t("luchikey.pay.payInBrowser")
+              : effectivePlan
+                ? t("luchikey.subscriptions.submitOrder", {
+                    amount:
+                      preview?.totalText ??
+                      formatPayAmount(
+                        effectivePlan.price,
+                        effectivePlan.currency,
+                        locale,
+                      ),
+                  })
+                : t("luchikey.subscriptions.buyPlanAction")}
           </PillButton>
         </DialogActions>
       </DialogContent>

@@ -7,6 +7,7 @@ import {
   usePublicSettings,
   useRelaySignedIn,
 } from "./queries";
+import { relayPollInterval } from "./supportQueries";
 
 const SUBSCRIPTIONS_STALE_MS = 60_000;
 const SUBSCRIPTIONS_POLL_MS = 5 * 60_000;
@@ -21,7 +22,7 @@ export function useSubscriptions() {
     queryFn: () => subscriptionsApi.list(),
     enabled,
     staleTime: SUBSCRIPTIONS_STALE_MS,
-    refetchInterval: SUBSCRIPTIONS_POLL_MS,
+    refetchInterval: relayPollInterval(SUBSCRIPTIONS_POLL_MS),
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: retryTransient,

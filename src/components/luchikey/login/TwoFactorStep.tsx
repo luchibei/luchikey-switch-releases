@@ -76,6 +76,7 @@ interface TwoFactorStepProps {
   onSignedIn: (status: RelayAccountStatus) => void;
   /** 这一步作废了（过期或用户点返回）：回到密码那一步，带上要显示的提示 */
   onRestart: (message: string | null) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 /**
@@ -87,6 +88,7 @@ export function TwoFactorStep({
   email,
   onSignedIn,
   onRestart,
+  onBusyChange,
 }: TwoFactorStepProps) {
   const { t } = useTranslation();
   const codeId = useId();
@@ -97,7 +99,20 @@ export function TwoFactorStep({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+      onBusyChange?.(false);
+    },
+    [onBusyChange],
+  );
+
+  useEffect(() => {
+    onBusyChange?.(submitting);
+  }, [submitting, onBusyChange]);
   const recovery = mode === "recovery";
   const ready = recovery
     ? recoveryChars(code).length === RECOVERY_CODE_CHARS
@@ -117,10 +132,12 @@ export function TwoFactorStep({
     setError(null);
     try {
       const outcome = await relayAccountApi.loginTwoFactor(value);
+      if (!mountedRef.current) return;
       if (outcome.status === "signedIn") {
         onSignedIn(outcome.account);
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       if (isRelayError(err) && err.kind === "twoFactorExpired") {
         onRestart(relayErrorMessage(t, err));
         return;
@@ -133,7 +150,7 @@ export function TwoFactorStep({
       }
     } finally {
       inFlight.current = false;
-      setSubmitting(false);
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 

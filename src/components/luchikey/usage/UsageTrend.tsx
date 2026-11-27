@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
@@ -59,6 +59,13 @@ export function UsageTrend({
   const titleId = useId();
   const [metric, setMetric] = useState<UsageMetric>("cost");
   const trend = query.data?.trend;
+  const shownGranularityRef = useRef(granularity);
+  if (trend && !query.isPlaceholderData) {
+    shownGranularityRef.current = granularity;
+  }
+  const subtitleGranularity = query.isPlaceholderData
+    ? shownGranularityRef.current
+    : granularity;
   // 换筛选时先留着的旧数据属于上一个时间段：不按新时间段补（不然新旧两段混在一张图里）
   const buckets =
     !trend || query.isPlaceholderData
@@ -96,7 +103,7 @@ export function UsageTrend({
         >
           {t("luchikey.usage.trend.title")}
           <span className="ms-2 text-[12px] font-semibold text-[var(--lk-ink-3)]">
-            {granularity === "hour"
+            {subtitleGranularity === "hour"
               ? t("luchikey.usage.trend.byHour")
               : t("luchikey.usage.trend.byDay")}
           </span>
@@ -111,6 +118,24 @@ export function UsageTrend({
           }))}
         />
       </div>
+      {trend && query.isError && (
+        <div className="mb-3 flex flex-wrap items-center gap-3">
+          <FormErrorAlert>
+            {t("luchikey.usage.chartFailed", {
+              error: relayErrorMessage(t, query.error),
+            })}
+          </FormErrorAlert>
+          <PillButton
+            variant="outline"
+            size="sm"
+            icon={RotateCw}
+            loading={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            {t("luchikey.home.retry")}
+          </PillButton>
+        </div>
+      )}
       {trend ? (
         hasValue ? (
           <BarChart

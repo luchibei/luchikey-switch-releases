@@ -110,13 +110,16 @@ function EditKeyBody({
   onSavingChange?: (busy: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const signedIn = useRelayAccount().signedIn;
   // IP 名单、并发在列表里没有：打开时取一次这把 Key 的完整设置
   const detail = useQuery({
     queryKey: relayQueryKeys.keyDetail(apiKey.id),
     queryFn: () => keyEditApi.detail(apiKey.id),
+    enabled: signedIn,
     staleTime: 0,
     // 不留缓存：再打开时一定是刚取的设置，表单不会先拿旧的、取回来后又换基准
     gcTime: 0,
+    refetchOnWindowFocus: false,
     retry: retryTransient,
   });
   const header = (

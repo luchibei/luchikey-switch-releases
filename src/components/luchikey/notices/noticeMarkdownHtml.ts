@@ -131,15 +131,42 @@ export const DROP_CONTENT_TAGS: ReadonlySet<string> = new Set([
   "math",
 ]);
 
-/** 标签里某个属性的值（解码实体后）；没有时是 null。`name` 只用代码里写死的 href、src、alt */
+/** 标签里某个属性的值（按词法扫引号，免得属性值里嵌着的 `alt=`/`src=` 误匹配）；没有时是 null */
 export function attributeOf(attributes: string, name: string): string | null {
-  const pattern = new RegExp(
-    `(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))`,
-    "i",
-  );
-  const match = pattern.exec(attributes);
-  if (!match) return null;
-  return decodeEntities(match[1] ?? match[2] ?? match[3] ?? "");
+  const wanted = name.toLowerCase();
+  let i = 0;
+  const len = attributes.length;
+  while (i < len) {
+    while (i < len && /\s/.test(attributes[i])) i += 1;
+    if (i >= len) break;
+    if (attributes[i] === "/") {
+      i += 1;
+      continue;
+    }
+    const nameStart = i;
+    while (i < len && !/[\s=/>]/.test(attributes[i])) i += 1;
+    const attrName = attributes.slice(nameStart, i).toLowerCase();
+    while (i < len && /\s/.test(attributes[i])) i += 1;
+    if (i >= len || attributes[i] !== "=") continue;
+    i += 1;
+    while (i < len && /\s/.test(attributes[i])) i += 1;
+    if (i >= len) break;
+    let rawValue = "";
+    const quote = attributes[i];
+    if (quote === '"' || quote === "'") {
+      i += 1;
+      const valStart = i;
+      while (i < len && attributes[i] !== quote) i += 1;
+      rawValue = attributes.slice(valStart, i);
+      if (i < len && attributes[i] === quote) i += 1;
+    } else {
+      const valStart = i;
+      while (i < len && !/[\s>]/.test(attributes[i])) i += 1;
+      rawValue = attributes.slice(valStart, i);
+    }
+    if (attrName === wanted) return decodeEntities(rawValue);
+  }
+  return null;
 }
 
 // ── 段落一级：整块丢掉的脚本、样式、注释；只有标签的行 ─────────────────────────

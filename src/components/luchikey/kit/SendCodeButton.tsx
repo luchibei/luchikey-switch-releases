@@ -61,6 +61,13 @@ export const SendCodeButton = forwardRef<
     reset();
   }, [resetKey, reset]);
 
+  useEffect(
+    () => () => {
+      requestGen.current += 1;
+    },
+    [],
+  );
+
   const send = async () => {
     if (inFlight.current) return;
     const gen = requestGen.current;

@@ -16,6 +16,7 @@ interface CheckedCodeFieldProps {
   error?: string;
   /** 网关查的结论：正在查、有效、无效、没查成 */
   note: FieldNoteContent | null;
+  disabled?: boolean;
 }
 
 /**
@@ -26,7 +27,16 @@ export const CheckedCodeField = forwardRef<
   HTMLInputElement,
   CheckedCodeFieldProps
 >(function CheckedCodeField(
-  { label, placeholder, value, onValueChange, onBlur, error, note },
+  {
+    label,
+    placeholder,
+    value,
+    onValueChange,
+    onBlur,
+    error,
+    note,
+    disabled = false,
+  },
   ref,
 ) {
   const id = useId();
@@ -46,6 +56,7 @@ export const CheckedCodeField = forwardRef<
         spellCheck={false}
         maxLength={EXTRA_CODE_MAX_CHARS}
         className={FIELD_CLASS}
+        disabled={disabled}
         placeholder={placeholder}
         value={value}
         aria-invalid={shown?.tone === "error" ? true : undefined}

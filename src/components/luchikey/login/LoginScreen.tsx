@@ -92,6 +92,8 @@ export function LoginScreen() {
   const [email, setEmail] = useState(() => loginNotice?.email ?? "");
   // 站点设置还没读到时点了「注册」「忘记密码」：先转圈，读到后接着办
   const [queued, setQueued] = useState<Intent | null>(null);
+  // 表单正在提交中：锁住视图切换、返回、Esc 和「先不登录」
+  const [formBusy, setFormBusy] = useState(false);
 
   const handleSignedIn = (
     status: RelayAccountStatus,
@@ -123,6 +125,7 @@ export function LoginScreen() {
       } else if (mode === "web") {
         void openConsole(intent === "register" ? "register" : "forgotPassword");
       } else if (mode === "native" && settings) {
+        setFormBusy(false);
         setView(
           intent === "register"
             ? { name: "register", settings }
@@ -143,6 +146,7 @@ export function LoginScreen() {
   }, [queued, modes.register, modes.forgot, openIntent]);
 
   const showView = (next: LoginView, nextEmail?: string) => {
+    setFormBusy(false);
     if (nextEmail !== undefined) setEmail(nextEmail);
     setView(next);
   };
@@ -163,6 +167,7 @@ export function LoginScreen() {
             onEmailChange={setEmail}
             onRegistered={(status) => handleSignedIn(status, "register")}
             onSignIn={(address) => showView({ name: "login" }, address)}
+            onBusyChange={setFormBusy}
           />
         );
       case "forgot":
@@ -172,6 +177,7 @@ export function LoginScreen() {
             onEmailChange={setEmail}
             onReset={() => showView({ name: "reset" })}
             onOpenWeb={() => void openConsole("forgotPassword")}
+            onBusyChange={setFormBusy}
           />
         );
       case "reset":
@@ -179,6 +185,7 @@ export function LoginScreen() {
           <ResetPasswordForm
             onDone={(address) => showView({ name: "login" }, address)}
             onResend={(address) => showView({ name: "forgot" }, address)}
+            onBusyChange={setFormBusy}
           />
         );
       default:
@@ -199,6 +206,7 @@ export function LoginScreen() {
               forgotClosed={modes.forgot === "closed"}
               forgotBusy={queued === "forgot"}
               noticeId={loginNotice ? noticeId : undefined}
+              onBusyChange={setFormBusy}
             />
           </>
         );
@@ -225,6 +233,7 @@ export function LoginScreen() {
               ref={sheetRef}
               onKeyDown={(event) => {
                 if (
+                  !formBusy &&
                   view.name !== "login" &&
                   event.key === "Escape" &&
                   !event.defaultPrevented &&
@@ -239,6 +248,7 @@ export function LoginScreen() {
               <LoginSheetHeader
                 titleId={titleId}
                 view={view.name}
+                disabled={formBusy}
                 onBack={() => showView({ name: "login" })}
               />
               {body}
@@ -247,12 +257,14 @@ export function LoginScreen() {
                   <RegisterEntry
                     mode={modes.register}
                     busy={queued === "register"}
+                    disabled={formBusy}
                     onOpen={() => openIntent("register", modes.register)}
                   />
                 ) : null}
                 <PillButton
                   variant="ghost"
                   trailingIcon={ArrowRight}
+                  disabled={formBusy}
                   className={view.name === "login" ? "-me-4" : "-me-4 ms-auto"}
                   onClick={skipLogin}
                 >
@@ -271,10 +283,12 @@ export function LoginScreen() {
 function LoginSheetHeader({
   titleId,
   view,
+  disabled = false,
   onBack,
 }: {
   titleId: string;
   view: ViewName;
+  disabled?: boolean;
   onBack: () => void;
 }) {
   const { t } = useTranslation();
@@ -286,6 +300,7 @@ function LoginSheetHeader({
           variant="ghost"
           size={36}
           icon={ArrowLeft}
+          disabled={disabled}
           aria-label={t("luchikey.auth.backToLogin")}
           className="-ms-2 shrink-0"
           onClick={onBack}
@@ -311,10 +326,12 @@ function LoginSheetHeader({
 function RegisterEntry({
   mode,
   busy,
+  disabled = false,
   onOpen,
 }: {
   mode: EntryMode;
   busy: boolean;
+  disabled?: boolean;
   onOpen: () => void;
 }) {
   const { t } = useTranslation();
@@ -330,6 +347,7 @@ function RegisterEntry({
       variant="link"
       className="-ms-4"
       loading={busy}
+      disabled={disabled}
       onClick={onOpen}
     >
       {t("luchikey.login.register")}

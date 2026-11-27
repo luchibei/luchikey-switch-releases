@@ -25,13 +25,23 @@ export function normalizeMonitorMode(raw?: string): ChannelMonitorMode {
   return "v1";
 }
 
-function shouldRetryStatus(failureCount: number, error: unknown): boolean {
-  if (
+function isTerminalStatusError(error: unknown): boolean {
+  return (
     isRelayError(error) &&
-    (error.kind === "forbidden" ||
+    (error.status === 403 ||
+      error.status === 404 ||
+      error.kind === "forbidden" ||
       error.kind === "notFound" ||
+      error.kind === "notSignedIn" ||
+      error.kind === "sessionExpired" ||
+      error.kind === "accountDisabled" ||
+      error.reason === "CHANNEL_MONITOR_DISABLED" ||
       error.reason === "CHANNEL_MONITOR_MODE_MISMATCH")
-  ) {
+  );
+}
+
+function shouldRetryStatus(failureCount: number, error: unknown): boolean {
+  if (isTerminalStatusError(error)) {
     return false;
   }
   return retryTransient(failureCount, error);
@@ -213,7 +223,17 @@ export function useChannelStatusOverview(pollIntervalMs: number = 5 * 60_000) {
     queryKey: [...relayQueryKeys.channelStatus, mode],
     enabled,
     staleTime: 50_000,
-    refetchInterval: pollIntervalMs,
+    refetchInterval: (current) => {
+      const error = current.state.error;
+      if (isTerminalStatusError(error)) return false;
+      if (
+        isRelayError(error) &&
+        (error.status === 429 || error.kind === "rateLimited")
+      ) {
+        return Math.max(pollIntervalMs, (error.retryAfter ?? 60) * 1000);
+      }
+      return pollIntervalMs;
+    },
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     placeholderData: keepPreviousData,
@@ -258,6 +278,7 @@ export function useV3Incidents(page: number, enabled: boolean) {
     queryFn: () => statusApi.v3Incidents(page, 20),
     enabled: signedIn && enabled,
     staleTime: 60_000,
+    placeholderData: keepPreviousData,
     retry: shouldRetryStatus,
   });
 }

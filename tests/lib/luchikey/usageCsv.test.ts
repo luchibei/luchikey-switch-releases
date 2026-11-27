@@ -79,6 +79,9 @@ describe("usage CSV", () => {
     expect(csvCell('a,"b"')).toBe('"a,""b"""');
     expect(csvCell("=SUM(A1)")).toBe("'=SUM(A1)");
     expect(csvCell("-1+2")).toBe("'-1+2");
+    expect(csvCell(" =SUM(A1)")).toBe("' =SUM(A1)");
+    expect(csvCell("\n=1+1")).toBe('"\'\n=1+1"');
+    expect(csvCell("\t+cmd")).toBe("'\t+cmd");
     expect(csvCell("line\nbreak")).toBe('"line\nbreak"');
   });
 

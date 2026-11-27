@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
@@ -8,7 +9,7 @@ import {
   type RelayAccountStatus,
 } from "@/lib/api/relayAccount";
 import { toast } from "@/lib/toast";
-import type { RelayAppId } from "@/config/edition";
+import { EDITION, type RelayAppId } from "@/config/edition";
 import {
   applyRelayKey,
   checkRelayKey,
@@ -17,8 +18,64 @@ import {
   type RelayAppResult,
 } from "@/lib/luchikey/relay";
 import { relayBaseUrlFor } from "@/lib/luchikey/keyTools";
+import { codexHistorySplitToastExtras } from "@/utils/codexHistorySplitHint";
+import { routeSwitchNotification } from "@/utils/routeSwitchNotification";
 import { relayQueryKeys } from "./account/queries";
-import { showCodexOfficialHintOnce } from "./RelayQuickBar";
+
+const CODEX_OFFICIAL_HINT_KEY = "luchikey:codexOfficialHintShown";
+const CODEX_HINT_TOAST_MS = 15000;
+
+/**
+ * 第一次把 Codex 切到官方时提示一次：在中转站上聊过的会话，官方解不开其中的加密推理内容，
+ * 在官方继续可能报错（见 luchikey/README.md「跨中转站和官方续聊」）。
+ */
+export function showCodexOfficialHintOnce(t: (key: string) => string) {
+  try {
+    if (localStorage.getItem(CODEX_OFFICIAL_HINT_KEY) === "1") return;
+    localStorage.setItem(CODEX_OFFICIAL_HINT_KEY, "1");
+  } catch {
+    // 存不了就每次都提示，不影响切换
+  }
+  toast.info(t("luchikey.switch.codexOfficialHint"), {
+    duration: CODEX_HINT_TOAST_MS,
+    closeButton: true,
+  });
+}
+
+/** 把后端 SwitchResult 返回的 warnings / route / codexHistorySplit 提示出来（与工具页行为对齐） */
+export function notifySwitchResultExtras(
+  results: readonly RelayAppResult[],
+  t: TFunction,
+) {
+  for (const result of results) {
+    if (!result.ok) continue;
+    if (result.warnings && result.warnings.length > 0) {
+      toast.warning(
+        t("notifications.backfillWarning", {
+          defaultValue:
+            "切换成功，但旧供应商配置回填失败，您手动修改的配置可能未保存",
+        }),
+        { duration: 5000 },
+      );
+    }
+    if (result.route) {
+      toast.info(
+        routeSwitchNotification(
+          result.route,
+          result.appId,
+          result.providerName ?? EDITION.relayName,
+          t,
+        ),
+        { duration: 6000 },
+      );
+    }
+    if (result.codexHistorySplit) {
+      toast.info(APP_DISPLAY_NAME[result.appId], {
+        ...codexHistorySplitToastExtras(result.codexHistorySplit, t),
+      });
+    }
+  }
+}
 
 /** 改了工具配置之后：刷新这些工具的供应商列表和托盘菜单。 */
 function useRefreshTools() {
@@ -78,6 +135,7 @@ export function useRelaySwitch() {
             : t("luchikey.switch.toOfficial", { apps }),
           { description: t("luchikey.switch.restartHint"), duration: 6000 },
         );
+        notifySwitchResultExtras([result], t);
         if (appId === "codex" && target === "official") {
           showCodexOfficialHintOnce(t);
         }
@@ -188,6 +246,7 @@ export function useApplyRelayKey() {
             closeButton: true,
           },
         );
+        notifySwitchResultExtras(succeeded, t);
       }
       return results;
     },

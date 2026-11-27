@@ -285,6 +285,8 @@ export function resolveIntervalPrices(
   inputPerMillion: number | null;
   outputPerMillion: number | null;
   cacheWritePerMillion: number | null;
+  cacheWrite1hPerMillion: number | null;
+  cacheWrite12hPerMillion: number | null;
   cacheReadPerMillion: number | null;
   perRequest: number | null;
 } {
@@ -317,6 +319,16 @@ export function resolveIntervalPrices(
     cacheWritePerMillion: resolveToken(
       interval.cacheWritePrice,
       base.cacheWritePrice,
+      interval.cacheWriteMultiplier,
+    ),
+    cacheWrite1hPerMillion: resolveToken(
+      interval.cacheWrite1hPrice,
+      base.cacheWrite1hPrice,
+      interval.cacheWriteMultiplier,
+    ),
+    cacheWrite12hPerMillion: resolveToken(
+      interval.cacheWrite12hPrice,
+      base.cacheWrite12hPrice,
       interval.cacheWriteMultiplier,
     ),
     cacheReadPerMillion: resolveToken(

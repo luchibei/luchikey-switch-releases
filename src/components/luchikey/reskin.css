@@ -250,9 +250,21 @@
 
 :root[data-lk-shell="on"]
   :is(.lk-sheet, [role="dialog"], [role="alertdialog"])
-  [role="group"]:has(> span[aria-hidden="true"] + button[aria-pressed])
+  [role="group"]:not(.bg-surface):has(
+    > span[aria-hidden="true"] + button[aria-pressed]
+  )
   > span[aria-hidden="true"] {
   background-color: var(--lk-raised);
+}
+
+/* 本机统计页的应用筛选组外框自带 bg-surface，滑块保持与外框有区分度的填色 */
+:root[data-lk-shell="on"]
+  :is(.lk-sheet, [role="dialog"], [role="alertdialog"])
+  [role="group"].bg-surface:has(
+    > span[aria-hidden="true"] + button[aria-pressed]
+  )
+  > span[aria-hidden="true"] {
+  background-color: var(--bg-subtle);
 }
 
 /* ── 接入工具页：直连 / 路由 / 聚合（providers/mode/ModeTabs）──────────────
@@ -446,10 +458,29 @@
   color: var(--lk-ink-1);
 }
 
-/* ── 弹窗标题（上游 DialogTitle）：D 的特粗 ── */
-:root[data-lk-shell="on"] [role="dialog"] h2.text-title {
+/* ── 弹窗标题（上游 DialogTitle 与 ConfirmDialog）：D 的特粗 ── */
+:root[data-lk-shell="on"] [role="dialog"] h2:is(.text-title, .text-lg) {
   font-weight: 800;
   letter-spacing: -0.01em;
+}
+
+/* ── 经 Portal 挂到 body 的 Radix 菜单 / 下拉选单：与外壳圆角、边框和投影协调 ── */
+:root[data-lk-shell="on"] [data-radix-popper-content-wrapper] > .bg-popover {
+  border-radius: var(--lk-ui-radius-panel);
+  border-color: var(--lk-line);
+  box-shadow: var(--lk-shadow-raised);
+}
+
+:root[data-lk-shell="on"]
+  [data-radix-popper-content-wrapper]
+  > .bg-popover
+  :is(
+    [role="menuitem"],
+    [role="option"],
+    [role="menuitemcheckbox"],
+    [role="menuitemradio"]
+  ) {
+  border-radius: var(--lk-ui-radius-control);
 }
 
 /* ── 白纸里的滚动条：颜色已经跟着变量换了（--border-strong），这里让竖轨道两头离开圆角，

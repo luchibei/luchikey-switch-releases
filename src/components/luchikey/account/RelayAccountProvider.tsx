@@ -11,6 +11,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  isRelayError,
   relayAccountApi,
   type RelayAccountStatus,
   type RelayDashboardStats,
@@ -21,6 +22,9 @@ import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
 import { formatUsd } from "@/lib/luchikey/format";
 import { clearStoredPayments } from "@/lib/luchikey/paymentStore";
 import { isSignedOutError } from "@/lib/luchikey/relayErrors";
+import { clearCreateKeyIntent } from "../keys/createKeyIntent";
+import { clearPriceViewIntent } from "../prices/priceIntent";
+import { clearRedeemFocusIntent } from "../wallet/redeemIntent";
 import { relayQueryKeys, useRelayStatus } from "./queries";
 import { clearPendingProfileWrites } from "./accountQueries";
 
@@ -37,6 +41,13 @@ const KEPT_ACROSS_ACCOUNTS: ReadonlySet<string> = new Set([
 
 /** 用户点过「先不登录」：启动时不再先显示登录页 */
 const SKIP_LOGIN_STORAGE_KEY = "luchikey-login-skipped";
+/** 换账号或退出时需一起清掉的账号相关本地状态键 */
+const ACCOUNT_LOCAL_STORAGE_KEYS = [
+  "luchikey-usage-filters",
+  "luchikey-topup-last",
+  "luchikey-orders-filter",
+  "luchikey-tickets-filter",
+] as const;
 /** 打开充值后盯余额多久、多久看一次（到账了提示一下） */
 const RECHARGE_WATCH_MS = 10 * 60_000;
 const RECHARGE_POLL_MS = 15_000;
@@ -123,11 +134,24 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   const [loginNotice, setLoginNotice] = useState<LoginNotice | null>(null);
   const [watchUntil, setWatchUntil] = useState(0);
   const baseline = useRef<number | null>(null);
+  const signOutInFlightRef = useRef(false);
+  const dropScheduledRef = useRef(false);
+  const consoleClearPendingRef = useRef(false);
 
   /** 丢掉缓存里的账号数据（余额、Key……），免得换了账号还显示上一个的 */
   const dropAccountData = useCallback(() => {
     clearPendingProfileWrites(queryClient);
     clearStoredPayments();
+    clearCreateKeyIntent();
+    clearPriceViewIntent();
+    clearRedeemFocusIntent();
+    for (const key of ACCOUNT_LOCAL_STORAGE_KEYS) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // 无 localStorage 或被沙箱禁用时跳过
+      }
+    }
     const predicate = (query: { queryKey: readonly unknown[] }) =>
       !KEPT_ACROSS_ACCOUNTS.has(String(query.queryKey[1]));
     void queryClient.cancelQueries({
@@ -142,16 +166,59 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     setWatchUntil(0);
   }, [queryClient]);
 
+  /** 控制台窗口里的网页登录是另一份：清掉，免得窗口里留着别的账号（充值会充到那个账号上） */
+  const clearConsoleLogin = useCallback(async () => {
+    try {
+      await clearRelayConsoleLogin(t("luchikey.account.windowTitle"));
+    } catch (error) {
+      console.warn("[luchikey] Failed to clear the console login", error);
+    }
+  }, [t]);
+
   const reportError = useCallback(
     (error: unknown) => {
       if (!isSignedOutError(error)) return;
-      setSessionError(error);
+      setSessionError((previous) => {
+        if (
+          previous &&
+          isRelayError(previous) &&
+          previous.reason &&
+          (!isRelayError(error) || !error.reason)
+        ) {
+          return previous;
+        }
+        return error;
+      });
+      const wasSignedIn =
+        queryClient.getQueryData<RelayAccountStatus>(relayQueryKeys.status)
+          ?.signedIn === true;
+      if (wasSignedIn) {
+        consoleClearPendingRef.current = true;
+      }
+      // 先在本地状态同步标记已退出，阻断紧接着触发的新查询与跨账号复用
+      queryClient.setQueryData<RelayAccountStatus | undefined>(
+        relayQueryKeys.status,
+        (current) =>
+          current?.signedIn
+            ? { ...current, signedIn: false, user: null }
+            : current,
+      );
       // 后端已经清掉会话：重读状态，界面回到未登录；上一个账号的数据不留
       void queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
-      // 可能正在查询缓存的通知里：等这一轮通知发完再删
-      queueMicrotask(dropAccountData);
+      if (dropScheduledRef.current) return;
+      dropScheduledRef.current = true;
+      // 可能正在查询缓存的通知里：等这一轮通知发完再删，并合并同微任务内的重复清理
+      queueMicrotask(() => {
+        dropScheduledRef.current = false;
+        const shouldClearConsole = consoleClearPendingRef.current;
+        consoleClearPendingRef.current = false;
+        dropAccountData();
+        if (shouldClearConsole) {
+          void clearConsoleLogin();
+        }
+      });
     },
-    [queryClient, dropAccountData],
+    [queryClient, dropAccountData, clearConsoleLogin],
   );
 
   // 任何账号查询报「登录已失效」都走同一处
@@ -178,15 +245,6 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     setLoginNotice(null);
   }, []);
 
-  /** 控制台窗口里的网页登录是另一份：清掉，免得窗口里留着别的账号（充值会充到那个账号上） */
-  const clearConsoleLogin = useCallback(async () => {
-    try {
-      await clearRelayConsoleLogin(t("luchikey.account.windowTitle"));
-    } catch (error) {
-      console.warn("[luchikey] Failed to clear the console login", error);
-    }
-  }, [t]);
-
   const completeLogin = useCallback(
     (next: RelayAccountStatus) => {
       dropAccountData();
@@ -201,14 +259,20 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   );
 
   const signOut = useCallback(async () => {
-    await relayAccountApi.logout();
-    await clearConsoleLogin();
-    // 先让状态失效通知界面切为未登录，再清空账号缓存，避免活跃查询趁间隙重取报失效
-    await queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
-    dropAccountData();
-    setSessionError(null);
-    setLoginNotice(null);
-    setLoginRequested(false);
+    if (signOutInFlightRef.current) return;
+    signOutInFlightRef.current = true;
+    try {
+      await relayAccountApi.logout();
+      // 先让状态失效通知界面切为未登录，再清空账号缓存，避免活跃查询趁间隙重取报失效
+      await queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
+      dropAccountData();
+      setSessionError(null);
+      setLoginNotice(null);
+      setLoginRequested(false);
+      await clearConsoleLogin();
+    } finally {
+      signOutInFlightRef.current = false;
+    }
   }, [queryClient, dropAccountData, clearConsoleLogin]);
 
   const endSession = useCallback(
@@ -238,8 +302,11 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     setWatchUntil(0);
   }, []);
 
+  const watchOwnerId = status?.user?.id ?? null;
   useEffect(() => {
     if (!signedIn || watchUntil === 0) return;
+    let active = true;
+    const ownerId = watchOwnerId;
     const timer = setInterval(() => {
       if (Date.now() > watchUntil) {
         setWatchUntil(0);
@@ -253,6 +320,13 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
           staleTime: 0,
         })
         .then((stats) => {
+          if (!active) return;
+          const current = queryClient.getQueryData<RelayAccountStatus>(
+            relayQueryKeys.status,
+          );
+          if (!current?.signedIn || (current.user?.id ?? null) !== ownerId) {
+            return;
+          }
           const before = baseline.current;
           baseline.current = stats.availableBalance;
           if (before !== null && stats.availableBalance > before + 1e-9) {
@@ -276,8 +350,11 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
           // 暂时连不上：下一轮再看（登录失效由查询缓存那边统一处理）
         });
     }, RECHARGE_POLL_MS);
-    return () => clearInterval(timer);
-  }, [signedIn, watchUntil, queryClient, t, i18n.language]);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [signedIn, watchOwnerId, watchUntil, queryClient, t, i18n.language]);
 
   const value = useMemo<RelayAccountContextValue>(
     () => ({

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   CalendarCheck,
@@ -42,13 +42,24 @@ interface QuickActionsProps {
  */
 export function QuickActions({ onSelectPage }: QuickActionsProps) {
   const { t } = useTranslation();
-  const { signedIn, openLogin } = useRelayAccount();
+  const { signedIn, status, openLogin } = useRelayAccount();
+  const currentOwner = signedIn ? (status?.user?.id ?? null) : null;
+  const lastOwnerRef = useRef<number | null>(currentOwner);
   const { openTopUp } = usePaymentCenter();
   const settings = usePublicSettings();
   const balanceDisabled = Boolean(settings.data?.paymentBalanceDisabled);
   const rail = useShellRail();
   const [checkinOpen, setCheckinOpen] = useState(false);
   const checkedInToday = Boolean(useCheckinStatus().data?.today);
+
+  useEffect(() => {
+    const prevOwner = lastOwnerRef.current;
+    lastOwnerRef.current = currentOwner;
+    const switchedAccount = prevOwner !== null && prevOwner !== currentOwner;
+    if (!signedIn || switchedAccount) {
+      setCheckinOpen(false);
+    }
+  }, [signedIn, currentOwner]);
 
   const actions: QuickAction[] = [
     ...(balanceDisabled
@@ -97,7 +108,16 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
   ];
 
   const checkinDialog = (
-    <CheckinDialog open={checkinOpen} onOpenChange={setCheckinOpen} />
+    <CheckinDialog
+      open={checkinOpen && signedIn}
+      onOpenChange={(next) => {
+        if (next && !signedIn) {
+          openLogin();
+          return;
+        }
+        setCheckinOpen(next);
+      }}
+    />
   );
 
   if (rail) {

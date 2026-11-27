@@ -74,6 +74,7 @@ import { isLinux, isMac, isWindows } from "@/lib/platform";
 import {
   APP_STORAGE_KEY,
   appPageBelongsTo,
+  DEFAULT_VIEW,
   isAppPage,
   readStoredView,
   sharedFeatureAppOf,
@@ -99,6 +100,7 @@ import {
   isNativeOpencodeConfig,
 } from "@/components/providers/forms/helpers/opencodeFormUtils";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { PageErrorBoundary } from "@/components/FrontendErrorBoundary";
 import { OpenTerminalDialog } from "@/components/providers/OpenTerminalDialog";
 import { discardUnsavedChanges, hasUnsavedChanges } from "@/lib/unsavedChanges";
 import { RefreshAllQuotaButton } from "@/components/settings/auth/RefreshAllQuotaButton";
@@ -286,8 +288,8 @@ function App() {
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("general");
   const [appConfigScrollTarget, setAppConfigScrollTarget] = useState<AppId>();
-  // 进设置前停留的页面：设置目录里的「← 返回」回到这里
-  const settingsReturnViewRef = useRef<View>("providers");
+  // 进设置前停留的页面：设置目录里的「← 返回」回到这里（默认回到各自首页）
+  const settingsReturnViewRef = useRef<View>(DEFAULT_VIEW);
   const [openclawConfigTab, setOpenclawConfigTab] =
     useState<OpenClawConfigTab>("env");
   const [promptsApp, setPromptsApp] = useState<AppId>(() =>
@@ -1011,8 +1013,21 @@ function App() {
   };
 
   const exitSettings = () => {
-    setCurrentView(settingsReturnViewRef.current);
+    if (managementBusyRef.current) return;
+    const target = settingsReturnViewRef.current;
+    if (
+      confirmLeave(() => {
+        closeProviderPanels();
+        setCurrentView(target);
+      })
+    ) {
+      return;
+    }
+    closeProviderPanels();
+    setCurrentView(target);
   };
+  const exitSettingsRef = useRef(exitSettings);
+  exitSettingsRef.current = exitSettings;
 
   const selectApp = (app: AppId) => {
     if (managementBusyRef.current) return;
@@ -1023,7 +1038,10 @@ function App() {
     setCurrentView("providers");
   };
 
-  const openPage = (page: GlobalPage | "settings") => {
+  const openPage = (
+    page: GlobalPage | "settings",
+    beforeEnter?: () => void,
+  ) => {
     if (page === "settings") {
       openSettings("general");
       return;
@@ -1031,8 +1049,9 @@ function App() {
     if (managementBusyRef.current) return;
     // 再点当前页不会离开：不弹确认，也不能清掉编辑页的未保存登记
     if (currentViewRef.current === page) return;
-    if (confirmLeave(() => openPage(page))) return;
+    if (confirmLeave(() => openPage(page, beforeEnter))) return;
     closeProviderPanels();
+    beforeEnter?.();
     if (page === "prompts" && currentViewRef.current !== "prompts") {
       // 提示词页默认选中侧栏里最后选的那个应用
       setPromptsApp(
@@ -1078,8 +1097,11 @@ function App() {
         changeUsageTab("account");
         return;
       }
-      setUsageAppFilter("all");
-      setUsageTab("account");
+      openPage("usage", () => {
+        setUsageAppFilter("all");
+        setUsageTab("account");
+      });
+      return;
     }
     openPage(page);
   };
@@ -1133,7 +1155,7 @@ function App() {
         setCurrentView("skills");
       } else if (view === "settings") {
         event.preventDefault();
-        setCurrentView(settingsReturnViewRef.current);
+        exitSettingsRef.current();
       }
     };
 
@@ -1546,10 +1568,11 @@ function App() {
         {activeUsageApp && (
           <DropdownMenuItem
             onSelect={() => {
-              setUsageAppFilter(activeUsageApp);
-              // 看某个工具的用量：本机统计才按工具分
-              setUsageTab("local");
-              openPage("usage");
+              openPage("usage", () => {
+                setUsageAppFilter(activeUsageApp);
+                // 看某个工具的用量：本机统计才按工具分
+                setUsageTab("local");
+              });
             }}
           >
             {t("appPage.viewUsage")}
@@ -1993,7 +2016,12 @@ function App() {
           />
         );
       case "lkKeys":
-        return <KeysPage onOpenUsage={() => openPageFromNav("usage")} />;
+        return (
+          <KeysPage
+            onOpenUsage={() => openPageFromNav("usage")}
+            onOpenPrices={() => openPageFromNav("lkPrices")}
+          />
+        );
       case "lkPrices":
         return <PricesPage onNavigate={openPageFromNav} />;
       case "lkStatus":
@@ -2019,7 +2047,7 @@ function App() {
           section={settingsSection}
           appConfigScrollTarget={appConfigScrollTarget}
           onImportSuccess={handleImportSuccess}
-          onOpenApps={() => setCurrentView("apps")}
+          onOpenApps={() => openPage("apps")}
           onOpenApp={selectApp}
         />
       );
@@ -2064,12 +2092,24 @@ function App() {
         }
         className="flex min-h-0 flex-1 flex-col"
       >
-        <Suspense fallback={<PageLoading />}>{renderContent()}</Suspense>
+        <PageErrorBoundary
+          resetKey={`${currentView}:${activeApp}`}
+          onGoHome={() =>
+            DEFAULT_VIEW === "providers"
+              ? selectApp(activeApp)
+              : openPage(DEFAULT_VIEW as GlobalPage)
+          }
+        >
+          <Suspense fallback={<PageLoading />}>{renderContent()}</Suspense>
+        </PageErrorBoundary>
       </div>
       <AutoUpdatePrompt />
     </>
   );
   const selectSettingsSection = (section: SettingsSection) => {
+    if (managementBusyRef.current) return;
+    if (section === settingsSection && !appConfigScrollTarget) return;
+    if (confirmLeave(() => selectSettingsSection(section))) return;
     setAppConfigScrollTarget(undefined);
     setSettingsSection(section);
   };

@@ -45,7 +45,9 @@ use crate::app_config::McpServer;
 pub async fn get_mcp_servers(
     state: State<'_, AppState>,
 ) -> Result<IndexMap<String, McpServer>, AppError> {
-    McpService::get_all_servers(&state)
+    run_db_task(&state, McpService::get_all_servers)
+        .await
+        .map_err(AppError::Message)
 }
 
 /// 库里读不出来的 MCP 服务器（只给界面展示、删除）。
@@ -53,10 +55,12 @@ pub async fn get_mcp_servers(
 pub async fn get_unreadable_mcp_servers(
     state: State<'_, AppState>,
 ) -> Result<Vec<crate::database::UnreadableEntry>, AppError> {
-    McpService::list_unreadable(&state)
+    run_db_task(&state, McpService::list_unreadable)
+        .await
+        .map_err(AppError::Message)
 }
 
-async fn lock_all_mcp_apps(state: &AppState) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+pub(crate) async fn lock_all_mcp_apps(state: &AppState) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
     let mut guards = Vec::new();
     for app in McpService::live_sync_apps() {
         guards.push(state.proxy_service.lock_switch_for_app(app.as_str()).await);
@@ -100,7 +104,10 @@ pub async fn toggle_mcp_app(
 /// 从所有应用导入 MCP 服务器（复用已有的导入逻辑）
 #[tauri::command]
 pub async fn import_mcp_from_apps(state: State<'_, AppState>) -> Result<usize, AppError> {
-    McpService::import_from_all_apps(&state)
+    let _guards = lock_all_mcp_apps(&state).await;
+    run_db_task(&state, McpService::import_from_all_apps)
+        .await
+        .map_err(AppError::Message)
 }
 
 /// 按数据库里的开关把 MCP 重新写进各应用的 live 配置，逐应用返回结果。
@@ -116,7 +123,13 @@ pub async fn resync_mcp_to_apps(
     let mut outcomes = Vec::with_capacity(targets.len());
     for app in targets {
         let _guard = state.proxy_service.lock_switch_for_app(app.as_str()).await;
-        outcomes.push(McpService::resync_app(&state, &app));
+        let state_cloned = state.inner().clone();
+        let outcome = tauri::async_runtime::spawn_blocking(move || {
+            McpService::resync_app(&state_cloned, &app)
+        })
+        .await
+        .map_err(|e| format!("重新同步 MCP 失败: {e}"))?;
+        outcomes.push(outcome);
     }
     Ok(outcomes)
 }

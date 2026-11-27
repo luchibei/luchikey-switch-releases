@@ -77,6 +77,7 @@ const REASON_KEYS: Record<string, string> = {
   SUBSCRIPTION_DISABLED: "luchikey.subscriptions.errors.disabled",
   SUBSCRIPTION_NOT_FOUND: "luchikey.subscriptions.errors.notFound",
   PAYMENT_BALANCE_DISABLED: "luchikey.subscriptions.errors.balanceDisabled",
+  BACKEND_MODE_ADMIN_ONLY: "luchikey.pricing.errors.backendOnly",
 };
 
 /** 要等多久：一分半以内按秒，再长按分钟（向上取整）。 */

@@ -3,8 +3,9 @@
 //! `cc-switch-*` 条目撞。
 
 use anyhow::Result;
+use sha2::{Digest, Sha256};
 
-/// Windows 凭据目标名是 `luchikey-switch-relay:<主机>`；macOS 是 service 名，account 是主机。
+/// Windows 凭据目标名是 `luchikey-switch-relay:<主机>`（非默认配置目录附加短哈希后缀）；macOS 是 service 名，account 是作用域主机。
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 const SERVICE: &str = "luchikey-switch-relay";
 /// 网关的刷新令牌是 `rt_` 加 64 位十六进制；Windows 凭据上限 2560 字节
@@ -35,13 +36,41 @@ fn is_valid_host(host: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
 }
 
+fn normalized_dir_bytes(path: &std::path::Path) -> Vec<u8> {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical.to_string_lossy().into_owned().into_bytes()
+}
+
+/// 为自定义配置目录（或测试主目录）附加配置目录路径 SHA-256 前 12 位后缀，避免多目录互串/互删凭据；
+/// 默认配置目录保持旧名称以确保老用户升级平滑保留登录。
+fn scoped_host_for_dir(
+    host: &str,
+    active_dir: &std::path::Path,
+    default_dir: &std::path::Path,
+) -> String {
+    let custom_override = crate::config::has_test_home_override()
+        || crate::app_store::get_app_config_dir_override().is_some();
+    if !custom_override && normalized_dir_bytes(active_dir) == normalized_dir_bytes(default_dir) {
+        return host.to_string();
+    }
+    let digest = Sha256::digest(normalized_dir_bytes(active_dir));
+    let mut hex = String::with_capacity(12);
+    for byte in &digest[..6] {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    format!("{host}-{hex}")
+}
+
 /// 本机的系统凭据库；没有（或主机名不合规）时返回 `None`，会话只放内存。
 pub(crate) fn system_store(host: &str) -> Option<Box<dyn SecretStore>> {
     if !is_valid_host(host) {
         log::warn!("relay account: host {host:?} cannot be used as a credential name");
         return None;
     }
-    platform_store(host)
+    let active_dir = crate::config::get_app_config_dir();
+    let default_dir = crate::config::get_home_dir().join(".luchikey-switch");
+    let scoped = scoped_host_for_dir(host, &active_dir, &default_dir);
+    platform_store(&scoped)
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -93,12 +122,23 @@ impl SecretStore for SystemStore {
 mod macos {
     use std::io::Write;
     use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     use anyhow::{anyhow, Result};
 
     const SECURITY: &str = "/usr/bin/security";
     /// 找不到条目时的退出码（errSecItemNotFound）
     const NOT_FOUND_EXIT: i32 = 44;
+    const SECURITY_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn has_security_error(stderr: &str) -> bool {
+        stderr.lines().any(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with("security:")
+                || trimmed.contains("errSec")
+                || trimmed.contains("SecKeychain")
+        })
+    }
 
     pub fn read(service: &str, account: &str) -> Result<Option<String>> {
         let output = Command::new(SECURITY)
@@ -116,7 +156,7 @@ mod macos {
         Ok((!value.is_empty()).then(|| value.to_string()))
     }
 
-    /// `-U` 原地更新。值经 `security -i` 的标准输入传，不出现在进程参数里。
+    /// `-U` 原地更新。值经 `security -i` 的标准输入传，不出现在进程参数里；带超时防钥匙串弹窗卡死 `store_gate`。
     pub fn write(service: &str, account: &str, value: &str) -> Result<()> {
         let line =
             format!("add-generic-password -U -s \"{service}\" -a \"{account}\" -w \"{value}\"\n");
@@ -129,10 +169,22 @@ mod macos {
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(line.as_bytes())?;
         }
+        let start = Instant::now();
+        loop {
+            match child.try_wait()? {
+                Some(_) => break,
+                None if start.elapsed() >= SECURITY_TIMEOUT => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(anyhow!("security -i timed out after 5s"));
+                }
+                None => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
         let output = child.wait_with_output()?;
-        // `security -i` 出错也可能退出 0，错误只写在 stderr
+        // `security -i` 出错也可能退出 0，仅在 stderr 出现真实 security 错误行时判失败（忽略系统库非致命 warning）
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if !output.status.success() || !stderr.trim().is_empty() {
+        if !output.status.success() || has_security_error(&stderr) {
             return Err(anyhow!(
                 "security exit code {:?}: {}",
                 output.status.code(),

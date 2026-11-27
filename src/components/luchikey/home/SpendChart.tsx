@@ -100,7 +100,7 @@ export function SpendChart() {
 }
 
 /** 图的格子：左边 34px 写刻度，顶上留 18px 给今天的金额，底下 24px 写星期 */
-const PLOT_BOX = "absolute bottom-6 end-0 start-[34px] top-[18px]";
+const PLOT_BOX = "absolute bottom-6 end-0 start-[48px] top-[18px]";
 
 function WeekBars({ week, locale }: { week: SpendWeek; locale: string }) {
   const { t } = useTranslation();
@@ -132,7 +132,7 @@ function WeekBars({ week, locale }: { week: SpendWeek; locale: string }) {
       </div>
       <div
         aria-hidden="true"
-        className="absolute bottom-6 start-0 top-[18px] w-7"
+        className="absolute bottom-6 start-0 top-[18px] w-[42px]"
       >
         {scale.ticks.map((tick) => (
           <span
@@ -152,7 +152,7 @@ function WeekBars({ week, locale }: { week: SpendWeek; locale: string }) {
             className="flex min-w-0 flex-1 flex-col items-center justify-end"
           >
             {day.isToday && (
-              <span className="lk-num mb-1 whitespace-nowrap text-[11.5px] font-extrabold leading-[14px] text-[var(--lk-ink-1)]">
+              <span className="lk-num mb-1 self-end whitespace-nowrap text-[11.5px] font-extrabold leading-[14px] text-[var(--lk-ink-1)]">
                 {formatUsd(day.cost, locale)}
               </span>
             )}
@@ -173,7 +173,7 @@ function WeekBars({ week, locale }: { week: SpendWeek; locale: string }) {
       </div>
       <div
         aria-hidden="true"
-        className="absolute bottom-0 end-0 start-[34px] flex h-[18px]"
+        className="absolute bottom-0 end-0 start-[48px] flex h-[18px]"
       >
         {week.days.map((day, index) => (
           <span

@@ -6,6 +6,7 @@ interface CaptchaImageProps {
   imageDataUrl: string | undefined;
   loading: boolean;
   failed: boolean;
+  disabled?: boolean;
   onRefresh: () => void;
 }
 
@@ -17,6 +18,7 @@ export function CaptchaImage({
   imageDataUrl,
   loading,
   failed,
+  disabled = false,
   onRefresh,
 }: CaptchaImageProps) {
   const { t } = useTranslation();
@@ -28,12 +30,14 @@ export function CaptchaImage({
   return (
     <button
       type="button"
+      disabled={disabled}
       onClick={onRefresh}
       aria-label={label}
       title={label}
       className={cn(
         "lk-shadow-hairline relative flex h-10 w-[120px] shrink-0 items-center justify-center overflow-hidden rounded-[14px] bg-[var(--lk-panel)] text-[var(--lk-ink-3)]",
-        "hover:bg-[var(--lk-fill-hover)] motion-safe:transition-colors",
+        "motion-safe:transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+        !disabled && "hover:bg-[var(--lk-fill-hover)]",
         failed && "text-[var(--lk-danger-fg)]",
       )}
     >

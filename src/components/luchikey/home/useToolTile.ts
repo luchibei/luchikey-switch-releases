@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
@@ -87,13 +87,15 @@ export function useToolSwitch(
   const { t } = useTranslation();
   const switchMode = useRelaySwitch();
   const [busy, setBusy] = useState<SwitchTarget | null>(null);
+  const busyRef = useRef(false);
 
   const switchTo = async (target: SwitchTarget) => {
-    if (busy || state.mode === target) return;
+    if (busyRef.current || busy || state.mode === target) return;
     if (target === "relay" && !state.configured) {
       onSetUp(appId);
       return;
     }
+    busyRef.current = true;
     setBusy(target);
     try {
       await switchMode(appId, target);
@@ -107,6 +109,7 @@ export function useToolSwitch(
         { duration: SWITCH_ERROR_TOAST_MS, closeButton: true },
       );
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   };

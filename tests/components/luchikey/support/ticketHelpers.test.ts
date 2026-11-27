@@ -55,8 +55,9 @@ describe("splitLinks", () => {
     ]);
   });
 
-  it("never treats other schemes or markup as links", () => {
-    const text = 'javascript:alert(1) <a href="x">x</a> ftp://a.b https://';
+  it("never treats other schemes or markup or credential URLs as links", () => {
+    const text =
+      'javascript:alert(1) <a href="x">x</a> ftp://a.b https:// https://user:pass@example.com';
     expect(splitLinks(text)).toEqual([{ kind: "text", text }]);
     expect(splitLinks("")).toEqual([]);
   });

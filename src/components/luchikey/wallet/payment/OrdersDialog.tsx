@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   useInfiniteQuery,
@@ -17,6 +17,7 @@ import {
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import type { RelayAccountStatus } from "@/lib/api/relayAccount";
 import {
   paymentApi,
   type CreatedOrder,
@@ -26,10 +27,11 @@ import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import {
   formatPayAmount,
   isCrediting,
+  isCryptoMethod,
   orderPhase,
   type OrderPhase,
 } from "@/lib/luchikey/payment";
-import { recallPayment } from "@/lib/luchikey/paymentStore";
+import { forgetPayment, recallPayment } from "@/lib/luchikey/paymentStore";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -42,6 +44,7 @@ import {
 import {
   relayQueryKeys,
   retryTransient,
+  usePublicSettings,
   useRelaySignedIn,
 } from "../../account/queries";
 import { MethodBadge } from "./MethodBadge";
@@ -96,6 +99,9 @@ export function OrdersDialog({
 }: OrdersDialogProps) {
   const { t, i18n } = useTranslation();
   const support = useSupportCenter();
+  const balanceDisabled = Boolean(
+    usePublicSettings().data?.paymentBalanceDisabled,
+  );
   // 开工单：关掉订单，进应用里的「提交工单」，订单号、金额、付款方式都预先填好；
   // 开哪种是那一行按钮上写的那种（orderTicketKind 定的）
   const openTicket = support.enabled
@@ -123,6 +129,7 @@ export function OrdersDialog({
         />
         {open && (
           <OrdersBody
+            balanceDisabled={balanceDisabled}
             onResume={onResume}
             onTopUp={onTopUp}
             onTicket={openTicket}
@@ -132,9 +139,11 @@ export function OrdersDialog({
           <PillButton variant="muted" onClick={() => onOpenChange(false)}>
             {t("common.close")}
           </PillButton>
-          <PillButton icon={CircleDollarSign} onClick={onTopUp}>
-            {t("luchikey.orders.topUp")}
-          </PillButton>
+          {!balanceDisabled && (
+            <PillButton icon={CircleDollarSign} onClick={onTopUp}>
+              {t("luchikey.orders.topUp")}
+            </PillButton>
+          )}
         </DialogActions>
       </DialogContent>
     </Dialog>
@@ -142,10 +151,12 @@ export function OrdersDialog({
 }
 
 function OrdersBody({
+  balanceDisabled,
   onResume,
   onTopUp,
   onTicket,
 }: Pick<OrdersDialogProps, "onResume" | "onTopUp"> & {
+  balanceDisabled: boolean;
   /** 开工单（网关没开工单时 null，不显示按钮） */
   onTicket: ((order: PaymentOrder, kind: OrderTicketKind) => void) | null;
 }) {
@@ -165,6 +176,7 @@ function OrdersBody({
     getNextPageParam: (last) =>
       last.page < last.pages ? last.page + 1 : undefined,
     enabled: signedIn,
+    staleTime: 20_000,
     retry: retryTransient,
   });
   const refundable = useQuery({
@@ -174,7 +186,18 @@ function OrdersBody({
     enabled: signedIn,
     retry: false,
   });
-  const items = (orders.data?.pages ?? []).flatMap((page) => page.items);
+  const items = useMemo(() => {
+    const seen = new Set<number>();
+    const list: PaymentOrder[] = [];
+    for (const page of orders.data?.pages ?? []) {
+      for (const item of page.items) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        list.push(item);
+      }
+    }
+    return list;
+  }, [orders.data?.pages]);
   const choose = (next: OrderFilter) => {
     setFilter(next);
     try {
@@ -228,9 +251,15 @@ function OrdersBody({
           <p className="m-0 text-[13px] text-[var(--lk-ink-3)]">
             {t("luchikey.orders.empty")}
           </p>
-          <PillButton variant="soft" icon={CircleDollarSign} onClick={onTopUp}>
-            {t("luchikey.orders.topUp")}
-          </PillButton>
+          {!balanceDisabled && (
+            <PillButton
+              variant="soft"
+              icon={CircleDollarSign}
+              onClick={onTopUp}
+            >
+              {t("luchikey.orders.topUp")}
+            </PillButton>
+          )}
         </div>
       ) : (
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -251,6 +280,25 @@ function OrdersBody({
             />
           ))}
         </ul>
+      )}
+      {orders.isError && items.length > 0 && (
+        <FormErrorAlert>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {t("luchikey.orders.loadFailed", {
+                error: relayErrorMessage(t, orders.error),
+              })}
+            </span>
+            <PillButton
+              size="sm"
+              variant="outline"
+              loading={orders.isFetchingNextPage}
+              onClick={() => void orders.fetchNextPage()}
+            >
+              {t("common.retry", { defaultValue: "重试" })}
+            </PillButton>
+          </div>
+        </FormErrorAlert>
       )}
       {orders.hasNextPage && (
         <PillButton
@@ -308,13 +356,22 @@ function OrderRow({
   const [cancelling, setCancelling] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const phase = orderPhase(order.status);
-  const stored = phase === "pending" ? recallPayment(order.id) : null;
+  const currentUserId = queryClient.getQueryData<RelayAccountStatus>(
+    relayQueryKeys.status,
+  )?.user?.id;
+  const expiredCrypto =
+    phase === "expired" && isCryptoMethod(order.paymentType);
+  const stored =
+    phase === "pending" || expiredCrypto
+      ? recallPayment(order.id, Date.now(), currentUserId)
+      : null;
   const ticketKind = orderTicketKind(order.status);
 
   const cancel = async () => {
     setCancelling(true);
     try {
       const result = await paymentApi.cancel(order.id);
+      forgetPayment(order.id);
       toast.success(
         result.alreadyPaid
           ? t("luchikey.orders.alreadyPaid")
@@ -377,7 +434,9 @@ function OrderRow({
       <div className="flex items-center gap-1.5">
         {stored && (
           <PillButton size="sm" variant="soft" onClick={() => onResume(stored)}>
-            {t("luchikey.orders.resume")}
+            {expiredCrypto
+              ? t("luchikey.orders.submitHashResume")
+              : t("luchikey.orders.resume")}
           </PillButton>
         )}
         {phase === "pending" && (
@@ -474,7 +533,10 @@ function RefundDialog({
   };
 
   return (
-    <Dialog open={order !== null} onOpenChange={(open) => !open && close()}>
+    <Dialog
+      open={order !== null}
+      onOpenChange={(open) => !open && !sending && close()}
+    >
       <DialogContent className="max-w-[440px]" zIndex="nested">
         <DialogHeading
           icon={Undo2}
@@ -499,6 +561,7 @@ function RefundDialog({
             id={reasonId}
             rows={3}
             maxLength={MAX_REASON_LENGTH}
+            disabled={sending}
             className="rounded-[14px]"
             value={reason}
             onChange={(event) => {
@@ -509,7 +572,7 @@ function RefundDialog({
           {error && <FormErrorAlert>{error}</FormErrorAlert>}
         </div>
         <DialogActions>
-          <PillButton variant="muted" onClick={close}>
+          <PillButton variant="muted" disabled={sending} onClick={close}>
             {t("common.cancel")}
           </PillButton>
           <PillButton loading={sending} onClick={() => void submit()}>

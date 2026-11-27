@@ -59,17 +59,24 @@ export function CreateKeyDialog({
   const { t } = useTranslation();
   const [created, setCreated] = useState<RelayApiKey | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [applying, setApplying] = useState(false);
 
   useEffect(() => {
-    if (open) setCreated(null);
+    if (open) {
+      setCreated(null);
+      setApplying(false);
+    }
   }, [open]);
 
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && submitting) return;
-        if (!next) setCreated(null);
+        if (!next && (submitting || applying)) return;
+        if (!next) {
+          setCreated(null);
+          setApplying(false);
+        }
         onOpenChange(next);
       }}
     >
@@ -81,6 +88,7 @@ export function CreateKeyDialog({
           <ApplyKeyStep
             apiKey={created}
             groups={groups}
+            onApplyingChange={setApplying}
             onDone={() => onOpenChange(false)}
           />
         ) : (

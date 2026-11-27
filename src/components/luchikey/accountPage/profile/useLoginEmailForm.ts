@@ -153,6 +153,8 @@ export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
   const [sentTo, setSentTo] = useState<string | null>(null);
   // 按钮要等下一次渲染才变灰：连点、连按回车在那之前也只发一次
   const inFlight = useRef(false);
+  const emailRef = useRef(values.email);
+  emailRef.current = values.email;
 
   const local = localErrors(t, values, mode);
   const emailKey = normalizeEmail(values.email);
@@ -166,13 +168,16 @@ export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
   };
 
   const update = (field: BindField, value: string) => {
+    if (field === "email") {
+      emailRef.current = value;
+    }
     setValues((previous) => ({ ...previous, [field]: value }));
     setServer((previous) => ({ ...previous, [field]: null, form: null }));
   };
 
   /** 给新邮箱发验证码：成功后光标去验证码框；出错由 `sendFailed` 说 */
   const sendCode = async (): Promise<number> => {
-    const target = values.email.trim();
+    const target = emailRef.current.trim();
     setServer((previous) => ({ ...previous, email: null, code: null }));
     await emailBindingApi.sendCode(target);
     setSentTo(normalizeEmail(target));
@@ -242,7 +247,6 @@ export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
       return;
     }
     control.onClose();
-    void queryClient?.invalidateQueries({ queryKey: relayQueryKeys.mcpGrants });
     // 网关已经作废了所有登录：回到登录页，填好新邮箱（网关存的是小写）
     if (result.value.signedOut) {
       await endSession({
@@ -250,6 +254,11 @@ export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
         email: normalizeEmail(email),
       });
     } else {
+      void queryClient?.invalidateQueries({
+        queryKey: relayQueryKeys.mcpGrants,
+      });
+      void queryClient?.invalidateQueries({ queryKey: relayQueryKeys.profile });
+      void queryClient?.invalidateQueries({ queryKey: relayQueryKeys.status });
       toast.success(
         t(
           mode.firstBind

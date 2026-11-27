@@ -20,6 +20,7 @@
 
 pub mod policy;
 
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -36,8 +37,9 @@ use policy::NavigationAction;
 /// （见 `ipc_guard`）。
 pub const CONSOLE_LABEL: &str = "luchikey-console";
 
-/// 控制台窗口 WebView 数据目录的名字（在应用本地数据目录下）。
+/// 控制台窗口 WebView 数据目录前缀（按代数递增 `<应用本地数据目录>/relay-console-g<N>`）。
 const DATA_DIR_NAME: &str = "relay-console";
+const DATA_GEN_FILE: &str = "relay-console.gen";
 
 /// 默认窗口标题（前端会传当前语言的标题过来）。
 const DEFAULT_TITLE: &str = "LuchiKey";
@@ -66,32 +68,55 @@ const PAGE_FIXES_SCRIPT: &str = include_str!("page_fixes.js");
 
 /// 同一个地址在这么短的时间里第二次要交给系统打开时，不再打开。
 const REPEAT_WINDOW: Duration = Duration::from_secs(2);
+/// 外部链接短时突发窗口（滑窗上限，防止异常页面连续弹窗拉起大量外部浏览器标签）
+const EXTERNAL_BURST_WINDOW: Duration = Duration::from_secs(3);
+const EXTERNAL_BURST_MAX: usize = 5;
 
 /// 冒烟测试用：设了它、并且在隔离的测试主目录里运行时，本该交给系统打开的地址只记到这个
 /// 文件里，不真的打开（见 [`test_open_log`]）。
 const TEST_OPEN_LOG_ENV: &str = "LUCHIKEY_CONSOLE_OPEN_LOG";
 
-/// 最近一次交给系统打开的地址。
+/// 最近交给系统打开的地址（同 URL 去重 + 滑窗限频）。
 ///
 /// 控制台的付款页先 `window.open(付款地址)`，窗口没开成（这里从不开新窗口）就退回
 /// `location.href = 付款地址`。两次请求都会走到「交给系统打开」，不去重的话浏览器里会开出
 /// 两个一样的付款页。
-static EXTERNAL_OPENS: Mutex<ExternalOpens> = Mutex::new(ExternalOpens { last: None });
+static EXTERNAL_OPENS: Mutex<ExternalOpens> = Mutex::new(ExternalOpens::new());
 
 struct ExternalOpens {
     last: Option<(String, Instant)>,
+    window: VecDeque<Instant>,
 }
 
 impl ExternalOpens {
-    /// 这次要不要真的打开。要打开的话记下来，供下一次比较。
+    const fn new() -> Self {
+        Self {
+            last: None,
+            window: VecDeque::new(),
+        }
+    }
+
+    /// 这次要不要真的打开。要打开的话记下来，供下一次比较与限频。
     fn admit(&mut self, url: &str, now: Instant) -> bool {
         let repeated = self.last.as_ref().is_some_and(|(last, at)| {
             last == url && now.saturating_duration_since(*at) < REPEAT_WINDOW
         });
-        if !repeated {
-            self.last = Some((url.to_string(), now));
+        if repeated {
+            return false;
         }
-        !repeated
+        while self
+            .window
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= EXTERNAL_BURST_WINDOW)
+        {
+            self.window.pop_front();
+        }
+        if self.window.len() >= EXTERNAL_BURST_MAX {
+            return false;
+        }
+        self.last = Some((url.to_string(), now));
+        self.window.push_back(now);
+        true
     }
 }
 
@@ -289,45 +314,63 @@ fn record_instead_of_opening(log_file: &Path, url: &str) {
     }
 }
 
-const CLEAR_RETRY_DELAYS_MS: &[u64] = &[50, 150, 300];
-
-fn pending_clear_marker(data_dir: &Path) -> PathBuf {
-    data_dir.with_file_name("relay-console.pending-clear")
+fn dir_for_generation(base_dir: &Path, generation: u64) -> PathBuf {
+    base_dir.join(format!("{DATA_DIR_NAME}-g{generation}"))
 }
 
-fn consume_pending_clear(data_dir: &Path) {
-    let marker = pending_clear_marker(data_dir);
-    if !marker.exists() {
-        return;
-    }
-    match std::fs::remove_dir_all(data_dir) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&marker);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let _ = std::fs::remove_file(&marker);
-        }
+fn read_generation(base_dir: &Path) -> u64 {
+    std::fs::read_to_string(base_dir.join(DATA_GEN_FILE))
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|&gen| gen > 0)
+        .unwrap_or(1)
+}
+
+fn bump_generation(base_dir: &Path) -> Result<u64, String> {
+    let next = read_generation(base_dir).saturating_add(1).max(2);
+    std::fs::create_dir_all(base_dir).map_err(|e| format!("创建应用数据目录失败: {e}"))?;
+    crate::config::atomic_write_private(&base_dir.join(DATA_GEN_FILE), next.to_string().as_bytes())
+        .map_err(|e| format!("保存控制台目录代数失败: {e}"))?;
+    Ok(next)
+}
+
+fn remove_dir_best_effort(dir: &Path) {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            log::warn!("relay console: failed to execute deferred data dir removal: {e}");
+            log::debug!(
+                "relay console: failed to remove stale data dir {}: {e}",
+                dir.display()
+            );
         }
     }
 }
 
-fn remove_dir_all_with_retry(data_dir: &Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(data_dir) {
-        Ok(()) => return Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => {}
-    }
-    for delay_ms in CLEAR_RETRY_DELAYS_MS {
-        std::thread::sleep(Duration::from_millis(*delay_ms));
-        match std::fs::remove_dir_all(data_dir) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(_) => {}
+fn sweep_old_data_dirs(base_dir: &Path, keep_generation: u64) {
+    remove_dir_best_effort(&base_dir.join(DATA_DIR_NAME));
+    remove_dir_best_effort(&base_dir.join("relay-console.pending-clear"));
+    let Ok(entries) = std::fs::read_dir(base_dir) else {
+        return;
+    };
+    let prefix = format!("{DATA_DIR_NAME}-g");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if let Some(gen_str) = name_str.strip_prefix(&prefix) {
+            if gen_str.parse::<u64>().ok() != Some(keep_generation) {
+                remove_dir_best_effort(&entry.path());
+            }
         }
     }
-    std::fs::remove_dir_all(data_dir)
+}
+
+fn console_base_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map_err(|e| format!("找不到应用数据目录: {e}"))
 }
 
 /// 打开控制台窗口；已经开着就切过去。`path` 是站内路径（如 `/keys`），给了就跳到那一页。
@@ -351,9 +394,11 @@ pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<
         reveal(&window);
         return Ok(());
     }
-    let data_dir = data_dir(app)?;
-    consume_pending_clear(&data_dir);
-    let window = build(app, target, title)?;
+    let base_dir = console_base_dir(app)?;
+    let generation = read_generation(&base_dir);
+    sweep_old_data_dirs(&base_dir, generation);
+    let data_dir = dir_for_generation(&base_dir, generation);
+    let window = build(app, target, title, data_dir)?;
     reveal(&window);
     Ok(())
 }
@@ -361,62 +406,31 @@ pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<
 /// 清除控制台窗口的登录状态和缓存（应用里退出登录、换账号时用）。只清这个窗口自己的数据
 /// 目录，主界面不受影响。不把窗口弹出来：
 ///
-/// - 窗口开着：清掉数据，页面回到登录页（用户正看着的话会看到它退出了）；
-/// - 窗口没开：带短暂退避重试直接删数据目录；若文件仍被占用则写入待清理标记，
-///   必要时借临时隐藏窗口清 browsing data 后立即销毁（不留永久常驻的隐藏 WebView2）。
-pub fn clear_data(app: &AppHandle, title: Option<&str>) -> Result<(), String> {
-    let login = policy::console_url(Some("/login"))?;
+/// - 递增代际目录名（`relay-console-g<N>`），确保下次打开强制使用全新干净目录；
+/// - 窗口正开着时清浏览数据并销毁旧窗口；
+/// - 尽力清扫历史目录与前代目录。
+pub fn clear_data(app: &AppHandle, _title: Option<&str>) -> Result<(), String> {
     let _one_at_a_time = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
+    let base_dir = console_base_dir(app)?;
+    let next_generation = bump_generation(&base_dir)?;
     if let Some(window) = app.get_webview_window(CONSOLE_LABEL) {
-        return clear_window(&window, login);
+        let _ = window.clear_all_browsing_data();
+        let _ = window.destroy();
     }
-    let data_dir = data_dir(app)?;
-    match remove_dir_all_with_retry(&data_dir) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(pending_clear_marker(&data_dir));
-            Ok(())
-        }
-        Err(e) => {
-            log::warn!(
-                "relay console: data directory is busy after retries ({e}); marking pending clear and running transient clear"
-            );
-            let marker = pending_clear_marker(&data_dir);
-            if let Some(parent) = marker.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(&marker, b"1");
-            let window = build(app, login.clone(), title)?;
-            let res = clear_window(&window, login);
-            std::thread::sleep(Duration::from_millis(150));
-            let _ = window.destroy();
-            res
-        }
-    }
-}
-
-fn clear_window(window: &WebviewWindow, login: Url) -> Result<(), String> {
-    window
-        .clear_all_browsing_data()
-        .map_err(|e| format!("清除控制台登录数据失败: {e}"))?;
-    window
-        .navigate(login)
-        .map_err(|e| format!("打开控制台登录页失败: {e}"))
-}
-
-fn data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    Ok(app
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| format!("找不到应用数据目录: {e}"))?
-        .join(DATA_DIR_NAME))
+    sweep_old_data_dirs(&base_dir, next_generation);
+    Ok(())
 }
 
 /// 建控制台窗口并收回屏幕以内，先不显示：要不要显示由调用方定（见 [`reveal`]）。
 ///
 /// 第一次的大小按主屏幕估、最小大小按最小那块屏幕估（[`first_sizes`]）：没有记下的大小可恢复
 /// 时（第一次打开），窗口不会比主屏幕大。Linux 上之后不再调整，靠的就是这一步。
-fn build(app: &AppHandle, url: Url, title: Option<&str>) -> Result<WebviewWindow, String> {
-    let data_dir = data_dir(app)?;
+fn build(
+    app: &AppHandle,
+    url: Url,
+    title: Option<&str>,
+    data_dir: PathBuf,
+) -> Result<WebviewWindow, String> {
     let title = title
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -452,6 +466,12 @@ fn reveal(window: &WebviewWindow) {
     let _ = window.set_focus();
 }
 
+fn current_page_is_console(app: &AppHandle) -> bool {
+    app.get_webview_window(CONSOLE_LABEL)
+        .and_then(|w| w.url().ok())
+        .is_some_and(|u| policy::is_console_origin(&u))
+}
+
 /// 页面要跳转：返回 `true` 让它在窗口里打开，`false` 拦下（交给别处或不打开）。
 fn handle_navigation(app: &AppHandle, url: &Url) -> bool {
     let action = policy::classify(url);
@@ -485,6 +505,13 @@ fn dispatch_elsewhere(app: &AppHandle, url: &Url, action: NavigationAction) {
     match action {
         NavigationAction::Stay => {}
         NavigationAction::Import => {
+            if !current_page_is_console(app) {
+                log::warn!(
+                    "[relay_console] 拦截非控制台源站发起的导入深链接: {}",
+                    crate::url_for_log(&target)
+                );
+                return;
+            }
             let app = app.clone();
             tauri::async_runtime::spawn(async move { import_deeplink(&app, &target) });
         }
@@ -545,7 +572,7 @@ mod tests {
 
     #[test]
     fn the_same_address_is_handed_to_the_system_once() {
-        let mut opens = ExternalOpens { last: None };
+        let mut opens = ExternalOpens::new();
         let start = Instant::now();
         let pay = "https://pay.example.com/cashier?order=1";
         // 付款页：先 window.open，没开成再 location.href，前后只差几毫秒
@@ -558,7 +585,7 @@ mod tests {
 
     #[test]
     fn a_different_address_is_not_a_repeat() {
-        let mut opens = ExternalOpens { last: None };
+        let mut opens = ExternalOpens::new();
         let start = Instant::now();
         assert!(opens.admit("https://shop.example.com/", start));
         assert!(opens.admit(
@@ -574,7 +601,7 @@ mod tests {
 
     #[test]
     fn a_clock_that_goes_backwards_does_not_panic() {
-        let mut opens = ExternalOpens { last: None };
+        let mut opens = ExternalOpens::new();
         let later = Instant::now() + Duration::from_secs(5);
         assert!(opens.admit("https://a.example.com/", later));
         assert!(!opens.admit("https://a.example.com/", later - Duration::from_secs(1)));
@@ -799,17 +826,27 @@ mod tests {
     }
 
     #[test]
-    fn pending_clear_marker_removes_leftover_data_dir_before_next_open() {
+    fn generational_console_dirs_isolate_and_sweep_old_generations() {
         let root = tempfile::tempdir().unwrap();
-        let data_dir = root.path().join(DATA_DIR_NAME);
-        std::fs::create_dir_all(&data_dir).unwrap();
-        std::fs::write(data_dir.join("cookies.sqlite"), b"leftover").unwrap();
-        let marker = pending_clear_marker(&data_dir);
-        std::fs::write(&marker, b"1").unwrap();
+        let base = root.path();
+        assert_eq!(read_generation(base), 1);
 
-        consume_pending_clear(&data_dir);
+        let g1 = dir_for_generation(base, 1);
+        let legacy = base.join(DATA_DIR_NAME);
+        std::fs::create_dir_all(&g1).unwrap();
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(g1.join("cookies.sqlite"), b"old").unwrap();
 
-        assert!(!data_dir.exists());
-        assert!(!marker.exists());
+        let next = bump_generation(base).unwrap();
+        assert_eq!(next, 2);
+        assert_eq!(read_generation(base), 2);
+        sweep_old_data_dirs(base, next);
+
+        assert!(!g1.exists());
+        assert!(!legacy.exists());
+        assert_eq!(
+            dir_for_generation(base, next),
+            base.join("relay-console-g2")
+        );
     }
 }

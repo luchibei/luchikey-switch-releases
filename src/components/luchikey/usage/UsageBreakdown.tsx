@@ -1,7 +1,8 @@
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { FormErrorAlert } from "@/components/luchikey/kit";
+import { RotateCw } from "lucide-react";
+import { FormErrorAlert, PillButton } from "@/components/luchikey/kit";
 import type {
   UsageShare,
   UsageSnapshot,
@@ -78,12 +79,30 @@ export function UsageBreakdown({
           label: t(`luchikey.usage.breakdown.${value}`),
         }))}
       />
+      {items && source.isError && (
+        <div className="mb-3 flex flex-wrap items-center gap-3">
+          <FormErrorAlert>
+            {t("luchikey.usage.chartFailed", {
+              error: relayErrorMessage(t, source.error),
+            })}
+          </FormErrorAlert>
+          <PillButton
+            variant="outline"
+            size="sm"
+            icon={RotateCw}
+            loading={source.isFetching}
+            onClick={() => void source.refetch()}
+          >
+            {t("luchikey.home.retry")}
+          </PillButton>
+        </div>
+      )}
       {items ? (
         rows.length > 0 ? (
           <ul className="m-0 flex list-none flex-col gap-2 p-0">
-            {rows.map((row) => (
+            {rows.map((row, index) => (
               <ShareLine
-                key={row.name}
+                key={`${dimension}:${row.name}:${index}`}
                 name={row.name}
                 value={formatMetric(row.value, metric, locale)}
                 share={formatPercent(row.share, locale)}
@@ -108,11 +127,22 @@ export function UsageBreakdown({
           </p>
         )
       ) : source.isError ? (
-        <FormErrorAlert>
-          {t("luchikey.usage.chartFailed", {
-            error: relayErrorMessage(t, source.error),
-          })}
-        </FormErrorAlert>
+        <div className="flex flex-wrap items-center gap-3">
+          <FormErrorAlert>
+            {t("luchikey.usage.chartFailed", {
+              error: relayErrorMessage(t, source.error),
+            })}
+          </FormErrorAlert>
+          <PillButton
+            variant="outline"
+            size="sm"
+            icon={RotateCw}
+            loading={source.isFetching}
+            onClick={() => void source.refetch()}
+          >
+            {t("luchikey.home.retry")}
+          </PillButton>
+        </div>
       ) : (
         <div
           aria-hidden="true"

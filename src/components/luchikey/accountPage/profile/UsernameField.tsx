@@ -1,4 +1,4 @@
-import { useId, useState, type KeyboardEvent } from "react";
+import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 import {
@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { isStaleProfileTargetError } from "../../account/accountQueries";
 import { usernameProblem, type UsernameProblem } from "./accountRules";
 import { useProfileSave } from "./useProfileSave";
 
@@ -34,6 +35,7 @@ export function UsernameField({ username }: { username: string }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
 
   const cancel = () => {
     setDraft(null);
@@ -41,7 +43,7 @@ export function UsernameField({ username }: { username: string }) {
   };
 
   const commit = async () => {
-    if (draft === null || saving) return;
+    if (draft === null || inFlightRef.current) return;
     const name = draft.trim();
     if (name === username) {
       cancel();
@@ -52,6 +54,7 @@ export function UsernameField({ username }: { username: string }) {
       setError(t(PROBLEM_KEYS[problem]));
       return;
     }
+    inFlightRef.current = true;
     setSaving(true);
     setError(null);
     try {
@@ -59,6 +62,7 @@ export function UsernameField({ username }: { username: string }) {
       setDraft(null);
       toast.success(t("luchikey.profile.usernameSaved"));
     } catch (failure) {
+      if (isStaleProfileTargetError(failure)) return;
       setError(
         t("luchikey.profile.usernameFailed", {
           error: relayErrorMessage(t, failure),
@@ -66,6 +70,7 @@ export function UsernameField({ username }: { username: string }) {
       );
       reportError(failure);
     } finally {
+      inFlightRef.current = false;
       setSaving(false);
     }
   };

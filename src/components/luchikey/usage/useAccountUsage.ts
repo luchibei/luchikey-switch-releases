@@ -1,8 +1,14 @@
+import { createContext } from "react";
 import {
   keepPreviousData,
   useInfiniteQuery,
   useQuery,
 } from "@tanstack/react-query";
+
+/** 正在导出 CSV 时通知外层「用量」页签阻止误切走 */
+export const ExportBusyContext = createContext<(busy: boolean) => void>(
+  () => {},
+);
 import {
   usageApi,
   type ErrorQuery,

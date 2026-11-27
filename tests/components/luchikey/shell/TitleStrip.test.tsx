@@ -3,8 +3,11 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import { WindowControlsContext } from "@/components/shell/AppPageHeader";
+import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 const account = vi.hoisted(() => ({
   signedIn: false,
@@ -180,5 +183,41 @@ describe("TitleStrip", () => {
   it("leaves the window controls to the system when there are none in the app", () => {
     renderStrip();
     expect(document.querySelector("[data-window-controls]")).toBeNull();
+  });
+
+  it("renders a cached inline png avatar and ignores unsafe urls", () => {
+    account.signedIn = true;
+    account.status = { user: { email: "smoke@example.com" } };
+    const safeClient = createTestQueryClient();
+    const safePng = "data:image/png;base64,iVBORw0KGgo=";
+    safeClient.setQueryData(relayQueryKeys.profile, {
+      id: 1,
+      email: "smoke@example.com",
+      avatarUrl: safePng,
+    });
+    const { container, unmount } = render(
+      <QueryClientProvider client={safeClient}>
+        <TitleStrip inSettings={false} onOpenSettings={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const img = container.querySelector('img[src="' + safePng + '"]');
+    expect(img).not.toBeNull();
+    unmount();
+
+    const unsafeClient = createTestQueryClient();
+    unsafeClient.setQueryData(relayQueryKeys.profile, {
+      id: 1,
+      email: "smoke@example.com",
+      avatarUrl: "data:image/svg+xml;base64,PHN2Zz4=",
+    });
+    const unsafeRender = render(
+      <QueryClientProvider client={unsafeClient}>
+        <TitleStrip inSettings={false} onOpenSettings={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    expect(
+      unsafeRender.container.querySelector("img[src^='data:']"),
+    ).toBeNull();
+    expect(unsafeRender.getByText("S")).toBeInTheDocument();
   });
 });

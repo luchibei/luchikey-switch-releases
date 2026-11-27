@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useCallback, useContext, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
+import { QueryClientContext } from "@tanstack/react-query";
 import {
   Activity,
   ChevronDown,
@@ -18,21 +19,36 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import type { Profile } from "@/lib/api/relayProfile";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { relayQueryKeys } from "../account/queries";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useTicketSummary } from "../account/supportQueries";
+import { initialOf, isInlineImage } from "../accountPage/profile/avatar";
 import { useSupportCenter } from "../support/SupportCenter";
 
 /** 标题条上的白色小胶囊（账号、登录） */
 const CHIP_CLASS =
   "lk-shadow-chip inline-flex h-9 shrink-0 items-center rounded-full bg-[var(--lk-raised)] text-[13px] text-[var(--lk-ink-1)] hover:bg-[var(--lk-raised-hover)] motion-safe:transition-colors";
 
-/** 头像里的字：邮箱的第一个字（按码位取，不切半个 emoji） */
-function initialOf(email: string): string {
-  const first = Array.from(email.trim())[0];
-  return first ? first.toUpperCase() : "?";
+/** 被动读取已缓存资料里的内嵌头像，不主动发请求、也不依赖 Provider 存在与否 */
+function useCachedAvatarUrl(): string | null {
+  const queryClient = useContext(QueryClientContext);
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      queryClient ? queryClient.getQueryCache().subscribe(listener) : () => {},
+    [queryClient],
+  );
+  const getSnapshot = useCallback(
+    () =>
+      queryClient?.getQueryData<Profile>(relayQueryKeys.profile)?.avatarUrl ??
+      null,
+    [queryClient],
+  );
+  const raw = useSyncExternalStore(subscribe, getSnapshot, () => null);
+  return isInlineImage(raw) ? raw : null;
 }
 
 /**
@@ -87,6 +103,9 @@ function AccountPill({
   const ticketUnread = useTicketSummary().data?.unreadCount ?? 0;
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
+  const [failedAvatar, setFailedAvatar] = useState<string | null>(null);
+  const avatarUrl = useCachedAvatarUrl();
+  const showAvatar = avatarUrl !== null && avatarUrl !== failedAvatar;
   const accountLabel = t("luchikey.nav.signedInAs", { email });
 
   const handleSignOut = async () => {
@@ -109,15 +128,28 @@ function AccountPill({
           <button
             type="button"
             aria-label={accountLabel}
-            className={cn(CHIP_CLASS, "min-w-0 gap-2 pe-2.5 ps-1")}
+            className={cn(
+              CHIP_CLASS,
+              "min-w-0 max-w-full shrink gap-2 pe-2.5 ps-1",
+            )}
           >
-            <span
-              aria-hidden="true"
-              className="lk-avatar flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-extrabold"
-            >
-              {initialOf(email)}
-            </span>
-            <span className="min-w-0 max-w-[220px] truncate font-semibold">
+            {showAvatar ? (
+              <img
+                src={avatarUrl}
+                alt=""
+                draggable={false}
+                onError={() => setFailedAvatar(avatarUrl)}
+                className="h-7 w-7 shrink-0 rounded-full object-cover"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="lk-avatar flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-extrabold"
+              >
+                {initialOf(email)}
+              </span>
+            )}
+            <span className="min-w-0 max-w-[clamp(96px,22vw,220px)] truncate font-semibold">
               {email}
             </span>
             <ChevronDown

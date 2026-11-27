@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { PillButton, StatusPill } from "@/components/luchikey/kit";
@@ -52,8 +52,11 @@ export function PriceGroupCard({
   onCreateKeyForGroup,
 }: PriceGroupCardProps) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(defaultExpanded);
-  const isOpen = forceExpanded || expanded;
+  const [expanded, setExpanded] = useState(defaultExpanded || forceExpanded);
+  useEffect(() => {
+    if (forceExpanded) setExpanded(true);
+  }, [forceExpanded]);
+  const isOpen = expanded;
 
   const baseRate = resolveBaseRate(group, groupRates);
   const personalOverride = groupRates?.[group.id] ?? group.userRateMultiplier;

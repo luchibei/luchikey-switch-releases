@@ -27,6 +27,10 @@ export function takeCreateKeyRequest(): boolean {
   return takeCreateKeyPayload() !== null;
 }
 
+export function clearCreateKeyIntent(): void {
+  requested = null;
+}
+
 /** 开着的 Key 页订阅新建请求；返回退订函数（给 useEffect 的清理用） */
 export function subscribeCreateKeyRequest(listener: () => void): () => void {
   listeners = [...listeners, listener];

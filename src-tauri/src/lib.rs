@@ -483,12 +483,11 @@ fn handle_second_instance(app: &tauri::AppHandle, args: Vec<String>) {
         }
     }
 
-    // Check for deep link URL in args (mainly for Windows/Linux command line)
+    // Check for deep link URLs in args (mainly for Windows/Linux command line)
     let mut found_deeplink = false;
     for arg in &args {
         if handle_deeplink_url(app, arg, false, "single_instance args") {
             found_deeplink = true;
-            break;
         }
     }
 
@@ -675,15 +674,28 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             set_windows_app_user_model_id(app.handle());
 
-            // 注册 Updater 插件（桌面端）；放在 logger 之后，确保失败可诊断。
+            // 注册 Updater 插件（桌面端）；仅在配置了真实公钥时启用，避免占位符公钥启动报错。
             #[cfg(desktop)]
             {
-                if let Err(e) = app
-                    .handle()
-                    .plugin(tauri_plugin_updater::Builder::new().build())
-                {
-                    // 若配置不完整（如缺少 pubkey），跳过 Updater 而不中断应用
-                    log::warn!("初始化 Updater 插件失败，已跳过：{e}");
+                let updater_configured = serde_json::from_str::<serde_json::Value>(include_str!(
+                    "../tauri.conf.json"
+                ))
+                .ok()
+                .and_then(|cfg| {
+                    cfg.pointer("/plugins/updater/pubkey")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|s| !s.trim().is_empty() && s != "LUCHIKEY_UPDATER_PUBKEY_NOT_CONFIGURED")
+                })
+                .unwrap_or(false);
+                if updater_configured {
+                    if let Err(e) = app
+                        .handle()
+                        .plugin(tauri_plugin_updater::Builder::new().build())
+                    {
+                        log::warn!("初始化 Updater 插件失败，已跳过：{e}");
+                    }
+                } else {
+                    log::debug!("未配置正式更新公钥，跳过 Updater 插件注册");
                 }
             }
 
@@ -1088,55 +1100,53 @@ pub fn run() {
                 Err(e) => log::warn!("✗ Failed to import Oh My Pi providers: {e}"),
             }
 
-            // 2. OMO 配置导入（当数据库中无 OMO provider 时，从本地文件导入）
-            {
-                let has_omo = app_state
-                    .db
-                    .get_all_providers(&AppType::OpenCode)
-                    .map(|providers| providers.values().any(|p| p.category.as_deref() == Some("omo")))
-                    // 读不出 OpenCode 的供应商时不导入：没法确认已有，导入会每次启动都多加一份。
-                    .unwrap_or(true);
-                if !has_omo {
-                    match crate::services::OmoService::import_from_local(&app_state, &crate::services::omo::STANDARD) {
-                        Ok(provider) => {
-                            log::info!("✓ Imported OMO config from local as provider '{}'", provider.name);
-                        }
-                        Err(AppError::OmoConfigNotFound) => {
-                            log::debug!("○ No OMO config to import");
-                        }
-                        Err(e) => {
-                            log::warn!("✗ Failed to import OMO config from local: {e}");
-                        }
+            // 2. OMO / OMO Slim 配置导入（当数据库中对应分类为空时，一次查询完成复用）
+            let (has_omo, has_omo_slim) = app_state
+                .db
+                .get_all_providers(&AppType::OpenCode)
+                .map(|providers| {
+                    let omo = providers.values().any(|p| p.category.as_deref() == Some("omo"));
+                    let slim = providers
+                        .values()
+                        .any(|p| p.category.as_deref() == Some("omo-slim"));
+                    (omo, slim)
+                })
+                // 读不出 OpenCode 的供应商时不导入：没法确认已有，导入会每次启动都多加一份。
+                .unwrap_or((true, true));
+            if !has_omo {
+                match crate::services::OmoService::import_from_local(
+                    &app_state,
+                    &crate::services::omo::STANDARD,
+                ) {
+                    Ok(provider) => {
+                        log::info!("✓ Imported OMO config from local as provider '{}'", provider.name);
+                    }
+                    Err(AppError::OmoConfigNotFound) => {
+                        log::debug!("○ No OMO config to import");
+                    }
+                    Err(e) => {
+                        log::warn!("✗ Failed to import OMO config from local: {e}");
                     }
                 }
             }
 
             // 2.3 OMO Slim config import (when no omo-slim provider in DB, import from local)
-            {
-                let has_omo_slim = app_state
-                    .db
-                    .get_all_providers(&AppType::OpenCode)
-                    .map(|providers| {
-                        providers
-                            .values()
-                            .any(|p| p.category.as_deref() == Some("omo-slim"))
-                    })
-                    // 读不出 OpenCode 的供应商时不导入：没法确认已有，导入会每次启动都多加一份。
-                    .unwrap_or(true);
-                if !has_omo_slim {
-                    match crate::services::OmoService::import_from_local(&app_state, &crate::services::omo::SLIM) {
-                        Ok(provider) => {
-                            log::info!(
-                                "✓ Imported OMO Slim config from local as provider '{}'",
-                                provider.name
-                            );
-                        }
-                        Err(AppError::OmoConfigNotFound) => {
-                            log::debug!("○ No OMO Slim config to import");
-                        }
-                        Err(e) => {
-                            log::warn!("✗ Failed to import OMO Slim config from local: {e}");
-                        }
+            if !has_omo_slim {
+                match crate::services::OmoService::import_from_local(
+                    &app_state,
+                    &crate::services::omo::SLIM,
+                ) {
+                    Ok(provider) => {
+                        log::info!(
+                            "✓ Imported OMO Slim config from local as provider '{}'",
+                            provider.name
+                        );
+                    }
+                    Err(AppError::OmoConfigNotFound) => {
+                        log::debug!("○ No OMO Slim config to import");
+                    }
+                    Err(e) => {
+                        log::warn!("✗ Failed to import OMO Slim config from local: {e}");
                     }
                 }
             }
@@ -1260,9 +1270,7 @@ pub fn run() {
                         let url_str = url.as_str();
                         log::debug!("  URL[{i}]: {}", url_for_log(url_str));
 
-                        if handle_deeplink_url(&app_handle, url_str, true, "on_open_url") {
-                            break; // Process only first ccswitch:// URL
-                        }
+                        handle_deeplink_url(&app_handle, url_str, true, "on_open_url");
                     }
                 }
             });
@@ -1270,14 +1278,12 @@ pub fn run() {
 
             // 冷启动补取：Windows/Linux 上插件在自身初始化时就解析了启动参数并发出事件，
             // macOS 的 Opened 也可能早于这里，都赶在上面的回调注册之前，只能从 get_current 取。
-            // 万一两边都处理了同一条链接也无妨：暂存区只留最新一条，前端处理完就清除。
             let mut startup_deeplink = false;
             match app.deep_link().get_current() {
                 Ok(Some(urls)) => {
                     for url in urls {
                         if handle_deeplink_url(app.handle(), url.as_str(), true, "get_current") {
                             startup_deeplink = true;
-                            break;
                         }
                     }
                 }
@@ -1291,7 +1297,6 @@ pub fn run() {
                 for arg in std::env::args().skip(1) {
                     if handle_deeplink_url(app.handle(), &arg, true, "startup_args") {
                         startup_deeplink = true;
-                        break;
                     }
                 }
             }
@@ -1576,8 +1581,8 @@ pub fn run() {
                     } else {
                         log::info!("上次退出时在轻量模式，启动后已恢复");
                     }
-                } else if settings.silent_startup {
-                    // 静默启动模式：保持窗口隐藏
+                } else if settings.silent_startup && !startup_deeplink {
+                    // 静默启动模式：保持窗口隐藏（若由深链接冷启动，仍正常弹出以便确认导入）
                     if window.hide().is_ok() {
                         let _ = window.emit("main-window-visibility-changed", ());
                     }

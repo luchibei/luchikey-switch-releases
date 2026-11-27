@@ -9,11 +9,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useOpenStudio } from "./useOpenStudio";
+import { studioTargetHost, useOpenStudio } from "./useOpenStudio";
 
 export function StudioMenu() {
   const { t } = useTranslation();
-  const { open, openPlain, signedIn, openingTarget } = useOpenStudio();
+  const { open, openPlain, signedIn, isOpening } = useOpenStudio();
 
   const trigger = (target: "image" | "chat") => {
     if (signedIn) void open(target);
@@ -35,7 +35,7 @@ export function StudioMenu() {
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          disabled={openingTarget === "image"}
+          disabled={isOpening("image")}
           onSelect={() => trigger("image")}
         >
           <Sparkles className="me-2 h-4 w-4 text-[var(--lk-badge-purple-fg)]" />
@@ -43,12 +43,14 @@ export function StudioMenu() {
             <div className="text-[13px] font-semibold">
               {t("luchikey.studio.imageTitle")}
             </div>
-            <div className="text-[11px] text-fg-2">image.luchikey.com</div>
+            <div className="text-[11px] text-fg-2">
+              {studioTargetHost("image")}
+            </div>
           </div>
           <ArrowUpRight className="ms-2 h-3.5 w-3.5 text-fg-2" />
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={openingTarget === "chat"}
+          disabled={isOpening("chat")}
           onSelect={() => trigger("chat")}
         >
           <MessagesSquare className="me-2 h-4 w-4 text-[var(--lk-badge-cyan-fg)]" />
@@ -56,7 +58,9 @@ export function StudioMenu() {
             <div className="text-[13px] font-semibold">
               {t("luchikey.studio.chatTitle")}
             </div>
-            <div className="text-[11px] text-fg-2">chat.luchikey.com</div>
+            <div className="text-[11px] text-fg-2">
+              {studioTargetHost("chat")}
+            </div>
           </div>
           <ArrowUpRight className="ms-2 h-3.5 w-3.5 text-fg-2" />
         </DropdownMenuItem>

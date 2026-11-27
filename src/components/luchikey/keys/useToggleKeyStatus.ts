@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import { keyEditApi } from "@/lib/api/relayKeyEdit";
@@ -11,9 +11,11 @@ export function useToggleKeyStatus(onDone: () => void) {
   const { t } = useTranslation();
   const { reportError } = useRelayAccount();
   const [busyId, setBusyId] = useState<number | null>(null);
+  const busyRef = useRef(false);
 
   const toggle = async (key: RelayApiKey) => {
-    if (busyId !== null) return;
+    if (busyRef.current || busyId !== null) return;
+    busyRef.current = true;
     const activate = key.status !== "active";
     setBusyId(key.id);
     try {
@@ -34,6 +36,7 @@ export function useToggleKeyStatus(onDone: () => void) {
       );
       reportError(error);
     } finally {
+      busyRef.current = false;
       setBusyId(null);
     }
   };

@@ -1,10 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, FileDown } from "lucide-react";
+import { Check, Copy, FileDown } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
-import { DialogActions, PillButton } from "@/components/luchikey/kit";
+import {
+  DialogActions,
+  PillButton,
+  useCopyFeedback,
+} from "@/components/luchikey/kit";
 import { totpApi } from "@/lib/api/relayTotp";
-import { copySecret } from "@/lib/luchikey/secretClipboard";
 import { toast } from "@/lib/toast";
 import { recoveryCodesFileText } from "./otpauth";
 import { StepNotice } from "./StepNotice";
@@ -43,6 +46,8 @@ export function RecoveryCodesStep({
   const [saving, setSaving] = useState(false);
   const [generatedAt] = useState(() => new Date());
   const listRef = useRef<HTMLUListElement>(null);
+  const saveInFlightRef = useRef(false);
+  const { copied, copy } = useCopyFeedback();
   const empty = codes.length === 0;
 
   // 换到这一步时焦点放到码上：读屏先念出这一组码
@@ -50,16 +55,17 @@ export function RecoveryCodesStep({
     listRef.current?.focus();
   }, []);
 
-  const copyAll = async () => {
-    try {
-      await copySecret(codes.join("\n"));
-      toast.success(t("luchikey.twoFactor.codes.copied"));
-    } catch {
-      toast.error(t("luchikey.twoFactor.copyFailed"));
-    }
+  const copyAll = () => {
+    void copy(codes.join("\n"), {
+      secret: true,
+      successMessage: t("luchikey.twoFactor.codes.copied"),
+      errorMessage: t("luchikey.twoFactor.copyFailed"),
+    });
   };
 
   const saveTxt = async () => {
+    if (saveInFlightRef.current) return;
+    saveInFlightRef.current = true;
     setSaving(true);
     try {
       const content = recoveryCodesFileText(
@@ -79,6 +85,7 @@ export function RecoveryCodesStep({
       console.error("[luchikey] Failed to save recovery codes", error);
       toast.error(t("luchikey.twoFactor.codes.saveFailed"));
     } finally {
+      saveInFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -110,8 +117,8 @@ export function RecoveryCodesStep({
               <div className="flex flex-wrap gap-2">
                 <PillButton
                   variant="outline"
-                  icon={Copy}
-                  onClick={() => void copyAll()}
+                  icon={copied ? Check : Copy}
+                  onClick={copyAll}
                 >
                   {t("luchikey.twoFactor.codes.copyAll")}
                 </PillButton>
@@ -144,7 +151,7 @@ export function RecoveryCodesStep({
         {/* 没拿到码时只剩这一个按钮：焦点直接给它 */}
         <PillButton
           autoFocus={empty}
-          disabled={!stored && !empty}
+          disabled={saving || (!stored && !empty)}
           onClick={onDone}
         >
           {t("luchikey.twoFactor.codes.done")}

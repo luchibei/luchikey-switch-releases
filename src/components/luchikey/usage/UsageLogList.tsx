@@ -44,26 +44,27 @@ export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
   const items = uniqueById(pages.flatMap((page) => page.items));
   const total = pages[0]?.total ?? 0;
 
+  if (logs.isError && items.length === 0) {
+    return (
+      <div className="flex flex-wrap items-center gap-3">
+        <FormErrorAlert>
+          {t("luchikey.usage.records.loadFailed", {
+            error: relayErrorMessage(t, logs.error),
+          })}
+        </FormErrorAlert>
+        <PillButton
+          variant="outline"
+          icon={RotateCw}
+          loading={logs.isFetching}
+          onClick={() => void logs.refetch()}
+        >
+          {t("luchikey.home.retry")}
+        </PillButton>
+      </div>
+    );
+  }
+
   if (!logs.data) {
-    if (logs.isError) {
-      return (
-        <div className="flex flex-wrap items-center gap-3">
-          <FormErrorAlert>
-            {t("luchikey.usage.records.loadFailed", {
-              error: relayErrorMessage(t, logs.error),
-            })}
-          </FormErrorAlert>
-          <PillButton
-            variant="outline"
-            icon={RotateCw}
-            loading={logs.isFetching}
-            onClick={() => void logs.refetch()}
-          >
-            {t("luchikey.home.retry")}
-          </PillButton>
-        </div>
-      );
-    }
     return (
       <div aria-hidden="true" className="flex flex-col gap-2">
         {[0, 1, 2, 3].map((index) => (
@@ -114,11 +115,22 @@ export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
         </PillButton>
       )}
       {logs.isError && (
-        <FormErrorAlert>
-          {t("luchikey.usage.records.loadFailed", {
-            error: relayErrorMessage(t, logs.error),
-          })}
-        </FormErrorAlert>
+        <div className="flex flex-wrap items-center gap-3">
+          <FormErrorAlert>
+            {t("luchikey.usage.records.loadFailed", {
+              error: relayErrorMessage(t, logs.error),
+            })}
+          </FormErrorAlert>
+          <PillButton
+            variant="outline"
+            size="sm"
+            icon={RotateCw}
+            loading={logs.isFetching}
+            onClick={() => void logs.refetch()}
+          >
+            {t("luchikey.home.retry")}
+          </PillButton>
+        </div>
       )}
     </div>
   );
@@ -147,11 +159,7 @@ function UsageLogRow({
         aria-expanded={expanded}
         aria-controls={expanded ? detailId : undefined}
         onClick={onToggle}
-        className="grid w-full items-center gap-x-4 gap-y-1 text-start"
-        style={{
-          gridTemplateColumns:
-            "minmax(0,1.6fr) minmax(0,1.1fr) minmax(88px,auto) minmax(0,auto) 16px",
-        }}
+        className="grid w-full grid-cols-[minmax(0,1fr)_auto_16px] items-center gap-x-3 gap-y-1.5 text-start md:grid-cols-[minmax(0,1.6fr)_minmax(0,1.1fr)_minmax(88px,auto)_minmax(0,auto)_16px] md:gap-x-4 md:gap-y-1"
       >
         <span className="flex min-w-0 flex-col">
           <span
@@ -167,7 +175,7 @@ function UsageLogRow({
             ].join(" · ")}
           </span>
         </span>
-        <span className="lk-num flex min-w-0 flex-col text-[12px] leading-4 text-[var(--lk-ink-2)]">
+        <span className="lk-num col-start-1 row-start-2 flex min-w-0 flex-col text-[12px] leading-4 text-[var(--lk-ink-2)] md:col-auto md:row-auto">
           <span className="truncate">
             {images
               ? t("luchikey.usage.records.images", { count: log.imageCount })
@@ -181,10 +189,10 @@ function UsageLogRow({
               : formatDuration(log.durationMs, locale)}
           </span>
         </span>
-        <span className="lk-num text-end text-[13px] font-extrabold text-[var(--lk-ink-1)]">
+        <span className="lk-num col-start-2 row-start-1 text-end text-[13px] font-extrabold text-[var(--lk-ink-1)] md:col-auto md:row-auto">
           {formatCost(netCost(log), ROW_COST_DIGITS, locale)}
         </span>
-        <span className="flex min-w-0 flex-wrap justify-end gap-1">
+        <span className="col-start-2 row-start-2 flex min-w-0 max-w-[160px] flex-wrap justify-end gap-1 md:col-auto md:row-auto md:max-w-[180px]">
           {refund && (
             <StatusPill
               tone={
@@ -209,7 +217,7 @@ function UsageLogRow({
         <ChevronDown
           aria-hidden="true"
           className={cn(
-            "lk-icon h-4 w-4 text-[var(--lk-ink-icon)] motion-safe:transition-transform",
+            "lk-icon col-start-3 row-span-2 row-start-1 h-4 w-4 shrink-0 text-[var(--lk-ink-icon)] motion-safe:transition-transform md:col-auto md:row-auto md:row-span-1",
             expanded && "rotate-180",
           )}
         />

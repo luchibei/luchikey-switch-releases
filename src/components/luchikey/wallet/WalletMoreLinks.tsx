@@ -1,11 +1,14 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpRight,
   ChartColumn,
@@ -22,8 +25,11 @@ import {
   type KitIcon,
 } from "@/components/luchikey/kit";
 import { EDITION } from "@/config/edition";
+import type { AffiliateDetail } from "@/lib/api/relayAffiliate";
 import { settingsApi } from "@/lib/api/settings";
+import { formatUsd } from "@/lib/luchikey/format";
 import { toast } from "@/lib/toast";
+import { relayQueryKeys } from "../account/queries";
 import {
   useAffiliateEnabled,
   useTicketSummary,
@@ -93,11 +99,28 @@ export function WalletMoreLinks({
   /** 打开应用里的模型价格页 */
   onOpenPrices?: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const queryClient = useQueryClient();
   const openConsole = useOpenRelayConsole();
   const { openOrders } = usePaymentCenter();
   const support = useSupportCenter();
   const affiliateOn = useAffiliateEnabled();
+  const subscribeAffiliate = useCallback(
+    (listener: () => void) => queryClient.getQueryCache().subscribe(listener),
+    [queryClient],
+  );
+  const getTransferable = useCallback(
+    () =>
+      queryClient.getQueryData<AffiliateDetail>(relayQueryKeys.affiliate)
+        ?.available ?? 0,
+    [queryClient],
+  );
+  const transferable = useSyncExternalStore(
+    subscribeAffiliate,
+    getTransferable,
+    () => 0,
+  );
+  const hasTransferable = transferable > 0;
   const ticketUnread = useTicketSummary().data?.unreadCount ?? 0;
   const [affiliateOpen, setAffiliateOpen] = useState(false);
   const affiliateButton = useReturnFocus(affiliateOpen);
@@ -134,13 +157,18 @@ export function WalletMoreLinks({
       native: Boolean(onOpenPrices),
       open: onOpenPrices ?? (() => void openConsole("price")),
     },
-    affiliateOn
+    affiliateOn || hasTransferable
       ? {
           id: "affiliate",
           label: t("luchikey.wallet.affiliate"),
           icon: Users,
           tone: "green",
           native: true,
+          hint: hasTransferable
+            ? t("luchikey.wallet.affiliateTransferable", {
+                amount: formatUsd(transferable, i18n.language),
+              })
+            : undefined,
           open: () => setAffiliateOpen(true),
           buttonRef: affiliateButton,
         }

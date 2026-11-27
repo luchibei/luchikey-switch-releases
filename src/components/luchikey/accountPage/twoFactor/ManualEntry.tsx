@@ -1,8 +1,6 @@
 import { useTranslation } from "react-i18next";
-import { Copy } from "lucide-react";
-import { IconCircleButton } from "@/components/luchikey/kit";
-import { copySecret as copySecretText } from "@/lib/luchikey/secretClipboard";
-import { toast } from "@/lib/toast";
+import { Check, Copy } from "lucide-react";
+import { IconCircleButton, useCopyFeedback } from "@/components/luchikey/kit";
 import { groupSecret } from "./otpauth";
 
 /**
@@ -17,15 +15,15 @@ export function ManualEntry({
   secret: string;
 }) {
   const { t } = useTranslation();
+  const { copied, copy } = useCopyFeedback();
 
-  const copySecret = async () => {
-    try {
-      await copySecretText(secret);
-      toast.success(t("luchikey.twoFactor.setup.secretCopied"));
-    } catch {
+  const copySecret = () => {
+    void copy(secret, {
+      secret: true,
+      successMessage: t("luchikey.twoFactor.setup.secretCopied"),
       // 原因里可能带着剪贴板的系统报错，不往界面上放；用户可以手动选中复制
-      toast.error(t("luchikey.twoFactor.copyFailed"));
-    }
+      errorMessage: t("luchikey.twoFactor.copyFailed"),
+    });
   };
 
   return (
@@ -51,11 +49,11 @@ export function ManualEntry({
             {groupSecret(secret)}
           </code>
           <IconCircleButton
-            icon={Copy}
+            icon={copied ? Check : Copy}
             size={32}
             variant="ghost"
             aria-label={t("luchikey.twoFactor.setup.copySecret")}
-            onClick={() => void copySecret()}
+            onClick={copySecret}
           />
         </dd>
         <dt className="text-[var(--lk-ink-3)]">

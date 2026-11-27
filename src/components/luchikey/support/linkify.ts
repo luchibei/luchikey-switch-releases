@@ -35,7 +35,9 @@ export function isOpenableUrl(url: string): boolean {
     const parsed = new URL(url);
     return (
       (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      parsed.hostname !== ""
+      parsed.hostname !== "" &&
+      parsed.username === "" &&
+      parsed.password === ""
     );
   } catch {
     return false;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChartColumn, LogIn, RefreshCw } from "lucide-react";
@@ -47,7 +47,9 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const signedIn = useRelaySignedIn();
-  const { loading, openLogin } = useRelayAccount();
+  const { loading, status, openLogin } = useRelayAccount();
+  const currentOwner = signedIn ? (status?.user?.id ?? null) : null;
+  const lastOwnerRef = useRef<number | null>(currentOwner);
   const [filters, setFilters] = useState<UsageFilters>(readUsageFilters);
   const timezone = useMemo(localTimezone, []);
   const keys = useRelayKeys();
@@ -89,10 +91,10 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
     setFilters(effective);
     saveUsageFilters(effective);
   }, [stale, effective]);
-  // 按某把 Key、某个分组筛时，先等列表回来（看看还在不在）再查
+  // 按某把 Key、某个分组筛时，先等列表成功返回（看看还在不在）再查，避免报错期间放行陈旧筛选
   const keysKnown =
-    (filters.apiKeyId === null || !keys.isPending) &&
-    (filters.groupId === null || !groups.isPending);
+    (filters.apiKeyId === null || keys.isSuccess) &&
+    (filters.groupId === null || groups.isSuccess);
 
   const now = new Date();
   const span = filterSpan(effective, now);
@@ -106,6 +108,15 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   // 模型下拉框的候选：按某个模型筛时网关只回这一个模型，沿用没按模型筛时的完整列表。
   // 只认属于这次查询的数据（换筛选时先留着的旧数据不算）
   const [modelChoices, setModelChoices] = useState<ModelChoices | null>(null);
+  useEffect(() => {
+    const prevOwner = lastOwnerRef.current;
+    lastOwnerRef.current = currentOwner;
+    const switchedAccount = prevOwner !== null && prevOwner !== currentOwner;
+    if (!signedIn || switchedAccount) {
+      setModelChoices(null);
+      setFilters(readUsageFilters());
+    }
+  }, [signedIn, currentOwner]);
   const freshModels = snapshot.isPlaceholderData
     ? undefined
     : snapshot.data?.models;

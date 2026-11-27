@@ -78,60 +78,80 @@ export function UsageStatTiles({
     Math.abs(stats.standardCost - stats.actualCost) >= 0.00005;
 
   return (
-    <div
-      aria-busy={query.isFetching || undefined}
-      className="lk-panel grid gap-3 p-3"
-      style={TILE_GRID_STYLE}
-    >
-      <StatTile
-        icon={Activity}
-        tone="blue"
-        label={t("luchikey.usage.stats.requests")}
-        value={formatCount(stats.requests, locale)}
-      />
-      <StatTile
-        icon={Hash}
-        tone="purple"
-        label={t("luchikey.usage.stats.tokens")}
-        value={formatTokens(stats.totalTokens, locale)}
-        hint={t("luchikey.usage.stats.tokensDetail", {
-          input: formatTokens(stats.inputTokens, locale),
-          output: formatTokens(stats.outputTokens, locale),
-          cache: formatTokens(cache, locale),
-        })}
-      />
-      <StatTile
-        icon={CircleDollarSign}
-        tone="green"
-        label={t("luchikey.usage.stats.cost")}
-        value={formatCost(stats.actualCost, TOTAL_COST_DIGITS, locale)}
-        hint={
-          showStandard
-            ? t("luchikey.usage.stats.standardCost", {
-                amount: formatCost(
-                  stats.standardCost,
-                  TOTAL_COST_DIGITS,
-                  locale,
-                ),
-              })
-            : undefined
-        }
-      />
-      <StatTile
-        icon={Timer}
-        tone="amber"
-        label={t("luchikey.usage.stats.duration")}
-        value={formatDuration(
-          stats.requests > 0 ? stats.averageDurationMs : null,
-          locale,
-        )}
-      />
-      <StatTile
-        icon={DatabaseZap}
-        tone="cyan"
-        label={t("luchikey.usage.stats.cacheRate")}
-        value={formatPercent(cacheHitRate(stats), locale)}
-      />
+    <div className="flex flex-col gap-3">
+      {query.isError && (
+        <div className="flex flex-wrap items-center gap-3">
+          <FormErrorAlert>
+            {t("luchikey.usage.stats.loadFailed", {
+              error: relayErrorMessage(t, query.error),
+            })}
+          </FormErrorAlert>
+          <PillButton
+            variant="outline"
+            size="sm"
+            icon={RotateCw}
+            loading={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            {t("luchikey.home.retry")}
+          </PillButton>
+        </div>
+      )}
+      <div
+        aria-busy={query.isFetching || undefined}
+        className="lk-panel grid gap-3 p-3"
+        style={TILE_GRID_STYLE}
+      >
+        <StatTile
+          icon={Activity}
+          tone="blue"
+          label={t("luchikey.usage.stats.requests")}
+          value={formatCount(stats.requests, locale)}
+        />
+        <StatTile
+          icon={Hash}
+          tone="purple"
+          label={t("luchikey.usage.stats.tokens")}
+          value={formatTokens(stats.totalTokens, locale)}
+          hint={t("luchikey.usage.stats.tokensDetail", {
+            input: formatTokens(stats.inputTokens, locale),
+            output: formatTokens(stats.outputTokens, locale),
+            cache: formatTokens(cache, locale),
+          })}
+        />
+        <StatTile
+          icon={CircleDollarSign}
+          tone="green"
+          label={t("luchikey.usage.stats.cost")}
+          value={formatCost(stats.actualCost, TOTAL_COST_DIGITS, locale)}
+          hint={
+            showStandard
+              ? t("luchikey.usage.stats.standardCost", {
+                  amount: formatCost(
+                    stats.standardCost,
+                    TOTAL_COST_DIGITS,
+                    locale,
+                  ),
+                })
+              : undefined
+          }
+        />
+        <StatTile
+          icon={Timer}
+          tone="amber"
+          label={t("luchikey.usage.stats.duration")}
+          value={formatDuration(
+            stats.requests > 0 ? stats.averageDurationMs : null,
+            locale,
+          )}
+        />
+        <StatTile
+          icon={DatabaseZap}
+          tone="cyan"
+          label={t("luchikey.usage.stats.cacheRate")}
+          value={formatPercent(cacheHitRate(stats), locale)}
+        />
+      </div>
     </div>
   );
 }

@@ -20,13 +20,20 @@ export function useToolKeys(): Record<RelayAppId, ToolKeyState> {
     RELAY_APPS.map((app) => {
       const data = byApp[app];
       const providers = data?.providers ?? {};
+      const mode = relayModeOf(app, providers, data?.currentProviderId);
       const relay = findRelayProvider(app, providers);
+      const inUse =
+        mode === "relay" && data?.currentProviderId
+          ? providers[data.currentProviderId]
+          : undefined;
+      const source = inUse ?? relay;
       return [
         app,
         {
-          key: relay ? relayProviderKey(app, relay.settingsConfig) : undefined,
-          active:
-            relayModeOf(app, providers, data?.currentProviderId) === "relay",
+          key: source
+            ? relayProviderKey(app, source.settingsConfig)
+            : undefined,
+          active: mode === "relay",
         },
       ];
     }),
@@ -38,7 +45,8 @@ export function toolsUsingKey(
   toolKeys: Record<RelayAppId, ToolKeyState>,
   key: string,
 ): RelayAppId[] {
+  const normalized = key.trim();
   return RELAY_APPS.filter(
-    (app) => toolKeys[app].active && toolKeys[app].key === key,
+    (app) => toolKeys[app].active && toolKeys[app].key === normalized,
   );
 }

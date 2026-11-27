@@ -325,5 +325,113 @@ describe("PricesPage", () => {
     await waitFor(() => {
       expect(screen.getByText("gemini-2.5-pro")).toBeInTheDocument();
     });
+
+    // 搜索激活后仍可手动折叠分组
+    fireEvent.click(screen.getByRole("button", { name: /Group 3/ }));
+    expect(screen.queryByText("gemini-2.5-pro")).toBeNull();
+  });
+
+  it("allows expanding single-group models in byModel view and tags non-subscription unbindable groups as exclusive", async () => {
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_account_status") {
+          return {
+            signedIn: true,
+            remembered: true,
+            twoFactorPending: false,
+            host: "sub2api.luchikey.com",
+            user: { id: 1, email: "user@example.com", username: "" },
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          return { model_plaza_enabled: true };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "pricing.list") {
+          return {
+            description: "",
+            usd_to_cny_rate: 7.2,
+            usd_to_cny_rate_defaulted: false,
+            currency: { wallet_currency: "USD", wallet_unit_value: 1 },
+            groups: [
+              {
+                id: 9,
+                name: "专属灰度组",
+                description: "",
+                platform: "anthropic",
+                subscription_type: "standard",
+                rate_multiplier: 1,
+                user_rate_multiplier: 1,
+                models: [
+                  {
+                    name: "claude-opus-4",
+                    platform: "anthropic",
+                    pricing: {
+                      billing_mode: "token",
+                      input_price: 0.000015,
+                      output_price: 0.000075,
+                    },
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "groups.rates") {
+          return {};
+        }
+        if (cmd === "relay_groups_list") {
+          return [];
+        }
+        return null;
+      },
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <PricesPage onNavigate={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("专属灰度组")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "按模型" }));
+
+    expect(screen.getByText("专属分组")).toBeInTheDocument();
+    expect(screen.queryByText("需开通订阅")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "展开明细" }));
+    expect(screen.getByText(/输出 \$75\.00 \/ 1M/)).toBeInTheDocument();
+  });
+
+  it("shows retry when signed-out public settings fail to load", async () => {
+    accountState.signedIn = false;
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          throw new Error("settings down");
+        }
+        return null;
+      },
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <PricesPage onNavigate={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(/读取模型价格失败/)).toBeInTheDocument();
+    const refreshButtons = screen.getAllByRole("button", { name: "刷新" });
+    expect(refreshButtons.length).toBeGreaterThanOrEqual(2);
+    for (const btn of refreshButtons) {
+      expect(btn).not.toBeDisabled();
+    }
   });
 });

@@ -138,11 +138,13 @@ export function useChangePasswordForm(email: string, control: DialogControl) {
       return;
     }
     control.onClose();
-    void queryClient?.invalidateQueries({ queryKey: relayQueryKeys.mcpGrants });
     // 网关已经作废了所有登录（后端也忘掉了会话）：回到登录页，说明为什么、邮箱填好
     if (result.value.signedOut) {
       await endSession({ kind: "passwordChanged", email });
     } else {
+      void queryClient?.invalidateQueries({
+        queryKey: relayQueryKeys.mcpGrants,
+      });
       toast.success(t("luchikey.password.changed"));
     }
   };

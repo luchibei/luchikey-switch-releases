@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -38,6 +38,10 @@ import {
 import { RelaySetupDialog } from "./RelaySetupDialog";
 import { RelayBalanceCard, RelayModeChip } from "./RelayQuickBarParts";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
+import {
+  notifySwitchResultExtras,
+  showCodexOfficialHintOnce,
+} from "./useRelayActions";
 
 interface RelayQuickBarProps {
   appId: RelayAppId;
@@ -58,7 +62,6 @@ type BarAction = "relay" | "official" | "all";
 /** 提示停留多久（毫秒） */
 const ERROR_TOAST_MS = 8000;
 const SUCCESS_TOAST_MS = 6000;
-const CODEX_HINT_TOAST_MS = 15000;
 
 /** 横幅里的按钮高 40、图标和字隔 6（效果图），比套件的 lg 矮一档 */
 const BAR_BUTTON = "h-10 gap-1.5";
@@ -72,26 +75,6 @@ const appNames = (apps: readonly RelayAppId[], language: string | undefined) =>
     apps.map((app) => APP_DISPLAY_NAME[app]),
     language,
   );
-
-/** 这台机器上已经提示过「中转站上聊过的 Codex 会话在官方可能续不了」（只提示一次）。 */
-const CODEX_OFFICIAL_HINT_KEY = "luchikey:codexOfficialHintShown";
-
-/**
- * 第一次把 Codex 切到官方时提示一次：在中转站上聊过的会话，官方解不开其中的加密推理内容，
- * 在官方继续可能报错（见 luchikey/README.md「跨中转站和官方续聊」）。
- */
-export function showCodexOfficialHintOnce(t: (key: string) => string) {
-  try {
-    if (localStorage.getItem(CODEX_OFFICIAL_HINT_KEY) === "1") return;
-    localStorage.setItem(CODEX_OFFICIAL_HINT_KEY, "1");
-  } catch {
-    // 存不了就每次都提示，不影响切换
-  }
-  toast.info(t("luchikey.switch.codexOfficialHint"), {
-    duration: CODEX_HINT_TOAST_MS,
-    closeButton: true,
-  });
-}
 
 /** 现在用的是不是这张卡；读不到按「不是」算。 */
 async function isCurrentProvider(
@@ -121,6 +104,7 @@ export function RelayQuickBar({
   const queryClient = useQueryClient();
   const [setupOpen, setSetupOpen] = useState(false);
   const [pending, setPending] = useState<BarAction | null>(null);
+  const inFlightRef = useRef(false);
   const openConsole = useOpenRelayConsole();
   const busy = pending !== null;
 
@@ -154,7 +138,8 @@ export function RelayQuickBar({
   };
 
   const run = async (action: BarAction, task: () => Promise<void>) => {
-    if (busy) return;
+    if (inFlightRef.current || busy) return;
+    inFlightRef.current = true;
     setPending(action);
     try {
       await task();
@@ -172,6 +157,7 @@ export function RelayQuickBar({
         { duration: ERROR_TOAST_MS, closeButton: true },
       );
     } finally {
+      inFlightRef.current = false;
       setPending(null);
     }
   };
@@ -213,6 +199,7 @@ export function RelayQuickBar({
           closeButton: true,
         },
       );
+      notifySwitchResultExtras(switched, t);
     } else if (unchanged.length > 0 && failed.length === 0) {
       const apps = appNames(
         unchanged.map((result) => result.appId),
@@ -224,7 +211,7 @@ export function RelayQuickBar({
           : t("luchikey.switch.alreadyOfficial", { apps }),
       );
     }
-    // 一个都没配置过：直接打开配置
+    // 一个都没配置过：直接打开配置；部分没配置过：提示哪个工具已跳过
     if (
       target === "relay" &&
       notConfigured.length === results.length &&
@@ -232,6 +219,12 @@ export function RelayQuickBar({
     ) {
       toast.info(t("luchikey.switch.noRelay"));
       setSetupOpen(true);
+    } else if (target === "relay" && notConfigured.length > 0) {
+      const apps = appNames(
+        notConfigured.map((result) => result.appId),
+        i18n.language,
+      );
+      toast.info(t("luchikey.switch.partialNoRelay", { apps }));
     }
   };
 

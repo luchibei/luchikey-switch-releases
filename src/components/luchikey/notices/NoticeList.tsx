@@ -119,12 +119,16 @@ function ListToolbar({
   const announcements = useAnnouncements();
   const { markAllRead } = useNoticeActions();
   const [marking, setMarking] = useState(false);
+  const markingRef = useRef(false);
 
   const markAll = async () => {
+    if (markingRef.current) return;
+    markingRef.current = true;
     setMarking(true);
     try {
       await markAllRead(unread);
     } finally {
+      markingRef.current = false;
       setMarking(false);
     }
   };

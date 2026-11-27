@@ -1,14 +1,17 @@
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { KeyRound, ShieldCheck } from "lucide-react";
 import { DialogHeading } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import type { Profile } from "@/lib/api/relayProfile";
 import {
   totpApi,
   type TotpIdentity,
   type TotpSetup,
 } from "@/lib/api/relayTotp";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { relayQueryKeys } from "../../account/queries";
 import { IdentityStep } from "./IdentityStep";
 import { RecoveryCodesStep } from "./RecoveryCodesStep";
 import { ScanStep } from "./ScanStep";
@@ -40,7 +43,16 @@ export function TwoFactorSetupDialog({
   onCloseAutoFocus,
 }: TotpDialogProps) {
   const { t } = useTranslation();
-  const email = useRelayAccount().status?.user?.email ?? "";
+  const queryClient = useQueryClient();
+  const { status } = useRelayAccount();
+  const cachedProfile = queryClient.getQueryData<Profile>(
+    relayQueryKeys.profile,
+  );
+  const email = cachedProfile
+    ? cachedProfile.emailBound
+      ? cachedProfile.email
+      : cachedProfile.username
+    : (status?.user?.email ?? "");
   const [phase, setPhase] = useState<SetupPhase>({
     kind: "identity",
     notice: null,

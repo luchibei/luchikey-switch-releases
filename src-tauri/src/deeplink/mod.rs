@@ -23,6 +23,7 @@ mod tests;
 
 use crate::sync_utils::MutexExt;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -56,29 +57,35 @@ pub struct PendingDeepLinkEntry {
     pub link: PendingDeepLink,
 }
 
-static PENDING_DEEPLINK: Mutex<Option<PendingDeepLinkEntry>> = Mutex::new(None);
+const MAX_PENDING_DEEPLINKS: usize = 16;
+
+static PENDING_DEEPLINK: Mutex<VecDeque<PendingDeepLinkEntry>> = Mutex::new(VecDeque::new());
 static NEXT_PENDING_ID: AtomicU64 = AtomicU64::new(1);
 
-fn pending_slot() -> std::sync::MutexGuard<'static, Option<PendingDeepLinkEntry>> {
+fn pending_slot() -> std::sync::MutexGuard<'static, VecDeque<PendingDeepLinkEntry>> {
     PENDING_DEEPLINK.lock_recover()
 }
 
-/// 暂存一条待处理的深链接，覆盖还没处理的旧链接（只保留最新一条）
+/// 暂存一条待处理的深链接到有界 FIFO 队列（超出上限时淘汰最旧一条，防止批量链接互相覆盖或内存无限增长）
 pub fn set_pending_deeplink(link: PendingDeepLink) {
     let id = NEXT_PENDING_ID.fetch_add(1, Ordering::Relaxed);
-    *pending_slot() = Some(PendingDeepLinkEntry { id, link });
+    let mut queue = pending_slot();
+    while queue.len() >= MAX_PENDING_DEEPLINKS {
+        queue.pop_front();
+    }
+    queue.push_back(PendingDeepLinkEntry { id, link });
 }
 
-/// 读取待处理的深链接，不清除
+/// 读取队首待处理的深链接，不清除
 pub fn peek_pending_deeplink() -> Option<PendingDeepLinkEntry> {
-    pending_slot().clone()
+    pending_slot().front().cloned()
 }
 
-/// 前端显示之后确认清除；编号对不上（期间来了新链接）就不动
+/// 前端显示之后按编号确认清除；仅移除匹配 `id` 的项，不影响其余排队链接
 pub fn ack_pending_deeplink(id: u64) {
-    let mut slot = pending_slot();
-    if slot.as_ref().is_some_and(|entry| entry.id == id) {
-        *slot = None;
+    let mut queue = pending_slot();
+    if let Some(pos) = queue.iter().position(|entry| entry.id == id) {
+        queue.remove(pos);
     }
 }
 

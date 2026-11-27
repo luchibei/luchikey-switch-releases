@@ -100,21 +100,29 @@ pub struct ProxyTestResult {
 /// 使用多个测试目标，任一成功即认为代理可用。
 #[tauri::command]
 pub async fn test_proxy_url(url: String) -> Result<ProxyTestResult, String> {
-    if url.trim().is_empty() {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
         return Err("Proxy URL is empty".to_string());
     }
+    http_client::validate_proxy(Some(trimmed))?;
 
     let start = Instant::now();
 
-    // 构建带代理的临时客户端
-    let proxy = reqwest::Proxy::all(&url).map_err(|e| format!("Invalid proxy URL: {e}"))?;
+    // 构建带代理的临时客户端（禁用自动重定向，避免泄漏代理凭据或跨跳）
+    let proxy = reqwest::Proxy::all(trimmed).map_err(|_| "Invalid proxy URL".to_string())?;
 
     let client = reqwest::Client::builder()
         .proxy(proxy)
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10))
         .connect_timeout(std::time::Duration::from_secs(10))
         .build()
-        .map_err(|e| format!("Failed to build client: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "Failed to build client: {}",
+                crate::error_for_log(&e.to_string())
+            )
+        })?;
 
     // 使用多个测试目标，提高兼容性
     // 优先使用 httpbin（专门用于 HTTP 测试），回退到其他公共端点
@@ -132,7 +140,7 @@ pub async fn test_proxy_url(url: String) -> Result<ProxyTestResult, String> {
                 let latency = start.elapsed().as_millis() as u64;
                 log::debug!(
                     "[GlobalProxy] Test successful: {} -> {} via {} ({}ms)",
-                    http_client::mask_url(&url),
+                    http_client::mask_url(trimmed),
                     test_url,
                     resp.status(),
                     latency
@@ -144,21 +152,20 @@ pub async fn test_proxy_url(url: String) -> Result<ProxyTestResult, String> {
                 });
             }
             Err(e) => {
-                log::debug!("[GlobalProxy] Test to {test_url} failed: {e}");
-                last_error = Some(e);
+                let clean = e.without_url().to_string();
+                log::debug!("[GlobalProxy] Test to {test_url} failed: {clean}");
+                last_error = Some(clean);
             }
         }
     }
 
     // 所有测试目标都失败
     let latency = start.elapsed().as_millis() as u64;
-    let error_msg = last_error
-        .map(|e| e.to_string())
-        .unwrap_or_else(|| "All test targets failed".to_string());
+    let error_msg = last_error.unwrap_or_else(|| "All test targets failed".to_string());
 
     log::debug!(
         "[GlobalProxy] Test failed: {} -> {} ({}ms)",
-        http_client::mask_url(&url),
+        http_client::mask_url(trimmed),
         error_msg,
         latency
     );

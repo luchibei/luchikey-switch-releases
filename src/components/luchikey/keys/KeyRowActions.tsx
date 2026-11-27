@@ -3,6 +3,7 @@ import {
   ChartColumn,
   Check,
   ChevronDown,
+  CircleDollarSign,
   Copy,
   Ellipsis,
   Pencil,
@@ -51,6 +52,8 @@ interface KeyRowActionsProps {
   onEdit: () => void;
   /** 这把 Key 近 30 天的用量 */
   onShowUsage: () => void;
+  /** 查看这把 Key 对应分组的模型价格 */
+  onShowPrices?: () => void;
   /** 启用 / 停用（看 `active`） */
   onToggleStatus: () => void;
   /** 这把 Key 现在是不是启用的（菜单里显示「停用」还是「启用」） */
@@ -71,6 +74,7 @@ export function KeyRowActions({
   onDelete,
   onEdit,
   onShowUsage,
+  onShowPrices,
   onToggleStatus,
   active,
   toggleable,
@@ -89,6 +93,7 @@ export function KeyRowActions({
         onDelete={onDelete}
         onEdit={onEdit}
         onShowUsage={onShowUsage}
+        onShowPrices={onShowPrices}
         onToggleStatus={onToggleStatus}
         active={active}
         toggleable={toggleable}
@@ -186,6 +191,7 @@ function MoreActionsMenu({
   onDelete,
   onEdit,
   onShowUsage,
+  onShowPrices,
   onToggleStatus,
   active,
   toggleable,
@@ -195,6 +201,7 @@ function MoreActionsMenu({
   | "onDelete"
   | "onEdit"
   | "onShowUsage"
+  | "onShowPrices"
   | "onToggleStatus"
   | "active"
   | "toggleable"
@@ -227,6 +234,15 @@ function MoreActionsMenu({
           />
           {t("luchikey.keyUsage.menu")}
         </DropdownMenuItem>
+        {onShowPrices && (
+          <DropdownMenuItem onSelect={onShowPrices} className={MENU_ITEM_CLASS}>
+            <CircleDollarSign
+              aria-hidden="true"
+              className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
+            />
+            {t("luchikey.pricing.viewPrices")}
+          </DropdownMenuItem>
+        )}
         {toggleable && (
           <DropdownMenuItem
             disabled={toggling}

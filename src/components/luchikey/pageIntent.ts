@@ -18,6 +18,8 @@ export interface PageIntent {
   request(): void;
   /** 页面读取请求：有（而且是几秒内发出的）就返回 true；读过就清掉 */
   take(): boolean;
+  /** 退出或换账号时清掉还没消费的跳转请求 */
+  clear(): void;
   /** 开着的页面订阅请求；返回退订函数（给 useEffect 的清理用） */
   subscribe(listener: IntentListener): () => void;
 }
@@ -37,6 +39,9 @@ export function createPageIntent(now: () => number = Date.now): PageIntent {
         requestedAt !== null && now() - requestedAt <= INTENT_TTL_MS;
       requestedAt = null;
       return fresh;
+    },
+    clear() {
+      requestedAt = null;
     },
     subscribe(listener) {
       listeners = [...listeners, listener];

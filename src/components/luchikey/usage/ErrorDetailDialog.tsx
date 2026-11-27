@@ -56,15 +56,16 @@ export function ErrorDetailDialog({
           }
         />
         <div className="flex max-h-[min(62vh,560px)] flex-col gap-3 overflow-y-auto px-7 py-3">
-          {detail.data ? (
-            <DetailBody detail={detail.data} />
-          ) : detail.isError ? (
+          {detail.isError && (
             <FormErrorAlert>
               {t("luchikey.usage.errors.detailFailed", {
                 error: relayErrorMessage(t, detail.error),
               })}
             </FormErrorAlert>
-          ) : (
+          )}
+          {detail.data ? (
+            <DetailBody detail={detail.data} />
+          ) : detail.isError ? null : (
             <div
               aria-hidden="true"
               className="h-[220px] rounded-[18px] bg-[var(--lk-fill)] motion-safe:animate-pulse"

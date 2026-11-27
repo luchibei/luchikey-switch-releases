@@ -131,14 +131,24 @@ export function ToolCardDetails({
         </p>
       )}
       {keyNotYours && (
-        <p
-          className={cn(
-            LINE_CLASS,
-            "font-semibold text-[var(--lk-status-warn-fg)]",
-          )}
-        >
-          {t("luchikey.tools.keyNotYours")}
-        </p>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5">
+          <p
+            title={t("luchikey.tools.keyNotYours")}
+            className={cn(
+              LINE_CLASS,
+              "min-w-0 font-semibold text-[var(--lk-status-warn-fg)]",
+            )}
+          >
+            {t("luchikey.tools.keyNotYours")}
+          </p>
+          <PillButton
+            variant="link"
+            className="-my-1.5 px-2.5 text-[12.5px] leading-none"
+            onClick={onFixKey}
+          >
+            {t("luchikey.tools.useMine")}
+          </PillButton>
+        </div>
       )}
       {modelInUse && (
         <p

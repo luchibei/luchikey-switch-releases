@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { mcpGatewayApi } from "@/lib/api/relayMcp";
@@ -11,8 +11,10 @@ import { McpConsentDialog } from "./McpConsentDialog";
  * 直接弹出 MCP 工具 OAuth 授权确认弹窗（不在路由层截断界面，也不将链接落盘）。
  */
 export function McpDeepLinkDialog() {
-  const { signedIn } = useRelayAccount();
+  const { signedIn, status } = useRelayAccount();
+  const userId = status?.user?.id ?? null;
   const queryClient = useQueryClient();
+  const lastOwnerRef = useRef<number | null>(null);
   const [state, setState] = useState<{
     open: boolean;
     link: string | null;
@@ -36,12 +38,18 @@ export function McpDeepLinkDialog() {
   }, [signedIn]);
 
   useEffect(() => {
-    if (!signedIn) {
-      setState((prev) => (prev.open ? { ...prev, open: false } : prev));
-      return;
+    const ownerChanged = lastOwnerRef.current !== (signedIn ? userId : null);
+    lastOwnerRef.current = signedIn ? userId : null;
+    if (!signedIn || ownerChanged) {
+      setState((prev) =>
+        prev.open || prev.link !== null
+          ? { open: false, link: null, session: prev.session + 1 }
+          : prev,
+      );
     }
+    if (!signedIn) return;
     void pullPending();
-  }, [signedIn, pullPending]);
+  }, [signedIn, userId, pullPending]);
 
   useTauriEvent("luchikey-mcp-authorize-link", () => {
     void pullPending();

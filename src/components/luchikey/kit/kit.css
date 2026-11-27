@@ -497,8 +497,24 @@
     background: GrayText;
   }
 
-  .lk-chart-bar[data-today] {
+  .lk-chart-bar[data-today],
+  .lk-chart-bar[data-highlight] {
     background: Highlight;
+  }
+
+  /* 会员卡内嵌订阅进度条：高对比度下保留外框与高亮填充 */
+  .lk-member [role="progressbar"] {
+    border: 1px solid CanvasText;
+  }
+
+  .lk-member [role="progressbar"] > span {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  /* 支付方式圆标：高对比度下补描边确保与底面分离 */
+  .lk-method-badge {
+    border: 1px solid ButtonText;
   }
 
   /* 付款二维码：保持白底黑格（反色的二维码有的扫码器认不出） */

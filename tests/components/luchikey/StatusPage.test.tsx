@@ -119,7 +119,7 @@ describe("StatusPage V2 mode", () => {
     await waitFor(() => {
       expect(screen.getByText("Claude 标准")).toBeInTheDocument();
     });
-    expect(screen.getByText("×1")).toBeInTheDocument();
+    expect(screen.getByText("1×")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /Open showcase|在浏览器中查看作品/ }),
     ).toBeInTheDocument();
@@ -362,5 +362,135 @@ describe("StatusPage V2 mode", () => {
     await waitFor(() => {
       expect(screen.getByText("Claude V1")).toBeInTheDocument();
     });
+  });
+
+  it("renders featured V3 component and falls back empty V2 group name to platform name", async () => {
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_account_status") {
+          return {
+            signedIn: true,
+            remembered: true,
+            twoFactorPending: false,
+            host: "sub2api.luchikey.com",
+            user: { id: 1, email: "user@example.com", username: "" },
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          return {
+            channel_monitor_enabled: true,
+            channel_monitor_mode: "v3",
+            pelican_showcase_enabled: false,
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "monitor.v3Status") {
+          return {
+            generated_at: "2026-11-26T01:30:00Z",
+            interval_minutes: 5,
+            cells: 1,
+            availability_range: "7d",
+            data_through: "2026-11-26T01:30:00Z",
+            footer_note: "",
+            window: {
+              start: "2026-11-26T00:00:00Z",
+              end: "2026-11-26T01:30:00Z",
+              latest: true,
+              has_older: false,
+            },
+            featured: {
+              id: 99,
+              name: "核心主链路",
+              status: "operational",
+              availability: 99.9,
+              cells: [],
+            },
+            open_incidents: 0,
+            idle_probe: false,
+            categories: [],
+          };
+        }
+        return null;
+      },
+    );
+
+    const v3Client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { unmount } = render(
+      <QueryClientProvider client={v3Client}>
+        <StatusPage />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("核心主链路")).toBeInTheDocument();
+    unmount();
+
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_account_status") {
+          return {
+            signedIn: true,
+            remembered: true,
+            twoFactorPending: false,
+            host: "sub2api.luchikey.com",
+            user: { id: 1, email: "user@example.com", username: "" },
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          return {
+            channel_monitor_enabled: true,
+            channel_monitor_mode: "v2",
+            pelican_showcase_enabled: false,
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "monitor.v2Matrix") {
+          return {
+            group_by: "platform_group",
+            coverage: {
+              requested_start: "2026-11-26T00:00:00Z",
+              data_through: "2026-11-26T01:30:00Z",
+              coverage_complete: true,
+              bucket_seconds: 300,
+            },
+            items: [
+              {
+                platform: "anthropic",
+                group_id: null,
+                group_name: "",
+                group_rate_multiplier: null,
+                metrics: {
+                  has_samples: true,
+                  error_rate: 0.5,
+                  success_rate: 0.5,
+                  cache_rate: 0,
+                },
+                health: {
+                  overall: "down",
+                  error_rate: "down",
+                  ttft: "healthy",
+                  minimum_sample: 1,
+                },
+                buckets: [],
+                candy_checks: [],
+              },
+            ],
+          };
+        }
+        return null;
+      },
+    );
+
+    const v2Client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={v2Client}>
+        <StatusPage />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      (await screen.findAllByText("Anthropic")).length,
+    ).toBeGreaterThanOrEqual(2);
   });
 });

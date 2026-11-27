@@ -249,4 +249,63 @@ describe("WalletPage subscriptions and platform quotas", () => {
       ).toBeInTheDocument();
     });
   });
+
+  it("shows USD-to-CNY conversion and channel fee preview on SubscriptionCheckoutDialog", async () => {
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_call" && args?.endpoint === "payment.checkoutInfo") {
+          return {
+            subscription_usd_to_cny_rate: 7.2,
+            methods: {
+              alipay: {
+                payment_type: "alipay",
+                display_name: "支付宝",
+                currency: "CNY",
+                fee_rate: 2,
+              },
+            },
+            plans: [
+              {
+                id: 41,
+                group_id: 5,
+                group_name: "Claude Pro Sub",
+                group_platform: "anthropic",
+                product_name: "Claude Dollar Plan",
+                name: "Claude Dollar Plan",
+                price: 10,
+                currency: "USD",
+                validity_days: 30,
+                validity_unit: "day",
+              },
+            ],
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "subscriptions.list") {
+          return [];
+        }
+        return null;
+      },
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <SubscriptionCheckoutDialog
+          open
+          onOpenChange={vi.fn()}
+          onOrderCreated={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/1 USD = 7\.2 CNY/)).toBeInTheDocument();
+    });
+    expect(screen.getByText("¥1.44")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /^去支付 ¥73\.44$/ }),
+    ).toBeInTheDocument();
+  });
 });

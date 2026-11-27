@@ -254,11 +254,21 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
           )}
           {/* 已有数据时「加载更多」或重取失败：照样说出来，免得用户以为点了没反应 */}
           {errors.isError && (
-            <FormErrorAlert>
-              {t("luchikey.usage.errors.loadFailed", {
-                error: relayErrorMessage(t, errors.error),
-              })}
-            </FormErrorAlert>
+            <div className="flex flex-wrap items-center gap-3">
+              <FormErrorAlert>
+                {t("luchikey.usage.errors.loadFailed", {
+                  error: relayErrorMessage(t, errors.error),
+                })}
+              </FormErrorAlert>
+              <PillButton
+                variant="outline"
+                icon={RotateCw}
+                loading={errors.isFetching}
+                onClick={() => void errors.refetch()}
+              >
+                {t("luchikey.home.retry")}
+              </PillButton>
+            </div>
           )}
         </div>
       )}

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { Info } from "lucide-react";
@@ -48,6 +48,8 @@ interface LoginFormProps {
   forgotBusy?: boolean;
   /** 上面摆着重新登录的说明：密码框带上它的 id，切过去时读屏一起念出原因 */
   noticeId?: string;
+  /** 正在提交登录或两步验证：登录页锁住切换视图与「先不登录」 */
+  onBusyChange?: (busy: boolean) => void;
 }
 
 export function LoginForm({
@@ -58,6 +60,7 @@ export function LoginForm({
   forgotClosed = false,
   forgotBusy = false,
   noticeId,
+  onBusyChange,
 }: LoginFormProps) {
   const { t } = useTranslation();
   const ids = { email: useId(), password: useId(), captcha: useId() };
@@ -72,7 +75,21 @@ export function LoginForm({
   const [wrongPasswords, setWrongPasswords] = useState(0);
   const [twoFactorEmail, setTwoFactorEmail] = useState<string | null>(null);
   const [forgotAsked, setForgotAsked] = useState(false);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
   const agreement = useAgreementGate();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
+
+  useEffect(() => {
+    if (twoFactorEmail === null) onBusyChange?.(submitting);
+  }, [submitting, twoFactorEmail, onBusyChange]);
 
   const captchaQuery = useQuery({
     queryKey: [...relayQueryKeys.all, "captcha"],
@@ -91,9 +108,9 @@ export function LoginForm({
   };
 
   // 验证码 5 分钟过期：快到期时自动换一张，免得用户填完才发现过期。
-  // 已经填的答案对应旧图，一起清掉
+  // 已经填的答案对应旧图，一起清掉；进入两步验证时暂停定时刷新
   useEffect(() => {
-    if (!captcha?.expiresIn) return;
+    if (twoFactorEmail !== null || !captcha?.expiresIn) return;
     const delay = Math.max(
       CAPTCHA_RENEW_MIN_MS,
       captcha.expiresIn * 1000 - CAPTCHA_RENEW_BEFORE_MS,
@@ -103,17 +120,18 @@ export function LoginForm({
       void refetchCaptcha();
     }, delay);
     return () => clearTimeout(timer);
-  }, [captcha, refetchCaptcha]);
+  }, [captcha, refetchCaptcha, twoFactorEmail]);
 
   const canSubmit = !submitting && agreement.ready && captcha !== undefined;
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!captcha) return;
+    if (!captcha || inFlightRef.current) return;
     if (agreement.missing) {
       setError(t("luchikey.login.agreementNeeded"));
       return;
     }
+    inFlightRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
@@ -123,6 +141,7 @@ export function LoginForm({
         captchaId: captcha.captchaId,
         captchaAnswer: captchaAnswer.trim(),
       });
+      if (!mountedRef.current) return;
       agreement.remember();
       if (outcome.status === "twoFactorRequired") {
         setTwoFactorEmail(outcome.emailMasked || email.trim());
@@ -130,6 +149,7 @@ export function LoginForm({
         onSignedIn(outcome.account);
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(relayErrorMessage(t, err));
       if (isRelayError(err) && err.kind === "invalidCredentials") {
         setWrongPasswords((count) => count + 1);
@@ -137,7 +157,8 @@ export function LoginForm({
       // 验证码用一次就作废，不管为什么失败都换一张
       refreshCaptcha();
     } finally {
-      setSubmitting(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 
@@ -146,6 +167,7 @@ export function LoginForm({
       <TwoFactorStep
         email={twoFactorEmail}
         onSignedIn={onSignedIn}
+        onBusyChange={onBusyChange}
         onRestart={(message) => {
           setTwoFactorEmail(null);
           setPassword("");
@@ -159,6 +181,7 @@ export function LoginForm({
 
   // 站点没开放找回密码时点了也没处去：就地说一句（设置还没读到时先记下，读到后再判断）
   const askForgot = () => {
+    if (submitting) return;
     setForgotAsked(true);
     if (!forgotClosed) onForgot();
   };
@@ -175,6 +198,7 @@ export function LoginForm({
           type="email"
           autoComplete="username"
           autoFocus={!prefilled}
+          disabled={submitting}
           className={FIELD_CLASS}
           placeholder={t("luchikey.login.emailPlaceholder")}
           value={email}
@@ -185,30 +209,35 @@ export function LoginForm({
         />
       </div>
 
-      <div className="flex flex-col gap-1.5">
-        {/* 「忘记密码」高 36 好点，上下负边距把它压进标签那一行的高度里 */}
-        <div className="flex items-center justify-between gap-3">
-          <Label htmlFor={ids.password} className={FIELD_LABEL_CLASS}>
-            {t("luchikey.login.password")}
-          </Label>
-          <PillButton
-            variant="link"
-            className="-my-[9px] -me-4"
-            loading={forgotBusy}
-            onClick={askForgot}
-          >
-            {t("luchikey.login.forgot")}
-          </PillButton>
+      <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1.5">
+        <Label
+          htmlFor={ids.password}
+          className={cn(FIELD_LABEL_CLASS, "col-start-1 row-start-1")}
+        >
+          {t("luchikey.login.password")}
+        </Label>
+        <div className="col-span-2 row-start-2">
+          <PasswordInput
+            id={ids.password}
+            autoComplete="current-password"
+            autoFocus={prefilled}
+            disabled={submitting}
+            aria-describedby={noticeId}
+            value={password}
+            onValueChange={setPassword}
+          />
         </div>
-        <PasswordInput
-          id={ids.password}
-          autoComplete="current-password"
-          autoFocus={prefilled}
-          aria-describedby={noticeId}
-          value={password}
-          onValueChange={setPassword}
-        />
-        <div aria-live="polite" className="empty:hidden">
+        {/* 「忘记密码」高 36 好点，上下负边距把它压进标签那一行的高度里；放在输入框后使 Tab 顺着填表走 */}
+        <PillButton
+          variant="link"
+          className="col-start-2 row-start-1 -my-[9px] -me-4 justify-self-end"
+          loading={forgotBusy}
+          disabled={submitting}
+          onClick={askForgot}
+        >
+          {t("luchikey.login.forgot")}
+        </PillButton>
+        <div aria-live="polite" className="col-span-2 row-start-3 empty:hidden">
           {forgotClosed && forgotAsked && !nudging && (
             <InlineNote icon={Info}>
               {t("luchikey.accountErrors.passwordResetDisabled")}
@@ -227,6 +256,7 @@ export function LoginForm({
             autoComplete="off"
             spellCheck={false}
             maxLength={CAPTCHA_MAX_LENGTH}
+            disabled={submitting}
             className={cn(
               FIELD_CLASS,
               "min-w-0 flex-1 uppercase tracking-[0.2em] placeholder:normal-case placeholder:tracking-normal",
@@ -239,6 +269,7 @@ export function LoginForm({
             imageDataUrl={captcha?.imageDataUrl}
             loading={captchaQuery.isFetching}
             failed={captchaQuery.isError}
+            disabled={submitting}
             onRefresh={refreshCaptcha}
           />
         </div>

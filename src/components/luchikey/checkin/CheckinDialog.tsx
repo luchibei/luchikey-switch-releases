@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { CalendarCheck, Gift, RotateCw } from "lucide-react";
@@ -13,10 +13,17 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { checkinApi, type CheckinStatus } from "@/lib/api/relayCheckin";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { formatUsd } from "@/lib/luchikey/format";
-import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import {
+  isSignedOutError,
+  relayErrorMessage,
+} from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys, useCheckinStatus } from "../account/queries";
 import {
   CHECKIN_MILESTONES,
@@ -44,9 +51,6 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-const wait = (ms: number) =>
-  new Promise<void>((resolve) => window.setTimeout(resolve, ms));
-
 interface CheckinDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -58,29 +62,107 @@ interface CheckinDialogProps {
  */
 export function CheckinDialog({ open, onOpenChange }: CheckinDialogProps) {
   const { t } = useTranslation();
+  const [spinning, setSpinning] = useState(false);
+
+  useEffect(() => {
+    if (!open) setSpinning(false);
+  }, [open]);
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={NARROW_DIALOG_CLASS}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && spinning) return;
+        onOpenChange(next);
+      }}
+    >
+      <DialogContent
+        className={NARROW_DIALOG_CLASS}
+        onEscapeKeyDown={(event) => {
+          if (spinning) event.preventDefault();
+        }}
+        onInteractOutside={(event) => {
+          if (spinning) event.preventDefault();
+        }}
+      >
         <DialogHeading
           icon={CalendarCheck}
           tone="purple"
           title={t("luchikey.checkin.title")}
           description={t("luchikey.checkin.subtitle")}
         />
-        {open && <CheckinBody onClose={() => onOpenChange(false)} />}
+        {open && (
+          <CheckinBody
+            spinning={spinning}
+            onSpinningChange={setSpinning}
+            onClose={() => {
+              if (!spinning) onOpenChange(false);
+            }}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
 }
 
-function CheckinBody({ onClose }: { onClose: () => void }) {
+function CheckinBody({
+  spinning,
+  onSpinningChange,
+  onClose,
+}: {
+  spinning: boolean;
+  onSpinningChange: (spinning: boolean) => void;
+  onClose: () => void;
+}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const query = useCheckinStatus();
   const status = query.data;
-  const [spinning, setSpinning] = useState(false);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const waitTimerRef = useRef<number | null>(null);
+  const pendingCommitRef = useRef<{
+    next: CheckinStatus;
+    target: ReturnType<typeof captureProfileTarget>;
+  } | null>(null);
+  const [wheelDuringSpin, setWheelDuringSpin] = useState<
+    readonly WheelSlot[] | null
+  >(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (waitTimerRef.current !== null) {
+        window.clearTimeout(waitTimerRef.current);
+        waitTimerRef.current = null;
+      }
+      const pending = pendingCommitRef.current;
+      pendingCommitRef.current = null;
+      if (pending && isSameSessionTarget(queryClient, pending.target)) {
+        queryClient.setQueryData<CheckinStatus>(
+          relayQueryKeys.checkin,
+          pending.next,
+        );
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.dashboard,
+        });
+      }
+    };
+  }, [queryClient]);
+
+  const waitForAnimation = (ms: number) =>
+    ms <= 0
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => {
+          waitTimerRef.current = window.setTimeout(() => {
+            waitTimerRef.current = null;
+            resolve();
+          }, ms);
+        });
+
   // 没转过时停在今天的那一格（签过了的话）：第一帧就画在那里，打开时不会转过去
   const resting = status
     ? restingRotation(
@@ -92,15 +174,28 @@ function CheckinBody({ onClose }: { onClose: () => void }) {
   const rotation = spun ?? resting;
 
   const spin = async () => {
-    if (!status || status.today || spinning) return;
-    setSpinning(true);
+    if (!status || status.today || inFlightRef.current) return;
+    inFlightRef.current = true;
+    const target = captureProfileTarget(queryClient);
+    setWheelDuringSpin(status.wheel);
+    onSpinningChange(true);
     try {
       const next = await checkinApi.checkIn();
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       const index = landingIndex(next.wheel, next.today?.dailyReward);
+      setWheelDuringSpin(next.wheel);
       setSpun((current) =>
         spinTo(current ?? resting, next.wheel.length, index),
       );
-      await wait(prefersReducedMotion() ? 0 : SPIN_MS);
+      pendingCommitRef.current = { next, target };
+      await waitForAnimation(prefersReducedMotion() ? 0 : SPIN_MS);
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        pendingCommitRef.current = null;
+        return;
+      }
+      pendingCommitRef.current = null;
       queryClient.setQueryData<CheckinStatus>(relayQueryKeys.checkin, next);
       // 临时余额到账：会员卡上的余额和签到赠送跟着变
       void queryClient.invalidateQueries({
@@ -108,8 +203,18 @@ function CheckinBody({ onClose }: { onClose: () => void }) {
       });
       toast.success(t("luchikey.checkin.success"));
     } catch (error) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
+      if (isSignedOutError(error)) {
+        reportError(error);
+        return;
+      }
       // 今天在别处签过了、或者回应丢了：重新取一次状态再说
       const refreshed = await query.refetch();
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       const today = refreshed.data?.today;
       const alreadyDone =
         isRelayError(error) && error.reason === CHECKIN_ALREADY_COMPLETED;
@@ -139,7 +244,11 @@ function CheckinBody({ onClose }: { onClose: () => void }) {
         reportError(error);
       }
     } finally {
-      setSpinning(false);
+      if (mountedRef.current) {
+        inFlightRef.current = false;
+        setWheelDuringSpin(null);
+        onSpinningChange(false);
+      }
     }
   };
 
@@ -184,7 +293,8 @@ function CheckinBody({ onClose }: { onClose: () => void }) {
   }
 
   const done = Boolean(status.today) && !spinning;
-  const range = rewardRange(status.wheel);
+  const activeWheel = wheelDuringSpin ?? status.wheel;
+  const range = rewardRange(activeWheel);
   const remaining = Math.max(0, status.nextMilestoneDays - status.totalDays);
 
   return (
@@ -193,7 +303,7 @@ function CheckinBody({ onClose }: { onClose: () => void }) {
       <div className="min-h-0 flex-auto overflow-y-auto">
         <div className="flex flex-col items-center px-7 pt-2">
           <Wheel
-            slots={status.wheel}
+            slots={activeWheel}
             rotation={rotation}
             spinning={spinning}
             locale={locale}
@@ -252,7 +362,7 @@ function CheckinBody({ onClose }: { onClose: () => void }) {
         </div>
       </div>
       <DialogActions>
-        <PillButton variant="muted" onClick={onClose}>
+        <PillButton variant="muted" disabled={spinning} onClick={onClose}>
           {t("common.close")}
         </PillButton>
         <PillButton
@@ -318,8 +428,11 @@ function Wheel({
       />
       <div
         aria-hidden="true"
-        // 转动的过渡在 kit.css 的 .lk-checkin-wheel 里（2.2 秒，减少动态效果时不转）
-        className="lk-checkin-wheel h-full w-full rounded-full border-[5px] border-[var(--lk-page)] shadow-[0_8px_24px_-12px_rgba(20,30,60,0.35)]"
+        // 转动的过渡在 kit.css 的 .lk-checkin-wheel 里（2.2 秒，仅旋转中启用，减少动态效果时不转）
+        className={cn(
+          spinning && "lk-checkin-wheel",
+          "h-full w-full rounded-full border-[5px] border-[var(--lk-page)] shadow-[0_8px_24px_-12px_rgba(20,30,60,0.35)]",
+        )}
         style={wheelStyle}
       >
         {slots.map((slot, index) => {

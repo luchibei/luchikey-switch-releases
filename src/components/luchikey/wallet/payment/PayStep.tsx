@@ -12,6 +12,7 @@ import {
   RotateCcw,
   TriangleAlert,
 } from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   DialogActions,
   DialogHeading,
@@ -103,12 +104,14 @@ export function PayStep({
   const remaining = useRemaining(order.expiresAt);
   const kind = payKind(order);
   const [cancelling, setCancelling] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const phase: OrderPhase = cancelled ? "cancelled" : watch.phase;
   const credited = !cancelled && watch.credited;
   const isSubscription = order.orderType === "subscription";
   const method = methodLabel(t, order.paymentType);
   const payAmount = formatPayAmount(order.payAmount, order.currency, locale);
+  const expiredCrypto = phase === "expired" && kind === "crypto";
 
   // 付款页在浏览器里：进这一步时打开一次
   const opened = useRef(false);
@@ -118,19 +121,43 @@ export function PayStep({
     void settingsApi.openExternal(order.payUrl).catch(() => undefined);
   }, [kind, order.payUrl]);
 
-  // 结束了（到账、取消、过期）：本机不再留这单的付款信息
-  const announced = useRef(false);
+  // 倒计时归零时主动向网关核验一次状态（避免界面停在待支付）
+  const zeroCheckedRef = useRef(false);
+  useEffect(() => {
+    if (phase !== "pending" || remaining !== 0 || zeroCheckedRef.current)
+      return;
+    zeroCheckedRef.current = true;
+    void watch.checkNow().catch(() => undefined);
+  }, [phase, remaining, watch]);
+
+  // 已付款（未入账）与已到账分开处理：避免经历 PAID -> COMPLETED 时漏掉到账提示和停止余额监听
+  const paidHandledRef = useRef(false);
+  const creditedAnnouncedRef = useRef(false);
   useEffect(() => {
     if (phase === "pending") return;
-    forgetPayment(order.orderId);
-    if (phase !== "paid" || announced.current) return;
-    announced.current = true;
-    void queryClient.invalidateQueries({
-      queryKey: ["luchikey-relay", "payment-orders"],
-    });
-    if (credited) {
+    if (phase !== "expired" || kind !== "crypto") {
+      forgetPayment(order.orderId);
+    }
+    if (phase !== "paid") return;
+
+    if (!paidHandledRef.current) {
+      paidHandledRef.current = true;
+      void queryClient.invalidateQueries({
+        queryKey: ["luchikey-relay", "payment-orders"],
+      });
+      if (!credited && !isSubscription) {
+        // 付了、网关还在入账：让钱包接着盯余额，真加上时由它提示（订阅不加钱包余额，不用盯余额）
+        watchRecharge();
+      }
+    }
+
+    if (credited && !creditedAnnouncedRef.current) {
+      creditedAnnouncedRef.current = true;
       // 已经加到余额里：这里提示一次，钱包那边的「到账」不用再弹
       stopRechargeWatch();
+      void queryClient.invalidateQueries({
+        queryKey: ["luchikey-relay", "payment-orders"],
+      });
       toast.success(
         isSubscription
           ? t("luchikey.subscriptions.subPaidNotice")
@@ -138,12 +165,10 @@ export function PayStep({
               amount: formatUsd(order.amount, locale),
             }),
       );
-    } else {
-      // 付了、网关还在入账：让钱包接着盯余额，真加上时由它提示（现在刷新余额可能还是旧数）
-      watchRecharge();
     }
   }, [
     phase,
+    kind,
     credited,
     isSubscription,
     order.orderId,
@@ -173,13 +198,16 @@ export function PayStep({
   }, [credited, queryClient]);
 
   const cancel = async () => {
+    if (cancelling) return;
     setCancelling(true);
     try {
       const result = await paymentApi.cancel(order.orderId);
       if (result.alreadyPaid) {
+        toast.info(t("luchikey.orders.alreadyPaid"));
         // 渠道那边其实已经付了：再查一次，按已付款处理
         await watch.checkNow();
       } else {
+        forgetPayment(order.orderId);
         setCancelled(true);
         void queryClient.invalidateQueries({
           queryKey: ["luchikey-relay", "payment-orders"],
@@ -244,14 +272,43 @@ export function PayStep({
           icon={TriangleAlert}
           tone="amber"
           title={t(`luchikey.pay.ended.${phase}`)}
-          description={t(
-            refund ? "luchikey.pay.refundEndedHint" : "luchikey.pay.endedHint",
-          )}
+          description={
+            expiredCrypto
+              ? t("luchikey.pay.expiredCryptoHint")
+              : t(
+                  refund
+                    ? "luchikey.pay.refundEndedHint"
+                    : "luchikey.pay.endedHint",
+                )
+          }
         />
+        {expiredCrypto && (
+          <div className="min-h-0 flex-auto overflow-y-auto px-7 py-2">
+            <CryptoHashForm
+              order={order}
+              onCheckNow={() => void watch.checkNow().catch(() => undefined)}
+            />
+          </div>
+        )}
         <DialogActions>
           <PillButton variant="muted" onClick={onClose}>
             {t("common.close")}
           </PillButton>
+          {expiredCrypto && (
+            <PillButton
+              variant="outline"
+              icon={RefreshCw}
+              loading={watch.checking}
+              onClick={() => {
+                void watch.checkNow().catch((error) => {
+                  toast.error(paymentErrorText(t, error));
+                  reportError(error);
+                });
+              }}
+            >
+              {t("luchikey.pay.checkNow")}
+            </PillButton>
+          )}
           {!refund && !isSubscription && (
             <PillButton icon={RotateCcw} onClick={onRestart}>
               {t("luchikey.pay.again")}
@@ -261,6 +318,8 @@ export function PayStep({
       </>
     );
   }
+
+  const timedOut = remaining === 0;
 
   return (
     <>
@@ -281,29 +340,54 @@ export function PayStep({
                 : payAmount}
             </span>
           </div>
-          {kind === "qr" && order.qrCode && (
-            <QrCode
-              text={order.qrCode}
-              size={QR_SIZE}
-              label={t("luchikey.pay.qrLabel", { method })}
-            />
-          )}
-          {kind === "crypto" && <CryptoDetails order={order} />}
-          {kind === "browser" && order.payUrl && (
-            <PillButton
-              variant="outline"
-              icon={ExternalLink}
-              onClick={() =>
-                void settingsApi
-                  .openExternal(order.payUrl ?? "")
-                  .catch(() => undefined)
-              }
-            >
-              {t("luchikey.pay.reopen")}
-            </PillButton>
-          )}
-          {kind === "none" && (
-            <FormErrorAlert>{t("luchikey.pay.noInstructions")}</FormErrorAlert>
+          {timedOut ? (
+            <div className="flex w-full flex-col gap-3">
+              <FormErrorAlert>{t("luchikey.pay.qrExpired")}</FormErrorAlert>
+              {kind === "crypto" && (
+                <CryptoHashForm
+                  order={order}
+                  onCheckNow={() =>
+                    void watch.checkNow().catch(() => undefined)
+                  }
+                />
+              )}
+            </div>
+          ) : (
+            <>
+              {kind === "qr" && order.qrCode && (
+                <QrCode
+                  text={order.qrCode}
+                  size={QR_SIZE}
+                  label={t("luchikey.pay.qrLabel", { method })}
+                />
+              )}
+              {kind === "crypto" && (
+                <CryptoDetails
+                  order={order}
+                  onCheckNow={() =>
+                    void watch.checkNow().catch(() => undefined)
+                  }
+                />
+              )}
+              {kind === "browser" && order.payUrl && (
+                <PillButton
+                  variant="outline"
+                  icon={ExternalLink}
+                  onClick={() =>
+                    void settingsApi
+                      .openExternal(order.payUrl ?? "")
+                      .catch(() => undefined)
+                  }
+                >
+                  {t("luchikey.pay.reopen")}
+                </PillButton>
+              )}
+              {kind === "none" && (
+                <FormErrorAlert>
+                  {t("luchikey.pay.noInstructions")}
+                </FormErrorAlert>
+              )}
+            </>
           )}
           <StatusLine
             remaining={remaining}
@@ -313,13 +397,22 @@ export function PayStep({
             }
             orderNo={order.outTradeNo}
           />
+          {watch.error && (
+            <div className="w-full">
+              <FormErrorAlert>
+                {t("luchikey.pay.watchFailed", {
+                  error: paymentErrorText(t, watch.error),
+                })}
+              </FormErrorAlert>
+            </div>
+          )}
         </div>
       </div>
       <DialogActions>
         <PillButton
           variant="muted"
           loading={cancelling}
-          onClick={() => void cancel()}
+          onClick={() => setConfirmCancel(true)}
         >
           {t("luchikey.pay.cancelOrder")}
         </PillButton>
@@ -328,12 +421,29 @@ export function PayStep({
           icon={RefreshCw}
           loading={watch.checking}
           onClick={() => {
-            void watch.checkNow().catch((error) => reportError(error));
+            void watch.checkNow().catch((error) => {
+              toast.error(paymentErrorText(t, error));
+              reportError(error);
+            });
           }}
         >
           {t("luchikey.pay.checkNow")}
         </PillButton>
       </DialogActions>
+      <ConfirmDialog
+        isOpen={confirmCancel}
+        title={t("luchikey.orders.cancelTitle")}
+        message={t("luchikey.orders.cancelMessage")}
+        confirmText={t("luchikey.orders.cancelConfirm")}
+        cancelText={t("luchikey.orders.keepOrder")}
+        variant="destructive"
+        zIndex="top"
+        onConfirm={() => {
+          setConfirmCancel(false);
+          void cancel();
+        }}
+        onCancel={() => setConfirmCancel(false)}
+      />
     </>
   );
 }
@@ -378,37 +488,17 @@ function StatusLine({
 }
 
 /** USDT：网络、要转的确切金额、收款地址（都能复制）、地址二维码、交易哈希 */
-function CryptoDetails({ order }: { order: CreatedOrder }) {
+function CryptoDetails({
+  order,
+  onCheckNow,
+}: {
+  order: CreatedOrder;
+  onCheckNow: () => void;
+}) {
   const { t } = useTranslation();
-  const { reportError } = useRelayAccount();
-  const hashId = useId();
-  const [hash, setHash] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const network = [order.cryptoToken, order.cryptoNetwork]
     .filter(Boolean)
     .join(" · ");
-
-  const submit = async () => {
-    if (submitting) return;
-    const value = hash.trim();
-    if (!TX_HASH_PATTERN.test(value)) {
-      setError(t("luchikey.pay.badHash"));
-      return;
-    }
-    setError(null);
-    setSubmitting(true);
-    try {
-      const outcome = await paymentApi.submitTransaction(order.orderId, value);
-      setResult(outcome.message || t("luchikey.pay.hashSubmitted"));
-    } catch (err) {
-      setError(paymentErrorText(t, err));
-      reportError(err);
-    } finally {
-      setSubmitting(false);
-    }
-  };
 
   return (
     <div className="flex w-full flex-col items-center gap-3">
@@ -433,43 +523,124 @@ function CryptoDetails({ order }: { order: CreatedOrder }) {
           mono
         />
       </dl>
-      <div className="flex w-full flex-col gap-1.5">
-        <label
-          htmlFor={hashId}
-          className="text-[12.5px] font-semibold leading-[18px] text-[var(--lk-ink-2)]"
-        >
-          {t("luchikey.pay.hashLabel")}
-        </label>
-        <div className="flex gap-2">
-          <Input
-            id={hashId}
-            className={`${FIELD_CLASS} min-w-0 flex-1 font-mono text-[12px]`}
-            placeholder={t("luchikey.pay.hashPlaceholder")}
-            value={hash}
-            onChange={(event) => {
-              setHash(event.target.value);
-              setError(null);
-            }}
-          />
-          <PillButton
-            variant="soft"
-            loading={submitting}
-            onClick={() => void submit()}
-          >
-            {t("luchikey.pay.submitHash")}
-          </PillButton>
-        </div>
-        {result && (
-          <p
-            role="status"
-            className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-status-ok-fg)]"
-          >
-            {result}
-          </p>
-        )}
-        {error && <FormErrorAlert>{error}</FormErrorAlert>}
-      </div>
+      <CryptoHashForm order={order} onCheckNow={onCheckNow} />
     </div>
+  );
+}
+
+/** 补交/核验链上交易哈希（待支付和过期宽限期共用） */
+function CryptoHashForm({
+  order,
+  onCheckNow,
+}: {
+  order: CreatedOrder;
+  onCheckNow: () => void;
+}) {
+  const { t } = useTranslation();
+  const { reportError } = useRelayAccount();
+  const hashId = useId();
+  const [hash, setHash] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [blocked, setBlocked] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldown]);
+
+  const submit = async () => {
+    if (inFlightRef.current || submitting || cooldown > 0) return;
+    const value = hash.trim();
+    if (!TX_HASH_PATTERN.test(value)) {
+      setResult(null);
+      setError(t("luchikey.pay.badHash"));
+      return;
+    }
+    setError(null);
+    setResult(null);
+    inFlightRef.current = true;
+    setSubmitting(true);
+    try {
+      const outcome = await paymentApi.submitTransaction(order.orderId, value);
+      if (outcome.retryAfter && outcome.retryAfter > 0) {
+        setCooldown(Math.ceil(outcome.retryAfter));
+      }
+      if (outcome.accepted) {
+        setBlocked(!outcome.canSubmit && !outcome.retryAfter);
+        setResult(outcome.message || t("luchikey.pay.hashSubmitted"));
+        onCheckNow();
+      } else {
+        setBlocked(!outcome.canSubmit && !outcome.retryAfter);
+        setError(
+          outcome.message || t("luchikey.pay.reason.TRANSACTION_HASH_REJECTED"),
+        );
+      }
+    } catch (err) {
+      setError(paymentErrorText(t, err));
+      reportError(err);
+    } finally {
+      inFlightRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const disabledSubmit = blocked || cooldown > 0;
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+      className="flex w-full flex-col gap-1.5"
+    >
+      <label
+        htmlFor={hashId}
+        className="text-[12.5px] font-semibold leading-[18px] text-[var(--lk-ink-2)]"
+      >
+        {t("luchikey.pay.hashLabel")}
+      </label>
+      <div className="flex gap-2">
+        <Input
+          id={hashId}
+          disabled={submitting}
+          className={`${FIELD_CLASS} min-w-0 flex-1 font-mono text-[12px]`}
+          placeholder={t("luchikey.pay.hashPlaceholder")}
+          value={hash}
+          onChange={(event) => {
+            setHash(event.target.value);
+            setError(null);
+            setBlocked(false);
+          }}
+        />
+        <PillButton
+          type="submit"
+          variant="soft"
+          loading={submitting}
+          disabled={disabledSubmit}
+        >
+          {cooldown > 0
+            ? t("luchikey.pay.retryCooldown", { seconds: cooldown })
+            : t("luchikey.pay.submitHash")}
+        </PillButton>
+      </div>
+      {result && (
+        <p
+          role="status"
+          className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-status-ok-fg)]"
+        >
+          {result}
+        </p>
+      )}
+      {error && <FormErrorAlert>{error}</FormErrorAlert>}
+    </form>
   );
 }
 
