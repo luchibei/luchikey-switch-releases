@@ -142,13 +142,17 @@ function Show-SignatureStatus([string]$FilePath, [switch]$AllowUntrustedRoot) {
 }
 
 $resolvedFiles = @()
-foreach ($pattern in $Files) {
-  if ([string]::IsNullOrWhiteSpace($pattern)) { continue }
-  $item = Get-Item -LiteralPath $pattern -ErrorAction SilentlyContinue
-  if ($item) {
-    $resolvedFiles += $item.FullName
-  } else {
-    throw "Target file not found: $pattern"
+foreach ($entry in $Files) {
+  if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+  foreach ($itemPath in ($entry -split ',')) {
+    $trimmed = $itemPath.Trim()
+    if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
+    $item = Get-Item -LiteralPath $trimmed -ErrorAction SilentlyContinue
+    if ($item) {
+      $resolvedFiles += $item.FullName
+    } else {
+      throw "Target file not found: $trimmed"
+    }
   }
 }
 if ($resolvedFiles.Count -eq 0) {
