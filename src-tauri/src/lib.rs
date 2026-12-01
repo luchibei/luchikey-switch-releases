@@ -114,6 +114,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fmt, sync::Arc};
 
 static STARTUP_DEEPLINK: AtomicBool = AtomicBool::new(false);
+
+fn started_via_autostart() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        true
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::args().skip(1).any(|arg| arg == "--autostart")
+    }
+}
+
+fn should_start_silently(settings: &crate::settings::AppSettings, startup_deeplink: bool) -> bool {
+    settings.launch_on_startup
+        && settings.silent_startup
+        && started_via_autostart()
+        && !startup_deeplink
+}
 use tauri::tray::TrayIconBuilder;
 use tauri::RunEvent;
 use tauri::{Emitter, Manager};
@@ -348,7 +366,7 @@ fn handle_deeplink_url(
     if let Ok(parsed) = url::Url::parse(url_str) {
         if parsed.scheme() == crate::edition::DEEPLINK_SCHEME
             && parsed.host_str() == Some("v1")
-            && parsed.path() == "/mcp-authorize"
+            && parsed.path().trim_end_matches('/') == "/mcp-authorize"
         {
             if let Err(e) = crate::relay_account::set_pending_mcp_authorize_link(url_str) {
                 log::warn!("✗ Ignored invalid MCP authorize deep link: {e}");
@@ -564,8 +582,10 @@ pub fn run() {
             if webview.label() == "main"
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
                 && payload.url().scheme() != "about"
-                && (!crate::settings::get_settings().silent_startup
-                    || STARTUP_DEEPLINK.load(Ordering::Acquire))
+                && !should_start_silently(
+                    &crate::settings::get_settings(),
+                    STARTUP_DEEPLINK.load(Ordering::Acquire),
+                )
                 && !startup_page_handled.swap(true, Ordering::Relaxed)
             {
                 let window = webview.window();
@@ -704,6 +724,8 @@ pub fn run() {
                         .plugin(tauri_plugin_updater::Builder::new().build())
                     {
                         log::warn!("初始化 Updater 插件失败，已跳过：{e}");
+                    } else {
+                        app_update::mark_updater_registered(true);
                     }
                 } else {
                     log::debug!("未配置正式更新公钥，跳过 Updater 插件注册");
@@ -1059,10 +1081,17 @@ pub fn run() {
                 });
             }
 
-            // 老用户 / 已确认的路径由 `fresh_install_at_startup` 自行拦截，这里不做写入。
-            // 字段只由前端在用户点击"我知道了"时 save_settings 回写，语义是"用户显式确认过"。
-            if !first_run_already_confirmed && fresh_install_at_startup {
-                log::info!("✓ First-run welcome notice pending");
+            // 存量老用户升级后立即补写 `first_run_notice_confirmed = true`，避免从旧版升级时误弹首次说明。
+            if !first_run_already_confirmed {
+                if fresh_install_at_startup {
+                    log::info!("✓ First-run welcome notice pending");
+                } else {
+                    let mut settings = crate::settings::get_settings();
+                    settings.first_run_notice_confirmed = Some(true);
+                    if let Err(e) = crate::settings::update_settings(settings) {
+                        log::warn!("✗ Failed to persist existing-user first-run confirmation: {e}");
+                    }
+                }
             }
 
             // 1.6. 自动同步累加模式应用的原生 providers 到数据库
@@ -1253,12 +1282,12 @@ pub fn run() {
                     }
                 }
 
-                #[cfg(all(debug_assertions, windows))]
+                #[cfg(target_os = "windows")]
                 {
                     if let Err(e) = app.deep_link().register_all() {
-                        log::error!("✗ Failed to register deep link schemes: {}", e);
+                        log::warn!("✗ Failed to register deep link schemes: {}", e);
                     } else {
-                        log::info!("✓ Deep link schemes registered (Windows debug)");
+                        log::info!("✓ Deep link schemes registered (Windows)");
                     }
                 }
             }
@@ -1293,7 +1322,7 @@ pub fn run() {
             match app.deep_link().get_current() {
                 Ok(Some(urls)) => {
                     for url in urls {
-                        if handle_deeplink_url(app.handle(), url.as_str(), true, "get_current") {
+                        if handle_deeplink_url(app.handle(), url.as_str(), false, "get_current") {
                             startup_deeplink = true;
                         }
                     }
@@ -1306,7 +1335,7 @@ pub fn run() {
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             if !startup_deeplink {
                 for arg in std::env::args().skip(1) {
-                    if handle_deeplink_url(app.handle(), &arg, true, "startup_args") {
+                    if handle_deeplink_url(app.handle(), &arg, false, "startup_args") {
                         startup_deeplink = true;
                     }
                 }
@@ -1578,6 +1607,9 @@ pub fn run() {
 
             // 静默启动：根据设置决定是否显示主窗口
             let settings = crate::settings::get_settings();
+            if settings.launch_on_startup {
+                tauri::async_runtime::spawn_blocking(auto_launch::sync_auto_launch_path_if_enabled);
+            }
             if let Some(window) = app.get_webview_window("main") {
                 // 在窗口首次显示前同步装饰状态，避免前端加载后再切换导致标题栏闪烁
                 // Linux：由设置决定（解决 Wayland 下系统窗口按钮不可用的问题）
@@ -1599,7 +1631,7 @@ pub fn run() {
                     } else {
                         log::info!("上次退出时在轻量模式，启动后已恢复");
                     }
-                } else if settings.silent_startup && !startup_deeplink {
+                } else if should_start_silently(&settings, startup_deeplink) {
                     // 静默启动模式：保持窗口隐藏（若由深链接冷启动，仍正常弹出以便确认导入）
                     if window.hide().is_ok() {
                         let _ = window.emit("main-window-visibility-changed", ());
@@ -1683,6 +1715,7 @@ pub fn run() {
             commands::get_auto_update_status,
             commands::download_app_update,
             commands::check_app_update_available,
+            commands::check_app_update_details,
             commands::check_for_updates,
             commands::open_portable_update_download,
             commands::is_portable_mode,
@@ -1829,6 +1862,7 @@ pub fn run() {
             commands::relay_mcp_consent_open,
             commands::relay_mcp_consent_decide,
             commands::relay_take_pending_mcp_authorize_link,
+            commands::relay_has_pending_mcp_authorize_link,
             commands::relay_save_text,
             commands::copy_secret_to_clipboard,
             update_tray_menu,
@@ -2310,14 +2344,18 @@ fn initialize_common_config_snippets(state: &store::AppState) {
 
 /// 检测是否为中文环境
 fn is_chinese_locale() -> bool {
+    let is_zh = |raw: &str| {
+        raw.split(['-', '_', '.', '@'])
+            .next()
+            .is_some_and(|language| language.eq_ignore_ascii_case("zh"))
+    };
+    if let Some(locale) = sys_locale::get_locale() {
+        return is_zh(&locale);
+    }
     std::env::var("LANG")
         .or_else(|_| std::env::var("LC_ALL"))
         .or_else(|_| std::env::var("LC_MESSAGES"))
-        .map(|lang| {
-            lang.split(['-', '_', '.', '@'])
-                .next()
-                .is_some_and(|language| language.eq_ignore_ascii_case("zh"))
-        })
+        .map(|lang| is_zh(&lang))
         .unwrap_or(false)
 }
 

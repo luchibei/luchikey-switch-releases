@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { AppGlyph } from "@/components/shell/AppGlyph";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { cn } from "@/lib/utils";
 import type { AppMode } from "@/types/proxy";
 import {
@@ -1032,8 +1033,14 @@ export function TrayPanel() {
       >
         <div
           data-other-item
-          className="flex shrink-0 items-center px-4 pb-2 pt-3"
+          className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3"
         >
+          <img
+            src={luchikeyLogo}
+            alt=""
+            draggable={false}
+            className="h-5 w-5 shrink-0 rounded-md"
+          />
           <span className="text-[15px] font-semibold">LuchiKey</span>
           <button
             type="button"

@@ -14,6 +14,8 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { WindowControls } from "@/components/shell/WindowControls";
+import { isWindows } from "@/lib/platform";
 
 // LuchiKey 版：新版本从自己的入口获取，不指向上游的 Releases
 const RELEASES_URL = EDITION.downloadUrl;
@@ -147,11 +149,17 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
 
   return (
     <div className="relative flex min-h-screen items-center justify-center bg-[var(--lk-window,var(--bg-app))] p-6 text-fg-1">
-      {/* 无边框窗口下保留顶部可拖拽区域 */}
+      {/* 无边框窗口下保留顶部可拖拽区域及 Windows 窗口控制按钮 */}
       <div
         data-tauri-drag-region="true"
-        className="fixed inset-x-0 top-0 h-11"
-      />
+        className="fixed inset-x-0 top-0 flex h-11 items-center justify-end px-3"
+      >
+        {isWindows() && (
+          <div className="flex items-center gap-0.5">
+            <WindowControls />
+          </div>
+        )}
+      </div>
       <div className="w-full max-w-lg space-y-5 rounded-[var(--lk-radius-card,18px)] border border-border/60 bg-[var(--lk-page,hsl(var(--card)))] p-7 shadow-xl">
         <div className="flex items-start gap-4">
           <div

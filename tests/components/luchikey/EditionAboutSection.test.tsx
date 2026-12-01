@@ -29,10 +29,12 @@ const updateState = vi.hoisted(() => ({
         dismissUpdate: () => void;
         checkUpdate: () => Promise<boolean>;
         resetDismiss: () => void;
+        clearUpdate: () => void;
         readyUpdate: { version: string; notes?: string | null } | null;
         autoUpdateSupported: boolean;
         routingInUse: boolean;
         autoUpdateDownloading: boolean;
+        downloadProgress: { downloaded: number; total?: number | null } | null;
         refreshAutoUpdate: () => Promise<void>;
         startAutoDownload: () => Promise<void>;
       }
@@ -202,10 +204,12 @@ describe("EditionAboutSection", () => {
       dismissUpdate: vi.fn(),
       checkUpdate,
       resetDismiss: vi.fn(),
+      clearUpdate: vi.fn(),
       readyUpdate: null,
       autoUpdateSupported: true,
       routingInUse: false,
       autoUpdateDownloading: false,
+      downloadProgress: null,
       refreshAutoUpdate: vi.fn().mockResolvedValue(undefined),
       startAutoDownload: vi.fn().mockResolvedValue(undefined),
     };
@@ -236,10 +240,12 @@ describe("EditionAboutSection", () => {
       dismissUpdate: vi.fn(),
       checkUpdate: vi.fn().mockResolvedValue(true),
       resetDismiss,
+      clearUpdate: vi.fn(),
       readyUpdate: { version: "1.0.1" },
       autoUpdateSupported: true,
       routingInUse: false,
       autoUpdateDownloading: false,
+      downloadProgress: null,
       refreshAutoUpdate: vi.fn().mockResolvedValue(undefined),
       startAutoDownload: vi.fn().mockResolvedValue(undefined),
     };
@@ -255,7 +261,12 @@ describe("EditionAboutSection", () => {
     expect(settingsApi.installUpdateAndRestart).toHaveBeenCalledTimes(1);
 
     rerender(<EditionAboutSection isPortable />);
-    expect(screen.getByText("settings.portableUpdateHint")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        (EDITION_MESSAGES.zh.settings as Record<string, string>)
+          .portableUpdateHint,
+      ),
+    ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "settings.updateTo" }));
     expect(settingsApi.openPortableUpdateDownload).toHaveBeenCalledWith(
       "1.0.1",
@@ -275,10 +286,12 @@ describe("EditionAboutSection", () => {
       dismissUpdate: vi.fn(),
       checkUpdate: vi.fn().mockResolvedValue(false),
       resetDismiss: vi.fn(),
+      clearUpdate: vi.fn(),
       readyUpdate: null,
       autoUpdateSupported: true,
       routingInUse: false,
       autoUpdateDownloading: false,
+      downloadProgress: null,
       refreshAutoUpdate,
       startAutoDownload,
     };
@@ -296,5 +309,75 @@ describe("EditionAboutSection", () => {
     expect(refreshAutoUpdate).toHaveBeenCalledTimes(1);
     expect(providersApi.updateTrayMenu).toHaveBeenCalledTimes(1);
     expect(startAutoDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows installFailed toast without auto-opening browser on error, handles !autoUpdateSupported, clears withdrawn updates, and supports recheck", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const clearUpdate = vi.fn();
+    const checkUpdate = vi.fn().mockResolvedValue(false);
+    settingsApi.installUpdateAndRestart.mockRejectedValueOnce(
+      new Error("sig mismatch"),
+    );
+    updateState.value = {
+      hasUpdate: true,
+      updateInfo: {
+        currentVersion: "1.0.0",
+        availableVersion: "1.0.4",
+      },
+      isChecking: false,
+      error: null,
+      isDismissed: false,
+      dismissUpdate: vi.fn(),
+      checkUpdate,
+      resetDismiss: vi.fn(),
+      clearUpdate,
+      readyUpdate: { version: "1.0.4" },
+      autoUpdateSupported: true,
+      routingInUse: false,
+      autoUpdateDownloading: false,
+      downloadProgress: { downloaded: 50, total: 100 },
+      refreshAutoUpdate: vi.fn().mockResolvedValue(undefined),
+      startAutoDownload: vi.fn().mockResolvedValue(undefined),
+    };
+    const user = userEvent.setup();
+    try {
+      const { rerender } = render(<EditionAboutSection isPortable={false} />);
+
+      await user.click(
+        screen.getByRole("button", { name: "settings.updateTo" }),
+      );
+      expect(toast.error).toHaveBeenCalledWith("autoUpdate.installFailed", {
+        description: "sig mismatch",
+        closeButton: true,
+      });
+      expect(settingsApi.checkUpdates).not.toHaveBeenCalled();
+      expect(settingsApi.openExternal).not.toHaveBeenCalled();
+
+      settingsApi.installUpdateAndRestart.mockResolvedValueOnce(false);
+      await user.click(
+        screen.getByRole("button", { name: "settings.updateTo" }),
+      );
+      expect(clearUpdate).toHaveBeenCalledTimes(1);
+
+      await user.click(
+        screen.getByRole("button", { name: "settings.checkForUpdates" }),
+      );
+      expect(checkUpdate).toHaveBeenCalledTimes(1);
+      expect(clearUpdate).toHaveBeenCalledTimes(2);
+
+      updateState.value = {
+        ...updateState.value,
+        autoUpdateSupported: false,
+      };
+      rerender(<EditionAboutSection isPortable={false} />);
+      await user.click(
+        screen.getByRole("button", { name: "settings.updateTo" }),
+      );
+      expect(settingsApi.openPortableUpdateDownload).toHaveBeenCalledWith(
+        "1.0.4",
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

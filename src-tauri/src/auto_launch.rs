@@ -31,9 +31,14 @@ fn get_auto_launch() -> Result<AutoLaunch, AppError> {
     // 使用 AutoLaunchBuilder 消除平台差异
     // macOS: 使用 AppleScript 方式（默认），需要 .app bundle 路径
     // Windows/Linux: 使用注册表/XDG autostart
-    let auto_launch = AutoLaunchBuilder::new()
+    let mut builder = AutoLaunchBuilder::new();
+    builder
         .set_app_name(app_name)
-        .set_app_path(&app_path.to_string_lossy())
+        .set_app_path(&app_path.to_string_lossy());
+    // 非 macOS 平台通过独立启动参数区分 OS 自启与用户手动打开，避免手动点击启动时也静默隐藏到托盘
+    #[cfg(not(target_os = "macos"))]
+    builder.set_args(&["--autostart"]);
+    let auto_launch = builder
         .build()
         .map_err(|e| AppError::Message(format!("创建 AutoLaunch 失败: {e}")))?;
 
@@ -58,6 +63,16 @@ pub fn disable_auto_launch() -> Result<(), AppError> {
         .map_err(|e| AppError::Message(format!("禁用开机自启失败: {e}")))?;
     log::info!("已禁用开机自启");
     Ok(())
+}
+
+/// 若已开启开机自启，启动时刷新自启入口里的可执行文件路径与 `--autostart` 参数
+pub fn sync_auto_launch_path_if_enabled() {
+    if !crate::settings::get_settings().launch_on_startup {
+        return;
+    }
+    if let Err(e) = enable_auto_launch() {
+        log::warn!("同步开机自启路径失败: {e}");
+    }
 }
 
 #[cfg(test)]

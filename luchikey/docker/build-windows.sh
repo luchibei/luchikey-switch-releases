@@ -36,6 +36,10 @@ fi
 cp -v "$release"/luchikey-switch.exe /out/portable/
 # The GNU target cannot link the WebView2 loader statically; it has to sit next to the exe.
 find "$release" -maxdepth 1 -name "WebView2Loader.dll" -exec cp -v {} /out/portable/ \;
+cat > /out/portable/portable.ini <<'EOF'
+# LuchiKey Switch portable build marker
+portable=true
+EOF
 
 # The GNU build needs WebView2Loader.dll next to the exe: make sure the installer carries it.
 installer=$(ls /out/*-setup.exe)

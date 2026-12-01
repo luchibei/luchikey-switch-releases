@@ -21,6 +21,7 @@ import { SettingsRow } from "@/components/settings/SettingsLayout";
 import { providersApi, settingsApi } from "@/lib/api";
 import { EDITION } from "@/config/edition";
 import { useOptionalUpdate } from "@/contexts/UpdateContext";
+import { formatDownloadProgress } from "@/lib/updater";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
@@ -74,10 +75,13 @@ export function EditionAboutSection({
   const autoUpdateSupported = updateCtx?.autoUpdateSupported ?? false;
   const autoUpdateDownloading = updateCtx?.autoUpdateDownloading ?? false;
   const readyUpdate = updateCtx?.readyUpdate ?? null;
+  const downloadProgress = updateCtx?.downloadProgress ?? null;
   const checkUpdate = updateCtx?.checkUpdate;
   const resetDismiss = updateCtx?.resetDismiss;
+  const clearUpdate = updateCtx?.clearUpdate;
   const refreshAutoUpdate = updateCtx?.refreshAutoUpdate;
   const startAutoDownload = updateCtx?.startAutoDownload;
+  const progressText = formatDownloadProgress(downloadProgress);
 
   useEffect(() => {
     let active = true;
@@ -133,7 +137,7 @@ export function EditionAboutSection({
   const handleCheckUpdate = useCallback(async () => {
     if (!checkUpdate || !resetDismiss) return;
     if (hasUpdate) {
-      if (isPortable) {
+      if (isPortable || !autoUpdateSupported) {
         try {
           await settingsApi.openPortableUpdateDownload(
             updateInfo?.availableVersion ?? "",
@@ -150,22 +154,15 @@ export function EditionAboutSection({
         resetDismiss();
         const installed = await settingsApi.installUpdateAndRestart();
         if (!installed) {
+          clearUpdate?.();
           toast.success(t("settings.upToDate"), { closeButton: true });
         }
       } catch (error) {
         console.error("[EditionAboutSection] Update failed", error);
-        toast.error(t("settings.updateFailed"), {
+        toast.error(t("autoUpdate.installFailed"), {
           description: extractErrorMessage(error) || undefined,
           closeButton: true,
         });
-        try {
-          await settingsApi.checkUpdates();
-        } catch (fallbackError) {
-          console.error(
-            "[EditionAboutSection] Failed to open fallback updater",
-            fallbackError,
-          );
-        }
       } finally {
         setIsDownloading(false);
       }
@@ -185,13 +182,32 @@ export function EditionAboutSection({
       });
     }
   }, [
+    autoUpdateSupported,
     checkUpdate,
+    clearUpdate,
     hasUpdate,
     isPortable,
     resetDismiss,
     t,
     updateInfo?.availableVersion,
   ]);
+
+  const handleRecheckUpdate = useCallback(async () => {
+    if (!checkUpdate) return;
+    try {
+      const available = await checkUpdate();
+      if (!available) {
+        clearUpdate?.();
+        toast.success(t("settings.upToDate"), { closeButton: true });
+      }
+    } catch (error) {
+      console.error("[EditionAboutSection] Recheck update failed", error);
+      toast.error(t("settings.checkUpdateFailed"), {
+        description: extractErrorMessage(error) || undefined,
+        closeButton: true,
+      });
+    }
+  }, [checkUpdate, clearUpdate, t]);
 
   return (
     <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-surface">
@@ -220,37 +236,59 @@ export function EditionAboutSection({
           </div>
         </div>
         {selfUpdateActive ? (
-          <Button
-            type="button"
-            variant={hasUpdate ? "solid" : "neutral"}
-            size="regular"
-            onClick={() => void handleCheckUpdate()}
-            disabled={isChecking || isDownloading}
-          >
-            {isDownloading ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                {t("settings.updating")}
-              </>
-            ) : hasUpdate ? (
-              <>
-                <Download className="h-3.5 w-3.5" />
-                {t("settings.updateTo", {
-                  version: updateInfo?.availableVersion ?? "",
-                })}
-              </>
-            ) : isChecking ? (
-              <>
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                {t("settings.checking")}
-              </>
-            ) : (
-              <>
-                <RefreshCw className="h-3.5 w-3.5" />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant={hasUpdate ? "solid" : "neutral"}
+              size="regular"
+              onClick={() => void handleCheckUpdate()}
+              disabled={isChecking || isDownloading}
+            >
+              {isDownloading ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {progressText
+                    ? `${t("settings.updating")} ${progressText}`
+                    : t("settings.updating")}
+                </>
+              ) : hasUpdate ? (
+                <>
+                  <Download className="h-3.5 w-3.5" />
+                  {t("settings.updateTo", {
+                    version: updateInfo?.availableVersion ?? "",
+                  })}
+                </>
+              ) : isChecking ? (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  {t("settings.checking")}
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {t("settings.checkForUpdates")}
+                </>
+              )}
+            </Button>
+            {hasUpdate && !isDownloading && (
+              <Button
+                type="button"
+                variant="quiet"
+                size="compact"
+                onClick={() => void handleRecheckUpdate()}
+                disabled={isChecking}
+                aria-label={t("settings.checkForUpdates")}
+                title={t("settings.checkForUpdates")}
+              >
+                <RefreshCw
+                  className={
+                    isChecking ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"
+                  }
+                />
                 {t("settings.checkForUpdates")}
-              </>
+              </Button>
             )}
-          </Button>
+          </div>
         ) : (
           <Button
             type="button"
@@ -277,7 +315,12 @@ export function EditionAboutSection({
           {isPortable && (
             <p className="text-fg-2">{t("settings.portableUpdateHint")}</p>
           )}
-          {autoUpdateEnabled && autoUpdateSupported && !isPortable && (
+          {isDownloading && progressText ? (
+            <p className="flex items-center gap-1.5 text-fg-2">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              {`${t("settings.updating")} ${progressText}`}
+            </p>
+          ) : autoUpdateEnabled && autoUpdateSupported && !isPortable ? (
             <>
               {readyUpdate?.version === updateInfo.availableVersion ? (
                 <p className="flex items-center gap-1.5 text-fg-2">
@@ -288,10 +331,11 @@ export function EditionAboutSection({
                 <p className="flex items-center gap-1.5 text-fg-2">
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                   {t("autoUpdate.downloadingInline")}
+                  {progressText ? ` (${progressText})` : ""}
                 </p>
               ) : null}
             </>
-          )}
+          ) : null}
         </div>
       )}
 

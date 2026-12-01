@@ -76,7 +76,7 @@ const HEADERS: Record<
  * 四个视图；站点设置决定注册、找回密码在应用里做还是打开网页。没登录、也没点过「先不登录」
  * 时启动就显示；在别处点「登录」、改密码等之后应用自己退出时也会打开它。
  */
-export function LoginScreen() {
+export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
   const { t } = useTranslation();
   const { completeLogin, skipLogin, loginNotice, showLoginNotice } =
     useRelayAccount();
@@ -207,6 +207,7 @@ export function LoginScreen() {
               forgotBusy={queued === "forgot"}
               noticeId={loginNotice ? noticeId : undefined}
               onBusyChange={setFormBusy}
+              onOpenProxy={onOpenProxy}
             />
           </>
         );
@@ -260,6 +261,17 @@ export function LoginScreen() {
                     disabled={formBusy}
                     onOpen={() => openIntent("register", modes.register)}
                   />
+                ) : null}
+                {view.name === "login" &&
+                settingsQuery.isError &&
+                onOpenProxy ? (
+                  <PillButton
+                    variant="link"
+                    disabled={formBusy}
+                    onClick={onOpenProxy}
+                  >
+                    {t("luchikey.nav.checkProxy")}
+                  </PillButton>
                 ) : null}
                 <PillButton
                   variant="ghost"

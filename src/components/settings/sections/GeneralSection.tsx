@@ -235,7 +235,11 @@ export function GeneralSection({
             label={t("settings.launchOnStartup")}
             checked={!!settings.launchOnStartup}
             onCheckedChange={(value) =>
-              void onAutoSave({ launchOnStartup: value })
+              void onAutoSave(
+                value
+                  ? { launchOnStartup: true }
+                  : { launchOnStartup: false, silentStartup: false },
+              )
             }
           />
           {settings.launchOnStartup && (

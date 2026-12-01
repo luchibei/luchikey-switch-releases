@@ -59,7 +59,7 @@ pub(crate) fn set_pending_mcp_authorize_link(link: &str) -> Result<(), RelayErro
         .map_err(|_| link_invalid("MCP_LINK_INVALID", "invalid mcp authorize link"))?;
     if parsed.scheme() != crate::edition::DEEPLINK_SCHEME
         || parsed.host_str() != Some("v1")
-        || parsed.path() != "/mcp-authorize"
+        || parsed.path().trim_end_matches('/') != "/mcp-authorize"
     {
         return Err(link_invalid(
             "MCP_LINK_INVALID",
@@ -71,6 +71,21 @@ pub(crate) fn set_pending_mcp_authorize_link(link: &str) -> Result<(), RelayErro
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     *slot = Some((trimmed.to_string(), Instant::now()));
     Ok(())
+}
+
+/// 检查内存中是否仍有未过期的待处理 MCP 授权深链接（不消费队列）
+pub(crate) fn has_pending_mcp_authorize_link() -> bool {
+    let mut slot = PENDING_MCP_AUTH_LINK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match slot.as_ref() {
+        Some((_, created_at)) if created_at.elapsed() <= PENDING_MCP_AUTH_LINK_TTL => true,
+        Some(_) => {
+            *slot = None;
+            false
+        }
+        None => false,
+    }
 }
 
 /// 取出待处理的 MCP 授权深链接并立即清空；超时（5 分钟）未消费则丢弃

@@ -61,6 +61,7 @@ function brandRules(language?: string): BrandRule[] {
   const inText = language ? APP_NAME_IN_TEXT[language] : undefined;
   const rules: BrandRule[] = [
     DATA_DIR_RULE,
+    [/\bcc-switch\.exe\b/g, "luchikey-switch.exe"],
     [/\bmy-cc-switch-bucket\b/g, "my-luchikey-bucket"],
     // 土耳其语的格词尾随前一个词的末音变化：接在 Switch 后面是 'te / 'ten / 'teki，
     // 接在 LuchiKey 后面要写 'de / 'den / 'deki
@@ -146,6 +147,8 @@ const zh: Messages = {
   settings: {
     importExportHint:
       "导入/导出数据库 SQL 备份（仅支持导入由 LuchiKey 导出的备份）。备份包含明文 API Key 与代理配置（不含 LuchiKey 账号登录态），导入会覆盖本机配置与工具已绑定的 Key。",
+    portableUpdateHint:
+      "便携版：点击上方按钮将打开下载页，下载新版便携压缩包后解压并覆盖目录内的 luchikey-switch.exe 与 WebView2Loader.dll（保留 portable.ini）即可。配置与数据保存在用户目录下的 .luchikey-switch，不会因覆盖而丢失。",
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
@@ -281,7 +284,7 @@ const zh: Messages = {
       },
       importTitle: "一键用于 Claude Code、Codex、Gemini CLI",
       importStepConsole:
-        "在控制台「API 密钥」页点「导入到 CCS」，本应用会直接收到这把 Key，在主窗口确认后就能用。",
+        "在控制台「API 密钥」页点「导入到 LuchiKey」，本应用会直接收到这把 Key，在主窗口确认后就能用。",
       importStepPaste:
         "也可以在工具页面顶部点「配置中转站」，粘贴 API Key，一次配好几个工具。",
       signOutTitle: "退出控制台登录",
@@ -313,6 +316,8 @@ const zhTW: Messages = {
   settings: {
     importExportHint:
       "匯入/匯出資料庫 SQL 備份（僅支援匯入由 LuchiKey 匯出的備份）。備份包含明文 API Key 與代理設定（不含 LuchiKey 帳號登入態），匯入會覆寫本機設定與工具已綁定的 Key。",
+    portableUpdateHint:
+      "可攜版：點擊上方按鈕將開啟下載頁，下載新版可攜壓縮包後解壓並覆寫目錄內的 luchikey-switch.exe 與 WebView2Loader.dll（保留 portable.ini）即可。設定與資料儲存在使用者目錄下的 .luchikey-switch，不會因覆寫而遺失。",
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
@@ -448,7 +453,7 @@ const zhTW: Messages = {
       },
       importTitle: "一鍵用於 Claude Code、Codex、Gemini CLI",
       importStepConsole:
-        "在控制台「API 金鑰」頁點「導入到 CCS」，本應用程式會直接收到這把 Key，在主視窗確認後就能用。",
+        "在控制台「API 金鑰」頁點「導入到 LuchiKey」，本應用程式會直接收到這把 Key，在主視窗確認後就能用。",
       importStepPaste:
         "也可以在工具頁面頂部點「設定中轉站」，貼上 API Key，一次設好幾個工具。",
       signOutTitle: "登出控制台",
@@ -480,6 +485,8 @@ const en: Messages = {
   settings: {
     importExportHint:
       "Import or export database SQL backups (only backups exported by LuchiKey are supported). Backups include plaintext API keys and proxy settings (excluding your LuchiKey account sign-in), and importing overwrites local settings and tool-bound keys.",
+    portableUpdateHint:
+      "Portable mode: the button above opens the download page for the new portable zip. Extract and replace luchikey-switch.exe and WebView2Loader.dll (keep portable.ini). Your settings and data live in .luchikey-switch under your user folder and are not affected.",
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {

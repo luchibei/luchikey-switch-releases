@@ -48,6 +48,19 @@ impl RequestForwarder {
             .map(|u| u.starts_with("socks5"))
             .unwrap_or(false);
 
+        let uri: http::Uri = url.parse().map_err(|e| {
+            ProxyError::ForwardFailed(format!("Invalid upstream URL ({target_for_log}): {e}"))
+        })?;
+        let mut headers = headers;
+        let mut body_bytes = body_bytes;
+        // 统一在传输分叉前执行条件 Gzip 压缩，确保 Codex / Gemini / Antigravity / SOCKS5 均生效
+        crate::proxy::request_compression::maybe_compress_request_body(
+            &uri,
+            method,
+            &mut headers,
+            &mut body_bytes,
+        );
+
         // 发送请求
         Ok(if is_socks_proxy || !preserve_exact_header_case {
             // OpenAI / Copilot / Codex 类后端不依赖原始 header 大小写；走 reqwest
@@ -85,9 +98,6 @@ impl RequestForwarder {
         } else {
             // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
             // 如果有 HTTP 代理，hyper_client 会用 CONNECT 隧道穿过代理
-            let uri: http::Uri = url.parse().map_err(|e| {
-                ProxyError::ForwardFailed(format!("Invalid upstream URL ({target_for_log}): {e}"))
-            })?;
             crate::proxy::hyper_client::send_request(
                 uri,
                 target_for_log,

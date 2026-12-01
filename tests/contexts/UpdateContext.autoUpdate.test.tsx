@@ -182,4 +182,54 @@ describe("UpdateProvider auto update", () => {
       timeout: 3000,
     });
   });
+
+  it("tracks download progress events, clears state on withdrawn ready(null), and supports clearUpdate", async () => {
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    const listenMock = vi.mocked(listen);
+    listenMock.mockImplementation(async (eventName, cb) => {
+      handlers.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+    mocks.checkForUpdate.mockResolvedValue(available("4.2.0"));
+
+    render(
+      <UpdateProvider enabled>
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("probe")).toHaveTextContent("true:4.2.0");
+        expect(handlers.has("update-download-progress")).toBe(true);
+        expect(handlers.has("app-update-ready")).toBe(true);
+      },
+      { timeout: 3000 },
+    );
+
+    act(() => {
+      handlers.get("update-download-progress")?.({
+        payload: { downloaded: 50, total: 100 },
+      });
+    });
+    expect(ctx.downloadProgress).toEqual({ downloaded: 50, total: 100 });
+
+    act(() => {
+      handlers.get("app-update-ready")?.({ payload: null });
+    });
+    expect(ctx.hasUpdate).toBe(false);
+    expect(ctx.updateInfo).toBeNull();
+    expect(ctx.readyUpdate).toBeNull();
+    expect(ctx.downloadProgress).toBeNull();
+
+    await act(async () => {
+      await ctx.checkUpdate();
+    });
+    expect(ctx.hasUpdate).toBe(true);
+    act(() => {
+      ctx.clearUpdate();
+    });
+    expect(ctx.hasUpdate).toBe(false);
+    expect(ctx.updateInfo).toBeNull();
+  });
 });

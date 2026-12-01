@@ -80,6 +80,9 @@ describe("brandText", () => {
       "备份到 ~/.luchikey-switch/backups",
     );
     expect(brandText("`~/.cc-switch`")).toBe("`~/.luchikey-switch`");
+    expect(brandText("覆盖 cc-switch.exe 即可")).toBe(
+      "覆盖 luchikey-switch.exe 即可",
+    );
     expect(brandText("C:\\Users\\me\\.cc-switch\\cc-switch.db")).toBe(
       "C:\\Users\\me\\.luchikey-switch\\cc-switch.db",
     );

@@ -4,6 +4,7 @@ import { Download, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { settingsApi } from "@/lib/api";
+import { formatDownloadProgress } from "@/lib/updater";
 import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
@@ -26,10 +27,17 @@ function readDismissed(): string | null {
  */
 export function AutoUpdatePrompt() {
   const { t } = useTranslation();
-  const { readyUpdate, routingInUse, refreshAutoUpdate, resetDismiss } =
-    useUpdate();
+  const {
+    readyUpdate,
+    routingInUse,
+    downloadProgress,
+    refreshAutoUpdate,
+    resetDismiss,
+    clearUpdate,
+  } = useUpdate();
   const [dismissedVersion, setDismissedVersion] = useState(readDismissed);
   const [installing, setInstalling] = useState(false);
+  const progressLabel = formatDownloadProgress(downloadProgress);
 
   const version = readyUpdate?.version;
   const visible = !!version && dismissedVersion !== version;
@@ -62,6 +70,7 @@ export function AutoUpdatePrompt() {
       const installed = await settingsApi.installUpdateAndRestart();
       if (!installed) {
         // 服务器上已经没有更新了（版本被撤回）：后端不再报这个包，提示随之收起
+        clearUpdate?.();
         setInstalling(false);
         await refreshAutoUpdate();
       }
@@ -73,7 +82,7 @@ export function AutoUpdatePrompt() {
       });
       setInstalling(false);
     }
-  }, [refreshAutoUpdate, resetDismiss, t]);
+  }, [clearUpdate, refreshAutoUpdate, resetDismiss, t]);
 
   if (!visible) return null;
 
@@ -115,7 +124,9 @@ export function AutoUpdatePrompt() {
             {installing ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                {t("settings.updating")}
+                {progressLabel
+                  ? `${t("settings.updating")} ${progressLabel}`
+                  : t("settings.updating")}
               </>
             ) : (
               t("autoUpdate.installNow")

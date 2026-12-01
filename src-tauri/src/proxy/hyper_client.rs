@@ -10,8 +10,9 @@ use futures::{stream::Stream, StreamExt};
 use http_body_util::BodyExt;
 use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -59,15 +60,44 @@ type HyperClient = Client<
     http_body_util::Full<Bytes>,
 >;
 
+fn global_tls_client_config() -> &'static Arc<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG.get_or_init(|| {
+        let mut root_store = rustls::RootCertStore::empty();
+        // Baseline: Mozilla/webpki roots
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        // Native system certs (includes user-installed proxy CAs)
+        let native = rustls_native_certs::load_native_certs();
+        let (added, _errors) = root_store.add_parsable_certificates(native.certs);
+        log::debug!("[HyperClient] TLS root store: webpki + {added} native certs");
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        Arc::new(config)
+    })
+}
+
+fn global_http_connector() -> &'static hyper_util::client::legacy::connect::HttpConnector {
+    static CONNECTOR: OnceLock<hyper_util::client::legacy::connect::HttpConnector> =
+        OnceLock::new();
+    CONNECTOR.get_or_init(|| {
+        let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
+        connector.enforce_http(false);
+        connector.set_nodelay(true);
+        connector.set_keepalive(Some(Duration::from_secs(60)));
+        connector
+    })
+}
+
 /// Lazily-initialized hyper client with header-case preservation enabled.
 fn global_hyper_client() -> &'static HyperClient {
     static CLIENT: OnceLock<HyperClient> = OnceLock::new();
     CLIENT.get_or_init(|| {
         let connector = HttpsConnectorBuilder::new()
-            .with_webpki_roots()
+            .with_tls_config(global_tls_client_config().as_ref().clone())
             .https_or_http()
             .enable_http1()
-            .build();
+            .wrap_connector(global_http_connector().clone());
 
         Client::builder(TokioExecutor::new())
             .http1_preserve_header_case(true)
@@ -290,32 +320,31 @@ pub async fn send_request(
         proxy_url.map(super::http_client::mask_url),
     );
 
+    let deadline = tokio::time::Instant::now() + timeout;
+
     if let Some(original_cases) = original_cases
         .as_ref()
         .filter(|cases| !cases.cases.is_empty())
     {
-        // Primary path: use raw write + hyper handshake for exact header casing
-        let result = tokio::time::timeout(
-            timeout,
+        // Primary path: use raw write + hyper handshake for exact header casing.
+        // Do NOT fall back to `global_hyper_client()` on I/O failure: the request may
+        // already have reached a billing upstream, and retrying with a fresh timeout
+        // would risk double-billing and 2x timeout amplification.
+        return tokio::time::timeout_at(
+            deadline,
             send_raw_request(&uri, &method, &headers, original_cases, &body, proxy_url),
         )
         .await
         .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?;
-
-        match result {
-            Ok(resp) => return Ok(resp),
-            Err(e) => {
-                if proxy_url.is_some() {
-                    // Don't bypass configured proxy with direct connect fallback
-                    return Err(e);
-                }
-                log::warn!("[HyperClient] Raw write failed, falling back to hyper-util: {e}");
-                // Fall through to hyper-util Client
-            }
-        }
     }
 
-    // Fallback: hyper-util Client (title-case headers, no proxy support)
+    if proxy_url.is_some() {
+        return Err(ProxyError::ForwardFailed(
+            "Proxy request requires original header cases for CONNECT tunnel".to_string(),
+        ));
+    }
+
+    // Fallback when caller supplied no OriginalHeaderCases (direct only)
     let mut req = http::Request::builder()
         .method(method)
         .uri(&uri)
@@ -326,7 +355,7 @@ pub async fn send_request(
     *req.extensions_mut() = original_extensions;
 
     let client = global_hyper_client();
-    let resp = tokio::time::timeout(timeout, client.request(req))
+    let resp = tokio::time::timeout_at(deadline, client.request(req))
         .await
         .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?
         .map_err(|e| {
@@ -504,21 +533,35 @@ impl RawConnectionPool {
         }
     }
 
+    fn evict_expired_locked(
+        guard: &mut HashMap<PoolKey, VecDeque<PooledConn>>,
+        now: Instant,
+        idle_timeout: Duration,
+    ) -> usize {
+        let mut evicted = 0usize;
+        guard.retain(|_, queue| {
+            while queue
+                .front()
+                .is_some_and(|entry| now.duration_since(entry.returned_at) >= idle_timeout)
+            {
+                queue.pop_front();
+                evicted += 1;
+            }
+            !queue.is_empty()
+        });
+        evicted
+    }
+
     fn take(&self, key: &PoolKey) -> Option<UpstreamStream> {
         let now = Instant::now();
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let queue = guard.get_mut(key)?;
-        while queue
-            .front()
-            .is_some_and(|entry| now.duration_since(entry.returned_at) >= self.idle_timeout)
-        {
-            queue.pop_front();
+        let evicted = Self::evict_expired_locked(&mut guard, now, self.idle_timeout);
+        if evicted > 0 {
+            log::debug!("[HyperClient] Pool evicted {evicted} expired idle connection(s)");
         }
+        let queue = guard.get_mut(key)?;
         let mut selected = None;
         while let Some(mut entry) = queue.pop_back() {
-            if now.duration_since(entry.returned_at) >= self.idle_timeout {
-                continue;
-            }
             if entry.stream.is_reusable_idle() {
                 selected = Some(entry.stream);
                 break;
@@ -526,6 +569,9 @@ impl RawConnectionPool {
         }
         if queue.is_empty() {
             guard.remove(key);
+        }
+        if selected.is_some() {
+            log::debug!("[HyperClient] Pool hit for {}:{}", key.host, key.port);
         }
         selected
     }
@@ -539,15 +585,7 @@ impl RawConnectionPool {
         }
         let now = Instant::now();
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|_, queue| {
-            while queue
-                .front()
-                .is_some_and(|entry| now.duration_since(entry.returned_at) >= self.idle_timeout)
-            {
-                queue.pop_front();
-            }
-            !queue.is_empty()
-        });
+        Self::evict_expired_locked(&mut guard, now, self.idle_timeout);
 
         let queue = guard.entry(key).or_default();
         while queue.len() >= self.max_idle_per_key {
@@ -611,15 +649,39 @@ async fn open_upstream_stream(
 
     if scheme.eq_ignore_ascii_case("https") {
         let tls_connector = global_tls_connector();
-        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+        let clean_host = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(host);
+        let server_name = rustls::pki_types::ServerName::try_from(clean_host.to_string())
             .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
         let tls_stream = tls_connector
             .connect(server_name, stream)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))?;
+            .map_err(|e| {
+                ProxyError::ForwardFailed(format!(
+                    "TLS handshake failed: {}",
+                    super::error::describe_error_chain(&e)
+                ))
+            })?;
         Ok(UpstreamStream::Tls(Box::new(tls_stream)))
     } else {
         Ok(UpstreamStream::Plain(stream))
+    }
+}
+
+enum StreamSendError {
+    /// Failed before any response bytes were read (stale idle pooled socket).
+    RetryableBeforeResponse(ProxyError),
+    /// Upstream already began replying or failed in a non-stale way: never retry.
+    Final(ProxyError),
+}
+
+impl StreamSendError {
+    fn into_proxy_error(self) -> ProxyError {
+        match self {
+            Self::RetryableBeforeResponse(e) | Self::Final(e) => e,
+        }
     }
 }
 
@@ -630,19 +692,24 @@ async fn send_on_stream(
     request_allows_reuse: bool,
     pool_key: PoolKey,
     pool: &Arc<RawConnectionPool>,
-) -> Result<ProxyResponse, ProxyError> {
+) -> Result<ProxyResponse, StreamSendError> {
     use tokio::io::AsyncWriteExt;
 
-    stream
-        .write_all(raw)
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
-    stream
-        .flush()
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
+    stream.write_all(raw).await.map_err(|e| {
+        StreamSendError::RetryableBeforeResponse(ProxyError::ForwardFailed(format!(
+            "Write failed: {}",
+            super::error::describe_error_chain(&e)
+        )))
+    })?;
+    stream.flush().await.map_err(|e| {
+        StreamSendError::RetryableBeforeResponse(ProxyError::ForwardFailed(format!(
+            "Flush failed: {}",
+            super::error::describe_error_chain(&e)
+        )))
+    })?;
 
-    let filtered = WriteFilter::new(stream);
+    let read_any = Arc::new(AtomicBool::new(false));
+    let filtered = WriteFilter::new(stream, Arc::clone(&read_any));
     do_hyper_response_pooled(
         filtered,
         method,
@@ -651,6 +718,13 @@ async fn send_on_stream(
         Arc::clone(pool),
     )
     .await
+    .map_err(|e| {
+        if !read_any.load(Ordering::Acquire) {
+            StreamSendError::RetryableBeforeResponse(e)
+        } else {
+            StreamSendError::Final(e)
+        }
+    })
 }
 
 /// Send request via raw TCP/TLS with exact original header casing and pooled keep-alive reuse.
@@ -734,8 +808,10 @@ async fn send_raw_request_with_pool(
     .await
     {
         Ok(resp) => Ok(resp),
-        Err(err) if reused => {
-            log::debug!("[HyperClient] Stale pooled connection failed before response, retrying fresh: {err}");
+        Err(StreamSendError::RetryableBeforeResponse(err)) if reused => {
+            log::debug!(
+                "[HyperClient] Stale pooled connection failed before any response bytes, retrying fresh: {err}"
+            );
             let fresh = open_upstream_stream(scheme, host, port, proxy_url).await?;
             send_on_stream(
                 fresh,
@@ -746,8 +822,9 @@ async fn send_raw_request_with_pool(
                 pool,
             )
             .await
+            .map_err(StreamSendError::into_proxy_error)
         }
-        Err(err) => Err(err),
+        Err(err) => Err(err.into_proxy_error()),
     }
 }
 
@@ -763,15 +840,19 @@ async fn send_raw_request_with_pool(
 async fn connect_direct(host: &str, port: u16) -> Result<tokio::net::TcpStream, ProxyError> {
     use tower::Service;
 
-    // `host` comes from `http::Uri::host()`, which keeps IPv6 literals bracketed.
+    // `host` comes from `http::Uri::host()` or `url::Url::host_str()`, which keeps IPv6 literals bracketed.
     let dst: http::Uri = format!("http://{host}:{port}/")
         .parse()
         .map_err(|e| ProxyError::ForwardFailed(format!("Invalid upstream address: {e}")))?;
-    let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
-    connector.enforce_http(false);
+    let mut connector = global_http_connector().clone();
     std::future::poll_fn(|cx| connector.poll_ready(cx))
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?;
+        .map_err(|e| {
+            ProxyError::ForwardFailed(format!(
+                "TCP connect failed: {}",
+                super::error::describe_error_chain(&e)
+            ))
+        })?;
     let io = connector.call(dst).await.map_err(|e| {
         ProxyError::ForwardFailed(format!(
             "TCP connect failed: {}",
@@ -779,6 +860,27 @@ async fn connect_direct(host: &str, port: u16) -> Result<tokio::net::TcpStream, 
         ))
     })?;
     Ok(io.into_inner())
+}
+
+fn percent_decode_component(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Establish a connection through an HTTP CONNECT proxy tunnel.
@@ -805,30 +907,35 @@ async fn connect_via_proxy(
         .port()
         .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
 
-    // Build Proxy-Authorization header if credentials are present
-    let proxy_auth = if !parsed.username().is_empty() {
-        let password = parsed.password().unwrap_or("");
-        let credentials = format!("{}:{}", parsed.username(), password);
+    // Build Proxy-Authorization header if credentials are present (percent-decoded per RFC 3986)
+    let proxy_auth = if !parsed.username().is_empty() || parsed.password().is_some() {
+        let user = percent_decode_component(parsed.username());
+        let password = percent_decode_component(parsed.password().unwrap_or(""));
+        let credentials = format!("{user}:{password}");
         let encoded = base64::engine::general_purpose::STANDARD.encode(credentials);
         Some(format!("Proxy-Authorization: Basic {encoded}\r\n"))
     } else {
         None
     };
 
-    // Connect to the proxy
-    let tcp = tokio::net::TcpStream::connect((proxy_host, proxy_port))
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Proxy TCP connect failed: {e}")))?;
+    // Connect to the proxy using Happy Eyeballs + nodelay/keepalive
+    let tcp = connect_direct(proxy_host, proxy_port).await?;
 
     // Wrap with TLS if the proxy URL uses https://
     let mut stream: ProxyStream = if parsed.scheme() == "https" {
         let tls_connector = global_tls_connector();
-        let server_name = rustls::pki_types::ServerName::try_from(proxy_host.to_string())
+        let clean_proxy_host = proxy_host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(proxy_host);
+        let server_name = rustls::pki_types::ServerName::try_from(clean_proxy_host.to_string())
             .map_err(|e| ProxyError::ForwardFailed(format!("Invalid proxy server name: {e}")))?;
-        let tls_stream = tls_connector
-            .connect(server_name, tcp)
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Proxy TLS handshake failed: {e}")))?;
+        let tls_stream = tls_connector.connect(server_name, tcp).await.map_err(|e| {
+            ProxyError::ForwardFailed(format!(
+                "Proxy TLS handshake failed: {}",
+                super::error::describe_error_chain(&e)
+            ))
+        })?;
         ProxyStream::Tls(Box::new(tls_stream))
     } else {
         ProxyStream::Tcp(tcp)
@@ -847,23 +954,38 @@ async fn connect_via_proxy(
     stream
         .write_all(connect_req.as_bytes())
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT write failed: {e}")))?;
-    stream
-        .flush()
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT flush failed: {e}")))?;
+        .map_err(|e| {
+            ProxyError::ForwardFailed(format!(
+                "CONNECT write failed: {}",
+                super::error::describe_error_chain(&e)
+            ))
+        })?;
+    stream.flush().await.map_err(|e| {
+        ProxyError::ForwardFailed(format!(
+            "CONNECT flush failed: {}",
+            super::error::describe_error_chain(&e)
+        ))
+    })?;
 
     // Read the proxy's response status line
     let mut reader = BufReader::new(&mut stream);
     let mut status_line = String::new();
-    reader
-        .read_line(&mut status_line)
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT read failed: {e}")))?;
+    let status_read = reader.read_line(&mut status_line).await.map_err(|e| {
+        ProxyError::ForwardFailed(format!(
+            "CONNECT read failed: {}",
+            super::error::describe_error_chain(&e)
+        ))
+    })?;
+    if status_read == 0 {
+        return Err(ProxyError::ForwardFailed(
+            "Proxy CONNECT closed before status line".to_string(),
+        ));
+    }
 
-    // Expect "HTTP/1.1 200 ..." or "HTTP/1.0 200 ..."
-    if !status_line.contains(" 200 ") {
-        if status_line.contains(" 407 ") {
+    // Expect "HTTP/1.1 200..." or "HTTP/1.0 200..." (reason-phrase optional)
+    let status_code = status_line.split_whitespace().nth(1).unwrap_or("");
+    if status_code != "200" {
+        if status_code == "407" {
             return Err(ProxyError::AuthError(format!(
                 "Proxy authentication required (407): {}",
                 status_line.trim()
@@ -875,13 +997,31 @@ async fn connect_via_proxy(
         )));
     }
 
-    // Drain remaining response headers (until empty line)
+    // Drain remaining response headers (until empty line), bounded for safety
+    const MAX_CONNECT_HEADER_LINES: usize = 64;
+    const MAX_CONNECT_HEADER_BYTES: usize = 64 * 1024;
+    let mut header_bytes = 0usize;
+    let mut line_count = 0usize;
     loop {
         let mut line = String::new();
-        reader
-            .read_line(&mut line)
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT header read: {e}")))?;
+        let n = reader.read_line(&mut line).await.map_err(|e| {
+            ProxyError::ForwardFailed(format!(
+                "CONNECT header read: {}",
+                super::error::describe_error_chain(&e)
+            ))
+        })?;
+        if n == 0 {
+            return Err(ProxyError::ForwardFailed(
+                "Proxy CONNECT closed unexpectedly while reading headers".to_string(),
+            ));
+        }
+        header_bytes = header_bytes.saturating_add(n);
+        line_count += 1;
+        if line_count > MAX_CONNECT_HEADER_LINES || header_bytes > MAX_CONNECT_HEADER_BYTES {
+            return Err(ProxyError::ForwardFailed(
+                "Proxy CONNECT response headers exceeded limit".to_string(),
+            ));
+        }
         if line.trim().is_empty() {
             break;
         }
@@ -905,19 +1045,8 @@ async fn connect_via_proxy(
 /// keychain are trusted through the CONNECT tunnel.
 fn global_tls_connector() -> &'static tokio_rustls::TlsConnector {
     static CONNECTOR: OnceLock<tokio_rustls::TlsConnector> = OnceLock::new();
-    CONNECTOR.get_or_init(|| {
-        let mut root_store = rustls::RootCertStore::empty();
-        // Baseline: Mozilla/webpki roots
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        // Native system certs (includes user-installed proxy CAs)
-        let native = rustls_native_certs::load_native_certs();
-        let (added, _errors) = root_store.add_parsable_certificates(native.certs);
-        log::debug!("[HyperClient] TLS root store: webpki + {added} native certs");
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
-    })
+    CONNECTOR
+        .get_or_init(|| tokio_rustls::TlsConnector::from(Arc::clone(global_tls_client_config())))
 }
 
 fn header_has_token(value: &http::HeaderValue, target: &str) -> bool {
@@ -957,6 +1086,29 @@ fn filter_connection_header_value(value: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+fn push_raw_header(
+    raw: &mut Vec<u8>,
+    lower: &str,
+    wire_name: &[u8],
+    value: &[u8],
+    strip_close: bool,
+) {
+    if strip_close && (lower == "connection" || lower == "proxy-connection") {
+        let Some(filtered) = filter_connection_header_value(value) else {
+            return;
+        };
+        raw.extend_from_slice(wire_name);
+        raw.extend_from_slice(b": ");
+        raw.extend_from_slice(&filtered);
+        raw.extend_from_slice(b"\r\n");
+        return;
+    }
+    raw.extend_from_slice(wire_name);
+    raw.extend_from_slice(b": ");
+    raw.extend_from_slice(value);
+    raw.extend_from_slice(b"\r\n");
+}
+
 fn build_raw_request_with_reuse(
     method: &http::Method,
     path_and_query: &str,
@@ -973,7 +1125,6 @@ fn build_raw_request_with_reuse(
     raw.extend_from_slice(path_and_query.as_bytes());
     raw.extend_from_slice(b" HTTP/1.1\r\n");
 
-    let mut emitted: HashSet<String> = HashSet::with_capacity(original_cases.cases.len());
     let mut value_cursor: HashMap<String, usize> =
         HashMap::with_capacity(original_cases.cases.len());
 
@@ -983,49 +1134,42 @@ fn build_raw_request_with_reuse(
             let cursor = value_cursor.entry(lower_name.clone()).or_insert(0);
             if let Some(value) = all_values.get(*cursor) {
                 *cursor += 1;
-                emitted.insert(lower_name.clone());
-                if strip_close && (lower_name == "connection" || lower_name == "proxy-connection") {
-                    if let Some(filtered) = filter_connection_header_value(value.as_bytes()) {
-                        raw.extend_from_slice(orig_name_bytes);
-                        raw.extend_from_slice(b": ");
-                        raw.extend_from_slice(&filtered);
-                        raw.extend_from_slice(b"\r\n");
-                    }
-                    continue;
-                }
-                raw.extend_from_slice(orig_name_bytes);
-                raw.extend_from_slice(b": ");
-                raw.extend_from_slice(value.as_bytes());
-                raw.extend_from_slice(b"\r\n");
+                push_raw_header(
+                    &mut raw,
+                    lower_name,
+                    orig_name_bytes,
+                    value.as_bytes(),
+                    strip_close,
+                );
             }
         }
     }
 
-    // Append proxy-added headers (not present in the original request).
+    // Append proxy-added headers or additional values for multi-value headers.
     for name in headers.keys() {
         let lower = name.as_str().to_ascii_lowercase();
-        if !emitted.contains(&lower) {
-            for value in headers.get_all(name) {
-                if strip_close && (lower == "connection" || lower == "proxy-connection") {
-                    if let Some(filtered) = filter_connection_header_value(value.as_bytes()) {
-                        raw.extend_from_slice(name.as_str().as_bytes());
-                        raw.extend_from_slice(b": ");
-                        raw.extend_from_slice(&filtered);
-                        raw.extend_from_slice(b"\r\n");
-                    }
-                    continue;
-                }
-                raw.extend_from_slice(name.as_str().as_bytes());
-                raw.extend_from_slice(b": ");
-                raw.extend_from_slice(value.as_bytes());
-                raw.extend_from_slice(b"\r\n");
-            }
-            emitted.insert(lower);
+        let start = value_cursor.get(&lower).copied().unwrap_or(0);
+        for value in headers.get_all(name).iter().skip(start) {
+            push_raw_header(
+                &mut raw,
+                &lower,
+                name.as_str().as_bytes(),
+                value.as_bytes(),
+                strip_close,
+            );
         }
     }
 
-    // Add Content-Length if not already present
-    if !headers.contains_key(http::header::CONTENT_LENGTH) {
+    // Add Content-Length when appropriate and not framed with Transfer-Encoding
+    let omit_empty_content_length = body.is_empty()
+        && matches!(
+            *method,
+            http::Method::GET | http::Method::HEAD | http::Method::DELETE
+        );
+    if !headers.contains_key(http::header::CONTENT_LENGTH)
+        && !headers.contains_key(http::header::TRANSFER_ENCODING)
+        && !omit_empty_content_length
+    {
         raw.extend_from_slice(b"Content-Length: ");
         raw.extend_from_slice(body.len().to_string().as_bytes());
         raw.extend_from_slice(b"\r\n");
@@ -1092,7 +1236,12 @@ async fn do_hyper_response_pooled(
         .preserve_header_case(true)
         .handshake::<_, http_body_util::Full<Bytes>>(io)
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Handshake failed: {e}")))?;
+        .map_err(|e| {
+            ProxyError::ForwardFailed(format!(
+                "Handshake failed: {}",
+                super::error::describe_error_chain(&e)
+            ))
+        })?;
 
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<bool>();
     let (reuse_tx, reuse_rx) = tokio::sync::oneshot::channel::<bool>();
@@ -1148,10 +1297,12 @@ async fn do_hyper_response_pooled(
         .body(http_body_util::Full::new(Bytes::new()))
         .map_err(|e| ProxyError::ForwardFailed(format!("Build dummy request: {e}")))?;
 
-    let resp = sender
-        .send_request(dummy_req)
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Response parse failed: {e}")))?;
+    let resp = sender.send_request(dummy_req).await.map_err(|e| {
+        ProxyError::ForwardFailed(format!(
+            "Response parse failed: {}",
+            super::error::describe_error_chain(&e)
+        ))
+    })?;
 
     // Drop sender immediately so `conn.without_shutdown()` finishes once the response body ends.
     drop(sender);
@@ -1214,11 +1365,12 @@ async fn do_hyper_response_pooled(
 /// sends in reply to our raw-written request.
 struct WriteFilter<S> {
     inner: S,
+    read_any: Arc<AtomicBool>,
 }
 
 impl<S> WriteFilter<S> {
-    fn new(inner: S) -> Self {
-        Self { inner }
+    fn new(inner: S, read_any: Arc<AtomicBool>) -> Self {
+        Self { inner, read_any }
     }
 
     fn into_inner(self) -> S {
@@ -1232,9 +1384,14 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WriteFilter<S> {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        // Pass reads through to the underlying stream
-        let inner = std::pin::Pin::new(&mut self.get_mut().inner);
-        inner.poll_read(cx, buf)
+        // Pass reads through to the underlying stream and mark whether any response byte arrived
+        let me = self.get_mut();
+        let before = buf.filled().len();
+        let poll = std::pin::Pin::new(&mut me.inner).poll_read(cx, buf);
+        if matches!(poll, std::task::Poll::Ready(Ok(()))) && buf.filled().len() > before {
+            me.read_any.store(true, Ordering::Release);
+        }
+        poll
     }
 }
 
@@ -2242,5 +2399,189 @@ mod tests {
             .read_to_end(&mut decoded)
             .unwrap();
         assert_eq!(decoded, orig_bytes);
+    }
+
+    #[tokio::test]
+    async fn send_request_does_not_retry_or_fallback_after_partial_upstream_response() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let req_count = Arc::new(AtomicUsize::new(0));
+        let req_clone = Arc::clone(&req_count);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let counter = Arc::clone(&req_clone);
+                tokio::spawn(async move {
+                    if read_http1_request_raw(&mut socket).await.is_some() {
+                        let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                        if n == 1 {
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                                .await;
+                        }
+                        if read_http1_request_raw(&mut socket).await.is_some() {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            // Send malformed partial HTTP bytes so upstream already received & replied
+                            let _ = socket.write_all(b"HTTP/1.1 ").await;
+                            drop(socket);
+                        }
+                    }
+                });
+            }
+        });
+
+        let pool = Arc::new(RawConnectionPool::with_config(
+            Duration::from_secs(45),
+            16,
+            64,
+        ));
+        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/messages")
+            .parse()
+            .unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(&format!("127.0.0.1:{port}")).unwrap(),
+        );
+        let cases = OriginalHeaderCases {
+            cases: vec![("host".into(), b"Host".to_vec())],
+        };
+
+        let r1 = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"1",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_full_body(r1).await, b"ok");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let err = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"2",
+            None,
+            &pool,
+        )
+        .await;
+        assert!(err.is_err());
+        assert_eq!(req_count.load(Ordering::SeqCst), 2);
+
+        // Also ensure top-level `send_request` does NOT double-send via hyper-util fallback
+        let mut ext = http::Extensions::new();
+        ext.insert(cases);
+        let err_top = send_request(
+            uri,
+            "127.0.0.1/v1/messages",
+            http::Method::POST,
+            headers,
+            ext,
+            b"3".to_vec(),
+            Duration::from_secs(5),
+            None,
+        )
+        .await;
+        assert!(err_top.is_err());
+        assert_eq!(req_count.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn build_raw_request_keeps_multi_value_headers_and_omits_empty_get_cl() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_static("api.test"),
+        );
+        headers.append("x-tag", http::HeaderValue::from_static("first"));
+        headers.append("x-tag", http::HeaderValue::from_static("second"));
+        let cases = OriginalHeaderCases {
+            cases: vec![
+                ("host".into(), b"Host".to_vec()),
+                ("x-tag".into(), b"X-Tag".to_vec()),
+            ],
+        };
+
+        let get_raw = String::from_utf8(build_raw_request_with_reuse(
+            &http::Method::GET,
+            "/v1/models",
+            &headers,
+            &cases,
+            b"",
+            true,
+        ))
+        .unwrap();
+        assert!(get_raw.contains("X-Tag: first\r\n"));
+        assert!(get_raw.contains("x-tag: second\r\n"));
+        assert!(!get_raw.contains("Content-Length:"));
+
+        let mut te_headers = headers.clone();
+        te_headers.insert(
+            http::header::TRANSFER_ENCODING,
+            http::HeaderValue::from_static("chunked"),
+        );
+        let post_te = String::from_utf8(build_raw_request_with_reuse(
+            &http::Method::POST,
+            "/v1/messages",
+            &te_headers,
+            &cases,
+            b"5\r\nhello\r\n0\r\n\r\n",
+            true,
+        ))
+        .unwrap();
+        assert!(!post_te.contains("Content-Length:"));
+    }
+
+    #[tokio::test]
+    async fn connect_via_proxy_decodes_credentials_and_accepts_no_reason_phrase_200() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let seen_auth = Arc::new(Mutex::new(None::<String>));
+        let seen_clone = Arc::clone(&seen_auth);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((sock, _)) = listener.accept().await {
+                let mut reader = BufReader::new(sock);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line.trim().is_empty()
+                    {
+                        break;
+                    }
+                    if line
+                        .to_ascii_lowercase()
+                        .starts_with("proxy-authorization:")
+                    {
+                        *seen_clone.lock().unwrap() = Some(line.trim().to_string());
+                    }
+                }
+                let mut sock = reader.into_inner();
+                let _ = sock.write_all(b"HTTP/1.1 200\r\n\r\n").await;
+            }
+        });
+
+        let proxy_url = format!("http://user%40corp:p%40ss%3A1@127.0.0.1:{port}");
+        let _stream = connect_via_proxy(&proxy_url, "sub2api.luchikey.com", 443)
+            .await
+            .unwrap();
+        let auth_hdr = seen_auth.lock().unwrap().clone().unwrap();
+        // Base64("user@corp:p@ss:1") = "dXNlckBjb3JwOnBAc3M6MQ=="
+        assert_eq!(
+            auth_hdr,
+            "Proxy-Authorization: Basic dXNlckBjb3JwOnBAc3M6MQ=="
+        );
     }
 }

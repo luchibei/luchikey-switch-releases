@@ -25,7 +25,9 @@ use tokio::sync::Mutex;
 pub use auth::{LoginInput, LoginOutcome, LogoutOutcome};
 pub use endpoints::CallArgs;
 pub use error::RelayError;
-pub(crate) use mcp::{set_pending_mcp_authorize_link, take_pending_mcp_authorize_link};
+pub(crate) use mcp::{
+    has_pending_mcp_authorize_link, set_pending_mcp_authorize_link, take_pending_mcp_authorize_link,
+};
 pub use mcp::{McpConsentDecideInput, McpConsentOutcome, McpConsentPreview};
 pub use security::{
     BindEmailInput, ChangePasswordInput, RegisterInput, ResetPasswordInput, SignedOutOutcome,

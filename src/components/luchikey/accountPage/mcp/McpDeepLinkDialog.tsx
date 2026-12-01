@@ -14,10 +14,11 @@ import { McpConsentDialog } from "./McpConsentDialog";
  */
 export function McpDeepLinkDialog() {
   const { t } = useTranslation();
-  const { signedIn, loginOpen, status, openLogin } = useRelayAccount();
+  const { signedIn, loginOpen, loading, status, openLogin } = useRelayAccount();
   const userId = status?.user?.id ?? null;
   const queryClient = useQueryClient();
   const lastOwnerRef = useRef<number | null>(null);
+  const promptedPendingRef = useRef(false);
   const [state, setState] = useState<{
     open: boolean;
     link: string | null;
@@ -30,6 +31,7 @@ export function McpDeepLinkDialog() {
       const pending = await mcpGatewayApi.takePendingAuthLink();
       const trimmed = pending?.trim();
       if (!trimmed) return;
+      promptedPendingRef.current = false;
       setState((prev) => ({
         open: true,
         link: trimmed,
@@ -50,9 +52,27 @@ export function McpDeepLinkDialog() {
           : prev,
       );
     }
-    if (!signedIn || loginOpen) return;
-    void pullPending();
-  }, [signedIn, loginOpen, userId, pullPending]);
+    if (signedIn && !loginOpen) {
+      void pullPending();
+      return;
+    }
+    // 冷启动带着 mcp-authorize 深链接启动且处于「先不登录」/未登录状态时，提示并拉起登录页（不提前消费队列）
+    if (!loading && !signedIn && !promptedPendingRef.current) {
+      let active = true;
+      void mcpGatewayApi
+        .hasPendingAuthLink()
+        .then((hasPending) => {
+          if (!active || !hasPending || promptedPendingRef.current) return;
+          promptedPendingRef.current = true;
+          if (!loginOpen) openLogin();
+          toast.info(t("luchikey.mcp.signInToAuthorize"));
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }
+  }, [signedIn, loginOpen, loading, userId, pullPending, openLogin, t]);
 
   useTauriEvent("luchikey-mcp-authorize-link", () => {
     if (signedIn && !loginOpen) {
@@ -60,6 +80,7 @@ export function McpDeepLinkDialog() {
       return;
     }
     if (!signedIn) {
+      promptedPendingRef.current = true;
       openLogin();
       toast.info(t("luchikey.mcp.signInToAuthorize"));
     }

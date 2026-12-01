@@ -239,6 +239,11 @@ pub fn relay_take_pending_mcp_authorize_link() -> Option<String> {
     crate::relay_account::take_pending_mcp_authorize_link()
 }
 
+#[tauri::command]
+pub fn relay_has_pending_mcp_authorize_link() -> bool {
+    crate::relay_account::has_pending_mcp_authorize_link()
+}
+
 /// 导出的 CSV 最多多少字节（约 30 万行用量明细）
 const MAX_CSV_BYTES: usize = 64 * 1024 * 1024;
 /// 默认文件名最长多少字

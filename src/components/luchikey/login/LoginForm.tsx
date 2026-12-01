@@ -50,6 +50,8 @@ interface LoginFormProps {
   noticeId?: string;
   /** 正在提交登录或两步验证：登录页锁住切换视图与「先不登录」 */
   onBusyChange?: (busy: boolean) => void;
+  /** 网络/代理异常时跳转到「网络与代理设置」 */
+  onOpenProxy?: () => void;
 }
 
 export function LoginForm({
@@ -61,6 +63,7 @@ export function LoginForm({
   forgotBusy = false,
   noticeId,
   onBusyChange,
+  onOpenProxy,
 }: LoginFormProps) {
   const { t } = useTranslation();
   const ids = { email: useId(), password: useId(), captcha: useId() };
@@ -71,6 +74,7 @@ export function LoginForm({
   const [password, setPassword] = useState("");
   const [captchaAnswer, setCaptchaAnswer] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [submitNetworkError, setSubmitNetworkError] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [wrongPasswords, setWrongPasswords] = useState(0);
   const [twoFactorEmail, setTwoFactorEmail] = useState<string | null>(null);
@@ -163,6 +167,7 @@ export function LoginForm({
     inFlightRef.current = true;
     setSubmitting(true);
     setError(null);
+    setSubmitNetworkError(false);
     try {
       const outcome = await relayAccountApi.login({
         email: email.trim(),
@@ -180,6 +185,12 @@ export function LoginForm({
     } catch (err) {
       if (!mountedRef.current) return;
       setError(relayErrorMessage(t, err));
+      setSubmitNetworkError(
+        !isRelayError(err) ||
+          err.kind === "network" ||
+          err.kind === "timeout" ||
+          err.kind === "server",
+      );
       if (isRelayError(err) && err.kind === "invalidCredentials") {
         setWrongPasswords((count) => count + 1);
       }
@@ -302,6 +313,24 @@ export function LoginForm({
             onRefresh={refreshCaptcha}
           />
         </div>
+        {captchaQuery.isError && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] leading-[17px] text-[var(--lk-danger-fg)]">
+            <span className="min-w-0 flex-1">
+              {relayErrorMessage(t, captchaQuery.error)}
+            </span>
+            {onOpenProxy && (
+              <PillButton
+                type="button"
+                variant="link"
+                size="sm"
+                className="-me-2 h-auto px-2 py-0.5 text-[12px]"
+                onClick={onOpenProxy}
+              >
+                {t("luchikey.nav.checkProxy")}
+              </PillButton>
+            )}
+          </div>
+        )}
       </div>
 
       <AgreementGateField
@@ -310,7 +339,22 @@ export function LoginForm({
         onAgreed={() => setError(null)}
       />
 
-      {error && <FormAlert>{error}</FormAlert>}
+      {error && (
+        <div className="flex flex-col gap-1">
+          <FormAlert>{error}</FormAlert>
+          {submitNetworkError && onOpenProxy && (
+            <PillButton
+              type="button"
+              variant="link"
+              size="sm"
+              className="-ms-2 h-auto self-start px-2 py-0.5 text-[12.5px]"
+              onClick={onOpenProxy}
+            >
+              {t("luchikey.nav.checkProxy")}
+            </PillButton>
+          )}
+        </div>
+      )}
       {nudging && <ForgotNudge closed={forgotClosed} onForgot={askForgot} />}
 
       <PillButton

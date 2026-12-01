@@ -138,4 +138,7 @@ export const mcpGatewayApi = {
 
   takePendingAuthLink: (): Promise<string | null> =>
     invoke("relay_take_pending_mcp_authorize_link"),
+
+  hasPendingAuthLink: (): Promise<boolean> =>
+    invoke("relay_has_pending_mcp_authorize_link"),
 };

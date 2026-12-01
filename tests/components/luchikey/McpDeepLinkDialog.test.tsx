@@ -193,4 +193,31 @@ describe("McpDeepLinkDialog", () => {
 
     expect(await screen.findByText("resumed@example.com")).toBeInTheDocument();
   });
+
+  it("opens login on cold start when hasPendingAuthLink returns true while signed out", async () => {
+    accountState.signedIn = false;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "relay_has_pending_mcp_authorize_link") {
+        return true;
+      }
+      return null;
+    });
+
+    const client = createTestQueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <McpDeepLinkDialog />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "relay_has_pending_mcp_authorize_link",
+      );
+      expect(openLoginMock).toHaveBeenCalledTimes(1);
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      "relay_take_pending_mcp_authorize_link",
+    );
+  });
 });

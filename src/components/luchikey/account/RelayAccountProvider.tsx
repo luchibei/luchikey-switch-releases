@@ -234,6 +234,11 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     [queryClient, dropAccountData, clearConsoleLogin],
   );
 
+  // 仅与本机命令或无需网关健康状态的查询名；其成功不应清掉真实的网关离线横幅
+  const LOCAL_ONLY_QUERY_NAMES = useRef(
+    new Set(["status", "local-mcp-servers", "mcp-tool-versions", "qr"]),
+  );
+
   // 任何账号查询报「登录已失效」或网关离线/服务异常都走同一处
   useEffect(() => {
     const cache = queryClient.getQueryCache();
@@ -242,7 +247,9 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       const [scope, name] = event.query.queryKey as readonly unknown[];
       if (scope !== relayQueryKeys.all[0]) return;
       if (event.query.state.status === "success") {
-        setGatewayError(null);
+        if (!LOCAL_ONLY_QUERY_NAMES.current.has(String(name))) {
+          setGatewayError(null);
+        }
         return;
       }
       const err = event.query.state.error;
@@ -253,7 +260,9 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       if (
         event.query.state.status === "error" &&
         isRelayError(err) &&
-        (err.kind === "network" || err.kind === "server")
+        (err.kind === "network" ||
+          err.kind === "server" ||
+          err.kind === "timeout")
       ) {
         setGatewayError(relayErrorMessage(t, err));
       }

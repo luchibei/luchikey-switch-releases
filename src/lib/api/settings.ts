@@ -8,6 +8,12 @@ import type {
 import type { AppId } from "./types";
 import type { AutoUpdateStatus, ReadyUpdate } from "@/lib/updater";
 
+export interface AppUpdateDetails {
+  version: string;
+  notes?: string | null;
+  pubDate?: string | null;
+}
+
 export interface ConfigTransferResult {
   success: boolean;
   message: string;
@@ -85,6 +91,11 @@ export const settingsApi = {
   /** 立刻在后台检查并下载最新版本（打开自动更新开关时调用） */
   async downloadAppUpdate(): Promise<ReadyUpdate | null> {
     return await invoke("download_app_update");
+  },
+
+  /** 统一由后端走代理、超时与签名版本绑定检查可用更新详情 */
+  async checkAppUpdateDetails(): Promise<AppUpdateDetails | null> {
+    return await invoke("check_app_update_details");
   },
 
   async checkUpdates(): Promise<void> {

@@ -1,5 +1,6 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { EDITION } from "@/config/edition";
+import { settingsApi } from "./api/settings";
 
 export type UpdateChannel = "stable" | "beta";
 
@@ -16,6 +17,12 @@ export interface ReadyUpdate {
   notes?: string | null;
 }
 
+/** 后端 `app_update::UpdateDownloadProgress`。 */
+export interface DownloadProgress {
+  downloaded: number;
+  total?: number | null;
+}
+
 /** 后端 `app_update::AutoUpdateStatus`。 */
 export interface AutoUpdateStatus {
   /** 这台机器能不能自动安装（便携版、Linux 非 AppImage 不行） */
@@ -30,10 +37,26 @@ export interface AutoUpdateStatus {
 
 /** 待安装版本变了的事件，载荷是 {@link ReadyUpdate}；null 表示下好的版本被撤回 */
 export const UPDATE_READY_EVENT = "app-update-ready";
+/** 应用更新下载进度事件 */
+export const UPDATE_DOWNLOAD_PROGRESS_EVENT = "update-download-progress";
 
 export interface CheckOptions {
   timeout?: number;
   channel?: UpdateChannel;
+}
+
+export function formatDownloadProgress(
+  progress?: DownloadProgress | null,
+): string | null {
+  if (!progress || progress.downloaded <= 0) return null;
+  if (progress.total && progress.total > 0) {
+    const pct = Math.min(
+      100,
+      Math.round((progress.downloaded / progress.total) * 100),
+    );
+    return `${pct}%`;
+  }
+  return `${(progress.downloaded / 1048576).toFixed(1)} MB`;
 }
 
 export async function getCurrentVersion(): Promise<string> {
@@ -45,7 +68,7 @@ export async function getCurrentVersion(): Promise<string> {
 }
 
 export async function checkForUpdate(
-  opts: CheckOptions = {},
+  _opts: CheckOptions = {},
 ): Promise<
   { status: "up-to-date" } | { status: "available"; info: UpdateInfo }
 > {
@@ -55,15 +78,10 @@ export async function checkForUpdate(
     return { status: "up-to-date" };
   }
 
-  // 动态引入，避免在未安装插件时导致打包期问题
-  const { check } = await import("@tauri-apps/plugin-updater");
-
-  const currentVersion = await getCurrentVersion();
-  const update = (await check({ timeout: opts.timeout ?? 30000 })) as {
-    version?: string;
-    notes?: string;
-    date?: string;
-  } | null;
+  const [currentVersion, update] = await Promise.all([
+    getCurrentVersion(),
+    settingsApi.checkAppUpdateDetails(),
+  ]);
 
   if (!update) {
     return { status: "up-to-date" };
@@ -71,9 +89,9 @@ export async function checkForUpdate(
 
   const info: UpdateInfo = {
     currentVersion,
-    availableVersion: update.version ?? "",
-    notes: update.notes,
-    pubDate: update.date,
+    availableVersion: update.version,
+    notes: update.notes ?? undefined,
+    pubDate: update.pubDate ?? undefined,
   };
 
   return { status: "available", info };

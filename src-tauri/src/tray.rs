@@ -2668,32 +2668,94 @@ const PROBLEM_DOT_RGB: [u8; 3] = [0xF7, 0x63, 0x0C];
 const DOT_RADIUS: f32 = 0.15;
 const DOT_RING_RADIUS: f32 = 0.21;
 
-/// 托盘平时的图标和它是不是 macOS 模板图：macOS 用单色模板图（跟随菜单栏深浅色），读不到时
-/// 和其它平台一样用应用图标。读一次缓存起来，出问题 / 恢复时在它上面加减圆点。
+#[cfg(target_os = "windows")]
+fn windows_uses_light_taskbar() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+        .and_then(|key| key.get_value::<u32, _>("SystemUsesLightTheme"))
+        .map(|value| value == 1)
+        .unwrap_or(false)
+}
+
+fn tray_uses_light_theme() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows_uses_light_taskbar()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// 托盘平时的图标和它是不是 macOS 模板图：macOS 用单色模板图（跟随菜单栏深浅色），Windows
+/// 按系统任务栏深浅主题选用高对比专用图标，读不到时和其它平台一样用应用图标。
 pub fn base_tray_icon(app: &tauri::AppHandle) -> Option<(Image<'static>, bool)> {
-    static BASE: OnceLock<Option<(Image<'static>, bool)>> = OnceLock::new();
-    BASE.get_or_init(|| {
-        #[cfg(target_os = "macos")]
-        {
+    #[cfg(target_os = "macos")]
+    {
+        static MAC_BASE: OnceLock<Option<Image<'static>>> = OnceLock::new();
+        if let Some(icon) = MAC_BASE.get_or_init(|| {
             const ICON_BYTES: &[u8] =
                 include_bytes!("../icons/tray/macos/statusbar_template_3x.png");
             match Image::from_bytes(ICON_BYTES) {
-                Ok(icon) => return Some((icon, true)),
+                Ok(icon) => Some(icon),
                 Err(err) => {
                     log::warn!("Failed to load macOS tray icon: {err}");
-                    log::warn!("Falling back to default window icon for tray");
+                    None
                 }
             }
+        }) {
+            return Some((icon.clone(), true));
         }
-        match app.default_window_icon() {
-            Some(icon) => Some((icon.clone().to_owned(), false)),
+        log::warn!("Falling back to default window icon for tray");
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        static WIN_DARK: OnceLock<Option<Image<'static>>> = OnceLock::new();
+        static WIN_LIGHT: OnceLock<Option<Image<'static>>> = OnceLock::new();
+        let light = windows_uses_light_taskbar();
+        let cached = if light {
+            WIN_LIGHT.get_or_init(|| {
+                const ICON_BYTES: &[u8] = include_bytes!("../icons/tray/windows/tray-light.png");
+                Image::from_bytes(ICON_BYTES)
+                    .map_err(|err| {
+                        log::warn!("Failed to load Windows light tray icon: {err}");
+                        err
+                    })
+                    .ok()
+            })
+        } else {
+            WIN_DARK.get_or_init(|| {
+                const ICON_BYTES: &[u8] = include_bytes!("../icons/tray/windows/tray-dark.png");
+                Image::from_bytes(ICON_BYTES)
+                    .map_err(|err| {
+                        log::warn!("Failed to load Windows dark tray icon: {err}");
+                        err
+                    })
+                    .ok()
+            })
+        };
+        if let Some(icon) = cached {
+            return Some((icon.clone(), false));
+        }
+        log::warn!("Falling back to default window icon for Windows tray");
+    }
+
+    static DEFAULT_BASE: OnceLock<Option<Image<'static>>> = OnceLock::new();
+    DEFAULT_BASE
+        .get_or_init(|| match app.default_window_icon() {
+            Some(icon) => Some(icon.clone().to_owned()),
             None => {
                 log::warn!("Failed to get default window icon for tray");
                 None
             }
-        }
-    })
-    .clone()
+        })
+        .clone()
+        .map(|icon| (icon, false))
 }
 
 /// 出问题时的图标：右下角一个实心圆点，圆点外挖一圈透明边和图形隔开。模板图只看不透明度，
@@ -2752,8 +2814,8 @@ fn tray_tooltip(texts: &TrayTexts, problems: &[TrayProblem]) -> String {
     }
 }
 
-/// 现在托盘上的（有没有圆点，悬停提示）；`None` = 托盘图标还没建好，还是建图标时的样子。
-static APPLIED_INDICATOR: Mutex<Option<(bool, String)>> = Mutex::new(None);
+/// 现在托盘上的（有没有圆点，是否浅色任务栏图标，悬停提示）；`None` = 托盘图标还没建好，还是建图标时的样子。
+static APPLIED_INDICATOR: Mutex<Option<(bool, bool, String)>> = Mutex::new(None);
 
 /// 问题区有内容时托盘图标加圆点、悬停提示写第一条问题（macOS 不设提示，见
 /// `TRAY_TOOLTIP_ENABLED`）；问题都消失后换回原图标和提示。只在变了时才动（Linux 每次换图标
@@ -2764,6 +2826,7 @@ fn update_problem_indicator(app: &tauri::AppHandle, texts: &TrayTexts, problems:
         return;
     };
     let has_dot = !problems.is_empty();
+    let light_theme = tray_uses_light_theme();
     let tooltip = if TRAY_TOOLTIP_ENABLED {
         tray_tooltip(texts, problems)
     } else {
@@ -2772,11 +2835,15 @@ fn update_problem_indicator(app: &tauri::AppHandle, texts: &TrayTexts, problems:
     // 只在锁里比对和记账：换图标要回主线程执行，不能拿着锁等。
     let icon_changed = {
         let mut applied = APPLIED_INDICATOR.lock_recover();
-        if applied.as_ref() == Some(&(has_dot, tooltip.clone())) {
+        if applied.as_ref() == Some(&(has_dot, light_theme, tooltip.clone())) {
             return;
         }
-        let changed = applied.as_ref().map_or(has_dot, |(dot, _)| *dot != has_dot);
-        *applied = Some((has_dot, tooltip.clone()));
+        let changed = applied
+            .as_ref()
+            .map_or(has_dot || light_theme, |(dot, prev_light, _)| {
+                *dot != has_dot || *prev_light != light_theme
+            });
+        *applied = Some((has_dot, light_theme, tooltip.clone()));
         changed
     };
     if icon_changed {

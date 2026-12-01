@@ -6,6 +6,7 @@ import type { Settings } from "@/types";
 const mutateAsyncMock = vi.fn();
 const useSettingsQueryMock = vi.fn();
 const setAppConfigDirOverrideMock = vi.fn();
+const setAutoLaunchMock = vi.fn();
 const applyClaudePluginConfigMock = vi.fn();
 const applyClaudeOnboardingSkipMock = vi.fn();
 const clearClaudeOnboardingSkipMock = vi.fn();
@@ -14,6 +15,7 @@ const updateTrayMenuMock = vi.fn();
 const getCurrentMock = vi.fn();
 const getAllMock = vi.fn();
 const getQueryDataMock = vi.fn();
+const setQueryDataMock = vi.fn();
 const invalidatePiDirectoryCachesMock = vi.fn();
 const toastErrorMock = vi.fn();
 const toastSuccessMock = vi.fn();
@@ -60,6 +62,7 @@ vi.mock("@tanstack/react-query", async () => {
     ...actual,
     useQueryClient: () => ({
       getQueryData: (...args: unknown[]) => getQueryDataMock(...args),
+      setQueryData: (...args: unknown[]) => setQueryDataMock(...args),
       invalidateQueries: async () => {},
     }),
   };
@@ -69,6 +72,7 @@ vi.mock("@/lib/api", () => ({
   settingsApi: {
     setAppConfigDirOverride: (...args: unknown[]) =>
       setAppConfigDirOverrideMock(...args),
+    setAutoLaunch: (...args: unknown[]) => setAutoLaunchMock(...args),
     applyClaudePluginConfig: (...args: unknown[]) =>
       applyClaudePluginConfigMock(...args),
     applyClaudeOnboardingSkip: (...args: unknown[]) =>
@@ -149,6 +153,7 @@ describe("useSettings hook", () => {
     mutateAsyncMock.mockReset();
     useSettingsQueryMock.mockReset();
     setAppConfigDirOverrideMock.mockReset();
+    setAutoLaunchMock.mockReset();
     applyClaudePluginConfigMock.mockReset();
     applyClaudeOnboardingSkipMock.mockReset();
     clearClaudeOnboardingSkipMock.mockReset();
@@ -157,6 +162,7 @@ describe("useSettings hook", () => {
     getCurrentMock.mockReset();
     getAllMock.mockReset();
     getQueryDataMock.mockReset();
+    setQueryDataMock.mockReset();
     toastErrorMock.mockReset();
     toastSuccessMock.mockReset();
     window.localStorage.clear();
@@ -192,6 +198,7 @@ describe("useSettings hook", () => {
 
     mutateAsyncMock.mockResolvedValue(true);
     setAppConfigDirOverrideMock.mockResolvedValue(true);
+    setAutoLaunchMock.mockResolvedValue(true);
     applyClaudePluginConfigMock.mockResolvedValue(true);
     applyClaudeOnboardingSkipMock.mockResolvedValue(true);
     clearClaudeOnboardingSkipMock.mockResolvedValue(true);
@@ -603,5 +610,76 @@ describe("useSettings hook", () => {
 
     expect(setAppConfigDirOverrideMock).not.toHaveBeenCalled();
     expect(metadataMock.setRequiresRestart).not.toHaveBeenCalledWith(true);
+  });
+
+  it("rolls back launchOnStartup and silentStartup when setAutoLaunch rejects", async () => {
+    serverSettings = {
+      ...serverSettings,
+      launchOnStartup: false,
+      silentStartup: false,
+    };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    settingsFormMock = createSettingsFormMock({
+      settings: {
+        ...serverSettings,
+      },
+    });
+    setAutoLaunchMock.mockRejectedValueOnce(new Error("registry locked"));
+
+    const { result } = renderHook(() => useSettings());
+    await act(async () => {
+      await result.current.autoSaveSettings({
+        launchOnStartup: true,
+        silentStartup: true,
+      });
+    });
+
+    expect(toastErrorMock).toHaveBeenCalled();
+    expect(settingsFormMock.updateSettings).toHaveBeenCalledWith({
+      launchOnStartup: false,
+      silentStartup: true,
+    });
+    expect(mutateAsyncMock).toHaveBeenCalledTimes(2);
+    expect((mutateAsyncMock.mock.calls[1][0] as Settings).launchOnStartup).toBe(
+      false,
+    );
+    expect(setQueryDataMock).toHaveBeenCalled();
+  });
+
+  it("rolls back skipClaudeOnboarding when applyClaudeOnboardingSkip fails", async () => {
+    serverSettings = {
+      ...serverSettings,
+      skipClaudeOnboarding: false,
+    };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    settingsFormMock = createSettingsFormMock({
+      settings: {
+        ...serverSettings,
+      },
+    });
+    applyClaudeOnboardingSkipMock.mockRejectedValueOnce(
+      new Error("permission denied"),
+    );
+
+    const { result } = renderHook(() => useSettings());
+    await act(async () => {
+      await result.current.autoSaveSettings({ skipClaudeOnboarding: true });
+    });
+
+    expect(toastErrorMock).toHaveBeenCalled();
+    expect(settingsFormMock.updateSettings).toHaveBeenCalledWith({
+      skipClaudeOnboarding: false,
+    });
+    expect(mutateAsyncMock).toHaveBeenCalledTimes(2);
+    expect(
+      (mutateAsyncMock.mock.calls[1][0] as Settings).skipClaudeOnboarding,
+    ).toBe(false);
+    expect(setQueryDataMock).toHaveBeenCalled();
   });
 });

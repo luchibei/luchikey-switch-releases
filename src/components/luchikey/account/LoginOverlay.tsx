@@ -10,7 +10,7 @@ const LoginScreen = lazy(() =>
  * 要登录时把登录页整窗盖在主界面上面（主界面照常挂着，登录后直接露出来）。
  * 层级低于弹窗：登录页开着时从浏览器点进来的导入链接，确认框照样显示在最上面。
  */
-export function LoginOverlay() {
+export function LoginOverlay({ onOpenProxy }: { onOpenProxy?: () => void }) {
   const { loginOpen, loading } = useRelayAccount();
   const covering = loading || loginOpen;
 
@@ -41,7 +41,7 @@ export function LoginOverlay() {
   return (
     <div className="fixed inset-0 z-30">
       <Suspense fallback={<div className="h-screen bg-[var(--lk-window)]" />}>
-        <LoginScreen />
+        <LoginScreen onOpenProxy={onOpenProxy} />
       </Suspense>
     </div>
   );

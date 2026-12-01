@@ -183,6 +183,98 @@ export function useSettings(): UseSettingsResult {
     [t],
   );
 
+  // 系统副作用（开机自启 / Claude 初次引导跳过）失败时同步回滚本地状态、配置文件与查询缓存
+  const rollbackSettingsFields = useCallback(
+    async (
+      payload: Settings,
+      revertedFields: Partial<SettingsFormState>,
+    ): Promise<Settings> => {
+      updateSettings(revertedFields);
+      const reverted: Settings = { ...payload, ...revertedFields };
+      try {
+        await saveMutation.mutateAsync(reverted);
+        queryClient.setQueryData?.(["settings"], reverted);
+      } catch (rollbackError) {
+        console.error(
+          "[useSettings] Failed to rollback settings after side-effect failure",
+          rollbackError,
+        );
+      }
+      return reverted;
+    },
+    [queryClient, saveMutation, updateSettings],
+  );
+
+  const syncAutoLaunchOrRollback = useCallback(
+    async (
+      payload: Settings,
+      prevLaunch?: boolean,
+      prevSilent?: boolean,
+    ): Promise<Settings> => {
+      if (
+        payload.launchOnStartup === undefined ||
+        payload.launchOnStartup === prevLaunch
+      ) {
+        return payload;
+      }
+      try {
+        await settingsApi.setAutoLaunch(payload.launchOnStartup);
+        return payload;
+      } catch (error) {
+        console.error("Failed to update auto-launch:", error);
+        toast.error(
+          t("settings.autoLaunchFailed", {
+            defaultValue: "设置开机自启失败",
+          }),
+        );
+        return rollbackSettingsFields(payload, {
+          launchOnStartup: prevLaunch ?? false,
+          silentStartup:
+            payload.launchOnStartup === false
+              ? (prevSilent ?? false)
+              : payload.silentStartup,
+        });
+      }
+    },
+    [rollbackSettingsFields, t],
+  );
+
+  const syncOnboardingSkipOrRollback = useCallback(
+    async (
+      payload: Settings,
+      prevSkip: boolean,
+      nextSkip: boolean,
+    ): Promise<Settings> => {
+      if (nextSkip === prevSkip) return payload;
+      try {
+        if (nextSkip) {
+          await settingsApi.applyClaudeOnboardingSkip();
+        } else {
+          await settingsApi.clearClaudeOnboardingSkip();
+        }
+        return payload;
+      } catch (error) {
+        console.warn(
+          "[useSettings] Failed to sync Claude onboarding skip",
+          error,
+        );
+        toast.error(
+          nextSkip
+            ? t("notifications.skipClaudeOnboardingFailed", {
+                defaultValue: "跳过 Claude Code 初次安装确认失败",
+              })
+            : t("notifications.clearClaudeOnboardingSkipFailed", {
+                defaultValue: "恢复 Claude Code 初次安装确认失败",
+              }),
+        );
+        return rollbackSettingsFields(payload, {
+          skipClaudeOnboarding: prevSkip,
+        });
+      }
+    },
+    [rollbackSettingsFields, t],
+  );
+
   // 即时保存设置（用于 General 标签页的实时更新）
   // 保存基础配置 + 独立的系统 API 调用（开机自启）
   const autoSaveSettings = useCallback(
@@ -217,55 +309,25 @@ export function useSettings(): UseSettingsResult {
         // 保存到配置文件
         await saveMutation.mutateAsync(payload);
 
-        // 如果开机自启状态改变，调用系统 API
-        if (
-          payload.launchOnStartup !== undefined &&
-          payload.launchOnStartup !== data?.launchOnStartup
-        ) {
-          try {
-            await settingsApi.setAutoLaunch(payload.launchOnStartup);
-          } catch (error) {
-            console.error("Failed to update auto-launch:", error);
-            toast.error(
-              t("settings.autoLaunchFailed", {
-                defaultValue: "设置开机自启失败",
-              }),
-            );
-          }
-        }
+        let latestPayload = await syncAutoLaunchOrRollback(
+          payload,
+          data?.launchOnStartup,
+          data?.silentStartup,
+        );
 
         // Claude Code 初次安装确认：开=写入 hasCompletedOnboarding=true；关=删除该字段
         // 仅在本次更新包含 skipClaudeOnboarding 时触发，避免其它自动保存误触发
         const nextSkipClaudeOnboarding = updates.skipClaudeOnboarding;
-        if (
-          nextSkipClaudeOnboarding !== undefined &&
-          nextSkipClaudeOnboarding !== (data?.skipClaudeOnboarding ?? false)
-        ) {
-          try {
-            if (nextSkipClaudeOnboarding) {
-              await settingsApi.applyClaudeOnboardingSkip();
-            } else {
-              await settingsApi.clearClaudeOnboardingSkip();
-            }
-          } catch (error) {
-            console.warn(
-              "[useSettings] Failed to sync Claude onboarding skip",
-              error,
-            );
-            toast.error(
-              nextSkipClaudeOnboarding
-                ? t("notifications.skipClaudeOnboardingFailed", {
-                    defaultValue: "跳过 Claude Code 初次安装确认失败",
-                  })
-                : t("notifications.clearClaudeOnboardingSkipFailed", {
-                    defaultValue: "恢复 Claude Code 初次安装确认失败",
-                  }),
-            );
-          }
+        if (nextSkipClaudeOnboarding !== undefined) {
+          latestPayload = await syncOnboardingSkipOrRollback(
+            latestPayload,
+            data?.skipClaudeOnboarding ?? false,
+            nextSkipClaudeOnboarding,
+          );
         }
 
         await syncClaudePluginIfChanged(
-          payload.enableClaudePluginIntegration,
+          latestPayload.enableClaudePluginIntegration,
           prevPluginEnabled,
         );
 
@@ -300,7 +362,16 @@ export function useSettings(): UseSettingsResult {
         throw error;
       }
     },
-    [data, queryClient, saveMutation, settings, syncClaudePluginIfChanged, t],
+    [
+      data,
+      queryClient,
+      saveMutation,
+      settings,
+      syncAutoLaunchOrRollback,
+      syncClaudePluginIfChanged,
+      syncOnboardingSkipOrRollback,
+      t,
+    ],
   );
 
   // 完整保存设置（用于 Advanced 标签页的手动保存）
@@ -339,52 +410,21 @@ export function useSettings(): UseSettingsResult {
         // 基准值换成刚存的：设置页不卸载，下次比较和「需要重启」都只跟真正没保存的改动走
         commitAppConfigDir(sanitizedAppDir);
 
-        // 只在开机自启状态真正改变时调用系统 API
-        if (
-          payload.launchOnStartup !== undefined &&
-          payload.launchOnStartup !== data?.launchOnStartup
-        ) {
-          try {
-            await settingsApi.setAutoLaunch(payload.launchOnStartup);
-          } catch (error) {
-            console.error("Failed to update auto-launch:", error);
-            toast.error(
-              t("settings.autoLaunchFailed", {
-                defaultValue: "设置开机自启失败",
-              }),
-            );
-          }
-        }
+        let latestPayload = await syncAutoLaunchOrRollback(
+          payload,
+          data?.launchOnStartup,
+          data?.silentStartup,
+        );
 
         // Claude Code 初次安装确认：开=写入 hasCompletedOnboarding=true；关=删除该字段
-        const prevSkipClaudeOnboarding = data?.skipClaudeOnboarding ?? false;
-        const nextSkipClaudeOnboarding = payload.skipClaudeOnboarding ?? false;
-        if (nextSkipClaudeOnboarding !== prevSkipClaudeOnboarding) {
-          try {
-            if (nextSkipClaudeOnboarding) {
-              await settingsApi.applyClaudeOnboardingSkip();
-            } else {
-              await settingsApi.clearClaudeOnboardingSkip();
-            }
-          } catch (error) {
-            console.warn(
-              "[useSettings] Failed to sync Claude onboarding skip",
-              error,
-            );
-            toast.error(
-              nextSkipClaudeOnboarding
-                ? t("notifications.skipClaudeOnboardingFailed", {
-                    defaultValue: "跳过 Claude Code 初次安装确认失败",
-                  })
-                : t("notifications.clearClaudeOnboardingSkipFailed", {
-                    defaultValue: "恢复 Claude Code 初次安装确认失败",
-                  }),
-            );
-          }
-        }
+        latestPayload = await syncOnboardingSkipOrRollback(
+          latestPayload,
+          data?.skipClaudeOnboarding ?? false,
+          payload.skipClaudeOnboarding ?? false,
+        );
 
         const pluginSynced = await syncClaudePluginIfChanged(
-          payload.enableClaudePluginIntegration,
+          latestPayload.enableClaudePluginIntegration,
           prevPluginEnabled,
         );
 
@@ -477,7 +517,9 @@ export function useSettings(): UseSettingsResult {
       saveMutation,
       settings,
       setRequiresRestart,
+      syncAutoLaunchOrRollback,
       syncClaudePluginIfChanged,
+      syncOnboardingSkipOrRollback,
       t,
     ],
   );

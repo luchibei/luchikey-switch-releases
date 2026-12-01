@@ -3,13 +3,16 @@
 LuchiKey Switch 静态更新源与下载页一键发布脚本（基于 static.luchikey.com）。
 
 .DESCRIPTION
-1. 本地预检：校验 v<Version>/SHA256SUMS.txt、latest.json 版本号与平台链接、使用 verify-minisign.py
-   对本地安装程序执行 Ed25519（minisign）验签，并调用 render-download-page.py 生成静态下载页 index.html。
+1. 本地预检：校验版本号与远端路径合法性、v<Version>/SHA256SUMS.txt（严格单段文件名）、latest.json
+   版本号与平台链接、使用 verify-minisign.py 对本地安装程序执行 Ed25519（minisign）验签及版本绑定校验，
+   并调用 render-download-page.py 生成静态下载页 index.html。
 2. 远端原子上线（非 -DryRun）：将暂存压缩包传至 luchikey-us-prod，全程在
    `/usr/local/sbin/luchikey-ops-release` 与 `/run/luchikey-frontend-acceleration.lock` 排他锁保护下
-   解包、远端 sha256sum 校验并原子切换 v<Version>/、logo.png、index.html、latest.json，同时保留历史版本目录。
-3. 公网验收：通过 curl.exe 核对 /health、/luchikey-switch、/luchikey-switch/、logo.png、latest.json、
-   安装包与便携包响应头和大小，并下载公网安装程序执行端到端 Ed25519 验签。
+   执行覆盖守卫（消除 TOCTOU）、远端 sha256sum 校验、旧根文件备份与 ERR 回滚、原子切换
+   v<Version>/（含版本固定 logo.png）、根目录 logo.png、index.html、latest.json，同时保留历史版本目录。
+3. 公网验收：通过 curl.exe 核对 /health、/luchikey-switch、/luchikey-switch/（含当前版本号）、
+   v<Version>/logo.png 与根 logo.png SHA-256、latest.json 全平台条目可达性，实际下载安装包与便携包
+   核对 SHA-256，并执行带 `--expected-version` 的端到端 Ed25519 验签。
 #>
 [CmdletBinding()]
 param(
@@ -38,6 +41,14 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+  throw "Invalid semantic version '$Version'. Expected e.g. 1.0.4 or 1.0.4-rc.1"
+}
+if ($RemoteRoot -notmatch '^/[A-Za-z0-9._/-]+$' -or $RemoteRoot -match '\.\.') {
+  throw "Invalid remote root path '$RemoteRoot'"
+}
+$RemoteRoot = $RemoteRoot.TrimEnd('/')
 
 function Resolve-ExistingFile([string]$Path, [string]$Label) {
   if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
@@ -84,6 +95,7 @@ $portableName = "LuchiKey-Switch_${Version}_x64-portable.zip"
 $setupExe = Resolve-ExistingFile (Join-Path $versionDir $setupName) "Windows NSIS installer"
 $setupSig = Resolve-ExistingFile (Join-Path $versionDir "${setupName}.sig") "Installer .sig"
 $portableZip = Resolve-ExistingFile (Join-Path $versionDir $portableName) "Portable ZIP"
+$logoHash = (Get-FileHash -LiteralPath $logoResolved -Algorithm SHA256).Hash.ToLowerInvariant()
 
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($manifest.version -ne $Version) {
@@ -107,11 +119,17 @@ if ($sumLines.Count -lt 2) {
 $localHashes = @{}
 foreach ($line in $sumLines) {
   $parts = ($line.Trim() -split '\s+')
-  if ($parts.Count -lt 2) {
-    throw "Malformed SHA256SUMS line: $line"
+  if ($parts.Count -ne 2) {
+    throw "Malformed SHA256SUMS line (expected exactly 2 columns): $line"
   }
   $expectedHash = $parts[0].ToLowerInvariant()
-  $fileName = $parts[$parts.Count - 1].TrimStart('*')
+  if ($expectedHash -notmatch '^[0-9a-f]{64}$') {
+    throw "Malformed SHA-256 digest in SHA256SUMS.txt: '$expectedHash'"
+  }
+  $fileName = $parts[1].TrimStart('*')
+  if ($fileName -notmatch '^[A-Za-z0-9._-]+$' -or $fileName -match '\.\.') {
+    throw "Unsafe filename in SHA256SUMS.txt: '$fileName'"
+  }
   $targetFile = Resolve-ExistingFile (Join-Path $versionDir $fileName) "Artifact listed in SHA256SUMS.txt"
   $actualHash = (Get-FileHash -LiteralPath $targetFile -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($actualHash -ne $expectedHash) {
@@ -121,11 +139,21 @@ foreach ($line in $sumLines) {
 }
 Write-Host "[publish] Local SHA-256 verified ($($sumLines.Count) files)."
 
-Write-Host "[publish] Verifying local Ed25519 signature (sig file + latest.json)..."
-& python $verifyPy --pubkey $pubKeyResolved --file $setupExe --sig-file $setupSig
+Write-Host "[publish] Verifying local Ed25519 signature (sig file + all manifest platforms with version binding)..."
+& python $verifyPy --pubkey $pubKeyResolved --file $setupExe --sig-file $setupSig --expected-version $Version
 if ($LASTEXITCODE -ne 0) { throw "verify-minisign.py (.sig) failed with exit $LASTEXITCODE" }
-& python $verifyPy --pubkey $pubKeyResolved --file $setupExe --manifest $manifestPath --platform "windows-x86_64"
-if ($LASTEXITCODE -ne 0) { throw "verify-minisign.py (manifest) failed with exit $LASTEXITCODE" }
+
+foreach ($prop in $manifest.platforms.PSObject.Properties) {
+  $platName = $prop.Name
+  $platUrl = [string]$prop.Value.url
+  $artifactLeaf = ($platUrl.Split('/') | Select-Object -Last 1)
+  $localArtifact = Join-Path $versionDir $artifactLeaf
+  if (-not (Test-Path -LiteralPath $localArtifact -PathType Leaf)) {
+    throw "Manifest platform '$platName' references missing local file: $localArtifact"
+  }
+  & python $verifyPy --pubkey $pubKeyResolved --file $localArtifact --manifest $manifestPath --platform $platName --expected-version $Version
+  if ($LASTEXITCODE -ne 0) { throw "verify-minisign.py (manifest/$platName) failed with exit $LASTEXITCODE" }
+}
 
 $workId = [Guid]::NewGuid().ToString("N").Substring(0, 8)
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("luchikey-publish-${Version}-${workId}")
@@ -135,14 +163,19 @@ $tarPath = Join-Path $tempRoot "bundle.tgz"
 
 try {
   New-Item -ItemType Directory -Path $stageDir, $verifyTmp -Force | Out-Null
-  Copy-Item -LiteralPath $versionDir -Destination (Join-Path $stageDir ("v" + $Version)) -Recurse -Force
+  $stageVerDir = Join-Path $stageDir ("v" + $Version)
+  Copy-Item -LiteralPath $versionDir -Destination $stageVerDir -Recurse -Force
   Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $stageDir "latest.json") -Force
   Copy-Item -LiteralPath $logoResolved -Destination (Join-Path $stageDir "logo.png") -Force
+  Copy-Item -LiteralPath $logoResolved -Destination (Join-Path $stageVerDir "logo.png") -Force
 
+  $baseTrimmed = $PublicBaseUrl.TrimEnd('/')
   $renderArgs = @(
     $renderPy,
     "--manifest", $manifestPath,
     "--version-dir", $versionDir,
+    "--logo-path", $logoResolved,
+    "--base-url", "${baseTrimmed}/",
     "--out", (Join-Path $stageDir "index.html")
   )
   if (-not [string]::IsNullOrWhiteSpace($NotesFile)) {
@@ -163,15 +196,7 @@ try {
   }
 
   $sshCommon = @("-o", "BatchMode=yes", "-o", "ProxyCommand=none", "-o", "ConnectTimeout=15")
-  if (-not $AllowOverwritePublishedVersion) {
-    $existsOnOrigin = & ssh -n @sshCommon $RemoteHost "test -d '$RemoteRoot/v$Version' && echo EXISTS || echo ABSENT"
-    if ($LASTEXITCODE -ne 0) {
-      throw "Origin overwrite precheck via SSH failed with exit $LASTEXITCODE"
-    }
-    if (($existsOnOrigin | Out-String).Trim() -eq "EXISTS") {
-      throw "Refusing to overwrite already-published immutable release '$RemoteRoot/v$Version' on $RemoteHost. Bump the version number instead, or pass -AllowOverwritePublishedVersion explicitly."
-    }
-  }
+  $allowOverwriteFlag = if ($AllowOverwritePublishedVersion) { "1" } else { "0" }
 
   Write-Host "[publish] Creating release tarball..."
   & tar.exe -C $stageDir -czf $tarPath .
@@ -187,20 +212,51 @@ set -euo pipefail
 VERSION="$1"
 REMOTE_TAR="$2"
 TARGET_ROOT="$3"
-SELF_SCRIPT="$4"
+ALLOW_OVERWRITE="$4"
+SELF_SCRIPT="$5"
 
 exec 201>/run/luchikey-frontend-acceleration.lock
 flock -x -w 30 201 || { echo "ERROR: timeout waiting for luchikey-frontend-acceleration.lock" >&2; exit 75; }
 
 STAGE="$TARGET_ROOT/.staging-${VERSION}-$$"
-cleanup() {
-  rm -rf "$STAGE" "$REMOTE_TAR" "$SELF_SCRIPT"
+BACKUP="$TARGET_ROOT/.backup-${VERSION}-$$"
+SWAPPED=0
+
+rollback() {
+  local rc=$?
+  if [ "$SWAPPED" -eq 1 ]; then
+    echo "ERROR: deploy failed after swap, restoring previous state..." >&2
+    for f in logo.png index.html latest.json; do
+      if [ -f "$BACKUP/$f" ]; then
+        mv -f "$BACKUP/$f" "$TARGET_ROOT/$f" || true
+      fi
+    done
+    if [ -d "$BACKUP/v${VERSION}" ]; then
+      rm -rf "$TARGET_ROOT/v${VERSION}" || true
+      mv -f "$BACKUP/v${VERSION}" "$TARGET_ROOT/v${VERSION}" || true
+    elif [ "$ALLOW_OVERWRITE" != "1" ]; then
+      rm -rf "$TARGET_ROOT/v${VERSION}" || true
+    fi
+  fi
+  exit "$rc"
 }
+
+cleanup() {
+  rm -rf "$STAGE" "$BACKUP" "$REMOTE_TAR" "$SELF_SCRIPT"
+}
+
+trap rollback ERR
 trap cleanup EXIT
 
-mkdir -p "$TARGET_ROOT" "$STAGE"
+if [ "$ALLOW_OVERWRITE" != "1" ] && [ -d "$TARGET_ROOT/v${VERSION}" ]; then
+  echo "Refusing to overwrite already-published immutable release '$TARGET_ROOT/v${VERSION}'. Bump version or pass -AllowOverwritePublishedVersion." >&2
+  exit 17
+fi
+
+mkdir -p "$TARGET_ROOT" "$STAGE" "$BACKUP"
 tar -xzf "$REMOTE_TAR" -C "$STAGE"
 test -f "$STAGE/v${VERSION}/SHA256SUMS.txt"
+test -f "$STAGE/v${VERSION}/logo.png"
 test -f "$STAGE/latest.json"
 test -f "$STAGE/index.html"
 test -f "$STAGE/logo.png"
@@ -210,9 +266,16 @@ test -f "$STAGE/logo.png"
 chmod 0755 "$STAGE" "$STAGE/v${VERSION}"
 find "$STAGE" -type f -exec chmod 0644 {} +
 
+for f in logo.png index.html latest.json; do
+  if [ -f "$TARGET_ROOT/$f" ]; then
+    cp -a "$TARGET_ROOT/$f" "$BACKUP/$f"
+  fi
+done
 if [ -d "$TARGET_ROOT/v${VERSION}" ]; then
-  mv "$TARGET_ROOT/v${VERSION}" "$STAGE/previous-v${VERSION}"
+  mv "$TARGET_ROOT/v${VERSION}" "$BACKUP/v${VERSION}"
 fi
+
+SWAPPED=1
 mv "$STAGE/v${VERSION}" "$TARGET_ROOT/v${VERSION}"
 mv -f "$STAGE/logo.png" "$TARGET_ROOT/logo.png"
 mv -f "$STAGE/index.html" "$TARGET_ROOT/index.html"
@@ -220,6 +283,7 @@ mv -f "$STAGE/latest.json" "$TARGET_ROOT/latest.json"
 chmod 0755 "$TARGET_ROOT"
 
 (cd "$TARGET_ROOT/v${VERSION}" && sha256sum -c SHA256SUMS.txt)
+SWAPPED=0
 echo "PUBLISH_REMOTE_OK version=${VERSION}"
 '@ -replace "`r`n", "`n"
 
@@ -233,13 +297,12 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
   if ($LASTEXITCODE -ne 0) { throw "scp deploy script upload failed with exit $LASTEXITCODE" }
 
   Write-Host "[publish] Executing locked atomic deploy via /usr/local/sbin/luchikey-ops-release..."
-  $remoteCmd = "/usr/local/sbin/luchikey-ops-release bash '$remoteScriptPath' '$Version' '$remoteTar' '$RemoteRoot' '$remoteScriptPath'"
+  $remoteCmd = "/usr/local/sbin/luchikey-ops-release bash '$remoteScriptPath' '$Version' '$remoteTar' '$RemoteRoot' '$allowOverwriteFlag' '$remoteScriptPath'"
   & ssh -n @sshCommon $RemoteHost $remoteCmd
   if ($LASTEXITCODE -ne 0) { throw "Remote deploy failed with exit $LASTEXITCODE" }
 
   Write-Host "[publish] Verifying public HTTPS endpoints on $PublicBaseUrl..."
   $origin = ([Uri]$PublicBaseUrl).GetLeftPart([System.UriPartial]::Authority)
-  $baseTrimmed = $PublicBaseUrl.TrimEnd('/')
 
   $healthCode = Invoke-CurlStatusOnly "$origin/health"
   if ($healthCode -ne "204") { throw "Expected $origin/health HTTP 204, got $healthCode" }
@@ -251,10 +314,30 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
   if ($pageHeaders -notmatch '(?im)^content-type:\s*text/html') {
     throw "Expected text/html for ${baseTrimmed}/`n$pageHeaders"
   }
+  $publicHtmlPath = Join-Path $verifyTmp "index.html"
+  & curl.exe -fsSL --max-time 30 "${baseTrimmed}/" -o $publicHtmlPath
+  if ($LASTEXITCODE -ne 0) { throw "Failed to download public index.html" }
+  $publicHtml = Get-Content -LiteralPath $publicHtmlPath -Raw -Encoding UTF8
+  if ($publicHtml -notmatch ("v" + [regex]::Escape($Version))) {
+    throw "Public index.html does not mention v$Version"
+  }
 
-  $logoHeaders = Invoke-CurlHead "${baseTrimmed}/logo.png"
+  $versionedLogoUrl = "${baseTrimmed}/v${Version}/logo.png"
+  $rootLogoUrl = "${baseTrimmed}/logo.png"
+  $logoHeaders = Invoke-CurlHead $rootLogoUrl
   if ($logoHeaders -notmatch '(?im)^content-type:\s*image/png') {
-    throw "Expected image/png for ${baseTrimmed}/logo.png`n$logoHeaders"
+    throw "Expected image/png for $rootLogoUrl`n$logoHeaders"
+  }
+  $versionedLogoHeaders = Invoke-CurlHead $versionedLogoUrl
+  if ($versionedLogoHeaders -notmatch '(?im)^content-type:\s*image/png') {
+    throw "Expected image/png for $versionedLogoUrl`n$versionedLogoHeaders"
+  }
+  $publicLogoPath = Join-Path $verifyTmp "versioned-logo.png"
+  & curl.exe -fsSL --max-time 30 $versionedLogoUrl -o $publicLogoPath
+  if ($LASTEXITCODE -ne 0) { throw "Failed to download $versionedLogoUrl" }
+  $publicLogoHash = (Get-FileHash -LiteralPath $publicLogoPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($publicLogoHash -ne $logoHash) {
+    throw "Public v${Version}/logo.png SHA-256 mismatch: expected=$logoHash actual=$publicLogoHash"
   }
 
   $publicManifestPath = Join-Path $verifyTmp "public-latest.json"
@@ -280,6 +363,27 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
     throw "Expected immutable Cache-Control on $portableUrl`n$portableHeaders"
   }
 
+  foreach ($prop in $pubManifest.platforms.PSObject.Properties) {
+    $platName = $prop.Name
+    $platUrl = [string]$prop.Value.url
+    if (-not $platUrl.StartsWith("${baseTrimmed}/v${Version}/")) {
+      throw "Public manifest platform '$platName' URL '$platUrl' does not point to ${baseTrimmed}/v${Version}/"
+    }
+    $platHead = Invoke-CurlHead $platUrl
+    if ($platHead -notmatch '(?im)^cache-control:.*immutable') {
+      throw "Expected immutable Cache-Control on platform '$platName' URL $platUrl`n$platHead"
+    }
+  }
+
+  $downloadedPortable = Join-Path $verifyTmp $portableName
+  Write-Host "[publish] Downloading public portable ZIP for SHA-256 verification..."
+  & curl.exe -fsSL --max-time 180 $portableUrl -o $downloadedPortable
+  if ($LASTEXITCODE -ne 0) { throw "Failed to download $portableUrl" }
+  $downloadedPortableHash = (Get-FileHash -LiteralPath $downloadedPortable -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($downloadedPortableHash -ne $localHashes[$portableName]) {
+    throw "Public portable ZIP SHA-256 mismatch: expected=$($localHashes[$portableName]) actual=$downloadedPortableHash"
+  }
+
   $downloadedSetup = Join-Path $verifyTmp $setupName
   Write-Host "[publish] Downloading public installer for end-to-end SHA-256 + Ed25519 verification..."
   & curl.exe -fsSL --max-time 180 $setupUrl -o $downloadedSetup
@@ -289,10 +393,10 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
   if ($downloadedHash -ne $localHashes[$setupName]) {
     throw "Public installer SHA-256 mismatch: expected=$($localHashes[$setupName]) actual=$downloadedHash"
   }
-  & python $verifyPy --pubkey $pubKeyResolved --file $downloadedSetup --manifest $publicManifestPath --platform "windows-x86_64"
+  & python $verifyPy --pubkey $pubKeyResolved --file $downloadedSetup --manifest $publicManifestPath --platform "windows-x86_64" --expected-version $Version
   if ($LASTEXITCODE -ne 0) { throw "Public installer Ed25519 verification failed with exit $LASTEXITCODE" }
 
-  Write-Host "PUBLISH_PUBLIC_VERIFY_OK version=$Version sha256=$downloadedHash"
+  Write-Host "PUBLISH_PUBLIC_VERIFY_OK version=$Version sha256=$downloadedHash portable_sha256=$downloadedPortableHash"
 } finally {
   if (Test-Path -LiteralPath $tempRoot) {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue

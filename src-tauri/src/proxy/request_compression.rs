@@ -33,7 +33,8 @@ fn is_allowed_host(uri: &http::Uri) -> bool {
 
 fn is_generation_path(uri: &http::Uri) -> bool {
     let path = uri.path().trim_end_matches('/').to_ascii_lowercase();
-    GENERATION_PATHS.iter().any(|candidate| path == *candidate)
+    let stripped = path.strip_prefix("/antigravity").unwrap_or(&path);
+    GENERATION_PATHS.contains(&stripped)
 }
 
 fn is_json_content_type(headers: &http::HeaderMap) -> bool {
@@ -106,12 +107,21 @@ fn maybe_compress_request_body_with_disabled(
     let Ok(len_header) = http::HeaderValue::from_str(&compressed.len().to_string()) else {
         return false;
     };
+    let orig_len = body.len();
+    let comp_len = compressed.len();
     headers.insert(
         http::header::CONTENT_ENCODING,
         http::HeaderValue::from_static("gzip"),
     );
     headers.insert(http::header::CONTENT_LENGTH, len_header);
     *body = compressed;
+    log::debug!(
+        "[RequestCompression] gzipped {} -> {} bytes ({:.1}%) for {}",
+        orig_len,
+        comp_len,
+        (comp_len as f64 * 100.0) / (orig_len as f64),
+        uri.path()
+    );
     true
 }
 
@@ -246,6 +256,28 @@ mod tests {
             true
         ));
         assert_eq!(b_dis, orig);
+    }
+
+    #[test]
+    fn compresses_antigravity_prefixed_luchikey_generation_post() {
+        let orig = large_json_payload(24 * 1024);
+        for path in [
+            "https://sub2api.luchikey.com/antigravity/v1/messages",
+            "https://sub2api.luchikey.com/antigravity/v1/chat/completions",
+        ] {
+            let uri: http::Uri = path.parse().unwrap();
+            let mut headers = json_headers(orig.len());
+            let mut body = orig.clone();
+            assert!(maybe_compress_request_body_with_disabled(
+                &uri,
+                &http::Method::POST,
+                &mut headers,
+                &mut body,
+                false
+            ));
+            assert_eq!(headers_ce(&headers), Some("gzip"));
+            assert!(body.len() < orig.len());
+        }
     }
 
     fn headers_ce(h: &http::HeaderMap) -> Option<&str> {

@@ -1,6 +1,6 @@
 import { useLayoutEffect, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { WifiOff, X } from "lucide-react";
+import { LogIn, TriangleAlert, WifiOff, X } from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
 import { ChromePlacementContext } from "@/components/shell/AppPageHeader";
 import type { SettingsSection } from "@/lib/navigation";
@@ -24,6 +24,10 @@ export interface LuchiKeyShellProps extends WalletPaneProps {
     onRetry: () => void;
     onOpenProxy: () => void;
     onDismiss: () => void;
+  };
+  /** 会话过期提示条（在首页之外的工具页/账号页也全局提示重新登录） */
+  sessionExpiredBanner?: {
+    onSignIn: () => void;
   };
   /** 白纸里的内容（环境变量警告条、当前页、更新提示） */
   children: ReactNode;
@@ -53,6 +57,7 @@ export function LuchiKeyShell({
   onExitSettings,
   mainRef,
   gatewayBanner,
+  sessionExpiredBanner,
   children,
   ...pane
 }: LuchiKeyShellProps) {
@@ -154,6 +159,32 @@ export function LuchiKeyShell({
                   </div>
                 </div>
               )}
+              {!inSettings &&
+                pane.view !== "lkHome" &&
+                sessionExpiredBanner && (
+                  <div
+                    role="status"
+                    data-testid="lk-session-expired-banner"
+                    className="mx-5 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[color-mix(in_srgb,var(--lk-status-warn-dot)_32%,transparent)] bg-[var(--lk-status-warn-bg)] px-3.5 py-2 text-[var(--lk-status-warn-fg)]"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <TriangleAlert
+                        className="h-4 w-4 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0 truncate text-[12.5px] font-medium">
+                        {t("luchikey.home.expiredBanner")}
+                      </span>
+                    </div>
+                    <PillButton
+                      size="sm"
+                      icon={LogIn}
+                      onClick={sessionExpiredBanner.onSignIn}
+                    >
+                      {t("luchikey.home.reSignIn")}
+                    </PillButton>
+                  </div>
+                )}
               {children}
             </main>
           </div>

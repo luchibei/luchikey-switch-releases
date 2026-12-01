@@ -2219,6 +2219,11 @@ function App() {
                 }
               : undefined
           }
+          sessionExpiredBanner={
+            relayAccount?.sessionExpired
+              ? { onSignIn: relayAccount.openLogin }
+              : undefined
+          }
         >
           {mainContent}
         </LuchiKeyShell>
@@ -2339,7 +2344,14 @@ function App() {
       />
 
       {/* LuchiKey 版：没登录时整窗盖上登录页（层级低于导入确认框与 MCP 授权提示） */}
-      {LUCHIKEY_SHELL_ENABLED && <LoginOverlay />}
+      {LUCHIKEY_SHELL_ENABLED && (
+        <LoginOverlay
+          onOpenProxy={() => {
+            relayAccount?.skipLogin();
+            openSettings("network");
+          }}
+        />
+      )}
       {LUCHIKEY_SHELL_ENABLED && <McpDeepLinkDialog />}
       <DeepLinkImportDialog />
       {/* LuchiKey 版：登录页开着时先不弹首次启动说明（会挡在登录页上面） */}

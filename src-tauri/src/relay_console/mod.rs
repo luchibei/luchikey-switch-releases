@@ -548,7 +548,7 @@ fn dispatch_elsewhere(app: &AppHandle, url: &Url, action: NavigationAction) {
                 let target_for_open = target.clone();
                 let app_for_open = app.clone();
                 let opened = tauri::async_runtime::spawn_blocking(move || {
-                    crate::host_open::open_url(&app_for_open, &target_for_open)
+                    crate::host_open::open_external_app_url(&app_for_open, &target_for_open)
                 })
                 .await;
                 match opened {

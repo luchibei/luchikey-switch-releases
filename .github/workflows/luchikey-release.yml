@@ -291,12 +291,13 @@ jobs:
           test -s "$tar_gz" || { echo "❌ Missing or empty .app.tar.gz under $bundle_root/macos" >&2; exit 1; }
 
           cp -v "$dmg" "$out_dir/LuchiKey-Switch_${VERSION}_${arch}.dmg"
-          cp -v "$tar_gz" "$out_dir/LuchiKey-Switch_${VERSION}_${arch}.app.tar.gz"
+          dest_tar="$out_dir/LuchiKey-Switch_${VERSION}_${arch}.app.tar.gz"
+          cp -v "$tar_gz" "$dest_tar"
 
           if [ "$HAS_SIGNING_KEY" = "true" ]; then
-            sig="${tar_gz}.sig"
+            pnpm tauri signer sign --app-version "$VERSION" "$dest_tar"
+            sig="${dest_tar}.sig"
             test -s "$sig" || { echo "❌ Missing or empty .app.tar.gz.sig: $sig" >&2; exit 1; }
-            cp -v "$sig" "$out_dir/LuchiKey-Switch_${VERSION}_${arch}.app.tar.gz.sig"
           fi
           ls -la "$out_dir"
 
@@ -338,7 +339,45 @@ jobs:
             --version "$VERSION" \
             --win-dir downloaded/win/windows \
             --mac-dir downloaded/mac \
+            --default-windows nsis \
+            --require-platforms windows-x86_64,windows-x86_64-msi,windows-x86_64-nsis,darwin-aarch64 \
             --out-dir final-bundle
+
+      - name: Verify release signatures and version bindings
+        env:
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet cryptography
+          pubkey=$(node -p "require('./src-tauri/tauri.conf.json').plugins.updater.pubkey")
+          python3 - "$pubkey" "$VERSION" <<'PY'
+          import json, pathlib, subprocess, sys
+          pubkey, version = sys.argv[1], sys.argv[2]
+          manifest_path = pathlib.Path("final-bundle/latest.json")
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          ver_dir = pathlib.Path(f"final-bundle/v{version}")
+          for plat, entry in (manifest.get("platforms") or {}).items():
+              leaf = entry["url"].rsplit("/", 1)[-1]
+              artifact = ver_dir / leaf
+              subprocess.run(
+                  [
+                      sys.executable,
+                      "luchikey/scripts/verify-minisign.py",
+                      "--pubkey-b64",
+                      pubkey,
+                      "--file",
+                      str(artifact),
+                      "--manifest",
+                      str(manifest_path),
+                      "--platform",
+                      plat,
+                      "--expected-version",
+                      version,
+                  ],
+                  check=True,
+              )
+          PY
+          (cd "final-bundle/v${VERSION}" && sha256sum -c SHA256SUMS.txt)
 
       - name: Upload unified release bundle
         uses: actions/upload-artifact@v7

@@ -7,9 +7,10 @@
 //! 退出后不用再下一次，不值。
 
 use crate::sync_utils::MutexExt;
+use base64::Engine as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -18,11 +19,26 @@ use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 /// 待安装的版本变了就发给前端：载荷是 `Option<ReadyUpdate>`，`null` 表示缓存作废了
 /// （版本被撤回），提示要收起。
 pub const UPDATE_READY_EVENT: &str = "app-update-ready";
+/// 应用更新下载进度事件名。
+pub const UPDATE_DOWNLOAD_PROGRESS_EVENT: &str = "update-download-progress";
 
 /// 启动后第一次检查的延迟：避开启动时的接管、导入等重活。
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
-/// CC Switch 常驻托盘，一挂就是几天；只在启动时查一次，这个开关就形同虚设。
+/// 客户端常驻托盘，一挂就是几天；只在启动时查一次，这个开关就形同虚设。
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// 更新清单检查超时。
+const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// 安装包下载超时。
+const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+/// 下载进度事件节流间隔。
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
+
+/// 应用更新下载进度（通过 `update-download-progress` 事件发给前端）。
+#[derive(Clone, Serialize)]
+pub struct UpdateDownloadProgress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
 
 struct PendingUpdate {
     update: Update,
@@ -33,6 +49,12 @@ static PENDING: Mutex<Option<PendingUpdate>> = Mutex::new(None);
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
 /// 弹窗、关于页、托盘三个入口共用：同一时间只能有一次安装（安装会替换应用、做退出清理）。
 static INSTALLING: AtomicBool = AtomicBool::new(false);
+/// 仅在启动阶段成功注册 `tauri-plugin-updater` 后置为 true，避免未配置公钥时调用 updater 触发未托管错误。
+static UPDATER_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+pub fn mark_updater_registered(registered: bool) {
+    UPDATER_REGISTERED.store(registered, Ordering::SeqCst);
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -107,20 +129,35 @@ pub fn status(routing_in_use: bool) -> AutoUpdateStatus {
     }
 }
 
-/// 缓存里这个版本的安装包（复制一份）。不从缓存取走：安装失败时还能再装，离线也能重试；
-/// 安装成功进程就退出了，缓存不用清。
-pub fn pending_bytes_for(version: &str) -> Option<Vec<u8>> {
-    pending_guard()
+/// 若内存中已有该版本的待安装包，直接取出（避免安装时额外复制十几 MB 缓冲区）。
+pub fn take_pending_bytes_for(version: &str) -> Option<(Update, Vec<u8>)> {
+    let mut guard = pending_guard();
+    if guard
         .as_ref()
-        .filter(|pending| pending.update.version == version)
-        .map(|pending| pending.bytes.clone())
+        .is_some_and(|pending| pending.update.version == version)
+    {
+        guard.take().map(|pending| (pending.update, pending.bytes))
+    } else {
+        None
+    }
 }
 
-/// 离线时的退路：检查不了更新，就装已经下好的那个版本（同样只复制、不取走）。
-pub fn any_pending() -> Option<(Update, Vec<u8>)> {
+/// 离线时的退路：取出已下载好的那个更新包用于尝试安装。
+pub fn take_any_pending() -> Option<(Update, Vec<u8>)> {
     pending_guard()
-        .as_ref()
-        .map(|pending| (pending.update.clone(), pending.bytes.clone()))
+        .take()
+        .map(|pending| (pending.update, pending.bytes))
+}
+
+/// 安装失败时放回缓存（仍受 `enabled()` 约束），避免同一离线包需要重下或双倍拷贝内存。
+pub fn restore_pending(update: Update, bytes: Vec<u8>) {
+    if !enabled() {
+        return;
+    }
+    let mut guard = pending_guard();
+    if guard.is_none() {
+        *guard = Some(PendingUpdate { update, bytes });
+    }
 }
 
 /// 缓存作废（服务器上已经没有这个版本了）：清掉，并让前端提示和托盘入口一起收起。
@@ -156,6 +193,212 @@ pub fn begin_install() -> Option<InstallGuard> {
     }
 }
 
+fn is_known_bundle_suffix(rest: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        ".app.tar.gz",
+        ".tar.gz",
+        ".appimage",
+        ".exe",
+        ".msi",
+        ".dmg",
+        ".zip",
+        ".sig",
+    ];
+    let lower = rest.to_ascii_lowercase();
+    SUFFIXES.iter().any(|suffix| lower.starts_with(suffix))
+}
+
+/// 从签名 `file:` 字段名（如 `LuchiKey Switch_1.0.4_x64-setup.exe` 或 `LuchiKey-Switch_1.0.4_aarch64.app.tar.gz`）
+/// 中提取 `_<semver>` 版本号；Tauri CLI 官方打包会在 `trusted comment` 里写入 `file:<name>` 而不带 `version:`。
+fn extract_version_from_filename(file_name: &str) -> Option<&str> {
+    let bytes = file_name.as_bytes();
+    for (idx, &ch) in bytes.iter().enumerate() {
+        if ch != b'_' {
+            continue;
+        }
+        let mut start = idx + 1;
+        if bytes.get(start).is_some_and(|b| *b == b'v' || *b == b'V') {
+            start += 1;
+        }
+        let rest = &file_name[start..];
+        let mut cursor = 0usize;
+        let mut parts_ok = true;
+        for seg in 0..3 {
+            let digits_start = cursor;
+            while cursor < rest.len() && rest.as_bytes()[cursor].is_ascii_digit() {
+                cursor += 1;
+            }
+            if cursor == digits_start {
+                parts_ok = false;
+                break;
+            }
+            if seg < 2 {
+                if rest.as_bytes().get(cursor) != Some(&b'.') {
+                    parts_ok = false;
+                    break;
+                }
+                cursor += 1;
+            }
+        }
+        if !parts_ok {
+            continue;
+        }
+        if rest.as_bytes().get(cursor) == Some(&b'-') {
+            let pre_start = cursor + 1;
+            cursor += 1;
+            while cursor < rest.len() {
+                let tail = &rest[cursor..];
+                if tail.starts_with('_') || is_known_bundle_suffix(tail) {
+                    break;
+                }
+                let b = rest.as_bytes()[cursor];
+                if b.is_ascii_alphanumeric() || b == b'-' || b == b'.' {
+                    cursor += 1;
+                } else {
+                    break;
+                }
+            }
+            if cursor == pre_start {
+                continue;
+            }
+        }
+        let end_tail = &rest[cursor..];
+        if end_tail.is_empty() || end_tail.starts_with('_') || is_known_bundle_suffix(end_tail) {
+            return Some(&rest[..cursor]);
+        }
+    }
+    None
+}
+
+fn split_trusted_comment_fields(comment: &str) -> Vec<&str> {
+    let mut fields = Vec::new();
+    for tab_part in comment.split('\t') {
+        let part = tab_part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        // 兼容用空格而非制表符分隔键值对的签名（同时保留 `file:LuchiKey Switch_...` 中的空格）
+        let mut pos = 0usize;
+        while pos < part.len() {
+            let remaining = &part[pos..];
+            let next_key = [" timestamp:", " version:", " file:"]
+                .iter()
+                .filter_map(|kw| remaining.find(kw).map(|i| i + 1))
+                .min();
+            match next_key {
+                Some(offset) if offset > 0 => {
+                    fields.push(remaining[..offset].trim());
+                    pos += offset;
+                }
+                _ => {
+                    fields.push(remaining.trim());
+                    break;
+                }
+            }
+        }
+    }
+    fields
+}
+
+/// 校验 minisign `trusted comment:` 中的版本绑定声明（兼容本地 `version:<v>` 与 CI `tauri build`
+/// 生成的 `file:<Name>_<v>_...`）是否与 manifest 目标版本一致，防止在未窃取私钥的情况下降级重放旧包。
+pub fn verify_update_signature_version(
+    signature: &str,
+    expected_version: &str,
+) -> Result<(), String> {
+    let expected = expected_version.trim();
+    let expected = expected
+        .strip_prefix('v')
+        .or_else(|| expected.strip_prefix('V'))
+        .unwrap_or(expected);
+    if expected.is_empty() {
+        return Err("更新清单版本号为空".to_string());
+    }
+
+    let trimmed = signature.trim();
+    if trimmed.is_empty() {
+        return Err("更新签名缺少内容".to_string());
+    }
+    let decoded;
+    let sig_text = if trimmed.starts_with("untrusted comment:") {
+        trimmed
+    } else {
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(trimmed)
+            .map_err(|e| format!("更新签名格式无效: {e}"))?;
+        decoded = String::from_utf8(raw).map_err(|e| format!("更新签名编码无效: {e}"))?;
+        decoded.as_str()
+    };
+
+    let lines: Vec<&str> = sig_text
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if lines.len() < 4
+        || !lines[0].starts_with("untrusted comment:")
+        || !lines[2].starts_with("trusted comment:")
+    {
+        return Err("更新签名缺少有效的受信任注释行".to_string());
+    }
+
+    let trusted_comment = lines[2]["trusted comment:".len()..].trim();
+    let mut signed_version: Option<&str> = None;
+    let mut file_version: Option<&str> = None;
+
+    for field in split_trusted_comment_fields(trusted_comment) {
+        if let Some(raw_ver) = field.strip_prefix("version:") {
+            let ver = raw_ver.trim();
+            let ver = ver
+                .strip_prefix('v')
+                .or_else(|| ver.strip_prefix('V'))
+                .unwrap_or(ver);
+            if ver.is_empty() {
+                return Err("更新签名中的版本声明为空".to_string());
+            }
+            if let Some(prev) = signed_version {
+                if prev != ver {
+                    return Err("更新签名包含冲突的版本声明".to_string());
+                }
+            }
+            signed_version = Some(ver);
+        } else if let Some(raw_file) = field.strip_prefix("file:") {
+            if let Some(fv) = extract_version_from_filename(raw_file.trim()) {
+                if let Some(prev) = file_version {
+                    if prev != fv {
+                        return Err("更新签名文件名包含冲突的版本声明".to_string());
+                    }
+                }
+                file_version = Some(fv);
+            }
+        }
+    }
+
+    if let (Some(v), Some(fv)) = (signed_version, file_version) {
+        if v != fv {
+            return Err(format!(
+                "更新签名中 version 与 file 版本不一致: version={v}, file={fv}"
+            ));
+        }
+    }
+
+    let bound_version = match (signed_version, file_version) {
+        (Some(v), _) => v,
+        (None, Some(fv)) => fv,
+        (None, None) => {
+            return Err("更新签名缺少版本绑定声明 (version: 或含版本号的 file:)".to_string())
+        }
+    };
+
+    if bound_version == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "更新签名版本与清单不一致: manifest={expected_version}, signed={bound_version}"
+        ))
+    }
+}
+
 pub fn build_updater(app: &AppHandle) -> Result<Updater, String> {
     // LuchiKey 版不走上游的更新通道（那边的安装包是 CC Switch）。检查、下载、安装都经过
     // 这里，所以在这一处拦住就够了。
@@ -165,17 +408,98 @@ pub fn build_updater(app: &AppHandle) -> Result<Updater, String> {
             crate::edition::DOWNLOAD_URL
         ));
     }
-    let builder = app.updater_builder();
-    // Windows 上 updater 以 `msiexec /passive /promptrestart` 安装 MSI。passive 没有模态框、
-    // 未指定重启选项时，安装目录里有文件被占用，Windows Installer 会不经确认直接重启系统
-    // （#8534）。`/promptrestart` 只对应 REBOOTPROMPT，挡不住这一点，因此显式追加
-    // REBOOT=ReallySuppress（即 `/norestart`）。旧版本的 updater 不带这个参数，
-    // 由 MSI 模板自身的 REBOOT 属性兜底。
+    if !UPDATER_REGISTERED.load(Ordering::SeqCst) {
+        return Err(format!(
+            "应用内更新插件未就绪，请前往 {} 手动更新",
+            crate::edition::DOWNLOAD_URL
+        ));
+    }
+    let mut builder = app.updater_builder().timeout(UPDATE_CHECK_TIMEOUT);
+    if let Some(proxy_raw) = crate::proxy::http_client::get_current_proxy_url() {
+        match url::Url::parse(proxy_raw.trim()) {
+            Ok(proxy_url) => {
+                builder = builder.proxy(proxy_url);
+            }
+            Err(e) => {
+                log::warn!("忽略无效的全局代理地址，更新器将尝试直连: {e}");
+            }
+        }
+    }
+    // Windows 上仅 MSI 需要追加 `REBOOT=ReallySuppress`：passive 模式遇文件占用可能直接重启系统
+    // （#8534）；而 NSIS 模板会把不以 `/` 开头的参数收进 `$R0` 并在每次更新后透传给重启后的命令行。
     #[cfg(target_os = "windows")]
-    let builder = builder.installer_arg("REBOOT=ReallySuppress");
+    if matches!(
+        tauri::utils::platform::bundle_type(),
+        Some(tauri::utils::config::BundleType::Msi)
+    ) {
+        builder = builder.installer_arg("REBOOT=ReallySuppress");
+    }
     builder
         .build()
         .map_err(|e| format!("初始化更新器失败: {e}"))
+}
+
+/// 检查是否有可用更新，带 30 秒超时保护并验证签名中的版本绑定声明。
+pub async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
+    let updater = build_updater(app)?;
+    let update = tokio::time::timeout(UPDATE_CHECK_TIMEOUT, updater.check())
+        .await
+        .map_err(|_| "检查更新超时，请检查网络或代理设置后重试".to_string())?
+        .map_err(|e| format!("检查更新失败: {e}"))?;
+    if let Some(ref u) = update {
+        verify_update_signature_version(&u.signature, &u.version)?;
+    }
+    Ok(update)
+}
+
+/// 下载更新安装包（带 600 秒超时保护与节流进度事件），并在插件完成 Ed25519 验签后返回。
+pub async fn download_update_bytes(
+    app: &AppHandle,
+    mut update: Update,
+) -> Result<(Update, Vec<u8>), String> {
+    verify_update_signature_version(&update.signature, &update.version)?;
+    // 覆盖 builder 的 30s 检查超时，避免慢速下载 15~20 MB 安装包在中途超时。
+    update.timeout = Some(UPDATE_DOWNLOAD_TIMEOUT);
+
+    let progress_handle = app.clone();
+    let mut downloaded: u64 = 0;
+    let mut last_emit: Option<Instant> = None;
+
+    let bytes = tokio::time::timeout(
+        UPDATE_DOWNLOAD_TIMEOUT,
+        update.download(
+            move |chunk_len, content_len| {
+                downloaded = downloaded.saturating_add(chunk_len as u64);
+                let reached_end = content_len.is_some_and(|total| downloaded >= total);
+                let should_emit = reached_end
+                    || last_emit.is_none_or(|ts| ts.elapsed() >= PROGRESS_EMIT_INTERVAL);
+                if should_emit {
+                    last_emit = Some(Instant::now());
+                    let _ = progress_handle.emit(
+                        UPDATE_DOWNLOAD_PROGRESS_EVENT,
+                        UpdateDownloadProgress {
+                            downloaded,
+                            total: content_len,
+                        },
+                    );
+                }
+            },
+            || {},
+        ),
+    )
+    .await
+    .map_err(|_| "下载更新超时，请检查网络或代理设置后重试".to_string())?
+    .map_err(|e| format!("下载更新失败: {e}"))?;
+
+    let total = bytes.len() as u64;
+    let _ = app.emit(
+        UPDATE_DOWNLOAD_PROGRESS_EVENT,
+        UpdateDownloadProgress {
+            downloaded: total,
+            total: Some(total),
+        },
+    );
+    Ok((update, bytes))
 }
 
 struct DownloadingFlag;
@@ -194,11 +518,7 @@ pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, Str
     }
     let _flag = DownloadingFlag;
 
-    let Some(update) = build_updater(app)?
-        .check()
-        .await
-        .map_err(|e| format!("检查更新失败: {e}"))?
-    else {
+    let Some(update) = check_for_update(app).await? else {
         // 已是最新（或缓存的版本被撤回了）：缓存的包不能再装。
         discard_pending(app);
         return Ok(None);
@@ -212,11 +532,15 @@ pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, Str
     }
 
     log::info!("后台下载应用更新: {}", update.version);
-    // download() 内部会校验签名，拿到字节即说明包可信。
-    let bytes = update
-        .download(|_, _| {}, || {})
-        .await
-        .map_err(|e| format!("下载更新失败: {e}"))?;
+    // download_update_bytes 内部会经过插件 Ed25519 验签及版本绑定校验。
+    let (update, bytes) = download_update_bytes(app, update).await?;
+
+    // 下载期间用户可能关闭了自动下载开关；此时放弃缓存，避免后台继续保留安装包。
+    if !enabled() {
+        log::info!("下载期间已关闭自动更新，放弃缓存安装包: {}", update.version);
+        return Ok(None);
+    }
+
     log::info!("应用更新已下载，等待用户确认安装: {}", update.version);
 
     let ready_update = ReadyUpdate {
@@ -270,5 +594,50 @@ mod tests {
         assert!(!is_installing());
         let again = begin_install();
         assert!(again.is_some());
+    }
+
+    #[test]
+    fn verify_update_signature_version_accepts_base64_and_plaintext() {
+        let plain = "untrusted comment: signature from key\nRWQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\ntrusted comment: timestamp:1732900000\tfile:LuchiKey-Switch_1.0.4_x64-setup.exe\tversion:1.0.4\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+        assert!(verify_update_signature_version(plain, "1.0.4").is_ok());
+
+        let encoded = base64::engine::general_purpose::STANDARD
+            .encode(plain.replace("version:1.0.4", "version:v1.0.4"));
+        assert!(verify_update_signature_version(&encoded, "1.0.4").is_ok());
+
+        // 兼容 CI 的 `tauri build` 签名：仅含 `file:<Name>_<ver>_...` 而不含 `version:` 键
+        let ci_style = "untrusted comment: signature from tauri secret key\nRWQ=\ntrusted comment: timestamp:1732900000\tfile:LuchiKey Switch_1.0.4_x64-setup.exe\nQUFB"; // luchikey-rebrand: keep
+        assert!(verify_update_signature_version(ci_style, "1.0.4").is_ok());
+        let ci_macos = "untrusted comment: sig\nRWQ=\ntrusted comment: timestamp:1\tfile:LuchiKey-Switch_1.0.4_aarch64.app.tar.gz\nQUFB";
+        assert!(verify_update_signature_version(ci_macos, "1.0.4").is_ok());
+        let ci_prerelease = "untrusted comment: sig\nRWQ=\ntrusted comment: timestamp:1\tfile:LuchiKey Switch_1.0.4-rc.1_x64_en-US.msi\nQUFB"; // luchikey-rebrand: keep
+        assert!(verify_update_signature_version(ci_prerelease, "1.0.4-rc.1").is_ok());
+    }
+
+    #[test]
+    fn verify_update_signature_version_rejects_mismatch_missing_or_conflicting() {
+        let mismatch =
+            "untrusted comment: sig\nRWE=\ntrusted comment: timestamp:1\tversion:1.0.3\nQUFB";
+        assert!(verify_update_signature_version(mismatch, "1.0.4").is_err());
+
+        let file_mismatch = "untrusted comment: sig\nRWE=\ntrusted comment: timestamp:1\tfile:LuchiKey Switch_1.0.3_x64-setup.exe\nQUFB"; // luchikey-rebrand: keep
+        assert!(verify_update_signature_version(file_mismatch, "1.0.4").is_err());
+
+        let version_file_conflict = "untrusted comment: sig\nRWE=\ntrusted comment: timestamp:1\tfile:LuchiKey-Switch_1.0.3_x64-setup.exe\tversion:1.0.4\nQUFB";
+        assert!(verify_update_signature_version(version_file_conflict, "1.0.4").is_err());
+
+        let missing =
+            "untrusted comment: sig\nRWE=\ntrusted comment: timestamp:1\tfile:setup.exe\nQUFB";
+        assert!(verify_update_signature_version(missing, "1.0.4").is_err());
+
+        let missing_mac = "untrusted comment: sig\nRWE=\ntrusted comment: timestamp:1\tfile:LuchiKey Switch.app.tar.gz\nQUFB"; // luchikey-rebrand: keep
+        assert!(verify_update_signature_version(missing_mac, "1.0.4").is_err());
+
+        let conflicting =
+            "untrusted comment: sig\nRWE=\ntrusted comment: version:1.0.3 version:1.0.4\nQUFB";
+        assert!(verify_update_signature_version(conflicting, "1.0.4").is_err());
+
+        assert!(verify_update_signature_version("not-valid-base64!!!", "1.0.4").is_err());
+        assert!(verify_update_signature_version("", "1.0.4").is_err());
     }
 }

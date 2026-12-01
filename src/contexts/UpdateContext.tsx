@@ -8,8 +8,12 @@ import React, {
 } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { EDITION } from "../config/edition";
-import type { ReadyUpdate, UpdateInfo } from "../lib/updater";
-import { UPDATE_READY_EVENT, checkForUpdate } from "../lib/updater";
+import type { DownloadProgress, ReadyUpdate, UpdateInfo } from "../lib/updater";
+import {
+  UPDATE_DOWNLOAD_PROGRESS_EVENT,
+  UPDATE_READY_EVENT,
+  checkForUpdate,
+} from "../lib/updater";
 import { settingsApi } from "../lib/api/settings";
 import { extractErrorMessage } from "../utils/errorUtils";
 
@@ -27,6 +31,7 @@ interface UpdateContextValue {
   // 操作方法
   checkUpdate: () => Promise<boolean>;
   resetDismiss: () => void;
+  clearUpdate: () => void;
 
   // 自动更新（下载状态在后端，主窗口重建后从后端取回）
   /** 后台已下好、等确认安装的版本 */
@@ -37,6 +42,8 @@ interface UpdateContextValue {
   routingInUse: boolean;
   /** 后台正在下载新版本 */
   autoUpdateDownloading: boolean;
+  /** 当前安装包的下载字节进度（节流更新） */
+  downloadProgress: DownloadProgress | null;
   /** 重新向后端要一次自动更新状态（开关改动后调用） */
   refreshAutoUpdate: () => Promise<void>;
   /** 立刻在后台检查并下载（开关打开时调用）；已在下载就不重复发起 */
@@ -74,6 +81,8 @@ export function UpdateProvider({
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(false);
   const [backendDownloading, setBackendDownloading] = useState(false);
   const [downloadRequested, setDownloadRequested] = useState(false);
+  const [downloadProgress, setDownloadProgress] =
+    useState<DownloadProgress | null>(null);
 
   const refreshAutoUpdate = useCallback(async () => {
     if (!enabled) return;
@@ -84,6 +93,9 @@ export function UpdateProvider({
       setBackendDownloading(status.downloading);
       setReadyUpdate(status.ready);
       setRoutingInUse(status.routingInUse);
+      if (!status.downloading) {
+        setDownloadProgress(null);
+      }
     } catch (err) {
       console.error("读取自动更新状态失败:", err);
     }
@@ -106,25 +118,46 @@ export function UpdateProvider({
     }
   }, [enabled, refreshAutoUpdate]);
 
-  // 后台下载在后端进行：挂载时取一次（轻量模式下主窗口会重建），之后听下载完成的事件
+  // 后台下载在后端进行：挂载时取一次（轻量模式下主窗口会重建），之后听下载完成与进度事件
   useEffect(() => {
     if (!enabled) return;
     void refreshAutoUpdate();
-    let unlisten: (() => void) | undefined;
+    let unlistenReady: (() => void) | undefined;
+    let unlistenProgress: (() => void) | undefined;
     let disposed = false;
-    // 载荷为 null：下好的版本被撤回，提示收起
+    // 载荷为 null：下好的版本被撤回，提示收起并同步清掉旧更新状态
     listen<ReadyUpdate | null>(UPDATE_READY_EVENT, (event) => {
-      setReadyUpdate(event.payload ?? null);
+      const next = event.payload ?? null;
+      setReadyUpdate(next);
       setBackendDownloading(false);
+      setDownloadProgress(null);
+      if (!next) {
+        setHasUpdate(false);
+        setUpdateInfo(null);
+        setIsDismissed(false);
+      }
     })
       .then((fn) => {
         if (disposed) fn();
-        else unlisten = fn;
+        else unlistenReady = fn;
       })
       .catch((err) => console.error("监听自动更新事件失败:", err));
+
+    listen<DownloadProgress>(UPDATE_DOWNLOAD_PROGRESS_EVENT, (event) => {
+      if (event.payload) {
+        setDownloadProgress(event.payload);
+      }
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenProgress = fn;
+      })
+      .catch((err) => console.error("监听下载进度事件失败:", err));
+
     return () => {
       disposed = true;
-      unlisten?.();
+      unlistenReady?.();
+      unlistenProgress?.();
     };
   }, [enabled, refreshAutoUpdate]);
 
@@ -226,6 +259,15 @@ export function UpdateProvider({
     localStorage.removeItem(DISMISSED_VERSION_KEY);
   }, []);
 
+  const clearUpdate = useCallback(() => {
+    setHasUpdate(false);
+    setUpdateInfo(null);
+    setError(null);
+    setIsDismissed(false);
+    setReadyUpdate(null);
+    setDownloadProgress(null);
+  }, []);
+
   // 应用启动时自动检查更新
   useEffect(() => {
     if (!enabled) return;
@@ -258,10 +300,12 @@ export function UpdateProvider({
     dismissUpdate,
     checkUpdate,
     resetDismiss,
+    clearUpdate,
     readyUpdate,
     autoUpdateSupported,
     routingInUse,
     autoUpdateDownloading: downloadRequested || backendDownloading,
+    downloadProgress,
     refreshAutoUpdate,
     startAutoDownload,
   };

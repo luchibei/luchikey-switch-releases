@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Render the self-contained LuchiKey Switch static download page."""
+"""Render the self-contained LuchiKey static download page."""
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import html
 import json
 import pathlib
@@ -53,10 +54,32 @@ def normalize_notes(raw_notes: str, version: str) -> list[str]:
     if lines and not (len(lines) == 1 and lines[0] == f"LuchiKey Switch v{version}"):
         return lines
     return [
-        "应用内直连 static.luchikey.com 自动检测更新并校验证书签名",
-        "支持 Windows 安装版静默覆盖升级与便携版免安装运行",
-        "本地直连与模型代理自动复用长连接并在中转节点启用大请求压缩",
+        "应用内直连 static.luchikey.com 自动检测更新并校验证书签名与版本绑定",
+        "支持 Windows 安装版静默覆盖升级与绿色便携版免安装运行",
+        "自适应系统托盘图标与代理长连接压缩优化",
     ]
+
+
+def resolve_mac_downloads(
+    version: str,
+    version_dir: pathlib.Path,
+    platforms: dict[str, dict[str, str]],
+) -> list[tuple[str, str]]:
+    """Return list of (label, relative_or_url_href) for available macOS builds."""
+    links: list[tuple[str, str]] = []
+    for arch, plat_key, label in [
+        ("aarch64", "darwin-aarch64", "macOS Apple Silicon (dmg / tar.gz)"),
+        ("x86_64", "darwin-x86_64", "macOS Intel (dmg / tar.gz)"),
+    ]:
+        dmg_name = f"LuchiKey-Switch_{version}_{arch}.dmg"
+        tar_name = f"LuchiKey-Switch_{version}_{arch}.app.tar.gz"
+        if (version_dir / dmg_name).is_file():
+            links.append((f"{label.split(' ')[0]} {label.split(' ')[1]} · .dmg", f"./v{version}/{dmg_name}"))
+        elif (version_dir / tar_name).is_file():
+            links.append((label, f"./v{version}/{tar_name}"))
+        elif isinstance(platforms.get(plat_key), dict) and platforms[plat_key].get("url"):
+            links.append((label, str(platforms[plat_key]["url"])))
+    return links
 
 
 def build_html(
@@ -70,10 +93,12 @@ def build_html(
     portable_size: int,
     portable_sha: str,
     notes: list[str],
-    has_mac_arm: bool,
-    has_mac_x64: bool,
+    mac_downloads: list[tuple[str, str]],
+    logo_src: str,
+    base_url: str,
 ) -> str:
     ver_esc = html.escape(version)
+    ver_js = json.dumps(version)
     pub_esc = html.escape(format_pub_date(pub_date))
     setup_name_esc = html.escape(setup_name)
     portable_name_esc = html.escape(portable_name)
@@ -84,23 +109,50 @@ def build_html(
     setup_href = html.escape(f"./v{version}/{setup_name}")
     portable_href = html.escape(f"./v{version}/{portable_name}")
     sums_href = html.escape(f"./v{version}/SHA256SUMS.txt")
-    ps_cmd = html.escape(
-        f"Get-FileHash .\\{setup_name} -Algorithm SHA256"
+    logo_src_esc = html.escape(logo_src)
+    canonical_url = base_url.rstrip("/") + "/"
+    canonical_esc = html.escape(canonical_url)
+    og_logo_esc = html.escape(
+        base_url.rstrip("/") + "/" + logo_src.lstrip("./")
     )
+    ps_setup_cmd = html.escape(f"Get-FileHash .\\{setup_name} -Algorithm SHA256")
+    ps_portable_cmd = html.escape(f"Get-FileHash .\\{portable_name} -Algorithm SHA256")
     notes_items = "".join(f"<li>{html.escape(item)}</li>" for item in notes)
-    mac_status = (
-        "已提供签名归档，见 latest.json"
-        if (has_mac_arm or has_mac_x64)
-        else "随后续多平台构建发布，当前 Windows x64 已可下载"
-    )
+
+    if mac_downloads:
+        mac_links_html = " · ".join(
+            f'<a href="{html.escape(href)}">{html.escape(label)}</a>'
+            for label, href in mac_downloads
+        )
+        mac_cta_html = "".join(
+            f'<a class="mac-pill" href="{html.escape(href)}">{html.escape(label)}</a>'
+            for label, href in mac_downloads
+        )
+        mac_cta_block = f"""
+          <div class="mac-row" aria-label="macOS 安装包">
+            <span class="mac-label">macOS：</span>
+            {mac_cta_html}
+          </div>"""
+    else:
+        mac_links_html = "随后续多平台构建发布，当前 Windows x64 已可下载"
+        mac_cta_block = ""
 
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>下载 LuchiKey Switch v{ver_esc} — 桌面客户端</title>
-  <link rel="icon" type="image/png" href="./logo.png">
+  <title>下载 LuchiKey v{ver_esc} — 桌面客户端</title>
+  <meta name="description" content="下载 LuchiKey 桌面客户端 v{ver_esc}：查看余额、管理 API Key，一键切换 Claude Code、Codex 与 Gemini CLI 配置。">
+  <meta name="theme-color" content="#f3f5fb" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1424" media="(prefers-color-scheme: dark)">
+  <link rel="canonical" href="{canonical_esc}">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="下载 LuchiKey v{ver_esc} — 桌面客户端">
+  <meta property="og:description" content="LuchiKey 官方静态分发站：提供 Windows 安装版、便携版下载及 Ed25519 / SHA-256 完整性校验。">
+  <meta property="og:url" content="{canonical_esc}">
+  <meta property="og:image" content="{og_logo_esc}">
+  <link rel="icon" type="image/png" href="{logo_src_esc}">
   <style>
     :root {{
       --lk-window: #f3f5fb;
@@ -112,15 +164,15 @@ def build_html(
       --lk-line-strong: #d5dceb;
       --lk-ink-1: #141b34;
       --lk-ink-2: #3b4462;
-      --lk-ink-3: #5a6380;
+      --lk-ink-3: #525b78;
       --lk-navy: #16224a;
       --lk-navy-hover: #22306a;
       --lk-navy-fg: #ffffff;
-      --lk-accent: #2f5bea;
+      --lk-accent: #274fd1;
       --lk-green-bg: #e7f6ee;
       --lk-green-fg: #116943;
       --lk-amber-bg: #fff5e4;
-      --lk-amber-fg: #855200;
+      --lk-amber-fg: #7a4a00;
       --lk-font-sans: "Segoe UI Variable Text", "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
       --lk-font-mono: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, monospace;
     }}
@@ -135,21 +187,25 @@ def build_html(
         --lk-line: #27304b;
         --lk-line-strong: #323e61;
         --lk-ink-1: #f0f4ff;
-        --lk-ink-2: #b9c3de;
-        --lk-ink-3: #8c98ba;
-        --lk-navy: #4f77ff;
-        --lk-navy-hover: #678aff;
+        --lk-ink-2: #c2cbe4;
+        --lk-ink-3: #9aa6c8;
+        --lk-navy: #2f5be0;
+        --lk-navy-hover: #3d68ea;
         --lk-navy-fg: #ffffff;
-        --lk-accent: #7aa0ff;
+        --lk-accent: #8cb0ff;
         --lk-green-bg: rgba(31, 179, 114, 0.16);
         --lk-green-fg: #7de2b1;
-        --lk-amber-bg: rgba(245, 166, 35, 0.14);
-        --lk-amber-fg: #ffd27a;
+        --lk-amber-bg: rgba(245, 166, 35, 0.16);
+        --lk-amber-fg: #ffd685;
       }}
     }}
 
     * {{
       box-sizing: border-box;
+    }}
+
+    html, body {{
+      overflow-x: hidden;
     }}
 
     body {{
@@ -173,9 +229,27 @@ def build_html(
       text-decoration: underline;
     }}
 
+    a:focus-visible,
+    button:focus-visible {{
+      outline: 2px solid var(--lk-accent);
+      outline-offset: 2px;
+    }}
+
     button {{
       font: inherit;
       cursor: pointer;
+    }}
+
+    .visually-hidden {{
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
     }}
 
     .shell {{
@@ -198,6 +272,7 @@ def build_html(
       align-items: center;
       gap: 12px;
       color: var(--lk-ink-1);
+      min-width: 0;
     }}
 
     .brand img {{
@@ -206,6 +281,14 @@ def build_html(
       border-radius: 10px;
       box-shadow: 0 2px 8px rgba(14, 27, 66, 0.22);
       flex-shrink: 0;
+    }}
+
+    .brand-text {{
+      min-width: 0;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 2px 8px;
     }}
 
     .brand-name {{
@@ -217,7 +300,6 @@ def build_html(
     .brand-sub {{
       font-size: 13px;
       color: var(--lk-ink-3);
-      margin-left: 8px;
       font-weight: 500;
     }}
 
@@ -247,6 +329,38 @@ def build_html(
       text-decoration: none;
       background: var(--lk-panel);
       color: var(--lk-ink-1);
+    }}
+
+    .stale-banner {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+      padding: 12px 16px;
+      border-radius: 16px;
+      background: var(--lk-amber-bg);
+      color: var(--lk-amber-fg);
+      border: 1px solid rgba(245, 166, 35, 0.35);
+      font-size: 13.5px;
+      font-weight: 500;
+    }}
+
+    .stale-banner[hidden] {{
+      display: none;
+    }}
+
+    .stale-refresh-btn {{
+      flex-shrink: 0;
+      height: 32px;
+      padding: 0 14px;
+      border-radius: 999px;
+      border: 1px solid currentColor;
+      background: var(--lk-page);
+      color: var(--lk-ink-1);
+      font-size: 12.5px;
+      font-weight: 600;
     }}
 
     .sheet {{
@@ -285,7 +399,7 @@ def build_html(
 
     h1 {{
       margin: 14px 0 10px;
-      font-size: clamp(26px, 3.2vw, 34px);
+      font-size: clamp(24px, 3.2vw, 34px);
       line-height: 1.2;
       letter-spacing: -0.02em;
       font-weight: 800;
@@ -302,7 +416,7 @@ def build_html(
       display: flex;
       flex-direction: column;
       gap: 12px;
-      max-width: 460px;
+      max-width: 480px;
     }}
 
     .btn-primary,
@@ -310,10 +424,11 @@ def build_html(
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 14px;
+      gap: 12px;
+      flex-wrap: wrap;
       width: 100%;
       min-height: 56px;
-      padding: 12px 18px;
+      padding: 12px 16px;
       border-radius: 16px;
       text-decoration: none;
       transition: transform 120ms ease, background-color 140ms ease, border-color 140ms ease;
@@ -328,7 +443,7 @@ def build_html(
       background: var(--lk-navy);
       color: var(--lk-navy-fg);
       border: 1px solid transparent;
-      box-shadow: 0 8px 20px rgba(22, 34, 74, 0.18);
+      box-shadow: 0 8px 20px rgba(22, 34, 74, 0.2);
     }}
 
     .btn-primary:hover {{
@@ -352,6 +467,11 @@ def build_html(
       align-items: center;
       gap: 12px;
       min-width: 0;
+      flex: 1 1 200px;
+    }}
+
+    .btn-main > span {{
+      min-width: 0;
     }}
 
     .btn-title {{
@@ -364,8 +484,9 @@ def build_html(
     .btn-sub {{
       display: block;
       font-size: 12.5px;
-      opacity: 0.84;
+      opacity: 0.92;
       font-variant-numeric: tabular-nums;
+      word-break: break-word;
     }}
 
     .btn-badge {{
@@ -374,13 +495,38 @@ def build_html(
       border-radius: 999px;
       font-size: 12px;
       font-weight: 600;
-      background: rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.2);
     }}
 
     .btn-secondary .btn-badge {{
       background: var(--lk-page);
       color: var(--lk-ink-2);
       border: 1px solid var(--lk-line);
+    }}
+
+    .mac-row {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 14px;
+      font-size: 13px;
+    }}
+
+    .mac-label {{
+      color: var(--lk-ink-3);
+      font-weight: 600;
+    }}
+
+    .mac-pill {{
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--lk-line-strong);
+      background: var(--lk-panel-2);
+      color: var(--lk-ink-1);
+      font-weight: 500;
     }}
 
     .mode-notes {{
@@ -397,11 +543,18 @@ def build_html(
       color: var(--lk-ink-1);
     }}
 
+    .mode-notes code {{
+      font-family: var(--lk-font-mono);
+      font-size: 12px;
+      word-break: break-all;
+    }}
+
     .spec-panel {{
       background: var(--lk-panel);
       border: 1px solid var(--lk-line);
       border-radius: 22px;
       padding: 20px 22px;
+      min-width: 0;
     }}
 
     .spec-panel h2 {{
@@ -442,6 +595,7 @@ def build_html(
       font-weight: 600;
       text-align: right;
       font-variant-numeric: tabular-nums;
+      word-break: break-word;
     }}
 
     .notes-box {{
@@ -523,7 +677,7 @@ def build_html(
 
     .hash-meta {{
       min-width: 0;
-      flex: 1 1 360px;
+      flex: 1 1 260px;
     }}
 
     .hash-file {{
@@ -564,8 +718,13 @@ def build_html(
       color: var(--lk-green-fg);
     }}
 
-    .cmd-box {{
+    .cmd-list {{
       margin-top: 10px;
+      display: grid;
+      gap: 8px;
+    }}
+
+    .cmd-box {{
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -582,6 +741,8 @@ def build_html(
       font-size: 12.5px;
       color: var(--lk-ink-1);
       word-break: break-all;
+      min-width: 0;
+      flex: 1 1 220px;
     }}
 
     .footer {{
@@ -609,15 +770,43 @@ def build_html(
         gap: 20px;
       }}
     }}
+
+    @media (max-width: 480px) {{
+      .sheet {{
+        padding: 16px 14px;
+        border-radius: 18px;
+      }}
+      .spec-panel {{
+        padding: 16px 14px;
+      }}
+      .spec-row {{
+        flex-wrap: wrap;
+        gap: 4px 10px;
+      }}
+      .spec-row dd {{
+        text-align: left;
+      }}
+      .hash-meta,
+      .cmd-box code {{
+        flex-basis: 100%;
+      }}
+    }}
+
+    @media (prefers-reduced-motion: reduce) {{
+      *, *::before, *::after {{
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }}
+    }}
   </style>
 </head>
 <body>
   <main class="shell">
     <header class="topbar">
       <div class="brand">
-        <img src="./logo.png" alt="LuchiKey" width="34" height="34">
-        <div>
-          <span class="brand-name">LuchiKey Switch</span>
+        <img src="{logo_src_esc}" alt="LuchiKey" width="34" height="34">
+        <div class="brand-text">
+          <span class="brand-name">LuchiKey</span>
           <span class="brand-sub">官方静态分发站</span>
         </div>
       </div>
@@ -628,6 +817,11 @@ def build_html(
     </header>
 
     <section class="sheet">
+      <div id="lk-stale-banner" class="stale-banner" hidden role="status">
+        <span id="lk-stale-text"></span>
+        <button type="button" class="stale-refresh-btn" id="lk-stale-refresh">刷新页面</button>
+      </div>
+
       <div class="hero">
         <div>
           <span class="status-tag">
@@ -669,11 +863,11 @@ def build_html(
               </span>
               <span class="btn-badge">免安装 ZIP</span>
             </a>
-          </div>
+          </div>{mac_cta_block}
 
           <ul class="mode-notes">
-            <li><strong>安装版 (.exe)</strong>：支持应用内检测新版本、Ed25519 验签与一键静默覆盖升级，不丢失现有配置与登录状态。</li>
-            <li><strong>便携版 (.zip)</strong>：内含 <code>portable.ini</code> 标记，解压后即开即用，升级时请回本页下载覆盖。</li>
+            <li><strong>安装版 (.exe)</strong>：支持应用内检测新版本、Ed25519 验签（含版本防降级绑定）与一键静默覆盖升级，不丢失现有配置与登录状态。</li>
+            <li><strong>便携版 (.zip)</strong>：内含 <code>luchikey-switch.exe</code>、<code>WebView2Loader.dll</code> 与 <code>portable.ini</code> 标记，解压后即开即用；升级时下载新版压缩包解压覆盖 exe 与 dll（保留 <code>portable.ini</code>），配置与数据保存在 <code>%USERPROFILE%\\.luchikey-switch</code>，不会因覆盖而丢失。</li>
           </ul>
         </div>
 
@@ -697,8 +891,8 @@ def build_html(
               <dd>Ed25519 (minisign)</dd>
             </div>
             <div class="spec-row">
-              <dt>macOS / Linux</dt>
-              <dd>{html.escape(mac_status)}</dd>
+              <dt>macOS</dt>
+              <dd>{mac_links_html}</dd>
             </div>
           </dl>
 
@@ -723,6 +917,7 @@ def build_html(
             <a href="./latest.json">查看更新清单 latest.json</a>
           </div>
         </div>
+        <span id="lk-copy-status" class="visually-hidden" aria-live="polite"></span>
 
         <div class="hash-list">
           <div class="hash-item">
@@ -730,7 +925,7 @@ def build_html(
               <div class="hash-file">{setup_name_esc}</div>
               <code class="hash-code">{setup_sha_esc}</code>
             </div>
-            <button type="button" class="copy-btn" data-copy="{setup_sha_esc}">复制摘要</button>
+            <button type="button" class="copy-btn" data-copy="{setup_sha_esc}" data-label="安装版 SHA-256 摘要">复制摘要</button>
           </div>
 
           <div class="hash-item">
@@ -738,13 +933,19 @@ def build_html(
               <div class="hash-file">{portable_name_esc}</div>
               <code class="hash-code">{portable_sha_esc}</code>
             </div>
-            <button type="button" class="copy-btn" data-copy="{portable_sha_esc}">复制摘要</button>
+            <button type="button" class="copy-btn" data-copy="{portable_sha_esc}" data-label="便携版 SHA-256 摘要">复制摘要</button>
           </div>
         </div>
 
-        <div class="cmd-box">
-          <code>{ps_cmd}</code>
-          <button type="button" class="copy-btn" data-copy="{ps_cmd}">复制 PowerShell 校验命令</button>
+        <div class="cmd-list">
+          <div class="cmd-box">
+            <code>{ps_setup_cmd}</code>
+            <button type="button" class="copy-btn" data-copy="{ps_setup_cmd}" data-label="安装版 PowerShell 校验命令">复制安装版校验命令</button>
+          </div>
+          <div class="cmd-box">
+            <code>{ps_portable_cmd}</code>
+            <button type="button" class="copy-btn" data-copy="{ps_portable_cmd}" data-label="便携版 PowerShell 校验命令">复制便携版校验命令</button>
+          </div>
         </div>
       </section>
     </section>
@@ -757,6 +958,9 @@ def build_html(
 
   <script>
     (function () {{
+      var pageVersion = {ver_js};
+      var statusEl = document.getElementById("lk-copy-status");
+
       function fallbackCopy(text) {{
         var area = document.createElement("textarea");
         area.value = text;
@@ -765,33 +969,44 @@ def build_html(
         area.style.opacity = "0";
         document.body.appendChild(area);
         area.select();
+        var copied = false;
         try {{
-          document.execCommand("copy");
+          copied = Boolean(document.execCommand("copy"));
         }} finally {{
           document.body.removeChild(area);
         }}
+        return copied;
       }}
 
       document.querySelectorAll("[data-copy]").forEach(function (btn) {{
         var originalText = btn.textContent;
+        var resetTimer = null;
         btn.addEventListener("click", function () {{
           var value = btn.getAttribute("data-copy") || "";
+          var label = btn.getAttribute("data-label") || "内容";
           var done = function () {{
+            if (resetTimer !== null) clearTimeout(resetTimer);
             btn.setAttribute("data-copied", "1");
             btn.textContent = "已复制";
-            setTimeout(function () {{
+            if (statusEl) statusEl.textContent = "已复制 " + label;
+            resetTimer = setTimeout(function () {{
               btn.removeAttribute("data-copied");
               btn.textContent = originalText;
+              resetTimer = null;
             }}, 1800);
+          }};
+          var fail = function () {{
+            if (statusEl) statusEl.textContent = "自动复制失败，请手动选中复制 " + label;
           }};
           if (navigator.clipboard && navigator.clipboard.writeText) {{
             navigator.clipboard.writeText(value).then(done).catch(function () {{
-              fallbackCopy(value);
-              done();
+              if (fallbackCopy(value)) done();
+              else fail();
             }});
-          }} else {{
-            fallbackCopy(value);
+          }} else if (fallbackCopy(value)) {{
             done();
+          }} else {{
+            fail();
           }}
         }});
       }});
@@ -802,16 +1017,21 @@ def build_html(
         }})
         .then(function (manifest) {{
           if (!manifest || !manifest.version) return;
-          var ver = String(manifest.version);
-          var badge = document.getElementById("lk-version-badge");
-          var specVer = document.getElementById("lk-spec-version");
-          if (badge) badge.textContent = "当前最新版本 v" + ver;
-          if (specVer) specVer.textContent = "v" + ver;
-          var win = manifest.platforms && (manifest.platforms["windows-x86_64-nsis"] || manifest.platforms["windows-x86_64"]);
-          var setupLink = document.getElementById("lk-setup-link");
-          if (win && win.url && setupLink) {{
-            setupLink.setAttribute("href", win.url);
+          var latestVer = String(manifest.version).trim();
+          if (!latestVer || latestVer === pageVersion) return;
+          var banner = document.getElementById("lk-stale-banner");
+          var textEl = document.getElementById("lk-stale-text");
+          var refreshBtn = document.getElementById("lk-stale-refresh");
+          if (textEl) {{
+            textEl.textContent =
+              "检测到最新正式版本 v" + latestVer + " 已发布，当前页面为缓存页 v" + pageVersion + "，请刷新获取最新下载地址与校验和。";
           }}
+          if (refreshBtn) {{
+            refreshBtn.addEventListener("click", function () {{
+              window.location.reload();
+            }});
+          }}
+          if (banner) banner.hidden = false;
         }})
         .catch(function () {{}});
     }})();
@@ -826,6 +1046,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", required=True, type=pathlib.Path)
     parser.add_argument("--version-dir", required=True, type=pathlib.Path)
     parser.add_argument("--out", required=True, type=pathlib.Path)
+    parser.add_argument("--logo-path", type=pathlib.Path, default=None)
+    parser.add_argument(
+        "--base-url",
+        default="https://static.luchikey.com/luchikey-switch/",
+        help="Public base URL for canonical/OpenGraph tags",
+    )
     parser.add_argument("--notes", default="")
     parser.add_argument("--notes-file", type=pathlib.Path)
     args = parser.parse_args(argv)
@@ -852,6 +1078,13 @@ def main(argv: list[str] | None = None) -> int:
             f"Missing SHA-256 entries in {args.version_dir / 'SHA256SUMS.txt'}"
         )
 
+    logo_src = "./logo.png"
+    if args.logo_path is not None:
+        if not args.logo_path.is_file():
+            raise SystemExit(f"Logo file not found: {args.logo_path}")
+        logo_sha8 = hashlib.sha256(args.logo_path.read_bytes()).hexdigest()[:8]
+        logo_src = f"./v{version}/logo.png?v={logo_sha8}"
+
     raw_notes = args.notes
     if args.notes_file is not None:
         raw_notes = args.notes_file.read_text(encoding="utf-8")
@@ -869,8 +1102,9 @@ def main(argv: list[str] | None = None) -> int:
         portable_size=portable_path.stat().st_size,
         portable_sha=portable_sha,
         notes=normalize_notes(raw_notes, version),
-        has_mac_arm="darwin-aarch64" in platforms,
-        has_mac_x64="darwin-x86_64" in platforms,
+        mac_downloads=resolve_mac_downloads(version, args.version_dir, platforms),
+        logo_src=logo_src,
+        base_url=args.base_url,
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(rendered, encoding="utf-8", newline="\n")

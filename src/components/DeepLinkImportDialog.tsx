@@ -44,6 +44,7 @@ export function DeepLinkImportDialog() {
   // 当前显示的请求：导入是异步的，期间可能来了新链接把确认框换掉，
   // 导入结束时只在确认框仍显示这条请求时才关闭，否则新链接的确认框会被一起关掉
   const shownRequestRef = useRef<DeepLinkImportRequest | null>(null);
+  const processPendingRef = useRef<(() => Promise<void>) | null>(null);
 
   // effect 只随挂载/卸载运行，不能依赖 t：启动时校正语言会换掉 t，effect 一重建，
   // 正在处理的链接就被丢下。翻译函数从 ref 读最新值。
@@ -132,6 +133,7 @@ export function DeepLinkImportDialog() {
       }
     };
 
+    processPendingRef.current = processPending;
     const unlisten = listen("deeplink-pending", () => {
       void processPending();
     });
@@ -140,16 +142,24 @@ export function DeepLinkImportDialog() {
 
     return () => {
       disposed = true;
+      processPendingRef.current = null;
       unlisten.then((fn) => fn());
     };
   }, []);
 
   const handleCancel = () => {
     setIsOpen(false);
+    void processPendingRef.current?.();
   };
 
   return (
-    <Dialog open={isOpen && !!request} onOpenChange={setIsOpen}>
+    <Dialog
+      open={isOpen && !!request}
+      onOpenChange={(open) => {
+        setIsOpen(open);
+        if (!open) void processPendingRef.current?.();
+      }}
+    >
       {isOpen && request ? (
         <Suspense fallback={null}>
           <DeepLinkImportModal
@@ -159,7 +169,10 @@ export function DeepLinkImportDialog() {
             isImporting={isImporting}
             onImportingChange={setIsImporting}
             onImported={(imported) => {
-              if (shownRequestRef.current === imported) setIsOpen(false);
+              if (shownRequestRef.current === imported) {
+                setIsOpen(false);
+                void processPendingRef.current?.();
+              }
             }}
             onCancel={handleCancel}
           />

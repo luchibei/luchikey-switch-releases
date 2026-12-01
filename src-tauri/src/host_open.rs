@@ -22,12 +22,16 @@ use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 /// 校验外链格式与字符安全性：仅允许非空的 http / https（带 host）或 mailto，拒绝控制字符。
-pub(crate) fn validate_open_url(url: &str) -> Result<String, String> {
+fn parse_clean_url(url: &str) -> Result<(String, url::Url), String> {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return Err("链接包含非法控制字符或为空".to_string());
     }
     let parsed = url::Url::parse(trimmed).map_err(|_| "链接格式无效".to_string())?;
+    Ok((trimmed.to_string(), parsed))
+}
+
+fn validate_web_or_mailto(trimmed: &str, parsed: &url::Url) -> Result<String, String> {
     if matches!(parsed.scheme(), "http" | "https") {
         let rest = trimmed
             .split_once(':')
@@ -36,27 +40,60 @@ pub(crate) fn validate_open_url(url: &str) -> Result<String, String> {
         if !rest.starts_with("//") || rest.starts_with("///") {
             return Err("链接格式无效".to_string());
         }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err("链接不能包含用户名或密码".to_string());
+        }
     }
     match parsed.scheme() {
-        "http" | "https" if parsed.host_str().is_some_and(|h| !h.is_empty()) => Ok(parsed.into()),
-        "mailto" if !parsed.path().trim().is_empty() => Ok(parsed.into()),
+        "http" | "https" if parsed.host_str().is_some_and(|h| !h.is_empty()) => {
+            Ok(parsed.as_str().to_string())
+        }
+        "mailto" if !parsed.path().trim().is_empty() => Ok(parsed.as_str().to_string()),
         "http" | "https" | "mailto" => Err("链接格式无效".to_string()),
         _ => Err("只能打开 http、https 或 mailto 链接".to_string()),
     }
 }
 
-/// 用系统浏览器打开 `http:` / `https:` / `mailto:` 链接。
-pub fn open_url(app: &AppHandle, url: &str) -> Result<(), String> {
-    let safe_url = validate_open_url(url)?;
+pub(crate) fn validate_open_url(url: &str) -> Result<String, String> {
+    let (trimmed, parsed) = parse_clean_url(url)?;
+    validate_web_or_mailto(&trimmed, &parsed)
+}
 
+/// 校验控制台向外跳转的链接：允许 `http` / `https` / `mailto` 以及已登记的 `cherrystudio://` 客户端导入协议。
+pub(crate) fn validate_external_app_url(url: &str) -> Result<String, String> {
+    let (trimmed, parsed) = parse_clean_url(url)?;
+    if parsed.scheme() == "cherrystudio" {
+        let has_target = parsed.host_str().is_some_and(|h| !h.is_empty())
+            || !parsed.path().trim_matches('/').is_empty();
+        if has_target {
+            return Ok(parsed.as_str().to_string());
+        }
+        return Err("链接格式无效".to_string());
+    }
+    validate_web_or_mailto(&trimmed, &parsed)
+}
+
+fn open_validated_url(app: &AppHandle, safe_url: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if let Some(root) = appimage::mount_root() {
-        return appimage::open_with_host_launcher(std::ffi::OsStr::new(&safe_url), &root);
+        return appimage::open_with_host_launcher(std::ffi::OsStr::new(safe_url), &root);
     }
 
     app.opener()
-        .open_url(&safe_url, None::<String>)
+        .open_url(safe_url, None::<String>)
         .map_err(|e| e.to_string())
+}
+
+/// 用系统浏览器打开 `http:` / `https:` / `mailto:` 链接。
+pub fn open_url(app: &AppHandle, url: &str) -> Result<(), String> {
+    let safe_url = validate_open_url(url)?;
+    open_validated_url(app, &safe_url)
+}
+
+/// 打开控制台外跳链接（除网页与邮箱外，兼容已允许的桌面客户端导入链接）。
+pub fn open_external_app_url(app: &AppHandle, url: &str) -> Result<(), String> {
+    let safe_url = validate_external_app_url(url)?;
+    open_validated_url(app, &safe_url)
 }
 
 /// 用系统文件管理器打开目录（调用方负责保证目录已存在）。
@@ -458,7 +495,7 @@ mod appimage {
 
 #[cfg(test)]
 mod url_tests {
-    use super::validate_open_url;
+    use super::{validate_external_app_url, validate_open_url};
 
     #[test]
     fn allows_valid_web_and_mailto_urls() {
@@ -473,18 +510,43 @@ mod url_tests {
     }
 
     #[test]
-    fn rejects_control_chars_and_dangerous_schemes() {
+    fn rejects_control_chars_credentials_and_dangerous_schemes() {
         for bad in [
             "",
             "   ",
             "https://example.com/\nopen",
             "https://example.com/\0evil",
+            "https://user:pass@example.com/login",
+            "https://admin@example.com/",
             "javascript:alert(1)",
             "file:///C:/Windows/System32/calc.exe",
             "https:///no-host",
             "mailto:",
+            "cherrystudio://providers/api-key?v=1",
         ] {
             assert!(validate_open_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn external_app_url_allows_cherrystudio_and_rejects_arbitrary_schemes() {
+        assert_eq!(
+            validate_external_app_url("cherrystudio://providers/api-key?v=1&data=abc").unwrap(),
+            "cherrystudio://providers/api-key?v=1&data=abc"
+        );
+        assert_eq!(
+            validate_external_app_url("https://sub2api.luchikey.com/docs").unwrap(),
+            "https://sub2api.luchikey.com/docs"
+        );
+        for bad in [
+            "ms-msdt:id=PCWDiagnostic",
+            "search-ms:query=calc",
+            "smb://127.0.0.1/share",
+            "file:///C:/Windows/win.ini",
+            "cherrystudio://",
+            "https://user:pass@example.com/",
+        ] {
+            assert!(validate_external_app_url(bad).is_err(), "{bad}");
         }
     }
 }

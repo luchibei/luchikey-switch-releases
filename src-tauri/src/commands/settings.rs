@@ -1,13 +1,5 @@
 use crate::error::AppError;
-use tauri::{AppHandle, Emitter};
-use tauri_plugin_updater::UpdaterExt;
-
-/// 应用更新下载进度（通过 `update-download-progress` 事件发给前端）。
-#[derive(Clone, serde::Serialize)]
-struct UpdateDownloadProgress {
-    downloaded: u64,
-    total: Option<u64>,
-}
+use tauri::AppHandle;
 
 fn merge_settings_for_save(
     mut incoming: crate::settings::AppSettings,
@@ -308,14 +300,14 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
     let Some(_installing) = crate::app_update::begin_install() else {
         return Err("正在安装更新，请稍候".to_string());
     };
-    let checked = match crate::app_update::build_updater(&app)?.check().await {
+    let checked = match crate::app_update::check_for_update(&app).await {
         Ok(update) => update,
         Err(e) => {
-            if let Some((update, bytes)) = crate::app_update::any_pending() {
+            if let Some((update, bytes)) = crate::app_update::take_any_pending() {
                 log::warn!("检查更新失败（{e}），改装已下载的 {}", update.version);
                 return install_and_restart(app, update, bytes).await;
             }
-            return Err(format!("检查更新失败: {e}"));
+            return Err(e);
         }
     };
     let Some(update) = checked else {
@@ -324,31 +316,14 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
         return Ok(false);
     };
 
-    let bytes = match crate::app_update::pending_bytes_for(&update.version) {
-        Some(bytes) => {
-            log::info!("使用已下载的应用更新: {}", update.version);
-            bytes
+    let (update, bytes) = match crate::app_update::take_pending_bytes_for(&update.version) {
+        Some((pending_update, bytes)) => {
+            log::info!("使用已下载的应用更新: {}", pending_update.version);
+            (pending_update, bytes)
         }
         None => {
             log::info!("开始下载应用更新: {}", update.version);
-            let progress_handle = app.clone();
-            let mut downloaded: u64 = 0;
-            update
-                .download(
-                    move |chunk_len, content_len| {
-                        downloaded = downloaded.saturating_add(chunk_len as u64);
-                        let _ = progress_handle.emit(
-                            "update-download-progress",
-                            UpdateDownloadProgress {
-                                downloaded,
-                                total: content_len,
-                            },
-                        );
-                    },
-                    || {},
-                )
-                .await
-                .map_err(|e| format!("下载更新失败: {e}"))?
+            crate::app_update::download_update_bytes(&app, update).await?
         }
     };
 
@@ -363,6 +338,7 @@ async fn install_and_restart(
     update: tauri_plugin_updater::Update,
     bytes: Vec<u8>,
 ) -> Result<bool, String> {
+    crate::app_update::verify_update_signature_version(&update.signature, &update.version)?;
     log::info!("开始安装应用更新: {}", update.version);
 
     #[cfg(target_os = "windows")]
@@ -376,20 +352,22 @@ async fn install_and_restart(
         crate::remove_tray_icon_before_exit(&app);
         crate::destroy_single_instance_lock(&app);
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-        update.install(bytes).map_err(|e| {
-            format!(
+        if let Err(e) = update.install(&bytes) {
+            crate::app_update::restore_pending(update, bytes);
+            return Err(format!(
                 "Windows 更新安装失败: {e}。已执行退出前清理，代理或 Live 接管可能已暂停；请重启应用或重新开启代理后再试。"
-            )
-        })?;
+            ));
+        }
         Ok(true)
     }
 
     #[cfg(not(target_os = "windows"))]
     {
         // macOS/Linux install() 会返回；先安装，避免安装失败时误停代理/撤回接管。
-        update
-            .install(bytes)
-            .map_err(|e| format!("安装更新失败: {e}"))?;
+        if let Err(e) = update.install(&bytes) {
+            crate::app_update::restore_pending(update, bytes);
+            return Err(format!("安装更新失败: {e}"));
+        }
 
         crate::save_window_state_before_exit(&app);
         crate::cleanup_before_exit(&app).await;
@@ -421,6 +399,38 @@ pub async fn download_app_update(
     crate::app_update::download_latest(&app).await
 }
 
+/// 可用更新详情（统一由后端走代理、超时与签名版本绑定检查）。
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateDetails {
+    pub version: String,
+    pub notes: Option<String>,
+    pub pub_date: Option<String>,
+}
+
+async fn fetch_available_update_details(
+    app: &AppHandle,
+) -> Result<Option<AppUpdateDetails>, String> {
+    if !crate::edition::SELF_UPDATE_ENABLED {
+        return Ok(None);
+    }
+    let Some(update) = crate::app_update::check_for_update(app).await? else {
+        return Ok(None);
+    };
+    let pub_date = update
+        .raw_json
+        .get("pub_date")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok(Some(AppUpdateDetails {
+        version: update.version,
+        notes: update.body,
+        pub_date,
+    }))
+}
+
 /// 检查是否有可用的应用更新，返回可用的新版本号（无更新时返回 None）。
 ///
 /// 数据库版本过新的恢复界面用它判断：升级应用能否解决问题。若返回 None，说明
@@ -428,19 +438,15 @@ pub async fn download_app_update(
 /// 升级无法解决，而不是让其反复尝试。
 #[tauri::command]
 pub async fn check_app_update_available(app: AppHandle) -> Result<Option<String>, String> {
-    // LuchiKey 版没有应用内更新：按「没有可用的新版本」回答，不去问上游的更新地址。
-    if !crate::edition::SELF_UPDATE_ENABLED {
-        return Ok(None);
-    }
-    let updater = app
-        .updater_builder()
-        .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))?;
-    let update = updater
-        .check()
-        .await
-        .map_err(|e| format!("检查更新失败: {e}"))?;
-    Ok(update.map(|u| u.version))
+    Ok(fetch_available_update_details(&app)
+        .await?
+        .map(|details| details.version))
+}
+
+/// 检查可用的应用更新详情（版本号、更新说明与发布时间）。
+#[tauri::command]
+pub async fn check_app_update_details(app: AppHandle) -> Result<Option<AppUpdateDetails>, String> {
+    fetch_available_update_details(&app).await
 }
 
 /// 获取 app_config_dir 覆盖配置 (从 Store)

@@ -233,4 +233,31 @@ describe("RelayAccountProvider", () => {
     act(() => context.retryGateway());
     await waitFor(() => expect(context.gatewayError).toBeNull());
   });
+
+  it("treats timeout errors as gatewayError and ignores local-only query successes", async () => {
+    relayAccountApi.dashboard.mockRejectedValue({
+      kind: "timeout",
+      message: "request timed out",
+    });
+
+    const queryClient = renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
+    );
+
+    await queryClient
+      .fetchQuery({
+        queryKey: relayQueryKeys.dashboard,
+        queryFn: () => relayAccountApi.dashboard(),
+      })
+      .catch(() => {});
+
+    await waitFor(() => expect(context.gatewayError).not.toBeNull());
+
+    await queryClient.fetchQuery({
+      queryKey: relayQueryKeys.mcpLocalServers,
+      queryFn: async () => [],
+    });
+    expect(context.gatewayError).not.toBeNull();
+  });
 });

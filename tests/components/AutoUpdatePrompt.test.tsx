@@ -6,8 +6,13 @@ import { AutoUpdatePrompt } from "@/components/AutoUpdatePrompt";
 const update = vi.hoisted(() => ({
   readyUpdate: null as { version: string } | null,
   routingInUse: false,
+  downloadProgress: null as {
+    downloaded: number;
+    total?: number | null;
+  } | null,
   refreshAutoUpdate: vi.fn(async () => {}),
   resetDismiss: vi.fn(),
+  clearUpdate: vi.fn(),
 }));
 
 const api = vi.hoisted(() => ({
@@ -36,8 +41,11 @@ describe("AutoUpdatePrompt", () => {
     localStorage.clear();
     update.readyUpdate = null;
     update.routingInUse = false;
-    api.installUpdateAndRestart.mockClear();
+    update.downloadProgress = null;
+    api.installUpdateAndRestart.mockReset();
+    api.installUpdateAndRestart.mockResolvedValue(true);
     update.refreshAutoUpdate.mockClear();
+    update.clearUpdate.mockClear();
   });
 
   it("renders nothing until an update has been downloaded", () => {
@@ -79,5 +87,23 @@ describe("AutoUpdatePrompt", () => {
         screen.getByText("autoUpdate.readyTitle:4.1.1"),
       ).toBeInTheDocument(),
     );
+  });
+
+  it("shows download percentage while installing and clears state when update disappears", async () => {
+    update.readyUpdate = { version: "4.1.0" };
+    update.downloadProgress = { downloaded: 42, total: 100 };
+    let resolveInstall: (v: boolean) => void = () => {};
+    api.installUpdateAndRestart.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        resolveInstall = resolve;
+      }),
+    );
+
+    render(<AutoUpdatePrompt />);
+    await userEvent.click(screen.getByText("autoUpdate.installNow"));
+    expect(screen.getByText("settings.updating 42%")).toBeInTheDocument();
+
+    resolveInstall(false);
+    await waitFor(() => expect(update.clearUpdate).toHaveBeenCalledTimes(1));
   });
 });
