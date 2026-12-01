@@ -126,6 +126,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           node luchikey/rebrand.mjs --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --quiet cryptography
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s luchikey/scripts/tests -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($mod in @('edition::tests', 'app_update', 'host_open', 'proxy::request_compression', 'proxy::hyper_client', 'relay_account::mcp', 'relay_console::policy', 'ipc_guard', 'database::backup')) {
