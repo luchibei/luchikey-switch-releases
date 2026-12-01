@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   Database,
+  Download,
   Folder,
   FolderOpen,
   Globe,
@@ -311,6 +312,8 @@ export function SettingsPage({
     }
   }, [afterSave, t]);
 
+  const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
+
   const handleRevealLogFile = useCallback(async () => {
     try {
       await settingsApi.revealAppLogFile();
@@ -323,6 +326,29 @@ export function SettingsPage({
       );
     }
   }, [t]);
+
+  const handleExportDiagnosticBundle = useCallback(async () => {
+    if (exportingDiagnostics) return;
+    setExportingDiagnostics(true);
+    try {
+      const savedPath = await settingsApi.exportDiagnosticBundle();
+      if (!savedPath) return;
+      toast.success(
+        t("settings.advanced.logConfig.exportBundleSuccess", {
+          path: savedPath,
+        }),
+      );
+    } catch (error) {
+      console.error("[SettingsPage] Failed to export diagnostic bundle", error);
+      toast.error(
+        t("settings.advanced.logConfig.exportBundleFailed", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    } finally {
+      setExportingDiagnostics(false);
+    }
+  }, [exportingDiagnostics, t]);
 
   // 通用设置即时保存（无需手动点击）
   // 使用 autoSaveSettings 避免误触发系统 API（开机自启、Claude 插件等）
@@ -520,14 +546,29 @@ export function SettingsPage({
                 body: t("settings.advanced.logConfig.description"),
               }}
               actions={
-                <Button
-                  variant="neutral"
-                  size="compact"
-                  onClick={() => void handleRevealLogFile()}
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  {t("settings.advanced.logConfig.openLog")}
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="neutral"
+                    size="compact"
+                    disabled={exportingDiagnostics}
+                    onClick={() => void handleExportDiagnosticBundle()}
+                  >
+                    {exportingDiagnostics ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    {t("settings.advanced.logConfig.exportBundle")}
+                  </Button>
+                  <Button
+                    variant="neutral"
+                    size="compact"
+                    onClick={() => void handleRevealLogFile()}
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    {t("settings.advanced.logConfig.openLog")}
+                  </Button>
+                </div>
               }
             >
               <div className="rounded-panel border border-border bg-surface p-5">

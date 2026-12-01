@@ -85,11 +85,19 @@ function syncLanguage() {
   try {
     const language = window.localStorage.getItem(LANGUAGE_KEY);
     if (language && language !== i18n.language) {
-      void i18n.changeLanguage(language);
+      void Promise.resolve(i18n.changeLanguage(language)).catch((error) => {
+        console.error("[TrayPanel] changeLanguage failed", error);
+      });
     }
   } catch {
     // 读不到沿用当前语言
   }
+}
+
+function reportTrayInvokeError(op: string) {
+  return (error: unknown) => {
+    console.error(`[TrayPanel] ${op} failed`, error);
+  };
 }
 
 /** 分开摆时窗口的纵向范围（相对贴图标那条边）。 */
@@ -552,6 +560,7 @@ export function TrayPanel() {
   const [swapped, setSwapped] = useState(false);
   const [query, setQuery] = useState("");
   const [shownCount, setShownCount] = useState(0);
+  const [, setLanguageTick] = useState(0);
   const theme = usePanelTheme(shownCount);
   const queryClient = useQueryClient();
 
@@ -649,6 +658,8 @@ export function TrayPanel() {
     let disposed = false;
     const offs: Array<() => void> = [];
     syncLanguage();
+    const onLanguageChanged = () => setLanguageTick((v) => v + 1);
+    i18n.on("languageChanged", onLanguageChanged);
     const onStorage = (event: StorageEvent) => {
       if (event.key === LANGUAGE_KEY) syncLanguage();
     };
@@ -667,9 +678,10 @@ export function TrayPanel() {
       // 第一次弹出时窗口是新建的，事件可能早于这里开始监听
       const pending = await trayPanelApi.placement();
       if (pending && !disposed) void begin(pending);
-    })();
+    })().catch(reportTrayInvokeError("initListeners"));
     return () => {
       disposed = true;
+      i18n.off("languageChanged", onLanguageChanged);
       window.removeEventListener("storage", onStorage);
       offs.forEach((off) => off());
     };
@@ -791,11 +803,15 @@ export function TrayPanel() {
       layoutFrame.current = window.requestAnimationFrame(() => {
         layoutFrame.current = window.requestAnimationFrame(() => {
           layoutFrame.current = undefined;
-          void trayPanelApi.layout(layout);
+          void Promise.resolve(trayPanelApi.layout(layout)).catch(
+            reportTrayInvokeError("layout"),
+          );
         });
       });
     } else {
-      void trayPanelApi.layout(layout);
+      void Promise.resolve(trayPanelApi.layout(layout)).catch(
+        reportTrayInvokeError("layout"),
+      );
     }
   }, [openApp, theme.explicit, coordinateScale]);
 
@@ -820,7 +836,9 @@ export function TrayPanel() {
   }, [relayout, openEntry, placement]);
 
   const action = useCallback((id: string) => {
-    void trayPanelApi.action(id);
+    void Promise.resolve(trayPanelApi.action(id)).catch(
+      reportTrayInvokeError("action"),
+    );
   }, []);
 
   const openSub = useCallback((app: PanelApp | null) => {
@@ -922,7 +940,10 @@ export function TrayPanel() {
         event.preventDefault();
         if (query) setQuery("");
         else if (openApp) openSub(null);
-        else void trayPanelApi.hide();
+        else
+          void Promise.resolve(trayPanelApi.hide()).catch(
+            reportTrayInvokeError("hide"),
+          );
         return;
       }
       if (inInput && event.key !== "ArrowDown") return;
@@ -1018,7 +1039,10 @@ export function TrayPanel() {
         // 点到两块卡片之外的透明处：先收起子面板，再点一次收起面板
         if (event.target !== event.currentTarget) return;
         if (openApp) openSub(null);
-        else void trayPanelApi.hide();
+        else
+          void Promise.resolve(trayPanelApi.hide()).catch(
+            reportTrayInvokeError("hide"),
+          );
       }}
     >
       <div

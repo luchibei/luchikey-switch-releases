@@ -70,12 +70,21 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
   const dbVersion = payload.db_version;
   const supportedVersion = payload.supported_version;
 
-  // 启动时检查可用更新，决定 upgradable / incompatible
+  // 启动时检查可用更新，决定 manualUpgrade / upgradable / incompatible
   useEffect(() => {
     if (!EDITION.selfUpdateEnabled) return;
     let cancelled = false;
     (async () => {
       try {
+        // 数据库恢复屏不依赖 AppState，改查无状态的 is_portable_mode；便携版不支持应用内自更新
+        const portable = await invoke<boolean>("is_portable_mode").catch(
+          () => false,
+        );
+        if (cancelled) return;
+        if (portable) {
+          setPhase("manualUpgrade");
+          return;
+        }
         const version = await invoke<string | null>(
           "check_app_update_available",
         );

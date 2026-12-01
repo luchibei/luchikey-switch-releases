@@ -104,9 +104,17 @@ export function TopUpDialog({
 }: TopUpDialogProps) {
   // 每次打开都是新挂载的（PaymentCenter 换 key），这里只取一次
   const [order, setOrder] = useState<CreatedOrder | null>(resume);
-  const close = () => onOpenChange(false);
+  const [creating, setCreating] = useState(false);
+  const close = () => {
+    if (creating) return;
+    onOpenChange(false);
+  };
+  const handleOpenChange = (next: boolean) => {
+    if (!next && creating) return;
+    onOpenChange(next);
+  };
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-w-[540px]" data-testid="lk-topup-dialog">
         {open &&
           (order ? (
@@ -114,13 +122,14 @@ export function TopUpDialog({
               key={order.orderId}
               order={order}
               onRestart={() => setOrder(null)}
-              onClose={close}
+              onClose={() => onOpenChange(false)}
               onOpenOrders={onOpenOrders}
             />
           ) : (
             <AmountStep
               onCreated={setOrder}
               onClose={close}
+              onCreatingChange={setCreating}
               onOpenOrders={onOpenOrders}
             />
           ))}
@@ -132,10 +141,12 @@ export function TopUpDialog({
 function AmountStep({
   onCreated,
   onClose,
+  onCreatingChange,
   onOpenOrders,
 }: {
   onCreated: (order: CreatedOrder) => void;
   onClose: () => void;
+  onCreatingChange: (creating: boolean) => void;
   onOpenOrders: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -166,6 +177,7 @@ function AmountStep({
   const [error, setError] = useState<string | null>(null);
   const [pendingLimit, setPendingLimit] = useState(false);
   const [creating, setCreating] = useState(false);
+  const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -276,7 +288,16 @@ function AmountStep({
   const card = method ? isCardMethod(method) : false;
 
   const submit = async () => {
-    if (!method || !selected || selected.available === false) return;
+    if (
+      inFlightRef.current ||
+      creating ||
+      info.balanceDisabled ||
+      !method ||
+      !selected ||
+      selected.available === false
+    ) {
+      return;
+    }
     if (card) {
       // 银行卡要在网页里填卡、做 3-D 验证：交给网页控制台，回来余额照样会刷新
       watchRecharge();
@@ -290,14 +311,16 @@ function AmountStep({
     }
     setError(null);
     setPendingLimit(false);
+    inFlightRef.current = true;
     setCreating(true);
+    onCreatingChange(true);
     const target = captureProfileTarget(queryClient);
     try {
       const order = await paymentApi.createTopUp({
         amount,
         paymentType: method,
       });
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+      if (!isSameSessionTarget(queryClient, target)) {
         return;
       }
       const userId = queryClient.getQueryData<RelayAccountStatus>(
@@ -307,6 +330,9 @@ function AmountStep({
       rememberPayment(order, Date.now(), userId);
       // 对话框关了也接着盯余额，到账了提示
       watchRecharge();
+      if (!mountedRef.current) {
+        return;
+      }
       onCreated(order);
     } catch (err) {
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
@@ -318,7 +344,11 @@ function AmountStep({
       setPendingLimit(isTooManyPending(err));
       reportError(err);
     } finally {
-      if (mountedRef.current) setCreating(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) {
+        setCreating(false);
+        onCreatingChange(false);
+      }
     }
   };
 
@@ -346,6 +376,7 @@ function AmountStep({
             aria-labelledby={legendId}
             className="grid grid-cols-2 gap-2"
             onKeyDown={(event) => {
+              if (creating) return;
               const next = arrowTarget(event.key, names, method, methods);
               if (next === null) return;
               event.preventDefault();
@@ -372,11 +403,12 @@ function AmountStep({
                   type="button"
                   role="radio"
                   data-method={name}
+                  disabled={creating}
                   aria-checked={checked}
-                  aria-disabled={unavailable || undefined}
+                  aria-disabled={unavailable || creating || undefined}
                   tabIndex={focusable ? 0 : -1}
                   onClick={() => {
-                    if (unavailable) return;
+                    if (unavailable || creating) return;
                     setMethod(name);
                     setError(null);
                   }}
@@ -423,13 +455,15 @@ function AmountStep({
                 <button
                   key={preset}
                   type="button"
+                  disabled={creating}
                   aria-pressed={amountText === String(preset)}
                   onClick={() => {
+                    if (creating) return;
                     setAmountText(String(preset));
                     setError(null);
                   }}
                   className={cn(
-                    "lk-num h-9 min-w-[64px] rounded-full px-3 text-[13.5px] font-bold motion-safe:transition-colors",
+                    "lk-num h-9 min-w-[64px] rounded-full px-3 text-[13.5px] font-bold motion-safe:transition-colors disabled:cursor-not-allowed disabled:opacity-55",
                     amountText === String(preset)
                       ? "bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
                       : "bg-[var(--lk-fill)] text-[var(--lk-ink-1)] hover:bg-[var(--lk-fill-hover)]",
@@ -446,6 +480,7 @@ function AmountStep({
               id={amountId}
               inputMode="decimal"
               autoComplete="off"
+              disabled={creating}
               placeholder={t("luchikey.pay.amountPlaceholder")}
               value={amountText}
               onChange={(event) => {
@@ -459,7 +494,7 @@ function AmountStep({
                   setError(null);
                 }
               }}
-              className="lk-num h-11 rounded-[14px] border border-[color:var(--lk-line)] bg-[var(--lk-fill)] px-3.5 text-[16px] font-bold text-[var(--lk-ink-1)] placeholder:font-normal placeholder:text-[var(--lk-ink-3)] focus:bg-[var(--lk-page)]"
+              className="lk-num h-11 rounded-[14px] border border-[color:var(--lk-line)] bg-[var(--lk-fill)] px-3.5 text-[16px] font-bold text-[var(--lk-ink-1)] placeholder:font-normal placeholder:text-[var(--lk-ink-3)] focus:bg-[var(--lk-page)] disabled:cursor-not-allowed disabled:opacity-55"
             />
             {info.bonusNotice && (
               <p className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-status-ok-fg)]">
@@ -491,7 +526,7 @@ function AmountStep({
         )}
       </div>
       <DialogActions>
-        <PillButton variant="muted" onClick={onClose}>
+        <PillButton variant="muted" disabled={creating} onClick={onClose}>
           {t("common.cancel")}
         </PillButton>
         <PillButton
@@ -499,7 +534,10 @@ function AmountStep({
           loading={creating}
           icon={card ? ExternalLink : undefined}
           disabled={
-            info.balanceDisabled || !method || selected?.available === false
+            creating ||
+            info.balanceDisabled ||
+            !method ||
+            selected?.available === false
           }
         >
           {card

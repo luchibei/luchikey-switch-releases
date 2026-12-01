@@ -60,6 +60,9 @@ pub fn classify(url: &Url) -> NavigationAction {
         return NavigationAction::External;
     }
     match scheme {
+        "https" | "http" if !url.username().is_empty() || url.password().is_some() => {
+            NavigationAction::Block
+        }
         "https" if is_console_page(url) => NavigationAction::Stay,
         "https" => match url.host_str() {
             Some(host) if url.port().is_none() && is_sign_in_host(host) => NavigationAction::Stay,
@@ -289,6 +292,26 @@ mod tests {
             classify_str("https://sub2api.luchikey.com:8443/"),
             NavigationAction::External
         );
+        assert_eq!(
+            classify_str("https://github.com:8443/login"),
+            NavigationAction::External
+        );
+    }
+
+    #[test]
+    fn embedded_credentials_are_blocked() {
+        for value in [
+            "https://user:pass@sub2api.luchikey.com/",
+            "https://evil@github.com/login",
+            "http://user:pass@example.com/",
+        ] {
+            assert_eq!(classify_str(value), NavigationAction::Block, "{value}");
+            assert_eq!(
+                classify_new_window(&Url::parse(value).unwrap()),
+                NavigationAction::Block,
+                "{value}"
+            );
+        }
     }
 
     #[test]

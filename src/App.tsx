@@ -1163,10 +1163,16 @@ function App() {
     const handleKeyDown = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key === ",") {
-        event.preventDefault();
-        if (!authCoveringRef.current) {
-          openSettingsRef.current();
+        if (
+          authCoveringRef.current ||
+          document.body.style.overflow === "hidden" ||
+          document.querySelector('[role="dialog"]') !== null ||
+          isTextEditableTarget(event.target)
+        ) {
+          return;
         }
+        event.preventDefault();
+        openSettingsRef.current();
         return;
       }
       if (
@@ -1194,7 +1200,7 @@ function App() {
         }
       }
       // 界面缩放：= / +（含小键盘）放大、- 缩小、0 复原，档位见 ZOOM_LEVELS
-      if (mod && !event.altKey) {
+      if (mod && !event.altKey && !event.defaultPrevented) {
         if (event.key === "=" || event.key === "+") {
           event.preventDefault();
           stepZoom(1);

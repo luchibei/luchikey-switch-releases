@@ -366,9 +366,10 @@ async fn handle_messages_for_app(
     let (parts, body) = request.into_parts();
     let method = parts.method.clone();
     let uri = parts.uri;
-    let headers = parts.headers;
+    let mut headers = parts.headers;
     let extensions = parts.extensions;
     let body_bytes = read_request_body_limited(body, MAX_REQUEST_BODY_BYTES).await?;
+    let body_bytes = decode_request_body(tag, &mut headers, body_bytes)?;
     let mut body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
     drop(body_bytes);
@@ -967,7 +968,7 @@ fn endpoint_with_query(uri: &axum::http::Uri, endpoint: &str) -> String {
     }
 }
 
-/// Codex 客户端（尤其 Desktop 登录态）可能对请求体启用 zstd 压缩，使得后续
+/// Codex / Claude / Gemini 客户端可能对请求体启用 gzip/deflate/br/zstd 压缩，使得后续
 /// `serde_json::from_slice` 直接解析失败。这里在解析前解压，并剥掉已失真的实体头
 /// （content-encoding / content-length / transfer-encoding）——转发层会基于解压后的
 /// 明文 JSON 重新生成正确的头。
@@ -975,10 +976,28 @@ fn decode_codex_request_body(
     headers: &mut axum::http::HeaderMap,
     body_bytes: Bytes,
 ) -> Result<Bytes, ProxyError> {
-    decode_codex_request_body_with_limit(headers, body_bytes, MAX_REQUEST_BODY_BYTES)
+    decode_request_body("Codex", headers, body_bytes)
 }
 
+fn decode_request_body(
+    tag: &str,
+    headers: &mut axum::http::HeaderMap,
+    body_bytes: Bytes,
+) -> Result<Bytes, ProxyError> {
+    decode_request_body_with_limit(tag, headers, body_bytes, MAX_REQUEST_BODY_BYTES)
+}
+
+#[cfg(test)]
 fn decode_codex_request_body_with_limit(
+    headers: &mut axum::http::HeaderMap,
+    body_bytes: Bytes,
+    max_decompressed_bytes: usize,
+) -> Result<Bytes, ProxyError> {
+    decode_request_body_with_limit("Codex", headers, body_bytes, max_decompressed_bytes)
+}
+
+fn decode_request_body_with_limit(
+    tag: &str,
     headers: &mut axum::http::HeaderMap,
     body_bytes: Bytes,
     max_decompressed_bytes: usize,
@@ -993,7 +1012,7 @@ fn decode_codex_request_body_with_limit(
         )));
     }
 
-    log::debug!("[Codex] 解压请求体: content-encoding={encoding}");
+    log::debug!("[{tag}] 解压请求体: content-encoding={encoding}");
     let decompressed =
         match decompress_body_with_limit(&encoding, &body_bytes, max_decompressed_bytes) {
             Ok(Some(decompressed)) => decompressed,
@@ -1005,11 +1024,11 @@ fn decode_codex_request_body_with_limit(
                 )));
             }
             Err(DecompressError::TooLarge { limit }) => {
-                log::warn!("[Codex] 请求体解压后超过大小上限 ({encoding}, limit={limit})");
+                log::warn!("[{tag}] 请求体解压后超过大小上限 ({encoding}, limit={limit})");
                 return Err(ProxyError::RequestBodyTooLarge(limit));
             }
             Err(e) => {
-                log::warn!("[Codex] 请求体解压失败 ({encoding}): {e}");
+                log::warn!("[{tag}] 请求体解压失败 ({encoding}): {e}");
                 return Err(ProxyError::InvalidRequest(format!(
                     "Failed to decompress request body ({encoding}): {e}"
                 )));
@@ -2570,9 +2589,10 @@ pub async fn handle_gemini(
 ) -> Result<axum::response::Response, ProxyError> {
     let (parts, req_body) = request.into_parts();
     let method = parts.method.clone();
-    let headers = parts.headers;
+    let mut headers = parts.headers;
     let extensions = parts.extensions;
     let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
+    let body_bytes = decode_request_body("Gemini", &mut headers, body_bytes)?;
     // GET 类只读端点（/v1beta/models、/v1beta/models/<model> 等）没有请求体，
     // 不能强制 parse 为 JSON —— 否则空 body 会被拒绝。
     let body: Value = if body_bytes.is_empty() {
@@ -5611,5 +5631,35 @@ mod stack_tests {
                 .expect_err("decompression bomb must be rejected");
         assert!(matches!(err, ProxyError::RequestBodyTooLarge(65536)));
         assert_eq!(err.into_response().status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn decode_request_body_supports_claude_and_gemini_compressed_payloads() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let raw_json =
+            br#"{"model":"claude-sonnet-4","messages":[{"role":"user","content":"hi"}]}"#;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(raw_json).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        for tag in ["Claude", "Gemini"] {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                axum::http::header::CONTENT_ENCODING,
+                axum::http::HeaderValue::from_static("gzip"),
+            );
+            headers.insert(
+                axum::http::header::CONTENT_LENGTH,
+                axum::http::HeaderValue::from_str(&compressed.len().to_string()).unwrap(),
+            );
+            let decoded =
+                decode_request_body(tag, &mut headers, Bytes::from(compressed.clone())).unwrap();
+            assert_eq!(decoded.as_ref(), raw_json);
+            assert!(headers.get(axum::http::header::CONTENT_ENCODING).is_none());
+            assert!(headers.get(axum::http::header::CONTENT_LENGTH).is_none());
+        }
     }
 }

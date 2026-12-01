@@ -257,4 +257,59 @@ describe("TitleStrip", () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it("updates theme toggle label dynamically when system theme changes", async () => {
+    const { act } = await import("@testing-library/react");
+    server.use(
+      http.post("http://tauri.local/set_window_theme", () =>
+        HttpResponse.json(null),
+      ),
+    );
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    let matches = false;
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      get matches() {
+        return matches;
+      },
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(
+        (_ev: string, fn: (e: MediaQueryListEvent) => void) => {
+          listeners.add(fn);
+        },
+      ),
+      removeEventListener: vi.fn(
+        (_ev: string, fn: (e: MediaQueryListEvent) => void) => {
+          listeners.delete(fn);
+        },
+      ),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    try {
+      render(
+        <ThemeProvider defaultTheme="system" storageKey="test-lk-system-theme">
+          <TitleStrip inSettings={false} onOpenSettings={vi.fn()} />
+        </ThemeProvider>,
+      );
+      expect(
+        screen.getByRole("button", { name: "切换到深色外观" }),
+      ).toBeInTheDocument();
+
+      await act(async () => {
+        matches = true;
+        for (const fn of listeners) {
+          fn({ matches: true } as MediaQueryListEvent);
+        }
+      });
+
+      expect(
+        screen.getByRole("button", { name: "切换到浅色外观" }),
+      ).toBeInTheDocument();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });

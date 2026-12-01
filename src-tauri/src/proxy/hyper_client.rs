@@ -85,6 +85,7 @@ fn global_http_connector() -> &'static hyper_util::client::legacy::connect::Http
         connector.enforce_http(false);
         connector.set_nodelay(true);
         connector.set_keepalive(Some(Duration::from_secs(60)));
+        connector.set_connect_timeout(Some(Duration::from_secs(30)));
         connector
     })
 }
@@ -617,6 +618,11 @@ impl RawConnectionPool {
         }
     }
 
+    fn clear(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clear();
+    }
+
     #[cfg(test)]
     fn idle_len(&self) -> usize {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -633,6 +639,11 @@ fn global_raw_pool() -> &'static Arc<RawConnectionPool> {
             POOL_MAX_IDLE_TOTAL,
         ))
     })
+}
+
+/// 全局代理配置变更时立刻清空 raw HTTP 连接池，避免后续请求复用旧代理隧道或旧直连句柄。
+pub(crate) fn clear_raw_pool() {
+    global_raw_pool().clear();
 }
 
 async fn open_upstream_stream(
@@ -740,13 +751,21 @@ async fn send_raw_request(
     body: &[u8],
     proxy_url: Option<&str>,
 ) -> Result<ProxyResponse, ProxyError> {
+    let resolved_proxy;
+    let effective_proxy = match proxy_url {
+        Some(explicit) => Some(explicit),
+        None => {
+            resolved_proxy = crate::proxy::http_client::effective_proxy_url_for(&uri.to_string());
+            resolved_proxy.as_deref()
+        }
+    };
     send_raw_request_with_pool(
         uri,
         method,
         headers,
         original_cases,
         body,
-        proxy_url,
+        effective_proxy,
         global_raw_pool(),
     )
     .await
@@ -902,10 +921,10 @@ async fn connect_via_proxy(
 
     let proxy_host = parsed
         .host_str()
-        .ok_or_else(|| ProxyError::ForwardFailed("Proxy URL has no host".into()))?;
-    let proxy_port = parsed
-        .port()
-        .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
+        .ok_or_else(|| ProxyError::ForwardFailed("Proxy URL has no host".into()))?
+        .to_string();
+    let is_https = parsed.scheme() == "https";
+    let proxy_port = parsed.port().unwrap_or(if is_https { 443 } else { 80 });
 
     // Build Proxy-Authorization header if credentials are present (percent-decoded per RFC 3986)
     let proxy_auth = if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -919,123 +938,126 @@ async fn connect_via_proxy(
     };
 
     // Connect to the proxy using Happy Eyeballs + nodelay/keepalive
-    let tcp = connect_direct(proxy_host, proxy_port).await?;
+    let tcp = connect_direct(&proxy_host, proxy_port).await?;
 
-    // Wrap with TLS if the proxy URL uses https://
-    let mut stream: ProxyStream = if parsed.scheme() == "https" {
-        let tls_connector = global_tls_connector();
-        let clean_proxy_host = proxy_host
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(proxy_host);
-        let server_name = rustls::pki_types::ServerName::try_from(clean_proxy_host.to_string())
-            .map_err(|e| ProxyError::ForwardFailed(format!("Invalid proxy server name: {e}")))?;
-        let tls_stream = tls_connector.connect(server_name, tcp).await.map_err(|e| {
+    const PROXY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+    tokio::time::timeout(PROXY_HANDSHAKE_TIMEOUT, async move {
+        // Wrap with TLS if the proxy URL uses https://
+        let mut stream: ProxyStream = if is_https {
+            let tls_connector = global_tls_connector();
+            let clean_proxy_host = proxy_host
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .unwrap_or(&proxy_host);
+            let server_name = rustls::pki_types::ServerName::try_from(clean_proxy_host.to_string())
+                .map_err(|e| ProxyError::ForwardFailed(format!("Invalid proxy server name: {e}")))?;
+            let tls_stream = tls_connector.connect(server_name, tcp).await.map_err(|e| {
+                ProxyError::ForwardFailed(format!(
+                    "Proxy TLS handshake failed: {}",
+                    super::error::describe_error_chain(&e)
+                ))
+            })?;
+            ProxyStream::Tls(Box::new(tls_stream))
+        } else {
+            ProxyStream::Tcp(tcp)
+        };
+
+        // Send CONNECT request
+        let mut connect_req = format!(
+            "CONNECT {target_host}:{target_port} HTTP/1.1\r\n\
+             Host: {target_host}:{target_port}\r\n"
+        );
+        if let Some(auth) = &proxy_auth {
+            connect_req.push_str(auth);
+        }
+        connect_req.push_str("\r\n");
+
+        stream
+            .write_all(connect_req.as_bytes())
+            .await
+            .map_err(|e| {
+                ProxyError::ForwardFailed(format!(
+                    "CONNECT write failed: {}",
+                    super::error::describe_error_chain(&e)
+                ))
+            })?;
+        stream.flush().await.map_err(|e| {
             ProxyError::ForwardFailed(format!(
-                "Proxy TLS handshake failed: {}",
+                "CONNECT flush failed: {}",
                 super::error::describe_error_chain(&e)
             ))
         })?;
-        ProxyStream::Tls(Box::new(tls_stream))
-    } else {
-        ProxyStream::Tcp(tcp)
-    };
 
-    // Send CONNECT request
-    let mut connect_req = format!(
-        "CONNECT {target_host}:{target_port} HTTP/1.1\r\n\
-         Host: {target_host}:{target_port}\r\n"
-    );
-    if let Some(auth) = &proxy_auth {
-        connect_req.push_str(auth);
-    }
-    connect_req.push_str("\r\n");
-
-    stream
-        .write_all(connect_req.as_bytes())
-        .await
-        .map_err(|e| {
+        // Read the proxy's response status line
+        let mut reader = BufReader::new(&mut stream);
+        let mut status_line = String::new();
+        let status_read = reader.read_line(&mut status_line).await.map_err(|e| {
             ProxyError::ForwardFailed(format!(
-                "CONNECT write failed: {}",
+                "CONNECT read failed: {}",
                 super::error::describe_error_chain(&e)
             ))
         })?;
-    stream.flush().await.map_err(|e| {
-        ProxyError::ForwardFailed(format!(
-            "CONNECT flush failed: {}",
-            super::error::describe_error_chain(&e)
-        ))
-    })?;
+        if status_read == 0 {
+            return Err(ProxyError::ForwardFailed(
+                "Proxy CONNECT closed before status line".to_string(),
+            ));
+        }
 
-    // Read the proxy's response status line
-    let mut reader = BufReader::new(&mut stream);
-    let mut status_line = String::new();
-    let status_read = reader.read_line(&mut status_line).await.map_err(|e| {
-        ProxyError::ForwardFailed(format!(
-            "CONNECT read failed: {}",
-            super::error::describe_error_chain(&e)
-        ))
-    })?;
-    if status_read == 0 {
-        return Err(ProxyError::ForwardFailed(
-            "Proxy CONNECT closed before status line".to_string(),
-        ));
-    }
-
-    // Expect "HTTP/1.1 200..." or "HTTP/1.0 200..." (reason-phrase optional)
-    let status_code = status_line.split_whitespace().nth(1).unwrap_or("");
-    if status_code != "200" {
-        if status_code == "407" {
-            return Err(ProxyError::AuthError(format!(
-                "Proxy authentication required (407): {}",
+        // Expect "HTTP/1.1 200..." or "HTTP/1.0 200..." (reason-phrase optional)
+        let status_code = status_line.split_whitespace().nth(1).unwrap_or("");
+        if status_code != "200" {
+            if status_code == "407" {
+                return Err(ProxyError::AuthError(format!(
+                    "Proxy authentication required (407): {}",
+                    status_line.trim()
+                )));
+            }
+            return Err(ProxyError::ForwardFailed(format!(
+                "Proxy CONNECT rejected: {}",
                 status_line.trim()
             )));
         }
-        return Err(ProxyError::ForwardFailed(format!(
-            "Proxy CONNECT rejected: {}",
-            status_line.trim()
-        )));
-    }
 
-    // Drain remaining response headers (until empty line), bounded for safety
-    const MAX_CONNECT_HEADER_LINES: usize = 64;
-    const MAX_CONNECT_HEADER_BYTES: usize = 64 * 1024;
-    let mut header_bytes = 0usize;
-    let mut line_count = 0usize;
-    loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line).await.map_err(|e| {
-            ProxyError::ForwardFailed(format!(
-                "CONNECT header read: {}",
-                super::error::describe_error_chain(&e)
-            ))
-        })?;
-        if n == 0 {
-            return Err(ProxyError::ForwardFailed(
-                "Proxy CONNECT closed unexpectedly while reading headers".to_string(),
-            ));
+        // Drain remaining response headers (until empty line), bounded for safety
+        const MAX_CONNECT_HEADER_LINES: usize = 64;
+        const MAX_CONNECT_HEADER_BYTES: usize = 64 * 1024;
+        let mut header_bytes = 0usize;
+        let mut line_count = 0usize;
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).await.map_err(|e| {
+                ProxyError::ForwardFailed(format!(
+                    "CONNECT header read: {}",
+                    super::error::describe_error_chain(&e)
+                ))
+            })?;
+            if n == 0 {
+                return Err(ProxyError::ForwardFailed(
+                    "Proxy CONNECT closed unexpectedly while reading headers".to_string(),
+                ));
+            }
+            header_bytes = header_bytes.saturating_add(n);
+            line_count += 1;
+            if line_count > MAX_CONNECT_HEADER_LINES || header_bytes > MAX_CONNECT_HEADER_BYTES {
+                return Err(ProxyError::ForwardFailed(
+                    "Proxy CONNECT response headers exceeded limit".to_string(),
+                ));
+            }
+            if line.trim().is_empty() {
+                break;
+            }
         }
-        header_bytes = header_bytes.saturating_add(n);
-        line_count += 1;
-        if line_count > MAX_CONNECT_HEADER_LINES || header_bytes > MAX_CONNECT_HEADER_BYTES {
-            return Err(ProxyError::ForwardFailed(
-                "Proxy CONNECT response headers exceeded limit".to_string(),
-            ));
-        }
-        if line.trim().is_empty() {
-            break;
-        }
-    }
-    // BufReader might have buffered data; drop it to get raw stream back.
-    // Since CONNECT response is headers-only (no body), and we read until \r\n\r\n,
-    // the BufReader buffer should be empty at this point.
-    drop(reader);
+        // BufReader might have buffered data; drop it to get raw stream back.
+        drop(reader);
 
-    log::debug!(
-        "[HyperClient] CONNECT tunnel established via {proxy_host}:{proxy_port} -> {target_host}:{target_port}"
-    );
+        log::debug!(
+            "[HyperClient] CONNECT tunnel established via {proxy_host}:{proxy_port} -> {target_host}:{target_port}"
+        );
 
-    Ok(stream)
+        Ok(stream)
+    })
+    .await
+    .map_err(|_| ProxyError::Timeout("代理 CONNECT 握手超时 (30s)".to_string()))?
 }
 
 /// Lazily-initialized TLS connector for raw connections.
@@ -2583,5 +2605,25 @@ mod tests {
             auth_hdr,
             "Proxy-Authorization: Basic dXNlckBjb3JwOnBAc3M6MQ=="
         );
+    }
+
+    #[tokio::test]
+    async fn raw_pool_clear_drops_idle_connections() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            let _ = listener.accept().await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+        let stream = connect_direct("127.0.0.1", port).await.unwrap();
+        let pool = RawConnectionPool::with_config(Duration::from_secs(60), 4, 8);
+        pool.put(
+            PoolKey::new("http", "127.0.0.1", port, None),
+            UpstreamStream::Plain(ProxyStream::Tcp(stream)),
+        );
+        assert_eq!(pool.idle_len(), 1);
+        pool.clear();
+        assert_eq!(pool.idle_len(), 0);
+        srv.abort();
     }
 }

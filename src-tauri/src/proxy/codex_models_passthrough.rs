@@ -128,7 +128,7 @@ async fn forward(upstream: &str, uri: &Uri, headers: &HeaderMap) -> Option<Respo
     if upstream_response.url().host_str() != Some(expected_host.as_str()) {
         log::warn!(
             "[Codex] 官方模型列表被重定向到 {}，交给 Codex 用自带列表",
-            upstream_response.url()
+            crate::url_for_log(upstream_response.url().as_str())
         );
         return None;
     }

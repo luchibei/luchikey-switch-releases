@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { backupsApi } from "@/lib/api";
+import { backupsApi, providersApi } from "@/lib/api";
 
 const BACKUP_LOCATIONS_KEY = ["backup-locations"];
 
@@ -33,6 +33,7 @@ export function useBackupManager() {
       await queryClient.invalidateQueries();
       // Refetch backup list
       await refetch();
+      void providersApi.updateTrayMenu().catch(() => {});
     },
   });
 

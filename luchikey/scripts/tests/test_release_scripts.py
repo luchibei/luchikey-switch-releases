@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Unit tests for LuchiKey release/updater/download-page scripts."""
+
+from __future__ import annotations
+
+import base64
+import importlib.util
+import json
+import pathlib
+import tempfile
+import unittest
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent.parent
+
+
+def load_module(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS_DIR / filename)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+verify_mod = load_module("verify_minisign", "verify-minisign.py")
+manifest_mod = load_module("generate_updater_manifest", "generate-updater-manifest.py")
+render_mod = load_module("render_download_page", "render-download-page.py")
+
+
+def make_fake_sig(comment: str) -> str:
+    raw = "\n".join(
+        [
+            "untrusted comment: signature from tauri secret key",
+            "RWQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            f"trusted comment: {comment}",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        ]
+    )
+    return base64.b64encode(raw.encode("utf-8")).decode("ascii")
+
+
+class VerifyMinisignVersionBindingTests(unittest.TestCase):
+    def test_accepts_explicit_version_and_matching_filename(self) -> None:
+        self.assertEqual(
+            verify_mod.verify_trusted_comment_version(
+                "timestamp:1\tfile:LuchiKey-Switch_1.0.5_x64-setup.exe\tversion:1.0.5",
+                "1.0.5",
+            ),
+            "1.0.5",
+        )
+        self.assertEqual(
+            verify_mod.verify_trusted_comment_version(
+                "timestamp:1\tfile:LuchiKey-Switch_1.0.5_aarch64.app.tar.gz",
+                "1.0.5",
+            ),
+            "1.0.5",
+        )
+
+    def test_rejects_downgrade_missing_and_conflicting_versions(self) -> None:
+        with self.assertRaises(ValueError):
+            verify_mod.verify_trusted_comment_version(
+                "timestamp:1\tfile:LuchiKey-Switch_1.0.4_x64-setup.exe\tversion:1.0.4",
+                "1.0.5",
+            )
+        with self.assertRaises(ValueError):
+            verify_mod.verify_trusted_comment_version(
+                "timestamp:1\tfile:LuchiKey Switch.app.tar.gz",
+                "1.0.5",
+            )
+        with self.assertRaises(ValueError):
+            verify_mod.verify_trusted_comment_version(
+                "timestamp:1\tfile:LuchiKey-Switch_1.0.4_x64-setup.exe\tversion:1.0.5",
+                "1.0.5",
+            )
+
+
+class GenerateManifestAndRenderTests(unittest.TestCase):
+    def test_build_bundle_and_render_with_windows_and_macos(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            win_dir = root / "win"
+            mac_dir = root / "mac"
+            out_dir = root / "out"
+            win_dir.mkdir()
+            mac_dir.mkdir()
+
+            ver = "1.0.5"
+            exe = win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe"
+            exe.write_bytes(b"setup-binary")
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{exe.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+            portable = win_dir / f"LuchiKey-Switch_{ver}_x64-portable.zip"
+            portable.write_bytes(b"portable-zip")
+
+            dmg_arm = mac_dir / f"LuchiKey-Switch_{ver}_aarch64.dmg"
+            dmg_arm.write_bytes(b"mac-dmg-arm")
+            tar_arm = mac_dir / f"LuchiKey-Switch_{ver}_aarch64.app.tar.gz"
+            tar_arm.write_bytes(b"mac-tar-arm")
+            (mac_dir / f"LuchiKey-Switch_{ver}_aarch64.app.tar.gz.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{tar_arm.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+
+            manifest_mod.build_bundle(
+                version=ver,
+                win_dir=win_dir,
+                mac_dir=mac_dir,
+                out_root=out_dir,
+                default_windows="nsis",
+                notes="发布说明行1\n发布说明行2",
+                pub_date="2026-12-01T12:00:00Z",
+                required_platforms=["windows-x86_64", "windows-x86_64-nsis", "darwin-aarch64"],
+            )
+
+            manifest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["version"], ver)
+            self.assertIn("windows-x86_64", manifest["platforms"])
+            self.assertIn("windows-x86_64-nsis", manifest["platforms"])
+            self.assertIn("darwin-aarch64", manifest["platforms"])
+
+            ver_dir = out_dir / f"v{ver}"
+            sums_text = (ver_dir / "SHA256SUMS.txt").read_text(encoding="utf-8")
+            self.assertIn(dmg_arm.name, sums_text)
+            self.assertIn(portable.name, sums_text)
+
+            html_out = out_dir / "index.html"
+            rc = render_mod.main(
+                [
+                    "--manifest",
+                    str(out_dir / "latest.json"),
+                    "--version-dir",
+                    str(ver_dir),
+                    "--out",
+                    str(html_out),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            rendered = html_out.read_text(encoding="utf-8")
+            self.assertIn("macOS Apple Silicon · .dmg", rendered)
+            self.assertNotIn("macOS Apple · .dmg", rendered)
+            self.assertIn(f"shasum -a 256 ./{dmg_arm.name}", rendered)
+            self.assertIn("Windows 10 / 11 (x64) · macOS 12+", rendered)
+            self.assertIn("compareSemver(latestVer, pageVersion) <= 0", rendered)
+            self.assertIn("MinGW", rendered)
+
+
+if __name__ == "__main__":
+    unittest.main()

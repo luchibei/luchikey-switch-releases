@@ -157,6 +157,13 @@ const zh: Messages = {
         },
       },
     },
+    advanced: {
+      logConfig: {
+        exportBundle: "导出诊断包",
+        exportBundleSuccess: "诊断包已保存到：{{path}}",
+        exportBundleFailed: "导出诊断包失败：{{error}}",
+      },
+    },
   },
   firstRunNotice: {
     title: "欢迎使用 LuchiKey",
@@ -326,6 +333,13 @@ const zhTW: Messages = {
         },
       },
     },
+    advanced: {
+      logConfig: {
+        exportBundle: "匯出診斷包",
+        exportBundleSuccess: "診斷包已儲存至：{{path}}",
+        exportBundleFailed: "匯出診斷包失敗：{{error}}",
+      },
+    },
   },
   firstRunNotice: {
     title: "歡迎使用 LuchiKey",
@@ -473,6 +487,24 @@ const zhTW: Messages = {
   },
 };
 
+const enNewSettings: Messages = {
+  backupStorage: {
+    items: {
+      codexRelayHistoryMigration: {
+        name: "Codex relay session migration backups",
+        hint: "Copies kept before sessions of the old relay groups (OpenAI, sub2api, luchikey) were moved into the shared group. The app does not read them again.",
+      },
+    },
+  },
+  advanced: {
+    logConfig: {
+      exportBundle: "Export diagnostic bundle",
+      exportBundleSuccess: "Diagnostic bundle saved to: {{path}}",
+      exportBundleFailed: "Failed to export diagnostic bundle: {{error}}",
+    },
+  },
+};
+
 const en: Messages = {
   app: { title: BRAND_NAME },
   opencode: { headerValuePlaceholder: BRAND_NAME },
@@ -487,14 +519,7 @@ const en: Messages = {
       "Import or export database SQL backups (only backups exported by LuchiKey are supported). Backups include plaintext API keys and proxy settings (excluding your LuchiKey account sign-in), and importing overwrites local settings and tool-bound keys.",
     portableUpdateHint:
       "Portable mode: the button above opens the download page for the new portable zip. Extract and replace luchikey-switch.exe and WebView2Loader.dll (keep portable.ini). Your settings and data live in .luchikey-switch under your user folder and are not affected.",
-    backupStorage: {
-      items: {
-        codexRelayHistoryMigration: {
-          name: "Codex relay session migration backups",
-          hint: "Copies kept before sessions of the old relay groups (OpenAI, sub2api, luchikey) were moved into the shared group. The app does not read them again.",
-        },
-      },
-    },
+    ...enNewSettings,
   },
   firstRunNotice: {
     title: "Welcome to LuchiKey",
@@ -703,8 +728,9 @@ export const ENGLISH_APP_WORDING: Messages = {
 };
 
 const NEW_KEYS_ONLY: Messages = {
+  dbUpgrade: en.dbUpgrade,
   providerForm: en.providerForm,
-  settings: en.settings,
+  settings: enNewSettings,
   luchikey: en.luchikey,
 };
 

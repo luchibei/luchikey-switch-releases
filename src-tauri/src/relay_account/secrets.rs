@@ -3,6 +3,7 @@
 //! `cc-switch-*` 条目撞。
 
 use anyhow::Result;
+#[cfg(any(target_os = "macos", windows, test))]
 use sha2::{Digest, Sha256};
 
 /// Windows 凭据目标名是 `luchikey-switch-relay:<主机>`（非默认配置目录附加短哈希后缀）；macOS 是 service 名，account 是作用域主机。
@@ -36,6 +37,7 @@ fn is_valid_host(host: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
 fn normalized_dir_bytes(path: &std::path::Path) -> Vec<u8> {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     canonical.to_string_lossy().into_owned().into_bytes()
@@ -43,6 +45,7 @@ fn normalized_dir_bytes(path: &std::path::Path) -> Vec<u8> {
 
 /// 为自定义配置目录（或测试主目录）附加配置目录路径 SHA-256 前 12 位后缀，避免多目录互串/互删凭据；
 /// 默认配置目录保持旧名称以确保老用户升级平滑保留登录。
+#[cfg(any(target_os = "macos", windows, test))]
 fn scoped_host_for_dir(
     host: &str,
     active_dir: &std::path::Path,
@@ -67,16 +70,13 @@ pub(crate) fn system_store(host: &str) -> Option<Box<dyn SecretStore>> {
         log::warn!("relay account: host {host:?} cannot be used as a credential name");
         return None;
     }
-    let active_dir = crate::config::get_app_config_dir();
-    let default_dir = crate::config::get_home_dir().join(".luchikey-switch");
-    let scoped = scoped_host_for_dir(host, &active_dir, &default_dir);
-    platform_store(&scoped)
+    platform_store(host)
 }
 
 #[cfg(any(target_os = "macos", windows))]
 fn platform_store(host: &str) -> Option<Box<dyn SecretStore>> {
     Some(Box::new(SystemStore {
-        host: host.to_string(),
+        base_host: host.to_string(),
     }))
 }
 
@@ -85,34 +85,45 @@ fn platform_store(_host: &str) -> Option<Box<dyn SecretStore>> {
     None
 }
 
+/// 每次操作按当前有效配置目录解析作用域，避免配置目录覆盖变更或测试隔离目录切换后命中旧作用域。
 #[cfg(any(target_os = "macos", windows))]
 struct SystemStore {
-    host: String,
+    base_host: String,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl SystemStore {
+    fn scoped_host(&self) -> String {
+        let active_dir = crate::config::get_app_config_dir();
+        let default_dir = crate::config::get_home_dir().join(".luchikey-switch");
+        scoped_host_for_dir(&self.base_host, &active_dir, &default_dir)
+    }
 }
 
 #[cfg(target_os = "macos")]
 impl SecretStore for SystemStore {
     fn read(&self) -> Result<Option<String>> {
-        macos::read(SERVICE, &self.host)
+        macos::read(SERVICE, &self.scoped_host())
     }
     fn write(&self, value: &str) -> Result<()> {
-        macos::write(SERVICE, &self.host, value)
+        macos::write(SERVICE, &self.scoped_host(), value)
     }
     fn delete(&self) -> Result<()> {
-        macos::delete(SERVICE, &self.host)
+        macos::delete(SERVICE, &self.scoped_host())
     }
 }
 
 #[cfg(windows)]
 impl SecretStore for SystemStore {
     fn read(&self) -> Result<Option<String>> {
-        wincred::read(&wincred::target(&self.host))
+        wincred::read(&wincred::target(&self.scoped_host()))
     }
     fn write(&self, value: &str) -> Result<()> {
-        wincred::write(&wincred::target(&self.host), &self.host, value)
+        let scoped = self.scoped_host();
+        wincred::write(&wincred::target(&scoped), &scoped, value)
     }
     fn delete(&self) -> Result<()> {
-        wincred::delete(&wincred::target(&self.host))
+        wincred::delete(&wincred::target(&self.scoped_host()))
     }
 }
 
@@ -121,7 +132,7 @@ impl SecretStore for SystemStore {
 #[cfg(target_os = "macos")]
 mod macos {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::{Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
     use anyhow::{anyhow, Result};
@@ -140,11 +151,46 @@ mod macos {
         })
     }
 
+    /// 统一为 `/usr/bin/security` 施加超时保护，避免钥匙串权限弹窗无限期阻塞 `store_gate`。
+    fn run_security_with_timeout(
+        args: &[&str],
+        stdin_payload: Option<&[u8]>,
+        label: &str,
+    ) -> Result<Output> {
+        let mut cmd = Command::new(SECURITY);
+        cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if stdin_payload.is_some() {
+            cmd.stdin(Stdio::piped());
+        } else {
+            cmd.stdin(Stdio::null());
+        }
+        let mut child = cmd.spawn()?;
+        if let Some(payload) = stdin_payload {
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(payload)?;
+            }
+        }
+        let start = Instant::now();
+        loop {
+            match child.try_wait()? {
+                Some(_) => break,
+                None if start.elapsed() >= SECURITY_TIMEOUT => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(anyhow!("{label} timed out after 5s"));
+                }
+                None => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        Ok(child.wait_with_output()?)
+    }
+
     pub fn read(service: &str, account: &str) -> Result<Option<String>> {
-        let output = Command::new(SECURITY)
-            .args(["find-generic-password", "-s", service, "-a", account, "-w"])
-            .stdin(Stdio::null())
-            .output()?;
+        let output = run_security_with_timeout(
+            &["find-generic-password", "-s", service, "-a", account, "-w"],
+            None,
+            "security find-generic-password",
+        )?;
         if output.status.code() == Some(NOT_FOUND_EXIT) {
             return Ok(None);
         }
@@ -160,28 +206,7 @@ mod macos {
     pub fn write(service: &str, account: &str, value: &str) -> Result<()> {
         let line =
             format!("add-generic-password -U -s \"{service}\" -a \"{account}\" -w \"{value}\"\n");
-        let mut child = Command::new(SECURITY)
-            .arg("-i")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(line.as_bytes())?;
-        }
-        let start = Instant::now();
-        loop {
-            match child.try_wait()? {
-                Some(_) => break,
-                None if start.elapsed() >= SECURITY_TIMEOUT => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(anyhow!("security -i timed out after 5s"));
-                }
-                None => std::thread::sleep(Duration::from_millis(50)),
-            }
-        }
-        let output = child.wait_with_output()?;
+        let output = run_security_with_timeout(&["-i"], Some(line.as_bytes()), "security -i")?;
         // `security -i` 出错也可能退出 0，仅在 stderr 出现真实 security 错误行时判失败（忽略系统库非致命 warning）
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() || has_security_error(&stderr) {
@@ -195,12 +220,11 @@ mod macos {
     }
 
     pub fn delete(service: &str, account: &str) -> Result<()> {
-        let output = Command::new(SECURITY)
-            .args(["delete-generic-password", "-s", service, "-a", account])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .output()?;
+        let output = run_security_with_timeout(
+            &["delete-generic-password", "-s", service, "-a", account],
+            None,
+            "security delete-generic-password",
+        )?;
         if output.status.success() || output.status.code() == Some(NOT_FOUND_EXIT) {
             Ok(())
         } else {
@@ -376,5 +400,22 @@ mod tests {
         assert!(!is_valid_host("Sub2API.luchikey.com"));
         assert!(!is_valid_host("a\"b"));
         assert!(system_store("bad host").is_none());
+    }
+
+    #[test]
+    fn scoped_host_isolates_custom_directories_and_preserves_default() {
+        let default_dir = std::path::Path::new("/tmp/default-luchikey");
+        let custom_dir = std::path::Path::new("/tmp/custom-luchikey");
+        if !crate::config::has_test_home_override()
+            && crate::app_store::get_app_config_dir_override().is_none()
+        {
+            assert_eq!(
+                scoped_host_for_dir("sub2api.luchikey.com", default_dir, default_dir),
+                "sub2api.luchikey.com"
+            );
+        }
+        let custom = scoped_host_for_dir("sub2api.luchikey.com", custom_dir, default_dir);
+        assert!(custom.starts_with("sub2api.luchikey.com-"), "{custom}");
+        assert_eq!(custom.len(), "sub2api.luchikey.com-".len() + 12);
     }
 }

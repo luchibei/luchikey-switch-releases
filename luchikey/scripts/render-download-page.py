@@ -67,19 +67,35 @@ def resolve_mac_downloads(
 ) -> list[tuple[str, str]]:
     """Return list of (label, relative_or_url_href) for available macOS builds."""
     links: list[tuple[str, str]] = []
-    for arch, plat_key, label in [
-        ("aarch64", "darwin-aarch64", "macOS Apple Silicon (dmg / tar.gz)"),
-        ("x86_64", "darwin-x86_64", "macOS Intel (dmg / tar.gz)"),
+    for arch, plat_key, arch_title in [
+        ("aarch64", "darwin-aarch64", "Apple Silicon"),
+        ("x86_64", "darwin-x86_64", "Intel"),
     ]:
+        label = f"macOS {arch_title} (dmg / tar.gz)"
         dmg_name = f"LuchiKey-Switch_{version}_{arch}.dmg"
         tar_name = f"LuchiKey-Switch_{version}_{arch}.app.tar.gz"
         if (version_dir / dmg_name).is_file():
-            links.append((f"{label.split(' ')[0]} {label.split(' ')[1]} · .dmg", f"./v{version}/{dmg_name}"))
+            links.append((f"macOS {arch_title} · .dmg", f"./v{version}/{dmg_name}"))
         elif (version_dir / tar_name).is_file():
             links.append((label, f"./v{version}/{tar_name}"))
         elif isinstance(platforms.get(plat_key), dict) and platforms[plat_key].get("url"):
             links.append((label, str(platforms[plat_key]["url"])))
     return links
+
+
+def resolve_mac_hash_entries(
+    version: str,
+    version_dir: pathlib.Path,
+    sums: dict[str, str],
+) -> list[tuple[str, str, str]]:
+    """Return list of (arch_title, filename, sha256) for macOS DMGs present with checksums."""
+    entries: list[tuple[str, str, str]] = []
+    for arch, arch_title in [("aarch64", "macOS Apple Silicon"), ("x86_64", "macOS Intel")]:
+        dmg_name = f"LuchiKey-Switch_{version}_{arch}.dmg"
+        digest = sums.get(dmg_name)
+        if (version_dir / dmg_name).is_file() and digest:
+            entries.append((arch_title, dmg_name, digest))
+    return entries
 
 
 def build_html(
@@ -94,6 +110,7 @@ def build_html(
     portable_sha: str,
     notes: list[str],
     mac_downloads: list[tuple[str, str]],
+    mac_hash_entries: list[tuple[str, str, str]] | None = None,
     logo_src: str,
     base_url: str,
 ) -> str:
@@ -136,6 +153,28 @@ def build_html(
     else:
         mac_links_html = "随后续多平台构建发布，当前 Windows x64 已可下载"
         mac_cta_block = ""
+
+    os_spec_text = "Windows 10 / 11 (x64) · macOS 12+" if mac_downloads else "Windows 10 / 11 (x64)"
+    mac_hash_entries = mac_hash_entries or []
+    mac_hash_items_html = "".join(
+        f"""
+          <div class="hash-item">
+            <div class="hash-meta">
+              <div class="hash-file">{html.escape(dmg_name)}</div>
+              <code class="hash-code">{html.escape(dmg_sha)}</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy="{html.escape(dmg_sha)}" data-label="{html.escape(arch_title)} SHA-256 摘要">复制摘要</button>
+          </div>"""
+        for arch_title, dmg_name, dmg_sha in mac_hash_entries
+    )
+    mac_cmd_boxes_html = "".join(
+        f"""
+          <div class="cmd-box">
+            <code>{html.escape(f'shasum -a 256 ./{dmg_name}')}</code>
+            <button type="button" class="copy-btn" data-copy="{html.escape(f'shasum -a 256 ./{dmg_name}')}" data-label="{html.escape(arch_title)} shasum 校验命令">复制 macOS 校验命令</button>
+          </div>"""
+        for arch_title, dmg_name, _ in mac_hash_entries
+    )
 
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -867,7 +906,7 @@ def build_html(
 
           <ul class="mode-notes">
             <li><strong>安装版 (.exe)</strong>：支持应用内检测新版本、Ed25519 验签（含版本防降级绑定）与一键静默覆盖升级，不丢失现有配置与登录状态。</li>
-            <li><strong>便携版 (.zip)</strong>：内含 <code>luchikey-switch.exe</code>、<code>WebView2Loader.dll</code> 与 <code>portable.ini</code> 标记，解压后即开即用；升级时下载新版压缩包解压覆盖 exe 与 dll（保留 <code>portable.ini</code>），配置与数据保存在 <code>%USERPROFILE%\\.luchikey-switch</code>，不会因覆盖而丢失。</li>
+            <li><strong>便携版 (.zip)</strong>：内含 <code>luchikey-switch.exe</code> 与 <code>portable.ini</code> 标记（MinGW 交叉构建另附带 <code>WebView2Loader.dll</code>），解压后即开即用；升级时下载新版压缩包解压覆盖原有程序及同目录运行库（保留 <code>portable.ini</code>），配置与数据保存在 <code>%USERPROFILE%\\.luchikey-switch</code>，不会因覆盖而丢失。</li>
           </ul>
         </div>
 
@@ -884,7 +923,7 @@ def build_html(
             </div>
             <div class="spec-row">
               <dt>运行系统</dt>
-              <dd>Windows 10 / 11 (x64)</dd>
+              <dd>{os_spec_text}</dd>
             </div>
             <div class="spec-row">
               <dt>更新验签</dt>
@@ -934,7 +973,7 @@ def build_html(
               <code class="hash-code">{portable_sha_esc}</code>
             </div>
             <button type="button" class="copy-btn" data-copy="{portable_sha_esc}" data-label="便携版 SHA-256 摘要">复制摘要</button>
-          </div>
+          </div>{mac_hash_items_html}
         </div>
 
         <div class="cmd-list">
@@ -945,7 +984,7 @@ def build_html(
           <div class="cmd-box">
             <code>{ps_portable_cmd}</code>
             <button type="button" class="copy-btn" data-copy="{ps_portable_cmd}" data-label="便携版 PowerShell 校验命令">复制便携版校验命令</button>
-          </div>
+          </div>{mac_cmd_boxes_html}
         </div>
       </section>
     </section>
@@ -1011,6 +1050,49 @@ def build_html(
         }});
       }});
 
+      function parseSemver(ver) {{
+        var cleaned = String(ver || "").trim().replace(/^[vV]/, "");
+        var plusIdx = cleaned.indexOf("+");
+        if (plusIdx !== -1) cleaned = cleaned.slice(0, plusIdx);
+        var dashIdx = cleaned.indexOf("-");
+        var core = dashIdx === -1 ? cleaned : cleaned.slice(0, dashIdx);
+        var pre = dashIdx === -1 ? "" : cleaned.slice(dashIdx + 1);
+        var parts = core.split(".");
+        if (parts.length !== 3) return null;
+        var nums = [];
+        for (var i = 0; i < 3; i += 1) {{
+          if (!/^\\d+$/.test(parts[i])) return null;
+          nums.push(Number(parts[i]));
+        }}
+        return {{ nums: nums, pre: pre ? pre.split(".") : [] }};
+      }}
+
+      function compareSemver(a, b) {{
+        var pa = parseSemver(a);
+        var pb = parseSemver(b);
+        if (!pa || !pb) return String(a) === String(b) ? 0 : 0;
+        for (var i = 0; i < 3; i += 1) {{
+          if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] > pb.nums[i] ? 1 : -1;
+        }}
+        if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
+        if (pa.pre.length === 0) return 1;
+        if (pb.pre.length === 0) return -1;
+        var len = Math.max(pa.pre.length, pb.pre.length);
+        for (var j = 0; j < len; j += 1) {{
+          var xa = pa.pre[j];
+          var xb = pb.pre[j];
+          if (xa === undefined) return -1;
+          if (xb === undefined) return 1;
+          if (xa === xb) continue;
+          var na = /^\\d+$/.test(xa);
+          var nb = /^\\d+$/.test(xb);
+          if (na && nb) return Number(xa) > Number(xb) ? 1 : -1;
+          if (na !== nb) return na ? -1 : 1;
+          return xa > xb ? 1 : -1;
+        }}
+        return 0;
+      }}
+
       fetch("./latest.json", {{ cache: "no-store" }})
         .then(function (resp) {{
           return resp.ok ? resp.json() : null;
@@ -1018,7 +1100,7 @@ def build_html(
         .then(function (manifest) {{
           if (!manifest || !manifest.version) return;
           var latestVer = String(manifest.version).trim();
-          if (!latestVer || latestVer === pageVersion) return;
+          if (!latestVer || compareSemver(latestVer, pageVersion) <= 0) return;
           var banner = document.getElementById("lk-stale-banner");
           var textEl = document.getElementById("lk-stale-text");
           var refreshBtn = document.getElementById("lk-stale-refresh");
@@ -1028,7 +1110,7 @@ def build_html(
           }}
           if (refreshBtn) {{
             refreshBtn.addEventListener("click", function () {{
-              window.location.reload();
+              window.location.replace(window.location.pathname + "?r=" + Date.now());
             }});
           }}
           if (banner) banner.hidden = false;
@@ -1103,6 +1185,7 @@ def main(argv: list[str] | None = None) -> int:
         portable_sha=portable_sha,
         notes=normalize_notes(raw_notes, version),
         mac_downloads=resolve_mac_downloads(version, args.version_dir, platforms),
+        mac_hash_entries=resolve_mac_hash_entries(version, args.version_dir, sums),
         logo_src=logo_src,
         base_url=args.base_url,
     )

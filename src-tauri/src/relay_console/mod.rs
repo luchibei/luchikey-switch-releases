@@ -61,6 +61,8 @@ const FRAME_HEIGHT: f64 = 40.0;
 /// 旧位置再跳一下），两次同时去建还会有一次报「窗口已存在」。两个命令都跑在后台线程上，
 /// 等锁不会卡住界面。
 static WINDOW_OPS: Mutex<()> = Mutex::new(());
+/// 记录当前已创建控制台窗口所绑定的代理 URL；代理变化后触发窗口重建以立即生效。
+static APPLIED_PROXY: Mutex<Option<Option<String>>> = Mutex::new(None);
 
 /// 注入控制台窗口的脚本：补上插件脚本在这个窗口里弄坏的东西——「在新窗口打开」的链接和
 /// `confirm` / `alert`（原因见脚本开头）。
@@ -367,38 +369,86 @@ fn sweep_old_data_dirs(base_dir: &Path, keep_generation: u64) {
     }
 }
 
-fn console_base_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_local_data_dir()
-        .map_err(|e| format!("找不到应用数据目录: {e}"))
+fn console_base_dir(_app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(crate::config::get_app_config_dir().join("webview-console"))
+}
+
+/// 规范化控制台 WebView 代理 URL：仅放行 `http`/`https`/`socks5`，并将 `socks5h://`
+/// 归一为 `socks5://`（WebView2/WKWebView/WebKitGTK 不识别 `socks5h` scheme）。
+fn normalize_webview_proxy_url(raw: &str) -> Option<Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = if trimmed
+        .get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("socks5h://"))
+    {
+        format!("socks5://{}", &trimmed[10..])
+    } else {
+        trimmed.to_string()
+    };
+    let parsed = match Url::parse(&normalized) {
+        Ok(url) => url,
+        Err(e) => {
+            log::warn!(
+                "[relay_console] 忽略无效的代理地址 {}: {e}",
+                crate::url_for_log(trimmed)
+            );
+            return None;
+        }
+    };
+    if !matches!(parsed.scheme(), "http" | "https" | "socks5") || parsed.host_str().is_none() {
+        log::warn!(
+            "[relay_console] 忽略 WebView 不支持的代理协议: {}",
+            parsed.scheme()
+        );
+        return None;
+    }
+    Some(parsed)
 }
 
 /// 打开控制台窗口；已经开着就切过去。`path` 是站内路径（如 `/keys`），给了就跳到那一页。
 pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<(), String> {
     let target = policy::console_url(path)?;
+    let desired_proxy = crate::proxy::http_client::get_current_proxy_url()
+        .as_deref()
+        .and_then(normalize_webview_proxy_url);
+    let desired_proxy_str = desired_proxy.as_ref().map(|u| u.as_str().to_string());
+
     let _one_at_a_time = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(window) = app.get_webview_window(CONSOLE_LABEL) {
-        if let Some(next_title) = title.map(str::trim).filter(|value| !value.is_empty()) {
-            let _ = window.set_title(next_title);
+        let proxy_changed = APPLIED_PROXY
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|applied| *applied != desired_proxy_str);
+        if proxy_changed {
+            log::info!("[relay_console] 全局代理已变更，重建控制台窗口以应用新代理");
+            let _ = window.destroy();
+        } else {
+            if let Some(next_title) = title.map(str::trim).filter(|value| !value.is_empty()) {
+                let _ = window.set_title(next_title);
+            }
+            if path.is_some_and(|value| !value.trim().is_empty()) {
+                window
+                    .navigate(target)
+                    .map_err(|e| format!("打开控制台页面失败: {e}"))?;
+            }
+            // 建好之后还没显示过的窗口（清理登录数据时建的那个）：从那时到现在屏幕可能换过，
+            // 显示之前再收一次。用户正看着的、或者自己最小化了的窗口不动。
+            if !window.is_visible().unwrap_or(true) {
+                fit_before_show(&window);
+            }
+            reveal(&window);
+            return Ok(());
         }
-        if path.is_some_and(|value| !value.trim().is_empty()) {
-            window
-                .navigate(target)
-                .map_err(|e| format!("打开控制台页面失败: {e}"))?;
-        }
-        // 建好之后还没显示过的窗口（清理登录数据时建的那个）：从那时到现在屏幕可能换过，
-        // 显示之前再收一次。用户正看着的、或者自己最小化了的窗口不动。
-        if !window.is_visible().unwrap_or(true) {
-            fit_before_show(&window);
-        }
-        reveal(&window);
-        return Ok(());
     }
     let base_dir = console_base_dir(app)?;
     let generation = read_generation(&base_dir);
     sweep_old_data_dirs(&base_dir, generation);
     let data_dir = dir_for_generation(&base_dir, generation);
-    let window = build(app, target, title, data_dir)?;
+    let window = build(app, target, title, data_dir, desired_proxy)?;
     reveal(&window);
     Ok(())
 }
@@ -408,7 +458,7 @@ pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<
 ///
 /// - 递增代际目录名（`relay-console-g<N>`），确保下次打开强制使用全新干净目录；
 /// - 窗口正开着时清浏览数据并销毁旧窗口；
-/// - 尽力清扫历史目录与前代目录。
+/// - 尽力清扫历史目录与前代目录，并延时复扫以回收 Windows WebView2 延迟释放的文件锁。
 pub fn clear_data(app: &AppHandle, _title: Option<&str>) -> Result<(), String> {
     let _one_at_a_time = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
     let base_dir = console_base_dir(app)?;
@@ -417,7 +467,18 @@ pub fn clear_data(app: &AppHandle, _title: Option<&str>) -> Result<(), String> {
         let _ = window.clear_all_browsing_data();
         let _ = window.destroy();
     }
+    *APPLIED_PROXY.lock().unwrap_or_else(PoisonError::into_inner) = None;
     sweep_old_data_dirs(&base_dir, next_generation);
+    let base_dir_delayed = base_dir.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _guard = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
+            let keep = read_generation(&base_dir_delayed);
+            sweep_old_data_dirs(&base_dir_delayed, keep);
+        })
+        .await;
+    });
     Ok(())
 }
 
@@ -430,6 +491,7 @@ fn build(
     url: Url,
     title: Option<&str>,
     data_dir: PathBuf,
+    proxy_url: Option<Url>,
 ) -> Result<WebviewWindow, String> {
     let title = title
         .map(str::trim)
@@ -446,10 +508,8 @@ fn build(
         .visible(false)
         .data_directory(data_dir)
         .initialization_script(PAGE_FIXES_SCRIPT);
-    if let Some(proxy) = crate::proxy::http_client::get_current_proxy_url()
-        .as_deref()
-        .and_then(|raw| Url::parse(raw).ok())
-    {
+    let recorded_proxy = proxy_url.as_ref().map(|u| u.as_str().to_string());
+    if let Some(proxy) = proxy_url {
         builder = builder.proxy_url(proxy);
     }
     let window = builder
@@ -465,6 +525,7 @@ fn build(
                 crate::error_for_log(&e.to_string())
             )
         })?;
+    *APPLIED_PROXY.lock().unwrap_or_else(PoisonError::into_inner) = Some(recorded_proxy);
     // 走到这里时 window-state 插件已经把上次的大小和位置恢复完了：Tauri 在建窗口时把插件的
     // 回调排进界面线程的队列（manager/window.rs 的 attach_window），下面读窗口大小的调用
     // 排在它后面（这个函数跑在后台线程上；在界面线程上的话回调是当场执行的，同样在前）。
@@ -876,5 +937,30 @@ mod tests {
             dir_for_generation(base, next),
             base.join("relay-console-g2")
         );
+    }
+
+    #[test]
+    fn webview_proxy_normalization_filters_schemes_and_maps_socks5h() {
+        assert_eq!(normalize_webview_proxy_url(""), None);
+        assert_eq!(
+            normalize_webview_proxy_url("http://127.0.0.1:7890")
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:7890/"
+        );
+        assert_eq!(
+            normalize_webview_proxy_url("socks5h://127.0.0.1:1080")
+                .unwrap()
+                .as_str(),
+            "socks5://127.0.0.1:1080"
+        );
+        assert_eq!(
+            normalize_webview_proxy_url("SOCKS5H://user:pass@127.0.0.1:1080")
+                .unwrap()
+                .scheme(),
+            "socks5"
+        );
+        assert_eq!(normalize_webview_proxy_url("socks4://127.0.0.1:1080"), None);
+        assert_eq!(normalize_webview_proxy_url("not a proxy"), None);
     }
 }

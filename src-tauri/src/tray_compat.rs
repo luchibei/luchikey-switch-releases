@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, SetForegroundWindow, TrackPopupMenu, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP,
+    WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE,
 };
 
 use crate::tray::TRAY_ID;
@@ -96,6 +96,11 @@ unsafe extern "system" fn subclass_proc(
                 post_click(hwnd, MouseButton::Right);
             }
             return 0;
+        }
+        WM_SETTINGCHANGE => {
+            if let Some(app) = APP.get() {
+                crate::tray::refresh_tray_theme_if_changed(app);
+            }
         }
         _ => {}
     }

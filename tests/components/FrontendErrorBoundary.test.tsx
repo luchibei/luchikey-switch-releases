@@ -4,11 +4,21 @@ vi.mock("@/lib/frontendLogger", () => ({
   reportFrontendError,
 }));
 
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { FrontendErrorBoundary } from "@/components/FrontendErrorBoundary";
+import { server } from "../msw/server";
 
-function ThrowingChild(): React.ReactNode {
-  throw new Error("sensitive render failure");
+function ThrowingChild({
+  shouldThrow = true,
+}: {
+  shouldThrow?: boolean;
+}): React.ReactNode {
+  if (shouldThrow) {
+    throw new Error("sensitive render failure");
+  }
+  return <div>ok</div>;
 }
 
 describe("FrontendErrorBoundary", () => {
@@ -24,12 +34,46 @@ describe("FrontendErrorBoundary", () => {
     );
 
     expect(screen.getByRole("alert")).toBeInTheDocument();
-    expect(screen.getByRole("button")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "重新加载界面" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "导出诊断包" }),
+    ).toBeInTheDocument();
     expect(reportFrontendError).toHaveBeenCalledWith(
       "react.error_boundary",
       expect.objectContaining({ message: "sensitive render failure" }),
       expect.any(String),
     );
+
+    consoleError.mockRestore();
+  });
+
+  it("exports diagnostic bundle from the crash recovery card", async () => {
+    const user = userEvent.setup();
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    const spy = vi.fn();
+    server.use(
+      http.post("http://tauri.local/export_diagnostic_bundle", () => {
+        spy();
+        return HttpResponse.json("C:\\tmp\\luchikey-diag.zip");
+      }),
+    );
+
+    render(
+      <FrontendErrorBoundary>
+        <ThrowingChild />
+      </FrontendErrorBoundary>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "导出诊断包" }));
+
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    expect(
+      await screen.findByText(/C:\\tmp\\luchikey-diag\.zip/),
+    ).toBeInTheDocument();
 
     consoleError.mockRestore();
   });

@@ -248,7 +248,237 @@ pub async fn reveal_app_log_file() -> Result<bool, String> {
         log_dir
     };
 
-    tauri_plugin_opener::reveal_item_in_dir(&target).map_err(|e| format!("打开文件夹失败: {e}"))?;
+    crate::host_open::reveal_item_in_dir(&target).map_err(|e| format!("打开文件夹失败: {e}"))?;
 
     Ok(true)
+}
+
+const DIAGNOSTIC_LOG_FILE_MAX_BYTES: usize = 2 * 1024 * 1024;
+const DIAGNOSTIC_LOG_FILES: &[&str] = &[
+    "cc-switch.log",
+    "cc-switch.log.1",
+    "cc-switch.log.2",
+    "cc-switch.log.3",
+    "cc-switch.log.4",
+];
+const DIAGNOSTIC_CRASH_FILES: &[&str] = &["crash.log", "crash.log.1", "crash.log.2"];
+
+fn read_sanitized_log_tail(path: &std::path::Path, max_bytes: usize) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let truncated = len > max_bytes as u64;
+    if truncated {
+        file.seek(SeekFrom::End(-(max_bytes as i64)))?;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let raw = String::from_utf8_lossy(&bytes);
+    let sanitized = crate::panic_hook::sanitize_diagnostic_text(&raw);
+    if truncated {
+        Ok(format!(
+            "[... truncated to last {max_bytes} bytes of {len} bytes ...]\n{sanitized}"
+        ))
+    } else {
+        Ok(sanitized)
+    }
+}
+
+pub(crate) fn write_diagnostic_bundle_to_path(
+    target_path: &std::path::Path,
+) -> Result<usize, String> {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    if let Some(parent) = target_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建诊断导出目录失败: {e}"))?;
+        }
+    }
+
+    let parent_dir = target_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let temp = tempfile::NamedTempFile::new_in(parent_dir)
+        .map_err(|e| format!("创建诊断包临时文件失败: {e}"))?;
+    let file =
+        std::fs::File::create(temp.path()).map_err(|e| format!("打开诊断包临时文件失败: {e}"))?;
+    let mut writer = zip::ZipWriter::new(file);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+    let config_dir = config::get_app_config_dir();
+    let log_dir = crate::panic_hook::get_log_dir();
+    let db_path = config_dir.join("cc-switch.db");
+    let db_size_bytes = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+    let schema_version = if db_path.exists() {
+        rusqlite::Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()
+        .and_then(|conn| crate::database::Database::get_user_version(&conn).ok())
+    } else {
+        None
+    };
+
+    let mut included_files = Vec::new();
+    for name in DIAGNOSTIC_LOG_FILES {
+        let path = log_dir.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        let body = read_sanitized_log_tail(&path, DIAGNOSTIC_LOG_FILE_MAX_BYTES)
+            .map_err(|e| format!("读取日志文件 {name} 失败: {e}"))?;
+        let zip_entry = format!("logs/{name}");
+        writer
+            .start_file(&zip_entry, options)
+            .map_err(|e| format!("写入诊断包条目 {zip_entry} 失败: {e}"))?;
+        writer
+            .write_all(body.as_bytes())
+            .map_err(|e| format!("写入诊断包内容 {zip_entry} 失败: {e}"))?;
+        included_files.push(zip_entry);
+    }
+
+    for name in DIAGNOSTIC_CRASH_FILES {
+        let path = config_dir.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        let body = read_sanitized_log_tail(&path, DIAGNOSTIC_LOG_FILE_MAX_BYTES)
+            .map_err(|e| format!("读取崩溃日志 {name} 失败: {e}"))?;
+        let zip_entry = format!("crash/{name}");
+        writer
+            .start_file(&zip_entry, options)
+            .map_err(|e| format!("写入诊断包条目 {zip_entry} 失败: {e}"))?;
+        writer
+            .write_all(body.as_bytes())
+            .map_err(|e| format!("写入诊断包内容 {zip_entry} 失败: {e}"))?;
+        included_files.push(zip_entry);
+    }
+
+    let summary = serde_json::json!({
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "portableMode": cfg!(windows) && std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("portable.ini").exists())).unwrap_or(false),
+        "databaseExists": db_path.exists(),
+        "databaseSizeBytes": db_size_bytes,
+        "schemaVersion": schema_version,
+        "exportedAt": chrono::Utc::now().to_rfc3339(),
+        "includedEntries": included_files,
+        "note": "All logs have been sanitized; database, credentials, tokens, and API keys are intentionally excluded."
+    });
+    writer
+        .start_file("system-info.json", options)
+        .map_err(|e| format!("写入诊断信息失败: {e}"))?;
+    writer
+        .write_all(
+            serde_json::to_string_pretty(&summary)
+                .map_err(|e| format!("序列化诊断信息失败: {e}"))?
+                .as_bytes(),
+        )
+        .map_err(|e| format!("写入诊断信息内容失败: {e}"))?;
+
+    let count = included_files.len() + 1;
+    let file = writer
+        .finish()
+        .map_err(|e| format!("封包诊断压缩包失败: {e}"))?;
+    drop(file);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o600));
+    }
+
+    temp.persist(target_path)
+        .map_err(|e| format!("保存诊断包失败: {}", e.error))?;
+    Ok(count)
+}
+
+/// 导出脱敏后的诊断压缩包（系统摘要 + 脱敏运行日志与崩溃日志，不含数据库或凭据）
+#[tauri::command]
+pub async fn export_diagnostic_bundle(app: AppHandle) -> Result<Option<String>, String> {
+    let default_name = format!(
+        "luchikey-diagnostics-{}.zip",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    );
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("ZIP", &["zip"])
+            .set_file_name(&default_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| format!("打开保存诊断包对话框失败: {e}"))?;
+
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let target_path = file_path
+        .simplified()
+        .into_path()
+        .map_err(|e| format!("解析保存路径失败: {e}"))?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        write_diagnostic_bundle_to_path(&target_path)
+            .map(|_| target_path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("导出诊断包失败: {e}"))?
+    .map(Some)
+}
+
+#[cfg(test)]
+mod diagnostic_bundle_tests {
+    use super::write_diagnostic_bundle_to_path;
+    use crate::test_support::TestHome;
+    use serial_test::serial;
+
+    #[test]
+    #[serial]
+    fn diagnostic_bundle_sanitizes_logs_and_excludes_database() {
+        let _home = TestHome::new();
+        let config_dir = crate::config::get_app_config_dir();
+        let log_dir = crate::panic_hook::get_log_dir();
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(
+            log_dir.join("cc-switch.log"),
+            "2026-12-01 ERROR failed Bearer secret-bearer-xyz http://u:pass@proxy:8080 sk-ant-secret123",
+        )
+        .unwrap();
+        std::fs::write(
+            config_dir.join("crash.log"),
+            r#"panic payload {"apiKey":"json-key-999"} ANTHROPIC_AUTH_TOKEN=env-token-888"#,
+        )
+        .unwrap();
+        std::fs::write(config_dir.join("cc-switch.db"), b"DO-NOT-EXPORT-DB").unwrap();
+
+        let out_zip = config_dir.join("diag.zip");
+        let count = write_diagnostic_bundle_to_path(&out_zip).unwrap();
+        assert_eq!(count, 3);
+
+        let reader = std::fs::File::open(&out_zip).unwrap();
+        let mut archive = zip::ZipArchive::new(reader).unwrap();
+        let mut names = Vec::new();
+        for idx in 0..archive.len() {
+            let mut entry = archive.by_index(idx).unwrap();
+            let name = entry.name().to_string();
+            let mut content = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut content).unwrap();
+            assert!(!content.contains("secret-bearer-xyz"), "{name}: {content}");
+            assert!(!content.contains("u:pass"), "{name}: {content}");
+            assert!(!content.contains("sk-ant-secret123"), "{name}: {content}");
+            assert!(!content.contains("json-key-999"), "{name}: {content}");
+            assert!(!content.contains("env-token-888"), "{name}: {content}");
+            names.push(name);
+        }
+        assert!(names.contains(&"system-info.json".to_string()));
+        assert!(names.contains(&"logs/cc-switch.log".to_string()));
+        assert!(names.contains(&"crash/crash.log".to_string()));
+        assert!(!names.iter().any(|n| n.ends_with(".db")));
+    }
 }

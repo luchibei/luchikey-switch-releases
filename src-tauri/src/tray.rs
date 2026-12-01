@@ -2817,6 +2817,64 @@ fn tray_tooltip(texts: &TrayTexts, problems: &[TrayProblem]) -> String {
 /// 现在托盘上的（有没有圆点，是否浅色任务栏图标，悬停提示）；`None` = 托盘图标还没建好，还是建图标时的样子。
 static APPLIED_INDICATOR: Mutex<Option<(bool, bool, String)>> = Mutex::new(None);
 
+/// 托盘刚建立完毕时记录初始图标状态（浅/深色任务栏、无圆点），避免首轮状态同步把未变化的图标状态误记为默认暗色。
+pub fn mark_initial_tray_icon_applied() {
+    let mut applied = APPLIED_INDICATOR.lock_recover();
+    if applied.is_none() {
+        let light_theme = tray_uses_light_theme();
+        let tooltip = if TRAY_TOOLTIP_ENABLED {
+            "LuchiKey".to_string()
+        } else {
+            String::new()
+        };
+        *applied = Some((false, light_theme, tooltip));
+    }
+}
+
+/// 当系统任务栏深浅主题切换（如 Windows `WM_SETTINGCHANGE`）或应用内切主题时，仅在托盘图标明暗状态变化时刷新图标。
+pub fn refresh_tray_theme_if_changed(app: &tauri::AppHandle) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let light_theme = tray_uses_light_theme();
+    let has_dot = {
+        let mut applied = APPLIED_INDICATOR.lock_recover();
+        match applied.as_mut() {
+            Some((dot, prev_light, _)) => {
+                if *prev_light == light_theme {
+                    return;
+                }
+                *prev_light = light_theme;
+                *dot
+            }
+            None => {
+                let tooltip = if TRAY_TOOLTIP_ENABLED {
+                    "LuchiKey".to_string()
+                } else {
+                    String::new()
+                };
+                *applied = Some((false, light_theme, tooltip));
+                false
+            }
+        }
+    };
+    if let Some((base, template)) = base_tray_icon(app) {
+        let icon = if has_dot {
+            icon_with_problem_dot(&base, template)
+        } else {
+            base
+        };
+        if let Err(e) = tray.set_icon(Some(icon)) {
+            log::warn!("[Tray] 切换主题后更新托盘图标失败: {e}");
+        }
+        if template {
+            if let Err(e) = tray.set_icon_as_template(true) {
+                log::warn!("[Tray] 切换主题后恢复模板图标标记失败: {e}");
+            }
+        }
+    }
+}
+
 /// 问题区有内容时托盘图标加圆点、悬停提示写第一条问题（macOS 不设提示，见
 /// `TRAY_TOOLTIP_ENABLED`）；问题都消失后换回原图标和提示。只在变了时才动（Linux 每次换图标
 /// 都要写临时文件）。

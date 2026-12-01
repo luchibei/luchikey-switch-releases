@@ -137,6 +137,13 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
         });
     }
 
+    let _op_guard = lock_codex_official_history_op();
+    if crate::settings::is_codex_third_party_history_provider_bucket_migrated() {
+        return Ok(CodexHistoryProviderBucketMigrationOutcome {
+            skipped_reason: Some("already_migrated".to_string()),
+            ..Default::default()
+        });
+    }
     let source_provider_ids = collect_source_model_provider_ids(db)?;
     if source_provider_ids.is_empty() {
         crate::settings::mark_codex_third_party_history_provider_bucket_migrated(
@@ -1254,17 +1261,21 @@ fn rewrite_codex_session_file_lines(
     let mut rewritten = String::with_capacity(content.len());
     let mut changed = false;
     for segment in content.split_inclusive('\n') {
-        let (line, newline) = segment
+        let (without_lf, lf) = segment
             .strip_suffix('\n')
             .map(|line| (line, "\n"))
             .unwrap_or((segment, ""));
+        let (line, line_ending) = without_lf
+            .strip_suffix('\r')
+            .map(|line| (line, if lf.is_empty() { "\r" } else { "\r\n" }))
+            .unwrap_or((without_lf, lf));
         if let Some(next_line) = rewrite_line(line) {
             rewritten.push_str(&next_line);
             changed = true;
         } else {
             rewritten.push_str(line);
         }
-        rewritten.push_str(newline);
+        rewritten.push_str(line_ending);
     }
 
     if !changed {

@@ -16,27 +16,25 @@ fn get_macos_app_bundle_path(exe_path: &std::path::Path) -> Option<std::path::Pa
 }
 
 /// 初始化 AutoLaunch 实例
-fn get_auto_launch() -> Result<AutoLaunch, AppError> {
+fn build_auto_launch(_macos_launch_agent: bool) -> Result<AutoLaunch, AppError> {
     let app_name = "LuchiKey Switch";
     let exe_path =
         std::env::current_exe().map_err(|e| AppError::Message(format!("无法获取应用路径: {e}")))?;
 
-    // macOS 需要使用 .app bundle 路径，否则 AppleScript login item 会打开终端
+    // macOS 需要使用 .app bundle 路径，否则 LaunchAgent / login item 会直接拉起终端
     #[cfg(target_os = "macos")]
     let app_path = get_macos_app_bundle_path(&exe_path).unwrap_or(exe_path);
 
     #[cfg(not(target_os = "macos"))]
     let app_path = exe_path;
 
-    // 使用 AutoLaunchBuilder 消除平台差异
-    // macOS: 使用 AppleScript 方式（默认），需要 .app bundle 路径
-    // Windows/Linux: 使用注册表/XDG autostart
+    // macOS 使用 LaunchAgent（支持传递 `--autostart` 参数）；Windows/Linux 使用注册表 / XDG autostart。
     let mut builder = AutoLaunchBuilder::new();
     builder
         .set_app_name(app_name)
         .set_app_path(&app_path.to_string_lossy());
-    // 非 macOS 平台通过独立启动参数区分 OS 自启与用户手动打开，避免手动点击启动时也静默隐藏到托盘
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "macos")]
+    builder.set_use_launch_agent(_macos_launch_agent);
     builder.set_args(&["--autostart"]);
     let auto_launch = builder
         .build()
@@ -45,8 +43,16 @@ fn get_auto_launch() -> Result<AutoLaunch, AppError> {
     Ok(auto_launch)
 }
 
+fn get_auto_launch() -> Result<AutoLaunch, AppError> {
+    build_auto_launch(true)
+}
+
 /// 启用开机自启
 pub fn enable_auto_launch() -> Result<(), AppError> {
+    #[cfg(target_os = "macos")]
+    if let Ok(legacy) = build_auto_launch(false) {
+        let _ = legacy.disable();
+    }
     let auto_launch = get_auto_launch()?;
     auto_launch
         .enable()
@@ -61,6 +67,10 @@ pub fn disable_auto_launch() -> Result<(), AppError> {
     auto_launch
         .disable()
         .map_err(|e| AppError::Message(format!("禁用开机自启失败: {e}")))?;
+    #[cfg(target_os = "macos")]
+    if let Ok(legacy) = build_auto_launch(false) {
+        let _ = legacy.disable();
+    }
     log::info!("已禁用开机自启");
     Ok(())
 }

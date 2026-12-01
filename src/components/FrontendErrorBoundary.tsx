@@ -1,5 +1,12 @@
 import React from "react";
-import { Home, RefreshCw, TriangleAlert } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Download,
+  Home,
+  Loader2,
+  RefreshCw,
+  TriangleAlert,
+} from "lucide-react";
 import i18n from "i18next";
 import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
 import { reportFrontendError } from "@/lib/frontendLogger";
@@ -8,15 +15,23 @@ import { Button } from "@/components/ui/button";
 
 interface FrontendErrorBoundaryState {
   hasError: boolean;
+  exportingBundle: boolean;
+  bundleFeedback: string | null;
+  bundleError: string | null;
 }
 
 export class FrontendErrorBoundary extends React.Component<
   React.PropsWithChildren,
   FrontendErrorBoundaryState
 > {
-  state: FrontendErrorBoundaryState = { hasError: false };
+  state: FrontendErrorBoundaryState = {
+    hasError: false,
+    exportingBundle: false,
+    bundleFeedback: null,
+    bundleError: null,
+  };
 
-  static getDerivedStateFromError(): FrontendErrorBoundaryState {
+  static getDerivedStateFromError(): Partial<FrontendErrorBoundaryState> {
     return { hasError: true };
   }
 
@@ -36,6 +51,41 @@ export class FrontendErrorBoundary extends React.Component<
       // 存储不可用时照常重载
     }
     window.location.reload();
+  };
+
+  private handleExportDiagnosticBundle = async (): Promise<void> => {
+    if (this.state.exportingBundle) return;
+    this.setState({
+      exportingBundle: true,
+      bundleFeedback: null,
+      bundleError: null,
+    });
+    try {
+      const savedPath = await invoke<string | null>("export_diagnostic_bundle");
+      if (!savedPath) {
+        this.setState({ exportingBundle: false });
+        return;
+      }
+      this.setState({
+        exportingBundle: false,
+        bundleFeedback: i18n.t(
+          "settings.advanced.logConfig.exportBundleSuccess",
+          {
+            path: savedPath,
+            defaultValue: `已导出诊断包：${savedPath}`,
+          },
+        ),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.setState({
+        exportingBundle: false,
+        bundleError: i18n.t("settings.advanced.logConfig.exportBundleFailed", {
+          error: message,
+          defaultValue: `导出诊断包失败：${message}`,
+        }),
+      });
+    }
   };
 
   render(): React.ReactNode {
@@ -75,16 +125,47 @@ export class FrontendErrorBoundary extends React.Component<
               <p className="text-sm leading-6 text-fg-2">{message}</p>
             </div>
           </div>
-          <Button className="w-full" onClick={this.handleRecoverReload}>
-            <RefreshCw className="mr-2 size-4" />
-            {i18n.t("errors.reloadInterface", {
-              defaultValue: "重新加载界面",
-            })}
-          </Button>
+          <div className="space-y-2.5">
+            <Button className="w-full" onClick={this.handleRecoverReload}>
+              <RefreshCw className="mr-2 size-4" />
+              {i18n.t("errors.reloadInterface", {
+                defaultValue: "重新加载界面",
+              })}
+            </Button>
+            <Button
+              variant="outline"
+              className="w-full"
+              disabled={this.state.exportingBundle}
+              onClick={() => void this.handleExportDiagnosticBundle()}
+            >
+              {this.state.exportingBundle ? (
+                <Loader2 className="mr-2 size-4 animate-spin" />
+              ) : (
+                <Download className="mr-2 size-4" />
+              )}
+              {i18n.t("settings.advanced.logConfig.exportBundle", {
+                defaultValue: "导出诊断包",
+              })}
+            </Button>
+          </div>
+          {this.state.bundleFeedback && (
+            <p className="break-all text-xs text-fg-2">
+              {this.state.bundleFeedback}
+            </p>
+          )}
+          {this.state.bundleError && (
+            <p className="break-all text-xs text-danger-text">
+              {this.state.bundleError}
+            </p>
+          )}
         </section>
       </main>
     );
   }
+}
+
+interface PageErrorBoundaryState {
+  hasError: boolean;
 }
 
 interface PageErrorBoundaryProps {
@@ -99,11 +180,11 @@ interface PageErrorBoundaryProps {
  */
 export class PageErrorBoundary extends React.Component<
   PageErrorBoundaryProps,
-  FrontendErrorBoundaryState
+  PageErrorBoundaryState
 > {
-  state: FrontendErrorBoundaryState = { hasError: false };
+  state: PageErrorBoundaryState = { hasError: false };
 
-  static getDerivedStateFromError(): FrontendErrorBoundaryState {
+  static getDerivedStateFromError(): PageErrorBoundaryState {
     return { hasError: true };
   }
 

@@ -140,6 +140,10 @@ export const settingsApi = {
     await invoke("reveal_app_log_file");
   },
 
+  async exportDiagnosticBundle(): Promise<string | null> {
+    return await invoke("export_diagnostic_bundle");
+  },
+
   async getAppConfigDirOverride(): Promise<string | null> {
     return await invoke("get_app_config_dir_override");
   },

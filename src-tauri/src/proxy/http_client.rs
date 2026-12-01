@@ -149,6 +149,8 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
         *url = effective_url.map(|s| s.to_string());
     }
 
+    super::hyper_client::clear_raw_pool();
+
     log::info!(
         "[GlobalProxy] Applied: {}",
         effective_url
@@ -186,9 +188,20 @@ pub fn get_for_url(url: &str) -> Client {
     }
 }
 
-/// 发往 `url` 时应使用的上游代理：本机地址返回 None（直连），其余返回当前全局代理
+/// 发往 `url` 时应使用的上游代理：本机地址返回 None（直连），否则依次采用显式全局代理、环境变量代理与系统代理。
+pub fn effective_proxy_url_for(url: &str) -> Option<String> {
+    if is_loopback_url(url) {
+        return None;
+    }
+    if let Some(explicit) = upstream_proxy_for(url, get_current_proxy_url()) {
+        return (!proxy_points_to_loopback(&explicit)).then_some(explicit);
+    }
+    system_proxy_url_for(url).filter(|proxy| !proxy_points_to_loopback(proxy))
+}
+
+/// 发往 `url` 时应使用的上游代理：本机地址返回 None（直连），其余返回有效全局或系统代理
 pub fn proxy_url_for(url: &str) -> Option<String> {
-    upstream_proxy_for(url, get_current_proxy_url())
+    effective_proxy_url_for(url)
 }
 
 fn upstream_proxy_for(url: &str, current: Option<String>) -> Option<String> {
@@ -196,6 +209,218 @@ fn upstream_proxy_for(url: &str, current: Option<String>) -> Option<String> {
         None
     } else {
         current
+    }
+}
+
+fn no_proxy_matches(target_url: &str, no_proxy: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(target_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    let host_no_brackets = host.trim_start_matches('[').trim_end_matches(']');
+    let target_port = parsed.port_or_known_default();
+
+    for raw_rule in no_proxy.split(',') {
+        let rule = raw_rule.trim().to_ascii_lowercase();
+        if rule.is_empty() {
+            continue;
+        }
+        if rule == "*" {
+            return true;
+        }
+        let (pattern_host, pattern_port) = match rule.rsplit_once(':') {
+            Some((h, p))
+                if !h.is_empty() && !h.contains(']') && p.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                (h, p.parse::<u16>().ok())
+            }
+            _ => (rule.as_str(), None),
+        };
+        if let Some(port) = pattern_port {
+            if target_port != Some(port) {
+                continue;
+            }
+        }
+        let pattern = pattern_host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_start_matches('.');
+        if host_no_brackets == pattern
+            || (!pattern.is_empty() && host_no_brackets.ends_with(&format!(".{pattern}")))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn normalize_proxy_entry(raw: &str, default_scheme: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("{default_scheme}://{trimmed}")
+    };
+    let parsed = url::Url::parse(&with_scheme).ok()?;
+    if matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h")
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
+    {
+        Some(parsed.as_str().trim_end_matches('/').to_string())
+    } else {
+        None
+    }
+}
+
+fn resolve_env_proxy_with(
+    target_url: &str,
+    get_var: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let no_proxy = get_var("NO_PROXY").or_else(|| get_var("no_proxy"));
+    if no_proxy
+        .as_deref()
+        .is_some_and(|list| no_proxy_matches(target_url, list))
+    {
+        return None;
+    }
+    let scheme = url::Url::parse(target_url.trim())
+        .ok()
+        .map(|u| u.scheme().to_ascii_lowercase())
+        .unwrap_or_default();
+    let keys: &[&str] = match scheme.as_str() {
+        "https" => &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
+        "http" => &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
+        _ => &[
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+        ],
+    };
+    for key in keys {
+        if let Some(val) = get_var(key) {
+            if let Some(normalized) = normalize_proxy_entry(&val, "http") {
+                return Some(normalized);
+            }
+        }
+    }
+    None
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_proxy_override_matches(target_url: &str, override_list: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(target_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    let host_clean = host.trim_start_matches('[').trim_end_matches(']');
+
+    for entry in override_list.split(';') {
+        let rule = entry.trim().to_ascii_lowercase();
+        if rule.is_empty() {
+            continue;
+        }
+        if rule == "<local>" {
+            if !host_clean.contains('.') || host_is_loopback(host_clean) {
+                return true;
+            }
+            continue;
+        }
+        if rule == host_clean {
+            return true;
+        }
+        if let Some(suffix) = rule.strip_prefix('*') {
+            if host_clean.ends_with(suffix) {
+                return true;
+            }
+        } else if let Some(prefix) = rule.strip_suffix('*') {
+            if host_clean.starts_with(prefix) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_windows_proxy_server(proxy_server: &str, target_scheme: &str) -> Option<String> {
+    let trimmed = proxy_server.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.contains('=') {
+        return normalize_proxy_entry(trimmed, "http");
+    }
+    let mut http_proxy = None;
+    let mut https_proxy = None;
+    let mut socks_proxy = None;
+    for part in trimmed.split(';') {
+        let Some((proto, addr)) = part.trim().split_once('=') else {
+            continue;
+        };
+        let proto = proto.trim().to_ascii_lowercase();
+        let addr = addr.trim();
+        if addr.is_empty() {
+            continue;
+        }
+        match proto.as_str() {
+            "https" => https_proxy = normalize_proxy_entry(addr, "http"),
+            "http" => http_proxy = normalize_proxy_entry(addr, "http"),
+            "socks" => socks_proxy = normalize_proxy_entry(addr, "socks5"),
+            _ => {}
+        }
+    }
+    match target_scheme {
+        "https" => https_proxy.or(http_proxy).or(socks_proxy),
+        "http" => http_proxy.or(https_proxy).or(socks_proxy),
+        _ => socks_proxy.or(https_proxy).or(http_proxy),
+    }
+}
+
+#[cfg(windows)]
+fn resolve_windows_registry_proxy(target_url: &str) -> Option<String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
+        .ok()?;
+    let enabled: u32 = key.get_value("ProxyEnable").unwrap_or(0);
+    if enabled != 1 {
+        return None;
+    }
+    if let Ok(overrides) = key.get_value::<String, _>("ProxyOverride") {
+        if windows_proxy_override_matches(target_url, &overrides) {
+            return None;
+        }
+    }
+    let server: String = key.get_value("ProxyServer").ok()?;
+    let scheme = url::Url::parse(target_url.trim())
+        .ok()
+        .map(|u| u.scheme().to_ascii_lowercase())
+        .unwrap_or_else(|| "https".to_string());
+    parse_windows_proxy_server(&server, &scheme)
+}
+
+fn system_proxy_url_for(target_url: &str) -> Option<String> {
+    if let Some(env_proxy) = resolve_env_proxy_with(target_url, |k| env::var(k).ok()) {
+        return Some(env_proxy);
+    }
+    #[cfg(windows)]
+    {
+        return resolve_windows_registry_proxy(target_url);
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 
@@ -421,11 +646,40 @@ fn system_proxy_points_to_loopback() -> bool {
         "all_proxy",
     ];
 
-    KEYS.iter()
+    if KEYS
+        .iter()
         .filter_map(|key| env::var(key).ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .any(|value| proxy_points_to_loopback(&value))
+    {
+        return true;
+    }
+
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
+        {
+            let enabled: u32 = key.get_value("ProxyEnable").unwrap_or(0);
+            if enabled == 1 {
+                if let Ok(server) = key.get_value::<String, _>("ProxyServer") {
+                    for candidate in ["https", "http", "other"] {
+                        if let Some(parsed) = parse_windows_proxy_server(&server, candidate) {
+                            if proxy_points_to_loopback(&parsed) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    false
 }
 
 fn proxy_points_to_loopback(value: &str) -> bool {
@@ -742,5 +996,98 @@ mod tests {
             accepts.load(Ordering::SeqCst) <= 2,
             "cached no_redirect_for_url client should reuse keep-alive TCP connection"
         );
+    }
+
+    #[test]
+    fn resolves_env_proxy_and_respects_no_proxy_and_windows_rules() {
+        let map = |pairs: &[(&str, &str)]| {
+            let entries: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect();
+            move |key: &str| {
+                entries
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            }
+        };
+
+        assert_eq!(
+            resolve_env_proxy_with(
+                "https://api.openai.com/v1/responses",
+                map(&[("HTTPS_PROXY", "127.0.0.1:7890")])
+            ),
+            Some("http://127.0.0.1:7890".to_string())
+        );
+        assert_eq!(
+            resolve_env_proxy_with(
+                "https://sub2api.internal.local/v1/messages",
+                map(&[
+                    ("HTTPS_PROXY", "http://127.0.0.1:7890"),
+                    ("NO_PROXY", ".internal.local,example.com"),
+                ])
+            ),
+            None
+        );
+
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7891", "https"),
+            Some("http://127.0.0.1:7891".to_string())
+        );
+        assert_eq!(
+            parse_windows_proxy_server("socks=127.0.0.1:1080", "https"),
+            Some("socks5://127.0.0.1:1080".to_string())
+        );
+        assert!(windows_proxy_override_matches(
+            "http://intranet/api",
+            "<local>"
+        ));
+        assert!(windows_proxy_override_matches(
+            "https://api.corp.local",
+            "*.corp.local"
+        ));
+        assert!(!windows_proxy_override_matches(
+            "https://api.anthropic.com",
+            "<local>;*.corp.local"
+        ));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn effective_proxy_url_for_skips_loopback_and_self_port() {
+        let _guard = env_lock().lock().unwrap();
+        set_proxy_port(15721);
+        for key in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ] {
+            std::env::remove_var(key);
+        }
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:15721");
+        assert_eq!(
+            effective_proxy_url_for("https://api.anthropic.com/v1/messages"),
+            None
+        );
+
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:7890");
+        assert_eq!(
+            effective_proxy_url_for("https://api.anthropic.com/v1/messages"),
+            Some("http://127.0.0.1:7890".to_string())
+        );
+        assert_eq!(
+            effective_proxy_url_for("http://127.0.0.1:11434/v1/messages"),
+            None
+        );
+
+        for key in ["HTTPS_PROXY", "NO_PROXY"] {
+            std::env::remove_var(key);
+        }
     }
 }

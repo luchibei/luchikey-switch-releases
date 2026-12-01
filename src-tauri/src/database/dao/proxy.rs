@@ -27,6 +27,22 @@ fn validate_pricing_source(value: &str) -> Result<&str, AppError> {
 impl Database {
     // ==================== Global Proxy Config ====================
 
+    /// 同步读取全局代理监听端口，供应用启动阶段尽早在 `http_client::init` 前登记自环识别端口。
+    pub(crate) fn get_configured_proxy_listen_port(&self) -> u16 {
+        let Ok(conn) = lock_recovering(&self.conn) else {
+            return 15721;
+        };
+        conn.query_row(
+            "SELECT listen_port FROM proxy_config WHERE app_type = 'claude'",
+            [],
+            |row| row.get::<_, i32>(0),
+        )
+        .ok()
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|&port| port > 0)
+        .unwrap_or(15721)
+    }
+
     /// 获取全局代理配置（统一字段）
     ///
     /// 从 claude 行读取（三行镜像一致）

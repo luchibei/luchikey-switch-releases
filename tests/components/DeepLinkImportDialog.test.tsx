@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   QueryClient,
   QueryClientProvider,
@@ -69,6 +69,10 @@ const Wrapper = ({ children }: { children: React.ReactNode }) => (
 );
 
 describe("DeepLinkImportDialog", () => {
+  beforeAll(async () => {
+    await import("@/components/DeepLinkImportModal");
+  });
+
   it.each([
     { app: "opencode", enabled: true, fails: false, refreshes: true },
     { app: "opencode", enabled: false, fails: false, refreshes: true },
@@ -147,7 +151,11 @@ describe("DeepLinkImportDialog", () => {
       );
       const user = userEvent.setup();
       await user.click(
-        await screen.findByRole("button", { name: "deeplink.import" }),
+        await screen.findByRole(
+          "button",
+          { name: "deeplink.import" },
+          { timeout: 5000 },
+        ),
       );
       await waitFor(() => expect(importProvider).toHaveBeenCalledTimes(1));
       if (fails) {
@@ -1000,4 +1008,54 @@ it("previews agy model and masks its key before confirmation", async () => {
   );
   expect(screen.queryByText("secret-agy-key")).not.toBeInTheDocument();
   expect(screen.getAllByText("secr************").length).toBeGreaterThan(0);
+});
+
+it("blocks cancelling the dialog while a deep link import is in flight", async () => {
+  const user = userEvent.setup();
+  let resolveImport!: (val: Response) => void;
+  server.use(
+    http.post(
+      "http://tauri.local/merge_deeplink_config",
+      async ({ request }) => {
+        const body = (await request.json()) as {
+          request: Record<string, unknown>;
+        };
+        return HttpResponse.json(body.request);
+      },
+    ),
+    http.post(
+      "http://tauri.local/import_from_deeplink_unified",
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveImport = resolve;
+        }),
+    ),
+  );
+
+  render(<DeepLinkImportDialog />, { wrapper: Wrapper });
+  act(() => {
+    deliverDeepLink({
+      version: "v1",
+      resource: "provider",
+      app: "claude",
+      name: "Slow Provider",
+      endpoint: "https://api.example.com",
+      apiKey: "sk-slow-key",
+    });
+  });
+
+  const importBtn = await screen.findByRole("button", {
+    name: "deeplink.import",
+  });
+  await user.click(importBtn);
+
+  const dialog = screen.getByTestId("deeplink-dialog");
+  expect(dialog).toHaveAttribute("data-open", "true");
+  const cancelBtn = screen.getByRole("button", { name: "common.cancel" });
+  expect(cancelBtn).toBeDisabled();
+
+  await act(async () => {
+    resolveImport(HttpResponse.json({ type: "provider", id: "slow-id" }));
+  });
+  await waitFor(() => expect(dialog).toHaveAttribute("data-open", "false"));
 });

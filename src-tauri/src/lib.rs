@@ -876,8 +876,13 @@ pub fn run() {
                         }
                     }
                     Err(e) => {
-                        // 配置加载成功但迁移失败的情况极少（磁盘满等），仅记录日志
-                        log::error!("配置迁移失败: {e}，将从现有配置导入");
+                        // 首迁失败时若把新建的空 cc-switch.db 留在原地，下次启动 `!has_db` 会为假，
+                        // 直接跳过 JSON 迁移导致用户配置静默丢失。这里先关闭连接并清理新创建的空库与旁路文件，
+                        // 再返回启动错误让用户按提示释放空间或排查后重试。
+                        log::error!("配置迁移失败，清理新建空库并中止初始化: {e}");
+                        drop(db);
+                        remove_sqlite_file_and_sidecars(&db_path);
+                        return Err(format!("从 config.json 迁移数据失败: {e}").into());
                     }
                 }
             }
@@ -1377,6 +1382,7 @@ pub fn run() {
             }
 
             let _tray = tray_builder.build(app)?;
+            tray::mark_initial_tray_icon_applied();
             #[cfg(target_os = "windows")]
             tray_compat::install(app.handle());
             crate::services::auto_sync::start_worker::<
@@ -1457,9 +1463,10 @@ pub fn run() {
                 });
             }
 
-            // 初始化全局出站代理 HTTP 客户端
+            // 初始化全局出站代理 HTTP 客户端前先登记当前配置的本地代理端口，确保自环跳过判定准确
             {
                 let db = &app.state::<AppState>().db;
+                crate::proxy::http_client::set_proxy_port(db.get_configured_proxy_listen_port());
                 let proxy_url = db.get_global_proxy_url().ok().flatten();
 
                 if let Err(e) = crate::proxy::http_client::init(proxy_url.as_deref()) {
@@ -1693,6 +1700,7 @@ pub fn run() {
             commands::get_skills_migration_result,
             commands::open_app_config_folder,
             commands::reveal_app_log_file,
+            commands::export_diagnostic_bundle,
             commands::read_live_provider_settings,
             commands::get_settings,
             commands::save_settings,
@@ -2137,6 +2145,11 @@ pub fn run() {
             log::info!("收到用户主动退出请求 (code={code:?})，开始清理...");
             api.prevent_exit();
 
+            static EXITING: AtomicBool = AtomicBool::new(false);
+            if EXITING.swap(true, Ordering::SeqCst) {
+                return;
+            }
+
             let app_handle = app_handle.clone();
             tauri::async_runtime::spawn(async move {
                 save_window_state_before_exit(&app_handle);
@@ -2410,6 +2423,23 @@ fn show_migration_error_dialog(app: &tauri::AppHandle, error: &str) -> bool {
         .blocking_show()
 }
 
+/// 首迁失败时清理新建的空数据库文件及 WAL/SHM/Journal 旁路文件，保留原始 config.json 供下次重试。
+fn remove_sqlite_file_and_sidecars(db_path: &std::path::Path) {
+    let mut candidates = vec![db_path.to_path_buf()];
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = db_path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        candidates.push(std::path::PathBuf::from(sidecar));
+    }
+    for path in candidates {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log::warn!("清理首迁失败产生的数据库文件 {} 失败: {e}", path.display()),
+        }
+    }
+}
+
 /// 显示数据库初始化/Schema 迁移失败对话框
 /// 返回 true 表示用户选择重试，false 表示用户选择退出
 fn show_database_init_error_dialog(
@@ -2547,11 +2577,32 @@ pub fn destroy_single_instance_lock(app_handle: &tauri::AppHandle) {
 /// 有意不调 `AppHandle::cleanup_before_exit()`：它会在调用线程上 Drop 托盘
 /// 图标，而 macOS 的 NSStatusItem 操作要求主线程；`set_visible(false)` 走
 /// `run_item_main_thread` 代理，跨线程安全（见 `remove_tray_icon_before_exit`）。
+fn is_one_shot_restart_arg(arg: &std::ffi::OsStr) -> bool {
+    let Some(s) = arg.to_str() else {
+        return false;
+    };
+    let trimmed = s.trim();
+    trimmed == "--autostart"
+        || trimmed.eq_ignore_ascii_case("REBOOT=ReallySuppress")
+        || crate::edition::is_deeplink_url(trimmed)
+}
+
+fn filter_restart_args(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let mut iter = args.into_iter();
+    let Some(exe) = iter.next() else {
+        return Vec::new();
+    };
+    let mut kept = vec![exe];
+    kept.extend(iter.filter(|arg| !is_one_shot_restart_arg(arg)));
+    kept
+}
+
 pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
     commands::clear_pending_secret();
     remove_tray_icon_before_exit(app_handle);
     destroy_single_instance_lock(app_handle);
-    let env = app_handle.env();
+    let mut env = app_handle.env().clone();
+    env.args_os = filter_restart_args(env.args_os);
     #[cfg(target_os = "macos")]
     relaunch_macos_bundle(&env);
     tauri::process::restart(&env);
@@ -2605,6 +2656,27 @@ mod tests {
             crate::relay_console::CONSOLE_LABEL
         ));
         assert!(!window_handles_own_close("main"));
+    }
+
+    #[test]
+    fn filter_restart_args_drops_autostart_installer_and_deeplink_flags() {
+        use std::ffi::OsString;
+        let filtered = super::filter_restart_args(vec![
+            OsString::from("luchikey-switch.exe"),
+            OsString::from("--autostart"),
+            OsString::from("REBOOT=ReallySuppress"),
+            OsString::from("reboot=reallysuppress"),
+            OsString::from("luchikey://v1/import?resource=provider"),
+            OsString::from("ccswitch://v1/import?resource=provider"),
+            OsString::from("--keep-this"),
+        ]);
+        assert_eq!(
+            filtered,
+            vec![
+                OsString::from("luchikey-switch.exe"),
+                OsString::from("--keep-this"),
+            ]
+        );
     }
 
     #[cfg(unix)]

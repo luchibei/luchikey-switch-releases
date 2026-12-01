@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::LazyLock;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tool_lifecycle_progress::ToolLifecycleProgress;
 
 #[path = "tool_discovery.rs"]
@@ -1035,7 +1035,9 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
         _ => None, // system default
     };
 
-    window.set_theme(tauri_theme).map_err(|e| e.to_string())
+    window.set_theme(tauri_theme).map_err(|e| e.to_string())?;
+    crate::tray::refresh_tray_theme_if_changed(window.app_handle());
+    Ok(())
 }
 
 #[cfg(test)]

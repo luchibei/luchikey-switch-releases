@@ -15,6 +15,7 @@ import {
   type ProxyTestResult,
   type DetectedProxy,
 } from "@/lib/api/globalProxy";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
 
 /**
  * 获取全局代理 URL
@@ -40,6 +41,7 @@ export function useSetGlobalProxyUrl() {
       toast.success(t("settings.globalProxy.saved"));
       queryClient.invalidateQueries({ queryKey: ["globalProxyUrl"] });
       queryClient.invalidateQueries({ queryKey: ["upstreamProxyStatus"] });
+      queryClient.invalidateQueries({ queryKey: relayQueryKeys.all });
     },
     onError: (error: unknown) => {
       const message =

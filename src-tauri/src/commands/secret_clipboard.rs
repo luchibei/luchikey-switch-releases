@@ -174,12 +174,14 @@ fn clear_if_digest_matches(expected_digest: [u8; 32]) {
     {
         let _ = retry_clipboard_op(|| {
             let mut clipboard = arboard::Clipboard::new()?;
-            if clipboard
-                .get_text()
-                .ok()
-                .is_some_and(|current| secret_digest(&current) == expected_digest)
-            {
-                clipboard.clear()?;
+            match clipboard.get_text() {
+                Ok(current) => {
+                    if secret_digest(&current) == expected_digest {
+                        clipboard.clear()?;
+                    }
+                }
+                Err(arboard::Error::ContentNotAvailable) => return Ok(()),
+                Err(e) => return Err(e),
             }
             Ok(())
         });
@@ -201,13 +203,6 @@ fn clear_if_digest_matches(expected_digest: [u8; 32]) {
 
 /// 应用退出或重启前调用：如果 60 秒清理还没到点、剪贴板里仍是刚复制的秘密，则立刻清掉。
 pub fn clear_pending_secret() {
-    let has_pending = PENDING_SECRET
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .is_some();
-    if !has_pending {
-        return;
-    }
     let (tx, rx) = std::sync::mpsc::channel();
     if std::thread::Builder::new()
         .name("clear-pending-secret".to_string())

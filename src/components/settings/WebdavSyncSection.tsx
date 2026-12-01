@@ -34,7 +34,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { settingsApi } from "@/lib/api";
+import { providersApi, settingsApi } from "@/lib/api";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type {
@@ -714,6 +714,7 @@ export function WebdavSyncSection({
       await settingsApi.webdavSyncDownload();
       toast.success(t("settings.webdavSync.downloadSuccess"));
       await queryClient.invalidateQueries();
+      void providersApi.updateTrayMenu().catch(() => {});
     } catch (error) {
       toast.error(
         t("settings.webdavSync.downloadFailed", {
@@ -961,6 +962,7 @@ export function WebdavSyncSection({
       await settingsApi.s3SyncDownload();
       toast.success(t("settings.s3Sync.downloadSuccess"));
       await queryClient.invalidateQueries();
+      void providersApi.updateTrayMenu().catch(() => {});
     } catch (error) {
       toast.error(
         t("settings.s3Sync.downloadFailed", {

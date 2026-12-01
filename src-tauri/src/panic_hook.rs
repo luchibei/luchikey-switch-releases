@@ -38,8 +38,8 @@ fn get_app_config_dir() -> PathBuf {
         .unwrap_or_else(default_app_config_dir)
 }
 
-/// 脱敏 panic 文本和 backtrace：剥离 TOML 源码行、URL 凭据与查询参数、常见认证头与密钥字样。
-fn sanitize_panic_text(text: &str) -> String {
+/// 脱敏 panic 文本、日志与 backtrace：剥离 TOML 源码行、URL 凭据与查询参数、常见认证头与密钥字样。
+pub(crate) fn sanitize_diagnostic_text(text: &str) -> String {
     static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
         [
@@ -48,6 +48,18 @@ fn sanitize_panic_text(text: &str) -> String {
             (
                 r#"(?i)\b(Bearer|Basic|Token|ApiKey|Digest)\s+[^\s"',}\]]+"#,
                 "$1 [REDACTED]",
+            ),
+            (
+                r#"(?i)("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|secret|cookie|set-cookie|authorization|x-api-key|x-goog-api-key|session[_-]?token|token)"\s*:\s*")[^"]*(")"#,
+                "${1}[REDACTED]${2}",
+            ),
+            (
+                r#"(?i)\b(Cookie|Set-Cookie|X-Api-Key|X-Goog-Api-Key|Authorization)\s*:\s*[^\r\n]+"#,
+                "$1: [REDACTED]",
+            ),
+            (
+                r#"(?i)\b([A-Za-z0-9_]*(?:API[_-]?KEY|AUTH[_-]?TOKEN|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN|CLIENT[_-]?SECRET|PASSWORD|SECRET))\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;\r\n]+)"#,
+                "$1=[REDACTED]",
             ),
             (
                 r"(?:sk-[A-Za-z0-9._~+/-]{6,}|AIza[A-Za-z0-9_-]{8,}|rt_[0-9a-f]{32,}|mcp_code_[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{6,}|gh[pousr]_[A-Za-z0-9_]{6,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|otpauth://[^\s'\x22]+)",
@@ -64,6 +76,10 @@ fn sanitize_panic_text(text: &str) -> String {
         sanitized = regex.replace_all(&sanitized, *replacement).into_owned();
     }
     sanitized
+}
+
+fn sanitize_panic_text(text: &str) -> String {
+    sanitize_diagnostic_text(text)
 }
 
 /// 获取崩溃日志文件路径
@@ -338,12 +354,16 @@ mod tests {
 
     #[test]
     fn sanitize_panic_text_redacts_secrets_and_proxy_credentials() {
-        let raw = "failed proxy http://alice:supersecret@127.0.0.1:7890 with Bearer jwt-token-123 and sk-ant-api03-secret999 and https://gw.test/cb?code=abc&state=xyz";
+        let raw = r#"failed proxy http://alice:supersecret@127.0.0.1:7890 with Bearer jwt-token-123 and sk-ant-api03-secret999 and https://gw.test/cb?code=abc&state=xyz {"apiKey":"json-secret-1","refreshToken":"rt-json-2"} ANTHROPIC_AUTH_TOKEN=env-secret-3 Cookie: session=cookie-secret-4"#;
         let sanitized = sanitize_panic_text(raw);
         assert!(!sanitized.contains("alice:supersecret"), "{sanitized}");
         assert!(!sanitized.contains("jwt-token-123"), "{sanitized}");
         assert!(!sanitized.contains("sk-ant-api03-secret999"), "{sanitized}");
         assert!(!sanitized.contains("=abc"), "{sanitized}");
+        assert!(!sanitized.contains("json-secret-1"), "{sanitized}");
+        assert!(!sanitized.contains("rt-json-2"), "{sanitized}");
+        assert!(!sanitized.contains("env-secret-3"), "{sanitized}");
+        assert!(!sanitized.contains("cookie-secret-4"), "{sanitized}");
         assert!(sanitized.contains("[REDACTED]"), "{sanitized}");
     }
 }

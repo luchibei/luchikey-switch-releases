@@ -163,7 +163,7 @@ pub async fn get_session_image(
 pub async fn reveal_session_path(path: String) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = content::resolve_reveal_path(&path)?;
-        tauri_plugin_opener::reveal_item_in_dir(&path)
+        crate::host_open::reveal_item_in_dir(&path)
             .map_err(|_| "无法在文件管理器中显示该路径".to_string())?;
         Ok(true)
     })

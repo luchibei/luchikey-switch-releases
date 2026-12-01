@@ -1,4 +1,4 @@
-import { useContext, type CSSProperties } from "react";
+import { useContext, useEffect, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Moon,
@@ -63,6 +63,25 @@ export function TitleStrip({
   const windowControls = useContext(WindowControlsContext);
   const { hasUpdate } = useUpdate();
   const themeCtx = useOptionalTheme();
+  const [systemDark, setSystemDark] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    setSystemDark(media.matches);
+    const onChange = (event: MediaQueryListEvent) => {
+      setSystemDark(event.matches);
+    };
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", onChange);
+      return () => media.removeEventListener("change", onChange);
+    }
+    media.addListener?.(onChange);
+    return () => media.removeListener?.(onChange);
+  }, []);
   // 自绘窗口按钮时没有系统标题栏，标题条必须能拖（Linux 也强制带上，同 AppPageHeader）
   const dragAttr = windowControls
     ? { "data-tauri-drag-region": true }
@@ -74,10 +93,7 @@ export function TitleStrip({
     : t("nav.settings");
   const resolvedDark =
     themeCtx != null &&
-    (themeCtx.theme === "dark" ||
-      (themeCtx.theme === "system" &&
-        typeof window !== "undefined" &&
-        window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true));
+    (themeCtx.theme === "dark" || (themeCtx.theme === "system" && systemDark));
   const themeLabel = resolvedDark
     ? t("luchikey.nav.switchToLight")
     : t("luchikey.nav.switchToDark");

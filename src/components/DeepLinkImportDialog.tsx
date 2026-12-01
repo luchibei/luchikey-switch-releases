@@ -148,6 +148,7 @@ export function DeepLinkImportDialog() {
   }, []);
 
   const handleCancel = () => {
+    if (isImporting) return;
     setIsOpen(false);
     void processPendingRef.current?.();
   };
@@ -156,6 +157,7 @@ export function DeepLinkImportDialog() {
     <Dialog
       open={isOpen && !!request}
       onOpenChange={(open) => {
+        if (!open && isImporting) return;
         setIsOpen(open);
         if (!open) void processPendingRef.current?.();
       }}

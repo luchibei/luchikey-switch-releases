@@ -108,6 +108,22 @@ pub fn open_path(app: &AppHandle, path: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// 在文件管理器中显示文件或目录。AppImage 下改由清洁环境的宿主 `xdg-open` 打开所在目录，
+/// 避免挂载点里的 `LD_LIBRARY_PATH` / `PATH` 污染宿主的 file manager / D-Bus 调用。
+pub fn reveal_item_in_dir(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if let Some(root) = appimage::mount_root() {
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        return appimage::open_with_host_launcher(dir.as_os_str(), &root);
+    }
+
+    tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
+}
+
 /// 只在 Linux + AppImage 下生效的部分。
 #[cfg(target_os = "linux")]
 mod appimage {

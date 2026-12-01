@@ -976,18 +976,21 @@ mod platform {
             let Ok(hwnd) = target.hwnd() else {
                 return;
             };
+            let mut effective_scale = scale;
             if let Some(frame) = frame {
                 // SAFETY: hwnd 来自 tao，窗口存活。
                 unsafe {
                     let dpi = GetDpiForWindow(hwnd.0 as _);
-                    set_client_frame(hwnd.0 as _, frame, scale);
-                    // 跨到不同缩放的显示器时，WM_DPICHANGED 会改变非客户区；按新的边距再校准。
-                    if GetDpiForWindow(hwnd.0 as _) != dpi {
-                        set_client_frame(hwnd.0 as _, frame, scale);
+                    set_client_frame(hwnd.0 as _, frame, effective_scale);
+                    // 跨到不同缩放的显示器时，WM_DPICHANGED 会改变非客户区；按新的 DPI 与边距再校准。
+                    let next_dpi = GetDpiForWindow(hwnd.0 as _);
+                    if next_dpi > 0 && next_dpi != dpi {
+                        effective_scale = f64::from(next_dpi) / 96.0;
+                        set_client_frame(hwnd.0 as _, frame, effective_scale);
                     }
                 }
             }
-            if set_card_region(hwnd.0 as _, scale, &cards) {
+            if set_card_region(hwnd.0 as _, effective_scale, &cards) {
                 // 先裁剪、再显示；不能在排队的主线程任务执行前露出整个预留画布。
                 super::reveal(&target);
             }

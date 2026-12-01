@@ -1,5 +1,7 @@
 use crate::error::AppError;
 use tauri::AppHandle;
+#[cfg(target_os = "windows")]
+use tauri::Manager;
 
 fn merge_settings_for_save(
     mut incoming: crate::settings::AppSettings,
@@ -293,7 +295,7 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
 /// （离线）但手里有下好的包，也装那个包。
 #[tauri::command]
 pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> {
-    if !crate::edition::SELF_UPDATE_ENABLED {
+    if !crate::edition::SELF_UPDATE_ENABLED || !crate::app_update::auto_install_supported() {
         return Ok(false);
     }
     // 弹窗、关于页、托盘可能先后点了安装：第二次直接拒绝，避免两次安装同时替换应用、做退出清理
@@ -315,6 +317,15 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
         crate::app_update::discard_pending(&app);
         return Ok(false);
     };
+
+    if crate::app_update::take_pending_bytes_for(&update.version).is_none() {
+        // 若后台恰好在下载同一个版本，等待其完成并直接复用，避免重复拉取 15~20 MB 安装包
+        crate::app_update::wait_for_inflight_download(
+            &update.version,
+            std::time::Duration::from_secs(600),
+        )
+        .await;
+    }
 
     let (update, bytes) = match crate::app_update::take_pending_bytes_for(&update.version) {
         Some((pending_update, bytes)) => {
@@ -354,8 +365,15 @@ async fn install_and_restart(
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
         if let Err(e) = update.install(&bytes) {
             crate::app_update::restore_pending(update, bytes);
+            if let Some(tray) = app.tray_by_id(crate::tray::TRAY_ID) {
+                let _ = tray.set_visible(true);
+            }
+            crate::tray::refresh_tray_menu(&app);
+            if let Some(window) = app.get_webview_window("main") {
+                crate::tray::reveal_main_window(&window, "update-install-failed");
+            }
             return Err(format!(
-                "Windows 更新安装失败: {e}。已执行退出前清理，代理或 Live 接管可能已暂停；请重启应用或重新开启代理后再试。"
+                "Windows 更新安装失败: {e}。已恢复主窗口与托盘入口；安装前已执行退出清理，代理或 Live 接管可能已暂停，请检查或重启后再试。"
             ));
         }
         Ok(true)

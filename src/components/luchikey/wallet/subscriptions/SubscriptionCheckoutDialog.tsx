@@ -100,6 +100,7 @@ export function SubscriptionCheckoutDialog({
   );
   const [selectedMethod, setSelectedMethod] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -186,12 +187,19 @@ export function SubscriptionCheckoutDialog({
   }, [effectivePlan, subs.data, initialGroupId]);
 
   const handleOpenChange = (next: boolean) => {
-    if (!next && submitting) return;
+    if (!next && (submitting || submittingRef.current)) return;
     onOpenChange(next);
   };
 
   const submit = async () => {
-    if (!effectivePlan || !effectiveMethod || submitting) return;
+    if (
+      !effectivePlan ||
+      !effectiveMethod ||
+      submittingRef.current ||
+      submitting
+    ) {
+      return;
+    }
     if (cardMethod) {
       watchRecharge();
       onOpenChange(false);
@@ -199,6 +207,7 @@ export function SubscriptionCheckoutDialog({
       return;
     }
     setError(null);
+    submittingRef.current = true;
     setSubmitting(true);
     const target = captureProfileTarget(queryClient);
     try {
@@ -208,11 +217,14 @@ export function SubscriptionCheckoutDialog({
         paymentType: effectiveMethod,
         renewalMode: hasExistingSub ? renewalMode : "extend",
       });
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+      if (!isSameSessionTarget(queryClient, target)) {
         return;
       }
       rememberPayment(order, Date.now(), status?.user?.id);
       watchRecharge();
+      if (!mountedRef.current) {
+        return;
+      }
       onOpenChange(false);
       onOrderCreated(order);
     } catch (err) {
@@ -222,6 +234,7 @@ export function SubscriptionCheckoutDialog({
       setError(paymentErrorText(t, err));
       reportError(err);
     } finally {
+      submittingRef.current = false;
       if (mountedRef.current) setSubmitting(false);
     }
   };

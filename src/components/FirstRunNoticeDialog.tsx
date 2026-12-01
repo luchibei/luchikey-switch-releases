@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { getVersion } from "@tauri-apps/api/app";
@@ -22,6 +22,9 @@ export function FirstRunNoticeDialog() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { data: settings } = useSettingsQuery();
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const savingRef = useRef(false);
 
   // 后端启动时已经决定好要不要弹：条件不满足的话字段会立即被写成 true，
   // 所以前端这里只需要判空即可——与其他既有确认标记的模式一致。
@@ -34,7 +37,10 @@ export function FirstRunNoticeDialog() {
   }, [isOpen]);
 
   const handleAcknowledge = async () => {
-    if (!settings) return;
+    if (!settings || savingRef.current || saving) return;
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError(null);
     try {
       const { webdavSync: _, ...rest } = settings;
       // 新装用户看的就是新界面、新版本，「界面改版了」弹窗和更新摘要一并记成已看过
@@ -48,6 +54,12 @@ export function FirstRunNoticeDialog() {
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
     } catch (error) {
       console.error("Failed to save firstRunNoticeConfirmed:", error);
+      setSaveError(
+        error instanceof Error ? error.message : String(error ?? "Save failed"),
+      );
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
@@ -55,7 +67,9 @@ export function FirstRunNoticeDialog() {
     <Dialog
       open={isOpen}
       onOpenChange={(open) => {
-        if (!open) void handleAcknowledge();
+        if (!open && !savingRef.current && !saving) {
+          void handleAcknowledge();
+        }
       }}
     >
       <DialogContent className="max-w-md" zIndex="top">
@@ -72,9 +86,17 @@ export function FirstRunNoticeDialog() {
           <DialogDescription className="whitespace-pre-line leading-relaxed">
             {t("firstRunNotice.bodyOfficial")}
           </DialogDescription>
+          {saveError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              {saveError}
+            </p>
+          )}
         </div>
         <DialogFooter>
-          <Button onClick={handleAcknowledge}>
+          <Button onClick={() => void handleAcknowledge()} disabled={saving}>
             {t("firstRunNotice.confirm")}
           </Button>
         </DialogFooter>

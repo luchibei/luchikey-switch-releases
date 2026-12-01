@@ -30,7 +30,12 @@ runs:
           exit 1
         fi
 
-        echo "::add-mask::$RAW"
+        while IFS= read -r mask_line; do
+          mask_clean=$(printf '%s' "$mask_line" | tr -d '\r')
+          if [ -n "$mask_clean" ]; then
+            echo "::add-mask::$mask_clean"
+          fi
+        done <<< "$RAW"
         if [ -n "$KEY_PASSWORD" ]; then
           echo "::add-mask::$KEY_PASSWORD"
         fi

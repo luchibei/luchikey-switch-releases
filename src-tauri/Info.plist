@@ -18,5 +18,9 @@
   <!-- macOS local-network privacy prompt for LAN API endpoints -->
   <key>NSLocalNetworkUsageDescription</key>
   <string>LuchiKey needs access to your local network to connect to local API endpoints.</string>
+
+  <!-- macOS AppleEvents usage description for legacy Login Item / auto-launch management -->
+  <key>NSAppleEventsUsageDescription</key>
+  <string>LuchiKey needs System Events access to manage or clean up legacy login startup items.</string>
 </dict>
 </plist>

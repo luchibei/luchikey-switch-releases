@@ -1,19 +1,18 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use tauri::Manager;
 
 static LIGHTWEIGHT_MODE: AtomicBool = AtomicBool::new(false);
+static LIGHTWEIGHT_OP_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn enter_lightweight_mode(app: &tauri::AppHandle) -> Result<(), String> {
+    let _op_guard = crate::sync_utils::lock_file_operation(&LIGHTWEIGHT_OP_LOCK);
     #[cfg(target_os = "windows")]
     {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.set_skip_taskbar(true);
         }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        crate::tray::apply_tray_policy(app, false);
     }
 
     if let Some(window) = app.get_webview_window("main") {
@@ -23,6 +22,11 @@ pub fn enter_lightweight_mode(app: &tauri::AppHandle) -> Result<(), String> {
             .map_err(|e| format!("销毁主窗口失败: {e}"))?;
     }
     // else: already in lightweight mode or window not found, just set the flag
+
+    #[cfg(target_os = "macos")]
+    {
+        crate::tray::apply_tray_policy(app, false);
+    }
 
     LIGHTWEIGHT_MODE.store(true, Ordering::Release);
     crate::session_manager::cache::global().set_enabled(false);
@@ -36,6 +40,7 @@ pub fn enter_lightweight_mode(app: &tauri::AppHandle) -> Result<(), String> {
 
 pub fn exit_lightweight_mode(app: &tauri::AppHandle) -> Result<(), String> {
     use tauri::WebviewWindowBuilder;
+    let _op_guard = crate::sync_utils::lock_file_operation(&LIGHTWEIGHT_OP_LOCK);
 
     if let Some(window) = app.get_webview_window("main") {
         crate::tray::reveal_main_window(&window, "lightweight-exit");

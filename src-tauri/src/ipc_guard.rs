@@ -387,6 +387,7 @@ mod tests {
         for blocked in [
             "relay_call",
             "export_config_to_file",
+            "export_diagnostic_bundle",
             "copy_secret_to_clipboard",
         ] {
             assert!(

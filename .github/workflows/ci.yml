@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "luchikey/main"]
   push:
-    branches: [main]
+    branches: [main, "luchikey/main"]
   # 每周一次全量：push 到 main 也按路径过滤后，靠它在缓存被淘汰后重新建起来
   schedule:
     - cron: "41 19 * * 0" # 周一 03:41（北京时间）
@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   changes:
-    if: github.repository == 'farion1231/cc-switch'
+    if: github.repository == 'farion1231/cc-switch' || github.repository == 'luchibei/luchikey-switch'
     name: Detect changed areas
     runs-on: ubuntu-latest
     permissions:
@@ -333,7 +333,7 @@ jobs:
     name: CI gate
     runs-on: ubuntu-latest
     needs: [changes, frontend, frontend-tests, backend, backend-windows-wsl2]
-    if: github.repository == 'farion1231/cc-switch' && always()
+    if: (github.repository == 'farion1231/cc-switch' || github.repository == 'luchibei/luchikey-switch') && always()
     permissions: {}
     steps:
       - name: Require every job to pass or be skipped

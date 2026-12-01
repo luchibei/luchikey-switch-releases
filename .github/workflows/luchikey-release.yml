@@ -9,9 +9,9 @@ on:
         default: false
         type: boolean
       skip_rust_tests:
-        description: "跳过发布流内附带的 Rust 冒烟检查（如已由 GZ033 全量验证）"
+        description: "跳过发布流内附带的 Rust/脚本回归测试（仅用于紧急构建）"
         required: false
-        default: true
+        default: false
         type: boolean
   push:
     tags:
@@ -32,6 +32,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       macos_targets: ${{ steps.meta.outputs.macos_targets }}
+      require_platforms: ${{ steps.meta.outputs.require_platforms }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -42,24 +43,33 @@ jobs:
         run: |
           set -euo pipefail
           conf_version=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          if [ -z "$conf_version" ]; then
-            echo "❌ Failed to read version from src-tauri/tauri.conf.json" >&2
+          pkg_version=$(node -p "require('./package.json').version")
+          cargo_version=$(sed -nE '/^\[package\]/,/^\[/ s/^version *= *"([^"]+)".*/\1/p' src-tauri/Cargo.toml | head -1)
+          if [ -z "$conf_version" ] || [ -z "$pkg_version" ] || [ -z "$cargo_version" ]; then
+            echo "❌ Failed to read version across tauri.conf.json / package.json / Cargo.toml" >&2
+            exit 1
+          fi
+          if [ "$conf_version" != "$pkg_version" ] || [ "$conf_version" != "$cargo_version" ]; then
+            echo "❌ Version mismatch: tauri.conf.json=$conf_version package.json=$pkg_version Cargo.toml=$cargo_version" >&2
             exit 1
           fi
           if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             tag_version="${GITHUB_REF_NAME#v}"
             if [ "$tag_version" != "$conf_version" ]; then
-              echo "❌ Tag version ($tag_version) does not match tauri.conf.json ($conf_version)" >&2
+              echo "❌ Tag version ($tag_version) does not match package versions ($conf_version)" >&2
               exit 1
             fi
           fi
           if [[ "${{ inputs.include_macos_x64 }}" == "true" || "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             targets='["aarch64-apple-darwin","x86_64-apple-darwin"]'
+            req='windows-x86_64,windows-x86_64-msi,windows-x86_64-nsis,darwin-aarch64,darwin-x86_64'
           else
             targets='["aarch64-apple-darwin"]'
+            req='windows-x86_64,windows-x86_64-msi,windows-x86_64-nsis,darwin-aarch64'
           fi
           echo "version=$conf_version" >> "$GITHUB_OUTPUT"
           echo "macos_targets=$targets" >> "$GITHUB_OUTPUT"
+          echo "require_platforms=$req" >> "$GITHUB_OUTPUT"
 
   build-windows-msvc:
     if: github.repository == 'luchibei/luchikey-switch'
@@ -108,31 +118,44 @@ jobs:
           private-key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           password: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-      - name: Run Rust edition smoke tests
+      - name: Run release smoke & script checks
         if: ${{ github.event_name == 'push' || !inputs.skip_rust_tests }}
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          cargo test --manifest-path src-tauri/Cargo.toml --lib edition::tests
+          node luchikey/rebrand.mjs --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s luchikey/scripts/tests -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($mod in @('edition::tests', 'app_update', 'host_open', 'proxy::request_compression', 'proxy::hyper_client', 'relay_account::mcp', 'relay_console::policy', 'ipc_guard', 'database::backup')) {
+            cargo test --locked --manifest-path src-tauri/Cargo.toml --lib $mod
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Build Tauri App (Windows MSVC)
         shell: pwsh
         env:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64)) {
-            Write-Host "Using configured Windows Authenticode certificate via signCommand"
+            Write-Host "Using configured Windows Authenticode certificate via signCommand object"
+            $signScriptAbs = (Resolve-Path 'luchikey/scripts/sign-windows.ps1').Path
             $signCfgPath = Join-Path $env:RUNNER_TEMP "tauri-win-sign.json"
             @{
               bundle = @{
                 windows = @{
-                  signCommand = "powershell -NoProfile -ExecutionPolicy Bypass -File luchikey/scripts/sign-windows.ps1 -Files `"%1`""
+                  signCommand = @{
+                    cmd  = "powershell"
+                    args = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $signScriptAbs, "-Files", "%1")
+                  }
                 }
               }
-            } | ConvertTo-Json -Depth 5 | Set-Content -Path $signCfgPath -Encoding utf8
+            } | ConvertTo-Json -Depth 6 | Set-Content -Path $signCfgPath -Encoding utf8
             pnpm tauri build --config $signCfgPath --bundles msi,nsis
           } else {
             Write-Host "No WINDOWS_CERT_PFX_BASE64 secret configured; building without commercial Authenticode signature"
@@ -196,19 +219,45 @@ jobs:
             Copy-Item -LiteralPath $nsisSig -Destination (Join-Path $outWin "$nsisDest.sig")
           }
 
-          # Portable zip + standalone exe
+          # Portable zip + standalone exe (explicitly sign portable copy when cert configured,
+          # because tauri-bundler restores target/release/luchikey-switch.exe to unsigned binary)
           $portableTmp = Join-Path $env:RUNNER_TEMP 'luchikey-portable'
           New-Item -ItemType Directory -Force -Path $portableTmp | Out-Null
-          Copy-Item -LiteralPath $exePath -Destination (Join-Path $portableTmp 'luchikey-switch.exe')
+          $portableExe = Join-Path $portableTmp 'luchikey-switch.exe'
+          $rawExe = Join-Path $outRaw 'luchikey-switch.exe'
+          Copy-Item -LiteralPath $exePath -Destination $portableExe -Force
+          Copy-Item -LiteralPath $exePath -Destination $rawExe -Force
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64)) {
+            & pwsh -NoProfile -ExecutionPolicy Bypass -File luchikey/scripts/sign-windows.ps1 -Files $portableExe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Copy-Item -LiteralPath $portableExe -Destination $rawExe -Force
+          }
           @(
             '# LuchiKey Switch portable build marker',
             'portable=true'
           ) | Set-Content -Path (Join-Path $portableTmp 'portable.ini') -Encoding utf8
           Compress-Archive -Path "$portableTmp\*" -DestinationPath (Join-Path $outWin "LuchiKey-Switch_${env:VERSION}_x64-portable.zip") -Force
           Remove-Item -Recurse -Force $portableTmp
-
-          Copy-Item -LiteralPath $exePath -Destination (Join-Path $outRaw 'luchikey-switch.exe')
           Get-ChildItem -Path $outWin, $outRaw | Format-Table Name, Length
+
+      - name: Collect Windows debug symbols
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path debug-symbols/windows | Out-Null
+          $pdb = 'src-tauri/target/release/luchikey_switch_lib.pdb'
+          $pdbMain = 'src-tauri/target/release/luchikey-switch.pdb'
+          foreach ($cand in @($pdbMain, $pdb)) {
+            if (Test-Path -LiteralPath $cand) {
+              Copy-Item -LiteralPath $cand -Destination debug-symbols/windows/ -Force
+            }
+          }
+
+      - name: Upload Windows debug symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: luchikey-windows-x64-symbols
+          path: debug-symbols/windows/**
+          if-no-files-found: ignore
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
@@ -269,8 +318,70 @@ jobs:
           private-key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           password: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
+      - name: Prepare macOS Developer ID keychain (optional)
+        id: mac-codesign
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_CERTIFICATE:-}" ] || [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "ℹ️ APPLE_CERTIFICATE / APPLE_SIGNING_IDENTITY 未配置，跳过 macOS Developer ID 签名与公证"
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/luchikey-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          CERT_FILE="$RUNNER_TEMP/apple-dev-id.p12"
+          trap 'rm -f "$CERT_FILE"' EXIT
+          echo "::add-mask::$KEYCHAIN_PASS"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 -D > "$CERT_FILE"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_FILE" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
       - name: Build Tauri App (macOS ${{ matrix.target }})
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
         run: pnpm tauri build --target ${{ matrix.target }} --bundles dmg,app
+
+      - name: Notarize and staple macOS artifacts (optional)
+        if: steps.mac-codesign.outputs.enabled == 'true'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
+            echo "ℹ️ APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID 未配置，仅保留 codesign，跳过公证"
+            exit 0
+          fi
+          bundle_root="src-tauri/target/$TARGET/release/bundle"
+          app_dir=$(find "$bundle_root/macos" -maxdepth 1 -name '*.app' -type d | head -1)
+          dmg=$(find "$bundle_root/dmg" -maxdepth 1 -name '*.dmg' -type f | head -1)
+          codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app_dir"
+          codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "$dmg"
+          app_zip="$RUNNER_TEMP/notarize-app.zip"
+          ditto -c -k --keepParent "$app_dir" "$app_zip"
+          xcrun notarytool submit "$app_zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "$app_dir"
+          tar_gz=$(find "$bundle_root/macos" -maxdepth 1 -name '*.app.tar.gz' -type f | head -1)
+          COPYFILE_DISABLE=1 tar -czf "$tar_gz" -C "$(dirname "$app_dir")" "$(basename "$app_dir")"
+          rm -f "$app_zip"
 
       - name: Collect and verify macOS artifacts
         shell: bash
@@ -283,7 +394,7 @@ jobs:
           arch="${TARGET%%-*}"
           bundle_root="src-tauri/target/$TARGET/release/bundle"
           out_dir="release-artifacts/macos-${arch}"
-          mkdir -p "$out_dir"
+          mkdir -p "$out_dir" debug-symbols/macos-"$arch"
 
           dmg=$(find "$bundle_root/dmg" -maxdepth 1 -name '*.dmg' -type f | head -1 || true)
           tar_gz=$(find "$bundle_root/macos" -maxdepth 1 -name '*.app.tar.gz' -type f | head -1 || true)
@@ -293,6 +404,7 @@ jobs:
           cp -v "$dmg" "$out_dir/LuchiKey-Switch_${VERSION}_${arch}.dmg"
           dest_tar="$out_dir/LuchiKey-Switch_${VERSION}_${arch}.app.tar.gz"
           cp -v "$tar_gz" "$dest_tar"
+          find "src-tauri/target/$TARGET/release" -maxdepth 2 -name '*.dSYM' -exec cp -R {} "debug-symbols/macos-${arch}/" \; || true
 
           if [ "$HAS_SIGNING_KEY" = "true" ]; then
             pnpm tauri signer sign --app-version "$VERSION" "$dest_tar"
@@ -300,6 +412,13 @@ jobs:
             test -s "$sig" || { echo "❌ Missing or empty .app.tar.gz.sig: $sig" >&2; exit 1; }
           fi
           ls -la "$out_dir"
+
+      - name: Upload macOS debug symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: luchikey-macos-${{ matrix.target }}-symbols
+          path: debug-symbols/**
+          if-no-files-found: ignore
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v7
@@ -333,6 +452,7 @@ jobs:
       - name: Assemble release bundle and generate latest.json
         env:
           VERSION: ${{ needs.setup.outputs.version }}
+          REQUIRE_PLATFORMS: ${{ needs.setup.outputs.require_platforms }}
         run: |
           set -euo pipefail
           python3 luchikey/scripts/generate-updater-manifest.py \
@@ -340,8 +460,13 @@ jobs:
             --win-dir downloaded/win/windows \
             --mac-dir downloaded/mac \
             --default-windows nsis \
-            --require-platforms windows-x86_64,windows-x86_64-msi,windows-x86_64-nsis,darwin-aarch64 \
+            --require-platforms "$REQUIRE_PLATFORMS" \
             --out-dir final-bundle
+          python3 luchikey/scripts/render-download-page.py \
+            --manifest final-bundle/latest.json \
+            --version-dir "final-bundle/v${VERSION}" \
+            --logo-path src/assets/icons/luchikey-logo.png \
+            --out final-bundle/index.html
 
       - name: Verify release signatures and version bindings
         env:

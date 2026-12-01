@@ -219,6 +219,16 @@ describe("editionTranslation", () => {
     expect(translation.firstRunNotice.title).not.toBe(
       (EDITION_MESSAGES.en.firstRunNotice as Record<string, string>).title,
     );
+    expect(translation.settings.importExportHint).toBe(
+      brandText((ja as Record<string, any>).settings.importExportHint, "ja"),
+    );
+    expect(translation.settings.portableUpdateHint).toBe(
+      brandText((ja as Record<string, any>).settings.portableUpdateHint, "ja"),
+    );
+    expect(translation.settings.importExportHint).not.toBe(
+      (EDITION_MESSAGES.en.settings as Record<string, string>).importExportHint,
+    );
+    expect(translation.settings.advanced.logConfig.exportBundle).toBeTruthy();
   });
 
   it("defines the same message keys in all three written languages", () => {

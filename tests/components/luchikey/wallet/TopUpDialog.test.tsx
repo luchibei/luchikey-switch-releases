@@ -586,4 +586,62 @@ describe("TopUpDialog", () => {
       vi.useRealTimers();
     }
   });
+
+  it("prevents duplicate submit calls and preserves watchRecharge if unmounted before resolve", async () => {
+    const user = userEvent.setup();
+    let resolveOrder!: (order: CreatedOrder) => void;
+    paymentApi.createTopUp.mockImplementation(
+      () =>
+        new Promise<CreatedOrder>((resolve) => {
+          resolveOrder = resolve;
+        }),
+    );
+    const client = createTestQueryClient();
+    client.setQueryData(relayQueryKeys.status, {
+      signedIn: true,
+      remembered: true,
+      twoFactorPending: false,
+      host: "sub2api.luchikey.com",
+      user: { id: 1, email: "user@example.com", username: "" },
+    });
+    const onOpenChange = vi.fn();
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <TopUpDialog
+          open
+          resume={null}
+          onOpenChange={onOpenChange}
+          onOpenOrders={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    const dialog = await screen.findByTestId("lk-topup-dialog");
+    await user.click(
+      await within(dialog).findByRole("button", { name: "¥50" }),
+    );
+    const submitBtn = within(dialog).getByRole("button", {
+      name: "去付 ¥50.50",
+    });
+
+    await user.click(submitBtn);
+    await waitFor(() =>
+      expect(paymentApi.createTopUp).toHaveBeenCalledTimes(1),
+    );
+    expect(
+      within(dialog).getByRole("button", { name: "common.cancel" }),
+    ).toBeDisabled();
+    expect(within(dialog).getByPlaceholderText("或者输入金额")).toBeDisabled();
+
+    // 提交进行中提交事件和关闭都被拦截
+    fireEvent.submit(submitBtn.closest("form")!);
+    expect(paymentApi.createTopUp).toHaveBeenCalledTimes(1);
+
+    // 若窗口在接口返回前被外部卸载，同账号下的到账监听与选择仍需保留
+    unmount();
+    await act(async () => {
+      resolveOrder(CREATED);
+    });
+    await waitFor(() => expect(account.watchRecharge).toHaveBeenCalledTimes(1));
+    expect(localStorage.getItem("luchikey-topup-last")).toContain("50");
+  });
 });

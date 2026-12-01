@@ -311,12 +311,19 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     signOutInFlightRef.current = true;
     try {
       await relayAccountApi.logout();
-      // 先让状态失效通知界面切为未登录，再清空账号缓存，避免活跃查询趁间隙重取报失效
-      await queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
+      // 先同步将本地登录态置为已退出并清空账号缓存，再触发状态重取，避免活跃查询趁异步间隙读到旧数据
+      queryClient.setQueryData<RelayAccountStatus | undefined>(
+        relayQueryKeys.status,
+        (current) =>
+          current?.signedIn
+            ? { ...current, signedIn: false, user: null }
+            : current,
+      );
       dropAccountData();
       setSessionError(null);
       setLoginNotice(null);
       setLoginRequested(false);
+      await queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
       await clearConsoleLogin();
     } finally {
       signOutInFlightRef.current = false;
@@ -325,14 +332,19 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
 
   const endSession = useCallback(
     async (notice: LoginNotice) => {
-      // 先打开登录页、放好说明：下面重读状态时界面直接从账号页换到登录页，不闪「未登录」的首页
+      // 先打开登录页并同步清除本地账号数据，阻断活跃查询在 invalidateQueries 期间复用旧缓存
       setLoginNotice(notice);
       setLoginRequested(true);
-      // 先让界面知道已经退出（各个查询随之停下），再丢缓存：反过来的话，还开着的查询会马上
-      // 重查一次、拿到「没登录」，冒出一句「登录已失效」
-      await queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
+      queryClient.setQueryData<RelayAccountStatus | undefined>(
+        relayQueryKeys.status,
+        (current) =>
+          current?.signedIn
+            ? { ...current, signedIn: false, user: null }
+            : current,
+      );
       dropAccountData();
       setSessionError(null);
+      await queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
       await clearConsoleLogin();
     },
     [queryClient, dropAccountData, clearConsoleLogin],

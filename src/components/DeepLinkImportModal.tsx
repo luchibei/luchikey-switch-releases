@@ -114,7 +114,11 @@ export function DeepLinkImportModal({
     }
   };
 
+  const importingRef = useRef(false);
+
   const handleImport = async () => {
+    if (importingRef.current || isImporting) return;
+    importingRef.current = true;
     const importingRequest = request;
     onImportingChange(true);
 
@@ -222,6 +226,7 @@ export function DeepLinkImportModal({
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
+      importingRef.current = false;
       onImportingChange(false);
     }
   };

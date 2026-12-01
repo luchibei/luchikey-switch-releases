@@ -260,4 +260,37 @@ describe("RelayAccountProvider", () => {
     });
     expect(context.gatewayError).not.toBeNull();
   });
+
+  it("clears account storage and signed-in status synchronously on signOut before status refetch resolves", async () => {
+    const queryClient = renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
+    );
+    localStorage.setItem("luchikey-usage-filters", '{"app":"claude"}');
+    queryClient.setQueryData(relayQueryKeys.keys, [{ id: 1, key: "sk-a" }]);
+
+    let resolveStatus!: (val: typeof signedOut) => void;
+    relayAccountApi.status.mockImplementationOnce(
+      () =>
+        new Promise<typeof signedOut>((resolve) => {
+          resolveStatus = resolve;
+        }),
+    );
+
+    let signOutPromise!: Promise<void>;
+    await act(async () => {
+      signOutPromise = context.signOut();
+      await Promise.resolve();
+    });
+
+    // 状态重拉还没返回时，本地账号缓存与登录态已同步清空
+    expect(localStorage.getItem("luchikey-usage-filters")).toBeNull();
+    expect(queryClient.getQueryData(relayQueryKeys.keys)).toBeUndefined();
+    expect(screen.getByTestId("state")).toHaveTextContent("signed-out");
+
+    await act(async () => {
+      resolveStatus(signedOut);
+      await signOutPromise;
+    });
+  });
 });

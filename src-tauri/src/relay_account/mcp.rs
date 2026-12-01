@@ -302,7 +302,9 @@ fn unwrap_authorize_url(link: &str, expected_gateway_origin: &str) -> Result<Url
     }
 
     if parsed.scheme() == "luchikey" {
-        if parsed.host_str() == Some("v1") && parsed.path() == "/mcp-authorize" {
+        if parsed.host_str() == Some("v1")
+            && parsed.path().trim_end_matches('/') == "/mcp-authorize"
+        {
             return Ok(parsed);
         }
         return Err(link_invalid(
@@ -938,6 +940,17 @@ mod unit_tests {
         assert_eq!(
             parsed_deep.resource,
             "https://sub2api.luchikey.com/api/v1/mcp"
+        );
+
+        let deep_trailing = format!(
+            "luchikey://v1/mcp-authorize/?{}",
+            parsed_direct.query().unwrap()
+        );
+        assert_eq!(
+            parse_mcp_authorize_link(&deep_trailing, ORIGIN, 1)
+                .unwrap()
+                .client_id,
+            "mcp_client_abc123"
         );
     }
 

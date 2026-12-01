@@ -83,6 +83,9 @@
     }
     var link = linkOf(evt)
     if (!link || !link.href) return
+    if (link.hasAttribute('download')) return
+    var rawHref = link.getAttribute('href')
+    if (!rawHref || rawHref.charAt(0) === '#') return
     if (!(link.target === '_blank' || evt.ctrlKey || evt.shiftKey)) return
 
     var url

@@ -27,11 +27,16 @@ release="$CARGO_TARGET_DIR/$target/release"
 pnpm install --frozen-lockfile
 pnpm tauri build --target "$target" --bundles nsis
 
+version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+setup_src=$(ls "$release"/bundle/nsis/*-setup.exe | head -1)
+setup_name="LuchiKey-Switch_${version}_x64-setup.exe"
+portable_zip="LuchiKey-Switch_${version}_x64-portable.zip"
+
 rm -rf /out/portable
 mkdir -p /out/portable
-cp -v "$release"/bundle/nsis/*-setup.exe /out/
-if ls "$release"/bundle/nsis/*-setup.exe.sig >/dev/null 2>&1; then
-  cp -v "$release"/bundle/nsis/*-setup.exe.sig /out/
+cp -v "$setup_src" "/out/$setup_name"
+if [ -f "${setup_src}.sig" ]; then
+  cp -v "${setup_src}.sig" "/out/${setup_name}.sig"
 fi
 cp -v "$release"/luchikey-switch.exe /out/portable/
 # The GNU target cannot link the WebView2 loader statically; it has to sit next to the exe.
@@ -42,7 +47,7 @@ portable=true
 EOF
 
 # The GNU build needs WebView2Loader.dll next to the exe: make sure the installer carries it.
-installer=$(ls /out/*-setup.exe)
+installer="/out/$setup_name"
 7z l "$installer" > /tmp/installer-contents.txt
 if ! grep -q "WebView2Loader.dll" /tmp/installer-contents.txt; then
   echo "installer does not contain WebView2Loader.dll" >&2
@@ -51,10 +56,12 @@ if ! grep -q "WebView2Loader.dll" /tmp/installer-contents.txt; then
 fi
 grep -E "luchikey-switch.exe|WebView2Loader.dll" /tmp/installer-contents.txt
 
+(cd /out/portable && rm -f "/out/$portable_zip" && 7z a -tzip -mx=9 "/out/$portable_zip" luchikey-switch.exe portable.ini $([ -f WebView2Loader.dll ] && echo WebView2Loader.dll))
+
 cd /out
-sum_files=(*-setup.exe portable/*)
-if ls *-setup.exe.sig >/dev/null 2>&1; then
-  sum_files+=(*-setup.exe.sig)
+sum_files=("$setup_name" "$portable_zip")
+if [ -f "${setup_name}.sig" ]; then
+  sum_files+=("${setup_name}.sig")
 fi
 sha256sum "${sum_files[@]}" > SHA256SUMS.txt
 ls -la /out /out/portable

@@ -8,8 +8,8 @@
 
 use crate::sync_utils::MutexExt;
 use base64::Engine as _;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -26,6 +26,8 @@ pub const UPDATE_DOWNLOAD_PROGRESS_EVENT: &str = "update-download-progress";
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 /// 客户端常驻托盘，一挂就是几天；只在启动时查一次，这个开关就形同虚设。
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// 后台自动更新失败退避基准间隔（15m -> 30m -> 1h -> 2h -> 6h 封顶）。
+const BACKOFF_BASE_INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// 更新清单检查超时。
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 /// 安装包下载超时。
@@ -47,10 +49,17 @@ struct PendingUpdate {
 
 static PENDING: Mutex<Option<PendingUpdate>> = Mutex::new(None);
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+static DOWNLOAD_VERSION: Mutex<Option<String>> = Mutex::new(None);
+static DOWNLOAD_EPOCH: AtomicU64 = AtomicU64::new(0);
+static DOWNLOAD_NOTIFY: OnceLock<tokio::sync::Notify> = OnceLock::new();
 /// 弹窗、关于页、托盘三个入口共用：同一时间只能有一次安装（安装会替换应用、做退出清理）。
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 /// 仅在启动阶段成功注册 `tauri-plugin-updater` 后置为 true，避免未配置公钥时调用 updater 触发未托管错误。
 static UPDATER_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+fn download_notify() -> &'static tokio::sync::Notify {
+    DOWNLOAD_NOTIFY.get_or_init(tokio::sync::Notify::new)
+}
 
 pub fn mark_updater_registered(registered: bool) {
     UPDATER_REGISTERED.store(registered, Ordering::SeqCst);
@@ -160,12 +169,37 @@ pub fn restore_pending(update: Update, bytes: Vec<u8>) {
     }
 }
 
-/// 缓存作废（服务器上已经没有这个版本了）：清掉，并让前端提示和托盘入口一起收起。
+/// 缓存作废（服务器上已经没有这个版本了或自动更新已关闭）：递增代数以取消在途缓存写入，并收起入口。
 pub fn discard_pending(app: &AppHandle) {
+    DOWNLOAD_EPOCH.fetch_add(1, Ordering::SeqCst);
+    download_notify().notify_waiters();
     if pending_guard().take().is_some() {
         log::info!("已下载的应用更新不再可用，已丢弃");
         let _ = app.emit(UPDATE_READY_EVENT, None::<ReadyUpdate>);
         crate::tray::refresh_tray_menu(app);
+    }
+}
+
+/// 若后台正在下载同一个 `version`，等待其结束以便直接复用缓存字节、避免重复拉取安装包。
+pub async fn wait_for_inflight_download(version: &str, max_wait: Duration) {
+    let deadline = tokio::time::Instant::now() + max_wait;
+    loop {
+        let notified = download_notify().notified();
+        let same_inflight = DOWNLOADING.load(Ordering::SeqCst)
+            && DOWNLOAD_VERSION.lock_recover().as_deref() == Some(version);
+        if !same_inflight {
+            break;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        if tokio::time::timeout(deadline - now, notified)
+            .await
+            .is_err()
+        {
+            break;
+        }
     }
 }
 
@@ -506,8 +540,21 @@ struct DownloadingFlag;
 
 impl Drop for DownloadingFlag {
     fn drop(&mut self) {
+        *DOWNLOAD_VERSION.lock_recover() = None;
         DOWNLOADING.store(false, Ordering::SeqCst);
+        download_notify().notify_waiters();
     }
+}
+
+fn next_poll_delay(consecutive_failures: u32) -> Duration {
+    if consecutive_failures == 0 {
+        return CHECK_INTERVAL;
+    }
+    let shift = consecutive_failures.saturating_sub(1).min(5);
+    let secs = BACKOFF_BASE_INTERVAL
+        .as_secs()
+        .saturating_mul(1u64 << shift);
+    Duration::from_secs(secs.min(CHECK_INTERVAL.as_secs()))
 }
 
 /// 检查并下载最新版本，放进缓存，然后通知前端和托盘。已经下好同一版本就直接返回。
@@ -517,6 +564,7 @@ pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, Str
         return Ok(ready());
     }
     let _flag = DownloadingFlag;
+    let epoch = DOWNLOAD_EPOCH.load(Ordering::SeqCst);
 
     let Some(update) = check_for_update(app).await? else {
         // 已是最新（或缓存的版本被撤回了）：缓存的包不能再装。
@@ -531,13 +579,17 @@ pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, Str
         return Ok(ready());
     }
 
+    *DOWNLOAD_VERSION.lock_recover() = Some(update.version.clone());
     log::info!("后台下载应用更新: {}", update.version);
     // download_update_bytes 内部会经过插件 Ed25519 验签及版本绑定校验。
     let (update, bytes) = download_update_bytes(app, update).await?;
 
-    // 下载期间用户可能关闭了自动下载开关；此时放弃缓存，避免后台继续保留安装包。
-    if !enabled() {
-        log::info!("下载期间已关闭自动更新，放弃缓存安装包: {}", update.version);
+    // 下载期间用户可能关闭了自动下载开关或取消了待装更新；此时放弃缓存，避免后台继续保留安装包。
+    if !enabled() || DOWNLOAD_EPOCH.load(Ordering::SeqCst) != epoch {
+        log::info!(
+            "下载期间自动更新被取消或关闭，放弃缓存安装包: {}",
+            update.version
+        );
         return Ok(None);
     }
 
@@ -554,7 +606,7 @@ pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, Str
     Ok(Some(ready_update))
 }
 
-/// 开关打开时，启动一分钟后检查一次，之后每 6 小时一次。
+/// 开关打开时，启动一分钟后检查一次，之后成功按 6 小时、失败按指数退避（15m..6h）重查。
 ///
 /// 开发构建不跑：dev 和正式版共用 `~/.cc-switch/settings.json`，开着开关的话每次 `pnpm dev`
 /// 都会下一遍正式安装包，而 dev 二进制根本装不了。需要时在关于页手动触发。
@@ -564,13 +616,20 @@ pub fn spawn_background_loop(app: AppHandle) {
     }
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_CHECK_DELAY).await;
+        let mut consecutive_failures: u32 = 0;
         loop {
             if enabled() && auto_install_supported() {
-                if let Err(e) = download_latest(&app).await {
-                    log::warn!("自动更新下载失败: {e}");
+                match download_latest(&app).await {
+                    Ok(_) => consecutive_failures = 0,
+                    Err(e) => {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        log::warn!("自动更新下载失败 (第 {consecutive_failures} 次): {e}");
+                    }
                 }
+            } else {
+                consecutive_failures = 0;
             }
-            tokio::time::sleep(CHECK_INTERVAL).await;
+            tokio::time::sleep(next_poll_delay(consecutive_failures)).await;
         }
     });
 }
@@ -639,5 +698,17 @@ mod tests {
 
         assert!(verify_update_signature_version("not-valid-base64!!!", "1.0.4").is_err());
         assert!(verify_update_signature_version("", "1.0.4").is_err());
+    }
+
+    #[test]
+    fn next_poll_delay_backs_off_and_caps_at_check_interval() {
+        assert_eq!(next_poll_delay(0), CHECK_INTERVAL);
+        assert_eq!(next_poll_delay(1), Duration::from_secs(15 * 60));
+        assert_eq!(next_poll_delay(2), Duration::from_secs(30 * 60));
+        assert_eq!(next_poll_delay(3), Duration::from_secs(60 * 60));
+        assert_eq!(next_poll_delay(4), Duration::from_secs(120 * 60));
+        assert_eq!(next_poll_delay(5), Duration::from_secs(240 * 60));
+        assert_eq!(next_poll_delay(6), CHECK_INTERVAL);
+        assert_eq!(next_poll_delay(10), CHECK_INTERVAL);
     }
 }

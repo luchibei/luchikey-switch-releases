@@ -33,11 +33,116 @@ fn lock_backup_file_operations() -> BackupFileOperationGuard {
 /// Backups are built under this prefix with a `.tmp` suffix, then published
 /// as `*.db`. Only a crashed backup leaves such a file behind.
 const BACKUP_TEMP_PREFIX: &str = ".cc-switch-backup-";
+/// Temporary staging prefix inside `<app_config_dir>/.db-staging/` (kept out of `backups/`).
+const STAGING_TEMP_PREFIX: &str = ".cc-switch-staging-";
 /// A backup temp file is written continuously while its backup runs, so one
 /// that has not changed for this long belongs to no running backup.
 const ORPHAN_BACKUP_TEMP_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 /// SQLite files that belong to a database file of the same name.
 const SQLITE_SIDECAR_SUFFIXES: &[&str] = &["-journal", "-wal", "-shm"];
+
+struct StagingTempDb {
+    file: Option<NamedTempFile>,
+    path: PathBuf,
+}
+
+impl StagingTempDb {
+    fn new(context: &str) -> Result<Self, AppError> {
+        let staging_dir = get_app_config_dir().join(".db-staging");
+        fs::create_dir_all(&staging_dir).map_err(|e| AppError::IoContext {
+            context: context.to_string(),
+            source: e,
+        })?;
+        let file = Builder::new()
+            .prefix(STAGING_TEMP_PREFIX)
+            .suffix(".db")
+            .tempfile_in(&staging_dir)
+            .map_err(|e| AppError::IoContext {
+                context: context.to_string(),
+                source: e,
+            })?;
+        let path = file.path().to_path_buf();
+        Ok(Self {
+            file: Some(file),
+            path,
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for StagingTempDb {
+    fn drop(&mut self) {
+        self.file.take();
+        for suffix in SQLITE_SIDECAR_SUFFIXES {
+            let mut sidecar = self.path.as_os_str().to_owned();
+            sidecar.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(sidecar));
+        }
+    }
+}
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let base = stem.split('.').next().unwrap_or(stem);
+    matches!(
+        base.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn validate_backup_stem(stem: &str, err_msg: &str) -> Result<(), AppError> {
+    if stem.is_empty()
+        || stem.len() > 100
+        || stem.trim() != stem
+        || stem.contains("..")
+        || stem.contains('/')
+        || stem.contains('\\')
+        || stem.contains(':')
+        || stem.contains('\0')
+        || stem.chars().any(|c| c.is_control())
+        || is_windows_reserved_stem(stem)
+    {
+        return Err(AppError::InvalidInput(err_msg.to_string()));
+    }
+    Ok(())
+}
+
+fn validate_backup_filename(filename: &str) -> Result<(), AppError> {
+    if !filename.ends_with(".db") {
+        return Err(AppError::InvalidInput(
+            "Invalid backup filename".to_string(),
+        ));
+    }
+    let Some(stem) = filename.strip_suffix(".db") else {
+        return Err(AppError::InvalidInput(
+            "Invalid backup filename".to_string(),
+        ));
+    };
+    validate_backup_stem(stem, "Invalid backup filename")
+}
 
 /// `dump_sql` 会写出的 PRAGMA。其余 PRAGMA 一律拒绝——`temp_store_directory`
 /// 能把临时文件重定向到任意目录，`writable_schema` 能绕过 schema 完整性检查。
@@ -73,6 +178,7 @@ fn import_authorizer(context: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hoo
     let escapes_temp_db = match context.action {
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => true,
         AuthAction::CreateVtable { .. } | AuthAction::DropVtable { .. } => true,
+        AuthAction::CreateTrigger { .. } | AuthAction::CreateTempTrigger { .. } => true,
         AuthAction::Unknown { .. } => true,
         AuthAction::Pragma { pragma_name, .. } => !IMPORT_ALLOWED_PRAGMAS
             .iter()
@@ -216,13 +322,9 @@ impl Database {
         Self::validate_cc_switch_sql_export(sql_content)?;
 
         // 在临时数据库执行导入，确保失败不会污染主库
-        let temp_file = NamedTempFile::new().map_err(|e| AppError::IoContext {
-            context: "创建临时数据库文件失败".to_string(),
-            source: e,
-        })?;
-        let temp_path = temp_file.path().to_path_buf();
+        let temp_file = StagingTempDb::new("创建临时数据库文件失败")?;
         let temp_conn =
-            Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
+            Connection::open(temp_file.path()).map_err(|e| AppError::Database(e.to_string()))?;
         // SQLite Backup copies the source database header into the destination.
         // Configure the empty staging database before creating any tables so a
         // SQL import cannot downgrade the main DB from incremental vacuum to NONE.
@@ -278,6 +380,9 @@ impl Database {
             Self::complete_backup(&backup, "替换主数据库")?;
             backup_path
         };
+        drop(temp_conn);
+        drop(temp_file);
+        *lock_conn!(self.log_count_cache) = None;
 
         let backup_id = backup_path
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
@@ -788,37 +893,49 @@ impl Database {
         Ok(())
     }
 
-    /// 删除崩溃遗留的备份临时文件（`.cc-switch-backup-*.tmp` 及其旁路文件）。
+    /// 删除崩溃遗留的备份临时文件（`.cc-switch-backup-*.tmp` 及其旁路文件），
+    /// 并清理 `backups/.staging/` 内过期的暂存库文件。
     /// 进行中的备份持有备份文件操作锁并持续写入临时文件，所以持锁时只有超过
     /// `ORPHAN_BACKUP_TEMP_MIN_AGE` 未修改的临时文件才会被删除。
     fn remove_orphan_backup_temp_files(_backup_file_guard: &BackupFileOperationGuard, dir: &Path) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
+        let cleanup_dir = |scan_dir: &Path, prefix: &str, base_suffix: &str| {
+            let Ok(entries) = fs::read_dir(scan_dir) else {
+                return;
+            };
+            for entry in entries.filter_map(|entry| entry.ok()) {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let is_temp = name.starts_with(prefix)
+                    && (name.ends_with(base_suffix)
+                        || SQLITE_SIDECAR_SUFFIXES
+                            .iter()
+                            .any(|suffix| name.ends_with(&format!("{base_suffix}{suffix}"))));
+                if !is_temp {
+                    continue;
+                }
+                let stale = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age >= ORPHAN_BACKUP_TEMP_MIN_AGE);
+                if !stale {
+                    continue;
+                }
+                let path = entry.path();
+                match fs::remove_file(&path) {
+                    Ok(()) => log::info!("Removed orphaned backup temp file: {}", path.display()),
+                    Err(err) => {
+                        log::warn!("删除遗留的备份临时文件失败 {}: {}", path.display(), err)
+                    }
+                }
+            }
         };
-        for entry in entries.filter_map(|entry| entry.ok()) {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let is_backup_temp = name.starts_with(BACKUP_TEMP_PREFIX)
-                && (name.ends_with(".tmp")
-                    || SQLITE_SIDECAR_SUFFIXES
-                        .iter()
-                        .any(|suffix| name.ends_with(&format!(".tmp{suffix}"))));
-            if !is_backup_temp {
-                continue;
-            }
-            let stale = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|modified| modified.elapsed().ok())
-                .is_some_and(|age| age >= ORPHAN_BACKUP_TEMP_MIN_AGE);
-            if !stale {
-                continue;
-            }
-            let path = entry.path();
-            match fs::remove_file(&path) {
-                Ok(()) => log::info!("Removed orphaned backup temp file: {}", path.display()),
-                Err(err) => log::warn!("删除遗留的备份临时文件失败 {}: {}", path.display(), err),
+
+        cleanup_dir(dir, BACKUP_TEMP_PREFIX, ".tmp");
+        if let Some(staging_dir) = dir.parent().map(|p| p.join(".db-staging")) {
+            if staging_dir.is_dir() {
+                cleanup_dir(&staging_dir, STAGING_TEMP_PREFIX, ".db");
             }
         }
     }
@@ -1214,16 +1331,7 @@ impl Database {
     where
         F: FnOnce(Option<&Path>) -> Result<(), AppError>,
     {
-        // Security: validate filename to prevent path traversal
-        if filename.contains("..")
-            || filename.contains('/')
-            || filename.contains('\\')
-            || !filename.ends_with(".db")
-        {
-            return Err(AppError::InvalidInput(
-                "Invalid backup filename".to_string(),
-            ));
-        }
+        validate_backup_filename(filename)?;
 
         let backup_file_guard = lock_backup_file_operations();
         let backup_dir = get_app_config_dir().join("backups");
@@ -1246,10 +1354,7 @@ impl Database {
         // Stage and fully validate the selected file before touching the live
         // connection. A corrupt/future-schema backup or failed migration must
         // leave the current database unchanged.
-        let temp_file = NamedTempFile::new().map_err(|e| AppError::IoContext {
-            context: "创建数据库恢复暂存文件失败".to_string(),
-            source: e,
-        })?;
+        let temp_file = StagingTempDb::new("创建数据库恢复暂存文件失败")?;
         let mut staging_conn =
             Connection::open(temp_file.path()).map_err(|e| AppError::Database(e.to_string()))?;
         {
@@ -1282,6 +1387,9 @@ impl Database {
             Self::complete_backup(&backup, "恢复主数据库")?;
             safety_backup
         };
+        drop(staging_conn);
+        drop(temp_file);
+        *lock_conn!(self.log_count_cache) = None;
         let safety_id = safety_backup
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .unwrap_or_default();
@@ -1292,16 +1400,7 @@ impl Database {
 
     /// Rename a backup file. Returns the new filename.
     pub fn rename_backup(old_filename: &str, new_name: &str) -> Result<String, AppError> {
-        // Validate old filename (path traversal + .db suffix)
-        if old_filename.contains("..")
-            || old_filename.contains('/')
-            || old_filename.contains('\\')
-            || !old_filename.ends_with(".db")
-        {
-            return Err(AppError::InvalidInput(
-                "Invalid backup filename".to_string(),
-            ));
-        }
+        validate_backup_filename(old_filename)?;
 
         // Clean new name
         let trimmed = new_name.trim();
@@ -1313,22 +1412,19 @@ impl Database {
 
         // Length limit (without .db suffix)
         let name_part = trimmed.strip_suffix(".db").unwrap_or(trimmed);
+        if name_part.is_empty() {
+            return Err(AppError::InvalidInput(
+                "New name cannot be empty".to_string(),
+            ));
+        }
         if name_part.len() > 100 {
             return Err(AppError::InvalidInput(
                 "Name too long (max 100 characters)".to_string(),
             ));
         }
 
-        // Prevent path traversal in new name
-        if name_part.contains("..")
-            || name_part.contains('/')
-            || name_part.contains('\\')
-            || name_part.contains('\0')
-        {
-            return Err(AppError::InvalidInput(
-                "Invalid characters in new name".to_string(),
-            ));
-        }
+        // Prevent path traversal and OS-illegal characters (e.g. ':' ADS on Windows) in new name
+        validate_backup_stem(name_part, "Invalid characters in new name")?;
 
         let new_filename = format!("{name_part}.db");
 
@@ -1356,16 +1452,7 @@ impl Database {
 
     /// Delete a backup file permanently.
     pub fn delete_backup(filename: &str) -> Result<(), AppError> {
-        // Validate filename (path traversal + .db suffix)
-        if filename.contains("..")
-            || filename.contains('/')
-            || filename.contains('\\')
-            || !filename.ends_with(".db")
-        {
-            return Err(AppError::InvalidInput(
-                "Invalid backup filename".to_string(),
-            ));
-        }
+        validate_backup_filename(filename)?;
 
         let backup_file_guard = lock_backup_file_operations();
         let backup_path = get_app_config_dir().join("backups").join(filename);

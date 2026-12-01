@@ -176,21 +176,29 @@ impl Database {
             conn: Mutex::new(conn),
             log_count_cache: Mutex::new(None),
         };
-        db.create_tables()?;
 
-        // Pre-migration backup: only when upgrading from an existing database
-        {
+        // 在 create_tables/migrate 改动旧库之前读取版本并在必要时生成迁移前备份，
+        // 避免新表或 DEFAULT 迁移在备份前已污染原始数据库映像。
+        let stored_version = {
             let conn = lock_conn!(db.conn);
             let version = Self::get_user_version(&conn)?;
-            drop(conn);
-            if version > 0 && version < SCHEMA_VERSION {
-                log::info!(
-                    "Creating pre-migration database backup (v{version} → v{SCHEMA_VERSION})"
-                );
-                if let Err(e) = db.backup_database_file() {
-                    log::warn!("Pre-migration backup failed, continuing migration: {e}");
-                }
+            let needs_backup = db_exists
+                && version < SCHEMA_VERSION
+                && (version > 0 || Self::has_user_tables(&conn)?);
+            (version, needs_backup)
+        };
+        if stored_version.1 {
+            log::info!(
+                "Creating pre-migration database backup (v{} → v{SCHEMA_VERSION})",
+                stored_version.0
+            );
+            if let Err(e) = db.backup_database_file() {
+                log::warn!("Pre-migration backup failed, continuing migration: {e}");
             }
+        }
+
+        if stored_version.0 <= SCHEMA_VERSION {
+            db.create_tables()?;
         }
 
         db.apply_schema_migrations()?;

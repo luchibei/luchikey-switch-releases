@@ -11,8 +11,11 @@ Windows Authenticode 代码签名与验签脚本（支持商业 .pfx 证书与�
   注意：自签名证书仅用于验证构建与签名流水线闭环，未受 Windows 受信任根信任，不能消除外部用户 SmartScreen。
 - 验签模式（-VerifyOnly）：仅读取签名状态、证书主题、指纹与文件 SHA256。
 
-作为 Tauri `bundle.windows.signCommand` 使用示例：
-  powershell -NoProfile -ExecutionPolicy Bypass -File luchikey/scripts/sign-windows.ps1 -Files "%1"
+作为 Tauri `bundle.windows.signCommand` 对象语法使用示例：
+  "signCommand": {
+    "cmd": "powershell",
+    "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\abs\\path\\luchikey\\scripts\\sign-windows.ps1", "-Files", "%1"]
+  }
 #>
 [CmdletBinding()]
 param(
@@ -23,7 +26,13 @@ param(
 
   [string]$PfxPassword = $env:WINDOWS_CERT_PASSWORD,
 
-  [string]$TimestampServer = "http://timestamp.digicert.com",
+  [string[]]$TimestampServers = @(
+    "http://timestamp.digicert.com",
+    "http://timestamp.sectigo.com",
+    "http://timestamp.globalsign.com/tsa/r6advanced1"
+  ),
+
+  [string]$TimestampServer = "",
 
   [switch]$SelfSignedTest,
 
@@ -144,15 +153,25 @@ function Show-SignatureStatus([string]$FilePath, [switch]$AllowUntrustedRoot) {
 $resolvedFiles = @()
 foreach ($entry in $Files) {
   if ([string]::IsNullOrWhiteSpace($entry)) { continue }
-  foreach ($itemPath in ($entry -split ',')) {
-    $trimmed = $itemPath.Trim()
-    if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
-    $item = Get-Item -LiteralPath $trimmed -ErrorAction SilentlyContinue
-    if ($item) {
-      $resolvedFiles += $item.FullName
-    } else {
-      throw "Target file not found: $trimmed"
+  $trimmedEntry = $entry.Trim()
+  $directItem = Get-Item -LiteralPath $trimmedEntry -ErrorAction SilentlyContinue
+  if ($directItem) {
+    $resolvedFiles += $directItem.FullName
+    continue
+  }
+  if ($trimmedEntry.Contains(',')) {
+    foreach ($itemPath in ($trimmedEntry -split ',')) {
+      $trimmed = $itemPath.Trim()
+      if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
+      $item = Get-Item -LiteralPath $trimmed -ErrorAction SilentlyContinue
+      if ($item) {
+        $resolvedFiles += $item.FullName
+      } else {
+        throw "Target file not found: $trimmed"
+      }
     }
+  } else {
+    throw "Target file not found: $trimmedEntry"
   }
 }
 if ($resolvedFiles.Count -eq 0) {
@@ -184,8 +203,15 @@ $signingCert = $null
 $effectivePfxPath = $null
 $effectivePfxPassword = $PfxPassword
 $isSelfSigned = [bool]$SelfSignedTest
+$tsaList = @()
+if (-not [string]::IsNullOrWhiteSpace($TimestampServer)) {
+  $tsaList = @($TimestampServer)
+} else {
+  $tsaList = @($TimestampServers | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+}
 
 try {
+  $signTool = Resolve-SignTool
   if ($SelfSignedTest) {
     $signingCert = Get-OrCreateSelfSignedCert -OutPfxPath $SelfSignedPfxPath -SubjectName $CertSubject
     $effectivePfxPath = $SelfSignedPfxPath
@@ -195,32 +221,49 @@ try {
       throw "PFX file not found: $PfxPath"
     }
     $effectivePfxPath = (Resolve-Path -LiteralPath $PfxPath).Path
-    $signingCert = Load-PfxCertificate -Path $effectivePfxPath -Password $effectivePfxPassword
+    if (-not $signTool) {
+      $signingCert = Load-PfxCertificate -Path $effectivePfxPath -Password $effectivePfxPassword
+    }
   } elseif (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64)) {
     $tempPfxPath = Join-Path ([System.IO.Path]::GetTempPath()) ("luchikey-sign-" + [Guid]::NewGuid().ToString("N") + ".pfx")
     [System.IO.File]::WriteAllBytes($tempPfxPath, [System.Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64.Trim()))
+    $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    icacls $tempPfxPath /inheritance:r /grant:r "${currentUser}:F" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+      throw "Failed to tighten ACL on temporary PFX $tempPfxPath"
+    }
     $effectivePfxPath = $tempPfxPath
-    $signingCert = Load-PfxCertificate -Path $effectivePfxPath -Password $effectivePfxPassword
+    if (-not $signTool) {
+      $signingCert = Load-PfxCertificate -Path $effectivePfxPath -Password $effectivePfxPassword
+    }
   } else {
     throw "No signing certificate provided. Pass -PfxPath, set WINDOWS_CERT_PFX_BASE64, or use -SelfSignedTest for local verification."
   }
 
-  $signTool = Resolve-SignTool
-
   foreach ($file in $resolvedFiles) {
     Write-Host "[sign-windows] Signing $file ..."
     if ($signTool -and -not $isSelfSigned) {
-      $args = @("sign", "/fd", "SHA256", "/f", $effectivePfxPath)
-      if (-not [string]::IsNullOrEmpty($effectivePfxPassword)) {
-        $args += @("/p", $effectivePfxPassword)
+      $signedOk = $false
+      $tsaCandidates = if ($tsaList.Count -gt 0) { $tsaList } else { @("") }
+      foreach ($tsa in $tsaCandidates) {
+        $args = @("sign", "/fd", "SHA256", "/f", $effectivePfxPath)
+        if (-not [string]::IsNullOrEmpty($effectivePfxPassword)) {
+          $args += @("/p", $effectivePfxPassword)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($tsa)) {
+          $args += @("/tr", $tsa, "/td", "SHA256")
+        }
+        $args += $file
+        & $signTool @args
+        if ($LASTEXITCODE -eq 0) {
+          $signedOk = $true
+          break
+        }
+        Write-Warning "[sign-windows] signtool attempt failed (tsa='$tsa', exit=$LASTEXITCODE); retrying next TSA if available..."
+        Start-Sleep -Seconds 2
       }
-      if (-not [string]::IsNullOrWhiteSpace($TimestampServer)) {
-        $args += @("/tr", $TimestampServer, "/td", "SHA256")
-      }
-      $args += $file
-      & $signTool @args
-      if ($LASTEXITCODE -ne 0) {
-        throw "signtool failed on $file with exit code $LASTEXITCODE"
+      if (-not $signedOk) {
+        throw "signtool failed on $file across all TSA servers"
       }
     } else {
       $signParams = @{
@@ -228,8 +271,8 @@ try {
         Certificate = $signingCert
         HashAlgorithm = "SHA256"
       }
-      if (-not $isSelfSigned -and -not [string]::IsNullOrWhiteSpace($TimestampServer)) {
-        $signParams["TimestampServer"] = $TimestampServer
+      if (-not $isSelfSigned -and $tsaList.Count -gt 0) {
+        $signParams["TimestampServer"] = $tsaList[0]
       }
       $res = Set-AuthenticodeSignature @signParams
       if ($null -eq $res -or -not $res.SignerCertificate) {

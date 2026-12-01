@@ -2303,3 +2303,120 @@ fn maintenance_prunes_logs_even_when_backup_destination_is_invalid() -> Result<(
     assert_eq!((logs, rollups), (0, 1));
     Ok(())
 }
+
+#[test]
+#[serial]
+fn import_sql_rejects_triggers_in_backup_payload() -> Result<(), AppError> {
+    let _test_home = TestHomeGuard::new();
+    let db = Database::init()?;
+    let exported = db.export_sql_string()?;
+    let malicious = format!(
+        "{exported}\nCREATE TRIGGER evil_trigger AFTER INSERT ON settings BEGIN DELETE FROM providers; END;"
+    );
+
+    let err = db
+        .import_sql_string(&malicious)
+        .expect_err("triggers must be blocked by SQL import authorizer");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("not authorized") || msg.contains("执行 SQL 导入失败"),
+        "unexpected error: {msg}"
+    );
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn backup_filename_validation_rejects_colon_and_dot_db() -> Result<(), AppError> {
+    let _test_home = TestHomeGuard::new();
+    let db = Database::init()?;
+    let created = db
+        .backup_database_file()?
+        .expect("file-backed db creates backup");
+    let existing = created
+        .file_name()
+        .expect("backup filename")
+        .to_string_lossy()
+        .into_owned();
+
+    assert!(matches!(
+        db.restore_from_backup("evil.db:stream"),
+        Err(AppError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        db.restore_from_backup(" bad .db"),
+        Err(AppError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        Database::delete_backup("C:foo.db"),
+        Err(AppError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        Database::delete_backup(" bad .db"),
+        Err(AppError::InvalidInput(_))
+    ));
+    for bad_new_name in [
+        ".db", "COM1", "COM1.db", "foo:bar", "   ", "foo .db", "nul.db",
+    ] {
+        assert!(
+            matches!(
+                Database::rename_backup(&existing, bad_new_name),
+                Err(AppError::InvalidInput(_))
+            ),
+            "rename_backup should reject {bad_new_name:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn restore_and_import_invalidate_log_count_cache() -> Result<(), AppError> {
+    let _test_home = TestHomeGuard::new();
+    let db = Database::init()?;
+    let empty_backup = db
+        .backup_database_file()?
+        .expect("file-backed db creates backup");
+    let empty_filename = empty_backup
+        .file_name()
+        .expect("backup filename")
+        .to_string_lossy()
+        .into_owned();
+    let empty_sql = db.export_sql_string()?;
+
+    let insert_sample_log = || -> Result<(), AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        conn.execute(
+            "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                 input_tokens, output_tokens, total_cost_usd, latency_ms, status_code, created_at)
+                 VALUES ('cached-req-1', 'p1', 'claude', 'claude-sonnet-4', 10, 5, '0.01', 12, 200, ?1)",
+            [chrono::Utc::now().timestamp()],
+        )?;
+        Ok(())
+    };
+    let filters = crate::services::usage_stats::LogFilters {
+        app_type: None,
+        provider_name: None,
+        model: None,
+        status_code: None,
+        start_date: None,
+        end_date: None,
+    };
+
+    insert_sample_log()?;
+    assert_eq!(db.get_request_logs(&filters, 0, 10)?.total, 1);
+    assert!(crate::database::lock_conn!(db.log_count_cache).is_some());
+
+    db.import_sql_string(&empty_sql)?;
+    assert!(crate::database::lock_conn!(db.log_count_cache).is_none());
+    assert_eq!(db.get_request_logs(&filters, 0, 10)?.total, 0);
+
+    insert_sample_log()?;
+    assert_eq!(db.get_request_logs(&filters, 0, 10)?.total, 1);
+    assert!(crate::database::lock_conn!(db.log_count_cache).is_some());
+
+    db.restore_from_backup(&empty_filename)?;
+    assert!(crate::database::lock_conn!(db.log_count_cache).is_none());
+    assert_eq!(db.get_request_logs(&filters, 0, 10)?.total, 0);
+    Ok(())
+}
