@@ -2116,7 +2116,9 @@ mod tests {
             16,
             64,
         ));
-        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/messages").parse().unwrap();
+        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/messages")
+            .parse()
+            .unwrap();
         let mut headers = http::HeaderMap::new();
         headers.insert(
             http::header::HOST,
@@ -2207,7 +2209,9 @@ mod tests {
             16,
             64,
         ));
-        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/messages").parse().unwrap();
+        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/messages")
+            .parse()
+            .unwrap();
         let mut headers = http::HeaderMap::new();
         headers.insert(
             http::header::HOST,

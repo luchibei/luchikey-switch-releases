@@ -416,7 +416,7 @@ fn system_proxy_url_for(target_url: &str) -> Option<String> {
     }
     #[cfg(windows)]
     {
-        return resolve_windows_registry_proxy(target_url);
+        resolve_windows_registry_proxy(target_url)
     }
     #[cfg(not(windows))]
     {

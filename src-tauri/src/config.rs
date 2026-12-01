@@ -679,7 +679,7 @@ pub(crate) fn commit_staged(tmp: &Path, path: &Path) -> Result<(), AppError> {
         let mut completed = false;
         let mut last_error = None;
 
-        for attempt in 0..REPLACE_RETRY_DELAYS_MS.len() {
+        for (attempt, &delay_ms) in REPLACE_RETRY_DELAYS_MS.iter().enumerate() {
             // SAFETY: both path buffers are NUL-terminated UTF-16 and remain alive for the
             // duration of the call. Backup, exclusion, and reserved pointers are intentionally null.
             let replaced_ok = if skip_replace {
@@ -707,9 +707,7 @@ pub(crate) fn commit_staged(tmp: &Path, path: &Path) -> Result<(), AppError> {
             if matches!(raw_err, Some(32) | Some(5)) {
                 last_error = Some(replace_error);
                 if attempt + 1 < REPLACE_RETRY_DELAYS_MS.len() {
-                    std::thread::sleep(std::time::Duration::from_millis(
-                        REPLACE_RETRY_DELAYS_MS[attempt],
-                    ));
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                     continue;
                 }
                 break;
@@ -735,9 +733,7 @@ pub(crate) fn commit_staged(tmp: &Path, path: &Path) -> Result<(), AppError> {
                 {
                     last_error = Some(source);
                     if attempt + 1 < REPLACE_RETRY_DELAYS_MS.len() {
-                        std::thread::sleep(std::time::Duration::from_millis(
-                            REPLACE_RETRY_DELAYS_MS[attempt],
-                        ));
+                        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                     }
                 }
                 Err(source) => {
