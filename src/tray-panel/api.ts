@@ -128,6 +128,7 @@ export interface PanelLayout {
 }
 
 export const SHOW_EVENT = "tray-panel-show";
+export const HIDDEN_EVENT = "tray-panel-hidden";
 export const CHANGED_EVENT = "tray-panel-changed";
 
 export const trayPanelApi = {

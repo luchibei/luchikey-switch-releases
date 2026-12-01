@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef } from "react";
 import { toast } from "@/lib/toast";
 import { useTranslation } from "react-i18next";
 import {
@@ -6,6 +6,7 @@ import {
   type StreamCheckResult,
 } from "@/lib/api/connectivity-check";
 import type { AppId } from "@/lib/api";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 /**
  * 供应商连通性检查。
@@ -17,12 +18,17 @@ import type { AppId } from "@/lib/api";
 export function useStreamCheck(appId: AppId) {
   const { t } = useTranslation();
   const [checkingIds, setCheckingIds] = useState<Set<string>>(new Set());
+  const inFlightRef = useRef<Set<string>>(new Set());
 
   const checkProvider = useCallback(
     async (
       providerId: string,
       providerName: string,
     ): Promise<StreamCheckResult | null> => {
+      if (inFlightRef.current.has(providerId)) {
+        return null;
+      }
+      inFlightRef.current.add(providerId);
       setCheckingIds((prev) => new Set(prev).add(providerId));
 
       try {
@@ -66,15 +72,17 @@ export function useStreamCheck(appId: AppId) {
 
         return result;
       } catch (e) {
+        const detail = extractErrorMessage(e) || String(e);
         toast.error(
           t("streamCheck.error", {
             providerName: providerName,
-            error: String(e),
-            defaultValue: `${providerName} 检查出错: ${String(e)}`,
+            error: detail,
+            defaultValue: `${providerName} 检查出错: ${detail}`,
           }),
         );
         return null;
       } finally {
+        inFlightRef.current.delete(providerId);
         setCheckingIds((prev) => {
           const next = new Set(prev);
           next.delete(providerId);

@@ -109,9 +109,18 @@ pub trait TomlDocPatch {
 
 impl<T: TomlDocPatch> LivePatch for T {
     fn apply(&self, path: &Path, pre: Option<&[u8]>) -> Result<Vec<u8>, LiveWriteError> {
+        let has_bom = pre.is_some_and(|bytes| bytes.starts_with(b"\xEF\xBB\xBF"));
         let mut doc = parse(path, pre)?;
         self.apply_to(path, &mut doc)?;
-        Ok(doc.to_string().into_bytes())
+        let body = doc.to_string();
+        if has_bom {
+            let mut out = Vec::with_capacity(3 + body.len());
+            out.extend_from_slice(b"\xEF\xBB\xBF");
+            out.extend_from_slice(body.as_bytes());
+            Ok(out)
+        } else {
+            Ok(body.into_bytes())
+        }
     }
 }
 
@@ -136,6 +145,7 @@ pub fn parse(path: &Path, pre: Option<&[u8]>) -> Result<DocumentMut, LiveWriteEr
         return Ok(DocumentMut::new());
     };
     let text = decode_utf8(path, bytes)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     text.parse::<DocumentMut>().map_err(|err| {
         let (line, column) = line_column(text, err.span().map_or(0, |span| span.start));
         LiveWriteError::Parse {
@@ -383,5 +393,15 @@ command = "fs-server"
             .apply(Path::new("c.toml"), Some(b"agents = \"oops\"\n"))
             .expect_err("must refuse");
         assert!(matches!(err, LiveWriteError::Shape { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn strips_and_preserves_utf8_bom() {
+        let patch = TomlPatch {
+            set: vec![(KeyPath::new(&["model"]), value("gpt-5"))],
+            ..TomlPatch::default()
+        };
+        let out = apply(&patch, "\u{feff}model = \"old\"\n[ui]\nk = 1\n");
+        assert_eq!(out, "\u{feff}model = \"gpt-5\"\n[ui]\nk = 1\n");
     }
 }

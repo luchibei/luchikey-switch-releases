@@ -50,6 +50,7 @@ import { HoverTip } from "@/components/ui/hover-tip";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { AppGlyph, APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { copyText as copyToClipboard } from "@/lib/clipboard";
 import { isMac } from "@/lib/platform";
 import { SearchField } from "@/components/ui/search-field";
 import { cn } from "@/lib/utils";
@@ -156,8 +157,15 @@ export function SessionManagerPage({
 }: SessionManagerPageProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { data, dataUpdatedAt, isSuccess, isLoading, refetch } =
-    useSessionsQuery();
+  const {
+    data,
+    dataUpdatedAt,
+    isSuccess,
+    isLoading,
+    isError,
+    error: sessionsError,
+    refetch,
+  } = useSessionsQuery();
   const sessions = useMemo(() => data ?? [], [data]);
   const { data: settings } = useSettingsQuery();
   const { updateSettings, autoSaveSettings } = useSettings();
@@ -423,7 +431,7 @@ export function SessionManagerPage({
   const copyText = useCallback(
     async (text: string, message: string) => {
       try {
-        await navigator.clipboard.writeText(text);
+        await copyToClipboard(text);
         toast.success(message);
       } catch (error) {
         toast.error(
@@ -465,7 +473,7 @@ export function SessionManagerPage({
       );
     } catch (error) {
       try {
-        await navigator.clipboard.writeText(command);
+        await copyToClipboard(command);
       } catch {
         // 复制失败时错误信息里照样给出原因
       }
@@ -1543,6 +1551,23 @@ export function SessionManagerPage({
               {t("sessionManager.loadingSessions", {
                 defaultValue: "加载会话中...",
               })}
+            </div>
+          ) : isError && sessions.length === 0 ? (
+            <div className="mx-6 my-8 flex flex-1 flex-col items-center justify-center gap-3 text-center">
+              <p className="m-0 text-body font-medium text-danger-text">
+                {t("sessionManager.loadFailed")}
+              </p>
+              <p className="m-0 max-w-md break-words text-caption text-fg-2">
+                {extractErrorMessage(sessionsError) || t("common.unknown")}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="compact"
+                onClick={() => void refetch()}
+              >
+                {t("common.retry")}
+              </Button>
             </div>
           ) : matches.length === 0 ? (
             renderEmpty()

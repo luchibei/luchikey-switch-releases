@@ -92,7 +92,7 @@ export function UniversalProviderCard({
             <Button
               variant="ghost"
               size="icon"
-              className="h-8 w-8 text-destructive hover:text-destructive"
+              className="h-8 w-8 text-danger-text hover:text-danger-text"
               onClick={() => onDelete(provider.id)}
               aria-label={t("common.delete", { defaultValue: "删除" })}
             >

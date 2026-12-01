@@ -32,9 +32,22 @@ pub(crate) struct S3Credentials {
 
 // ─── URL construction ────────────────────────────────────────
 
-/// Returns `true` for AWS official endpoints (empty or contains `amazonaws.com`).
+/// Returns `true` for AWS official endpoints (empty or exact `amazonaws.com` domain suffix).
 fn is_aws_endpoint(endpoint: &str) -> bool {
-    endpoint.is_empty() || endpoint.contains("amazonaws.com")
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let (scheme, host_part) = split_scheme_host(trimmed);
+    let candidate = format!("{scheme}://{host_part}");
+    let Ok(parsed) = Url::parse(&candidate) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    host == "amazonaws.com" || host.ends_with(".amazonaws.com")
 }
 
 /// Split an endpoint into its scheme and host-with-port parts.
@@ -49,12 +62,19 @@ fn is_aws_endpoint(endpoint: &str) -> bool {
 /// "storage.example.com"         → ("https", "storage.example.com")
 /// ```
 fn split_scheme_host(endpoint: &str) -> (&str, &str) {
-    if let Some(rest) = endpoint.strip_prefix("http://") {
-        ("http", rest.trim_end_matches('/'))
-    } else if let Some(rest) = endpoint.strip_prefix("https://") {
-        ("https", rest.trim_end_matches('/'))
+    let trimmed = endpoint.trim();
+    if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+    {
+        ("http", trimmed[7..].trim_end_matches('/'))
+    } else if trimmed
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        ("https", trimmed[8..].trim_end_matches('/'))
     } else {
-        ("https", endpoint.trim_end_matches('/'))
+        ("https", trimmed.trim_end_matches('/'))
     }
 }
 
@@ -145,6 +165,16 @@ fn uri_encode(input: &str, encode_slash: bool) -> String {
 
 // ─── AWS Signature V4 signing ────────────────────────────────
 
+fn header_value(name: &str, raw: &str) -> Result<reqwest::header::HeaderValue, AppError> {
+    raw.parse::<reqwest::header::HeaderValue>().map_err(|e| {
+        AppError::localized(
+            "s3.header.invalid",
+            format!("S3 请求头 {name} 无效: {e}"),
+            format!("Invalid S3 header {name}: {e}"),
+        )
+    })
+}
+
 /// Sign an HTTP request using AWS Signature Version 4.
 ///
 /// Mutates `headers` by adding `host`, `x-amz-date`, `x-amz-content-sha256`,
@@ -156,7 +186,7 @@ fn sign_request(
     body_hash: &str,
     creds: &S3Credentials,
     now: chrono::DateTime<chrono::Utc>,
-) {
+) -> Result<(), AppError> {
     let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
     let datestamp = now.format("%Y%m%d").to_string();
 
@@ -165,9 +195,12 @@ fn sign_request(
         Some(port) => format!("{}:{}", url.host_str().unwrap_or_default(), port),
         None => url.host_str().unwrap_or_default().to_string(),
     };
-    headers.insert("host", host_value.parse().unwrap());
-    headers.insert("x-amz-date", timestamp.parse().unwrap());
-    headers.insert("x-amz-content-sha256", body_hash.parse().unwrap());
+    headers.insert("host", header_value("host", &host_value)?);
+    headers.insert("x-amz-date", header_value("x-amz-date", &timestamp)?);
+    headers.insert(
+        "x-amz-content-sha256",
+        header_value("x-amz-content-sha256", body_hash)?,
+    );
 
     // ── Step 2: Build canonical request ──
 
@@ -246,28 +279,18 @@ fn sign_request(
         "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={}, Signature={}",
         creds.access_key_id, scope, signed_headers, signature
     );
-    headers.insert("authorization", authorization.parse().unwrap());
+    headers.insert(
+        "authorization",
+        header_value("authorization", &authorization)?,
+    );
+    Ok(())
 }
 
 // ─── Error helpers ───────────────────────────────────────────
 
-/// Redact a URL for safe inclusion in error messages (strips query parameters).
+/// Redact a URL for safe inclusion in error messages (strips userinfo and query parameters).
 fn redact_url(raw: &str) -> String {
-    match Url::parse(raw) {
-        Ok(parsed) => {
-            let mut out = format!("{}://", parsed.scheme());
-            if let Some(host) = parsed.host_str() {
-                out.push_str(host);
-            }
-            if let Some(port) = parsed.port() {
-                out.push(':');
-                out.push_str(&port.to_string());
-            }
-            out.push_str(parsed.path());
-            out
-        }
-        Err(_) => raw.split('?').next().unwrap_or(raw).to_string(),
-    }
+    crate::redact_url_for_log(raw)
 }
 
 fn s3_transport_error(
@@ -356,7 +379,13 @@ pub(crate) async fn test_connection(creds: &S3Credentials) -> Result<(), AppErro
         )
     })?;
 
-    let client = http_client::get();
+    let client = http_client::no_redirect_for_url(&url_str).map_err(|e| {
+        AppError::localized(
+            "s3.client_init_failed",
+            format!("创建 S3 HTTP 客户端失败: {e}"),
+            format!("Failed to initialize S3 HTTP client: {e}"),
+        )
+    })?;
     let body_hash = sha256_hex(b"");
     let mut headers = reqwest::header::HeaderMap::new();
     sign_request(
@@ -366,7 +395,7 @@ pub(crate) async fn test_connection(creds: &S3Credentials) -> Result<(), AppErro
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
 
     let resp = client
         .head(url.as_str())
@@ -398,10 +427,16 @@ pub(crate) async fn put_object(
         )
     })?;
 
-    let client = http_client::get();
+    let client = http_client::no_redirect_for_url(&url_str).map_err(|e| {
+        AppError::localized(
+            "s3.client_init_failed",
+            format!("创建 S3 HTTP 客户端失败: {e}"),
+            format!("Failed to initialize S3 HTTP client: {e}"),
+        )
+    })?;
     let body_hash = sha256_hex(&bytes);
     let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert("content-type", content_type.parse().unwrap());
+    headers.insert("content-type", header_value("content-type", content_type)?);
     sign_request(
         "PUT",
         &url,
@@ -409,7 +444,7 @@ pub(crate) async fn put_object(
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
 
     let resp = client
         .put(url.as_str())
@@ -443,7 +478,13 @@ pub(crate) async fn get_object(
         )
     })?;
 
-    let client = http_client::get();
+    let client = http_client::no_redirect_for_url(&url_str).map_err(|e| {
+        AppError::localized(
+            "s3.client_init_failed",
+            format!("创建 S3 HTTP 客户端失败: {e}"),
+            format!("Failed to initialize S3 HTTP client: {e}"),
+        )
+    })?;
     let body_hash = sha256_hex(b"");
     let mut headers = reqwest::header::HeaderMap::new();
     sign_request(
@@ -453,7 +494,7 @@ pub(crate) async fn get_object(
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
 
     let request = client
         .get(url.as_str())
@@ -514,7 +555,13 @@ pub(crate) async fn head_object(
         )
     })?;
 
-    let client = http_client::get();
+    let client = http_client::no_redirect_for_url(&url_str).map_err(|e| {
+        AppError::localized(
+            "s3.client_init_failed",
+            format!("创建 S3 HTTP 客户端失败: {e}"),
+            format!("Failed to initialize S3 HTTP client: {e}"),
+        )
+    })?;
     let body_hash = sha256_hex(b"");
     let mut headers = reqwest::header::HeaderMap::new();
     sign_request(
@@ -524,7 +571,7 @@ pub(crate) async fn head_object(
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
 
     let resp = client
         .head(url.as_str())
@@ -718,6 +765,9 @@ mod tests {
         assert!(is_aws_endpoint(""), "empty string = AWS");
         assert!(is_aws_endpoint("s3.us-east-1.amazonaws.com"));
         assert!(is_aws_endpoint("s3.amazonaws.com"));
+        assert!(!is_aws_endpoint("evil-amazonaws.com"));
+        assert!(!is_aws_endpoint("amazonaws.com.example.com"));
+        assert!(!is_aws_endpoint("minio.example.com/amazonaws.com"));
         assert!(!is_aws_endpoint("minio.example.com"));
         assert!(!is_aws_endpoint("storage.googleapis.com"));
         assert!(!is_aws_endpoint("r2.cloudflarestorage.com"));
@@ -845,7 +895,7 @@ mod tests {
         let body_hash = sha256_hex(b"");
 
         let mut headers = reqwest::header::HeaderMap::new();
-        sign_request("GET", &url, &mut headers, &body_hash, &creds, now);
+        sign_request("GET", &url, &mut headers, &body_hash, &creds, now).unwrap();
 
         let auth = headers.get("authorization").unwrap().to_str().unwrap();
 
@@ -886,7 +936,7 @@ mod tests {
 
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("content-type", "application/json".parse().unwrap());
-        sign_request("PUT", &url, &mut headers, &body_hash, &creds, now);
+        sign_request("PUT", &url, &mut headers, &body_hash, &creds, now).unwrap();
 
         let auth = headers.get("authorization").unwrap().to_str().unwrap();
         // content-type must appear in the signed headers
@@ -894,6 +944,23 @@ mod tests {
             auth.contains("content-type"),
             "content-type should be in signed headers: {auth}"
         );
+    }
+
+    #[test]
+    fn sign_request_rejects_invalid_header_credentials_without_panic() {
+        let creds = S3Credentials {
+            access_key_id: "BAD\nKEY".to_string(),
+            secret_access_key: "TESTSECRET".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "b".to_string(),
+            endpoint: String::new(),
+        };
+        let now = chrono::Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+        let url = Url::parse("https://b.s3.us-east-1.amazonaws.com/key.json").unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        let err = sign_request("GET", &url, &mut headers, &sha256_hex(b""), &creds, now)
+            .expect_err("newline in credential must return Err rather than panic");
+        assert!(err.to_string().contains("Invalid") || err.to_string().contains("无效"));
     }
 
     #[test]

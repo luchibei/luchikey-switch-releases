@@ -1,6 +1,9 @@
+import { useTranslation } from "react-i18next";
 import { useSettings } from "@/hooks/useSettings";
 import { useAutoExchangeRates } from "@/hooks/useAutoExchangeRates";
 import type { SettingsFormState } from "@/hooks/useSettings";
+import { toast } from "@/lib/toast";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import type { AppTypeFilter } from "@/types/usage";
 import { UsageDashboard } from "./UsageDashboard";
 
@@ -16,13 +19,19 @@ export function UsagePage({
   initialAppType,
   onOpenRoutingSettings,
 }: UsagePageProps = {}) {
+  const { t } = useTranslation();
   const { settings, autoSaveSettings } = useSettings();
 
   const save = async (updates: Partial<SettingsFormState>) => {
     try {
       return (await autoSaveSettings(updates)) != null;
-    } catch {
-      // useSettings 已提示保存失败；将结果传回面板，回滚乐观更新的刷新间隔。
+    } catch (error) {
+      toast.error(
+        t("notifications.settingsSaveFailed", {
+          defaultValue: "保存设置失败：{{error}}",
+          error: extractErrorMessage(error),
+        }),
+      );
       return false;
     }
   };

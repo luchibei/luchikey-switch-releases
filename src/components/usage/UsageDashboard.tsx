@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   Check,
   ChartColumn,
@@ -404,7 +405,9 @@ export function UsageDashboard({
         toast.success(message);
       }
     } catch (error) {
-      toast.error(t("usage.rebuildCodex.failed", { error: String(error) }));
+      toast.error(
+        t("usage.rebuildCodex.failed", { error: extractErrorMessage(error) }),
+      );
     } finally {
       setRebuildingCodex(false);
     }
@@ -428,7 +431,11 @@ export function UsageDashboard({
         toast.success(message);
       }
     } catch (error) {
-      toast.error(t("usage.sessionSync.syncFailed", { error: String(error) }));
+      toast.error(
+        t("usage.sessionSync.syncFailed", {
+          error: extractErrorMessage(error),
+        }),
+      );
     } finally {
       setSyncingSession(false);
     }

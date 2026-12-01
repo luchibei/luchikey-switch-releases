@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getVersion } from "@tauri-apps/api/app";
 import {
@@ -26,6 +26,7 @@ import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { useOptionalRelayAccount } from "./account/RelayAccountProvider";
 import { useGatewaySettings } from "./account/queries";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
 
@@ -63,22 +64,34 @@ export function EditionAboutSection({
 }: EditionAboutSectionProps) {
   const { t } = useTranslation();
   const [version, setVersion] = useState<string | null>(appVersionCache);
-  const [isDownloading, setIsDownloading] = useState(false);
+  const [localDownloading, setLocalDownloading] = useState(false);
+  const [clearingConsole, setClearingConsole] = useState(false);
+  const clearingConsoleRef = useRef(false);
+  const [savingAutoUpdate, setSavingAutoUpdate] = useState(false);
+  const autoUpdateSavingRef = useRef(false);
+  const [notesExpanded, setNotesExpanded] = useState(false);
   const publicSettings = useGatewaySettings(true);
   const docsUrl = safeDocUrl(publicSettings.data?.docUrl);
+  const relayAccount = useOptionalRelayAccount();
+  const signedIn = Boolean(relayAccount?.signedIn);
   const updateCtx = useOptionalUpdate();
   const selfUpdateActive = EDITION.selfUpdateEnabled && Boolean(updateCtx);
 
   const hasUpdate = updateCtx?.hasUpdate ?? false;
   const updateInfo = updateCtx?.updateInfo ?? null;
   const isChecking = updateCtx?.isChecking ?? false;
+  const updateError = updateCtx?.error ?? null;
   const autoUpdateSupported = updateCtx?.autoUpdateSupported ?? false;
   const autoUpdateDownloading = updateCtx?.autoUpdateDownloading ?? false;
+  const isInstalling = updateCtx?.isInstalling ?? localDownloading;
+  const setIsInstalling = updateCtx?.setIsInstalling ?? setLocalDownloading;
+  const isDownloading = isInstalling;
   const readyUpdate = updateCtx?.readyUpdate ?? null;
   const downloadProgress = updateCtx?.downloadProgress ?? null;
   const checkUpdate = updateCtx?.checkUpdate;
   const resetDismiss = updateCtx?.resetDismiss;
   const clearUpdate = updateCtx?.clearUpdate;
+  const clearDownloadProgress = updateCtx?.clearDownloadProgress;
   const refreshAutoUpdate = updateCtx?.refreshAutoUpdate;
   const startAutoDownload = updateCtx?.startAutoDownload;
   const progressText = formatDownloadProgress(downloadProgress);
@@ -110,6 +123,9 @@ export function EditionAboutSection({
   const openConsole = useOpenRelayConsole();
   // 控制台窗口里的网页登录是单独的一份：公用电脑上用完、或想换账号时清掉
   const clearConsoleLogin = async () => {
+    if (clearingConsoleRef.current) return;
+    clearingConsoleRef.current = true;
+    setClearingConsole(true);
     try {
       await clearRelayConsoleLogin(t("luchikey.account.windowTitle"));
       toast.success(t("luchikey.account.signedOut"));
@@ -119,17 +135,28 @@ export function EditionAboutSection({
           error: extractErrorMessage(error) || String(error),
         }),
       );
+    } finally {
+      clearingConsoleRef.current = false;
+      setClearingConsole(false);
     }
   };
 
   const handleAutoUpdateChange = useCallback(
     async (enabled: boolean) => {
       if (!onAutoSave || !refreshAutoUpdate || !startAutoDownload) return;
-      const saved = await onAutoSave({ autoUpdateEnabled: enabled });
-      if (!saved) return;
-      await refreshAutoUpdate();
-      providersApi.updateTrayMenu().catch(console.error);
-      if (enabled) void startAutoDownload();
+      if (autoUpdateSavingRef.current) return;
+      autoUpdateSavingRef.current = true;
+      setSavingAutoUpdate(true);
+      try {
+        const saved = await onAutoSave({ autoUpdateEnabled: enabled });
+        if (!saved) return;
+        await refreshAutoUpdate();
+        providersApi.updateTrayMenu().catch(console.error);
+        if (enabled) void startAutoDownload();
+      } finally {
+        autoUpdateSavingRef.current = false;
+        setSavingAutoUpdate(false);
+      }
     },
     [onAutoSave, refreshAutoUpdate, startAutoDownload],
   );
@@ -149,22 +176,27 @@ export function EditionAboutSection({
         return;
       }
 
-      setIsDownloading(true);
+      if (isInstalling || autoUpdateDownloading) return;
+      setIsInstalling(true);
       try {
         resetDismiss();
         const installed = await settingsApi.installUpdateAndRestart();
         if (!installed) {
           clearUpdate?.();
+          clearDownloadProgress?.();
+          void refreshAutoUpdate?.();
           toast.success(t("settings.upToDate"), { closeButton: true });
         }
       } catch (error) {
         console.error("[EditionAboutSection] Update failed", error);
+        clearDownloadProgress?.();
+        void refreshAutoUpdate?.();
         toast.error(t("autoUpdate.installFailed"), {
           description: extractErrorMessage(error) || undefined,
           closeButton: true,
         });
       } finally {
-        setIsDownloading(false);
+        setIsInstalling(false);
       }
       return;
     }
@@ -182,12 +214,17 @@ export function EditionAboutSection({
       });
     }
   }, [
+    autoUpdateDownloading,
     autoUpdateSupported,
     checkUpdate,
+    clearDownloadProgress,
     clearUpdate,
     hasUpdate,
+    isInstalling,
     isPortable,
+    refreshAutoUpdate,
     resetDismiss,
+    setIsInstalling,
     t,
     updateInfo?.availableVersion,
   ]);
@@ -222,7 +259,9 @@ export function EditionAboutSection({
           <div className="text-title text-fg-1">{EDITION.appName}</div>
           <div className="flex flex-wrap items-center gap-2 text-caption text-fg-2">
             <span className="tabular-nums">
-              {`${t("common.version")} v${version ?? t("common.unknown")}`}
+              {version
+                ? `${t("common.version")} v${version}`
+                : `${t("common.version")} ${t("common.unknown")}`}
             </span>
             {isPortable && (
               <Badge
@@ -242,7 +281,7 @@ export function EditionAboutSection({
               variant={hasUpdate ? "solid" : "neutral"}
               size="regular"
               onClick={() => void handleCheckUpdate()}
-              disabled={isChecking || isDownloading}
+              disabled={isChecking || isDownloading || autoUpdateDownloading}
             >
               {isDownloading ? (
                 <>
@@ -310,7 +349,25 @@ export function EditionAboutSection({
             })}
           </p>
           {updateInfo.notes && (
-            <p className="line-clamp-3 text-fg-2">{updateInfo.notes}</p>
+            <div className="space-y-1">
+              <p
+                className={`whitespace-pre-line text-fg-2 ${
+                  notesExpanded ? "" : "line-clamp-3"
+                }`}
+              >
+                {updateInfo.notes}
+              </p>
+              {(updateInfo.notes.length > 140 ||
+                updateInfo.notes.includes("\n")) && (
+                <button
+                  type="button"
+                  onClick={() => setNotesExpanded((prev) => !prev)}
+                  className="text-caption font-medium text-action-text hover:underline"
+                >
+                  {notesExpanded ? t("common.collapse") : t("common.expand")}
+                </button>
+              )}
+            </div>
           )}
           {isPortable && (
             <p className="text-fg-2">{t("settings.portableUpdateHint")}</p>
@@ -339,6 +396,23 @@ export function EditionAboutSection({
         </div>
       )}
 
+      {selfUpdateActive && !hasUpdate && !isChecking && updateError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-caption">
+          <span className="min-w-0 flex-1 break-words text-danger-text">
+            {`${t("settings.checkUpdateFailed")}: ${updateError}`}
+          </span>
+          <Button
+            type="button"
+            variant="quiet"
+            size="compact"
+            onClick={() => void handleCheckUpdate()}
+          >
+            <RefreshCw className="h-3 w-3" />
+            {t("common.retry")}
+          </Button>
+        </div>
+      )}
+
       {!EDITION.selfUpdateEnabled && (
         <p className="px-5 py-3 text-caption text-fg-2">
           {t("luchikey.about.noSelfUpdate")}
@@ -359,7 +433,7 @@ export function EditionAboutSection({
           control={
             <Switch
               checked={autoUpdateEnabled && autoUpdateSupported}
-              disabled={!autoUpdateSupported}
+              disabled={!autoUpdateSupported || savingAutoUpdate}
               onCheckedChange={(value) => void handleAutoUpdateChange(value)}
               aria-label={t("autoUpdate.toggle")}
             />
@@ -415,16 +489,23 @@ export function EditionAboutSection({
             {t("luchikey.about.getNewVersion")}
           </Button>
         )}
-        <Button
-          type="button"
-          variant="quiet"
-          size="compact"
-          title={t("luchikey.account.signOutHint")}
-          onClick={() => void clearConsoleLogin()}
-        >
-          <LogOut className="h-3.5 w-3.5" />
-          {t("luchikey.account.signOutTitle")}
-        </Button>
+        {signedIn && (
+          <Button
+            type="button"
+            variant="quiet"
+            size="compact"
+            disabled={clearingConsole}
+            title={t("luchikey.account.signOutHint")}
+            onClick={() => void clearConsoleLogin()}
+          >
+            {clearingConsole ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <LogOut className="h-3.5 w-3.5" />
+            )}
+            {t("luchikey.account.signOutTitle")}
+          </Button>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4">

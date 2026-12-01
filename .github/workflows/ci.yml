@@ -58,6 +58,7 @@ jobs:
               - "components.json"
               - "knip.json"
               - "README*.md"
+              - "luchikey/**"
               - ".github/workflows/ci.yml"
             backend:
               - "src-tauri/**"
@@ -87,6 +88,12 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Check LuchiKey branding rules
+        run: node luchikey/rebrand.mjs --check
+
+      - name: Run LuchiKey release script tests
+        run: python3 -B -m unittest discover -s luchikey/scripts/tests -v
 
       - name: TypeScript type check
         run: pnpm typecheck
@@ -186,7 +193,7 @@ jobs:
         with:
           workspaces: src-tauri -> target
           shared-key: backend
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/luchikey/main' }}
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@e407f7bafb71fd004bc5c2da3032e5470cbb6ef0 # v2.87.24

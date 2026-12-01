@@ -237,9 +237,21 @@ function OrdersBody({
       </div>
       {orders.isError && items.length === 0 ? (
         <FormErrorAlert>
-          {t("luchikey.orders.loadFailed", {
-            error: relayErrorMessage(t, orders.error),
-          })}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {t("luchikey.orders.loadFailed", {
+                error: relayErrorMessage(t, orders.error),
+              })}
+            </span>
+            <PillButton
+              size="sm"
+              variant="outline"
+              loading={orders.isFetching}
+              onClick={() => void orders.refetch()}
+            >
+              {t("common.retry")}
+            </PillButton>
+          </div>
         </FormErrorAlert>
       ) : orders.isLoading ? (
         <div aria-hidden="true" className="flex flex-col gap-2">
@@ -296,10 +308,14 @@ function OrdersBody({
             <PillButton
               size="sm"
               variant="outline"
-              loading={orders.isFetchingNextPage}
-              onClick={() => void orders.fetchNextPage()}
+              loading={orders.isFetchingNextPage || orders.isFetching}
+              onClick={() =>
+                void (orders.isFetchNextPageError
+                  ? orders.fetchNextPage()
+                  : orders.refetch())
+              }
             >
-              {t("common.retry", { defaultValue: "重试" })}
+              {t("common.retry")}
             </PillButton>
           </div>
         </FormErrorAlert>
@@ -518,6 +534,7 @@ function RefundDialog({
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -533,12 +550,13 @@ function RefundDialog({
   };
 
   const submit = async () => {
-    if (!order || sending) return;
+    if (!order || sending || inFlightRef.current) return;
     const text = reason.trim();
     if (!text) {
       setError(t("luchikey.orders.needReason"));
       return;
     }
+    inFlightRef.current = true;
     setSending(true);
     const target = captureProfileTarget(queryClient);
     try {
@@ -558,6 +576,7 @@ function RefundDialog({
       setError(paymentErrorText(t, err));
       reportError(err);
     } finally {
+      inFlightRef.current = false;
       if (mountedRef.current) setSending(false);
     }
   };

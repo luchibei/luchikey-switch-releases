@@ -114,3 +114,15 @@ export function isUpdateAvailable(
   if (!current || !latest) return false;
   return compareVersions(latest, current) > 0;
 }
+
+/**
+ * 看过之后要记下的版本：只往高记。降级后不把记录改低，
+ * 再升回来时看过的版本不会重复出现。
+ */
+export function markSeen(
+  seen: string | undefined,
+  current: string | undefined,
+): string | undefined {
+  if (!current) return seen;
+  return seen && compareVersions(seen, current) > 0 ? seen : current;
+}

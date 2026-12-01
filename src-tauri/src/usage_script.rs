@@ -67,63 +67,74 @@ pub async fn execute_usage_script(
     }
 
     let request_config = {
-        let runtime = create_script_runtime()?;
-        let context = Context::full(&runtime).map_err(|e| {
-            AppError::localized(
-                "usage_script.context_create_failed",
-                format!("创建 JS 上下文失败: {e}"),
-                format!("Failed to create JS context: {e}"),
-            )
-        })?;
-
-        context.with(|ctx| {
-            // 执行用户代码，获取配置对象
-            let config: rquickjs::Object = ctx.eval(script_with_vars.clone()).map_err(|e| {
+        let script_for_req = script_with_vars.clone();
+        tokio::task::spawn_blocking(move || -> Result<String, AppError> {
+            let runtime = create_script_runtime()?;
+            let context = Context::full(&runtime).map_err(|e| {
                 AppError::localized(
-                    "usage_script.config_parse_failed",
-                    format!("解析配置失败: {e}"),
-                    format!("Failed to parse config: {e}"),
+                    "usage_script.context_create_failed",
+                    format!("创建 JS 上下文失败: {e}"),
+                    format!("Failed to create JS context: {e}"),
                 )
             })?;
 
-            // 提取 request 配置
-            let request: rquickjs::Object = config.get("request").map_err(|e| {
-                AppError::localized(
-                    "usage_script.request_missing",
-                    format!("缺少 request 配置: {e}"),
-                    format!("Missing request config: {e}"),
-                )
-            })?;
-
-            // 将 request 转换为 JSON 字符串
-            let request_json: String = ctx
-                .json_stringify(request)
-                .map_err(|e| {
+            context.with(|ctx| {
+                // 执行用户代码，获取配置对象
+                let config: rquickjs::Object = ctx.eval(script_for_req).map_err(|e| {
                     AppError::localized(
-                        "usage_script.request_serialize_failed",
-                        format!("序列化 request 失败: {e}"),
-                        format!("Failed to serialize request: {e}"),
-                    )
-                })?
-                .ok_or_else(|| {
-                    AppError::localized(
-                        "usage_script.serialize_none",
-                        "序列化返回 None",
-                        "Serialization returned None",
-                    )
-                })?
-                .get()
-                .map_err(|e| {
-                    AppError::localized(
-                        "usage_script.get_string_failed",
-                        format!("获取字符串失败: {e}"),
-                        format!("Failed to get string: {e}"),
+                        "usage_script.config_parse_failed",
+                        format!("解析配置失败: {e}"),
+                        format!("Failed to parse config: {e}"),
                     )
                 })?;
 
-            Ok::<_, AppError>(request_json)
-        })?
-    }; // Runtime 和 Context 在这里被 drop
+                // 提取 request 配置
+                let request: rquickjs::Object = config.get("request").map_err(|e| {
+                    AppError::localized(
+                        "usage_script.request_missing",
+                        format!("缺少 request 配置: {e}"),
+                        format!("Missing request config: {e}"),
+                    )
+                })?;
+
+                // 将 request 转换为 JSON 字符串
+                let request_json: String = ctx
+                    .json_stringify(request)
+                    .map_err(|e| {
+                        AppError::localized(
+                            "usage_script.request_serialize_failed",
+                            format!("序列化 request 失败: {e}"),
+                            format!("Failed to serialize request: {e}"),
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        AppError::localized(
+                            "usage_script.serialize_none",
+                            "序列化返回 None",
+                            "Serialization returned None",
+                        )
+                    })?
+                    .get()
+                    .map_err(|e| {
+                        AppError::localized(
+                            "usage_script.get_string_failed",
+                            format!("获取字符串失败: {e}"),
+                            format!("Failed to get string: {e}"),
+                        )
+                    })?;
+
+                Ok::<_, AppError>(request_json)
+            })
+        })
+        .await
+        .map_err(|e| {
+            AppError::localized(
+                "usage_script.runtime_create_failed",
+                format!("脚本任务执行失败: {e}"),
+                format!("Script task failed: {e}"),
+            )
+        })??
+    };
 
     // 4. 解析 request 配置
     let request: RequestConfig = serde_json::from_str(&request_config).map_err(|e| {
@@ -134,97 +145,108 @@ pub async fn execute_usage_script(
         )
     })?;
 
-    // 5. 验证请求 URL（HTTPS 强制 + 同源检查）
+    // 5. 验证请求 URL（HTTPS 强制 + 私网/回环拦截 + 同源检查）
     validate_request_url(&request.url, base_url, is_custom_template)?;
 
     // 6. 发送 HTTP 请求
-    let response_data = send_http_request(&request, timeout_secs).await?;
+    let response_data = send_http_request(&request, timeout_secs, is_custom_template).await?;
 
-    // 7. 在独立作用域中执行 extractor（确保 Runtime/Context 在函数结束前释放）
+    // 7. 在阻塞线程池中执行 extractor（确保 Runtime/Context 不阻塞 Tokio async worker）
     let result: Value = {
-        let runtime = create_script_runtime()?;
-        let context = Context::full(&runtime).map_err(|e| {
-            AppError::localized(
-                "usage_script.context_create_failed",
-                format!("创建 JS 上下文失败: {e}"),
-                format!("Failed to create JS context: {e}"),
-            )
-        })?;
-
-        context.with(|ctx| {
-            // 重新 eval 获取配置对象
-            let config: rquickjs::Object = ctx.eval(script_with_vars.clone()).map_err(|e| {
+        let script_for_ext = script_with_vars;
+        tokio::task::spawn_blocking(move || -> Result<Value, AppError> {
+            let runtime = create_script_runtime()?;
+            let context = Context::full(&runtime).map_err(|e| {
                 AppError::localized(
-                    "usage_script.config_reparse_failed",
-                    format!("重新解析配置失败: {e}"),
-                    format!("Failed to re-parse config: {e}"),
+                    "usage_script.context_create_failed",
+                    format!("创建 JS 上下文失败: {e}"),
+                    format!("Failed to create JS context: {e}"),
                 )
             })?;
 
-            // 提取 extractor 函数
-            let extractor: Function = config.get("extractor").map_err(|e| {
-                AppError::localized(
-                    "usage_script.extractor_missing",
-                    format!("缺少 extractor 函数: {e}"),
-                    format!("Missing extractor function: {e}"),
-                )
-            })?;
-
-            // 将响应数据转换为 JS 值
-            let response_js: rquickjs::Value =
-                ctx.json_parse(response_data.as_str()).map_err(|e| {
+            context.with(|ctx| {
+                // 重新 eval 获取配置对象
+                let config: rquickjs::Object = ctx.eval(script_for_ext).map_err(|e| {
                     AppError::localized(
-                        "usage_script.response_parse_failed",
-                        format!("解析响应 JSON 失败: {e}"),
-                        format!("Failed to parse response JSON: {e}"),
+                        "usage_script.config_reparse_failed",
+                        format!("重新解析配置失败: {e}"),
+                        format!("Failed to re-parse config: {e}"),
                     )
                 })?;
 
-            // 调用 extractor(response)
-            let result_js: rquickjs::Value = extractor.call((response_js,)).map_err(|e| {
-                AppError::localized(
-                    "usage_script.extractor_exec_failed",
-                    format!("执行 extractor 失败: {e}"),
-                    format!("Failed to execute extractor: {e}"),
-                )
-            })?;
-
-            // 转换为 JSON 字符串
-            let result_json: String = ctx
-                .json_stringify(result_js)
-                .map_err(|e| {
+                // 提取 extractor 函数
+                let extractor: Function = config.get("extractor").map_err(|e| {
                     AppError::localized(
-                        "usage_script.result_serialize_failed",
-                        format!("序列化结果失败: {e}"),
-                        format!("Failed to serialize result: {e}"),
-                    )
-                })?
-                .ok_or_else(|| {
-                    AppError::localized(
-                        "usage_script.serialize_none",
-                        "序列化返回 None",
-                        "Serialization returned None",
-                    )
-                })?
-                .get()
-                .map_err(|e| {
-                    AppError::localized(
-                        "usage_script.get_string_failed",
-                        format!("获取字符串失败: {e}"),
-                        format!("Failed to get string: {e}"),
+                        "usage_script.extractor_missing",
+                        format!("缺少 extractor 函数: {e}"),
+                        format!("Missing extractor function: {e}"),
                     )
                 })?;
 
-            // 解析为 serde_json::Value
-            serde_json::from_str(&result_json).map_err(|e| {
-                AppError::localized(
-                    "usage_script.json_parse_failed",
-                    format!("JSON 解析失败: {e}"),
-                    format!("JSON parse failed: {e}"),
-                )
+                // 将响应数据转换为 JS 值
+                let response_js: rquickjs::Value =
+                    ctx.json_parse(response_data.as_str()).map_err(|e| {
+                        AppError::localized(
+                            "usage_script.response_parse_failed",
+                            format!("解析响应 JSON 失败: {e}"),
+                            format!("Failed to parse response JSON: {e}"),
+                        )
+                    })?;
+
+                // 调用 extractor(response)
+                let result_js: rquickjs::Value = extractor.call((response_js,)).map_err(|e| {
+                    AppError::localized(
+                        "usage_script.extractor_exec_failed",
+                        format!("执行 extractor 失败: {e}"),
+                        format!("Failed to execute extractor: {e}"),
+                    )
+                })?;
+
+                // 转换为 JSON 字符串
+                let result_json: String = ctx
+                    .json_stringify(result_js)
+                    .map_err(|e| {
+                        AppError::localized(
+                            "usage_script.result_serialize_failed",
+                            format!("序列化结果失败: {e}"),
+                            format!("Failed to serialize result: {e}"),
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        AppError::localized(
+                            "usage_script.serialize_none",
+                            "序列化返回 None",
+                            "Serialization returned None",
+                        )
+                    })?
+                    .get()
+                    .map_err(|e| {
+                        AppError::localized(
+                            "usage_script.get_string_failed",
+                            format!("获取字符串失败: {e}"),
+                            format!("Failed to get string: {e}"),
+                        )
+                    })?;
+
+                // 解析为 serde_json::Value
+                serde_json::from_str(&result_json).map_err(|e| {
+                    AppError::localized(
+                        "usage_script.json_parse_failed",
+                        format!("JSON 解析失败: {e}"),
+                        format!("JSON parse failed: {e}"),
+                    )
+                })
             })
-        })?
-    }; // Runtime 和 Context 在这里被 drop
+        })
+        .await
+        .map_err(|e| {
+            AppError::localized(
+                "usage_script.runtime_create_failed",
+                format!("脚本任务执行失败: {e}"),
+                format!("Script task failed: {e}"),
+            )
+        })??
+    };
 
     // 8. 验证返回值格式
     validate_result(&result)?;
@@ -243,10 +265,40 @@ struct RequestConfig {
     body: Option<String>,
 }
 
-/// 发送 HTTP 请求
-async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<String, AppError> {
-    // 使用全局 HTTP 客户端（已包含代理配置）
-    let client = crate::proxy::http_client::get();
+const MAX_USAGE_RESPONSE_BYTES: usize = 1024 * 1024;
+
+/// 发送 HTTP 请求（禁用重定向并限制响应体大小，防止 302 SSRF 绕过与内存耗尽）
+async fn send_http_request(
+    config: &RequestConfig,
+    timeout_secs: u64,
+    is_custom_template: bool,
+) -> Result<String, AppError> {
+    if !is_custom_template && crate::proxy::http_client::get_current_proxy_url().is_none() {
+        if let Ok(parsed) = Url::parse(&config.url) {
+            if let (Some(host), Some(port)) = (parsed.host_str(), parsed.port_or_known_default()) {
+                if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+                    for addr in addrs {
+                        if is_disallowed_non_custom_ip(addr.ip()) {
+                            return Err(AppError::localized(
+                                "usage_script.private_ip_blocked",
+                                format!("不允许访问私网或本地地址: {host}"),
+                                format!("Access to private or local address is blocked: {host}"),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 禁用 HTTP 重定向，避免同源检查或 HTTPS 要求被 301/302/307 绕过
+    let client = crate::proxy::http_client::no_redirect_for_url(&config.url).map_err(|e| {
+        AppError::localized(
+            "usage_script.client_init_failed",
+            format!("构造 HTTP 客户端失败: {e}"),
+            format!("Failed to build HTTP client: {e}"),
+        )
+    })?;
     // 约束超时范围，防止异常配置导致长时间阻塞（最小 2 秒，最大 30 秒）
     let request_timeout = std::time::Duration::from_secs(timeout_secs.clamp(2, 30));
 
@@ -274,7 +326,7 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
     }
 
     // 发送请求
-    let resp = req.send().await.map_err(|e| {
+    let mut resp = req.send().await.map_err(|e| {
         AppError::localized(
             "usage_script.request_failed",
             format!("请求失败: {e}"),
@@ -282,14 +334,33 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
         )
     })?;
 
+    if resp.status().is_redirection() {
+        return Err(AppError::localized(
+            "usage_script.redirect_blocked",
+            format!("用量查询不允许 HTTP 重定向（{}）", resp.status()),
+            format!("Usage query redirects are not allowed ({})", resp.status()),
+        ));
+    }
+
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
         AppError::localized(
             "usage_script.read_response_failed",
             format!("读取响应失败: {e}"),
             format!("Failed to read response: {e}"),
         )
-    })?;
+    })? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_USAGE_RESPONSE_BYTES {
+            return Err(AppError::localized(
+                "usage_script.response_too_large",
+                format!("响应体超过 {MAX_USAGE_RESPONSE_BYTES} 字节上限"),
+                format!("Response body exceeded {MAX_USAGE_RESPONSE_BYTES} bytes limit"),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
 
     if !status.is_success() {
         let preview = if text.len() > 200 {
@@ -443,6 +514,55 @@ fn build_script_with_vars(
     replaced
 }
 
+fn is_disallowed_non_custom_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let is_cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || is_cgnat
+}
+
+fn is_disallowed_non_custom_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_disallowed_non_custom_ipv4(v4),
+        std::net::IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_unique_local
+                || is_link_local
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(is_disallowed_non_custom_ipv4)
+        }
+    }
+}
+
+fn is_disallowed_non_custom_host(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => is_disallowed_non_custom_ipv4(ip),
+        Some(Host::Ipv6(ip)) => is_disallowed_non_custom_ip(std::net::IpAddr::V6(ip)),
+        Some(Host::Domain(domain)) => {
+            let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+            lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower == "metadata.google.internal"
+                || lower
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(is_disallowed_non_custom_ip)
+        }
+        None => true,
+    }
+}
+
 /// 验证 base_url 的基本安全性
 fn validate_base_url(base_url: &str) -> Result<(), AppError> {
     if base_url.is_empty() {
@@ -462,17 +582,6 @@ fn validate_base_url(base_url: &str) -> Result<(), AppError> {
         )
     })?;
 
-    let is_loopback = is_loopback_host(&parsed_url);
-
-    // 必须是 HTTPS（允许 localhost 用于开发）
-    if parsed_url.scheme() != "https" && !is_loopback {
-        return Err(AppError::localized(
-            "usage_script.base_url_https_required",
-            "base_url 必须使用 HTTPS 协议（localhost 除外）",
-            "base_url must use HTTPS (localhost allowed)",
-        ));
-    }
-
     // 检查主机名格式有效性
     let hostname = parsed_url.host_str().ok_or_else(|| {
         AppError::localized(
@@ -491,6 +600,22 @@ fn validate_base_url(base_url: &str) -> Result<(), AppError> {
         ));
     }
 
+    if parsed_url.scheme() != "https" {
+        return Err(AppError::localized(
+            "usage_script.base_url_https_required",
+            "base_url 必须使用 HTTPS 协议",
+            "base_url must use HTTPS",
+        ));
+    }
+
+    if is_disallowed_non_custom_host(&parsed_url) {
+        return Err(AppError::localized(
+            "usage_script.private_ip_blocked",
+            format!("不允许访问私网或本地地址: {hostname}"),
+            format!("Access to private or local address is blocked: {hostname}"),
+        ));
+    }
+
     Ok(())
 }
 
@@ -498,7 +623,7 @@ fn should_validate_base_url(base_url: &str, is_custom_template: bool) -> bool {
     !base_url.is_empty() && !is_custom_template
 }
 
-/// 验证请求 URL 是否安全（HTTPS 强制 + 同源检查）
+/// 验证请求 URL 是否安全（HTTPS 强制 + 私网/回环拦截 + 同源检查）
 fn validate_request_url(
     request_url: &str,
     base_url: &str,
@@ -513,16 +638,28 @@ fn validate_request_url(
         )
     })?;
 
-    let is_request_loopback = is_loopback_host(&parsed_request);
-
-    // 必须使用 HTTPS（允许 localhost 用于开发）
-    // 自定义模板模式下，允许用户自行决定是否使用 HTTP（用户需自行承担安全风险）
-    if !is_custom_template && parsed_request.scheme() != "https" && !is_request_loopback {
-        return Err(AppError::localized(
-            "usage_script.request_https_required",
-            "请求 URL 必须使用 HTTPS 协议（localhost 除外）",
-            "Request URL must use HTTPS (localhost allowed)",
-        ));
+    // 非自定义模板（含深链接导入脚本）必须使用公网 HTTPS，拦截回环、私网与链路本地地址
+    if !is_custom_template {
+        if parsed_request.scheme() != "https" {
+            return Err(AppError::localized(
+                "usage_script.request_https_required",
+                "请求 URL 必须使用 HTTPS 协议",
+                "Request URL must use HTTPS",
+            ));
+        }
+        if is_disallowed_non_custom_host(&parsed_request) {
+            return Err(AppError::localized(
+                "usage_script.private_ip_blocked",
+                format!(
+                    "不允许访问私网或本地地址: {}",
+                    parsed_request.host_str().unwrap_or("unknown")
+                ),
+                format!(
+                    "Access to private or local address is blocked: {}",
+                    parsed_request.host_str().unwrap_or("unknown")
+                ),
+            ));
+        }
     }
 
     // 如果提供了 base_url（非空），则进行同源检查
@@ -582,16 +719,6 @@ fn validate_request_url(
     }
 
     Ok(())
-}
-
-/// 判断 URL 是否指向本机（localhost / loopback）
-fn is_loopback_host(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        _ => false,
-    }
 }
 
 #[cfg(test)]
@@ -724,5 +851,32 @@ mod tests {
             elapsed < std::time::Duration::from_secs(15),
             "interruption took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn non_custom_usage_script_blocks_loopback_and_private_ips() {
+        for url in [
+            "http://127.0.0.1:8080/status",
+            "https://127.0.0.1:8080/status",
+            "http://localhost:3000/status",
+            "https://localhost/status",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.1/internal",
+            "https://172.16.0.1/internal",
+            "https://192.168.1.1/internal",
+            "https://[fc00::1]/internal",
+            "https://[fe80::1]/internal",
+            "https://0.0.0.0/internal",
+            "https://[::1]/internal",
+        ] {
+            assert!(
+                validate_base_url(url).is_err(),
+                "validate_base_url should reject {url}"
+            );
+            assert!(
+                validate_request_url(url, "", false).is_err(),
+                "validate_request_url should reject {url} in non-custom mode"
+            );
+        }
     }
 }

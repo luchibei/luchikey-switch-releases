@@ -72,8 +72,8 @@ export function TitleStrip({
     if (typeof window === "undefined" || !window.matchMedia) return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     setSystemDark(media.matches);
-    const onChange = (event: MediaQueryListEvent) => {
-      setSystemDark(event.matches);
+    const onChange = (event?: MediaQueryListEvent) => {
+      setSystemDark(event?.matches ?? media.matches);
     };
     if (typeof media.addEventListener === "function") {
       media.addEventListener("change", onChange);

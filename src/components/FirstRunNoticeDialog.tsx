@@ -15,7 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { useSettingsQuery } from "@/lib/query";
 import { settingsApi } from "@/lib/api";
-import { markSeen } from "@/lib/whatsNew";
+import { markSeen } from "@/lib/version";
 
 /** 首次运行欢迎提示：仅当后端启动阶段保留 firstRunNoticeConfirmed 为空时弹出。 */
 export function FirstRunNoticeDialog() {
@@ -89,7 +89,7 @@ export function FirstRunNoticeDialog() {
           {saveError && (
             <p
               role="alert"
-              className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              className="rounded-lg border border-danger-text/30 bg-danger-soft px-3 py-2 text-xs text-danger-text"
             >
               {saveError}
             </p>

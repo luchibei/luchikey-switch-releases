@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::app_config::AppType;
-use crate::database::UnreadableEntry;
+use crate::database::{Database, UnreadableEntry};
 use crate::error::AppError;
 use crate::provider::{Provider, ProviderMeta, UsageResult};
 use crate::services::mcp::McpService;
@@ -190,6 +190,18 @@ fn lock_native_provider_operations(
     .then(|| {
         futures::executor::block_on(state.proxy_service.lock_switch_for_app(app_type.as_str()))
     })
+}
+
+fn rollback_provider_row(
+    db: &Database,
+    app_type: &AppType,
+    id: &str,
+    existing: Option<&Provider>,
+) -> Result<(), AppError> {
+    match existing {
+        Some(prev) => db.save_provider(app_type, prev),
+        None => db.delete_provider(app_type, id),
+    }
 }
 
 /// Copilot 官方卡只用来打开终端，不能添加进 providers.json。
@@ -6873,7 +6885,19 @@ impl ProviderService {
             if !live_config_managed {
                 return Ok(true);
             }
-            write_live_for_state(state, &app_type, &provider)?;
+            if let Err(error) = write_live_for_state(state, &app_type, &provider) {
+                if let Err(rollback_err) = rollback_provider_row(
+                    state.db.as_ref(),
+                    &app_type,
+                    &provider.id,
+                    existing_provider.as_ref(),
+                ) {
+                    return Err(AppError::Message(format!(
+                        "写入实时配置失败: {error}; 回滚数据库同时失败: {rollback_err}"
+                    )));
+                }
+                return Err(error);
+            }
             return Ok(true);
         }
 
@@ -6910,12 +6934,29 @@ impl ProviderService {
         state.db.save_provider(&app_type, &provider)?;
 
         if is_direct_current || mode.is_proxy() {
-            let outcome = live::sync_live_for_provider_respecting_mode(
+            let outcome = match live::sync_live_for_provider_respecting_mode(
                 state,
                 &app_type,
                 &provider,
                 existing_provider.as_ref(),
-            )?;
+            ) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    if !crate::mode::operation::has_pending(app_type.as_str()) {
+                        if let Err(rollback_err) = rollback_provider_row(
+                            state.db.as_ref(),
+                            &app_type,
+                            &provider.id,
+                            existing_provider.as_ref(),
+                        ) {
+                            return Err(AppError::Message(format!(
+                                "同步实时配置失败: {error}; 回滚数据库同时失败: {rollback_err}"
+                            )));
+                        }
+                    }
+                    return Err(error);
+                }
+            };
             if outcome == LiveSyncOutcome::WroteLive {
                 // MCP is stored in the database and projected after a successful
                 // live write. Keep the failure best-effort so the provider save
@@ -6999,6 +7040,7 @@ impl ProviderService {
     /// 对于累加模式应用（OpenCode, OpenClaw），可以随时删除任意供应商，同时从 live 配置中移除。
     pub fn delete(state: &AppState, app_type: AppType, id: &str) -> Result<(), AppError> {
         let _native_guard = lock_native_provider_operations(state, &app_type);
+        let _switch_guard = crate::mode::controller::lock_settled_blocking(state, &app_type)?;
         if state.db.get_unreadable_provider(&app_type, id)?.is_some() {
             return Self::delete_unreadable(state, &app_type, id);
         }
@@ -7104,7 +7146,7 @@ impl ProviderService {
         // Stack 名单里的先移出（和客户端文件同一个操作提交，key 留在登记簿里），成功了再删行。
         // 删行失败时它已经不在名单里，重新加入即可。
         if crate::mode::stack::is_member(&app_type, id)? {
-            futures::executor::block_on(crate::mode::controller::set_stack_member(
+            futures::executor::block_on(crate::mode::controller::set_stack_member_with_held_lock(
                 state, &app_type, id, false,
             ))
             .map_err(|error| AppError::Message(error.message))?;
@@ -7185,6 +7227,7 @@ impl ProviderService {
         id: &str,
     ) -> Result<(), AppError> {
         let _native_guard = lock_native_provider_operations(state, &app_type);
+        let _switch_guard = crate::mode::controller::lock_settled_blocking(state, &app_type)?;
         if app_type == AppType::Pi {
             return pi::remove(state, id);
         }

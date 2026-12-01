@@ -106,6 +106,7 @@ export function McpConfirmation({
                 ? spec.args.map(String)
                 : [];
               const env: Record<string, unknown> = spec?.env || {};
+              const headers: Record<string, unknown> = spec?.headers || {};
 
               return (
                 <div key={id} className="p-2 bg-surface rounded border">
@@ -135,6 +136,13 @@ export function McpConfirmation({
                         risk={classifyEndpoint(String(spec.url))}
                       />
                     )}
+                    {Object.entries(headers).map(([key, value], index) => (
+                      <Row
+                        key={`header-${key}`}
+                        label={index === 0 ? t("deeplink.mcp.headers") : ""}
+                        value={`${key}: ${maskValue(key, String(value))}`}
+                      />
+                    ))}
                     {Object.entries(env).map(([key, value], index) => (
                       <Row
                         key={key}

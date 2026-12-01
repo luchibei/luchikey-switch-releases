@@ -95,4 +95,38 @@ describe("SheetContent", () => {
     expect(onOutside).toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalled();
   });
+
+  it("page mode confirms before discarding unsaved input changes on back or Escape", () => {
+    const onOpenChange = vi.fn();
+    render(
+      <Sheet open onOpenChange={onOpenChange}>
+        <SheetPageContent title="Edit MCP" closeLabel="back">
+          <input aria-label="draft" />
+        </SheetPageContent>
+      </Sheet>,
+    );
+
+    fireEvent.input(screen.getByLabelText("draft"), {
+      target: { value: "changed" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "back" }));
+
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByText("common.unsavedLeaveTitle")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "common.unsavedLeaveCancel" }),
+    );
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Edit MCP" }), {
+      key: "Escape",
+    });
+    expect(screen.getByText("common.unsavedLeaveTitle")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "common.unsavedLeaveConfirm" }),
+    );
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
 });

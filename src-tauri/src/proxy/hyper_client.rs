@@ -718,6 +718,15 @@ async fn send_on_stream(
             super::error::describe_error_chain(&e)
         )))
     })?;
+    let flushed_at = std::time::Instant::now();
+    let is_idempotent = matches!(
+        method,
+        http::Method::GET
+            | http::Method::HEAD
+            | http::Method::OPTIONS
+            | http::Method::PUT
+            | http::Method::DELETE
+    );
 
     let read_any = Arc::new(AtomicBool::new(false));
     let filtered = WriteFilter::new(stream, Arc::clone(&read_any));
@@ -730,7 +739,11 @@ async fn send_on_stream(
     )
     .await
     .map_err(|e| {
-        if !read_any.load(Ordering::Acquire) {
+        let allow_retry = !read_any.load(Ordering::Acquire)
+            && (is_idempotent
+                || (!matches!(e, ProxyError::Timeout(_))
+                    && flushed_at.elapsed() <= std::time::Duration::from_millis(250)));
+        if allow_retry {
             StreamSendError::RetryableBeforeResponse(e)
         } else {
             StreamSendError::Final(e)
@@ -2625,5 +2638,93 @@ mod tests {
         pool.clear();
         assert_eq!(pool.idle_len(), 0);
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn pooled_does_not_retry_post_when_upstream_closes_late() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let a_clone = Arc::clone(&accept_count);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                a_clone.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    // 1st request: reply OK on keep-alive connection.
+                    if read_http1_request_raw(&mut socket).await.is_none() {
+                        return;
+                    }
+                    if socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    // 2nd request (POST): read request, hold past 250ms, then drop without response.
+                    if read_http1_request_raw(&mut socket).await.is_some() {
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                    }
+                    drop(socket);
+                });
+            }
+        });
+
+        let pool = Arc::new(RawConnectionPool::with_config(
+            Duration::from_secs(45),
+            16,
+            64,
+        ));
+        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/messages")
+            .parse()
+            .unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(&format!("127.0.0.1:{port}")).unwrap(),
+        );
+        let cases = OriginalHeaderCases {
+            cases: vec![("host".into(), b"Host".to_vec())],
+        };
+
+        let first = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"1",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_full_body(first).await, b"ok");
+        for _ in 0..40 {
+            if pool.idle_len() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(pool.idle_len(), 1);
+
+        let second = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"2",
+            None,
+            &pool,
+        )
+        .await;
+        assert!(second.is_err(), "late close on POST must not retry");
+        assert_eq!(accept_count.load(Ordering::SeqCst), 1);
     }
 }

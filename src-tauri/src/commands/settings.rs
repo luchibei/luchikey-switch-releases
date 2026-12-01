@@ -318,16 +318,20 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
         return Ok(false);
     };
 
-    if crate::app_update::take_pending_bytes_for(&update.version).is_none() {
-        // 若后台恰好在下载同一个版本，等待其完成并直接复用，避免重复拉取 15~20 MB 安装包
-        crate::app_update::wait_for_inflight_download(
-            &update.version,
-            std::time::Duration::from_secs(600),
-        )
-        .await;
-    }
+    let cached = match crate::app_update::take_pending_bytes_for(&update.version) {
+        Some(pending) => Some(pending),
+        None => {
+            // 若后台恰好在下载同一个版本，等待其完成并直接复用，避免重复拉取 15~20 MB 安装包
+            crate::app_update::wait_for_inflight_download(
+                &update.version,
+                std::time::Duration::from_secs(600),
+            )
+            .await;
+            crate::app_update::take_pending_bytes_for(&update.version)
+        }
+    };
 
-    let (update, bytes) = match crate::app_update::take_pending_bytes_for(&update.version) {
+    let (update, bytes) = match cached {
         Some((pending_update, bytes)) => {
             log::info!("使用已下载的应用更新: {}", pending_update.version);
             (pending_update, bytes)
@@ -373,7 +377,7 @@ async fn install_and_restart(
                 crate::tray::reveal_main_window(&window, "update-install-failed");
             }
             return Err(format!(
-                "Windows 更新安装失败: {e}。已恢复主窗口与托盘入口；安装前已执行退出清理，代理或 Live 接管可能已暂停，请检查或重启后再试。"
+                "Windows 更新安装失败: {e}。已恢复主窗口与托盘入口；安装前已执行退出清理，单实例保护、代理或 Live 接管可能已暂停，请重启应用后再试。"
             ));
         }
         Ok(true)

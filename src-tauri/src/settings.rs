@@ -289,33 +289,122 @@ impl Default for S3SyncSettings {
 
 impl S3SyncSettings {
     pub fn validate(&self) -> Result<(), crate::error::AppError> {
-        if self.bucket.trim().is_empty() {
+        let bucket = self.bucket.trim();
+        if bucket.is_empty() {
             return Err(crate::error::AppError::localized(
                 "s3.bucket.required",
                 "S3 存储桶不能为空",
                 "S3 bucket is required.",
             ));
         }
-        if self.region.trim().is_empty() {
+        if bucket == "."
+            || bucket == ".."
+            || bucket
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || c == '/' || c == '\\')
+        {
+            return Err(crate::error::AppError::localized(
+                "s3.bucket.invalid",
+                "S3 存储桶名称包含非法字符",
+                "S3 bucket contains invalid characters.",
+            ));
+        }
+
+        let region = self.region.trim();
+        if region.is_empty() {
             return Err(crate::error::AppError::localized(
                 "s3.region.required",
                 "S3 区域不能为空",
                 "S3 region is required.",
             ));
         }
-        if self.access_key_id.trim().is_empty() {
+        if !region
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(crate::error::AppError::localized(
+                "s3.region.invalid",
+                "S3 区域仅允许 ASCII 字母、数字、连字符和点",
+                "S3 region contains invalid characters.",
+            ));
+        }
+
+        let access_key_id = self.access_key_id.trim();
+        if access_key_id.is_empty() {
             return Err(crate::error::AppError::localized(
                 "s3.access_key_id.required",
                 "S3 Access Key ID 不能为空",
                 "S3 Access Key ID is required.",
             ));
         }
+        if access_key_id
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+            || reqwest::header::HeaderValue::from_str(access_key_id).is_err()
+        {
+            return Err(crate::error::AppError::localized(
+                "s3.access_key_id.invalid",
+                "S3 Access Key ID 包含非法字符",
+                "S3 Access Key ID contains invalid characters.",
+            ));
+        }
+
         if self.secret_access_key.trim().is_empty() {
             return Err(crate::error::AppError::localized(
                 "s3.secret_access_key.required",
                 "S3 Secret Access Key 不能为空",
                 "S3 Secret Access Key is required.",
             ));
+        }
+        if self
+            .secret_access_key
+            .chars()
+            .any(|c| matches!(c, '\r' | '\n' | '\0'))
+        {
+            return Err(crate::error::AppError::localized(
+                "s3.secret_access_key.invalid",
+                "S3 Secret Access Key 包含换行或控制字符",
+                "S3 Secret Access Key contains newline or control characters.",
+            ));
+        }
+
+        let endpoint = self.endpoint.trim();
+        if !endpoint.is_empty() {
+            if endpoint
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(crate::error::AppError::localized(
+                    "s3.endpoint.invalid",
+                    "S3 端点包含空白或控制字符",
+                    "S3 endpoint contains whitespace or control characters.",
+                ));
+            }
+            let with_scheme = if endpoint.contains("://") {
+                endpoint.to_string()
+            } else {
+                format!("https://{endpoint}")
+            };
+            let parsed = url::Url::parse(&with_scheme).map_err(|e| {
+                crate::error::AppError::localized(
+                    "s3.endpoint.invalid",
+                    format!("S3 端点 URL 无效: {e}"),
+                    format!("Invalid S3 endpoint URL: {e}"),
+                )
+            })?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+            {
+                return Err(crate::error::AppError::localized(
+                    "s3.endpoint.invalid",
+                    "S3 端点仅支持不含凭据或查询参数的 http/https 主机地址",
+                    "S3 endpoint must be a valid http/https host without credentials or query parameters.",
+                ));
+            }
         }
         Ok(())
     }
@@ -2127,5 +2216,39 @@ mod tests {
         );
         let entries = fs::read_dir(dir.path()).expect("read dir").count();
         assert_eq!(entries, 1, "no temp or backup files left behind");
+    }
+
+    #[test]
+    fn s3_sync_settings_validate_rejects_control_chars_and_bad_endpoints() {
+        let base = S3SyncSettings {
+            enabled: true,
+            region: "us-east-1".into(),
+            bucket: "my-bucket".into(),
+            access_key_id: "AKIA123456".into(),
+            secret_access_key: "secret-key".into(),
+            endpoint: "https://minio.local:9000".into(),
+            ..S3SyncSettings::default()
+        };
+        assert!(base.validate().is_ok());
+
+        let mut bad_region = base.clone();
+        bad_region.region = "us-east-1\nheader: x".into();
+        assert!(bad_region.validate().is_err());
+
+        let mut bad_bucket = base.clone();
+        bad_bucket.bucket = "../evil".into();
+        assert!(bad_bucket.validate().is_err());
+
+        let mut bad_ak = base.clone();
+        bad_ak.access_key_id = "AK\r\nEvil".into();
+        assert!(bad_ak.validate().is_err());
+
+        let mut bad_ep = base.clone();
+        bad_ep.endpoint = "https://user:pass@minio.local:9000?q=1".into();
+        assert!(bad_ep.validate().is_err());
+
+        let mut bad_scheme = base;
+        bad_scheme.endpoint = "ftp://minio.local:9000".into();
+        assert!(bad_scheme.validate().is_err());
     }
 }

@@ -100,9 +100,14 @@ async fn forward(upstream: &str, uri: &Uri, headers: &HeaderMap) -> Option<Respo
     };
     let expected_host = reqwest::Url::parse(upstream).ok()?.host_str()?.to_string();
     let listed = connection_listed(headers);
-    let mut request = super::http_client::get_for_url(&url)
-        .get(&url)
-        .timeout(UPSTREAM_TIMEOUT);
+    let client = match super::http_client::no_redirect_for_url(&url) {
+        Ok(client) => client,
+        Err(error) => {
+            log::warn!("[Codex] 官方模型列表构建 HTTP 客户端失败，交给 Codex 用自带列表: {error}");
+            return None;
+        }
+    };
+    let mut request = client.get(&url).timeout(UPSTREAM_TIMEOUT);
     for (name, value) in headers {
         if SKIPPED_REQUEST_HEADERS.contains(&name.as_str()) || listed.contains(name) {
             continue;
@@ -124,11 +129,15 @@ async fn forward(upstream: &str, uri: &Uri, headers: &HeaderMap) -> Option<Respo
             return None;
         }
     };
-    // 被重定向到别处（登录页之类）的回包不交给 Codex。
-    if upstream_response.url().host_str() != Some(expected_host.as_str()) {
+    // 禁止跟随或接受跳转回包（登录页之类）交给 Codex；304 Not Modified 需透传给客户端。
+    if (upstream_response.status().is_redirection()
+        && upstream_response.status() != reqwest::StatusCode::NOT_MODIFIED)
+        || upstream_response.url().host_str() != Some(expected_host.as_str())
+    {
         log::warn!(
-            "[Codex] 官方模型列表被重定向到 {}，交给 Codex 用自带列表",
-            crate::url_for_log(upstream_response.url().as_str())
+            "[Codex] 官方模型列表被重定向到 {}（status={}），交给 Codex 用自带列表",
+            crate::url_for_log(upstream_response.url().as_str()),
+            upstream_response.status()
         );
         return None;
     }

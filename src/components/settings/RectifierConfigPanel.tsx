@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { Switch } from "@/components/ui/switch";
@@ -8,9 +8,11 @@ import {
   type RectifierConfig,
   type OptimizerConfig,
 } from "@/lib/api/settings";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 export function RectifierConfigPanel() {
   const { t } = useTranslation();
+  const baseId = useId();
   const [config, setConfig] = useState<RectifierConfig>({
     enabled: true,
     requestThinkingSignature: true,
@@ -26,15 +28,29 @@ export function RectifierConfigPanel() {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    settingsApi
-      .getRectifierConfig()
-      .then(setConfig)
-      .catch((e) => console.error("Failed to load rectifier config:", e))
-      .finally(() => setIsLoading(false));
-    settingsApi
-      .getOptimizerConfig()
-      .then(setOptimizerConfig)
-      .catch((e) => console.error("Failed to load optimizer config:", e));
+    let active = true;
+    Promise.allSettled([
+      settingsApi.getRectifierConfig().then((data) => {
+        if (active) setConfig(data);
+      }),
+      settingsApi.getOptimizerConfig().then((data) => {
+        if (active) setOptimizerConfig(data);
+      }),
+    ])
+      .then((results) => {
+        if (results[0].status === "rejected") {
+          console.error("Failed to load rectifier config:", results[0].reason);
+        }
+        if (results[1].status === "rejected") {
+          console.error("Failed to load optimizer config:", results[1].reason);
+        }
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleChange = async (updates: Partial<RectifierConfig>) => {
@@ -44,7 +60,7 @@ export function RectifierConfigPanel() {
       await settingsApi.setRectifierConfig(newConfig);
     } catch (e) {
       console.error("Failed to save rectifier config:", e);
-      toast.error(String(e));
+      toast.error(extractErrorMessage(e));
       setConfig(config);
     }
   };
@@ -56,7 +72,7 @@ export function RectifierConfigPanel() {
       await settingsApi.setOptimizerConfig(newConfig);
     } catch (e) {
       console.error("Failed to save optimizer config:", e);
-      toast.error(String(e));
+      toast.error(extractErrorMessage(e));
       setOptimizerConfig(optimizerConfig);
     }
   };
@@ -67,9 +83,12 @@ export function RectifierConfigPanel() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div className="space-y-0.5">
-          <Label>{t("settings.advanced.rectifier.enabled")}</Label>
+          <Label htmlFor={`${baseId}-rectifier-enabled`}>
+            {t("settings.advanced.rectifier.enabled")}
+          </Label>
         </div>
         <Switch
+          id={`${baseId}-rectifier-enabled`}
           checked={config.enabled}
           onCheckedChange={(checked) => handleChange({ enabled: checked })}
         />
@@ -81,12 +100,15 @@ export function RectifierConfigPanel() {
         </h4>
         <div className="flex items-center justify-between pl-4">
           <div className="space-y-0.5">
-            <Label>{t("settings.advanced.rectifier.thinkingSignature")}</Label>
+            <Label htmlFor={`${baseId}-thinking-signature`}>
+              {t("settings.advanced.rectifier.thinkingSignature")}
+            </Label>
             <p className="text-xs text-fg-2">
               {t("settings.advanced.rectifier.thinkingSignatureDescription")}
             </p>
           </div>
           <Switch
+            id={`${baseId}-thinking-signature`}
             checked={config.requestThinkingSignature}
             disabled={!config.enabled}
             onCheckedChange={(checked) =>
@@ -96,12 +118,15 @@ export function RectifierConfigPanel() {
         </div>
         <div className="flex items-center justify-between pl-4">
           <div className="space-y-0.5">
-            <Label>{t("settings.advanced.rectifier.thinkingBudget")}</Label>
+            <Label htmlFor={`${baseId}-thinking-budget`}>
+              {t("settings.advanced.rectifier.thinkingBudget")}
+            </Label>
             <p className="text-xs text-fg-2">
               {t("settings.advanced.rectifier.thinkingBudgetDescription")}
             </p>
           </div>
           <Switch
+            id={`${baseId}-thinking-budget`}
             checked={config.requestThinkingBudget}
             disabled={!config.enabled}
             onCheckedChange={(checked) =>
@@ -111,12 +136,15 @@ export function RectifierConfigPanel() {
         </div>
         <div className="flex items-center justify-between pl-4">
           <div className="space-y-0.5">
-            <Label>{t("settings.advanced.rectifier.mediaFallback")}</Label>
+            <Label htmlFor={`${baseId}-media-fallback`}>
+              {t("settings.advanced.rectifier.mediaFallback")}
+            </Label>
             <p className="text-xs text-fg-2">
               {t("settings.advanced.rectifier.mediaFallbackDescription")}
             </p>
           </div>
           <Switch
+            id={`${baseId}-media-fallback`}
             checked={config.requestMediaFallback}
             disabled={!config.enabled}
             onCheckedChange={(checked) =>
@@ -126,12 +154,15 @@ export function RectifierConfigPanel() {
         </div>
         <div className="flex items-center justify-between pl-8">
           <div className="space-y-0.5">
-            <Label>{t("settings.advanced.rectifier.mediaHeuristic")}</Label>
+            <Label htmlFor={`${baseId}-media-heuristic`}>
+              {t("settings.advanced.rectifier.mediaHeuristic")}
+            </Label>
             <p className="text-xs text-fg-2">
               {t("settings.advanced.rectifier.mediaHeuristicDescription")}
             </p>
           </div>
           <Switch
+            id={`${baseId}-media-heuristic`}
             checked={config.requestMediaHeuristic}
             disabled={!config.enabled || !config.requestMediaFallback}
             onCheckedChange={(checked) =>
@@ -154,9 +185,12 @@ export function RectifierConfigPanel() {
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <div className="space-y-0.5">
-              <Label>{t("settings.advanced.optimizer.enabled")}</Label>
+              <Label htmlFor={`${baseId}-optimizer-enabled`}>
+                {t("settings.advanced.optimizer.enabled")}
+              </Label>
             </div>
             <Switch
+              id={`${baseId}-optimizer-enabled`}
               checked={optimizerConfig.enabled}
               onCheckedChange={(checked) =>
                 handleOptimizerChange({ enabled: checked })
@@ -167,7 +201,7 @@ export function RectifierConfigPanel() {
           <div className="space-y-4 pl-4">
             <div className="flex items-center justify-between">
               <div className="space-y-0.5">
-                <Label>
+                <Label htmlFor={`${baseId}-thinking-optimizer`}>
                   {t("settings.advanced.optimizer.thinkingOptimizer")}
                 </Label>
                 <p className="text-xs text-fg-2">
@@ -177,6 +211,7 @@ export function RectifierConfigPanel() {
                 </p>
               </div>
               <Switch
+                id={`${baseId}-thinking-optimizer`}
                 checked={optimizerConfig.thinkingOptimizer}
                 disabled={!optimizerConfig.enabled}
                 onCheckedChange={(checked) =>
@@ -187,12 +222,15 @@ export function RectifierConfigPanel() {
 
             <div className="flex items-center justify-between">
               <div className="space-y-0.5">
-                <Label>{t("settings.advanced.optimizer.cacheInjection")}</Label>
+                <Label htmlFor={`${baseId}-cache-injection`}>
+                  {t("settings.advanced.optimizer.cacheInjection")}
+                </Label>
                 <p className="text-xs text-fg-2">
                   {t("settings.advanced.optimizer.cacheInjectionDescription")}
                 </p>
               </div>
               <Switch
+                id={`${baseId}-cache-injection`}
                 checked={optimizerConfig.cacheInjection}
                 disabled={!optimizerConfig.enabled}
                 onCheckedChange={(checked) =>

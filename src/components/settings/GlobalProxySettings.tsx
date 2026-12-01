@@ -102,19 +102,30 @@ export function GlobalProxySettings() {
   }, [savedUrl]);
 
   const handleSave = async () => {
-    await setMutation.mutateAsync(fullUrl);
-    setDirty(false);
+    try {
+      await setMutation.mutateAsync(fullUrl);
+      setDirty(false);
+    } catch {
+      // 错误已由 mutation onError 统一提示，这里吞掉防止 unhandledrejection
+    }
   };
 
   const handleTest = async () => {
-    if (fullUrl) {
+    if (!fullUrl) return;
+    try {
       await testMutation.mutateAsync(fullUrl);
+    } catch {
+      // 错误已由 mutation onError 统一提示
     }
   };
 
   const handleScan = async () => {
-    const result = await scanMutation.mutateAsync();
-    setDetected(result);
+    try {
+      const result = await scanMutation.mutateAsync();
+      setDetected(result);
+    } catch {
+      // 错误已由 mutation onError 统一提示
+    }
   };
 
   const handleSelect = (proxyUrl: string) => {
@@ -248,7 +259,16 @@ export function GlobalProxySettings() {
             size="icon"
             className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
             onClick={() => setShowPassword(!showPassword)}
-            tabIndex={-1}
+            aria-label={
+              showPassword
+                ? t("settings.globalProxy.hidePassword")
+                : t("settings.globalProxy.showPassword")
+            }
+            title={
+              showPassword
+                ? t("settings.globalProxy.hidePassword")
+                : t("settings.globalProxy.showPassword")
+            }
           >
             {showPassword ? (
               <EyeOff className="h-4 w-4 text-fg-2" />

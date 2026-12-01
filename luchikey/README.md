@@ -19,7 +19,7 @@
 | 一键配置 | 无 | 工具页面顶部的切换条：粘贴 API Key，自动识别能用于哪些工具，建好卡片并切过去 |
 | 中转站账号 | 无 | 应用里原生登录，首页、API Key、钱包是原生页面（见下文「应用里的 LuchiKey 账号」）；充值、签到、订单等在应用自己的窗口里打开中转站控制台，控制台里点「导入到 CCS」直接导入本应用（见下文「应用里的中转站控制台」） |
 | Codex 会话 | 「统一 Codex 会话历史」默认关 | 默认开，并迁入已有的官方会话；另外把中转站控制台写过的分组（`OpenAI`、`sub2api`、`luchikey`）并进来 |
-| 自动更新 | 走上游的发布通道 | 关闭（上游的安装包是 CC Switch）。新版本从官网获取 |
+| 自动更新 | 走上游 GitHub Releases 通道 | 走自有静态分发站（`https://static.luchikey.com/luchikey-switch/latest.json`）+ minisign Ed25519 验签（含版本防降级校验） |
 | WebDAV / S3 同步的默认目录 | `cc-switch-sync` | `luchikey-switch-sync`（不和上游的同步数据混在一起；已经填过的不改） |
 | 版本号 | 4.0.39 | 自己编号，从 1.0.0 起 |
 
@@ -244,13 +244,12 @@ git merge v4.0.40          # 换成要合并的版本
 
 上游如果改了 Codex 的会话分组方式（`codex_history_migration.rs`、`live/project/codex.rs`），要重新确认「切换后会话还能继续」这件事。
 
-## 还没做的
+## 构建与分发状态
 
-- **macOS、Linux 安装包。** 目前只出 Windows 的。macOS 的托盘图标（`src-tauri/icons/tray/macos/`）和 DMG 背景图还是上游的。
-- **Windows 安装包是 GNU 工具链交叉编译的**，上游正式发布用的是 MSVC。功能一样，安装目录里多一个 `WebView2Loader.dll`。要和上游一致，在 GitHub Actions 的 Windows 机器上编译。
-- **代码签名。** 安装包没有签名，Windows 会弹 SmartScreen 提示。
-- **自动更新。** 要用的话需要：自己的发布地址、一对签名密钥（`pnpm tauri signer generate`），填进 `tauri.conf.json` 的 `plugins.updater`，把 `bundle.createUpdaterArtifacts` 改回 `true`，再把 `edition.rs` 的 `SELF_UPDATE_ENABLED` 和 `edition.ts` 的 `selfUpdateEnabled` 改成 `true`。
-- **下载页。** `DOWNLOAD_URL` / `downloadUrl` 暂时指向官网首页。
+- **跨平台工作流**：[luchikey-release.yml](../.github/workflows/luchikey-release.yml) 覆盖 Windows x64（MSVC 安装版 / MSI / 便携包）与 macOS（Apple Silicon & Intel `.dmg` / `.app.tar.gz`）；Linux `.deb`/`.rpm` 已在 `tauri.conf.json` 与 `tauri.linux.conf.json` 补齐包依赖与主窗口标题配置，待后续按需接入 Linux 构建产物。
+- **品牌资源**：Windows/macOS 托盘图标与 144 DPI macOS DMG 背景图已全部通过 [generate-brand-assets.mjs](scripts/generate-brand-assets.mjs) 定制生成。
+- **Windows 本地发布**：支持在 GZ033 上通过 `x86_64-pc-windows-gnu` 交叉编译，或通过 GitHub Actions MSVC Runner 原生构建；签名、静态下载页渲染与发布校验统一由 `luchikey/scripts/` 维护。
+- **自动更新与静态下载页**：`SELF_UPDATE_ENABLED` / `selfUpdateEnabled` 已开启，应用内更新清单与独立下载页统一部署于 `https://static.luchikey.com/luchikey-switch/`（`DOWNLOAD_URL` / `downloadUrl` 同步指向该入口）。
 - **浏览器里的控制台导入按钮。** 在应用里的控制台点「导入到 CCS」已经直接导入本应用。用户在系统浏览器里打开的控制台仍生成 `ccswitch://` 链接，只有装了上游 CC Switch 才会响应；要让它唤起本应用，把协议名换成 `luchikey://`（网关前端 `frontend/src/utils/ccswitchImport.ts`，要发网关），其余参数不用动。
 - **改版 P0 还没做完的**（见 `luchikey/REDESIGN.md`）：安装包和开始菜单的名字还是「LuchiKey Switch」（见「名字」一节，等老板定）；「有新版本」提示（要先定版本信息放在哪）；`RelaySetupDialog` 改用共用的 `useApplyRelayKey`；托盘菜单加「打开充值」等入口（现在只是把名字换成了「LuchiKey」）。
 - **控制台窗口和主界面在同一个进程、同一套 Tauri 运行时里。** 这带来两类问题，上面已经兜住能兜的，根子还在：

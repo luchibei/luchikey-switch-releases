@@ -100,6 +100,33 @@ pub async fn upload(
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
 
+/// Auto-sync upload with remote conflict preflight: prevents silently overwriting
+/// a remote snapshot updated by another device before local pulls it.
+pub async fn upload_auto(
+    db: &crate::database::Database,
+    settings: &mut WebDavSyncSettings,
+) -> Result<Value, AppError> {
+    settings.validate()?;
+    let auth = auth_for(settings);
+    let current_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
+    let remote_bytes = match get_bytes(&current_url, &auth, MAX_MANIFEST_BYTES).await? {
+        Some((bytes, _)) => Some(bytes),
+        None if settings.status.last_remote_manifest_hash.is_none() => {
+            let legacy_url = remote_file_url(settings, RemoteLayout::Legacy, REMOTE_MANIFEST)?;
+            get_bytes(&legacy_url, &auth, MAX_MANIFEST_BYTES)
+                .await?
+                .map(|(bytes, _)| bytes)
+        }
+        None => None,
+    };
+    let remote_hash = remote_bytes.as_deref().map(sha256_hex);
+    super::sync_protocol::ensure_remote_manifest_matches_expected(
+        settings.status.last_remote_manifest_hash.as_deref(),
+        remote_hash.as_deref(),
+    )?;
+    upload(db, settings).await
+}
+
 /// Download remote snapshot and apply to local database + skills.
 pub async fn download(
     db: &crate::database::Database,

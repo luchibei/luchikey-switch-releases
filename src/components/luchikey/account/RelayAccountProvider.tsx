@@ -21,6 +21,7 @@ import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
 import { formatUsd } from "@/lib/luchikey/format";
 import { clearStoredPayments } from "@/lib/luchikey/paymentStore";
+import { stopSubscriptionWatch } from "@/lib/luchikey/subscriptionWatch";
 import {
   isSignedOutError,
   relayErrorMessage,
@@ -158,6 +159,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     clearNoticePreviewCache();
     resetStudioLaunchState();
     setGatewayError(null);
+    stopSubscriptionWatch();
     for (const key of ACCOUNT_LOCAL_STORAGE_KEYS) {
       try {
         localStorage.removeItem(key);
@@ -310,8 +312,8 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     if (signOutInFlightRef.current) return;
     signOutInFlightRef.current = true;
     try {
-      await relayAccountApi.logout();
-      // 先同步将本地登录态置为已退出并清空账号缓存，再触发状态重取，避免活跃查询趁异步间隙读到旧数据
+      // 先同步取消订阅状态并置为已退出、清空账号缓存，再调用后端注销（避免等待 /auth/logout 期间界面卡顿或查询读到 NotSignedIn 误报失效）
+      void queryClient.cancelQueries({ queryKey: relayQueryKeys.all });
       queryClient.setQueryData<RelayAccountStatus | undefined>(
         relayQueryKeys.status,
         (current) =>
@@ -323,8 +325,8 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       setSessionError(null);
       setLoginNotice(null);
       setLoginRequested(false);
+      await Promise.allSettled([relayAccountApi.logout(), clearConsoleLogin()]);
       await queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
-      await clearConsoleLogin();
     } finally {
       signOutInFlightRef.current = false;
     }

@@ -116,14 +116,7 @@ use std::{fmt, sync::Arc};
 static STARTUP_DEEPLINK: AtomicBool = AtomicBool::new(false);
 
 fn started_via_autostart() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        true
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        std::env::args().skip(1).any(|arg| arg == "--autostart")
-    }
+    std::env::args().skip(1).any(|arg| arg == "--autostart")
 }
 
 fn should_start_silently(settings: &crate::settings::AppSettings, startup_deeplink: bool) -> bool {
@@ -1263,7 +1256,7 @@ pub fn run() {
                 #[cfg(target_os = "linux")]
                 {
                     // Use Tauri's path API to get correct path (includes app identifier)
-                    // tauri-plugin-deep-link writes to: ~/.local/share/com.ccswitch.desktop/applications/cc-switch-handler.desktop
+                    // tauri-plugin-deep-link writes to: ~/.local/share/com.luchikey.switch/applications/<binary>-handler.desktop
                     // Only register if .desktop file doesn't exist to avoid overwriting user customizations
                     // The plugin names the file after the running binary (`<binary>-handler.desktop`),
                     // so derive it instead of hardcoding upstream's binary name.
@@ -1302,21 +1295,28 @@ pub fn run() {
                 let app_handle = app.handle().clone();
                 move |event| {
                     log::info!("=== Deep Link Event Received (on_open_url) ===");
-                    let urls = event.urls();
+                    let urls: Vec<String> = event
+                        .urls()
+                        .into_iter()
+                        .map(|url| url.to_string())
+                        .collect();
                     log::info!("Received {} URL(s)", urls.len());
 
-                    if crate::lightweight::is_lightweight_mode() {
-                        if let Err(e) = crate::lightweight::exit_lightweight_mode(&app_handle) {
-                            log::error!("退出轻量模式重建窗口失败: {e}");
+                    let app_handle = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if crate::lightweight::is_lightweight_mode() {
+                            if let Err(e) = crate::lightweight::exit_lightweight_mode(&app_handle)
+                            {
+                                log::error!("退出轻量模式重建窗口失败: {e}");
+                            }
                         }
-                    }
 
-                    for (i, url) in urls.iter().enumerate() {
-                        let url_str = url.as_str();
-                        log::debug!("  URL[{i}]: {}", url_for_log(url_str));
+                        for (i, url_str) in urls.iter().enumerate() {
+                            log::debug!("  URL[{i}]: {}", url_for_log(url_str));
 
-                        handle_deeplink_url(&app_handle, url_str, true, "on_open_url");
-                    }
+                            handle_deeplink_url(&app_handle, url_str, true, "on_open_url");
+                        }
+                    });
                 }
             });
             log::info!("✓ Deep-link URL handler registered");
@@ -1727,6 +1727,7 @@ pub fn run() {
             commands::check_for_updates,
             commands::open_portable_update_download,
             commands::is_portable_mode,
+            commands::is_auto_install_supported,
             commands::copy_text_to_clipboard,
             commands::list_installed_plugins,
             commands::list_plugin_catalog,

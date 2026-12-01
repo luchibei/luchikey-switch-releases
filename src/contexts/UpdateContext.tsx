@@ -42,12 +42,36 @@ interface UpdateContextValue {
   routingInUse: boolean;
   /** 后台正在下载新版本 */
   autoUpdateDownloading: boolean;
+  /** 用户触发的安装流程进行中（AutoUpdatePrompt 与关于页共享，避免并发重入） */
+  isInstalling: boolean;
+  setIsInstalling: (installing: boolean) => void;
   /** 当前安装包的下载字节进度（节流更新） */
   downloadProgress: DownloadProgress | null;
+  clearDownloadProgress: () => void;
   /** 重新向后端要一次自动更新状态（开关改动后调用） */
   refreshAutoUpdate: () => Promise<void>;
   /** 立刻在后台检查并下载（开关打开时调用）；已在下载就不重复发起 */
   startAutoDownload: () => Promise<void>;
+}
+
+const DISMISSED_VERSION_KEY = "ccswitch:update:dismissedVersion";
+const LEGACY_PROMPT_DISMISSED_KEY =
+  "ccswitch:autoUpdate:promptDismissedVersion";
+
+function readUnifiedDismissedVersion(): string | null {
+  try {
+    const unified = localStorage.getItem(DISMISSED_VERSION_KEY);
+    if (unified) return unified;
+    const legacy = localStorage.getItem(LEGACY_PROMPT_DISMISSED_KEY);
+    if (legacy) {
+      localStorage.setItem(DISMISSED_VERSION_KEY, legacy);
+      localStorage.removeItem(LEGACY_PROMPT_DISMISSED_KEY);
+      return legacy;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 const UpdateContext = createContext<UpdateContextValue | undefined>(undefined);
@@ -59,21 +83,11 @@ export function UpdateProvider({
   children: React.ReactNode;
   enabled?: boolean;
 }) {
-  const DISMISSED_VERSION_KEY = "ccswitch:update:dismissedVersion";
-
   const [hasUpdate, setHasUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [isChecking, setIsChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isDismissed, setIsDismissed] = useState(false);
-
-  // 从 localStorage 读取已关闭的版本
-  useEffect(() => {
-    const current = updateInfo?.availableVersion;
-    if (!current) return;
-
-    setIsDismissed(localStorage.getItem(DISMISSED_VERSION_KEY) === current);
-  }, [updateInfo?.availableVersion]);
 
   const [readyUpdate, setReadyUpdate] = useState<ReadyUpdate | null>(null);
   const [autoUpdateSupported, setAutoUpdateSupported] = useState(false);
@@ -81,8 +95,22 @@ export function UpdateProvider({
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(false);
   const [backendDownloading, setBackendDownloading] = useState(false);
   const [downloadRequested, setDownloadRequested] = useState(false);
+  const [isInstalling, setIsInstalling] = useState(false);
   const [downloadProgress, setDownloadProgress] =
     useState<DownloadProgress | null>(null);
+
+  const effectiveVersion =
+    updateInfo?.availableVersion ?? readyUpdate?.version ?? null;
+
+  // 从 localStorage 读取已关闭的版本（updateInfo 与 readyUpdate 共享同一版本键）
+  useEffect(() => {
+    if (!effectiveVersion) return;
+    setIsDismissed(readUnifiedDismissedVersion() === effectiveVersion);
+  }, [effectiveVersion]);
+
+  const clearDownloadProgress = useCallback(() => {
+    setDownloadProgress(null);
+  }, []);
 
   const refreshAutoUpdate = useCallback(async () => {
     if (!enabled) return;
@@ -145,6 +173,7 @@ export function UpdateProvider({
 
     listen<DownloadProgress>(UPDATE_DOWNLOAD_PROGRESS_EVENT, (event) => {
       if (event.payload) {
+        setBackendDownloading(true);
         setDownloadProgress(event.payload);
       }
     })
@@ -179,8 +208,7 @@ export function UpdateProvider({
 
         // 检查是否已经关闭过这个版本的提醒
         setIsDismissed(
-          localStorage.getItem(DISMISSED_VERSION_KEY) ===
-            result.info.availableVersion,
+          readUnifiedDismissedVersion() === result.info.availableVersion,
         );
         return true; // 有更新
       } else {
@@ -192,7 +220,7 @@ export function UpdateProvider({
     } catch (err) {
       console.error("检查更新失败:", err);
       setError(extractErrorMessage(err) || "检查更新失败");
-      setHasUpdate(false);
+      // 保留此前已识别到的 updateInfo / readyUpdate 状态，避免离线重查导致状态撕裂
       throw err; // 抛出错误让调用方处理
     } finally {
       setIsChecking(false);
@@ -249,14 +277,24 @@ export function UpdateProvider({
 
   const dismissUpdate = useCallback(() => {
     setIsDismissed(true);
-    if (updateInfo?.availableVersion) {
-      localStorage.setItem(DISMISSED_VERSION_KEY, updateInfo.availableVersion);
+    if (effectiveVersion) {
+      try {
+        localStorage.setItem(DISMISSED_VERSION_KEY, effectiveVersion);
+        localStorage.removeItem(LEGACY_PROMPT_DISMISSED_KEY);
+      } catch {
+        // 写不进存储时仅在当前会话保持收起
+      }
     }
-  }, [updateInfo?.availableVersion]);
+  }, [effectiveVersion]);
 
   const resetDismiss = useCallback(() => {
     setIsDismissed(false);
-    localStorage.removeItem(DISMISSED_VERSION_KEY);
+    try {
+      localStorage.removeItem(DISMISSED_VERSION_KEY);
+      localStorage.removeItem(LEGACY_PROMPT_DISMISSED_KEY);
+    } catch {
+      // 忽略存储异常
+    }
   }, []);
 
   const clearUpdate = useCallback(() => {
@@ -305,7 +343,10 @@ export function UpdateProvider({
     autoUpdateSupported,
     routingInUse,
     autoUpdateDownloading: downloadRequested || backendDownloading,
+    isInstalling,
+    setIsInstalling,
     downloadProgress,
+    clearDownloadProgress,
     refreshAutoUpdate,
     startAutoDownload,
   };

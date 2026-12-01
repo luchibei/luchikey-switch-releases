@@ -249,7 +249,14 @@ impl RequestForwarder {
         let status = response.status();
         let headers = response.headers().clone();
         let encoding = get_content_encoding(&headers);
-        let raw = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES).await?;
+        let raw = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES),
+        )
+        .await
+        .map_err(|_| {
+            ProxyError::Timeout("响应体读取超时: 30s（读取上游 2xx 错误信封超时）".to_string())
+        })??;
         let decoded = match encoding {
             Some(encoding) => {
                 match decompress_body_with_limit(&encoding, &raw, MAX_RESPONSE_BODY_BYTES) {
@@ -276,7 +283,16 @@ impl RequestForwarder {
         let status = response.status();
         let headers = response.headers().clone();
         let encoding = get_content_encoding(&headers);
-        let raw = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES).await?;
+        let raw = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES),
+        )
+        .await
+        .map_err(|_| {
+            ProxyError::Timeout(
+                "响应体读取超时: 30s（读取上游 Responses 2xx 响应体超时）".to_string(),
+            )
+        })??;
         let decoded = match encoding {
             Some(encoding) => {
                 match decompress_body_with_limit(&encoding, &raw, MAX_RESPONSE_BODY_BYTES) {
@@ -310,19 +326,20 @@ impl RequestForwarder {
         let mut stream = Box::pin(response.bytes_stream());
         let mut replay_chunks: Vec<Bytes> = Vec::new();
         let mut sse = crate::proxy::sse::SseBuffer::new();
+        let deadline = (!self.streaming_first_byte_timeout.is_zero())
+            .then(|| tokio::time::Instant::now() + self.streaming_first_byte_timeout);
 
         loop {
-            let next = if self.streaming_first_byte_timeout.is_zero() {
-                stream.next().await
-            } else {
-                tokio::time::timeout(self.streaming_first_byte_timeout, stream.next())
+            let next = match deadline {
+                None => stream.next().await,
+                Some(dl) => tokio::time::timeout_at(dl, stream.next())
                     .await
                     .map_err(|_| {
                         ProxyError::Timeout(format!(
                             "Responses stream produced no semantic output within {}s",
                             self.streaming_first_byte_timeout.as_secs()
                         ))
-                    })?
+                    })?,
             };
 
             let Some(chunk) = next else {
@@ -523,7 +540,12 @@ pub(super) async fn upstream_error(response: ProxyResponse) -> Result<ProxyError
     // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
     // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
     let encoding = get_content_encoding(response.headers());
-    let raw = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES).await?;
+    let raw = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES),
+    )
+    .await
+    .map_err(|_| ProxyError::Timeout("读取上游错误响应体超时: 30s".to_string()))??;
     let decoded = match encoding {
         Some(encoding) => {
             match decompress_body_with_limit(&encoding, &raw, MAX_RESPONSE_BODY_BYTES) {

@@ -49,13 +49,15 @@ pub async fn export_config_to_file(
 /// 从 SQL 备份导入数据库
 #[tauri::command]
 pub async fn import_config_from_file(
+    app: tauri::AppHandle,
     #[allow(non_snake_case)] filePath: String,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
     let app_state_for_sync = state.inner().clone();
     let db = app_state_for_sync.db.clone();
-    run_with_database_restore_lock(move || {
+    let payload = run_with_database_restore_lock(move || {
         tauri::async_runtime::spawn_blocking(move || {
+            let _auto_sync_suppression = crate::commands::sync_support::suppress_all_auto_sync();
             let path_buf = PathBuf::from(&filePath);
             let backup_id = {
                 // SQL restore replaces the `skills` table. Exclude local Skill
@@ -73,14 +75,18 @@ pub async fn import_config_from_file(
     })
     .await
     .map_err(|e| format!("导入配置失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
+    .map_err(|e: AppError| e.to_string())?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(payload)
 }
 
 #[tauri::command]
-pub async fn sync_current_providers_live(state: State<'_, AppState>) -> Result<Value, String> {
-    let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let app_state = AppState::new(db);
+pub async fn sync_current_providers_live(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    let app_state = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         ProviderService::sync_current_to_live(&app_state)?;
         Ok::<_, AppError>(json!({
             "success": true,
@@ -89,7 +95,9 @@ pub async fn sync_current_providers_live(state: State<'_, AppState>) -> Result<V
     })
     .await
     .map_err(|e| format!("同步当前供应商失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
+    .map_err(|e: AppError| e.to_string())?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(result)
 }
 
 // ─── File dialogs ────────────────────────────────────────────
@@ -179,13 +187,15 @@ pub async fn list_db_backups() -> Result<Vec<BackupEntry>, String> {
 /// Restore database from a backup file
 #[tauri::command]
 pub async fn restore_db_backup(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     filename: String,
 ) -> Result<String, String> {
     let app_state_for_sync = state.inner().clone();
     let db = app_state_for_sync.db.clone();
-    run_with_database_restore_lock(move || {
+    let restored = run_with_database_restore_lock(move || {
         tauri::async_runtime::spawn_blocking(move || {
+            let _auto_sync_suppression = crate::commands::sync_support::suppress_all_auto_sync();
             let restored = {
                 let _skill_state_guard = skill_state_write_guard();
                 db.restore_from_backup(&filename)?
@@ -202,7 +212,9 @@ pub async fn restore_db_backup(
     })
     .await
     .map_err(|e| format!("Restore failed: {e}"))?
-    .map_err(|e: AppError| e.to_string())
+    .map_err(|e: AppError| e.to_string())?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(restored)
 }
 
 /// Rename a database backup file

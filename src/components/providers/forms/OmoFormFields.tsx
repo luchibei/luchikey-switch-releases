@@ -1047,7 +1047,7 @@ export function OmoFormFields({
               type="button"
               variant="ghost"
               size="icon"
-              className="h-7 w-7 shrink-0 text-destructive"
+              className="h-7 w-7 shrink-0 text-danger-text"
               onClick={() => {
                 const next = customs.filter((_, idx) => idx !== index);
                 setCustoms(next);

@@ -52,7 +52,7 @@ export function LocalProxyRequestOverridesField({
             aria-invalid={Boolean(headerError)}
           />
           {headerError && (
-            <p className="text-xs text-destructive">
+            <p className="text-xs text-danger-text">
               {t("providerForm.localProxyHeaderOverridesInvalidDetail", {
                 error: headerError,
                 defaultValue: "Header 覆盖格式错误：{{error}}",
@@ -75,7 +75,7 @@ export function LocalProxyRequestOverridesField({
             aria-invalid={Boolean(bodyError)}
           />
           {bodyError && (
-            <p className="text-xs text-destructive">
+            <p className="text-xs text-danger-text">
               {t("providerForm.localProxyBodyOverridesInvalidDetail", {
                 error: bodyError,
                 defaultValue: "Body 覆盖格式错误：{{error}}",

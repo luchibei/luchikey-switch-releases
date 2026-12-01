@@ -48,6 +48,7 @@ export function DirectoryInput({
         <Input
           value={displayValue}
           placeholder={placeholder}
+          aria-label={label || placeholder || t("settings.directoryPath")}
           className="text-xs"
           onChange={(event) => onChange(event.target.value)}
         />

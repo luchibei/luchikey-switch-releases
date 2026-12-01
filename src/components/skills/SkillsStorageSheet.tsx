@@ -136,8 +136,17 @@ export function SkillsStorageSheet({
 
   const handleSyncMethod = (method: SkillSyncMethod) => {
     if (method === syncMethod) return;
+    const previous = syncMethod;
     updateSettings({ skillSyncMethod: method });
-    void autoSaveSettings({ skillSyncMethod: method }).catch(() => undefined);
+    void autoSaveSettings({ skillSyncMethod: method }).catch((error) => {
+      updateSettings({ skillSyncMethod: previous });
+      toast.error(
+        t("notifications.settingsSaveFailed", {
+          defaultValue: "保存设置失败：{{error}}",
+          error: extractErrorMessage(error),
+        }),
+      );
+    });
   };
 
   return (

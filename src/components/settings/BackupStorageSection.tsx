@@ -98,7 +98,7 @@ export function BackupStorageSection() {
 
       <CollapsibleContent className="pt-2">
         {isLoading ? (
-          <div className="text-sm text-fg-2 py-2">Loading...</div>
+          <div className="text-sm text-fg-2 py-2">{t("common.loading")}</div>
         ) : isError ? (
           <div className="text-sm text-fg-2 py-2">
             {t("settings.backupStorage.loadFailed")}
@@ -154,7 +154,7 @@ export function BackupStorageSection() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="h-7 w-7 text-destructive hover:text-destructive"
+                        className="h-7 w-7 text-danger-text hover:text-danger-text"
                         onClick={() => setPending(location)}
                         disabled={isDeleting}
                         aria-label={deleteLabel}

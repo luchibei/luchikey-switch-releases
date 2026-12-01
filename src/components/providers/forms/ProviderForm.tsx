@@ -2577,7 +2577,7 @@ function ProviderFormFull({
                 <div className="space-y-2">
                   <Label htmlFor="opencode-key">
                     {t("opencode.providerKey")}
-                    <span className="text-destructive ml-1">*</span>
+                    <span className="text-danger-text ml-1">*</span>
                   </Label>
                   <ImeSafeInput
                     id="opencode-key"
@@ -2602,12 +2602,12 @@ function ProviderFormFull({
                     opencodeForm.opencodeProviderKey,
                   ) &&
                     !isProviderKeyLocked && (
-                      <p className="text-xs text-destructive">
+                      <p className="text-xs text-danger-text">
                         {t("opencode.providerKeyDuplicate")}
                       </p>
                     )}
                   {isOpencodeProviderKeyInvalid && (
-                    <p className="text-xs text-destructive">
+                    <p className="text-xs text-danger-text">
                       {t("opencode.providerKeyInvalid")}
                     </p>
                   )}
@@ -2631,7 +2631,7 @@ function ProviderFormFull({
                 <div className="space-y-2">
                   <Label htmlFor="openclaw-key">
                     {t("openclaw.providerKey")}
-                    <span className="text-destructive ml-1">*</span>
+                    <span className="text-danger-text ml-1">*</span>
                   </Label>
                   <ImeSafeInput
                     id="openclaw-key"
@@ -2659,7 +2659,7 @@ function ProviderFormFull({
                     openclawForm.openclawProviderKey,
                   ) &&
                     !isProviderKeyLocked && (
-                      <p className="text-xs text-destructive">
+                      <p className="text-xs text-danger-text">
                         {t("openclaw.providerKeyDuplicate")}
                       </p>
                     )}
@@ -2667,7 +2667,7 @@ function ProviderFormFull({
                     !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(
                       openclawForm.openclawProviderKey,
                     ) && (
-                      <p className="text-xs text-destructive">
+                      <p className="text-xs text-danger-text">
                         {t("openclaw.providerKeyInvalid")}
                       </p>
                     )}
@@ -2696,7 +2696,7 @@ function ProviderFormFull({
                     {t("hermes.form.providerKey", {
                       defaultValue: "Provider Key",
                     })}
-                    <span className="text-destructive ml-1">*</span>
+                    <span className="text-danger-text ml-1">*</span>
                   </Label>
                   <ImeSafeInput
                     id="hermes-key"
@@ -2726,7 +2726,7 @@ function ProviderFormFull({
                     hermesForm.hermesProviderKey,
                   ) &&
                     !isProviderKeyLocked && (
-                      <p className="text-xs text-destructive">
+                      <p className="text-xs text-danger-text">
                         {t("hermes.form.providerKeyDuplicate")}
                       </p>
                     )}
@@ -2734,7 +2734,7 @@ function ProviderFormFull({
                     !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(
                       hermesForm.hermesProviderKey,
                     ) && (
-                      <p className="text-xs text-destructive">
+                      <p className="text-xs text-danger-text">
                         {t("hermes.form.providerKeyInvalid")}
                       </p>
                     )}

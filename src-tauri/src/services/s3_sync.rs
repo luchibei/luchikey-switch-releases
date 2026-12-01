@@ -77,6 +77,25 @@ pub async fn upload(
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
 
+/// Auto-sync upload with remote conflict preflight: prevents silently overwriting
+/// a remote snapshot updated by another device before local pulls it.
+pub async fn upload_auto(
+    db: &crate::database::Database,
+    settings: &mut S3SyncSettings,
+) -> Result<Value, AppError> {
+    settings.validate()?;
+    let creds = creds_for(settings);
+    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
+    let remote_hash = s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES)
+        .await?
+        .map(|(bytes, _)| sha256_hex(&bytes));
+    super::sync_protocol::ensure_remote_manifest_matches_expected(
+        settings.status.last_remote_manifest_hash.as_deref(),
+        remote_hash.as_deref(),
+    )?;
+    upload(db, settings).await
+}
+
 /// Download remote snapshot and apply to local database + skills.
 pub async fn download(
     db: &crate::database::Database,

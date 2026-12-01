@@ -88,19 +88,23 @@ export function useSessionContentSearch({
     let disposed = false;
 
     (async () => {
-      const off = await listen<SessionIndexStatus>(
-        "session-index-status",
-        (event) => {
-          setStatus(event.payload);
-          void queryClient.invalidateQueries({
-            queryKey: sessionContentKeys.all,
-          });
-        },
-      );
-      if (disposed) {
-        off();
-      } else {
-        unlisten = off;
+      try {
+        const off = await listen<SessionIndexStatus>(
+          "session-index-status",
+          (event) => {
+            setStatus(event.payload);
+            void queryClient.invalidateQueries({
+              queryKey: sessionContentKeys.all,
+            });
+          },
+        );
+        if (disposed) {
+          off();
+        } else {
+          unlisten = off;
+        }
+      } catch (err) {
+        console.error("Failed to listen session-index-status:", err);
       }
     })();
 

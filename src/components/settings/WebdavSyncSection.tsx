@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { EDITION } from "@/config/edition";
 import type { ReactNode } from "react";
 import {
@@ -11,6 +11,8 @@ import {
   Info,
   AlertTriangle,
   Trash2,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -37,6 +39,8 @@ import {
 import { providersApi, settingsApi } from "@/lib/api";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
+import { useScopedUnsavedChangesTracker } from "@/lib/unsavedChanges";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import type {
   RemoteSnapshotInfo,
   S3SyncSettings,
@@ -262,10 +266,13 @@ export function WebdavSyncSection({
   onAutoSave,
 }: WebdavSyncSectionProps) {
   const { t } = useTranslation();
+  const baseId = useId();
   const queryClient = useQueryClient();
   const [actionState, setActionState] = useState<ActionState>("idle");
   const [dirty, setDirty] = useState(false);
   const [passwordTouched, setPasswordTouched] = useState(false);
+  const [showWebdavPassword, setShowWebdavPassword] = useState(false);
+  const [showS3Secret, setShowS3Secret] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const justSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingPasswordPreservationRef = useRef<{
@@ -315,9 +322,18 @@ export function WebdavSyncSection({
   );
   const [s3Profile, setS3Profile] = useState(s3Config?.profile ?? "default");
   const [s3AutoSync, setS3AutoSync] = useState(s3Config?.autoSync ?? false);
-  const [s3Enabled, setS3Enabled] = useState(s3Config?.enabled ?? false);
+  const [s3Enabled, setS3Enabled] = useState(
+    s3Config ? (s3Config.enabled ?? true) : true,
+  );
   const [s3SecretTouched, setS3SecretTouched] = useState(false);
   const [s3Dirty, setS3Dirty] = useState(false);
+  const { handlers: unsavedHandlers, clearDirty: clearUnsavedSyncDirty } =
+    useScopedUnsavedChangesTracker(true);
+  useEffect(() => {
+    if (!dirty && !s3Dirty) {
+      clearUnsavedSyncDirty();
+    }
+  }, [clearUnsavedSyncDirty, dirty, s3Dirty]);
   const [s3JustSaved, setS3JustSaved] = useState(false);
   const s3JustSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
@@ -340,7 +356,9 @@ export function WebdavSyncSection({
   // Confirmation dialog state
   const [dialogType, setDialogType] = useState<DialogType>(null);
   const [remoteInfo, setRemoteInfo] = useState<RemoteSnapshotInfo | null>(null);
-  const [showAutoSyncConfirm, setShowAutoSyncConfirm] = useState(false);
+  const [autoSyncConfirmTarget, setAutoSyncConfirmTarget] = useState<
+    "webdav" | "s3" | null
+  >(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   // Set while a cleared config is still on its way down from the parent, so
   // the sync effect below does not refill the form from the stale `config`.
@@ -425,7 +443,7 @@ export function WebdavSyncSection({
     setS3RemoteRoot(s3Config.remoteRoot ?? EDITION.syncRemoteRoot);
     setS3Profile(s3Config.profile ?? "default");
     setS3AutoSync(s3Config.autoSync ?? false);
-    setS3Enabled(s3Config.enabled ?? false);
+    setS3Enabled(s3Config.enabled ?? true);
     setS3SecretTouched(false);
   }, [s3Config, s3Dirty]);
 
@@ -468,7 +486,7 @@ export function WebdavSyncSection({
   const handleAutoSyncChange = useCallback(
     (checked: boolean) => {
       if (checked && !settings?.autoSyncConfirmed) {
-        setShowAutoSyncConfirm(true);
+        setAutoSyncConfirmTarget("webdav");
         return;
       }
       setForm((prev) => ({ ...prev, autoSync: checked }));
@@ -482,9 +500,37 @@ export function WebdavSyncSection({
     [settings?.autoSyncConfirmed],
   );
 
+  const handleS3AutoSyncChange = useCallback(
+    (checked: boolean) => {
+      if (checked && !settings?.autoSyncConfirmed) {
+        setAutoSyncConfirmTarget("s3");
+        return;
+      }
+      setS3AutoSync(checked);
+      setS3Dirty(true);
+      setS3JustSaved(false);
+      if (s3JustSavedTimerRef.current) {
+        clearTimeout(s3JustSavedTimerRef.current);
+        s3JustSavedTimerRef.current = null;
+      }
+    },
+    [settings?.autoSyncConfirmed],
+  );
+
   const handleAutoSyncConfirm = useCallback(async () => {
-    setShowAutoSyncConfirm(false);
+    const target = autoSyncConfirmTarget;
+    setAutoSyncConfirmTarget(null);
     await onAutoSave?.({ autoSyncConfirmed: true });
+    if (target === "s3") {
+      setS3AutoSync(true);
+      setS3Dirty(true);
+      setS3JustSaved(false);
+      if (s3JustSavedTimerRef.current) {
+        clearTimeout(s3JustSavedTimerRef.current);
+        s3JustSavedTimerRef.current = null;
+      }
+      return;
+    }
     setForm((prev) => ({ ...prev, autoSync: true }));
     setDirty(true);
     setJustSaved(false);
@@ -492,7 +538,7 @@ export function WebdavSyncSection({
       clearTimeout(justSavedTimerRef.current);
       justSavedTimerRef.current = null;
     }
-  }, [onAutoSave]);
+  }, [autoSyncConfirmTarget, onAutoSave]);
 
   const buildSettings = useCallback((): WebDavSyncSettings | null => {
     const baseUrl = form.baseUrl.trim();
@@ -524,7 +570,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.webdavSync.testFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {
@@ -557,12 +603,12 @@ export function WebdavSyncSection({
         setJustSaved(false);
         justSavedTimerRef.current = null;
       }, 2000);
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
     } catch (error) {
       pendingPasswordPreservationRef.current = null;
       toast.error(
         t("settings.webdavSync.saveFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
       setActionState("idle");
@@ -577,7 +623,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.warning(
         t("settings.webdavSync.saveAndTestFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {
@@ -605,12 +651,12 @@ export function WebdavSyncSection({
       setDirty(false);
       setPasswordTouched(false);
       setJustSaved(false);
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
       toast.success(t("settings.webdavSync.clearSuccess"));
     } catch (error) {
       toast.error(
         t("settings.webdavSync.clearFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {
@@ -653,11 +699,11 @@ export function WebdavSyncSection({
     try {
       await settingsApi.webdavSyncUpload();
       toast.success(t("settings.webdavSync.uploadSuccess"));
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
     } catch (error) {
       toast.error(
         t("settings.webdavSync.uploadFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {
@@ -694,7 +740,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.webdavSync.downloadFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {
@@ -718,7 +764,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.webdavSync.downloadFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {
@@ -786,7 +832,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.s3Sync.testFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {
@@ -813,11 +859,11 @@ export function WebdavSyncSection({
         setS3JustSaved(false);
         s3JustSavedTimerRef.current = null;
       }, 2000);
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
     } catch (error) {
       toast.error(
         t("settings.s3Sync.saveFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
       setS3ActionState("idle");
@@ -832,7 +878,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.warning(
         t("settings.s3Sync.saveAndTestFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {
@@ -856,16 +902,16 @@ export function WebdavSyncSection({
       setS3RemoteRoot(EDITION.syncRemoteRoot);
       setS3Profile("default");
       setS3AutoSync(false);
-      setS3Enabled(false);
+      setS3Enabled(true);
       setS3Dirty(false);
       setS3SecretTouched(false);
       setS3JustSaved(false);
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
       toast.success(t("settings.s3Sync.clearSuccess"));
     } catch (error) {
       toast.error(
         t("settings.s3Sync.clearFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {
@@ -906,11 +952,11 @@ export function WebdavSyncSection({
     try {
       await settingsApi.s3SyncUpload();
       toast.success(t("settings.s3Sync.uploadSuccess"));
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
     } catch (error) {
       toast.error(
         t("settings.s3Sync.uploadFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {
@@ -943,7 +989,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.s3Sync.downloadFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {
@@ -966,7 +1012,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.s3Sync.downloadFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {
@@ -1020,12 +1066,12 @@ export function WebdavSyncSection({
         setS3Enabled(false);
         setS3AutoSync(false);
       }
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
       setSyncType(pendingSyncType);
     } catch (error) {
       toast.error(
         t("settings.s3Sync.mutualExclusionFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: extractErrorMessage(error),
         }),
       );
     }
@@ -1073,7 +1119,7 @@ export function WebdavSyncSection({
   // ─── Render ─────────────────────────────────────────────
 
   return (
-    <section className="space-y-4">
+    <section className="space-y-4" {...unsavedHandlers}>
       <header className="space-y-2">
         <h3 className="text-base font-semibold text-fg-1">
           {t("settings.webdavSync.title")}
@@ -1082,7 +1128,10 @@ export function WebdavSyncSection({
 
       {/* ─── Sync type selector ───────────────────────────── */}
       <div className="flex items-center gap-4">
-        <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+        <label
+          htmlFor={`${baseId}-sync-type`}
+          className="w-40 text-xs font-medium text-fg-1 shrink-0"
+        >
           {t("settings.syncType.label")}
         </label>
         <Select
@@ -1090,7 +1139,7 @@ export function WebdavSyncSection({
           onValueChange={handleSyncTypeChange}
           disabled={isLoading || isS3Loading}
         >
-          <SelectTrigger className="text-xs flex-1">
+          <SelectTrigger id={`${baseId}-sync-type`} className="text-xs flex-1">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -1109,7 +1158,10 @@ export function WebdavSyncSection({
           <div className="space-y-3">
             {/* Service preset selector */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-webdav-preset`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.webdavSync.presets.label")}
               </label>
               <Select
@@ -1117,7 +1169,10 @@ export function WebdavSyncSection({
                 onValueChange={handlePresetChange}
                 disabled={isLoading}
               >
-                <SelectTrigger className="text-xs flex-1">
+                <SelectTrigger
+                  id={`${baseId}-webdav-preset`}
+                  className="text-xs flex-1"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1132,10 +1187,14 @@ export function WebdavSyncSection({
 
             {/* Server URL */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-webdav-baseurl`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.webdavSync.baseUrl")}
               </label>
               <Input
+                id={`${baseId}-webdav-baseurl`}
                 value={form.baseUrl}
                 onChange={(e) => updateField("baseUrl", e.target.value)}
                 onBlur={handleBaseUrlBlur}
@@ -1147,10 +1206,14 @@ export function WebdavSyncSection({
 
             {/* Username */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-webdav-username`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.webdavSync.username")}
               </label>
               <Input
+                id={`${baseId}-webdav-username`}
                 value={form.username}
                 onChange={(e) => updateField("username", e.target.value)}
                 placeholder={t("settings.webdavSync.usernamePlaceholder")}
@@ -1161,18 +1224,49 @@ export function WebdavSyncSection({
 
             {/* Password */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-webdav-password`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.webdavSync.password")}
               </label>
-              <Input
-                type="password"
-                value={form.password}
-                onChange={(e) => updateField("password", e.target.value)}
-                placeholder={t("settings.webdavSync.passwordPlaceholder")}
-                className="text-xs flex-1"
-                autoComplete="off"
-                disabled={isLoading}
-              />
+              <div className="relative flex-1">
+                <Input
+                  id={`${baseId}-webdav-password`}
+                  type={showWebdavPassword ? "text" : "password"}
+                  value={form.password}
+                  onChange={(e) => updateField("password", e.target.value)}
+                  placeholder={t("settings.webdavSync.passwordPlaceholder")}
+                  className="text-xs pr-10"
+                  autoComplete="off"
+                  disabled={isLoading}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  data-unsaved-ignore="true"
+                  className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                  onClick={() => setShowWebdavPassword((prev) => !prev)}
+                  aria-label={
+                    showWebdavPassword
+                      ? t("settings.webdavSync.hidePassword")
+                      : t("settings.webdavSync.showPassword")
+                  }
+                  title={
+                    showWebdavPassword
+                      ? t("settings.webdavSync.hidePassword")
+                      : t("settings.webdavSync.showPassword")
+                  }
+                  disabled={isLoading}
+                >
+                  {showWebdavPassword ? (
+                    <EyeOff className="h-4 w-4 text-fg-2" />
+                  ) : (
+                    <Eye className="h-4 w-4 text-fg-2" />
+                  )}
+                </Button>
+              </div>
             </div>
 
             {/* Preset hint */}
@@ -1185,10 +1279,14 @@ export function WebdavSyncSection({
 
             {/* Remote Root */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-webdav-remote-root`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.webdavSync.remoteRoot")}
               </label>
               <Input
+                id={`${baseId}-webdav-remote-root`}
                 value={form.remoteRoot}
                 onChange={(e) => updateField("remoteRoot", e.target.value)}
                 placeholder={EDITION.syncRemoteRoot}
@@ -1199,10 +1297,14 @@ export function WebdavSyncSection({
 
             {/* Profile */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-webdav-profile`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.webdavSync.profile")}
               </label>
               <Input
+                id={`${baseId}-webdav-profile`}
                 value={form.profile}
                 onChange={(e) => updateField("profile", e.target.value)}
                 placeholder="default"
@@ -1212,7 +1314,10 @@ export function WebdavSyncSection({
             </div>
 
             <div className="flex items-start gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-webdav-autosync`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.webdavSync.autoSync")}
                 <span className="block text-badge font-normal text-fg-2">
                   {t("settings.webdavSync.autoSyncHint")}
@@ -1220,6 +1325,7 @@ export function WebdavSyncSection({
               </label>
               <div className="pt-1">
                 <Switch
+                  id={`${baseId}-webdav-autosync`}
                   checked={form.autoSync}
                   onCheckedChange={handleAutoSyncChange}
                   aria-label={t("settings.webdavSync.autoSync")}
@@ -1350,7 +1456,10 @@ export function WebdavSyncSection({
           <div className="space-y-3">
             {/* S3 preset selector */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-s3-preset`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.s3Sync.presets.label")}
               </label>
               <Select
@@ -1358,7 +1467,10 @@ export function WebdavSyncSection({
                 onValueChange={handleS3PresetChange}
                 disabled={isS3Loading}
               >
-                <SelectTrigger className="text-xs flex-1">
+                <SelectTrigger
+                  id={`${baseId}-s3-preset`}
+                  className="text-xs flex-1"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1381,10 +1493,14 @@ export function WebdavSyncSection({
 
             {/* Region */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-s3-region`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.s3Sync.region")}
               </label>
               <Input
+                id={`${baseId}-s3-region`}
                 value={s3Region}
                 onChange={(e) => {
                   setS3Region(e.target.value);
@@ -1398,10 +1514,14 @@ export function WebdavSyncSection({
 
             {/* Bucket */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-s3-bucket`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.s3Sync.bucket")}
               </label>
               <Input
+                id={`${baseId}-s3-bucket`}
                 value={s3Bucket}
                 onChange={(e) => {
                   setS3Bucket(e.target.value);
@@ -1415,10 +1535,14 @@ export function WebdavSyncSection({
 
             {/* Access Key ID */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-s3-ak`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.s3Sync.accessKeyId")}
               </label>
               <Input
+                id={`${baseId}-s3-ak`}
                 value={s3AccessKeyId}
                 onChange={(e) => {
                   setS3AccessKeyId(e.target.value);
@@ -1432,33 +1556,68 @@ export function WebdavSyncSection({
 
             {/* Secret Access Key */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-s3-sk`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.s3Sync.secretAccessKey")}
               </label>
-              <Input
-                type="password"
-                value={s3SecretAccessKey}
-                onChange={(e) => {
-                  setS3SecretAccessKey(e.target.value);
-                  setS3SecretTouched(true);
-                  markS3Dirty();
-                }}
-                placeholder={t("settings.s3Sync.secretAccessKeyPlaceholder")}
-                className="text-xs flex-1"
-                autoComplete="off"
-                disabled={isS3Loading}
-              />
+              <div className="relative flex-1">
+                <Input
+                  id={`${baseId}-s3-sk`}
+                  type={showS3Secret ? "text" : "password"}
+                  value={s3SecretAccessKey}
+                  onChange={(e) => {
+                    setS3SecretAccessKey(e.target.value);
+                    setS3SecretTouched(true);
+                    markS3Dirty();
+                  }}
+                  placeholder={t("settings.s3Sync.secretAccessKeyPlaceholder")}
+                  className="text-xs pr-10"
+                  autoComplete="off"
+                  disabled={isS3Loading}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  data-unsaved-ignore="true"
+                  className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                  onClick={() => setShowS3Secret((prev) => !prev)}
+                  aria-label={
+                    showS3Secret
+                      ? t("settings.s3Sync.hideSecret")
+                      : t("settings.s3Sync.showSecret")
+                  }
+                  title={
+                    showS3Secret
+                      ? t("settings.s3Sync.hideSecret")
+                      : t("settings.s3Sync.showSecret")
+                  }
+                  disabled={isS3Loading}
+                >
+                  {showS3Secret ? (
+                    <EyeOff className="h-4 w-4 text-fg-2" />
+                  ) : (
+                    <Eye className="h-4 w-4 text-fg-2" />
+                  )}
+                </Button>
+              </div>
             </div>
 
             {/* Endpoint (optional) */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-s3-endpoint`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.s3Sync.endpoint")}
                 <span className="block text-badge font-normal text-fg-2">
                   {t("settings.s3Sync.endpointHint")}
                 </span>
               </label>
               <Input
+                id={`${baseId}-s3-endpoint`}
                 value={s3Endpoint}
                 onChange={(e) => {
                   setS3Endpoint(e.target.value);
@@ -1472,10 +1631,14 @@ export function WebdavSyncSection({
 
             {/* Remote Root */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-s3-remote-root`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.s3Sync.remoteRoot")}
               </label>
               <Input
+                id={`${baseId}-s3-remote-root`}
                 value={s3RemoteRoot}
                 onChange={(e) => {
                   setS3RemoteRoot(e.target.value);
@@ -1489,10 +1652,14 @@ export function WebdavSyncSection({
 
             {/* Profile */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-s3-profile`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.s3Sync.profile")}
               </label>
               <Input
+                id={`${baseId}-s3-profile`}
                 value={s3Profile}
                 onChange={(e) => {
                   setS3Profile(e.target.value);
@@ -1506,7 +1673,10 @@ export function WebdavSyncSection({
 
             {/* Auto Sync toggle */}
             <div className="flex items-start gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-s3-autosync`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.s3Sync.autoSync")}
                 <span className="block text-badge font-normal text-fg-2">
                   {t("settings.s3Sync.autoSyncHint")}
@@ -1514,11 +1684,9 @@ export function WebdavSyncSection({
               </label>
               <div className="pt-1">
                 <Switch
+                  id={`${baseId}-s3-autosync`}
                   checked={s3AutoSync}
-                  onCheckedChange={(checked) => {
-                    setS3AutoSync(checked);
-                    markS3Dirty();
-                  }}
+                  onCheckedChange={handleS3AutoSyncChange}
                   aria-label={t("settings.s3Sync.autoSync")}
                   disabled={isS3Loading}
                 />
@@ -1527,7 +1695,10 @@ export function WebdavSyncSection({
 
             {/* Enabled toggle */}
             <div className="flex items-start gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-s3-enabled`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.s3Sync.enabled")}
                 <span className="block text-badge font-normal text-fg-2">
                   {t("settings.s3Sync.enabledHint")}
@@ -1535,6 +1706,7 @@ export function WebdavSyncSection({
               </label>
               <div className="pt-1">
                 <Switch
+                  id={`${baseId}-s3-enabled`}
                   checked={s3Enabled}
                   onCheckedChange={(checked) => {
                     setS3Enabled(checked);
@@ -1674,7 +1846,7 @@ export function WebdavSyncSection({
         <DialogContent className="max-w-sm" zIndex="alert">
           <DialogHeader className="space-y-3 border-b-0 bg-transparent pb-0">
             <DialogTitle className="flex items-center gap-2 text-lg font-semibold">
-              <AlertTriangle className="h-5 w-5 text-destructive" />
+              <AlertTriangle className="h-5 w-5 text-danger-text" />
               {t("settings.webdavSync.confirmUpload.title")}
             </DialogTitle>
             <DialogDescription asChild>
@@ -1686,8 +1858,8 @@ export function WebdavSyncSection({
                 </ul>
                 <p className="text-fg-2">
                   {t("settings.webdavSync.confirmUpload.targetPath")}
-                  {":"}
-                  <code className="ml-1 text-xs bg-subtle px-1.5 py-0.5 rounded">
+                  {":"}{" "}
+                  <code className="break-all text-xs bg-subtle px-1.5 py-0.5 rounded">
                     {currentRemotePath}
                   </code>
                 </p>
@@ -1700,8 +1872,8 @@ export function WebdavSyncSection({
                       <dt className="font-medium text-fg-1">
                         {t("settings.webdavSync.confirmUpload.deviceName")}
                       </dt>
-                      <dd>
-                        <code className="bg-subtle px-1.5 py-0.5 rounded">
+                      <dd className="min-w-0">
+                        <code className="break-all bg-subtle px-1.5 py-0.5 rounded">
                           {remoteInfo.deviceName}
                         </code>
                       </dd>
@@ -1712,8 +1884,8 @@ export function WebdavSyncSection({
                       <dt className="font-medium text-fg-1">
                         {t("settings.webdavSync.confirmUpload.path")}
                       </dt>
-                      <dd>
-                        <code className="bg-subtle px-1.5 py-0.5 rounded">
+                      <dd className="min-w-0">
+                        <code className="break-all bg-subtle px-1.5 py-0.5 rounded">
                           {remoteInfo.remotePath}
                         </code>
                       </dd>
@@ -1729,7 +1901,7 @@ export function WebdavSyncSection({
                   </div>
                 )}
                 {remoteInfo && !remoteIsLegacy && (
-                  <p className="text-destructive font-medium">
+                  <p className="text-danger-text font-medium">
                     {t("settings.webdavSync.confirmUpload.warning")}
                   </p>
                 )}
@@ -1762,7 +1934,7 @@ export function WebdavSyncSection({
         <DialogContent className="max-w-sm" zIndex="alert">
           <DialogHeader className="space-y-3 border-b-0 bg-transparent pb-0">
             <DialogTitle className="flex items-center gap-2 text-lg font-semibold">
-              <AlertTriangle className="h-5 w-5 text-destructive" />
+              <AlertTriangle className="h-5 w-5 text-danger-text" />
               {t("settings.webdavSync.confirmDownload.title")}
             </DialogTitle>
             <DialogDescription asChild>
@@ -1772,8 +1944,8 @@ export function WebdavSyncSection({
                     <dt className="font-medium text-fg-1">
                       {t("settings.webdavSync.confirmDownload.deviceName")}
                     </dt>
-                    <dd>
-                      <code className="text-xs bg-subtle px-1.5 py-0.5 rounded">
+                    <dd className="min-w-0">
+                      <code className="break-all text-xs bg-subtle px-1.5 py-0.5 rounded">
                         {remoteInfo.deviceName}
                       </code>
                     </dd>
@@ -1784,8 +1956,8 @@ export function WebdavSyncSection({
                     <dt className="font-medium text-fg-1">
                       {t("settings.webdavSync.confirmDownload.path")}
                     </dt>
-                    <dd>
-                      <code className="text-xs bg-subtle px-1.5 py-0.5 rounded">
+                    <dd className="min-w-0">
+                      <code className="break-all text-xs bg-subtle px-1.5 py-0.5 rounded">
                         {remoteInfo.remotePath}
                       </code>
                     </dd>
@@ -1800,7 +1972,9 @@ export function WebdavSyncSection({
                     <dt className="font-medium text-fg-1">
                       {t("settings.webdavSync.confirmDownload.artifacts")}
                     </dt>
-                    <dd>{remoteInfo.artifacts.join(",")}</dd>
+                    <dd className="break-all">
+                      {remoteInfo.artifacts.join(",")}
+                    </dd>
                   </dl>
                 )}
                 {remoteInfo?.layout === "legacy" && (
@@ -1808,7 +1982,7 @@ export function WebdavSyncSection({
                     {t("settings.webdavSync.confirmDownload.legacyNotice")}
                   </p>
                 )}
-                <p className="text-destructive font-medium">
+                <p className="text-danger-text font-medium">
                   {t("settings.webdavSync.confirmDownload.warning")}
                 </p>
               </div>
@@ -1835,7 +2009,7 @@ export function WebdavSyncSection({
         <DialogContent className="max-w-sm" zIndex="alert">
           <DialogHeader className="space-y-3 border-b-0 bg-transparent pb-0">
             <DialogTitle className="flex items-center gap-2 text-lg font-semibold">
-              <AlertTriangle className="h-5 w-5 text-destructive" />
+              <AlertTriangle className="h-5 w-5 text-danger-text" />
               {t("settings.s3Sync.confirmUpload.title")}
             </DialogTitle>
             <DialogDescription asChild>
@@ -1847,8 +2021,8 @@ export function WebdavSyncSection({
                 </ul>
                 <p className="text-fg-2">
                   {t("settings.s3Sync.confirmUpload.targetPath")}
-                  {":"}
-                  <code className="ml-1 text-xs bg-subtle px-1.5 py-0.5 rounded">
+                  {":"}{" "}
+                  <code className="break-all text-xs bg-subtle px-1.5 py-0.5 rounded">
                     {currentS3RemotePath}
                   </code>
                 </p>
@@ -1861,8 +2035,8 @@ export function WebdavSyncSection({
                       <dt className="font-medium text-fg-1">
                         {t("settings.s3Sync.confirmUpload.deviceName")}
                       </dt>
-                      <dd>
-                        <code className="bg-subtle px-1.5 py-0.5 rounded">
+                      <dd className="min-w-0">
+                        <code className="break-all bg-subtle px-1.5 py-0.5 rounded">
                           {s3RemoteInfo.deviceName}
                         </code>
                       </dd>
@@ -1874,7 +2048,7 @@ export function WebdavSyncSection({
                   </div>
                 )}
                 {s3RemoteInfo && (
-                  <p className="text-destructive font-medium">
+                  <p className="text-danger-text font-medium">
                     {t("settings.s3Sync.confirmUpload.warning")}
                   </p>
                 )}
@@ -1902,7 +2076,7 @@ export function WebdavSyncSection({
         <DialogContent className="max-w-sm" zIndex="alert">
           <DialogHeader className="space-y-3 border-b-0 bg-transparent pb-0">
             <DialogTitle className="flex items-center gap-2 text-lg font-semibold">
-              <AlertTriangle className="h-5 w-5 text-destructive" />
+              <AlertTriangle className="h-5 w-5 text-danger-text" />
               {t("settings.s3Sync.confirmDownload.title")}
             </DialogTitle>
             <DialogDescription asChild>
@@ -1912,8 +2086,8 @@ export function WebdavSyncSection({
                     <dt className="font-medium text-fg-1">
                       {t("settings.s3Sync.confirmDownload.deviceName")}
                     </dt>
-                    <dd>
-                      <code className="text-xs bg-subtle px-1.5 py-0.5 rounded">
+                    <dd className="min-w-0">
+                      <code className="break-all text-xs bg-subtle px-1.5 py-0.5 rounded">
                         {s3RemoteInfo.deviceName}
                       </code>
                     </dd>
@@ -1924,10 +2098,12 @@ export function WebdavSyncSection({
                     <dt className="font-medium text-fg-1">
                       {t("settings.s3Sync.confirmDownload.artifacts")}
                     </dt>
-                    <dd>{s3RemoteInfo.artifacts.join(",")}</dd>
+                    <dd className="break-all">
+                      {s3RemoteInfo.artifacts.join(",")}
+                    </dd>
                   </dl>
                 )}
-                <p className="text-destructive font-medium">
+                <p className="text-danger-text font-medium">
                   {t("settings.s3Sync.confirmDownload.warning")}
                 </p>
               </div>
@@ -1954,7 +2130,7 @@ export function WebdavSyncSection({
         <DialogContent className="max-w-sm" zIndex="alert">
           <DialogHeader className="space-y-3 border-b-0 bg-transparent pb-0">
             <DialogTitle className="flex items-center gap-2 text-lg font-semibold">
-              <AlertTriangle className="h-5 w-5 text-destructive" />
+              <AlertTriangle className="h-5 w-5 text-danger-text" />
               {t("settings.s3Sync.mutualExclusionTitle")}
             </DialogTitle>
             <DialogDescription asChild>
@@ -1976,13 +2152,13 @@ export function WebdavSyncSection({
 
       {/* ─── Auto-sync confirmation dialog ────────────────── */}
       <ConfirmDialog
-        isOpen={showAutoSyncConfirm}
+        isOpen={autoSyncConfirmTarget !== null}
         variant="info"
         title={t("confirm.autoSync.title")}
         message={t("confirm.autoSync.message")}
         confirmText={t("confirm.autoSync.confirm")}
         onConfirm={() => void handleAutoSyncConfirm()}
-        onCancel={() => setShowAutoSyncConfirm(false)}
+        onCancel={() => setAutoSyncConfirmTarget(null)}
       />
 
       {/* ─── Clear WebDAV config confirmation dialog ──────── */}

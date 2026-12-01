@@ -493,4 +493,49 @@ describe("StatusPage V2 mode", () => {
       (await screen.findAllByText("Anthropic")).length,
     ).toBeGreaterThanOrEqual(2);
   });
+
+  it("renders settings load error with retry action when settings.public fails", async () => {
+    let shouldFail = true;
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_account_status") {
+          return {
+            signedIn: true,
+            remembered: true,
+            twoFactorPending: false,
+            host: "sub2api.luchikey.com",
+            user: { id: 1, email: "user@example.com", username: "" },
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          if (shouldFail) {
+            throw new Error("settings unavailable");
+          }
+          return {
+            channel_monitor_enabled: false,
+            channel_monitor_mode: "v2",
+            pelican_showcase_enabled: false,
+          };
+        }
+        return null;
+      },
+    );
+
+    const errClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={errClient}>
+        <StatusPage />
+      </QueryClientProvider>,
+    );
+
+    const retryBtn = await screen.findByRole("button", { name: "重试" });
+    shouldFail = false;
+    fireEvent.click(retryBtn);
+
+    expect(
+      await screen.findByText("站点当前未开启服务状态监控"),
+    ).toBeInTheDocument();
+  });
 });

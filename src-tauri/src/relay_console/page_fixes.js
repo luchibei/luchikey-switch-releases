@@ -77,8 +77,8 @@
   }
 
   document.addEventListener('click', function (evt) {
-    // 页面已经自己处理了、不是左键、按着 Meta / Alt：和插件一样不管
-    if (evt.defaultPrevented || evt.button !== 0 || evt.metaKey || evt.altKey) {
+    // 页面已经自己处理了、不是左键、按着 Alt：和插件一样不管（放行 Cmd/Ctrl+Click 新开外链）
+    if (evt.defaultPrevented || evt.button !== 0 || evt.altKey) {
       return
     }
     var link = linkOf(evt)
@@ -86,7 +86,7 @@
     if (link.hasAttribute('download')) return
     var rawHref = link.getAttribute('href')
     if (!rawHref || rawHref.charAt(0) === '#') return
-    if (!(link.target === '_blank' || evt.ctrlKey || evt.shiftKey)) return
+    if (!(link.target === '_blank' || evt.ctrlKey || evt.metaKey || evt.shiftKey)) return
 
     var url
     try {

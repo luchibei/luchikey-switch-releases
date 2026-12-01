@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { homeDir, join } from "@tauri-apps/api/path";
 import { settingsApi } from "@/lib/api";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   DIRECTORY_APP,
   DIRECTORY_APPS,
@@ -278,11 +279,9 @@ export function useDirectorySettings({
         updateDirectoryState(app, sanitized);
       } catch (error) {
         console.error("[useDirectorySettings] Failed to pick directory", error);
-        toast.error(
-          t("settings.selectFileFailed", {
-            defaultValue: "选择目录失败",
-          }),
-        );
+        toast.error(t("settings.selectDirFailed"), {
+          description: extractErrorMessage(error) || undefined,
+        });
       }
     },
     [settings, resolvedDirs, t, updateDirectoryState],
@@ -300,11 +299,9 @@ export function useDirectorySettings({
         "[useDirectorySettings] Failed to pick app config directory",
         error,
       );
-      toast.error(
-        t("settings.selectFileFailed", {
-          defaultValue: "选择目录失败",
-        }),
-      );
+      toast.error(t("settings.selectDirFailed"), {
+        description: extractErrorMessage(error) || undefined,
+      });
     }
   }, [appConfigDir, resolvedDirs.appConfig, t, updateDirectoryState]);
 

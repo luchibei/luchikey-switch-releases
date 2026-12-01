@@ -43,6 +43,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { settingsApi, type AppId } from "@/lib/api";
+import { toast } from "@/lib/toast";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { providersApi } from "@/lib/api/providers";
 import type { ToolInstallationReport } from "@/lib/api/settings";
 import type { VisibleApps } from "@/types";
@@ -302,9 +304,15 @@ export function AppsPage() {
     const next = { ...visibleApps, [app]: visible };
     const previous = settings.visibleApps;
     updateSettings({ visibleApps: next });
-    void autoSaveSettings({ visibleApps: next }).catch(() =>
-      updateSettings({ visibleApps: previous }),
-    );
+    void autoSaveSettings({ visibleApps: next }).catch((error) => {
+      updateSettings({ visibleApps: previous });
+      toast.error(
+        t("notifications.settingsSaveFailed", {
+          defaultValue: "保存设置失败：{{error}}",
+          error: extractErrorMessage(error),
+        }),
+      );
+    });
   };
 
   const visibilitySwitch = (app: AppId) => (
@@ -349,9 +357,15 @@ export function AppsPage() {
     const next = arrayMove(appOrder, oldIndex, newIndex);
     const previous = settings.appOrder;
     updateSettings({ appOrder: next });
-    void autoSaveSettings({ appOrder: next }).catch(() =>
-      updateSettings({ appOrder: previous }),
-    );
+    void autoSaveSettings({ appOrder: next }).catch((error) => {
+      updateSettings({ appOrder: previous });
+      toast.error(
+        t("notifications.settingsSaveFailed", {
+          defaultValue: "保存设置失败：{{error}}",
+          error: extractErrorMessage(error),
+        }),
+      );
+    });
   };
 
   const renderRow = (row: Row) =>

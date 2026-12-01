@@ -327,7 +327,7 @@ export function useProviderActions(
 
   // 保存用量脚本
   const saveUsageScript = useCallback(
-    async (provider: Provider, script: UsageScript) => {
+    async (provider: Provider, script: UsageScript): Promise<boolean> => {
       try {
         const updatedProvider: Provider = {
           ...provider,
@@ -359,6 +359,7 @@ export function useProviderActions(
           }),
           { closeButton: true },
         );
+        return true;
       } catch (error) {
         const detail =
           extractErrorMessage(error) ||
@@ -366,6 +367,7 @@ export function useProviderActions(
             defaultValue: "用量查询配置保存失败",
           });
         toast.error(detail);
+        return false;
       }
     },
     [activeApp, queryClient, t],

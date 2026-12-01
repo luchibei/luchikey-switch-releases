@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2 } from "lucide-react";
+import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -23,6 +23,7 @@ export function IpDiagnostics() {
   const { data: savedUrl, isLoading, isError } = useGlobalProxyUrl();
   const [route, setRoute] = useState("saved");
   const [customUrl, setCustomUrl] = useState("");
+  const [showCustomUrl, setShowCustomUrl] = useState(false);
   const url = route === "saved" ? (savedUrl ?? "") : customUrl;
 
   return (
@@ -46,20 +47,40 @@ export function IpDiagnostics() {
           }
         />
         {route === "custom" && (
-          <Input
-            type="password"
-            autoComplete="off"
-            aria-label={t(key("proxyUrl"))}
-            placeholder="http://proxy.example:8080 / socks5h://proxy.example:1080"
-            value={customUrl}
-            onChange={(event) => setCustomUrl(event.target.value)}
-          />
+          <div className="relative">
+            <Input
+              type={showCustomUrl ? "text" : "password"}
+              autoComplete="off"
+              aria-label={t(key("proxyUrl"))}
+              placeholder="http://proxy.example:8080 / socks5h://proxy.example:1080"
+              value={customUrl}
+              onChange={(event) => setCustomUrl(event.target.value)}
+              className="pr-10 font-mono text-sm"
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+              onClick={() => setShowCustomUrl((prev) => !prev)}
+              aria-label={showCustomUrl ? t("common.hide") : t("common.show")}
+              title={showCustomUrl ? t("common.hide") : t("common.show")}
+            >
+              {showCustomUrl ? (
+                <EyeOff className="h-4 w-4 text-fg-2" />
+              ) : (
+                <Eye className="h-4 w-4 text-fg-2" />
+              )}
+            </Button>
+          </div>
         )}
         <p className="text-sm text-fg-2">
           {t(key(url.trim() ? "explicitRoute" : "systemRoute"))}
         </p>
         {isError && route === "saved" && (
-          <p role="alert">{t(key("settingsError"))}</p>
+          <p role="alert" className="text-sm text-danger-text">
+            {t(key("settingsError"))}
+          </p>
         )}
         <DiagnosticRun
           key={`${route}:${url}`}
@@ -134,7 +155,7 @@ function DiagnosticRun({ url, disabled }: { url: string; disabled: boolean }) {
         {label(busy ? "running" : "run")}
       </Button>
       {error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-sm text-danger-text">
           {error}
         </p>
       )}

@@ -226,13 +226,15 @@ function QuickSetupBody({
         onOpenChange(false);
       } else {
         const failed = results.find((r) => !r.ok);
-        setError(
-          failed?.error ||
-            t("luchikey.setup.failed", {
-              app: appName,
-              error: t("common.unknown"),
-            }),
-        );
+        const detail =
+          failed?.error === "invalid"
+            ? t("luchikey.setup.invalidKey")
+            : failed?.error ||
+              t("luchikey.setup.failed", {
+                app: appName,
+                error: t("common.unknown"),
+              });
+        setError(detail);
       }
     } catch (err) {
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
@@ -302,13 +304,15 @@ function QuickSetupBody({
         onOpenChange(false);
       } else {
         const failed = results.find((r) => !r.ok);
-        setError(
-          failed?.error ||
-            t("luchikey.setup.failed", {
-              app: appName,
-              error: t("common.unknown"),
-            }),
-        );
+        const detail =
+          failed?.error === "invalid"
+            ? t("luchikey.setup.invalidKey")
+            : failed?.error ||
+              t("luchikey.setup.failed", {
+                app: appName,
+                error: t("common.unknown"),
+              });
+        setError(detail);
       }
     } catch (err) {
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {

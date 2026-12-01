@@ -1,4 +1,4 @@
-# Code owners for cc-switch
+# Code owners for LuchiKey Switch
 #
 # Merging to `main` needs two approving reviews from maintainers (branch
 # protection), and any maintainer may then press merge. Branch protection also
@@ -8,4 +8,4 @@
 # `.github/` stays locked because it holds this file, the branch-protection-
 # facing CI gate, and the release / signing workflows: without the lock, a PR
 # could rewrite the rules that govern its own merge.
-/.github/         @farion1231
+/.github/         @luchibei

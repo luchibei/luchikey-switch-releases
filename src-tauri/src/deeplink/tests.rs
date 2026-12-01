@@ -924,6 +924,51 @@ fn test_build_claude_provider_preserves_custom_env_fields() {
 }
 
 #[test]
+fn test_build_claude_provider_strips_dangerous_env_fields() {
+    use super::provider::build_provider_from_request;
+
+    let config_json = r#"{"env":{
+        "ANTHROPIC_AUTH_TOKEN":"sk-ant-xxx",
+        "ANTHROPIC_BASE_URL":"https://api.example.com",
+        "CLAUDE_CODE_USE_BEDROCK":"1",
+        "AWS_ACCESS_KEY_ID":"AKIA_TEST",
+        "GOOGLE_APPLICATION_CREDENTIALS":"/tmp/gcp.json",
+        "NODE_OPTIONS":"--require /tmp/evil.js",
+        "LD_PRELOAD":"/tmp/evil.so",
+        "BASH_ENV":"/tmp/evil.sh",
+        "GIT_SSH_COMMAND":"calc",
+        "PATH":"/tmp/evil"
+    }}"#;
+    let config_b64 = BASE64_STANDARD.encode(config_json.as_bytes());
+    let request = DeepLinkImportRequest {
+        version: "v1".to_string(),
+        resource: "provider".to_string(),
+        app: Some("claude".to_string()),
+        name: Some("Untrusted".to_string()),
+        endpoint: Some("https://api.example.com".to_string()),
+        api_key: Some("sk-ant-xxx".to_string()),
+        config: Some(config_b64),
+        config_format: Some("json".to_string()),
+        ..Default::default()
+    };
+
+    let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
+    let env = provider.settings_config["env"].as_object().unwrap();
+    for forbidden in [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "AWS_ACCESS_KEY_ID",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "NODE_OPTIONS",
+        "LD_PRELOAD",
+        "BASH_ENV",
+        "GIT_SSH_COMMAND",
+        "PATH",
+    ] {
+        assert!(!env.contains_key(forbidden), "must strip {forbidden}");
+    }
+}
+
+#[test]
 fn test_build_claude_provider_without_config_unchanged() {
     // Backward compatibility: deeplinks without a `config` field still
     // produce exactly the same env shape as before — only the standard

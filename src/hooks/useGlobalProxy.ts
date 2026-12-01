@@ -16,6 +16,7 @@ import {
   type DetectedProxy,
 } from "@/lib/api/globalProxy";
 import { relayQueryKeys } from "@/components/luchikey/account/queries";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 /**
  * 获取全局代理 URL
@@ -74,8 +75,8 @@ export function useTestProxy() {
         );
       }
     },
-    onError: (error: Error) => {
-      toast.error(error.message);
+    onError: (error: unknown) => {
+      toast.error(extractErrorMessage(error));
     },
   });
 }
@@ -88,9 +89,11 @@ export function useScanProxies() {
 
   return useMutation({
     mutationFn: scanLocalProxies,
-    onError: (error: Error) => {
+    onError: (error: unknown) => {
       toast.error(
-        t("settings.globalProxy.scanFailed", { error: error.message }),
+        t("settings.globalProxy.scanFailed", {
+          error: extractErrorMessage(error),
+        }),
       );
     },
   });

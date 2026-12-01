@@ -9,6 +9,7 @@ import {
   deeplinkApi,
 } from "@/lib/api/deeplink";
 import { toast } from "@/lib/toast";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 const DeepLinkImportModal = lazy(() =>
   import("./DeepLinkImportModal").then((m) => ({
@@ -83,7 +84,7 @@ export function DeepLinkImportDialog() {
           if (disposed) return false;
           console.error("Failed to merge config:", error);
           toast.error(tRef.current("deeplink.configMergeError"), {
-            description: error instanceof Error ? error.message : String(error),
+            description: extractErrorMessage(error),
           });
           return true;
         }
@@ -136,14 +137,21 @@ export function DeepLinkImportDialog() {
     processPendingRef.current = processPending;
     const unlisten = listen("deeplink-pending", () => {
       void processPending();
+    }).catch((error) => {
+      console.error("Failed to listen deeplink-pending:", error);
+      return () => {};
     });
     // 冷启动或窗口重建时，链接早于本组件挂载到达，挂载后主动读一次
-    void unlisten.then(() => processPending());
+    void unlisten
+      .then(() => processPending())
+      .catch((error) => {
+        console.error("Failed to process pending deep link:", error);
+      });
 
     return () => {
       disposed = true;
       processPendingRef.current = null;
-      unlisten.then((fn) => fn());
+      void unlisten.then((fn) => fn()).catch(() => undefined);
     };
   }, []);
 

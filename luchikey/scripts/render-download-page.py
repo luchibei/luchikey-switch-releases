@@ -155,6 +155,11 @@ def build_html(
         mac_cta_block = ""
 
     os_spec_text = "Windows 10 / 11 (x64) · macOS 12+" if mac_downloads else "Windows 10 / 11 (x64)"
+    mac_gatekeeper_html = (
+        '\n            <div style="margin-top:6px;">若在未公证 macOS 环境下载 .dmg 后提示“无法验证开发者”或“已损坏”，请先核对下方 SHA-256 摘要，随后可在“系统设置 → 隐私与安全性”放行，或在终端执行 <code>xattr -dr com.apple.quarantine "/Applications/LuchiKey Switch.app"</code>。</div>'
+        if mac_downloads
+        else ""
+    )
     mac_hash_entries = mac_hash_entries or []
     mac_hash_items_html = "".join(
         f"""
@@ -943,7 +948,7 @@ def build_html(
           </div>
 
           <div class="smartscreen-note">
-            提示：首次安装若遇 Windows SmartScreen 拦截提示，可点击“更多信息 → 仍要运行”，并在下方比对安装包 SHA-256 摘要确认文件完整一致。
+            提示：首次安装若遇 Windows SmartScreen 拦截提示，可点击“更多信息 → 仍要运行”，并在下方比对安装包 SHA-256 摘要确认文件完整一致。{mac_gatekeeper_html}
           </div>
         </aside>
       </div>
@@ -1070,7 +1075,7 @@ def build_html(
       function compareSemver(a, b) {{
         var pa = parseSemver(a);
         var pb = parseSemver(b);
-        if (!pa || !pb) return String(a) === String(b) ? 0 : 0;
+        if (!pa || !pb) return String(a) === String(b) ? 0 : null;
         for (var i = 0; i < 3; i += 1) {{
           if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] > pb.nums[i] ? 1 : -1;
         }}
@@ -1100,13 +1105,17 @@ def build_html(
         .then(function (manifest) {{
           if (!manifest || !manifest.version) return;
           var latestVer = String(manifest.version).trim();
-          if (!latestVer || compareSemver(latestVer, pageVersion) <= 0) return;
+          if (!latestVer || latestVer === pageVersion) return;
+          var cmp = compareSemver(latestVer, pageVersion);
+          if (cmp === 0) return;
           var banner = document.getElementById("lk-stale-banner");
           var textEl = document.getElementById("lk-stale-text");
           var refreshBtn = document.getElementById("lk-stale-refresh");
           if (textEl) {{
             textEl.textContent =
-              "检测到最新正式版本 v" + latestVer + " 已发布，当前页面为缓存页 v" + pageVersion + "，请刷新获取最新下载地址与校验和。";
+              cmp !== null && cmp < 0
+                ? "检测到线上当前生效版本已切换为 v" + latestVer + "，当前页面为缓存页 v" + pageVersion + "，请刷新获取最新下载地址与校验和。"
+                : "检测到最新正式版本 v" + latestVer + " 已发布，当前页面为缓存页 v" + pageVersion + "，请刷新获取最新下载地址与校验和。";
           }}
           if (refreshBtn) {{
             refreshBtn.addEventListener("click", function () {{

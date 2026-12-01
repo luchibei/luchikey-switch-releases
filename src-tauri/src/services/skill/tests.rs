@@ -4199,3 +4199,30 @@ fn resync_all_apps_leaves_openclaw_skills_dir_alone() {
     SkillService::sync_to_app(&db, &AppType::OpenClaw).expect("no-op sync");
     assert!(own_skill.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn copy_dir_recursive_and_hash_skip_symlinks_outside_root_and_cycles() {
+    let temp = tempdir().expect("tempdir");
+    let src = temp.path().join("skill");
+    let dst = temp.path().join("copied");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    fs::write(src.join("SKILL.md"), "ok").unwrap();
+    fs::write(temp.path().join("outside-secret"), "TOP_SECRET").unwrap();
+
+    std::os::unix::fs::symlink("../outside-secret", src.join("escape")).unwrap();
+    std::os::unix::fs::symlink("..", src.join("sub").join("loop")).unwrap();
+    std::os::unix::fs::symlink("../SKILL.md", src.join("sub").join("alias.md")).unwrap();
+
+    SkillService::copy_dir_recursive(&src, &dst).expect("copy completes safely");
+    assert!(dst.join("SKILL.md").is_file());
+    assert_eq!(
+        fs::read_to_string(dst.join("sub").join("alias.md")).unwrap(),
+        "ok"
+    );
+    assert!(!dst.join("escape").exists());
+    assert!(!dst.join("sub").join("loop").exists());
+
+    let hash = SkillService::compute_dir_hash(&src).expect("hash avoids infinite symlink cycle");
+    assert!(!hash.is_empty());
+}

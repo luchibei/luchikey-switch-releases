@@ -726,7 +726,7 @@ mod tests {
             .record_result(
                 "a",
                 &AppType::Claude,
-                false,
+                a.used_half_open_permit,
                 false,
                 Some("fail".to_string()),
             )

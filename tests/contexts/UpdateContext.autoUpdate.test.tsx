@@ -232,4 +232,59 @@ describe("UpdateProvider auto update", () => {
     expect(ctx.hasUpdate).toBe(false);
     expect(ctx.updateInfo).toBeNull();
   });
+
+  it("sets autoUpdateDownloading on progress events, migrates legacy dismiss key, and preserves updateInfo on check failure", async () => {
+    window.localStorage.setItem(
+      "ccswitch:autoUpdate:promptDismissedVersion",
+      "4.2.0",
+    );
+    window.localStorage.removeItem("ccswitch:update:dismissedVersion");
+
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    const listenMock = vi.mocked(listen);
+    listenMock.mockImplementation(async (eventName, cb) => {
+      handlers.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+    mocks.checkForUpdate
+      .mockResolvedValueOnce(available("4.2.0"))
+      .mockRejectedValueOnce(new Error("network offline"));
+
+    render(
+      <UpdateProvider enabled>
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("probe")).toHaveTextContent("true:4.2.0");
+      },
+      { timeout: 3000 },
+    );
+
+    // 迁移后旧 key 应被清除且新 key 标记为已忽略当前版本
+    expect(
+      window.localStorage.getItem("ccswitch:autoUpdate:promptDismissedVersion"),
+    ).toBeNull();
+    expect(
+      window.localStorage.getItem("ccswitch:update:dismissedVersion"),
+    ).toBe("4.2.0");
+    expect(ctx.isDismissed).toBe(true);
+
+    act(() => {
+      handlers.get("update-download-progress")?.({
+        payload: { downloaded: 10, total: 100 },
+      });
+    });
+    expect(ctx.autoUpdateDownloading).toBe(true);
+
+    // 检查失败时保留此前已发现的更新与版本信息，并写入 error
+    await act(async () => {
+      await expect(ctx.checkUpdate()).rejects.toThrow("network offline");
+    });
+    expect(ctx.hasUpdate).toBe(true);
+    expect(ctx.updateInfo?.availableVersion).toBe("4.2.0");
+    expect(ctx.error).toBe("network offline");
+  });
 });

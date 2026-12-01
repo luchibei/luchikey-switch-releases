@@ -35,6 +35,7 @@ pub(crate) struct ApiRequest {
     pub body: Option<Value>,
     pub idempotency_key: Option<String>,
     pub max_body_bytes: Option<usize>,
+    pub timeout_override: Option<Duration>,
 }
 
 /// 不打印请求体字段值和请求查询参数值，避免密码/令牌/验证码进入日志
@@ -66,6 +67,7 @@ impl ApiRequest {
             body,
             idempotency_key: None,
             max_body_bytes: None,
+            timeout_override: None,
         }
     }
 
@@ -97,6 +99,13 @@ impl ApiRequest {
     pub fn with_max_body_bytes(self, max_bytes: usize) -> Self {
         Self {
             max_body_bytes: Some(max_bytes),
+            ..self
+        }
+    }
+
+    pub fn with_timeout(self, timeout: Duration) -> Self {
+        Self {
+            timeout_override: Some(timeout),
             ..self
         }
     }
@@ -161,11 +170,13 @@ impl GatewayClient {
         let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
             RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e)
         })?;
-        let timeout = if request.max_body_bytes.is_some() {
-            LARGE_REQUEST_TIMEOUT
-        } else {
-            REQUEST_TIMEOUT
-        };
+        let timeout = request.timeout_override.unwrap_or_else(|| {
+            if request.max_body_bytes.is_some() {
+                LARGE_REQUEST_TIMEOUT
+            } else {
+                REQUEST_TIMEOUT
+            }
+        });
         let mut builder = http
             .request(request.method.clone(), &url)
             .timeout(timeout)

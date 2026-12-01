@@ -407,11 +407,57 @@ impl SseClient for SameOriginSseClient {
     }
 }
 
+#[cfg(any(windows, test))]
+fn has_windows_executable_extension(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "exe" | "cmd" | "bat" | "com" | "ps1"
+            )
+        })
+}
+
+#[cfg(any(windows, test))]
+fn append_windows_extension(path: &std::path::Path, extension: &str) -> std::path::PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".");
+    os.push(extension);
+    std::path::PathBuf::from(os)
+}
+
+#[cfg(any(windows, test))]
+fn resolve_windows_command_in_dirs(
+    program: &str,
+    path_dirs: &[std::path::PathBuf],
+) -> std::path::PathBuf {
+    use std::path::PathBuf;
+    let path = PathBuf::from(program);
+    if has_windows_executable_extension(&path) {
+        return path;
+    }
+    let directories = if path.components().count() > 1 {
+        vec![PathBuf::new()]
+    } else {
+        path_dirs.to_vec()
+    };
+    for directory in directories {
+        for extension in ["exe", "cmd", "bat", "com"] {
+            let candidate = append_windows_extension(&directory.join(&path), extension);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    path
+}
+
 #[cfg(windows)]
 fn resolve_windows_command(program: &str, spec: &ConnectionSpec) -> std::path::PathBuf {
     use std::path::PathBuf;
     let path = PathBuf::from(program);
-    if path.extension().is_some() {
+    if has_windows_executable_extension(&path) {
         return path;
     }
     let path_env = spec
@@ -421,20 +467,8 @@ fn resolve_windows_command(program: &str, spec: &ConnectionSpec) -> std::path::P
         .map(|(_, value)| std::ffi::OsString::from(value))
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_default();
-    let directories = if path.components().count() > 1 {
-        vec![PathBuf::new()]
-    } else {
-        std::env::split_paths(&path_env).collect()
-    };
-    for directory in directories {
-        for extension in ["exe", "cmd", "bat", "com"] {
-            let candidate = directory.join(&path).with_extension(extension);
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-    }
-    path
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path_env).collect();
+    resolve_windows_command_in_dirs(program, &dirs)
 }
 
 #[cfg(test)]

@@ -27,6 +27,8 @@ import type {
 import { useLiveEditConflict } from "@/components/providers/LiveEditConflictDialog";
 import { toastEditorViewFailed } from "@/components/providers/forms/hooks/useDraftEditorProjection";
 import { appHas } from "@/config/appSpecs";
+import { toast } from "@/lib/toast";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 interface EditProviderDialogProps {
   open: boolean;
@@ -250,29 +252,26 @@ export function EditProviderDialog({
       try {
         const currentId = await providersApi.getCurrent(appId);
         if (currentId && provider.id === currentId) {
-          try {
-            const live = (await vscodeApi.getLiveProviderSettings(
-              appId,
-            )) as Record<string, unknown>;
-            if (!cancelled && live && typeof live === "object") {
-              setLiveSettings(live);
-              setHasLoadedLive(true);
-            }
-          } catch {
-            // 读取实时配置失败则回退到 SSOT（不打断编辑流程）
-            if (!cancelled) {
-              setLiveSettings(null);
-              setHasLoadedLive(true);
-            }
-          }
-        } else {
-          if (!cancelled) {
+          const live = (await vscodeApi.getLiveProviderSettings(
+            appId,
+          )) as Record<string, unknown>;
+          if (!cancelled && live && typeof live === "object") {
+            setLiveSettings(live);
+          } else if (!cancelled) {
             setLiveSettings(null);
-            setHasLoadedLive(true);
           }
+        } else if (!cancelled) {
+          setLiveSettings(null);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setLiveSettings(null);
+          toast.error(extractErrorMessage(error) || t("common.error"));
         }
       } finally {
-        // no-op
+        if (!cancelled) {
+          setHasLoadedLive(true);
+        }
       }
     };
     void load();

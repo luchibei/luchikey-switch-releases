@@ -108,8 +108,9 @@ impl ProxyService {
             .await
             .map_err(|e| format!("获取代理配置失败: {e}"))?;
 
-        // 3. 若已在运行：确保持久化状态（如需要）并返回当前信息
-        if let Some(server) = self.server.read().await.as_ref() {
+        // 3. 持写锁防并发 start() 竞态；若已在运行则直接返回当前状态
+        let mut server_guard = self.server.write().await;
+        if let Some(server) = server_guard.as_ref() {
             let status = server.get_status().await;
             return Ok(ProxyServerInfo {
                 address: status.address,
@@ -135,7 +136,7 @@ impl ProxyService {
         }
 
         // 5. 保存服务器实例
-        *self.server.write().await = Some(server);
+        *server_guard = Some(server);
 
         log::info!("代理服务器已启动: {}:{}", info.address, info.port);
         Ok(info)
@@ -537,6 +538,17 @@ impl ProxyService {
     /// 检查服务器是否正在运行
     pub async fn is_running(&self) -> bool {
         self.server.read().await.is_some()
+    }
+
+    pub(crate) async fn active_listen_endpoint(&self) -> Option<(String, u16)> {
+        let server = self.server.read().await;
+        if let Some(server) = server.as_ref() {
+            let status = server.get_status().await;
+            if status.running && status.port > 0 {
+                return Some((status.address, status.port));
+            }
+        }
+        None
     }
 
     /// 同 [`Self::is_running`]，但不等锁：托盘菜单这种同步路径用。正在启动 / 停止、拿不到锁时

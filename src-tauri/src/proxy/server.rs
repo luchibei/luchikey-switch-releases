@@ -28,7 +28,7 @@ use axum::{
 use hyper_util::rt::TokioIo;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use tokio::sync::{oneshot, RwLock};
+use tokio::sync::{watch, RwLock};
 use tokio::task::JoinHandle;
 
 /// 代理服务器状态（共享）
@@ -56,7 +56,7 @@ pub struct ProxyState {
 pub struct ProxyServer {
     config: ProxyConfig,
     state: ProxyState,
-    shutdown_tx: Arc<RwLock<Option<oneshot::Sender<()>>>>,
+    shutdown_tx: Arc<RwLock<Option<watch::Sender<bool>>>>,
     /// 服务器任务句柄，用于等待服务器实际关闭
     server_handle: Arc<RwLock<Option<JoinHandle<()>>>>,
 }
@@ -109,8 +109,8 @@ impl ProxyServer {
 
         let addr = listen_socket_addr(&self.config.listen_address, self.config.listen_port)?;
 
-        // 创建关闭通道
-        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        // 创建关闭通道（watch 支持同时通知 accept loop 与活动/peek 中的连接）
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
         // 构建路由
         let app = self.build_router();
@@ -146,7 +146,6 @@ impl ProxyServer {
         // 开启 preserve_header_case 以捕获客户端请求头的原始大小写
         let state = self.state.clone();
         let handle = tokio::spawn(async move {
-            let mut shutdown_rx = shutdown_rx;
             loop {
                 tokio::select! {
                     result = listener.accept() => {
@@ -160,23 +159,39 @@ impl ProxyServer {
                         };
 
                         let app = app.clone();
+                        let mut conn_shutdown = shutdown_rx.clone();
                         tokio::spawn(async move {
+                            if *conn_shutdown.borrow() {
+                                return;
+                            }
                             // Peek raw TCP bytes to capture original header casing
                             // before hyper parses (and lowercases) the header names.
                             let original_cases = {
                                 let mut peek_buf = vec![0u8; 8192];
-                                match stream.peek(&mut peek_buf).await {
-                                    Ok(n) => {
-                                        let cases = super::hyper_client::OriginalHeaderCases::from_raw_bytes(&peek_buf[..n]);
-                                        log::debug!(
-                                            "[ProxyServer] Peeked {} bytes, captured {} header casings",
-                                            n, cases.cases.len()
-                                        );
-                                        cases
-                                    }
-                                    Err(e) => {
-                                        log::debug!("[ProxyServer] peek failed (non-fatal): {e}");
-                                        super::hyper_client::OriginalHeaderCases::default()
+                                tokio::select! {
+                                    peek_res = tokio::time::timeout(
+                                        std::time::Duration::from_secs(15),
+                                        stream.peek(&mut peek_buf),
+                                    ) => match peek_res {
+                                        Ok(Ok(n)) => {
+                                            let cases = super::hyper_client::OriginalHeaderCases::from_raw_bytes(&peek_buf[..n]);
+                                            log::debug!(
+                                                "[ProxyServer] Peeked {} bytes, captured {} header casings",
+                                                n, cases.cases.len()
+                                            );
+                                            cases
+                                        }
+                                        Ok(Err(e)) => {
+                                            log::debug!("[ProxyServer] peek failed (non-fatal): {e}");
+                                            super::hyper_client::OriginalHeaderCases::default()
+                                        }
+                                        Err(_) => {
+                                            log::debug!("[ProxyServer] peek timed out; closing idle connection");
+                                            return;
+                                        }
+                                    },
+                                    _ = conn_shutdown.changed() => {
+                                        return;
                                     }
                                 }
                             };
@@ -198,17 +213,30 @@ impl ProxyServer {
                                 }
                             });
 
-                            if let Err(e) = hyper::server::conn::http1::Builder::new()
+                            let conn = hyper::server::conn::http1::Builder::new()
                                 .preserve_header_case(true)
-                                .serve_connection(TokioIo::new(stream), service)
-                                .await
-                            {
-                                // Connection reset / broken pipe 等在代理场景下很常见，debug 级别
-                                log::debug!("[{SRV}] connection error: {e}", SRV = log_srv::CONN_ERR);
+                                .serve_connection(TokioIo::new(stream), service);
+                            tokio::pin!(conn);
+
+                            tokio::select! {
+                                res = &mut conn => {
+                                    if let Err(e) = res {
+                                        // Connection reset / broken pipe 等在代理场景下很常见，debug 级别
+                                        log::debug!("[{SRV}] connection error: {e}", SRV = log_srv::CONN_ERR);
+                                    }
+                                }
+                                _ = conn_shutdown.changed() => {
+                                    conn.as_mut().graceful_shutdown();
+                                    let _ = tokio::time::timeout(
+                                        std::time::Duration::from_secs(3),
+                                        &mut conn,
+                                    )
+                                    .await;
+                                }
                             }
                         });
                     }
-                    _ = &mut shutdown_rx => {
+                    _ = shutdown_rx.changed() => {
                         break;
                     }
                 }
@@ -232,7 +260,7 @@ impl ProxyServer {
     pub async fn stop(&self) -> Result<(), ProxyError> {
         // 1. 发送关闭信号
         if let Some(tx) = self.shutdown_tx.write().await.take() {
-            let _ = tx.send(());
+            let _ = tx.send(true);
         } else {
             return Err(ProxyError::NotRunning);
         }

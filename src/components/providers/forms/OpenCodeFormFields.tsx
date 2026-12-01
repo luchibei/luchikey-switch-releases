@@ -845,7 +845,7 @@ export function OpenCodeFormFields({
                       variant="ghost"
                       size="icon"
                       onClick={() => handleRemoveExtraOption(key)}
-                      className="h-9 w-9 text-fg-2 hover:text-destructive"
+                      className="h-9 w-9 text-fg-2 hover:text-danger-text"
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>
@@ -957,7 +957,7 @@ export function OpenCodeFormFields({
                       variant="ghost"
                       size="icon"
                       onClick={() => handleRemoveModel(key)}
-                      className="h-9 w-9 text-fg-2 hover:text-destructive"
+                      className="h-9 w-9 text-fg-2 hover:text-danger-text"
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>
@@ -1154,7 +1154,7 @@ export function OpenCodeFormFields({
                                 onClick={() =>
                                   handleRemoveModelExtraField(key, fKey)
                                 }
-                                className="h-9 w-9 text-fg-2 hover:text-destructive"
+                                className="h-9 w-9 text-fg-2 hover:text-danger-text"
                               >
                                 <Trash2 className="h-4 w-4" />
                               </Button>
@@ -1241,7 +1241,7 @@ export function OpenCodeFormFields({
                                   onClick={() =>
                                     handleRemoveModelOption(key, optKey)
                                   }
-                                  className="h-9 w-9 text-fg-2 hover:text-destructive"
+                                  className="h-9 w-9 text-fg-2 hover:text-danger-text"
                                 >
                                   <Trash2 className="h-4 w-4" />
                                 </Button>

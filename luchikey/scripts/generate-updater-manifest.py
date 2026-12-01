@@ -13,6 +13,25 @@ import shutil
 import sys
 
 
+ALLOWED_RELEASE_SUFFIXES = (
+    ".exe",
+    ".exe.sig",
+    ".msi",
+    ".msi.sig",
+    ".zip",
+    ".dmg",
+    ".app.tar.gz",
+    ".app.tar.gz.sig",
+)
+
+
+def is_release_artifact(path: pathlib.Path) -> bool:
+    name = path.name.lower()
+    return not path.is_symlink() and path.is_file() and any(
+        name.endswith(suffix) for suffix in ALLOWED_RELEASE_SUFFIXES
+    )
+
+
 def read_signature(ver_dir: pathlib.Path, filename: str) -> str:
     sig_file = ver_dir / f"{filename}.sig"
     if not sig_file.is_file():
@@ -59,12 +78,12 @@ def build_bundle(
     seen_files: dict[str, pathlib.Path] = {}
     if win_dir is not None and win_dir.is_dir():
         for item in sorted(win_dir.iterdir()):
-            if item.is_file():
+            if is_release_artifact(item):
                 copy_unique_file(item, ver_dir, seen_files)
 
     if mac_dir is not None and mac_dir.is_dir():
         for item in sorted(mac_dir.rglob("*")):
-            if item.is_file():
+            if is_release_artifact(item):
                 copy_unique_file(item, ver_dir, seen_files)
 
     platforms: dict[str, dict[str, str]] = {}

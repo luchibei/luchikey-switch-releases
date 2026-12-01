@@ -345,6 +345,32 @@ fn zip_dir_recursive(
     options: SimpleFileOptions,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), AppError> {
+    let (mut total_bytes, mut entry_count) = (0u64, 0usize);
+    zip_dir_recursive_with_limits(
+        root,
+        current,
+        writer,
+        options,
+        visited,
+        &mut total_bytes,
+        &mut entry_count,
+        MAX_EXTRACT_ENTRIES,
+        MAX_SYNC_ARTIFACT_BYTES,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn zip_dir_recursive_with_limits(
+    root: &Path,
+    current: &Path,
+    writer: &mut zip::ZipWriter<fs::File>,
+    options: SimpleFileOptions,
+    visited: &mut HashSet<PathBuf>,
+    total_bytes: &mut u64,
+    entry_count: &mut usize,
+    max_entries: usize,
+    max_bytes: u64,
+) -> Result<(), AppError> {
     let mut entries: Vec<_> = fs::read_dir(current)
         .map_err(|e| AppError::io(current, e))?
         .collect::<Result<Vec<_>, _>>()
@@ -403,6 +429,14 @@ fn zip_dir_recursive(
                 );
                 continue;
             }
+            *entry_count = entry_count.saturating_add(1);
+            if *entry_count > max_entries {
+                return Err(localized(
+                    "webdav.sync.zip_too_many_entries",
+                    format!("Skills 目录条目数超过上限（{max_entries}）"),
+                    format!("Skills directory exceeds maximum ZIP entries ({max_entries})"),
+                ));
+            }
             writer
                 .add_directory(format!("{rel_str}/"), options)
                 .map_err(|e| {
@@ -412,8 +446,26 @@ fn zip_dir_recursive(
                         format!("Failed to write ZIP directory entry: {e}"),
                     )
                 })?;
-            zip_dir_recursive(root, &real_path, writer, options, visited)?;
+            zip_dir_recursive_with_limits(
+                root,
+                &real_path,
+                writer,
+                options,
+                visited,
+                total_bytes,
+                entry_count,
+                max_entries,
+                max_bytes,
+            )?;
         } else {
+            *entry_count = entry_count.saturating_add(1);
+            if *entry_count > max_entries {
+                return Err(localized(
+                    "webdav.sync.zip_too_many_entries",
+                    format!("Skills 目录条目数超过上限（{max_entries}）"),
+                    format!("Skills directory exceeds maximum ZIP entries ({max_entries})"),
+                ));
+            }
             writer.start_file(&rel_str, options).map_err(|e| {
                 localized(
                     "webdav.sync.zip_start_file_failed",
@@ -422,27 +474,48 @@ fn zip_dir_recursive(
                 )
             })?;
             let mut file = fs::File::open(&real_path).map_err(|e| AppError::io(&real_path, e))?;
-            let mut buf = Vec::new();
-            file.read_to_end(&mut buf)
-                .map_err(|e| AppError::io(&real_path, e))?;
-            writer.write_all(&buf).map_err(|e| {
-                localized(
-                    "webdav.sync.zip_write_file_failed",
-                    format!("写入 ZIP 文件内容失败: {e}"),
-                    format!("Failed to write ZIP file content: {e}"),
-                )
-            })?;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = file
+                    .read(&mut buf)
+                    .map_err(|e| AppError::io(&real_path, e))?;
+                if n == 0 {
+                    break;
+                }
+                let next_total = total_bytes.saturating_add(n as u64);
+                if next_total > max_bytes {
+                    let max_mb = (max_bytes / 1024 / 1024).max(1);
+                    return Err(localized(
+                        "webdav.sync.skills_zip_too_large",
+                        format!("Skills 目录总大小超过同步上限（{max_mb} MB）"),
+                        format!("Skills directory exceeds sync size limit ({max_mb} MB)"),
+                    ));
+                }
+                *total_bytes = next_total;
+                writer.write_all(&buf[..n]).map_err(|e| {
+                    localized(
+                        "webdav.sync.zip_write_file_failed",
+                        format!("写入 ZIP 文件内容失败: {e}"),
+                        format!("Failed to write ZIP file content: {e}"),
+                    )
+                })?;
+            }
         }
     }
     Ok(())
 }
 
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), AppError> {
+    if !src.exists() {
+        return Ok(());
+    }
+    let root = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
     let mut visited = HashSet::new();
-    copy_dir_recursive_inner(src, dest, &mut visited)
+    copy_dir_recursive_inner(&root, src, dest, &mut visited)
 }
 
 fn copy_dir_recursive_inner(
+    root: &Path,
     src: &Path,
     dest: &Path,
     visited: &mut HashSet<PathBuf>,
@@ -465,16 +538,26 @@ fn copy_dir_recursive_inner(
         // Same entries zip_dir_recursive leaves out: there is nothing to copy, and
         // failing here would fail every download at the pre-import backup.
         if is_link(&path) {
-            if let Err(error) = fs::canonicalize(&path) {
-                log::warn!(
-                    "[WebDAV] Skipping unresolvable link in skills: {}: {error}",
-                    path.display()
-                );
-                continue;
+            match fs::canonicalize(&path) {
+                Ok(target) if target.starts_with(root) => {}
+                Ok(_) => {
+                    log::warn!(
+                        "[WebDAV] Skipping link outside copy root: {}",
+                        path.display()
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    log::warn!(
+                        "[WebDAV] Skipping unresolvable link in skills: {}: {error}",
+                        path.display()
+                    );
+                    continue;
+                }
             }
         }
         if path.is_dir() {
-            copy_dir_recursive_inner(&path, &dest_path, visited)?;
+            copy_dir_recursive_inner(root, &path, &dest_path, visited)?;
         } else {
             fs::copy(&path, &dest_path).map_err(|e| AppError::io(&dest_path, e))?;
         }
@@ -534,9 +617,11 @@ fn copy_entry_with_total_limit<R: Read, W: Write>(
 mod tests {
     use super::{copy_entry_with_total_limit, mark_visited_dir};
     use std::collections::HashSet;
+    use std::fs;
     use std::io::Cursor;
     use std::path::Path;
     use tempfile::tempdir;
+    use zip::write::SimpleFileOptions;
 
     #[cfg(unix)]
     mod zip_symlinks {
@@ -1085,5 +1170,76 @@ mod tests {
             "original skills"
         );
         std::fs::remove_dir_all(temporary_backup).unwrap();
+    }
+
+    #[test]
+    fn zip_dir_recursive_enforces_entry_and_byte_limits() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let skill = root.join("demo");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("a.txt"), vec![b'x'; 80]).unwrap();
+        fs::write(skill.join("b.txt"), vec![b'y'; 80]).unwrap();
+
+        let dest = root.join("out-bytes.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&dest).unwrap());
+        let options = SimpleFileOptions::default();
+        let mut visited = HashSet::new();
+        mark_visited_dir(&root, &mut visited).unwrap();
+        let (mut total_bytes, mut entry_count) = (0u64, 0usize);
+        let err = super::zip_dir_recursive_with_limits(
+            &root,
+            &root,
+            &mut writer,
+            options,
+            &mut visited,
+            &mut total_bytes,
+            &mut entry_count,
+            100,
+            100,
+        )
+        .expect_err("cumulative uncompressed bytes exceeding limit should fail");
+        assert!(
+            err.to_string().contains("exceeds sync size limit")
+                || err.to_string().contains("超过同步上限")
+        );
+
+        let dest2 = root.join("out-entries.zip");
+        let mut writer2 = zip::ZipWriter::new(fs::File::create(&dest2).unwrap());
+        let mut visited2 = HashSet::new();
+        mark_visited_dir(&root, &mut visited2).unwrap();
+        let (mut total_bytes2, mut entry_count2) = (0u64, 0usize);
+        let err2 = super::zip_dir_recursive_with_limits(
+            &root,
+            &root,
+            &mut writer2,
+            options,
+            &mut visited2,
+            &mut total_bytes2,
+            &mut entry_count2,
+            2,
+            1024 * 1024,
+        )
+        .expect_err("entry count exceeding limit should fail");
+        assert!(
+            err2.to_string().contains("maximum ZIP entries")
+                || err2.to_string().contains("条目数超过上限")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_recursive_skips_symlinks_outside_root() {
+        let temp = tempdir().unwrap();
+        let src = temp.path().join("src");
+        let dst = temp.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("inside.txt"), "ok").unwrap();
+        fs::write(temp.path().join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink("../secret.txt", src.join("escape.txt")).unwrap();
+
+        super::copy_dir_recursive(&src, &dst).unwrap();
+        assert_eq!(fs::read_to_string(dst.join("inside.txt")).unwrap(), "ok");
+        assert!(!dst.join("escape.txt").exists());
     }
 }

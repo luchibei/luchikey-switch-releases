@@ -254,6 +254,8 @@ pub async fn reveal_app_log_file() -> Result<bool, String> {
 }
 
 const DIAGNOSTIC_LOG_FILE_MAX_BYTES: usize = 2 * 1024 * 1024;
+const DIAGNOSTIC_TOTAL_TEXT_MAX_BYTES: usize = 16 * 1024 * 1024;
+const DIAGNOSTIC_ROTATED_LOG_MAX_FILES: usize = 4;
 const DIAGNOSTIC_LOG_FILES: &[&str] = &[
     "cc-switch.log",
     "cc-switch.log.1",
@@ -263,8 +265,60 @@ const DIAGNOSTIC_LOG_FILES: &[&str] = &[
 ];
 const DIAGNOSTIC_CRASH_FILES: &[&str] = &["crash.log", "crash.log.1", "crash.log.2"];
 
+fn is_regular_non_symlink_file(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_file())
+        .unwrap_or(false)
+}
+
+fn collect_diagnostic_log_files(log_dir: &std::path::Path) -> Vec<(String, std::path::PathBuf)> {
+    let mut entries = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for name in DIAGNOSTIC_LOG_FILES {
+        let path = log_dir.join(name);
+        if is_regular_non_symlink_file(&path) && seen.insert((*name).to_string()) {
+            entries.push(((*name).to_string(), path));
+        }
+    }
+
+    // tauri-plugin-log RotationStrategy::KeepSome(4) writes timestamped files like
+    // `cc-switch_YYYY-MM-DD_HH-MM-SS.log`.
+    if let Ok(read_dir) = std::fs::read_dir(log_dir) {
+        let mut rotated: Vec<(std::time::SystemTime, String, std::path::PathBuf)> = Vec::new();
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            if !is_regular_non_symlink_file(&path) {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if name.starts_with("cc-switch_") && name.ends_with(".log") && !seen.contains(&name) {
+                let modified = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                rotated.push((modified, name, path));
+            }
+        }
+        rotated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        for (_, name, path) in rotated.into_iter().take(DIAGNOSTIC_ROTATED_LOG_MAX_FILES) {
+            if seen.insert(name.clone()) {
+                entries.push((name, path));
+            }
+        }
+    }
+
+    entries
+}
+
 fn read_sanitized_log_tail(path: &std::path::Path, max_bytes: usize) -> std::io::Result<String> {
     use std::io::{Read, Seek, SeekFrom};
+
+    if max_bytes == 0 {
+        return Ok(String::new());
+    }
 
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
@@ -273,8 +327,20 @@ fn read_sanitized_log_tail(path: &std::path::Path, max_bytes: usize) -> std::io:
         file.seek(SeekFrom::End(-(max_bytes as i64)))?;
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    let raw = String::from_utf8_lossy(&bytes);
+    (&file).take(max_bytes as u64).read_to_end(&mut bytes)?;
+
+    // If seek landed mid-line, drop the partial leading fragment before sanitization
+    // so keys whose label prefix was cut off cannot leak unredacted.
+    let slice = if truncated {
+        match bytes.iter().position(|&b| b == b'\n') {
+            Some(pos) => &bytes[pos + 1..],
+            None => &[][..],
+        }
+    } else {
+        &bytes[..]
+    };
+
+    let raw = String::from_utf8_lossy(slice);
     let sanitized = crate::panic_hook::sanitize_diagnostic_text(&raw);
     if truncated {
         Ok(format!(
@@ -323,14 +389,16 @@ pub(crate) fn write_diagnostic_bundle_to_path(
         None
     };
 
+    let mut remaining_budget = DIAGNOSTIC_TOTAL_TEXT_MAX_BYTES;
     let mut included_files = Vec::new();
-    for name in DIAGNOSTIC_LOG_FILES {
-        let path = log_dir.join(name);
-        if !path.is_file() {
-            continue;
+    for (name, path) in collect_diagnostic_log_files(&log_dir) {
+        if remaining_budget == 0 {
+            break;
         }
-        let body = read_sanitized_log_tail(&path, DIAGNOSTIC_LOG_FILE_MAX_BYTES)
+        let max_for_file = DIAGNOSTIC_LOG_FILE_MAX_BYTES.min(remaining_budget);
+        let body = read_sanitized_log_tail(&path, max_for_file)
             .map_err(|e| format!("读取日志文件 {name} 失败: {e}"))?;
+        remaining_budget = remaining_budget.saturating_sub(body.len());
         let zip_entry = format!("logs/{name}");
         writer
             .start_file(&zip_entry, options)
@@ -342,12 +410,17 @@ pub(crate) fn write_diagnostic_bundle_to_path(
     }
 
     for name in DIAGNOSTIC_CRASH_FILES {
+        if remaining_budget == 0 {
+            break;
+        }
         let path = config_dir.join(name);
-        if !path.is_file() {
+        if !is_regular_non_symlink_file(&path) {
             continue;
         }
-        let body = read_sanitized_log_tail(&path, DIAGNOSTIC_LOG_FILE_MAX_BYTES)
+        let max_for_file = DIAGNOSTIC_LOG_FILE_MAX_BYTES.min(remaining_budget);
+        let body = read_sanitized_log_tail(&path, max_for_file)
             .map_err(|e| format!("读取崩溃日志 {name} 失败: {e}"))?;
+        remaining_budget = remaining_budget.saturating_sub(body.len());
         let zip_entry = format!("crash/{name}");
         writer
             .start_file(&zip_entry, options)
@@ -362,7 +435,7 @@ pub(crate) fn write_diagnostic_bundle_to_path(
         "appVersion": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "portableMode": cfg!(windows) && std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("portable.ini").exists())).unwrap_or(false),
+        "portableMode": crate::app_update::is_portable(),
         "databaseExists": db_path.exists(),
         "databaseSizeBytes": db_size_bytes,
         "schemaVersion": schema_version,
@@ -480,5 +553,54 @@ mod diagnostic_bundle_tests {
         assert!(names.contains(&"logs/cc-switch.log".to_string()));
         assert!(names.contains(&"crash/crash.log".to_string()));
         assert!(!names.iter().any(|n| n.ends_with(".db")));
+    }
+
+    #[test]
+    #[serial]
+    fn diagnostic_bundle_collects_timestamped_logs_drops_truncated_prefix_and_skips_symlinks() {
+        let _home = TestHome::new();
+        let config_dir = crate::config::get_app_config_dir();
+        let log_dir = crate::panic_hook::get_log_dir();
+        std::fs::create_dir_all(&log_dir).unwrap();
+
+        let outside = config_dir.join("outside-secret.txt");
+        std::fs::write(&outside, "SHOULD-NOT-LEAK-VIA-SYMLINK").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, log_dir.join("cc-switch.log")).unwrap();
+        #[cfg(windows)]
+        let _ = std::os::windows::fs::symlink_file(&outside, log_dir.join("cc-switch.log"));
+
+        std::fs::write(
+            log_dir.join("cc-switch_2026-12-01_10-00-00.log"),
+            "INFO rotated log AWS_SECRET_ACCESS_KEY=rotated-secret-1",
+        )
+        .unwrap();
+
+        let tail_file = config_dir.join("tail-test.log");
+        std::fs::write(
+            &tail_file,
+            "LONGPREFIX_Bearer partial-line-secret\nOK line after newline\n",
+        )
+        .unwrap();
+        let tail = super::read_sanitized_log_tail(&tail_file, 40).unwrap();
+        assert!(!tail.contains("partial-line-secret"), "{tail}");
+        assert!(tail.contains("OK line after newline"), "{tail}");
+
+        let out_zip = config_dir.join("diag2.zip");
+        write_diagnostic_bundle_to_path(&out_zip).unwrap();
+        let reader = std::fs::File::open(&out_zip).unwrap();
+        let mut archive = zip::ZipArchive::new(reader).unwrap();
+        let mut names = Vec::new();
+        for idx in 0..archive.len() {
+            let mut entry = archive.by_index(idx).unwrap();
+            let name = entry.name().to_string();
+            let mut content = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut content).unwrap();
+            assert!(!content.contains("SHOULD-NOT-LEAK-VIA-SYMLINK"), "{name}");
+            assert!(!content.contains("rotated-secret-1"), "{name}");
+            names.push(name);
+        }
+        assert!(names.contains(&"logs/cc-switch_2026-12-01_10-00-00.log".to_string()));
+        assert!(!names.contains(&"logs/cc-switch.log".to_string()));
     }
 }

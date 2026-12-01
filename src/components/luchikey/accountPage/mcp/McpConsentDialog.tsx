@@ -113,6 +113,7 @@ function McpConsentInner({
   const [preview, setPreview] = useState<McpConsentPreview | null>(null);
   const [readOnly, setReadOnly] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyInFlightRef = useRef(false);
   const latestRef = useRef({ onBusyChange, reportError, t });
   latestRef.current = { onBusyChange, reportError, t };
 
@@ -144,7 +145,8 @@ function McpConsentInner({
 
   const inspectLink = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy || !link.trim()) return;
+    if (busy || busyInFlightRef.current || !link.trim()) return;
+    busyInFlightRef.current = true;
     setError(null);
     onBusyChange(true);
     try {
@@ -155,12 +157,14 @@ function McpConsentInner({
       reportError(err);
       setError(relayErrorMessage(t, err));
     } finally {
+      busyInFlightRef.current = false;
       onBusyChange(false);
     }
   };
 
   const submitDecision = async (approved: boolean) => {
-    if (!preview || busy) return;
+    if (!preview || busy || busyInFlightRef.current) return;
+    busyInFlightRef.current = true;
     setError(null);
     onBusyChange(true);
     try {
@@ -188,6 +192,7 @@ function McpConsentInner({
       reportError(err);
       setError(relayErrorMessage(t, err));
     } finally {
+      busyInFlightRef.current = false;
       onBusyChange(false);
     }
   };

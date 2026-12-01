@@ -67,8 +67,10 @@ export async function getCurrentVersion(): Promise<string> {
   }
 }
 
+const DEFAULT_CHECK_TIMEOUT_MS = 30_000;
+
 export async function checkForUpdate(
-  _opts: CheckOptions = {},
+  opts: CheckOptions = {},
 ): Promise<
   { status: "up-to-date" } | { status: "available"; info: UpdateInfo }
 > {
@@ -78,10 +80,25 @@ export async function checkForUpdate(
     return { status: "up-to-date" };
   }
 
-  const [currentVersion, update] = await Promise.all([
+  const timeoutMs = opts.timeout ?? DEFAULT_CHECK_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const checkPromise = Promise.all([
     getCurrentVersion(),
     settingsApi.checkAppUpdateDetails(),
   ]);
+
+  const [currentVersion, update] = await (timeoutMs > 0
+    ? Promise.race([
+        checkPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`Update check timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      })
+    : checkPromise);
 
   if (!update) {
     return { status: "up-to-date" };

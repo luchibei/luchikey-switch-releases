@@ -83,18 +83,36 @@ impl StreamCheckService {
     ///
     /// `base_url_override`：用于 Copilot 等需要从 OAuth 管理器动态解析端点的供应商，
     /// 由命令层预先解析后传入；其余供应商传 `None`，由本服务从 `settings_config` 提取。
+    #[cfg(test)]
     pub async fn check_with_retry(
         app_type: &AppType,
         provider: &Provider,
         config: &StreamCheckConfig,
         base_url_override: Option<String>,
     ) -> Result<StreamCheckResult, AppError> {
+        Self::check_with_retry_for_listener(app_type, provider, config, base_url_override, None)
+            .await
+    }
+
+    pub async fn check_with_retry_for_listener(
+        app_type: &AppType,
+        provider: &Provider,
+        config: &StreamCheckConfig,
+        base_url_override: Option<String>,
+        proxy_listener: Option<(String, u16)>,
+    ) -> Result<StreamCheckResult, AppError> {
         let mut last_result: Option<StreamCheckResult> = None;
         for attempt in 0..=config.max_retries {
             let start = Instant::now();
-            let result =
-                Self::check_once(app_type, provider, config, base_url_override.clone(), start)
-                    .await?;
+            let result = Self::check_once(
+                app_type,
+                provider,
+                config,
+                base_url_override.clone(),
+                proxy_listener.as_ref().map(|(a, p)| (a.as_str(), *p)),
+                start,
+            )
+            .await?;
 
             if result.success {
                 return Ok(StreamCheckResult {
@@ -131,12 +149,23 @@ impl StreamCheckService {
         provider: &Provider,
         config: &StreamCheckConfig,
         base_url_override: Option<String>,
+        proxy_listener: Option<(&str, u16)>,
         start: Instant,
     ) -> Result<StreamCheckResult, AppError> {
         let base_url = match base_url_override {
             Some(b) => b,
             None => Self::resolve_base_url(app_type, provider)?,
         };
+
+        if let Some((listen_addr, listen_port)) = proxy_listener {
+            crate::proxy::upstream_guard::reject_self_forwarding(
+                &base_url,
+                listen_addr,
+                listen_port,
+            )
+            .await
+            .map_err(|e| AppError::Message(e.to_string()))?;
+        }
 
         // 探测不跟随重定向：3xx 本身就是 HTTP 响应，已证明可达。跟随反而会被
         // `/v1` ↔ `/v1/` 互跳之类的服务端配置拖进重定向循环，误判为不可达（#5747）。
@@ -738,5 +767,22 @@ mod tests {
         .unwrap();
         assert!(result.success, "{}", result.message);
         assert_eq!(result.http_status, Some(301));
+    }
+
+    #[tokio::test]
+    async fn test_rejects_self_forwarding_to_active_proxy_listener() {
+        let provider = make_provider(serde_json::json!({
+            "env": { "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721/v1" }
+        }));
+        let err = StreamCheckService::check_with_retry_for_listener(
+            &AppType::Claude,
+            &provider,
+            &StreamCheckConfig::default(),
+            None,
+            Some(("127.0.0.1".to_string(), 15721)),
+        )
+        .await
+        .expect_err("self-forwarding must be rejected");
+        assert!(err.to_string().contains("own proxy listener"));
     }
 }

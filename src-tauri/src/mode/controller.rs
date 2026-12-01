@@ -1321,6 +1321,22 @@ pub async fn set_stack_member(
     let _guard = lock_settled(state, app)
         .await
         .map_err(|error| StackWriteError::unchanged(error.to_string()))?;
+    set_stack_member_with_held_lock(state, app, provider_id, enabled).await
+}
+
+pub(crate) async fn set_stack_member_with_held_lock(
+    state: &AppState,
+    app: &AppType,
+    provider_id: &str,
+    enabled: bool,
+) -> Result<Option<&'static str>, StackWriteError> {
+    if !app.spec().stack {
+        return Err(StackWriteError::unchanged(format!(
+            "{} 不支持聚合的模型 ({} does not support aggregated models)",
+            app.as_str(),
+            app.as_str()
+        )));
+    }
     if let Err(message) = set_stack_member_locked(state, app, provider_id, enabled).await {
         let partial = operation::pending_published(&DeviceStore::for_device(), app.as_str())
             .unwrap_or_else(|error| {

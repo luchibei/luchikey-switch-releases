@@ -312,11 +312,12 @@ impl SkillService {
     /// 删除路径（支持 symlink 和真实目录）
     pub(super) fn remove_path(path: &Path) -> Result<()> {
         if Self::is_symlink(path) {
-            // 符号链接：仅删除链接本身，不影响源文件
+            // 符号链接：仅删除链接本身，不影响源文件；Windows 上目录 symlink 需用 remove_dir，
+            // 文件 symlink 需用 remove_file
             #[cfg(unix)]
             fs::remove_file(path)?;
             #[cfg(windows)]
-            fs::remove_dir(path)?; // Windows 的目录 symlink 需要用 remove_dir
+            fs::remove_dir(path).or_else(|dir_err| fs::remove_file(path).map_err(|_| dir_err))?;
         } else if path.is_dir() {
             // 真实目录：递归删除
             fs::remove_dir_all(path)?;

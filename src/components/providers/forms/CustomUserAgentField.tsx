@@ -83,7 +83,7 @@ export function CustomUserAgentField({
         </DropdownMenu>
       </div>
       {!valid && (
-        <p className="text-xs text-destructive">
+        <p className="text-xs text-danger-text">
           {t("providerForm.customUserAgentInvalid", {
             defaultValue:
               "User-Agent 不能包含控制字符（如换行符），否则将被忽略。",

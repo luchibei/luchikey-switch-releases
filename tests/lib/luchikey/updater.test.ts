@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const checkAppUpdateDetails = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api/settings", () => ({
@@ -22,6 +22,10 @@ describe("in-app update check", () => {
     expect(checkAppUpdateDetails).toHaveBeenCalledTimes(1);
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("returns available update metadata when the updater finds a newer release", async () => {
     checkAppUpdateDetails.mockResolvedValue({
       version: "1.0.1",
@@ -39,5 +43,15 @@ describe("in-app update check", () => {
       },
     });
     expect(checkAppUpdateDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects with a timeout error when update checking hangs", async () => {
+    vi.useFakeTimers();
+    checkAppUpdateDetails.mockReturnValue(new Promise(() => {}));
+
+    const pending = checkForUpdate({ timeout: 5000 });
+    const caught = expect(pending).rejects.toThrow("Update check timed out");
+    await vi.advanceTimersByTimeAsync(5000);
+    await caught;
   });
 });

@@ -57,8 +57,9 @@ pub async fn import_from_deeplink_unified(
             .map_err(|e| format!("导入供应商任务执行失败: {e}"))?
             .map_err(|e| e.to_string())?;
             if switches_codex {
-                crate::codex_history_migration::schedule_codex_history_migration(app);
+                crate::codex_history_migration::schedule_codex_history_migration(app.clone());
             }
+            crate::tray::refresh_tray_menu(&app);
             Ok(serde_json::json!({
                 "type": "provider",
                 "id": provider_id

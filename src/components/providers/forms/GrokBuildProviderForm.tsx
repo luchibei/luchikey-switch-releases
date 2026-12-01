@@ -576,7 +576,7 @@ export function GrokBuildProviderForm({
                 language="javascript"
               />
               {rawConfigError && (
-                <p className="text-xs text-destructive">
+                <p className="text-xs text-danger-text">
                   {t("grokBuild.invalidToml", {
                     error: rawConfigError,
                     defaultValue: `Invalid config.toml: ${rawConfigError}`,

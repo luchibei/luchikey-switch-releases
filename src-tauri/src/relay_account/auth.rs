@@ -296,7 +296,8 @@ impl RelayAccount {
                 server_signed_out: false,
             };
         };
-        let request = ApiRequest::post("/auth/logout", json!({ "refresh_token": refresh_token }));
+        let request = ApiRequest::post("/auth/logout", json!({ "refresh_token": refresh_token }))
+            .with_timeout(std::time::Duration::from_secs(3));
         let server_signed_out = match self.client.send::<Value>(&request, None).await {
             Ok(_) => true,
             Err(error) => {

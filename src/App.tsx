@@ -87,7 +87,6 @@ import {
 import { Sidebar } from "@/components/shell/Sidebar";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { AutoUpdatePrompt } from "@/components/AutoUpdatePrompt";
-import { NewLayoutDialog } from "@/components/shell/NewLayoutDialog";
 import {
   AppPageHeader,
   WindowChromeProvider,
@@ -115,7 +114,6 @@ import { proxyApi } from "@/lib/api/proxy";
 import type { AppMode, StartupAttachFailure } from "@/types/proxy";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
-import { WhatsNewNotice } from "@/components/WhatsNewDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
@@ -144,7 +142,6 @@ import { McpDeepLinkDialog } from "@/components/luchikey/accountPage/mcp/McpDeep
 import { NoticePopup } from "@/components/luchikey/notices/NoticePopup";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
 import { useOptionalRelayAccount } from "@/components/luchikey/account/RelayAccountProvider";
-import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import { LuchiKeyShell } from "@/components/luchikey/shell/LuchiKeyShell";
 import { EditProviderHost } from "@/components/providers/EditProviderHost";
 import { preloadOnIdle } from "@/lib/preloadOnIdle";
@@ -251,6 +248,20 @@ const HermesMemorySaveButton = lazy(() =>
     default: m.HermesMemorySaveButton,
   })),
 );
+const NewLayoutDialog = EDITION.showUpstreamNotices
+  ? lazy(() =>
+      import("@/components/shell/NewLayoutDialog").then((m) => ({
+        default: m.NewLayoutDialog,
+      })),
+    )
+  : null;
+const WhatsNewNotice = EDITION.showUpstreamNotices
+  ? lazy(() =>
+      import("@/components/WhatsNewDialog").then((m) => ({
+        default: m.WhatsNewNotice,
+      })),
+    )
+  : null;
 
 function PageLoading() {
   const { t } = useTranslation();
@@ -283,7 +294,7 @@ const getInitialApp = (): AppId => {
 function App() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { hasUpdate } = useUpdate();
+  const { hasUpdate, isDismissed = false } = useUpdate();
   const relayAccount = useOptionalRelayAccount();
   const authCovering =
     LUCHIKEY_SHELL_ENABLED &&
@@ -1118,8 +1129,8 @@ function App() {
 
   // 侧栏、⌘K 进用量统计看全部应用；只有应用页 ⋯ 进来时带应用筛选
   const openPageFromNav = (page: GlobalPage | "settings") => {
-    // 「设置」上的绿点说的是 CC Switch 有新版本，点进去直接到「关于」里的更新按钮
-    if (page === "settings" && hasUpdate) {
+    // 「设置」上的绿点说的是有新版本，未忽略前点进去直接到「关于」里的更新按钮
+    if (page === "settings" && hasUpdate && !isDismissed) {
       openSettings("about");
       return;
     }
@@ -1163,12 +1174,7 @@ function App() {
     const handleKeyDown = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key === ",") {
-        if (
-          authCoveringRef.current ||
-          document.body.style.overflow === "hidden" ||
-          document.querySelector('[role="dialog"]') !== null ||
-          isTextEditableTarget(event.target)
-        ) {
+        if (authCoveringRef.current) {
           return;
         }
         event.preventDefault();
@@ -1572,24 +1578,12 @@ function App() {
 
   const handleImportSuccess = async () => {
     try {
-      await queryClient.invalidateQueries({
-        queryKey: ["providers"],
-        refetchType: "all",
-      });
-      await queryClient.refetchQueries({
-        queryKey: ["providers"],
-        type: "all",
-      });
+      await queryClient.invalidateQueries();
+      await refetch();
     } catch (error) {
-      console.error("[App] Failed to refresh providers after import", error);
+      console.error("[App] Failed to refresh queries after import", error);
       await refetch();
     }
-    await Promise.allSettled([
-      queryClient.invalidateQueries({ queryKey: ["settings"] }),
-      queryClient.invalidateQueries({ queryKey: ["globalProxyUrl"] }),
-      queryClient.invalidateQueries({ queryKey: ["upstreamProxyStatus"] }),
-      queryClient.invalidateQueries({ queryKey: relayQueryKeys.all }),
-    ]);
     try {
       await providersApi.updateTrayMenu();
     } catch (error) {
@@ -2282,10 +2276,9 @@ function App() {
             appId={activeApp}
             isOpen={Boolean(usageProvider)}
             onClose={() => setUsageProvider(null)}
-            onSave={(script) => {
-              if (usageProvider) {
-                void saveUsageScript(usageProvider, script);
-              }
+            onSave={async (script) => {
+              if (!usageProvider) return false;
+              return await saveUsageScript(usageProvider, script);
             }}
           />
         )}
@@ -2371,8 +2364,12 @@ function App() {
         <FirstRunNoticeDialog />
       )}
       {/* LuchiKey 版：这两个弹窗讲的是上游的界面改版和各版本更新摘要，不显示 */}
-      {EDITION.showUpstreamNotices && <NewLayoutDialog />}
-      {EDITION.showUpstreamNotices && <WhatsNewNotice />}
+      {EDITION.showUpstreamNotices && (
+        <Suspense fallback={null}>
+          {NewLayoutDialog && <NewLayoutDialog />}
+          {WhatsNewNotice && <WhatsNewNotice />}
+        </Suspense>
+      )}
     </WindowChromeProvider>
   );
 }

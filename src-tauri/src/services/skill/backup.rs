@@ -42,7 +42,7 @@ impl SkillService {
         let metadata = fs::symlink_metadata(&backup_path)
             .with_context(|| format!("failed to access {}", backup_path.display()))?;
 
-        if !metadata.is_dir() {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
             return Err(anyhow!(
                 "Skill backup is not a directory: {}",
                 backup_path.display()
@@ -224,11 +224,52 @@ impl SkillService {
     }
 
     pub(super) fn backup_path_for_id(backup_id: &str) -> Result<PathBuf> {
-        if backup_id.contains("..")
-            || backup_id.contains('/')
-            || backup_id.contains('\\')
-            || backup_id.trim().is_empty()
+        let trimmed = backup_id.trim();
+        if trimmed.is_empty()
+            || trimmed != backup_id
+            || matches!(trimmed, "." | "..")
+            || backup_id.contains(['/', '\\', ':', '\0'])
+            || backup_id.chars().any(char::is_control)
         {
+            return Err(anyhow!("Invalid backup id: {backup_id}"));
+        }
+
+        let mut comps = Path::new(backup_id).components();
+        match (comps.next(), comps.next()) {
+            (Some(std::path::Component::Normal(_)), None) => {}
+            _ => return Err(anyhow!("Invalid backup id: {backup_id}")),
+        }
+
+        let upper_stem = trimmed
+            .split('.')
+            .next()
+            .unwrap_or(trimmed)
+            .to_ascii_uppercase();
+        if matches!(
+            upper_stem.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        ) {
             return Err(anyhow!("Invalid backup id: {backup_id}"));
         }
 
@@ -393,5 +434,26 @@ impl SkillService {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SkillService;
+
+    #[test]
+    fn backup_path_for_id_rejects_drive_prefix_dots_control_and_reserved_names() {
+        for bad in [
+            "", "   ", ".", "..", "D:", "C:foo", "a/b", r"a\b", "bad\0id", "bad\nid", " spaced",
+            "CON", "nul.txt",
+        ] {
+            assert!(
+                SkillService::backup_path_for_id(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+
+        let valid = SkillService::backup_path_for_id("backup_20261201_abc").unwrap();
+        assert!(valid.ends_with("backup_20261201_abc"));
     }
 }

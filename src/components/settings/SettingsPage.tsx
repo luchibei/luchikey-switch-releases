@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { settingsApi, type AppId } from "@/lib/api";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { useSettingsQuery } from "@/lib/query";
 import type { SettingsSection } from "@/lib/navigation";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
@@ -321,7 +322,7 @@ export function SettingsPage({
       console.error("[SettingsPage] Failed to reveal log file", error);
       toast.error(
         t("settings.advanced.logConfig.openLogFailed", {
-          error: String(error),
+          error: extractErrorMessage(error),
         }),
       );
     }
@@ -342,7 +343,7 @@ export function SettingsPage({
       console.error("[SettingsPage] Failed to export diagnostic bundle", error);
       toast.error(
         t("settings.advanced.logConfig.exportBundleFailed", {
-          error: error instanceof Error ? error.message : String(error),
+          error: extractErrorMessage(error),
         }),
       );
     } finally {

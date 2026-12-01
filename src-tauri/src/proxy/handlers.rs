@@ -2699,6 +2699,13 @@ async fn responses_sse_stream_to_anthropic_message(
                     "Failed to transform upstream Responses SSE: {error}"
                 ))
             })?;
+            if body.len().saturating_add(chunk.len()) > super::hyper_client::MAX_RESPONSE_BODY_BYTES
+            {
+                return Err(ProxyError::TransformError(format!(
+                    "Transformed Anthropic SSE exceeded {} bytes",
+                    super::hyper_client::MAX_RESPONSE_BODY_BYTES
+                )));
+            }
             body.extend_from_slice(&chunk);
         }
         String::from_utf8(body).map_err(|error| {

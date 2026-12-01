@@ -8,6 +8,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "@/lib/toast";
+import { copyText } from "@/lib/clipboard";
 import { settingsApi } from "@/lib/api";
 import type {
   NodeRequirementGap,
@@ -646,7 +647,7 @@ export function useToolManagement() {
 
   const handleCopyInstallCommands = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(ONE_CLICK_INSTALL_COMMANDS);
+      await copyText(ONE_CLICK_INSTALL_COMMANDS);
       toast.success(t("settings.installCommandsCopied"), { closeButton: true });
     } catch (error) {
       console.error(

@@ -3,20 +3,44 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AutoUpdatePrompt } from "@/components/AutoUpdatePrompt";
 
+const DISMISSED_KEY = "ccswitch:update:dismissedVersion";
+
 const update = vi.hoisted(() => ({
   readyUpdate: null as { version: string } | null,
   routingInUse: false,
+  isDismissed: false,
+  isInstalling: false,
   downloadProgress: null as {
     downloaded: number;
     total?: number | null;
   } | null,
+  dismissUpdate: vi.fn(() => {
+    update.isDismissed = true;
+    if (update.readyUpdate?.version) {
+      localStorage.setItem(DISMISSED_KEY, update.readyUpdate.version);
+    }
+  }),
+  setIsInstalling: vi.fn((next: boolean) => {
+    update.isInstalling = next;
+  }),
+  clearDownloadProgress: vi.fn(() => {
+    update.downloadProgress = null;
+  }),
   refreshAutoUpdate: vi.fn(async () => {}),
-  resetDismiss: vi.fn(),
+  resetDismiss: vi.fn(() => {
+    update.isDismissed = false;
+    localStorage.removeItem(DISMISSED_KEY);
+  }),
   clearUpdate: vi.fn(),
 }));
 
 const api = vi.hoisted(() => ({
   installUpdateAndRestart: vi.fn(async () => true),
+}));
+
+const toastMock = vi.hoisted(() => ({
+  error: vi.fn(),
+  success: vi.fn(),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -34,17 +58,26 @@ vi.mock("@/lib/api", () => ({
   settingsApi: api,
 }));
 
-const DISMISSED_KEY = "ccswitch:autoUpdate:promptDismissedVersion";
+vi.mock("@/lib/toast", () => ({
+  toast: toastMock,
+}));
 
 describe("AutoUpdatePrompt", () => {
   beforeEach(() => {
     localStorage.clear();
     update.readyUpdate = null;
     update.routingInUse = false;
+    update.isDismissed = false;
+    update.isInstalling = false;
     update.downloadProgress = null;
     api.installUpdateAndRestart.mockReset();
     api.installUpdateAndRestart.mockResolvedValue(true);
+    toastMock.error.mockReset();
+    update.dismissUpdate.mockClear();
+    update.setIsInstalling.mockClear();
+    update.clearDownloadProgress.mockClear();
     update.refreshAutoUpdate.mockClear();
+    update.resetDismiss.mockClear();
     update.clearUpdate.mockClear();
   });
 
@@ -71,16 +104,19 @@ describe("AutoUpdatePrompt", () => {
     expect(api.installUpdateAndRestart).toHaveBeenCalledTimes(1);
   });
 
-  it("'Later' hides the prompt for that version and remembers it", async () => {
+  it("'Later' hides the prompt for that version via unified UpdateContext", async () => {
     update.readyUpdate = { version: "4.1.0" };
     const { container, rerender } = render(<AutoUpdatePrompt />);
 
     await userEvent.click(screen.getByText("autoUpdate.later"));
+    rerender(<AutoUpdatePrompt />);
     expect(container).toBeEmptyDOMElement();
+    expect(update.dismissUpdate).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(DISMISSED_KEY)).toBe("4.1.0");
 
     // 之后下好了更新的版本，照样再问
     update.readyUpdate = { version: "4.1.1" };
+    update.isDismissed = false;
     rerender(<AutoUpdatePrompt />);
     await waitFor(() =>
       expect(
@@ -89,7 +125,7 @@ describe("AutoUpdatePrompt", () => {
     );
   });
 
-  it("shows download percentage while installing and clears state when update disappears", async () => {
+  it("shows download percentage while installing and clears progress when install fails or update disappears", async () => {
     update.readyUpdate = { version: "4.1.0" };
     update.downloadProgress = { downloaded: 42, total: 100 };
     let resolveInstall: (v: boolean) => void = () => {};
@@ -99,11 +135,34 @@ describe("AutoUpdatePrompt", () => {
       }),
     );
 
-    render(<AutoUpdatePrompt />);
+    const { rerender } = render(<AutoUpdatePrompt />);
     await userEvent.click(screen.getByText("autoUpdate.installNow"));
+    rerender(<AutoUpdatePrompt />);
     expect(screen.getByText("settings.updating 42%")).toBeInTheDocument();
 
     resolveInstall(false);
-    await waitFor(() => expect(update.clearUpdate).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(update.clearUpdate).toHaveBeenCalledTimes(1);
+      expect(update.clearDownloadProgress).toHaveBeenCalledTimes(1);
+    });
+
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      update.downloadProgress = { downloaded: 70, total: 100 };
+      api.installUpdateAndRestart.mockRejectedValueOnce("network down");
+      rerender(<AutoUpdatePrompt />);
+      await userEvent.click(screen.getByText("autoUpdate.installNow"));
+      await waitFor(() => {
+        expect(toastMock.error).toHaveBeenCalledWith(
+          "autoUpdate.installFailed",
+          expect.objectContaining({ description: "network down" }),
+        );
+        expect(update.clearDownloadProgress).toHaveBeenCalledTimes(2);
+        expect(update.refreshAutoUpdate).toHaveBeenCalled();
+        expect(update.isInstalling).toBe(false);
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

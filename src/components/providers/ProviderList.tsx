@@ -297,11 +297,15 @@ export function ProviderList({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
 
+      const hasOpenModal =
+        document.body.style.overflow === "hidden" ||
+        Boolean(document.querySelector('[role="dialog"], [aria-modal="true"]'));
+
       const key = event.key.toLowerCase();
       if ((event.metaKey || event.ctrlKey) && key === "f") {
-        // 正在输入框/可编辑区域中时不抢占 Ctrl+F（例如添加供应商表单里
-        // ProviderPresetSelector 的搜索框），避免与其同名快捷键冲突。
-        if (isTextEditableTarget(document.activeElement)) return;
+        // 打开弹窗/二级页或正在输入时，不抢占 Ctrl/Cmd+F
+        if (hasOpenModal || isTextEditableTarget(document.activeElement))
+          return;
         event.preventDefault();
         if (isSearchOpen) {
           // The list-row field may have scrolled out of view since it was opened.
@@ -313,6 +317,8 @@ export function ProviderList({
       }
 
       if (key === "escape") {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (!isSearchOpen || hasOpenModal) return;
         setIsSearchOpen(false);
       }
     };

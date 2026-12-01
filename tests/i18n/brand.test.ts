@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  APP_WORDING_BY_LANG,
   BRAND_NAME,
   EDITION_MESSAGES,
   ENGLISH_APP_WORDING,
@@ -172,17 +173,40 @@ describe("editionTranslation", () => {
     expect(jaText.mode.dialog.exitLead).not.toContain("this app");
   });
 
-  it("only rewrites English sentences that upstream still has, with the same placeholders", () => {
+  it("only rewrites localized app-wording sentences that upstream still has, with matching placeholders", () => {
     const placeholders = (text: string) =>
       (text.match(/\{\{\w+\}\}/g) ?? []).sort();
-    const upstream = new Map(strings(en));
-    for (const [key, text] of strings(ENGLISH_APP_WORDING)) {
-      const original = upstream.get(key);
-      // 上游删了或改了这一句：照新原文重写（或删掉）这条改写
-      expect(original, `${key} is no longer in en.json`).toBeTruthy();
-      expect(original, `${key} no longer names the app`).toContain("CC Switch");
-      expect(placeholders(text), key).toEqual(placeholders(original ?? ""));
-      expect(text, key).not.toContain("LuchiKey");
+    const expectedKeys = strings(ENGLISH_APP_WORDING)
+      .map(([key]) => key)
+      .sort();
+
+    for (const [language, wording] of Object.entries(APP_WORDING_BY_LANG)) {
+      const locale = LOCALES[language as keyof typeof LOCALES];
+      expect(locale, `unsupported language ${language}`).toBeTruthy();
+      const upstream = new Map(strings(locale));
+      const wordingKeys = strings(wording)
+        .map(([key]) => key)
+        .sort();
+      expect(wordingKeys, language).toEqual(expectedKeys);
+
+      const translated = new Map(strings(editionTranslation(language, locale)));
+      for (const [key, text] of strings(wording)) {
+        const original = upstream.get(key);
+        expect(
+          original,
+          `${language} ${key} is no longer in locale`,
+        ).toBeTruthy();
+        expect(
+          original,
+          `${language} ${key} no longer names the app`,
+        ).toContain("CC Switch");
+        expect(placeholders(text), `${language} ${key}`).toEqual(
+          placeholders(original ?? ""),
+        );
+        expect(text, `${language} ${key}`).not.toContain("LuchiKey");
+        expect(text, `${language} ${key}`).not.toContain("CC Switch");
+        expect(translated.get(key), `${language} ${key}`).toBe(text);
+      }
     }
   });
 

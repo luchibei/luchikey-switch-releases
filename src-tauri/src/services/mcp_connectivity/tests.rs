@@ -503,3 +503,17 @@ async fn stdio_keeps_inherited_path_when_login_shell_resolution_fails() {
         .lines()
         .any(|line| line == "PATH=/inherited/bin:/usr/bin"));
 }
+
+#[test]
+fn resolve_windows_command_preserves_versioned_dots_like_python3_11() {
+    let dir = tempfile::tempdir().unwrap();
+    let py = dir.path().join("python3.11.exe");
+    std::fs::write(&py, b"").unwrap();
+    let resolved = resolve_windows_command_in_dirs("python3.11", &[dir.path().to_path_buf()]);
+    assert_eq!(resolved, py);
+
+    let cmd = dir.path().join("tool.cmd");
+    std::fs::write(&cmd, b"").unwrap();
+    let explicit = resolve_windows_command_in_dirs("tool.cmd", &[dir.path().to_path_buf()]);
+    assert_eq!(explicit, PathBuf::from("tool.cmd"));
+}

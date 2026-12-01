@@ -79,6 +79,9 @@ pub(crate) fn count_threads_with_model_provider(
 /// DBs are skipped (migration counts zero rows, titles fall back to the
 /// session index) instead of blocking each startup and session scan.
 pub(crate) fn codex_state_db_is_lockable(path: &Path) -> bool {
+    if path.is_dir() {
+        return false;
+    }
     if !is_wsl_path(path) {
         return true;
     }

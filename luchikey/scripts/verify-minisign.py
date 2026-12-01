@@ -16,7 +16,6 @@ import json
 import pathlib
 import re
 import sys
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 _BUNDLE_SUFFIX_RE = re.compile(
     r"^v?(?P<ver>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:_|\.(?:app\.tar\.gz|tar\.gz|appimage|exe|msi|dmg|zip|sig)|$)",
@@ -179,6 +178,8 @@ def verify_minisign(
         payload = target.read_bytes() if isinstance(target, pathlib.Path) else target
     else:
         raise ValueError(f"Unsupported minisign signature algorithm: {sig_alg!r}")
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
     public_key = Ed25519PublicKey.from_public_bytes(pub_key_bytes)
     public_key.verify(sig_bytes, payload)

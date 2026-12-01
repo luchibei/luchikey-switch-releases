@@ -268,6 +268,7 @@ export function useChannelStatusOverview(pollIntervalMs: number = 5 * 60_000) {
     pelicanEnabled: Boolean(settings.data?.pelicanShowcaseEnabled),
     isSettingsPending: settings.isLoading,
     isSettingsError: settings.isError,
+    settingsError: settings.error,
   };
 }
 

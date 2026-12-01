@@ -664,10 +664,10 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                 >
                   {mcpPresets.map((preset) => (
                     <HoverTip
+                      key={preset.id}
                       content={t(`mcp.presets.${preset.id}.description`)}
                     >
                       <button
-                        key={preset.id}
                         type="button"
                         aria-pressed={template === preset.id}
                         onClick={() => pickTemplate(preset.id)}

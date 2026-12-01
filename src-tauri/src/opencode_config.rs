@@ -1,4 +1,4 @@
-use crate::config::atomic_write;
+use crate::config::atomic_write_private;
 use crate::error::AppError;
 use crate::jsonc_document::JsoncDocument;
 use crate::provider::OpenCodeConfigFormat;
@@ -142,7 +142,7 @@ impl OpenCodeDocument {
             )));
         }
         if self.previous_contents.as_deref() != Some(source.as_bytes()) {
-            atomic_write(&self.path, source.as_bytes())?;
+            atomic_write_private(&self.path, source.as_bytes())?;
         }
         Ok(())
     }

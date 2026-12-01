@@ -1,4 +1,4 @@
-use crate::config::{get_home_dir, write_text_file};
+use crate::config::{atomic_write_private, get_home_dir};
 use crate::error::AppError;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -145,18 +145,7 @@ pub fn write_gemini_env_text_atomic(content: &str) -> Result<(), AppError> {
         }
     }
 
-    write_text_file(&path, content)?;
-
-    // 设置文件权限为 600（仅所有者可读写）
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&path)
-            .map_err(|e| AppError::io(&path, e))?
-            .permissions();
-        perms.set_mode(0o600);
-        fs::set_permissions(&path, perms).map_err(|e| AppError::io(&path, e))?;
-    }
+    atomic_write_private(&path, content.as_bytes())?;
 
     Ok(())
 }
@@ -178,7 +167,21 @@ pub fn json_to_env(settings: &Value) -> Result<HashMap<String, String>, AppError
 
     if let Some(env_obj) = settings.get("env").and_then(|v| v.as_object()) {
         for (key, value) in env_obj {
+            if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(AppError::localized(
+                    "gemini.validation.invalid_env_key",
+                    format!("Gemini env 变量名包含非法字符: {key}"),
+                    format!("Gemini env variable name contains invalid characters: {key}"),
+                ));
+            }
             if let Some(val_str) = value.as_str() {
+                if val_str.contains(['\r', '\n', '\0']) {
+                    return Err(AppError::localized(
+                        "gemini.validation.invalid_env_value",
+                        format!("Gemini env 变量 {key} 的值不能包含换行符"),
+                        format!("Gemini env variable {key} value must not contain newlines"),
+                    ));
+                }
                 env_map.insert(key.clone(), val_str.to_string());
             }
         }
@@ -487,5 +490,22 @@ KEY_WITH-DASH=value";
         doomed.insert("GEMINI_API_KEY".to_string(), "leaked".to_string());
 
         assert!(remove_env_entries_preserving_layout(content, &doomed).is_none());
+    }
+
+    #[test]
+    fn test_json_to_env_rejects_newlines_and_invalid_keys() {
+        let bad_value = serde_json::json!({
+            "env": {
+                "GEMINI_API_KEY": "sk-1\nEVIL=1"
+            }
+        });
+        assert!(json_to_env(&bad_value).is_err());
+
+        let bad_key = serde_json::json!({
+            "env": {
+                "BAD=KEY": "1"
+            }
+        });
+        assert!(json_to_env(&bad_key).is_err());
     }
 }

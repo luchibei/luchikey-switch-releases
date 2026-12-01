@@ -59,7 +59,7 @@ export function BillingMultiplierField({
         aria-invalid={invalid}
       />
       {invalid && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-xs text-danger-text">
           {t("providerForm.billingMultiplierInvalid", {
             defaultValue: "请输入 0 到 1000 的数字，或留空使用 1 倍。",
           })}

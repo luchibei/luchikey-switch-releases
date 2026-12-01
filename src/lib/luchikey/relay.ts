@@ -426,6 +426,22 @@ function replacementModel(
   return models[appId];
 }
 
+/** 当默认固定 ID 已被用户改作他用时，分配一个不冲突的唯一卡片 ID，避免静默覆写原配置。 */
+function allocateUniqueProviderId(
+  baseId: string,
+  providers: Record<string, Provider>,
+  now: number,
+): string {
+  if (!(baseId in providers)) return baseId;
+  let candidate = `${baseId}-${now}`;
+  let suffix = 1;
+  while (candidate in providers) {
+    candidate = `${baseId}-${now}-${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
 /**
  * 给选中的工具建好（或更新）中转站卡片，需要的话切过去。
  * 一个工具失败不影响其他工具，结果逐个返回。
@@ -444,7 +460,8 @@ export async function applyRelayKey({
     try {
       const providers = await providersApi.getAll(appId);
       const existing = findRelayProvider(appId, providers);
-      const targetId = existing?.id ?? RELAY_PROVIDER_IDS[appId];
+      const now = Date.now();
+      let targetId = existing?.id ?? RELAY_PROVIDER_IDS[appId];
       let providerName = existing?.name;
       if (existing) {
         const model = replacementModel(appId, existing, models, catalog);
@@ -459,13 +476,15 @@ export async function applyRelayKey({
           appId,
         );
       } else {
-        const created = buildRelayProvider(
-          appId,
-          key,
-          models,
-          Date.now(),
-          baseUrl,
+        targetId = allocateUniqueProviderId(
+          RELAY_PROVIDER_IDS[appId],
+          providers,
+          now,
         );
+        const created: Provider = {
+          ...buildRelayProvider(appId, key, models, now, baseUrl),
+          id: targetId,
+        };
         providerName = created.name;
         await providersApi.add(created, appId);
       }
@@ -543,7 +562,12 @@ export async function switchRelayMode(
         ? findRelayProvider(appId, providers)
         : findOfficialProvider(appId, providers);
     if (!provider && target === "official") {
-      provider = buildOfficialProvider(appId);
+      const now = Date.now();
+      const baseOfficial = buildOfficialProvider(appId, now);
+      provider = {
+        ...baseOfficial,
+        id: allocateUniqueProviderId(baseOfficial.id, providers, now),
+      };
       await providersApi.add(provider, appId);
     }
     if (!provider) {

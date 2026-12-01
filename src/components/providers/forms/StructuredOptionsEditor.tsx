@@ -221,7 +221,7 @@ export function StructuredOptionsEditor({
                     size="icon"
                     onClick={() => removeOption(key)}
                     aria-label={removeLabel}
-                    className="h-9 w-9 shrink-0 text-fg-2 hover:text-destructive"
+                    className="h-9 w-9 shrink-0 text-fg-2 hover:text-danger-text"
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>
@@ -281,7 +281,7 @@ export function StructuredOptionsEditor({
                     size="icon"
                     onClick={() => removeDraft(draft.id)}
                     aria-label={removeLabel}
-                    className="h-9 w-9 shrink-0 text-fg-2 hover:text-destructive"
+                    className="h-9 w-9 shrink-0 text-fg-2 hover:text-danger-text"
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>

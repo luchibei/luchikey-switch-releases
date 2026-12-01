@@ -250,22 +250,39 @@ impl CircuitBreaker {
             self.release_half_open_permit();
         }
 
+        if state == CircuitState::HalfOpen && !used_half_open_permit {
+            log::debug!(
+                "[{}] 熔断器 [{}] 忽略非 HalfOpen 探测请求的成功回报",
+                log_cb::HALF_OPEN_TO_CLOSED,
+                self.label
+            );
+            return;
+        }
+
         // 重置失败计数
         self.consecutive_failures.store(0, Ordering::SeqCst);
         self.total_requests.fetch_add(1, Ordering::SeqCst);
 
-        if state == CircuitState::HalfOpen {
-            let successes = self.consecutive_successes.fetch_add(1, Ordering::SeqCst) + 1;
+        match state {
+            CircuitState::HalfOpen => {
+                let successes = self.consecutive_successes.fetch_add(1, Ordering::SeqCst) + 1;
 
-            if successes >= config.success_threshold {
-                drop(config); // 释放读锁再转换状态
-                log::info!(
-                    "[{}] 熔断器 [{}] HalfOpen → Closed (恢复正常)",
-                    log_cb::HALF_OPEN_TO_CLOSED,
-                    self.label
-                );
-                self.transition_to_closed().await;
+                if successes >= config.success_threshold {
+                    drop(config); // 释放读锁再转换状态
+                    log::info!(
+                        "[{}] 熔断器 [{}] HalfOpen → Closed (恢复正常)",
+                        log_cb::HALF_OPEN_TO_CLOSED,
+                        self.label
+                    );
+                    self.transition_to_closed().await;
+                }
             }
+            CircuitState::Closed => {
+                let decay_threshold = config.min_requests.saturating_mul(20).max(200);
+                drop(config);
+                self.maybe_decay_closed_counters(decay_threshold).await;
+            }
+            CircuitState::Open => {}
         }
     }
 
@@ -276,6 +293,15 @@ impl CircuitBreaker {
 
         if used_half_open_permit {
             self.release_half_open_permit();
+        }
+
+        if state == CircuitState::HalfOpen && !used_half_open_permit {
+            log::debug!(
+                "[{}] 熔断器 [{}] 忽略非 HalfOpen 探测请求的失败回报",
+                log_cb::HALF_OPEN_PROBE_FAILED,
+                self.label
+            );
+            return;
         }
 
         // 更新计数器
@@ -312,6 +338,7 @@ impl CircuitBreaker {
                     // 检查错误率
                     let total = self.total_requests.load(Ordering::SeqCst);
                     let failed = self.failed_requests.load(Ordering::SeqCst);
+                    let decay_threshold = config.min_requests.saturating_mul(20).max(200);
 
                     if total >= config.min_requests {
                         let error_rate = failed as f64 / total as f64;
@@ -325,12 +352,33 @@ impl CircuitBreaker {
                             );
                             drop(config); // 释放读锁再转换状态
                             self.transition_to_open().await;
+                            return;
                         }
                     }
+                    drop(config);
+                    self.maybe_decay_closed_counters(decay_threshold).await;
                 }
             }
             _ => {}
         }
+    }
+
+    async fn maybe_decay_closed_counters(&self, decay_threshold: u32) {
+        if self.total_requests.load(Ordering::Acquire) < decay_threshold {
+            return;
+        }
+        let state_guard = self.state.write().await;
+        if *state_guard != CircuitState::Closed {
+            return;
+        }
+        let total = self.total_requests.load(Ordering::SeqCst);
+        if total < decay_threshold {
+            return;
+        }
+        let failed = self.failed_requests.load(Ordering::SeqCst);
+        self.total_requests
+            .store((total / 2).max(1), Ordering::SeqCst);
+        self.failed_requests.store(failed / 2, Ordering::SeqCst);
     }
 
     /// 获取当前状态
@@ -505,12 +553,63 @@ mod tests {
         breaker.transition_to_half_open().await;
         assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
 
-        // 记录 2 次成功
-        breaker.record_success(false).await;
-        breaker.record_success(false).await;
+        // 持 HalfOpen 探测许可连续 2 次成功
+        let first = breaker.allow_request().await;
+        assert!(first.allowed && first.used_half_open_permit);
+        breaker.record_success(first.used_half_open_permit).await;
+
+        let second = breaker.allow_request().await;
+        assert!(second.allowed && second.used_half_open_permit);
+        breaker.record_success(second.used_half_open_permit).await;
 
         // 应该转换到关闭状态
         assert_eq!(breaker.get_state().await, CircuitState::Closed);
+    }
+
+    #[tokio::test]
+    async fn stale_non_probe_outcome_does_not_poison_half_open() {
+        let config = CircuitBreakerConfig {
+            failure_threshold: 2,
+            success_threshold: 2,
+            ..Default::default()
+        };
+        let breaker = CircuitBreaker::new(config);
+
+        breaker.record_failure(false).await;
+        breaker.record_failure(false).await;
+        breaker.transition_to_half_open().await;
+        assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
+
+        // 旧并发请求在切到 HalfOpen 后才返回的成败（未持 permit）不应污染状态
+        breaker.record_failure(false).await;
+        assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
+
+        breaker.record_success(false).await;
+        breaker.record_success(false).await;
+        assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
+
+        let stats = breaker.get_stats().await;
+        assert_eq!(stats.consecutive_successes, 0);
+    }
+
+    #[tokio::test]
+    async fn closed_counters_decay_after_window() {
+        let config = CircuitBreakerConfig {
+            failure_threshold: 100,
+            min_requests: 5,
+            error_rate_threshold: 0.9,
+            ..Default::default()
+        };
+        let breaker = CircuitBreaker::new(config);
+
+        for _ in 0..199 {
+            breaker.record_success(false).await;
+        }
+        assert_eq!(breaker.get_stats().await.total_requests, 199);
+
+        // 第 200 次触发半衰期折半（200 -> 100）
+        breaker.record_success(false).await;
+        assert_eq!(breaker.get_stats().await.total_requests, 100);
     }
 
     #[tokio::test]

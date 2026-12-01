@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
@@ -52,6 +52,12 @@ const relayConsoleApi = vi.hoisted(() => ({
 const publicSettingsState = vi.hoisted(() => ({
   docUrl: null as string | null,
 }));
+const relayAccountState = vi.hoisted(() => ({
+  value: { signedIn: false } as { signedIn: boolean } | null,
+}));
+const versionState = vi.hoisted(() => ({
+  value: "1.0.0" as string,
+}));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   settingsApi,
@@ -63,7 +69,18 @@ vi.mock("@/contexts/UpdateContext", async (importOriginal) => ({
   useOptionalUpdate: () => updateState.value,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
-vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "1.0.0" }));
+vi.mock("@tauri-apps/api/app", () => ({
+  getVersion: async () => versionState.value,
+}));
+vi.mock(
+  "@/components/luchikey/account/RelayAccountProvider",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/luchikey/account/RelayAccountProvider")
+    >()),
+    useOptionalRelayAccount: () => relayAccountState.value as any,
+  }),
+);
 vi.mock("@/components/luchikey/account/queries", () => ({
   useGatewaySettings: () => ({
     data: publicSettingsState.docUrl
@@ -88,6 +105,8 @@ beforeAll(() => {
 
 beforeEach(() => {
   publicSettingsState.docUrl = null;
+  relayAccountState.value = { signedIn: false };
+  versionState.value = "1.0.0";
   updateState.value = undefined;
   settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
   settingsApi.installUpdateAndRestart.mockReset().mockResolvedValue(true);
@@ -379,5 +398,101 @@ describe("EditionAboutSection", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("hides console sign-out button when unauthenticated and prevents concurrent clicks when signed in", async () => {
+    relayAccountState.value = { signedIn: false };
+    const { rerender } = render(<EditionAboutSection isPortable={false} />);
+    expect(
+      screen.queryByRole("button", { name: "退出控制台登录" }),
+    ).not.toBeInTheDocument();
+
+    let resolveClear!: () => void;
+    relayConsoleApi.clearData.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveClear = resolve;
+        }),
+    );
+    relayAccountState.value = { signedIn: true };
+    rerender(<EditionAboutSection isPortable={false} />);
+
+    const signOutBtn = screen.getByRole("button", {
+      name: "退出控制台登录",
+    });
+    const user = userEvent.setup();
+    await user.click(signOutBtn);
+    await waitFor(() => {
+      expect(signOutBtn).toBeDisabled();
+      expect(relayConsoleApi.clearData).toHaveBeenCalledTimes(1);
+    });
+    await user.click(signOutBtn);
+    expect(relayConsoleApi.clearData).toHaveBeenCalledTimes(1);
+
+    resolveClear();
+    await waitFor(() => expect(signOutBtn).not.toBeDisabled());
+  });
+
+  it("renders multiline release notes with whitespace-pre-line, expands/collapses, disables while background downloading, shows updateError retry, and avoids v-prefix on unknown version", async () => {
+    const checkUpdate = vi.fn().mockResolvedValue(false);
+    updateState.value = {
+      hasUpdate: true,
+      updateInfo: {
+        currentVersion: "1.0.5",
+        availableVersion: "1.0.6",
+        notes: "Line 1\nLine 2\nLine 3\nLine 4",
+      },
+      isChecking: false,
+      error: null,
+      isDismissed: false,
+      dismissUpdate: vi.fn(),
+      checkUpdate,
+      resetDismiss: vi.fn(),
+      clearUpdate: vi.fn(),
+      readyUpdate: null,
+      autoUpdateSupported: true,
+      routingInUse: false,
+      autoUpdateDownloading: true,
+      downloadProgress: null,
+      refreshAutoUpdate: vi.fn().mockResolvedValue(undefined),
+      startAutoDownload: vi.fn().mockResolvedValue(undefined),
+    };
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <EditionAboutSection isPortable={false} autoUpdateEnabled />,
+    );
+
+    const notesEl = screen.getByText(/Line 1/);
+    expect(notesEl).toHaveClass("whitespace-pre-line");
+    expect(notesEl).toHaveClass("line-clamp-3");
+    await user.click(screen.getByRole("button", { name: "展开" }));
+    expect(notesEl).not.toHaveClass("line-clamp-3");
+    await user.click(screen.getByRole("button", { name: "common.collapse" }));
+    expect(notesEl).toHaveClass("line-clamp-3");
+
+    expect(
+      screen.getByRole("button", { name: "settings.updateTo" }),
+    ).toBeDisabled();
+
+    updateState.value = {
+      ...updateState.value,
+      hasUpdate: false,
+      updateInfo: null,
+      autoUpdateDownloading: false,
+      error: "offline timeout",
+    };
+    rerender(<EditionAboutSection isPortable={false} />);
+    expect(
+      screen.getByText("settings.checkUpdateFailed: offline timeout"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "common.retry" }));
+    expect(checkUpdate).toHaveBeenCalledTimes(1);
+
+    vi.resetModules();
+    versionState.value = "";
+    const freshMod = await import("@/components/luchikey/EditionAboutSection");
+    render(<freshMod.EditionAboutSection isPortable={false} />);
+    expect(await screen.findByText(/common\.unknown/)).toBeInTheDocument();
+    expect(screen.queryByText(/vcommon\.unknown/)).not.toBeInTheDocument();
   });
 });

@@ -1636,7 +1636,7 @@ export function PiProviderForm({
           <div
             role="alert"
             aria-live="assertive"
-            className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+            className="rounded-lg border border-danger-text/30 bg-danger-soft px-4 py-3 text-sm text-danger-text"
           >
             {formError}
           </div>
@@ -1676,7 +1676,7 @@ export function PiProviderForm({
                   <p
                     className={
                       isDuplicateProviderKey
-                        ? "text-xs text-destructive"
+                        ? "text-xs text-danger-text"
                         : "text-xs text-fg-2"
                     }
                   >
@@ -1865,7 +1865,7 @@ export function PiProviderForm({
                               size="icon"
                               onClick={() => removeModel(model.key)}
                               aria-label={t("pi.form.removeModel")}
-                              className="h-9 w-9 shrink-0 text-fg-2 hover:text-destructive"
+                              className="h-9 w-9 shrink-0 text-fg-2 hover:text-danger-text"
                             >
                               <Trash2 className="h-4 w-4" />
                             </Button>

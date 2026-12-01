@@ -1885,7 +1885,7 @@ export function CodexFormFields({
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="text-fg-2 hover:text-destructive"
+                      className="text-fg-2 hover:text-danger-text"
                       onClick={() => handleRemoveCatalogRow(index)}
                     >
                       <Trash2 className="h-4 w-4" />

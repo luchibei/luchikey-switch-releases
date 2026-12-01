@@ -16,6 +16,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { WindowControls } from "@/components/shell/WindowControls";
 import { isWindows } from "@/lib/platform";
+import { toast } from "@/lib/toast";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 // LuchiKey 版：新版本从自己的入口获取，不指向上游的 Releases
 const RELEASES_URL = EDITION.downloadUrl;
@@ -66,6 +68,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const unlistenRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
 
   const dbVersion = payload.db_version;
   const supportedVersion = payload.supported_version;
@@ -76,12 +79,20 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
     let cancelled = false;
     (async () => {
       try {
-        // 数据库恢复屏不依赖 AppState，改查无状态的 is_portable_mode；便携版不支持应用内自更新
+        // 数据库恢复屏不依赖 AppState，先查无状态 is_portable_mode，再检查当前安装形态是否支持应用内自更新（Linux 非 AppImage 为 false）
         const portable = await invoke<boolean>("is_portable_mode").catch(
           () => false,
         );
         if (cancelled) return;
         if (portable) {
+          setPhase("manualUpgrade");
+          return;
+        }
+        const autoInstallSupported = await invoke<boolean>(
+          "is_auto_install_supported",
+        ).catch(() => true);
+        if (cancelled) return;
+        if (!autoInstallSupported) {
           setPhase("manualUpgrade");
           return;
         }
@@ -96,7 +107,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
           setPhase("incompatible");
         }
       } catch {
-        // 检查失败（如离线）：仍允许尝试升级，避免完全卡死
+        // 检查失败（如离线）：仍允许尝试升级，并在下方提供手动下载入口
         if (!cancelled) setPhase("upgradable");
       }
     })();
@@ -106,9 +117,26 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       unlistenRef.current?.();
+      unlistenRef.current = null;
     };
+  }, []);
+
+  const openExternalSafe = useCallback((url: string) => {
+    void invoke("open_external", { url }).catch((error: unknown) => {
+      console.error("[DatabaseUpgrade] open_external failed", error);
+      toast.error(extractErrorMessage(error));
+    });
+  }, []);
+
+  const openConfigDirSafe = useCallback(() => {
+    void invoke("open_app_config_folder").catch((error: unknown) => {
+      console.error("[DatabaseUpgrade] open_app_config_folder failed", error);
+      toast.error(extractErrorMessage(error));
+    });
   }, []);
 
   const startUpgrade = useCallback(async () => {
@@ -117,12 +145,19 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
     setErrorMsg(null);
     try {
       unlistenRef.current?.();
-      unlistenRef.current = await listen<DownloadProgress>(
+      unlistenRef.current = null;
+      const unlisten = await listen<DownloadProgress>(
         "update-download-progress",
         (e) => setProgress(e.payload),
       );
+      if (!mountedRef.current) {
+        unlisten();
+        return;
+      }
+      unlistenRef.current = unlisten;
       // 成功时后端会下载+安装+重启，不会返回；返回 false 表示无可用更新。
       const updating = await invoke<boolean>("install_update_and_restart");
+      if (!mountedRef.current) return;
       unlistenRef.current?.();
       unlistenRef.current = null;
       if (!updating) {
@@ -131,9 +166,10 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
       }
       // updating === true：应用即将重启，保持 updating 态直到进程退出。
     } catch (e) {
+      if (!mountedRef.current) return;
       unlistenRef.current?.();
       unlistenRef.current = null;
-      setErrorMsg(e instanceof Error ? e.message : String(e));
+      setErrorMsg(extractErrorMessage(e));
       setPhase("error");
     }
   }, []);
@@ -297,9 +333,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
             <Button
               variant="solid"
               className="gap-2"
-              onClick={() =>
-                void invoke("open_external", { url: RELEASES_URL })
-              }
+              onClick={() => openExternalSafe(RELEASES_URL)}
             >
               <ExternalLink className="h-4 w-4" />
               {t("dbUpgrade.openDownloadPage", "前往下载最新版")}
@@ -322,23 +356,25 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
             </Button>
           )}
 
-          {(phase === "incompatible" || phase === "error") && (
+          {(phase === "incompatible" ||
+            phase === "error" ||
+            (phase === "upgradable" && availableVersion === null)) && (
             <Button
               variant="outline"
               className="gap-2"
-              onClick={() =>
-                void invoke("open_external", { url: RELEASES_URL })
-              }
+              onClick={() => openExternalSafe(RELEASES_URL)}
             >
               <ExternalLink className="h-4 w-4" />
-              {t("dbUpgrade.openReleases", "打开发布页")}
+              {phase === "upgradable"
+                ? t("dbUpgrade.openDownloadPage", "前往下载最新版")
+                : t("dbUpgrade.openReleases", "打开发布页")}
             </Button>
           )}
 
           <Button
             variant="outline"
             className="gap-2"
-            onClick={() => void invoke("open_app_config_folder")}
+            onClick={openConfigDirSafe}
             disabled={phase === "updating"}
           >
             <FolderOpen className="h-4 w-4" />

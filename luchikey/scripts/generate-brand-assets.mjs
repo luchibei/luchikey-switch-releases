@@ -82,7 +82,7 @@ function pngChunk(type, data) {
   return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
 }
 
-function encodePngRgba(width, height, rgba) {
+function encodePngRgba(width, height, rgba, options = {}) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
@@ -104,12 +104,20 @@ function encodePngRgba(width, height, rgba) {
     }
   }
   const idat = deflateSync(raw, { level: 9 });
-  return Buffer.concat([
+  const chunks = [
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     pngChunk("IHDR", ihdr),
-    pngChunk("IDAT", idat),
-    pngChunk("IEND", Buffer.alloc(0)),
-  ]);
+  ];
+  if (typeof options.dpi === "number" && options.dpi > 0) {
+    const ppm = Math.round(options.dpi / 0.0254);
+    const phys = Buffer.alloc(9);
+    phys.writeUInt32BE(ppm, 0);
+    phys.writeUInt32BE(ppm, 4);
+    phys[8] = 1; // unit: meters
+    chunks.push(pngChunk("pHYs", phys));
+  }
+  chunks.push(pngChunk("IDAT", idat), pngChunk("IEND", Buffer.alloc(0)));
+  return Buffer.concat(chunks);
 }
 
 function encodeIcoFromPngs(entries) {
@@ -503,10 +511,10 @@ async function rasterizeSvgsWithChrome(jobs) {
   return results;
 }
 
-function writePng(relPath, width, height, rgba) {
+function writePng(relPath, width, height, rgba, options = {}) {
   const full = join(root, relPath);
   mkdirSync(dirname(full), { recursive: true });
-  const png = encodePngRgba(width, height, rgba);
+  const png = encodePngRgba(width, height, rgba, options);
   writeFileSync(full, png);
   return png;
 }
@@ -727,9 +735,9 @@ async function main() {
     macTray72,
   );
 
-  // macOS DMG background
+  // macOS DMG background (144 DPI = 5669 px/m so 1320x800 renders cleanly in 660x400 Finder window)
   console.log("[brand] Generating DMG background...");
-  writePng("src-tauri/icons/dmg-background.png", 1320, 800, dmgBg);
+  writePng("src-tauri/icons/dmg-background.png", 1320, 800, dmgBg, { dpi: 144 });
 
   // Windows NSIS 24-bit uncompressed BMPs
   console.log("[brand] Generating NSIS header.bmp (150x57) and sidebar.bmp (164x314)...");

@@ -79,6 +79,16 @@ fn resolve_secret_for_request<B: SyncBackend>(
     incoming
 }
 
+pub(crate) fn suppress_all_auto_sync() -> (
+    crate::services::webdav_auto_sync::AutoSyncSuppressionGuard,
+    crate::services::s3_auto_sync::AutoSyncSuppressionGuard,
+) {
+    (
+        crate::services::webdav_auto_sync::AutoSyncSuppressionGuard::new(),
+        crate::services::s3_auto_sync::AutoSyncSuppressionGuard::new(),
+    )
+}
+
 async fn run_download_with_lock<B, T, U, DownloadFut, Project, ProjectFut>(
     download: DownloadFut,
     project: Project,
@@ -92,6 +102,7 @@ where
     run_with_sync_lock(async {
         let result = {
             let _auto_sync_suppression = B::suppress_auto_sync();
+            let _all_auto_sync_suppression = suppress_all_auto_sync();
             download.await?
         };
         project(result).await
@@ -135,7 +146,10 @@ pub(crate) async fn sync_upload<B: SyncBackend>(state: &AppState) -> Result<Valu
     })
 }
 
-pub(crate) async fn sync_download<B: SyncBackend>(state: &AppState) -> Result<Value, String> {
+pub(crate) async fn sync_download<B: SyncBackend>(
+    state: &AppState,
+    app: &tauri::AppHandle,
+) -> Result<Value, String> {
     let db = state.db.clone();
     let app_state_for_sync = state.clone();
     let mut settings = require_enabled_settings::<B>()?;
@@ -165,6 +179,7 @@ pub(crate) async fn sync_download<B: SyncBackend>(state: &AppState) -> Result<Va
         log::warn!("[{}] post-download sync warning: {msg}", B::NAME);
     }
     result = attach_warning(result, warning);
+    crate::tray::refresh_tray_menu(app);
 
     Ok(result)
 }
@@ -201,6 +216,7 @@ pub(crate) async fn sync_fetch_remote_info<B: SyncBackend>() -> Result<Value, St
 }
 
 pub(crate) fn run_post_import_sync(app_state: &AppState) -> Result<(), AppError> {
+    let _auto_sync_suppression = suppress_all_auto_sync();
     let mut failures = Vec::new();
 
     if let Err(error) = ProviderService::sync_current_to_live(app_state) {

@@ -132,7 +132,7 @@ rollback_ptr() {
   if [ "$SWAPPED" -eq 1 ]; then
     for f in logo.png index.html latest.json; do
       if [ -f "$BACKUP/$f" ]; then
-        cp -a "$BACKUP/$f" "$TARGET_ROOT/$f" || true
+        mv -f "$BACKUP/$f" "$TARGET_ROOT/$f" || true
       fi
     done
   fi
@@ -147,6 +147,19 @@ trap cleanup EXIT
 for req in "$VER_DIR/SHA256SUMS.txt" "$VER_DIR/latest.json" "$VER_DIR/index.html" "$VER_DIR/logo.png"; do
   test -f "$req" || { echo "Missing archived release pointer file for rollback: $req" >&2; exit 19; }
 done
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$VER_DIR/latest.json" "$VERSION" <<'PY'
+import json, pathlib, sys
+ver = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")).get("version")
+if ver != sys.argv[2]:
+    raise SystemExit(f"Archived latest.json version mismatch: expected={sys.argv[2]} actual={ver}")
+PY
+else
+  grep -Fq "\"version\": \"${VERSION}\"" "$VER_DIR/latest.json" || {
+    echo "Archived latest.json version mismatch in $VER_DIR/latest.json" >&2
+    exit 19
+  }
+fi
 (cd "$VER_DIR" && sha256sum -c SHA256SUMS.txt)
 
 mkdir -p "$BACKUP"
@@ -355,11 +368,11 @@ for f in logo.png index.html latest.json; do
     cp -a "$TARGET_ROOT/$f" "$BACKUP/$f"
   fi
 done
+SWAPPED=1
 if [ -d "$TARGET_ROOT/v${VERSION}" ]; then
   mv "$TARGET_ROOT/v${VERSION}" "$BACKUP/v${VERSION}"
 fi
 
-SWAPPED=1
 mv "$STAGE/v${VERSION}" "$TARGET_ROOT/v${VERSION}"
 mv -f "$STAGE/logo.png" "$TARGET_ROOT/logo.png"
 mv -f "$STAGE/index.html" "$TARGET_ROOT/index.html"
@@ -439,6 +452,26 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
     throw "Public latest.json version mismatch: expected '$Version', got '$($pubManifest.version)'"
   }
 
+  if ($localHashes.Count -eq 0) {
+    $publicSumsUrl = "${baseTrimmed}/v${Version}/SHA256SUMS.txt"
+    $publicSumsPath = Join-Path $verifyTmp "public-SHA256SUMS.txt"
+    & curl.exe -fsSL --max-time 30 $publicSumsUrl -o $publicSumsPath
+    if ($LASTEXITCODE -ne 0) { throw "Failed to download $publicSumsUrl" }
+    $pubSumLines = Get-Content -LiteralPath $publicSumsPath -Encoding UTF8 | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    if ($pubSumLines.Count -lt 2) {
+      throw "Public SHA256SUMS.txt unexpectedly short: $publicSumsUrl"
+    }
+    foreach ($line in $pubSumLines) {
+      $parts = ($line.Trim() -split '\s+')
+      if ($parts.Count -ne 2) { throw "Malformed public SHA256SUMS line: $line" }
+      $expectedHash = $parts[0].ToLowerInvariant()
+      if ($expectedHash -notmatch '^[0-9a-f]{64}$') { throw "Malformed SHA-256 digest in public SHA256SUMS.txt: '$expectedHash'" }
+      $fileName = $parts[1].TrimStart('*')
+      if ($fileName -notmatch '^[A-Za-z0-9._-]+$' -or $fileName -match '\.\.') { throw "Unsafe filename in public SHA256SUMS.txt: '$fileName'" }
+      $localHashes[$fileName] = $expectedHash
+    }
+  }
+
   $dlCache = @{}
   foreach ($prop in $pubManifest.platforms.PSObject.Properties) {
     $platName = $prop.Name
@@ -481,6 +514,14 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
   $downloadedPortableHash = (Get-FileHash -LiteralPath $downloadedPortable -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($localHashes.ContainsKey($portableName) -and $downloadedPortableHash -ne $localHashes[$portableName]) {
     throw "Public portable ZIP SHA-256 mismatch: expected=$($localHashes[$portableName]) actual=$downloadedPortableHash"
+  }
+
+  foreach ($leaf in ($localHashes.Keys | Where-Object { $_ -like '*.dmg' } | Sort-Object)) {
+    $dmgUrl = "${baseTrimmed}/v${Version}/${leaf}"
+    $dmgHeaders = Invoke-CurlHead $dmgUrl
+    if ($dmgHeaders -notmatch '(?im)^cache-control:.*immutable') {
+      throw "Expected immutable Cache-Control on $dmgUrl`n$dmgHeaders"
+    }
   }
 
   Write-Host "PUBLISH_PUBLIC_VERIFY_OK version=$Version platforms=$($pubManifest.platforms.PSObject.Properties.Name -join ',') portable_sha256=$downloadedPortableHash"

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Play, Wand2, Eye, EyeOff, Save, ExternalLink } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { useTranslation } from "react-i18next";
@@ -60,7 +60,7 @@ interface UsageScriptModalProps {
   appId: AppId;
   isOpen: boolean;
   onClose: () => void;
-  onSave: (script: UsageScript) => void;
+  onSave: (script: UsageScript) => Promise<boolean | void> | boolean | void;
 }
 
 // 生成预设模板的函数（支持国际化）
@@ -87,7 +87,7 @@ const generatePresetTemplates = (
     method: "GET",
     headers: {
       "Authorization": "Bearer {{apiKey}}",
-      "User-Agent": "cc-switch/1.0"
+      "User-Agent": "LuchiKey-Switch/1.0"
     }
   },
   extractor: function(response) {
@@ -106,7 +106,7 @@ const generatePresetTemplates = (
     headers: {
       "Content-Type": "application/json",
       "Authorization": "Bearer {{accessToken}}",
-      "User-Agent": "cc-switch/1.0",
+      "User-Agent": "LuchiKey-Switch/1.0",
       "New-Api-User": "{{userId}}"
     },
   },
@@ -135,7 +135,7 @@ const generatePresetTemplates = (
     method: "GET",
     headers: {
       "Authorization": "Bearer {{apiKey}}",
-      "User-Agent": "cc-switch/1.0"
+      "User-Agent": "LuchiKey-Switch/1.0"
     }
   },
   extractor: function (response) {
@@ -553,6 +553,13 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
 
   const [showApiKey, setShowApiKey] = useState(false);
   const [showAccessToken, setShowAccessToken] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [formatting, setFormatting] = useState(false);
+  const savingRef = useRef(false);
+
+  const handleClose = () => {
+    if (!savingRef.current) onClose();
+  };
 
   const handleEnableToggle = (checked: boolean) => {
     if (checked && !settingsData?.usageConfirmed) {
@@ -576,7 +583,8 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
     setScript({ ...script, enabled: true });
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (savingRef.current) return;
     // 专用模板不需要脚本验证
     if (!NATIVE_USAGE_TEMPLATES.has(selectedTemplate || "")) {
       if (script.enabled && !script.code.trim()) {
@@ -593,8 +601,19 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       ...script,
       templateType: (selectedTemplate ?? undefined) as TemplateType | undefined,
     };
-    onSave(scriptWithTemplate);
-    onClose();
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const saved = await onSave(scriptWithTemplate);
+      if (saved !== false) {
+        onClose();
+      }
+    } catch (error) {
+      toast.error(extractErrorMessage(error) || t("common.error"));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
 
   const handleTest = async () => {
@@ -817,6 +836,8 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
   };
 
   const handleFormat = async () => {
+    if (formatting) return;
+    setFormatting(true);
     try {
       const formatted = await prettier.format(script.code, {
         parser: "babel",
@@ -826,18 +847,20 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
         tabWidth: 2,
         printWidth: 80,
       });
-      setScript({ ...script, code: formatted.trim() });
+      setScript((prev) => ({ ...prev, code: formatted.trim() }));
       toast.success(t("usageScript.formatSuccess"), {
         duration: 1000,
         closeButton: true,
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       toast.error(
-        `${t("usageScript.formatFailed")}: ${error?.message || t("jsonEditor.invalidJson")}`,
+        `${t("usageScript.formatFailed")}: ${extractErrorMessage(error) || t("jsonEditor.invalidJson")}`,
         {
           duration: 3000,
         },
       );
+    } finally {
+      setFormatting(false);
     }
   };
 
@@ -956,6 +979,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
           size="sm"
           onClick={handleFormat}
           disabled={
+            formatting ||
             !script.enabled ||
             NATIVE_USAGE_TEMPLATES.has(selectedTemplate || "")
           }
@@ -968,14 +992,15 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       <div className="flex gap-2">
         <Button
           variant="outline"
-          onClick={onClose}
+          onClick={handleClose}
+          disabled={saving}
           className="border-border/20 hover:bg-subtle hover:text-accent-foreground"
         >
           {t("common.cancel")}
         </Button>
-        <Button onClick={handleSave}>
+        <Button onClick={() => void handleSave()} disabled={saving}>
           <Save size={16} className="mr-2" />
-          {t("usageScript.saveConfig")}
+          {saving ? t("common.saving") : t("usageScript.saveConfig")}
         </Button>
       </div>
     </>
@@ -986,10 +1011,10 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       isOpen={isOpen}
       trackUnsavedChanges
       title={`${t("usageScript.title")} - ${provider.name}`}
-      onClose={onClose}
+      onClose={handleClose}
       footer={footer}
     >
-      <div className="glass rounded-xl border border-white/10 px-6 py-4 flex items-center justify-between gap-4">
+      <div className="glass rounded-xl border border-border px-6 py-4 flex items-center justify-between gap-4">
         <p className="text-base font-medium leading-none text-fg-1">
           {t("usageScript.enableUsageQuery")}
         </p>
@@ -1003,7 +1028,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       {script.enabled && (
         <div className="space-y-6">
           {/* 预设模板选择 */}
-          <div className="space-y-4 glass rounded-xl border border-white/10 p-6">
+          <div className="space-y-4 glass rounded-xl border border-border p-6">
             <Label className="text-base font-medium">
               {t("usageScript.presetTemplate")}
             </Label>
@@ -1051,7 +1076,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
 
             {/* 自定义模式：变量提示和具体值 */}
             {selectedTemplate === TEMPLATE_TYPES.CUSTOM && (
-              <div className="space-y-2 border-t border-white/10 pt-3">
+              <div className="space-y-2 border-t border-border pt-3">
                 <h4 className="text-sm font-medium text-fg-1">
                   {t("usageScript.supportedVariables")}
                 </h4>
@@ -1117,7 +1142,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
 
             {/* Copilot 模式：自动认证提示 */}
             {selectedTemplate === TEMPLATE_TYPES.GITHUB_COPILOT && (
-              <div className="space-y-2 border-t border-white/10 pt-3">
+              <div className="space-y-2 border-t border-border pt-3">
                 <p className="text-sm text-fg-2">
                   {t("usageScript.copilotAutoAuth")}
                 </p>
@@ -1126,7 +1151,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
 
             {/* 官方余额查询模式：自动提示 */}
             {selectedTemplate === TEMPLATE_TYPES.BALANCE && (
-              <div className="space-y-3 border-t border-white/10 pt-3">
+              <div className="space-y-3 border-t border-border pt-3">
                 <p className="text-sm text-fg-2">
                   {t("usageScript.balanceHint")}
                 </p>
@@ -1142,7 +1167,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
 
             {/* 官方订阅额度模式：自动提示 */}
             {selectedTemplate === TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION && (
-              <div className="space-y-2 border-t border-white/10 pt-3">
+              <div className="space-y-2 border-t border-border pt-3">
                 <p className="text-sm text-fg-2">
                   {appId === "agy"
                     ? t("usageScript.officialSubscriptionHintAgy")
@@ -1153,7 +1178,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
 
             {/* Coding Plan 模式：供应商选择 */}
             {selectedTemplate === TEMPLATE_TYPES.TOKEN_PLAN && (
-              <div className="space-y-3 border-t border-white/10 pt-3">
+              <div className="space-y-3 border-t border-border pt-3">
                 <p className="text-sm text-fg-2">
                   {t("usageScript.tokenPlanHint")}
                 </p>
@@ -1221,7 +1246,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                             }
                             placeholder={t("usageScript.apiKeyPlaceholder")}
                             autoComplete="off"
-                            className="border-white/10"
+                            className="border-border pr-10"
                           />
                           {script.apiKey && (
                             <button
@@ -1261,7 +1286,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                           }
                           placeholder={t("usageScript.baseUrlPlaceholder")}
                           autoComplete="off"
-                          className="border-white/10"
+                          className="border-border"
                         />
                       </div>
                     </>
@@ -1282,7 +1307,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                           }
                           placeholder="https://api.newapi.com"
                           autoComplete="off"
-                          className="border-white/10"
+                          className="border-border"
                         />
                       </div>
 
@@ -1305,7 +1330,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                               "usageScript.accessTokenPlaceholder",
                             )}
                             autoComplete="off"
-                            className="border-white/10"
+                            className="border-border pr-10"
                           />
                           {script.accessToken && (
                             <button
@@ -1343,7 +1368,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                           }
                           placeholder={t("usageScript.userIdPlaceholder")}
                           autoComplete="off"
-                          className="border-white/10"
+                          className="border-border"
                         />
                       </div>
                     </>
@@ -1365,7 +1390,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                             }
                             placeholder="https://zenmux.ai/api/v1/..."
                             autoComplete="off"
-                            className="border-white/10"
+                            className="border-border"
                           />
                         </div>
 
@@ -1384,7 +1409,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                               }
                               placeholder="sk-..."
                               autoComplete="off"
-                              className="border-white/10"
+                              className="border-border pr-10"
                             />
                             {script.apiKey && (
                               <button
@@ -1429,7 +1454,13 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       <button
                         type="button"
                         onClick={() =>
-                          settingsApi.openExternal(VOLCENGINE_KEY_CONSOLE_URL)
+                          void settingsApi
+                            .openExternal(VOLCENGINE_KEY_CONSOLE_URL)
+                            .catch((err) =>
+                              toast.error(
+                                extractErrorMessage(err) || t("common.error"),
+                              ),
+                            )
                         }
                         className="inline-flex items-center gap-1 text-fg-1 hover:text-fg-1 transition-colors break-all align-baseline underline-offset-2 hover:underline"
                       >
@@ -1456,7 +1487,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                         }
                         placeholder="AKLT..."
                         autoComplete="off"
-                        className="border-white/10"
+                        className="border-border"
                       />
                     </div>
 
@@ -1477,7 +1508,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                           }
                           placeholder="••••••••"
                           autoComplete="off"
-                          className="border-white/10"
+                          className="border-border pr-10"
                         />
                         {script.secretAccessKey && (
                           <button
@@ -1520,7 +1551,13 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       <button
                         type="button"
                         onClick={() =>
-                          settingsApi.openExternal(ZHIPU_TEAM_USAGE_URL)
+                          void settingsApi
+                            .openExternal(ZHIPU_TEAM_USAGE_URL)
+                            .catch((err) =>
+                              toast.error(
+                                extractErrorMessage(err) || t("common.error"),
+                              ),
+                            )
                         }
                         className="inline-flex items-center gap-1 text-fg-1 hover:text-fg-1 transition-colors break-all align-baseline underline-offset-2 hover:underline"
                       >
@@ -1547,7 +1584,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                         }
                         placeholder={t("usageScript.organizationIdPlaceholder")}
                         autoComplete="off"
-                        className="border-white/10"
+                        className="border-border"
                       />
                     </div>
 
@@ -1567,7 +1604,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                         }
                         placeholder={t("usageScript.projectIdPlaceholder")}
                         autoComplete="off"
-                        className="border-white/10"
+                        className="border-border"
                       />
                     </div>
                   </div>
@@ -1575,7 +1612,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
               )}
 
             {/* 通用配置（始终显示） */}
-            <div className="grid gap-4 md:grid-cols-2 pt-4 border-t border-white/10">
+            <div className="grid gap-4 md:grid-cols-2 pt-4 border-t border-border">
               {/* 超时时间 */}
               <div className="space-y-2">
                 <Label htmlFor="usage-timeout">
@@ -1601,7 +1638,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       timeout: validateTimeout(e.target.value),
                     })
                   }
-                  className="border-white/10"
+                  className="border-border"
                 />
               </div>
 
@@ -1635,7 +1672,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       ),
                     })
                   }
-                  className="border-white/10"
+                  className="border-border"
                 />
               </div>
             </div>
@@ -1643,7 +1680,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
 
           {/* 提取器代码 - 专用模板不需要 */}
           {!NATIVE_USAGE_TEMPLATES.has(selectedTemplate || "") && (
-            <div className="space-y-4 glass rounded-xl border border-white/10 p-6">
+            <div className="space-y-4 glass rounded-xl border border-border p-6">
               <div className="flex items-center justify-between">
                 <Label className="text-base font-medium">
                   {t("usageScript.extractorCode")}
@@ -1668,21 +1705,21 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
 
           {/* 帮助信息 - 专用模板不需要 */}
           {!NATIVE_USAGE_TEMPLATES.has(selectedTemplate || "") && (
-            <div className="glass rounded-xl border border-white/10 p-6 text-sm text-fg-1">
+            <div className="glass rounded-xl border border-border p-6 text-sm text-fg-1">
               <h4 className="font-medium mb-2">
                 {t("usageScript.scriptHelp")}
               </h4>
               <div className="space-y-3 text-xs">
                 <div>
                   <strong>{t("usageScript.configFormat")}</strong>
-                  <pre className="mt-1 p-2 bg-black/20 text-fg-1 rounded border border-white/10 text-badge overflow-x-auto">
+                  <pre className="mt-1 p-2 bg-black/20 text-fg-1 rounded border border-border text-badge overflow-x-auto">
                     {`({
   request: {
     url: "{{baseUrl}}/api/usage",
     method: "POST",
     headers: {
       "Authorization": "Bearer {{apiKey}}",
-      "User-Agent": "cc-switch/1.0"
+      "User-Agent": "LuchiKey-Switch/1.0"
     }
   },
   extractor: function(response) {

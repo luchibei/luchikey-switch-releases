@@ -512,7 +512,7 @@ export function KimiProviderForm({
       >
         {!isEdit && presetSelector}
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-sm text-danger-text">
             {error}
           </p>
         )}
@@ -556,7 +556,7 @@ export function KimiProviderForm({
                 />
                 <p
                   className={
-                    duplicate ? "text-xs text-destructive" : "text-xs text-fg-2"
+                    duplicate ? "text-xs text-danger-text" : "text-xs text-fg-2"
                   }
                 >
                   {duplicate
@@ -743,7 +743,7 @@ export function KimiProviderForm({
                           variant="ghost"
                           size="icon"
                           aria-label={t("common.delete")}
-                          className="h-9 w-9 shrink-0 text-fg-2 hover:text-destructive"
+                          className="h-9 w-9 shrink-0 text-fg-2 hover:text-danger-text"
                           onClick={() => {
                             const models = { ...config.models };
                             delete models[key];

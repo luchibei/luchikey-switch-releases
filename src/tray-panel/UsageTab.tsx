@@ -13,6 +13,7 @@ import {
 } from "recharts";
 import { Loader2 } from "lucide-react";
 import { usageApi } from "@/lib/api";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
 import { useSettingsQuery } from "@/lib/query";
 import { resolveUsageRange, getUsageRangePresetLabel } from "@/lib/usageRange";
@@ -216,7 +217,7 @@ export function UsageTab({
     i18n.resolvedLanguage || i18n.language || "en",
   );
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["tray-panel-usage", range, refreshKey],
     queryFn: () => loadUsage(range),
     enabled: visible,
@@ -278,6 +279,22 @@ export function UsageTab({
       {!summary && isLoading ? (
         <div className="flex h-40 items-center justify-center text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
+        </div>
+      ) : !summary && isError ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-lg bg-black/[0.04] px-3 py-5 text-center dark:bg-white/[0.06]">
+          <div className="text-xs font-medium text-danger-text">
+            {t("usage.queryFailed")}
+          </div>
+          <div className="max-w-full break-words text-[11px] text-muted-foreground">
+            {extractErrorMessage(error) || t("common.unknown")}
+          </div>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="rounded-md bg-white px-2.5 py-1 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-white/90 dark:bg-white/[0.16] dark:hover:bg-white/[0.24]"
+          >
+            {t("common.retry")}
+          </button>
         </div>
       ) : !summary || summary.totalRequests === 0 ? (
         <div className="flex h-24 items-center justify-center text-xs text-muted-foreground">

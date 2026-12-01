@@ -253,6 +253,26 @@ pub(crate) fn build_local_snapshot(
     })
 }
 
+/// Preflight conflict check before background auto-sync overwrites remote state.
+///
+/// Manual uploads may intentionally overwrite remote snapshots, while automatic
+/// uploads refuse to silently clobber a remote snapshot created or modified by
+/// another device when its `manifest.json` hash no longer matches the last synced base.
+pub(crate) fn ensure_remote_manifest_matches_expected(
+    expected_remote_hash: Option<&str>,
+    actual_remote_hash: Option<&str>,
+) -> Result<(), AppError> {
+    match (expected_remote_hash, actual_remote_hash) {
+        (_, None) => Ok(()),
+        (Some(expected), Some(actual)) if expected == actual => Ok(()),
+        (None, Some(_)) | (Some(_), Some(_)) => Err(localized(
+            "sync.remote_conflict",
+            "远端同步快照已被其他设备更新，自动同步已暂停以避免覆盖；请先下载合并或手动上传覆盖",
+            "Remote sync snapshot was updated by another device; automatic sync stopped to avoid overwriting it. Download first or run a manual upload to overwrite.",
+        )),
+    }
+}
+
 // ─── Manifest handling ───────────────────────────────────────
 
 /// Compute a deterministic snapshot identity from artifact hashes.
@@ -822,5 +842,27 @@ mod tests {
             size: data.len() as u64,
         };
         assert!(verify_artifact(data, "test.bin", &meta).is_ok());
+    }
+
+    #[test]
+    fn ensure_remote_manifest_matches_expected_detects_conflicts() {
+        assert!(ensure_remote_manifest_matches_expected(None, None).is_ok());
+        assert!(ensure_remote_manifest_matches_expected(Some("abc"), None).is_ok());
+        assert!(ensure_remote_manifest_matches_expected(Some("abc"), Some("abc")).is_ok());
+
+        let err_unsynced = ensure_remote_manifest_matches_expected(None, Some("remote-1"))
+            .expect_err("uninitialized local must not overwrite existing remote");
+        assert!(
+            err_unsynced.to_string().contains("其他设备")
+                || err_unsynced.to_string().contains("another device")
+        );
+
+        let err_diverged =
+            ensure_remote_manifest_matches_expected(Some("local-old"), Some("remote-2"))
+                .expect_err("stale local base must not overwrite diverged remote");
+        assert!(
+            err_diverged.to_string().contains("其他设备")
+                || err_diverged.to_string().contains("another device")
+        );
     }
 }

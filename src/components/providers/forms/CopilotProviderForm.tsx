@@ -689,7 +689,7 @@ export function CopilotProviderForm({
         placeholder="my-provider"
       />
       <p
-        className={duplicate ? "text-xs text-destructive" : "text-xs text-fg-2"}
+        className={duplicate ? "text-xs text-danger-text" : "text-xs text-fg-2"}
       >
         {duplicate
           ? t("opencode.providerKeyDuplicate")
@@ -812,7 +812,7 @@ export function CopilotProviderForm({
                       variant="ghost"
                       size="icon"
                       aria-label={t("common.delete")}
-                      className="h-9 w-9 shrink-0 text-fg-2 hover:text-destructive"
+                      className="h-9 w-9 shrink-0 text-fg-2 hover:text-danger-text"
                       onClick={() =>
                         updateConnection(
                           {
@@ -886,7 +886,7 @@ export function CopilotProviderForm({
             );
           })}
           {duplicateModelIds.size > 0 && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-xs text-danger-text">
               {t("copilot.form.duplicateModelId", {
                 model: [...duplicateModelIds].join(", "),
               })}

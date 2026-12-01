@@ -74,8 +74,11 @@ pub async fn s3_sync_upload(state: State<'_, AppState>) -> Result<Value, String>
 }
 
 #[tauri::command]
-pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<Value, String> {
-    sync_support::sync_download::<S3Backend>(&state).await
+pub async fn s3_sync_download(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    sync_support::sync_download::<S3Backend>(&state, &app).await
 }
 
 #[tauri::command]

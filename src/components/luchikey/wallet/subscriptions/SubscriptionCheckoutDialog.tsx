@@ -30,6 +30,7 @@ import {
 } from "@/lib/luchikey/payment";
 import { rememberPayment } from "@/lib/luchikey/paymentStore";
 import { canRenewSubscription } from "@/lib/luchikey/subscription";
+import { scheduleSubscriptionWatch } from "@/lib/luchikey/subscriptionWatch";
 import { useOpenRelayConsole } from "../../useOpenRelayConsole";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
@@ -58,7 +59,7 @@ export function SubscriptionCheckoutDialog({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const queryClient = useQueryClient();
-  const { status, signedIn, reportError, watchRecharge } = useRelayAccount();
+  const { status, signedIn, reportError } = useRelayAccount();
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -201,7 +202,7 @@ export function SubscriptionCheckoutDialog({
       return;
     }
     if (cardMethod) {
-      watchRecharge();
+      scheduleSubscriptionWatch(queryClient);
       onOpenChange(false);
       void openConsole("purchase");
       return;
@@ -221,7 +222,7 @@ export function SubscriptionCheckoutDialog({
         return;
       }
       rememberPayment(order, Date.now(), status?.user?.id);
-      watchRecharge();
+      scheduleSubscriptionWatch(queryClient);
       if (!mountedRef.current) {
         return;
       }

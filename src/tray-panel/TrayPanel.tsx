@@ -10,6 +10,7 @@ import {
 import { listen } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
 import i18n from "i18next";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   Check,
@@ -31,6 +32,7 @@ import { cn } from "@/lib/utils";
 import type { AppMode } from "@/types/proxy";
 import {
   CHANGED_EVENT,
+  HIDDEN_EVENT,
   SHOW_EVENT,
   trayPanelApi,
   type CardRect,
@@ -531,7 +533,9 @@ function FooterButton({
 // ─── 面板 ─────────────────────────────────────────────────────────────────────
 
 export function TrayPanel() {
+  const { t } = useTranslation();
   const [nativePlacement, setPlacement] = useState<PanelPlacement | null>(null);
+  const [panelVisible, setPanelVisible] = useState(false);
   const [pixelRatio, setPixelRatio] = useState(window.devicePixelRatio || 1);
   // 将 CSS 像素换算为原生窗口逻辑像素，适配文本和 WebKit 缩放。
   const coordinateScale =
@@ -650,6 +654,7 @@ export function TrayPanel() {
       setShownCount((count) => count + 1);
       setPixelRatio(window.devicePixelRatio || 1);
       setPlacement(next);
+      setPanelVisible(true);
     },
     [load, queryClient],
   );
@@ -663,27 +668,55 @@ export function TrayPanel() {
     const onStorage = (event: StorageEvent) => {
       if (event.key === LANGUAGE_KEY) syncLanguage();
     };
+    const onBlur = () => setPanelVisible(false);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") setPanelVisible(false);
+    };
     window.addEventListener("storage", onStorage);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     void (async () => {
-      const offShow = await listen<PanelPlacement>(SHOW_EVENT, (event) => {
-        void begin(event.payload);
-      });
-      const offChanged = await listen(CHANGED_EVENT, () => void load());
-      if (disposed) {
-        offShow();
-        offChanged();
-        return;
+      const results = await Promise.allSettled([
+        listen<PanelPlacement>(SHOW_EVENT, (event) => {
+          void begin(event.payload);
+        }),
+        listen(HIDDEN_EVENT, () => setPanelVisible(false)),
+        listen(CHANGED_EVENT, () => void load()),
+      ]);
+      for (const result of results) {
+        if (result.status === "fulfilled") {
+          if (disposed) {
+            try {
+              result.value();
+            } catch {
+              // 卸载后忽略反注册异常
+            }
+          } else {
+            offs.push(result.value);
+          }
+        } else {
+          reportTrayInvokeError("initListeners")(result.reason);
+        }
       }
-      offs.push(offShow, offChanged);
+      if (disposed) return;
       // 第一次弹出时窗口是新建的，事件可能早于这里开始监听
       const pending = await trayPanelApi.placement();
       if (pending && !disposed) void begin(pending);
     })().catch(reportTrayInvokeError("initListeners"));
     return () => {
       disposed = true;
+      window.clearTimeout(hoverTimer.current);
       i18n.off("languageChanged", onLanguageChanged);
       window.removeEventListener("storage", onStorage);
-      offs.forEach((off) => off());
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      offs.forEach((off) => {
+        try {
+          off();
+        } catch {
+          // 忽略事件解绑异常
+        }
+      });
     };
   }, [begin, load]);
 
@@ -884,7 +917,7 @@ export function TrayPanel() {
     ) {
       aimedAt.current = current;
       hoverTimer.current = window.setTimeout(
-        () => switchTo(app),
+        () => switchToRef.current(app),
         AIM_RECHECK_MS,
       );
       return;
@@ -892,6 +925,8 @@ export function TrayPanel() {
     aimedAt.current = null;
     openSub(app);
   };
+  const switchToRef = useRef(switchTo);
+  switchToRef.current = switchTo;
 
   const hoverApp = (app: PanelApp) => {
     window.clearTimeout(hoverTimer.current);
@@ -940,10 +975,12 @@ export function TrayPanel() {
         event.preventDefault();
         if (query) setQuery("");
         else if (openApp) openSub(null);
-        else
+        else {
+          setPanelVisible(false);
           void Promise.resolve(trayPanelApi.hide()).catch(
             reportTrayInvokeError("hide"),
           );
+        }
         return;
       }
       if (inInput && event.key !== "ArrowDown") return;
@@ -1039,10 +1076,12 @@ export function TrayPanel() {
         // 点到两块卡片之外的透明处：先收起子面板，再点一次收起面板
         if (event.target !== event.currentTarget) return;
         if (openApp) openSub(null);
-        else
+        else {
+          setPanelVisible(false);
           void Promise.resolve(trayPanelApi.hide()).catch(
             reportTrayInvokeError("hide"),
           );
+        }
       }}
     >
       <div
@@ -1084,6 +1123,20 @@ export function TrayPanel() {
         <div data-other-item className="shrink-0 px-3 pb-2">
           <div
             role="tablist"
+            aria-label={t("trayPanel.tabsLabel")}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+                return;
+              }
+              event.preventDefault();
+              const nextTab: Tab = tab === "config" ? "usage" : "config";
+              changeTab(nextTab);
+              const tabs =
+                event.currentTarget.querySelectorAll<HTMLElement>(
+                  '[role="tab"]',
+                );
+              tabs[nextTab === "config" ? 0 : 1]?.focus();
+            }}
             className="flex rounded-lg bg-black/[0.06] p-0.5 dark:bg-white/[0.08]"
           >
             {(["config", "usage"] as const).map((value) => (
@@ -1171,7 +1224,10 @@ export function TrayPanel() {
               ))}
             </div>
           ) : (
-            <UsageTab refreshKey={shownCount} visible={tab === "usage"} />
+            <UsageTab
+              refreshKey={shownCount}
+              visible={panelVisible && tab === "usage"}
+            />
           )}
         </div>
 

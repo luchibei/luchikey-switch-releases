@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Zap, Loader2, Plus, X, AlertCircle, Save } from "lucide-react";
 import type { AppId } from "@/lib/api";
@@ -7,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import type { CustomEndpoint, EndpointCandidate } from "@/types";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 // 端点测速超时配置（秒）
 const ENDPOINT_TIMEOUT_SECS: Record<AppId, number> = {
@@ -118,6 +125,16 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
   const [initialCustomUrls, setInitialCustomUrls] = useState<Set<string>>(
     new Set(),
   );
+  const mountedRef = useRef(true);
+  const speedTestSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      speedTestSeqRef.current += 1;
+    };
+  }, []);
 
   const normalizedSelected = normalizeEndpointUrl(value);
 
@@ -170,8 +187,8 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
 
             const existing = map.get(sanitized);
             if (existing) {
-              // URL 已存在，更新 isCustom 为 true（因为它在数据库中）
-              existing.isCustom = true;
+              // URL 已存在，返回新对象并将 isCustom 更新为 true（因为它在数据库中）
+              map.set(sanitized, { ...existing, isCustom: true });
             } else {
               // URL 不存在，添加新条目
               map.set(sanitized, {
@@ -304,16 +321,14 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
       setLastError(null);
 
       // 更新本地状态（延迟保存，点击保存按钮时统一处理）
-      setEntries((prev) => {
-        const next = prev.filter((item) => item.id !== entry.id);
-        if (entry.url === normalizedSelected) {
-          const fallback = next[0];
-          onChange(fallback ? fallback.url : "");
-        }
-        return next;
-      });
+      const next = entries.filter((item) => item.id !== entry.id);
+      setEntries(next);
+      if (entry.url === normalizedSelected) {
+        const fallback = next[0];
+        onChange(fallback ? fallback.url : "");
+      }
     },
-    [normalizedSelected, onChange],
+    [entries, normalizedSelected, onChange],
   );
 
   const runSpeedTest = useCallback(async () => {
@@ -323,6 +338,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
       return;
     }
 
+    const seq = ++speedTestSeqRef.current;
     setIsTesting(true);
     setLastError(null);
 
@@ -340,6 +356,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
       const results = await vscodeApi.testApiEndpoints(urls, {
         timeoutSecs: ENDPOINT_TIMEOUT_SECS[appId],
       });
+      if (!mountedRef.current || seq !== speedTestSeqRef.current) return;
 
       const resultMap = new Map(
         results.map((item) => [normalizeEndpointUrl(item.url), item]),
@@ -380,13 +397,15 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
         }
       }
     } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : `${t("endpointTest.testFailed", { error: String(error) })}`;
-      setLastError(message);
+      if (!mountedRef.current || seq !== speedTestSeqRef.current) return;
+      const detail = extractErrorMessage(error);
+      setLastError(
+        detail || t("endpointTest.testFailed", { error: String(error) }),
+      );
     } finally {
-      setIsTesting(false);
+      if (mountedRef.current && seq === speedTestSeqRef.current) {
+        setIsTesting(false);
+      }
     }
   }, [entries, autoSelect, appId, normalizedSelected, onChange, t]);
 
@@ -405,6 +424,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
       setIsSaving(true);
       setLastError(null);
 
+      const nextCustomUrls = new Set(initialCustomUrls);
       try {
         // 获取当前的自定义端点
         const currentCustomUrls = new Set(
@@ -415,34 +435,41 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
 
         // 找出新增的端点
         const toAdd = Array.from(currentCustomUrls).filter(
-          (url) => !initialCustomUrls.has(url),
+          (url) => !nextCustomUrls.has(url),
         );
 
         // 找出删除的端点
-        const toRemove = Array.from(initialCustomUrls).filter(
+        const toRemove = Array.from(nextCustomUrls).filter(
           (url) => !currentCustomUrls.has(url),
         );
 
-        // 批量添加
+        // 批量添加（逐条推进基线，部分失败时不重复提交已成功项）
         for (const url of toAdd) {
           await vscodeApi.addCustomEndpoint(appId, providerId, url);
+          nextCustomUrls.add(url);
         }
 
         // 批量删除
         for (const url of toRemove) {
           await vscodeApi.removeCustomEndpoint(appId, providerId, url);
+          nextCustomUrls.delete(url);
         }
 
-        // 更新初始端点列表
-        setInitialCustomUrls(currentCustomUrls);
+        if (mountedRef.current) {
+          setInitialCustomUrls(new Set(nextCustomUrls));
+        }
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : t("endpointTest.saveFailed");
-        setLastError(message);
-        setIsSaving(false);
+        if (mountedRef.current) {
+          setInitialCustomUrls(new Set(nextCustomUrls));
+          setLastError(
+            extractErrorMessage(error) || t("endpointTest.saveFailed"),
+          );
+        }
         return;
       } finally {
-        setIsSaving(false);
+        if (mountedRef.current) {
+          setIsSaving(false);
+        }
       }
     }
 
@@ -493,7 +520,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
       onClose={onClose}
       footer={footer}
     >
-      <div className="glass rounded-xl p-6 border border-white/10 flex flex-col gap-6">
+      <div className="glass rounded-xl p-6 border border-border flex flex-col gap-6">
         {/* 测速控制栏 */}
         <div className="flex items-center justify-between">
           <div className="text-sm text-fg-2">
@@ -517,7 +544,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               disabled={isTesting || !hasEndpoints}
               variant="neutral"
               size="compact"
-              className="w-24 gap-1.5"
+              className="min-w-24 px-3 gap-1.5"
             >
               {isTesting ? (
                 <>
@@ -555,6 +582,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               onClick={handleAddEndpoint}
               variant="outline"
               size="icon"
+              aria-label={t("common.add")}
             >
               <Plus className="h-4 w-4" />
             </Button>
@@ -577,8 +605,16 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               return (
                 <div
                   key={entry.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => handleSelect(entry.url)}
-                  className={`group flex cursor-pointer items-center justify-between px-3 py-2.5 rounded-lg border transition text-fg-1 ${
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      handleSelect(entry.url);
+                    }
+                  }}
+                  className={`group flex cursor-pointer items-center justify-between px-3 py-2.5 rounded-lg border transition text-fg-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     isSelected
                       ? "border-primary/70 bg-primary/5 shadow-sm"
                       : "border-border bg-surface hover:bg-subtle"
@@ -630,11 +666,12 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
 
                     <button
                       type="button"
+                      aria-label={t("common.delete")}
                       onClick={(event) => {
                         event.stopPropagation();
                         handleRemoveEndpoint(entry);
                       }}
-                      className="opacity-0 transition hover:text-danger-text group-hover:opacity-100"
+                      className="opacity-0 transition hover:text-danger-text focus-visible:opacity-100 group-hover:opacity-100"
                     >
                       <X className="h-4 w-4" />
                     </button>

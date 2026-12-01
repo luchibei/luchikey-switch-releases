@@ -294,7 +294,7 @@ export function McodeProviderForm({
       >
         {presetSelector}
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-sm text-danger-text">
             {error}
           </p>
         )}
@@ -308,7 +308,7 @@ export function McodeProviderForm({
               <div className="space-y-2">
                 <Label htmlFor="mcode-provider-key">
                   {t("opencode.providerKey")}
-                  <span aria-hidden="true" className="text-destructive ml-1">
+                  <span aria-hidden="true" className="text-danger-text ml-1">
                     *
                   </span>
                 </Label>
@@ -329,7 +329,7 @@ export function McodeProviderForm({
                 <p
                   className={
                     keyTaken || keyInvalid
-                      ? "text-xs text-destructive"
+                      ? "text-xs text-danger-text"
                       : "text-xs text-fg-2"
                   }
                 >

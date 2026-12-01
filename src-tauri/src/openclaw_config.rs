@@ -3,7 +3,7 @@
 //! 处理 `~/.openclaw/openclaw.json` 配置文件的读写操作（JSON5 格式）。
 //! OpenClaw 使用累加式供应商管理，所有供应商配置共存于同一配置文件中。
 
-use crate::config::{atomic_write, get_app_config_dir};
+use crate::config::{atomic_write_private, get_app_config_dir};
 use crate::error::AppError;
 use crate::settings::{effective_backup_retain_count, get_override_dir};
 use chrono::Local;
@@ -311,9 +311,13 @@ impl OpenClawConfigDocument {
         Ok(())
     }
 
+    #[cfg(test)]
     fn save(self) -> Result<OpenClawWriteOutcome, AppError> {
         let _guard = crate::sync_utils::lock_file_operation(openclaw_write_lock());
+        self.save_locked()
+    }
 
+    fn save_locked(self) -> Result<OpenClawWriteOutcome, AppError> {
         let current_source = if self.path.exists() {
             Some(fs::read_to_string(&self.path).map_err(|e| AppError::io(&self.path, e))?)
         } else {
@@ -348,7 +352,7 @@ impl OpenClawConfigDocument {
             .transpose()?
             .map(|path| path.display().to_string());
 
-        atomic_write(&self.path, next_source.as_bytes())?;
+        atomic_write_private(&self.path, next_source.as_bytes())?;
 
         let warnings = scan_openclaw_health_from_value(
             &json5::from_str::<Value>(&next_source).map_err(|e| {
@@ -367,9 +371,17 @@ impl OpenClawConfigDocument {
 }
 
 fn write_root_section(section: &str, value: &Value) -> Result<OpenClawWriteOutcome, AppError> {
+    let _guard = crate::sync_utils::lock_file_operation(openclaw_write_lock());
+    write_root_section_locked(section, value)
+}
+
+fn write_root_section_locked(
+    section: &str,
+    value: &Value,
+) -> Result<OpenClawWriteOutcome, AppError> {
     let mut document = OpenClawConfigDocument::load()?;
     document.set_root_section(section, value)?;
-    document.save()
+    document.save_locked()
 }
 
 fn create_openclaw_backup(source: &str) -> Result<PathBuf, AppError> {
@@ -387,7 +399,7 @@ fn create_openclaw_backup(source: &str) -> Result<PathBuf, AppError> {
         counter += 1;
     }
 
-    atomic_write(&backup_path, source.as_bytes())?;
+    atomic_write_private(&backup_path, source.as_bytes())?;
     cleanup_openclaw_backups(&backup_dir)?;
     Ok(backup_path)
 }
@@ -647,6 +659,7 @@ pub fn get_provider(id: &str) -> Result<Option<Value>, AppError> {
 ///
 /// 写入到 `models.providers`
 pub fn set_provider(id: &str, provider_config: Value) -> Result<OpenClawWriteOutcome, AppError> {
+    let _guard = crate::sync_utils::lock_file_operation(openclaw_write_lock());
     let mut full_config = read_openclaw_config()?;
     let root = ensure_object(&mut full_config);
     let models = root.entry("models".to_string()).or_insert_with(|| {
@@ -666,11 +679,12 @@ pub fn set_provider(id: &str, provider_config: Value) -> Result<OpenClawWriteOut
             "providers": {}
         })
     });
-    write_root_section("models", &models_value)
+    write_root_section_locked("models", &models_value)
 }
 
 /// 删除供应商配置
 pub fn remove_provider(id: &str) -> Result<OpenClawWriteOutcome, AppError> {
+    let _guard = crate::sync_utils::lock_file_operation(openclaw_write_lock());
     let mut config = read_openclaw_config()?;
     let mut removed = false;
 
@@ -692,7 +706,7 @@ pub fn remove_provider(id: &str) -> Result<OpenClawWriteOutcome, AppError> {
             "providers": {}
         })
     });
-    write_root_section("models", &models_value)
+    write_root_section_locked("models", &models_value)
 }
 
 // ============================================================================
@@ -750,6 +764,7 @@ pub fn get_default_model() -> Result<Option<OpenClawDefaultModel>, AppError> {
 
 /// 设置默认模型配置（agents.defaults.model）
 pub fn set_default_model(model: &OpenClawDefaultModel) -> Result<OpenClawWriteOutcome, AppError> {
+    let _guard = crate::sync_utils::lock_file_operation(openclaw_write_lock());
     let mut config = read_openclaw_config()?;
     let root = ensure_object(&mut config);
     let agents = root
@@ -767,7 +782,7 @@ pub fn set_default_model(model: &OpenClawDefaultModel) -> Result<OpenClawWriteOu
         .get("agents")
         .cloned()
         .unwrap_or_else(|| Value::Object(Map::new()));
-    write_root_section("agents", &agents_value)
+    write_root_section_locked("agents", &agents_value)
 }
 
 /// 读取模型目录/允许列表（agents.defaults.models）
@@ -791,6 +806,7 @@ pub fn get_model_catalog() -> Result<Option<HashMap<String, OpenClawModelCatalog
 pub fn set_model_catalog(
     catalog: &HashMap<String, OpenClawModelCatalogEntry>,
 ) -> Result<OpenClawWriteOutcome, AppError> {
+    let _guard = crate::sync_utils::lock_file_operation(openclaw_write_lock());
     let mut config = read_openclaw_config()?;
     let root = ensure_object(&mut config);
     let agents = root
@@ -808,7 +824,7 @@ pub fn set_model_catalog(
         .get("agents")
         .cloned()
         .unwrap_or_else(|| Value::Object(Map::new()));
-    write_root_section("agents", &agents_value)
+    write_root_section_locked("agents", &agents_value)
 }
 
 // ============================================================================
@@ -832,6 +848,7 @@ pub fn get_agents_defaults() -> Result<Option<OpenClawAgentsDefaults>, AppError>
 pub fn set_agents_defaults(
     defaults: &OpenClawAgentsDefaults,
 ) -> Result<OpenClawWriteOutcome, AppError> {
+    let _guard = crate::sync_utils::lock_file_operation(openclaw_write_lock());
     let mut config = read_openclaw_config()?;
     let root = ensure_object(&mut config);
     let agents = root
@@ -847,7 +864,7 @@ pub fn set_agents_defaults(
         .get("agents")
         .cloned()
         .unwrap_or_else(|| Value::Object(Map::new()));
-    write_root_section("agents", &agents_value)
+    write_root_section_locked("agents", &agents_value)
 }
 
 // ============================================================================

@@ -55,13 +55,19 @@ pub async fn refresh_local_skill_metadata(app_state: State<'_, AppState>) -> Res
 }
 
 #[tauri::command]
-pub fn get_skill_backups() -> Result<Vec<SkillBackupEntry>, String> {
-    SkillService::list_backups().map_err(|e| e.to_string())
+pub async fn get_skill_backups() -> Result<Vec<SkillBackupEntry>, String> {
+    tauri::async_runtime::spawn_blocking(SkillService::list_backups)
+        .await
+        .map_err(|e| format!("读取 Skill 备份列表失败: {e}"))?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn delete_skill_backup(backup_id: String) -> Result<bool, String> {
-    SkillService::delete_backup(&backup_id).map_err(|e| e.to_string())?;
+pub async fn delete_skill_backup(backup_id: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || SkillService::delete_backup(&backup_id))
+        .await
+        .map_err(|e| format!("删除 Skill 备份失败: {e}"))?
+        .map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -231,7 +237,10 @@ pub async fn migrate_skill_storage(
     target: SkillStorageLocation,
     app_state: State<'_, AppState>,
 ) -> Result<MigrationResult, String> {
-    SkillService::migrate_storage(&app_state.db, target).map_err(|e| e.to_string())
+    run_db_task(&app_state, move |state| {
+        SkillService::migrate_storage(&state.db, target).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// CC Switch 目录下放 Skill 主副本的位置（改过配置目录就是改后的）

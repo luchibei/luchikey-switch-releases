@@ -77,8 +77,11 @@ pub async fn webdav_sync_upload(state: State<'_, AppState>) -> Result<Value, Str
 }
 
 #[tauri::command]
-pub async fn webdav_sync_download(state: State<'_, AppState>) -> Result<Value, String> {
-    sync_support::sync_download::<WebDavBackend>(&state).await
+pub async fn webdav_sync_download(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    sync_support::sync_download::<WebDavBackend>(&state, &app).await
 }
 
 #[tauri::command]

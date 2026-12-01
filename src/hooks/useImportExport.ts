@@ -96,12 +96,8 @@ export function useImportExport(
       }
 
       setBackupId(result.backupId ?? null);
-      // 导入成功后立即触发外部刷新（与 live 同步结果解耦）
-      // - 避免 sync 失败时 UI 不刷新
-      // - 避免依赖 setTimeout（组件卸载会取消）
-      void onImportSuccess?.();
-
       const syncResult = await syncCurrentProvidersLiveSafe();
+      await onImportSuccess?.();
       if (syncResult.ok) {
         setStatus("success");
         toast.success(
@@ -147,11 +143,6 @@ export function useImportExport(
       const defaultName = `luchikey-export-${stamp}.sql`;
       const destination = await settingsApi.saveFileDialog(defaultName);
       if (!destination) {
-        toast.error(
-          t("settings.selectFileFailed", {
-            defaultValue: "请选择 SQL 备份保存路径",
-          }),
-        );
         return;
       }
 

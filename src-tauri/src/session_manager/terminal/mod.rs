@@ -305,43 +305,60 @@ fn build_wezterm_compatible_args_with_shell(
 }
 
 #[cfg(unix)]
+fn build_warp_script_body(cwd: &str, command: &str) -> String {
+    let escaped_cwd = shell_escape(cwd);
+    format!(
+        "#!/usr/bin/env sh\n\nrm -- \"$0\"\n\ncd -- {escaped_cwd} || exit 1\n\nexec {command}\n"
+    )
+}
+
+#[cfg(unix)]
 fn launch_warp(command: &str, cwd: Option<&str>) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
     let cwd = cwd.ok_or("Failed to resume session without cwd")?;
+    let temp_dir = std::env::temp_dir();
 
     let mut script_file = tempfile::Builder::new()
+        .prefix("luchikey-warp-")
+        .suffix(".sh")
         .disable_cleanup(true)
-        .permissions(std::fs::Permissions::from_mode(0o755))
-        .tempfile_in(cwd)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempfile_in(&temp_dir)
         .map_err(|e| format!("Failed to create temporary script file for launching Warp: {e}"))?;
 
-    writeln!(
-        &mut script_file,
-        r#"#!/usr/bin/env sh
-
-        rm -- "$0"
-
-        exec {command}
-        "#,
-    )
-    .map_err(|e| format!("Failed to write to temporary script file for Warp: {e}"))?;
+    let script_path = script_file.path().to_path_buf();
+    let body = build_warp_script_body(cwd, command);
+    if let Err(e) = script_file.write_all(body.as_bytes()) {
+        let _ = std::fs::remove_file(&script_path);
+        return Err(format!(
+            "Failed to write to temporary script file for Warp: {e}"
+        ));
+    }
+    drop(script_file);
 
     let mut warp_url = url::Url::parse("warp://action/new_tab").unwrap();
     warp_url
         .query_pairs_mut()
-        .append_pair("path", &script_file.path().to_string_lossy());
+        .append_pair("path", &script_path.to_string_lossy());
     let warp_url = warp_url.to_string();
 
-    let status = Command::new("open")
+    let status = match Command::new("open")
         .args(["-a", "Warp", &warp_url])
         .status()
-        .map_err(|e| format!("Failed to launch Warp: {e}"))?;
+    {
+        Ok(status) => status,
+        Err(e) => {
+            let _ = std::fs::remove_file(&script_path);
+            return Err(format!("Failed to launch Warp: {e}"));
+        }
+    };
 
     if status.success() {
         Ok(())
     } else {
+        let _ = std::fs::remove_file(&script_path);
         Err("Failed to launch Warp.".to_string())
     }
 }
@@ -581,5 +598,14 @@ mod tests {
             build_shell_command("claude --resume x", Some("/tmp/$(id -un)")),
             "cd '/tmp/$(id -un)' && claude --resume x"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn warp_script_body_escapes_cwd_and_self_cleans() {
+        let body = build_warp_script_body("/tmp/it's/$(work)", "claude --resume r1");
+        assert!(body.contains("rm -- \"$0\""));
+        assert!(body.contains("cd -- '/tmp/it'\\''s/$(work)' || exit 1"));
+        assert!(body.contains("exec claude --resume r1"));
     }
 }

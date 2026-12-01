@@ -918,10 +918,12 @@ pub fn read_live_provider_settings(app: String) -> Result<serde_json::Value, App
 
 #[tauri::command]
 pub async fn test_api_endpoints(
+    state: State<'_, AppState>,
     urls: Vec<String>,
     #[allow(non_snake_case)] timeoutSecs: Option<u64>,
 ) -> Result<Vec<EndpointLatency>, AppError> {
-    SpeedtestService::test_endpoints(urls, timeoutSecs).await
+    let proxy_listener = state.proxy_service.active_listen_endpoint().await;
+    SpeedtestService::test_endpoints_with_listener(urls, timeoutSecs, proxy_listener).await
 }
 
 #[tauri::command]

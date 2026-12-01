@@ -309,7 +309,7 @@ const AgentsDefaultsPanel: React.FC = () => {
                         variant="ghost"
                         size="icon"
                         aria-label={t("common.delete")}
-                        className="h-9 w-9 shrink-0 text-fg-2 hover:text-destructive"
+                        className="h-9 w-9 shrink-0 text-fg-2 hover:text-danger-text"
                         onClick={() => handleRemoveFallback(index)}
                       >
                         <Trash2 className="w-4 h-4" />

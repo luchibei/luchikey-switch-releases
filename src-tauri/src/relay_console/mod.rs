@@ -408,6 +408,29 @@ fn normalize_webview_proxy_url(raw: &str) -> Option<Url> {
     Some(parsed)
 }
 
+fn wait_for_window_destroyed(app: &AppHandle) {
+    // `window.destroy()` runs asynchronously on the main UI thread; waiting on this
+    // background task prevents label collisions or immediate reopen races.
+    for _ in 0..50 {
+        if app.get_webview_window(CONSOLE_LABEL).is_none() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn schedule_delayed_sweep(base_dir: PathBuf) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _guard = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
+            let keep = read_generation(&base_dir);
+            sweep_old_data_dirs(&base_dir, keep);
+        })
+        .await;
+    });
+}
+
 /// 打开控制台窗口；已经开着就切过去。`path` 是站内路径（如 `/keys`），给了就跳到那一页。
 pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<(), String> {
     let target = policy::console_url(path)?;
@@ -417,6 +440,7 @@ pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<
     let desired_proxy_str = desired_proxy.as_ref().map(|u| u.as_str().to_string());
 
     let _one_at_a_time = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut proxy_recreated = false;
     if let Some(window) = app.get_webview_window(CONSOLE_LABEL) {
         let proxy_changed = APPLIED_PROXY
             .lock()
@@ -426,6 +450,12 @@ pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<
         if proxy_changed {
             log::info!("[relay_console] 全局代理已变更，重建控制台窗口以应用新代理");
             let _ = window.destroy();
+            drop(window);
+            *APPLIED_PROXY.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            wait_for_window_destroyed(app);
+            let base_dir = console_base_dir(app)?;
+            let _ = bump_generation(&base_dir)?;
+            proxy_recreated = true;
         } else {
             if let Some(next_title) = title.map(str::trim).filter(|value| !value.is_empty()) {
                 let _ = window.set_title(next_title);
@@ -447,6 +477,9 @@ pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<
     let base_dir = console_base_dir(app)?;
     let generation = read_generation(&base_dir);
     sweep_old_data_dirs(&base_dir, generation);
+    if proxy_recreated {
+        schedule_delayed_sweep(base_dir.clone());
+    }
     let data_dir = dir_for_generation(&base_dir, generation);
     let window = build(app, target, title, data_dir, desired_proxy)?;
     reveal(&window);
@@ -466,19 +499,12 @@ pub fn clear_data(app: &AppHandle, _title: Option<&str>) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(CONSOLE_LABEL) {
         let _ = window.clear_all_browsing_data();
         let _ = window.destroy();
+        drop(window);
+        wait_for_window_destroyed(app);
     }
     *APPLIED_PROXY.lock().unwrap_or_else(PoisonError::into_inner) = None;
     sweep_old_data_dirs(&base_dir, next_generation);
-    let base_dir_delayed = base_dir.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(800)).await;
-        let _ = tokio::task::spawn_blocking(move || {
-            let _guard = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
-            let keep = read_generation(&base_dir_delayed);
-            sweep_old_data_dirs(&base_dir_delayed, keep);
-        })
-        .await;
-    });
+    schedule_delayed_sweep(base_dir);
     Ok(())
 }
 

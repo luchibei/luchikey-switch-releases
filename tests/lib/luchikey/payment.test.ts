@@ -211,3 +211,15 @@ describe("helpers", () => {
     expect(orderPhase("SOMETHING_NEW")).toBe("failed");
   });
 });
+
+describe("quotePaymentFee overflow and invalid guards", () => {
+  it("returns zero instead of throwing or producing NaN for unsafe or out-of-range inputs", () => {
+    expect(quotePaymentFee(Number.MAX_SAFE_INTEGER, 1, 2)).toEqual({
+      fee: 0,
+      total: 0,
+    });
+    expect(quotePaymentFee(100, 1, -1)).toEqual({ fee: 0, total: 0 });
+    expect(quotePaymentFee(100, 1, 7)).toEqual({ fee: 0, total: 0 });
+    expect(quotePaymentFee(100, Number.NaN, 2)).toEqual({ fee: 0, total: 0 });
+  });
+});

@@ -22,7 +22,7 @@ use crate::sync_utils::MutexExt;
 const INDEX_FILE: &str = "skill-repo-tokens.json";
 /// 钥匙串条目的 service（macOS）/ 目标名前缀（Windows），account 是主机名
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
-const KEYCHAIN_SERVICE: &str = "cc-switch-skill-repo";
+const KEYCHAIN_SERVICE: &str = "luchikey-switch-skill-repo";
 /// GitHub、GitLab、Gitea 的令牌都在百字以内，留足余量；也远小于 Windows 凭据 2560 字节的上限
 const MAX_TOKEN_LEN: usize = 1024;
 

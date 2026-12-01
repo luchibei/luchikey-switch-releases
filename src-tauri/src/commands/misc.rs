@@ -113,6 +113,12 @@ pub async fn is_portable_mode() -> Result<bool, String> {
     Ok(crate::app_update::is_portable())
 }
 
+/// 判断当前安装形态是否支持应用内自动下载并安装更新（便携版与 Linux 非 AppImage 为 false）
+#[tauri::command]
+pub async fn is_auto_install_supported() -> Result<bool, String> {
+    Ok(crate::app_update::auto_install_supported())
+}
+
 /// 获取应用启动阶段的初始化错误（若有）。
 /// 用于前端在早期主动拉取，避免事件订阅竞态导致的提示缺失。
 #[tauri::command]

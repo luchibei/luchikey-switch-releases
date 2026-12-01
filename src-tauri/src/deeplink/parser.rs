@@ -209,6 +209,12 @@ fn parse_provider_deeplink(
     let usage_script = params.get("usageScript").cloned();
     let usage_api_key = params.get("usageApiKey").cloned();
     let usage_base_url = params.get("usageBaseUrl").cloned();
+    if let Some(ref ubu) = usage_base_url {
+        let trimmed = ubu.trim();
+        if !trimmed.is_empty() {
+            validate_url(trimmed, "usageBaseUrl")?;
+        }
+    }
     let usage_access_token = params.get("usageAccessToken").cloned();
     let usage_user_id = params.get("usageUserId").cloned();
     let usage_auto_interval = params

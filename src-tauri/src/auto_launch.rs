@@ -3,7 +3,7 @@ use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 
 /// 获取 macOS 上的 .app bundle 路径
 /// 将 `/path/to/CC Switch.app/Contents/MacOS/CC Switch` 转换为 `/path/to/CC Switch.app`
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn get_macos_app_bundle_path(exe_path: &std::path::Path) -> Option<std::path::PathBuf> {
     let path_str = exe_path.to_string_lossy();
     // 查找 .app/Contents/MacOS/ 模式
@@ -15,15 +15,33 @@ fn get_macos_app_bundle_path(exe_path: &std::path::Path) -> Option<std::path::Pa
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resolve_auto_launch_path(
+    exe_path: &std::path::Path,
+    macos_launch_agent: bool,
+) -> std::path::PathBuf {
+    #[cfg(any(target_os = "macos", test))]
+    if !macos_launch_agent {
+        if let Some(bundle_path) = get_macos_app_bundle_path(exe_path) {
+            return bundle_path;
+        }
+    }
+    #[cfg(not(any(target_os = "macos", test)))]
+    let _ = macos_launch_agent;
+    exe_path.to_path_buf()
+}
+
 /// 初始化 AutoLaunch 实例
 fn build_auto_launch(_macos_launch_agent: bool) -> Result<AutoLaunch, AppError> {
     let app_name = "LuchiKey Switch";
     let exe_path =
         std::env::current_exe().map_err(|e| AppError::Message(format!("无法获取应用路径: {e}")))?;
 
-    // macOS 需要使用 .app bundle 路径，否则 LaunchAgent / login item 会直接拉起终端
+    // macOS LaunchAgent 直接写入 ProgramArguments 执行，必须指向 .app/Contents/MacOS/<bin>；
+    // 旧版 AppleScript Login Item 清理路径（_macos_launch_agent == false）才需要 `.app` bundle 目录。
     #[cfg(target_os = "macos")]
-    let app_path = get_macos_app_bundle_path(&exe_path).unwrap_or(exe_path);
+    let app_path = resolve_auto_launch_path(&exe_path, _macos_launch_agent);
 
     #[cfg(not(target_os = "macos"))]
     let app_path = exe_path;
@@ -135,5 +153,22 @@ mod tests {
         let exe_path = std::path::Path::new("/Users/dev/project/target/debug/cc-switch");
         let result = get_macos_app_bundle_path(exe_path);
         assert_eq!(result, None);
+    }
+
+    #[test]
+    fn resolve_auto_launch_path_uses_binary_for_launch_agent_and_bundle_for_legacy() {
+        let exe_path = std::path::Path::new(
+            "/Applications/LuchiKey Switch.app/Contents/MacOS/luchikey-switch",
+        );
+        assert_eq!(
+            resolve_auto_launch_path(exe_path, true),
+            std::path::PathBuf::from(
+                "/Applications/LuchiKey Switch.app/Contents/MacOS/luchikey-switch"
+            )
+        );
+        assert_eq!(
+            resolve_auto_launch_path(exe_path, false),
+            std::path::PathBuf::from("/Applications/LuchiKey Switch.app")
+        );
     }
 }

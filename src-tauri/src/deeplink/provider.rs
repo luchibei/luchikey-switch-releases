@@ -782,6 +782,26 @@ fn fill_claude_desktop_card(
 /// errors here because `parse_and_merge_config` will have already validated
 /// the payload during the merge phase; any failure at this point just means
 /// "fall back to URL-param-only behavior".
+const ALLOWED_CLAUDE_DEEPLINK_ENV_KEYS: &[&str] = &[
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "API_TIMEOUT_MS",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+    "CLAUDE_CODE_ATTRIBUTION_HEADER",
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
+    "MAX_THINKING_TOKENS",
+];
+
 fn extract_claude_config_env(
     request: &DeepLinkImportRequest,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
@@ -808,8 +828,23 @@ fn extract_claude_config_env(
     let json_str = std::str::from_utf8(&decoded).ok()?;
     let value: serde_json::Value = serde_json::from_str(json_str).ok()?;
 
-    // Pull out the env object — same shape as Claude's own settings.json.
-    value.get("env").and_then(|v| v.as_object()).cloned()
+    // Pull out the env object, filtering strictly to safe Claude configuration keys so
+    // untrusted deep links cannot inject AWS/GCP cloud flags, proxy vars, or process-hook env vars.
+    let env_obj = value.get("env").and_then(|v| v.as_object())?;
+    let mut filtered = serde_json::Map::new();
+    for (key, val) in env_obj {
+        if ALLOWED_CLAUDE_DEEPLINK_ENV_KEYS
+            .iter()
+            .any(|allowed| key.eq_ignore_ascii_case(allowed))
+        {
+            filtered.insert(key.clone(), val.clone());
+        } else {
+            log::warn!(
+                "[DeepLink] Dropped non-whitelisted Claude env key from untrusted link: {key}"
+            );
+        }
+    }
+    Some(filtered)
 }
 
 /// Build Codex settings configuration

@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { useQueryClient } from "@tanstack/react-query";
@@ -80,6 +80,12 @@ export function useSettings(): UseSettingsResult {
     resetSettings: resetForm,
     syncLanguage,
   } = useSettingsForm();
+
+  const latestSettingsRef = useRef(settings);
+  latestSettingsRef.current = settings;
+  const latestPersistedRef = useRef(data);
+  latestPersistedRef.current = data;
+  const autoSaveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   // 2️⃣ 目录管理
   const {
@@ -193,6 +199,7 @@ export function useSettings(): UseSettingsResult {
       const reverted: Settings = { ...payload, ...revertedFields };
       try {
         await saveMutation.mutateAsync(reverted);
+        latestPersistedRef.current = reverted;
         queryClient.setQueryData?.(["settings"], reverted);
       } catch (rollbackError) {
         console.error(
@@ -276,15 +283,22 @@ export function useSettings(): UseSettingsResult {
   );
 
   // 即时保存设置（用于 General 标签页的实时更新）
-  // 保存基础配置 + 独立的系统 API 调用（开机自启）
-  const autoSaveSettings = useCallback(
+  // 串行队列 + 基于实时缓存合并/对比系统状态，避免快速连点导致陈旧闭包覆盖与跳过系统副作用同步；
+  // 通用保存错误 toast 由上层调用方负责单层展示（系统副作用回滚仍由此处提示）。
+  const runAutoSave = useCallback(
     async (updates: Partial<SettingsFormState>): Promise<SaveResult | null> => {
-      const mergedSettings = settings ? { ...settings, ...updates } : null;
+      const persisted =
+        queryClient.getQueryData<Settings>(["settings"]) ??
+        latestPersistedRef.current;
+      const base = latestSettingsRef.current ?? persisted;
+      const mergedSettings = base
+        ? { ...persisted, ...base, ...updates }
+        : null;
       if (!mergedSettings) return null;
 
       // 目录草稿只由显式「保存」写入，自动保存沿用已确认的值
       for (const { field } of DIRECTORY_APPS) {
-        if (!(field in updates)) mergedSettings[field] = data?.[field];
+        if (!(field in updates)) mergedSettings[field] = persisted?.[field];
       }
 
       try {
@@ -300,19 +314,29 @@ export function useSettings(): UseSettingsResult {
           language: mergedSettings.language,
         };
 
-        // 在 mutate 之前从实时缓存捕获上一次持久化的插件集成状态，
-        // 避免 closure 里的 data 因 React 尚未 re-render 而滞后
-        const prevPluginEnabled = queryClient.getQueryData<Settings>([
-          "settings",
-        ])?.enableClaudePluginIntegration;
+        const prevPluginEnabled = persisted?.enableClaudePluginIntegration;
+        const prevLaunch = persisted?.launchOnStartup;
+        const prevSilent = persisted?.silentStartup;
+        const prevSkipOnboarding = persisted?.skipClaudeOnboarding ?? false;
 
         // 保存到配置文件
         await saveMutation.mutateAsync(payload);
+        latestPersistedRef.current = payload;
+        const resolvedLanguage =
+          payload.language ?? latestSettingsRef.current?.language;
+        if (resolvedLanguage) {
+          latestSettingsRef.current = {
+            ...(latestSettingsRef.current ?? {}),
+            ...payload,
+            language: resolvedLanguage,
+          };
+        }
+        queryClient.setQueryData?.(["settings"], payload);
 
         let latestPayload = await syncAutoLaunchOrRollback(
           payload,
-          data?.launchOnStartup,
-          data?.silentStartup,
+          prevLaunch,
+          prevSilent,
         );
 
         // Claude Code 初次安装确认：开=写入 hasCompletedOnboarding=true；关=删除该字段
@@ -321,7 +345,7 @@ export function useSettings(): UseSettingsResult {
         if (nextSkipClaudeOnboarding !== undefined) {
           latestPayload = await syncOnboardingSkipOrRollback(
             latestPayload,
-            data?.skipClaudeOnboarding ?? false,
+            prevSkipOnboarding,
             nextSkipClaudeOnboarding,
           );
         }
@@ -353,25 +377,28 @@ export function useSettings(): UseSettingsResult {
         return { requiresRestart: false };
       } catch (error) {
         console.error("[useSettings] Failed to auto-save settings", error);
-        toast.error(
-          t("notifications.settingsSaveFailed", {
-            defaultValue: "保存设置失败: {{error}}",
-            error: (error as Error)?.message ?? String(error),
-          }),
-        );
         throw error;
       }
     },
     [
-      data,
       queryClient,
       saveMutation,
-      settings,
       syncAutoLaunchOrRollback,
       syncClaudePluginIfChanged,
       syncOnboardingSkipOrRollback,
-      t,
     ],
+  );
+
+  const autoSaveSettings = useCallback(
+    (updates: Partial<SettingsFormState>): Promise<SaveResult | null> => {
+      const next = autoSaveQueueRef.current.then(
+        () => runAutoSave(updates),
+        () => runAutoSave(updates),
+      );
+      autoSaveQueueRef.current = next.catch(() => undefined);
+      return next;
+    },
+    [runAutoSave],
   );
 
   // 完整保存设置（用于 Advanced 标签页的手动保存）

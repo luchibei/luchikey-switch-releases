@@ -414,8 +414,14 @@ impl SkillService {
         }
 
         let file = body.into_inner().map_err(|e| e.into_error())?;
-        let archive = Self::open_downloaded_archive(file)?;
-        Self::extract_repo_archive(archive, dest)
+        let dest = dest.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let archive = Self::open_downloaded_archive(file)?;
+            Self::extract_repo_archive(archive, &dest)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("解压归档任务执行失败: {e}"))??;
+        Ok(())
     }
 
     /// 打开下载到的归档。不兼容 GitHub / GitLab / Gitea 接口的站点（如 cnb.cool，#9812）
@@ -694,18 +700,86 @@ impl SkillService {
         Self::write_file_within_budget(&mut reader, dest, total_bytes)
     }
 
-    /// 递归复制目录
+    /// 递归复制目录（使用 symlink_metadata 防循环和越界符号链接，并限制最大递归深度）
     pub(super) fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
+        let canonical_root = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+        let mut visited = std::collections::HashSet::new();
+        if src.exists() {
+            visited.insert(canonical_root.clone());
+        }
+        Self::copy_dir_recursive_inner(&canonical_root, src, dest, 0, &mut visited)
+    }
+
+    fn copy_dir_recursive_inner(
+        canonical_root: &Path,
+        src: &Path,
+        dest: &Path,
+        depth: usize,
+        visited: &mut std::collections::HashSet<PathBuf>,
+    ) -> Result<()> {
+        const MAX_COPY_DEPTH: usize = 64;
+        if depth > MAX_COPY_DEPTH {
+            return Err(anyhow!(
+                "目录递归深度超过上限 ({MAX_COPY_DEPTH}): {}",
+                src.display()
+            ));
+        }
+
         fs::create_dir_all(dest)?;
 
         for entry in fs::read_dir(src)? {
             let entry = entry?;
             let path = entry.path();
             let dest_path = dest.join(entry.file_name());
+            let meta = fs::symlink_metadata(&path)?;
+            let file_type = meta.file_type();
 
-            if path.is_dir() {
-                Self::copy_dir_recursive(&path, &dest_path)?;
-            } else {
+            if file_type.is_symlink() {
+                let Ok(target) = fs::canonicalize(&path) else {
+                    log::warn!("跳过无法解析的符号链接: {}", path.display());
+                    continue;
+                };
+                if !target.starts_with(canonical_root) {
+                    log::warn!(
+                        "跳过指向 Skill 根目录之外的符号链接: {} -> {}",
+                        path.display(),
+                        target.display()
+                    );
+                    continue;
+                }
+                if target.is_dir() {
+                    if !visited.insert(target.clone()) {
+                        log::warn!("跳过形成环路的目录符号链接: {}", path.display());
+                        continue;
+                    }
+                    Self::copy_dir_recursive_inner(
+                        canonical_root,
+                        &target,
+                        &dest_path,
+                        depth + 1,
+                        visited,
+                    )?;
+                } else if target.is_file() {
+                    fs::copy(&target, &dest_path)?;
+                }
+                continue;
+            }
+
+            if file_type.is_dir() {
+                if let Ok(canonical_dir) = fs::canonicalize(&path) {
+                    if !visited.insert(canonical_dir) {
+                        log::warn!("跳过重复访问的目录: {}", path.display());
+                        continue;
+                    }
+                }
+                Self::copy_dir_recursive_inner(
+                    canonical_root,
+                    &path,
+                    &dest_path,
+                    depth + 1,
+                    visited,
+                )?;
+            } else if file_type.is_file() {
                 fs::copy(&path, &dest_path)?;
             }
         }

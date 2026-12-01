@@ -66,7 +66,11 @@ fn check_request(
     listen_address: &str,
     client_host: Option<&str>,
 ) -> Result<(), &'static str> {
-    if !path.starts_with(TOKEN_PROTECTED_PREFIX) && headers.contains_key(header::ORIGIN) {
+    if !path.starts_with(TOKEN_PROTECTED_PREFIX)
+        && (headers.contains_key(header::ORIGIN)
+            || headers.contains_key("sec-fetch-site")
+            || headers.contains_key("sec-fetch-mode"))
+    {
         return Err("requests from web pages are not accepted");
     }
     if is_loopback_listener(listen_address) {
@@ -222,6 +226,32 @@ mod tests {
         assert_eq!(check_request("/v1/messages", &h, "0.0.0.0", None), Ok(()));
         assert_eq!(
             check_request("/v1/messages", &h, "192.168.1.5", None),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn sec_fetch_headers_rejected_even_on_lan_listener() {
+        let site = headers(&[
+            ("host", "devbox.corp.example:15721"),
+            ("sec-fetch-site", "cross-site"),
+        ]);
+        assert_eq!(
+            check_request("/v1/messages", &site, "0.0.0.0", None),
+            Err("requests from web pages are not accepted")
+        );
+
+        let mode = headers(&[
+            ("host", "devbox.corp.example:15721"),
+            ("sec-fetch-mode", "no-cors"),
+        ]);
+        assert_eq!(
+            check_request("/v1/messages", &mode, "0.0.0.0", None),
+            Err("requests from web pages are not accepted")
+        );
+
+        assert_eq!(
+            check_request("/claude-desktop/v1/messages", &site, "0.0.0.0", None),
             Ok(())
         );
     }

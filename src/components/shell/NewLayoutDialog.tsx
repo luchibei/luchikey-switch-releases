@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { providersApi, settingsApi } from "@/lib/api";
 import { useSettingsQuery } from "@/lib/query";
-import { markSeen } from "@/lib/whatsNew";
+import { markSeen } from "@/lib/version";
 import type { Settings } from "@/types";
 import { APP_IDS } from "@/config/appSpecs";
 

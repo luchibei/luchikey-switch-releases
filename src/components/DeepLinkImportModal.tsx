@@ -10,8 +10,12 @@ import { getAppLabel } from "@/config/appConfig";
 import { appHas } from "@/config/appSpecs";
 import { providersApi } from "@/lib/api";
 import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
+import { openclawKeys } from "@/hooks/useOpenClaw";
+import { invalidateHermesProviderCaches } from "@/hooks/useHermes";
+import { invalidatePiProviderCaches } from "@/lib/query/pi";
 import { toast } from "@/lib/toast";
 import { decodeBase64Utf8 } from "@/lib/utils/base64";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { Button } from "@/components/ui/button";
 import {
   DialogContent,
@@ -153,6 +157,23 @@ export function DeepLinkImportModal({
           await queryClient.invalidateQueries({
             queryKey: ["opencode", "runtime-models"],
           });
+        } else if (importingRequest.app === "openclaw") {
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: openclawKeys.liveProviderIds,
+            }),
+            queryClient.invalidateQueries({
+              queryKey: openclawKeys.defaultModel,
+            }),
+            queryClient.invalidateQueries({ queryKey: openclawKeys.health }),
+          ]);
+        } else if (importingRequest.app === "hermes") {
+          await invalidateHermesProviderCaches(queryClient);
+        } else if (
+          importingRequest.app === "pi" ||
+          importingRequest.app === "omp"
+        ) {
+          await invalidatePiProviderCaches(queryClient, importingRequest.app);
         }
         await refreshTrayMenu();
         toast.success(t("deeplink.importSuccess"), {
@@ -223,7 +244,7 @@ export function DeepLinkImportModal({
     } catch (error) {
       console.error("Failed to import from deep link:", error);
       toast.error(t("deeplink.importError"), {
-        description: error instanceof Error ? error.message : String(error),
+        description: extractErrorMessage(error),
       });
     } finally {
       importingRef.current = false;

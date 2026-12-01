@@ -55,6 +55,35 @@ impl SkillService {
         skip_bytecode: bool,
         files: &mut Vec<PathBuf>,
     ) -> Result<()> {
+        let canonical_base = fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(fs::canonicalize(current).unwrap_or_else(|_| current.to_path_buf()));
+        Self::collect_files_for_hash_inner(
+            &canonical_base,
+            current,
+            skip_bytecode,
+            0,
+            &mut visited,
+            files,
+        )
+    }
+
+    fn collect_files_for_hash_inner(
+        canonical_base: &Path,
+        current: &Path,
+        skip_bytecode: bool,
+        depth: usize,
+        visited: &mut std::collections::HashSet<PathBuf>,
+        files: &mut Vec<PathBuf>,
+    ) -> Result<()> {
+        const MAX_HASH_DEPTH: usize = 64;
+        if depth > MAX_HASH_DEPTH {
+            return Err(anyhow!(
+                "目录递归深度超过上限 ({MAX_HASH_DEPTH}): {}",
+                current.display()
+            ));
+        }
+
         let entries = fs::read_dir(current)
             .with_context(|| format!("读取目录失败: {}", current.display()))?;
         for entry in entries {
@@ -64,12 +93,64 @@ impl SkillService {
                 continue;
             }
             let path = entry.path();
-            if path.is_dir() {
+            let meta = fs::symlink_metadata(&path)?;
+            let file_type = meta.file_type();
+
+            if file_type.is_symlink() {
+                let Ok(target) = fs::canonicalize(&path) else {
+                    log::warn!("计算哈希时跳过悬空符号链接: {}", path.display());
+                    continue;
+                };
+                if !target.starts_with(canonical_base) {
+                    log::warn!(
+                        "计算哈希时跳过越界符号链接: {} -> {}",
+                        path.display(),
+                        target.display()
+                    );
+                    continue;
+                }
+                if target.is_dir() {
+                    if skip_bytecode && name == "__pycache__" {
+                        continue;
+                    }
+                    if !visited.insert(target) {
+                        continue;
+                    }
+                    Self::collect_files_for_hash_inner(
+                        canonical_base,
+                        &path,
+                        skip_bytecode,
+                        depth + 1,
+                        visited,
+                        files,
+                    )?;
+                } else if target.is_file() {
+                    if skip_bytecode && name.ends_with(".pyc") {
+                        continue;
+                    }
+                    files.push(path);
+                }
+                continue;
+            }
+
+            if file_type.is_dir() {
                 if skip_bytecode && name == "__pycache__" {
                     continue;
                 }
-                Self::collect_files_for_hash(base, &path, skip_bytecode, files)?;
-            } else {
+                if let Ok(canonical_dir) = fs::canonicalize(&path) {
+                    if !visited.insert(canonical_dir) {
+                        continue;
+                    }
+                }
+                Self::collect_files_for_hash_inner(
+                    canonical_base,
+                    &path,
+                    skip_bytecode,
+                    depth + 1,
+                    visited,
+                    files,
+                )?;
+            } else if file_type.is_file() {
                 if skip_bytecode && name.ends_with(".pyc") {
                     continue;
                 }

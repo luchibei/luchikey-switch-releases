@@ -214,7 +214,7 @@ export class PageErrorBoundary extends React.Component<
           className="w-full max-w-md space-y-4 rounded-[22px] border border-border bg-surface p-6 shadow-sm"
         >
           <div className="flex items-start gap-3">
-            <TriangleAlert className="mt-0.5 size-5 shrink-0 text-destructive" />
+            <TriangleAlert className="mt-0.5 size-5 shrink-0 text-danger-text" />
             <div className="space-y-1">
               <h2 className="text-base font-bold text-fg-1">
                 {i18n.t("errors.frontendCrashTitle", {

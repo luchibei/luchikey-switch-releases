@@ -270,8 +270,12 @@ describe("links that open a new window in the console window", () => {
         expect(page.pluginInvoke).not.toHaveBeenCalled();
       });
 
-      it("treats Ctrl-click and Shift-click on an ordinary link the same way", () => {
-        for (const init of [{ ctrlKey: true }, { shiftKey: true }]) {
+      it("treats Ctrl-click, Cmd-click and Shift-click on an ordinary link the same way", () => {
+        for (const init of [
+          { ctrlKey: true },
+          { metaKey: true },
+          { shiftKey: true },
+        ]) {
           const page = newPage(order);
           click(page, link(page, { href: "https://example.com/a" }), init);
           expect(page.open).toHaveBeenCalledWith(
@@ -300,10 +304,6 @@ describe("links that open a new window in the console window", () => {
           [
             { href: "https://shop.luchikey.com/", target: "_blank" },
             { button: 1 },
-          ],
-          [
-            { href: "https://shop.luchikey.com/", target: "_blank" },
-            { metaKey: true },
           ],
           [
             { href: "https://shop.luchikey.com/", target: "_blank" },

@@ -155,11 +155,23 @@ export function LoginForm({
     });
   }, [refetchCaptcha, twoFactorEmail]);
 
-  const canSubmit = !submitting && agreement.ready && captcha !== undefined;
+  const canSubmit =
+    !submitting &&
+    agreement.ready &&
+    captcha !== undefined &&
+    !captchaQuery.isError &&
+    !captchaQuery.isFetching;
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!captcha || inFlightRef.current) return;
+    if (
+      !captcha ||
+      captchaQuery.isError ||
+      captchaQuery.isFetching ||
+      inFlightRef.current
+    ) {
+      return;
+    }
     if (agreement.missing) {
       setError(t("luchikey.login.agreementNeeded"));
       return;
@@ -194,8 +206,12 @@ export function LoginForm({
       if (isRelayError(err) && err.kind === "invalidCredentials") {
         setWrongPasswords((count) => count + 1);
       }
-      // 验证码用一次就作废，不管为什么失败都换一张
-      refreshCaptcha();
+      // 仅当请求已实际到达网关业务校验时才换验证码；本地未发出（network/timeout/non-relay）保留原图免误清输入
+      const captchaNotReached =
+        !isRelayError(err) || err.kind === "network" || err.kind === "timeout";
+      if (!captchaNotReached) {
+        refreshCaptcha();
+      }
     } finally {
       inFlightRef.current = false;
       if (mountedRef.current) setSubmitting(false);

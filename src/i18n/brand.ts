@@ -136,19 +136,49 @@ function mergeMessages(base: Messages, extra: Messages): Messages {
 const zh: Messages = {
   // 要露品牌名的地方（行文里的应用名在中文里是「本应用」，见 APP_NAME_IN_TEXT）
   app: { title: BRAND_NAME },
+  common: {
+    expand: "展开",
+    show: "显示",
+    hide: "隐藏",
+  },
+  deeplink: {
+    mcp: {
+      headers: "请求头",
+    },
+  },
+  sessionManager: {
+    loadFailed: "加载会话列表失败",
+  },
+  trayPanel: {
+    tabsLabel: "托盘面板视图",
+  },
   // 请求头的示例值：只能是 ASCII
   opencode: { headerValuePlaceholder: BRAND_NAME },
   dbUpgrade: {
     manualTitle: "需要下载新版客户端",
     manualDescription:
-      "当前版本不支持应用内自动更新。请前往官网下载安装最新版 LuchiKey，安装后即可继续使用你的本地数据。",
+      "当前安装方式（如便携版或包管理器安装）不支持应用内自动更新。请前往官网下载安装最新版 LuchiKey，安装后即可继续使用你的本地数据。",
     openDownloadPage: "前往下载最新版",
   },
   settings: {
+    selectDirFailed: "选择目录失败",
+    directoryPath: "目录路径",
+    globalProxy: {
+      showPassword: "显示密码",
+      hidePassword: "隐藏密码",
+    },
+    webdavSync: {
+      showPassword: "显示密码",
+      hidePassword: "隐藏密码",
+    },
+    s3Sync: {
+      showSecret: "显示 Secret Access Key",
+      hideSecret: "隐藏 Secret Access Key",
+    },
     importExportHint:
       "导入/导出数据库 SQL 备份（仅支持导入由 LuchiKey 导出的备份）。备份包含明文 API Key 与代理配置（不含 LuchiKey 账号登录态），导入会覆盖本机配置与工具已绑定的 Key。",
     portableUpdateHint:
-      "便携版：点击上方按钮将打开下载页，下载新版便携压缩包后解压并覆盖目录内的 luchikey-switch.exe 与 WebView2Loader.dll（保留 portable.ini）即可。配置与数据保存在用户目录下的 .luchikey-switch，不会因覆盖而丢失。",
+      "便携版：点击上方按钮将打开下载页，下载新版便携压缩包后解压并覆盖目录内的 luchikey-switch.exe 及同目录运行库（MinGW 构建如附带 WebView2Loader.dll 也请一并覆盖，注意保留 portable.ini）即可。配置与数据保存在用户目录下的 .luchikey-switch，不会因覆盖而丢失。",
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
@@ -313,18 +343,48 @@ const zh: Messages = {
 
 const zhTW: Messages = {
   app: { title: BRAND_NAME },
+  common: {
+    expand: "展開",
+    show: "顯示",
+    hide: "隱藏",
+  },
+  deeplink: {
+    mcp: {
+      headers: "請求標頭",
+    },
+  },
+  sessionManager: {
+    loadFailed: "載入對話列表失敗",
+  },
+  trayPanel: {
+    tabsLabel: "匣面板檢視",
+  },
   opencode: { headerValuePlaceholder: BRAND_NAME },
   dbUpgrade: {
     manualTitle: "需要下載新版用戶端",
     manualDescription:
-      "目前版本不支援應用程式內自動更新。請前往官網下載安裝最新版 LuchiKey，安裝後即可繼續使用你的本機資料。",
+      "目前安裝方式（例如可攜版或套件管理器安裝）不支援應用程式內自動更新。請前往官網下載安裝最新版 LuchiKey，安裝後即可繼續使用你的本機資料。",
     openDownloadPage: "前往下載最新版",
   },
   settings: {
+    selectDirFailed: "選擇目錄失敗",
+    directoryPath: "目錄路徑",
+    globalProxy: {
+      showPassword: "顯示密碼",
+      hidePassword: "隱藏密碼",
+    },
+    webdavSync: {
+      showPassword: "顯示密碼",
+      hidePassword: "隱藏密碼",
+    },
+    s3Sync: {
+      showSecret: "顯示 Secret Access Key",
+      hideSecret: "隱藏 Secret Access Key",
+    },
     importExportHint:
       "匯入/匯出資料庫 SQL 備份（僅支援匯入由 LuchiKey 匯出的備份）。備份包含明文 API Key 與代理設定（不含 LuchiKey 帳號登入態），匯入會覆寫本機設定與工具已綁定的 Key。",
     portableUpdateHint:
-      "可攜版：點擊上方按鈕將開啟下載頁，下載新版可攜壓縮包後解壓並覆寫目錄內的 luchikey-switch.exe 與 WebView2Loader.dll（保留 portable.ini）即可。設定與資料儲存在使用者目錄下的 .luchikey-switch，不會因覆寫而遺失。",
+      "可攜版：點擊上方按鈕將開啟下載頁，下載新版可攜壓縮包後解壓並覆寫目錄內的 luchikey-switch.exe 及同目錄執行庫（MinGW 建置如附帶 WebView2Loader.dll 也請一併覆寫，注意保留 portable.ini）即可。設定與資料儲存在使用者目錄下的 .luchikey-switch，不會因覆寫而遺失。",
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
@@ -487,7 +547,41 @@ const zhTW: Messages = {
   },
 };
 
+const enNewCommon: Messages = {
+  expand: "Expand",
+  show: "Show",
+  hide: "Hide",
+};
+
+const enNewDeeplink: Messages = {
+  mcp: {
+    headers: "Headers",
+  },
+};
+
+const enNewSessionManager: Messages = {
+  loadFailed: "Failed to load sessions",
+};
+
+const enNewTrayPanel: Messages = {
+  tabsLabel: "Tray panel views",
+};
+
 const enNewSettings: Messages = {
+  selectDirFailed: "Failed to select directory",
+  directoryPath: "Directory path",
+  globalProxy: {
+    showPassword: "Show password",
+    hidePassword: "Hide password",
+  },
+  webdavSync: {
+    showPassword: "Show password",
+    hidePassword: "Hide password",
+  },
+  s3Sync: {
+    showSecret: "Show Secret Access Key",
+    hideSecret: "Hide Secret Access Key",
+  },
   backupStorage: {
     items: {
       codexRelayHistoryMigration: {
@@ -507,18 +601,22 @@ const enNewSettings: Messages = {
 
 const en: Messages = {
   app: { title: BRAND_NAME },
+  common: enNewCommon,
+  deeplink: enNewDeeplink,
+  sessionManager: enNewSessionManager,
+  trayPanel: enNewTrayPanel,
   opencode: { headerValuePlaceholder: BRAND_NAME },
   dbUpgrade: {
     manualTitle: "Download a newer client version",
     manualDescription:
-      "This edition does not support in-app auto-updates. Download and install the latest LuchiKey from the website to continue using your local data.",
+      "Your current installation type (such as portable mode or a package manager install) does not support in-app auto-updates. Download and install the latest LuchiKey from the website to continue using your local data.",
     openDownloadPage: "Download latest version",
   },
   settings: {
     importExportHint:
       "Import or export database SQL backups (only backups exported by LuchiKey are supported). Backups include plaintext API keys and proxy settings (excluding your LuchiKey account sign-in), and importing overwrites local settings and tool-bound keys.",
     portableUpdateHint:
-      "Portable mode: the button above opens the download page for the new portable zip. Extract and replace luchikey-switch.exe and WebView2Loader.dll (keep portable.ini). Your settings and data live in .luchikey-switch under your user folder and are not affected.",
+      "Portable mode: the button above opens the download page for the new portable zip. Extract and overwrite luchikey-switch.exe along with any bundled runtime files (also overwrite WebView2Loader.dll if present in MinGW builds, and keep portable.ini). Your settings and data live in .luchikey-switch under your user folder and are not affected.",
     ...enNewSettings,
   },
   firstRunNotice: {
@@ -677,57 +775,291 @@ const en: Messages = {
 export const EDITION_MESSAGES = { zh, "zh-TW": zhTW, en } as const;
 
 /**
- * 英文里同时提到应用和中转站、或者读起来像是中转站在读本机数据的几句，把应用写成 this app。
- * （中文由 `APP_NAME_IN_TEXT` 统一处理，不用逐句改。）键和占位符要跟上游的 en.json 对得上，
- * `tests/i18n/brand.test.ts` 会检查；上游改了这些句子时照着新原文重写。
+ * 非中文语言里同时提到应用和中转站、或者读起来像是中转站在读本机数据的 11 句文案，把应用
+ * 消歧为各语言下的「本应用」（this app / このアプリ / diese App / 이 앱 / это приложение / bu uygulama）。
+ * （中文由 `APP_NAME_IN_TEXT` 统一处理。）键和占位符要跟上游对应语言包对得上，
+ * `tests/i18n/brand.test.ts` 会检查；上游改了这些句子时照着新原文同步调整。
  */
-export const ENGLISH_APP_WORDING: Messages = {
-  mode: {
-    help: {
-      direct:
-        "Direct: this app never touches your requests; the client talks to the chosen provider itself for the most native experience.",
+export const APP_WORDING_BY_LANG: Readonly<Record<string, Messages>> = {
+  en: {
+    mode: {
+      help: {
+        direct:
+          "Direct: this app never touches your requests; the client talks to the chosen provider itself for the most native experience.",
+      },
+      dialog: {
+        exitLead:
+          "{{app}} will connect to {{provider}} directly; requests no longer go through this app.",
+        routeNoteFile:
+          "Rewrites the address and key in {{file}}. The real key stays in this app; other settings are untouched.",
+      },
     },
-    dialog: {
-      exitLead:
-        "{{app}} will connect to {{provider}} directly; requests no longer go through this app.",
-      routeNoteFile:
-        "Rewrites the address and key in {{file}}. The real key stays in this app; other settings are untouched.",
+    provider: {
+      openTerminalDialog: {
+        isolationBody:
+          "It stays on \"{{name}}\": switching providers in this app later won't affect it, and it won't change the provider this app is currently using.",
+      },
+    },
+    confirm: {
+      removeProviderMessage:
+        'Are you sure you want to remove provider "{{name}}" from the configuration?\n\nAfter removal, this provider will no longer be active, but the configuration data will be retained in this app. You can re-add it at any time.',
+    },
+    sessionManager: {
+      helpBody:
+        "This app reads the session records each app keeps on this computer. See “Where sessions are stored” in the ⋯ menu. Claude Desktop has no session records of its own.",
+      whereLead:
+        "This app reads sessions from these locations. Claude Desktop has no session records of its own.",
+      emptyAppHint: "This app reads session data from {{path}}",
+    },
+    usage: {
+      sources: {
+        scanHelp:
+          "The conversation records each app writes on this computer. This app reads usage from them, so you get data even without routing.",
+      },
+    },
+    managedAuth: {
+      remove: {
+        leadOne:
+          "This deletes the sign-in credentials this app keeps for this account. This can’t be undone.",
+        leadAll:
+          "This deletes the sign-in credentials this app keeps for these {{count}} accounts. This can’t be undone.",
+      },
     },
   },
-  provider: {
-    openTerminalDialog: {
-      isolationBody:
-        "It stays on \"{{name}}\": switching providers in this app later won't affect it, and it won't change the provider this app is currently using.",
+  ja: {
+    mode: {
+      help: {
+        direct:
+          "直接接続：このアプリはリクエストに一切関与せず、クライアントが選んだプロバイダーに直接つながる、最もネイティブな使い方です。",
+      },
+      dialog: {
+        exitLead:
+          "{{app}} は {{provider}} に直接接続し、リクエストはこのアプリを経由しなくなります。",
+        routeNoteFile:
+          "{{file}} のアドレスとキーを書き換えます。本物のキーはこのアプリに残り、ほかの設定は変わりません。",
+      },
+    },
+    provider: {
+      openTerminalDialog: {
+        isolationBody:
+          "常に「{{name}}」を使います。あとでこのアプリでプロバイダーを切り替えても影響を受けず、このアプリで使用中のプロバイダーも変更しません。",
+      },
+    },
+    confirm: {
+      removeProviderMessage:
+        "プロバイダー「{{name}}」を設定から解除してもよろしいですか？\n\n解除後、このプロバイダーは無効になりますが、設定データはこのアプリに保持されます。いつでも再追加できます。",
+    },
+    sessionManager: {
+      helpBody:
+        "このアプリは各アプリがこのコンピューターに保存しているセッション記録を読み取ります。保存場所は右上の ⋯ の「セッションの保存場所」で確認できます。Claude Desktop には独自のセッション記録はありません。",
+      whereLead:
+        "このアプリは次の場所からセッションを読み取ります。Claude Desktop には独自のセッション記録はありません。",
+      emptyAppHint: "このアプリは {{path}} のセッションデータを読み取ります",
+    },
+    usage: {
+      sources: {
+        scanHelp:
+          "各アプリがこのコンピューターに書き込む会話記録です。このアプリはここから使用量を読み取るので、ルーティングなしでもデータがあります。",
+      },
+    },
+    managedAuth: {
+      remove: {
+        leadOne:
+          "このアプリに保存されているこのアカウントのログイン情報を削除します。元に戻せません。",
+        leadAll:
+          "このアプリに保存されているこれら {{count}} 件のアカウントのログイン情報を削除します。元に戻せません。",
+      },
     },
   },
-  confirm: {
-    removeProviderMessage:
-      'Are you sure you want to remove provider "{{name}}" from the configuration?\n\nAfter removal, this provider will no longer be active, but the configuration data will be retained in this app. You can re-add it at any time.',
-  },
-  sessionManager: {
-    helpBody:
-      "This app reads the session records each app keeps on this computer. See “Where sessions are stored” in the ⋯ menu. Claude Desktop has no session records of its own.",
-    whereLead:
-      "This app reads sessions from these locations. Claude Desktop has no session records of its own.",
-    emptyAppHint: "This app reads session data from {{path}}",
-  },
-  usage: {
-    sources: {
-      scanHelp:
-        "The conversation records each app writes on this computer. This app reads usage from them, so you get data even without routing.",
+  de: {
+    mode: {
+      help: {
+        direct:
+          "Direkt: Diese App greift nie in Ihre Anfragen ein; der Client spricht selbst mit dem gewählten Anbieter und bietet so das nativste Erlebnis.",
+      },
+      dialog: {
+        exitLead:
+          "{{app}} verbindet sich direkt mit {{provider}}; Anfragen laufen nicht mehr über diese App.",
+        routeNoteFile:
+          "Schreibt Adresse und Schlüssel in {{file}} um. Der echte Schlüssel bleibt in dieser App; andere Einstellungen bleiben unberührt.",
+      },
+    },
+    provider: {
+      openTerminalDialog: {
+        isolationBody:
+          "Es bleibt bei „{{name}}“: Ein späterer Anbieterwechsel in dieser App wirkt sich nicht darauf aus, und es ändert nicht den Anbieter, den diese App gerade verwendet.",
+      },
+    },
+    confirm: {
+      removeProviderMessage:
+        "Möchten Sie den Anbieter „{{name}}“ wirklich aus der Konfiguration entfernen?\n\nNach dem Entfernen ist dieser Anbieter nicht mehr aktiv, die Konfigurationsdaten bleiben aber in dieser App erhalten. Sie können ihn jederzeit erneut hinzufügen.",
+    },
+    sessionManager: {
+      helpBody:
+        "Diese App liest die Sitzungsaufzeichnungen, die jede App auf diesem Computer ablegt. Siehe „Speicherorte der Sitzungen“ im ⋯-Menü. Claude Desktop hat keine eigenen Sitzungsaufzeichnungen.",
+      whereLead:
+        "Diese App liest Sitzungen von diesen Orten. Claude Desktop hat keine eigenen Sitzungsaufzeichnungen.",
+      emptyAppHint: "Diese App liest Sitzungsdaten aus {{path}}",
+    },
+    usage: {
+      sources: {
+        scanHelp:
+          "Die Konversationsaufzeichnungen, die jede App auf diesem Computer schreibt. Diese App liest die Nutzung daraus, sodass Sie auch ohne Routing Daten erhalten.",
+      },
+    },
+    managedAuth: {
+      remove: {
+        leadOne:
+          "Dadurch werden die Anmeldedaten gelöscht, die diese App für dieses Konto speichert. Dies kann nicht rückgängig gemacht werden.",
+        leadAll:
+          "Dadurch werden die Anmeldedaten gelöscht, die diese App für diese {{count}} Konten speichert. Dies kann nicht rückgängig gemacht werden.",
+      },
     },
   },
-  managedAuth: {
-    remove: {
-      leadOne:
-        "This deletes the sign-in credentials this app keeps for this account. This can’t be undone.",
-      leadAll:
-        "This deletes the sign-in credentials this app keeps for these {{count}} accounts. This can’t be undone.",
+  ko: {
+    mode: {
+      help: {
+        direct:
+          "직접 연결: 요청이 이 앱을 거치지 않고 클라이언트에서 선택한 공급자로 바로 전달됩니다. 클라이언트 본연의 동작을 그대로 사용할 수 있습니다.",
+      },
+      dialog: {
+        exitLead:
+          "{{app}}에서 {{provider}}에 직접 연결합니다. 요청은 더 이상 이 앱을 거치지 않습니다.",
+        routeNoteFile:
+          "{{file}}의 주소와 API 키를 변경하여 저장합니다. 실제 API 키는 이 앱에 보관하며 다른 설정은 변경하지 않습니다.",
+      },
+    },
+    provider: {
+      openTerminalDialog: {
+        isolationBody:
+          "이 터미널은 ‘{{name}}’ 설정을 계속 사용합니다. 이후 이 앱에서 공급자를 전환해도 영향을 받지 않으며, 이 앱에서 현재 사용 중인 공급자도 바꾸지 않습니다.",
+      },
+    },
+    confirm: {
+      removeProviderMessage:
+        '설정에서 "{{name}}" 공급자를 제거하시겠습니까?\n\n제거 후에는 이 공급자가 더 이상 활성화되지 않지만 설정 데이터는 이 앱에 유지됩니다. 언제든지 다시 추가할 수 있습니다.',
+    },
+    sessionManager: {
+      helpBody:
+        "이 앱은 각 앱이 이 컴퓨터에 보관하는 세션 기록을 읽습니다. ⋯ 메뉴에서 “세션이 저장되는 위치”를 참조하세요. Claude Desktop에는 자체 세션 기록이 없습니다.",
+      whereLead:
+        "이 앱은 이러한 위치에서 세션을 읽습니다. Claude Desktop에는 자체 세션 기록이 없습니다.",
+      emptyAppHint: "이 앱은 {{path}}에서 세션 데이터를 읽습니다.",
+    },
+    usage: {
+      sources: {
+        scanHelp:
+          "각 앱이 이 컴퓨터에 저장하는 대화 기록입니다. 이 앱이 여기에서 사용량을 읽으므로 라우팅을 사용하지 않아도 데이터가 표시됩니다.",
+      },
+    },
+    managedAuth: {
+      remove: {
+        leadOne:
+          "이 앱에 저장된 이 계정의 로그인 자격 증명이 삭제됩니다. 이 작업은 취소할 수 없습니다.",
+        leadAll:
+          "이 앱에 저장된 계정 {{count}}개의 로그인 자격 증명이 삭제됩니다. 이 작업은 취소할 수 없습니다.",
+      },
+    },
+  },
+  ru: {
+    mode: {
+      help: {
+        direct:
+          "Напрямую: это приложение не касается ваших запросов; клиент сам обращается к выбранному провайдеру — самый нативный вариант.",
+      },
+      dialog: {
+        exitLead:
+          "{{app}} будет подключаться к {{provider}} напрямую; запросы больше не идут через это приложение.",
+        routeNoteFile:
+          "Адрес и ключ в {{file}} будут перезаписаны. Настоящий ключ остаётся в этом приложении; остальные настройки не меняются.",
+      },
+    },
+    provider: {
+      openTerminalDialog: {
+        isolationBody:
+          "Он закреплён за «{{name}}»: последующее переключение провайдеров в этом приложении на него не повлияет, и он не меняет провайдера, который сейчас использует это приложение.",
+      },
+    },
+    confirm: {
+      removeProviderMessage:
+        "Вы уверены, что хотите удалить провайдера «{{name}}» из конфигурации?\n\nПосле удаления он больше не будет активен, но данные конфигурации останутся в этом приложении. Его можно будет добавить снова в любой момент.",
+    },
+    sessionManager: {
+      helpBody:
+        "Это приложение читает записи сессий, которые каждое приложение хранит на этом компьютере. См. «Где хранятся сессии» в меню ⋯. У Claude Desktop нет собственных записей сессий.",
+      whereLead:
+        "Это приложение читает сессии из этих расположений. У Claude Desktop нет собственных записей сессий.",
+      emptyAppHint: "Это приложение читает данные сессий из {{path}}",
+    },
+    usage: {
+      sources: {
+        scanHelp:
+          "Записи разговоров, которые каждое приложение сохраняет на этом компьютере. Это приложение читает из них статистику использования, поэтому данные есть даже без маршрутизации.",
+      },
+    },
+    managedAuth: {
+      remove: {
+        leadOne:
+          "Будут удалены учётные данные входа, которые это приложение хранит для этого аккаунта. Это действие нельзя отменить.",
+        leadAll:
+          "Будут удалены учётные данные входа, которые это приложение хранит для этих аккаунтов ({{count}}). Это действие нельзя отменить.",
+      },
+    },
+  },
+  tr: {
+    mode: {
+      help: {
+        direct:
+          "Doğrudan: bu uygulama isteklerinize müdahale etmez; istemci, seçtiğiniz sağlayıcıyla kendi yerel özelliklerini kullanarak doğrudan iletişim kurar.",
+      },
+      dialog: {
+        exitLead:
+          "{{app}} doğrudan {{provider}} sağlayıcısına bağlanacak; istekler artık bu uygulama üzerinden geçmeyecek.",
+        routeNoteFile:
+          "{{file}}'deki adresi ve anahtarı yeniden yazar. Gerçek anahtar bu uygulamada kalır; diğer ayarlara dokunulmaz.",
+      },
+    },
+    provider: {
+      openTerminalDialog: {
+        isolationBody:
+          'Bu terminal "{{name}}" sağlayıcısında kalır: bu uygulamada daha sonra sağlayıcı değiştirmeniz bu terminali etkilemez ve bu uygulamanın o anda kullandığı sağlayıcıyı değiştirmez.',
+      },
+    },
+    confirm: {
+      removeProviderMessage:
+        '"{{name}}" sağlayıcısını yapılandırmadan kaldırmak istediğinizden emin misiniz?\n\nKaldırma işleminden sonra bu sağlayıcı artık etkin olmayacak ancak yapılandırma verileri bu uygulamada saklanacak. İstediğiniz zaman yeniden ekleyebilirsiniz.',
+    },
+    sessionManager: {
+      helpBody:
+        "Bu uygulama, her uygulamanın bu bilgisayarda tuttuğu oturum kayıtlarını okur. ⋯ menüsündeki “Oturumların nerede saklandığı” konusuna bakın. Claude Desktop'nin kendine ait oturum kaydı yoktur.",
+      whereLead:
+        "Bu uygulama bu konumlardaki oturumları okur. Claude Desktop'nin kendine ait oturum kaydı yoktur.",
+      emptyAppHint: "Bu uygulama, {{path}}'den oturum verilerini okur",
+    },
+    usage: {
+      sources: {
+        scanHelp:
+          "Konuşma, bu bilgisayara yazılan her uygulamanın kaydını tutar. Bu uygulama bunların kullanımını okur, böylece yönlendirme olmadan bile veri alırsınız.",
+      },
+    },
+    managedAuth: {
+      remove: {
+        leadOne:
+          "Bu, bu uygulamanın bu hesap için tuttuğu oturum açma kimlik bilgilerini siler. Bu geri alınamaz.",
+        leadAll:
+          "Bu, bu uygulamanın bu {{count}} hesapları için tuttuğu oturum açma kimlik bilgilerini siler. Bu geri alınamaz.",
+      },
     },
   },
 };
 
+export const ENGLISH_APP_WORDING: Messages = APP_WORDING_BY_LANG.en;
+
 const NEW_KEYS_ONLY: Messages = {
+  common: enNewCommon,
+  deeplink: enNewDeeplink,
+  sessionManager: enNewSessionManager,
+  trayPanel: enNewTrayPanel,
   dbUpgrade: en.dbUpgrade,
   providerForm: en.providerForm,
   settings: enNewSettings,
@@ -745,7 +1077,6 @@ export function editionTranslation<T extends object>(
   const extra =
     (EDITION_MESSAGES as Record<string, Messages>)[language] ?? NEW_KEYS_ONLY;
   const merged = mergeMessages(branded, extra);
-  return (language === "en"
-    ? mergeMessages(merged, ENGLISH_APP_WORDING)
-    : merged) as unknown as T;
+  const wording = APP_WORDING_BY_LANG[language];
+  return (wording ? mergeMessages(merged, wording) : merged) as unknown as T;
 }

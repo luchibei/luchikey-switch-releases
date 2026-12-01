@@ -28,6 +28,7 @@ import { settingsApi } from "@/lib/api/settings";
 import { formatUsd } from "@/lib/luchikey/format";
 import { formatPayAmount, type OrderPhase } from "@/lib/luchikey/payment";
 import { forgetPayment } from "@/lib/luchikey/paymentStore";
+import { stopSubscriptionWatch } from "@/lib/luchikey/subscriptionWatch";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
@@ -166,6 +167,7 @@ export function PayStep({
       creditedAnnouncedRef.current = true;
       // 已经加到余额里：这里提示一次，钱包那边的「到账」不用再弹
       stopRechargeWatch();
+      if (isSubscription) stopSubscriptionWatch();
       void queryClient.invalidateQueries({
         queryKey: ["luchikey-relay", "payment-orders"],
       });

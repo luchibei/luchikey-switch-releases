@@ -400,23 +400,30 @@ describe("SettingsPage integration", () => {
     },
   );
 
-  it("notifies when export fails", async () => {
+  it("stays quiet when save dialog is cancelled and notifies when export fails", async () => {
     renderDialog();
 
     await screen.findByText("settings.exportConfig");
 
+    let saveDialogCalled = false;
+    let exportCalled = false;
     server.use(
-      http.post("http://tauri.local/save_file_dialog", () =>
-        HttpResponse.json(null),
-      ),
+      http.post("http://tauri.local/save_file_dialog", () => {
+        saveDialogCalled = true;
+        return HttpResponse.json(null);
+      }),
+      http.post("http://tauri.local/export_config_to_file", () => {
+        exportCalled = true;
+        return HttpResponse.json({ success: true });
+      }),
     );
     fireEvent.click(screen.getByText("settings.exportConfig"));
 
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
-    const cancelMessage = toastErrorMock.mock.calls.at(-1)?.[0] as string;
-    expect(cancelMessage).toMatch(
-      /settings\.selectFileFailed|请选择.*保存路径/,
-    );
+    await waitFor(() => expect(saveDialogCalled).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(exportCalled).toBe(false);
+    expect(toastErrorMock).not.toHaveBeenCalled();
+    expect(toastSuccessMock).not.toHaveBeenCalled();
 
     toastErrorMock.mockClear();
 

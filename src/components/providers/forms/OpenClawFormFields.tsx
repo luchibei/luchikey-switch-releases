@@ -422,7 +422,7 @@ export function OpenClawFormFields({
                         aria-label={t("openclaw.removeModel", {
                           defaultValue: "移除模型",
                         })}
-                        className="h-9 w-9 shrink-0 text-fg-2 hover:text-destructive"
+                        className="h-9 w-9 shrink-0 text-fg-2 hover:text-danger-text"
                       >
                         <Trash2 className="h-4 w-4" />
                       </Button>

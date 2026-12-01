@@ -1,12 +1,22 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, ChevronDown, ChevronUp, X, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  X,
+  Trash2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { EnvConflict } from "@/types/env";
 import { deleteEnvVars } from "@/lib/api/env";
 import { toast } from "@/lib/toast";
+import { maskValue } from "@/utils/deeplinkRisk";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   Dialog,
   DialogContent,
@@ -34,6 +44,16 @@ export function EnvWarningBanner({
   );
   const [isDeleting, setIsDeleting] = useState(false);
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
+  const [revealedKeys, setRevealedKeys] = useState<Set<string>>(new Set());
+
+  const toggleReveal = (key: string) => {
+    setRevealedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   if (conflicts.length === 0) {
     return null;
@@ -89,7 +109,7 @@ export function EnvWarningBanner({
     } catch (error) {
       console.error("删除环境变量失败:", error);
       toast.error(t("env.delete.error"), {
-        description: String(error),
+        description: extractErrorMessage(error),
       });
     } finally {
       setIsDeleting(false);
@@ -181,6 +201,15 @@ export function EnvWarningBanner({
                   <div className="max-h-96 overflow-y-auto space-y-2">
                     {conflicts.map((conflict) => {
                       const key = `${conflict.varName}:${conflict.sourcePath}`;
+                      const isRevealed = revealedKeys.has(key);
+                      const maskedValue = maskValue(
+                        conflict.varName,
+                        conflict.varValue,
+                      );
+                      const canReveal = maskedValue !== conflict.varValue;
+                      const displayedValue = isRevealed
+                        ? conflict.varValue
+                        : maskedValue;
                       return (
                         <div
                           key={key}
@@ -199,11 +228,36 @@ export function EnvWarningBanner({
                             >
                               {conflict.varName}
                             </label>
-                            <p className="text-xs text-fg-2 mt-1 break-all">
-                              {t("env.field.value")}: {conflict.varValue}
-                            </p>
+                            <div className="mt-1 flex items-center gap-1.5 text-xs text-fg-2">
+                              <span className="break-all">
+                                {t("env.field.value")}: {displayedValue}
+                              </span>
+                              {canReveal && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleReveal(key)}
+                                  aria-label={
+                                    isRevealed
+                                      ? t("common.hide")
+                                      : t("common.show")
+                                  }
+                                  title={
+                                    isRevealed
+                                      ? t("common.hide")
+                                      : t("common.show")
+                                  }
+                                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-2 hover:bg-subtle hover:text-fg-1"
+                                >
+                                  {isRevealed ? (
+                                    <EyeOff className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Eye className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              )}
+                            </div>
                             <p className="text-xs text-fg-2 mt-1">
-                              {t("env.field.source")}:{""}
+                              {t("env.field.source")}:{" "}
                               {getSourceDescription(conflict)}
                             </p>
                           </div>
@@ -249,16 +303,18 @@ export function EnvWarningBanner({
         <DialogContent className="max-w-md" zIndex="top">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-destructive" />
+              <AlertTriangle className="h-5 w-5 text-danger-text" />
               {t("env.confirm.title")}
             </DialogTitle>
-            <DialogDescription className="space-y-2">
-              <p>
-                {t("env.confirm.message", { count: selectedConflicts.size })}
-              </p>
-              <p className="text-sm text-fg-2">
-                {t("env.confirm.backupNotice")}
-              </p>
+            <DialogDescription asChild>
+              <div className="space-y-2 text-sm text-muted-foreground">
+                <p>
+                  {t("env.confirm.message", { count: selectedConflicts.size })}
+                </p>
+                <p className="text-sm text-fg-2">
+                  {t("env.confirm.backupNotice")}
+                </p>
+              </div>
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

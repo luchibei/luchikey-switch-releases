@@ -10,9 +10,11 @@ import {
   WindowControlsContext,
 } from "@/components/shell/AppPageHeader";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { DRAG_REGION_ATTR } from "@/lib/platform";
-import { useUnsavedChangesTracker } from "@/lib/unsavedChanges";
+import { useScopedUnsavedChangesTracker } from "@/lib/unsavedChanges";
 import { cn } from "@/lib/utils";
+import { useTranslation } from "react-i18next";
 
 /**
  * 右侧抽屉（v7：圆角 14、大阴影，宽度按内容 420 / 560）。基于 Radix Dialog：
@@ -106,19 +108,7 @@ const SheetContent = React.forwardRef<
 );
 SheetContent.displayName = "SheetContent";
 
-/** 登记整页编辑器里的改动；`display: contents` 不影响布局 */
-function UnsavedChangesScope({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="contents" {...useUnsavedChangesTracker()}>
-      {children}
-    </div>
-  );
-}
-
-/**
- * 整页版的 SheetContent：盖住内容区，页头带返回按钮（同 FullScreenPanel），内容随窗口铺满。
- * 配合 `<Sheet modal={false}>` 使用：侧栏和窗口拖动区照常可用；点外面不关。
- */
+/** 登记整页编辑器的未保存改动，并在返回 / Escape 时配合外层 ConfirmDialog 拦截确认。 */
 const SheetPageContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   Omit<
@@ -128,42 +118,105 @@ const SheetPageContent = React.forwardRef<
     title: React.ReactNode;
     /** 返回按钮的无障碍名字 */
     closeLabel: string;
+    trackUnsavedChanges?: boolean;
   }
->(({ title, closeLabel, children, ...props }, ref) => (
-  <DialogPrimitive.Portal
-    container={document.getElementById("content-area") ?? undefined}
-  >
-    <DialogPrimitive.Content
-      ref={ref}
-      className="absolute inset-0 z-[60] flex flex-col bg-app text-fg-1 outline-none"
-      onInteractOutside={(event) => event.preventDefault()}
-      {...props}
-    >
-      <AppPageHeader
-        variant="app"
-        truncateTitle
-        title={
-          <DialogPrimitive.Title asChild>
-            <span {...DRAG_REGION_ATTR}>{title}</span>
-          </DialogPrimitive.Title>
-        }
-        leading={
-          <DialogPrimitive.Close asChild>
-            <Button
-              variant="quiet"
-              size="icon-compact"
-              className="h-8 w-8"
-              aria-label={closeLabel}
-            >
-              <ChevronLeft className="h-4 w-4" strokeWidth={1.5} />
-            </Button>
-          </DialogPrimitive.Close>
-        }
-      />
-      <UnsavedChangesScope>{children}</UnsavedChangesScope>
-    </DialogPrimitive.Content>
-  </DialogPrimitive.Portal>
-));
+>(
+  (
+    {
+      title,
+      closeLabel,
+      trackUnsavedChanges = true,
+      children,
+      onEscapeKeyDown,
+      onInteractOutside,
+      ...props
+    },
+    ref,
+  ) => {
+    const { t } = useTranslation();
+    const { handlers, isDirty, clearDirty } =
+      useScopedUnsavedChangesTracker(trackUnsavedChanges);
+    const [confirmingDiscard, setConfirmingDiscard] = React.useState(false);
+    const closeTriggerRef = React.useRef<HTMLButtonElement>(null);
+
+    const requestClose = React.useCallback(() => {
+      if (trackUnsavedChanges && isDirty()) {
+        setConfirmingDiscard(true);
+        return;
+      }
+      closeTriggerRef.current?.click();
+    }, [trackUnsavedChanges, isDirty]);
+
+    return (
+      <DialogPrimitive.Portal
+        container={document.getElementById("content-area") ?? undefined}
+      >
+        <DialogPrimitive.Content
+          ref={ref}
+          className="absolute inset-0 z-[60] flex flex-col bg-app text-fg-1 outline-none"
+          onInteractOutside={(event) => {
+            onInteractOutside?.(event);
+            event.preventDefault();
+          }}
+          onEscapeKeyDown={(event) => {
+            onEscapeKeyDown?.(event);
+            if (event.defaultPrevented) return;
+            if (trackUnsavedChanges && isDirty()) {
+              event.preventDefault();
+              setConfirmingDiscard(true);
+            }
+          }}
+          {...props}
+        >
+          <DialogPrimitive.Close
+            ref={closeTriggerRef}
+            className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
+          />
+          <AppPageHeader
+            variant="app"
+            truncateTitle
+            title={
+              <DialogPrimitive.Title asChild>
+                <span {...DRAG_REGION_ATTR}>{title}</span>
+              </DialogPrimitive.Title>
+            }
+            leading={
+              <Button
+                type="button"
+                variant="quiet"
+                size="icon-compact"
+                className="h-8 w-8"
+                aria-label={closeLabel}
+                onClick={requestClose}
+              >
+                <ChevronLeft className="h-4 w-4" strokeWidth={1.5} />
+              </Button>
+            }
+          />
+          <div className="contents" {...handlers}>
+            {children}
+          </div>
+          <ConfirmDialog
+            isOpen={confirmingDiscard}
+            title={t("common.unsavedLeaveTitle")}
+            message={t("common.unsavedLeaveMessage")}
+            confirmText={t("common.unsavedLeaveConfirm")}
+            cancelText={t("common.unsavedLeaveCancel")}
+            zIndex="top"
+            onConfirm={() => {
+              clearDirty();
+              setConfirmingDiscard(false);
+              closeTriggerRef.current?.click();
+            }}
+            onCancel={() => setConfirmingDiscard(false)}
+          />
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    );
+  },
+);
 SheetPageContent.displayName = "SheetPageContent";
 
 const SheetHeader = ({

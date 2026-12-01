@@ -491,7 +491,7 @@ export function WorkBuddyProviderForm({
           />
         )}
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-sm text-danger-text">
             {error}
           </p>
         )}
@@ -528,7 +528,7 @@ export function WorkBuddyProviderForm({
                   <p
                     className={
                       keyTaken || keyInvalid
-                        ? "text-xs text-destructive"
+                        ? "text-xs text-danger-text"
                         : "text-xs text-fg-2"
                     }
                   >
@@ -726,7 +726,7 @@ export function WorkBuddyProviderForm({
                                 variant="ghost"
                                 size="icon"
                                 aria-label={t("common.delete")}
-                                className="h-9 w-9 shrink-0 text-fg-2 hover:text-destructive"
+                                className="h-9 w-9 shrink-0 text-fg-2 hover:text-danger-text"
                                 onClick={() => removeModel(index)}
                               >
                                 <Trash2 className="h-4 w-4" />
@@ -736,7 +736,7 @@ export function WorkBuddyProviderForm({
                           {taken && (
                             <p
                               id={`workbuddy-model-taken-${index}`}
-                              className="ml-11 text-xs text-destructive"
+                              className="ml-11 text-xs text-danger-text"
                             >
                               {t("workbuddy.form.modelIdTaken", {
                                 owner: ownerLabel(taken.owner),

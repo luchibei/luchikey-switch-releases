@@ -16,10 +16,11 @@
 
 use super::running;
 use super::{
-    canonical_dir_string, codex_config_selects_provider, codex_config_text_routes_custom,
-    collect_jsonl_files, lock_codex_official_history_op, migrate_codex_state_dbs,
-    migration_backup_root, rewrite_codex_session_file_lines, rewrite_codex_session_meta_line,
-    CodexHistoryProviderBucketMigrationOutcome,
+    backup_codex_jsonl_file_path, canonical_dir_string, codex_config_selects_provider,
+    codex_config_text_routes_custom, collect_jsonl_files, has_unlockable_codex_state_db,
+    lock_codex_official_history_op, migrate_codex_state_dbs_excluding_to, migration_backup_root,
+    rewrite_codex_session_file_lines_tracked, rewrite_codex_session_meta_line_action,
+    rollback_modified_jsonl_files, CodexHistoryProviderBucketMigrationOutcome, LineRewriteOutcome,
 };
 use crate::codex_config::{
     get_codex_config_dir, read_codex_config_text, CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
@@ -81,6 +82,9 @@ pub fn maybe_migrate_codex_relay_history_to_custom_bucket(
     if candidates.is_empty() {
         return skipped("relay_ids_in_use");
     }
+    if has_unlockable_codex_state_db(&codex_dir, &config_text) {
+        return skipped("state_db_unlockable");
+    }
 
     // 先查 state DB：没有这几组的线程就不必扫会话目录（几千个文件，压缩过的还要解压）。
     let mut source_provider_ids = BTreeSet::new();
@@ -110,10 +114,26 @@ pub fn maybe_migrate_codex_relay_history_to_custom_bucket(
     }
 
     let backup_root = migration_backup_root(RELAY_MIGRATION_NAME);
-    let migrated_jsonl_files =
-        migrate_relay_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
-    let migrated_state_rows =
-        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
+    let mut modified_jsonl = Vec::new();
+    let (migrated_jsonl_files, skipped_thread_ids) = migrate_relay_jsonl_files(
+        &codex_dir,
+        &source_provider_ids,
+        &backup_root,
+        &mut modified_jsonl,
+    )?;
+    let migrated_state_rows = match migrate_codex_state_dbs_excluding_to(
+        &codex_dir,
+        &source_provider_ids,
+        &skipped_thread_ids,
+        CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
+        &backup_root,
+    ) {
+        Ok(rows) => rows,
+        Err(err) => {
+            rollback_modified_jsonl_files(&modified_jsonl);
+            return Err(err);
+        }
+    };
 
     if !state_db_readable {
         if let Err(error) = remember_scanned_dir(&codex_dir_key) {
@@ -141,46 +161,49 @@ fn migrate_relay_jsonl_files(
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
     backup_root: &Path,
-) -> Result<usize, AppError> {
+    modified_jsonl: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<(usize, BTreeSet<String>), AppError> {
     let mut files = Vec::new();
     collect_jsonl_files(&codex_dir.join("sessions"), &mut files, 0, 8);
     collect_jsonl_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
 
     let source_provider_ids: HashSet<String> = source_provider_ids.iter().cloned().collect();
     let mut migrated = 0;
+    let mut skipped_thread_ids = BTreeSet::new();
     for path in files {
-        if rewrite_codex_session_file_lines(&path, codex_dir, backup_root, |line| {
-            same_length_meta_line(line, &source_provider_ids)
-        })? {
-            migrated += 1;
+        match rewrite_codex_session_file_lines_tracked(&path, codex_dir, backup_root, |line| {
+            same_length_meta_line_action(line, &source_provider_ids)
+        }) {
+            Ok((changed, skipped)) => {
+                skipped_thread_ids.extend(skipped);
+                if changed {
+                    migrated += 1;
+                    modified_jsonl.push((
+                        path.clone(),
+                        backup_codex_jsonl_file_path(&path, codex_dir, backup_root),
+                    ));
+                }
+            }
+            Err(err) => {
+                rollback_modified_jsonl_files(modified_jsonl);
+                modified_jsonl.clear();
+                return Err(err);
+            }
         }
     }
-    Ok(migrated)
+    Ok((migrated, skipped_thread_ids))
 }
 
 /// `session_meta` 那一行换成 `custom` 组，长度不变（见 [`migrate_relay_jsonl_files`]）。
-fn same_length_meta_line(line: &str, source_provider_ids: &HashSet<String>) -> Option<String> {
-    let rewritten = rewrite_codex_session_meta_line(
+fn same_length_meta_line_action(
+    line: &str,
+    source_provider_ids: &HashSet<String>,
+) -> LineRewriteOutcome {
+    rewrite_codex_session_meta_line_action(
         line,
         source_provider_ids,
         CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
-    )?;
-    pad_json_line(rewritten, line.len())
-}
-
-/// 在 JSON 对象的右花括号前补空格，补到 `target` 字节。比 `target` 还长时返回 None。
-fn pad_json_line(json: String, target: usize) -> Option<String> {
-    match json.len().cmp(&target) {
-        std::cmp::Ordering::Equal => Some(json),
-        std::cmp::Ordering::Less => {
-            let body = json.strip_suffix('}')?;
-            Some(format!("{body}{}}}", " ".repeat(target - json.len())))
-        }
-        std::cmp::Ordering::Greater => {
-            log::warn!("Codex 会话元数据改写后变长了，跳过这个文件以免打乱 Codex 记的字节偏移");
-            None
-        }
-    }
+    )
 }
 
 fn scanned_dirs_path() -> PathBuf {
@@ -426,6 +449,7 @@ fn report_migration(app: &tauri::AppHandle, outcome: FollowUpOutcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codex_history_migration::pad_json_line;
     use crate::codex_state_db::CODEX_STATE_DB_FILENAME;
     use crate::test_support::TestHome;
     use rusqlite::Connection;
@@ -879,5 +903,58 @@ mod tests {
         let again = migrate_stranded_codex_history();
         assert_eq!(again, FollowUpOutcome::default());
         assert!(!again.worth_reporting());
+    }
+
+    #[test]
+    #[serial]
+    fn skips_db_update_for_thread_when_jsonl_rewrite_would_grow_and_checks_unlockable_db() {
+        if crate::config::sqlite_unsupported_in_temp_dir() {
+            return;
+        }
+        let home = TestHome::new();
+        disable_unify_toggle();
+        let codex_dir = home.path().join(".codex");
+        let session_dir = codex_dir.join("sessions/2026/11/25");
+        fs::create_dir_all(&session_dir).expect("create session dir");
+        fs::write(codex_dir.join("config.toml"), RELAY_LIVE_CONFIG).expect("write config");
+
+        // `s1` 可正常改写（sub2api -> custom），保留长度。
+        let normal = write_session(&session_dir, "s1", "sub2api");
+        // 测试用 state DB：若存在无法加锁的目录同名占位或正常 DB。
+        let state_db = codex_dir.join(CODEX_STATE_DB_FILENAME);
+        seed_threads(&state_db, &[("s1", "sub2api"), ("s2", "sub2api")]);
+
+        let outcome = maybe_migrate_codex_relay_history_to_custom_bucket().expect("migrate");
+        assert_eq!(outcome.migrated_jsonl_files, 1);
+        assert_eq!(outcome.migrated_state_rows, 2);
+        assert!(fs::read_to_string(&normal)
+            .unwrap()
+            .contains("\"model_provider\":\"custom\""));
+        assert_eq!(thread_provider(&state_db, "s1"), "custom");
+
+        // 模拟存在“缩短反变长”导致 SkippedTooLong 的线程，state DB 不应单边修改它。
+        let skipped = BTreeSet::from(["skip-me".to_string()]);
+        let extra_codex_dir = home.path().join("codex-skip-only");
+        fs::create_dir_all(&extra_codex_dir).expect("create extra codex dir");
+        let extra_db = extra_codex_dir.join(CODEX_STATE_DB_FILENAME);
+        seed_threads(&extra_db, &[("skip-me", "sub2api"), ("keep-me", "sub2api")]);
+        let backup = tempdir_for_test(&home);
+        let changed = super::migrate_codex_state_dbs_excluding_to(
+            &extra_codex_dir,
+            &BTreeSet::from(["sub2api".to_string()]),
+            &skipped,
+            "custom",
+            &backup,
+        )
+        .expect("migrate excluding");
+        assert_eq!(changed, 1);
+        assert_eq!(thread_provider(&extra_db, "skip-me"), "sub2api");
+        assert_eq!(thread_provider(&extra_db, "keep-me"), "custom");
+    }
+
+    fn tempdir_for_test(home: &TestHome) -> PathBuf {
+        let dir = home.path().join("tmp-backup");
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }

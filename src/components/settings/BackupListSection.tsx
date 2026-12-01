@@ -345,7 +345,7 @@ export function BackupListSection({
         </div>
 
         {isLoading ? (
-          <div className="text-sm text-fg-2 py-2">Loading...</div>
+          <div className="text-sm text-fg-2 py-2">{t("common.loading")}</div>
         ) : backups.length === 0 ? (
           <div className="text-sm text-fg-2 py-2">
             {t("settings.backupManager.empty", {
@@ -383,6 +383,7 @@ export function BackupListSection({
                         className="h-6 w-6 shrink-0"
                         onClick={handleConfirmRename}
                         disabled={isRenaming || !editValue.trim()}
+                        aria-label={t("common.confirm")}
                       >
                         <Check className="h-3.5 w-3.5" />
                       </Button>
@@ -392,6 +393,7 @@ export function BackupListSection({
                         className="h-6 w-6 shrink-0"
                         onClick={handleCancelRename}
                         disabled={isRenaming}
+                        aria-label={t("common.cancel")}
                       >
                         <X className="h-3.5 w-3.5" />
                       </Button>
@@ -402,7 +404,7 @@ export function BackupListSection({
                         {getDisplayName(backup.filename)}
                       </div>
                       <div className="text-xs text-fg-2">
-                        {formatBackupDate(backup.createdAt)} &middot;{""}
+                        {formatBackupDate(backup.createdAt)} &middot;{" "}
                         {formatBytes(backup.sizeBytes)}
                       </div>
                     </>
@@ -426,7 +428,7 @@ export function BackupListSection({
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="h-7 w-7 text-destructive hover:text-destructive"
+                        className="h-7 w-7 text-danger-text hover:text-danger-text"
                         onClick={() => setDeleteFilename(backup.filename)}
                         disabled={isRestoring || isDeleting}
                         aria-label={deleteLabel}
@@ -463,7 +465,9 @@ export function BackupListSection({
       {/* Restore Confirmation Dialog */}
       <Dialog
         open={!!confirmFilename}
-        onOpenChange={(open) => !open && setConfirmFilename(null)}
+        onOpenChange={(open) =>
+          !open && !isRestoring && setConfirmFilename(null)
+        }
       >
         <DialogContent className="max-w-md" zIndex="alert">
           <DialogHeader>
@@ -503,7 +507,7 @@ export function BackupListSection({
       {/* Delete Confirmation Dialog */}
       <Dialog
         open={!!deleteFilename}
-        onOpenChange={(open) => !open && setDeleteFilename(null)}
+        onOpenChange={(open) => !open && !isDeleting && setDeleteFilename(null)}
       >
         <DialogContent className="max-w-md" zIndex="alert">
           <DialogHeader>

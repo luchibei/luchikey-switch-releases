@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Save, Loader2, Info } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { useAppProxyConfig, useUpdateAppProxyConfig } from "@/lib/query/proxy";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 export interface AutoFailoverConfigPanelProps {
   appType: string;
@@ -112,11 +113,15 @@ export function AutoFailoverConfigPanel({
       ranges.streamingFirstByteTimeout,
       t("proxy.autoFailover.streamingFirstByte", "流式首字节超时"),
     );
-    checkRange(
-      raw.streamingIdleTimeout,
-      ranges.streamingIdleTimeout,
-      t("proxy.autoFailover.streamingIdle", "流式静默超时"),
-    );
+    if (
+      isNaN(raw.streamingIdleTimeout) ||
+      (raw.streamingIdleTimeout !== 0 &&
+        (raw.streamingIdleTimeout < 60 || raw.streamingIdleTimeout > 600))
+    ) {
+      errors.push(
+        `${t("proxy.autoFailover.streamingIdle", "流式静默超时")}: 0 或 60-600`,
+      );
+    }
     checkRange(
       raw.nonStreamingTimeout,
       ranges.nonStreamingTimeout,
@@ -173,14 +178,8 @@ export function AutoFailoverConfigPanel({
         circuitErrorRateThreshold: raw.circuitErrorRateThreshold / 100,
         circuitMinRequests: raw.circuitMinRequests,
       });
-      toast.success(
-        t("proxy.autoFailover.configSaved", "自动故障转移配置已保存"),
-        { closeButton: true },
-      );
-    } catch (e) {
-      toast.error(
-        t("proxy.autoFailover.configSaveFailed", "保存失败") + ":" + String(e),
-      );
+    } catch {
+      // useUpdateAppProxyConfig 的 onSuccess / onError 已统一弹出保存结果提示
     }
   };
 
@@ -218,7 +217,7 @@ export function AutoFailoverConfigPanel({
       <div className="space-y-4">
         {error && (
           <Alert variant="destructive">
-            <AlertDescription>{String(error)}</AlertDescription>
+            <AlertDescription>{extractErrorMessage(error)}</AlertDescription>
           </Alert>
         )}
 
@@ -233,7 +232,7 @@ export function AutoFailoverConfigPanel({
         </Alert>
 
         {/* 重试与超时配置 */}
-        <div className="space-y-4 rounded-lg border border-white/10 bg-subtle p-4">
+        <div className="space-y-4 rounded-lg border border-border bg-subtle p-4">
           <h4 className="text-sm font-semibold">
             {t("proxy.autoFailover.retrySettings", "重试与超时设置")}
           </h4>
@@ -291,7 +290,7 @@ export function AutoFailoverConfigPanel({
         </div>
 
         {/* 超时配置 */}
-        <div className="space-y-4 rounded-lg border border-white/10 bg-subtle p-4">
+        <div className="space-y-4 rounded-lg border border-border bg-subtle p-4">
           <h4 className="text-sm font-semibold">
             {t("proxy.autoFailover.timeoutSettings", "超时配置")}
           </h4>
@@ -381,7 +380,7 @@ export function AutoFailoverConfigPanel({
         </div>
 
         {/* 熔断器配置 */}
-        <div className="space-y-4 rounded-lg border border-white/10 bg-subtle p-4">
+        <div className="space-y-4 rounded-lg border border-border bg-subtle p-4">
           <h4 className="text-sm font-semibold">
             {t("proxy.autoFailover.circuitBreakerSettings", "熔断器配置")}
           </h4>

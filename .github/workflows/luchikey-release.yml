@@ -244,9 +244,13 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path debug-symbols/windows | Out-Null
-          $pdb = 'src-tauri/target/release/luchikey_switch_lib.pdb'
-          $pdbMain = 'src-tauri/target/release/luchikey-switch.pdb'
-          foreach ($cand in @($pdbMain, $pdb)) {
+          $candidates = @(
+            'src-tauri/target/release/luchikey_switch.pdb',
+            'src-tauri/target/release/luchikey-switch.pdb',
+            'src-tauri/target/release/cc_switch_lib.pdb',
+            'src-tauri/target/release/luchikey_switch_lib.pdb'
+          )
+          foreach ($cand in $candidates) {
             if (Test-Path -LiteralPath $cand) {
               Copy-Item -LiteralPath $cand -Destination debug-symbols/windows/ -Force
             }
@@ -349,6 +353,9 @@ jobs:
       - name: Build Tauri App (macOS ${{ matrix.target }})
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
           CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
         run: pnpm tauri build --target ${{ matrix.target }} --bundles dmg,app
@@ -364,24 +371,19 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           set -euo pipefail
+          bundle_root="src-tauri/target/$TARGET/release/bundle"
+          app_dir=$(find "$bundle_root/macos" -maxdepth 1 -name '*.app' -type d | head -1)
+          dmg=$(find "$bundle_root/dmg" -maxdepth 1 -name '*.dmg' -type f | head -1)
+          codesign --verify --deep --strict "$app_dir"
           if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
             echo "ℹ️ APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID 未配置，仅保留 codesign，跳过公证"
             exit 0
           fi
-          bundle_root="src-tauri/target/$TARGET/release/bundle"
-          app_dir=$(find "$bundle_root/macos" -maxdepth 1 -name '*.app' -type d | head -1)
-          dmg=$(find "$bundle_root/dmg" -maxdepth 1 -name '*.dmg' -type f | head -1)
-          codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app_dir"
-          codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
-          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
-          xcrun stapler staple "$dmg"
-          app_zip="$RUNNER_TEMP/notarize-app.zip"
-          ditto -c -k --keepParent "$app_dir" "$app_zip"
-          xcrun notarytool submit "$app_zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
-          xcrun stapler staple "$app_dir"
-          tar_gz=$(find "$bundle_root/macos" -maxdepth 1 -name '*.app.tar.gz' -type f | head -1)
-          COPYFILE_DISABLE=1 tar -czf "$tar_gz" -C "$(dirname "$app_dir")" "$(basename "$app_dir")"
-          rm -f "$app_zip"
+          if ! xcrun stapler validate "$dmg" >/dev/null 2>&1; then
+            codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+            xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+            xcrun stapler staple "$dmg"
+          fi
 
       - name: Collect and verify macOS artifacts
         shell: bash
@@ -416,7 +418,7 @@ jobs:
       - name: Upload macOS debug symbols
         uses: actions/upload-artifact@v7
         with:
-          name: luchikey-macos-${{ matrix.target }}-symbols
+          name: luchikey-symbols-macos-${{ matrix.target }}
           path: debug-symbols/**
           if-no-files-found: ignore
 
@@ -467,6 +469,10 @@ jobs:
             --version-dir "final-bundle/v${VERSION}" \
             --logo-path src/assets/icons/luchikey-logo.png \
             --out final-bundle/index.html
+          cp src/assets/icons/luchikey-logo.png final-bundle/logo.png
+          cp src/assets/icons/luchikey-logo.png "final-bundle/v${VERSION}/logo.png"
+          cp final-bundle/latest.json "final-bundle/v${VERSION}/latest.json"
+          cp final-bundle/index.html "final-bundle/v${VERSION}/index.html"
 
       - name: Verify release signatures and version bindings
         env:

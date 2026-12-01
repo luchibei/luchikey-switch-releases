@@ -27,9 +27,24 @@ struct Line {
 
 impl LivePatch for DotenvPatch {
     fn apply(&self, path: &Path, pre: Option<&[u8]>) -> Result<Vec<u8>, LiveWriteError> {
-        let text = match pre {
+        const UTF8_BOM: &str = "\u{feff}";
+        for (key, value) in &self.set {
+            if !is_valid_env_key(key) || value.contains(['\r', '\n', '\0']) {
+                return Err(LiveWriteError::Parse {
+                    path: path.to_path_buf(),
+                    line: 1,
+                    column: 1,
+                    message: format!("无效的环境变量键或包含换行字符: {key}"),
+                });
+            }
+        }
+        let raw_text = match pre {
             Some(bytes) => decode_utf8(path, bytes)?,
             None => "",
+        };
+        let (has_bom, text) = match raw_text.strip_prefix(UTF8_BOM) {
+            Some(stripped) => (true, stripped),
+            None => (false, raw_text),
         };
         let crlf = text.contains("\r\n");
         let trailing_newline = pre.is_none() || text.is_empty() || text.ends_with('\n');
@@ -102,11 +117,19 @@ impl LivePatch for DotenvPatch {
         }
 
         let separator = if crlf { "\r\n" } else { "\n" };
-        let mut out = lines
+        let joined = lines
             .iter()
             .map(|line| line.raw.as_str())
             .collect::<Vec<_>>()
             .join(separator);
+        let mut out = if has_bom {
+            let mut buf = String::with_capacity(UTF8_BOM.len() + joined.len() + separator.len());
+            buf.push_str(UTF8_BOM);
+            buf.push_str(&joined);
+            buf
+        } else {
+            joined
+        };
         if trailing_newline && !lines.is_empty() {
             out.push_str(separator);
         }
@@ -132,6 +155,10 @@ pub fn entries(text: &str) -> Vec<(String, String)> {
     entries
 }
 
+fn is_valid_env_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// `KEY=...` 或 `export KEY=...` 里的变量名；认不出的行返回 `None`，原样保留。
 fn parse_key(raw: &str) -> Option<&str> {
     let line = raw.trim_start();
@@ -141,7 +168,7 @@ fn parse_key(raw: &str) -> Option<&str> {
     let line = line.strip_prefix("export ").unwrap_or(line);
     let (key, _) = line.split_once('=')?;
     let key = key.trim();
-    (!key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(key)
+    is_valid_env_key(key).then_some(key)
 }
 
 fn value_of(raw: &str) -> &str {
@@ -224,5 +251,31 @@ mod tests {
         };
         assert_eq!(apply(&patch, Some("X=\"1\"\nY=2\n")), "Y=2\n");
         assert_eq!(apply(&patch, Some("X=0\n")), "X=0\n");
+    }
+
+    #[test]
+    fn preserves_utf8_bom_and_rejects_newline_injection() {
+        let patch = DotenvPatch {
+            clear: Some(floor::gemini_floor_env),
+            set: vec![("GEMINI_API_KEY".into(), "new-key".into())],
+            ..DotenvPatch::default()
+        };
+        let pre = "\u{feff}GEMINI_API_KEY=old\nOTHER=1\n";
+        assert_eq!(
+            apply(&patch, Some(pre)),
+            "\u{feff}GEMINI_API_KEY=new-key\nOTHER=1\n"
+        );
+
+        let bad_val = DotenvPatch {
+            set: vec![("GEMINI_API_KEY".into(), "k\nEVIL=1".into())],
+            ..DotenvPatch::default()
+        };
+        assert!(bad_val.apply(Path::new(".env"), None).is_err());
+
+        let bad_key = DotenvPatch {
+            set: vec![("BAD KEY".into(), "1".into())],
+            ..DotenvPatch::default()
+        };
+        assert!(bad_key.apply(Path::new(".env"), None).is_err());
     }
 }

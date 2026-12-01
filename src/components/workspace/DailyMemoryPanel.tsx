@@ -487,7 +487,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                         setDeletingFile(result.filename);
                       }}
                     >
-                      <Trash2 className="w-4 h-4 text-fg-2 hover:text-destructive transition-colors" />
+                      <Trash2 className="w-4 h-4 text-fg-2 hover:text-danger-text transition-colors" />
                     </div>
                   </button>
                 ))}
@@ -536,7 +536,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                       setDeletingFile(file.filename);
                     }}
                   >
-                    <Trash2 className="w-4 h-4 text-fg-2 hover:text-destructive transition-colors" />
+                    <Trash2 className="w-4 h-4 text-fg-2 hover:text-danger-text transition-colors" />
                   </div>
                 </button>
               ))}

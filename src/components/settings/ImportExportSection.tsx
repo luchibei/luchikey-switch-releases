@@ -91,7 +91,8 @@ export function ImportExportSection({
               <button
                 type="button"
                 onClick={onClear}
-                className="absolute -top-2 -right-2 h-6 w-6 rounded-full bg-danger hover:brightness-110 text-white flex items-center justify-center shadow-lg transition-colors z-10"
+                disabled={isImporting}
+                className="absolute -top-2 -right-2 h-6 w-6 rounded-full bg-danger hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center shadow-lg transition-colors z-10"
                 aria-label={t("common.clear")}
               >
                 <XCircle className="h-4 w-4" />

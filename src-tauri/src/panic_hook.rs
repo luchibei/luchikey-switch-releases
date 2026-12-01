@@ -38,7 +38,7 @@ fn get_app_config_dir() -> PathBuf {
         .unwrap_or_else(default_app_config_dir)
 }
 
-/// 脱敏 panic 文本、日志与 backtrace：剥离 TOML 源码行、URL 凭据与查询参数、常见认证头与密钥字样。
+/// 脱敏 panic 文本、日志与 backtrace：剥离 TOML 源码行、URL 凭据与查询参数、常见认证头、密钥字样与用户主目录路径。
 pub(crate) fn sanitize_diagnostic_text(text: &str) -> String {
     static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
@@ -50,19 +50,31 @@ pub(crate) fn sanitize_diagnostic_text(text: &str) -> String {
                 "$1 [REDACTED]",
             ),
             (
-                r#"(?i)("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|secret|cookie|set-cookie|authorization|x-api-key|x-goog-api-key|session[_-]?token|token)"\s*:\s*")[^"]*(")"#,
+                r#"(?i)("(?:[\w-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|private[_-]?key|auth[_-]?token|bearer[_-]?token|session[_-]?token|totp[_-]?secret|experimental_bearer_token|recovery[_-]?codes|password|passwd|secret|cookie|set-cookie|authorization|x-api-key|x-goog-api-key)[\w-]*|token|secretKey|accessKey)"\s*:\s*")[^"\r\n]*(")"#,
                 "${1}[REDACTED]${2}",
             ),
             (
-                r#"(?i)\b(Cookie|Set-Cookie|X-Api-Key|X-Goog-Api-Key|Authorization)\s*:\s*[^\r\n]+"#,
+                r#"(?i)(\\"(?:[\w-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|private[_-]?key|auth[_-]?token|bearer[_-]?token|session[_-]?token|totp[_-]?secret|experimental_bearer_token|recovery[_-]?codes|password|passwd|secret|cookie|set-cookie|authorization|x-api-key|x-goog-api-key)[\w-]*|token|secretKey|accessKey)\\"\s*:\s*\\")[^"\r\n\\]*(\\")"#,
+                "${1}[REDACTED]${2}",
+            ),
+            (
+                r#"(?i)\b(Cookie|Set-Cookie|X-Api-Key|X-Goog-Api-Key|Authorization|Proxy-Authorization)\s*:\s*[^\r\n]+"#,
                 "$1: [REDACTED]",
             ),
             (
-                r#"(?i)\b([A-Za-z0-9_]*(?:API[_-]?KEY|AUTH[_-]?TOKEN|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN|CLIENT[_-]?SECRET|PASSWORD|SECRET))\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;\r\n]+)"#,
+                r#"(?i)\b([A-Za-z0-9_]*(?:api_key|access_key_id|secret_access_key|secret_key|private_key|auth_token|access_token|refresh_token|bearer_token|session_token|id_token|client_secret|totp_secret|recovery_codes|password|passwd|secret|cookie)[A-Za-z0-9_]*)\s*:\s*(?:Some\(\s*"[^"\r\n]*"\s*\)|"[^"\r\n]*")"#,
+                "$1: \"[REDACTED]\"",
+            ),
+            (
+                r#"(?i)\b([A-Za-z0-9_]*(?:API[_-]?KEY|SECRET[_-]?ACCESS[_-]?KEY|ACCESS[_-]?KEY[_-]?ID|SECRET[_-]?KEY|PRIVATE[_-]?KEY|AUTH[_-]?TOKEN|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN|BEARER[_-]?TOKEN|SESSION[_-]?TOKEN|ID[_-]?TOKEN|CLIENT[_-]?SECRET|TOTP[_-]?SECRET|PASSWORD|PASSWD|SECRET|COOKIE)[A-Za-z0-9_]*)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;\r\n]+)"#,
                 "$1=[REDACTED]",
             ),
             (
-                r"(?:sk-[A-Za-z0-9._~+/-]{6,}|AIza[A-Za-z0-9_-]{8,}|rt_[0-9a-f]{32,}|mcp_code_[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{6,}|gh[pousr]_[A-Za-z0-9_]{6,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|otpauth://[^\s'\x22]+)",
+                r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+                "[REDACTED PRIVATE KEY]",
+            ),
+            (
+                r"(?:\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bxai-[A-Za-z0-9_-]{16,}\b|\bhf_[A-Za-z0-9]{16,}\b|sk-[A-Za-z0-9._~+/-]{6,}|AIza[A-Za-z0-9_-]{8,}|rt_[0-9a-f]{32,}|mcp_code_[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{6,}|gh[pousr]_[A-Za-z0-9_]{6,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|otpauth://[^\s'\x22]+)",
                 "[REDACTED]",
             ),
         ]
@@ -75,6 +87,32 @@ pub(crate) fn sanitize_diagnostic_text(text: &str) -> String {
     for (regex, replacement) in patterns {
         sanitized = regex.replace_all(&sanitized, *replacement).into_owned();
     }
+
+    let home = crate::config::get_home_dir();
+    let home_str = home.to_string_lossy();
+    let trimmed_home = home_str.trim_end_matches(['/', '\\']);
+    if trimmed_home.len() >= 4 {
+        let mut variants = vec![trimmed_home.to_string()];
+        let slash = trimmed_home.replace('\\', "/");
+        if slash != trimmed_home {
+            variants.push(slash);
+        }
+        let escaped = trimmed_home.replace('\\', "\\\\");
+        if escaped != trimmed_home {
+            variants.push(escaped);
+        }
+        for variant in variants {
+            let pat = if cfg!(windows) {
+                format!("(?i){}", regex::escape(&variant))
+            } else {
+                regex::escape(&variant)
+            };
+            if let Ok(re) = Regex::new(&pat) {
+                sanitized = re.replace_all(&sanitized, "~").into_owned();
+            }
+        }
+    }
+
     sanitized
 }
 
@@ -142,9 +180,9 @@ fn get_system_info() -> String {
     let arch = std::env::consts::ARCH;
     let family = std::env::consts::FAMILY;
 
-    // 安全获取当前工作目录
+    // 安全获取当前工作目录（脱敏用户主目录路径）
     let cwd = std::env::current_dir()
-        .map(|p| p.display().to_string())
+        .map(|p| sanitize_diagnostic_text(&p.display().to_string()))
         .unwrap_or_else(|_| "unknown".to_string());
 
     // 安全获取当前线程信息
@@ -365,5 +403,32 @@ mod tests {
         assert!(!sanitized.contains("env-secret-3"), "{sanitized}");
         assert!(!sanitized.contains("cookie-secret-4"), "{sanitized}");
         assert!(sanitized.contains("[REDACTED]"), "{sanitized}");
+    }
+
+    #[test]
+    fn sanitize_diagnostic_text_redacts_s3_debug_bare_keys_and_pem() {
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestsecretbody\n-----END RSA PRIVATE KEY-----";
+        let raw = format!(
+            "S3Config {{ secret_access_key: \"s3-secret-val\", api_key: Some(\"opt-key-1\") }} \
+             {{\"secretAccessKey\":\"json-s3-sec\",\"accessKeyId\":\"AKIA1234567890ABCDEF\"}} \
+             \\{{\\\"apiKey\\\":\\\"escaped-sec-1\\\"\\}} \
+             AWS_SECRET_ACCESS_KEY=aws-env-sec SESSION_TOKEN=sess-tok-1 \
+             xai-1234567890abcdefghij hf_1234567890abcdefghij {pem}"
+        );
+        let sanitized = sanitize_diagnostic_text(&raw);
+        for leak in [
+            "s3-secret-val",
+            "opt-key-1",
+            "json-s3-sec",
+            "AKIA1234567890ABCDEF",
+            "escaped-sec-1",
+            "aws-env-sec",
+            "sess-tok-1",
+            "xai-1234567890abcdefghij",
+            "hf_1234567890abcdefghij",
+            "testsecretbody",
+        ] {
+            assert!(!sanitized.contains(leak), "leaked {leak}: {sanitized}");
+        }
     }
 }

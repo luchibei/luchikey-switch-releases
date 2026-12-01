@@ -59,6 +59,34 @@ fn get_keywords_for_app(app: &str) -> Vec<EnvKeyword> {
     }
 }
 
+pub(crate) fn is_valid_conflict_var_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return false;
+    }
+    ["claude", "codex", "gemini", "grokbuild"]
+        .into_iter()
+        .any(|app| matches_env_keyword(trimmed, &get_keywords_for_app(app)))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn allowed_shell_config_paths() -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    vec![
+        format!("{home}/.bashrc"),
+        format!("{home}/.bash_profile"),
+        format!("{home}/.zshrc"),
+        format!("{home}/.zprofile"),
+        format!("{home}/.profile"),
+        "/etc/profile".to_string(),
+        "/etc/bashrc".to_string(),
+    ]
+}
+
 fn matches_env_keyword(name: &str, keywords: &[EnvKeyword]) -> bool {
     let upper_name = name.to_uppercase();
     keywords.iter().any(|keyword| match keyword {
@@ -110,16 +138,7 @@ fn check_system_env(keywords: &[EnvKeyword]) -> Result<Vec<EnvConflict>, String>
 fn check_shell_configs(keywords: &[EnvKeyword]) -> Result<Vec<EnvConflict>, String> {
     let mut conflicts = Vec::new();
 
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let config_files = vec![
-        format!("{}/.bashrc", home),
-        format!("{}/.bash_profile", home),
-        format!("{}/.zshrc", home),
-        format!("{}/.zprofile", home),
-        format!("{}/.profile", home),
-        "/etc/profile".to_string(),
-        "/etc/bashrc".to_string(),
-    ];
+    let config_files = allowed_shell_config_paths();
 
     for file_path in config_files {
         if let Ok(content) = fs::read_to_string(&file_path) {

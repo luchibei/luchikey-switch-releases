@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { settingsApi, type PrivacyFilterConfig } from "@/lib/api/settings";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   SettingsCard,
   SettingsSwitchRow,
@@ -30,7 +31,7 @@ export function PrivacyFilterConfigPanel() {
       await settingsApi.setPrivacyFilterConfig(newConfig);
     } catch (e) {
       console.error("Failed to save privacy filter config:", e);
-      toast.error(String(e));
+      toast.error(extractErrorMessage(e));
       setConfig(config);
     }
   };

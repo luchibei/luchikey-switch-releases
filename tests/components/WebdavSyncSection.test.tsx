@@ -864,5 +864,75 @@ describe("WebdavSyncSection", () => {
 
       expect(s3PresetSelect().value).toBe("s3-oss");
     });
+
+    it("saves initial S3 configuration with enabled true by default", async () => {
+      renderSection(undefined, undefined);
+
+      fireEvent.change(screen.getAllByTestId("webdav-preset-select")[0], {
+        target: { value: "s3" },
+      });
+      fireEvent.change(
+        screen.getByPlaceholderText("settings.s3Sync.bucketPlaceholder"),
+        { target: { value: "my-new-bucket" } },
+      );
+      fireEvent.change(
+        screen.getByPlaceholderText("settings.s3Sync.accessKeyIdPlaceholder"),
+        { target: { value: "AKIDNEW" } },
+      );
+      fireEvent.change(
+        screen.getByPlaceholderText(
+          "settings.s3Sync.secretAccessKeyPlaceholder",
+        ),
+        { target: { value: "secret-key" } },
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.s3Sync.save" }),
+      );
+
+      await waitFor(() => {
+        expect(settingsApiMock.s3SyncSaveSettings).toHaveBeenCalledWith(
+          expect.objectContaining({
+            enabled: true,
+            bucket: "my-new-bucket",
+            accessKeyId: "AKIDNEW",
+            secretAccessKey: "secret-key",
+          }),
+          true,
+        );
+      });
+    });
+
+    it("asks confirmation before enabling S3 auto sync and saves autoSync as true", async () => {
+      renderSection(undefined, baseS3Config);
+
+      fireEvent.click(
+        screen.getByRole("switch", { name: "settings.s3Sync.autoSync" }),
+      );
+
+      expect(screen.getByText("confirm.autoSync.title")).toBeInTheDocument();
+      expect(settingsApiMock.s3SyncSaveSettings).not.toHaveBeenCalled();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "confirm.autoSync.confirm" }),
+      );
+      await waitFor(() => {
+        expect(
+          screen.getByRole("switch", { name: "settings.s3Sync.autoSync" }),
+        ).toHaveAttribute("aria-checked", "true");
+      });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.s3Sync.save" }),
+      );
+
+      await waitFor(() => {
+        expect(settingsApiMock.s3SyncSaveSettings).toHaveBeenCalledWith(
+          expect.objectContaining({
+            autoSync: true,
+          }),
+          false,
+        );
+      });
+    });
   });
 });

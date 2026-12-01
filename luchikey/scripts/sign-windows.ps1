@@ -266,20 +266,35 @@ try {
         throw "signtool failed on $file across all TSA servers"
       }
     } else {
-      $signParams = @{
-        LiteralPath = $file
-        Certificate = $signingCert
-        HashAlgorithm = "SHA256"
+      $signedOk = $false
+      $tsaCandidates = if (-not $isSelfSigned -and $tsaList.Count -gt 0) { $tsaList } else { @("") }
+      foreach ($tsa in $tsaCandidates) {
+        $signParams = @{
+          LiteralPath = $file
+          Certificate = $signingCert
+          HashAlgorithm = "SHA256"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($tsa)) {
+          $signParams["TimestampServer"] = $tsa
+        }
+        try {
+          $res = Set-AuthenticodeSignature @signParams
+          $tsOk = [string]::IsNullOrWhiteSpace($tsa) -or ($null -ne $res.TimeStamperCertificate)
+          if ($null -ne $res -and $null -ne $res.SignerCertificate -and $res.Status -ne [System.Management.Automation.SignatureStatus]::HashMismatch -and $tsOk) {
+            $signedOk = $true
+            break
+          }
+          $statusText = if ($res) { "$($res.Status): $($res.StatusMessage)" } else { "null result" }
+          Write-Warning "[sign-windows] Set-AuthenticodeSignature attempt did not complete (tsa='$tsa', status='$statusText'); retrying next TSA if available..."
+        } catch {
+          Write-Warning "[sign-windows] Set-AuthenticodeSignature attempt failed (tsa='$tsa'): $($_.Exception.Message)"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($tsa)) {
+          Start-Sleep -Seconds 2
+        }
       }
-      if (-not $isSelfSigned -and $tsaList.Count -gt 0) {
-        $signParams["TimestampServer"] = $tsaList[0]
-      }
-      $res = Set-AuthenticodeSignature @signParams
-      if ($null -eq $res -or -not $res.SignerCertificate) {
-        throw "Set-AuthenticodeSignature did not embed SignerCertificate on $file"
-      }
-      if ($res.Status -eq [System.Management.Automation.SignatureStatus]::HashMismatch) {
-        throw "Signature HashMismatch on ${file}: $($res.StatusMessage)"
+      if (-not $signedOk) {
+        throw "Set-AuthenticodeSignature failed on $file across all TSA servers"
       }
     }
 

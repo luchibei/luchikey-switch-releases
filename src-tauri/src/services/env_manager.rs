@@ -1,8 +1,10 @@
-use super::env_checker::EnvConflict;
+#[cfg(not(target_os = "windows"))]
+use super::env_checker::allowed_shell_config_paths;
+use super::env_checker::{is_valid_conflict_var_name, EnvConflict};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "windows")]
 use winreg::enums::*;
@@ -17,16 +19,104 @@ pub struct BackupInfo {
     pub conflicts: Vec<EnvConflict>,
 }
 
+#[cfg(target_os = "windows")]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SendMessageTimeoutW(
+        hwnd: isize,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+        flags: u32,
+        timeout: u32,
+        lpdw_result: *mut usize,
+    ) -> isize;
+}
+
+#[cfg(target_os = "windows")]
+fn broadcast_env_change() {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    const HWND_BROADCAST: isize = -1;
+    const WM_SETTINGCHANGE: u32 = 0x001A;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+
+    let wide: Vec<u16> = OsStr::new("Environment")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut result: usize = 0;
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            wide.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            5000,
+            &mut result,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_allowed_shell_config_path_strict(path: &Path) -> Result<PathBuf, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("无法访问配置文件 {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!("拒绝修改符号链接或非常规文件: {}", path.display()));
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("无法解析配置文件路径 {}: {e}", path.display()))?;
+    let allowed = allowed_shell_config_paths();
+    let matched = allowed.iter().any(|candidate| {
+        Path::new(candidate)
+            .canonicalize()
+            .is_ok_and(|c| c == canonical)
+    });
+    if !matched {
+        return Err(format!("拒绝修改非白名单配置文件: {}", path.display()));
+    }
+    Ok(canonical)
+}
+
 /// Delete environment variables with automatic backup
 pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String> {
+    for conflict in &conflicts {
+        if !is_valid_conflict_var_name(&conflict.var_name) {
+            return Err(format!(
+                "不允许删除受保护或无关的环境变量: {}",
+                conflict.var_name
+            ));
+        }
+        #[cfg(not(target_os = "windows"))]
+        if conflict.source_type == "file" {
+            let file_path = parse_file_source_path(&conflict.source_path)?;
+            let _ = is_allowed_shell_config_path_strict(Path::new(file_path))?;
+        }
+    }
+
     // Step 1: Create backup
     let backup_info = create_backup(&conflicts)?;
 
     // Step 2: Delete variables
+    #[cfg(target_os = "windows")]
+    let mut deleted_system_var = false;
     for conflict in &conflicts {
         match delete_single_env(conflict) {
-            Ok(_) => {}
+            Ok(_) =>
+            {
+                #[cfg(target_os = "windows")]
+                if conflict.source_type == "system" {
+                    deleted_system_var = true;
+                }
+            }
             Err(e) => {
+                #[cfg(target_os = "windows")]
+                if deleted_system_var {
+                    broadcast_env_change();
+                }
                 // If deletion fails, we keep the backup but return error
                 return Err(format!(
                     "删除环境变量失败: {}. 备份已保存到: {}",
@@ -34,6 +124,10 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
                 ));
             }
         }
+    }
+    #[cfg(target_os = "windows")]
+    if deleted_system_var {
+        broadcast_env_change();
     }
 
     Ok(backup_info)
@@ -56,11 +150,12 @@ fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
         conflicts: conflicts.to_vec(),
     };
 
-    // Write backup file
+    // Write backup file with private permissions (0600 on Unix)
     let json = serde_json::to_string_pretty(&backup_info)
         .map_err(|e| format!("序列化备份数据失败: {e}"))?;
 
-    fs::write(&backup_file, json).map_err(|e| format!("写入备份文件失败: {e}"))?;
+    crate::config::atomic_write_private(&backup_file, json.as_bytes())
+        .map_err(|e| format!("写入备份文件失败: {e}"))?;
 
     Ok(backup_info)
 }
@@ -75,6 +170,12 @@ pub(crate) fn backup_dir() -> Result<PathBuf, String> {
 /// Delete a single environment variable
 #[cfg(target_os = "windows")]
 fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
+    if !is_valid_conflict_var_name(&conflict.var_name) {
+        return Err(format!(
+            "不允许删除受保护或无关的环境变量: {}",
+            conflict.var_name
+        ));
+    }
     match conflict.source_type.as_str() {
         "system" => {
             if conflict.source_path.contains("HKEY_CURRENT_USER") {
@@ -120,17 +221,49 @@ fn parse_file_source_path(source_path: &str) -> Result<&str, String> {
 }
 
 #[cfg(not(target_os = "windows"))]
+fn is_known_shell_config_filename(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some(
+            ".bashrc"
+                | ".bash_profile"
+                | ".zshrc"
+                | ".zprofile"
+                | ".profile"
+                | "profile"
+                | "bashrc"
+        )
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
 fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
+    if !is_valid_conflict_var_name(&conflict.var_name) {
+        return Err(format!(
+            "不允许删除受保护或无关的环境变量: {}",
+            conflict.var_name
+        ));
+    }
     match conflict.source_type.as_str() {
         "file" => {
             // Parse file path and line number from source_path (format: "path:line")
             let file_path = parse_file_source_path(&conflict.source_path)?;
+            let path = Path::new(file_path);
+            let meta =
+                fs::symlink_metadata(path).map_err(|e| format!("无法访问文件 {file_path}: {e}"))?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!("拒绝修改符号链接或非常规文件: {file_path}"));
+            }
+            if !is_known_shell_config_filename(path) {
+                return Err(format!("拒绝修改非 shell 配置文件: {file_path}"));
+            }
 
             // Read file content
             let content = fs::read_to_string(file_path)
                 .map_err(|e| format!("读取文件失败 {file_path}: {e}"))?;
+            let had_trailing_newline = content.ends_with('\n');
 
-            // Filter out the line containing the environment variable
+            // Filter out lines defining the conflicting environment variable
             let new_content: Vec<String> = content
                 .lines()
                 .filter(|line| {
@@ -148,8 +281,13 @@ fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
                 .map(|s| s.to_string())
                 .collect();
 
-            // Write back to file
-            fs::write(file_path, new_content.join("\n"))
+            let mut updated = new_content.join("\n");
+            if had_trailing_newline && !updated.is_empty() {
+                updated.push('\n');
+            }
+
+            // Atomically write back to file (preserving trailing newline)
+            crate::config::atomic_write(path, updated.as_bytes())
                 .map_err(|e| format!("写入文件失败 {file_path}: {e}"))?;
 
             Ok(())

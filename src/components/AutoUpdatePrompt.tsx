@@ -8,18 +8,8 @@ import { formatDownloadProgress } from "@/lib/updater";
 import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
-// 点了「稍后」的版本记在本机：同一版本不再弹，侧栏红点、关于页按钮和托盘菜单里仍能安装
-const DISMISSED_KEY = "ccswitch:autoUpdate:promptDismissedVersion";
 // 提示挂着时多久重取一次路由状态（本机 IPC，开销可忽略）
 const ROUTING_REFRESH_MS = 5000;
-
-function readDismissed(): string | null {
-  try {
-    return localStorage.getItem(DISMISSED_KEY);
-  } catch {
-    return null;
-  }
-}
 
 /**
  * 自动更新在后台下好新版本后，主界面内容区右下角的安装提示。
@@ -31,16 +21,22 @@ export function AutoUpdatePrompt() {
     readyUpdate,
     routingInUse,
     downloadProgress,
+    clearDownloadProgress,
+    isDismissed,
+    dismissUpdate,
+    isInstalling,
+    setIsInstalling,
     refreshAutoUpdate,
     resetDismiss,
     clearUpdate,
   } = useUpdate();
-  const [dismissedVersion, setDismissedVersion] = useState(readDismissed);
-  const [installing, setInstalling] = useState(false);
+  const [localInstalling, setLocalInstalling] = useState(false);
   const progressLabel = formatDownloadProgress(downloadProgress);
+  const installing = isInstalling ?? localInstalling;
+  const setInstallingState = setIsInstalling ?? setLocalInstalling;
 
   const version = readyUpdate?.version;
-  const visible = !!version && dismissedVersion !== version;
+  const visible = !!version && !isDismissed;
 
   // 显示期间定时重取状态：用户可能在提示挂着时才开路由，「请求会中断」的警告要跟上
   useEffect(() => {
@@ -54,24 +50,21 @@ export function AutoUpdatePrompt() {
   }, [visible, refreshAutoUpdate]);
 
   const handleLater = useCallback(() => {
-    if (!version) return;
-    setDismissedVersion(version);
-    try {
-      localStorage.setItem(DISMISSED_KEY, version);
-    } catch {
-      // 存不下就只在本次运行里不再弹
-    }
-  }, [version]);
+    if (!version || installing) return;
+    dismissUpdate();
+  }, [dismissUpdate, installing, version]);
 
   const handleInstall = useCallback(async () => {
-    setInstalling(true);
+    if (installing) return;
+    setInstallingState(true);
     try {
       resetDismiss();
       const installed = await settingsApi.installUpdateAndRestart();
       if (!installed) {
         // 服务器上已经没有更新了（版本被撤回）：后端不再报这个包，提示随之收起
         clearUpdate?.();
-        setInstalling(false);
+        clearDownloadProgress?.();
+        setInstallingState(false);
         await refreshAutoUpdate();
       }
     } catch (error) {
@@ -80,9 +73,19 @@ export function AutoUpdatePrompt() {
         description: extractErrorMessage(error) || undefined,
         closeButton: true,
       });
-      setInstalling(false);
+      clearDownloadProgress?.();
+      setInstallingState(false);
+      void refreshAutoUpdate();
     }
-  }, [clearUpdate, refreshAutoUpdate, resetDismiss, t]);
+  }, [
+    clearDownloadProgress,
+    clearUpdate,
+    installing,
+    refreshAutoUpdate,
+    resetDismiss,
+    setInstallingState,
+    t,
+  ]);
 
   if (!visible) return null;
 
@@ -90,7 +93,7 @@ export function AutoUpdatePrompt() {
     <div
       role="status"
       aria-live="polite"
-      className="absolute bottom-4 end-4 z-30 w-[264px] max-w-[calc(100%-2rem)] rounded-panel border border-border bg-surface px-3 pb-3 pt-2 shadow-v7-lg duration-200 animate-in fade-in slide-in-from-bottom-2"
+      className="pointer-events-auto absolute bottom-16 end-4 z-30 w-[264px] max-w-[calc(100%-2rem)] rounded-panel border border-border bg-surface px-3 pb-3 pt-2 shadow-v7-lg duration-200 animate-in fade-in slide-in-from-bottom-2"
     >
       {/* 图标放进标题行，文字和按钮共用卡片的左右内边距：两个按钮等宽铺满，左右两边都对齐 */}
       <div className="flex flex-col gap-0.5">

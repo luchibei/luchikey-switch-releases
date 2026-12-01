@@ -16,7 +16,11 @@ const NAVIGATION_KEYS = new Set([
   "PageDown",
 ]);
 
+let initialized = false;
+
 export function initializeInputModality() {
+  if (initialized || typeof window === "undefined") return;
+  initialized = true;
   const root = document.documentElement;
   window.addEventListener(
     "keydown",

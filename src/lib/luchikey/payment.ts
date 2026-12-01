@@ -117,9 +117,22 @@ export function quotePaymentFee(
   ratePercent: number,
   digits: number,
 ): { fee: number; total: number } {
-  if (!Number.isFinite(amount) || amount <= 0) return { fee: 0, total: 0 };
+  if (
+    !Number.isFinite(amount) ||
+    amount <= 0 ||
+    !Number.isFinite(ratePercent) ||
+    !Number.isInteger(digits) ||
+    digits < 0 ||
+    digits > 6
+  ) {
+    return { fee: 0, total: 0 };
+  }
   const factor = 10 ** digits;
-  const minor = BigInt(Math.round(amount * factor));
+  const scaled = Math.round(amount * factor);
+  if (!Number.isSafeInteger(scaled)) {
+    return { fee: 0, total: 0 };
+  }
+  const minor = BigInt(scaled);
   const hundredths = BigInt(Math.round(Math.max(0, ratePercent) * 100));
   const feeMinor = (minor * hundredths + 9999n) / 10000n;
   return {

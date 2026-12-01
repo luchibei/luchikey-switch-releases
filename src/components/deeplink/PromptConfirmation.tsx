@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DeepLinkImportRequest } from "../../lib/api/deeplink";
 import { decodeBase64Utf8 } from "../../lib/utils/base64";
@@ -15,11 +15,13 @@ export function PromptConfirmation({
   onEnableAfterImportChange: (enabled: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const [isContentExpanded, setIsContentExpanded] = useState(false);
 
   const decodedContent = useMemo(() => {
     if (!request.content) return "";
     return decodeBase64Utf8(request.content);
   }, [request.content]);
+  const isLongContent = decodedContent.length > 500;
 
   return (
     <div className="space-y-4">
@@ -53,9 +55,19 @@ export function PromptConfirmation({
           {t("deeplink.prompt.contentPreview")}
         </label>
         <pre className="mt-1 max-h-48 overflow-auto bg-subtle p-2 rounded text-xs whitespace-pre-wrap border">
-          {decodedContent.substring(0, 500)}
-          {decodedContent.length > 500 && "..."}
+          {isContentExpanded || !isLongContent
+            ? decodedContent
+            : `${decodedContent.substring(0, 500)}...`}
         </pre>
+        {isLongContent && (
+          <button
+            type="button"
+            onClick={() => setIsContentExpanded((prev) => !prev)}
+            className="mt-1 text-xs text-action hover:underline"
+          >
+            {isContentExpanded ? t("common.collapse") : t("common.expand")}
+          </button>
+        )}
       </div>
 
       <div className="flex items-center justify-between gap-4">

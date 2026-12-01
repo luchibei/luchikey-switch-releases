@@ -614,6 +614,23 @@ export function StatusPage() {
                 />
               ))}
             </div>
+          ) : status.isSettingsError ? (
+            <div className="lk-row flex flex-col items-start gap-3 rounded-[22px] p-5">
+              <p className="m-0 text-[13.5px] text-[var(--lk-ink-1)]">
+                {t("luchikey.status.errors.loadFailed", {
+                  error: relayErrorMessage(t, status.settingsError),
+                })}
+              </p>
+              <PillButton
+                size="sm"
+                variant="outline"
+                icon={RotateCw}
+                loading={status.isFetching}
+                onClick={refreshStatus}
+              >
+                {t("luchikey.status.retry")}
+              </PillButton>
+            </div>
           ) : !status.monitorEnabled ? (
             <div className="lk-row rounded-[22px] p-5 text-[13.5px] text-[var(--lk-ink-2)]">
               {t("luchikey.status.disabled")}

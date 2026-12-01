@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useQueries } from "@tanstack/react-query";
-import { toast } from "@/lib/toast";
 import { ChevronRight, Loader2 } from "lucide-react";
 import type { AppId } from "@/lib/api";
 import { proxyApi } from "@/lib/api/proxy";
@@ -189,9 +188,13 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
     try {
       await updateConfig.mutateAsync({ ...config, enableLogging: enabled });
     } catch {
-      toast.error(t("proxy.logging.failed"));
+      // useUpdateGlobalProxyConfig 的 onError 已统一弹出错误提示
     }
   };
+
+  const clientHostDirty =
+    savedClientHost !== undefined &&
+    clientHost.trim() !== savedClientHost.trim();
 
   const stopReason =
     running && usingCount > 0 ? t("routingSettings.stopBlocked") : undefined;
@@ -283,7 +286,10 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
                   </span>
                   <Input
                     value={address}
-                    onChange={(event) => setAddress(event.target.value)}
+                    onChange={(event) => {
+                      setAddress(event.target.value);
+                      if (addressError) setAddressError(null);
+                    }}
                     aria-invalid={addressError ? true : undefined}
                     className="w-[150px]"
                   />
@@ -303,7 +309,10 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
                   <Input
                     value={port}
                     inputMode="numeric"
-                    onChange={(event) => setPort(event.target.value)}
+                    onChange={(event) => {
+                      setPort(event.target.value);
+                      if (portError) setPortError(null);
+                    }}
                     aria-invalid={portError ? true : undefined}
                     className="w-[96px]"
                   />
@@ -346,7 +355,10 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
                     placeholder={defaultClientHost(
                       config?.listenAddress ?? "127.0.0.1",
                     )}
-                    onChange={(event) => setClientHost(event.target.value)}
+                    onChange={(event) => {
+                      setClientHost(event.target.value);
+                      if (clientHostError) setClientHostError(null);
+                    }}
                     aria-label={t("routingSettings.clientHost")}
                     aria-invalid={clientHostError ? true : undefined}
                     className="w-[262px]"
@@ -364,11 +376,13 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
                   variant="neutral"
                   size="regular"
                   disabled={
-                    savedClientHost === undefined ||
-                    saveClientHostMutation.isPending
+                    !clientHostDirty || saveClientHostMutation.isPending
                   }
                   onClick={() => void saveClientHost()}
                 >
+                  {saveClientHostMutation.isPending && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
                   {t("common.save")}
                 </Button>
               </div>

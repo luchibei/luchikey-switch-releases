@@ -23,9 +23,11 @@ use rusqlite::{backup::Backup, params_from_iter, Connection};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
-use std::fs;
+use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 use toml_edit::DocumentMut;
 
@@ -127,8 +129,21 @@ pub struct CodexProviderTemplateBucketMigrationOutcome {
     pub skipped_reason: Option<String>,
 }
 
+pub(super) fn has_unlockable_codex_state_db(codex_dir: &Path, config_text: &str) -> bool {
+    codex_state_db_paths(codex_dir, config_text)
+        .iter()
+        .any(|path| path.exists() && !codex_state_db_is_lockable(path))
+}
+
 pub fn maybe_migrate_codex_third_party_history_provider_bucket(
     db: &Database,
+) -> Result<CodexHistoryProviderBucketMigrationOutcome, AppError> {
+    maybe_migrate_codex_third_party_history_provider_bucket_with(db, running::codex_process_running)
+}
+
+fn maybe_migrate_codex_third_party_history_provider_bucket_with(
+    db: &Database,
+    codex_running: impl FnOnce() -> Option<bool>,
 ) -> Result<CodexHistoryProviderBucketMigrationOutcome, AppError> {
     if crate::settings::is_codex_third_party_history_provider_bucket_migrated() {
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
@@ -144,6 +159,22 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
             ..Default::default()
         });
     }
+    if codex_running() == Some(true) {
+        return Ok(CodexHistoryProviderBucketMigrationOutcome {
+            skipped_reason: Some("codex_running".to_string()),
+            ..Default::default()
+        });
+    }
+
+    let codex_dir = get_codex_config_dir();
+    let config_text = read_codex_config_text().unwrap_or_default();
+    if has_unlockable_codex_state_db(&codex_dir, &config_text) {
+        return Ok(CodexHistoryProviderBucketMigrationOutcome {
+            skipped_reason: Some("state_db_unlockable".to_string()),
+            ..Default::default()
+        });
+    }
+
     let source_provider_ids = collect_source_model_provider_ids(db)?;
     if source_provider_ids.is_empty() {
         crate::settings::mark_codex_third_party_history_provider_bucket_migrated(
@@ -163,11 +194,12 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
     }
 
     let backup_root = migration_backup_root(MIGRATION_NAME);
-    let codex_dir = get_codex_config_dir();
-    let migrated_jsonl_files =
-        migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
-    let migrated_state_rows =
-        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
+    let (migrated_jsonl_files, migrated_state_rows) = migrate_jsonl_and_state_dbs_with_rollback(
+        &codex_dir,
+        &source_provider_ids,
+        CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
+        &backup_root,
+    )?;
 
     let source_provider_ids_vec: Vec<String> = source_provider_ids.iter().cloned().collect();
     crate::settings::mark_codex_third_party_history_provider_bucket_migrated(
@@ -252,6 +284,12 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
             ..Default::default()
         });
     }
+    if has_unlockable_codex_state_db(&codex_dir, &config_text) {
+        return Ok(CodexHistoryProviderBucketMigrationOutcome {
+            skipped_reason: Some("state_db_unlockable".to_string()),
+            ..Default::default()
+        });
+    }
     match crate::codex_state_db::count_threads_with_model_provider(
         &codex_dir,
         &config_text,
@@ -279,12 +317,26 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
     let source_provider_ids: BTreeSet<String> =
         std::iter::once(OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID.to_string()).collect();
     let backup_root = migration_backup_root(OFFICIAL_UNIFY_MIGRATION_NAME);
-    let migrated_jsonl_files =
-        migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
-    let migrated_state_rows =
-        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
-    // 备份代际记录来源目录，restore 据此只取当前目录的账本。
+    // 先创建代际目录并落 meta.json，确保即便中途失败也能辨识备份所属 Codex 目录。
+    fs::create_dir_all(&backup_root).map_err(|e| AppError::io(&backup_root, e))?;
     write_backup_generation_meta(&backup_root, &codex_dir_key)?;
+    let (migrated_jsonl_files, migrated_state_rows) =
+        match migrate_jsonl_and_state_dbs_with_rollback(
+            &codex_dir,
+            &source_provider_ids,
+            CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
+            &backup_root,
+        ) {
+            Ok((0, 0)) => {
+                cleanup_empty_backup_generation(&backup_root);
+                (0, 0)
+            }
+            Ok(counts) => counts,
+            Err(err) => {
+                cleanup_empty_backup_generation(&backup_root);
+                return Err(err);
+            }
+        };
 
     let outcome = CodexHistoryProviderBucketMigrationOutcome {
         source_provider_ids: source_provider_ids.into_iter().collect(),
@@ -411,12 +463,26 @@ fn codex_config_text_routes_custom(config_text: &str) -> bool {
 /// 不迁；state DB 打不开（WSL 路径）时不迁也不写标记，只改 jsonl 恢复时仍会报错。
 pub fn maybe_migrate_codex_legacy_official_history_to_openai_bucket(
 ) -> Result<CodexHistoryProviderBucketMigrationOutcome, AppError> {
+    maybe_migrate_codex_legacy_official_history_to_openai_bucket_with(
+        running::codex_process_running,
+    )
+}
+
+fn maybe_migrate_codex_legacy_official_history_to_openai_bucket_with(
+    codex_running: impl FnOnce() -> Option<bool>,
+) -> Result<CodexHistoryProviderBucketMigrationOutcome, AppError> {
     let _op_guard = lock_codex_official_history_op();
     let codex_dir = get_codex_config_dir();
     let codex_dir_key = canonical_dir_string(&codex_dir);
     if crate::settings::is_codex_legacy_official_history_bucket_migrated_for_dir(&codex_dir_key) {
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
             skipped_reason: Some("already_migrated".to_string()),
+            ..Default::default()
+        });
+    }
+    if codex_running() == Some(true) {
+        return Ok(CodexHistoryProviderBucketMigrationOutcome {
+            skipped_reason: Some("codex_running".to_string()),
             ..Default::default()
         });
     }
@@ -428,10 +494,7 @@ pub fn maybe_migrate_codex_legacy_official_history_to_openai_bucket(
             ..Default::default()
         });
     }
-    if codex_state_db_paths(&codex_dir, &config_text)
-        .iter()
-        .any(|path| path.exists() && !codex_state_db_is_lockable(path))
-    {
+    if has_unlockable_codex_state_db(&codex_dir, &config_text) {
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
             skipped_reason: Some("state_db_unlockable".to_string()),
             ..Default::default()
@@ -441,13 +504,7 @@ pub fn maybe_migrate_codex_legacy_official_history_to_openai_bucket(
     let source_provider_ids: BTreeSet<String> =
         std::iter::once(CC_SWITCH_CODEX_OFFICIAL_PROXY_PROVIDER_ID.to_string()).collect();
     let backup_root = migration_backup_root(MIGRATION_NAME);
-    let migrated_jsonl_files = migrate_codex_jsonl_files_to(
-        &codex_dir,
-        &source_provider_ids,
-        OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID,
-        &backup_root,
-    )?;
-    let migrated_state_rows = migrate_codex_state_dbs_to(
+    let (migrated_jsonl_files, migrated_state_rows) = migrate_jsonl_and_state_dbs_with_rollback(
         &codex_dir,
         &source_provider_ids,
         OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID,
@@ -515,6 +572,14 @@ fn write_backup_generation_meta(backup_root: &Path, codex_dir_key: &str) -> Resu
     atomic_write(&backup_root.join("meta.json"), &bytes)
 }
 
+fn cleanup_empty_backup_generation(backup_root: &Path) {
+    if backup_root.join("jsonl").exists() || backup_root.join("state").exists() {
+        return;
+    }
+    let _ = fs::remove_file(backup_root.join("meta.json"));
+    let _ = fs::remove_dir(backup_root);
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CodexOfficialHistoryRestoreOutcome {
     pub restored_jsonl_files: usize,
@@ -561,6 +626,12 @@ fn has_official_history_unify_backup_for_dir(ledger_parent: &Path, codex_dir_key
 /// 且只改写当前仍为 custom 的目标，重复执行无害。
 pub fn restore_codex_official_history_from_backups(
 ) -> Result<CodexOfficialHistoryRestoreOutcome, AppError> {
+    restore_codex_official_history_from_backups_with(running::codex_process_running)
+}
+
+fn restore_codex_official_history_from_backups_with(
+    codex_running: impl FnOnce() -> Option<bool>,
+) -> Result<CodexOfficialHistoryRestoreOutcome, AppError> {
     let _op_guard = lock_codex_official_history_op();
     // 开关已（重新）开启时拒绝还原：live 正路由 custom，把账本会话翻回
     // openai 桶等于亲手制造分裂。覆盖"关闭保存成功后用户立刻重新开启，
@@ -568,6 +639,12 @@ pub fn restore_codex_official_history_from_backups(
     if crate::settings::unify_codex_session_history() {
         return Ok(CodexOfficialHistoryRestoreOutcome {
             skipped_reason: Some("unify_toggle_on".to_string()),
+            ..Default::default()
+        });
+    }
+    if codex_running() == Some(true) {
+        return Ok(CodexOfficialHistoryRestoreOutcome {
+            skipped_reason: Some("codex_running".to_string()),
             ..Default::default()
         });
     }
@@ -595,16 +672,40 @@ fn restore_codex_official_history_inner(
             ..Default::default()
         });
     }
+    if has_unlockable_codex_state_db(codex_dir, config_text) {
+        return Ok(CodexOfficialHistoryRestoreOutcome {
+            skipped_reason: Some("state_db_unlockable".to_string()),
+            ..Default::default()
+        });
+    }
 
     let mut files = Vec::new();
     collect_jsonl_files(&codex_dir.join("sessions"), &mut files, 0, 8);
     collect_jsonl_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
+    let mut modified_jsonl = Vec::new();
     let mut restored_jsonl_files = 0;
     for file_path in files {
-        if rewrite_codex_session_file_lines(&file_path, codex_dir, restore_backup_root, |line| {
-            rewrite_codex_session_meta_line_for_restore(line, &official_session_ids)
-        })? {
-            restored_jsonl_files += 1;
+        match rewrite_codex_session_file_lines_tracked(
+            &file_path,
+            codex_dir,
+            restore_backup_root,
+            |line| match rewrite_codex_session_meta_line_for_restore(line, &official_session_ids) {
+                Some(next) => LineRewriteOutcome::Rewritten(next),
+                None => LineRewriteOutcome::Unchanged,
+            },
+        ) {
+            Ok((true, _)) => {
+                restored_jsonl_files += 1;
+                modified_jsonl.push((
+                    file_path.clone(),
+                    backup_codex_jsonl_file_path(&file_path, codex_dir, restore_backup_root),
+                ));
+            }
+            Ok((false, _)) => {}
+            Err(err) => {
+                rollback_modified_jsonl_files(&modified_jsonl);
+                return Err(err);
+            }
         }
     }
 
@@ -613,12 +714,18 @@ fn restore_codex_official_history_inner(
         if !codex_state_db_is_lockable(&db_path) {
             continue;
         }
-        restored_state_rows += restore_codex_state_db_official_threads(
+        match restore_codex_state_db_official_threads(
             &db_path,
             codex_dir,
             &official_thread_ids,
             restore_backup_root,
-        )?;
+        ) {
+            Ok(count) => restored_state_rows += count,
+            Err(err) => {
+                rollback_modified_jsonl_files(&modified_jsonl);
+                return Err(err);
+            }
+        }
     }
 
     if restored_jsonl_files == 0 && restored_state_rows == 0 {
@@ -958,10 +1065,17 @@ fn insert_known_cc_switch_legacy_source_id(ids: &mut BTreeSet<String>, provider_
 }
 
 fn migration_backup_root(migration_name: &str) -> PathBuf {
+    static BACKUP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+    let now = Local::now();
+    let seq = BACKUP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
     get_app_config_dir()
         .join("backups")
         .join(migration_name)
-        .join(Local::now().format("%Y%m%d_%H%M%S").to_string())
+        .join(format!(
+            "{}_{:09}_{seq}",
+            now.format("%Y%m%d_%H%M%S"),
+            now.timestamp_subsec_nanos()
+        ))
 }
 
 fn is_known_cc_switch_legacy_codex_model_provider_id(provider_id: &str) -> bool {
@@ -1169,6 +1283,57 @@ fn rewrite_legacy_provider_profile_refs(doc: &mut DocumentMut, source_provider_i
     changed
 }
 
+pub(super) enum LineRewriteOutcome {
+    Unchanged,
+    SkippedTooLong(Option<String>),
+    Rewritten(String),
+}
+
+/// 在 JSON 对象的右花括号前补空格，补到 `target` 字节。比 `target` 还长时返回 None。
+pub(super) fn pad_json_line(json: String, target: usize) -> Option<String> {
+    match json.len().cmp(&target) {
+        std::cmp::Ordering::Equal => Some(json),
+        std::cmp::Ordering::Less => {
+            let body = json.strip_suffix('}')?;
+            Some(format!("{body}{}}}", " ".repeat(target - json.len())))
+        }
+        std::cmp::Ordering::Greater => {
+            log::warn!("Codex 会话元数据改写后变长了，跳过这个文件以免打乱 Codex 记的字节偏移");
+            None
+        }
+    }
+}
+
+fn migrate_jsonl_and_state_dbs_with_rollback(
+    codex_dir: &Path,
+    source_provider_ids: &BTreeSet<String>,
+    target_provider_id: &str,
+    backup_root: &Path,
+) -> Result<(usize, usize), AppError> {
+    let mut modified = Vec::new();
+    let (migrated_jsonl_files, skipped_thread_ids) = migrate_codex_jsonl_files_inner(
+        codex_dir,
+        source_provider_ids,
+        target_provider_id,
+        backup_root,
+        &mut modified,
+    )?;
+    match migrate_codex_state_dbs_excluding_to(
+        codex_dir,
+        source_provider_ids,
+        &skipped_thread_ids,
+        target_provider_id,
+        backup_root,
+    ) {
+        Ok(migrated_state_rows) => Ok((migrated_jsonl_files, migrated_state_rows)),
+        Err(err) => {
+            rollback_modified_jsonl_files(&modified);
+            Err(err)
+        }
+    }
+}
+
+#[cfg(test)]
 fn migrate_codex_jsonl_files(
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
@@ -1182,26 +1347,60 @@ fn migrate_codex_jsonl_files(
     )
 }
 
+#[cfg(test)]
 fn migrate_codex_jsonl_files_to(
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
     target_provider_id: &str,
     backup_root: &Path,
 ) -> Result<usize, AppError> {
+    let mut modified = Vec::new();
+    let (migrated, _) = migrate_codex_jsonl_files_inner(
+        codex_dir,
+        source_provider_ids,
+        target_provider_id,
+        backup_root,
+        &mut modified,
+    )?;
+    Ok(migrated)
+}
+
+fn migrate_codex_jsonl_files_inner(
+    codex_dir: &Path,
+    source_provider_ids: &BTreeSet<String>,
+    target_provider_id: &str,
+    backup_root: &Path,
+    modified: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<(usize, BTreeSet<String>), AppError> {
     let mut files = Vec::new();
     collect_jsonl_files(&codex_dir.join("sessions"), &mut files, 0, 8);
     collect_jsonl_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
 
     let source_provider_ids: HashSet<String> = source_provider_ids.iter().cloned().collect();
     let mut migrated = 0;
+    let mut skipped_thread_ids = BTreeSet::new();
     for file_path in files {
-        if rewrite_codex_session_file_lines(&file_path, codex_dir, backup_root, |line| {
-            rewrite_codex_session_meta_line(line, &source_provider_ids, target_provider_id)
-        })? {
-            migrated += 1;
+        match rewrite_codex_session_file_lines_tracked(&file_path, codex_dir, backup_root, |line| {
+            rewrite_codex_session_meta_line_action(line, &source_provider_ids, target_provider_id)
+        }) {
+            Ok((changed, skipped)) => {
+                skipped_thread_ids.extend(skipped);
+                if changed {
+                    migrated += 1;
+                    modified.push((
+                        file_path.clone(),
+                        backup_codex_jsonl_file_path(&file_path, codex_dir, backup_root),
+                    ));
+                }
+            }
+            Err(err) => {
+                rollback_modified_jsonl_files(modified);
+                modified.clear();
+                return Err(err);
+            }
         }
     }
-    Ok(migrated)
+    Ok((migrated, skipped_thread_ids))
 }
 
 fn collect_jsonl_files(dir: &Path, files: &mut Vec<PathBuf>, depth: u8, max_depth: u8) {
@@ -1237,21 +1436,61 @@ fn rewrite_codex_session_file_for_provider_bucket(
     source_provider_ids: &HashSet<String>,
     backup_root: &Path,
 ) -> Result<bool, AppError> {
-    rewrite_codex_session_file_lines(path, codex_dir, backup_root, |line| {
-        rewrite_codex_session_meta_line(
-            line,
-            source_provider_ids,
-            CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
-        )
-    })
+    let (changed, _) =
+        rewrite_codex_session_file_lines_tracked(path, codex_dir, backup_root, |line| {
+            rewrite_codex_session_meta_line_action(
+                line,
+                source_provider_ids,
+                CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
+            )
+        })?;
+    Ok(changed)
 }
 
-fn rewrite_codex_session_file_lines(
+fn is_session_meta_json_line(line: &str) -> bool {
+    if !line.contains("\"session_meta\"") {
+        return false;
+    }
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .is_some_and(|v| v.get("type").and_then(Value::as_str) == Some("session_meta"))
+}
+
+pub(super) fn rewrite_codex_session_file_lines_tracked(
     path: &Path,
     codex_dir: &Path,
     backup_root: &Path,
-    rewrite_line: impl Fn(&str) -> Option<String>,
-) -> Result<bool, AppError> {
+    mut rewrite_line: impl FnMut(&str) -> LineRewriteOutcome,
+) -> Result<(bool, BTreeSet<String>), AppError> {
+    // 先仅流式读首行做预检：真实 Codex rollout 的首行就是唯一 session_meta，
+    // 未命中时直接跳过后续解压缩与整文件读入。
+    {
+        let file = File::open(path).map_err(|e| AppError::io(path, e))?;
+        let mut reader =
+            codex_rollout_file::reader_from_file(path, file).map_err(|e| AppError::io(path, e))?;
+        let mut first_line = String::new();
+        let read_n = reader
+            .read_line(&mut first_line)
+            .map_err(|e| AppError::io(path, e))?;
+        if read_n == 0 {
+            return Ok((false, BTreeSet::new()));
+        }
+        let first_trimmed = first_line.trim_end_matches(['\r', '\n']);
+        if is_session_meta_json_line(first_trimmed) {
+            match rewrite_line(first_trimmed) {
+                LineRewriteOutcome::Unchanged => return Ok((false, BTreeSet::new())),
+                LineRewriteOutcome::SkippedTooLong(thread_id) => {
+                    let mut skipped = BTreeSet::new();
+                    if let Some(id) = thread_id {
+                        skipped.insert(id);
+                    }
+                    return Ok((false, skipped));
+                }
+                LineRewriteOutcome::Rewritten(_) => {}
+            }
+        }
+    }
+
     let metadata_before = fs::metadata(path).map_err(|e| AppError::io(path, e))?;
     let modified_before = metadata_before.modified().ok();
     let len_before = metadata_before.len();
@@ -1260,6 +1499,7 @@ fn rewrite_codex_session_file_lines(
 
     let mut rewritten = String::with_capacity(content.len());
     let mut changed = false;
+    let mut skipped_thread_ids = BTreeSet::new();
     for segment in content.split_inclusive('\n') {
         let (without_lf, lf) = segment
             .strip_suffix('\n')
@@ -1269,24 +1509,33 @@ fn rewrite_codex_session_file_lines(
             .strip_suffix('\r')
             .map(|line| (line, if lf.is_empty() { "\r" } else { "\r\n" }))
             .unwrap_or((without_lf, lf));
-        if let Some(next_line) = rewrite_line(line) {
-            rewritten.push_str(&next_line);
-            changed = true;
-        } else {
-            rewritten.push_str(line);
+        match rewrite_line(line) {
+            LineRewriteOutcome::Rewritten(next_line) => {
+                rewritten.push_str(&next_line);
+                changed = true;
+            }
+            LineRewriteOutcome::SkippedTooLong(thread_id) => {
+                if let Some(id) = thread_id {
+                    skipped_thread_ids.insert(id);
+                }
+                rewritten.push_str(line);
+            }
+            LineRewriteOutcome::Unchanged => {
+                rewritten.push_str(line);
+            }
         }
         rewritten.push_str(line_ending);
     }
 
     if !changed {
-        return Ok(false);
+        return Ok((false, skipped_thread_ids));
     }
 
     ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
     backup_codex_jsonl_file(path, codex_dir, backup_root)?;
     ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
     codex_rollout_file::write_rollout(path, rewritten.as_bytes())?;
-    Ok(true)
+    Ok((true, skipped_thread_ids))
 }
 
 fn ensure_codex_session_file_unchanged(
@@ -1304,49 +1553,53 @@ fn ensure_codex_session_file_unchanged(
     Ok(())
 }
 
-fn rewrite_codex_session_meta_line(
+pub(super) fn rewrite_codex_session_meta_line_action(
     line: &str,
     source_provider_ids: &HashSet<String>,
     target_provider_id: &str,
-) -> Option<String> {
+) -> LineRewriteOutcome {
     if !line.contains("\"session_meta\"") || !line.contains("\"model_provider\"") {
-        return None;
+        return LineRewriteOutcome::Unchanged;
     }
 
-    let mut value: Value = serde_json::from_str(line).ok()?;
+    let Ok(mut value) = serde_json::from_str::<Value>(line) else {
+        return LineRewriteOutcome::Unchanged;
+    };
     if value.get("type").and_then(Value::as_str) != Some("session_meta") {
-        return None;
+        return LineRewriteOutcome::Unchanged;
     }
 
-    let payload = value.get_mut("payload")?.as_object_mut()?;
-    let current_provider = payload.get("model_provider")?.as_str()?;
+    let Some(payload) = value.get_mut("payload").and_then(Value::as_object_mut) else {
+        return LineRewriteOutcome::Unchanged;
+    };
+    let Some(current_provider) = payload.get("model_provider").and_then(Value::as_str) else {
+        return LineRewriteOutcome::Unchanged;
+    };
     if !source_provider_ids.contains(current_provider) {
-        return None;
+        return LineRewriteOutcome::Unchanged;
     }
+    let thread_id = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
 
     payload.insert(
         "model_provider".to_string(),
         Value::String(target_provider_id.to_string()),
     );
-    serde_json::to_string(&value).ok()
+    let Ok(out) = serde_json::to_string(&value) else {
+        return LineRewriteOutcome::Unchanged;
+    };
+    match pad_json_line(out, line.len()) {
+        Some(padded) => LineRewriteOutcome::Rewritten(padded),
+        None => LineRewriteOutcome::SkippedTooLong(thread_id),
+    }
 }
 
-fn migrate_codex_state_dbs(
+pub(super) fn migrate_codex_state_dbs_excluding_to(
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
-    backup_root: &Path,
-) -> Result<usize, AppError> {
-    migrate_codex_state_dbs_to(
-        codex_dir,
-        source_provider_ids,
-        CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
-        backup_root,
-    )
-}
-
-fn migrate_codex_state_dbs_to(
-    codex_dir: &Path,
-    source_provider_ids: &BTreeSet<String>,
+    excluded_thread_ids: &BTreeSet<String>,
     target_provider_id: &str,
     backup_root: &Path,
 ) -> Result<usize, AppError> {
@@ -1356,10 +1609,11 @@ fn migrate_codex_state_dbs_to(
         if !codex_state_db_is_lockable(&db_path) {
             continue;
         }
-        migrated += migrate_codex_state_db_provider_bucket_to(
+        migrated += migrate_codex_state_db_provider_bucket_excluding_to(
             &db_path,
             codex_dir,
             source_provider_ids,
+            excluded_thread_ids,
             target_provider_id,
             backup_root,
         )?;
@@ -1374,19 +1628,22 @@ fn migrate_codex_state_db_provider_bucket(
     source_provider_ids: &BTreeSet<String>,
     backup_root: &Path,
 ) -> Result<usize, AppError> {
-    migrate_codex_state_db_provider_bucket_to(
+    let empty_excluded = BTreeSet::new();
+    migrate_codex_state_db_provider_bucket_excluding_to(
         db_path,
         codex_dir,
         source_provider_ids,
+        &empty_excluded,
         CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
         backup_root,
     )
 }
 
-fn migrate_codex_state_db_provider_bucket_to(
+fn migrate_codex_state_db_provider_bucket_excluding_to(
     db_path: &Path,
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
+    excluded_thread_ids: &BTreeSet<String>,
     target_provider_id: &str,
     backup_root: &Path,
 ) -> Result<usize, AppError> {
@@ -1401,37 +1658,52 @@ fn migrate_codex_state_db_provider_bucket_to(
 
     if !Database::table_exists(&conn, "threads")?
         || !Database::has_column(&conn, "threads", "model_provider")?
+        || !Database::has_column(&conn, "threads", "id")?
     {
         return Ok(0);
     }
 
-    let placeholders = placeholders(source_provider_ids.len());
-    let count_sql =
-        format!("SELECT COUNT(*) FROM threads WHERE model_provider IN ({placeholders})");
-    let matching_rows: i64 = conn
-        .query_row(
-            &count_sql,
-            params_from_iter(source_provider_ids.iter()),
-            |row| row.get(0),
-        )
-        .map_err(|e| AppError::Database(format!("统计 Codex state DB 待迁移行失败: {e}")))?;
-    if matching_rows == 0 {
+    let placeholders_providers = placeholders(source_provider_ids.len());
+    let select_sql =
+        format!("SELECT id FROM threads WHERE model_provider IN ({placeholders_providers})");
+    let target_ids: Vec<String> = {
+        let mut stmt = conn
+            .prepare(&select_sql)
+            .map_err(|e| AppError::Database(format!("查询 Codex state DB 待迁移行失败: {e}")))?;
+        let rows = stmt
+            .query_map(params_from_iter(source_provider_ids.iter()), |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| AppError::Database(format!("读取 Codex state DB 待迁移行失败: {e}")))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::Database(format!("收集 Codex state DB 待迁移行失败: {e}")))?
+            .into_iter()
+            .filter(|id| !excluded_thread_ids.contains(id))
+            .collect()
+    };
+    if target_ids.is_empty() {
         return Ok(0);
     }
 
     backup_codex_state_db(db_path, codex_dir, backup_root, &conn)?;
 
-    let update_sql =
-        format!("UPDATE threads SET model_provider = ? WHERE model_provider IN ({placeholders})");
-    let mut values = Vec::with_capacity(source_provider_ids.len() + 1);
-    values.push(target_provider_id.to_string());
-    values.extend(source_provider_ids.iter().cloned());
     let tx = conn
         .transaction()
         .map_err(|e| AppError::Database(format!("开启 Codex state DB 迁移事务失败: {e}")))?;
-    let changed = tx
-        .execute(&update_sql, params_from_iter(values.iter()))
-        .map_err(|e| AppError::Database(format!("迁移 Codex state DB provider 失败: {e}")))?;
+    let mut changed = 0;
+    for chunk in target_ids.chunks(STATE_DB_ID_CHUNK) {
+        let placeholders_ids = placeholders(chunk.len());
+        let update_sql = format!(
+            "UPDATE threads SET model_provider = ? WHERE model_provider IN ({placeholders_providers}) AND id IN ({placeholders_ids})"
+        );
+        let mut values = Vec::with_capacity(1 + source_provider_ids.len() + chunk.len());
+        values.push(target_provider_id.to_string());
+        values.extend(source_provider_ids.iter().cloned());
+        values.extend(chunk.iter().cloned());
+        changed += tx
+            .execute(&update_sql, params_from_iter(values.iter()))
+            .map_err(|e| AppError::Database(format!("迁移 Codex state DB provider 失败: {e}")))?;
+    }
     tx.commit()
         .map_err(|e| AppError::Database(format!("提交 Codex state DB 迁移事务失败: {e}")))?;
     Ok(changed)
@@ -1443,15 +1715,44 @@ fn placeholders(count: usize) -> String {
         .join(", ")
 }
 
+pub(super) fn backup_codex_jsonl_file_path(
+    path: &Path,
+    codex_dir: &Path,
+    backup_root: &Path,
+) -> PathBuf {
+    backup_root
+        .join("jsonl")
+        .join(relative_backup_path(path, codex_dir))
+}
+
 fn backup_codex_jsonl_file(
     path: &Path,
     codex_dir: &Path,
     backup_root: &Path,
 ) -> Result<(), AppError> {
-    let backup_path = backup_root
-        .join("jsonl")
-        .join(relative_backup_path(path, codex_dir));
+    let backup_path = backup_codex_jsonl_file_path(path, codex_dir, backup_root);
     copy_existing_file(path, &backup_path)
+}
+
+pub(super) fn rollback_modified_jsonl_files(modified: &[(PathBuf, PathBuf)]) {
+    for (original, backup) in modified.iter().rev() {
+        if let Err(err) = copy_file(backup, original) {
+            log::warn!(
+                "回滚 Codex 会话文件失败 {} <- {}: {err}",
+                original.display(),
+                backup.display()
+            );
+            continue;
+        }
+        if let Ok(mtime) = fs::metadata(backup).and_then(|m| m.modified()) {
+            let file = if cfg!(windows) {
+                File::options().write(true).open(original)
+            } else {
+                File::open(original)
+            };
+            let _ = file.and_then(|f| f.set_times(std::fs::FileTimes::new().set_modified(mtime)));
+        }
+    }
 }
 
 fn backup_codex_state_db(
@@ -3313,5 +3614,156 @@ model_provider = "aihubmix"
             codex_history_split_hint_for("openai", custom, |_| None),
             None
         );
+    }
+
+    #[test]
+    #[serial]
+    fn codex_running_guard_skips_direct_migrations_without_writing_markers() {
+        let home = TestHome::new();
+        let db = Database::memory().expect("memory db");
+        let t = maybe_migrate_codex_third_party_history_provider_bucket_with(&db, || Some(true))
+            .expect("third party skip");
+        assert_eq!(t.skipped_reason.as_deref(), Some("codex_running"));
+        assert!(!crate::settings::is_codex_third_party_history_provider_bucket_migrated());
+
+        let l = maybe_migrate_codex_legacy_official_history_to_openai_bucket_with(|| Some(true))
+            .expect("legacy skip");
+        assert_eq!(l.skipped_reason.as_deref(), Some("codex_running"));
+        let codex_dir_key = canonical_dir_string(&home.path().join(".codex"));
+        assert!(
+            !crate::settings::is_codex_legacy_official_history_bucket_migrated_for_dir(
+                &codex_dir_key
+            )
+        );
+
+        let r =
+            restore_codex_official_history_from_backups_with(|| Some(true)).expect("restore skip");
+        assert_eq!(r.skipped_reason.as_deref(), Some("codex_running"));
+    }
+
+    #[test]
+    #[serial]
+    fn state_db_unlockable_blocks_all_entry_points_consistently() {
+        let home = TestHome::new();
+        let codex_dir = home.path().join(".codex");
+        fs::create_dir_all(&codex_dir).expect("create codex dir");
+        // 将同名 state_5.sqlite 建为目录使其无法打开加锁，验证 3 条路径都会统一停下。
+        fs::create_dir_all(codex_dir.join(CODEX_STATE_DB_FILENAME)).expect("dir placeholder db");
+
+        assert!(has_unlockable_codex_state_db(&codex_dir, ""));
+
+        let db = Database::memory().expect("memory db");
+        let tp = maybe_migrate_codex_third_party_history_provider_bucket_with(&db, || Some(false))
+            .expect("tp unlockable");
+        assert_eq!(tp.skipped_reason.as_deref(), Some("state_db_unlockable"));
+
+        fs::write(codex_dir.join("config.toml"), UNIFIED_CONFIG).expect("write config");
+        enable_unify_toggle(true);
+        let unify =
+            maybe_migrate_codex_official_history_to_unified_bucket().expect("unify unlockable");
+        assert_eq!(unify.skipped_reason.as_deref(), Some("state_db_unlockable"));
+
+        let ledger = home.path().join("ledger");
+        let generation = ledger.join("g1/jsonl/sessions");
+        fs::create_dir_all(&generation).unwrap();
+        fs::write(
+            generation.join("s.jsonl"),
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"openai\"}}\n",
+        )
+        .unwrap();
+        let restore_backup = home.path().join("restore-bkp");
+        let restored = restore_codex_official_history_inner(
+            &codex_dir,
+            &ledger,
+            &restore_backup,
+            UNIFIED_CONFIG,
+        )
+        .expect("restore unlockable");
+        assert_eq!(
+            restored.skipped_reason.as_deref(),
+            Some("state_db_unlockable")
+        );
+    }
+
+    #[test]
+    fn session_meta_rewrite_preserves_byte_length_and_prechecks_first_line() {
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let session_dir = codex_dir.join("sessions/2026/05/20");
+        fs::create_dir_all(&session_dir).expect("create session dir");
+        let matching = session_dir.join("matching.jsonl");
+        let line1 = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"rightcode\"}}\n";
+        let line2 = "{\"type\":\"response_item\",\"payload\":{\"text\":\"ok\"}}\n";
+        fs::write(&matching, format!("{line1}{line2}")).unwrap();
+
+        let backup_root = dir.path().join("backup");
+        let mut modified = Vec::new();
+        let (migrated, _) = migrate_codex_jsonl_files_inner(
+            &codex_dir,
+            &source_ids(&["rightcode"]),
+            CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
+            &backup_root,
+            &mut modified,
+        )
+        .expect("migrate");
+        assert_eq!(migrated, 1);
+        let after = fs::read_to_string(&matching).unwrap();
+        let first_after = after.lines().next().unwrap();
+        assert_eq!(
+            first_after.len() + 1,
+            line1.len(),
+            "rewritten session_meta must preserve byte offset for downstream turns"
+        );
+        assert!(first_after.contains("\"model_provider\":\"custom\""));
+
+        // 首行预检：首行是未命中的 session_meta，即使后面混入损坏/非 UTF-8 字节也会提前跳过而不加载整文件。
+        let unrelated = session_dir.join("unrelated-corrupt-tail.jsonl");
+        let mut raw = b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"s2\",\"model_provider\":\"openai\"}}\n".to_vec();
+        raw.extend_from_slice(&[0xff, 0xfe, 0x00, 0x80]);
+        fs::write(&unrelated, &raw).unwrap();
+        let (changed, _) = rewrite_codex_session_file_lines_tracked(
+            &unrelated,
+            &codex_dir,
+            &backup_root,
+            |line| {
+                rewrite_codex_session_meta_line_action(
+                    line,
+                    &HashSet::from(["rightcode".to_string()]),
+                    CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
+                )
+            },
+        )
+        .expect("first-line precheck must skip tail read");
+        assert!(!changed);
+    }
+
+    #[test]
+    #[serial]
+    fn backup_roots_are_unique_in_same_second_and_partial_failure_rolls_back_jsonl() {
+        let _home = TestHome::new();
+        let r1 = migration_backup_root(OFFICIAL_UNIFY_MIGRATION_NAME);
+        let r2 = migration_backup_root(OFFICIAL_UNIFY_MIGRATION_NAME);
+        assert_ne!(r1, r2);
+
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let session_dir = codex_dir.join("sessions/2026/05/20");
+        fs::create_dir_all(&session_dir).unwrap();
+        let p = session_dir.join("s1.jsonl");
+        let original = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"openai\"}}\n";
+        fs::write(&p, original).unwrap();
+        // 写入无法当作 sqlite 打开的伪 DB 内容触发 migrate_codex_state_dbs_excluding_to 失败，从而检验 jsonl 回滚。
+        fs::write(codex_dir.join(CODEX_STATE_DB_FILENAME), b"not-a-sqlite-db").unwrap();
+
+        let backup_root = dir.path().join("backup-rollback");
+        let err = migrate_jsonl_and_state_dbs_with_rollback(
+            &codex_dir,
+            &source_ids(&["openai"]),
+            CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
+            &backup_root,
+        )
+        .expect_err("corrupt db must fail and roll back jsonl");
+        let _ = err;
+        assert_eq!(fs::read_to_string(&p).unwrap(), original);
     }
 }

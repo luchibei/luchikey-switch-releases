@@ -479,6 +479,7 @@ function AmountStep({
             <input
               id={amountId}
               inputMode="decimal"
+              maxLength={12}
               autoComplete="off"
               disabled={creating}
               placeholder={t("luchikey.pay.amountPlaceholder")}

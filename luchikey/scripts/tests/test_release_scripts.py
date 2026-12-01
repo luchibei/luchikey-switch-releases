@@ -141,8 +141,62 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             self.assertNotIn("macOS Apple · .dmg", rendered)
             self.assertIn(f"shasum -a 256 ./{dmg_arm.name}", rendered)
             self.assertIn("Windows 10 / 11 (x64) · macOS 12+", rendered)
-            self.assertIn("compareSemver(latestVer, pageVersion) <= 0", rendered)
+            self.assertIn("latestVer === pageVersion", rendered)
+            self.assertIn("已切换为 v", rendered)
+            self.assertIn("com.apple.quarantine", rendered)
             self.assertIn("MinGW", rendered)
+
+    def test_build_bundle_ignores_dsym_and_non_release_files_across_arches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            win_dir = root / "win"
+            mac_dir = root / "mac"
+            out_dir = root / "out"
+            win_dir.mkdir()
+            (mac_dir / "arm64" / "LuchiKey-Switch.app.dSYM" / "Contents" / "Resources" / "DWARF").mkdir(parents=True)
+            (mac_dir / "x86_64" / "LuchiKey-Switch.app.dSYM" / "Contents" / "Resources" / "DWARF").mkdir(parents=True)
+
+            ver = "1.0.6"
+            exe = win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe"
+            exe.write_bytes(b"setup-binary")
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{exe.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-portable.zip").write_bytes(b"portable")
+            (win_dir / "luchikey_switch.pdb").write_bytes(b"pdb-debug")
+
+            for arch_dir, arch_tag in [("arm64", "aarch64"), ("x86_64", "x86_64")]:
+                d = mac_dir / arch_dir
+                (d / f"LuchiKey-Switch_{ver}_{arch_tag}.dmg").write_bytes(b"dmg")
+                tar_name = f"LuchiKey-Switch_{ver}_{arch_tag}.app.tar.gz"
+                (d / tar_name).write_bytes(b"tar")
+                (d / f"{tar_name}.sig").write_text(
+                    make_fake_sig(f"timestamp:1\tfile:{tar_name}\tversion:{ver}"),
+                    encoding="utf-8",
+                )
+                dsym_contents = d / "LuchiKey-Switch.app.dSYM" / "Contents"
+                (dsym_contents / "Info.plist").write_text("plist", encoding="utf-8")
+                (dsym_contents / "Resources" / "DWARF" / "luchikey-switch").write_bytes(b"dwarf")
+
+            manifest_mod.build_bundle(
+                version=ver,
+                win_dir=win_dir,
+                mac_dir=mac_dir,
+                out_root=out_dir,
+                default_windows="nsis",
+                required_platforms=["windows-x86_64", "darwin-aarch64", "darwin-x86_64"],
+            )
+
+            ver_dir = out_dir / f"v{ver}"
+            self.assertFalse((ver_dir / "Info.plist").exists())
+            self.assertFalse((ver_dir / "luchikey_switch.pdb").exists())
+            sums_text = (ver_dir / "SHA256SUMS.txt").read_text(encoding="utf-8")
+            self.assertNotIn("Info.plist", sums_text)
+            self.assertNotIn("luchikey_switch.pdb", sums_text)
+            manifest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
+            self.assertIn("darwin-aarch64", manifest["platforms"])
+            self.assertIn("darwin-x86_64", manifest["platforms"])
 
 
 if __name__ == "__main__":

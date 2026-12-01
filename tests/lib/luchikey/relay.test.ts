@@ -883,3 +883,77 @@ describe("relay base URL for Antigravity keys", () => {
     );
   });
 });
+
+describe("applyRelayKey and switchRelayMode fixed-ID collision & live sync", () => {
+  it("allocates a non-colliding ID when luchikey-claude is occupied by another provider", async () => {
+    const occupied: Provider = {
+      id: "luchikey-claude",
+      name: "Other Provider",
+      settingsConfig: {
+        env: { ANTHROPIC_BASE_URL: "https://other.example.com" },
+      },
+    };
+    providersApi.getAll.mockResolvedValue({ [occupied.id]: occupied });
+    providersApi.getCurrent.mockResolvedValue(occupied.id);
+
+    const results = await applyRelayKey({
+      apiKey: "sk-new-relay",
+      apps: ["claude"],
+      activate: false,
+    });
+
+    expect(results).toEqual([{ appId: "claude", ok: true }]);
+    expect(providersApi.add).toHaveBeenCalledTimes(1);
+    const created = providersApi.add.mock.calls[0][0] as Provider;
+    expect(created.name).toBe("LuchiKey");
+    expect(created.id).not.toBe("luchikey-claude");
+    expect(created.id.startsWith("luchikey-claude-")).toBe(true);
+    expect(providersApi.update).not.toHaveBeenCalled();
+  });
+
+  it("allocates a non-colliding ID for switchRelayMode official when codex-official ID is taken by a non-official card", async () => {
+    const hijack: Provider = {
+      id: "codex-official",
+      name: "Custom Codex",
+      category: "third_party",
+      settingsConfig: {
+        auth: { OPENAI_API_KEY: "sk-other" },
+        config: 'model_provider = "other"',
+      },
+    };
+    providersApi.getAll.mockResolvedValue({ [hijack.id]: hijack });
+    providersApi.getCurrent.mockResolvedValue(hijack.id);
+
+    const result = await switchRelayMode("codex", "official");
+    expect(result.ok).toBe(true);
+    expect(providersApi.add).toHaveBeenCalledTimes(1);
+    const created = providersApi.add.mock.calls[0][0] as Provider;
+    expect(created.id).not.toBe("codex-official");
+    expect(created.id.startsWith("codex-official-")).toBe(true);
+    expect(providersApi.switch).toHaveBeenCalledWith(created.id, "codex");
+  });
+
+  it("updates an active relay card in place via providersApi.update without redundant switch", async () => {
+    const existing = buildRelayProvider("claude", "sk-old");
+    providersApi.getAll.mockResolvedValue({ [existing.id]: existing });
+    providersApi.getCurrent.mockResolvedValue(existing.id);
+
+    const results = await applyRelayKey({
+      apiKey: "sk-rotated",
+      apps: ["claude"],
+      activate: true,
+    });
+
+    expect(results[0]?.ok).toBe(true);
+    expect(providersApi.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: existing.id,
+        settingsConfig: expect.objectContaining({
+          env: expect.objectContaining({ ANTHROPIC_AUTH_TOKEN: "sk-rotated" }),
+        }),
+      }),
+      "claude",
+    );
+    expect(providersApi.switch).not.toHaveBeenCalled();
+  });
+});

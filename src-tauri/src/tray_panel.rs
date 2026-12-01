@@ -36,6 +36,8 @@ pub fn uses_native_menu() -> bool {
 const SHOW_EVENT: &str = "tray-panel-show";
 /// 托盘状态变了（切换、额度、问题区），面板重新取数据。
 const CHANGED_EVENT: &str = "tray-panel-changed";
+/// 面板窗口被隐藏（失焦、Escape 或托盘关闭），通知前端停止隐藏态轮询。
+const HIDDEN_EVENT: &str = "tray-panel-hidden";
 
 const MAIN_WIDTH: f64 = 320.0;
 const SUB_WIDTH: f64 = 300.0;
@@ -470,6 +472,7 @@ fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 fn hide_window(window: &WebviewWindow) {
     PENDING_REVEAL.store(false, Ordering::Release);
     let _ = window.hide();
+    let _ = window.emit(HIDDEN_EVENT, ());
     // 面板里已经显示过反馈行了，下次弹出不再显示。
     crate::tray::mark_feedback_seen();
     release_if_lightweight(window.app_handle());
