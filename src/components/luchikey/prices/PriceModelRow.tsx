@@ -126,6 +126,12 @@ export function PriceModelRow({
           price: fmt(pricing.outputPrice * 1e6 * rates.videoRate),
         }),
       );
+    } else if (pricing.inputPrice !== null) {
+      primaryLines.push(
+        t("luchikey.pricing.videoPerM", {
+          price: fmt(pricing.inputPrice * 1e6 * rates.videoRate),
+        }),
+      );
     } else {
       primaryLines.push(t("luchikey.pricing.noPrice"));
     }
@@ -289,8 +295,8 @@ export function PriceModelRow({
 
         <div className="lk-num flex flex-col items-end gap-0.5 text-right text-[12.5px]">
           <div className="flex flex-wrap justify-end gap-x-3 gap-y-0.5 font-semibold text-[var(--lk-ink-1)]">
-            {primaryLines.map((line) => (
-              <span key={line}>{line}</span>
+            {primaryLines.map((line, idx) => (
+              <span key={`${idx}-${line}`}>{line}</span>
             ))}
           </div>
           {officialSummary && (

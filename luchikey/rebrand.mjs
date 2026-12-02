@@ -77,6 +77,7 @@ const RULES = [
   [/CC Switch/g, "LuchiKey"],
   [/CC-Switch/g, "LuchiKey-Switch"],
   [/\[cc-switch\]/g, "[luchikey]"],
+  [/\bdl\.ccswitch\.io\b/g, "static.luchikey.com"],
   // Written by this script before the display name was shortened.
   [/LuchiKey Switch/g, "LuchiKey"],
 ];

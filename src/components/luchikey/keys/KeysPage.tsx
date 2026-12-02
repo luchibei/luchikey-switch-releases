@@ -326,6 +326,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           open={createOpen}
           onOpenChange={setCreateOpen}
           groups={groups}
+          groupsLoading={groupsQuery.isPending && !groupsQuery.data}
           groupRates={groupRates}
           initialGroupId={createInitialGroupId}
           onCreated={() => void refreshAll()}
@@ -335,6 +336,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       <EditKeyDialog
         apiKey={editing}
         groups={groups}
+        groupsLoading={groupsQuery.isPending && !groupsQuery.data}
         groupRates={groupRates}
         inUseBy={editing ? toolsUsingKey(toolKeys, editing.key) : []}
         onClose={() => setEditing(null)}

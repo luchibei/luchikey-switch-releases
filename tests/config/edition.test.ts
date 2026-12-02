@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse as parseToml } from "smol-toml";
 import {
@@ -15,6 +18,7 @@ import {
   isRelayApp,
   isRelayPreset,
 } from "@/config/edition";
+import { EDITION_MESSAGES } from "@/i18n/brand";
 import { providerPresets } from "@/config/claudeProviderPresets";
 import { codexProviderPresets } from "@/config/codexProviderPresets";
 import { geminiProviderPresets } from "@/config/geminiProviderPresets";
@@ -355,5 +359,32 @@ describe("relay balance script", () => {
       remaining: 0,
       unit: "USD",
     });
+  });
+});
+
+describe("edition branding and surface guards", () => {
+  it("hides upstream notices and does not wire AboutSection into SettingsPage", () => {
+    expect(EDITION.showUpstreamNotices).toBe(false);
+    const repoRoot = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "..",
+    );
+    const settingsPage = readFileSync(
+      resolve(repoRoot, "src/components/settings/SettingsPage.tsx"),
+      "utf8",
+    );
+    expect(settingsPage).toContain(
+      'from "@/components/luchikey/EditionAboutSection"',
+    );
+    expect(settingsPage).not.toContain("components/settings/AboutSection");
+    expect(settingsPage).not.toContain("<AboutSection");
+  });
+
+  it("pins modelsDevSyncDisabled navigation hint to LuchiKey location", () => {
+    expect(
+      (EDITION_MESSAGES.zh.backgroundTask as { modelsDevSyncDisabled: string })
+        .modelsDevSyncDisabled,
+    ).toContain("用量 → 本机统计");
   });
 });

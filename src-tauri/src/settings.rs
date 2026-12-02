@@ -479,6 +479,10 @@ pub struct LocalMigrations {
     /// 有了这个标记就不再套用，之后以用户自己的修改为准。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub luchikey_edition_defaults_v1: Option<bool>,
+    /// 合入上游 v4.0.47 时新增的 `codebuddy` / `zcode` 默认以 `default_true` 反序列化，
+    /// 老版本升级用户已有 `luchikey_edition_defaults_v1` 时统一默认隐藏一次，之后尊重用户选择。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub luchikey_hide_v4047_apps_v1: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1092,14 +1096,22 @@ impl AppSettings {
     /// 不改 `Default`：上游的测试按上游默认值写，两种取值各有专门的测试覆盖。
     pub(crate) fn apply_edition_defaults(&mut self) {
         let migrations = self.local_migrations.get_or_insert_with(Default::default);
-        if migrations.luchikey_edition_defaults_v1.is_some() {
+        if migrations.luchikey_edition_defaults_v1.is_none() {
+            migrations.luchikey_edition_defaults_v1 = Some(true);
+            migrations.luchikey_hide_v4047_apps_v1 = Some(true);
+            self.unify_codex_session_history = true;
+            self.unify_codex_migrate_existing = Some(true);
+            if self.visible_apps.is_none() {
+                self.visible_apps = Some(VisibleApps::edition_default());
+            }
             return;
         }
-        migrations.luchikey_edition_defaults_v1 = Some(true);
-        self.unify_codex_session_history = true;
-        self.unify_codex_migrate_existing = Some(true);
-        if self.visible_apps.is_none() {
-            self.visible_apps = Some(VisibleApps::edition_default());
+        if migrations.luchikey_hide_v4047_apps_v1.is_none() {
+            migrations.luchikey_hide_v4047_apps_v1 = Some(true);
+            if let Some(visible) = self.visible_apps.as_mut() {
+                visible.codebuddy = false;
+                visible.zcode = false;
+            }
         }
     }
 }

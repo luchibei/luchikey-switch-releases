@@ -36,7 +36,7 @@ describe("notifyBackgroundTaskFailed", () => {
     notifyBackgroundTaskFailed(
       "modelsDevSync",
       new Error(
-        "error sending request for url (https://dl.ccswitch.io/latest.json)",
+        "error sending request for url (https://static.luchikey.com/latest.json)",
       ),
     );
 

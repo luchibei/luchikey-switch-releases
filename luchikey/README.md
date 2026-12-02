@@ -251,7 +251,7 @@ git merge v4.0.40          # 换成要合并的版本
 - **Windows 本地发布**：支持在 GZ033 上通过 `x86_64-pc-windows-gnu` 交叉编译，或通过 GitHub Actions MSVC Runner 原生构建；签名、静态下载页渲染与发布校验统一由 `luchikey/scripts/` 维护。
 - **自动更新与静态下载页**：`SELF_UPDATE_ENABLED` / `selfUpdateEnabled` 已开启，应用内更新清单与独立下载页统一部署于 `https://static.luchikey.com/luchikey-switch/`（`DOWNLOAD_URL` / `downloadUrl` 同步指向该入口）。
 - **浏览器里的控制台导入按钮。** 在应用里的控制台点「导入到 CCS」已经直接导入本应用。用户在系统浏览器里打开的控制台仍生成 `ccswitch://` 链接，只有装了上游 CC Switch 才会响应；要让它唤起本应用，把协议名换成 `luchikey://`（网关前端 `frontend/src/utils/ccswitchImport.ts`，要发网关），其余参数不用动。
-- **改版 P0 还没做完的**（见 `luchikey/REDESIGN.md`）：安装包和开始菜单的名字还是「LuchiKey Switch」（见「名字」一节，等老板定）；「有新版本」提示（要先定版本信息放在哪）；`RelaySetupDialog` 改用共用的 `useApplyRelayKey`；托盘菜单加「打开充值」等入口（现在只是把名字换成了「LuchiKey」）。
+- **改版 P0 还没做完的**（见 `luchikey/REDESIGN.md`）：安装包和开始菜单的名字还是「LuchiKey Switch」（见「名字」一节，等老板定）；`RelaySetupDialog` 改用共用的 `useApplyRelayKey`；托盘菜单加「打开充值」等入口（现在只是把名字换成了「LuchiKey」）。
 - **控制台窗口和主界面在同一个进程、同一套 Tauri 运行时里。** 这带来两类问题，上面已经兜住能兜的，根子还在：
   - 插件的页面脚本会注入控制台窗口（见「补上插件脚本在这个窗口里弄坏的东西」）。链接和 `confirm` / `alert` 已经补上，但 `confirm` 是拿 `prompt` 顶替的（多一个输入框），以后新加的插件也可能再带来别的。
   - 应用命令（`ipc_guard`）和插件命令（capability）控制台里的网页都调不了，但 Tauri 有一个不受权限检查的内部命令 `plugin:__TAURI_CHANNEL__|fetch`（`tauri` 2.10.3 的 `webview/mod.rs` 里写着 v3 才去掉这个例外）：任何拿得到 IPC 的页面都能按编号取走「通道」里排队的数据，编号是全局顺序号。本应用里正常走通道的大块数据只有「会话」页分块读取的对话记录（`stream_session_messages`）。也就是说，控制台的网页要是被人植入了脚本（网关前端或静态资源被攻破），在用户正好打开会话页的那一刻，它有机会抢到几块本机的对话记录。前提很苛刻，应用里也拦不了。

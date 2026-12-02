@@ -20,6 +20,8 @@ interface GroupSelectorProps {
   value: string;
   onChange: (groupId: string) => void;
   groupRates?: RelayGroupRates;
+  loading?: boolean;
+  listMaxHeightClass?: string;
 }
 
 function groupEffectiveRate(
@@ -43,6 +45,8 @@ export function GroupSelector({
   value,
   onChange,
   groupRates,
+  loading = false,
+  listMaxHeightClass = "max-h-[250px]",
 }: GroupSelectorProps) {
   const { t } = useTranslation();
   const searchId = useId();
@@ -53,7 +57,7 @@ export function GroupSelector({
     const seen = new Set<string>();
     const list: string[] = [];
     for (const g of groups) {
-      const p = g.platform.trim();
+      const p = g.platform.trim().toLowerCase();
       if (p && !seen.has(p)) {
         seen.add(p);
         list.push(p);
@@ -73,7 +77,7 @@ export function GroupSelector({
     return groups.filter((group) => {
       if (
         activePlatform !== "all" &&
-        group.platform.trim() !== activePlatform
+        group.platform.trim().toLowerCase() !== activePlatform
       ) {
         return false;
       }
@@ -194,9 +198,49 @@ export function GroupSelector({
       <div
         role="radiogroup"
         aria-label={t("luchikey.keys.createGroup")}
-        className="lk-shadow-hairline flex max-h-[250px] flex-col gap-1.5 overflow-y-auto rounded-[16px] bg-[var(--lk-page)] p-2"
+        onKeyDown={(event) => {
+          if (filtered.length === 0) return;
+          const currentIndex = filtered.findIndex(
+            (g) => String(g.id) === value,
+          );
+          let nextIndex = -1;
+          if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+            nextIndex =
+              currentIndex >= 0 ? (currentIndex + 1) % filtered.length : 0;
+          } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+            nextIndex =
+              currentIndex >= 0
+                ? (currentIndex - 1 + filtered.length) % filtered.length
+                : filtered.length - 1;
+          } else if (event.key === "Home") {
+            nextIndex = 0;
+          } else if (event.key === "End") {
+            nextIndex = filtered.length - 1;
+          }
+          if (nextIndex < 0) return;
+          event.preventDefault();
+          const next = filtered[nextIndex];
+          onChange(String(next.id));
+          event.currentTarget
+            .querySelector<HTMLButtonElement>(
+              `[data-testid="lk-group-option-${next.id}"]`,
+            )
+            ?.focus();
+        }}
+        className={cn(
+          "lk-shadow-hairline flex flex-col gap-1.5 overflow-y-auto rounded-[16px] bg-[var(--lk-page)] p-2",
+          listMaxHeightClass,
+        )}
       >
-        {filtered.length === 0 ? (
+        {loading && groups.length === 0 ? (
+          <div className="py-6 text-center text-[12.5px] text-[var(--lk-ink-3)]">
+            {t("luchikey.keys.groupLoading")}
+          </div>
+        ) : groups.length === 0 ? (
+          <div className="py-6 text-center text-[12.5px] text-[var(--lk-ink-3)]">
+            {t("luchikey.keys.groupEmptyAll")}
+          </div>
+        ) : filtered.length === 0 ? (
           <div className="flex flex-col items-center gap-2 py-6 text-center text-[12.5px] text-[var(--lk-ink-3)]">
             <span>{t("luchikey.keys.groupEmptyMatch")}</span>
             {(activePlatform !== "all" || query !== "") && (

@@ -300,5 +300,53 @@ mod tests {
             assert_eq!(reloaded.unify_codex_migrate_existing, None);
             assert_eq!(defaults_applied(&reloaded), Some(true));
         }
+
+        #[test]
+        #[serial]
+        fn hides_v4047_apps_once_for_upgraded_luchikey_users() {
+            let _env = EnvVars::new().set("LUCHIKEY_EDITION_DEFAULTS", "1");
+            let home = TestHome::new();
+            let dir = home.path().join(".luchikey-switch");
+            std::fs::create_dir_all(&dir).expect("create data dir");
+            // 模拟 v1.0.7 老用户设置：已有 luchikeyEditionDefaultsV1，visibleApps 不含 codebuddy/zcode
+            std::fs::write(
+                dir.join("settings.json"),
+                r#"{
+                    "visibleApps": { "claude": true, "codex": true, "gemini": true, "opencode": false },
+                    "localMigrations": { "luchikeyEditionDefaultsV1": true }
+                }"#,
+            )
+            .expect("write v1.0.7 settings");
+            crate::settings::reload_settings().expect("reload v1.0.7 settings");
+
+            let upgraded = crate::settings::get_settings();
+            let visible = upgraded.visible_apps.clone().expect("visibleApps present");
+            assert!(visible.claude && visible.codex && visible.gemini);
+            assert!(!visible.codebuddy, "upgraded users keep codebuddy hidden");
+            assert!(!visible.zcode, "upgraded users keep zcode hidden");
+            assert_eq!(
+                upgraded
+                    .local_migrations
+                    .as_ref()
+                    .and_then(|m| m.luchikey_hide_v4047_apps_v1),
+                Some(true)
+            );
+
+            // 用户之后手动开启 CodeBuddy 或 ZCode，应保留其选择不再重置
+            let mut customized = upgraded;
+            let mut custom_visible = customized.visible_apps.clone().unwrap();
+            custom_visible.codebuddy = true;
+            customized.visible_apps = Some(custom_visible);
+            crate::settings::update_settings(customized).expect("save customized settings");
+
+            crate::settings::reload_settings().expect("reload customized settings");
+            let after_user_edit = crate::settings::get_settings();
+            let visible_after = after_user_edit.visible_apps.expect("visibleApps present");
+            assert!(
+                visible_after.codebuddy,
+                "user opt-in to codebuddy must persist"
+            );
+            assert!(!visible_after.zcode);
+        }
     }
 }

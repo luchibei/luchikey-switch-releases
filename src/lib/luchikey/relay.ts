@@ -593,6 +593,12 @@ const PLATFORM_LABELS: Record<string, string> = {
   openai: "OpenAI",
   gemini: "Gemini",
   antigravity: "Antigravity",
+  grok: "Grok",
+  deepseek: "DeepSeek",
+  minimax: "MiniMax",
+  kimi: "Kimi",
+  qwen: "Qwen",
+  zhipu: "Zhipu",
 };
 
 /** 把分组 / 配额 / 状态里返回的原始平台标识转换成统一展示名 */

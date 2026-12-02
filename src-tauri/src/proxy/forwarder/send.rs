@@ -3,6 +3,12 @@
 
 use super::*;
 
+fn is_socks_proxy_url(url: &str) -> bool {
+    url.trim()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("socks"))
+}
+
 impl RequestForwarder {
     /// Send one prepared request. Streaming requests bound only the wait for
     /// response headers (first-byte timeout); the body is left to the stream
@@ -53,13 +59,15 @@ impl RequestForwarder {
             .map(|at| at.saturating_duration_since(started))
             .unwrap_or(timeout);
 
-        // 获取全局代理 URL（上游是本机地址时直连，不送进代理）
+        // 获取有效代理 URL（显式全局代理优先，否则解析系统/环境变量代理；本机地址直连）
         let (upstream_proxy_url, _client) = crate::proxy::http_client::upstream_for_url(url);
+        let effective_proxy_url =
+            upstream_proxy_url.or_else(|| crate::proxy::http_client::effective_proxy_url_for(url));
 
-        // SOCKS5 代理不支持 CONNECT 隧道，需要用 reqwest
-        let is_socks_proxy = upstream_proxy_url
+        // SOCKS 代理不支持 HTTP CONNECT 隧道，需要用 reqwest
+        let is_socks_proxy = effective_proxy_url
             .as_deref()
-            .map(|u| u.starts_with("socks5"))
+            .map(is_socks_proxy_url)
             .unwrap_or(false);
 
         let uri: http::Uri = url.parse().map_err(|e| {
@@ -126,7 +134,7 @@ impl RequestForwarder {
                 extensions.clone(),
                 body_bytes,
                 send_timeout,
-                upstream_proxy_url.as_deref(),
+                effective_proxy_url.as_deref(),
             );
             if let Some(deadline) = effective_deadline {
                 tokio::time::timeout_at(deadline, send)
@@ -138,5 +146,30 @@ impl RequestForwarder {
                 send.await?
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_socks_proxy_url;
+
+    #[test]
+    fn recognizes_socks_schemes_case_insensitively() {
+        for url in [
+            "socks5://127.0.0.1:1080",
+            "socks5h://user:pass@127.0.0.1:1080",
+            "SOCKS5://127.0.0.1:1080",
+            "  Socks4a://127.0.0.1:1080  ",
+        ] {
+            assert!(is_socks_proxy_url(url), "expected socks scheme for {url}");
+        }
+        for url in [
+            "http://127.0.0.1:7890",
+            "https://proxy.example:443",
+            "代理://127.0.0.1:1080",
+            "",
+        ] {
+            assert!(!is_socks_proxy_url(url), "unexpected socks match for {url}");
+        }
     }
 }

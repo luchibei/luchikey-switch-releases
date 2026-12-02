@@ -258,4 +258,77 @@ describe("CreateKeyDialog UX", () => {
       ),
     );
   });
+
+  it("capitalizes Grok, deduplicates platform pills case-insensitively, supports arrow navigation, and shows loading/empty states", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <CreateKeyDialog
+          open
+          onOpenChange={vi.fn()}
+          groups={[]}
+          groupsLoading
+          onCreated={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+    expect(within(dialog).getByText("正在加载可用分组…")).toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <CreateKeyDialog
+          open
+          onOpenChange={vi.fn()}
+          groups={[]}
+          groupsLoading={false}
+          onCreated={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    expect(
+      within(dialog).getByText("当前账号暂无可用分组，请先刷新或联系管理员"),
+    ).toBeInTheDocument();
+
+    const mixedCaseGroups: RelayGroup[] = [
+      ...GROUPS,
+      {
+        id: 17,
+        name: "Grok 大写测试",
+        description: "",
+        platform: "Grok",
+        rateMultiplier: 0.4,
+        subscriptionType: "standard",
+        claudeCodeOnly: false,
+        allowMessagesDispatch: false,
+      },
+    ];
+    rerender(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <CreateKeyDialog
+          open
+          onOpenChange={vi.fn()}
+          groups={mixedCaseGroups}
+          groupsLoading={false}
+          onCreated={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    const grokButtons = within(dialog).getAllByRole("button", {
+      name: "Grok",
+    });
+    expect(grokButtons).toHaveLength(1);
+    expect(within(dialog).queryByRole("button", { name: "grok" })).toBeNull();
+
+    // 键盘方向键可在 radiogroup 中切换已选分组
+    const radiogroup = within(dialog).getByRole("radiogroup");
+    const firstRadio = within(radiogroup).getByTestId("lk-group-option-11");
+    await user.click(firstRadio);
+    expect(firstRadio).toHaveAttribute("aria-checked", "true");
+    await user.keyboard("{ArrowDown}");
+    expect(
+      within(radiogroup).getByTestId("lk-group-option-12"),
+    ).toHaveAttribute("aria-checked", "true");
+  });
 });

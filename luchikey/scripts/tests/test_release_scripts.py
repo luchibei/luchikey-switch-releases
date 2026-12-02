@@ -198,6 +198,36 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             self.assertIn("darwin-aarch64", manifest["platforms"])
             self.assertIn("darwin-x86_64", manifest["platforms"])
 
+    def test_render_download_page_shows_gatekeeper_hint_only_when_dmg_present(self) -> None:
+        common_kwargs = {
+            "version": "1.0.9",
+            "pub_date": "2026-12-02T00:00:00Z",
+            "setup_name": "LuchiKey-Switch_1.0.9_x64-setup.exe",
+            "setup_size": 1024,
+            "setup_sha": "a" * 64,
+            "portable_name": "LuchiKey-Switch_1.0.9_x64-portable.zip",
+            "portable_size": 2048,
+            "portable_sha": "b" * 64,
+            "notes": ["Fix things"],
+            "logo_src": "./luchikey-logo.svg",
+            "base_url": "https://static.luchikey.com/luchikey-switch/",
+        }
+        html_tar_only = render_mod.build_html(
+            **common_kwargs,
+            mac_downloads=[
+                ("Apple Silicon (.app.tar.gz)", "./v1.0.9/LuchiKey-Switch_1.0.9_aarch64.app.tar.gz")
+            ],
+        )
+        self.assertNotIn("com.apple.quarantine", html_tar_only)
+
+        html_with_dmg = render_mod.build_html(
+            **common_kwargs,
+            mac_downloads=[
+                ("Apple Silicon (.dmg)", "./v1.0.9/LuchiKey-Switch_1.0.9_aarch64.dmg")
+            ],
+        )
+        self.assertIn("com.apple.quarantine", html_with_dmg)
+
 
 if __name__ == "__main__":
     unittest.main()

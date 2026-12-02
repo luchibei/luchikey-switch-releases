@@ -79,7 +79,7 @@ export function FirstRunNoticeDialog() {
             {t("firstRunNotice.title")}
           </DialogTitle>
         </DialogHeader>
-        <div className="space-y-3 px-6 py-5">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 py-5">
           <DialogDescription className="whitespace-pre-line leading-relaxed">
             {t("firstRunNotice.bodyDefault")}
           </DialogDescription>

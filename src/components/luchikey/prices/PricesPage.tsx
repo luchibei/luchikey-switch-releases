@@ -118,9 +118,11 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   const platforms = useMemo(() => {
     const set = new Set<string>();
     for (const g of allGroups) {
-      if (g.platform) set.add(g.platform);
+      const gp = (g.platform ?? "").trim().toLowerCase();
+      if (gp) set.add(gp);
       for (const m of g.models) {
-        if (m.platform) set.add(m.platform);
+        const mp = (m.platform ?? "").trim().toLowerCase();
+        if (mp) set.add(mp);
       }
     }
     return Array.from(set).sort();
@@ -135,8 +137,11 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   const queryLower = search.trim().toLowerCase();
   const modelMatches = (group: PricingGroup, model: PricingModel) => {
     if (platform !== "all") {
-      const effectivePlatform = model.platform || group.platform;
-      if (effectivePlatform !== platform && group.platform !== platform) {
+      const effectivePlatform = (model.platform || group.platform || "")
+        .trim()
+        .toLowerCase();
+      const groupPlatform = (group.platform ?? "").trim().toLowerCase();
+      if (effectivePlatform !== platform && groupPlatform !== platform) {
         return false;
       }
     }

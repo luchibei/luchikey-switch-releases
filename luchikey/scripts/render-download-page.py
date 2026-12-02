@@ -155,9 +155,10 @@ def build_html(
         mac_cta_block = ""
 
     os_spec_text = "Windows 10 / 11 (x64) · macOS 12+" if mac_downloads else "Windows 10 / 11 (x64)"
+    has_mac_dmg = any(href.lower().endswith(".dmg") for _, href in mac_downloads)
     mac_gatekeeper_html = (
         '\n            <div style="margin-top:6px;">若在未公证 macOS 环境下载 .dmg 后提示“无法验证开发者”或“已损坏”，请先核对下方 SHA-256 摘要，随后可在“系统设置 → 隐私与安全性”放行，或在终端执行 <code>xattr -dr com.apple.quarantine "/Applications/LuchiKey Switch.app"</code>。</div>'
-        if mac_downloads
+        if has_mac_dmg
         else ""
     )
     mac_hash_entries = mac_hash_entries or []

@@ -41,6 +41,7 @@ interface CreateKeyDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   groups: RelayGroup[];
+  groupsLoading?: boolean;
   groupRates?: RelayGroupRates;
   initialGroupId?: number | null;
   /** 建好之后（刷新列表） */
@@ -52,6 +53,7 @@ export function CreateKeyDialog({
   open,
   onOpenChange,
   groups,
+  groupsLoading = false,
   groupRates,
   initialGroupId,
   onCreated,
@@ -94,6 +96,7 @@ export function CreateKeyDialog({
         ) : (
           <FormStep
             groups={groups}
+            groupsLoading={groupsLoading}
             groupRates={groupRates}
             initialGroupId={initialGroupId}
             onCancel={() => onOpenChange(false)}
@@ -127,6 +130,7 @@ function isValidExpiryDays(days: number): boolean {
 
 function FormStep({
   groups,
+  groupsLoading = false,
   groupRates,
   initialGroupId,
   onCancel,
@@ -134,6 +138,7 @@ function FormStep({
   onCreated,
 }: {
   groups: RelayGroup[];
+  groupsLoading?: boolean;
   groupRates?: RelayGroupRates;
   initialGroupId?: number | null;
   onCancel: () => void;
@@ -198,7 +203,9 @@ function FormStep({
       selectedGroup,
       ...extraGroupIds.map((id) => groups.find((group) => group.id === id)),
     ];
-    return selected.some((group) => group?.platform.trim() === "openai");
+    return selected.some(
+      (group) => group?.platform.trim().toLowerCase() === "openai",
+    );
   }, [selectedGroup, extraGroupIds, groups]);
 
   const quickNameChips = useMemo(() => {
@@ -321,7 +328,7 @@ function FormStep({
         title={t("luchikey.keys.createTitle")}
         description={t("luchikey.keys.createGroupHint")}
       />
-      <div className="flex max-h-[min(64vh,560px)] flex-col gap-4 overflow-y-auto px-7 py-3">
+      <div className="flex max-h-[min(70vh,580px)] flex-col gap-3 overflow-y-auto px-7 py-2.5">
         <div className="flex flex-col gap-1.5">
           <Label className={FIELD_LABEL_CLASS}>
             {t("luchikey.keys.createGroup")}
@@ -330,6 +337,7 @@ function FormStep({
             groups={groups}
             value={groupId}
             groupRates={groupRates}
+            loading={groupsLoading}
             onChange={(value) => {
               setGroupId(value);
               // 选成主分组的那个不再算「其他分组」

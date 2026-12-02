@@ -74,6 +74,13 @@ describe("brandText", () => {
     expect(brandText("CC Switch’in ayarları", "tr")).toBe(
       "LuchiKey’in ayarları",
     );
+    expect(brandText("CC Switch'yi", "tr")).toBe("LuchiKey'i");
+  });
+
+  it("rewrites upstream download domain to static.luchikey.com", () => {
+    expect(brandText("Download from dl.ccswitch.io/latest.json")).toBe(
+      "Download from static.luchikey.com/latest.json",
+    );
   });
 
   it("renames the data directory wherever a path mentions it", () => {
@@ -299,5 +306,8 @@ describe("rebrand script", () => {
     );
     expect(script).toContain('[/CC Switch/g, "LuchiKey"]');
     expect(script).toContain('[/CC-Switch/g, "LuchiKey-Switch"]');
+    expect(script).toContain(
+      '[/\\bdl\\.ccswitch\\.io\\b/g, "static.luchikey.com"]',
+    );
   });
 });

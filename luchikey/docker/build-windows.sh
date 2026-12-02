@@ -4,7 +4,7 @@
 #   LUCHIKEY_OUT_DIR=/c/Users/me/luchikey-switch-dist bash luchikey/docker/build-windows.sh
 #
 # Output in LUCHIKEY_OUT_DIR:
-#   LuchiKey Switch_<version>_x64-setup.exe   NSIS installer (per-user, no admin rights)
+#   LuchiKey-Switch_<version>_x64-setup.exe   NSIS installer (per-user, no admin rights)
 #   portable/                                 the bare executable + WebView2Loader.dll
 #   SHA256SUMS.txt
 #

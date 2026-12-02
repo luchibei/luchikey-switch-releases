@@ -63,10 +63,14 @@ function brandRules(language?: string): BrandRule[] {
     DATA_DIR_RULE,
     [/\bcc-switch\.exe\b/g, "luchikey-switch.exe"],
     [/\bmy-cc-switch-bucket\b/g, "my-luchikey-bucket"],
-    // 土耳其语的格词尾随前一个词的末音变化：接在 Switch 后面是 'te / 'ten / 'teki，
-    // 接在 LuchiKey 后面要写 'de / 'den / 'deki
+    [/\bdl\.ccswitch\.io\b/g, "static.luchikey.com"],
+    // 土耳其语的格词尾随前一个词的末音变化：接在 Switch 后面是 'te / 'ten / 'teki / 'yi，
+    // 接在 LuchiKey 后面要写 'de / 'den / 'deki / 'i
     ...(language === "tr"
-      ? [[/CC Switch(['’])te/g, `${BRAND_NAME}$1de`] as BrandRule]
+      ? ([
+          [/CC Switch(['’])te/g, `${BRAND_NAME}$1de`],
+          [/CC Switch(['’])yi/g, `${BRAND_NAME}$1i`],
+        ] as BrandRule[])
       : []),
     // 中文里应用名和两边的汉字之间各有一个空格（「欢迎使用 CC Switch」「CC Switch 读取…」），
     // 换成中文词后去掉；挨着的不是汉字（如「设置 · CC Switch 有新版本」的间隔号）就留着
@@ -148,6 +152,10 @@ const zh: Messages = {
   },
   sessionManager: {
     loadFailed: "加载会话列表失败",
+  },
+  backgroundTask: {
+    modelsDevSyncDisabled:
+      "已关闭模型定价自动同步，可以在「用量 → 本机统计」里重新开启。",
   },
   trayPanel: {
     tabsLabel: "托盘面板视图",
@@ -355,6 +363,10 @@ const zhTW: Messages = {
   },
   sessionManager: {
     loadFailed: "載入對話列表失敗",
+  },
+  backgroundTask: {
+    modelsDevSyncDisabled:
+      "已關閉模型定價自動同步，可以在「用量 → 本機統計」裡重新開啟。",
   },
   trayPanel: {
     tabsLabel: "匣面板檢視",
@@ -604,6 +616,10 @@ const en: Messages = {
   common: enNewCommon,
   deeplink: enNewDeeplink,
   sessionManager: enNewSessionManager,
+  backgroundTask: {
+    modelsDevSyncDisabled:
+      "Model pricing auto sync is off. You can turn it back on under Usage → This computer.",
+  },
   trayPanel: enNewTrayPanel,
   opencode: { headerValuePlaceholder: BRAND_NAME },
   dbUpgrade: {

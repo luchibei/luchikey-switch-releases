@@ -439,4 +439,76 @@ describe("PricesPage", () => {
       expect(btn).not.toBeDisabled();
     }
   });
+
+  it("normalizes grok/Grok platform filter pills and falls back to input_price for video models", async () => {
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_account_status") {
+          return {
+            signedIn: true,
+            remembered: true,
+            twoFactorPending: false,
+            host: "sub2api.luchikey.com",
+            user: { id: 1, email: "user@example.com", username: "" },
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          return { model_plaza_enabled: true };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "pricing.list") {
+          return {
+            description: "",
+            usd_to_cny_rate: 7.2,
+            usd_to_cny_rate_defaulted: false,
+            currency: { wallet_currency: "USD", wallet_unit_value: 1 },
+            groups: [
+              {
+                id: 21,
+                name: "Grok 视频通道",
+                description: "",
+                platform: "grok",
+                subscription_type: "standard",
+                rate_multiplier: 1,
+                user_rate_multiplier: 1,
+                models: [
+                  {
+                    name: "grok-video-1",
+                    platform: "Grok",
+                    pricing: {
+                      billing_mode: "video",
+                      per_request_price: null,
+                      input_price: 0.000004,
+                      output_price: null,
+                    },
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "groups.rates") {
+          return {};
+        }
+        if (cmd === "relay_groups_list") {
+          return [];
+        }
+        return null;
+      },
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <PricesPage onNavigate={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("grok-video-1")).toBeInTheDocument();
+    const grokPills = screen.getAllByRole("button", { name: "Grok" });
+    expect(grokPills).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "grok" })).toBeNull();
+    expect(screen.getByText(/¥4\.00 \/ 1M/)).toBeInTheDocument();
+  });
 });

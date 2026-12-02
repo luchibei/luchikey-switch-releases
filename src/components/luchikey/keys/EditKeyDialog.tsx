@@ -16,13 +16,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
@@ -48,12 +41,13 @@ import {
   type KeyFormValues,
 } from "./editKeyForm";
 import { ExtraGroupsPicker, unavailableGroupIds } from "./ExtraGroupsPicker";
-import { groupLabel } from "./groupLabel";
+import { GroupSelector } from "./GroupSelector";
 
 interface EditKeyDialogProps {
   /** 要改的 Key；null 时对话框关着 */
   apiKey: RelayApiKey | null;
   groups: RelayGroup[];
+  groupsLoading?: boolean;
   groupRates?: RelayGroupRates;
   /** 正在用这把 Key 的工具（换分组、停用时提醒） */
   inUseBy: readonly RelayAppId[];
@@ -69,6 +63,7 @@ interface EditKeyDialogProps {
 export function EditKeyDialog({
   apiKey,
   groups,
+  groupsLoading = false,
   groupRates,
   inUseBy,
   onClose,
@@ -83,12 +78,13 @@ export function EditKeyDialog({
         if (!open && !saving) onClose();
       }}
     >
-      <DialogContent className="max-w-[520px]" data-testid="lk-edit-key-dialog">
+      <DialogContent className="max-w-[620px]" data-testid="lk-edit-key-dialog">
         {apiKey && (
           <EditKeyBody
             key={apiKey.id}
             apiKey={apiKey}
             groups={groups}
+            groupsLoading={groupsLoading}
             groupRates={groupRates}
             inUseBy={inUseBy}
             onClose={onClose}
@@ -104,6 +100,7 @@ export function EditKeyDialog({
 function EditKeyBody({
   apiKey,
   groups,
+  groupsLoading,
   groupRates,
   inUseBy,
   onClose,
@@ -178,6 +175,7 @@ function EditKeyBody({
         apiKey={apiKey}
         initial={formValuesFromKey(apiKey, detail.data)}
         groups={groups}
+        groupsLoading={groupsLoading}
         groupRates={groupRates}
         inUseBy={inUseBy}
         onClose={onClose}
@@ -192,6 +190,7 @@ function EditKeyForm({
   apiKey,
   initial,
   groups,
+  groupsLoading,
   groupRates,
   inUseBy,
   onClose,
@@ -306,6 +305,18 @@ function EditKeyForm({
     }
   };
 
+  const selectedPrimary = groups.find(
+    (group) => String(group.id) === values.groupId,
+  );
+  const showOpenAiTier =
+    [
+      selectedPrimary,
+      ...values.extraGroupIds.map((id) =>
+        groups.find((group) => group.id === id),
+      ),
+    ].some((group) => group?.platform.trim().toLowerCase() === "openai") ||
+    values.openaiServiceTier !== "default";
+
   return (
     <form
       onSubmit={(event) => {
@@ -313,7 +324,7 @@ function EditKeyForm({
         void save();
       }}
     >
-      <div className="flex max-h-[min(54vh,480px)] flex-col gap-4 overflow-y-auto px-7 py-3">
+      <div className="flex max-h-[min(68vh,560px)] flex-col gap-4 overflow-y-auto px-7 py-3">
         <Field id={ids.name} label={t("luchikey.keyEdit.name")}>
           <Input
             id={ids.name}
@@ -324,9 +335,13 @@ function EditKeyForm({
           />
         </Field>
         <Field label={t("luchikey.keyEdit.group")}>
-          <Select
+          <GroupSelector
+            groups={groups}
             value={values.groupId}
-            onValueChange={(value) => {
+            groupRates={groupRates}
+            loading={groupsLoading}
+            listMaxHeightClass="max-h-[min(190px,26vh)]"
+            onChange={(value) => {
               // 选了原来的一个其他分组当主分组：它不再算「其他分组」
               setValues((current) => ({
                 ...current,
@@ -337,43 +352,7 @@ function EditKeyForm({
               }));
               setError(null);
             }}
-          >
-            <SelectTrigger
-              aria-label={t("luchikey.keyEdit.group")}
-              className={FIELD_CLASS}
-            >
-              <SelectValue
-                placeholder={t("luchikey.keys.createGroupPlaceholder")}
-              />
-            </SelectTrigger>
-            <SelectContent className="max-h-72 rounded-2xl p-1 shadow-v7-lg">
-              {(primaryStale ||
-                (groups.length === 0 && values.groupId !== "")) && (
-                <SelectItem
-                  value={values.groupId}
-                  disabled
-                  className="rounded-xl py-2"
-                >
-                  {primaryStale
-                    ? t("luchikey.extraGroups.unavailable", {
-                        id: values.groupId,
-                      })
-                    : t("luchikey.extraGroups.unknown", {
-                        id: values.groupId,
-                      })}
-                </SelectItem>
-              )}
-              {groups.map((group) => (
-                <SelectItem
-                  key={group.id}
-                  value={String(group.id)}
-                  className="rounded-xl py-2"
-                >
-                  {groupLabel(t, group, locale, groupRates)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          />
           {primaryStale && (
             <p className="m-0 text-[12px] leading-4 text-[var(--lk-status-warn-fg)]">
               {t("luchikey.extraGroups.primaryUnavailable", {
@@ -447,6 +426,7 @@ function EditKeyForm({
           onToggle={() => setMoreOpen((open) => !open)}
           values={values}
           set={set}
+          showOpenAiTier={showOpenAiTier}
         />
         {warning && (
           <p className="m-0 flex items-start gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[12.5px] font-medium leading-[18px] text-[var(--lk-status-warn-fg)]">
@@ -521,6 +501,7 @@ function MoreSettings({
   onToggle,
   values,
   set,
+  showOpenAiTier = true,
 }: {
   open: boolean;
   onToggle: () => void;
@@ -529,6 +510,7 @@ function MoreSettings({
     field: K,
     value: KeyFormValues[K],
   ) => void;
+  showOpenAiTier?: boolean;
 }) {
   const { t } = useTranslation();
   const panelId = useId();
@@ -629,36 +611,38 @@ function MoreSettings({
           >
             {t("luchikey.keyEdit.resetRateLimit")}
           </CheckRow>
-          <Field label={t("luchikey.openaiTier.label")}>
-            <SegmentedSwitch
-              ariaLabel={t("luchikey.openaiTier.label")}
-              value={values.openaiServiceTier}
-              options={[
-                {
-                  value: "default",
-                  label: t("luchikey.openaiTier.tierDefault"),
-                },
-                {
-                  value: "priority",
-                  label: t("luchikey.openaiTier.tierPriority"),
-                },
-                {
-                  value: "ultrafast",
-                  label: t("luchikey.openaiTier.tierUltrafast"),
-                },
-              ]}
-              onChange={(value) =>
-                set(
-                  "openaiServiceTier",
-                  value as "default" | "priority" | "ultrafast",
-                )
-              }
-              className="self-start"
-            />
-            <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-              {t("luchikey.openaiTier.hint")}
-            </p>
-          </Field>
+          {showOpenAiTier && (
+            <Field label={t("luchikey.openaiTier.label")}>
+              <SegmentedSwitch
+                ariaLabel={t("luchikey.openaiTier.label")}
+                value={values.openaiServiceTier}
+                options={[
+                  {
+                    value: "default",
+                    label: t("luchikey.openaiTier.tierDefault"),
+                  },
+                  {
+                    value: "priority",
+                    label: t("luchikey.openaiTier.tierPriority"),
+                  },
+                  {
+                    value: "ultrafast",
+                    label: t("luchikey.openaiTier.tierUltrafast"),
+                  },
+                ]}
+                onChange={(value) =>
+                  set(
+                    "openaiServiceTier",
+                    value as "default" | "priority" | "ultrafast",
+                  )
+                }
+                className="self-start"
+              />
+              <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                {t("luchikey.openaiTier.hint")}
+              </p>
+            </Field>
+          )}
         </div>
       )}
     </div>

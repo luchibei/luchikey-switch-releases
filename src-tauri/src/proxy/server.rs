@@ -28,9 +28,25 @@ use axum::{
 };
 use hyper_util::rt::TokioIo;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
-use tokio::sync::{watch, RwLock};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+use tokio::sync::{watch, Notify, RwLock};
 use tokio::task::JoinHandle;
+
+struct ActiveConnGuard {
+    active: Arc<AtomicUsize>,
+    notify: Arc<Notify>,
+}
+
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        if self.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.notify.notify_waiters();
+        }
+    }
+}
 
 /// 代理服务器状态（共享）
 #[derive(Clone)]
@@ -156,6 +172,8 @@ impl ProxyServer {
         let handle = tokio::spawn(async move {
             let _active_listener_guard = active_listener_guard;
             let mut shutdown_rx = shutdown_rx;
+            let active_conns = Arc::new(AtomicUsize::new(0));
+            let conn_drained = Arc::new(Notify::new());
             loop {
                 tokio::select! {
                     result = listener.accept() => {
@@ -170,7 +188,13 @@ impl ProxyServer {
 
                         let app = app.clone();
                         let mut conn_shutdown = shutdown_rx.clone();
+                        active_conns.fetch_add(1, Ordering::AcqRel);
+                        let conn_guard = ActiveConnGuard {
+                            active: Arc::clone(&active_conns),
+                            notify: Arc::clone(&conn_drained),
+                        };
                         tokio::spawn(async move {
+                            let _conn_guard = conn_guard;
                             if *conn_shutdown.borrow() {
                                 return;
                             }
@@ -255,6 +279,24 @@ impl ProxyServer {
                     _ = shutdown_rx.changed() => {
                         break;
                     }
+                }
+            }
+
+            // 等待已接受连接完成优雅关闭窗口，避免在途流被提前截断
+            let drain_deadline =
+                tokio::time::Instant::now() + std::time::Duration::from_millis(3500);
+            while active_conns.load(Ordering::Acquire) > 0 {
+                let notified = conn_drained.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if active_conns.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                if tokio::time::timeout_at(drain_deadline, notified)
+                    .await
+                    .is_err()
+                {
+                    break;
                 }
             }
 

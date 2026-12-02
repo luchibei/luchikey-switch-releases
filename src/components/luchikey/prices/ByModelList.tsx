@@ -145,6 +145,10 @@ export function ByModelList({
             quickPrice = t("luchikey.pricing.videoPerM", {
               price: fmt(bp.outputPrice * 1e6 * bestEffectiveRate),
             });
+          } else if (bp.inputPrice !== null) {
+            quickPrice = t("luchikey.pricing.videoPerM", {
+              price: fmt(bp.inputPrice * 1e6 * bestEffectiveRate),
+            });
           }
         } else if (bp?.billingMode === "token") {
           if (bp.inputPrice !== null) {

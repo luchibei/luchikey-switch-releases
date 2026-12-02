@@ -5920,6 +5920,41 @@ wire_api = "responses"
             );
         });
     }
+
+    #[test]
+    #[serial]
+    fn add_first_provider_rolls_back_db_row_when_live_write_fails() {
+        let _home = TempHome::new();
+        let settings_path = get_claude_settings_path();
+        fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+        // Invalid JSON causes claude_direct::switch_to live write to fail before pointer commit.
+        fs::write(&settings_path, "{broken-json").unwrap();
+
+        let db = Arc::new(Database::memory().unwrap());
+        let state = AppState::new(db);
+        let provider = Provider::with_id(
+            "bad-first".into(),
+            "Bad First".into(),
+            json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "sk-test", "ANTHROPIC_BASE_URL": "https://api.example.com" } }),
+            None,
+        );
+
+        let err = ProviderService::add(&state, AppType::Claude, provider, true)
+            .expect_err("invalid live settings should fail first provider add");
+        assert!(!err.to_string().is_empty());
+        assert!(
+            state
+                .db
+                .get_provider_by_id("bad-first", &AppType::Claude)
+                .unwrap()
+                .is_none(),
+            "failed first-provider live write must roll back saved DB row"
+        );
+        assert_eq!(
+            ProviderService::current(&state, AppType::Claude).unwrap(),
+            ""
+        );
+    }
 }
 
 impl ProviderService {
@@ -6419,12 +6454,8 @@ impl ProviderService {
             return Ok(true);
         }
 
-        // 累加式写 live 失败（如配置文件解析不了）时要撤回这一行，先记下原来的
-        let existing_row = if app_type.spec().additive {
-            state.db.get_provider_by_id(&provider.id, &app_type)?
-        } else {
-            None
-        };
+        // 写 live 失败（如配置文件解析不了）时要撤回这一行，先记下原来的
+        let existing_row = state.db.get_provider_by_id(&provider.id, &app_type)?;
 
         // Save to database
         state.db.save_provider(&app_type, &provider)?;
@@ -6458,27 +6489,24 @@ impl ProviderService {
             crate::mode::current::Purpose::Direct,
         )?;
         if current.is_none() {
-            // 第一个供应商同样只写关键字段，不覆盖用户已有的配置文件。
-            match app_type {
+            // 第一个供应商同样只写关键字段，不覆盖用户已有的配置文件；写 live 失败且没有
+            // pending 状态时撤回刚存的行，避免留下用不了的孤儿供应商。
+            let written = match app_type {
                 AppType::Claude => {
-                    claude_direct::switch_to(state.db.as_ref(), None, &provider)?;
-                    return Ok(true);
+                    claude_direct::switch_to(state.db.as_ref(), None, &provider).map(|_| ())
                 }
                 AppType::Gemini => {
-                    gemini_direct::switch_to(state.db.as_ref(), &provider)?;
-                    return Ok(true);
+                    gemini_direct::switch_to(state.db.as_ref(), &provider).map(|_| ())
                 }
                 AppType::Agy => {
                     // 路由模式下 config.json 归路由那家：只存行（行已在上面存过）。
                     if !crate::mode::current::is_proxy(&app_type) {
-                        agy_direct::switch_to(state.db.as_ref(), None, &provider)?;
+                        agy_direct::switch_to(state.db.as_ref(), None, &provider).map(|_| ())
+                    } else {
+                        Ok(())
                     }
-                    return Ok(true);
                 }
-                AppType::GrokBuild => {
-                    grok_direct::switch_to(state, None, &provider)?;
-                    return Ok(true);
-                }
+                AppType::GrokBuild => grok_direct::switch_to(state, None, &provider).map(|_| ()),
                 AppType::ClaudeDesktop => {
                     // 要经路由的卡直连写不进去，路由模式下配置文件归路由那家：只存行。
                     if !crate::mode::current::is_proxy(&app_type)
@@ -6489,16 +6517,21 @@ impl ProviderService {
                             crate::mode::state::op::SWITCH,
                             Some(&provider),
                             crate::mode::state::PendingTarget::pointer(Some(provider.id.clone())),
-                        )?;
+                        )
+                    } else {
+                        Ok(())
                     }
-                    return Ok(true);
                 }
-                _ => {}
-            }
-            // No current provider, set as current and sync. Managed Codex adds
-            // use the transactional path above because token resolution can fail.
-            state.db.set_current_provider(&app_type, &provider.id)?;
-            write_live_for_state(state, &app_type, &provider)?;
+                _ => write_live_for_state(state, &app_type, &provider)
+                    .and_then(|()| state.db.set_current_provider(&app_type, &provider.id)),
+            };
+            return Self::keep_row_if_written(
+                state,
+                &app_type,
+                &provider.id,
+                existing_row.as_ref(),
+                written,
+            );
         }
 
         Ok(true)
