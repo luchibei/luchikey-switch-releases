@@ -12,7 +12,7 @@ interface DropdownMenuAnimationContextValue extends OverlayAnimationGuard {
 }
 
 const MENU_CONTENT_CLASS =
-  "z-[100] min-w-[8rem] rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md";
+  "z-[120] min-w-[8rem] rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md";
 
 const DropdownMenuAnimationContext = React.createContext<
   DropdownMenuAnimationContextValue | undefined
@@ -233,7 +233,7 @@ const DropdownMenuRadioItem = React.forwardRef<
   <DropdownMenuPrimitive.RadioItem
     ref={ref}
     className={cn(
-      "relative flex cursor-default select-none items-center gap-2 rounded-sm py-1.5 pl-2 pr-8 text-sm outline-none transition-colors focus:bg-subtle focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+      "relative flex cursor-default select-none items-center gap-2 rounded-sm py-1.5 pl-8 pr-2 text-sm outline-none transition-colors focus:bg-subtle focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
       className,
     )}
     {...props}

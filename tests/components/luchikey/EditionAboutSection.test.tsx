@@ -471,7 +471,7 @@ describe("EditionAboutSection", () => {
     expect(notesEl).toHaveClass("line-clamp-3");
 
     expect(
-      screen.getByRole("button", { name: "settings.updateTo" }),
+      screen.getByRole("button", { name: "settings.updating" }),
     ).toBeDisabled();
 
     updateState.value = {

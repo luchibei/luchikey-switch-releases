@@ -193,11 +193,11 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
   const AccentIcon = accent.Icon;
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center bg-[var(--lk-window,var(--bg-app))] p-6 text-fg-1">
+    <div className="flex h-screen flex-col overflow-hidden bg-[var(--lk-window,var(--bg-app))] text-fg-1">
       {/* 无边框窗口下保留顶部可拖拽区域及 Windows 窗口控制按钮 */}
       <div
         data-tauri-drag-region="true"
-        className="fixed inset-x-0 top-0 flex h-11 items-center justify-end px-3"
+        className="flex h-11 shrink-0 items-center justify-end px-3"
       >
         {isWindows() && (
           <div className="flex items-center gap-0.5">
@@ -205,190 +205,192 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
           </div>
         )}
       </div>
-      <div className="w-full max-w-lg space-y-5 rounded-[var(--lk-radius-card,18px)] border border-border/60 bg-[var(--lk-page,hsl(var(--card)))] p-7 shadow-xl">
-        <div className="flex items-start gap-4">
-          <div
-            className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${accent.chip}`}
-          >
-            <AccentIcon className="h-6 w-6" />
-          </div>
-          <div className="space-y-1">
-            <h1 className="text-lg font-semibold">
-              {t("dbUpgrade.title", "数据库版本过新")}
-            </h1>
-            <p className="text-sm text-fg-2">
-              {t(
-                "dbUpgrade.description",
-                "当前数据库由更新版本的 LuchiKey 创建，需要升级应用后才能继续使用。升级不会删除你的数据。",
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6">
+        <div className="w-full max-w-lg space-y-5 rounded-[var(--lk-radius-card,18px)] border border-border/60 bg-[var(--lk-page,hsl(var(--card)))] p-7 shadow-xl">
+          <div className="flex items-start gap-4">
+            <div
+              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${accent.chip}`}
+            >
+              <AccentIcon className="h-6 w-6" />
+            </div>
+            <div className="space-y-1">
+              <h1 className="text-lg font-semibold">
+                {t("dbUpgrade.title", "数据库版本过新")}
+              </h1>
+              <p className="text-sm text-fg-2">
+                {t(
+                  "dbUpgrade.description",
+                  "当前数据库由更新版本的 LuchiKey 创建，需要升级应用后才能继续使用。升级不会删除你的数据。",
+                )}
+              </p>
+              {dbVersion != null && supportedVersion != null && (
+                <p className="pt-0.5 text-xs text-fg-2 tabular-nums">
+                  {t("dbUpgrade.versionInfo", {
+                    db: dbVersion,
+                    supported: supportedVersion,
+                    defaultValue:
+                      "数据库版本 v{{db}} · 应用支持 v{{supported}}",
+                  })}
+                </p>
               )}
-            </p>
-            {dbVersion != null && supportedVersion != null && (
-              <p className="pt-0.5 text-xs text-fg-2 tabular-nums">
-                {t("dbUpgrade.versionInfo", {
-                  db: dbVersion,
-                  supported: supportedVersion,
-                  defaultValue: "数据库版本 v{{db}} · 应用支持 v{{supported}}",
-                })}
+            </div>
+          </div>
+
+          {/* 错误详情 / 数据库路径 */}
+          <div className="space-y-1 rounded-lg border border-border/50 bg-subtle p-3 text-xs text-fg-2">
+            {payload.error && (
+              <p className="break-words font-mono">{payload.error}</p>
+            )}
+            {payload.path && (
+              <p className="break-all">
+                {t("dbUpgrade.dbPath", "数据库文件")}：{payload.path}
               </p>
             )}
           </div>
-        </div>
 
-        {/* 错误详情 / 数据库路径 */}
-        <div className="space-y-1 rounded-lg border border-border/50 bg-subtle p-3 text-xs text-fg-2">
-          {payload.error && (
-            <p className="break-words font-mono">{payload.error}</p>
-          )}
-          {payload.path && (
-            <p className="break-all">
-              {t("dbUpgrade.dbPath", "数据库文件")}：{payload.path}
+          {phase === "checking" && (
+            <p className="flex items-center gap-2 text-sm text-fg-2">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              {t("dbUpgrade.checking", "正在检查可用更新…")}
             </p>
           )}
-        </div>
 
-        {phase === "checking" && (
-          <p className="flex items-center gap-2 text-sm text-fg-2">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            {t("dbUpgrade.checking", "正在检查可用更新…")}
-          </p>
-        )}
-
-        {phase === "upgradable" && availableVersion && (
-          <p className="text-sm text-fg-2">
-            {t("dbUpgrade.updateAvailable", {
-              version: availableVersion,
-              defaultValue: "发现新版本 v{{version}}，升级后即可继续使用。",
-            })}
-          </p>
-        )}
-
-        {phase === "incompatible" && (
-          <div className="space-y-2 rounded-lg border border-transparent bg-danger-soft p-3 text-sm text-danger-text">
-            <p className="font-medium">
-              {t("dbUpgrade.incompatibleTitle", "升级也无法解决")}
-            </p>
-            <p className="leading-relaxed">
-              {t("dbUpgrade.incompatibleDescription", {
-                db: dbVersion,
-                supported: supportedVersion,
-                defaultValue:
-                  "你已是最新版本，但数据库版本（v{{db}}）仍高于本应用支持的版本（v{{supported}}）。该数据库可能由第三方客户端或更高版本创建，升级当前官方应用也无法兼容。",
+          {phase === "upgradable" && availableVersion && (
+            <p className="text-sm text-fg-2">
+              {t("dbUpgrade.updateAvailable", {
+                version: availableVersion,
+                defaultValue: "发现新版本 v{{version}}，升级后即可继续使用。",
               })}
             </p>
-          </div>
-        )}
+          )}
 
-        {phase === "manualUpgrade" && (
-          <div className="space-y-2 rounded-lg border border-transparent bg-warning-soft p-3 text-sm text-warning-text">
-            <p className="font-medium">
-              {t("dbUpgrade.manualTitle", "需要下载新版客户端")}
-            </p>
-            <p className="leading-relaxed">
-              {t(
-                "dbUpgrade.manualDescription",
-                "当前版本不支持应用内自动更新。请前往官网下载安装最新版 LuchiKey，安装后即可继续使用你的本地数据。",
-              )}
-            </p>
-          </div>
-        )}
-
-        {phase === "updating" && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-sm">
-              <span className="flex items-center gap-2 text-fg-2">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                {percent === null
-                  ? t("dbUpgrade.preparing", "正在准备更新…")
-                  : t("dbUpgrade.downloading", "正在下载更新…")}
-              </span>
-              {percent !== null && (
-                <span className="tabular-nums text-fg-2">{percent}%</span>
-              )}
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-subtle">
-              <div
-                className={`h-full rounded-full bg-warning transition-all duration-200 ${
-                  percent === null ? "w-1/3 animate-pulse" : ""
-                }`}
-                style={percent === null ? undefined : { width: `${percent}%` }}
-              />
-            </div>
-            {progress && (
-              <p className="text-right text-xs tabular-nums text-fg-2">
-                {fmtMB(progress.downloaded)} MB
-                {progress.total ? ` / ${fmtMB(progress.total)} MB` : ""}
+          {phase === "incompatible" && (
+            <div className="space-y-2 rounded-lg border border-transparent bg-danger-soft p-3 text-sm text-danger-text">
+              <p className="font-medium">
+                {t("dbUpgrade.incompatibleTitle", "升级也无法解决")}
               </p>
-            )}
-          </div>
-        )}
+              <p className="leading-relaxed">
+                {t("dbUpgrade.incompatibleDescription", {
+                  db: dbVersion,
+                  supported: supportedVersion,
+                  defaultValue:
+                    "你已是最新版本，但数据库版本（v{{db}}）仍高于本应用支持的版本（v{{supported}}）。该数据库可能由第三方客户端或更高版本创建，升级当前官方应用也无法兼容。",
+                })}
+              </p>
+            </div>
+          )}
 
-        {phase === "error" && errorMsg && (
-          <p className="rounded-lg border border-transparent bg-danger-soft p-3 text-sm text-danger-text">
-            {errorMsg}
-          </p>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2">
           {phase === "manualUpgrade" && (
-            <Button
-              variant="solid"
-              className="gap-2"
-              onClick={() => openExternalSafe(RELEASES_URL)}
-            >
-              <ExternalLink className="h-4 w-4" />
-              {t("dbUpgrade.openDownloadPage", "前往下载最新版")}
-            </Button>
+            <div className="space-y-2 rounded-lg border border-transparent bg-warning-soft p-3 text-sm text-warning-text">
+              <p className="font-medium">
+                {t("dbUpgrade.manualTitle", "需要下载新版客户端")}
+              </p>
+              <p className="leading-relaxed">
+                {t(
+                  "dbUpgrade.manualDescription",
+                  "当前版本不支持应用内自动更新。请前往官网下载安装最新版 LuchiKey，安装后即可继续使用你的本地数据。",
+                )}
+              </p>
+            </div>
           )}
 
-          {(phase === "upgradable" || phase === "error") && (
-            <Button
-              onClick={startUpgrade}
-              className="gap-2 bg-warning text-white hover:bg-warning"
-            >
-              {phase === "error" ? (
-                <RefreshCw className="h-4 w-4" />
-              ) : (
-                <Download className="h-4 w-4" />
+          {phase === "updating" && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-sm">
+                <span className="flex items-center gap-2 text-fg-2">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  {percent === null
+                    ? t("dbUpgrade.preparing", "正在准备更新…")
+                    : t("dbUpgrade.downloading", "正在下载更新…")}
+                </span>
+                {percent !== null && (
+                  <span className="tabular-nums text-fg-2">{percent}%</span>
+                )}
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-subtle">
+                <div
+                  className={`h-full rounded-full bg-warning transition-all duration-200 ${
+                    percent === null ? "w-1/3 animate-pulse" : ""
+                  }`}
+                  style={
+                    percent === null ? undefined : { width: `${percent}%` }
+                  }
+                />
+              </div>
+              {progress && (
+                <p className="text-right text-xs tabular-nums text-fg-2">
+                  {fmtMB(progress.downloaded)} MB
+                  {progress.total ? ` / ${fmtMB(progress.total)} MB` : ""}
+                </p>
               )}
-              {phase === "error"
-                ? t("dbUpgrade.retry", "重试升级")
-                : t("dbUpgrade.upgradeNow", "升级应用")}
-            </Button>
+            </div>
           )}
 
-          {(phase === "incompatible" ||
-            phase === "error" ||
-            (phase === "upgradable" && availableVersion === null)) && (
+          {phase === "error" && errorMsg && (
+            <p className="rounded-lg border border-transparent bg-danger-soft p-3 text-sm text-danger-text">
+              {errorMsg}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {phase === "manualUpgrade" && (
+              <Button
+                variant="solid"
+                className="gap-2"
+                onClick={() => openExternalSafe(RELEASES_URL)}
+              >
+                <ExternalLink className="h-4 w-4" />
+                {t("dbUpgrade.openDownloadPage", "前往下载最新版")}
+              </Button>
+            )}
+
+            {(phase === "upgradable" || phase === "error") && (
+              <Button onClick={startUpgrade} variant="solid" className="gap-2">
+                {phase === "error" ? (
+                  <RefreshCw className="h-4 w-4" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                {phase === "error"
+                  ? t("dbUpgrade.retry", "重试升级")
+                  : t("dbUpgrade.upgradeNow", "升级应用")}
+              </Button>
+            )}
+
+            {(phase === "incompatible" ||
+              phase === "error" ||
+              (phase === "upgradable" && availableVersion === null)) && (
+              <Button
+                variant="outline"
+                className="gap-2"
+                onClick={() => openExternalSafe(RELEASES_URL)}
+              >
+                <ExternalLink className="h-4 w-4" />
+                {phase === "upgradable"
+                  ? t("dbUpgrade.openDownloadPage", "前往下载最新版")
+                  : t("dbUpgrade.openReleases", "打开发布页")}
+              </Button>
+            )}
+
             <Button
               variant="outline"
               className="gap-2"
-              onClick={() => openExternalSafe(RELEASES_URL)}
+              onClick={openConfigDirSafe}
+              disabled={phase === "updating"}
             >
-              <ExternalLink className="h-4 w-4" />
-              {phase === "upgradable"
-                ? t("dbUpgrade.openDownloadPage", "前往下载最新版")
-                : t("dbUpgrade.openReleases", "打开发布页")}
+              <FolderOpen className="h-4 w-4" />
+              {t("dbUpgrade.openConfigDir", "打开配置目录")}
             </Button>
-          )}
 
-          <Button
-            variant="outline"
-            className="gap-2"
-            onClick={openConfigDirSafe}
-            disabled={phase === "updating"}
-          >
-            <FolderOpen className="h-4 w-4" />
-            {t("dbUpgrade.openConfigDir", "打开配置目录")}
-          </Button>
-
-          <Button
-            variant="ghost"
-            className="ml-auto text-fg-2"
-            onClick={() => void exit(0)}
-            disabled={phase === "updating"}
-          >
-            {t("dbUpgrade.quit", "退出")}
-          </Button>
+            <Button
+              variant="ghost"
+              className="ml-auto text-fg-2"
+              onClick={() => void exit(0)}
+              disabled={phase === "updating"}
+            >
+              {t("dbUpgrade.quit", "退出")}
+            </Button>
+          </div>
         </div>
       </div>
     </div>

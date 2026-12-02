@@ -483,28 +483,30 @@ export function AddProviderDialog({
   }, [open, waitingForClaudeBase, appId]);
 
   const footer =
-    step === "form" && !accountLogin ? (
-      <>
-        <Button
-          type="button"
-          variant="neutral"
-          size="regular"
-          onClick={closeDialog}
-        >
-          {t("common.cancel")}
-        </Button>
-        <Button
-          type="submit"
-          form="provider-form"
-          variant="solid"
-          size="regular"
-          disabled={isFormSubmitting || !isFormReady}
-        >
-          {isFormSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-          {t("common.add")}
-        </Button>
-      </>
-    ) : null;
+    step === "form" && !accountLogin
+      ? ({ requestClose }: { requestClose: () => void }) => (
+          <>
+            <Button
+              type="button"
+              variant="neutral"
+              size="regular"
+              onClick={requestClose}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="submit"
+              form="provider-form"
+              variant="solid"
+              size="regular"
+              disabled={isFormSubmitting || !isFormReady}
+            >
+              {isFormSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+              {t("common.add")}
+            </Button>
+          </>
+        )
+      : null;
 
   const form = (
     <ProviderForm

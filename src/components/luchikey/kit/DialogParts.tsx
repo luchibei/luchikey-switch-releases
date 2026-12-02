@@ -33,7 +33,7 @@ export function DialogHeading({
     <DialogHeader className="flex-row items-center gap-3.5 px-7 pb-2 pt-6">
       <RoundBadge icon={icon} tone={tone} size={44} />
       <div className="min-w-0">
-        <DialogTitle className="text-[18px] font-extrabold leading-6 tracking-[-0.01em] text-[var(--lk-ink-1)]">
+        <DialogTitle className="break-words text-[18px] font-extrabold leading-6 tracking-[-0.01em] text-[var(--lk-ink-1)] [overflow-wrap:anywhere]">
           {title}
         </DialogTitle>
         <DialogDescription className="mt-0.5 text-[13px] leading-[18px] text-[var(--lk-ink-3)]">

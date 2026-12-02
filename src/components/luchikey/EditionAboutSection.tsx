@@ -283,7 +283,7 @@ export function EditionAboutSection({
               onClick={() => void handleCheckUpdate()}
               disabled={isChecking || isDownloading || autoUpdateDownloading}
             >
-              {isDownloading ? (
+              {isDownloading || autoUpdateDownloading ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   {progressText

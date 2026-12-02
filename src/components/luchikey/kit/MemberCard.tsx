@@ -178,7 +178,10 @@ function CardBody({
         <span className="relative block shrink-0">{meter}</span>
       )}
       <span className="relative mt-auto flex shrink-0 items-end justify-between gap-3 pt-2">
-        <span className="min-w-0 truncate font-mono text-[12px] font-medium leading-4 tracking-[0.03em] text-[var(--lk-card-ink-mono)]">
+        <span
+          title={account}
+          className="min-w-0 truncate font-mono text-[12px] font-medium leading-4 tracking-[0.03em] text-[var(--lk-card-ink-mono)]"
+        >
           {account}
         </span>
         <span className="shrink-0 text-[14px] font-extrabold italic leading-4 tracking-[-0.01em]">
@@ -259,6 +262,7 @@ function CardBalance({
       </span>
       {bonus && (
         <span
+          title={bonus}
           className={cn(
             "relative mt-px block shrink-0 truncate font-medium text-[var(--lk-card-ink-2)]",
             small,

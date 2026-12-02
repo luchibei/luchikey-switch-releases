@@ -48,8 +48,29 @@ export function SubscriptionItem({
   const locale = i18n.language;
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
+    let timer: number | null = null;
+    const tick = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    const start = () => {
+      if (timer !== null) window.clearInterval(timer);
+      timer = window.setInterval(tick, 60_000);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) {
+        setNowMs(Date.now());
+        start();
+      } else if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    if (!document.hidden) start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (timer !== null) window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
   const days = daysUntilExpiry(subscription.expiresAt, nowMs);
   const canRenew = canRenewSubscription(subscription) && Boolean(onRenew);

@@ -2,7 +2,11 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listen } from "@tauri-apps/api/event";
 import { settingsApi } from "@/lib/api/settings";
-import { UpdateProvider, useUpdate } from "@/contexts/UpdateContext";
+import {
+  UpdateProvider,
+  useUpdate,
+  useUpdateDownloadProgress,
+} from "@/contexts/UpdateContext";
 
 const mocks = vi.hoisted(() => ({
   status: {
@@ -37,8 +41,10 @@ vi.mock("@/lib/updater", async (importOriginal) => ({
 }));
 
 let ctx: ReturnType<typeof useUpdate>;
+let latestProgress: ReturnType<typeof useUpdateDownloadProgress>;
 function Probe() {
   ctx = useUpdate();
+  latestProgress = useUpdateDownloadProgress();
   return (
     <div data-testid="probe">
       {String(ctx.hasUpdate)}:{ctx.updateInfo?.availableVersion ?? "-"}
@@ -212,7 +218,7 @@ describe("UpdateProvider auto update", () => {
         payload: { downloaded: 50, total: 100 },
       });
     });
-    expect(ctx.downloadProgress).toEqual({ downloaded: 50, total: 100 });
+    expect(latestProgress).toEqual({ downloaded: 50, total: 100 });
 
     act(() => {
       handlers.get("app-update-ready")?.({ payload: null });

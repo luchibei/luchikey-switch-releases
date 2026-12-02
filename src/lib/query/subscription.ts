@@ -229,7 +229,7 @@ function autoRefetch(
     autoQuery && minutes > 0 ? Math.max(minutes, 1) * 60 * 1000 : false;
   return {
     refetchInterval,
-    refetchIntervalInBackground: Boolean(refetchInterval),
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: Boolean(refetchInterval),
   };
 }

@@ -30,8 +30,26 @@ function keepClosedUnlessKeyboard(event: React.FocusEvent) {
   if (!isKeyboardModality()) event.preventDefault();
 }
 
+const TooltipProviderActiveContext = React.createContext(false);
+
+/** 在应用与托盘根节点复用同一 TooltipProvider，避免每个图标按钮各自挂载 Context 并恢复 skipDelayDuration 共享。 */
+export function AppTooltipProvider({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  return (
+    <TooltipProvider delayDuration={0} skipDelayDuration={0}>
+      <TooltipProviderActiveContext.Provider value={true}>
+        {children}
+      </TooltipProviderActiveContext.Provider>
+    </TooltipProvider>
+  );
+}
+
 /**
- * 全局悬停提示：移上去立即显示深色胶囊。自带 0 延迟的 Provider，放在哪里都能用。
+ * 全局悬停提示：移上去立即显示深色胶囊。若外部已挂载 `AppTooltipProvider` 则直接复用，
+ * 未挂载时自带 0 延迟 Provider 兜底，保证独立单测也能渲染。
  * 纯图标按钮一律用它报操作内容；按钮自己仍要有 aria-label。
  *
  * 只认键盘带来的聚焦：菜单 / 弹层关闭时 Radix 会把焦点还给触发按钮，
@@ -44,25 +62,29 @@ export function HoverTip({
   align = "center",
   disableHoverableContent,
 }: HoverTipProps) {
+  const hasProvider = React.useContext(TooltipProviderActiveContext);
   if (content === undefined || content === null || content === "") {
     return children;
   }
-  return (
+  const tooltip = (
+    <Tooltip disableHoverableContent={disableHoverableContent}>
+      <TooltipTrigger asChild onFocus={keepClosedUnlessKeyboard}>
+        {children}
+      </TooltipTrigger>
+      <TooltipContent
+        side={side}
+        align={align}
+        className={disableHoverableContent ? "pointer-events-none" : undefined}
+      >
+        {stripEllipsis(content)}
+      </TooltipContent>
+    </Tooltip>
+  );
+  return hasProvider ? (
+    tooltip
+  ) : (
     <TooltipProvider delayDuration={0} skipDelayDuration={0}>
-      <Tooltip disableHoverableContent={disableHoverableContent}>
-        <TooltipTrigger asChild onFocus={keepClosedUnlessKeyboard}>
-          {children}
-        </TooltipTrigger>
-        <TooltipContent
-          side={side}
-          align={align}
-          className={
-            disableHoverableContent ? "pointer-events-none" : undefined
-          }
-        >
-          {stripEllipsis(content)}
-        </TooltipContent>
-      </Tooltip>
+      {tooltip}
     </TooltipProvider>
   );
 }

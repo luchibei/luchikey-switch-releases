@@ -17,6 +17,7 @@ import {
   useScanProxies,
   type DetectedProxy,
 } from "@/hooks/useGlobalProxy";
+import { useUnsavedChangesFlag } from "@/lib/unsavedChanges";
 
 /** 从完整 URL 提取认证信息 */
 function extractAuth(url: string): {
@@ -82,6 +83,7 @@ export function GlobalProxySettings() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [dirty, setDirty] = useState(false);
+  useUnsavedChangesFlag(dirty);
   const [detected, setDetected] = useState<DetectedProxy[]>([]);
 
   // 计算完整 URL（含认证信息）

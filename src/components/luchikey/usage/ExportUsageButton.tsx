@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { FileDown, X } from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
 import {
@@ -19,6 +20,10 @@ import {
 import type { DateSpan } from "@/lib/luchikey/usageRange";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { ExportBusyContext } from "./useAccountUsage";
 
 /** 与 Rust 端 `MAX_CSV_BYTES` 保持一致（64 MiB） */
@@ -38,10 +43,18 @@ export function ExportUsageButton({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
+  const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const reportExportBusy = useContext(ExportBusyContext);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const controller = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // 离开用量页：停掉还在取的导出，并重置忙状态
   useEffect(
@@ -55,15 +68,23 @@ export function ExportUsageButton({
   const run = async () => {
     if (!query || !span || controller.current) return;
     const abort = new AbortController();
+    const target = captureProfileTarget(queryClient);
     controller.current = abort;
     reportExportBusy(true);
     setProgress({ page: 0, pages: 0 });
     try {
       const result = await collectUsage(
-        (page) => usageApi.list(query, page, USAGE_EXPORT_PAGE_SIZE, "asc"),
+        (page) => {
+          if (!isSameSessionTarget(queryClient, target)) {
+            throw new ExportCancelled();
+          }
+          return usageApi.list(query, page, USAGE_EXPORT_PAGE_SIZE, "asc");
+        },
         { signal: abort.signal, onProgress: setProgress },
       );
-      if (abort.signal.aborted) throw new ExportCancelled();
+      if (abort.signal.aborted || !isSameSessionTarget(queryClient, target)) {
+        throw new ExportCancelled();
+      }
       if (result.logs.length === 0) {
         toast.info(t("luchikey.usage.export.empty"));
         return;
@@ -76,13 +97,14 @@ export function ExportUsageButton({
         return;
       }
       const path = await saveCsv(span, csv);
-      if (path === null) return;
+      if (path === null || !isSameSessionTarget(queryClient, target)) return;
       const rows = formatCount(result.logs.length, locale);
       toast.success(t("luchikey.usage.export.saved", { rows, path }));
       if (result.truncated) {
         toast.warning(t("luchikey.usage.export.truncated", { rows }));
       }
     } catch (error) {
+      if (!isSameSessionTarget(queryClient, target)) return;
       if (error instanceof ExportCancelled) {
         toast.info(t("luchikey.usage.export.cancelled"));
         return;
@@ -95,7 +117,7 @@ export function ExportUsageButton({
       reportError(error);
     } finally {
       controller.current = null;
-      setProgress(null);
+      if (mountedRef.current) setProgress(null);
       reportExportBusy(false);
     }
   };

@@ -31,6 +31,7 @@ import {
 } from "@/components/settings/SettingsLayout";
 import type { AppMode } from "@/types/proxy";
 import { cn } from "@/lib/utils";
+import { useUnsavedChangesFlag } from "@/lib/unsavedChanges";
 import {
   APP_IDS_WITH,
   ROUTE_MODE_APP_IDS,
@@ -196,6 +197,7 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
   const clientHostDirty =
     savedClientHost !== undefined &&
     clientHost.trim() !== savedClientHost.trim();
+  useUnsavedChangesFlag(listenDirty || clientHostDirty);
 
   const stopReason =
     running && usingCount > 0 ? t("routingSettings.stopBlocked") : undefined;

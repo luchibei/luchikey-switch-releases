@@ -22,6 +22,10 @@ import {
 } from "@/lib/api/relayTickets";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 import {
   BodyField,
@@ -86,6 +90,13 @@ export function TicketCreateView({
   const titleRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useInitialFocus(titleRef, bodyRef);
 
   const categories = summary.data?.categories ?? [];
@@ -138,18 +149,23 @@ export function TicketCreateView({
     submittingRef.current = true;
     onSendingChange(true);
     setSubmitError(null);
+    const target = captureProfileTarget(queryClient);
     try {
       const detail = await ticketsApi.create({
         category,
         title: draft.title.trim(),
         body: draft.body.trim(),
       });
+      if (!isSameSessionTarget(queryClient, target)) return;
       toast.success(t("luchikey.tickets.create.submitted"));
       void queryClient.invalidateQueries({ queryKey: relayQueryKeys.tickets });
       // 对话直接用提交的回应打开，不用等再取一次
       queryClient.setQueryData(relayQueryKeys.ticket(detail.ticket.id), detail);
-      onCreated(detail.ticket.id);
+      if (mountedRef.current) onCreated(detail.ticket.id);
     } catch (error) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       setSubmitError(
         ticketErrorMessage(t, error, { maxOpen: summary.data?.maxOpen }),
       );
@@ -158,7 +174,7 @@ export function TicketCreateView({
       if (summaryIsStale(error)) void summary.refetch();
     } finally {
       submittingRef.current = false;
-      onSendingChange(false);
+      if (mountedRef.current) onSendingChange(false);
     }
   };
 

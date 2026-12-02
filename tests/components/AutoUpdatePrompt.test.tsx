@@ -52,6 +52,7 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("@/contexts/UpdateContext", () => ({
   useUpdate: () => update,
+  useUpdateDownloadProgress: () => update.downloadProgress,
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -164,5 +165,16 @@ describe("AutoUpdatePrompt", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("stays hidden on the about section and dismisses on Escape when idle", async () => {
+    update.readyUpdate = { version: "4.1.0" };
+    const { container, rerender } = render(<AutoUpdatePrompt hidden />);
+    expect(container).toBeEmptyDOMElement();
+
+    rerender(<AutoUpdatePrompt hidden={false} />);
+    expect(screen.getByText("autoUpdate.installNow")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(update.dismissUpdate).toHaveBeenCalledTimes(1);
   });
 });

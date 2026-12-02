@@ -49,11 +49,12 @@ export function PriceGroupCard({
   onCreateKeyForGroup,
 }: PriceGroupCardProps) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(defaultExpanded || forceExpanded);
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [collapsedWhileForced, setCollapsedWhileForced] = useState(false);
   useEffect(() => {
-    if (forceExpanded) setExpanded(true);
+    if (!forceExpanded) setCollapsedWhileForced(false);
   }, [forceExpanded]);
-  const isOpen = expanded;
+  const isOpen = forceExpanded ? !collapsedWhileForced : expanded;
 
   const baseRate = resolveBaseRate(group, groupRates);
   const personalOverride = groupRates?.[group.id] ?? group.userRateMultiplier;
@@ -83,7 +84,10 @@ export function PriceGroupCard({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setExpanded((v) => !v)}
+              onClick={() => {
+                if (forceExpanded) setCollapsedWhileForced((v) => !v);
+                else setExpanded((v) => !v);
+              }}
               aria-expanded={isOpen}
               className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-left text-[15px] font-bold text-[var(--lk-ink-1)] hover:text-[var(--lk-link)]"
             >

@@ -339,4 +339,17 @@ describe("LoginScreen", () => {
     expect(screen.getByLabelText("邮箱")).toHaveValue("user@example.com");
     expect(relayAccountApi.loginTwoFactor).not.toHaveBeenCalled();
   });
+
+  it("validates empty credentials before agreement and focuses the missing input", async () => {
+    const user = userEvent.setup();
+    renderGate();
+    const emailInput = await screen.findByLabelText("邮箱");
+    await user.click(screen.getByRole("button", { name: "登录" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("请输入邮箱");
+    expect(emailInput).toHaveFocus();
+
+    // 勾选协议只清除协议自身报错，不吞掉必填或提交报错
+    await user.click(screen.getByRole("checkbox"));
+    expect(screen.getByRole("alert")).toHaveTextContent("请输入邮箱");
+  });
 });

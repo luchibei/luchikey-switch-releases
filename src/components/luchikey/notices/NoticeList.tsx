@@ -215,9 +215,10 @@ function ListArea({
     restored.current = true;
     element.scrollTop = scrollTop.current;
     if (focusId !== null) {
-      element
-        .querySelector<HTMLElement>(`[data-notice-id="${focusId}"]`)
-        ?.focus();
+      const target =
+        element.querySelector<HTMLElement>(`[data-notice-id="${focusId}"]`) ??
+        element;
+      target.focus();
     }
   }, [focusId, scrollTop, visible.length]);
 
@@ -256,10 +257,11 @@ function ListArea({
   return (
     <div
       ref={scrollRef}
+      tabIndex={-1}
       onScroll={(event) => {
         scrollTop.current = event.currentTarget.scrollTop;
       }}
-      className="min-h-0 flex-auto overflow-y-auto px-7 py-2"
+      className="min-h-0 flex-auto overflow-y-auto px-7 py-2 focus:outline-none"
     >
       {announcements.isError && (
         <ListError

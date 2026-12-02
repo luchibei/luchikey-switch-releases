@@ -214,7 +214,12 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
                     />
                     <UsageBreakdown snapshot={snapshot} stats={stats} />
                   </div>
-                  <UsageRecords query={query} logs={logs} span={span} />
+                  <UsageRecords
+                    key={currentOwner ?? "guest"}
+                    query={query}
+                    logs={logs}
+                    span={span}
+                  />
                 </>
               ) : (
                 // 自定义日期不对：上面已经说了哪里不对，这里不画旧数据

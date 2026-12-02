@@ -1,5 +1,6 @@
-import { useSyncExternalStore } from "react";
+import { useContext, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
+import { QueryClientContext } from "@tanstack/react-query";
 import { maskEmail } from "@/components/luchikey/kit";
 import { EDITION } from "@/config/edition";
 import { isRelayError } from "@/lib/api/relayAccount";
@@ -8,9 +9,14 @@ import { settingsApi } from "@/lib/api/settings";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 
 const COOLDOWN_MS = 2000;
 
+let launchEpoch = 0;
 let openingTargets: Record<StudioTarget, boolean> = {
   image: false,
   chat: false,
@@ -38,8 +44,9 @@ function getOpeningSnapshot() {
   return openingTargets;
 }
 
-/** 测试隔离用：重置模块级防抖与打开状态 */
+/** 测试隔离 / 切号重置：递增代次使在途换票回调失效并清空防抖状态 */
 export function resetStudioLaunchState() {
+  launchEpoch += 1;
   openingTargets = { image: false, chat: false };
   lastOpenedAt.image = 0;
   lastOpenedAt.chat = 0;
@@ -62,6 +69,7 @@ export function studioTargetHost(target: StudioTarget): string {
 /** 工作台一键跳转：登录时走 Rust 换票码 + 按目标独立的 2 秒防重击，未登录提示后支持裸开浏览器。 */
 export function useOpenStudio() {
   const { t } = useTranslation();
+  const queryClient = useContext(QueryClientContext);
   const { signedIn, status, openLogin, reportError } = useRelayAccount();
   const opening = useSyncExternalStore(
     subscribeOpening,
@@ -111,9 +119,21 @@ export function useOpenStudio() {
       return;
     }
 
+    const requestEpoch = launchEpoch;
+    const sessionTarget = queryClient
+      ? captureProfileTarget(queryClient)
+      : null;
     setTargetOpening(target, true);
     try {
       const res = await openRelayStudio(target);
+      if (
+        requestEpoch !== launchEpoch ||
+        (queryClient &&
+          sessionTarget &&
+          !isSameSessionTarget(queryClient, sessionTarget))
+      ) {
+        return;
+      }
       lastOpenedAt[target] = Date.now();
       const targetName =
         target === "image"
@@ -132,6 +152,14 @@ export function useOpenStudio() {
       }
     } catch (error) {
       if (
+        requestEpoch !== launchEpoch ||
+        (queryClient &&
+          sessionTarget &&
+          !isSameSessionTarget(queryClient, sessionTarget))
+      ) {
+        return;
+      }
+      if (
         isRelayError(error) &&
         (error.kind === "notSignedIn" || error.kind === "sessionExpired")
       ) {
@@ -145,7 +173,9 @@ export function useOpenStudio() {
         );
       }
     } finally {
-      setTargetOpening(target, false);
+      if (requestEpoch === launchEpoch) {
+        setTargetOpening(target, false);
+      }
     }
   };
 

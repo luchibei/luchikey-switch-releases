@@ -208,7 +208,8 @@ describe("TrayPanel window layout", () => {
     expect(amount.parentElement).toHaveTextContent("Balance 82.10 CNY");
     expect(amount.parentElement).not.toHaveClass("text-green-600");
     expect(screen.getByText("Balance -24.96 CNY")).toHaveClass(
-      "text-amber-500",
+      "text-amber-600",
+      "dark:text-amber-400",
     );
   });
 

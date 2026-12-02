@@ -87,6 +87,7 @@ interface PayStepProps {
   /** 过期、取消后「重新充值」 */
   onRestart: () => void;
   onClose: () => void;
+  onCancellingChange?: (cancelling: boolean) => void;
   onOpenOrders: () => void;
 }
 
@@ -95,6 +96,7 @@ export function PayStep({
   order,
   onRestart,
   onClose,
+  onCancellingChange,
   onOpenOrders,
 }: PayStepProps) {
   const { t, i18n } = useTranslation();
@@ -112,12 +114,17 @@ export function PayStep({
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const mountedRef = useRef(true);
+  const cancellingRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (cancellingRef.current) {
+        cancellingRef.current = false;
+        onCancellingChange?.(false);
+      }
     };
-  }, []);
+  }, [onCancellingChange]);
   const phase: OrderPhase = cancelled ? "cancelled" : watch.phase;
   const credited = !cancelled && watch.credited;
   const isSubscription = order.orderType === "subscription";
@@ -211,8 +218,10 @@ export function PayStep({
   }, [credited, queryClient]);
 
   const cancel = async () => {
-    if (cancelling) return;
+    if (cancelling || cancellingRef.current) return;
+    cancellingRef.current = true;
     setCancelling(true);
+    onCancellingChange?.(true);
     const target = captureProfileTarget(queryClient);
     try {
       const result = await paymentApi.cancel(order.orderId);
@@ -229,7 +238,7 @@ export function PayStep({
         });
       }
     } catch (error) {
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+      if (!isSameSessionTarget(queryClient, target)) {
         return;
       }
       toast.error(
@@ -237,6 +246,10 @@ export function PayStep({
       );
       reportError(error);
     } finally {
+      if (cancellingRef.current) {
+        cancellingRef.current = false;
+        onCancellingChange?.(false);
+      }
       if (mountedRef.current) setCancelling(false);
     }
   };

@@ -19,6 +19,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
 }) => {
   const { t } = useTranslation();
   const [content, setContent] = useState("");
+  const [savedContent, setSavedContent] = useState("");
   const [loadedFile, setLoadedFile] = useState<string | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -46,7 +47,9 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
       .readFile(filename)
       .then((data) => {
         if (cancelled) return;
-        setContent(data ?? "");
+        const text = data ?? "";
+        setContent(text);
+        setSavedContent(text);
         setLoadedFile(filename);
       })
       .catch((err) => {
@@ -64,6 +67,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
     setSaving(true);
     try {
       await workspaceApi.writeFile(filename, content);
+      setSavedContent(content);
       toast.success(t("workspace.saveSuccess"));
     } catch (err) {
       console.error("Failed to save workspace file:", err);
@@ -73,10 +77,13 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
     }
   }, [filename, content, t]);
 
+  const isDirty = loadedFile === filename && content !== savedContent;
+
   return (
     <FullScreenPanel
       // Keep the file list visible until the editor content is ready.
       isOpen={isOpen && loadedFile === filename}
+      dirty={isDirty}
       title={t("workspace.editing", { filename })}
       onClose={onClose}
       footer={

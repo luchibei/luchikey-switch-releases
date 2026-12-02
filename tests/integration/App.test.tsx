@@ -169,6 +169,7 @@ vi.mock("@/components/ConfirmDialog", () => ({
 
 vi.mock("@/contexts/UpdateContext", () => ({
   useUpdate: () => ({ hasUpdate: false, updateInfo: null }),
+  useUpdateDownloadProgress: () => null,
 }));
 
 // 设置页要 ThemeProvider，这里只看导航进去时发生了什么

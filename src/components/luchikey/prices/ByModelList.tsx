@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { StatusPill } from "@/components/luchikey/kit";
@@ -53,45 +53,47 @@ export function ByModelList({
   const { t } = useTranslation();
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
 
-  const byModel = new Map<string, { name: string; options: ModelOption[] }>();
+  const rows = useMemo(() => {
+    const byModel = new Map<string, { name: string; options: ModelOption[] }>();
 
-  for (const group of groups) {
-    const bindable = bindableGroupIds ? bindableGroupIds.has(group.id) : true;
-    const showcaseOnly = group.subscriptionType !== "standard" && !bindable;
-    for (const model of group.models) {
-      if (!filterFn(group, model)) continue;
-      const platform = (model.platform || group.platform || "").toLowerCase();
-      const key = `${platform}:${model.name.toLowerCase()}`;
-      const option: ModelOption = {
-        group,
-        model,
-        cost: primaryComparisonCost(group, model, groupRates),
-        bindable,
-        showcaseOnly,
-      };
-      const existing = byModel.get(key);
-      if (existing) {
-        existing.options.push(option);
-      } else {
-        byModel.set(key, { name: model.name, options: [option] });
+    for (const group of groups) {
+      const bindable = bindableGroupIds ? bindableGroupIds.has(group.id) : true;
+      const showcaseOnly = group.subscriptionType !== "standard" && !bindable;
+      for (const model of group.models) {
+        if (!filterFn(group, model)) continue;
+        const platform = (model.platform || group.platform || "").toLowerCase();
+        const key = `${platform}:${model.name.toLowerCase()}`;
+        const option: ModelOption = {
+          group,
+          model,
+          cost: primaryComparisonCost(group, model, groupRates),
+          bindable,
+          showcaseOnly,
+        };
+        const existing = byModel.get(key);
+        if (existing) {
+          existing.options.push(option);
+        } else {
+          byModel.set(key, { name: model.name, options: [option] });
+        }
       }
     }
-  }
 
-  const rows = Array.from(byModel.entries())
-    .map(([key, entry]) => {
-      const sorted = [...entry.options].sort((a, b) => {
-        if (a.bindable !== b.bindable) return a.bindable ? -1 : 1;
-        return a.cost - b.cost;
+    return Array.from(byModel.entries())
+      .map(([key, entry]) => {
+        const sorted = [...entry.options].sort((a, b) => {
+          if (a.bindable !== b.bindable) return a.bindable ? -1 : 1;
+          return a.cost - b.cost;
+        });
+        return { key, name: entry.name, options: sorted };
+      })
+      .sort((a, b) => {
+        const aInf = !Number.isFinite(a.options[0].cost);
+        const bInf = !Number.isFinite(b.options[0].cost);
+        if (aInf !== bInf) return aInf ? 1 : -1;
+        return a.name.localeCompare(b.name);
       });
-      return { key, name: entry.name, options: sorted };
-    })
-    .sort((a, b) => {
-      const aInf = !Number.isFinite(a.options[0].cost);
-      const bInf = !Number.isFinite(b.options[0].cost);
-      if (aInf !== bInf) return aInf ? 1 : -1;
-      return a.name.localeCompare(b.name);
-    });
+  }, [groups, bindableGroupIds, filterFn, groupRates]);
 
   if (rows.length === 0) return null;
 

@@ -20,8 +20,29 @@ export function SubscriptionBars({
   const [fallbackNow, setFallbackNow] = useState(() => Date.now());
   useEffect(() => {
     if (nowMs !== undefined) return;
-    const timer = window.setInterval(() => setFallbackNow(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
+    let timer: number | null = null;
+    const tick = () => {
+      if (!document.hidden) setFallbackNow(Date.now());
+    };
+    const start = () => {
+      if (timer !== null) window.clearInterval(timer);
+      timer = window.setInterval(tick, 60_000);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) {
+        setFallbackNow(Date.now());
+        start();
+      } else if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    if (!document.hidden) start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (timer !== null) window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [nowMs]);
   const effectiveNow = nowMs ?? fallbackNow;
   const rows = subscriptionWindowProgress(subscription, effectiveNow);

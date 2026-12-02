@@ -596,16 +596,7 @@ export function StatusPage() {
         className="min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         <div className="flex flex-col gap-4 pb-8 pe-[22px] ps-[30px] pt-[18px]">
-          {!signedIn ? (
-            <div className="lk-row flex flex-col items-start gap-3 rounded-[22px] p-6">
-              <p className="m-0 text-[14px] font-bold text-[var(--lk-ink-1)]">
-                {t("luchikey.status.goSignIn")}
-              </p>
-              <PillButton onClick={() => openLogin()}>
-                {t("luchikey.status.signIn")}
-              </PillButton>
-            </div>
-          ) : status.isSettingsPending ? (
+          {loading || (signedIn && status.isSettingsPending) ? (
             <div className="flex flex-col gap-3">
               {[0, 1].map((i) => (
                 <div
@@ -613,6 +604,15 @@ export function StatusPage() {
                   className="lk-row h-24 rounded-[20px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
                 />
               ))}
+            </div>
+          ) : !signedIn ? (
+            <div className="lk-row flex flex-col items-start gap-3 rounded-[22px] p-6">
+              <p className="m-0 text-[14px] font-bold text-[var(--lk-ink-1)]">
+                {t("luchikey.status.goSignIn")}
+              </p>
+              <PillButton onClick={() => openLogin()}>
+                {t("luchikey.status.signIn")}
+              </PillButton>
             </div>
           ) : status.isSettingsError ? (
             <div className="lk-row flex flex-col items-start gap-3 rounded-[22px] p-5">

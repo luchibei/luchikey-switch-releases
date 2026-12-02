@@ -51,6 +51,7 @@ import {
   SettingsCard,
   SettingsRow,
 } from "@/components/settings/SettingsLayout";
+import { useUnsavedChangesFlag } from "@/lib/unsavedChanges";
 import { useSettings } from "@/hooks/useSettings";
 import { useImportExport } from "@/hooks/useImportExport";
 import type { SettingsFormState } from "@/hooks/useSettings";
@@ -395,6 +396,7 @@ export function SettingsPage({
   const appConfigDirty =
     (appConfigDir?.trim() || undefined) !==
     (initialAppConfigDir?.trim() || undefined);
+  useUnsavedChangesFlag(section === "data" && appConfigDirty);
 
   const renderSection = () => {
     if (!settings) return null;

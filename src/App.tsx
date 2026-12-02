@@ -100,6 +100,7 @@ import {
   hasOpencodeDefinition,
   isNativeOpencodeConfig,
 } from "@/components/providers/forms/helpers/opencodeFormUtils";
+import { AppTooltipProvider } from "@/components/ui/hover-tip";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { PageErrorBoundary } from "@/components/FrontendErrorBoundary";
 import { OpenTerminalDialog } from "@/components/providers/OpenTerminalDialog";
@@ -1886,7 +1887,14 @@ function App() {
     const body = (() => {
       switch (currentView) {
         case "workspace":
-          return <WorkspaceFilesPanel />;
+          return (
+            <div
+              id="main-content"
+              className="min-h-0 flex-1 overflow-y-auto scroll-stable"
+            >
+              <WorkspaceFilesPanel />
+            </div>
+          );
         case "openclawConfig":
           return (
             <>
@@ -2157,7 +2165,9 @@ function App() {
           <Suspense fallback={<PageLoading />}>{renderContent()}</Suspense>
         </PageErrorBoundary>
       </div>
-      <AutoUpdatePrompt />
+      <AutoUpdatePrompt
+        hidden={currentView === "settings" && settingsSection === "about"}
+      />
     </>
   );
   const selectSettingsSection = (section: SettingsSection) => {
@@ -2170,47 +2180,17 @@ function App() {
   const appsUpdateAvailable = checkToolUpdatesOnStartup && toolUpdatesAvailable;
 
   return (
-    <WindowChromeProvider
-      controls={useAppWindowControls ? <WindowControls /> : null}
-      // LuchiKey 版：外壳里窗口按钮在顶上的标题条里，弹窗遮罩、抽屉照这个摆
-      placement={LUCHIKEY_SHELL_ENABLED ? "strip" : "header"}
-    >
-      {LUCHIKEY_SHELL_ENABLED ? (
-        // LuchiKey 版：标题条 + 钱包栏 + 白纸（风格 D「卡包」），见 components/luchikey/shell
-        <LuchiKeyShell
-          view={currentView}
-          activeApp={activeApp}
-          visibleApps={visibleApps}
-          settingsSection={settingsSection}
-          onSelectApp={selectApp}
-          onSelectPage={openPageFromNav}
-          onSelectSettingsSection={selectSettingsSection}
-          onExitSettings={exitSettings}
-          appsUpdateAvailable={appsUpdateAvailable}
-          mainRef={mainScrollRef}
-          gatewayBanner={
-            relayAccount?.gatewayError
-              ? {
-                  error: relayAccount.gatewayError,
-                  onRetry: relayAccount.retryGateway,
-                  onOpenProxy: () => openSettings("network"),
-                  onDismiss: relayAccount.dismissGatewayError,
-                }
-              : undefined
-          }
-          sessionExpiredBanner={
-            relayAccount?.sessionExpired
-              ? { onSignIn: relayAccount.openLogin }
-              : undefined
-          }
-        >
-          {mainContent}
-        </LuchiKeyShell>
-      ) : (
-        <div className="flex h-screen overflow-hidden bg-app text-fg-1 selection:bg-action/25">
-          <Sidebar
-            activeApp={activeApp}
+    <AppTooltipProvider>
+      <WindowChromeProvider
+        controls={useAppWindowControls ? <WindowControls /> : null}
+        // LuchiKey 版：外壳里窗口按钮在顶上的标题条里，弹窗遮罩、抽屉照这个摆
+        placement={LUCHIKEY_SHELL_ENABLED ? "strip" : "header"}
+      >
+        {LUCHIKEY_SHELL_ENABLED ? (
+          // LuchiKey 版：标题条 + 钱包栏 + 白纸（风格 D「卡包」），见 components/luchikey/shell
+          <LuchiKeyShell
             view={currentView}
+            activeApp={activeApp}
             visibleApps={visibleApps}
             settingsSection={settingsSection}
             onSelectApp={selectApp}
@@ -2218,138 +2198,170 @@ function App() {
             onSelectSettingsSection={selectSettingsSection}
             onExitSettings={exitSettings}
             appsUpdateAvailable={appsUpdateAvailable}
-          />
-          <main
-            ref={mainScrollRef}
-            id="content-area"
-            className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden bg-app"
+            mainRef={mainScrollRef}
+            gatewayBanner={
+              relayAccount?.gatewayError
+                ? {
+                    error: relayAccount.gatewayError,
+                    onRetry: relayAccount.retryGateway,
+                    onOpenProxy: () => openSettings("network"),
+                    onDismiss: relayAccount.dismissGatewayError,
+                  }
+                : undefined
+            }
+            sessionExpiredBanner={
+              relayAccount?.sessionExpired
+                ? { onSignIn: relayAccount.openLogin }
+                : undefined
+            }
           >
             {mainContent}
-          </main>
-        </div>
-      )}
-
-      <Suspense fallback={null}>
-        {(isAddOpen || hasOpenedAdd) && (
-          <AddProviderDialog
-            open={isAddOpen}
-            onOpenChange={setIsAddOpen}
-            appId={activeApp}
-            onSubmit={addProvider}
-            modeView={formModeView}
-          />
+          </LuchiKeyShell>
+        ) : (
+          <div className="flex h-screen overflow-hidden bg-app text-fg-1 selection:bg-action/25">
+            <Sidebar
+              activeApp={activeApp}
+              view={currentView}
+              visibleApps={visibleApps}
+              settingsSection={settingsSection}
+              onSelectApp={selectApp}
+              onSelectPage={openPageFromNav}
+              onSelectSettingsSection={selectSettingsSection}
+              onExitSettings={exitSettings}
+              appsUpdateAvailable={appsUpdateAvailable}
+            />
+            <main
+              ref={mainScrollRef}
+              id="content-area"
+              className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden bg-app"
+            >
+              {mainContent}
+            </main>
+          </div>
         )}
 
-        <EditProviderHost
-          store={editProviderStore}
+        <Suspense fallback={null}>
+          {(isAddOpen || hasOpenedAdd) && (
+            <AddProviderDialog
+              open={isAddOpen}
+              onOpenChange={setIsAddOpen}
+              appId={activeApp}
+              onSubmit={addProvider}
+              modeView={formModeView}
+            />
+          )}
+
+          <EditProviderHost
+            store={editProviderStore}
+            appId={activeApp}
+            onSubmit={handleEditProvider}
+            isProxyTakeover={isCurrentAppTakeoverActive}
+            currentProviderId={currentProviderId}
+          />
+
+          {effectiveUsageProvider && (
+            <UsageScriptModal
+              key={effectiveUsageProvider.id}
+              provider={effectiveUsageProvider}
+              appId={activeApp}
+              isOpen={Boolean(usageProvider)}
+              onClose={() => setUsageProvider(null)}
+              onSave={async (script) => {
+                if (!usageProvider) return false;
+                return await saveUsageScript(usageProvider, script);
+              }}
+            />
+          )}
+        </Suspense>
+
+        <OpenTerminalDialog
+          provider={terminalProvider}
           appId={activeApp}
-          onSubmit={handleEditProvider}
-          isProxyTakeover={isCurrentAppTakeoverActive}
-          currentProviderId={currentProviderId}
+          onClose={() => setTerminalProvider(null)}
         />
 
-        {effectiveUsageProvider && (
-          <UsageScriptModal
-            key={effectiveUsageProvider.id}
-            provider={effectiveUsageProvider}
-            appId={activeApp}
-            isOpen={Boolean(usageProvider)}
-            onClose={() => setUsageProvider(null)}
-            onSave={async (script) => {
-              if (!usageProvider) return false;
-              return await saveUsageScript(usageProvider, script);
+        <ConfirmDialog
+          isOpen={Boolean(confirmAction)}
+          title={
+            confirmAction?.action === "remove"
+              ? t("confirm.removeProvider")
+              : t("confirm.deleteProvider")
+          }
+          message={confirmActionMessage}
+          // 「移除」只是从应用配置里拿掉、CC Switch 里还留着，可以再加回去，不用红色
+          variant={confirmAction?.action === "remove" ? "info" : "destructive"}
+          onConfirm={() => void handleConfirmAction()}
+          onCancel={() => setConfirmAction(null)}
+        />
+
+        <ConfirmDialog
+          isOpen={pendingLeave !== null}
+          title={t("common.unsavedLeaveTitle")}
+          message={t("common.unsavedLeaveMessage")}
+          confirmText={t("common.unsavedLeaveConfirm")}
+          cancelText={t("common.unsavedLeaveCancel")}
+          zIndex="top"
+          onConfirm={() => {
+            const proceed = pendingLeave;
+            setPendingLeave(null);
+            discardUnsavedChanges();
+            proceed?.();
+          }}
+          onCancel={() => setPendingLeave(null)}
+        />
+
+        <ConfirmDialog
+          isOpen={launchDashboardOpen}
+          title={t("hermes.webui.launchConfirmTitle")}
+          message={t("hermes.webui.launchConfirmMessage")}
+          confirmText={t("hermes.webui.launchConfirmAction")}
+          variant="info"
+          onConfirm={() => {
+            setLaunchDashboardOpen(false);
+            void (async () => {
+              try {
+                await hermesApi.launchDashboard();
+                toast.success(t("hermes.webui.launching"));
+              } catch (error) {
+                toast.error(t("hermes.webui.launchFailed"), {
+                  description: extractErrorMessage(error) || undefined,
+                });
+              }
+            })();
+          }}
+          onCancel={() => setLaunchDashboardOpen(false)}
+        />
+
+        {/* LuchiKey 版：没登录时整窗盖上登录页（层级低于导入确认框与 MCP 授权提示） */}
+        {LUCHIKEY_SHELL_ENABLED && (
+          <LoginOverlay
+            onOpenProxy={() => {
+              relayAccount?.skipLogin();
+              openSettings("network");
             }}
           />
         )}
-      </Suspense>
-
-      <OpenTerminalDialog
-        provider={terminalProvider}
-        appId={activeApp}
-        onClose={() => setTerminalProvider(null)}
-      />
-
-      <ConfirmDialog
-        isOpen={Boolean(confirmAction)}
-        title={
-          confirmAction?.action === "remove"
-            ? t("confirm.removeProvider")
-            : t("confirm.deleteProvider")
-        }
-        message={confirmActionMessage}
-        // 「移除」只是从应用配置里拿掉、CC Switch 里还留着，可以再加回去，不用红色
-        variant={confirmAction?.action === "remove" ? "info" : "destructive"}
-        onConfirm={() => void handleConfirmAction()}
-        onCancel={() => setConfirmAction(null)}
-      />
-
-      <ConfirmDialog
-        isOpen={pendingLeave !== null}
-        title={t("common.unsavedLeaveTitle")}
-        message={t("common.unsavedLeaveMessage")}
-        confirmText={t("common.unsavedLeaveConfirm")}
-        cancelText={t("common.unsavedLeaveCancel")}
-        zIndex="top"
-        onConfirm={() => {
-          const proceed = pendingLeave;
-          setPendingLeave(null);
-          discardUnsavedChanges();
-          proceed?.();
-        }}
-        onCancel={() => setPendingLeave(null)}
-      />
-
-      <ConfirmDialog
-        isOpen={launchDashboardOpen}
-        title={t("hermes.webui.launchConfirmTitle")}
-        message={t("hermes.webui.launchConfirmMessage")}
-        confirmText={t("hermes.webui.launchConfirmAction")}
-        variant="info"
-        onConfirm={() => {
-          setLaunchDashboardOpen(false);
-          void (async () => {
-            try {
-              await hermesApi.launchDashboard();
-              toast.success(t("hermes.webui.launching"));
-            } catch (error) {
-              toast.error(t("hermes.webui.launchFailed"), {
-                description: extractErrorMessage(error) || undefined,
-              });
-            }
-          })();
-        }}
-        onCancel={() => setLaunchDashboardOpen(false)}
-      />
-
-      {/* LuchiKey 版：没登录时整窗盖上登录页（层级低于导入确认框与 MCP 授权提示） */}
-      {LUCHIKEY_SHELL_ENABLED && (
-        <LoginOverlay
-          onOpenProxy={() => {
-            relayAccount?.skipLogin();
-            openSettings("network");
-          }}
-        />
-      )}
-      {LUCHIKEY_SHELL_ENABLED && <McpDeepLinkDialog />}
-      <DeepLinkImportDialog />
-      {/* LuchiKey 版：登录页开着时先不弹首次启动说明（会挡在登录页上面） */}
-      {LUCHIKEY_SHELL_ENABLED ? (
-        <AfterLogin>
+        {LUCHIKEY_SHELL_ENABLED && <McpDeepLinkDialog />}
+        <DeepLinkImportDialog />
+        {/* LuchiKey 版：登录页开着时先不弹首次启动说明（会挡在登录页上面） */}
+        {LUCHIKEY_SHELL_ENABLED ? (
+          <AfterLogin>
+            <FirstRunNoticeDialog />
+            {/* LuchiKey 版：登录后弹出要提醒的公告（一次一条，别的对话框开着时等它关了再弹） */}
+            <NoticePopup />
+          </AfterLogin>
+        ) : (
           <FirstRunNoticeDialog />
-          {/* LuchiKey 版：登录后弹出要提醒的公告（一次一条，别的对话框开着时等它关了再弹） */}
-          <NoticePopup />
-        </AfterLogin>
-      ) : (
-        <FirstRunNoticeDialog />
-      )}
-      {/* LuchiKey 版：这两个弹窗讲的是上游的界面改版和各版本更新摘要，不显示 */}
-      {EDITION.showUpstreamNotices && (
-        <Suspense fallback={null}>
-          {NewLayoutDialog && <NewLayoutDialog />}
-          {WhatsNewNotice && <WhatsNewNotice />}
-        </Suspense>
-      )}
-    </WindowChromeProvider>
+        )}
+        {/* LuchiKey 版：这两个弹窗讲的是上游的界面改版和各版本更新摘要，不显示 */}
+        {EDITION.showUpstreamNotices && (
+          <Suspense fallback={null}>
+            {NewLayoutDialog && <NewLayoutDialog />}
+            {WhatsNewNotice && <WhatsNewNotice />}
+          </Suspense>
+        )}
+      </WindowChromeProvider>
+    </AppTooltipProvider>
   );
 }
 

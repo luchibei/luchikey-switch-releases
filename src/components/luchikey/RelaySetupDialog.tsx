@@ -256,122 +256,126 @@ export function RelaySetupDialog({
           </div>
         </DialogHeader>
 
-        <div className="max-h-[min(62vh,520px)] space-y-4 overflow-y-auto px-6 py-2">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-3">
-              <Label htmlFor={keyInputId} className={FIELD_LABEL_CLASS}>
-                {t("luchikey.setup.apiKeyLabel")}
-              </Label>
-              <PillButton
-                variant="link"
-                // 文字和下面输入框的右边对齐，悬停底往外伸
-                className="-me-4"
-                trailingIcon={AppWindow}
-                disabled={saving}
-                // LuchiKey 版：控制台在应用自己的窗口里打开
-                onClick={() => void openConsole("keys")}
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSave();
+          }}
+        >
+          <div className="max-h-[min(62vh,520px)] space-y-4 overflow-y-auto px-6 py-2">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-3">
+                <Label htmlFor={keyInputId} className={FIELD_LABEL_CLASS}>
+                  {t("luchikey.setup.apiKeyLabel")}
+                </Label>
+                <PillButton
+                  variant="link"
+                  // 文字和下面输入框的右边对齐，悬停底往外伸
+                  className="-me-4"
+                  trailingIcon={AppWindow}
+                  disabled={saving}
+                  // LuchiKey 版：控制台在应用自己的窗口里打开
+                  onClick={() => void openConsole("keys")}
+                >
+                  {t("luchikey.setup.getKey")}
+                </PillButton>
+              </div>
+              <div className="relative">
+                <Input
+                  id={keyInputId}
+                  type={showKey ? "text" : "password"}
+                  value={apiKey}
+                  placeholder={t("luchikey.setup.apiKeyPlaceholder")}
+                  aria-invalid={check.status === "invalid"}
+                  className={cn(FIELD_CLASS, "h-11 pe-12 font-mono")}
+                  disabled={saving}
+                  autoFocus
+                  onChange={(event) => {
+                    setFormError(null);
+                    setApiKey(event.target.value);
+                  }}
+                />
+                <IconCircleButton
+                  variant="ghost"
+                  size={36}
+                  // 输入框本身是浅灰底：悬停底再深一档才看得出来
+                  className="absolute end-1 top-1/2 -translate-y-1/2 hover:bg-[var(--lk-fill-hover)]"
+                  icon={showKey ? EyeOff : Eye}
+                  disabled={saving}
+                  aria-label={
+                    showKey
+                      ? t("luchikey.setup.hideKey")
+                      : t("luchikey.setup.showKey")
+                  }
+                  onClick={() => setShowKey((value) => !value)}
+                />
+              </div>
+              <KeyCheckLine check={check} />
+            </div>
+
+            <fieldset className="space-y-2">
+              <legend className={cn(FIELD_LABEL_CLASS, "mb-2")}>
+                {t("luchikey.setup.appsLabel")}
+              </legend>
+              {RELAY_APPS.map((app) => (
+                <AppOption
+                  key={app}
+                  app={app}
+                  checked={selected.includes(app)}
+                  disabled={saving}
+                  notInKey={
+                    detectedApps !== null &&
+                    detectedApps.length > 0 &&
+                    !detectedApps.includes(app)
+                  }
+                  onCheckedChange={(checked) => toggleApp(app, checked)}
+                />
+              ))}
+            </fieldset>
+
+            <div className="flex min-h-9 items-center justify-between gap-3">
+              <Label
+                htmlFor={activateId}
+                className="text-[13.5px] font-medium leading-5 text-[var(--lk-ink-2)]"
               >
-                {t("luchikey.setup.getKey")}
-              </PillButton>
-            </div>
-            <div className="relative">
-              <Input
-                id={keyInputId}
-                type={showKey ? "text" : "password"}
-                value={apiKey}
-                placeholder={t("luchikey.setup.apiKeyPlaceholder")}
-                aria-invalid={check.status === "invalid"}
-                className={cn(FIELD_CLASS, "h-11 pe-12 font-mono")}
+                {t("luchikey.setup.activate")}
+              </Label>
+              <Switch
+                id={activateId}
+                checked={activate}
                 disabled={saving}
-                autoFocus
-                onChange={(event) => {
-                  setFormError(null);
-                  setApiKey(event.target.value);
-                }}
-              />
-              <IconCircleButton
-                variant="ghost"
-                size={36}
-                // 输入框本身是浅灰底：悬停底再深一档才看得出来
-                className="absolute end-1 top-1/2 -translate-y-1/2 hover:bg-[var(--lk-fill-hover)]"
-                icon={showKey ? EyeOff : Eye}
-                disabled={saving}
-                aria-label={
-                  showKey
-                    ? t("luchikey.setup.hideKey")
-                    : t("luchikey.setup.showKey")
-                }
-                onClick={() => setShowKey((value) => !value)}
+                onCheckedChange={setActivate}
               />
             </div>
-            <KeyCheckLine check={check} />
+
+            {formError && (
+              <p
+                role="alert"
+                className="text-[12.5px] font-semibold leading-[18px] text-[var(--lk-danger-fg)]"
+              >
+                {formError}
+              </p>
+            )}
           </div>
 
-          <fieldset className="space-y-2">
-            <legend className={cn(FIELD_LABEL_CLASS, "mb-2")}>
-              {t("luchikey.setup.appsLabel")}
-            </legend>
-            {RELAY_APPS.map((app) => (
-              <AppOption
-                key={app}
-                app={app}
-                checked={selected.includes(app)}
-                disabled={saving}
-                notInKey={
-                  detectedApps !== null &&
-                  detectedApps.length > 0 &&
-                  !detectedApps.includes(app)
-                }
-                onCheckedChange={(checked) => toggleApp(app, checked)}
-              />
-            ))}
-          </fieldset>
-
-          <div className="flex min-h-9 items-center justify-between gap-3">
-            <Label
-              htmlFor={activateId}
-              className="text-[13.5px] font-medium leading-5 text-[var(--lk-ink-2)]"
-            >
-              {t("luchikey.setup.activate")}
-            </Label>
-            <Switch
-              id={activateId}
-              checked={activate}
+          <DialogFooter>
+            <PillButton
+              type="button"
+              variant="outline"
               disabled={saving}
-              onCheckedChange={setActivate}
-            />
-          </div>
-
-          {formError && (
-            <p
-              role="alert"
-              className="text-[12.5px] font-semibold leading-[18px] text-[var(--lk-danger-fg)]"
+              onClick={() => onOpenChange(false)}
             >
-              {formError}
-            </p>
-          )}
-        </div>
-
-        <DialogFooter>
-          <PillButton
-            variant="outline"
-            disabled={saving}
-            onClick={() => onOpenChange(false)}
-          >
-            {t("luchikey.setup.cancel")}
-          </PillButton>
-          <PillButton
-            variant="primary"
-            loading={saving}
-            onClick={() => void handleSave()}
-          >
-            {saving
-              ? t("luchikey.setup.saving")
-              : activate
-                ? t("luchikey.setup.save")
-                : t("luchikey.setup.saveOnly")}
-          </PillButton>
-        </DialogFooter>
+              {t("luchikey.setup.cancel")}
+            </PillButton>
+            <PillButton type="submit" variant="primary" loading={saving}>
+              {saving
+                ? t("luchikey.setup.saving")
+                : activate
+                  ? t("luchikey.setup.save")
+                  : t("luchikey.setup.saveOnly")}
+            </PillButton>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

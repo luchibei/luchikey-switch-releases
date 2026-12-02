@@ -99,7 +99,7 @@ export function IncidentsDialog({
                 {t("luchikey.status.durationSlots", { n: item.downSlots })}
               </div>
               {item.topError && (
-                <div className="mt-1 rounded-lg bg-[var(--lk-fill)] px-2 py-1 font-mono text-[11px] text-[var(--lk-ink-2)]">
+                <div className="mt-1 whitespace-pre-wrap break-all rounded-lg bg-[var(--lk-fill)] px-2 py-1 font-mono text-[11px] text-[var(--lk-ink-2)]">
                   {item.topError}
                 </div>
               )}
@@ -115,7 +115,7 @@ export function IncidentsDialog({
                 variant="outline"
                 icon={ChevronLeft}
                 aria-label={t("luchikey.status.prevPage")}
-                disabled={page <= 1}
+                disabled={page <= 1 || query.isFetching}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
               />
               <PillButton
@@ -123,7 +123,10 @@ export function IncidentsDialog({
                 variant="outline"
                 icon={ChevronRight}
                 aria-label={t("luchikey.status.nextPage")}
-                disabled={page * query.data.pageSize >= query.data.total}
+                disabled={
+                  page * query.data.pageSize >= query.data.total ||
+                  query.isFetching
+                }
                 onClick={() => setPage((p) => p + 1)}
               />
             </div>

@@ -39,6 +39,7 @@ import { settingsCardClass, settingsGroupTitleClass } from "./settingsStyles";
 interface UsageDisplaySectionProps {
   value: UsageDisplaySettings | undefined;
   onChange: (next: UsageDisplaySettings) => Promise<boolean> | boolean | void;
+  showSidebarToday?: boolean;
 }
 
 /** 「美元」「日元」：按界面语言取币种名，取不到就只写代码 */
@@ -59,6 +60,7 @@ function currencyName(code: DisplayCurrency, lang: string): string | undefined {
 export function UsageDisplaySection({
   value,
   onChange,
+  showSidebarToday = true,
 }: UsageDisplaySectionProps) {
   const { t, i18n } = useTranslation();
   const lang = getResolvedLang(i18n);
@@ -345,31 +347,35 @@ export function UsageDisplaySection({
               </div>
             </>
           )}
-          <span className="text-body text-fg-2">
-            {t("usage.display.sidebarToday")}
-          </span>
-          <ChecklistMenu
-            label={t("usage.display.sidebarToday")}
-            className="w-full"
-            summary={
-              todayItems.length > 0
-                ? todayItems.map(todayLabel).join(" + ")
-                : t("usage.display.sidebarTodayItems.none")
-            }
-            items={SIDEBAR_TODAY_ITEMS.map((item) => {
-              const checked = todayItems.includes(item);
-              return {
-                id: item,
-                label: todayLabel(item),
-                checked,
-                disabled: todayFull && !checked,
-              };
-            })}
-            note={t("usage.display.sidebarTodayLimit", {
-              count: SIDEBAR_TODAY_MAX_ITEMS,
-            })}
-            onToggle={(id) => void toggleTodayItem(id as SidebarTodayItem)}
-          />
+          {showSidebarToday && (
+            <>
+              <span className="text-body text-fg-2">
+                {t("usage.display.sidebarToday")}
+              </span>
+              <ChecklistMenu
+                label={t("usage.display.sidebarToday")}
+                className="w-full"
+                summary={
+                  todayItems.length > 0
+                    ? todayItems.map(todayLabel).join(" + ")
+                    : t("usage.display.sidebarTodayItems.none")
+                }
+                items={SIDEBAR_TODAY_ITEMS.map((item) => {
+                  const checked = todayItems.includes(item);
+                  return {
+                    id: item,
+                    label: todayLabel(item),
+                    checked,
+                    disabled: todayFull && !checked,
+                  };
+                })}
+                note={t("usage.display.sidebarTodayLimit", {
+                  count: SIDEBAR_TODAY_MAX_ITEMS,
+                })}
+                onToggle={(id) => void toggleTodayItem(id as SidebarTodayItem)}
+              />
+            </>
+          )}
         </div>
         {currency !== "USD" && (
           <p

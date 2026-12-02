@@ -53,6 +53,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   // Edit state
   const [editingFile, setEditingFile] = useState<string | null>(null);
   const [content, setContent] = useState("");
+  const [savedContent, setSavedContent] = useState("");
   const contentRequestRef = useRef(0);
   const [saving, setSaving] = useState(false);
 
@@ -212,7 +213,9 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
       try {
         const data = await workspaceApi.readDailyMemoryFile(filename);
         if (request !== contentRequestRef.current) return;
-        setContent(data ?? "");
+        const text = data ?? "";
+        setContent(text);
+        setSavedContent(text);
         setEditingFile(filename);
       } catch (err) {
         if (request !== contentRequestRef.current) return;
@@ -237,6 +240,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
     contentRequestRef.current += 1;
     setEditingFile(filename);
     setContent("");
+    setSavedContent("");
   }, [files, openFile]);
 
   // Save current file
@@ -245,6 +249,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
     setSaving(true);
     try {
       await workspaceApi.writeDailyMemoryFile(editingFile, content);
+      setSavedContent(content);
       toast.success(t("workspace.saveSuccess"));
     } catch (err) {
       console.error("Failed to save daily memory file:", err);
@@ -266,6 +271,8 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
       // If we were editing this file, go back to list
       if (editingFile === deletingFile) {
         setEditingFile(null);
+        setContent("");
+        setSavedContent("");
       }
       await loadFiles();
       // Re-trigger search if active
@@ -291,6 +298,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   const handleBackToList = useCallback(() => {
     setEditingFile(null);
     setContent("");
+    setSavedContent("");
     void loadFiles();
     // Re-trigger search if active (file content may have changed)
     if (isSearchOpen && searchTerm.trim()) {
@@ -303,6 +311,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
     contentRequestRef.current += 1;
     setEditingFile(null);
     setContent("");
+    setSavedContent("");
     setIsSearchOpen(false);
     setSearchTerm("");
     setSearchResults([]);
@@ -316,6 +325,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
       <>
         <FullScreenPanel
           isOpen={isOpen}
+          dirty={content !== savedContent}
           title={t("workspace.editing", { filename: editingFile })}
           onClose={handleBackToList}
           footer={

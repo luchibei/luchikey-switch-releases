@@ -8,7 +8,10 @@ import { HoverTip } from "@/components/ui/hover-tip";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { isTextEditableTarget } from "@/utils/domUtils";
-import { useScopedUnsavedChangesTracker } from "@/lib/unsavedChanges";
+import {
+  useScopedUnsavedChangesTracker,
+  useUnsavedChangesFlag,
+} from "@/lib/unsavedChanges";
 import { cn } from "@/lib/utils";
 
 interface FullScreenPanelProps {
@@ -22,7 +25,9 @@ interface FullScreenPanelProps {
   actions?: React.ReactNode;
   onClose: () => void;
   children: React.ReactNode;
-  footer?: React.ReactNode;
+  footer?:
+    | React.ReactNode
+    | ((actions: { requestClose: () => void }) => React.ReactNode);
   /** Defaults to no motion to avoid revealing the underlying page during panel transitions. */
   motionPreset?: "none" | "slide-from-right";
   /**
@@ -35,6 +40,8 @@ interface FullScreenPanelProps {
    * 只给编辑页打开；授权中心、测速这类页面不需要。
    */
   trackUnsavedChanges?: boolean;
+  /** 手动受控脏状态（例如不触发原生 input/change 事件的 CodeMirror 编辑器） */
+  dirty?: boolean;
 }
 
 /** 外壳里的内容区（App 的 <main id="content-area">）：二级页只盖住它，侧栏留着 */
@@ -83,6 +90,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   contentClassName,
   motionPreset = "none",
   trackUnsavedChanges = false,
+  dirty = false,
 }) => {
   // 面板关掉后组件可能还挂着：只在打开时登记，关掉即撤销
   const {
@@ -90,6 +98,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     isDirty,
     clearDirty,
   } = useScopedUnsavedChangesTracker(trackUnsavedChanges && isOpen);
+  useUnsavedChangesFlag(isOpen && Boolean(dirty));
   const { t } = useTranslation();
   const prefersReducedMotion = useReducedMotion();
   const disableMotion = motionPreset === "none" || prefersReducedMotion;
@@ -117,12 +126,12 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   }, [onClose]);
 
   const requestClose = React.useCallback(() => {
-    if (trackUnsavedChanges && isDirty()) {
+    if (Boolean(dirty) || (trackUnsavedChanges && isDirty())) {
       setConfirmingDiscard(true);
       return;
     }
     onCloseRef.current();
-  }, [trackUnsavedChanges, isDirty]);
+  }, [dirty, trackUnsavedChanges, isDirty]);
   const requestCloseRef = React.useRef(requestClose);
   requestCloseRef.current = requestClose;
 
@@ -168,6 +177,9 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
       if (index >= 0) openPanelStack.splice(index, 1);
     };
   }, [isOpen]);
+
+  const renderedFooter =
+    typeof footer === "function" ? footer({ requestClose }) : footer;
 
   const host =
     typeof document !== "undefined"
@@ -236,9 +248,9 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
               </div>
             </div>
 
-            {footer && (
+            {renderedFooter && (
               <div className="flex h-14 shrink-0 items-center justify-end gap-2 border-t border-border px-6">
-                {footer}
+                {renderedFooter}
               </div>
             )}
           </motion.div>

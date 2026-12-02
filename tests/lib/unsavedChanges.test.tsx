@@ -2,10 +2,15 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
-import { Sheet, SheetPageContent } from "@/components/ui/sheet";
+import {
+  Sheet,
+  SheetCancelButton,
+  SheetPageContent,
+} from "@/components/ui/sheet";
 import {
   discardUnsavedChanges,
   hasUnsavedChanges,
+  useUnsavedChangesFlag,
   useUnsavedChangesTracker,
 } from "@/lib/unsavedChanges";
 
@@ -113,5 +118,68 @@ describe("unsaved changes tracker", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "clear-icon" }));
     expect(hasUnsavedChanges()).toBe(true);
+  });
+
+  it("registers manual dirty flags and prompts on footer cancel / SheetCancelButton", () => {
+    function ManualDirtyDemo({ dirty }: { dirty: boolean }) {
+      useUnsavedChangesFlag(dirty);
+      return null;
+    }
+    const manual = render(<ManualDirtyDemo dirty={false} />);
+    expect(hasUnsavedChanges()).toBe(false);
+    manual.rerender(<ManualDirtyDemo dirty={true} />);
+    expect(hasUnsavedChanges()).toBe(true);
+    manual.unmount();
+    expect(hasUnsavedChanges()).toBe(false);
+
+    let closed = false;
+    const panel = render(
+      <FullScreenPanel
+        isOpen
+        dirty
+        title="Workspace"
+        onClose={() => {
+          closed = true;
+        }}
+        footer={({ requestClose }) => (
+          <button type="button" onClick={requestClose}>
+            footer-cancel
+          </button>
+        )}
+      >
+        <div>markdown</div>
+      </FullScreenPanel>,
+    );
+    expect(hasUnsavedChanges()).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "footer-cancel" }));
+    expect(closed).toBe(false);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "common.unsavedLeaveConfirm" }),
+    );
+    expect(closed).toBe(true);
+    panel.unmount();
+
+    let fallbackClosed = false;
+    render(
+      <Sheet open modal={false}>
+        <SheetPageContent title="Edit Prompt" closeLabel="back">
+          <textarea aria-label="prompt-body" />
+          <SheetCancelButton
+            fallbackClose={() => {
+              fallbackClosed = true;
+            }}
+          >
+            sheet-cancel
+          </SheetCancelButton>
+        </SheetPageContent>
+      </Sheet>,
+    );
+    fireEvent.input(screen.getByRole("textbox", { name: "prompt-body" }), {
+      target: { value: "changed" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "sheet-cancel" }));
+    expect(fallbackClosed).toBe(false);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 });

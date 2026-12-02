@@ -123,6 +123,7 @@ export function ToolCard({
       <div className="mt-3.5 flex min-w-0 items-center gap-2">
         <h3
           id={headingId}
+          title={name}
           className="m-0 min-w-0 flex-1 truncate text-[16px] font-extrabold leading-[22px] text-[var(--lk-ink-1)]"
         >
           {name}

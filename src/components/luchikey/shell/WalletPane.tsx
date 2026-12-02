@@ -57,7 +57,10 @@ export function WalletPane({
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(updateOverflow)
         : null;
-    if (el && ro) ro.observe(el);
+    if (el && ro) {
+      ro.observe(el);
+      for (const child of el.children) ro.observe(child);
+    }
     window.addEventListener("resize", updateOverflow);
     return () => {
       ro?.disconnect();

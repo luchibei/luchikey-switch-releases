@@ -706,7 +706,11 @@ export function SessionManagerPage({
   };
 
   const refreshList = async () => {
-    await refetch();
+    const result = (await refetch()) as { error?: unknown };
+    if (result.error) {
+      toast.error(t("sessionManager.loadFailed"));
+      return;
+    }
     toast.success(
       t("sessionManager.listRefreshed", { defaultValue: "已刷新会话列表" }),
     );

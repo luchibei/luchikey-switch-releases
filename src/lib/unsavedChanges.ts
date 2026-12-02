@@ -97,3 +97,21 @@ export function useScopedUnsavedChangesTracker(enabled = true) {
 export function useUnsavedChangesTracker(enabled = true) {
   return useScopedUnsavedChangesTracker(enabled).handlers;
 }
+
+/**
+ * 给手动管理脏状态的表单/设置节用（例如 MarkdownEditor、受控输入）：
+ * `dirty` 为 true 时向全局登记，变为 false 或组件卸载时撤销。
+ */
+export function useUnsavedChangesFlag(dirty: boolean) {
+  const token = useRef({}).current;
+  useEffect(() => {
+    if (dirty) {
+      dirtyEditors.add(token);
+    } else {
+      dirtyEditors.delete(token);
+    }
+    return () => {
+      dirtyEditors.delete(token);
+    };
+  }, [dirty, token]);
+}

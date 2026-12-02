@@ -4,6 +4,7 @@ import { CircleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
+  SheetCancelButton,
   SheetDescription,
   SheetPageContent,
 } from "@/components/ui/sheet";
@@ -285,15 +286,9 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
 
         <div className="flex h-14 shrink-0 items-center gap-2 border-t border-border px-6">
           <div className="flex-1" />
-          <Button
-            type="button"
-            variant="neutral"
-            size="regular"
-            onClick={handleClose}
-            disabled={saving}
-          >
+          <SheetCancelButton fallbackClose={handleClose} disabled={saving}>
             {t("common.cancel")}
-          </Button>
+          </SheetCancelButton>
           <Button
             type="button"
             variant="solid"

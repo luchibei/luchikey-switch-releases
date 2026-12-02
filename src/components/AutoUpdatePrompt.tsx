@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Download, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useUpdate } from "@/contexts/UpdateContext";
+import { useUpdate, useUpdateDownloadProgress } from "@/contexts/UpdateContext";
 import { settingsApi } from "@/lib/api";
 import { formatDownloadProgress } from "@/lib/updater";
 import { toast } from "@/lib/toast";
@@ -15,12 +15,16 @@ const ROUTING_REFRESH_MS = 5000;
  * 自动更新在后台下好新版本后，主界面内容区右下角的安装提示。
  * 装不装由用户点：CC Switch 一重启，经本地路由的请求会被切断。
  */
-export function AutoUpdatePrompt() {
+export function AutoUpdatePrompt({
+  hidden = false,
+}: {
+  hidden?: boolean;
+} = {}) {
   const { t } = useTranslation();
   const {
     readyUpdate,
     routingInUse,
-    downloadProgress,
+    downloadProgress: updateProgress,
     clearDownloadProgress,
     isDismissed,
     dismissUpdate,
@@ -30,29 +34,58 @@ export function AutoUpdatePrompt() {
     resetDismiss,
     clearUpdate,
   } = useUpdate();
+  const contextProgress = useUpdateDownloadProgress();
+  const downloadProgress = contextProgress ?? updateProgress ?? null;
   const [localInstalling, setLocalInstalling] = useState(false);
   const progressLabel = formatDownloadProgress(downloadProgress);
   const installing = isInstalling ?? localInstalling;
   const setInstallingState = setIsInstalling ?? setLocalInstalling;
 
   const version = readyUpdate?.version;
-  const visible = !!version && !isDismissed;
+  const visible = !hidden && !!version && !isDismissed;
 
-  // 显示期间定时重取状态：用户可能在提示挂着时才开路由，「请求会中断」的警告要跟上
+  // 显示期间定时重取状态：用户可能在提示挂着时才开路由，「请求会中断」的警告要跟上；
+  // 窗口隐藏时跳过轮询并在回到前台时立即补刷。
   useEffect(() => {
     if (!visible) return;
-    void refreshAutoUpdate();
-    const timer = window.setInterval(
-      () => void refreshAutoUpdate(),
-      ROUTING_REFRESH_MS,
-    );
-    return () => window.clearInterval(timer);
+    if (typeof document === "undefined" || !document.hidden) {
+      void refreshAutoUpdate();
+    }
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        void refreshAutoUpdate();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const timer = window.setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) {
+        void refreshAutoUpdate();
+      }
+    }, ROUTING_REFRESH_MS);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.clearInterval(timer);
+    };
   }, [visible, refreshAutoUpdate]);
 
   const handleLater = useCallback(() => {
     if (!version || installing) return;
     dismissUpdate();
   }, [dismissUpdate, installing, version]);
+
+  useEffect(() => {
+    if (!visible || installing) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (document.querySelector('[role="dialog"],[role="alertdialog"]')) {
+        return;
+      }
+      dismissUpdate();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visible, installing, dismissUpdate]);
 
   const handleInstall = useCallback(async () => {
     if (installing) return;

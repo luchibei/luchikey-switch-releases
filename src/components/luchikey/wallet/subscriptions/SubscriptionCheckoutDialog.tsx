@@ -184,7 +184,7 @@ export function SubscriptionCheckoutDialog({
         (s) => s.groupId === effectivePlan.groupId && canRenewSubscription(s),
       );
     }
-    return Boolean(initialGroupId);
+    return Boolean(initialGroupId && effectivePlan.groupId === initialGroupId);
   }, [effectivePlan, subs.data, initialGroupId]);
 
   const handleOpenChange = (next: boolean) => {
@@ -331,6 +331,7 @@ export function SubscriptionCheckoutDialog({
                   <SegmentedSwitch
                     ariaLabel={t("luchikey.subscriptions.renewalLabel")}
                     value={renewalMode}
+                    disabled={submitting}
                     onChange={(v) => setRenewalMode(v as "extend" | "restart")}
                     options={[
                       {
@@ -346,7 +347,7 @@ export function SubscriptionCheckoutDialog({
                 </div>
               )}
 
-              {methodKeys.length > 0 && (
+              {methodKeys.length > 0 ? (
                 <div className="flex flex-wrap gap-2">
                   {methodKeys.map((key: string) => {
                     const info = methodsMap.get(key);
@@ -365,6 +366,10 @@ export function SubscriptionCheckoutDialog({
                     );
                   })}
                 </div>
+              ) : (
+                <FormErrorAlert>
+                  {t("luchikey.subscriptions.errors.noMethods")}
+                </FormErrorAlert>
               )}
               {preview &&
                 (preview.fxApplied || preview.feeMax > 0) &&

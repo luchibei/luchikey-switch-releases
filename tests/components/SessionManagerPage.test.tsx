@@ -928,4 +928,23 @@ describe("SessionManagerPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "退出选择" }));
     expect(screen.queryByText(/已选/)).not.toBeInTheDocument();
   });
+
+  it("reports an error instead of success toast when refreshList fails", async () => {
+    renderPage("codex");
+    await screen.findByText("Alpha Session");
+
+    const listSpy = vi
+      .spyOn(sessionsApi, "list")
+      .mockRejectedValueOnce(new Error("scan boom"));
+    await userEvent.click(
+      screen.getByRole("button", { name: "会话的更多操作" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "刷新列表" }),
+    );
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
+    expect(toastSuccessMock).not.toHaveBeenCalledWith("已刷新会话列表");
+    listSpy.mockRestore();
+  });
 });

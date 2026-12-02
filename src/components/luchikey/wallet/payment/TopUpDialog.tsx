@@ -105,12 +105,14 @@ export function TopUpDialog({
   // 每次打开都是新挂载的（PaymentCenter 换 key），这里只取一次
   const [order, setOrder] = useState<CreatedOrder | null>(resume);
   const [creating, setCreating] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const busy = creating || cancelling;
   const close = () => {
-    if (creating) return;
+    if (busy) return;
     onOpenChange(false);
   };
   const handleOpenChange = (next: boolean) => {
-    if (!next && creating) return;
+    if (!next && busy) return;
     onOpenChange(next);
   };
   return (
@@ -122,7 +124,8 @@ export function TopUpDialog({
               key={order.orderId}
               order={order}
               onRestart={() => setOrder(null)}
-              onClose={() => onOpenChange(false)}
+              onClose={close}
+              onCancellingChange={setCancelling}
               onOpenOrders={onOpenOrders}
             />
           ) : (

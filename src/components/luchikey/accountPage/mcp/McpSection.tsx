@@ -35,6 +35,10 @@ import {
   usePublicSettings,
 } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { AccountRow, AccountSection } from "../parts";
 import { McpConsentDialog } from "./McpConsentDialog";
 
@@ -71,6 +75,12 @@ export function McpSection() {
   const [savingTools, setSavingTools] = useState(false);
   const saveToolsInFlightRef = useRef(false);
   const [toolsDirty, setToolsDirty] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const { copied: copiedResource, copy: copyResource } = useCopyFeedback();
   const [selectedTools, setSelectedTools] = useState<
     Record<ManagedMcpTool, boolean>
@@ -145,6 +155,7 @@ export function McpSection() {
     if (!resourceUrl || saveToolsInFlightRef.current || savingTools) return;
     saveToolsInFlightRef.current = true;
     setSavingTools(true);
+    const target = captureProfileTarget(queryClient);
     try {
       const server: McpServer = {
         ...(existingServer ?? {}),
@@ -162,19 +173,23 @@ export function McpSection() {
         },
       };
       await mcpApi.upsertUnifiedServer(server);
-      setToolsDirty(false);
+      if (!isSameSessionTarget(queryClient, target)) return;
+      if (mountedRef.current) setToolsDirty(false);
       toast.success(t("luchikey.mcp.configuredSuccess"));
     } catch (err) {
+      if (!isSameSessionTarget(queryClient, target)) return;
       reportError(err);
       const detail = extractErrorMessage(err) || relayErrorMessage(t, err);
       toast.error(t("luchikey.mcp.configureFailed", { error: detail }));
     } finally {
-      await queryClient.invalidateQueries({
-        queryKey: relayQueryKeys.mcpLocalServers,
-      });
-      await queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
+      if (isSameSessionTarget(queryClient, target)) {
+        await queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.mcpLocalServers,
+        });
+        await queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
+      }
       saveToolsInFlightRef.current = false;
-      setSavingTools(false);
+      if (mountedRef.current) setSavingTools(false);
     }
   };
 
@@ -182,23 +197,26 @@ export function McpSection() {
     if (!revoking || revokeInFlightRef.current || revokeBusy) return;
     revokeInFlightRef.current = true;
     setRevokeBusy(true);
+    const target = captureProfileTarget(queryClient);
     try {
       await mcpGatewayApi.revokeGrant(revoking.id);
+      if (!isSameSessionTarget(queryClient, target)) return;
       toast.success(
         t("luchikey.mcp.revokedSuccess", { name: revoking.clientName }),
       );
-      setRevoking(null);
+      if (mountedRef.current) setRevoking(null);
       await queryClient.invalidateQueries({
         queryKey: relayQueryKeys.mcpGrants,
       });
     } catch (err) {
+      if (!isSameSessionTarget(queryClient, target)) return;
       reportError(err);
       toast.error(
         t("luchikey.mcp.revokeFailed", { error: relayErrorMessage(t, err) }),
       );
     } finally {
       revokeInFlightRef.current = false;
-      setRevokeBusy(false);
+      if (mountedRef.current) setRevokeBusy(false);
     }
   };
 

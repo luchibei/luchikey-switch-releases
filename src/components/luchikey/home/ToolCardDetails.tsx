@@ -183,6 +183,11 @@ export function ToolCardDetails({
           <StatusPill
             tone={groupIssue === "down" ? "exhausted" : "warn"}
             size="sm"
+            title={
+              groupIssue === "down"
+                ? t("luchikey.status.toolGroupDown")
+                : t("luchikey.status.toolGroupDegraded")
+            }
             className="max-w-full"
           >
             {groupIssue === "down"
@@ -242,6 +247,7 @@ export function ToolCardDetails({
           <StatusPill
             tone={problemTone(keyInUse.status)}
             size="sm"
+            title={t("luchikey.tools.keyProblem", { status: problem })}
             className="max-w-full"
           >
             {t("luchikey.tools.keyProblem", { status: problem })}
@@ -289,6 +295,18 @@ export function ToolCardDetails({
             <StatusPill
               tone={testResult.kind === "ok" ? "ok" : "warn"}
               size="sm"
+              title={
+                testResult.kind === "ok"
+                  ? t("luchikey.tools.connectionOk", {
+                      models: testResult.models,
+                      ms: testResult.ms,
+                    })
+                  : testResult.kind === "invalid"
+                    ? t("luchikey.tools.connectionInvalid")
+                    : t("luchikey.tools.connectionFailed", {
+                        error: testResult.message,
+                      })
+              }
               className="max-w-full"
             >
               {testResult.kind === "ok"

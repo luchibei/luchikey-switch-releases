@@ -16,6 +16,7 @@ import {
 import { CodexAuthSettings } from "@/components/settings/CodexAuthSettings";
 import { CopilotVscodeSettings } from "@/components/settings/CopilotVscodeSettings";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
+import { useUnsavedChangesFlag } from "@/lib/unsavedChanges";
 import {
   SettingsBlock,
   SettingsCard,
@@ -56,6 +57,7 @@ export function AppConfigSection({
     const { field } = DIRECTORY_APP[app];
     return sanitizeDir(settings[field]) !== sanitizeDir(savedSettings?.[field]);
   };
+  useUnsavedChangesFlag(DIRECTORY_APPS.some(({ app }) => isDirty(app)));
 
   const directoryRow = (app: DirectoryAppId) => (
     <SettingsRow

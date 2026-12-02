@@ -13,6 +13,10 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { relayQueryKeys } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { useCooldown } from "../../account/useCooldown";
 import { AccountRow, RowNote } from "../parts";
 import { QqCodeBox } from "./QqCodeBox";
@@ -78,6 +82,12 @@ export function QqBindFlow({
   const [busy, setBusy] = useState<QqAction | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const createRef = useRef<HTMLButtonElement>(null);
   const copyRef = useRef<HTMLButtonElement>(null);
   const pendingFocus = useRef<"created" | "failed" | null>(null);
@@ -106,32 +116,48 @@ export function QqBindFlow({
     }
   }, [busy, live, code]);
 
-  const run = async (action: QqAction, task: () => Promise<void>) => {
+  const run = async (
+    action: QqAction,
+    task: (target: ReturnType<typeof captureProfileTarget>) => Promise<void>,
+  ) => {
     // 连点两下也只发一次：按钮要等下一次渲染才变灰
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(action);
     setFailure(null);
+    const target = captureProfileTarget(queryClient);
     try {
-      await task();
-      if (action === "create") pendingFocus.current = "created";
+      await task(target);
+      if (
+        mountedRef.current &&
+        isSameSessionTarget(queryClient, target) &&
+        action === "create"
+      ) {
+        pendingFocus.current = "created";
+      }
     } catch (error) {
-      setFailure({ action, error });
-      if (action === "create") pendingFocus.current = "failed";
+      if (!isSameSessionTarget(queryClient, target)) return;
+      if (mountedRef.current) {
+        setFailure({ action, error });
+        if (action === "create") pendingFocus.current = "failed";
+      }
       reportError(error);
     } finally {
       inFlight.current = false;
-      setBusy(null);
+      if (mountedRef.current) setBusy(null);
     }
   };
 
   const createCode = () =>
-    run("create", async () => {
+    run("create", async (target) => {
       const result = await qqBotApi.createCode();
+      if (!isSameSessionTarget(queryClient, target)) return;
       const receivedAt = Date.now();
       const deadline = codeDeadline(result.expiresAt, receivedAt);
-      setCode({ value: result.code, deadline });
-      countdown.start((deadline - receivedAt) / 1000);
+      if (mountedRef.current) {
+        setCode({ value: result.code, deadline });
+        countdown.start((deadline - receivedAt) / 1000);
+      }
       // 新码一生成旧码就作废，拿旧码认领的身份也跟着没了：马上重查一次
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.qqBinding,
@@ -139,12 +165,15 @@ export function QqBindFlow({
     });
 
   const confirm = (memberId: string) =>
-    run("confirm", async () => {
+    run("confirm", async (target) => {
       await qqBotApi.confirm(memberId);
-      setCode(null);
-      countdown.reset();
+      if (!isSameSessionTarget(queryClient, target)) return;
+      if (mountedRef.current) {
+        setCode(null);
+        countdown.reset();
+        onBound();
+      }
       toast.success(t("luchikey.qqBot.confirmed"));
-      onBound();
       // 等状态换成「已绑定」再放开按钮，免得这期间又点一次「确认」
       await queryClient.invalidateQueries({
         queryKey: relayQueryKeys.qqBinding,

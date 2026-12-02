@@ -91,7 +91,7 @@ export function GroupSelector({
         formatPlatformName(group.platform, t),
         formatMultiplier(effectiveRate),
         formatGroupRateLabel(t, group, groupRates),
-        effectiveRate === 0 ? "free 免费" : "",
+        effectiveRate === 0 ? t("luchikey.extraGroups.searchFreeKeywords") : "",
         ...tools.flatMap((app) => [app, APP_DISPLAY_NAME[app]]),
       ];
       return haystack.some((text) => text.toLowerCase().includes(query));

@@ -95,11 +95,16 @@ function brandRules(language?: string): BrandRule[] {
   return rules;
 }
 
+const BRAND_FAST_HINT = /(?:cc[-\s]?switch|dl\.ccswitch\.io)/i;
+
+const BRAND_RESOURCES_CACHE = new Map<string, WeakMap<object, unknown>>();
+
 /**
  * 把一段文案里的上游应用名、数据目录名换成本版本的。`language` 是这段文案的界面语言，
  * 不给时按品牌名换（源码里写死的字符串、测试用）。
  */
 export function brandText(text: string, language?: string): string {
+  if (!BRAND_FAST_HINT.test(text)) return text;
   return brandRules(language).reduce(
     (result, [pattern, replacement]) => result.replace(pattern, replacement),
     text,
@@ -110,6 +115,13 @@ type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 /** 递归改写语言包里的所有字符串，返回新对象，不改原对象。 */
 export function brandResources<T>(value: T, language?: string): T {
+  const cacheKey = language ?? "";
+  if (value && typeof value === "object") {
+    const cached = BRAND_RESOURCES_CACHE.get(cacheKey)?.get(
+      value as unknown as object,
+    );
+    if (cached !== undefined) return cached as T;
+  }
   const walk = (node: Json): Json => {
     if (typeof node === "string") return brandText(node, language);
     if (Array.isArray(node)) return node.map(walk);
@@ -120,7 +132,16 @@ export function brandResources<T>(value: T, language?: string): T {
     }
     return node;
   };
-  return walk(value as Json) as T;
+  const result = walk(value as Json) as T;
+  if (value && typeof value === "object") {
+    let bucket = BRAND_RESOURCES_CACHE.get(cacheKey);
+    if (!bucket) {
+      bucket = new WeakMap<object, unknown>();
+      BRAND_RESOURCES_CACHE.set(cacheKey, bucket);
+    }
+    bucket.set(value as unknown as object, result);
+  }
+  return result;
 }
 
 type Messages = { [key: string]: string | Messages };
@@ -201,6 +222,29 @@ const zh: Messages = {
         exportBundleSuccess: "诊断包已保存到：{{path}}",
         exportBundleFailed: "导出诊断包失败：{{error}}",
       },
+    },
+    general: {
+      sidebarAndHeader: "接入工具与显示",
+      visibleApps: "在「接入工具」显示哪些应用",
+      goToApps: "前往「更多工具」",
+      checkToolUpdatesHelp:
+        "打开后，每次启动本应用会查一次已安装的命令行应用有没有新版本，查到了就在「接入工具 → 更多工具」上显示一个圆点。不会自动升级。",
+    },
+  },
+  appsPage: {
+    showInSidebar: "在「接入工具」显示 {{name}}",
+    helpBody: "在这里安装、升级命令行应用，并选择在「接入工具」显示哪些。",
+    visibleHelp:
+      "关掉后，这个应用不再出现在「接入工具」常驻入口、托盘菜单、MCP / Skills 的应用列，以及提示词和会话的应用下拉里（仍可在「更多工具」管理）。只是不显示：它的供应商、MCP 等配置都还在，它自己的配置文件也不会被改动。",
+  },
+  authCenter: {
+    group: {
+      copilotHelp:
+        "用于 GitHub Copilot CLI（Copilot）的官方登录绑定；可在这里管理并切换本地授权账号。",
+      chatgptHelp:
+        "用于 Codex 的 ChatGPT 官方登录绑定；没指定账号的官方连接会使用「默认」账号。",
+      xaiHelp:
+        "用于 Grok Build 的 xAI 官方登录绑定；没指定账号的官方连接会使用「默认」账号。",
     },
   },
   firstRunNotice: {
@@ -411,6 +455,29 @@ const zhTW: Messages = {
         exportBundleSuccess: "診斷包已儲存至：{{path}}",
         exportBundleFailed: "匯出診斷包失敗：{{error}}",
       },
+    },
+    general: {
+      sidebarAndHeader: "接入工具與顯示",
+      visibleApps: "在「接入工具」顯示哪些應用",
+      goToApps: "前往「更多工具」",
+      checkToolUpdatesHelp:
+        "開啟後，每次啟動本應用程式會查一次已安裝的命令列應用有沒有新版本，查到了就在「接入工具 → 更多工具」上顯示一個圓點。不會自動升級。",
+    },
+  },
+  appsPage: {
+    showInSidebar: "在「接入工具」顯示 {{name}}",
+    helpBody: "在這裡安裝、升級命令列應用，並選擇在「接入工具」顯示哪些。",
+    visibleHelp:
+      "關掉後，這個應用不再出現在「接入工具」常駐入口、系統匣選單、MCP / Skills 的應用欄，以及提示詞與工作階段的應用下拉選單裡（仍可在「更多工具」管理）。只是不顯示：它的供應商、MCP 等設定都還在，它自己的設定檔也不會被改動。",
+  },
+  authCenter: {
+    group: {
+      copilotHelp:
+        "用於 GitHub Copilot CLI（Copilot）的官方登入綁定；可在這裡管理並切換本機授權帳號。",
+      chatgptHelp:
+        "用於 Codex 的 ChatGPT 官方登入綁定；沒指定帳號的官方連線會使用「預設」帳號。",
+      xaiHelp:
+        "用於 Grok Build 的 xAI 官方登入綁定；沒指定帳號的官方連線會使用「預設」帳號。",
     },
   },
   firstRunNotice: {
@@ -633,7 +700,30 @@ const en: Messages = {
       "Import or export database SQL backups (only backups exported by LuchiKey are supported). Backups include plaintext API keys and proxy settings (excluding your LuchiKey account sign-in), and importing overwrites local settings and tool-bound keys.",
     portableUpdateHint:
       "Portable mode: the button above opens the download page for the new portable zip. Extract and overwrite luchikey-switch.exe along with any bundled runtime files (also overwrite WebView2Loader.dll if present in MinGW builds, and keep portable.ini). Your settings and data live in .luchikey-switch under your user folder and are not affected.",
+    general: {
+      sidebarAndHeader: "Tools dock and header",
+      visibleApps: "Apps shown in Tools",
+      goToApps: "Open More tools",
+      checkToolUpdatesHelp: `When on, ${BRAND_NAME} checks your installed command-line apps for new versions each time it starts, and shows a dot on Tools → More tools if it finds one. Nothing is upgraded automatically.`,
+    },
     ...enNewSettings,
+  },
+  appsPage: {
+    showInSidebar: "Show {{name}} in Tools",
+    helpBody:
+      "Install and upgrade command-line apps here, and choose which ones appear in Tools.",
+    visibleHelp:
+      "When off, the app no longer appears in the pinned Tools list, tray menu, MCP / Skills app columns, or the app pickers on Prompts and Sessions (you can still open it from More tools). It is only hidden: its providers, MCP servers and other settings stay, and its own config files are left untouched.",
+  },
+  authCenter: {
+    group: {
+      copilotHelp:
+        "Used by Copilot CLI's official-login binding; manage and switch signed-in accounts here.",
+      chatgptHelp:
+        "Used by Codex's official-login binding. Official connections without a chosen account use the Default one.",
+      xaiHelp:
+        "Used by Grok Build's official-login binding. Official connections without a chosen account use the Default one.",
+    },
   },
   firstRunNotice: {
     title: "Welcome to LuchiKey",

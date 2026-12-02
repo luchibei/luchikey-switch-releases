@@ -24,6 +24,33 @@ const Sheet = DialogPrimitive.Root;
 const SheetTrigger = DialogPrimitive.Trigger;
 const SheetClose = DialogPrimitive.Close;
 
+const SheetRequestCloseContext = React.createContext<(() => void) | undefined>(
+  undefined,
+);
+const useSheetRequestClose = () => React.useContext(SheetRequestCloseContext);
+
+function SheetCancelButton({
+  fallbackClose,
+  onClick,
+  ...props
+}: React.ComponentProps<typeof Button> & { fallbackClose: () => void }) {
+  const requestClose = useSheetRequestClose();
+  return (
+    <Button
+      type="button"
+      variant="neutral"
+      size="regular"
+      {...props}
+      onClick={(event) => {
+        onClick?.(event);
+        if (!event.defaultPrevented) {
+          (requestClose ?? fallbackClose)();
+        }
+      }}
+    />
+  );
+}
+
 interface SheetContentProps
   extends React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> {
   width?: number;
@@ -195,9 +222,11 @@ const SheetPageContent = React.forwardRef<
               </Button>
             }
           />
-          <div className="contents" {...handlers}>
-            {children}
-          </div>
+          <SheetRequestCloseContext.Provider value={requestClose}>
+            <div className="contents" {...handlers}>
+              {children}
+            </div>
+          </SheetRequestCloseContext.Provider>
           <ConfirmDialog
             isOpen={confirmingDiscard}
             title={t("common.unsavedLeaveTitle")}
@@ -285,6 +314,8 @@ export {
   SheetClose,
   SheetContent,
   SheetPageContent,
+  SheetCancelButton,
+  useSheetRequestClose,
   SheetHeader,
   SheetBody,
   SheetFooter,

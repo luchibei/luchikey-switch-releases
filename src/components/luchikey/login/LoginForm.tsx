@@ -73,7 +73,11 @@ export function LoginForm({
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
   const [captchaAnswer, setCaptchaAnswer] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{
+    message: string;
+    kind: "agreement" | "submit";
+  } | null>(null);
+  const error = errorState?.message ?? null;
   const [submitNetworkError, setSubmitNetworkError] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [wrongPasswords, setWrongPasswords] = useState(0);
@@ -81,6 +85,9 @@ export function LoginForm({
   const [forgotAsked, setForgotAsked] = useState(false);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
+  const captchaInputRef = useRef<HTMLInputElement>(null);
   const agreement = useAgreementGate();
 
   useEffect(() => {
@@ -172,31 +179,60 @@ export function LoginForm({
     ) {
       return;
     }
+    const trimmedEmail = email.trim();
+    const trimmedCaptcha = captchaAnswer.trim();
+    if (!trimmedEmail) {
+      setErrorState({
+        message: t("luchikey.login.emailNeeded"),
+        kind: "submit",
+      });
+      emailInputRef.current?.focus();
+      return;
+    }
+    if (!password) {
+      setErrorState({
+        message: t("luchikey.login.passwordNeeded"),
+        kind: "submit",
+      });
+      passwordInputRef.current?.focus();
+      return;
+    }
+    if (!trimmedCaptcha) {
+      setErrorState({
+        message: t("luchikey.login.captchaNeeded"),
+        kind: "submit",
+      });
+      captchaInputRef.current?.focus();
+      return;
+    }
     if (agreement.missing) {
-      setError(t("luchikey.login.agreementNeeded"));
+      setErrorState({
+        message: t("luchikey.login.agreementNeeded"),
+        kind: "agreement",
+      });
       return;
     }
     inFlightRef.current = true;
     setSubmitting(true);
-    setError(null);
+    setErrorState(null);
     setSubmitNetworkError(false);
     try {
       const outcome = await relayAccountApi.login({
-        email: email.trim(),
+        email: trimmedEmail,
         password,
         captchaId: captcha.captchaId,
-        captchaAnswer: captchaAnswer.trim(),
+        captchaAnswer: trimmedCaptcha,
       });
       if (!mountedRef.current) return;
       agreement.remember();
       if (outcome.status === "twoFactorRequired") {
-        setTwoFactorEmail(outcome.emailMasked || email.trim());
+        setTwoFactorEmail(outcome.emailMasked || trimmedEmail);
       } else {
         onSignedIn(outcome.account);
       }
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(relayErrorMessage(t, err));
+      setErrorState({ message: relayErrorMessage(t, err), kind: "submit" });
       setSubmitNetworkError(
         !isRelayError(err) ||
           err.kind === "network" ||
@@ -229,7 +265,7 @@ export function LoginForm({
           setPassword("");
           // 原来那张验证码已经用掉，回来会换一张新的
           setCaptchaAnswer("");
-          setError(message);
+          setErrorState(message ? { message, kind: "submit" } : null);
         }}
       />
     );
@@ -250,11 +286,12 @@ export function LoginForm({
           {t("luchikey.login.email")}
         </Label>
         <Input
+          ref={emailInputRef}
           id={ids.email}
           type="email"
           autoComplete="username"
           autoFocus={!prefilled}
-          disabled={submitting}
+          readOnly={submitting}
           className={FIELD_CLASS}
           placeholder={t("luchikey.login.emailPlaceholder")}
           value={email}
@@ -274,10 +311,11 @@ export function LoginForm({
         </Label>
         <div className="col-span-2 row-start-2">
           <PasswordInput
+            ref={passwordInputRef}
             id={ids.password}
             autoComplete="current-password"
             autoFocus={prefilled}
-            disabled={submitting}
+            readOnly={submitting}
             aria-describedby={noticeId}
             value={password}
             onValueChange={setPassword}
@@ -308,11 +346,12 @@ export function LoginForm({
         </Label>
         <div className="flex gap-2">
           <Input
+            ref={captchaInputRef}
             id={ids.captcha}
             autoComplete="off"
             spellCheck={false}
             maxLength={CAPTCHA_MAX_LENGTH}
-            disabled={submitting}
+            readOnly={submitting}
             className={cn(
               FIELD_CLASS,
               "min-w-0 flex-1 uppercase tracking-[0.2em] placeholder:normal-case placeholder:tracking-normal",
@@ -352,7 +391,9 @@ export function LoginForm({
       <AgreementGateField
         gate={agreement}
         disabled={submitting}
-        onAgreed={() => setError(null)}
+        onAgreed={() =>
+          setErrorState((prev) => (prev?.kind === "agreement" ? null : prev))
+        }
       />
 
       {error && (

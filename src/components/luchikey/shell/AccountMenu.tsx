@@ -149,7 +149,10 @@ function AccountPill({
                 {initialOf(email)}
               </span>
             )}
-            <span className="min-w-0 max-w-[clamp(96px,22vw,220px)] truncate font-semibold">
+            <span
+              title={email}
+              className="min-w-0 max-w-[clamp(96px,22vw,220px)] truncate font-semibold"
+            >
               {email}
             </span>
             <ChevronDown
@@ -159,7 +162,10 @@ function AccountPill({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[240px]">
-          <DropdownMenuLabel className="truncate font-normal text-fg-2">
+          <DropdownMenuLabel
+            title={accountLabel}
+            className="truncate font-normal text-fg-2"
+          >
             {accountLabel}
           </DropdownMenuLabel>
           <DropdownMenuSeparator />

@@ -8,6 +8,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
   Sheet,
   SheetBody,
+  SheetCancelButton,
   SheetPageContent,
   SheetFooter,
 } from "@/components/ui/sheet";
@@ -1403,15 +1404,9 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
         </SheetBody>
 
         <SheetFooter className="h-14 px-6 py-0">
-          <Button
-            type="button"
-            variant="neutral"
-            size="regular"
-            disabled={saving}
-            onClick={onClose}
-          >
+          <SheetCancelButton fallbackClose={onClose} disabled={saving}>
             {t("common.cancel")}
-          </Button>
+          </SheetCancelButton>
           <Button
             type="button"
             variant="solid"

@@ -35,17 +35,25 @@ vi.mock("@/lib/api", () => ({
 vi.mock("@/components/common/FullScreenPanel", () => ({
   FullScreenPanel: ({
     isOpen,
+    onClose,
     children,
     footer,
   }: {
     isOpen: boolean;
+    onClose: () => void;
     children: React.ReactNode;
-    footer?: React.ReactNode;
+    footer?:
+      | React.ReactNode
+      | ((actions: { requestClose: () => void }) => React.ReactNode);
   }) =>
     isOpen ? (
       <div>
         <div>{children}</div>
-        <div>{footer}</div>
+        <div>
+          {typeof footer === "function"
+            ? footer({ requestClose: onClose })
+            : footer}
+        </div>
       </div>
     ) : null,
 }));

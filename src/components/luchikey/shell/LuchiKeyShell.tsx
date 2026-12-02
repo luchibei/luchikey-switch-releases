@@ -127,7 +127,12 @@ export function LuchiKeyShell({
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2">
                     <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="min-w-0 truncate text-[12.5px] font-medium">
+                    <span
+                      title={t("luchikey.nav.gatewayOffline", {
+                        error: gatewayBanner.error,
+                      })}
+                      className="min-w-0 truncate text-[12.5px] font-medium"
+                    >
                       {t("luchikey.nav.gatewayOffline", {
                         error: gatewayBanner.error,
                       })}
@@ -172,7 +177,10 @@ export function LuchiKeyShell({
                         className="h-4 w-4 shrink-0"
                         aria-hidden="true"
                       />
-                      <span className="min-w-0 truncate text-[12.5px] font-medium">
+                      <span
+                        title={t("luchikey.home.expiredBanner")}
+                        className="min-w-0 truncate text-[12.5px] font-medium"
+                      >
                         {t("luchikey.home.expiredBanner")}
                       </span>
                     </div>

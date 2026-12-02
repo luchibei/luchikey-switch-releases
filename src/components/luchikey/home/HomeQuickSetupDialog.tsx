@@ -17,13 +17,6 @@ import {
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import type { RelayAppId } from "@/config/edition";
 import {
   relayAccountApi,
@@ -48,7 +41,7 @@ import {
   isSameSessionTarget,
 } from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
-import { groupLabel } from "../keys/groupLabel";
+import { GroupSelector } from "../keys/GroupSelector";
 import { keyGroupText } from "../keys/keyRowModel";
 import { useApplyRelayKey } from "../useRelayActions";
 
@@ -79,6 +72,7 @@ function isKeyExpiredByTime(key: Pick<RelayApiKey, "expiresAt">): boolean {
 export function HomeQuickSetupDialog(props: HomeQuickSetupDialogProps) {
   const { appId, onOpenChange } = props;
   const [busy, setBusy] = useState(false);
+  const [createView, setCreateView] = useState(false);
 
   return (
     <Dialog
@@ -89,7 +83,7 @@ export function HomeQuickSetupDialog(props: HomeQuickSetupDialogProps) {
       }}
     >
       <DialogContent
-        className={NARROW_DIALOG_CLASS}
+        className={createView ? "max-w-[560px]" : NARROW_DIALOG_CLASS}
         data-testid="lk-home-quick-setup-dialog"
       >
         {appId && (
@@ -98,6 +92,7 @@ export function HomeQuickSetupDialog(props: HomeQuickSetupDialogProps) {
             {...props}
             appId={appId}
             onBusy={setBusy}
+            onCreateViewChange={setCreateView}
           />
         )}
       </DialogContent>
@@ -117,18 +112,18 @@ function QuickSetupBody({
   onOpenKeysPage,
   onOpenChange,
   onBusy,
+  onCreateViewChange,
 }: Omit<HomeQuickSetupDialogProps, "appId"> & {
   appId: RelayAppId;
   onBusy: (busy: boolean) => void;
+  onCreateViewChange: (isCreateView: boolean) => void;
 }) {
-  const { t, i18n } = useTranslation();
-  const locale = i18n.language;
+  const { t } = useTranslation();
   const appName = APP_DISPLAY_NAME[appId];
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const applyKey = useApplyRelayKey();
   const nameId = useId();
-  const groupIdLabel = useId();
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
 
@@ -336,6 +331,16 @@ function QuickSetupBody({
 
   const showLoadProblem =
     Boolean(loadError) && keys.length === 0 && groups.length === 0;
+  const isCreateView =
+    !(loading && keys.length === 0 && groups.length === 0) &&
+    !showLoadProblem &&
+    !(tab === "pick" && compatibleKeys.length > 0) &&
+    compatibleGroups.length > 0;
+
+  useEffect(() => {
+    onCreateViewChange(isCreateView);
+    return () => onCreateViewChange(false);
+  }, [isCreateView, onCreateViewChange]);
 
   return (
     <form
@@ -353,7 +358,7 @@ function QuickSetupBody({
         title={t("luchikey.tools.quickSetupTitle", { app: appName })}
         description={t("luchikey.tools.quickSetupSubtitle")}
       />
-      <div className="flex max-h-[min(52vh,440px)] flex-col gap-3.5 overflow-y-auto px-7 py-3">
+      <div className="flex max-h-[min(64vh,520px)] flex-col gap-3.5 overflow-y-auto px-7 py-3">
         {loading && keys.length === 0 && groups.length === 0 ? (
           <p className="m-0 py-4 text-center text-[13px] text-[var(--lk-ink-3)]">
             {t("common.loading")}
@@ -477,32 +482,22 @@ function QuickSetupBody({
                   </p>
                 )}
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor={groupIdLabel} className={FIELD_LABEL_CLASS}>
+                  <Label className={FIELD_LABEL_CLASS}>
                     {t("luchikey.tools.quickSetupGroupLabel")}
                   </Label>
-                  <Select
+                  <GroupSelector
+                    groups={compatibleGroups}
                     value={selectedGroupId}
-                    onValueChange={(value) => {
+                    groupRates={groupRates}
+                    listMaxHeightClass="max-h-[min(190px,26vh)]"
+                    onChange={(value) => {
+                      if (submitting) return;
                       setSelectedGroupId(value);
                       setRequestId(crypto.randomUUID());
                       createdKeyRef.current = null;
                       setError(null);
                     }}
-                    disabled={submitting}
-                  >
-                    <SelectTrigger id={groupIdLabel} className={FIELD_CLASS}>
-                      <SelectValue
-                        placeholder={t("luchikey.keys.createGroupPlaceholder")}
-                      />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {compatibleGroups.map((group) => (
-                        <SelectItem key={group.id} value={String(group.id)}>
-                          {groupLabel(t, group, locale, groupRates)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  />
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor={nameId} className={FIELD_LABEL_CLASS}>

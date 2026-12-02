@@ -101,4 +101,29 @@ describe("HomeStudioSection", () => {
     fireEvent.click(plainButtons[0]);
     await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(1));
   });
+
+  it("drops stale studio launch completion after resetStudioLaunchState", async () => {
+    let resolveLaunch!: (value: {
+      outcome: string;
+      fallbackKind: null;
+    }) => void;
+    mockInvoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLaunch = resolve;
+        }),
+    );
+
+    render(<HomeStudioSection />);
+    const buttons = screen.getAllByRole("button", { name: /打开|Open/ });
+    fireEvent.click(buttons[0]);
+    expect(buttons[0]).toBeDisabled();
+
+    resetStudioLaunchState();
+    await waitFor(() => expect(buttons[0]).not.toBeDisabled());
+
+    resolveLaunch({ outcome: "notSignedIn", fallbackKind: null });
+    await Promise.resolve();
+    expect(openExternal).not.toHaveBeenCalled();
+  });
 });

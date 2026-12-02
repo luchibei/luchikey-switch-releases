@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { KeyRound, ShieldCheck } from "lucide-react";
 import {
   DialogActions,
@@ -22,6 +23,10 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { DialogForm, FormField, NoticeBox } from "../profile/formParts";
 
 export interface McpConsentDialogProps {
@@ -108,29 +113,38 @@ function McpConsentInner({
   const { reportError } = useRelayAccount();
   const linkId = useId();
   const readOnlyId = useId();
+  const queryClient = useQueryClient();
   const trimmedInitial = initialLink?.trim() ?? "";
   const [link, setLink] = useState(trimmedInitial);
   const [preview, setPreview] = useState<McpConsentPreview | null>(null);
   const [readOnly, setReadOnly] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const busyInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const latestRef = useRef({ onBusyChange, reportError, t });
   latestRef.current = { onBusyChange, reportError, t };
 
   useEffect(() => {
     if (!trimmedInitial) return;
     let active = true;
+    const target = captureProfileTarget(queryClient);
     setError(null);
     latestRef.current.onBusyChange(true);
     void mcpGatewayApi
       .openConsent(trimmedInitial)
       .then((inspected) => {
-        if (!active) return;
+        if (!active || !isSameSessionTarget(queryClient, target)) return;
         setPreview(inspected);
         setLink("");
       })
       .catch((err) => {
-        if (!active) return;
+        if (!active || !isSameSessionTarget(queryClient, target)) return;
         latestRef.current.reportError(err);
         setError(relayErrorMessage(latestRef.current.t, err));
       })
@@ -141,7 +155,7 @@ function McpConsentInner({
       active = false;
       latestRef.current.onBusyChange(false);
     };
-  }, [trimmedInitial]);
+  }, [trimmedInitial, queryClient]);
 
   const inspectLink = async (event: FormEvent) => {
     event.preventDefault();
@@ -149,16 +163,23 @@ function McpConsentInner({
     busyInFlightRef.current = true;
     setError(null);
     onBusyChange(true);
+    const target = captureProfileTarget(queryClient);
     try {
       const inspected = await mcpGatewayApi.openConsent(link.trim());
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       setPreview(inspected);
       setLink("");
     } catch (err) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       reportError(err);
       setError(relayErrorMessage(t, err));
     } finally {
       busyInFlightRef.current = false;
-      onBusyChange(false);
+      if (mountedRef.current) onBusyChange(false);
     }
   };
 
@@ -167,15 +188,19 @@ function McpConsentInner({
     busyInFlightRef.current = true;
     setError(null);
     onBusyChange(true);
+    const target = captureProfileTarget(queryClient);
     try {
       const result = await mcpGatewayApi.decideConsent({
         handle: preview.handle,
         approved,
         readOnly,
       });
-      setPreview(null);
-      setLink("");
-      onCompleted?.(result);
+      if (!isSameSessionTarget(queryClient, target)) return;
+      if (mountedRef.current) {
+        setPreview(null);
+        setLink("");
+        onCompleted?.(result);
+      }
       if (!result.approved) {
         toast.info(t("luchikey.mcp.deniedDone"));
       } else if (result.delivery === "direct") {
@@ -187,13 +212,16 @@ function McpConsentInner({
       } else {
         toast.error(t("luchikey.mcp.deliveryToolGonePendingRevoke"));
       }
-      onForceClose();
+      if (mountedRef.current) onForceClose();
     } catch (err) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       reportError(err);
       setError(relayErrorMessage(t, err));
     } finally {
       busyInFlightRef.current = false;
-      onBusyChange(false);
+      if (mountedRef.current) onBusyChange(false);
     }
   };
 

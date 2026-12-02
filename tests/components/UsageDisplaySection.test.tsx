@@ -403,4 +403,20 @@ describe("UsageDisplaySection", () => {
     });
     expect(trigger).toHaveTextContent("usage.display.trendChartTypes.area");
   });
+
+  it("hides the sidebar Today selector when showSidebarToday is false", () => {
+    render(
+      <UsageDisplaySection
+        value={{ currency: "CNY" }}
+        onChange={vi.fn()}
+        showSidebarToday={false}
+      />,
+    );
+    expect(
+      screen.queryByText("usage.display.sidebarToday"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("combobox", { name: "usage.display.currency" }),
+    ).toBeInTheDocument();
+  });
 });

@@ -52,6 +52,7 @@ export function PageTabs<T extends string>({
   );
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (enabled.length === 0) return;
     const index = enabled.findIndex((item) => item.value === value);
     let next = -1;
     if (event.key === "ArrowRight") next = (index + 1) % enabled.length;

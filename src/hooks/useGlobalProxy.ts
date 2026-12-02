@@ -45,12 +45,7 @@ export function useSetGlobalProxyUrl() {
       queryClient.invalidateQueries({ queryKey: relayQueryKeys.all });
     },
     onError: (error: unknown) => {
-      const message =
-        error instanceof Error
-          ? error.message
-          : typeof error === "string"
-            ? error
-            : "Unknown error";
+      const message = extractErrorMessage(error) || t("common.unknown");
       toast.error(t("settings.globalProxy.saveFailed", { error: message }));
     },
   });

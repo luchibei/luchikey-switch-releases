@@ -402,14 +402,14 @@ export function EditProviderDialog({
       }
       backLabel={t("provider.backToList")}
       onClose={handlePanelClose}
-      contentClassName={appId === "pi" ? "pb-0 pt-4" : "pt-4"}
-      footer={
+      contentClassName={appHas(appId, "piFamily") ? "pb-0 pt-4" : "pt-4"}
+      footer={({ requestClose }) => (
         <>
           <Button
             type="button"
             variant="neutral"
             size="regular"
-            onClick={closeDialog}
+            onClick={requestClose}
           >
             {t("common.cancel")}
           </Button>
@@ -424,7 +424,7 @@ export function EditProviderDialog({
             {t("common.save")}
           </Button>
         </>
-      }
+      )}
     >
       {currentNotice}
       {waitingForEditorView ? (

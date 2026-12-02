@@ -265,8 +265,9 @@ function FormStep({
     if (!effectiveName) return setError(t("luchikey.keys.needName"));
     const quotaValue = parseOptionalNumber(quota);
     const expiryValue = parseOptionalNumber(expiry);
-    // 勾着的其他分组在这期间停用了（分组列表刷新过）：先去掉
+    // 勾着的其他分组在这期间停用了（分组列表刷新过）：先去掉并自动展开面板让用户可移除
     if (unavailableGroupIds(extraGroupIds, groups).length > 0) {
+      setMoreOpen(true);
       return setError(t("luchikey.extraGroups.unavailableHint"));
     }
     if (quotaValue === "bad" || (quotaValue !== null && quotaValue < 0)) {
@@ -422,7 +423,7 @@ function FormStep({
               id={ids.morePanel}
               className="flex flex-col gap-3.5 px-3 pb-3 pt-2"
             >
-              {groupId && groups.length > 1 && (
+              {groupId && (groups.length > 1 || extraGroupIds.length > 0) && (
                 <ExtraGroupsPicker
                   primaryId={Number(groupId)}
                   value={extraGroupIds}

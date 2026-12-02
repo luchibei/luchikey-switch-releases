@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -8,6 +8,10 @@ import {
 } from "@/lib/api/relayTickets";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 import { replyProblem, sendingMessage } from "./ticketForm";
 import { refreshTicketOverview } from "./ticketQueries";
@@ -44,20 +48,35 @@ export function useThreadActions({
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
   const working = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const key = relayQueryKeys.ticket(id);
 
   /**
    * 定时刷新可能正带着旧的状态回来：先取消，再放网关刚回的这份。列表和概况也在这里刷新：
    * 回应到的时候用户可能已经回到列表了（对话那边的同步只在对话开着时做）。
    */
-  const apply = async (detail: TicketDetail) => {
+  const apply = async (
+    detail: TicketDetail,
+    target: ReturnType<typeof captureProfileTarget>,
+  ) => {
+    if (!isSameSessionTarget(queryClient, target)) return false;
     await queryClient.cancelQueries({ queryKey: key });
+    if (!isSameSessionTarget(queryClient, target)) return false;
     queryClient.setQueryData(key, detail);
     refreshTicketOverview(queryClient, detail.ticket);
+    return true;
   };
 
   const fail = (failure: unknown) => {
-    setError(ticketErrorMessage(t, failure, { maxOpen }));
+    if (mountedRef.current) {
+      setError(ticketErrorMessage(t, failure, { maxOpen }));
+    }
     // 登录失效时回到登录页（和别处一样）
     reportError(failure);
     if (threadIsStale(failure)) {
@@ -84,17 +103,25 @@ export function useThreadActions({
     working.current = true;
     setSending(true);
     setError(null);
+    const target = captureProfileTarget(queryClient);
     await queryClient.cancelQueries({ queryKey: key });
+    if (!isSameSessionTarget(queryClient, target)) {
+      working.current = false;
+      if (mountedRef.current) setSending(false);
+      return;
+    }
     const optimistic = sendingMessage(body, Date.now());
     queryClient.setQueryData<TicketDetail>(key, (current) =>
       current
         ? { ...current, messages: [...current.messages, optimistic] }
         : current,
     );
-    onReplyChange("");
+    if (mountedRef.current) onReplyChange("");
     try {
-      await apply(await ticketsApi.reply(id, body));
+      const detail = await ticketsApi.reply(id, body);
+      await apply(detail, target);
     } catch (failure) {
+      if (!isSameSessionTarget(queryClient, target)) return;
       // 没发出去：去掉「发送中」那条，草稿放回输入框
       queryClient.setQueryData<TicketDetail>(key, (current) =>
         current
@@ -106,11 +133,11 @@ export function useThreadActions({
             }
           : current,
       );
-      onReplyChange(text);
+      if (mountedRef.current) onReplyChange(text);
       fail(failure);
     } finally {
       working.current = false;
-      setSending(false);
+      if (mountedRef.current) setSending(false);
     }
   };
 
@@ -119,20 +146,24 @@ export function useThreadActions({
     working.current = true;
     setBusy(next);
     setError(null);
+    const target = captureProfileTarget(queryClient);
     try {
-      await apply(
-        await (next === "close" ? ticketsApi.close(id) : ticketsApi.reopen(id)),
-      );
+      const detail = await (next === "close"
+        ? ticketsApi.close(id)
+        : ticketsApi.reopen(id));
+      const applied = await apply(detail, target);
+      if (!applied) return;
       toast.success(
         next === "close"
           ? t("luchikey.tickets.thread.closedToast")
           : t("luchikey.tickets.thread.reopened"),
       );
     } catch (failure) {
+      if (!isSameSessionTarget(queryClient, target)) return;
       fail(failure);
     } finally {
       working.current = false;
-      setBusy(null);
+      if (mountedRef.current) setBusy(null);
     }
   };
 

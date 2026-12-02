@@ -290,6 +290,17 @@ describe("editionTranslation", () => {
       }
     }
   });
+  it("overrides navigation and authCenter wording only for written languages", () => {
+    const zhOut = editionTranslation("zh", zh) as Record<string, any>;
+    expect(zhOut.settings.general.goToApps).toContain("更多工具");
+    expect(zhOut.appsPage.showInSidebar).toContain("接入工具");
+    expect(zhOut.authCenter.group.copilotHelp).not.toContain("Claude Desktop");
+
+    const jaOut = editionTranslation("ja", ja) as Record<string, any>;
+    expect(jaOut.appsPage.showInSidebar).toBe(
+      (ja as Record<string, any>).appsPage.showInSidebar,
+    );
+  });
 });
 
 describe("rebrand script", () => {

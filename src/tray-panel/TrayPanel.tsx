@@ -28,6 +28,7 @@ import {
   Settings,
 } from "lucide-react";
 import { AppGlyph } from "@/components/shell/AppGlyph";
+import { AppTooltipProvider } from "@/components/ui/hover-tip";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import {
@@ -333,7 +334,9 @@ function QuotaBlock({
                 title={line.text}
                 className={cn(
                   "truncate text-[11.5px] font-medium",
-                  line.warn ? "text-amber-500" : "text-muted-foreground",
+                  line.warn
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-muted-foreground",
                 )}
               >
                 {line.shortLabel}
@@ -354,7 +357,9 @@ function QuotaBlock({
               <span
                 className={cn(
                   "text-right text-[11.5px] font-medium tabular-nums",
-                  line.warn ? "text-amber-500" : "text-foreground/80",
+                  line.warn
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-foreground/80",
                 )}
               >
                 {displayPct}%
@@ -376,7 +381,7 @@ function QuotaBlock({
           </span>
         )}
         {quota.note && (
-          <span className="col-span-full text-[11px] text-amber-500">
+          <span className="col-span-full text-[11px] text-amber-600 dark:text-amber-400">
             {quota.note}
           </span>
         )}
@@ -401,7 +406,9 @@ function QuotaBlock({
             <span
               className={cn(
                 "whitespace-nowrap text-[11.5px] tabular-nums",
-                line.warn ? "text-amber-500" : "text-muted-foreground",
+                line.warn
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-muted-foreground",
               )}
             >
               <EmphasizedText text={line.text} emphasis={line.emphasis} />
@@ -442,7 +449,7 @@ function QuotaBlock({
         </span>
       )}
       {quota.note && (
-        <span className="col-span-full text-[11px] text-amber-500">
+        <span className="col-span-full text-[11px] text-amber-600 dark:text-amber-400">
           {quota.note}
         </span>
       )}
@@ -503,14 +510,14 @@ function AppRow({
       )}
     >
       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-black/[0.05] dark:bg-white/[0.08]">
-        <AppGlyph app={app.app} size={20} badgeClassName="bg-transparent" />
+        <AppGlyph app={app.app} size={20} badgeClassName="bg-background" />
       </span>
       <span className="min-w-0">
         <span className="flex items-center gap-1.5">
           <span
             className={cn(
               "truncate text-[13.5px] font-semibold",
-              active && "text-blue-500",
+              active && "text-blue-600 dark:text-blue-400",
             )}
           >
             {app.name}
@@ -636,7 +643,10 @@ function SubRow({
     >
       <span className="flex h-6 w-6 shrink-0 items-center justify-center">
         {row.checked ? (
-          <Check className="h-4 w-4 text-blue-500" strokeWidth={2.5} />
+          <Check
+            className="h-4 w-4 text-blue-600 dark:text-blue-400"
+            strokeWidth={2.5}
+          />
         ) : provider ? (
           <ProviderIcon
             icon={provider.icon ?? undefined}
@@ -670,7 +680,7 @@ function SubRow({
             </span>
           )}
           {inUse && (
-            <span className="text-[11px] font-medium text-blue-500">
+            <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400">
               {texts.inUse}
             </span>
           )}
@@ -1253,8 +1263,13 @@ export function TrayPanel() {
       if (event.key === "Escape") {
         event.preventDefault();
         if (query) setQuery("");
-        else if (openApp) openSub(null);
-        else {
+        else if (openApp) {
+          const row = mainRef.current?.querySelector<HTMLElement>(
+            `[data-app-row="${openApp}"]`,
+          );
+          openSub(null);
+          row?.focus();
+        } else {
           setPanelVisible(false);
           void Promise.resolve(trayPanelApi.hide()).catch(
             reportTrayInvokeError("hide"),
@@ -1348,266 +1363,268 @@ export function TrayPanel() {
   const { texts } = placement;
 
   return (
-    <div
-      className="relative h-full w-full"
-      data-platform={placement.platform}
-      onMouseDown={(event) => {
-        // 点到两块卡片之外的透明处：先收起子面板，再点一次收起面板
-        if (event.target !== event.currentTarget) return;
-        if (openApp) openSub(null);
-        else {
-          setPanelVisible(false);
-          void Promise.resolve(trayPanelApi.hide()).catch(
-            reportTrayInvokeError("hide"),
-          );
-        }
-      }}
-    >
+    <AppTooltipProvider>
       <div
-        ref={mainRef}
-        className="tp-card"
-        onMouseOver={hoverOtherItem}
-        style={{
-          width: placement.mainWidth,
-          maxHeight: mainMaxHeight,
-          ...cornerStyle("main"),
+        className="relative h-full w-full"
+        data-platform={placement.platform}
+        onMouseDown={(event) => {
+          // 点到两块卡片之外的透明处：先收起子面板，再点一次收起面板
+          if (event.target !== event.currentTarget) return;
+          if (openApp) openSub(null);
+          else {
+            setPanelVisible(false);
+            void Promise.resolve(trayPanelApi.hide()).catch(
+              reportTrayInvokeError("hide"),
+            );
+          }
         }}
       >
         <div
-          data-other-item
-          className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3"
+          ref={mainRef}
+          className="tp-card"
+          onMouseOver={hoverOtherItem}
+          style={{
+            width: placement.mainWidth,
+            maxHeight: mainMaxHeight,
+            ...cornerStyle("main"),
+          }}
         >
-          <img
-            src={luchikeyLogo}
-            alt=""
-            draggable={false}
-            className="h-5 w-5 shrink-0 rounded-md"
-          />
-          <span className="text-[15px] font-semibold">LuchiKey</span>
-          <button
-            type="button"
-            title={texts.settings}
-            aria-label={texts.settings}
-            onClick={() => action("nav:settings:general")}
-            className={cn(
-              "ms-auto flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground",
-              FOCUS_RING,
-              ROW_HOVER,
-            )}
-          >
-            <Settings className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div data-other-item className="shrink-0 px-3 pb-2">
           <div
-            role="tablist"
-            aria-label={t("trayPanel.tabsLabel")}
-            onKeyDown={(event) => {
-              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
-                return;
-              }
-              event.preventDefault();
-              const nextTab: Tab = tab === "config" ? "usage" : "config";
-              changeTab(nextTab);
-              const tabs =
-                event.currentTarget.querySelectorAll<HTMLElement>(
-                  '[role="tab"]',
-                );
-              tabs[nextTab === "config" ? 0 : 1]?.focus();
-            }}
-            className="flex rounded-lg bg-black/[0.06] p-0.5 dark:bg-white/[0.08]"
+            data-other-item
+            className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3"
           >
-            {(["config", "usage"] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                role="tab"
-                aria-selected={tab === value}
-                onClick={() => changeTab(value)}
-                className={cn(
-                  "flex-1 rounded-md py-1 text-xs font-medium transition-colors",
-                  FOCUS_RING,
-                  tab === value
-                    ? "bg-white text-foreground shadow-sm dark:bg-white/[0.16]"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {value === "config" ? texts.configTab : texts.usageTab}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="tp-scroll min-h-0 flex-1" onScroll={() => relayout()}>
-          {tab === "config" ? (
-            <div className="flex flex-col gap-0.5 px-1.5 pb-1.5">
-              {/* 数据没到：列表区先转圈；头部、标签和底部的「打开主窗口 / 退出」照常可用 */}
-              {!state && (
-                <div className="flex justify-center py-6">
-                  <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                </div>
-              )}
-              {state?.update && (
-                <button
-                  key={state.update.id}
-                  type="button"
-                  data-other-item
-                  onClick={() => action(state.update!.id)}
-                  className={cn(
-                    "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-blue-500",
-                    FOCUS_RING,
-                    ROW_HOVER,
-                  )}
-                >
-                  <Download className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>{state.update.text}</span>
-                </button>
-              )}
-              {state?.problems.map((problem) => (
-                <button
-                  key={problem.id}
-                  type="button"
-                  data-other-item
-                  onClick={() => action(problem.id)}
-                  className={cn(
-                    "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-amber-600 dark:text-amber-400",
-                    FOCUS_RING,
-                    ROW_HOVER,
-                  )}
-                >
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>{problem.text}</span>
-                </button>
-              ))}
-              {state?.feedback && (
-                <div className="px-2.5 py-1 text-[11.5px] text-muted-foreground">
-                  {state.feedback}
-                </div>
-              )}
-              {(() => {
-                const now = new Date();
-                const mainHasReset = apps.some((entry) =>
-                  quotaHasReset(entry.quota, now),
-                );
-                const mainLabelWidth = shortLabelWidth(
-                  apps.map((entry) => entry.quota),
-                );
-                return apps.map((app) => (
-                  <AppRow
-                    key={app.app}
-                    app={app}
-                    texts={texts}
-                    active={openEntry?.app === app.app}
-                    side={placement.side}
-                    reserveResetCol={mainHasReset}
-                    labelWidth={mainLabelWidth}
-                    onHover={() => hoverApp(app)}
-                    onLeave={leaveApp}
-                    onOpen={() =>
-                      app.addId
-                        ? action(app.addId)
-                        : openSub(openApp === app.app ? null : app)
-                    }
-                  />
-                ));
-              })()}
-            </div>
-          ) : (
-            <Suspense
-              fallback={
-                <div className="flex h-40 items-center justify-center text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                </div>
-              }
-            >
-              <LazyUsageTab
-                refreshKey={shownCount}
-                visible={panelVisible && tab === "usage"}
-              />
-            </Suspense>
-          )}
-        </div>
-
-        <div
-          data-other-item
-          className="shrink-0 border-t border-black/[0.08] px-1.5 py-1.5 dark:border-white/[0.08]"
-        >
-          {/* 开关要显示当前是否开着，数据到了再出 */}
-          {state && (
+            <img
+              src={luchikeyLogo}
+              alt=""
+              draggable={false}
+              className="h-5 w-5 shrink-0 rounded-md"
+            />
+            <span className="text-[15px] font-semibold">LuchiKey</span>
             <button
               type="button"
-              role="switch"
-              aria-checked={state.lightweight}
-              onClick={() => action("lightweight_mode")}
+              title={texts.settings}
+              aria-label={texts.settings}
+              onClick={() => action("nav:settings:general")}
               className={cn(
-                "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px]",
+                "ms-auto flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground",
                 FOCUS_RING,
                 ROW_HOVER,
               )}
             >
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
-                <Feather className="h-4 w-4" />
-              </span>
-              <span className="flex-1">{texts.lightweightMode}</span>
-              <span
+              <Settings className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div data-other-item className="shrink-0 px-3 pb-2">
+            <div
+              role="tablist"
+              aria-label={t("trayPanel.tabsLabel")}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+                  return;
+                }
+                event.preventDefault();
+                const nextTab: Tab = tab === "config" ? "usage" : "config";
+                changeTab(nextTab);
+                const tabs =
+                  event.currentTarget.querySelectorAll<HTMLElement>(
+                    '[role="tab"]',
+                  );
+                tabs[nextTab === "config" ? 0 : 1]?.focus();
+              }}
+              className="flex rounded-lg bg-black/[0.06] p-0.5 dark:bg-white/[0.08]"
+            >
+              {(["config", "usage"] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === value}
+                  onClick={() => changeTab(value)}
+                  className={cn(
+                    "flex-1 rounded-md py-1 text-xs font-medium transition-colors",
+                    FOCUS_RING,
+                    tab === value
+                      ? "bg-white text-foreground shadow-sm dark:bg-white/[0.16]"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {value === "config" ? texts.configTab : texts.usageTab}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="tp-scroll min-h-0 flex-1" onScroll={() => relayout()}>
+            {tab === "config" ? (
+              <div className="flex flex-col gap-0.5 px-1.5 pb-1.5">
+                {/* 数据没到：列表区先转圈；头部、标签和底部的「打开主窗口 / 退出」照常可用 */}
+                {!state && (
+                  <div className="flex justify-center py-6">
+                    <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                  </div>
+                )}
+                {state?.update && (
+                  <button
+                    key={state.update.id}
+                    type="button"
+                    data-other-item
+                    onClick={() => action(state.update!.id)}
+                    className={cn(
+                      "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-blue-600 dark:text-blue-400",
+                      FOCUS_RING,
+                      ROW_HOVER,
+                    )}
+                  >
+                    <Download className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{state.update.text}</span>
+                  </button>
+                )}
+                {state?.problems.map((problem) => (
+                  <button
+                    key={problem.id}
+                    type="button"
+                    data-other-item
+                    onClick={() => action(problem.id)}
+                    className={cn(
+                      "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-amber-600 dark:text-amber-400",
+                      FOCUS_RING,
+                      ROW_HOVER,
+                    )}
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{problem.text}</span>
+                  </button>
+                ))}
+                {state?.feedback && (
+                  <div className="px-2.5 py-1 text-[11.5px] text-muted-foreground">
+                    {state.feedback}
+                  </div>
+                )}
+                {(() => {
+                  const now = new Date();
+                  const mainHasReset = apps.some((entry) =>
+                    quotaHasReset(entry.quota, now),
+                  );
+                  const mainLabelWidth = shortLabelWidth(
+                    apps.map((entry) => entry.quota),
+                  );
+                  return apps.map((app) => (
+                    <AppRow
+                      key={app.app}
+                      app={app}
+                      texts={texts}
+                      active={openEntry?.app === app.app}
+                      side={placement.side}
+                      reserveResetCol={mainHasReset}
+                      labelWidth={mainLabelWidth}
+                      onHover={() => hoverApp(app)}
+                      onLeave={leaveApp}
+                      onOpen={() =>
+                        app.addId
+                          ? action(app.addId)
+                          : openSub(openApp === app.app ? null : app)
+                      }
+                    />
+                  ));
+                })()}
+              </div>
+            ) : (
+              <Suspense
+                fallback={
+                  <div className="flex h-40 items-center justify-center text-muted-foreground">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  </div>
+                }
+              >
+                <LazyUsageTab
+                  refreshKey={shownCount}
+                  visible={panelVisible && tab === "usage"}
+                />
+              </Suspense>
+            )}
+          </div>
+
+          <div
+            data-other-item
+            className="shrink-0 border-t border-black/[0.08] px-1.5 py-1.5 dark:border-white/[0.08]"
+          >
+            {/* 开关要显示当前是否开着，数据到了再出 */}
+            {state && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={state.lightweight}
+                onClick={() => action("lightweight_mode")}
                 className={cn(
-                  "relative h-[18px] w-8 shrink-0 rounded-full transition-colors",
-                  state.lightweight
-                    ? "bg-blue-500"
-                    : "bg-black/15 dark:bg-white/20",
+                  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px]",
+                  FOCUS_RING,
+                  ROW_HOVER,
                 )}
               >
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
+                  <Feather className="h-4 w-4" />
+                </span>
+                <span className="flex-1">{texts.lightweightMode}</span>
                 <span
                   className={cn(
-                    "absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white shadow transition-[left]",
-                    state.lightweight ? "left-[16px]" : "left-[2px]",
+                    "relative h-[18px] w-8 shrink-0 rounded-full transition-colors",
+                    state.lightweight
+                      ? "bg-blue-500"
+                      : "bg-black/15 dark:bg-white/20",
                   )}
-                />
-              </span>
-            </button>
-          )}
-          <div className="flex">
-            <FooterButton
-              className="flex-1"
-              icon={<ExternalLink className="h-4 w-4" />}
-              text={texts.openMain}
-              onClick={() => action("show_main")}
-            />
-            <FooterButton
-              icon={<Power className="h-4 w-4" />}
-              text={texts.quit}
-              title={state?.quitHint ?? undefined}
-              onClick={() => action("quit")}
-            />
+                >
+                  <span
+                    className={cn(
+                      "absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white shadow transition-[left]",
+                      state.lightweight ? "left-[16px]" : "left-[2px]",
+                    )}
+                  />
+                </span>
+              </button>
+            )}
+            <div className="flex">
+              <FooterButton
+                className="flex-1"
+                icon={<ExternalLink className="h-4 w-4" />}
+                text={texts.openMain}
+                onClick={() => action("show_main")}
+              />
+              <FooterButton
+                icon={<Power className="h-4 w-4" />}
+                text={texts.quit}
+                title={state?.quitHint ?? undefined}
+                onClick={() => action("quit")}
+              />
+            </div>
           </div>
         </div>
-      </div>
 
-      {openEntry && (
-        <div
-          ref={subRef}
-          className="tp-card tp-sub"
-          data-side={placement.side}
-          data-swap={swapped || undefined}
-          onMouseEnter={() => window.clearTimeout(hoverTimer.current)}
-          style={{
-            width: placement.subWidth,
-            maxHeight: joined ? mainMaxHeight : subMaxHeight,
-            ...cornerStyle("sub"),
-          }}
-        >
-          <SubPanel
-            key={openEntry.app}
-            app={openEntry}
-            texts={texts}
-            query={query}
-            onQuery={setQuery}
-            onAction={action}
-            searchRef={searchRef}
-          />
-        </div>
-      )}
-    </div>
+        {openEntry && (
+          <div
+            ref={subRef}
+            className="tp-card tp-sub"
+            data-side={placement.side}
+            data-swap={swapped || undefined}
+            onMouseEnter={() => window.clearTimeout(hoverTimer.current)}
+            style={{
+              width: placement.subWidth,
+              maxHeight: joined ? mainMaxHeight : subMaxHeight,
+              ...cornerStyle("sub"),
+            }}
+          >
+            <SubPanel
+              key={openEntry.app}
+              app={openEntry}
+              texts={texts}
+              query={query}
+              onQuery={setQuery}
+              onAction={action}
+              searchRef={searchRef}
+            />
+          </div>
+        )}
+      </div>
+    </AppTooltipProvider>
   );
 }

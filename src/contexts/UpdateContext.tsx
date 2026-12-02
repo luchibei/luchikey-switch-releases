@@ -4,8 +4,10 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useMemo,
   useRef,
 } from "react";
+import i18n from "i18next";
 import { listen } from "@tauri-apps/api/event";
 import { EDITION } from "../config/edition";
 import type { DownloadProgress, ReadyUpdate, UpdateInfo } from "../lib/updater";
@@ -46,8 +48,8 @@ interface UpdateContextValue {
   /** 用户触发的安装流程进行中（AutoUpdatePrompt 与关于页共享，避免并发重入） */
   isInstalling: boolean;
   setIsInstalling: (installing: boolean) => void;
-  /** 当前安装包的下载字节进度（节流更新） */
-  downloadProgress: DownloadProgress | null;
+  /** 当前安装包的下载字节进度（独立 Context 下发；保留可选字段兼容测试 mock） */
+  downloadProgress?: DownloadProgress | null;
   clearDownloadProgress: () => void;
   /** 重新向后端要一次自动更新状态（开关改动后调用） */
   refreshAutoUpdate: () => Promise<void>;
@@ -76,6 +78,9 @@ function readUnifiedDismissedVersion(): string | null {
 }
 
 const UpdateContext = createContext<UpdateContextValue | undefined>(undefined);
+const UpdateDownloadProgressContext = createContext<
+  DownloadProgress | null | undefined
+>(undefined);
 
 export function UpdateProvider({
   children,
@@ -220,7 +225,12 @@ export function UpdateProvider({
       }
     } catch (err) {
       console.error("检查更新失败:", err);
-      setError(extractErrorMessage(err) || "检查更新失败");
+      setError(
+        extractErrorMessage(err) ||
+          i18n.t("settings.checkUpdateFailed", {
+            defaultValue: "检查更新失败，请稍后重试。",
+          }),
+      );
       // 保留此前已识别到的 updateInfo / readyUpdate 状态，避免离线重查导致状态撕裂
       throw err; // 抛出错误让调用方处理
     } finally {
@@ -334,31 +344,68 @@ export function UpdateProvider({
         }
       : null);
 
-  const value: UpdateContextValue = {
-    hasUpdate: hasUpdate || !!readyUpdate,
-    updateInfo: effectiveUpdateInfo,
-    isChecking,
-    error,
-    isDismissed,
-    dismissUpdate,
-    checkUpdate,
-    resetDismiss,
-    clearUpdate,
-    readyUpdate,
-    autoUpdateSupported,
-    routingInUse,
-    autoUpdateDownloading: downloadRequested || backendDownloading,
-    isInstalling,
-    setIsInstalling,
-    downloadProgress,
-    clearDownloadProgress,
-    refreshAutoUpdate,
-    startAutoDownload,
-  };
+  const autoUpdateDownloading = downloadRequested || backendDownloading;
+  const effectiveHasUpdate = hasUpdate || !!readyUpdate;
+
+  const value = useMemo<UpdateContextValue>(
+    () => ({
+      hasUpdate: effectiveHasUpdate,
+      updateInfo: effectiveUpdateInfo,
+      isChecking,
+      error,
+      isDismissed,
+      dismissUpdate,
+      checkUpdate,
+      resetDismiss,
+      clearUpdate,
+      readyUpdate,
+      autoUpdateSupported,
+      routingInUse,
+      autoUpdateDownloading,
+      isInstalling,
+      setIsInstalling,
+      downloadProgress: null,
+      clearDownloadProgress,
+      refreshAutoUpdate,
+      startAutoDownload,
+    }),
+    [
+      effectiveHasUpdate,
+      effectiveUpdateInfo,
+      isChecking,
+      error,
+      isDismissed,
+      dismissUpdate,
+      checkUpdate,
+      resetDismiss,
+      clearUpdate,
+      readyUpdate,
+      autoUpdateSupported,
+      routingInUse,
+      autoUpdateDownloading,
+      isInstalling,
+      clearDownloadProgress,
+      refreshAutoUpdate,
+      startAutoDownload,
+    ],
+  );
 
   return (
-    <UpdateContext.Provider value={value}>{children}</UpdateContext.Provider>
+    <UpdateContext.Provider value={value}>
+      <UpdateDownloadProgressContext.Provider value={downloadProgress}>
+        {children}
+      </UpdateDownloadProgressContext.Provider>
+    </UpdateContext.Provider>
   );
+}
+
+/** 仅消费安装包字节下载进度，避免下载期间带动整个外壳重渲染。 */
+export function useUpdateDownloadProgress(): DownloadProgress | null {
+  const progress = useContext(UpdateDownloadProgressContext);
+  const optionalUpdate = useContext(UpdateContext);
+  return progress !== undefined
+    ? progress
+    : (optionalUpdate?.downloadProgress ?? null);
 }
 
 export function useOptionalUpdate(): UpdateContextValue | undefined {

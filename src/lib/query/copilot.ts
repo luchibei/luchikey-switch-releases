@@ -122,7 +122,7 @@ export function useCopilotQuota(
     },
     enabled: autoAllowed && enabled,
     refetchInterval: autoQuery ? REFETCH_INTERVAL : false,
-    refetchIntervalInBackground: autoQuery,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: autoQuery,
     staleTime: REFETCH_INTERVAL,
     retry: 1,

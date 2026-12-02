@@ -5,9 +5,12 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { HoverTip } from "@/components/ui/hover-tip";
+import { PageTabs } from "@/components/ui/page-tabs";
 
 function Example() {
   const [open, setOpen] = useState(false);
@@ -142,5 +145,45 @@ describe("DropdownMenu animation guard", () => {
     });
     trigger.dispatchEvent(contextClick);
     expect(contextClick.defaultPrevented).toBe(false);
+  });
+
+  it("reserves left indicator padding on radio items", () => {
+    render(
+      <DropdownMenu open onOpenChange={() => undefined}>
+        <DropdownMenuTrigger>Choice</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuRadioGroup value="a">
+            <DropdownMenuRadioItem value="a">Alpha</DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+    expect(screen.getByRole("menuitemradio", { name: "Alpha" })).toHaveClass(
+      "pl-8",
+      "pr-2",
+    );
+  });
+
+  it("guards all-disabled PageTabs keyboard navigation", () => {
+    render(
+      <PageTabs
+        aria-label="Disabled tabs"
+        idPrefix="disabled-tabs"
+        controls="panel"
+        value="one"
+        onValueChange={() => undefined}
+        items={[
+          { value: "one", label: "One", disabled: true },
+          { value: "two", label: "Two", disabled: true },
+        ]}
+      />,
+    );
+    const tab = screen.getByRole("tab", { name: "One" });
+    expect(() => {
+      fireEvent.keyDown(tab, { key: "ArrowRight" });
+      fireEvent.keyDown(tab, { key: "ArrowLeft" });
+      fireEvent.keyDown(tab, { key: "Home" });
+      fireEvent.keyDown(tab, { key: "End" });
+    }).not.toThrow();
   });
 });

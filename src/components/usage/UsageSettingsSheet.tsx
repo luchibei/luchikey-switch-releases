@@ -329,6 +329,7 @@ export function UsageSettingsSheet({
             <UsageDisplaySection
               value={usageDisplay}
               onChange={onUsageDisplayChange}
+              showSidebarToday={false}
             />
           )}
 

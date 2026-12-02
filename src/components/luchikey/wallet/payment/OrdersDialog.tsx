@@ -1,4 +1,11 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   useInfiniteQuery,
@@ -122,8 +129,16 @@ export function OrdersDialog({
         support.openTickets(draft);
       }
     : null;
+  const [cancellingCount, setCancellingCount] = useState(0);
+  const handleCancellingChange = useCallback((busy: boolean) => {
+    setCancellingCount((n) => Math.max(0, n + (busy ? 1 : -1)));
+  }, []);
+  const handleOpenChange = (next: boolean) => {
+    if (!next && cancellingCount > 0) return;
+    onOpenChange(next);
+  };
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-w-[600px]" data-testid="lk-orders-dialog">
         <DialogHeading
           icon={ListOrdered}
@@ -137,10 +152,15 @@ export function OrdersDialog({
             onResume={onResume}
             onTopUp={onTopUp}
             onTicket={openTicket}
+            onCancellingChange={handleCancellingChange}
           />
         )}
         <DialogActions>
-          <PillButton variant="muted" onClick={() => onOpenChange(false)}>
+          <PillButton
+            variant="muted"
+            disabled={cancellingCount > 0}
+            onClick={() => handleOpenChange(false)}
+          >
             {t("common.close")}
           </PillButton>
           {!balanceDisabled && (
@@ -159,10 +179,12 @@ function OrdersBody({
   onResume,
   onTopUp,
   onTicket,
+  onCancellingChange,
 }: Pick<OrdersDialogProps, "onResume" | "onTopUp"> & {
   balanceDisabled: boolean;
   /** 开工单（网关没开工单时 null，不显示按钮） */
   onTicket: ((order: PaymentOrder, kind: OrderTicketKind) => void) | null;
+  onCancellingChange: (busy: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [filter, setFilter] = useState<OrderFilter>(readFilter);
@@ -293,6 +315,7 @@ function OrdersBody({
               onResume={onResume}
               onRefund={() => setRefunding(order)}
               onTicket={onTicket ? (kind) => onTicket(order, kind) : null}
+              onCancellingChange={onCancellingChange}
             />
           ))}
         </ul>
@@ -361,6 +384,7 @@ function OrderRow({
   onResume,
   onRefund,
   onTicket,
+  onCancellingChange,
 }: {
   order: PaymentOrder;
   canRefund: boolean;
@@ -368,6 +392,7 @@ function OrderRow({
   onRefund: () => void;
   /** 开这一种工单（就是按钮上写的那种） */
   onTicket: ((kind: OrderTicketKind) => void) | null;
+  onCancellingChange: (busy: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -376,12 +401,17 @@ function OrderRow({
   const [cancelling, setCancelling] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const mountedRef = useRef(true);
+  const cancellingRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (cancellingRef.current) {
+        cancellingRef.current = false;
+        onCancellingChange(false);
+      }
     };
-  }, []);
+  }, [onCancellingChange]);
   const phase = orderPhase(order.status);
   const currentUserId = queryClient.getQueryData<RelayAccountStatus>(
     relayQueryKeys.status,
@@ -395,7 +425,10 @@ function OrderRow({
   const ticketKind = orderTicketKind(order.status);
 
   const cancel = async () => {
+    if (cancelling || cancellingRef.current) return;
+    cancellingRef.current = true;
     setCancelling(true);
+    onCancellingChange(true);
     const target = captureProfileTarget(queryClient);
     try {
       const result = await paymentApi.cancel(order.id);
@@ -427,7 +460,7 @@ function OrderRow({
         }
       }
     } catch (error) {
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+      if (!isSameSessionTarget(queryClient, target)) {
         return;
       }
       toast.error(
@@ -435,6 +468,10 @@ function OrderRow({
       );
       reportError(error);
     } finally {
+      if (cancellingRef.current) {
+        cancellingRef.current = false;
+        onCancellingChange(false);
+      }
       if (mountedRef.current) setCancelling(false);
     }
   };

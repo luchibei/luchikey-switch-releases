@@ -243,4 +243,16 @@ describe("ModelsDevAutoSyncPanel", () => {
       screen.getAllByText("usage.modelsDevAutoSync.commonBadge"),
     ).toHaveLength(2);
   });
+
+  it("renders DropdownMenuContent at z-[120] above zIndex='top' dialogs", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(
+      await screen.findByRole("button", {
+        name: "usage.pricing.moreActions",
+      }),
+    );
+    const menu = await screen.findByRole("menu");
+    expect(menu).toHaveClass("z-[120]");
+  });
 });

@@ -237,6 +237,7 @@ const zh: Messages = {
     clear: "全部去掉",
     remove: "去掉「{{name}}」",
     search: "按名字或平台筛选",
+    searchFreeKeywords: "free 免费",
     noMatch: "没有匹配的分组",
     limitReached: "已经 {{max}} 个分组了",
     unavailable: "分组 #{{id}}（已停用或无权使用）",
@@ -244,6 +245,8 @@ const zh: Messages = {
     notLoaded: "分组列表没加载出来，暂时改不了分组，已有的照原样保留",
     unavailableHint: "有分组已停用或你没有权限用了，去掉它才能保存",
     summary: "主分组 + {{count}} 个其他分组",
+    summary_one: "主分组 + {{count}} 个其他分组",
+    summary_other: "主分组 + {{count}} 个其他分组",
     invalid: "分组设置不对：最多 20 个，不能重复",
     primaryUnavailable: "主分组 #{{id}} 已停用或你没有权限用了，请换一个",
     baseUrlChanges:
@@ -483,6 +486,7 @@ const zhTW: Messages = {
     clear: "全部移除",
     remove: "移除「{{name}}」",
     search: "按名字或平台篩選",
+    searchFreeKeywords: "free 免費",
     noMatch: "沒有符合的分組",
     limitReached: "已經 {{max}} 個分組了",
     unavailable: "分組 #{{id}}（已停用或無權使用）",
@@ -490,6 +494,8 @@ const zhTW: Messages = {
     notLoaded: "分組清單沒有載入，暫時無法修改分組，現有的照原樣保留",
     unavailableHint: "有分組已停用或你沒有權限使用了，移除它才能儲存",
     summary: "主分組 + {{count}} 個其他分組",
+    summary_one: "主分組 + {{count}} 個其他分組",
+    summary_other: "主分組 + {{count}} 個其他分組",
     invalid: "分組設定不對：最多 20 個，不能重複",
     primaryUnavailable: "主分組 #{{id}} 已停用或你沒有權限使用了，請換一個",
     baseUrlChanges:
@@ -736,6 +742,7 @@ const en: Messages = {
     clear: "Remove all",
     remove: "Remove “{{name}}”",
     search: "Filter by name or platform",
+    searchFreeKeywords: "free",
     noMatch: "No matching groups",
     limitReached: "Already {{max}} groups",
     unavailable: "Group #{{id}} (disabled or not allowed)",
@@ -745,6 +752,8 @@ const en: Messages = {
     unavailableHint:
       "A group was disabled or you may no longer use it; remove it to save",
     summary: "Main group + {{count}} others",
+    summary_one: "Main group + {{count}} other",
+    summary_other: "Main group + {{count}} others",
     invalid: "The groups are not valid: at most 20, no duplicates",
     primaryUnavailable:
       "Main group #{{id}} is disabled or no longer allowed; pick another",

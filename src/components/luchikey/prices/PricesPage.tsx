@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RefreshCw, Tags } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
@@ -62,6 +62,8 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     const switchedAccount = prevOwner !== null && prevOwner !== currentOwner;
     if (signedIn && !switchedAccount) return;
     setKeyScope(null);
+    setPlatform("all");
+    setSearch("");
   }, [signedIn, currentOwner]);
 
   useEffect(() => {
@@ -88,21 +90,24 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     [],
   );
 
-  const handleCopyModel = async (name: string) => {
-    try {
-      await copyText(name);
-      setCopiedModel(name);
-      toast.success(t("luchikey.pricing.copiedModelId", { name }));
-      if (copyTimerRef.current !== null)
-        window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(
-        () => setCopiedModel(null),
-        1500,
-      );
-    } catch (error) {
-      toast.error(relayErrorMessage(t, error));
-    }
-  };
+  const handleCopyModel = useCallback(
+    async (name: string) => {
+      try {
+        await copyText(name);
+        setCopiedModel(name);
+        toast.success(t("luchikey.pricing.copiedModelId", { name }));
+        if (copyTimerRef.current !== null)
+          window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(
+          () => setCopiedModel(null),
+          1500,
+        );
+      } catch (error) {
+        toast.error(relayErrorMessage(t, error));
+      }
+    },
+    [t],
+  );
 
   const bindableGroupIds = useMemo(
     () =>
@@ -128,6 +133,9 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     return Array.from(set).sort();
   }, [allGroups]);
 
+  const activePlatform =
+    platform === "all" || platforms.includes(platform) ? platform : "all";
+
   const scopedGroups = useMemo(() => {
     if (!keyScope) return allGroups;
     const wanted = new Set(keyScope.groupIds);
@@ -135,21 +143,27 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   }, [allGroups, keyScope]);
 
   const queryLower = search.trim().toLowerCase();
-  const modelMatches = (group: PricingGroup, model: PricingModel) => {
-    if (platform !== "all") {
-      const effectivePlatform = (model.platform || group.platform || "")
-        .trim()
-        .toLowerCase();
-      const groupPlatform = (group.platform ?? "").trim().toLowerCase();
-      if (effectivePlatform !== platform && groupPlatform !== platform) {
+  const modelMatches = useCallback(
+    (group: PricingGroup, model: PricingModel) => {
+      if (activePlatform !== "all") {
+        const effectivePlatform = (model.platform || group.platform || "")
+          .trim()
+          .toLowerCase();
+        const groupPlatform = (group.platform ?? "").trim().toLowerCase();
+        if (
+          effectivePlatform !== activePlatform &&
+          groupPlatform !== activePlatform
+        ) {
+          return false;
+        }
+      }
+      if (queryLower && !model.name.toLowerCase().includes(queryLower)) {
         return false;
       }
-    }
-    if (queryLower && !model.name.toLowerCase().includes(queryLower)) {
-      return false;
-    }
-    return true;
-  };
+      return true;
+    },
+    [activePlatform, queryLower],
+  );
 
   const visibleGroupBlocks = useMemo(
     () =>
@@ -159,8 +173,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
           models: group.models.filter((m) => modelMatches(group, m)),
         }))
         .filter((item) => item.models.length > 0),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- modelMatches 仅依赖 platform 和 queryLower
-    [scopedGroups, platform, queryLower],
+    [scopedGroups, modelMatches],
   );
 
   const keyScopeDisplay = useMemo(() => {
@@ -256,6 +269,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
           <PillButton
             size="sm"
             variant="outline"
+            loading={activeQuery.isFetching}
             onClick={() => void activeQuery.refetch()}
           >
             {t("luchikey.pricing.refresh")}
@@ -430,7 +444,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
                 mode={mode}
                 onModeChange={setMode}
                 platforms={platforms}
-                platform={platform}
+                platform={activePlatform}
                 onPlatformChange={setPlatform}
                 search={search}
                 onSearchChange={setSearch}

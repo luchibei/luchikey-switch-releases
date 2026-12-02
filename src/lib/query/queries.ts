@@ -258,7 +258,7 @@ export const useUsageQuery = (
       autoQueryInterval > 0
         ? Math.max(autoQueryInterval, 1) * 60 * 1000 // 最小1分钟
         : false,
-    refetchIntervalInBackground: true, // 后台也继续定时查询
+    refetchIntervalInBackground: false, // 窗口隐藏时不后台轮询
     refetchOnWindowFocus: false,
     // 用量查询面向跨境/第三方端点，单次网络抖动或瞬时 5xx 不应直接判失败。
     // 后端已把瞬时传输失败（网络/超时/读体中断）转成 Err → invoke reject，
