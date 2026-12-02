@@ -6,14 +6,24 @@ use std::io::Write;
 const MIN_COMPRESS_BYTES: usize = 16 * 1024;
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
 const ALLOWED_HOSTS: [&str; 2] = ["sub2api.luchikey.com", "api.luchikey.com"];
-const GENERATION_PATHS: [&str; 6] = [
+const GENERATION_PATHS: [&str; 8] = [
     "/v1/responses",
     "/v1/chat/completions",
     "/v1/messages",
     "/responses",
     "/chat/completions",
     "/messages",
+    "/openai/v1/responses",
+    "/openai/v1/chat/completions",
 ];
+
+fn is_generation_path(uri: &http::Uri) -> bool {
+    let path = uri.path().trim_end_matches('/').to_ascii_lowercase();
+    let stripped = path.strip_prefix("/antigravity").unwrap_or(&path);
+    GENERATION_PATHS.contains(&stripped)
+        || stripped.ends_with(":generatecontent")
+        || stripped.ends_with(":streamgeneratecontent")
+}
 
 fn is_gzip_disabled_by_env(val: Option<&str>) -> bool {
     match val.map(str::trim) {
@@ -29,12 +39,6 @@ fn is_allowed_host(uri: &http::Uri) -> bool {
     };
     let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
     ALLOWED_HOSTS.iter().any(|allowed| normalized == *allowed)
-}
-
-fn is_generation_path(uri: &http::Uri) -> bool {
-    let path = uri.path().trim_end_matches('/').to_ascii_lowercase();
-    let stripped = path.strip_prefix("/antigravity").unwrap_or(&path);
-    GENERATION_PATHS.contains(&stripped)
 }
 
 fn is_json_content_type(headers: &http::HeaderMap) -> bool {
@@ -264,20 +268,42 @@ mod tests {
         for path in [
             "https://sub2api.luchikey.com/antigravity/v1/messages",
             "https://sub2api.luchikey.com/antigravity/v1/chat/completions",
+            "https://sub2api.luchikey.com/openai/v1/responses",
+            "https://sub2api.luchikey.com/openai/v1/chat/completions",
+            "https://sub2api.luchikey.com/v1beta/models/gemini-2.5-pro:generateContent",
+            "https://sub2api.luchikey.com/gemini/v1beta/models/gemini-2.5-flash:streamGenerateContent",
         ] {
             let uri: http::Uri = path.parse().unwrap();
             let mut headers = json_headers(orig.len());
             let mut body = orig.clone();
-            assert!(maybe_compress_request_body_with_disabled(
-                &uri,
-                &http::Method::POST,
-                &mut headers,
-                &mut body,
-                false
-            ));
+            assert!(
+                maybe_compress_request_body_with_disabled(
+                    &uri,
+                    &http::Method::POST,
+                    &mut headers,
+                    &mut body,
+                    false
+                ),
+                "expected compression for {path}"
+            );
             assert_eq!(headers_ce(&headers), Some("gzip"));
             assert!(body.len() < orig.len());
         }
+
+        // Non-generation Gemini endpoint (:countTokens) must remain uncompressed.
+        let uri_ct: http::Uri =
+            "https://sub2api.luchikey.com/v1beta/models/gemini-2.5-pro:countTokens"
+                .parse()
+                .unwrap();
+        let mut h_ct = json_headers(orig.len());
+        let mut b_ct = orig.clone();
+        assert!(!maybe_compress_request_body_with_disabled(
+            &uri_ct,
+            &http::Method::POST,
+            &mut h_ct,
+            &mut b_ct,
+            false
+        ));
     }
 
     fn headers_ce(h: &http::HeaderMap) -> Option<&str> {
