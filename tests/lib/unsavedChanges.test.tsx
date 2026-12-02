@@ -182,4 +182,60 @@ describe("unsaved changes tracker", () => {
     expect(fallbackClosed).toBe(false);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
+
+  it("locks back button and Escape on FullScreenPanel and SheetPageContent when disableClose is true", () => {
+    let panelClosed = false;
+    const panel = render(
+      <FullScreenPanel
+        isOpen
+        disableClose
+        title="Saving Panel"
+        onClose={() => {
+          panelClosed = true;
+        }}
+      >
+        <div>body</div>
+      </FullScreenPanel>,
+    );
+    const panelBack = screen.getByRole("button", { name: "common.back" });
+    expect(panelBack).toBeDisabled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(panelClosed).toBe(false);
+
+    panel.rerender(
+      <FullScreenPanel
+        isOpen
+        disableClose={false}
+        title="Saving Panel"
+        onClose={() => {
+          panelClosed = true;
+        }}
+      >
+        <div>body</div>
+      </FullScreenPanel>,
+    );
+    expect(screen.getByRole("button", { name: "common.back" })).toBeEnabled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(panelClosed).toBe(true);
+    panel.unmount();
+
+    let sheetOpen = true;
+    render(
+      <Sheet
+        open={sheetOpen}
+        modal={false}
+        onOpenChange={(next) => {
+          sheetOpen = next;
+        }}
+      >
+        <SheetPageContent title="Saving Sheet" closeLabel="back" disableClose>
+          <div>sheet-body</div>
+        </SheetPageContent>
+      </Sheet>,
+    );
+    const sheetBack = screen.getByRole("button", { name: "back" });
+    expect(sheetBack).toBeDisabled();
+    fireEvent.keyDown(sheetBack, { key: "Escape" });
+    expect(sheetOpen).toBe(true);
+  });
 });

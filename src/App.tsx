@@ -310,7 +310,11 @@ function App() {
   const [currentView, setCurrentView] = useState<View>(readStoredView);
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("general");
+  const settingsSectionRef = useRef(settingsSection);
+  settingsSectionRef.current = settingsSection;
   const [appConfigScrollTarget, setAppConfigScrollTarget] = useState<AppId>();
+  const appConfigScrollTargetRef = useRef(appConfigScrollTarget);
+  appConfigScrollTargetRef.current = appConfigScrollTarget;
   // 进设置前停留的页面：设置目录里的「← 返回」回到这里（默认回到各自首页）
   const settingsReturnViewRef = useRef<View>(DEFAULT_VIEW);
   const [openclawConfigTab, setOpenclawConfigTab] =
@@ -1023,6 +1027,18 @@ function App() {
 
   const openSettings = (section?: SettingsSection, appConfigTarget?: AppId) => {
     if (managementBusyRef.current) return;
+    const stayingInSameSection =
+      currentViewRef.current === "settings" &&
+      (section === undefined || section === settingsSectionRef.current);
+    if (stayingInSameSection) {
+      if (
+        appConfigTarget !== undefined &&
+        appConfigTarget !== appConfigScrollTargetRef.current
+      ) {
+        setAppConfigScrollTarget(appConfigTarget);
+      }
+      return;
+    }
     if (confirmLeave(() => openSettings(section, appConfigTarget))) return;
     closeProviderPanels();
     if (currentViewRef.current !== "settings") {
@@ -1159,6 +1175,11 @@ function App() {
   const changeUsageTab = (tab: UsageTab) => {
     if (confirmLeave(() => setUsageTab(tab))) return;
     setUsageTab(tab);
+  };
+  const changeOpenclawConfigTab = (tab: OpenClawConfigTab) => {
+    if (tab === openclawConfigTab) return;
+    if (confirmLeave(() => setOpenclawConfigTab(tab))) return;
+    setOpenclawConfigTab(tab);
   };
 
   useEffect(() => {
@@ -1906,7 +1927,7 @@ function App() {
                   idPrefix="openclaw-config"
                   controls="main-content"
                   value={openclawConfigTab}
-                  onValueChange={setOpenclawConfigTab}
+                  onValueChange={changeOpenclawConfigTab}
                   items={[
                     { value: "env", label: t("openclaw.env.title") },
                     { value: "tools", label: t("openclaw.tools.title") },

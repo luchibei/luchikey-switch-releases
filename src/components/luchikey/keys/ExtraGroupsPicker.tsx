@@ -23,6 +23,7 @@ interface ExtraGroupsPickerProps {
   /** 能用的分组（网关 `/groups/available`） */
   groups: readonly RelayGroup[];
   groupRates?: RelayGroupRates;
+  disabled?: boolean;
 }
 
 /** 选中的其他分组里，不在「能用的分组」里的（已停用或没权限了）：要去掉才能保存 */
@@ -46,6 +47,7 @@ export function ExtraGroupsPicker({
   onChange,
   groups,
   groupRates,
+  disabled = false,
 }: ExtraGroupsPickerProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -66,11 +68,14 @@ export function ExtraGroupsPicker({
     : options;
   const selected = new Set(value);
   const full = value.length + 1 >= MAX_KEY_GROUPS;
-  const toggle = (id: number, checked: boolean) =>
+  const toggle = (id: number, checked: boolean) => {
+    if (disabled) return;
     onChange(checked ? [...value, id] : value.filter((item) => item !== id));
+  };
 
   return (
     <fieldset
+      disabled={disabled}
       aria-labelledby={legendId}
       className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0"
     >
@@ -111,6 +116,7 @@ export function ExtraGroupsPicker({
                 {loaded && (
                   <button
                     type="button"
+                    disabled={disabled}
                     aria-label={t("luchikey.extraGroups.remove", { name })}
                     onClick={() => toggle(id, false)}
                     className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:bg-[var(--lk-fill-hover)]"
@@ -124,7 +130,10 @@ export function ExtraGroupsPicker({
           {loaded && (
             <button
               type="button"
-              onClick={() => onChange([])}
+              disabled={disabled}
+              onClick={() => {
+                if (!disabled) onChange([]);
+              }}
               className="text-[12px] font-semibold text-[var(--lk-link)] underline-offset-2 hover:underline"
             >
               {t("luchikey.extraGroups.clear")}
@@ -166,7 +175,7 @@ export function ExtraGroupsPicker({
               key={group.id}
               label={groupLabel(t, group, locale, groupRates)}
               checked={selected.has(group.id)}
-              disabled={!selected.has(group.id) && full}
+              disabled={disabled || (!selected.has(group.id) && full)}
               onChange={(checked) => toggle(group.id, checked)}
             />
           ))}

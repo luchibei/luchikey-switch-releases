@@ -60,13 +60,36 @@ export function TonedText({
   );
 }
 
-/** 每 30 秒刷新一次「x 分钟前」和重置倒计时 */
+/** 每 30 秒刷新一次「x 分钟前」和重置倒计时；窗口隐藏时跳过 tick，回到前台时立即补刷并重启周期 */
 export function useNow(active: boolean) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (!active) return;
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const startTimer = () => {
+      if (timer !== null) clearInterval(timer);
+      timer = setInterval(() => {
+        if (typeof document === "undefined" || !document.hidden) {
+          setNow(Date.now());
+        }
+      }, 30_000);
+    };
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        setNow(Date.now());
+        startTimer();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    startTimer();
+    return () => {
+      if (timer !== null) clearInterval(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
   }, [active]);
   return now;
 }

@@ -318,9 +318,9 @@ requires_openai_auth = true`;
     onClose();
   }, [pendingProvider, onSaveAndSync, onClose]);
 
-  const footer = (
+  const renderFooter = ({ requestClose }: { requestClose: () => void }) => (
     <>
-      <Button variant="outline" onClick={onClose}>
+      <Button variant="outline" onClick={requestClose}>
         {t("common.cancel", { defaultValue: "取消" })}
       </Button>
       {isEditMode && onSaveAndSync ? (
@@ -352,7 +352,7 @@ requires_openai_auth = true`;
           : t("universalProvider.add", { defaultValue: "添加统一供应商" })
       }
       onClose={onClose}
-      footer={footer}
+      footer={renderFooter}
     >
       <div className="space-y-6">
         {/* 预设选择（仅新建模式） */}

@@ -10,17 +10,23 @@ import { createTestQueryClient } from "../utils/testQueryClient";
 vi.mock("@/components/common/FullScreenPanel", () => ({
   FullScreenPanel: ({
     isOpen,
+    onClose,
     children,
     footer,
   }: {
     isOpen: boolean;
+    onClose?: () => void;
     children: ReactNode;
-    footer?: ReactNode;
+    footer?: ReactNode | ((actions: { requestClose: () => void }) => ReactNode);
   }) =>
     isOpen ? (
       <div>
         <div>{children}</div>
-        <div>{footer}</div>
+        <div>
+          {typeof footer === "function"
+            ? footer({ requestClose: onClose ?? (() => {}) })
+            : footer}
+        </div>
       </div>
     ) : null,
 }));

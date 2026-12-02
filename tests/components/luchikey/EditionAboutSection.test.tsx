@@ -58,16 +58,30 @@ const relayAccountState = vi.hoisted(() => ({
 const versionState = vi.hoisted(() => ({
   value: "1.0.0" as string,
 }));
+const downloadProgressOverride = vi.hoisted(() => ({
+  value: undefined as
+    | { downloaded: number; total?: number | null }
+    | null
+    | undefined,
+}));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   settingsApi,
   providersApi,
   relayConsoleApi,
 }));
-vi.mock("@/contexts/UpdateContext", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/contexts/UpdateContext")>()),
-  useOptionalUpdate: () => updateState.value,
-}));
+vi.mock("@/contexts/UpdateContext", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/contexts/UpdateContext")>();
+  return {
+    ...actual,
+    useOptionalUpdate: () => updateState.value,
+    useUpdateDownloadProgress: () =>
+      downloadProgressOverride.value !== undefined
+        ? downloadProgressOverride.value
+        : actual.useUpdateDownloadProgress(),
+  };
+});
 vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/app", () => ({
   getVersion: async () => versionState.value,
@@ -473,6 +487,19 @@ describe("EditionAboutSection", () => {
     expect(
       screen.getByRole("button", { name: "settings.updating" }),
     ).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "settings.checkForUpdates" }),
+    ).not.toBeInTheDocument();
+
+    downloadProgressOverride.value = { downloaded: 50, total: 100 };
+    try {
+      rerender(<EditionAboutSection isPortable={false} autoUpdateEnabled />);
+      expect(
+        screen.getByRole("button", { name: /settings\.updating.*50%/ }),
+      ).toBeInTheDocument();
+    } finally {
+      downloadProgressOverride.value = undefined;
+    }
 
     updateState.value = {
       ...updateState.value,

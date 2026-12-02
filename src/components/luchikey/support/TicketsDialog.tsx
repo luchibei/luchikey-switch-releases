@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { isImeComposing } from "@/utils/domUtils";
 import {
   TICKET_FILTERS,
   type Ticket,
@@ -142,8 +143,12 @@ function TicketsBody({
     setView({ kind: "thread", id, preview });
   };
 
-  // Esc：提交工单、对话里先回到列表（和左上角的「返回」一样），在列表里才关掉对话框
+  // Esc：输入法组字期间放行消候选但不关窗口；提交工单、对话里先回到列表（和左上角的「返回」一样），在列表里才关掉对话框
   const handleEscape = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || isImeComposing(event)) {
+      event.preventDefault();
+      return;
+    }
     if (view.kind === "list") return;
     event.preventDefault();
     if (!creating && !threadBusy) showList();

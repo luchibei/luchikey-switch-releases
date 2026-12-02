@@ -109,6 +109,15 @@ export function RedeemBox() {
         void queryClient.invalidateQueries({
           queryKey: relayQueryKeys.subscriptions,
         });
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.groups,
+        });
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.pricing,
+        });
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.platformQuotas,
+        });
       }
       await queryClient.invalidateQueries({
         queryKey: relayQueryKeys.dashboard,
@@ -136,6 +145,8 @@ export function RedeemBox() {
           aria-label={t("luchikey.wallet.redeemTitle")}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? errorId : undefined}
+          aria-busy={pending || undefined}
+          readOnly={pending}
           className={REDEEM_FIELD_CLASS}
           placeholder={t("luchikey.wallet.redeemPlaceholder")}
           value={code}

@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { QueryClientContext } from "@tanstack/react-query";
 import { KeyRound, LogOut, MonitorSmartphone, Unplug } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
@@ -15,6 +16,10 @@ import {
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { AccountSection } from "./parts";
 import { attempt } from "./profile/dialogState";
 
@@ -42,19 +47,35 @@ const EFFECTS: readonly Effect[] = [
  */
 export function SessionsSection({ email }: { email: string }) {
   const { t } = useTranslation();
+  const queryClient = useContext(QueryClientContext);
   const { endSession, reportError } = useRelayAccount();
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   // 确认按钮要等下一次渲染才变灰：连点在那之前也只发一次
   const inFlight = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const revoke = async () => {
     if (inFlight.current) return;
     inFlight.current = true;
     setPending(true);
+    const target = queryClient ? captureProfileTarget(queryClient) : null;
     const result = await attempt(() => relayAccountApi.revokeAllSessions());
     inFlight.current = false;
+    if (
+      !mountedRef.current ||
+      (queryClient && target && !isSameSessionTarget(queryClient, target))
+    ) {
+      return;
+    }
     setPending(false);
     setConfirming(false);
     if (!result.ok) {

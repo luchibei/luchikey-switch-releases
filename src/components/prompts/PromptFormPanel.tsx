@@ -166,6 +166,7 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
       <SheetPageContent
         title={title}
         closeLabel={t("common.back")}
+        disableClose={saving}
         onEscapeKeyDown={(event) => {
           if (event.isComposing || event.keyCode === 229 || savingRef.current) {
             event.preventDefault();

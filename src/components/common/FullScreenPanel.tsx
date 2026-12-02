@@ -42,6 +42,8 @@ interface FullScreenPanelProps {
   trackUnsavedChanges?: boolean;
   /** 手动受控脏状态（例如不触发原生 input/change 事件的 CodeMirror 编辑器） */
   dirty?: boolean;
+  /** 保存中锁定返回按钮和 Esc，避免异步保存途中半关闭面板 */
+  disableClose?: boolean;
 }
 
 /** 外壳里的内容区（App 的 <main id="content-area">）：二级页只盖住它，侧栏留着 */
@@ -91,6 +93,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   motionPreset = "none",
   trackUnsavedChanges = false,
   dirty = false,
+  disableClose = false,
 }) => {
   // 面板关掉后组件可能还挂着：只在打开时登记，关掉即撤销
   const {
@@ -120,12 +123,15 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
 
   // ESC 键关闭面板
   const onCloseRef = React.useRef(onClose);
+  const disableCloseRef = React.useRef(disableClose);
+  disableCloseRef.current = disableClose;
 
   React.useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
   const requestClose = React.useCallback(() => {
+    if (disableCloseRef.current) return;
     if (Boolean(dirty) || (trackUnsavedChanges && isDirty())) {
       setConfirmingDiscard(true);
       return;
@@ -165,6 +171,10 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
         }
 
         event.stopPropagation(); // 阻止事件继续冒泡到 window，避免触发 App.tsx 的全局监听
+        if (disableCloseRef.current) {
+          event.preventDefault();
+          return;
+        }
         requestCloseRef.current();
       }
     };
@@ -230,6 +240,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
                     variant="quiet"
                     size="icon-compact"
                     className="h-8 w-8"
+                    disabled={disableClose}
                     onClick={requestClose}
                     aria-label={backLabel ?? t("common.back")}
                   >

@@ -21,6 +21,7 @@ interface GroupSelectorProps {
   onChange: (groupId: string) => void;
   groupRates?: RelayGroupRates;
   loading?: boolean;
+  disabled?: boolean;
   listMaxHeightClass?: string;
 }
 
@@ -46,6 +47,7 @@ export function GroupSelector({
   onChange,
   groupRates,
   loading = false,
+  disabled = false,
   listMaxHeightClass = "max-h-[250px]",
 }: GroupSelectorProps) {
   const { t } = useTranslation();
@@ -104,8 +106,10 @@ export function GroupSelector({
   );
   const selectedHidden =
     selectedGroup !== null && !filtered.some((g) => g.id === selectedGroup.id);
+  const hasSelectedInFiltered = filtered.some((g) => String(g.id) === value);
 
   const clearFilters = () => {
+    if (disabled) return;
     setPlatformFilter("all");
     setSearch("");
   };
@@ -118,6 +122,7 @@ export function GroupSelector({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
+                disabled={disabled}
                 aria-pressed={activePlatform === "all"}
                 onClick={() => setPlatformFilter("all")}
                 className={cn(
@@ -133,6 +138,7 @@ export function GroupSelector({
                 <button
                   key={platform}
                   type="button"
+                  disabled={disabled}
                   aria-pressed={activePlatform === platform}
                   onClick={() => setPlatformFilter(platform)}
                   className={cn(
@@ -156,6 +162,7 @@ export function GroupSelector({
               />
               <Input
                 id={searchId}
+                disabled={disabled}
                 aria-label={t("luchikey.keys.groupSearchPlaceholder")}
                 placeholder={t("luchikey.keys.groupSearchPlaceholder")}
                 value={search}
@@ -168,6 +175,7 @@ export function GroupSelector({
               {search && (
                 <button
                   type="button"
+                  disabled={disabled}
                   aria-label={t("luchikey.keys.groupClearFilter")}
                   onClick={() => setSearch("")}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-[var(--lk-ink-3)] hover:text-[var(--lk-ink-1)]"
@@ -187,6 +195,7 @@ export function GroupSelector({
           </span>
           <button
             type="button"
+            disabled={disabled}
             onClick={clearFilters}
             className="shrink-0 font-semibold text-[var(--lk-link)] underline-offset-2 hover:underline"
           >
@@ -198,8 +207,9 @@ export function GroupSelector({
       <div
         role="radiogroup"
         aria-label={t("luchikey.keys.createGroup")}
+        aria-disabled={disabled || undefined}
         onKeyDown={(event) => {
-          if (filtered.length === 0) return;
+          if (disabled || filtered.length === 0) return;
           const currentIndex = filtered.findIndex(
             (g) => String(g.id) === value,
           );
@@ -246,6 +256,7 @@ export function GroupSelector({
             {(activePlatform !== "all" || query !== "") && (
               <button
                 type="button"
+                disabled={disabled}
                 onClick={clearFilters}
                 className="text-[12px] font-semibold text-[var(--lk-link)] underline-offset-2 hover:underline"
               >
@@ -254,8 +265,10 @@ export function GroupSelector({
             )}
           </div>
         ) : (
-          filtered.map((group) => {
+          filtered.map((group, idx) => {
             const isSelected = String(group.id) === value;
+            const radioTabIndex =
+              isSelected || (!hasSelectedInFiltered && idx === 0) ? 0 : -1;
             const tools = groupTools(group);
             const effectiveRate = groupEffectiveRate(group, groupRates);
             const personalDiff =
@@ -273,8 +286,12 @@ export function GroupSelector({
                 type="button"
                 role="radio"
                 aria-checked={isSelected}
+                tabIndex={radioTabIndex}
+                disabled={disabled}
                 data-testid={`lk-group-option-${group.id}`}
-                onClick={() => onChange(String(group.id))}
+                onClick={() => {
+                  if (!disabled) onChange(String(group.id));
+                }}
                 className={cn(
                   "flex w-full items-start gap-2.5 rounded-[13px] border px-3 py-2 text-left motion-safe:transition-colors",
                   isSelected

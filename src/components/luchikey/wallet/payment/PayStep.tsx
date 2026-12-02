@@ -209,6 +209,8 @@ export function PayStep({
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.subscriptions,
     });
+    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.groups });
+    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.pricing });
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.platformQuotas,
     });
@@ -407,7 +409,13 @@ export function PayStep({
                   onClick={() =>
                     void settingsApi
                       .openExternal(order.payUrl ?? "")
-                      .catch(() => undefined)
+                      .catch((error: unknown) => {
+                        console.error(
+                          "[PayStep] Failed to open payment URL",
+                          error,
+                        );
+                        toast.error(paymentErrorText(t, error));
+                      })
                   }
                 >
                   {t("luchikey.pay.reopen")}

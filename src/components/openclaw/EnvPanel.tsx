@@ -6,6 +6,7 @@ import { useOpenClawEnv, useSaveOpenClawEnv } from "@/hooks/useOpenClaw";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { Button } from "@/components/ui/button";
 import JsonEditor from "@/components/JsonEditor";
+import { useUnsavedChangesFlag } from "@/lib/unsavedChanges";
 import { parseOpenClawEnvEditorValue } from "./utils";
 
 const EnvPanel: React.FC = () => {
@@ -13,6 +14,7 @@ const EnvPanel: React.FC = () => {
   const { data: envData, isLoading } = useOpenClawEnv();
   const saveEnvMutation = useSaveOpenClawEnv();
   const [editorValue, setEditorValue] = useState("{}");
+  const [initialValue, setInitialValue] = useState("{}");
   const [isDarkMode, setIsDarkMode] = useState(false);
 
   useEffect(() => {
@@ -21,7 +23,10 @@ const EnvPanel: React.FC = () => {
         ? JSON.stringify(envData, null, 2)
         : "{}";
     setEditorValue(nextValue);
+    setInitialValue(nextValue);
   }, [envData]);
+
+  useUnsavedChangesFlag(!isLoading && editorValue !== initialValue);
 
   useEffect(() => {
     setIsDarkMode(document.documentElement.classList.contains("dark"));

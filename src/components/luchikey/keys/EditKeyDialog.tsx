@@ -325,109 +325,118 @@ function EditKeyForm({
       }}
     >
       <div className="flex max-h-[min(68vh,560px)] flex-col gap-4 overflow-y-auto px-7 py-3">
-        <Field id={ids.name} label={t("luchikey.keyEdit.name")}>
-          <Input
-            id={ids.name}
-            maxLength={MAX_KEY_NAME_LENGTH}
-            className={FIELD_CLASS}
-            value={values.name}
-            onChange={(event) => set("name", event.target.value)}
-          />
-        </Field>
-        <Field label={t("luchikey.keyEdit.group")}>
-          <GroupSelector
+        <fieldset
+          disabled={saving}
+          role="presentation"
+          className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0"
+        >
+          <Field id={ids.name} label={t("luchikey.keyEdit.name")}>
+            <Input
+              id={ids.name}
+              maxLength={MAX_KEY_NAME_LENGTH}
+              className={FIELD_CLASS}
+              value={values.name}
+              onChange={(event) => set("name", event.target.value)}
+            />
+          </Field>
+          <Field label={t("luchikey.keyEdit.group")}>
+            <GroupSelector
+              groups={groups}
+              value={values.groupId}
+              groupRates={groupRates}
+              loading={groupsLoading}
+              disabled={saving}
+              listMaxHeightClass="max-h-[min(190px,26vh)]"
+              onChange={(value) => {
+                // 选了原来的一个其他分组当主分组：它不再算「其他分组」
+                setValues((current) => ({
+                  ...current,
+                  groupId: value,
+                  extraGroupIds: current.extraGroupIds.filter(
+                    (id) => String(id) !== value,
+                  ),
+                }));
+                setError(null);
+              }}
+            />
+            {primaryStale && (
+              <p className="m-0 text-[12px] leading-4 text-[var(--lk-status-warn-fg)]">
+                {t("luchikey.extraGroups.primaryUnavailable", {
+                  id: values.groupId,
+                })}
+              </p>
+            )}
+          </Field>
+          <ExtraGroupsPicker
+            primaryId={values.groupId ? Number(values.groupId) : null}
+            value={values.extraGroupIds}
+            onChange={(next) => set("extraGroupIds", next)}
             groups={groups}
-            value={values.groupId}
             groupRates={groupRates}
-            loading={groupsLoading}
-            listMaxHeightClass="max-h-[min(190px,26vh)]"
-            onChange={(value) => {
-              // 选了原来的一个其他分组当主分组：它不再算「其他分组」
-              setValues((current) => ({
-                ...current,
-                groupId: value,
-                extraGroupIds: current.extraGroupIds.filter(
-                  (id) => String(id) !== value,
-                ),
-              }));
-              setError(null);
-            }}
+            disabled={saving}
           />
-          {primaryStale && (
-            <p className="m-0 text-[12px] leading-4 text-[var(--lk-status-warn-fg)]">
-              {t("luchikey.extraGroups.primaryUnavailable", {
-                id: values.groupId,
-              })}
-            </p>
-          )}
-        </Field>
-        <ExtraGroupsPicker
-          primaryId={values.groupId ? Number(values.groupId) : null}
-          value={values.extraGroupIds}
-          onChange={(next) => set("extraGroupIds", next)}
-          groups={groups}
-          groupRates={groupRates}
-        />
-        <Field label={t("luchikey.keyEdit.status")}>
-          <SegmentedSwitch
-            ariaLabel={t("luchikey.keyEdit.status")}
-            value={values.active ? "active" : "inactive"}
-            options={[
-              { value: "active", label: t("luchikey.keyEdit.statusActive") },
-              {
-                value: "inactive",
-                label: t("luchikey.keyEdit.statusInactive"),
-              },
-            ]}
-            onChange={(value) => set("active", value === "active")}
-            className="self-start"
+          <Field label={t("luchikey.keyEdit.status")}>
+            <SegmentedSwitch
+              ariaLabel={t("luchikey.keyEdit.status")}
+              value={values.active ? "active" : "inactive"}
+              disabled={saving}
+              options={[
+                { value: "active", label: t("luchikey.keyEdit.statusActive") },
+                {
+                  value: "inactive",
+                  label: t("luchikey.keyEdit.statusInactive"),
+                },
+              ]}
+              onChange={(value) => set("active", value === "active")}
+              className="self-start"
+            />
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field id={ids.quota} label={t("luchikey.keyEdit.quota")}>
+              <Input
+                id={ids.quota}
+                inputMode="decimal"
+                className={FIELD_CLASS}
+                placeholder={t("luchikey.keyEdit.unlimited")}
+                value={values.quota}
+                onChange={(event) => set("quota", event.target.value)}
+              />
+              <CheckRow
+                id={ids.resetQuota}
+                checked={values.resetQuota}
+                onChange={(checked) => set("resetQuota", checked)}
+              >
+                {t("luchikey.keyEdit.resetQuota", {
+                  amount: formatUsd(apiKey.quotaUsed, locale),
+                })}
+              </CheckRow>
+            </Field>
+            <Field id={ids.expiry} label={t("luchikey.keyEdit.expiry")}>
+              <Input
+                id={ids.expiry}
+                type="date"
+                className={FIELD_CLASS}
+                disabled={saving || values.neverExpires}
+                value={values.expiryDate}
+                onChange={(event) => set("expiryDate", event.target.value)}
+              />
+              <CheckRow
+                id={ids.never}
+                checked={values.neverExpires}
+                onChange={(checked) => set("neverExpires", checked)}
+              >
+                {t("luchikey.keyEdit.neverExpires")}
+              </CheckRow>
+            </Field>
+          </div>
+          <MoreSettings
+            open={moreOpen}
+            onToggle={() => setMoreOpen((open) => !open)}
+            values={values}
+            set={set}
+            showOpenAiTier={showOpenAiTier}
           />
-        </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field id={ids.quota} label={t("luchikey.keyEdit.quota")}>
-            <Input
-              id={ids.quota}
-              inputMode="decimal"
-              className={FIELD_CLASS}
-              placeholder={t("luchikey.keyEdit.unlimited")}
-              value={values.quota}
-              onChange={(event) => set("quota", event.target.value)}
-            />
-            <CheckRow
-              id={ids.resetQuota}
-              checked={values.resetQuota}
-              onChange={(checked) => set("resetQuota", checked)}
-            >
-              {t("luchikey.keyEdit.resetQuota", {
-                amount: formatUsd(apiKey.quotaUsed, locale),
-              })}
-            </CheckRow>
-          </Field>
-          <Field id={ids.expiry} label={t("luchikey.keyEdit.expiry")}>
-            <Input
-              id={ids.expiry}
-              type="date"
-              className={FIELD_CLASS}
-              disabled={values.neverExpires}
-              value={values.expiryDate}
-              onChange={(event) => set("expiryDate", event.target.value)}
-            />
-            <CheckRow
-              id={ids.never}
-              checked={values.neverExpires}
-              onChange={(checked) => set("neverExpires", checked)}
-            >
-              {t("luchikey.keyEdit.neverExpires")}
-            </CheckRow>
-          </Field>
-        </div>
-        <MoreSettings
-          open={moreOpen}
-          onToggle={() => setMoreOpen((open) => !open)}
-          values={values}
-          set={set}
-          showOpenAiTier={showOpenAiTier}
-        />
+        </fieldset>
         {warning && (
           <p className="m-0 flex items-start gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[12.5px] font-medium leading-[18px] text-[var(--lk-status-warn-fg)]">
             <TriangleAlert

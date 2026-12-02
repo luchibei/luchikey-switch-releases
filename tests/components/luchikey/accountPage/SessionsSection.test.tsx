@@ -179,4 +179,23 @@ describe("SessionsSection", () => {
     expect(account.reportError).toHaveBeenCalledWith(boom);
     expect(account.endSession).not.toHaveBeenCalled();
   });
+
+  it("ignores completion after the section unmounts while revoking", async () => {
+    const user = userEvent.setup();
+    const pending = deferred<{ signedOut: boolean }>();
+    relayAccountApi.revokeAllSessions.mockReturnValue(pending.promise);
+    const view = render(<SessionsSection email={EMAIL} />);
+
+    const confirm = await openConfirm(user);
+    await user.click(within(confirm).getByRole("button", { name: "全部退出" }));
+    expect(relayAccountApi.revokeAllSessions).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+    await act(async () => {
+      pending.resolve({ signedOut: true });
+    });
+    expect(account.endSession).not.toHaveBeenCalled();
+    expect(account.reportError).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
 });

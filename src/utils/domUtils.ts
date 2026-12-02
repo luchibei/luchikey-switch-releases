@@ -9,3 +9,9 @@ export function isTextEditableTarget(target: EventTarget | null): boolean {
     target.isContentEditable
   );
 }
+
+export function isImeComposing(
+  event: Pick<KeyboardEvent, "isComposing" | "keyCode">,
+): boolean {
+  return event.isComposing || event.keyCode === 229;
+}

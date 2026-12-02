@@ -17,6 +17,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { OpenClawToolsConfig, OpenClawToolsProfile } from "@/types";
+import { useUnsavedChangesFlag } from "@/lib/unsavedChanges";
 import {
   getOpenClawToolsProfileSelectValue,
   getOpenClawUnsupportedProfile,
@@ -37,6 +38,9 @@ const ToolsPanel: React.FC = () => {
   const [config, setConfig] = useState<OpenClawToolsConfig>({});
   const [allowList, setAllowList] = useState<ListItem[]>([]);
   const [denyList, setDenyList] = useState<ListItem[]>([]);
+  const [syncedTools, setSyncedTools] = useState<OpenClawToolsConfig | null>(
+    null,
+  );
 
   useEffect(() => {
     if (toolsData) {
@@ -53,8 +57,25 @@ const ToolsPanel: React.FC = () => {
           value,
         })),
       );
+      setSyncedTools(toolsData);
     }
   }, [toolsData]);
+
+  const isDirty = useMemo(() => {
+    if (isLoading || !syncedTools) return false;
+    const initialAllow = syncedTools.allow ?? [];
+    const initialDeny = syncedTools.deny ?? [];
+    const curAllow = allowList.map((item) => item.value);
+    const curDeny = denyList.map((item) => item.value);
+    return (
+      config.profile !== syncedTools.profile ||
+      curAllow.length !== initialAllow.length ||
+      curAllow.some((val, idx) => val !== initialAllow[idx]) ||
+      curDeny.length !== initialDeny.length ||
+      curDeny.some((val, idx) => val !== initialDeny[idx])
+    );
+  }, [allowList, config.profile, denyList, isLoading, syncedTools]);
+  useUnsavedChangesFlag(isDirty);
 
   const unsupportedProfile = getOpenClawUnsupportedProfile(config.profile);
 

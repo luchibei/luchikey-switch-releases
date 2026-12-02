@@ -1,5 +1,11 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -305,5 +311,24 @@ describe("TicketsDialog create", () => {
     expect(onOpenChange).not.toHaveBeenCalled();
     await user.keyboard("{Escape}");
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("ignores Escape while IME composition is active", async () => {
+    const user = userEvent.setup();
+    const { onOpenChange } = renderDialog();
+    const list = await screen.findByRole("dialog", { name: "我的工单" });
+    await user.click(within(list).getByRole("button", { name: "提交工单" }));
+    const form = await screen.findByRole("dialog", { name: "提交工单" });
+    const titleInput = within(form).getByLabelText("标题");
+
+    fireEvent.keyDown(titleInput, {
+      key: "Escape",
+      keyCode: 229,
+      isComposing: true,
+    });
+    expect(
+      screen.getByRole("dialog", { name: "提交工单" }),
+    ).toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 });

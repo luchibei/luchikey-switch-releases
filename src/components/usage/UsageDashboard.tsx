@@ -126,12 +126,35 @@ export function resetUsageSyncClockForTests() {
   lastManualSessionSyncAt = null;
 }
 
-/** 每 30 秒重渲染一次，让「N 分钟前同步」跟着走。 */
+/** 每 30 秒重渲染一次，让「N 分钟前同步」跟着走；窗口隐藏时跳过 tick，回到前台时立即补刷并重启周期 */
 function useMinuteTicker() {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
+    let timer: number | null = null;
+    const startTimer = () => {
+      if (timer !== null) window.clearInterval(timer);
+      timer = window.setInterval(() => {
+        if (typeof document === "undefined" || !document.hidden) {
+          setNow(Date.now());
+        }
+      }, 30_000);
+    };
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        setNow(Date.now());
+        startTimer();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    startTimer();
+    return () => {
+      if (timer !== null) window.clearInterval(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
   }, []);
   return now;
 }

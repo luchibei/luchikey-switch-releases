@@ -450,7 +450,10 @@ function QuickSetupBody({
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-[13.5px] font-bold text-[var(--lk-ink-1)]">
+                            <span
+                              title={key.name}
+                              className="truncate text-[13.5px] font-bold text-[var(--lk-ink-1)]"
+                            >
                               {key.name}
                             </span>
                             {inUse && (
@@ -459,7 +462,10 @@ function QuickSetupBody({
                               </StatusPill>
                             )}
                           </span>
-                          <span className="mt-0.5 block truncate text-[12px] text-[var(--lk-ink-3)]">
+                          <span
+                            title={`${maskKey(key.key)} · ${keyGroupText(t, key, groups, groupRates)}`}
+                            className="mt-0.5 block truncate text-[12px] text-[var(--lk-ink-3)]"
+                          >
                             <span className="lk-num font-mono">
                               {maskKey(key.key)}
                             </span>
@@ -489,6 +495,7 @@ function QuickSetupBody({
                     groups={compatibleGroups}
                     value={selectedGroupId}
                     groupRates={groupRates}
+                    disabled={submitting}
                     listMaxHeightClass="max-h-[min(190px,26vh)]"
                     onChange={(value) => {
                       if (submitting) return;

@@ -644,6 +644,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       <SheetPageContent
         title={title}
         closeLabel={t("common.back")}
+        disableClose={saving}
         aria-describedby={undefined}
         onEscapeKeyDown={(event) => {
           if (event.isComposing || event.keyCode === 229 || savingRef.current) {

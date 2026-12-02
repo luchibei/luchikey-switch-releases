@@ -23,7 +23,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { settingsApi } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
+import { toast } from "@/lib/toast";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { useXaiOauth } from "./hooks/useXaiOauth";
 import {
   ManagedAccountRemoveDialog,
@@ -421,6 +424,32 @@ export const XaiOAuthSection: React.FC<XaiOAuthSectionProps> = ({
               href={deviceCode.verification_uri}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(event) => {
+                event.preventDefault();
+                void settingsApi
+                  .openExternal(deviceCode.verification_uri)
+                  .catch((err: unknown) => {
+                    console.error(
+                      "[XaiOAuthSection] Failed to open verification URI",
+                      err,
+                    );
+                    toast.error(extractErrorMessage(err) || String(err));
+                  });
+              }}
+              onAuxClick={(event) => {
+                event.preventDefault();
+                if (event.button === 1) {
+                  void settingsApi
+                    .openExternal(deviceCode.verification_uri)
+                    .catch((err: unknown) => {
+                      console.error(
+                        "[XaiOAuthSection] Failed to open verification URI",
+                        err,
+                      );
+                      toast.error(extractErrorMessage(err) || String(err));
+                    });
+                }
+              }}
               className="inline-flex items-center gap-1 text-sm text-fg-1 hover:underline"
             >
               {deviceCode.verification_uri}

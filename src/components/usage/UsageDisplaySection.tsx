@@ -11,8 +11,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { UsageDisplaySettings } from "@/types";
-import { usageApi } from "@/lib/api";
+import { settingsApi, usageApi } from "@/lib/api";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   DISPLAY_CURRENCIES,
   formatRelativeTime,
@@ -405,6 +407,36 @@ export function UsageDisplaySection({
                   href={rateProvider.url}
                   target="_blank"
                   rel="noreferrer"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void settingsApi
+                      .openExternal(rateProvider.url)
+                      .catch((error: unknown) => {
+                        console.error(
+                          "[UsageDisplaySection] Failed to open rate attribution URL",
+                          error,
+                        );
+                        toast.error(
+                          extractErrorMessage(error) || String(error),
+                        );
+                      });
+                  }}
+                  onAuxClick={(event) => {
+                    event.preventDefault();
+                    if (event.button === 1) {
+                      void settingsApi
+                        .openExternal(rateProvider.url)
+                        .catch((error: unknown) => {
+                          console.error(
+                            "[UsageDisplaySection] Failed to open rate attribution URL",
+                            error,
+                          );
+                          toast.error(
+                            extractErrorMessage(error) || String(error),
+                          );
+                        });
+                    }
+                  }}
                   className="underline underline-offset-2 hover:text-fg-2"
                 >
                   {t("usage.display.rateAttribution", {

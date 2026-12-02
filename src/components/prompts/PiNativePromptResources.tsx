@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Sheet,
+  SheetCancelButton,
   SheetDescription,
   SheetPageContent,
 } from "@/components/ui/sheet";
@@ -126,7 +127,11 @@ function PromptDrawer({
         if (!open && !busy) onClose();
       }}
     >
-      <SheetPageContent title={title} closeLabel={t("common.back")}>
+      <SheetPageContent
+        title={title}
+        closeLabel={t("common.back")}
+        disableClose={busy}
+      >
         <SheetDescription className="sr-only">{description}</SheetDescription>
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto scroll-stable overscroll-contain px-6 pb-6 pt-5">
           {children}
@@ -230,15 +235,9 @@ function PiInstructionFileEditor({
               </Button>
             ) : null}
             <div className="flex-1" />
-            <Button
-              type="button"
-              variant="neutral"
-              size="regular"
-              onClick={onClose}
-              disabled={busy}
-            >
+            <SheetCancelButton fallbackClose={onClose} disabled={busy}>
               {t("common.cancel")}
-            </Button>
+            </SheetCancelButton>
             <Button
               type="button"
               variant="solid"
@@ -620,15 +619,9 @@ function PiPromptTemplateEditor({
       footer={
         <>
           <div className="flex-1" />
-          <Button
-            type="button"
-            variant="neutral"
-            size="regular"
-            onClick={onClose}
-            disabled={busy}
-          >
+          <SheetCancelButton fallbackClose={onClose} disabled={busy}>
             {t("common.cancel")}
-          </Button>
+          </SheetCancelButton>
           <Button
             type="button"
             variant="solid"

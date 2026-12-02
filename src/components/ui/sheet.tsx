@@ -146,6 +146,8 @@ const SheetPageContent = React.forwardRef<
     /** 返回按钮的无障碍名字 */
     closeLabel: string;
     trackUnsavedChanges?: boolean;
+    /** 保存中锁定返回按钮和 Esc，避免异步保存途中半关闭面板 */
+    disableClose?: boolean;
   }
 >(
   (
@@ -153,6 +155,7 @@ const SheetPageContent = React.forwardRef<
       title,
       closeLabel,
       trackUnsavedChanges = true,
+      disableClose = false,
       children,
       onEscapeKeyDown,
       onInteractOutside,
@@ -167,12 +170,13 @@ const SheetPageContent = React.forwardRef<
     const closeTriggerRef = React.useRef<HTMLButtonElement>(null);
 
     const requestClose = React.useCallback(() => {
+      if (disableClose) return;
       if (trackUnsavedChanges && isDirty()) {
         setConfirmingDiscard(true);
         return;
       }
       closeTriggerRef.current?.click();
-    }, [trackUnsavedChanges, isDirty]);
+    }, [disableClose, trackUnsavedChanges, isDirty]);
 
     return (
       <DialogPrimitive.Portal
@@ -188,6 +192,10 @@ const SheetPageContent = React.forwardRef<
           onEscapeKeyDown={(event) => {
             onEscapeKeyDown?.(event);
             if (event.defaultPrevented) return;
+            if (disableClose) {
+              event.preventDefault();
+              return;
+            }
             if (trackUnsavedChanges && isDirty()) {
               event.preventDefault();
               setConfirmingDiscard(true);
@@ -216,6 +224,7 @@ const SheetPageContent = React.forwardRef<
                 size="icon-compact"
                 className="h-8 w-8"
                 aria-label={closeLabel}
+                disabled={disableClose}
                 onClick={requestClose}
               >
                 <ChevronLeft className="h-4 w-4" strokeWidth={1.5} />

@@ -6,9 +6,13 @@ import { UsageDisplaySection } from "@/components/usage/UsageDisplaySection";
 import type { FetchedExchangeRates, UsageDisplaySettings } from "@/types";
 
 const fetchExchangeRatesMock = vi.hoisted(() => vi.fn());
+const openExternalMock = vi.hoisted(() =>
+  vi.fn(async (_url: string) => undefined),
+);
 
 vi.mock("@/lib/api", () => ({
   usageApi: { fetchExchangeRates: fetchExchangeRatesMock },
+  settingsApi: { openExternal: openExternalMock },
 }));
 
 const pickCurrency = async (
@@ -418,5 +422,25 @@ describe("UsageDisplaySection", () => {
     expect(
       screen.getByRole("combobox", { name: "usage.display.currency" }),
     ).toBeInTheDocument();
+  });
+
+  it("opens the rate attribution link via settingsApi.openExternal instead of WebView navigation", async () => {
+    const user = userEvent.setup();
+    openExternalMock.mockClear();
+    render(
+      <UsageDisplaySection
+        value={{ currency: "CNY", rateSource: "auto" }}
+        onChange={vi.fn()}
+      />,
+    );
+
+    const link = screen.getByRole("link", {
+      name: "usage.display.rateAttribution",
+    });
+    await user.click(link);
+    expect(openExternalMock).toHaveBeenCalledTimes(1);
+    expect(openExternalMock).toHaveBeenCalledWith(
+      expect.stringMatching(/^https?:\/\//),
+    );
   });
 });

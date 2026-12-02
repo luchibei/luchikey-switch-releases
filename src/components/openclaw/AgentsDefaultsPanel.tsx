@@ -20,6 +20,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { OpenClawAgentsDefaults } from "@/types";
+import { useUnsavedChangesFlag } from "@/lib/unsavedChanges";
 import { useOpenClawModelOptions } from "./hooks/useOpenClawModelOptions";
 import { getOpenClawTimeoutInputValue } from "./utils";
 
@@ -33,6 +34,7 @@ const AgentsDefaultsPanel: React.FC = () => {
     useOpenClawModelOptions();
 
   const [defaults, setDefaults] = useState<OpenClawAgentsDefaults | null>(null);
+  const [hydrated, setHydrated] = useState(false);
   const [primaryModel, setPrimaryModel] = useState("");
   const [fallbacks, setFallbacks] = useState<string[]>([]);
 
@@ -64,7 +66,34 @@ const AgentsDefaultsPanel: React.FC = () => {
       setContextTokens("");
       setMaxConcurrent("");
     }
+    setHydrated(true);
   }, [agentsData]);
+
+  const isDirty = useMemo(() => {
+    if (isLoading || !hydrated) return false;
+    const baseFallbacks = defaults?.model?.fallbacks ?? [];
+    const baseTimeout = defaults ? getOpenClawTimeoutInputValue(defaults) : "";
+    return (
+      primaryModel !== (defaults?.model?.primary ?? "") ||
+      fallbacks.length !== baseFallbacks.length ||
+      fallbacks.some((fb, idx) => fb !== baseFallbacks[idx]) ||
+      workspace !== String(defaults?.workspace ?? "") ||
+      timeout !== baseTimeout ||
+      contextTokens !== String(defaults?.contextTokens ?? "") ||
+      maxConcurrent !== String(defaults?.maxConcurrent ?? "")
+    );
+  }, [
+    contextTokens,
+    defaults,
+    fallbacks,
+    hydrated,
+    isLoading,
+    maxConcurrent,
+    primaryModel,
+    timeout,
+    workspace,
+  ]);
+  useUnsavedChangesFlag(isDirty);
 
   // Build primary options, including a "not in list" entry if current value is missing
   const primaryOptions = useMemo(() => {

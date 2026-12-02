@@ -6,6 +6,7 @@ import { useUpdate, useUpdateDownloadProgress } from "@/contexts/UpdateContext";
 import { settingsApi } from "@/lib/api";
 import { formatDownloadProgress } from "@/lib/updater";
 import { toast } from "@/lib/toast";
+import { isTextEditableTarget } from "@/utils/domUtils";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 // 提示挂着时多久重取一次路由状态（本机 IPC，开销可忽略）
@@ -78,7 +79,11 @@ export function AutoUpdatePrompt({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (event.isComposing || event.keyCode === 229) return;
-      if (document.querySelector('[role="dialog"],[role="alertdialog"]')) {
+      if (
+        document.body.style.overflow === "hidden" ||
+        isTextEditableTarget(event.target) ||
+        document.querySelector('[role="dialog"],[role="alertdialog"]')
+      ) {
         return;
       }
       dismissUpdate();
@@ -140,6 +145,11 @@ export function AutoUpdatePrompt({
             ? t("autoUpdate.readyBodyRouting")
             : t("autoUpdate.readyBody")}
         </p>
+        {installing && progressLabel && (
+          <p className="ps-5 text-caption tabular-nums text-fg-2">
+            {progressLabel}
+          </p>
+        )}
         <div className="grid grid-cols-2 gap-1.5 pt-2">
           <Button
             type="button"
@@ -160,9 +170,7 @@ export function AutoUpdatePrompt({
             {installing ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                {progressLabel
-                  ? `${t("settings.updating")} ${progressLabel}`
-                  : t("settings.updating")}
+                {t("settings.updating")}
               </>
             ) : (
               t("autoUpdate.installNow")

@@ -20,7 +20,10 @@ import { Switch } from "@/components/ui/switch";
 import { SettingsRow } from "@/components/settings/SettingsLayout";
 import { providersApi, settingsApi } from "@/lib/api";
 import { EDITION } from "@/config/edition";
-import { useOptionalUpdate } from "@/contexts/UpdateContext";
+import {
+  useOptionalUpdate,
+  useUpdateDownloadProgress,
+} from "@/contexts/UpdateContext";
 import { formatDownloadProgress } from "@/lib/updater";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { toast } from "@/lib/toast";
@@ -87,7 +90,9 @@ export function EditionAboutSection({
   const setIsInstalling = updateCtx?.setIsInstalling ?? setLocalDownloading;
   const isDownloading = isInstalling;
   const readyUpdate = updateCtx?.readyUpdate ?? null;
-  const downloadProgress = updateCtx?.downloadProgress ?? null;
+  const contextProgress = useUpdateDownloadProgress();
+  const downloadProgress =
+    contextProgress ?? updateCtx?.downloadProgress ?? null;
   const checkUpdate = updateCtx?.checkUpdate;
   const resetDismiss = updateCtx?.resetDismiss;
   const clearUpdate = updateCtx?.clearUpdate;
@@ -309,7 +314,7 @@ export function EditionAboutSection({
                 </>
               )}
             </Button>
-            {hasUpdate && !isDownloading && (
+            {hasUpdate && !isDownloading && !autoUpdateDownloading && (
               <Button
                 type="button"
                 variant="quiet"

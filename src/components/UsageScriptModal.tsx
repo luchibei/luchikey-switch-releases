@@ -990,7 +990,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
     (selectedTemplate === TEMPLATE_TYPES.TOKEN_PLAN &&
       script.codingPlanProvider === "zenmux");
 
-  const footer = (
+  const renderFooter = ({ requestClose }: { requestClose: () => void }) => (
     <>
       <div className="flex gap-2">
         <Button
@@ -1020,7 +1020,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       <div className="flex gap-2">
         <Button
           variant="outline"
-          onClick={handleClose}
+          onClick={requestClose}
           disabled={saving}
           className="border-border/20 hover:bg-subtle hover:text-accent-foreground"
         >
@@ -1038,9 +1038,10 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
     <FullScreenPanel
       isOpen={isOpen}
       trackUnsavedChanges
+      disableClose={saving}
       title={`${t("usageScript.title")} - ${provider.name}`}
       onClose={handleClose}
-      footer={footer}
+      footer={renderFooter}
     >
       <div className="glass rounded-xl border border-border px-6 py-4 flex items-center justify-between gap-4">
         <p className="text-base font-medium leading-none text-fg-1">

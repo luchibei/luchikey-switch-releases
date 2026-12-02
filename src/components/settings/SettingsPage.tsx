@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { settingsApi, type AppId } from "@/lib/api";
+import { DIRECTORY_APPS } from "@/config/directoryApps";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useSettingsQuery } from "@/lib/query";
 import type { SettingsSection } from "@/lib/navigation";
@@ -132,6 +133,26 @@ export function SettingsPage({
 
   const [showRestartPrompt, setShowRestartPrompt] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const prevSectionRef = useRef<SettingsSection>(section);
+
+  useEffect(() => {
+    const prevSection = prevSectionRef.current;
+    if (prevSection === section) return;
+    prevSectionRef.current = section;
+    if (prevSection === "data") {
+      updateAppConfigDir(initialAppConfigDir);
+    } else if (prevSection === "appConfig" && savedSettings) {
+      for (const { app, field } of DIRECTORY_APPS) {
+        updateDirectory(app, savedSettings[field]);
+      }
+    }
+  }, [
+    section,
+    initialAppConfigDir,
+    savedSettings,
+    updateAppConfigDir,
+    updateDirectory,
+  ]);
 
   useEffect(() => {
     resetStatus();

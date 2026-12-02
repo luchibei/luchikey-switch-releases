@@ -330,176 +330,185 @@ function FormStep({
         description={t("luchikey.keys.createGroupHint")}
       />
       <div className="flex max-h-[min(70vh,580px)] flex-col gap-3 overflow-y-auto px-7 py-2.5">
-        <div className="flex flex-col gap-1.5">
-          <Label className={FIELD_LABEL_CLASS}>
-            {t("luchikey.keys.createGroup")}
-          </Label>
-          <GroupSelector
-            groups={groups}
-            value={groupId}
-            groupRates={groupRates}
-            loading={groupsLoading}
-            onChange={(value) => {
-              setGroupId(value);
-              // 选成主分组的那个不再算「其他分组」
-              setExtraGroupIds((current) =>
-                current.filter((id) => String(id) !== value),
-              );
-              setError(null);
-            }}
-          />
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={ids.name} className={FIELD_LABEL_CLASS}>
-            {t("luchikey.keys.createName")}
-          </Label>
-          <Input
-            id={ids.name}
-            maxLength={MAX_NAME_LENGTH}
-            className={FIELD_CLASS}
-            placeholder={
-              selectedGroup
-                ? t("luchikey.keys.createNameAutoPlaceholder", {
-                    group: selectedGroup.name,
-                  })
-                : t("luchikey.keys.createNamePlaceholder")
-            }
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-          <div className="flex flex-wrap items-center gap-1.5">
-            {quickNameChips.map((chip) => (
-              <button
-                key={chip}
-                type="button"
-                onClick={() => setName(chip)}
-                className={cn(
-                  "rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium motion-safe:transition-colors",
-                  name.trim() === chip
-                    ? "border-[var(--lk-link)] bg-[var(--lk-selected)] text-[var(--lk-ink-1)]"
-                    : "border-[var(--lk-line)] bg-[var(--lk-fill)] text-[var(--lk-ink-2)] hover:border-[var(--lk-line-strong)] hover:text-[var(--lk-ink-1)]",
-                )}
-              >
-                {chip}
-              </button>
-            ))}
+        <fieldset
+          disabled={submitting}
+          role="presentation"
+          className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0"
+        >
+          <div className="flex flex-col gap-1.5">
+            <Label className={FIELD_LABEL_CLASS}>
+              {t("luchikey.keys.createGroup")}
+            </Label>
+            <GroupSelector
+              groups={groups}
+              value={groupId}
+              groupRates={groupRates}
+              loading={groupsLoading}
+              disabled={submitting}
+              onChange={(value) => {
+                setGroupId(value);
+                // 选成主分组的那个不再算「其他分组」
+                setExtraGroupIds((current) =>
+                  current.filter((id) => String(id) !== value),
+                );
+                setError(null);
+              }}
+            />
           </div>
-        </div>
 
-        <div className="lk-panel p-1.5">
-          <button
-            type="button"
-            aria-expanded={moreOpen}
-            aria-controls={ids.morePanel}
-            onClick={() => setMoreOpen((open) => !open)}
-            className="flex w-full items-center justify-between gap-2 rounded-[14px] px-3 py-2 text-start text-[13px] font-bold text-[var(--lk-ink-1)] hover:bg-[var(--lk-fill)]"
-          >
-            <span className="min-w-0 truncate">
-              {t("luchikey.keys.moreOptions")}
-            </span>
-            <span className="flex shrink-0 items-center gap-1.5">
-              {!moreOpen &&
-                advancedBadges.map((badge) => (
-                  <span
-                    key={badge}
-                    className="rounded-full bg-[var(--lk-selected)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lk-ink-1)]"
-                  >
-                    {badge}
-                  </span>
-                ))}
-              <ChevronDown
-                aria-hidden="true"
-                className={cn(
-                  "lk-icon h-4 w-4 text-[var(--lk-ink-icon)] motion-safe:transition-transform",
-                  moreOpen && "rotate-180",
-                )}
-              />
-            </span>
-          </button>
-
-          {moreOpen && (
-            <div
-              id={ids.morePanel}
-              className="flex flex-col gap-3.5 px-3 pb-3 pt-2"
-            >
-              {groupId && (groups.length > 1 || extraGroupIds.length > 0) && (
-                <ExtraGroupsPicker
-                  primaryId={Number(groupId)}
-                  value={extraGroupIds}
-                  onChange={setExtraGroupIds}
-                  groups={groups}
-                  groupRates={groupRates}
-                />
-              )}
-              <div className="grid grid-cols-2 gap-3">
-                <div className="flex min-w-0 flex-col gap-1.5">
-                  <Label htmlFor={ids.quota} className={FIELD_LABEL_CLASS}>
-                    {t("luchikey.keys.createQuota")}
-                  </Label>
-                  <Input
-                    id={ids.quota}
-                    inputMode="decimal"
-                    className={FIELD_CLASS}
-                    placeholder={t("luchikey.keys.createQuotaPlaceholder")}
-                    value={quota}
-                    onChange={(event) => setQuota(event.target.value)}
-                  />
-                  <p className="m-0 text-[11px] leading-4 text-[var(--lk-ink-3)]">
-                    {t("luchikey.keys.createQuota1to1Hint")}
-                  </p>
-                </div>
-                <div className="flex min-w-0 flex-col gap-1.5">
-                  <Label htmlFor={ids.expiry} className={FIELD_LABEL_CLASS}>
-                    {t("luchikey.keys.createExpiry")}
-                  </Label>
-                  <Input
-                    id={ids.expiry}
-                    inputMode="numeric"
-                    className={FIELD_CLASS}
-                    placeholder={t("luchikey.keys.createExpiryPlaceholder")}
-                    value={expiry}
-                    onChange={(event) => setExpiry(event.target.value)}
-                  />
-                </div>
-              </div>
-              {supportsOpenaiTier && (
-                <div className="flex flex-col gap-1.5">
-                  <Label className={FIELD_LABEL_CLASS}>
-                    {t("luchikey.openaiTier.label")}
-                  </Label>
-                  <SegmentedSwitch
-                    ariaLabel={t("luchikey.openaiTier.label")}
-                    value={openaiServiceTier}
-                    options={[
-                      {
-                        value: "default",
-                        label: t("luchikey.openaiTier.tierDefault"),
-                      },
-                      {
-                        value: "priority",
-                        label: t("luchikey.openaiTier.tierPriority"),
-                      },
-                      {
-                        value: "ultrafast",
-                        label: t("luchikey.openaiTier.tierUltrafast"),
-                      },
-                    ]}
-                    onChange={(value) =>
-                      setOpenaiServiceTier(
-                        value as "default" | "priority" | "ultrafast",
-                      )
-                    }
-                    className="self-start"
-                  />
-                  <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-                    {t("luchikey.openaiTier.hint")}
-                  </p>
-                </div>
-              )}
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={ids.name} className={FIELD_LABEL_CLASS}>
+              {t("luchikey.keys.createName")}
+            </Label>
+            <Input
+              id={ids.name}
+              maxLength={MAX_NAME_LENGTH}
+              className={FIELD_CLASS}
+              placeholder={
+                selectedGroup
+                  ? t("luchikey.keys.createNameAutoPlaceholder", {
+                      group: selectedGroup.name,
+                    })
+                  : t("luchikey.keys.createNamePlaceholder")
+              }
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+            <div className="flex flex-wrap items-center gap-1.5">
+              {quickNameChips.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => setName(chip)}
+                  className={cn(
+                    "rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium motion-safe:transition-colors",
+                    name.trim() === chip
+                      ? "border-[var(--lk-link)] bg-[var(--lk-selected)] text-[var(--lk-ink-1)]"
+                      : "border-[var(--lk-line)] bg-[var(--lk-fill)] text-[var(--lk-ink-2)] hover:border-[var(--lk-line-strong)] hover:text-[var(--lk-ink-1)]",
+                  )}
+                >
+                  {chip}
+                </button>
+              ))}
             </div>
-          )}
-        </div>
+          </div>
+
+          <div className="lk-panel p-1.5">
+            <button
+              type="button"
+              aria-expanded={moreOpen}
+              aria-controls={ids.morePanel}
+              onClick={() => setMoreOpen((open) => !open)}
+              className="flex w-full items-center justify-between gap-2 rounded-[14px] px-3 py-2 text-start text-[13px] font-bold text-[var(--lk-ink-1)] hover:bg-[var(--lk-fill)]"
+            >
+              <span className="min-w-0 truncate">
+                {t("luchikey.keys.moreOptions")}
+              </span>
+              <span className="flex shrink-0 items-center gap-1.5">
+                {!moreOpen &&
+                  advancedBadges.map((badge) => (
+                    <span
+                      key={badge}
+                      className="rounded-full bg-[var(--lk-selected)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lk-ink-1)]"
+                    >
+                      {badge}
+                    </span>
+                  ))}
+                <ChevronDown
+                  aria-hidden="true"
+                  className={cn(
+                    "lk-icon h-4 w-4 text-[var(--lk-ink-icon)] motion-safe:transition-transform",
+                    moreOpen && "rotate-180",
+                  )}
+                />
+              </span>
+            </button>
+
+            {moreOpen && (
+              <div
+                id={ids.morePanel}
+                className="flex flex-col gap-3.5 px-3 pb-3 pt-2"
+              >
+                {groupId && (groups.length > 1 || extraGroupIds.length > 0) && (
+                  <ExtraGroupsPicker
+                    primaryId={Number(groupId)}
+                    value={extraGroupIds}
+                    onChange={setExtraGroupIds}
+                    groups={groups}
+                    groupRates={groupRates}
+                    disabled={submitting}
+                  />
+                )}
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex min-w-0 flex-col gap-1.5">
+                    <Label htmlFor={ids.quota} className={FIELD_LABEL_CLASS}>
+                      {t("luchikey.keys.createQuota")}
+                    </Label>
+                    <Input
+                      id={ids.quota}
+                      inputMode="decimal"
+                      className={FIELD_CLASS}
+                      placeholder={t("luchikey.keys.createQuotaPlaceholder")}
+                      value={quota}
+                      onChange={(event) => setQuota(event.target.value)}
+                    />
+                    <p className="m-0 text-[11px] leading-4 text-[var(--lk-ink-3)]">
+                      {t("luchikey.keys.createQuota1to1Hint")}
+                    </p>
+                  </div>
+                  <div className="flex min-w-0 flex-col gap-1.5">
+                    <Label htmlFor={ids.expiry} className={FIELD_LABEL_CLASS}>
+                      {t("luchikey.keys.createExpiry")}
+                    </Label>
+                    <Input
+                      id={ids.expiry}
+                      inputMode="numeric"
+                      className={FIELD_CLASS}
+                      placeholder={t("luchikey.keys.createExpiryPlaceholder")}
+                      value={expiry}
+                      onChange={(event) => setExpiry(event.target.value)}
+                    />
+                  </div>
+                </div>
+                {supportsOpenaiTier && (
+                  <div className="flex flex-col gap-1.5">
+                    <Label className={FIELD_LABEL_CLASS}>
+                      {t("luchikey.openaiTier.label")}
+                    </Label>
+                    <SegmentedSwitch
+                      ariaLabel={t("luchikey.openaiTier.label")}
+                      value={openaiServiceTier}
+                      disabled={submitting}
+                      options={[
+                        {
+                          value: "default",
+                          label: t("luchikey.openaiTier.tierDefault"),
+                        },
+                        {
+                          value: "priority",
+                          label: t("luchikey.openaiTier.tierPriority"),
+                        },
+                        {
+                          value: "ultrafast",
+                          label: t("luchikey.openaiTier.tierUltrafast"),
+                        },
+                      ]}
+                      onChange={(value) =>
+                        setOpenaiServiceTier(
+                          value as "default" | "priority" | "ultrafast",
+                        )
+                      }
+                      className="self-start"
+                    />
+                    <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                      {t("luchikey.openaiTier.hint")}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </fieldset>
         {error && <FormErrorAlert>{error}</FormErrorAlert>}
       </div>
       <DialogActions>

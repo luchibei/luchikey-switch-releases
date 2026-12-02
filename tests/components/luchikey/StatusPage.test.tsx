@@ -117,7 +117,10 @@ describe("StatusPage V2 mode", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("Claude 标准")).toBeInTheDocument();
+      expect(screen.getByText("Claude 标准")).toHaveAttribute(
+        "title",
+        "Claude 标准",
+      );
     });
     expect(screen.getByText("1×")).toBeInTheDocument();
     expect(

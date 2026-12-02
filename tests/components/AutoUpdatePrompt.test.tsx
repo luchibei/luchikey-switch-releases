@@ -139,7 +139,8 @@ describe("AutoUpdatePrompt", () => {
     const { rerender } = render(<AutoUpdatePrompt />);
     await userEvent.click(screen.getByText("autoUpdate.installNow"));
     rerender(<AutoUpdatePrompt />);
-    expect(screen.getByText("settings.updating 42%")).toBeInTheDocument();
+    expect(screen.getByText("settings.updating")).toBeInTheDocument();
+    expect(screen.getByText("42%")).toBeInTheDocument();
 
     resolveInstall(false);
     await waitFor(() => {
@@ -174,6 +175,33 @@ describe("AutoUpdatePrompt", () => {
 
     rerender(<AutoUpdatePrompt hidden={false} />);
     expect(screen.getByText("autoUpdate.installNow")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(update.dismissUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores Escape while body scroll is locked or focus is inside a text input", async () => {
+    update.readyUpdate = { version: "4.1.0" };
+    render(
+      <div>
+        <input aria-label="search" />
+        <AutoUpdatePrompt />
+      </div>,
+    );
+
+    const input = screen.getByRole("textbox", { name: "search" });
+    await userEvent.click(input);
+    await userEvent.keyboard("{Escape}");
+    expect(update.dismissUpdate).not.toHaveBeenCalled();
+
+    input.blur();
+    document.body.style.overflow = "hidden";
+    try {
+      await userEvent.keyboard("{Escape}");
+      expect(update.dismissUpdate).not.toHaveBeenCalled();
+    } finally {
+      document.body.style.overflow = "";
+    }
+
     await userEvent.keyboard("{Escape}");
     expect(update.dismissUpdate).toHaveBeenCalledTimes(1);
   });

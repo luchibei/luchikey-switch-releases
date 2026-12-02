@@ -321,14 +321,62 @@ describe("CreateKeyDialog UX", () => {
     expect(grokButtons).toHaveLength(1);
     expect(within(dialog).queryByRole("button", { name: "grok" })).toBeNull();
 
-    // 键盘方向键可在 radiogroup 中切换已选分组
+    // 键盘方向键可在 radiogroup 中切换已选分组，并维持 roving tabIndex
     const radiogroup = within(dialog).getByRole("radiogroup");
     const firstRadio = within(radiogroup).getByTestId("lk-group-option-11");
     await user.click(firstRadio);
     expect(firstRadio).toHaveAttribute("aria-checked", "true");
-    await user.keyboard("{ArrowDown}");
+    expect(firstRadio).toHaveAttribute("tabindex", "0");
     expect(
       within(radiogroup).getByTestId("lk-group-option-12"),
-    ).toHaveAttribute("aria-checked", "true");
+    ).toHaveAttribute("tabindex", "-1");
+    await user.keyboard("{ArrowDown}");
+    const secondRadio = within(radiogroup).getByTestId("lk-group-option-12");
+    expect(secondRadio).toHaveAttribute("aria-checked", "true");
+    expect(secondRadio).toHaveAttribute("tabindex", "0");
+    expect(firstRadio).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("locks group selection and inputs while createKey is in flight", async () => {
+    const user = userEvent.setup();
+    let resolveCreate!: () => void;
+    relayAccountApi.createKey.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = () =>
+            resolve({
+              id: 999,
+              key: "sk-locked",
+              name: "锁定测试",
+              groupId: 11,
+              groupIds: [11],
+              status: "active",
+              quota: 0,
+              quotaUsed: 0,
+              expiresAt: null,
+              rateLimit5h: 0,
+              usage5h: 0,
+              reset5hAt: null,
+              rateLimit1d: 0,
+              usage1d: 0,
+              rateLimit7d: 0,
+              usage7d: 0,
+              group: null,
+            });
+        }),
+    );
+
+    renderDialog();
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+    await user.click(within(dialog).getByTestId("lk-group-option-11"));
+    await user.click(within(dialog).getByRole("button", { name: "创建" }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByTestId("lk-group-option-11")).toBeDisabled();
+      expect(within(dialog).getByLabelText("名称")).toBeDisabled();
+    });
+
+    resolveCreate();
+    await waitFor(() => expect(relayAccountApi.createKey).toHaveBeenCalled());
   });
 });

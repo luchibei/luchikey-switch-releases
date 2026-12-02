@@ -5,6 +5,7 @@ import {
   QuotaBars,
   QuotaLines,
   REFRESH_RESULT_MS,
+  useNow,
 } from "@/components/quota/QuotaLines";
 import { failedLines, type QuotaLine } from "@/components/quota/quotaRules";
 import type { TFunction } from "i18next";
@@ -238,5 +239,33 @@ describe("reset countdown on the card", () => {
     );
     expect(container.firstElementChild).toHaveClass("w-[194px]");
     expect(screen.getByText("2h30m")).toBeInTheDocument();
+  });
+
+  it("skips 30s clock ticks while hidden and updates immediately on visibility return", () => {
+    vi.setSystemTime(new Date("2026-10-04T10:00:00Z"));
+    function NowProbe() {
+      const now = useNow(true);
+      return <span data-testid="now-probe">{now}</span>;
+    }
+    const hiddenGetter = vi
+      .spyOn(document, "hidden", "get")
+      .mockReturnValue(true);
+    try {
+      render(<NowProbe />);
+      const initial = Number(screen.getByTestId("now-probe").textContent);
+
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(Number(screen.getByTestId("now-probe").textContent)).toBe(initial);
+
+      hiddenGetter.mockReturnValue(false);
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(Number(screen.getByTestId("now-probe").textContent)).toBe(
+        initial + 60_000,
+      );
+    } finally {
+      hiddenGetter.mockRestore();
+    }
   });
 });

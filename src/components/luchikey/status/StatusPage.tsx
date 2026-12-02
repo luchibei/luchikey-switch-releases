@@ -127,15 +127,16 @@ function V1MonitorRow({
               percent: Math.round(item.availability7d * 10) / 10,
             })}
           </span>
-          {onReportIssue && item.health !== "ok" && (
-            <PillButton
-              size="sm"
-              variant="outline"
-              onClick={() => onReportIssue(item.name)}
-            >
-              {t("luchikey.status.reportIssue")}
-            </PillButton>
-          )}
+          {onReportIssue &&
+            (item.health === "down" || item.health === "degraded") && (
+              <PillButton
+                size="sm"
+                variant="outline"
+                onClick={() => onReportIssue(item.name)}
+              >
+                {t("luchikey.status.reportIssue")}
+              </PillButton>
+            )}
         </div>
       </div>
 
@@ -266,7 +267,10 @@ function V2MatrixView({
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                    <span className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]">
+                    <span
+                      title={displayName}
+                      className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]"
+                    >
                       {displayName}
                     </span>
                     <StatusPill tone={TONE_FOR_HEALTH[item.health.health]}>
@@ -417,7 +421,10 @@ function V3StatusView({
       <section key={comp.id} className="lk-row rounded-[20px] p-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <span className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]">
+            <span
+              title={comp.name}
+              className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]"
+            >
               {comp.name}
             </span>
             <StatusPill tone={TONE_FOR_HEALTH[comp.health]}>
