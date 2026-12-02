@@ -42,6 +42,10 @@ const relayAccountApi = vi.hoisted(() => ({
   dashboard: vi.fn(),
 }));
 
+vi.mock("@/lib/api/providers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/providers")>()),
+  providersApi,
+}));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   providersApi,

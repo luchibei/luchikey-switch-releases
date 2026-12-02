@@ -13,6 +13,7 @@ import {
 import {
   formatModelAmount,
   formatMultiplier,
+  formatSiteCnyAmount,
   isValidPeakWindow,
   officialDiscountLabel,
   primaryComparisonCost,
@@ -227,6 +228,12 @@ describe("modelPrice schemas and calculations", () => {
     expect(formatModelAmount(0.00012, "USD", 7.2)).toBe("$0.00012");
     expect(formatModelAmount(1.5, "CNY", 7.2)).toBe("¥10.80");
     expect(formatModelAmount(1e-8, "USD")).toBe("<$0.000001");
+    expect(formatSiteCnyAmount(1.5)).toBe("¥1.50");
+    expect(formatSiteCnyAmount(0.00012)).toBe("¥0.00012");
+    expect(formatSiteCnyAmount(0)).toBe("¥0.00");
+    expect(formatSiteCnyAmount(-3)).toBe("-¥3.00");
+    expect(formatSiteCnyAmount(1e-8)).toBe("<¥0.000001");
+    expect(formatSiteCnyAmount(Number.NaN)).toBe("—");
     expect(formatMultiplier(0.85)).toBe("0.85");
     expect(
       officialDiscountLabel(

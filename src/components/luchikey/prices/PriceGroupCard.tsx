@@ -13,7 +13,6 @@ import {
   isValidPeakWindow,
   resolveBaseRate,
   resolvePeakMultiplier,
-  type PriceDisplayCurrency,
 } from "@/lib/luchikey/modelPrice";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { PriceModelRow } from "./PriceModelRow";
@@ -21,7 +20,6 @@ import { PriceModelRow } from "./PriceModelRow";
 interface PriceGroupCardProps {
   group: PricingGroup;
   models: readonly PricingModel[];
-  currency: PriceDisplayCurrency;
   usdToCnyRate: number;
   currencyMeta: PricingCurrency | null;
   groupRates?: RelayGroupRates;
@@ -38,7 +36,6 @@ interface PriceGroupCardProps {
 export function PriceGroupCard({
   group,
   models,
-  currency,
   usdToCnyRate,
   currencyMeta,
   groupRates,
@@ -183,7 +180,6 @@ export function PriceGroupCard({
               key={`${group.id}-${model.platform}-${model.name}`}
               group={group}
               model={model}
-              currency={currency}
               usdToCnyRate={usdToCnyRate}
               currencyMeta={currencyMeta}
               groupRates={groupRates}

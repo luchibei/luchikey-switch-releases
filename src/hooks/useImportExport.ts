@@ -2,7 +2,6 @@ import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { settingsApi } from "@/lib/api";
-import { syncCurrentProvidersLiveSafe } from "@/utils/postChangeSync";
 
 export type ImportStatus =
   | "idle"
@@ -96,9 +95,10 @@ export function useImportExport(
       }
 
       setBackupId(result.backupId ?? null);
-      const syncResult = await syncCurrentProvidersLiveSafe();
       await onImportSuccess?.();
-      if (syncResult.ok) {
+
+      const postSyncWarning = result.warning?.trim();
+      if (!postSyncWarning) {
         setStatus("success");
         toast.success(
           t("settings.importSuccess", {
@@ -107,16 +107,18 @@ export function useImportExport(
           { closeButton: true },
         );
       } else {
-        console.error(
-          "[useImportExport] Failed to sync live config",
-          syncResult.error,
+        console.warn(
+          "[useImportExport] Post-import sync completed with warning",
+          postSyncWarning,
         );
         setStatus("partial-success");
+        setErrorMessage(postSyncWarning);
         toast.warning(
-          t("settings.importPartialSuccess", {
+          `${t("settings.importPartialSuccess", {
             defaultValue:
               "配置已导入，但同步到当前供应商失败。请手动重新选择一次供应商。",
-          }),
+          })}\n${postSyncWarning}`,
+          { closeButton: true },
         );
       }
     } catch (error) {

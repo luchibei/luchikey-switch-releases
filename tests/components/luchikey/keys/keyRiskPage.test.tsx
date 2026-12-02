@@ -49,6 +49,10 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
 }));
+vi.mock("@/lib/api/providers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/providers")>()),
+  providersApi,
+}));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   providersApi,

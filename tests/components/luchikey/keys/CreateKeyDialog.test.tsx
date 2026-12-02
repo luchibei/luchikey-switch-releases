@@ -1,0 +1,261 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import i18n from "i18next";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+import type { RelayGroup } from "@/lib/api/relayAccount";
+import { createTestQueryClient } from "../../../utils/testQueryClient";
+
+const relayAccountApi = vi.hoisted(() => ({
+  createKey: vi.fn(),
+}));
+const account = vi.hoisted(() => ({ reportError: vi.fn() }));
+const toast = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}));
+
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
+  relayAccountApi,
+}));
+vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
+  useRelayAccount: () => account,
+}));
+vi.mock("@/lib/toast", () => ({ toast }));
+
+import { CreateKeyDialog } from "@/components/luchikey/keys/CreateKeyDialog";
+
+const GROUPS: RelayGroup[] = [
+  {
+    id: 11,
+    name: "GPT-特惠不降智",
+    description: "日常高性价比通道",
+    platform: "openai",
+    rateMultiplier: 0.08,
+    subscriptionType: "standard",
+    claudeCodeOnly: false,
+    allowMessagesDispatch: true,
+  },
+  {
+    id: 12,
+    name: "自用",
+    description: "",
+    platform: "openai",
+    rateMultiplier: 0.06,
+    subscriptionType: "standard",
+    claudeCodeOnly: false,
+    allowMessagesDispatch: false,
+  },
+  {
+    id: 13,
+    name: "Claude 标准组",
+    description: "原生 Claude 协议",
+    platform: "anthropic",
+    rateMultiplier: 0.2,
+    subscriptionType: "standard",
+    claudeCodeOnly: true,
+    allowMessagesDispatch: false,
+  },
+  {
+    id: 14,
+    name: "Gemini 专属",
+    description: "",
+    platform: "gemini",
+    rateMultiplier: 0.15,
+    subscriptionType: "standard",
+    claudeCodeOnly: false,
+    allowMessagesDispatch: false,
+  },
+  {
+    id: 15,
+    name: "GPT-Pro不降智(强制免费fast)",
+    description: "",
+    platform: "openai",
+    rateMultiplier: 0.18,
+    subscriptionType: "standard",
+    claudeCodeOnly: false,
+    allowMessagesDispatch: true,
+  },
+  {
+    id: 16,
+    name: "Grok API 渠道",
+    description: "",
+    platform: "grok",
+    rateMultiplier: 0.3,
+    subscriptionType: "standard",
+    claudeCodeOnly: false,
+    allowMessagesDispatch: false,
+  },
+];
+
+function renderDialog(
+  groups: RelayGroup[] = GROUPS,
+  initialGroupId?: number | null,
+) {
+  const onCreated = vi.fn();
+  const onOpenChange = vi.fn();
+  render(
+    <QueryClientProvider client={createTestQueryClient()}>
+      <CreateKeyDialog
+        open
+        onOpenChange={onOpenChange}
+        groups={groups}
+        groupRates={{ 13: 0.1 }}
+        initialGroupId={initialGroupId}
+        onCreated={onCreated}
+      />
+    </QueryClientProvider>,
+  );
+  return { onCreated, onOpenChange };
+}
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+beforeEach(() => {
+  relayAccountApi.createKey.mockReset();
+  account.reportError.mockReset();
+  toast.success.mockReset();
+  toast.error.mockReset();
+});
+
+describe("CreateKeyDialog UX", () => {
+  it("filters embedded group cards by platform and search keyword (name, tool, rate)", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+
+    // 多个平台时展示全部+平台胶囊，搜索框因 >=6 个分组而出现
+    expect(
+      within(dialog).getByRole("button", { name: "全部 (6)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("radio", { name: /GPT-特惠不降智/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("radio", { name: /Claude 标准组/ }),
+    ).toBeInTheDocument();
+
+    // 按平台筛选 Anthropic
+    await user.click(within(dialog).getByRole("button", { name: "Anthropic" }));
+    expect(
+      within(dialog).getByRole("radio", { name: /Claude 标准组/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("radio", { name: /GPT-特惠不降智/ }),
+    ).toBeNull();
+
+    // 切回全部并按工具名 / 倍率关键词搜索
+    await user.click(within(dialog).getByRole("button", { name: "全部 (6)" }));
+    const search = within(dialog).getByPlaceholderText(/搜索分组名/);
+    await user.type(search, "0.06");
+    expect(
+      within(dialog).getByRole("radio", { name: /自用/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("radio", { name: /GPT-特惠不降智/ }),
+    ).toBeNull();
+  });
+
+  it("uses selected group name automatically when name is left blank", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.createKey.mockResolvedValue({
+      id: 99,
+      key: "sk-auto-0099",
+      name: "Claude 标准组",
+      groupId: 13,
+      groupIds: null,
+      status: "active",
+      quota: 0,
+      quotaUsed: 0,
+      expiresAt: null,
+      rateLimit5h: 0,
+      usage5h: 0,
+      reset5hAt: null,
+      rateLimit1d: 0,
+      usage1d: 0,
+      rateLimit7d: 0,
+      usage7d: 0,
+      group: GROUPS[2],
+    });
+
+    const { onCreated } = renderDialog();
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+
+    await user.click(within(dialog).getByTestId("lk-group-option-13"));
+    expect(within(dialog).getByText(/已选：Claude 标准组/)).toBeInTheDocument();
+
+    // 未填写名称直接点击创建：自动沿用所选分组名
+    await user.click(within(dialog).getByRole("button", { name: "创建" }));
+    await waitFor(() =>
+      expect(relayAccountApi.createKey).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Claude 标准组",
+          groupId: 13,
+          quota: null,
+          expiresInDays: null,
+        }),
+      ),
+    );
+    expect(onCreated).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides OpenAI tier options for non-OpenAI groups and reveals them for OpenAI groups", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.createKey.mockResolvedValue({
+      id: 100,
+      key: "sk-openai-0100",
+      name: "我的电脑",
+      groupId: 11,
+      groupIds: null,
+      status: "active",
+      quota: 10,
+      quotaUsed: 0,
+      expiresAt: null,
+      rateLimit5h: 0,
+      usage5h: 0,
+      reset5hAt: null,
+      rateLimit1d: 0,
+      usage1d: 0,
+      rateLimit7d: 0,
+      usage7d: 0,
+      group: GROUPS[0],
+    });
+
+    renderDialog();
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+
+    // 选 Anthropic 组后展开更多选项，不应看到 OpenAI 档位选择
+    await user.click(within(dialog).getByTestId("lk-group-option-13"));
+    await user.click(within(dialog).getByRole("button", { name: /更多选项/ }));
+    expect(within(dialog).queryByText("OpenAI 默认服务档位")).toBeNull();
+
+    // 改选 OpenAI 组后显示 OpenAI 档位
+    await user.click(within(dialog).getByTestId("lk-group-option-11"));
+    expect(within(dialog).getByText("OpenAI 默认服务档位")).toBeInTheDocument();
+
+    // 点击快捷起名胶囊并填写额度、快速档位
+    await user.click(within(dialog).getByRole("button", { name: "我的电脑" }));
+    await user.type(within(dialog).getByLabelText(/额度上限/), "10");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Priority（2×）" }),
+    );
+
+    await user.click(within(dialog).getByRole("button", { name: "创建" }));
+    await waitFor(() =>
+      expect(relayAccountApi.createKey).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "我的电脑",
+          groupId: 11,
+          quota: 10,
+          openaiDefaultServiceTier: "priority",
+          openaiDefaultFastMode: true,
+        }),
+      ),
+    );
+  });
+});

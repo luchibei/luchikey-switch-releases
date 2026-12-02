@@ -11,12 +11,8 @@ const zh: Messages = {
     plazaNotice: "以下为公开价格示例；登录后可查看账号专属分组与个人折后倍率。",
     refresh: "刷新",
     viewPrices: "查看模型价格",
-    currencyUsd: "$ USD",
-    currencyCny: "¥ CNY",
-    exchangeRateNote: "展示汇率：1 USD = {{rate}} CNY",
-    exchangeRateDefaultNote:
-      "估算汇率：1 USD ≈ {{rate}} CNY（站点未配置固定汇率）",
-    walletUnitFallback: "以站内额度美元估算",
+    parityNote:
+      "充值 ¥1 = $1 平台美元，以下为实际人民币价格；官方参考价保持官方原价",
     modeByGroup: "按分组",
     modeByModel: "按模型",
     allPlatforms: "全部平台",
@@ -96,12 +92,8 @@ const zhTW: Messages = {
     plazaNotice: "以下為公開價格範例；登入後可查看帳號專屬分組與個人折後倍率。",
     refresh: "重新整理",
     viewPrices: "查看模型價格",
-    currencyUsd: "$ USD",
-    currencyCny: "¥ CNY",
-    exchangeRateNote: "顯示匯率：1 USD = {{rate}} CNY",
-    exchangeRateDefaultNote:
-      "估算匯率：1 USD ≈ {{rate}} CNY（站點未設定固定匯率）",
-    walletUnitFallback: "以站內額度美元估算",
+    parityNote:
+      "儲值 ¥1 = $1 平台美元，以下為實際人民幣價格；官方參考價維持官方原價",
     modeByGroup: "按分組",
     modeByModel: "按模型",
     allPlatforms: "全部平台",
@@ -183,12 +175,8 @@ const en: Messages = {
       "Showing public catalog prices. Sign in to view your group access and personal discounts.",
     refresh: "Refresh",
     viewPrices: "View pricing",
-    currencyUsd: "$ USD",
-    currencyCny: "¥ CNY",
-    exchangeRateNote: "Display rate: 1 USD = {{rate}} CNY",
-    exchangeRateDefaultNote:
-      "Estimated rate: 1 USD ≈ {{rate}} CNY (not set by site)",
-    walletUnitFallback: "Estimated in USD site credit",
+    parityNote:
+      "¥1 top-up = $1 platform credit. Prices below are shown in CNY (1:1); official reference prices stay in their original currency.",
     modeByGroup: "By group",
     modeByModel: "By model",
     allPlatforms: "All platforms",

@@ -1,10 +1,74 @@
-import i18n from "i18next";
+import i18n, { type BackendModule, type ResourceKey } from "i18next";
 import { initReactI18next } from "react-i18next";
-
-import en from "./locales/en.json";
-import zh from "./locales/zh.json";
-import { isLanguage, languageFromLocale, type Language } from "./languages";
+import {
+  isLanguage,
+  languageFromLocale,
+  syncDocumentLanguage,
+  type Language,
+} from "./languages";
 import { editionTranslation } from "./brand";
+
+const LOCALE_LOADERS: Record<
+  Language,
+  () => Promise<{ default: ResourceKey }>
+> = {
+  de: () => import("./locales/de.json"),
+  en: () => import("./locales/en.json"),
+  ja: () => import("./locales/ja.json"),
+  ko: () => import("./locales/ko.json"),
+  ru: () => import("./locales/ru.json"),
+  tr: () => import("./locales/tr.json"),
+  zh: () => import("./locales/zh.json"),
+  "zh-TW": () => import("./locales/zh-TW.json"),
+};
+
+const inFlightLoads = new Map<Language, Promise<ResourceKey>>();
+
+const loadLocaleResource = (language: Language): Promise<ResourceKey> => {
+  const existing = inFlightLoads.get(language);
+  if (existing) return existing;
+  const promise = LOCALE_LOADERS[language]()
+    .then(
+      (module) =>
+        editionTranslation(
+          language,
+          module.default as Record<string, unknown>,
+        ) as ResourceKey,
+    )
+    .finally(() => {
+      inFlightLoads.delete(language);
+    });
+  inFlightLoads.set(language, promise);
+  return promise;
+};
+
+const hasPopulatedBundle = (language: Language): boolean => {
+  if (!i18n.hasResourceBundle(language, "translation")) return false;
+  const bundle = i18n.getResourceBundle(language, "translation") as
+    | Record<string, unknown>
+    | undefined;
+  return Boolean(bundle && Object.keys(bundle).length > 0);
+};
+
+export const ensureLocaleLoaded = async (language: Language): Promise<void> => {
+  if (hasPopulatedBundle(language)) return;
+  const resource = await loadLocaleResource(language);
+  i18n.addResourceBundle(language, "translation", resource, true, true);
+};
+
+const localeBackend: BackendModule = {
+  type: "backend",
+  init() {},
+  read(language, _namespace, callback) {
+    if (!isLanguage(language)) {
+      callback(null, {});
+      return;
+    }
+    loadLocaleResource(language)
+      .then((resource) => callback(null, resource))
+      .catch((error) => callback(error as Error, null));
+  },
+};
 
 const getInitialLanguage = (): Language => {
   if (typeof window !== "undefined") {
@@ -27,132 +91,39 @@ const getInitialLanguage = (): Language => {
   return languageFromLocale(navigatorLang ?? "");
 };
 
-const INITIAL_LANGUAGE: Language = getInitialLanguage();
+const initialLanguage = getInitialLanguage();
 
-const STATIC_LOCALES: Partial<Record<Language, Record<string, unknown>>> = {
-  en,
-  zh,
-};
+// 页面 `<html lang>` 跟随界面语言：启动时的语言校正、设置页切换、托盘用量页
+// 跟随都经 languageChanged，挂在这一处即可（#10097）。
+syncDocumentLanguage(initialLanguage);
+i18n.on("languageChanged", syncDocumentLanguage);
 
-const LAZY_LOCALE_LOADERS: Partial<
-  Record<Language, () => Promise<{ default: Record<string, unknown> }>>
-> = {
-  de: () => import("./locales/de.json"),
-  ja: () => import("./locales/ja.json"),
-  ko: () => import("./locales/ko.json"),
-  ru: () => import("./locales/ru.json"),
-  tr: () => import("./locales/tr.json"),
-  "zh-TW": () => import("./locales/zh-TW.json"),
-};
+export const i18nReady: Promise<void> = i18n
+  .use(localeBackend)
+  .use(initReactI18next)
+  .init({
+    lng: initialLanguage, // 根据本地存储或系统语言按需加载初始语言
+    fallbackLng: "en", // 如果缺少翻译则退回英文
+    load: "currentOnly",
+    partialBundledLanguages: true,
 
-const transformedLanguages = new Set<Language>();
-const rawLocales: Partial<Record<Language, Record<string, unknown>>> = {
-  ...STATIC_LOCALES,
-};
-const transformedBundles: Partial<Record<Language, Record<string, unknown>>> =
-  {};
-const pendingLoads = new Map<Language, Promise<void>>();
+    interpolation: {
+      escapeValue: false, // React 已经默认转义
+    },
 
-function ensureTransformedBundle(
-  language: Language,
-  rawBundle: Record<string, unknown>,
-): Record<string, unknown> {
-  const cached = transformedBundles[language];
-  if (cached) return cached;
-  const transformed = editionTranslation(language, rawBundle);
-  transformedBundles[language] = transformed;
-  transformedLanguages.add(language);
-  if (i18n.isInitialized) {
-    i18n.addResourceBundle(language, "translation", transformed, true, true);
-  }
-  return transformed;
-}
+    react: {
+      useSuspense: false,
+    },
 
-function loadLocale(language: Language): Promise<void> {
-  if (transformedLanguages.has(language)) {
-    return Promise.resolve();
-  }
-  const existingRaw = rawLocales[language];
-  if (existingRaw) {
-    ensureTransformedBundle(language, existingRaw);
-    return Promise.resolve();
-  }
-  const existingLoad = pendingLoads.get(language);
-  if (existingLoad) {
-    return existingLoad;
-  }
-  const loader = LAZY_LOCALE_LOADERS[language];
-  if (!loader) {
-    return Promise.resolve();
-  }
-  const task = loader()
-    .then((mod) => {
-      const bundle = mod.default;
-      rawLocales[language] = bundle;
-      ensureTransformedBundle(language, bundle);
-    })
-    .finally(() => {
-      pendingLoads.delete(language);
-    });
-  pendingLoads.set(language, task);
-  return task;
-}
-
-if (!(INITIAL_LANGUAGE in STATIC_LOCALES)) {
-  await loadLocale(INITIAL_LANGUAGE);
-}
-
-// LuchiKey 版：首屏仅静态打入 en/zh，非主语言按需动态 import 并缓存品牌转换结果，
-// 避免启动期对 8 套完整语言 JSON 同步打包并跑上万次品牌正则。
-const startupLanguages = new Set<Language>(["en", INITIAL_LANGUAGE]);
-const resources: Record<string, { translation: Record<string, unknown> }> = {};
-for (const lng of startupLanguages) {
-  const raw = rawLocales[lng];
-  if (raw) {
-    resources[lng] = { translation: ensureTransformedBundle(lng, raw) };
-  }
-}
-
-i18n.use(initReactI18next).init({
-  resources,
-  lng: INITIAL_LANGUAGE, // 根据本地存储或系统语言选择默认语言
-  fallbackLng: "en", // 如果缺少对应语言翻译则退回英文
-
-  interpolation: {
-    escapeValue: false, // React 已经默认转义
-  },
-
-  // 开发模式下显示调试信息
-  debug: false,
-});
-
-let latestChangeSeq = 0;
-
-const rawChangeLanguage = i18n.changeLanguage.bind(i18n);
-i18n.changeLanguage = ((
-  lng?: string,
-  callback?: Parameters<typeof i18n.changeLanguage>[1],
-) => {
-  const seq = ++latestChangeSeq;
-  if (isLanguage(lng) && !transformedLanguages.has(lng)) {
-    if (rawLocales[lng]) {
-      ensureTransformedBundle(lng, rawLocales[lng]!);
-      return rawChangeLanguage(lng, callback);
+    // 开发模式下显示调试信息
+    debug: false,
+  })
+  .then(async () => {
+    await ensureLocaleLoaded(initialLanguage);
+    if (initialLanguage !== "en") {
+      await ensureLocaleLoaded("en");
     }
-    // 保留 i18n.language 同步更新以兼容 syncLanguageFromSettings 的同步读取，
-    // 动态包就绪后仅在未被 newer changeLanguage 覆盖时补一次切换刷新。
-    void rawChangeLanguage(lng);
-    return loadLocale(lng).then(() => {
-      if (seq !== latestChangeSeq) {
-        const currentT = i18n.t.bind(i18n);
-        callback?.(null, currentT);
-        return currentT;
-      }
-      return rawChangeLanguage(lng, callback);
-    });
-  }
-  return rawChangeLanguage(lng, callback);
-}) as typeof i18n.changeLanguage;
+  });
 
 /**
  * 用后端 settings.json 里保存的语言校正界面语言。
@@ -161,17 +132,15 @@ i18n.changeLanguage = ((
  * WebView 来源不同、WebView 数据被清空时都会读不到或读到旧值，界面就落到
  * 系统语言。启动后拿到后端设置再对一次，不一致时切换并回写缓存。
  */
-export const syncLanguageFromSettings = (language?: string | null): void => {
+export const syncLanguageFromSettings = async (
+  language?: string | null,
+): Promise<void> => {
   if (!isLanguage(language)) return;
 
+  await i18nReady;
+  await ensureLocaleLoaded(language);
   if (i18n.language !== language) {
-    void Promise.resolve(i18n.changeLanguage(language)).catch((error) => {
-      console.warn("[i18n] Failed to load language bundle", error);
-    });
-  } else if (!transformedLanguages.has(language)) {
-    void loadLocale(language).catch((error) => {
-      console.warn("[i18n] Failed to load language bundle", error);
-    });
+    await i18n.changeLanguage(language);
   }
 
   try {

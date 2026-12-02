@@ -4,7 +4,6 @@ import { Check, Copy, Search, X } from "lucide-react";
 import { SegmentedSwitch } from "@/components/luchikey/kit";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import type { PriceDisplayCurrency } from "@/lib/luchikey/modelPrice";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 
 export type PriceViewMode = "byGroup" | "byModel";
@@ -17,9 +16,6 @@ interface PriceFiltersProps {
   onPlatformChange: (platform: string) => void;
   search: string;
   onSearchChange: (value: string) => void;
-  currency: PriceDisplayCurrency;
-  onCurrencyChange: (value: PriceDisplayCurrency) => void;
-  canConvertCurrency: boolean;
   keyScope?: {
     keyName?: string;
     groupsText: string;
@@ -35,9 +31,6 @@ export function PriceFilters({
   onPlatformChange,
   search,
   onSearchChange,
-  currency,
-  onCurrencyChange,
-  canConvertCurrency,
   keyScope,
   onClearKeyScope,
 }: PriceFiltersProps) {
@@ -56,17 +49,6 @@ export function PriceFilters({
             { value: "byModel", label: t("luchikey.pricing.modeByModel") },
           ]}
         />
-        {canConvertCurrency && (
-          <SegmentedSwitch
-            ariaLabel={`${t("luchikey.pricing.currencyUsd")} / ${t("luchikey.pricing.currencyCny")}`}
-            value={currency}
-            onChange={(v) => onCurrencyChange(v as PriceDisplayCurrency)}
-            options={[
-              { value: "USD", label: t("luchikey.pricing.currencyUsd") },
-              { value: "CNY", label: t("luchikey.pricing.currencyCny") },
-            ]}
-          />
-        )}
         <div className="relative min-w-[200px] flex-1">
           <label htmlFor={searchId} className="sr-only">
             {t("luchikey.pricing.searchPlaceholder")}

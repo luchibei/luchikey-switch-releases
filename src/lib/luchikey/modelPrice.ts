@@ -6,7 +6,6 @@ import type {
   PricingInterval,
   PricingModel,
   RelayGroupRates,
-  RelayModelPricing,
 } from "@/lib/api/relayPricing";
 
 /** 用户该分组的生效基础倍率：个人覆盖优先（含 0 免费），未设置时用分组默认倍率 */
@@ -342,10 +341,21 @@ export function resolveIntervalPrices(
 
 export type PriceDisplayCurrency = "USD" | "CNY";
 
-export function canConvertCurrency(
-  data: Pick<RelayModelPricing, "usdToCnyRate">,
-): boolean {
-  return Number.isFinite(data.usdToCnyRate) && data.usdToCnyRate > 0;
+function formatScaledCurrency(amount: number, sym: "$" | "¥"): string {
+  if (!Number.isFinite(amount)) return "—";
+  const abs = Math.abs(amount);
+  const maxDigits = abs > 0 && abs < 0.01 ? 6 : 4;
+  if (amount === 0) return `${sym}0.00`;
+  const sign = amount < 0 ? "-" : "";
+  const formattedAbs = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: maxDigits,
+  }).format(abs);
+  // 非 0 的极小金额避免显示成 $0.0000 / ¥0.0000
+  if (Number(formattedAbs.replace(/,/g, "")) === 0 && abs > 0) {
+    return `${sign}<${sym}0.000001`;
+  }
+  return `${sign}${sym}${formattedAbs}`;
 }
 
 export function formatModelAmount(
@@ -356,21 +366,15 @@ export function formatModelAmount(
   if (!Number.isFinite(usdAmount)) return "—";
   const useCny =
     currency === "CNY" && Number.isFinite(usdToCnyRate) && usdToCnyRate > 0;
-  const amount = useCny ? usdAmount * usdToCnyRate : usdAmount;
-  const abs = Math.abs(amount);
-  const maxDigits = abs > 0 && abs < 0.01 ? 6 : 4;
-  const sym = useCny ? "¥" : "$";
-  if (amount === 0) return `${sym}0.00`;
-  const sign = amount < 0 ? "-" : "";
-  const formattedAbs = new Intl.NumberFormat("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: maxDigits,
-  }).format(abs);
-  // 非 0 的极小金额避免显示成 $0.0000
-  if (Number(formattedAbs.replace(/,/g, "")) === 0 && abs > 0) {
-    return `${sign}<${sym}0.000001`;
-  }
-  return `${sign}${sym}${formattedAbs}`;
+  return formatScaledCurrency(
+    useCny ? usdAmount * usdToCnyRate : usdAmount,
+    useCny ? "¥" : "$",
+  );
+}
+
+/** 站内按充值 ¥1 = $1 平台美元计价，直接按 1:1 数值格式化为人民币。 */
+export function formatSiteCnyAmount(amount: number): string {
+  return formatScaledCurrency(amount, "¥");
 }
 
 export function officialDiscountLabel(

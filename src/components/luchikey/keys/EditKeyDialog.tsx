@@ -346,7 +346,7 @@ function EditKeyForm({
                 placeholder={t("luchikey.keys.createGroupPlaceholder")}
               />
             </SelectTrigger>
-            <SelectContent className="rounded-2xl p-1 shadow-v7-lg">
+            <SelectContent className="max-h-72 rounded-2xl p-1 shadow-v7-lg">
               {(primaryStale ||
                 (groups.length === 0 && values.groupId !== "")) && (
                 <SelectItem

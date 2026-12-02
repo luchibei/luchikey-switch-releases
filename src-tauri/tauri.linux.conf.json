@@ -1,5 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "productName": "luchikey-switch",
   "app": {
     "windows": [
       {
@@ -15,5 +16,15 @@
         "center": true
       }
     ]
+  },
+  "bundle": {
+    "linux": {
+      "deb": {
+        "desktopTemplate": "desktop/luchikey-switch.desktop.hbs"
+      },
+      "rpm": {
+        "desktopTemplate": "desktop/luchikey-switch.desktop.hbs"
+      }
+    }
   }
 }

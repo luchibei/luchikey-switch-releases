@@ -20,7 +20,10 @@ export function UsagePage({
   onOpenRoutingSettings,
 }: UsagePageProps = {}) {
   const { t } = useTranslation();
-  const { settings, autoSaveSettings } = useSettings();
+  const { settings, autoSaveSettings } = useSettings({
+    loadDirectories: false,
+    loadMetadata: false,
+  });
 
   const save = async (updates: Partial<SettingsFormState>) => {
     try {

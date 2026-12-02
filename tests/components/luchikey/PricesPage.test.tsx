@@ -105,7 +105,7 @@ describe("PricesPage", () => {
     );
   });
 
-  it("renders group prices with personal multiplier and switches currency and mode", async () => {
+  it("renders 1:1 CNY group prices with personal multiplier and switches view mode", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -121,13 +121,17 @@ describe("PricesPage", () => {
       expect(screen.getByText("Claude 特价")).toBeInTheDocument();
     });
     expect(screen.getByText("claude-sonnet-4")).toBeInTheDocument();
-    expect(screen.getByText(/\$2\.40/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "¥ CNY" }));
-    expect(screen.getByText(/¥17\.28/)).toBeInTheDocument();
+    expect(screen.getByText(/¥2\.40/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/充值 ¥1 = \$1 平台美元，以下为实际人民币价格/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "¥ CNY" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "$ USD" })).toBeNull();
+    expect(screen.queryByText(/展示汇率：1 USD = 7\.2 CNY/)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /按模型|By model/ }));
     expect(screen.getByText(/Claude 特价/)).toBeInTheDocument();
+    expect(screen.getByText(/¥2\.40/)).toBeInTheDocument();
   });
 
   it("loads public model plaza while signed out via gateway settings", async () => {
@@ -239,8 +243,9 @@ describe("PricesPage", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText(/¥21\.60/)).toBeInTheDocument();
+        expect(screen.getByText(/In ¥1\.50 \/ 1M/)).toBeInTheDocument();
       });
+      expect(screen.getByText(/Official ¥21\.60/)).toBeInTheDocument();
       expect(screen.getByText(/~50% of official/)).toBeInTheDocument();
     } finally {
       await i18n.changeLanguage("zh");
@@ -404,7 +409,7 @@ describe("PricesPage", () => {
     expect(screen.queryByText("需开通订阅")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "展开明细" }));
-    expect(screen.getByText(/输出 \$75\.00 \/ 1M/)).toBeInTheDocument();
+    expect(screen.getByText(/输出 ¥75\.00 \/ 1M/)).toBeInTheDocument();
   });
 
   it("shows retry when signed-out public settings fail to load", async () => {

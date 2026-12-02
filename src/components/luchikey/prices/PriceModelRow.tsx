@@ -11,6 +11,7 @@ import type {
 import {
   formatModelAmount,
   formatMultiplier,
+  formatSiteCnyAmount,
   officialDiscountLabel,
   resolveEffectiveRates,
   resolveIntervalPrices,
@@ -22,7 +23,6 @@ import { CopyModelButton } from "./PriceFilters";
 interface PriceModelRowProps {
   group: PricingGroup;
   model: PricingModel;
-  currency: PriceDisplayCurrency;
   usdToCnyRate: number;
   currencyMeta: PricingCurrency | null;
   groupRates?: RelayGroupRates;
@@ -35,7 +35,6 @@ interface PriceModelRowProps {
 export function PriceModelRow({
   group,
   model,
-  currency,
   usdToCnyRate,
   currencyMeta,
   groupRates,
@@ -55,7 +54,7 @@ export function PriceModelRow({
 
   const pricing = model.pricing;
   const official = model.officialPricing;
-  const fmt = (usd: number) => formatModelAmount(usd, currency, usdToCnyRate);
+  const fmt = (amount: number) => formatSiteCnyAmount(amount);
 
   const effortEntries = pricing
     ? Object.entries(pricing.reasoningEffortMultipliers).filter(

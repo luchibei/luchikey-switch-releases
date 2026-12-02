@@ -6,10 +6,6 @@ import type { PricingGroup, PricingModel } from "@/lib/api/relayPricing";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { copyText } from "@/lib/clipboard";
 import type { GlobalPage } from "@/lib/navigation";
-import {
-  canConvertCurrency,
-  type PriceDisplayCurrency,
-} from "@/lib/luchikey/modelPrice";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -53,7 +49,6 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   const [mode, setMode] = useState<PriceViewMode>("byGroup");
   const [platform, setPlatform] = useState("all");
   const [search, setSearch] = useState("");
-  const [currency, setCurrency] = useState<PriceDisplayCurrency>("USD");
   const [keyScope, setKeyScope] = useState<{
     groupIds: number[];
     keyName?: string;
@@ -162,9 +157,6 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- modelMatches 仅依赖 platform 和 queryLower
     [scopedGroups, platform, queryLower],
   );
-
-  const convertible = Boolean(pricingData && canConvertCurrency(pricingData));
-  const activeCurrency: PriceDisplayCurrency = convertible ? currency : "USD";
 
   const keyScopeDisplay = useMemo(() => {
     if (!keyScope) return null;
@@ -322,7 +314,6 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
         <ByModelList
           groups={scopedGroups}
           filterFn={modelMatches}
-          currency={activeCurrency}
           usdToCnyRate={pricingData?.usdToCnyRate ?? 0}
           currencyMeta={pricingData?.currency ?? null}
           groupRates={groupRatesQuery.data}
@@ -342,7 +333,6 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             key={group.id}
             group={group}
             models={models}
-            currency={activeCurrency}
             usdToCnyRate={pricingData?.usdToCnyRate ?? 0}
             currencyMeta={pricingData?.currency ?? null}
             groupRates={groupRatesQuery.data}
@@ -439,28 +429,13 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
                 onPlatformChange={setPlatform}
                 search={search}
                 onSearchChange={setSearch}
-                currency={activeCurrency}
-                onCurrencyChange={setCurrency}
-                canConvertCurrency={convertible}
                 keyScope={keyScopeDisplay}
                 onClearKeyScope={keyScope ? () => setKeyScope(null) : undefined}
               />
 
-              {pricingData.usdToCnyRate > 0 ? (
-                <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
-                  {pricingData.usdToCnyRateDefaulted
-                    ? t("luchikey.pricing.exchangeRateDefaultNote", {
-                        rate: pricingData.usdToCnyRate,
-                      })
-                    : t("luchikey.pricing.exchangeRateNote", {
-                        rate: pricingData.usdToCnyRate,
-                      })}
-                </p>
-              ) : (
-                <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
-                  {t("luchikey.pricing.walletUnitFallback")}
-                </p>
-              )}
+              <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
+                {t("luchikey.pricing.parityNote")}
+              </p>
             </>
           )}
 

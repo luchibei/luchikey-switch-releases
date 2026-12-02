@@ -2,7 +2,7 @@
 
 给 LuchiKey 中转站用户的桌面工具：在中转站和官方账号之间一键切换 Claude Code、Codex、Gemini CLI，切换前后本地会话照常可用。
 
-基于开源项目 [CC Switch](https://github.com/farion1231/cc-switch)（MIT License，Copyright (c) 2025 Jason Young）v4.0.39。根目录的 `LICENSE` 必须保留。
+基于开源项目 [CC Switch](https://github.com/farion1231/cc-switch)（MIT License，Copyright (c) 2025 Jason Young）v4.0.47。根目录的 `LICENSE` 必须保留。
 
 这个目录放本版本自己的东西；上游的文件尽量少改，方便以后合并上游的新版本。
 
@@ -21,7 +21,7 @@
 | Codex 会话 | 「统一 Codex 会话历史」默认关 | 默认开，并迁入已有的官方会话；另外把中转站控制台写过的分组（`OpenAI`、`sub2api`、`luchikey`）并进来 |
 | 自动更新 | 走上游 GitHub Releases 通道 | 走自有静态分发站（`https://static.luchikey.com/luchikey-switch/latest.json`）+ minisign Ed25519 验签（含版本防降级校验） |
 | WebDAV / S3 同步的默认目录 | `cc-switch-sync` | `luchikey-switch-sync`（不和上游的同步数据混在一起；已经填过的不改） |
-| 版本号 | 4.0.39 | 自己编号，从 1.0.0 起 |
+| 版本号 | 4.0.47 | 自己编号，从 1.0.0 起 |
 
 ### 为什么要迁移 Codex 会话
 

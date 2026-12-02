@@ -9,11 +9,10 @@ import type {
   RelayGroupRates,
 } from "@/lib/api/relayPricing";
 import {
-  formatModelAmount,
   formatMultiplier,
+  formatSiteCnyAmount,
   primaryComparisonCost,
   resolveBaseRate,
-  type PriceDisplayCurrency,
 } from "@/lib/luchikey/modelPrice";
 import { CopyModelButton } from "./PriceFilters";
 import { PriceModelRow } from "./PriceModelRow";
@@ -29,7 +28,6 @@ interface ModelOption {
 interface ByModelListProps {
   groups: readonly PricingGroup[];
   filterFn: (group: PricingGroup, model: PricingModel) => boolean;
-  currency: PriceDisplayCurrency;
   usdToCnyRate: number;
   currencyMeta: PricingCurrency | null;
   groupRates?: RelayGroupRates;
@@ -43,7 +41,6 @@ interface ByModelListProps {
 export function ByModelList({
   groups,
   filterFn,
-  currency,
   usdToCnyRate,
   currencyMeta,
   groupRates,
@@ -118,8 +115,7 @@ export function ByModelList({
               ? Math.max(0, best.group.videoRateMultiplier)
               : bestRate;
         const expanded = Boolean(expandedKeys[key]);
-        const fmt = (usd: number) =>
-          formatModelAmount(usd, currency, usdToCnyRate);
+        const fmt = (amount: number) => formatSiteCnyAmount(amount);
 
         let quickPrice = t("luchikey.pricing.noPrice");
         if (bp?.billingMode === "per_request" && bp.perRequestPrice !== null) {
@@ -246,7 +242,6 @@ export function ByModelList({
                     <PriceModelRow
                       group={opt.group}
                       model={opt.model}
-                      currency={currency}
                       usdToCnyRate={usdToCnyRate}
                       currencyMeta={currencyMeta}
                       groupRates={groupRates}
