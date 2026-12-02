@@ -93,7 +93,9 @@ jobs:
         run: node luchikey/rebrand.mjs --check
 
       - name: Run LuchiKey release script tests
-        run: python3 -B -m unittest discover -s luchikey/scripts/tests -v
+        run: |
+          python3 -c "import cryptography" 2>/dev/null || python3 -m pip install --quiet --break-system-packages cryptography
+          python3 -B -m unittest discover -s luchikey/scripts/tests -v
 
       - name: TypeScript type check
         run: pnpm typecheck

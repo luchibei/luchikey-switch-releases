@@ -682,9 +682,11 @@ async fn open_upstream_stream(
 }
 
 enum StreamSendError {
-    /// Failed before any response bytes were read (stale idle pooled socket).
+    /// Failed before any request byte left for non-idempotent requests, or before
+    /// any response bytes were read for idempotent requests (safe to retry on a fresh socket).
     RetryableBeforeResponse(ProxyError),
-    /// Upstream already began replying or failed in a non-stale way: never retry.
+    /// Upstream already received non-idempotent request bytes, began replying,
+    /// or failed in a non-stale way: never retry.
     Final(ProxyError),
 }
 
@@ -694,6 +696,21 @@ impl StreamSendError {
             Self::RetryableBeforeResponse(e) | Self::Final(e) => e,
         }
     }
+}
+
+/// Returns whether an HTTP method is idempotent under RFC 9110 §9.2.2
+/// and therefore safe to retry automatically when a reused keep-alive
+/// connection drops before any response byte arrives.
+fn is_idempotent_method(method: &http::Method) -> bool {
+    matches!(
+        *method,
+        http::Method::GET
+            | http::Method::HEAD
+            | http::Method::OPTIONS
+            | http::Method::TRACE
+            | http::Method::PUT
+            | http::Method::DELETE
+    )
 }
 
 async fn send_on_stream(
@@ -706,27 +723,45 @@ async fn send_on_stream(
 ) -> Result<ProxyResponse, StreamSendError> {
     use tokio::io::AsyncWriteExt;
 
-    stream.write_all(raw).await.map_err(|e| {
-        StreamSendError::RetryableBeforeResponse(ProxyError::ForwardFailed(format!(
-            "Write failed: {}",
-            super::error::describe_error_chain(&e)
-        )))
-    })?;
+    let method_idempotent = is_idempotent_method(&method);
+    let mut written = 0usize;
+    while written < raw.len() {
+        match stream.write(&raw[written..]).await {
+            Ok(0) => {
+                let err = ProxyError::ForwardFailed(
+                    "Write failed: unexpected EOF (wrote 0 bytes)".into(),
+                );
+                return Err(if written == 0 || method_idempotent {
+                    StreamSendError::RetryableBeforeResponse(err)
+                } else {
+                    StreamSendError::Final(err)
+                });
+            }
+            Ok(n) => written += n,
+            Err(e) => {
+                let err = ProxyError::ForwardFailed(format!(
+                    "Write failed: {}",
+                    super::error::describe_error_chain(&e)
+                ));
+                return Err(if written == 0 || method_idempotent {
+                    StreamSendError::RetryableBeforeResponse(err)
+                } else {
+                    StreamSendError::Final(err)
+                });
+            }
+        }
+    }
     stream.flush().await.map_err(|e| {
-        StreamSendError::RetryableBeforeResponse(ProxyError::ForwardFailed(format!(
+        let err = ProxyError::ForwardFailed(format!(
             "Flush failed: {}",
             super::error::describe_error_chain(&e)
-        )))
+        ));
+        if written == 0 || method_idempotent {
+            StreamSendError::RetryableBeforeResponse(err)
+        } else {
+            StreamSendError::Final(err)
+        }
     })?;
-    let flushed_at = std::time::Instant::now();
-    let is_idempotent = matches!(
-        method,
-        http::Method::GET
-            | http::Method::HEAD
-            | http::Method::OPTIONS
-            | http::Method::PUT
-            | http::Method::DELETE
-    );
 
     let read_any = Arc::new(AtomicBool::new(false));
     let filtered = WriteFilter::new(stream, Arc::clone(&read_any));
@@ -739,11 +774,7 @@ async fn send_on_stream(
     )
     .await
     .map_err(|e| {
-        let allow_retry = !read_any.load(Ordering::Acquire)
-            && (is_idempotent
-                || (!matches!(e, ProxyError::Timeout(_))
-                    && flushed_at.elapsed() <= std::time::Duration::from_millis(250)));
-        if allow_retry {
+        if method_idempotent && !read_any.load(Ordering::Acquire) {
             StreamSendError::RetryableBeforeResponse(e)
         } else {
             StreamSendError::Final(e)
@@ -1953,8 +1984,20 @@ mod tests {
         assert_eq!(accept_count.load(Ordering::SeqCst), 2);
     }
 
+    #[test]
+    fn is_idempotent_method_classification() {
+        assert!(is_idempotent_method(&http::Method::GET));
+        assert!(is_idempotent_method(&http::Method::HEAD));
+        assert!(is_idempotent_method(&http::Method::OPTIONS));
+        assert!(is_idempotent_method(&http::Method::TRACE));
+        assert!(is_idempotent_method(&http::Method::PUT));
+        assert!(is_idempotent_method(&http::Method::DELETE));
+        assert!(!is_idempotent_method(&http::Method::POST));
+        assert!(!is_idempotent_method(&http::Method::PATCH));
+    }
+
     #[tokio::test]
-    async fn pooled_retries_once_on_stale_reused_connection() {
+    async fn pooled_retries_once_on_stale_reused_connection_for_idempotent_method() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2004,6 +2047,89 @@ mod tests {
 
         let r1 = send_raw_request_with_pool(
             &uri,
+            &http::Method::GET,
+            &headers,
+            &cases,
+            b"",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_full_body(r1).await, b"one");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(pool.idle_len(), 1);
+
+        let r2 = send_raw_request_with_pool(
+            &uri,
+            &http::Method::GET,
+            &headers,
+            &cases,
+            b"",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_full_body(r2).await, b"retry");
+        assert_eq!(accept_count.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn pooled_does_not_retry_non_idempotent_post_after_request_written() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let post_handled_count = Arc::new(AtomicUsize::new(0));
+        let a_clone = Arc::clone(&accept_count);
+        let p_clone = Arc::clone(&post_handled_count);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                a_clone.fetch_add(1, Ordering::SeqCst);
+                let p_inner = Arc::clone(&p_clone);
+                tokio::spawn(async move {
+                    if read_http1_request_raw(&mut socket).await.is_some() {
+                        p_inner.fetch_add(1, Ordering::SeqCst);
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none")
+                            .await;
+                        // Wait for POST #2, read its full request, record execution, then drop
+                        // without writing any response bytes (simulating upstream closing during TTFT).
+                        if let Some((_, _, body)) = read_http1_request_raw(&mut socket).await {
+                            assert_eq!(body, b"charge-once");
+                            p_inner.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                });
+            }
+        });
+
+        let pool = Arc::new(RawConnectionPool::with_config(
+            Duration::from_secs(45),
+            16,
+            64,
+        ));
+        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/messages")
+            .parse()
+            .unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(&format!("127.0.0.1:{port}")).unwrap(),
+        );
+        let cases = OriginalHeaderCases {
+            cases: vec![("host".into(), b"Host".to_vec())],
+        };
+
+        let r1 = send_raw_request_with_pool(
+            &uri,
             &http::Method::POST,
             &headers,
             &cases,
@@ -2022,14 +2148,112 @@ mod tests {
             &http::Method::POST,
             &headers,
             &cases,
+            b"charge-once",
+            None,
+            &pool,
+        )
+        .await;
+        assert!(
+            r2.is_err(),
+            "non-idempotent POST must not retry after request bytes were written"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(accept_count.load(Ordering::SeqCst), 1);
+        assert_eq!(post_handled_count.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn pooled_evicts_peer_closed_connection_before_non_idempotent_post() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let post_handled_count = Arc::new(AtomicUsize::new(0));
+        let close_first = Arc::new(tokio::sync::Notify::new());
+        let a_clone = Arc::clone(&accept_count);
+        let p_clone = Arc::clone(&post_handled_count);
+        let close_clone = Arc::clone(&close_first);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let conn_id = a_clone.fetch_add(1, Ordering::SeqCst) + 1;
+                let p_inner = Arc::clone(&p_clone);
+                let close_wait = Arc::clone(&close_clone);
+                tokio::spawn(async move {
+                    if conn_id == 1 {
+                        if read_http1_request_raw(&mut socket).await.is_some() {
+                            p_inner.fetch_add(1, Ordering::SeqCst);
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none")
+                                .await;
+                            // Wait until the client has returned this socket to the pool, then close.
+                            close_wait.notified().await;
+                        }
+                    } else if read_http1_request_raw(&mut socket).await.is_some() {
+                        p_inner.fetch_add(1, Ordering::SeqCst);
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfresh")
+                            .await;
+                    }
+                });
+            }
+        });
+
+        let pool = Arc::new(RawConnectionPool::with_config(
+            Duration::from_secs(45),
+            16,
+            64,
+        ));
+        let uri: http::Uri = format!("http://127.0.0.1:{port}/v1/messages")
+            .parse()
+            .unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(&format!("127.0.0.1:{port}")).unwrap(),
+        );
+        let cases = OriginalHeaderCases {
+            cases: vec![("host".into(), b"Host".to_vec())],
+        };
+
+        let r1 = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
+            b"1",
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_full_body(r1).await, b"one");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(pool.idle_len(), 1);
+
+        // Close idle connection from server side and allow FIN to arrive before POST #2.
+        close_first.notify_one();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let r2 = send_raw_request_with_pool(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            &cases,
             b"2",
             None,
             &pool,
         )
         .await
         .unwrap();
-        assert_eq!(read_full_body(r2).await, b"retry");
+        assert_eq!(read_full_body(r2).await, b"fresh");
         assert_eq!(accept_count.load(Ordering::SeqCst), 2);
+        assert_eq!(post_handled_count.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
