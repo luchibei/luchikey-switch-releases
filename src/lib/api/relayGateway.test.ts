@@ -428,6 +428,70 @@ describe("usage calls", () => {
       paymentBalanceDisabled: false,
       serverTimezone: "",
       serverUtcOffset: "",
+      lotteryEnabled: false,
+      contactChannels: [],
+      contactServiceHours: "",
+      apiBaseUrl: "",
+    });
+  });
+
+  it("reads contact channels leniently, hides disabled or empty ones and puts the primary first", async () => {
+    invoke.mockResolvedValueOnce({
+      lottery_enabled: true,
+      contact_service_hours: " 每天 9:00-23:00 ",
+      api_base_url: "https://sub2api.example.com",
+      contact_channels: [
+        {
+          id: "qq",
+          type: "qq_group",
+          label: "QQ 群",
+          value: "123456",
+          sort_order: 2,
+        },
+        "not-an-object",
+        {
+          id: "off",
+          type: "wechat",
+          label: "旧微信",
+          value: "old",
+          enabled: false,
+        },
+        { id: "empty", type: "link", label: "空链接", value: "", url: "" },
+        {
+          id: "wx",
+          type: "wechat",
+          label: "微信",
+          value: "lk-help",
+          primary: true,
+          sort_order: 9,
+          qr_url: "https://x.example/qr.png",
+        },
+        {
+          id: "tg",
+          type: "telegram",
+          label: "Telegram",
+          value: "@lk",
+          url: "https://t.me/lk",
+          sort_order: 1,
+        },
+      ],
+    });
+    const settings = await usageApi.publicSettings();
+    expect(settings.lotteryEnabled).toBe(true);
+    expect(settings.contactServiceHours).toBe("每天 9:00-23:00");
+    expect(settings.apiBaseUrl).toBe("https://sub2api.example.com");
+    expect(settings.contactChannels.map((c) => c.id)).toEqual([
+      "wx",
+      "tg",
+      "qq",
+    ]);
+    expect(settings.contactChannels[0]).toMatchObject({
+      type: "wechat",
+      label: "微信",
+      value: "lk-help",
+      qrUrl: "https://x.example/qr.png",
+      primary: true,
+      enabled: true,
     });
   });
 

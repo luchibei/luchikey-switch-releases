@@ -9,6 +9,7 @@ import "./components/luchikey/theme.css";
 import { RelayAccountProvider } from "./components/luchikey/account/RelayAccountProvider";
 import { PaymentCenterProvider } from "@/components/luchikey/wallet/payment/PaymentCenter";
 import { SupportCenterProvider } from "@/components/luchikey/support/SupportCenter";
+import { ContactCenterProvider } from "@/components/luchikey/support/contact/ContactCenter";
 // 导入国际化配置
 import i18n, { i18nReady, syncLanguageFromSettings } from "./i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -161,10 +162,14 @@ async function bootstrap() {
                     {/* LuchiKey 版：工单对话框（钱包、账号菜单、失败请求、订单都开它；
                         包在充值外面，订单对话框里也能开工单） */}
                     <SupportCenterProvider>
-                      {/* LuchiKey 版：充值、订单对话框（应用里原生付款） */}
-                      <PaymentCenterProvider>
-                        <App />
-                      </PaymentCenterProvider>
+                      {/* LuchiKey 版：联系客服对话框（账号菜单、登录失败、充值失败……都开它；
+                          在工单里面：对话框里能直接提交工单；在充值外面：付款失败处也能开） */}
+                      <ContactCenterProvider>
+                        {/* LuchiKey 版：充值、订单对话框（应用里原生付款） */}
+                        <PaymentCenterProvider>
+                          <App />
+                        </PaymentCenterProvider>
+                      </ContactCenterProvider>
                     </SupportCenterProvider>
                   </RelayAccountProvider>
                 </TooltipProvider>

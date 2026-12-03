@@ -219,6 +219,16 @@ const AccountPage = lazy(() =>
     default: m.AccountPage,
   })),
 );
+const AllFeaturesPage = lazy(() =>
+  import("@/components/luchikey/hub/AllFeaturesPage").then((m) => ({
+    default: m.AllFeaturesPage,
+  })),
+);
+const LotteryPage = lazy(() =>
+  import("@/components/luchikey/lottery/LotteryPage").then((m) => ({
+    default: m.LotteryPage,
+  })),
+);
 const SessionManagerPage = lazy(() =>
   import("@/components/sessions/SessionManagerPage").then((m) => ({
     default: m.SessionManagerPage,
@@ -1189,6 +1199,7 @@ function App() {
       "lkWallet",
       "usage",
       "lkPrices",
+      "lkAll",
     ];
     const handleKeyDown = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
@@ -1207,7 +1218,7 @@ function App() {
         !event.shiftKey &&
         !event.defaultPrevented &&
         event.key >= "1" &&
-        event.key <= "5"
+        event.key <= "6"
       ) {
         if (
           authCoveringRef.current ||
@@ -2118,6 +2129,10 @@ function App() {
         );
       case "lkAccount":
         return <AccountPage />;
+      case "lkAll":
+        return <AllFeaturesPage onNavigate={openPageFromNav} />;
+      case "lkLottery":
+        return <LotteryPage onNavigate={openPageFromNav} />;
       default:
         return null;
     }

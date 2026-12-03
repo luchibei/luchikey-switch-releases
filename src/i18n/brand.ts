@@ -27,6 +27,12 @@ import { STATUS_MESSAGES } from "./luchikeyStatus";
 import { STUDIO_MESSAGES } from "./luchikeyStudio";
 import { SUBSCRIPTIONS_MESSAGES } from "./luchikeySubscriptions";
 import { MCP_MESSAGES } from "./luchikeyMcp";
+import { HUB_MESSAGES } from "./luchikeyHub";
+import { LOTTERY_MESSAGES } from "./luchikeyLottery";
+import { CONTACT_MESSAGES } from "./luchikeyContact";
+import { COUPONS_MESSAGES } from "./luchikeyCoupons";
+import { KEY_TOOLS_MESSAGES } from "./luchikeyKeyTools";
+import { BALANCE_ALERT_MESSAGES } from "./luchikeyBalanceAlert";
 
 /** 品牌名：标题、侧栏、托盘这些要露出名字的地方用它（改版前是「LuchiKey Switch」）。 */
 export const BRAND_NAME = "LuchiKey";
@@ -279,6 +285,12 @@ const zh: Messages = {
     ...STUDIO_MESSAGES.zh,
     ...SUBSCRIPTIONS_MESSAGES.zh,
     ...MCP_MESSAGES.zh,
+    ...HUB_MESSAGES.zh,
+    ...LOTTERY_MESSAGES.zh,
+    ...CONTACT_MESSAGES.zh,
+    ...COUPONS_MESSAGES.zh,
+    ...KEY_TOOLS_MESSAGES.zh,
+    ...BALANCE_ALERT_MESSAGES.zh,
     nav: {
       ...(CLIENT_MESSAGES.zh.nav as Messages),
       ...(PRICING_MESSAGES.zh.nav as Messages),
@@ -512,6 +524,12 @@ const zhTW: Messages = {
     ...STUDIO_MESSAGES["zh-TW"],
     ...SUBSCRIPTIONS_MESSAGES["zh-TW"],
     ...MCP_MESSAGES["zh-TW"],
+    ...HUB_MESSAGES["zh-TW"],
+    ...LOTTERY_MESSAGES["zh-TW"],
+    ...CONTACT_MESSAGES["zh-TW"],
+    ...COUPONS_MESSAGES["zh-TW"],
+    ...KEY_TOOLS_MESSAGES["zh-TW"],
+    ...BALANCE_ALERT_MESSAGES["zh-TW"],
     nav: {
       ...(CLIENT_MESSAGES["zh-TW"].nav as Messages),
       ...(PRICING_MESSAGES["zh-TW"].nav as Messages),
@@ -757,6 +775,12 @@ const en: Messages = {
     ...STUDIO_MESSAGES.en,
     ...SUBSCRIPTIONS_MESSAGES.en,
     ...MCP_MESSAGES.en,
+    ...HUB_MESSAGES.en,
+    ...LOTTERY_MESSAGES.en,
+    ...CONTACT_MESSAGES.en,
+    ...COUPONS_MESSAGES.en,
+    ...KEY_TOOLS_MESSAGES.en,
+    ...BALANCE_ALERT_MESSAGES.en,
     nav: {
       ...(CLIENT_MESSAGES.en.nav as Messages),
       ...(PRICING_MESSAGES.en.nav as Messages),

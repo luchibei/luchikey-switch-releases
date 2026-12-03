@@ -34,7 +34,10 @@ export type GlobalPage =
   | "lkPrices"
   | "lkStatus"
   // LuchiKey 版：账号与安全（资料、密码、登录邮箱、两步验证、通知、通行密钥）
-  | "lkAccount";
+  | "lkAccount"
+  // LuchiKey 版：全部功能（网页控制台的每一项在应用里的入口）、抽奖
+  | "lkAll"
+  | "lkLottery";
 
 export type View = AppPage | GlobalPage | "settings";
 
@@ -79,6 +82,8 @@ const GLOBAL_PAGES: GlobalPage[] = [
   "lkPrices",
   "lkStatus",
   "lkAccount",
+  "lkAll",
+  "lkLottery",
 ];
 
 export const VIEW_STORAGE_KEY = "cc-switch-last-view";

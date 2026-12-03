@@ -435,6 +435,65 @@ const KeyDailySchema = z
 
 export type KeyDailyUsage = z.output<typeof KeyDailySchema>;
 
+/**
+ * 站长配置的一个联系渠道（微信号、QQ、QQ 群、Telegram、邮箱、链接）。value 是给用户复制的；
+ * url 是可选的 https 链接（群邀请等），qrUrl 是可选的二维码图片。各字段没给时都有默认值。
+ */
+const ContactChannelSchema = z
+  .object({
+    id: str(),
+    type: str(),
+    label: str(),
+    value: str(),
+    url: str(),
+    qr_url: str(),
+    description: str(),
+    primary: bool(),
+    enabled: bool(true),
+    sort_order: num(),
+  })
+  .transform((channel) => ({
+    id: channel.id.trim(),
+    type: channel.type.trim(),
+    label: channel.label.trim(),
+    value: channel.value.trim(),
+    url: channel.url.trim(),
+    qrUrl: channel.qr_url.trim(),
+    description: channel.description.trim(),
+    primary: channel.primary,
+    enabled: channel.enabled,
+    sortOrder: channel.sort_order,
+  }));
+
+export type ContactChannel = z.output<typeof ContactChannelSchema>;
+
+/** 联系渠道列表：认不出的一项单独丢掉，不连累整份公开设置 */
+const ContactChannelListSchema = z
+  .array(z.unknown())
+  .nullish()
+  .transform((items) =>
+    (items ?? []).flatMap((item) => {
+      const parsed = ContactChannelSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  );
+
+/** 用户看得到的渠道：开着、有能复制或能打开的内容；置顶的在前，其余按站长排的顺序 */
+function visibleContactChannels(
+  channels: readonly ContactChannel[],
+): ContactChannel[] {
+  return channels
+    .filter((channel) => channel.enabled && (channel.value || channel.url))
+    .map((channel, index) => ({ channel, index }))
+    .sort(
+      (a, b) =>
+        Number(b.channel.primary) - Number(a.channel.primary) ||
+        a.channel.sortOrder - b.channel.sortOrder ||
+        a.index - b.index,
+    )
+    .map(({ channel }) => channel);
+}
+
 /** 网站的公开设置里和用量页有关的（管理员可以关掉「错误请求」） */
 /** 网关的公开设置里应用用得上的几个开关（没给时都当没开） */
 const PublicSettingsSchema = z
@@ -473,6 +532,11 @@ const PublicSettingsSchema = z
     doc_url: str(),
     server_timezone: str(),
     server_utc_offset: str(),
+    // 体验对齐：抽奖开关、结构化联系渠道与服务时间、站点给用户看的 API 地址
+    lottery_enabled: bool(),
+    contact_channels: ContactChannelListSchema,
+    contact_service_hours: str(),
+    api_base_url: str(),
   })
   .transform((settings) => ({
     errorRequestsVisible: settings.allow_user_view_error_requests,
@@ -538,6 +602,14 @@ const PublicSettingsSchema = z
     /** 网关服务器时区 */
     serverTimezone: settings.server_timezone.trim(),
     serverUtcOffset: settings.server_utc_offset.trim(),
+    /** 抽奖（网关开了抽奖功能） */
+    lotteryEnabled: settings.lottery_enabled,
+    /** 联系客服的渠道（已过滤掉关着的、空的；置顶在前） */
+    contactChannels: visibleContactChannels(settings.contact_channels),
+    /** 客服服务时间（站长写的一句话；没写时空串） */
+    contactServiceHours: settings.contact_service_hours.trim(),
+    /** 站点给用户看的 API 地址（「在其他软件里使用」用；空时用应用内置的网关地址） */
+    apiBaseUrl: settings.api_base_url.trim(),
   }));
 
 export type GatewaySettings = z.output<typeof PublicSettingsSchema>;
