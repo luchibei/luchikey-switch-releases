@@ -9,8 +9,8 @@ use tauri::State;
 
 use crate::relay_account::qr::QrMatrix;
 use crate::relay_account::types::{
-    CaptchaChallenge, CreateKeyInput, DashboardStats, KeyUsage, LoginAgreement, RedeemResult,
-    RelayApiKey, RelayGroup, UsageTrend,
+    CaptchaChallenge, CreateKeyInput, DashboardStats, KeyTestResult, KeyUsage, LoginAgreement,
+    RedeemResult, RelayApiKey, RelayGroup, UsageTrend,
 };
 use crate::relay_account::{
     AccountStatus, BindEmailInput, CallArgs, ChangePasswordInput, LoginInput, LoginOutcome,
@@ -146,6 +146,16 @@ pub async fn relay_key_delete(
     id: i64,
 ) -> Result<(), RelayError> {
     state.account()?.delete_key(id).await
+}
+
+/// 测一把 Key 连不连得通（按 ID）：Key 在 Rust 里查、在 Rust 里用，这里只回结果
+/// （通不通、状态码、耗时、模型数或失败的类别），不把 Key 交给前端
+#[tauri::command]
+pub async fn relay_key_test(
+    state: State<'_, RelayAccountState>,
+    id: i64,
+) -> Result<KeyTestResult, RelayError> {
+    state.account()?.test_key(id).await
 }
 
 // 账号与安全（第 4 批）：带密码、重设令牌，或者会让网关作废这个应用登录的几件事。

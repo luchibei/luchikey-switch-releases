@@ -93,13 +93,35 @@ export type RelayEndpoint =
   | "mcp.grants"
   | "mcp.revokeGrant"
   | "user.platformQuotas"
-  | "keys.concurrency";
+  | "keys.concurrency"
+  // 第 6 批（和网页控制台对齐）：抽奖、充值优惠券、通道监控 V2 分表、鹈鹕作品原文、流量统计
+  | "lottery.pools"
+  | "lottery.draw"
+  | "lottery.records"
+  | "lottery.invite"
+  | "lottery.claimInvitation"
+  | "payment.coupons"
+  | "payment.couponQuote"
+  | "payment.couponUsage"
+  | "monitor.v2Dimensions"
+  | "monitor.v2Models"
+  | "monitor.v2Errors"
+  | "pelican.item"
+  | "usage.traffic"
+  | "usage.trafficKeys";
 
 export interface RelayCallArgs {
   /** 路径参数：`id`（正整数）、`trade`（订单号）、`grant`（43 位 MCP 授权 ID） */
   path?: Record<string, string>;
   query?: Record<string, string>;
   body?: Record<string, unknown>;
+  /**
+   * 幂等键（UUID，`crypto.randomUUID()`）：同一次操作重试时给同一个，网关不会做两遍。
+   * 只有标了收的接口能带：`payment.createOrder` 可带可不带，`lottery.draw` 必须带；
+   * 别的接口带了、该带的没带、写法不是 UUID，都在本机拒绝（`kind: "invalidRequest"`，
+   * `reason` 是 `IDEMPOTENCY_KEY_NOT_ALLOWED` / `IDEMPOTENCY_KEY_REQUIRED` / `IDEMPOTENCY_KEY_INVALID`）。
+   */
+  idempotencyKey?: string;
 }
 
 function unexpected(endpoint: RelayEndpoint, issue: string): RelayError {

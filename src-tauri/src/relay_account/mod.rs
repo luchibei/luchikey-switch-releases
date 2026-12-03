@@ -9,6 +9,7 @@ mod auth;
 mod client;
 mod endpoints;
 mod error;
+mod key_test;
 mod mcp;
 pub mod qr;
 mod secrets;
@@ -19,6 +20,8 @@ pub mod types;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_parity;
 
 use tokio::sync::Mutex;
 

@@ -1886,6 +1886,7 @@ pub fn run() {
             commands::relay_groups_list,
             commands::relay_key_create,
             commands::relay_key_delete,
+            commands::relay_key_test,
             commands::relay_redeem,
             commands::relay_change_password,
             commands::relay_revoke_all_sessions,

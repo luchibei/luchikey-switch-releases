@@ -1364,6 +1364,7 @@ async fn creating_a_key_sends_one_idempotency_key_even_when_retried() {
         request_id: None,
         openai_default_service_tier: None,
         openai_default_fast_mode: None,
+        custom_key: None,
     };
     let key = h.account.create_key(&input).await.unwrap();
     assert_eq!(key.id, 99);
@@ -1390,6 +1391,7 @@ async fn a_retried_form_reuses_its_idempotency_key() {
         request_id: Some("0f8fad5b-d9cb-469f-a165-70867728950e".into()),
         openai_default_service_tier: None,
         openai_default_fast_mode: None,
+        custom_key: None,
     };
     h.account.create_key(&input).await.unwrap();
     h.account.create_key(&input).await.unwrap();
@@ -1491,6 +1493,7 @@ fn call_args(path: &[(&str, &str)], query: &[(&str, &str)], body: Option<Value>)
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
         body,
+        idempotency_key: None,
     }
 }
 

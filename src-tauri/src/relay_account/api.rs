@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::client::ApiRequest;
+use super::client::{normalize_idempotency_key, ApiRequest};
 use super::error::RelayError;
 use super::types::{
     CreateKeyInput, DashboardStats, KeyUsage, Paginated, RedeemResult, RelayApiKey, RelayGroup,
@@ -26,6 +26,10 @@ const MAX_QUOTA_USD: f64 = 1_000_000.0;
 /// 一把 Key 最多几个分组（网关的 `maxAPIKeyGroups`，含主分组）
 const MAX_KEY_GROUPS: usize = 20;
 const MAX_REDEEM_CODE_LEN: usize = 128;
+/// 自定义 Key：网关的 `ValidateCustomKey` 要至少 16 位、只有字母数字和 `_`、`-`；
+/// 最长 128 是数据库列宽
+const MIN_CUSTOM_KEY_LEN: usize = 16;
+const MAX_CUSTOM_KEY_LEN: usize = 128;
 /// 按天的花费。只带 `granularity=day`：不带日期时网关给截至它的「今天」的近 8 天；也不带
 /// `timezone`，日子按网关自己的时区切，和首页统计的「今日花费」对得上。
 const TREND_PATH: &str = "/usage/dashboard/trend";
@@ -37,8 +41,33 @@ struct UsageStats {
     stats: HashMap<String, KeyUsage>,
 }
 
+/// 和网关一样不裁空白：带空格的直接算不合规
+fn is_valid_custom_key(key: &str) -> bool {
+    (MIN_CUSTOM_KEY_LEN..=MAX_CUSTOM_KEY_LEN).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 impl CreateKeyInput {
+    /// 自定义的 Key；空串和网关一样当没给
+    fn chosen_key(&self) -> Option<&str> {
+        self.custom_key.as_deref().filter(|key| !key.is_empty())
+    }
+
     fn validate(&self) -> Result<(), RelayError> {
+        self.validate_limits()?;
+        self.validate_service_tier()?;
+        if self
+            .chosen_key()
+            .is_some_and(|key| !is_valid_custom_key(key))
+        {
+            return Err(RelayError::invalid_input("invalid custom key"));
+        }
+        Ok(())
+    }
+
+    fn validate_limits(&self) -> Result<(), RelayError> {
         let name = self.name.trim();
         if name.is_empty()
             || name.chars().count() > MAX_KEY_NAME_CHARS
@@ -73,6 +102,10 @@ impl CreateKeyInput {
         {
             return Err(RelayError::invalid_input("invalid expiry"));
         }
+        Ok(())
+    }
+
+    fn validate_service_tier(&self) -> Result<(), RelayError> {
         if let Some(tier) = self.openai_default_service_tier.as_deref() {
             if !matches!(tier, "default" | "priority" | "ultrafast") {
                 return Err(RelayError::invalid_input("invalid service tier"));
@@ -110,6 +143,9 @@ impl CreateKeyInput {
         if let Some(fast) = self.openai_default_fast_mode {
             body["openai_default_fast_mode"] = json!(fast);
         }
+        if let Some(key) = self.chosen_key() {
+            body["custom_key"] = json!(key);
+        }
         body
     }
 }
@@ -117,12 +153,11 @@ impl CreateKeyInput {
 /// 前端给的幂等键必须是 UUID（36 位，十六进制和连字符），否则这次新生成一个
 fn idempotency_key(request_id: Option<&str>) -> String {
     request_id
-        .filter(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
-        .map(str::to_ascii_lowercase)
+        .and_then(normalize_idempotency_key)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
 }
 
-fn check_key_id(id: i64) -> Result<(), RelayError> {
+pub(super) fn check_key_id(id: i64) -> Result<(), RelayError> {
     if id > 0 {
         Ok(())
     } else {
@@ -235,6 +270,7 @@ mod tests {
             request_id: None,
             openai_default_service_tier: None,
             openai_default_fast_mode: None,
+            custom_key: None,
         }
     }
 
@@ -329,6 +365,7 @@ mod tests {
             request_id: Some("0f8fad5b-d9cb-469f-a165-70867728950e".into()),
             openai_default_service_tier: None,
             openai_default_fast_mode: None,
+            custom_key: None,
         }
         .body();
         assert_eq!(
@@ -358,6 +395,52 @@ mod tests {
         }
         .body();
         assert_eq!(single, json!({"name": "k", "group_id": 3}));
+    }
+
+    #[test]
+    fn custom_keys_follow_the_gateway_rule() {
+        let custom = |key: &str| CreateKeyInput {
+            custom_key: Some(key.into()),
+            ..key_input("k")
+        };
+        let shortest = "a".repeat(MIN_CUSTOM_KEY_LEN);
+        let longest = "Z9_-".repeat(MAX_CUSTOM_KEY_LEN / 4);
+        for good in ["sk-my_own-KEY-0001", shortest.as_str(), longest.as_str()] {
+            let input = custom(good);
+            assert!(input.validate().is_ok(), "{} chars", good.len());
+            assert_eq!(input.body()["custom_key"], json!(good));
+        }
+        // 空串和网关一样当没给：不报错，也不发 custom_key
+        let empty = custom("");
+        assert!(empty.validate().is_ok());
+        assert_eq!(empty.body(), json!({"name": "k", "group_id": 3}));
+        let too_short = "a".repeat(MIN_CUSTOM_KEY_LEN - 1);
+        let too_long = "a".repeat(MAX_CUSTOM_KEY_LEN + 1);
+        for bad in [
+            too_short.as_str(),
+            too_long.as_str(),
+            " sk-my_own-KEY-0001",
+            "sk-my_own-KEY-0001 ",
+            "sk.my.own.key.00001",
+            "sk-my-own-key-密钥-0001",
+            "sk-my-own-key\n0001",
+        ] {
+            assert!(custom(bad).validate().is_err(), "{} chars", bad.len());
+        }
+    }
+
+    #[test]
+    fn create_key_input_debug_never_prints_the_custom_key() {
+        let input = CreateKeyInput {
+            custom_key: Some("sk-my_own-KEY-0001".into()),
+            request_id: Some("0f8fad5b-d9cb-469f-a165-70867728950e".into()),
+            ..key_input("visible-name")
+        };
+        let printed = format!("{input:?}");
+        assert!(!printed.contains("sk-my_own-KEY-0001"));
+        assert!(!printed.contains("0f8fad5b"));
+        assert!(printed.contains("visible-name"));
+        assert!(printed.contains("has_custom_key: true"));
     }
 
     #[test]

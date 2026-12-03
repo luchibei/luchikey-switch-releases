@@ -3,7 +3,16 @@
 //! 字段名照网关的 snake_case 读进来，发给前端时换成 camelCase；网关以后多了字段不影响，
 //! 少了的可选字段按默认值处理（网关随上游升级时字段会变）。
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// 网关给 `null` 时按默认值算（Go 的空切片会序列化成 `null`）。
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// 登录、两步验证、刷新返回的令牌。网关的 Redis 出问题时可能不给 `refresh_token` 和
 /// `expires_in`，这种会话只能用到访问令牌过期为止。`Debug` 不打印令牌。
@@ -90,6 +99,65 @@ pub struct DashboardStats {
     pub today_actual_cost: f64,
     #[serde(default)]
     pub total_actual_cost: f64,
+    // 以下是和网页控制台首页对齐的字段；旧网关不给时都是 0 / 空
+    #[serde(default)]
+    pub total_requests: i64,
+    /// 按标准价算的花费（`*_actual_cost` 是实际扣的）
+    #[serde(default)]
+    pub today_cost: f64,
+    #[serde(default)]
+    pub total_cost: f64,
+    #[serde(default)]
+    pub today_input_tokens: i64,
+    #[serde(default)]
+    pub today_output_tokens: i64,
+    #[serde(default)]
+    pub today_cache_creation_tokens: i64,
+    #[serde(default)]
+    pub today_cache_read_tokens: i64,
+    #[serde(default)]
+    pub today_tokens: i64,
+    #[serde(default)]
+    pub total_input_tokens: i64,
+    #[serde(default)]
+    pub total_output_tokens: i64,
+    #[serde(default)]
+    pub total_cache_creation_tokens: i64,
+    #[serde(default)]
+    pub total_cache_read_tokens: i64,
+    #[serde(default)]
+    pub total_tokens: i64,
+    #[serde(default)]
+    pub average_duration_ms: f64,
+    /// 近 5 分钟平均每分钟请求数
+    #[serde(default)]
+    pub rpm: i64,
+    /// 近 5 分钟平均每分钟 Token 数
+    #[serde(default)]
+    pub tpm: i64,
+    /// 按平台拆分（没有用量的平台网关不给）
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub by_platform: Vec<PlatformStats>,
+}
+
+/// 首页统计里一个平台的用量（`by_platform` 的一行）。
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct PlatformStats {
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub total_requests: i64,
+    #[serde(default)]
+    pub total_tokens: i64,
+    #[serde(default)]
+    pub total_actual_cost: f64,
+    #[serde(default)]
+    pub today_requests: i64,
+    #[serde(default)]
+    pub today_tokens: i64,
+    #[serde(default)]
+    pub today_actual_cost: f64,
 }
 
 /// 一天的花费：`/usage/dashboard/trend` 的一行（首页「近 7 天花费」图只用这几项）。
@@ -136,6 +204,28 @@ pub struct RelayGroup {
     pub claude_code_only: bool,
     #[serde(default)]
     pub allow_messages_dispatch: bool,
+    // 以下是和网页控制台分组卡片对齐的字段；旧网关不给时按「没有这个限制」算
+    /// 高峰时段倍率开没开；开了的话每天 `peak_start`–`peak_end`（`HH:MM`，含头不含尾）
+    /// 在 `rate_multiplier` 上再乘 `peak_rate_multiplier`
+    #[serde(default)]
+    pub peak_rate_enabled: bool,
+    #[serde(default)]
+    pub peak_start: String,
+    #[serde(default)]
+    pub peak_end: String,
+    #[serde(default)]
+    pub peak_rate_multiplier: f64,
+    #[serde(default)]
+    pub allow_image_generation: bool,
+    /// 快速模式的倍率；网关没配时不给
+    #[serde(default)]
+    pub fast_multiplier: Option<f64>,
+    /// 每分钟请求数上限，0 = 不限
+    #[serde(default)]
+    pub rpm_limit: i64,
+    /// 思考强度上限（`low`、`medium`、`high`……），空 = 不限
+    #[serde(default)]
+    pub max_reasoning_effort: String,
 }
 
 /// 一把 API Key。`key` 是完整的 Key：用于工具时要写进配置，界面上只显示打码的。
@@ -179,6 +269,18 @@ pub struct RelayApiKey {
     pub openai_default_fast_mode: bool,
     #[serde(default)]
     pub group: Option<RelayGroup>,
+    // 以下是和网页控制台 Key 列表对齐的字段；旧网关不给时是 `None`
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub last_used_at: Option<String>,
+    #[serde(default)]
+    pub last_used_ip: Option<String>,
+    /// 1 天、7 天限额窗口什么时候重置（窗口还没开始时网关不给）
+    #[serde(default)]
+    pub reset_1d_at: Option<String>,
+    #[serde(default)]
+    pub reset_7d_at: Option<String>,
 }
 
 impl std::fmt::Debug for RelayApiKey {
@@ -273,8 +375,8 @@ pub struct RedeemGroup {
     pub name: String,
 }
 
-/// 新建 Key 的参数（前端传来的，camelCase）。
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+/// 新建 Key 的参数（前端传来的，camelCase）。`Debug` 不打印自定义的 Key。
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateKeyInput {
     pub name: String,
@@ -297,4 +399,65 @@ pub struct CreateKeyInput {
     pub openai_default_service_tier: Option<String>,
     #[serde(default)]
     pub openai_default_fast_mode: Option<bool>,
+    /// 自己定的 Key 值（至少 16 位，只能有字母、数字、`_`、`-`）；不给或空串是让网关生成
+    #[serde(default)]
+    pub custom_key: Option<String>,
+}
+
+impl std::fmt::Debug for CreateKeyInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateKeyInput")
+            .field("name", &self.name)
+            .field("group_id", &self.group_id)
+            .field("group_ids", &self.group_ids)
+            .field("quota", &self.quota)
+            .field("expires_in_days", &self.expires_in_days)
+            .field("has_request_id", &self.request_id.is_some())
+            .field(
+                "openai_default_service_tier",
+                &self.openai_default_service_tier,
+            )
+            .field("openai_default_fast_mode", &self.openai_default_fast_mode)
+            .field("has_custom_key", &self.custom_key.is_some())
+            .finish()
+    }
+}
+
+/// 一把 Key 连不连得通（`relay_key_test`）：只有结果，不带 Key。
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyTestResult {
+    /// 网关认这把 Key，并回了模型列表。不代表余额、额度够用：要模型列表时网关不查这两样
+    pub ok: bool,
+    /// HTTP 状态码（连上了网关才有）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    pub latency_ms: u64,
+    /// 这把 Key 能用的模型数（`ok` 时才有）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_count: Option<usize>,
+    /// 没通的话是哪一类（`ok` 时没有）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<KeyTestErrorKind>,
+    /// 网关的原因码（如 `INVALID_API_KEY`、`API_KEY_DISABLED`、`API_KEY_EXPIRED`），给了才有
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyTestErrorKind {
+    /// 连不上网关
+    Network,
+    Timeout,
+    /// 401：Key 不对、已停用，或账号有问题
+    Unauthorized,
+    /// 403：Key 过期、分组不让用、IP 不在白名单……（看 `reason`）
+    Forbidden,
+    /// 429：被限流
+    RateLimited,
+    /// 网关出错（5xx）
+    Server,
+    /// 回了看不懂的内容（包括别的 4xx）
+    UnexpectedResponse,
 }

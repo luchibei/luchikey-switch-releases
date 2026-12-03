@@ -111,6 +111,13 @@ impl ApiRequest {
     }
 }
 
+/// 幂等键只认 UUID 的写法（36 位，十六进制和连字符），统一成小写；别的写法是 `None`。
+/// 有类型的命令（新建 Key）和白名单调用（下单、抽奖）用的是同一条规则。
+pub(crate) fn normalize_idempotency_key(raw: &str) -> Option<String> {
+    let valid = raw.len() == 36 && raw.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    valid.then(|| raw.to_ascii_lowercase())
+}
+
 /// 指向一个网关（正式是 [`crate::edition::HOME_URL`]，测试是本机的模拟网关）。
 #[derive(Debug, Clone)]
 pub(crate) struct GatewayClient {
@@ -224,7 +231,7 @@ fn accept_language() -> String {
     }
 }
 
-fn transport_error(error: reqwest::Error) -> RelayError {
+pub(super) fn transport_error(error: reqwest::Error) -> RelayError {
     let kind = if error.is_timeout() {
         RelayErrorKind::Timeout
     } else {
@@ -248,7 +255,7 @@ fn parse_retry_after(headers: &header::HeaderMap) -> Option<u64> {
     Some((wait_secs as u64).min(MAX_RETRY_AFTER_SECS))
 }
 
-async fn read_limited(
+pub(super) async fn read_limited(
     mut response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>, RelayError> {
@@ -287,7 +294,7 @@ fn read_decoder_limited<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<
     Ok(out)
 }
 
-fn decompress_if_needed(
+pub(super) fn decompress_if_needed(
     encoding: Option<&str>,
     body: Vec<u8>,
     max_bytes: usize,
@@ -501,6 +508,25 @@ mod tests {
         let created = ApiRequest::post("/keys", json!({})).with_idempotency_key("abc");
         assert_eq!(created.idempotency_key.as_deref(), Some("abc"));
         assert_eq!(created.method, Method::POST);
+    }
+
+    #[test]
+    fn idempotency_keys_must_look_like_a_uuid() {
+        let id = "0F8FAD5B-D9CB-469F-A165-70867728950E";
+        assert_eq!(
+            normalize_idempotency_key(id).as_deref(),
+            Some("0f8fad5b-d9cb-469f-a165-70867728950e")
+        );
+        for bad in [
+            "",
+            "not-a-uuid",
+            "ord-0f8fad5b-d9cb-469f-a165-70867728950e",
+            "0f8fad5b-d9cb-469f-a165-70867728950e\n",
+            "0f8fad5b-d9cb-469f-a165-70867728950g",
+            "0f8fad5b d9cb 469f a165 70867728950e",
+        ] {
+            assert_eq!(normalize_idempotency_key(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

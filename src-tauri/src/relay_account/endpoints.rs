@@ -3,7 +3,8 @@
 //! 除了 `api.rs` 里有类型的那几个接口，其余的用户接口都走这张白名单：前端只能按名字调用这里
 //! 列出的接口；路径参数、查询参数、请求体都在这里检查，不合规的请求不发出去；访问令牌照旧
 //! 只在 Rust 里。回应是网关信封里的 `data`（原样的 JSON），由前端按各接口的格式校验。
-//! 新接口加在 [`ENDPOINTS`] 里，并在 `tests.rs` 的模拟网关上测一遍。
+//! 新接口加在 [`ENDPOINTS`] 里（第 6 批起按批分文件，见 `endpoints/batch6.rs`），并在模拟网关上
+//! 测一遍（`tests.rs`、`tests_parity.rs`）。
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -11,12 +12,18 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::client::ApiRequest;
-use super::error::RelayError;
+use super::client::{normalize_idempotency_key, ApiRequest};
+use super::error::{RelayError, RelayErrorKind};
 use super::RelayAccount;
+
+mod batch6;
+#[cfg(test)]
+mod tests_idempotency;
 
 /// 查询参数值默认最长多少字
 const MAX_QUERY_VALUE_CHARS: usize = 200;
+/// 流量统计的翻页游标、Key 搜索词（网关上限 256）
+const MAX_TRAFFIC_TEXT_CHARS: usize = 256;
 /// `keys.concurrency` `ids` 最多 100 个整数 ID 逗号拼接，放宽字符上限
 const MAX_CONCURRENCY_IDS: usize = 100;
 const MAX_CONCURRENCY_IDS_CHARS: usize = 2000;
@@ -44,6 +51,17 @@ enum Body {
     Json,
 }
 
+/// 收不收幂等键（`Idempotency-Key` 头）。键由前端给：同一次操作重试时给同一个，网关不会做两遍。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Idempotency {
+    /// 不收：给了就拒绝
+    None,
+    /// 可带可不带（下单）
+    Optional,
+    /// 必须带（抽奖：没有这个头网关直接回 400）
+    Required,
+}
+
 /// 白名单里的一个接口。`path` 里可以有 `{id}`（正整数）和 `{trade}`（订单号：字母、数字、`_`、`-`）。
 #[derive(Debug)]
 struct Endpoint {
@@ -55,6 +73,7 @@ struct Endpoint {
     access: Access,
     /// 大响应接口（价格表、通道监控全量矩阵等）的响应体上限；`None` 用默认 4 MiB
     max_body_bytes: Option<usize>,
+    idempotency: Idempotency,
 }
 
 const fn endpoint(
@@ -73,6 +92,29 @@ const fn endpoint(
         body,
         access,
         max_body_bytes: None,
+        idempotency: Idempotency::None,
+    }
+}
+
+/// 收幂等键的接口
+const fn keyed_endpoint(
+    name: &'static str,
+    method: Method,
+    path: &'static str,
+    query: &'static [&'static str],
+    body: Body,
+    access: Access,
+    idempotency: Idempotency,
+) -> Endpoint {
+    Endpoint {
+        name,
+        method,
+        path,
+        query,
+        body,
+        access,
+        max_body_bytes: None,
+        idempotency,
     }
 }
 
@@ -96,6 +138,7 @@ const fn large_endpoint(
         body,
         access,
         max_body_bytes: Some(max_body_bytes),
+        idempotency: Idempotency::None,
     }
 }
 
@@ -240,13 +283,15 @@ static ENDPOINTS: &[Endpoint] = &[
         Body::None,
         Access::User,
     ),
-    endpoint(
+    // 带幂等键时，同一张表单重试（超时后再点一次）网关回原来那一单，不会下两单
+    keyed_endpoint(
         "payment.createOrder",
         Method::POST,
         "/payment/orders",
         NO_QUERY,
         Body::Json,
         Access::User,
+        Idempotency::Optional,
     ),
     endpoint(
         "payment.order",
@@ -855,7 +900,7 @@ static ENDPOINTS: &[Endpoint] = &[
     ),
 ];
 
-/// 前端给的参数：路径参数、查询参数、请求体。
+/// 前端给的参数：路径参数、查询参数、请求体、幂等键。
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CallArgs {
@@ -865,6 +910,9 @@ pub struct CallArgs {
     pub query: BTreeMap<String, String>,
     #[serde(default)]
     pub body: Option<Value>,
+    /// 幂等键（UUID）；只有白名单里标了收的接口能带
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 /// 不打印 `body` 里的值（TOTP 等白名单接口会在这里带密码、验证码或 setup_token）
@@ -881,13 +929,18 @@ impl std::fmt::Debug for CallArgs {
             .field("path", &self.path)
             .field("query_keys", &self.query.keys().collect::<Vec<_>>())
             .field("body", &body_summary)
+            .field("has_idempotency_key", &self.idempotency_key.is_some())
             .finish()
     }
 }
 
+/// 白名单里的全部接口（各批合在一起）
+fn all_endpoints() -> impl Iterator<Item = &'static Endpoint> {
+    ENDPOINTS.iter().chain(batch6::ENDPOINTS.iter())
+}
+
 fn find(name: &str) -> Result<&'static Endpoint, RelayError> {
-    ENDPOINTS
-        .iter()
+    all_endpoints()
         .find(|endpoint| endpoint.name == name)
         .ok_or_else(|| RelayError::invalid_input("unknown endpoint"))
 }
@@ -981,6 +1034,23 @@ fn fill_path(template: &str, params: &HashMap<String, String>) -> Result<String,
     Ok(path)
 }
 
+/// 一个查询参数的值最长多少字：通道监控 V2 的多选筛选、流量统计的游标和搜索词比默认的长
+fn query_value_limit(endpoint: &str, key: &str) -> usize {
+    let monitor_v2 = matches!(
+        endpoint,
+        "monitor.v2Matrix"
+            | "monitor.v2Snapshot"
+            | "monitor.v2Dimensions"
+            | "monitor.v2Models"
+            | "monitor.v2Errors"
+    );
+    match (endpoint, key) {
+        (_, "model" | "group_id" | "platform") if monitor_v2 => MAX_MONITOR_MULTI_FILTER_CHARS,
+        ("usage.traffic", "cursor") | ("usage.trafficKeys", "q") => MAX_TRAFFIC_TEXT_CHARS,
+        _ => MAX_QUERY_VALUE_CHARS,
+    }
+}
+
 fn check_query(
     endpoint: &Endpoint,
     query: &BTreeMap<String, String>,
@@ -1003,14 +1073,7 @@ fn check_query(
                 }
                 return Ok((key.clone(), value.clone()));
             }
-            let max_chars = if matches!(endpoint.name, "monitor.v2Matrix" | "monitor.v2Snapshot")
-                && matches!(key.as_str(), "model" | "group_id" | "platform")
-            {
-                MAX_MONITOR_MULTI_FILTER_CHARS
-            } else {
-                MAX_QUERY_VALUE_CHARS
-            };
-            if value.chars().count() <= max_chars {
+            if value.chars().count() <= query_value_limit(endpoint.name, key) {
                 Ok((key.clone(), value.clone()))
             } else {
                 Err(invalid())
@@ -1038,15 +1101,45 @@ fn check_body(rule: Body, body: Option<Value>) -> Result<Option<Value>, RelayErr
     }
 }
 
+/// 幂等键：不收的接口给了、必须带的接口没给、写法不是 UUID，都不发请求（`reason` 说是哪一种）。
+/// 写法的规则和新建 Key 用的是同一条（[`normalize_idempotency_key`]）。
+fn check_idempotency(rule: Idempotency, key: Option<&str>) -> Result<Option<String>, RelayError> {
+    let refuse = |reason: &str, message: &str| {
+        RelayError::with_reason(RelayErrorKind::InvalidRequest, reason, message)
+    };
+    match (rule, key) {
+        (Idempotency::None | Idempotency::Optional, None) => Ok(None),
+        (Idempotency::Required, None) => Err(refuse(
+            "IDEMPOTENCY_KEY_REQUIRED",
+            "this endpoint needs an idempotency key",
+        )),
+        (Idempotency::None, Some(_)) => Err(refuse(
+            "IDEMPOTENCY_KEY_NOT_ALLOWED",
+            "this endpoint takes no idempotency key",
+        )),
+        (Idempotency::Optional | Idempotency::Required, Some(raw)) => {
+            normalize_idempotency_key(raw)
+                .map(Some)
+                .ok_or_else(|| refuse("IDEMPOTENCY_KEY_INVALID", "idempotency key must be a UUID"))
+        }
+    }
+}
+
 /// 白名单里的接口加上检查过的参数，组成一次请求；不合规时不发请求，直接报 `InvalidRequest`。
 fn build_request(endpoint: &Endpoint, args: CallArgs) -> Result<ApiRequest, RelayError> {
     let path = fill_path(endpoint.path, &args.path)?;
     let query = check_query(endpoint, &args.query)?;
+    let idempotency_key = check_idempotency(endpoint.idempotency, args.idempotency_key.as_deref())?;
     let body = check_body(endpoint.body, args.body)?;
-    let mut request = ApiRequest::new(endpoint.method.clone(), path, body);
-    if let Some(limit) = endpoint.max_body_bytes {
-        request = request.with_max_body_bytes(limit);
-    }
+    let request = ApiRequest::new(endpoint.method.clone(), path, body);
+    let request = match endpoint.max_body_bytes {
+        Some(limit) => request.with_max_body_bytes(limit),
+        None => request,
+    };
+    let request = match idempotency_key {
+        Some(key) => request.with_idempotency_key(key),
+        None => request,
+    };
     Ok(query.into_iter().fold(request, |request, (key, value)| {
         request.with_query(&key, value)
     }))
@@ -1067,10 +1160,13 @@ impl RelayAccount {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::relay_account::error::RelayErrorKind;
     use serde_json::json;
 
-    fn args(path: &[(&str, &str)], query: &[(&str, &str)], body: Option<Value>) -> CallArgs {
+    pub(super) fn args(
+        path: &[(&str, &str)],
+        query: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> CallArgs {
         CallArgs {
             path: path
                 .iter()
@@ -1081,30 +1177,33 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             body,
+            idempotency_key: None,
         }
     }
 
-    fn build(name: &str, call: CallArgs) -> Result<ApiRequest, RelayError> {
+    pub(super) fn build(name: &str, call: CallArgs) -> Result<ApiRequest, RelayError> {
         build_request(find(name)?, call)
     }
 
-    fn refused(result: Result<ApiRequest, RelayError>) {
+    pub(super) fn refused(result: Result<ApiRequest, RelayError>) {
         let error = result.unwrap_err();
         assert_eq!(error.kind, RelayErrorKind::InvalidRequest, "{error}");
     }
 
     #[test]
     fn every_endpoint_is_unique_and_well_formed() {
-        let mut names: Vec<&str> = ENDPOINTS.iter().map(|e| e.name).collect();
+        let total = all_endpoints().count();
+        let mut names: Vec<&str> = all_endpoints().map(|e| e.name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), ENDPOINTS.len(), "duplicate endpoint names");
-        for endpoint in ENDPOINTS {
+        assert_eq!(names.len(), total, "duplicate endpoint names");
+        for endpoint in all_endpoints() {
             assert!(endpoint.path.starts_with('/'), "{}", endpoint.name);
             assert!(!endpoint.path.contains("/admin"), "{}", endpoint.name);
-            // GET 不带请求体
+            // GET 不带请求体，也不收幂等键
             if endpoint.method == Method::GET {
                 assert_eq!(endpoint.body, Body::None, "{}", endpoint.name);
+                assert_eq!(endpoint.idempotency, Idempotency::None, "{}", endpoint.name);
             }
         }
     }

@@ -112,6 +112,40 @@ export interface RelayDashboardStats {
   todayRequests: number;
   todayActualCost: number;
   totalActualCost: number;
+  // 以下和网页控制台首页对齐；后端总会给（旧网关不给的是 0 / 空列表）
+  totalRequests?: number;
+  /** 按标准价算的花费（`*ActualCost` 是实际扣的） */
+  todayCost?: number;
+  totalCost?: number;
+  todayInputTokens?: number;
+  todayOutputTokens?: number;
+  todayCacheCreationTokens?: number;
+  todayCacheReadTokens?: number;
+  todayTokens?: number;
+  totalInputTokens?: number;
+  totalOutputTokens?: number;
+  totalCacheCreationTokens?: number;
+  totalCacheReadTokens?: number;
+  totalTokens?: number;
+  averageDurationMs?: number;
+  /** 近 5 分钟平均每分钟请求数 */
+  rpm?: number;
+  /** 近 5 分钟平均每分钟 Token 数 */
+  tpm?: number;
+  /** 按平台拆分（没有用量的平台网关不给） */
+  byPlatform?: RelayPlatformStats[];
+}
+
+/** 首页统计里一个平台的用量 */
+export interface RelayPlatformStats {
+  /** `anthropic`、`openai`、`gemini`…… */
+  platform: string;
+  totalRequests: number;
+  totalTokens: number;
+  totalActualCost: number;
+  todayRequests: number;
+  todayTokens: number;
+  todayActualCost: number;
 }
 
 /** 一天的花费（首页「近 7 天花费」图） */
@@ -139,6 +173,22 @@ export interface RelayGroup {
   subscriptionType: string;
   claudeCodeOnly: boolean;
   allowMessagesDispatch: boolean;
+  // 以下和网页控制台的分组卡片对齐；后端总会给（旧网关不给的按「没有这个限制」算）
+  /**
+   * 高峰时段倍率开没开：开了的话每天 `peakStart`–`peakEnd`（`HH:MM`，含头不含尾，网关的时区）
+   * 在 `rateMultiplier` 上再乘 `peakRateMultiplier`
+   */
+  peakRateEnabled?: boolean;
+  peakStart?: string;
+  peakEnd?: string;
+  peakRateMultiplier?: number;
+  allowImageGeneration?: boolean;
+  /** 快速模式的倍率；网关没配时是 null */
+  fastMultiplier?: number | null;
+  /** 每分钟请求数上限，0 = 不限 */
+  rpmLimit?: number;
+  /** 思考强度上限（`low`、`medium`、`high`……），空串 = 不限 */
+  maxReasoningEffort?: string;
 }
 
 export interface RelayApiKey {
@@ -163,6 +213,14 @@ export interface RelayApiKey {
   openaiDefaultServiceTier?: "default" | "priority" | "ultrafast" | null;
   openaiDefaultFastMode?: boolean;
   group: RelayGroup | null;
+  // 以下和网页控制台的 Key 列表对齐（ISO 时间）；旧网关不给的是 null
+  createdAt?: string | null;
+  /** 没用过是 null */
+  lastUsedAt?: string | null;
+  lastUsedIp?: string | null;
+  /** 1 天、7 天限额窗口什么时候重置（窗口还没开始时是 null） */
+  reset1dAt?: string | null;
+  reset7dAt?: string | null;
 }
 
 export interface RelayKeyUsage {
@@ -187,6 +245,38 @@ export interface RelayCreateKeyInput {
   openaiDefaultServiceTier?: "default" | "priority" | "ultrafast" | null;
   /** OpenAI 默认快速模式（须与档位一致：`tier !== "default"`） */
   openaiDefaultFastMode?: boolean | null;
+  /**
+   * 自己定的 Key 值：16–128 位，只能有字母、数字、`_`、`-`（和网关的规则一样，不合规在本机
+   * 就拒绝）。不给或空串是让网关生成。重复时网关回 `conflict` / `API_KEY_EXISTS`。
+   */
+  customKey?: string | null;
+}
+
+export type RelayKeyTestErrorKind =
+  | "network"
+  | "timeout"
+  /** 401：Key 不对、已停用，或账号有问题 */
+  | "unauthorized"
+  /** 403：Key 过期、分组不让用、IP 不在白名单……（看 `reason`） */
+  | "forbidden"
+  /** 429：被限流 */
+  | "rateLimited"
+  | "server"
+  | "unexpectedResponse";
+
+/** 一把 Key 连不连得通（{@link relayAccountApi.testKey}）：只有结果，不带 Key */
+export interface RelayKeyTestResult {
+  /** 网关认这把 Key，并回了模型列表。不代表余额、额度够用：要模型列表时网关不查这两样 */
+  ok: boolean;
+  /** HTTP 状态码（连上了网关才有） */
+  status?: number;
+  latencyMs: number;
+  /** 这把 Key 能用的模型数（`ok` 时才有） */
+  modelCount?: number;
+  /** 没通的话是哪一类（`ok` 时没有） */
+  errorKind?: RelayKeyTestErrorKind;
+  /** 网关的原因码，如 `INVALID_API_KEY`、`API_KEY_DISABLED`、`API_KEY_EXPIRED` */
+  reason?: string;
 }
 
 export interface RelayRedeemResult {
@@ -281,10 +371,19 @@ export const relayAccountApi = {
         requestId: input.requestId ?? null,
         openaiDefaultServiceTier: input.openaiDefaultServiceTier ?? null,
         openaiDefaultFastMode: input.openaiDefaultFastMode ?? null,
+        // 给了才带：不给时让网关生成
+        ...(input.customKey ? { customKey: input.customKey } : {}),
       },
     }),
 
   deleteKey: (id: number): Promise<void> => invoke("relay_key_delete", { id }),
+
+  /**
+   * 测一把 Key 连不连得通（按 ID）：Key 在后端查、在后端用，这里只拿到结果。
+   * Key 不通、网络不通是 `ok: false` 的结果；这把 Key 查不到、登录失效才以 {@link RelayError} 拒绝。
+   */
+  testKey: (id: number): Promise<RelayKeyTestResult> =>
+    invoke("relay_key_test", { id }),
 
   redeem: (code: string): Promise<RelayRedeemResult> =>
     invoke("relay_redeem", { code }),
