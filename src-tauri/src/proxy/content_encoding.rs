@@ -5,7 +5,9 @@
 //! 共用同一套解压逻辑。
 
 use axum::http::header::HeaderMap;
-use std::io::Read;
+use bytes::Bytes;
+use futures::stream::{Stream, StreamExt};
+use std::io::{Read, Write};
 
 /// 把 content-encoding 值拆成有序 coding 列表（去掉 identity 与空值）。
 ///
@@ -194,6 +196,91 @@ pub(crate) fn get_content_encoding(headers: &HeaderMap) -> Option<String> {
         return None;
     }
     Some(combined)
+}
+
+struct BoundedDecodeWriter {
+    buf: Vec<u8>,
+    total: usize,
+    limit: usize,
+}
+
+impl BoundedDecodeWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            total: 0,
+            limit,
+        }
+    }
+
+    fn take_chunk(&mut self) -> Bytes {
+        Bytes::from(std::mem::take(&mut self.buf))
+    }
+}
+
+impl Write for BoundedDecodeWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let next = self.total.saturating_add(data.len());
+        if next > self.limit {
+            return Err(DecompressError::TooLarge { limit: self.limit }.into());
+        }
+        self.buf.extend_from_slice(data);
+        self.total = next;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Incrementally decompresses a gzip HTTP byte stream (`Z_SYNC_FLUSH`-friendly),
+/// yielding decoded plaintext chunks immediately without waiting for EOF while
+/// enforcing `max_output_bytes` and verifying the gzip trailer on clean EOF.
+pub(crate) fn decode_gzip_stream(
+    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+    max_output_bytes: usize,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    async_stream::stream! {
+        let mut decoder = flate2::write::GzDecoder::new(BoundedDecodeWriter::new(max_output_bytes));
+        tokio::pin!(stream);
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(chunk) => {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    if let Err(e) = decoder.write_all(&chunk) {
+                        yield Err(e);
+                        return;
+                    }
+                    if let Err(e) = decoder.flush() {
+                        yield Err(e);
+                        return;
+                    }
+                    let decoded = decoder.get_mut().take_chunk();
+                    if !decoded.is_empty() {
+                        yield Ok(decoded);
+                    }
+                }
+                Err(e) => {
+                    yield Err(e);
+                    return;
+                }
+            }
+        }
+        match decoder.finish() {
+            Ok(mut writer) => {
+                let tail = writer.take_chunk();
+                if !tail.is_empty() {
+                    yield Ok(tail);
+                }
+            }
+            Err(e) => {
+                yield Err(e);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -409,5 +496,66 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.append("content-encoding", HeaderValue::from_static("identity"));
         assert_eq!(get_content_encoding(&headers), None);
+    }
+
+    #[tokio::test]
+    async fn decode_gzip_stream_yields_incrementally_on_sync_flush_and_rejects_truncated() {
+        use std::io::Write;
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+        let input = futures::stream::unfold(rx, |mut r| async move {
+            r.recv().await.map(|item| (item, r))
+        });
+        let mut decoded_stream = Box::pin(decode_gzip_stream(input, 1024 * 1024));
+
+        // Compress event 1 with Z_SYNC_FLUSH (Write::flush) without closing gzip stream
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let ev1 = b"event: response.created\ndata: {\"type\":\"response.created\"}\n\n";
+        enc.write_all(ev1).unwrap();
+        enc.flush().unwrap();
+        let chunk1 = std::mem::take(enc.get_mut());
+        tx.send(Ok(Bytes::from(chunk1))).await.unwrap();
+
+        // Client MUST receive ev1 immediately BEFORE ev2 or EOF is sent
+        let out1 = tokio::time::timeout(std::time::Duration::from_secs(1), decoded_stream.next())
+            .await
+            .expect("ev1 should not block on EOF")
+            .unwrap()
+            .unwrap();
+        assert_eq!(out1.as_ref(), ev1);
+
+        let ev2 = b"event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n";
+        enc.write_all(ev2).unwrap();
+        let final_chunk = enc.finish().unwrap();
+        let split_at = final_chunk.len().saturating_sub(2);
+        tx.send(Ok(Bytes::from(final_chunk[..split_at].to_vec()))).await.unwrap();
+        drop(tx);
+
+        // Drain remainder -> truncated trailer MUST yield Err
+        let mut saw_err = false;
+        while let Some(item) = decoded_stream.next().await {
+            if item.is_err() {
+                saw_err = true;
+                break;
+            }
+        }
+        assert!(saw_err, "truncated gzip trailer must surface error on EOF");
+    }
+
+    #[tokio::test]
+    async fn decode_gzip_stream_enforces_max_output_limit() {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&vec![b'a'; 8192]).unwrap();
+        let gz = enc.finish().unwrap();
+        let input = futures::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(gz)) });
+        let mut decoded = Box::pin(decode_gzip_stream(input, 1024));
+        let mut got_err = false;
+        while let Some(item) = decoded.next().await {
+            if item.is_err() {
+                got_err = true;
+                break;
+            }
+        }
+        assert!(got_err, "stream decompression must abort above max_output_bytes");
     }
 }

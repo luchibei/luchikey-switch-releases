@@ -3,7 +3,9 @@
 //! 统一处理流式和非流式 API 响应
 
 use super::{
-    content_encoding::{decompress_body_with_limit, get_content_encoding, DecompressError},
+    content_encoding::{
+        decode_gzip_stream, decompress_body_with_limit, get_content_encoding, DecompressError,
+    },
     forwarder::ActiveConnectionGuard,
     handler_config::{StreamUsageEventFilter, UsageParserConfig},
     handler_context::{RequestContext, StreamingTimeoutConfig},
@@ -174,24 +176,35 @@ pub async fn handle_streaming(
         status.as_u16(),
         format_headers(response.headers())
     );
-    // 检查流式响应是否被压缩（SSE 通常不压缩，如果压缩则 SSE 解析会失败）
     let stream_content_encoding = get_content_encoding(response.headers());
+    let decode_gzip_streaming =
+        matches!(stream_content_encoding.as_deref(), Some("gzip" | "x-gzip"));
+    let unencoded_or_decoded = stream_content_encoding.is_none() || decode_gzip_streaming;
     if let Some(encoding) = stream_content_encoding.as_deref() {
-        log::warn!(
-            "[{}] 流式响应含 content-encoding={encoding}，SSE 解析可能失败。\
-             上游在 accept-encoding 透传后压缩了 SSE 流；model 回写对该流跳过。",
-            ctx.tag
-        );
+        if !decode_gzip_streaming {
+            log::warn!(
+                "[{}] 流式响应含 content-encoding={encoding}，SSE 解析可能失败。\
+                 上游在 accept-encoding 透传后压缩了 SSE 流；model 回写对该流跳过。",
+                ctx.tag
+            );
+        } else {
+            log::debug!(
+                "[{}] 流式响应含 content-encoding={encoding}，启用增量 gzip 解压",
+                ctx.tag
+            );
+        }
     }
 
     let mut response_headers = response.headers().clone();
     strip_hop_by_hop_response_headers(&mut response_headers);
+    if decode_gzip_streaming {
+        strip_entity_headers_for_rebuilt_body(&mut response_headers);
+    }
 
     // Claude /v1/messages 透传：把响应 model 回写为客户端请求 model。rewrite 会改变
     // SSE 字节数，必须剥掉 Content-Length 等实体头，否则下游按旧长度截断/挂起。
-    // 压缩流的字节不是明文 SSE，按 UTF-8 事件边界重写会产出带 content-encoding 的
-    // 损坏文本；此时退回原样透传，而不是重写。
-    let force_response_model = if status.is_success() && stream_content_encoding.is_none() {
+    // 非 gzip 的压缩流按明文事件边界重写会产出损坏文本；仅未压缩或已增量解压的流允许改写。
+    let force_response_model = if status.is_success() && unencoded_or_decoded {
         super::model_mapper::force_response_model_for_request(&ctx.app_type, &ctx.request_model)
             .map(str::to_string)
     } else {
@@ -208,8 +221,12 @@ pub async fn handle_streaming(
         builder = builder.header(key, value);
     }
 
-    // 创建字节流
-    let stream = response.bytes_stream();
+    // 创建字节流（LuchiKey 等下行 gzip SSE 流增量解压为明文 SSE，保持零整包等待）
+    let stream = if decode_gzip_streaming {
+        decode_gzip_stream(response.bytes_stream(), MAX_RESPONSE_BODY_BYTES).boxed()
+    } else {
+        response.bytes_stream().boxed()
+    };
 
     // 创建使用量收集器；关闭 usage logging 时不要在流式热路径上解析每个 SSE event。
     let usage_collector = create_usage_collector(ctx, state, status.as_u16(), parser_config);
@@ -2920,11 +2937,11 @@ mod tests {
         assert!(text.contains("\"model\":\"claude-fable-5\""));
         assert!(!text.contains("grok-4.5-build-free"));
 
-        // 压缩流（带 content-encoding）跳过改写，原样透传字节与头
-        let raw_encoded = Bytes::from_static(b"\x1f\x8b\x08\x00fake-gzip-bytes");
+        // 非 gzip 的压缩流（如 br / zstd）跳过改写，原样透传字节与头
+        let raw_encoded = Bytes::from_static(b"\x01\x02\x03fake-br-bytes");
         let mut encoded_headers = HeaderMap::new();
         encoded_headers.insert("content-type", "text/event-stream".parse().unwrap());
-        encoded_headers.insert("content-encoding", "gzip".parse().unwrap());
+        encoded_headers.insert("content-encoding", "br".parse().unwrap());
         let encoded_resp = handle_streaming(
             ProxyResponse::buffered(http::StatusCode::OK, encoded_headers, raw_encoded.clone()),
             &ctx,
@@ -2933,9 +2950,251 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(encoded_resp.headers()["content-encoding"], "gzip");
+        assert_eq!(encoded_resp.headers()["content-encoding"], "br");
         let encoded_out = encoded_resp.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(encoded_out, raw_encoded);
+    }
+
+    #[tokio::test]
+    async fn handle_streaming_gzip_benchmark_and_correctness() {
+        use crate::app_config::AppType;
+        use crate::database::Database;
+        use crate::mode::stack::StackTarget;
+        use crate::provider::Provider;
+        use crate::proxy::handler_context::RequestContext;
+        use crate::proxy::server::ProxyState;
+        use crate::proxy::types::ProxyStatus;
+        use http_body_util::BodyExt;
+        use std::io::Write;
+        use std::sync::atomic::AtomicBool;
+        use tokio::sync::RwLock;
+
+        // 1. Build realistic ~60 KB Codex Responses SSE payload with 40 delta events + usage terminal
+        let mut events: Vec<String> = Vec::with_capacity(42);
+        events.push("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_bench_1\"}}\n\n".to_string());
+        let pad = "Reasoning and code tokens repeated cleanly across SSE chunks for gzip benchmark verification. ";
+        for i in 0..40 {
+            events.push(format!(
+                "event: response.output_text.delta\ndata: {{\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"delta\":\"chunk_{i}: {}{}{}{}\"}}\n\n",
+                pad, pad, pad, pad
+            ));
+        }
+        events.push("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_bench_1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Benchmark summary complete.\"}]}],\"usage\":{\"input_tokens\":1200,\"output_tokens\":800}}}\n\n".to_string());
+        let full_sse: String = events.concat();
+        let identity_bytes = full_sse.len();
+        assert!(identity_bytes > 15_000);
+
+        // Pre-compress event-by-event with Z_SYNC_FLUSH to measure exact wire bytes vs identity
+        let mut gz_wire_total = 0usize;
+        let mut enc_measure =
+            flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        for ev in &events {
+            enc_measure.write_all(ev.as_bytes()).unwrap();
+            enc_measure.flush().unwrap();
+            gz_wire_total += std::mem::take(enc_measure.get_mut()).len();
+        }
+        gz_wire_total += enc_measure.finish().unwrap().len();
+        let ratio = gz_wire_total as f64 / identity_bytes as f64;
+        eprintln!(
+            "[GZ033_SSE_GZIP_BENCH] identity_bytes={identity_bytes} gzip_bytes={gz_wire_total} ratio={ratio:.4}"
+        );
+        assert!(ratio < 0.25, "expected substantial SSE compression ratio, got {ratio:.4}");
+
+        // 2. Measure incremental delivery latency & slow-stream non-buffering behavior
+        let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
+        state.config.write().await.enable_logging = false;
+        let request = serde_json::json!({ "model": "gpt-6.1-sol", "stream": true });
+        let ctx = RequestContext::new(
+            &state,
+            &request,
+            &HeaderMap::new(),
+            AppType::Codex,
+            "Codex",
+            "codex",
+            Some(StackTarget {
+                provider: Provider::with_id("p1".into(), "P1".into(), serde_json::json!({}), None),
+                upstream_model: "gpt-6.1-sol".into(),
+                original_model: "gpt-6.1-sol".into(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(64);
+        let input_stream = futures::stream::unfold(rx, |mut r| async move {
+            r.recv().await.map(|item| (item, r))
+        });
+        let mut gz_headers = HeaderMap::new();
+        gz_headers.insert("content-type", "text/event-stream".parse().unwrap());
+        gz_headers.insert("content-encoding", "gzip".parse().unwrap());
+        gz_headers.insert("content-length", gz_wire_total.to_string().parse().unwrap());
+
+        let hook_fired = Arc::new(AtomicBool::new(false));
+        let hook_flag = hook_fired.clone();
+        let status_arc = Arc::new(RwLock::new(ProxyStatus::default()));
+        let guard = ActiveConnectionGuard::acquire(status_arc.clone()).await;
+        assert_eq!(status_arc.read().await.active_connections, 1);
+
+        let proxy_resp = ProxyResponse::streamed(http::StatusCode::OK, gz_headers, input_stream)
+            .with_success_terminal_hook(Box::new(move || {
+                Box::pin(async move {
+                    hook_flag.store(true, Ordering::Relaxed);
+                })
+            }));
+
+        let out_resp = handle_streaming(
+            proxy_resp,
+            &ctx,
+            &state,
+            &crate::proxy::handler_config::CODEX_PARSER_CONFIG,
+            Some(guard),
+        )
+        .await;
+        assert!(out_resp.headers().get("content-encoding").is_none());
+        assert!(out_resp.headers().get("content-length").is_none());
+
+        let ev_clone = events.clone();
+        let producer = tokio::spawn(async move {
+            let mut enc =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            let mut send_times = Vec::new();
+            for (idx, ev) in ev_clone.iter().enumerate() {
+                if idx == 1 || idx == 2 {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                }
+                send_times.push(tokio::time::Instant::now());
+                enc.write_all(ev.as_bytes()).unwrap();
+                enc.flush().unwrap();
+                let chunk = std::mem::take(enc.get_mut());
+                tx.send(Ok(Bytes::from(chunk))).await.unwrap();
+            }
+            let tail = enc.finish().unwrap();
+            if !tail.is_empty() {
+                tx.send(Ok(Bytes::from(tail))).await.unwrap();
+            }
+            send_times
+        });
+
+        let mut body = out_resp.into_body();
+        let mut received_chunks = Vec::new();
+        let mut recv_times = Vec::new();
+        while let Some(frame_res) = body.frame().await {
+            let frame = frame_res.unwrap();
+            if let Ok(data) = frame.into_data() {
+                recv_times.push(tokio::time::Instant::now());
+                received_chunks.push(data);
+            }
+        }
+        let send_times = producer.await.unwrap();
+        let reassembled = received_chunks
+            .iter()
+            .flat_map(|b| b.iter().copied())
+            .collect::<Vec<u8>>();
+        assert_eq!(String::from_utf8(reassembled).unwrap(), full_sse);
+        assert!(hook_fired.load(Ordering::Relaxed));
+        assert!(
+            recv_times.len() >= 3,
+            "expected incremental chunk delivery, got {} chunks",
+            recv_times.len()
+        );
+        // Event 0 must arrive before producer wakes up to send Event 1 (~120ms later)
+        let first_event_lag = recv_times[0].saturating_duration_since(send_times[0]);
+        let ev1_arrival_after_ev0 = recv_times[1].saturating_duration_since(recv_times[0]);
+        eprintln!(
+            "[GZ033_SSE_GZIP_BENCH] chunks={} first_event_lag_ms={} slow_gap_ms={}",
+            recv_times.len(),
+            first_event_lag.as_millis(),
+            ev1_arrival_after_ev0.as_millis()
+        );
+        assert!(first_event_lag < Duration::from_millis(90));
+        assert!(ev1_arrival_after_ev0 >= Duration::from_millis(80));
+        tokio::task::yield_now().await;
+        assert_eq!(status_arc.read().await.active_connections, 0);
+
+        // 3. Claude /v1/messages gzip stream preserves model rewrite + strips entity headers
+        let claude_req = serde_json::json!({ "model": "claude-fable-5", "stream": true });
+        let claude_ctx = RequestContext::new(
+            &state,
+            &claude_req,
+            &HeaderMap::new(),
+            AppType::Claude,
+            "Claude",
+            "claude",
+            Some(StackTarget {
+                provider: Provider::with_id("p1".into(), "P1".into(), serde_json::json!({}), None),
+                upstream_model: "grok-4.5-build-free".into(),
+                original_model: "claude-fable-5".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let sse = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"grok-4.5-build-free\",\"role\":\"assistant\",\"content\":[]}}\n\n";
+        let mut c_enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        c_enc.write_all(sse.as_bytes()).unwrap();
+        let c_gz = c_enc.finish().unwrap();
+        let mut c_headers = HeaderMap::new();
+        c_headers.insert("content-type", "text/event-stream".parse().unwrap());
+        c_headers.insert("content-encoding", "gzip".parse().unwrap());
+        let c_resp = handle_streaming(
+            ProxyResponse::buffered(http::StatusCode::OK, c_headers, Bytes::from(c_gz)),
+            &claude_ctx,
+            &state,
+            &crate::proxy::handler_config::CLAUDE_PARSER_CONFIG,
+            None,
+        )
+        .await;
+        assert!(c_resp.headers().get("content-encoding").is_none());
+        let c_text = String::from_utf8(c_resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(c_text.contains("\"model\":\"claude-fable-5\""));
+        assert!(!c_text.contains("grok-4.5-build-free"));
+
+        // 4. Mid-stream truncated gzip disconnect drops ActiveConnectionGuard and skips terminal hook
+        let (abort_tx, abort_rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+        let abort_stream = futures::stream::unfold(abort_rx, |mut r| async move {
+            r.recv().await.map(|item| (item, r))
+        });
+        let mut abort_enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        abort_enc.write_all(events[0].as_bytes()).unwrap();
+        abort_enc.flush().unwrap();
+        let part = std::mem::take(abort_enc.get_mut());
+        abort_tx.send(Ok(Bytes::from(part))).await.unwrap();
+        drop(abort_tx); // Close without gzip trailer -> mid-stream disconnect
+
+        let abort_hook = Arc::new(AtomicBool::new(false));
+        let abort_hook_flag = abort_hook.clone();
+        let abort_guard = ActiveConnectionGuard::acquire(status_arc.clone()).await;
+        assert_eq!(status_arc.read().await.active_connections, 1);
+        let mut abort_headers = HeaderMap::new();
+        abort_headers.insert("content-type", "text/event-stream".parse().unwrap());
+        abort_headers.insert("content-encoding", "gzip".parse().unwrap());
+        let abort_proxy_resp =
+            ProxyResponse::streamed(http::StatusCode::OK, abort_headers, abort_stream)
+                .with_success_terminal_hook(Box::new(move || {
+                    Box::pin(async move {
+                        abort_hook_flag.store(true, Ordering::Relaxed);
+                    })
+                }));
+        let abort_out = handle_streaming(
+            abort_proxy_resp,
+            &ctx,
+            &state,
+            &crate::proxy::handler_config::CODEX_PARSER_CONFIG,
+            Some(abort_guard),
+        )
+        .await;
+        let mut abort_body = abort_out.into_body();
+        let mut saw_stream_err = false;
+        while let Some(frame_res) = abort_body.frame().await {
+            if frame_res.is_err() {
+                saw_stream_err = true;
+                break;
+            }
+        }
+        assert!(saw_stream_err, "truncated mid-stream gzip must terminate with stream error");
+        drop(abort_body);
+        assert!(!abort_hook.load(Ordering::Relaxed));
+        tokio::task::yield_now().await;
+        assert_eq!(status_arc.read().await.active_connections, 0);
     }
 
     #[tokio::test]

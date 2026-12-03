@@ -1895,6 +1895,89 @@ fn non_streaming_requests_allow_automatic_compression() {
     ));
 }
 
+#[test]
+fn streaming_gzip_header_is_scoped_strictly_to_luchikey_hosts() {
+    let headers = HeaderMap::new();
+    assert!(should_request_streaming_gzip_with_disabled(
+        Some("sub2api.luchikey.com:443"),
+        true,
+        &headers,
+        false
+    ));
+    assert!(should_request_streaming_gzip_with_disabled(
+        Some("api.luchikey.com"),
+        true,
+        &headers,
+        false
+    ));
+    // Non-LuchiKey third-party host stays identity
+    assert!(!should_request_streaming_gzip_with_disabled(
+        Some("api.openai.com"),
+        true,
+        &headers,
+        false
+    ));
+    // Kill-switch disables streaming gzip
+    assert!(!should_request_streaming_gzip_with_disabled(
+        Some("sub2api.luchikey.com"),
+        true,
+        &headers,
+        true
+    ));
+    // Explicit client identity is respected
+    let mut id_headers = HeaderMap::new();
+    id_headers.insert(
+        http::header::ACCEPT_ENCODING,
+        HeaderValue::from_static("identity"),
+    );
+    assert!(!should_request_streaming_gzip_with_disabled(
+        Some("sub2api.luchikey.com"),
+        true,
+        &id_headers,
+        false
+    ));
+
+    let plan_luchikey = OutboundHeaderPlan {
+        upstream_host: Some("sub2api.luchikey.com".to_string()),
+        auth_headers: &[],
+        codex_official_auth_passthrough: false,
+        codex_impersonate_claude_code: false,
+        codex_responses_to_anthropic: false,
+        codex_unmanaged_upstream: true,
+        force_identity_encoding: true,
+        request_streaming_gzip: true,
+        is_copilot: false,
+        custom_user_agent: None,
+        opencode_fallback_user_agent: None,
+        anthropic_beta_value: None,
+        should_send_anthropic_headers: false,
+        codex_oauth_session_headers: Vec::new(),
+        copilot_auto_session_token: None,
+    }
+    .build(&HeaderMap::new());
+    assert_eq!(plan_luchikey[http::header::ACCEPT_ENCODING], "gzip");
+
+    let plan_third_party = OutboundHeaderPlan {
+        upstream_host: Some("api.openai.com".to_string()),
+        auth_headers: &[],
+        codex_official_auth_passthrough: false,
+        codex_impersonate_claude_code: false,
+        codex_responses_to_anthropic: false,
+        codex_unmanaged_upstream: true,
+        force_identity_encoding: true,
+        request_streaming_gzip: false,
+        is_copilot: false,
+        custom_user_agent: None,
+        opencode_fallback_user_agent: None,
+        anthropic_beta_value: None,
+        should_send_anthropic_headers: false,
+        codex_oauth_session_headers: Vec::new(),
+        copilot_auto_session_token: None,
+    }
+    .build(&HeaderMap::new());
+    assert_eq!(plan_third_party[http::header::ACCEPT_ENCODING], "identity");
+}
+
 // ==================== Copilot 动态 endpoint 路由相关测试 ====================
 
 fn codex_copilot_headers(forwarder: &RequestForwarder, body: &Value) -> HeaderMap {

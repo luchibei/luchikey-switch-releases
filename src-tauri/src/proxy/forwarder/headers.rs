@@ -203,6 +203,72 @@ pub(super) fn should_preserve_exact_header_case(
     matches!(resolved_claude_api_format, None | Some("anthropic"))
 }
 
+const DISABLE_STREAM_GZIP_ENV: &str = "LUCHIKEY_DISABLE_STREAM_GZIP";
+const STREAM_GZIP_HOSTS: [&str; 2] = ["sub2api.luchikey.com", "api.luchikey.com"];
+
+fn normalized_host_name(authority_or_host: &str) -> String {
+    let trimmed = authority_or_host.trim().trim_end_matches('.');
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((host, _)) = rest.split_once(']') {
+            return host.to_ascii_lowercase();
+        }
+    }
+    trimmed
+        .split_once(':')
+        .map(|(host, _)| host)
+        .unwrap_or(trimmed)
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn client_explicitly_requests_identity(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get_all(http::header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|val| {
+            val.split(',')
+                .map(|part| part.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+                .any(|enc| enc == "identity")
+        })
+}
+
+/// Returns true when streaming `Accept-Encoding: gzip` should be requested from
+/// a verified LuchiKey upstream (supports `Z_SYNC_FLUSH` incremental gzip SSE).
+pub(super) fn should_request_streaming_gzip(
+    upstream_host: Option<&str>,
+    request_is_streaming: bool,
+    headers: &axum::http::HeaderMap,
+) -> bool {
+    let disabled = std::env::var(DISABLE_STREAM_GZIP_ENV).ok();
+    should_request_streaming_gzip_with_disabled(
+        upstream_host,
+        request_is_streaming,
+        headers,
+        matches!(disabled.as_deref().map(str::trim), Some("1"))
+            || disabled
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+    )
+}
+
+pub(super) fn should_request_streaming_gzip_with_disabled(
+    upstream_host: Option<&str>,
+    request_is_streaming: bool,
+    headers: &axum::http::HeaderMap,
+    disabled: bool,
+) -> bool {
+    if disabled || !request_is_streaming || client_explicitly_requests_identity(headers) {
+        return false;
+    }
+    let Some(raw_host) = upstream_host else {
+        return false;
+    };
+    let host = normalized_host_name(raw_host);
+    STREAM_GZIP_HOSTS.contains(&host.as_str())
+}
+
 #[cfg(test)]
 pub(super) fn should_force_identity_encoding(
     endpoint: &str,
@@ -401,6 +467,7 @@ pub(super) struct OutboundHeaderPlan<'a> {
     /// A Codex request whose upstream is not a managed ChatGPT account.
     pub(super) codex_unmanaged_upstream: bool,
     pub(super) force_identity_encoding: bool,
+    pub(super) request_streaming_gzip: bool,
     pub(super) is_copilot: bool,
     pub(super) custom_user_agent: Option<http::HeaderValue>,
     pub(super) opencode_fallback_user_agent: Option<http::HeaderValue>,
@@ -533,11 +600,16 @@ impl OutboundHeaderPlan<'_> {
                 continue;
             }
 
-            // --- accept-encoding — transform / SSE 路径强制 identity，其余保留原值 ---
+            // --- accept-encoding — LuchiKey 流式走增量 gzip，其余 SSE/transform 强制 identity ---
             if key_str.eq_ignore_ascii_case("accept-encoding") {
                 if !saw_accept_encoding {
                     saw_accept_encoding = true;
-                    if self.force_identity_encoding {
+                    if self.request_streaming_gzip {
+                        ordered_headers.append(
+                            http::header::ACCEPT_ENCODING,
+                            http::HeaderValue::from_static("gzip"),
+                        );
+                    } else if self.force_identity_encoding {
                         ordered_headers.append(
                             http::header::ACCEPT_ENCODING,
                             http::HeaderValue::from_static("identity"),
@@ -608,12 +680,19 @@ impl OutboundHeaderPlan<'_> {
             }
         }
 
-        // transform / SSE 路径在缺失时补 identity；普通透传不主动补 accept-encoding
-        if !saw_accept_encoding && self.force_identity_encoding {
-            ordered_headers.append(
-                http::header::ACCEPT_ENCODING,
-                http::HeaderValue::from_static("identity"),
-            );
+        // LuchiKey 流式请求在缺失时补 gzip；其余 transform / SSE 路径补 identity；普通透传保持原样
+        if !saw_accept_encoding {
+            if self.request_streaming_gzip {
+                ordered_headers.append(
+                    http::header::ACCEPT_ENCODING,
+                    http::HeaderValue::from_static("gzip"),
+                );
+            } else if self.force_identity_encoding {
+                ordered_headers.append(
+                    http::header::ACCEPT_ENCODING,
+                    http::HeaderValue::from_static("identity"),
+                );
+            }
         }
 
         // On the Codex→Anthropic path, add application/json when Accept is missing (matching a native Anthropic client).

@@ -6,11 +6,13 @@ use std::io::Write;
 const MIN_COMPRESS_BYTES: usize = 16 * 1024;
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
 const ALLOWED_HOSTS: [&str; 2] = ["sub2api.luchikey.com", "api.luchikey.com"];
-const GENERATION_PATHS: [&str; 6] = [
+const GENERATION_PATHS: [&str; 8] = [
     "/v1/responses",
+    "/v1/responses/compact",
     "/v1/chat/completions",
     "/v1/messages",
     "/responses",
+    "/responses/compact",
     "/chat/completions",
     "/messages",
 ];
@@ -264,6 +266,9 @@ mod tests {
         for path in [
             "https://sub2api.luchikey.com/antigravity/v1/messages",
             "https://sub2api.luchikey.com/antigravity/v1/chat/completions",
+            "https://sub2api.luchikey.com/antigravity/v1/responses/compact",
+            "https://sub2api.luchikey.com/v1/responses/compact",
+            "https://api.luchikey.com/responses/compact",
         ] {
             let uri: http::Uri = path.parse().unwrap();
             let mut headers = json_headers(orig.len());
