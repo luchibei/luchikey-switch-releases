@@ -344,7 +344,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       />
       <div
         id="main-content"
-        className="min-h-0 flex-1 overflow-y-auto scroll-stable"
+        className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         {/* 右边少留 8px：常显的滚动条槽占着（scroll-stable），看起来左右一样宽 */}
         <div

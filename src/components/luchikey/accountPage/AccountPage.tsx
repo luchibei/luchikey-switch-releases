@@ -93,7 +93,7 @@ export function AccountPage() {
       />
       <div
         id="main-content"
-        className="min-h-0 flex-1 overflow-y-auto scroll-stable"
+        className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         {/* 右边少 8px：常显的滚动条槽占着 8px，内容右边和页头右边对齐 */}
         <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">

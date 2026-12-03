@@ -26,12 +26,12 @@ import {
 import {
   relayQueryKeys,
   retryTransient,
-  usePublicSettings,
   useRelaySignedIn,
 } from "../../account/queries";
 import { OrderRow } from "./OrderRow";
 import { methodLabel } from "./paymentText";
 import { RefundDialog } from "./RefundDialog";
+import { useTopUpState } from "./useTopUpState";
 
 const PAGE_SIZE = 20;
 /** 状态筛选：全部、待支付、已完成（选择记在本机） */
@@ -71,9 +71,8 @@ export function OrdersDialog({
 }: OrdersDialogProps) {
   const { t, i18n } = useTranslation();
   const support = useSupportCenter();
-  const balanceDisabled = Boolean(
-    usePublicSettings().data?.paymentBalanceDisabled,
-  );
+  // 网关关了在线支付或余额直充：不放「充值」
+  const balanceDisabled = useTopUpState() !== "available";
   // 开工单：关掉订单，进应用里的「提交工单」，订单号、金额、付款方式都预先填好；
   // 开哪种是那一行按钮上写的那种（orderTicketKind 定的）
   const openTicket = support.enabled

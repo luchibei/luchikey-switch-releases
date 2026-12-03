@@ -11,6 +11,7 @@ import { ShellRailContext, useCollapsedWallet, useNarrowWindow } from "./rail";
 import { SettingsPane } from "./SettingsPane";
 import { SHELL_FLAG_VALUE, SHELL_ROOT_PROPS } from "./shellRoot";
 import { TitleStrip } from "./TitleStrip";
+import { usePageScrollEdge } from "./usePageScrollEdge";
 import { WalletPane, type WalletPaneProps } from "./WalletPane";
 import "./shell.css";
 
@@ -71,6 +72,7 @@ export function LuchiKeyShell({
   const rail = narrow || collapsed;
   const inSettings = pane.view === "settings";
   const palette = useCommandPalette();
+  usePageScrollEdge();
 
   return (
     <ChromePlacementContext.Provider value="strip">

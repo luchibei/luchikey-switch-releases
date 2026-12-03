@@ -4,7 +4,7 @@ import { RoundBadge } from "@/components/luchikey/kit";
 import type { HubItem } from "./useHubItems";
 
 /**
- * 全部功能页上的一格（和钱包页「订单与其他」同一个样子）：圆形图标、名字、一行说明，
+ * 全部功能页上的一格（和钱包页「订单与其他」同一个样子）：圆形图标、名字、最多两行说明，
  * 右边是角标和去向（应用里打开 ›，控制台窗口或浏览器 ↗）。
  */
 export function HubTile({
@@ -30,7 +30,7 @@ export function HubTile({
         <span className="truncate text-[14px] font-bold leading-[18px] text-[var(--lk-ink-1)]">
           {item.label}
         </span>
-        <span className="mt-0.5 line-clamp-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+        <span className="mt-0.5 line-clamp-2 text-[12px] leading-4 text-[var(--lk-ink-3)]">
           {item.hint}
         </span>
       </span>

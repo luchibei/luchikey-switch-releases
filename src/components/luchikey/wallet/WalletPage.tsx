@@ -3,13 +3,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, Wallet } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import {
-  relayQueryKeys,
-  usePublicSettings,
-  useRelayDashboard,
-} from "../account/queries";
+import { relayQueryKeys, useRelayDashboard } from "../account/queries";
 import { CouponsSection } from "./coupons/CouponsSection";
 import { couponKeys } from "./coupons/couponQueries";
+import { refreshPaymentSwitches } from "./payment/paymentSwitches";
+import { useTopUpState } from "./payment/useTopUpState";
 import { RedeemHistory } from "./RedeemHistory";
 import { PlatformQuotasSection } from "./PlatformQuotasSection";
 import { SubscriptionSection } from "./subscriptions/SubscriptionSection";
@@ -18,8 +16,8 @@ import { WalletMoreLinks } from "./WalletMoreLinks";
 
 /**
  * 钱包（风格 D）：大会员卡（余额）、充值、兑换码、订阅与平台限额、订单等入口、我的优惠券，最下面是
- * 兑换记录（列表可能很长，放在入口后面，免得把「订单与其他」挤到下面去）。网关关了在线支付时
- * 不显示优惠券（券只能在充值时用）。
+ * 兑换记录（列表可能很长，放在入口后面，免得把「订单与其他」挤到下面去）。网关关了在线支付
+ * 或余额直充时不显示优惠券（券只能在余额充值时用，和「全部功能」一致）。
  * 页头固定在白纸顶上，下面的内容自己滚动；留白和首页一致，切页时内容不跳。
  */
 export function WalletPage({
@@ -35,10 +33,11 @@ export function WalletPage({
   const { signedIn, loading } = useRelayAccount();
   const dashboard = useRelayDashboard();
   const queryClient = useQueryClient();
-  const paymentOff = usePublicSettings().data?.paymentEnabled === false;
-  // 刷新：余额、订阅、平台限额、优惠券和兑换记录一起
+  const couponsOn = useTopUpState() === "available";
+  // 刷新：余额、订阅、平台限额、优惠券、兑换记录，还有支付开关（网关重新打开支付后「充值」马上回来）
   const refresh = () => {
     void dashboard.refetch();
+    refreshPaymentSwitches(queryClient);
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.subscriptions,
     });
@@ -74,7 +73,7 @@ export function WalletPage({
       />
       <div
         id="main-content"
-        className="min-h-0 flex-1 overflow-y-auto scroll-stable"
+        className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         {/* 右边少 8px：常显的滚动条槽占着 8px，内容右边和页头右边对齐 */}
         <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
@@ -87,7 +86,7 @@ export function WalletPage({
               onOpenPrices={onOpenPrices}
             />
           )}
-          {signedIn && !paymentOff && <CouponsSection />}
+          {signedIn && couponsOn && <CouponsSection />}
           {signedIn && <RedeemHistory />}
           {/* 还在读本机记住的登录时先不画：已登录的用户不会先闪一下「登录后查看…」 */}
           {!signedIn && !loading && <SignedOutWalletHero />}

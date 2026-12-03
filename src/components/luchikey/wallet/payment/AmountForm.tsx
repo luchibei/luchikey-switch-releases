@@ -30,9 +30,14 @@ import { CouponPicker } from "./CouponPicker";
 import { readLastChoice } from "./lastChoice";
 import { MethodPicker } from "./MethodPicker";
 import { methodsByName } from "./paymentText";
+import {
+  useOnPaymentReopen,
+  useRefreshOnPaymentSwitch,
+} from "./paymentSwitches";
 import { CouponQuotePanel, QuotePanel } from "./QuotePanel";
 import { TopUpHeading } from "./TopUpHeading";
 import { useTopUpCoupon } from "./useTopUpCoupon";
+import { useTopUpState } from "./useTopUpState";
 import { useTopUpSubmit } from "./useTopUpSubmit";
 
 interface AmountFormProps {
@@ -121,6 +126,13 @@ export function AmountForm(props: AmountFormProps) {
   );
   const order = useTopUpSubmit(props);
   const { creating } = order;
+  const topUp = useTopUpState();
+  // 结账信息说关了余额直充，或公开设置说关了在线支付 / 余额直充：都不让付，说明为什么
+  const closed = info.balanceDisabled || topUp !== "available";
+  const closedText =
+    topUp === "paymentOff"
+      ? t("luchikey.pay.paymentDisabled")
+      : t("luchikey.pay.balanceDisabled");
 
   const selected = method ? methods.get(method) : undefined;
   const currency = selected?.currency ?? "CNY";
@@ -144,11 +156,18 @@ export function AmountForm(props: AmountFormProps) {
       ? amountProblemText(t, amount, selected, quote, locale)
       : null;
   const coupon = useTopUpCoupon({
-    enabled: !info.balanceDisabled && !card,
+    enabled: !closed && !card,
     amount: validAmount ? amount : null,
     method: card ? null : method,
     currency,
   });
+  useRefreshOnPaymentSwitch({
+    checkoutClosed: info.balanceDisabled,
+    settingsOpen: topUp === "available",
+    quoteError: coupon.quoteState.error,
+  });
+  // 关着时被拒的「没下成单：…关了」在重新开放后过时了：清掉，免得和能点的「去付款」矛盾
+  useOnPaymentReopen(closed, order.clearSwitchRefusal);
   // 用券时等网关试算出来（或改了金额正在重算）才能付，按的就是显示的那个数
   const couponBlocks =
     coupon.activeId !== null &&
@@ -156,7 +175,7 @@ export function AmountForm(props: AmountFormProps) {
     (coupon.quote === null || coupon.quoteState.settling);
 
   const submit = () => {
-    if (creating || info.balanceDisabled || !method || !selected) return;
+    if (creating || closed || !method || !selected) return;
     if (selected.available === false) return;
     if (card) {
       // 银行卡要在网页里填卡、做 3-D 验证：交给网页控制台，回来余额照样会刷新
@@ -207,9 +226,7 @@ export function AmountForm(props: AmountFormProps) {
     >
       <TopUpHeading />
       <div className="flex max-h-[min(62vh,540px)] flex-col gap-4 overflow-y-auto px-7 py-3">
-        {info.balanceDisabled ? (
-          <FormErrorAlert>{t("luchikey.pay.balanceDisabled")}</FormErrorAlert>
-        ) : null}
+        {closed ? <FormErrorAlert>{closedText}</FormErrorAlert> : null}
         <MethodPicker
           names={names}
           methods={methods}
@@ -234,7 +251,7 @@ export function AmountForm(props: AmountFormProps) {
             }}
           />
         )}
-        {!card && !info.balanceDisabled && (
+        {!card && !closed && (
           <CouponPicker
             coupons={coupon.coupons}
             loadFailed={coupon.loadFailed}
@@ -261,12 +278,15 @@ export function AmountForm(props: AmountFormProps) {
             {t("luchikey.pay.cardHint")}
           </p>
         )}
-        <FormProblems
-          problem={problem}
-          error={order.error}
-          pendingLimit={order.pendingLimit}
-          onOpenOrders={onOpenOrders}
-        />
+        {/* 关着时顶上已经说了原因：下单被拒的那条（还带「联系客服」）不再重复 */}
+        {!closed && (
+          <FormProblems
+            problem={problem}
+            error={order.error}
+            pendingLimit={order.pendingLimit}
+            onOpenOrders={onOpenOrders}
+          />
+        )}
       </div>
       <DialogActions>
         <PillButton variant="muted" disabled={creating} onClick={onClose}>
@@ -278,7 +298,7 @@ export function AmountForm(props: AmountFormProps) {
           icon={card ? ExternalLink : undefined}
           disabled={
             creating ||
-            info.balanceDisabled ||
+            closed ||
             !method ||
             selected?.available === false ||
             (!card && couponBlocks)

@@ -360,6 +360,7 @@ const zh: Messages = {
     subtitle: "选金额和付款方式；付完自动到账，不用开网页",
     loadFailed: "充值信息没加载出来：{{error}}",
     balanceDisabled: "余额充值暂时关闭了",
+    paymentDisabled: "在线支付暂时关闭了，可以改用兑换码",
     method: {
       alipay: "支付宝",
       wxpay: "微信支付",
@@ -412,6 +413,8 @@ const zh: Messages = {
       refundFailed: "退款没有成功，请联系客服",
     },
     endedHint: "没扣钱的话重新充值就行；扣了钱没到账请联系客服",
+    // 订阅单、或网关关了充值：不劝人重新充值
+    endedHintPlain: "没扣钱的话这一单不用管；扣了钱没到账请联系客服",
     again: "重新充值",
     waitingTitle: "用 {{method}} 付款",
     waitingHint: {
@@ -466,7 +469,7 @@ const zh: Messages = {
   },
   orders: {
     title: "我的订单",
-    subtitle: "充值记录；待支付的可以继续付或取消",
+    subtitle: "充值和订阅订单；待支付的可以继续付或取消",
     topUp: "去充值",
     filter: "订单状态",
     filters: {
@@ -926,6 +929,7 @@ const zhTW: Messages = {
     subtitle: "選金額和付款方式；付完自動入帳，不用開網頁",
     loadFailed: "儲值資訊沒有載入：{{error}}",
     balanceDisabled: "餘額儲值暫時關閉了",
+    paymentDisabled: "線上付款暫時關閉了，可以改用兌換碼",
     method: {
       alipay: "支付寶",
       wxpay: "微信支付",
@@ -978,6 +982,7 @@ const zhTW: Messages = {
       refundFailed: "退款沒有成功，請聯絡客服",
     },
     endedHint: "沒有扣款的話重新儲值就行；扣了款沒入帳請聯絡客服",
+    endedHintPlain: "沒有扣款的話這筆訂單不用管；扣了款沒入帳請聯絡客服",
     again: "重新儲值",
     waitingTitle: "用 {{method}} 付款",
     waitingHint: {
@@ -1032,7 +1037,7 @@ const zhTW: Messages = {
   },
   orders: {
     title: "我的訂單",
-    subtitle: "儲值紀錄；待付款的可以繼續付或取消",
+    subtitle: "儲值和訂閱訂單；待付款的可以繼續付或取消",
     topUp: "去儲值",
     filter: "訂單狀態",
     filters: {
@@ -1513,6 +1518,8 @@ const en: Messages = {
       "Pick an amount and a way to pay; the credit arrives by itself, no web page needed",
     loadFailed: "Top-up options did not load: {{error}}",
     balanceDisabled: "Balance top-ups are turned off for now",
+    paymentDisabled:
+      "Online payment is turned off for now. You can use a redeem code instead.",
     method: {
       alipay: "Alipay",
       wxpay: "WeChat Pay",
@@ -1568,6 +1575,8 @@ const en: Messages = {
     },
     endedHint:
       "If nothing was charged, just top up again. If you were charged but nothing arrived, contact support",
+    endedHintPlain:
+      "If nothing was charged, you can ignore this order. If you were charged but nothing arrived, contact support",
     again: "Top up again",
     waitingTitle: "Pay with {{method}}",
     waitingHint: {
@@ -1634,7 +1643,7 @@ const en: Messages = {
   },
   orders: {
     title: "My orders",
-    subtitle: "Your top-ups; unpaid ones can be paid or cancelled",
+    subtitle: "Top-up and plan orders; unpaid ones can be paid or cancelled",
     topUp: "Top up",
     filter: "Order status",
     filters: {

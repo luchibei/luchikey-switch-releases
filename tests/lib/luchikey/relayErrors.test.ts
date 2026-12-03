@@ -45,6 +45,36 @@ describe("relayErrorMessage", () => {
     ).toBe("账号已停用，请联系客服");
   });
 
+  it("says which payment switch the gateway turned off", () => {
+    expect(
+      relayErrorMessage(t, {
+        kind: "forbidden",
+        reason: "PAYMENT_DISABLED",
+        status: 403,
+        message: "payment is disabled",
+      }),
+    ).toBe("在线支付暂时关闭了，可以改用兑换码");
+    expect(
+      relayErrorMessage(t, {
+        kind: "forbidden",
+        reason: "BALANCE_PAYMENT_DISABLED",
+        status: 403,
+        message: "balance payment is disabled",
+      }),
+    ).toBe("站点当前仅开放购买订阅套餐，已关闭余额直充");
+  });
+
+  it("has no special text for the stale PAYMENT_BALANCE_DISABLED code", () => {
+    const stale = (kind: "forbidden" | "invalidRequest") =>
+      relayErrorMessage(t, {
+        kind,
+        reason: "PAYMENT_BALANCE_DISABLED",
+        message: "balance payment is disabled",
+      });
+    expect(stale("forbidden")).toBe("没有权限做这个操作");
+    expect(stale("invalidRequest")).toBe("填写的内容有误，请检查后重试");
+  });
+
   it("says how long to wait when rate limited", () => {
     expect(
       relayErrorMessage(t, {

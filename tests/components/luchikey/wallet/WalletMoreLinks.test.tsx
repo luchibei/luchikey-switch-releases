@@ -60,6 +60,7 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
 vi.mock("@/lib/toast", () => ({ toast }));
 
 import { WalletMoreLinks } from "@/components/luchikey/wallet/WalletMoreLinks";
+import { takeCouponsViewRequest } from "@/components/luchikey/wallet/coupons/couponsIntent";
 
 const SHOP_URL = "https://shop.luchikey.com/";
 
@@ -95,6 +96,9 @@ function trailing(button: HTMLElement): "native" | "external" | null {
   if (button.querySelector(".lucide-arrow-up-right")) return "external";
   return null;
 }
+
+/** 「优惠券」那一格的名字（后面跟着一行「充值时抵扣」） */
+const COUPONS_TILE = { name: /^优惠券/ };
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
@@ -200,6 +204,50 @@ describe("WalletMoreLinks", () => {
     expect(ticketsApi.summary).not.toHaveBeenCalled();
     expect(affiliateApi.detail).not.toHaveBeenCalled();
   });
+
+  it("offers coupons in the app while balance top-ups are available", async () => {
+    const user = userEvent.setup();
+    usageApi.publicSettings.mockResolvedValue({
+      ...settings(true),
+      paymentEnabled: true,
+      paymentBalanceDisabled: false,
+    });
+    renderLinks(vi.fn());
+
+    // 邀请返利出来了：设置已经读到
+    await screen.findByRole("button", { name: "邀请返利" });
+    const coupons = screen.getByRole("button", COUPONS_TILE);
+    expect(coupons).toHaveTextContent("充值时抵扣");
+    expect(trailing(coupons)).toBe("native");
+
+    // 点了让钱包页滚到「我的优惠券」
+    await user.click(coupons);
+    expect(takeCouponsViewRequest()).toBe(true);
+    expect(openConsole).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["online payment", { paymentEnabled: false }],
+    ["balance top-ups", { paymentEnabled: true, paymentBalanceDisabled: true }],
+  ])(
+    "leaves out coupons when the gateway turned %s off",
+    async (_what, flags) => {
+      usageApi.publicSettings.mockResolvedValue({
+        ...settings(true),
+        ...flags,
+      });
+      renderLinks(vi.fn());
+
+      await screen.findByRole("button", { name: "邀请返利" });
+      // 券只能在余额充值时用
+      expect(
+        screen.queryByRole("button", COUPONS_TILE),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "我的订单" }),
+      ).toBeInTheDocument();
+    },
+  );
 
   it("opens the member shop in the browser and points to the redeem box", async () => {
     const user = userEvent.setup();

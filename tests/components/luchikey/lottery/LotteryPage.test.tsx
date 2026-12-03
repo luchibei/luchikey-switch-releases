@@ -102,6 +102,56 @@ describe("LotteryPage states", () => {
     expect(onNavigate).toHaveBeenCalledWith("lkAll");
   });
 
+  it("leaves out 去充值 on the pools when the gateway turned payment off", async () => {
+    usageApi.publicSettings.mockResolvedValue({
+      lotteryEnabled: true,
+      paymentEnabled: false,
+    });
+    renderPage();
+    const card = await screen.findByRole("region", { name: "充值好礼" });
+    // 设置是异步读到的：读到之后「去充值」不能在
+    await waitFor(() =>
+      expect(
+        within(card).queryByRole("button", { name: "去充值" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(within(card).getByRole("button", { name: /抽/ })).toBeTruthy();
+  });
+
+  it("keeps 去充值 on the pools while payment is on", async () => {
+    usageApi.publicSettings.mockResolvedValue({
+      lotteryEnabled: true,
+      paymentEnabled: true,
+    });
+    renderPage();
+    // 奖池要等设置读到（抽奖开着）才出来：这时支付开关也已经知道了
+    const card = await screen.findByRole("region", { name: "充值好礼" });
+    await userEvent.click(within(card).getByRole("button", { name: "去充值" }));
+    expect(payment.openTopUp).toHaveBeenCalledTimes(1);
+  });
+
+  it("brings 去充值 back on the pools when 刷新 finds payment on again", async () => {
+    // 打开时网关关着在线支付；之后又打开了（公开设置平时缓存 10 分钟，要靠「刷新」重新取）
+    usageApi.publicSettings
+      .mockResolvedValueOnce({ lotteryEnabled: true, paymentEnabled: false })
+      .mockResolvedValue({ lotteryEnabled: true, paymentEnabled: true });
+    renderPage();
+    // 奖池要等设置读到才出来：这时已经知道支付关着
+    const card = await screen.findByRole("region", { name: "充值好礼" });
+    expect(within(card).queryByRole("button", { name: "去充值" })).toBeNull();
+    const refresh = screen.getByRole("button", { name: "刷新" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    const settingsCalls = usageApi.publicSettings.mock.calls.length;
+
+    await userEvent.click(refresh);
+
+    await userEvent.click(
+      await within(card).findByRole("button", { name: "去充值" }),
+    );
+    expect(payment.openTopUp).toHaveBeenCalledTimes(1);
+    expect(usageApi.publicSettings).toHaveBeenCalledTimes(settingsCalls + 1);
+  });
+
   it("shows an empty state when no pool is open", async () => {
     lotteryApi.pools.mockResolvedValue([]);
     renderPage();

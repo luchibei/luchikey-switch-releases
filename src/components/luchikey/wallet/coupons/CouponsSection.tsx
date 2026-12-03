@@ -16,6 +16,7 @@ import {
 import type { UserCoupon } from "@/lib/api/relayCoupons";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { usePaymentCenter } from "../payment/PaymentCenter";
+import { useTopUpState } from "../payment/useTopUpState";
 import { CouponCard } from "./CouponCard";
 import { useCouponList } from "./couponQueries";
 import {
@@ -189,10 +190,11 @@ function EmptyCoupons({ tab }: { tab: CouponTab }) {
   );
 }
 
-/** 可用的券在充值对话框里选：直接开充值 */
+/** 可用的券在充值对话框里选：直接开充值（充值关了就不放，点进去也用不了） */
 function TopUpButton() {
   const { t } = useTranslation();
   const { openTopUp } = usePaymentCenter();
+  if (useTopUpState() !== "available") return null;
   return (
     <PillButton
       variant="soft"

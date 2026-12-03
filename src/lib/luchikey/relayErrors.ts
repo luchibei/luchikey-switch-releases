@@ -76,7 +76,10 @@ const REASON_KEYS: Record<string, string> = {
   MCP_CONSENT_EXPIRED: "luchikey.mcp.errors.consentExpired",
   SUBSCRIPTION_DISABLED: "luchikey.subscriptions.errors.disabled",
   SUBSCRIPTION_NOT_FOUND: "luchikey.subscriptions.errors.notFound",
-  PAYMENT_BALANCE_DISABLED: "luchikey.subscriptions.errors.balanceDisabled",
+  // 下单时网关才说关了：整个在线支付（403 PAYMENT_DISABLED）、只关余额直充
+  // （403 BALANCE_PAYMENT_DISABLED）
+  PAYMENT_DISABLED: "luchikey.pay.paymentDisabled",
+  BALANCE_PAYMENT_DISABLED: "luchikey.subscriptions.errors.balanceDisabled",
   BACKEND_MODE_ADMIN_ONLY: "luchikey.pricing.errors.backendOnly",
 };
 

@@ -86,6 +86,8 @@ const ORDERS = [
   order(5, "REFUNDED"),
 ];
 
+const NO_ORDERS = { items: [], total: 0, page: 1, pageSize: 20, pages: 0 };
+
 function row(title: string): HTMLElement {
   const item = screen.getByText(title).closest("li");
   if (!item) throw new Error(`no row for ${title}`);
@@ -95,6 +97,7 @@ function row(title: string): HTMLElement {
 function renderDialog(
   onOpenChange = vi.fn(),
   client: QueryClient = createTestQueryClient(),
+  onTopUp = vi.fn(),
 ) {
   render(
     <QueryClientProvider client={client}>
@@ -102,7 +105,7 @@ function renderDialog(
         open
         onOpenChange={onOpenChange}
         onResume={vi.fn()}
-        onTopUp={vi.fn()}
+        onTopUp={onTopUp}
       />
     </QueryClientProvider>,
   );
@@ -330,4 +333,57 @@ describe("OrdersDialog", () => {
     expect(paymentApi.myOrders).not.toHaveBeenCalled();
     expect(paymentApi.refundProviders).not.toHaveBeenCalled();
   });
+});
+
+describe("OrdersDialog top-up", () => {
+  it("offers 去充值 in the footer and on an empty list while top-up is available", async () => {
+    usageApi.publicSettings.mockResolvedValue({
+      errorRequestsVisible: false,
+      paymentEnabled: true,
+      paymentBalanceDisabled: false,
+    });
+    paymentApi.myOrders.mockResolvedValue(NO_ORDERS);
+    const user = userEvent.setup();
+    const onTopUp = vi.fn();
+    const client = createTestQueryClient();
+    renderDialog(vi.fn(), client, onTopUp);
+    // 设置读到之后两个都还在：空列表里一个、页脚一个
+    await waitFor(() =>
+      expect(client.getQueryState(relayQueryKeys.publicSettings)?.status).toBe(
+        "success",
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "去充值" })).toHaveLength(2),
+    );
+    expect(screen.getByText("还没有订单")).toBeInTheDocument();
+    for (const button of screen.getAllByRole("button", { name: "去充值" })) {
+      await user.click(button);
+    }
+    expect(onTopUp).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["online payment", { paymentEnabled: false }],
+    ["balance top-ups", { paymentEnabled: true, paymentBalanceDisabled: true }],
+  ])(
+    "leaves out 去充值 when the gateway turned %s off",
+    async (_case, switches) => {
+      usageApi.publicSettings.mockResolvedValue({
+        errorRequestsVisible: false,
+        ...switches,
+      });
+      paymentApi.myOrders.mockResolvedValue(NO_ORDERS);
+      renderDialog();
+      // 设置是异步读到的：读到之前按能充值放着，读到之后页脚和空列表里的都不能在
+      await waitFor(() => {
+        expect(screen.getByText("还没有订单")).toBeInTheDocument();
+        expect(
+          screen.queryAllByRole("button", { name: "去充值" }),
+        ).toHaveLength(0);
+      });
+      expect(usageApi.publicSettings).toHaveBeenCalled();
+      expect(paymentApi.myOrders).toHaveBeenCalled();
+    },
+  );
 });

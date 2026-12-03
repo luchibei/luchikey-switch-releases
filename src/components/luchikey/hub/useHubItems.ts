@@ -38,7 +38,7 @@ export function hubFlagsOf(
     affiliateEnabled: settings.affiliateEnabled,
     supportTicketsEnabled: settings.supportTicketsEnabled,
     subscriptionEnabled: settings.subscriptionEnabled,
-    // 网关关了余额直充时充值、订单也没有意义
+    // 网关关了余额直充时充值、优惠券（只能用在余额充值上）也没有意义；订单不看这个开关
     paymentEnabled: settings.paymentEnabled && !settings.paymentBalanceDisabled,
     mcpEnabled: settings.mcpEnabled,
     modelPlazaEnabled: settings.modelPlazaEnabled,

@@ -51,7 +51,10 @@ export function DialogActions({ children }: { children: ReactNode }) {
   );
 }
 
-/** 表单里的出错提示：浅红底、图标加文字（不只靠颜色）；role="alert" 读屏马上念 */
+/**
+ * 表单里的出错提示：浅红底、图标加文字（不只靠颜色）；role="alert" 读屏马上念。
+ * 用 div 不用 p：有的地方在里面放带「重试」按钮的一行（div），p 里放不了块元素。
+ */
 export function FormErrorAlert({
   id,
   children,
@@ -61,16 +64,16 @@ export function FormErrorAlert({
   children: ReactNode;
 }) {
   return (
-    <p
+    <div
       id={id}
       role="alert"
-      className="m-0 flex items-start gap-2 rounded-[14px] bg-[var(--lk-danger-bg)] px-3 py-2 text-[12.5px] font-medium leading-[18px] text-[var(--lk-danger-fg)]"
+      className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-danger-bg)] px-3 py-2 text-[12.5px] font-medium leading-[18px] text-[var(--lk-danger-fg)]"
     >
       <CircleAlert
         aria-hidden="true"
         className="lk-icon mt-px h-4 w-4 shrink-0"
       />
-      <span className="min-w-0">{children}</span>
-    </p>
+      <div className="min-w-0">{children}</div>
+    </div>
   );
 }

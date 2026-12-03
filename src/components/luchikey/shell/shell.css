@@ -247,3 +247,39 @@
   );
   box-shadow: inset 0 0 0 1px var(--lk-chip-edge);
 }
+
+/*
+ * ── 页头下沿：页面滚动后，页头下面出现一道淡阴影（usePageScrollEdge 给滚动区打 data-lk-scrolled）──
+ * 阴影从滚动区的上沿往下淡出，不画硬线：页头没有下内边距，硬线会贴着副标题。
+ */
+.lk-sheet-header {
+  position: relative;
+  --lk-scroll-edge: rgba(20, 30, 60, 0.09);
+}
+
+.dark .lk-sheet-header {
+  --lk-scroll-edge: rgba(0, 0, 0, 0.42);
+}
+
+.lk-sheet-header::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 100%;
+  z-index: 1;
+  height: 10px;
+  background: linear-gradient(to bottom, var(--lk-scroll-edge), transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 页头和滚动区是兄弟（页面是 Fragment）：后面的滚动区滚动了，阴影出来 */
+.lk-sheet-header:has(~ .lk-page-scroll[data-lk-scrolled])::after {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lk-sheet-header::after {
+    transition: opacity 160ms ease;
+  }
+}

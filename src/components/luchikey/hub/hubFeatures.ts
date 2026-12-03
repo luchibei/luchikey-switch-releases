@@ -179,7 +179,8 @@ const WALLET: readonly FeatureSpec[] = [
     kind: "native",
     target: { type: "action", action: "orders" },
     access: "account",
-    flag: "paymentEnabled",
+    // 不看支付开关：只关余额直充时订阅单照样在这里继续付；关了支付也要能看已付的单、申请退款
+    // （钱包页的「订单与其他」、账号菜单里一直都有）
     quick: true,
     keywords: ["我的订单", "订单", "支付记录", "orders", "wddd", "dd"],
   },

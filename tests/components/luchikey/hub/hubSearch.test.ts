@@ -89,9 +89,11 @@ describe("hub feature registry", () => {
     expect(on).toContain("topUp");
     expect(off).not.toContain("lottery");
     expect(off).not.toContain("topUp");
-    expect(off).not.toContain("orders");
     expect(on).toContain("coupons");
     expect(off).not.toContain("coupons");
+    // 订单不看支付开关：订阅单要在这里继续付，已付的单要能看、能退款
+    expect(on).toContain("orders");
+    expect(off).toContain("orders");
     // 设置没取到时：带开关的都不显示，不带开关的照常
     const unknown = ids(
       visibleFeatures(HUB_FEATURES, { signedIn: true, flags: {} }),
@@ -143,7 +145,7 @@ describe("hub feature registry", () => {
     } as GatewaySettings);
     expect(flags.lotteryEnabled).toBe(true);
     expect(flags.affiliateEnabled).toBe(false);
-    // 关了余额直充：充值、订单也不显示
+    // 关了余额直充：充值、优惠券也不显示（订单不看这个开关）
     expect(flags.paymentEnabled).toBe(false);
   });
 });

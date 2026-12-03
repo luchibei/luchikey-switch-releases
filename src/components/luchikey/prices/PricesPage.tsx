@@ -16,6 +16,7 @@ import {
   useModelPricing,
 } from "../account/pricingQueries";
 import { requestCreateKey } from "../keys/createKeyIntent";
+import { useTopUpState } from "../wallet/payment/useTopUpState";
 import { ByModelList } from "./ByModelList";
 import { PriceFilters, type PriceViewMode } from "./PriceFilters";
 import { PriceGroupCard } from "./PriceGroupCard";
@@ -32,6 +33,10 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   const lastOwnerRef = useRef<number | null>(currentOwner);
   const publicSettingsQuery = useGatewaySettings(true);
   const publicSettings = publicSettingsQuery.data;
+  // 网关关了在线支付：订阅也买不了，不给「开通订阅」（钩子不能放进 && 后面按条件调）
+  const paymentOff = useTopUpState() === "paymentOff";
+  const canBuySubscription =
+    Boolean(publicSettings?.subscriptionEnabled) && !paymentOff;
 
   const canShowPublicPlaza =
     !signedIn &&
@@ -285,7 +290,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             {t("luchikey.pricing.emptyGroups")}
           </p>
           <div className="flex flex-wrap gap-2">
-            {publicSettings?.subscriptionEnabled && (
+            {canBuySubscription && (
               <PillButton size="sm" onClick={() => onNavigate("lkWallet")}>
                 {t("luchikey.pricing.openSubscriptions")}
               </PillButton>
@@ -417,7 +422,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
 
       <div
         id="main-content"
-        className="min-h-0 flex-1 overflow-y-auto scroll-stable"
+        className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         <div className="flex flex-col gap-4 pb-8 pe-[22px] ps-[30px] pt-[18px]">
           {canShowPublicPlaza && (

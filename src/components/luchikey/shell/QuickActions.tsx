@@ -15,10 +15,12 @@ import {
 } from "@/components/luchikey/kit";
 import { HoverTip } from "@/components/ui/hover-tip";
 import type { GlobalPage } from "@/lib/navigation";
+import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { useCheckinStatus, usePublicSettings } from "../account/queries";
+import { useCheckinStatus } from "../account/queries";
 import { CheckinDialog } from "../checkin/CheckinDialog";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
+import { useTopUpState } from "../wallet/payment/useTopUpState";
 import { requestCreateKey } from "../keys/createKeyIntent";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
 import { useShellRail } from "./rail";
@@ -46,8 +48,8 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
   const currentOwner = signedIn ? (status?.user?.id ?? null) : null;
   const lastOwnerRef = useRef<number | null>(currentOwner);
   const { openTopUp } = usePaymentCenter();
-  const settings = usePublicSettings();
-  const balanceDisabled = Boolean(settings.data?.paymentBalanceDisabled);
+  // 网关关了在线支付或余额充值：不放「充值」（点进去也付不了）
+  const balanceDisabled = useTopUpState() !== "available";
   const rail = useShellRail();
   const [checkinOpen, setCheckinOpen] = useState(false);
   const checkedInToday = Boolean(useCheckinStatus().data?.today);
@@ -107,6 +109,10 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
     },
   ];
 
+  // 单数个时（网关关了充值，只剩 3 个）最后一个占满一行，不空出一格
+  const spansRow = (index: number) =>
+    actions.length % 2 === 1 && index === actions.length - 1;
+
   const checkinDialog = (
     <CheckinDialog
       key={currentOwner ?? "guest"}
@@ -129,7 +135,7 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
           aria-label={t("luchikey.home.quickTitle")}
           className="mt-[var(--lk-pane-gap-actions)] grid shrink-0 grid-cols-2 justify-items-center gap-1.5"
         >
-          {actions.map((action) => (
+          {actions.map((action, index) => (
             <HoverTip
               key={action.id}
               content={action.label}
@@ -140,7 +146,10 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
                 type="button"
                 aria-label={action.label}
                 onClick={signedIn ? action.run : openLogin}
-                className="rounded-full motion-safe:transition-transform motion-safe:hover:-translate-y-px"
+                className={cn(
+                  "rounded-full motion-safe:transition-transform motion-safe:hover:-translate-y-px",
+                  spansRow(index) && "col-span-2",
+                )}
               >
                 <RoundBadge tone={action.tone} size={32} icon={action.icon} />
               </button>
@@ -159,7 +168,7 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
         aria-label={t("luchikey.home.quickTitle")}
         className="mt-[var(--lk-pane-gap-actions)] grid shrink-0 grid-cols-2 gap-2"
       >
-        {actions.map((action) => (
+        {actions.map((action, index) => (
           <PillButton
             key={action.id}
             data-lk-pane-action=""
@@ -170,7 +179,10 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
               <RoundBadge tone={action.tone} size={32} icon={action.icon} />
             }
             // 字号照效果图 13.5；行高跟在字号后面写，不然 tailwind-merge 会把 leading-none 去掉
-            className="h-[var(--lk-pane-action-h)] justify-start text-[13.5px] leading-none"
+            className={cn(
+              "h-[var(--lk-pane-action-h)] justify-start text-[13.5px] leading-none",
+              spansRow(index) && "col-span-2",
+            )}
             onClick={signedIn ? action.run : openLogin}
           >
             {/* 按钮是 leading-none（文字居中），这里给回正常行高：truncate 会裁掉 y、g 的下半截 */}

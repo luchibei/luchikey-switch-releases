@@ -42,6 +42,7 @@ import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import { QrCode } from "./QrCode";
 import { methodLabel, paymentErrorText } from "./paymentText";
 import { useOrderWatch } from "./useOrderWatch";
+import { useTopUpState } from "./useTopUpState";
 
 const QR_SIZE = 208;
 const SECOND_MS = 1000;
@@ -132,6 +133,8 @@ export function PayStep({
   const phase: OrderPhase = cancelled ? "cancelled" : watch.phase;
   const credited = !cancelled && watch.credited;
   const isSubscription = order.orderType === "subscription";
+  // 订单结束后能不能「重新充值」：订阅单不行，网关关了充值也不行（点进去付不了）
+  const canTopUpAgain = useTopUpState() === "available" && !isSubscription;
   const method = methodLabel(t, order.paymentType);
   const payAmount = formatPayAmount(order.payAmount, order.currency, locale);
   const expiredCrypto = phase === "expired" && kind === "crypto";
@@ -315,7 +318,9 @@ export function PayStep({
               : t(
                   refund
                     ? "luchikey.pay.refundEndedHint"
-                    : "luchikey.pay.endedHint",
+                    : canTopUpAgain
+                      ? "luchikey.pay.endedHint"
+                      : "luchikey.pay.endedHintPlain",
                 )
           }
         />
@@ -356,7 +361,7 @@ export function PayStep({
               {t("luchikey.pay.checkNow")}
             </PillButton>
           )}
-          {!refund && !isSubscription && (
+          {!refund && canTopUpAgain && (
             <PillButton icon={RotateCcw} onClick={onRestart}>
               {t("luchikey.pay.again")}
             </PillButton>

@@ -12,6 +12,8 @@ import type { LotteryDraw, LotteryPool } from "@/lib/api/relayLottery";
 import type { GlobalPage } from "@/lib/navigation";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
+import { refreshPaymentSwitches } from "../wallet/payment/paymentSwitches";
+import { useTopUpState } from "../wallet/payment/useTopUpState";
 import { DrawResultDialog } from "./DrawResultDialog";
 import { LotteryRecords } from "./LotteryRecords";
 import { PoolCard } from "./PoolCard";
@@ -53,11 +55,13 @@ export function LotteryPage({
               variant="muted"
               icon={RefreshCw}
               loading={pools.isFetching}
-              onClick={() =>
+              onClick={() => {
                 void queryClient.invalidateQueries({
                   queryKey: lotteryQueryKeys.all,
-                })
-              }
+                });
+                // 奖池卡片的「去充值」看支付开关：网关重新打开支付后马上回来
+                refreshPaymentSwitches(queryClient);
+              }}
             >
               {t("luchikey.lottery.refresh")}
             </PillButton>
@@ -66,7 +70,7 @@ export function LotteryPage({
       />
       <div
         id="main-content"
-        className="min-h-0 flex-1 overflow-y-auto scroll-stable"
+        className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
           {!signedIn && !loading && <SignedOutState />}
@@ -100,6 +104,8 @@ function LotteryBody({
 }) {
   const { t } = useTranslation();
   const { openTopUp } = usePaymentCenter();
+  // 充值关了：奖池卡片不放「去充值」
+  const topUp = useTopUpState() === "available" ? openTopUp : undefined;
   const drawing = useLotteryDraw();
   const [viewing, setViewing] = useState<LotteryDraw | null>(null);
   const list = pools.data ?? [];
@@ -132,7 +138,7 @@ function LotteryBody({
               drawing.failure?.poolId === pool.id ? drawing.failure : null
             }
             onDraw={() => void drawing.draw(pool.id)}
-            onTopUp={openTopUp}
+            onTopUp={topUp}
           />
         ))}
       </div>

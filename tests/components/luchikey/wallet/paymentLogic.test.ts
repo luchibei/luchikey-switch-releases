@@ -13,7 +13,10 @@ import {
   orderStatusTone,
   resumeFromServer,
 } from "@/components/luchikey/wallet/payment/orderStatus";
-import { createOrderErrorText } from "@/components/luchikey/wallet/payment/paymentText";
+import {
+  createOrderErrorText,
+  isPaymentSwitchReason,
+} from "@/components/luchikey/wallet/payment/paymentText";
 import {
   couponErrorText,
   couponRuleText,
@@ -217,6 +220,46 @@ describe("coupon texts", () => {
     const lost = createOrderErrorText(t, { kind: "timeout", message: "" });
     expect(lost).toMatch(/^没下成单：/);
     expect(lost).toContain("再点一次付款会接着刚才那一单");
+  });
+});
+
+describe("payment switched off by the gateway", () => {
+  const refused = (reason: string) => ({
+    kind: "forbidden" as const,
+    reason,
+    status: 403,
+    message: reason,
+  });
+
+  it("recognizes the gateway's two payment switch reasons", () => {
+    expect(isPaymentSwitchReason(refused("PAYMENT_DISABLED"))).toBe(true);
+    expect(isPaymentSwitchReason(refused("BALANCE_PAYMENT_DISABLED"))).toBe(
+      true,
+    );
+  });
+
+  it("ignores other reasons and errors that are not from the gateway", () => {
+    expect(isPaymentSwitchReason(refused("PAYMENT_BALANCE_DISABLED"))).toBe(
+      false,
+    );
+    expect(isPaymentSwitchReason(refused("SUBSCRIPTION_DISABLED"))).toBe(false);
+    expect(
+      isPaymentSwitchReason({ kind: "forbidden", status: 403, message: "" }),
+    ).toBe(false);
+    expect(isPaymentSwitchReason({ reason: "PAYMENT_DISABLED" })).toBe(false);
+    expect(isPaymentSwitchReason(new Error("PAYMENT_DISABLED"))).toBe(false);
+    expect(isPaymentSwitchReason("PAYMENT_DISABLED")).toBe(false);
+    expect(isPaymentSwitchReason(undefined)).toBe(false);
+  });
+
+  it("explains a refused order with the switch that is off", () => {
+    const paymentOff = createOrderErrorText(t, refused("PAYMENT_DISABLED"));
+    expect(paymentOff).toContain("在线支付暂时关闭了，可以改用兑换码");
+    // 网关明确拒了：不提示「再点一次」
+    expect(paymentOff).not.toContain("再点一次");
+    expect(
+      createOrderErrorText(t, refused("BALANCE_PAYMENT_DISABLED")),
+    ).toContain("站点当前仅开放购买订阅套餐，已关闭余额直充");
   });
 });
 

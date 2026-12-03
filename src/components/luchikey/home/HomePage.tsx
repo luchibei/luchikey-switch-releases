@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { House, RefreshCw } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { RELAY_APPS, type RelayAppId } from "@/config/edition";
@@ -25,6 +25,7 @@ import { HomeDownBanner, HomeStatusRow } from "../status/HomeStatusRow";
 import { HomeStudioSection } from "../studio/HomeStudioSection";
 import { useSupportCenter } from "../support/SupportCenter";
 import { requestCreateKey } from "../keys/createKeyIntent";
+import { refreshPaymentSwitches } from "../wallet/payment/paymentSwitches";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { useHomeGreeting } from "./greeting";
 import {
@@ -91,6 +92,7 @@ export function HomePage({
   const dashboardQuery = useRelayDashboard();
   const trendQuery = useRelayUsageTrend();
   const settings = usePublicSettings();
+  const queryClient = useQueryClient();
   const subscriptionsQuery = useSubscriptions();
   const statusQuery = useChannelStatusOverview(5 * 60_000);
   const toolVersionsQuery = useQuery({
@@ -132,6 +134,9 @@ export function HomePage({
     void toolVersionsQuery.refetch();
     if (statusQuery.monitorEnabled) void statusQuery.refetch();
     if (settings.data?.subscriptionEnabled) void subscriptionsQuery.refetch();
+    // 支付开关（余额提醒、订阅提醒给不给「充值」「续费」）：网关重新打开支付后马上回来；
+    // 和钱包页一样连结账信息一起重新读
+    refreshPaymentSwitches(queryClient);
   };
 
   return (
@@ -156,7 +161,7 @@ export function HomePage({
       />
       <div
         id="main-content"
-        className="min-h-0 flex-1 overflow-y-auto scroll-stable"
+        className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         {/* 右边少 8px：常显的滚动条占了这一条，内容左右看起来还是各留 30px */}
         <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">

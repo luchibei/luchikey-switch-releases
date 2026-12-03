@@ -176,7 +176,7 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
       />
       <div
         id="main-content"
-        className="min-h-0 flex-1 overflow-y-auto scroll-stable"
+        className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         <div className="flex flex-col gap-5 pb-6 pe-[22px] ps-[30px] pt-[18px]">
           {!signedIn && !loading ? (

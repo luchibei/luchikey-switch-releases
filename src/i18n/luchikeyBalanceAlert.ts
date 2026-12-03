@@ -16,6 +16,11 @@ const zh: Messages = {
     emptyTitle: "余额已用完",
     emptyBody:
       "可用余额 {{balance}}，工具的请求会失败。充值或使用兑换码后马上恢复。",
+    // 网关关了充值：只剩兑换码这条路
+    lowBodyRedeemOnly:
+      "可用余额 {{balance}}，低于提醒金额 {{threshold}}。暂时不能在线充值，可以用兑换码补充余额，免得工具的请求中断。",
+    emptyBodyRedeemOnly:
+      "可用余额 {{balance}}，工具的请求会失败。暂时不能在线充值，使用兑换码后马上恢复。",
     topUp: "去充值",
     redeem: "兑换码",
     dismiss: "关闭余额提醒",
@@ -64,6 +69,10 @@ const zhTW: Messages = {
     emptyTitle: "餘額已用完",
     emptyBody:
       "可用餘額 {{balance}}，工具的請求會失敗。儲值或使用兌換碼後馬上恢復。",
+    lowBodyRedeemOnly:
+      "可用餘額 {{balance}}，低於提醒金額 {{threshold}}。暫時不能線上儲值，可以用兌換碼補充餘額，免得工具的請求中斷。",
+    emptyBodyRedeemOnly:
+      "可用餘額 {{balance}}，工具的請求會失敗。暫時不能線上儲值，使用兌換碼後馬上恢復。",
     topUp: "去儲值",
     redeem: "兌換碼",
     dismiss: "關閉餘額提醒",
@@ -112,6 +121,10 @@ const en: Messages = {
     emptyTitle: "Out of balance",
     emptyBody:
       "Available balance {{balance}}: requests from your tools will fail. Top up or redeem a code to resume right away.",
+    lowBodyRedeemOnly:
+      "Available balance {{balance}} is below your alert amount {{threshold}}. Online top-ups are off for now; add credit with a redeem code so your tools keep working.",
+    emptyBodyRedeemOnly:
+      "Available balance {{balance}}: requests from your tools will fail. Online top-ups are off for now; redeem a code to resume right away.",
     topUp: "Top up",
     redeem: "Redeem code",
     dismiss: "Dismiss balance alert",

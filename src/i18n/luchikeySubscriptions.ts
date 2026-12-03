@@ -49,9 +49,13 @@ const zh: Messages = {
     platformQuotasHint: "部分平台按自然周期统计最高消费上限",
     homeNoticeExpiring:
       "订阅「{{group}}」将在 {{n}} 天后到期，续费可保留剩余周期。",
-    homeNoticeExpiringOne:
-      "订阅「{{group}}」将在 1 天后到期，续费可保留剩余周期。",
     homeNoticeExpiringToday: "订阅「{{group}}」今日到期，续费可保留剩余周期。",
+    // 网关关了在线支付：续费付不了，订阅兑换码还能续期
+    homeNoticeExpiringRedeem:
+      "订阅「{{group}}」将在 {{n}} 天后到期，可以用兑换码续期。",
+    homeNoticeExpiringTodayRedeem:
+      "订阅「{{group}}」今日到期，可以用兑换码续期。",
+    redeemAction: "兑换码",
     homeNoticeExhausted: "订阅「{{group}}」当前周期额度已用尽。",
     keySubTag: "订阅",
     keyExpiredTag: "已过期",
@@ -120,9 +124,12 @@ const zhTW: Messages = {
     platformQuotasHint: "部分平台依自然週期統計最高消費上限",
     homeNoticeExpiring:
       "訂閱「{{group}}」將於 {{n}} 天後到期，續費可保留剩餘週期。",
-    homeNoticeExpiringOne:
-      "訂閱「{{group}}」將於 1 天後到期，續費可保留剩餘週期。",
     homeNoticeExpiringToday: "訂閱「{{group}}」今日到期，續費可保留剩餘週期。",
+    homeNoticeExpiringRedeem:
+      "訂閱「{{group}}」將於 {{n}} 天後到期，可以用兌換碼續期。",
+    homeNoticeExpiringTodayRedeem:
+      "訂閱「{{group}}」今日到期，可以用兌換碼續期。",
+    redeemAction: "兌換碼",
     homeNoticeExhausted: "訂閱「{{group}}」目前週期額度已用盡。",
     keySubTag: "訂閱",
     keyExpiredTag: "已過期",
@@ -193,8 +200,12 @@ const en: Messages = {
     platformQuotasHint:
       "Platform-level maximum spending caps across billing cycles",
     homeNoticeExpiring: "Subscription “{{group}}” expires in {{n}} days.",
-    homeNoticeExpiringOne: "Subscription “{{group}}” expires in 1 day.",
     homeNoticeExpiringToday: "Subscription “{{group}}” expires today.",
+    homeNoticeExpiringRedeem:
+      "Subscription “{{group}}” expires in {{n}} days. You can extend it with a redeem code.",
+    homeNoticeExpiringTodayRedeem:
+      "Subscription “{{group}}” expires today. You can extend it with a redeem code.",
+    redeemAction: "Redeem code",
     homeNoticeExhausted:
       "Subscription “{{group}}” has exhausted its current window.",
     keySubTag: "Sub",

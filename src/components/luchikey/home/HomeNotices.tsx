@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
-import { LogIn, TriangleAlert, Wallet } from "lucide-react";
+import type { TFunction } from "i18next";
+import { Gift, LogIn, TriangleAlert, Wallet } from "lucide-react";
 import { PillButton, RoundBadge } from "@/components/luchikey/kit";
 import type { RelayError } from "@/lib/api/relayAccount";
 import type { RelaySubscription } from "@/lib/api/relaySubscriptions";
@@ -8,6 +9,8 @@ import {
   daysUntilExpiry,
   subscriptionWindowProgress,
 } from "@/lib/luchikey/subscription";
+import { useTopUpState } from "../wallet/payment/useTopUpState";
+import { requestRedeemFocus } from "../wallet/redeemIntent";
 
 /** 账号被停用（网关按登录失效处理）：横幅要说真实原因，不说「登录已过期」 */
 const ACCOUNT_DISABLED_REASONS: ReadonlySet<string> = new Set([
@@ -76,7 +79,57 @@ export function SignedOutCard({ onSignIn }: { onSignIn: () => void }) {
   );
 }
 
-/** 首页订阅异常提醒：仅对有效订阅提示“当前周期额度用尽”或“7 天内即将到期”。 */
+interface SubscriptionNotice {
+  id: number;
+  text: string;
+}
+
+/**
+ * 到期提醒的文案；关了在线支付时不劝续费，改说可以用兑换码续期。daysUntilExpiry 把 24 小时
+ * 以内算作 0（今日到期），再往后和网关一样向上取整（至少 2），所以没有「1 天后」。
+ */
+function expiringText(
+  t: TFunction,
+  group: string,
+  days: number,
+  viaRedeem: boolean,
+): string {
+  const key = days === 0 ? "homeNoticeExpiringToday" : "homeNoticeExpiring";
+  return t(`luchikey.subscriptions.${key}${viaRedeem ? "Redeem" : ""}`, {
+    group,
+    n: days,
+  });
+}
+
+/** 有效订阅里要提醒的：当前周期额度用尽，或 7 天内到期 */
+function subscriptionNotices(
+  t: TFunction,
+  subscriptions: readonly RelaySubscription[],
+  viaRedeem: boolean,
+): SubscriptionNotice[] {
+  return subscriptions.flatMap((sub) => {
+    if (sub.status !== "active") return [];
+    const group = sub.group?.name ?? `#${sub.groupId}`;
+    const windows = subscriptionWindowProgress(sub);
+    if (windows.some((w) => w.limitUsd !== null && w.percent >= 100)) {
+      return [
+        {
+          id: sub.id,
+          text: t("luchikey.subscriptions.homeNoticeExhausted", { group }),
+        },
+      ];
+    }
+    const days = daysUntilExpiry(sub.expiresAt);
+    if (days === null || days < 0 || days > 7) return [];
+    return [{ id: sub.id, text: expiringText(t, group, days, viaRedeem) }];
+  });
+}
+
+/**
+ * 首页订阅异常提醒：仅对有效订阅提示“当前周期额度用尽”或“7 天内即将到期”。
+ * 网关关了在线支付时续费付不了：按钮换成「兑换码」（订阅兑换码能续期），文案也不劝续费；
+ * 只关余额直充时还能买订阅，照常给「续费」。
+ */
 export function SubscriptionNotices({
   subscriptions,
   onOpenWallet,
@@ -85,43 +138,13 @@ export function SubscriptionNotices({
   onOpenWallet: () => void;
 }) {
   const { t } = useTranslation();
-  const notices: Array<{ id: number; text: string }> = [];
-
-  for (const sub of subscriptions) {
-    if (sub.status !== "active") continue;
-    const groupName = sub.group?.name ?? `#${sub.groupId}`;
-    const windows = subscriptionWindowProgress(sub);
-    if (windows.some((w) => w.limitUsd !== null && w.percent >= 100)) {
-      notices.push({
-        id: sub.id,
-        text: t("luchikey.subscriptions.homeNoticeExhausted", {
-          group: groupName,
-        }),
-      });
-      continue;
-    }
-    const days = daysUntilExpiry(sub.expiresAt);
-    if (days !== null && days >= 0 && days <= 7) {
-      notices.push({
-        id: sub.id,
-        text:
-          days === 0
-            ? t("luchikey.subscriptions.homeNoticeExpiringToday", {
-                group: groupName,
-              })
-            : days === 1
-              ? t("luchikey.subscriptions.homeNoticeExpiringOne", {
-                  group: groupName,
-                })
-              : t("luchikey.subscriptions.homeNoticeExpiring", {
-                  group: groupName,
-                  n: days,
-                }),
-      });
-    }
-  }
-
+  const viaRedeem = useTopUpState() === "paymentOff";
+  const notices = subscriptionNotices(t, subscriptions, viaRedeem);
   if (notices.length === 0) return null;
+  const openRedeem = () => {
+    requestRedeemFocus();
+    onOpenWallet();
+  };
 
   return (
     <div
@@ -141,9 +164,15 @@ export function SubscriptionNotices({
           <p className="m-0 min-w-0 flex-[1_1_240px] text-[13px] font-semibold leading-5 text-[var(--lk-ink-1)]">
             {notice.text}
           </p>
-          <PillButton size="sm" onClick={onOpenWallet}>
-            {t("luchikey.subscriptions.renewAction")}
-          </PillButton>
+          {viaRedeem ? (
+            <PillButton size="sm" icon={Gift} onClick={openRedeem}>
+              {t("luchikey.subscriptions.redeemAction")}
+            </PillButton>
+          ) : (
+            <PillButton size="sm" onClick={onOpenWallet}>
+              {t("luchikey.subscriptions.renewAction")}
+            </PillButton>
+          )}
         </div>
       ))}
     </div>

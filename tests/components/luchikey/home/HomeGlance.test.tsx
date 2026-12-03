@@ -133,11 +133,22 @@ function withBalance(availableBalance: number) {
   };
 }
 
-function siteSettings(enabled: boolean, threshold: number) {
+/** 网关的支付开关；不给时按能充值算 */
+interface PaymentSwitches {
+  paymentEnabled?: boolean;
+  paymentBalanceDisabled?: boolean;
+}
+
+function siteSettings(
+  enabled: boolean,
+  threshold: number,
+  switches: PaymentSwitches = {},
+) {
   relay.settings = {
     data: {
       balanceLowNotifyEnabled: enabled,
       balanceLowNotifyThreshold: threshold,
+      ...switches,
     },
     isError: false,
     fetchStatus: "idle",
@@ -212,20 +223,72 @@ describe("LowBalanceBanner", () => {
     const banner = await screen.findByRole("alert");
     expect(banner).toHaveAttribute("data-level", "empty");
     expect(banner).toHaveTextContent("余额已用完");
+    expect(banner).toHaveTextContent(
+      "可用余额 $0.00，工具的请求会失败。充值或使用兑换码后马上恢复。",
+    );
     expect(banner).not.toHaveTextContent("余额不足");
   });
 
   it("tops up and opens the redeem code box", async () => {
     const user = userEvent.setup();
     const onNavigate = vi.fn();
+    siteSettings(false, 0, { paymentEnabled: true });
     withBalance(0.5);
     renderUi(<LowBalanceBanner onNavigate={onNavigate} />);
     const banner = await screen.findByRole("status");
+    expect(banner).toHaveTextContent(
+      "可用余额 $0.50，低于提醒金额 $1.00。及时充值，免得工具的请求中断。",
+    );
+    expect(banner).not.toHaveTextContent("暂时不能在线充值");
     await user.click(within(banner).getByRole("button", { name: "去充值" }));
     expect(payment.openTopUp).toHaveBeenCalledTimes(1);
     await user.click(within(banner).getByRole("button", { name: "兑换码" }));
     expect(redeem.requestRedeemFocus).toHaveBeenCalledTimes(1);
     expect(onNavigate).toHaveBeenCalledWith("lkWallet");
+  });
+
+  it.each([
+    ["online payment", { paymentEnabled: false }],
+    ["balance top-ups", { paymentEnabled: true, paymentBalanceDisabled: true }],
+  ])(
+    "offers only the redeem code when the gateway turned %s off",
+    async (_case, switches) => {
+      const user = userEvent.setup();
+      const onNavigate = vi.fn();
+      siteSettings(false, 0, switches);
+      withBalance(0.5);
+      renderUi(<LowBalanceBanner onNavigate={onNavigate} />);
+      const banner = await screen.findByRole("status");
+      expect(banner).toHaveTextContent(
+        "可用余额 $0.50，低于提醒金额 $1.00。暂时不能在线充值，可以用兑换码补充余额，免得工具的请求中断。",
+      );
+      expect(banner).not.toHaveTextContent("及时充值");
+      expect(
+        within(banner).queryByRole("button", { name: "去充值" }),
+      ).not.toBeInTheDocument();
+      await user.click(within(banner).getByRole("button", { name: "兑换码" }));
+      expect(redeem.requestRedeemFocus).toHaveBeenCalledTimes(1);
+      expect(onNavigate).toHaveBeenCalledWith("lkWallet");
+      expect(payment.openTopUp).not.toHaveBeenCalled();
+    },
+  );
+
+  it("points to a redeem code when the balance is used up and top-ups are off", async () => {
+    siteSettings(false, 0, { paymentEnabled: false });
+    withBalance(0);
+    renderUi(<LowBalanceBanner onNavigate={vi.fn()} />);
+    const banner = await screen.findByRole("alert");
+    expect(banner).toHaveAttribute("data-level", "empty");
+    expect(banner).toHaveTextContent(
+      "可用余额 $0.00，工具的请求会失败。暂时不能在线充值，使用兑换码后马上恢复。",
+    );
+    expect(banner).not.toHaveTextContent("充值或使用兑换码");
+    expect(
+      within(banner).queryByRole("button", { name: "去充值" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(banner).getByRole("button", { name: "兑换码" }),
+    ).toBeInTheDocument();
   });
 
   it("stays dismissed until the balance changes", async () => {

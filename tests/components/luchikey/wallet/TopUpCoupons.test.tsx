@@ -24,6 +24,8 @@ const paymentApi = vi.hoisted(() => ({
 const couponsApi = vi.hoisted(() => ({ mine: vi.fn(), quote: vi.fn() }));
 const qrApi = vi.hoisted(() => ({ matrix: vi.fn() }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
+/** 网关公开设置：充值对话框看在线支付、余额直充开没开（useTopUpState） */
+const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const account = vi.hoisted(() => ({
   watchRecharge: vi.fn(),
   stopRechargeWatch: vi.fn(),
@@ -42,6 +44,10 @@ vi.mock("@/lib/api/relayQr", () => ({ qrApi }));
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
+}));
+vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
+  usageApi,
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -221,6 +227,10 @@ beforeEach(() => {
     host: "sub2api.luchikey.com",
     user: { id: 1, email: "user@example.com", username: "" },
   });
+  // 在线支付、余额直充都开着：券能用
+  usageApi.publicSettings
+    .mockReset()
+    .mockResolvedValue({ paymentEnabled: true, paymentBalanceDisabled: false });
   paymentApi.checkoutInfo.mockReset().mockResolvedValue(CHECKOUT);
   paymentApi.config.mockReset().mockResolvedValue({
     bonusMode: "bonus",

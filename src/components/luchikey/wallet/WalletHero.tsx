@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { CircleDollarSign, LogIn, RefreshCw, Tags } from "lucide-react";
+import { CircleDollarSign, Info, LogIn, RefreshCw, Tags } from "lucide-react";
 import {
   MemberCard,
   MemberCardMeter,
@@ -11,10 +11,11 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
 import { cn } from "@/lib/utils";
 import { usePaymentCenter } from "./payment/PaymentCenter";
+import { useTopUpState } from "./payment/useTopUpState";
 import { bonusText } from "../account/bonusText";
 import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { usePublicSettings, useRelayDashboard } from "../account/queries";
+import { useRelayDashboard } from "../account/queries";
 import { useSubscriptions } from "../account/subscriptionQueries";
 import { RedeemBox } from "./RedeemBox";
 
@@ -37,14 +38,20 @@ export function WalletHero({
   const locale = i18n.language;
   const { status } = useRelayAccount();
   const { openTopUp } = usePaymentCenter();
-  const settings = usePublicSettings();
+  const topUp = useTopUpState();
   const dashboard = useRelayDashboard();
   const subscriptions = useSubscriptions();
   const { data } = dashboard;
   const meter = subscriptions.data
     ? primarySubscriptionMeter(subscriptions.data)
     : null;
-  const balanceDisabled = Boolean(settings.data?.paymentBalanceDisabled);
+  // 网关关了在线支付或余额充值：不放「充值」，在按钮上面单独一行说明原因
+  const balanceDisabled = topUp !== "available";
+  // 只关了余额直充时还能买订阅；整个在线支付关了就指向下面的兑换码
+  const disabledHint =
+    topUp === "paymentOff"
+      ? "luchikey.pay.paymentDisabled"
+      : "luchikey.subscriptions.errors.balanceDisabled";
 
   const recharge = openTopUp;
 
@@ -79,6 +86,15 @@ export function WalletHero({
       {/* 和卡等高时上下撑开：充值贴着卡顶，兑换码贴着卡底 */}
       <div className={cn(ACTION_COLUMN_CLASS, "justify-between gap-3")}>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          {balanceDisabled && (
+            <p className="m-0 flex basis-full items-start gap-1.5 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
+              <Info
+                aria-hidden="true"
+                className="lk-icon mt-px h-4 w-4 shrink-0 text-[var(--lk-ink-3)]"
+              />
+              {t(disabledHint)}
+            </p>
+          )}
           {!balanceDisabled && (
             <PillButton size="md" icon={CircleDollarSign} onClick={recharge}>
               {t("luchikey.wallet.recharge")}
@@ -94,11 +110,11 @@ export function WalletHero({
               {t("luchikey.pricing.viewPrices")}
             </PillButton>
           )}
-          <p className="min-w-0 flex-[1_1_180px] text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
-            {balanceDisabled
-              ? t("luchikey.subscriptions.errors.balanceDisabled")
-              : t("luchikey.wallet.rechargeHint")}
-          </p>
+          {!balanceDisabled && (
+            <p className="min-w-0 flex-[1_1_180px] text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
+              {t("luchikey.wallet.rechargeHint")}
+            </p>
+          )}
         </div>
         <RedeemBox />
       </div>

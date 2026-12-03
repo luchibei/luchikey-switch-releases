@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "i18next";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 
 beforeAll(() => {
@@ -510,5 +511,84 @@ describe("PricesPage", () => {
     expect(grokPills).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "grok" })).toBeNull();
     expect(screen.getByText(/¥4\.00 \/ 1M/)).toBeInTheDocument();
+  });
+
+  describe("without groups", () => {
+    /** 价格表里一个分组都没有；网关开着订阅，支付开关按 `payment`（网关原样的字段） */
+    function serveNoGroups(payment: {
+      payment_enabled: boolean;
+      payment_balance_disabled?: boolean;
+    }) {
+      const defaults = mockInvoke.getMockImplementation();
+      mockInvoke.mockImplementation(
+        async (cmd: string, args?: { endpoint?: string }) => {
+          if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+            return { subscription_enabled: true, ...payment };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "pricing.list") {
+            return {
+              description: "",
+              usd_to_cny_rate: 7.2,
+              usd_to_cny_rate_defaulted: false,
+              currency: { wallet_currency: "USD", wallet_unit_value: 1 },
+              groups: [],
+            };
+          }
+          return defaults?.(cmd, args);
+        },
+      );
+    }
+
+    /**
+     * 渲染，等设置和价格表都读到。价格表要等登录状态有了才去取：之前也是「没有分组」这一屏，
+     * 中间还会换成占位，所以不能只等这句话出现
+     */
+    async function renderSettled(onNavigate = vi.fn()) {
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <PricesPage onNavigate={onNavigate} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => {
+        expect(
+          client.getQueryState(relayQueryKeys.publicSettings)?.status,
+        ).toBe("success");
+        expect(client.getQueryState(relayQueryKeys.pricing)?.status).toBe(
+          "success",
+        );
+      });
+      expect(
+        await screen.findByText("当前还没有可用的分组"),
+      ).toBeInTheDocument();
+    }
+
+    it.each([
+      ["online payment is on", { payment_enabled: true }],
+      [
+        "only balance top-ups are off (subscriptions still sell)",
+        { payment_enabled: true, payment_balance_disabled: true },
+      ],
+    ])("offers 开通订阅 when %s", async (_case, payment) => {
+      serveNoGroups(payment);
+      const onNavigate = vi.fn();
+      await renderSettled(onNavigate);
+      fireEvent.click(screen.getByRole("button", { name: "开通订阅" }));
+      expect(onNavigate).toHaveBeenCalledWith("lkWallet");
+    });
+
+    it("leaves out 开通订阅 when the gateway turned online payment off", async () => {
+      serveNoGroups({ payment_enabled: false });
+      await renderSettled();
+      // 订阅开着也付不了款：只留「联系客服」
+      expect(
+        screen.queryByRole("button", { name: "开通订阅" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "联系客服" }),
+      ).toBeInTheDocument();
+    });
   });
 });

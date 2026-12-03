@@ -41,10 +41,16 @@ import {
 import { relayQueryKeys, retryTransient } from "../../account/queries";
 import { useSubscriptions } from "../../account/subscriptionQueries";
 import {
+  isPaymentSwitchReason,
   methodLabel,
   methodsByName,
   paymentErrorText,
 } from "../payment/paymentText";
+import {
+  refreshIfPaymentSwitched,
+  useOnPaymentReopen,
+} from "../payment/paymentSwitches";
+import { useTopUpState } from "../payment/useTopUpState";
 import {
   afterFailure,
   nextAttempt,
@@ -111,6 +117,18 @@ export function SubscriptionCheckoutDialog({
   /** 上一次下单（断网、超时后原样重试沿用同一个幂等键，不会建两单） */
   const attemptRef = useRef<OrderAttempt | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** 上一次下单是不是被支付开关拒的（重新开放后那条原因就过时了） */
+  const [switchRefused, setSwitchRefused] = useState(false);
+  // 网关关了在线支付（订阅单也会被拒，比如刚被拒过一次、开关已经刷新）：只说原因，
+  // 「去支付」不让点。只关余额直充时网关照常接订阅单，所以只看 paymentOff。
+  const paymentOff = useTopUpState() === "paymentOff";
+  const shownError = paymentOff ? t("luchikey.pay.paymentDisabled") : error;
+  // 关了又开：被拒的那条原因过时了，清掉，免得和能点的「去支付」矛盾
+  useOnPaymentReopen(paymentOff, () => {
+    if (!switchRefused) return;
+    setSwitchRefused(false);
+    setError(null);
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -118,6 +136,7 @@ export function SubscriptionCheckoutDialog({
     setRenewalMode("extend");
     setSelectedMethod(null);
     setError(null);
+    setSwitchRefused(false);
   }, [open, initialGroupId]);
 
   const effectivePlan = useMemo(() => {
@@ -204,6 +223,7 @@ export function SubscriptionCheckoutDialog({
     if (
       !effectivePlan ||
       !effectiveMethod ||
+      paymentOff ||
       submittingRef.current ||
       submitting
     ) {
@@ -216,6 +236,7 @@ export function SubscriptionCheckoutDialog({
       return;
     }
     setError(null);
+    setSwitchRefused(false);
     submittingRef.current = true;
     setSubmitting(true);
     const target = captureProfileTarget(queryClient);
@@ -254,10 +275,12 @@ export function SubscriptionCheckoutDialog({
       onOrderCreated(order);
     } catch (err) {
       attemptRef.current = afterFailure(attempt, err);
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
-        return;
-      }
+      if (!isSameSessionTarget(queryClient, target)) return;
+      // 网关说在线支付关了（订阅单也会被拒）：刷新开关，各处「续费」「开通订阅」跟着收起
+      refreshIfPaymentSwitched(queryClient, err);
+      if (!mountedRef.current) return;
       setError(paymentErrorText(t, err));
+      setSwitchRefused(isPaymentSwitchReason(err));
       reportError(err);
     } finally {
       submittingRef.current = false;
@@ -441,7 +464,7 @@ export function SubscriptionCheckoutDialog({
             </>
           )}
 
-          {error && <FormErrorAlert>{error}</FormErrorAlert>}
+          {shownError && <FormErrorAlert>{shownError}</FormErrorAlert>}
         </div>
 
         <DialogActions>
@@ -453,7 +476,7 @@ export function SubscriptionCheckoutDialog({
             {t("common.cancel")}
           </PillButton>
           <PillButton
-            disabled={!effectivePlan || !effectiveMethod}
+            disabled={!effectivePlan || !effectiveMethod || paymentOff}
             loading={submitting}
             onClick={() => void submit()}
           >

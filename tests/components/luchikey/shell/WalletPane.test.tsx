@@ -40,6 +40,12 @@ const sidebar = vi.hoisted(() => ({
   authNeedsAttention: false,
 }));
 const openConsole = vi.hoisted(() => vi.fn());
+/** 网关公开设置（只放用到的支付开关；undefined = 还没读到） */
+const publicSettings = vi.hoisted(() => ({
+  data: undefined as
+    | { paymentEnabled?: boolean; paymentBalanceDisabled?: boolean }
+    | undefined,
+}));
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -50,7 +56,7 @@ vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   >()),
   useRelaySignedIn: () => account.signedIn,
   usePublicSettings: () => ({
-    data: undefined,
+    data: publicSettings.data,
     isLoading: false,
     isError: false,
   }),
@@ -226,6 +232,7 @@ beforeEach(() => {
   sidebar.modes = {};
   sidebar.alerts = [];
   sidebar.authNeedsAttention = false;
+  publicSettings.data = undefined;
   // 上一个用例点过「新建 Key」的话，请求还挂着
   takeCreateKeyRequest();
 });
@@ -379,6 +386,74 @@ describe("WalletPane shortcuts", () => {
     expect(onSelectPage).toHaveBeenLastCalledWith("lkKeys");
     expect(account.openLogin).not.toHaveBeenCalled();
   });
+
+  it("keeps 充值 when payment and balance top-ups are on", () => {
+    signIn();
+    publicSettings.data = {
+      paymentEnabled: true,
+      paymentBalanceDisabled: false,
+    };
+    renderPane();
+    expect(
+      within(shortcuts()).getByRole("button", { name: "充值" }),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["online payment", { paymentEnabled: false }],
+    ["balance top-ups", { paymentEnabled: true, paymentBalanceDisabled: true }],
+  ])("leaves out 充值 when the gateway turned %s off", (_what, settings) => {
+    signIn();
+    publicSettings.data = settings;
+    renderPane();
+    expect(
+      within(shortcuts()).queryByRole("button", { name: "充值" }),
+    ).not.toBeInTheDocument();
+    for (const name of ["兑换码", "每日签到", "新建 Key"]) {
+      expect(
+        within(shortcuts()).getByRole("button", { name }),
+      ).toBeInTheDocument();
+    }
+  });
+
+  it.each([
+    ["wide pane", false],
+    ["icon rail", true],
+  ])(
+    "lets 新建 Key fill the last row when 充值 is left out (%s)",
+    (_mode, rail) => {
+      signIn();
+      publicSettings.data = { paymentEnabled: false };
+      renderPane({ rail });
+      const buttons = within(shortcuts()).getAllByRole("button");
+      expect(buttons).toHaveLength(3);
+      // 剩三个：最后一个占满第二行，不在右下角空出一格
+      expect(buttons[2]).toHaveAccessibleName("新建 Key");
+      expect(buttons[2]).toHaveClass("col-span-2");
+      expect(buttons[0]).not.toHaveClass("col-span-2");
+      expect(buttons[1]).not.toHaveClass("col-span-2");
+    },
+  );
+
+  it.each([
+    ["wide pane", false],
+    ["icon rail", true],
+  ])(
+    "keeps the four shortcuts two by two while top-ups are on (%s)",
+    (_mode, rail) => {
+      signIn();
+      publicSettings.data = {
+        paymentEnabled: true,
+        paymentBalanceDisabled: false,
+      };
+      renderPane({ rail });
+      const buttons = within(shortcuts()).getAllByRole("button");
+      expect(buttons).toHaveLength(4);
+      for (const button of buttons) {
+        expect(button).not.toHaveClass("col-span-2");
+      }
+    },
+  );
 });
 
 describe("WalletPane tool dock", () => {

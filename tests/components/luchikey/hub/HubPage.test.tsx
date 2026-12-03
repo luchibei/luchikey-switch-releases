@@ -202,6 +202,26 @@ describe("AllFeaturesPage", () => {
     expect(tile("我的工单")).toHaveTextContent("2");
   });
 
+  it.each([
+    ["online payment", { paymentEnabled: false }],
+    ["balance top-ups", { paymentBalanceDisabled: true }],
+  ] as Array<[string, Partial<GatewaySettings>]>)(
+    "keeps 我的订单 but leaves out 充值 and 优惠券 when the gateway turned %s off",
+    async (_what, flags) => {
+      const user = userEvent.setup();
+      gateway.settings = { ...ALL_ON, ...flags };
+      renderPage();
+
+      expect(screen.queryByRole("button", { name: /^充值/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^优惠券/ })).toBeNull();
+      // 订阅单要在这里继续付，已付的单要能看、能申请退款
+      const orders = tile("我的订单");
+      expect(orders).toHaveTextContent("充值和订阅订单、继续支付");
+      await user.click(orders);
+      expect(openers.openOrders).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("puts sign-in first and hides account features when signed out", async () => {
     const user = userEvent.setup();
     account.signedIn = false;

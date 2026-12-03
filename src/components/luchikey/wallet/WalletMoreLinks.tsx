@@ -30,7 +30,7 @@ import type { AffiliateDetail } from "@/lib/api/relayAffiliate";
 import { settingsApi } from "@/lib/api/settings";
 import { formatUsd } from "@/lib/luchikey/format";
 import { toast } from "@/lib/toast";
-import { relayQueryKeys, usePublicSettings } from "../account/queries";
+import { relayQueryKeys } from "../account/queries";
 import {
   useAffiliateEnabled,
   useTicketSummary,
@@ -40,6 +40,7 @@ import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { AffiliateDialog } from "./AffiliateDialog";
 import { requestCouponsView } from "./coupons/couponsIntent";
 import { usePaymentCenter } from "./payment/PaymentCenter";
+import { useTopUpState } from "./payment/useTopUpState";
 
 /**
  * 一格最窄多宽：Windows 默认和最小窗口（白纸约 680–780px）里一排三格，五个入口排成 3 + 2；
@@ -114,8 +115,8 @@ export function WalletMoreLinks({
   const { openOrders } = usePaymentCenter();
   const support = useSupportCenter();
   const affiliateOn = useAffiliateEnabled();
-  // 网关关了在线支付：券用不上，钱包页也不显示「我的优惠券」
-  const paymentOff = usePublicSettings().data?.paymentEnabled === false;
+  // 网关关了在线支付或余额直充：券（只能用在余额充值上）用不上，钱包页也不显示「我的优惠券」
+  const couponsOn = useTopUpState() === "available";
   const subscribeAffiliate = useCallback(
     (listener: () => void) => queryClient.getQueryCache().subscribe(listener),
     [queryClient],
@@ -152,9 +153,8 @@ export function WalletMoreLinks({
       native: true,
       open: openOrders,
     },
-    paymentOff
-      ? null
-      : {
+    couponsOn
+      ? {
           id: "coupons",
           label: t("luchikey.coupons.title"),
           icon: TicketPercent,
@@ -162,7 +162,8 @@ export function WalletMoreLinks({
           native: true,
           hint: t("luchikey.coupons.hint"),
           open: requestCouponsView,
-        },
+        }
+      : null,
     {
       id: "usage",
       label: t("luchikey.wallet.usageRecords"),

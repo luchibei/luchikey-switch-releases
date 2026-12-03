@@ -23,7 +23,12 @@ import {
   orderFingerprint,
   type OrderAttempt,
 } from "./orderAttempt";
-import { createOrderErrorText, isTooManyPending } from "./paymentText";
+import {
+  createOrderErrorText,
+  isPaymentSwitchReason,
+  isTooManyPending,
+} from "./paymentText";
+import { refreshIfPaymentSwitched } from "./paymentSwitches";
 
 interface TopUpRequest {
   amount: number;
@@ -51,6 +56,8 @@ export function useTopUpSubmit({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingLimit, setPendingLimit] = useState(false);
+  /** 上一次下单是不是被支付开关拒的（开关重新打开后那条原因就过时了） */
+  const [switchRefused, setSwitchRefused] = useState(false);
   const attemptRef = useRef<OrderAttempt | null>(null);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
@@ -87,9 +94,12 @@ export function useTopUpSubmit({
 
   const fail = (attempt: OrderAttempt, err: unknown) => {
     attemptRef.current = afterFailure(attempt, err);
+    // 支付或余额直充刚被网关关掉：对话框关了也要刷新，各处「充值」入口跟着收起
+    refreshIfPaymentSwitched(queryClient, err);
     if (!mountedRef.current) return;
     setError(createOrderErrorText(t, err));
     setPendingLimit(isTooManyPending(err));
+    setSwitchRefused(isPaymentSwitchReason(err));
     // 券过期、被占用、优惠变了：重新取券和试算，界面上是最新的
     if (isCouponReason(err)) {
       void queryClient.invalidateQueries({ queryKey: couponKeys.all });
@@ -102,6 +112,7 @@ export function useTopUpSubmit({
     inFlightRef.current = true;
     setError(null);
     setPendingLimit(false);
+    setSwitchRefused(false);
     setCreating(true);
     onCreatingChange(true);
     const attempt = nextAttempt(
@@ -126,5 +137,25 @@ export function useTopUpSubmit({
     }
   };
 
-  return { creating, error, setError, pendingLimit, submit };
+  /** 开关重新打开了：被开关拒的那条原因过时了，清掉；别的原因留着 */
+  const clearSwitchRefusal = () => {
+    if (!switchRefused) return;
+    setSwitchRefused(false);
+    setError(null);
+  };
+
+  /** 表单自己写或清掉提示（金额不对、改了输入）：这时显示的已经不是开关拒单那条了 */
+  const showError = (text: string | null) => {
+    setError(text);
+    setSwitchRefused(false);
+  };
+
+  return {
+    creating,
+    error,
+    setError: showError,
+    pendingLimit,
+    submit,
+    clearSwitchRefusal,
+  };
 }

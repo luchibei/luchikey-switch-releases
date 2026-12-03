@@ -8,6 +8,7 @@ import type {
   RelayDashboardStats,
   RelayRedeemResult,
 } from "@/lib/api/relayAccount";
+import type { GatewaySettings } from "@/lib/api/relayUsage";
 
 const relayAccountApi = vi.hoisted(() => ({
   status: vi.fn(),
@@ -106,20 +107,42 @@ const badResponse = {
   message: "unexpected body",
 };
 
+/** 网关公开设置：邀请返利、工单关着，再加上要看的开关 */
+const gatewaySettings = (flags: Partial<GatewaySettings> = {}) => ({
+  errorRequestsVisible: false,
+  supportTicketsEnabled: false,
+  affiliateEnabled: false,
+  ...flags,
+});
+
+/** 网关关了充值的两种情况，和会员卡旁边写的原因 */
+const TOP_UP_OFF: Array<[string, Partial<GatewaySettings>, string]> = [
+  [
+    "online payment",
+    { paymentEnabled: false },
+    "在线支付暂时关闭了，可以改用兑换码",
+  ],
+  [
+    "balance top-ups",
+    { paymentEnabled: true, paymentBalanceDisabled: true },
+    "站点当前仅开放购买订阅套餐，已关闭余额直充",
+  ],
+];
+
 /** 测试里没挂登录页：登录页该不该盖上来，用一行字看 */
 function LoginProbe() {
   const { loginOpen } = useRelayAccount();
   return loginOpen ? <div>login-open</div> : null;
 }
 
-function renderPage() {
+function renderPage(props: { onOpenPrices?: () => void } = {}) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   render(
     <QueryClientProvider client={queryClient}>
       <RelayAccountProvider>
-        <WalletPage />
+        <WalletPage {...props} />
         <LoginProbe />
       </RelayAccountProvider>
     </QueryClientProvider>,
@@ -149,11 +172,7 @@ beforeEach(() => {
     pageSize: 20,
     pages: 0,
   });
-  usageApi.publicSettings.mockReset().mockResolvedValue({
-    errorRequestsVisible: false,
-    supportTicketsEnabled: false,
-    affiliateEnabled: false,
-  });
+  usageApi.publicSettings.mockReset().mockResolvedValue(gatewaySettings());
   couponsApi.mine.mockReset().mockResolvedValue({
     items: [],
     total: 0,
@@ -259,6 +278,97 @@ describe("WalletPage", () => {
       "lk-wallet-more",
     );
   });
+
+  it.each(TOP_UP_OFF)(
+    "leaves out 充值 and says why when the gateway turned %s off",
+    async (_what, flags, hint) => {
+      usageApi.publicSettings.mockResolvedValue(gatewaySettings(flags));
+      renderPage({ onOpenPrices: vi.fn() });
+      await findSignedInWallet();
+
+      const reason = await screen.findByText(hint);
+      expect(
+        screen.queryByRole("button", { name: "充值" }),
+      ).not.toBeInTheDocument();
+      // 原因单独一行，在卡旁边的「查看模型价格」上面（另一个在下面的「订单与其他」里）
+      const [prices] = screen.getAllByRole("button", { name: "查看模型价格" });
+      const more = screen.getByRole("heading", { name: "订单与其他" });
+      expect(
+        reason.compareDocumentPosition(prices) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        prices.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      // 兑换码还能用
+      expect(screen.getByLabelText("兑换码")).toBeEnabled();
+    },
+  );
+
+  it("lists my coupons while balance top-ups are on", async () => {
+    renderPage();
+    await findSignedInWallet();
+
+    expect(
+      await screen.findByRole("heading", { name: "我的优惠券" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^优惠券/ })).toBeInTheDocument();
+  });
+
+  it.each(TOP_UP_OFF)(
+    "leaves out my coupons when the gateway turned %s off",
+    async (_what, flags, hint) => {
+      usageApi.publicSettings.mockResolvedValue(gatewaySettings(flags));
+      renderPage();
+      await findSignedInWallet();
+
+      // 卡旁边写了原因：设置已经读到
+      await screen.findByText(hint);
+      // 券只能在余额充值时用：「我的优惠券」和「订单与其他」里的入口都不放
+      expect(
+        screen.queryByRole("heading", { name: "我的优惠券" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /^优惠券/ }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(TOP_UP_OFF)(
+    "brings 充值 and my coupons back when 刷新 finds %s turned back on",
+    async (_what, flags, hint) => {
+      const user = userEvent.setup();
+      // 打开钱包时网关关着；之后网关又打开了（公开设置平时缓存 10 分钟，要靠「刷新」重新取）
+      usageApi.publicSettings
+        .mockResolvedValueOnce(gatewaySettings(flags))
+        .mockResolvedValue(
+          gatewaySettings({
+            paymentEnabled: true,
+            paymentBalanceDisabled: false,
+          }),
+        );
+      renderPage();
+      await findSignedInWallet();
+      await screen.findByText(hint);
+      expect(
+        screen.queryByRole("button", { name: "充值" }),
+      ).not.toBeInTheDocument();
+      const refresh = screen.getByRole("button", { name: "刷新" });
+      await waitFor(() => expect(refresh).toBeEnabled());
+      const settingsCalls = usageApi.publicSettings.mock.calls.length;
+
+      await user.click(refresh);
+
+      expect(
+        await screen.findByRole("button", { name: "充值" }),
+      ).toBeInTheDocument();
+      expect(usageApi.publicSettings).toHaveBeenCalledTimes(settingsCalls + 1);
+      expect(screen.queryByText(hint)).not.toBeInTheDocument();
+      expect(
+        await screen.findByRole("heading", { name: "我的优惠券" }),
+      ).toBeInTheDocument();
+    },
+  );
 
   it("shows a sign-in card when signed out", async () => {
     const user = userEvent.setup();

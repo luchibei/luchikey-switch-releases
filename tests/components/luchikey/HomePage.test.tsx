@@ -21,6 +21,7 @@ import type {
   RelayDashboardStats,
   RelayUsageTrend,
 } from "@/lib/api/relayAccount";
+import type { GatewaySettings } from "@/lib/api/relayUsage";
 
 const relayAccountApi = vi.hoisted(() => ({
   status: vi.fn(),
@@ -53,6 +54,8 @@ const relayHelpers = vi.hoisted(() => ({
 }));
 // 首页的余额提醒会取一次账号资料（用户自己设的提醒金额）
 const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
+// 网关公开设置：余额提醒给不给「去充值」看里面的支付开关
+const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -77,39 +80,7 @@ vi.mock("@/lib/api/settings", async (importOriginal) => ({
 }));
 vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
-  usageApi: {
-    publicSettings: vi.fn(async () => ({
-      errorRequestsVisible: false,
-      supportTicketsEnabled: false,
-      affiliateEnabled: false,
-      registrationEnabled: false,
-      emailVerifyEnabled: false,
-      invitationCodeEnabled: false,
-      promoCodeEnabled: false,
-      passwordResetEnabled: false,
-      emailSuffixWhitelist: [],
-      emailDomainQuotaEnabled: false,
-      lotteryAffiliateCompatEnabled: false,
-      totpEnabled: false,
-      passkeyEnabled: false,
-      externalCaptcha: false,
-      balanceLowNotifyEnabled: false,
-      balanceLowNotifyThreshold: 0,
-      contactInfo: "",
-      docUrl: "",
-      channelMonitorEnabled: false,
-      channelMonitorMode: "v1" as const,
-      subscriptionEnabled: false,
-      modelPlazaEnabled: false,
-      modelPlazaRequireAuth: false,
-      pelicanShowcaseEnabled: false,
-      mcpEnabled: false,
-      paymentEnabled: false,
-      paymentBalanceDisabled: false,
-      serverTimezone: "",
-      serverUtcOffset: "",
-    })),
-  },
+  usageApi,
 }));
 vi.mock("@/lib/api/providers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/providers")>()),
@@ -161,6 +132,40 @@ const stats: RelayDashboardStats = {
   todayActualCost: 6.42,
   totalActualCost: 312.77,
 };
+
+/** 网关公开设置：功能都关着（在线支付也关着），用例里再打开要看的开关 */
+const gatewaySettings = (flags: Partial<GatewaySettings> = {}) => ({
+  errorRequestsVisible: false,
+  supportTicketsEnabled: false,
+  affiliateEnabled: false,
+  registrationEnabled: false,
+  emailVerifyEnabled: false,
+  invitationCodeEnabled: false,
+  promoCodeEnabled: false,
+  passwordResetEnabled: false,
+  emailSuffixWhitelist: [],
+  emailDomainQuotaEnabled: false,
+  lotteryAffiliateCompatEnabled: false,
+  totpEnabled: false,
+  passkeyEnabled: false,
+  externalCaptcha: false,
+  balanceLowNotifyEnabled: false,
+  balanceLowNotifyThreshold: 0,
+  contactInfo: "",
+  docUrl: "",
+  channelMonitorEnabled: false,
+  channelMonitorMode: "v1" as const,
+  subscriptionEnabled: false,
+  modelPlazaEnabled: false,
+  modelPlazaRequireAuth: false,
+  pelicanShowcaseEnabled: false,
+  mcpEnabled: false,
+  paymentEnabled: false,
+  paymentBalanceDisabled: false,
+  serverTimezone: "",
+  serverUtcOffset: "",
+  ...flags,
+});
 
 /**
  * 网关按天的花费（截至网关的「今天」11-24，周二）：11-17 是第 8 天，不画；11-22 没有用量，
@@ -298,6 +303,7 @@ beforeEach(() => {
     }),
   );
   pricingApi.groupRates.mockReset().mockResolvedValue({});
+  usageApi.publicSettings.mockReset().mockResolvedValue(gatewaySettings());
   profileApi.get.mockReset().mockResolvedValue({
     id: 1,
     email: "smoke@example.com",
@@ -821,6 +827,37 @@ describe("HomePage", () => {
     expect(
       tools.compareDocumentPosition(usage) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  it("offers 去充值 in the low balance warning again when 刷新 finds online payment back on", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.dashboard
+      .mockReset()
+      .mockResolvedValue({ ...stats, availableBalance: 0.4, balance: 0.4 });
+    // 打开首页时网关关着在线支付；之后又打开了（公开设置平时缓存 10 分钟，要靠「刷新」重新取）
+    usageApi.publicSettings
+      .mockResolvedValueOnce(gatewaySettings())
+      .mockResolvedValue(gatewaySettings({ paymentEnabled: true }));
+    renderHome();
+    const banner = await screen.findByTestId("lk-low-balance-banner");
+    // 关着在线支付：只给兑换码
+    expect(banner).toHaveTextContent("暂时不能在线充值");
+    expect(
+      within(banner).getByRole("button", { name: "兑换码" }),
+    ).toBeInTheDocument();
+    expect(within(banner).queryByRole("button", { name: "去充值" })).toBeNull();
+    const refresh = screen.getByRole("button", { name: "刷新" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    const settingsCalls = usageApi.publicSettings.mock.calls.length;
+
+    await user.click(refresh);
+
+    expect(
+      await within(banner).findByRole("button", { name: "去充值" }),
+    ).toBeInTheDocument();
+    expect(usageApi.publicSettings).toHaveBeenCalledTimes(settingsCalls + 1);
+    expect(banner).toHaveTextContent("及时充值");
+    expect(banner).not.toHaveTextContent("暂时不能在线充值");
   });
 
   it("guides a new user without keys to create one", async () => {

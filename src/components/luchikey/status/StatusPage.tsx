@@ -128,7 +128,7 @@ export function StatusPage() {
 
       <div
         id="main-content"
-        className="min-h-0 flex-1 overflow-y-auto scroll-stable"
+        className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         <div className="flex flex-col gap-4 pb-8 pe-[22px] ps-[30px] pt-[18px]">
           {loading || (signedIn && status.isSettingsPending) ? (

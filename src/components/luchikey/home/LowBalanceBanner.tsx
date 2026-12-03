@@ -5,6 +5,7 @@ import type { GlobalPage } from "@/lib/navigation";
 import { formatUsd } from "@/lib/luchikey/format";
 import { cn } from "@/lib/utils";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
+import { useTopUpState } from "../wallet/payment/useTopUpState";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
 import { useLowBalance, useLowBalanceDismissal } from "./useLowBalance";
 
@@ -12,9 +13,21 @@ interface LowBalanceBannerProps {
   onNavigate: (page: GlobalPage) => void;
 }
 
+/** 正文按级别挑；关了充值的不劝「充值」，只说兑换码 */
+function bodyKey(empty: boolean, canTopUp: boolean): string {
+  if (empty) {
+    return canTopUp
+      ? "luchikey.balanceAlert.emptyBody"
+      : "luchikey.balanceAlert.emptyBodyRedeemOnly";
+  }
+  return canTopUp
+    ? "luchikey.balanceAlert.lowBody"
+    : "luchikey.balanceAlert.lowBodyRedeemOnly";
+}
+
 /**
  * 首页顶上的余额提醒（登录后才挂）：低于提醒金额是琥珀色「余额不足」，0 或欠费是红色「余额已用完」。
- * 给「去充值」「兑换码」两个出口；「×」关掉后同一余额不再提醒，余额一变（充值、花掉）重新出来。
+ * 给「去充值」「兑换码」两个出口（网关关了充值时只给兑换码）；「×」关掉后同一余额不再提醒，余额一变（充值、花掉）重新出来。
  * 提醒金额来自账号资料（用户自己设的），和钱包栏的会员卡共用同一个查询。
  */
 export function LowBalanceBanner({ onNavigate }: LowBalanceBannerProps) {
@@ -22,6 +35,8 @@ export function LowBalanceBanner({ onNavigate }: LowBalanceBannerProps) {
   const alert = useLowBalance();
   const { dismissed, dismiss } = useLowBalanceDismissal(alert);
   const payment = usePaymentCenter();
+  // 网关关了充值：只给「兑换码」这一个出口
+  const canTopUp = useTopUpState() === "available";
   if (!alert || dismissed) return null;
 
   const empty = alert.level === "empty";
@@ -63,21 +78,22 @@ export function LowBalanceBanner({ onNavigate }: LowBalanceBannerProps) {
           )}
         </strong>
         <span className="ms-1.5 text-[var(--lk-ink-2)]">
-          {t(
-            empty
-              ? "luchikey.balanceAlert.emptyBody"
-              : "luchikey.balanceAlert.lowBody",
-            values,
-          )}
+          {t(bodyKey(empty, canTopUp), values)}
         </span>
       </p>
       <div className="flex shrink-0 items-center gap-1.5">
-        <PillButton size="sm" icon={Wallet} onClick={() => payment.openTopUp()}>
-          {t("luchikey.balanceAlert.topUp")}
-        </PillButton>
+        {canTopUp && (
+          <PillButton
+            size="sm"
+            icon={Wallet}
+            onClick={() => payment.openTopUp()}
+          >
+            {t("luchikey.balanceAlert.topUp")}
+          </PillButton>
+        )}
         <PillButton
           size="sm"
-          variant="outline"
+          variant={canTopUp ? "outline" : "primary"}
           icon={Gift}
           onClick={openRedeem}
         >

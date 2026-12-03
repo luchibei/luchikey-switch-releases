@@ -24,7 +24,8 @@ export interface PoolCardProps {
   pending: boolean;
   failure: DrawFailure | null;
   onDraw: () => void;
-  onTopUp: () => void;
+  /** 「去充值」；网关关了充值时不传，卡片上就不放 */
+  onTopUp?: () => void;
 }
 
 /** 为什么现在抽不了（能抽时 null）：暂停、没有次数、没有能抽到的奖品 */
@@ -47,8 +48,9 @@ export function PoolCard(props: PoolCardProps) {
   const locale = i18n.language;
   const titleId = useId();
   const invite = isInvitePool(pool);
-  // 受邀充值的奖池，好友充值也算：给充值入口
-  const canTopUp = !invite || pool.mode === "invite_recharge";
+  // 受邀充值的奖池，好友充值也算：给充值入口（充值关了就不给）
+  const canTopUp =
+    props.onTopUp !== undefined && (!invite || pool.mode === "invite_recharge");
 
   return (
     <section

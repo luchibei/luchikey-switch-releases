@@ -17,6 +17,8 @@ import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 const couponsApi = vi.hoisted(() => ({ mine: vi.fn(), quote: vi.fn() }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
+/** 网关公开设置：「去充值」看支付开关（useTopUpState） */
+const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const payment = vi.hoisted(() => ({
   openTopUp: vi.fn(),
   openOrders: vi.fn(),
@@ -29,6 +31,10 @@ vi.mock("@/lib/api/relayCoupons", async (importOriginal) => ({
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
+}));
+vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
+  usageApi,
 }));
 vi.mock("@/components/luchikey/wallet/payment/PaymentCenter", () => ({
   usePaymentCenter: () => payment,
@@ -111,6 +117,7 @@ beforeEach(() => {
         : pageOf([]),
   );
   payment.openTopUp.mockReset();
+  usageApi.publicSettings.mockReset().mockResolvedValue({});
 });
 
 afterEach(() => {
@@ -135,6 +142,22 @@ describe("CouponsSection", () => {
       .setup()
       .click(screen.getByRole("button", { name: "去充值" }));
     expect(payment.openTopUp).toHaveBeenCalled();
+  });
+
+  it("leaves out 去充值 when the gateway turned balance top-ups off", async () => {
+    usageApi.publicSettings.mockResolvedValue({
+      paymentEnabled: true,
+      paymentBalanceDisabled: true,
+    });
+    renderSection();
+    expect(await screen.findAllByTestId("lk-coupon-card")).toHaveLength(2);
+    // 设置是异步读到的：读到之后「去充值」不能在（点进去也充不了）
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "去充值" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(usageApi.publicSettings).toHaveBeenCalled();
   });
 
   it("switches between available, used and expired", async () => {

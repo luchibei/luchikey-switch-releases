@@ -69,6 +69,20 @@ export function isTooManyPending(error: unknown): boolean {
   return isRelayError(error) && error.reason === "TOO_MANY_PENDING";
 }
 
+/** 网关下单时才说关了：整个在线支付、或只关余额直充（本地缓存的设置还是旧的） */
+const PAYMENT_SWITCH_REASONS: ReadonlySet<string> = new Set([
+  "PAYMENT_DISABLED",
+  "BALANCE_PAYMENT_DISABLED",
+]);
+
+export function isPaymentSwitchReason(error: unknown): boolean {
+  return (
+    isRelayError(error) &&
+    !!error.reason &&
+    PAYMENT_SWITCH_REASONS.has(error.reason)
+  );
+}
+
 /** 下单幂等键的错误码（网关 409 / 503）里有专门说法的 */
 const IDEMPOTENCY_REASONS = new Set([
   "IDEMPOTENCY_IN_PROGRESS",

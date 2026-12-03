@@ -50,7 +50,7 @@ export function AllFeaturesPage({ onNavigate }: { onNavigate: HubNavigate }) {
         subtitle={t("luchikey.hub.subtitle")}
         className="px-[30px] pt-6"
       />
-      <div className="min-h-0 flex-1 overflow-y-auto scroll-stable">
+      <div className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable">
         <div className="flex flex-col gap-[22px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
           <HubSearchBox value={search} onChange={setSearch} />
           {!signedIn && (
