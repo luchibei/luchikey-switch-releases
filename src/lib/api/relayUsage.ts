@@ -79,7 +79,7 @@ const NamedSchema = z
   .nullish()
   .transform((value) => value ?? null);
 
-const UsageLogSchema = z
+const BaseUsageLogSchema = z
   .object({
     id: num(),
     request_id: str(),
@@ -182,7 +182,44 @@ const UsageLogSchema = z
     createdAt: log.created_at,
   }));
 
-export type UsageLog = z.output<typeof UsageLogSchema>;
+/**
+ * 一条明细。upstreamResponseModel 是上游实际回应的模型：网关只在站点开了
+ * usage_show_upstream_response_model_to_users 时才给用户这一项（导出 CSV 用）。
+ */
+export type UsageLog = z.output<typeof BaseUsageLogSchema> & {
+  upstreamResponseModel?: string | null;
+};
+
+const UsageLogSchema: z.ZodType<UsageLog> = BaseUsageLogSchema.and(
+  z.object({ upstream_response_model: optionalStr() }),
+).transform(({ upstream_response_model, ...log }) => ({
+  ...log,
+  upstreamResponseModel: upstream_response_model?.trim() || null,
+}));
+
+/** 导出 CSV 用的明细（同 UsageLog） */
+export type UsageExportLog = UsageLog;
+
+/**
+ * 公开设置里和用量明细显示有关的三个开关（和网页控制台的判断一样）：缓存命中率总开关默认开，
+ * 给普通用户看要另开；上游回应模型默认不给用户看。只在用量页自己读，不放进通用的公开设置。
+ */
+const UsageDisplaySettingsSchema = z
+  .object({
+    usage_show_cache_rate: bool(true),
+    usage_show_cache_rate_to_users: bool(),
+    usage_show_upstream_response_model_to_users: bool(),
+  })
+  .transform((settings) => ({
+    /** 用户能看到每条记录的缓存命中率 */
+    showCacheRate:
+      settings.usage_show_cache_rate && settings.usage_show_cache_rate_to_users,
+    /** 用户能看到上游实际回应的模型 */
+    showUpstreamResponseModel:
+      settings.usage_show_upstream_response_model_to_users,
+  }));
+
+export type UsageDisplaySettings = z.output<typeof UsageDisplaySettingsSchema>;
 
 // ── 统计、趋势、分布 ─────────────────────────────────────────────────────────
 
@@ -695,6 +732,10 @@ export const usageApi = {
     }),
 
   publicSettings: () => relayCall("settings.public", PublicSettingsSchema),
+
+  /** 用量明细的显示开关（缓存命中率、上游回应模型） */
+  displaySettings: (): Promise<UsageDisplaySettings> =>
+    relayCall("settings.public", UsageDisplaySettingsSchema),
 
   /** 弹出保存对话框写 CSV；用户取消时 null，否则是保存的路径 */
   saveCsv: (defaultName: string, content: string): Promise<string | null> =>

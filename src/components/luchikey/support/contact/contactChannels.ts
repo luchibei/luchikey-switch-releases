@@ -7,6 +7,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { BadgeTone } from "@/components/luchikey/kit";
+import { EDITION } from "@/config/edition";
+import type { ContactChannel } from "@/lib/api/relayUsage";
+import { safeHttpsUrl } from "@/lib/luchikey/safeUrl";
 
 /** 渠道类型 → 图标和底色（认不出的类型当链接） */
 export function channelLook(type: string): {
@@ -42,19 +45,64 @@ export function channelTypeKey(type: string): string {
   return KNOWN_TYPES.has(type) ? type : "link";
 }
 
-/** 只打开 https 链接（站长填的地址也不信任：别的协议一律不打开） */
-export function safeHttpsUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" ? parsed.toString() : null;
-  } catch {
-    return null;
-  }
+/** 只认 https（规则在 lib/luchikey/safeUrl.ts，付款页地址也用它） */
+export { safeHttpsUrl };
+
+/**
+ * 「帮助文档」的地址：站长填的不是 https 时用应用自带的文档地址。
+ * （不从 EditionAboutSection 引：它会连带加载整套设置页和 i18n 初始化，登录页用不着）
+ */
+export function docsUrlOf(raw: string | null | undefined): string {
+  return safeHttpsUrl(raw) ?? EDITION.docsUrl;
+}
+
+/** 渠道有没有用户能用上的东西：能复制的号码，或者能打开的 https 链接、二维码 */
+function isUsable(channel: ContactChannel): boolean {
+  return Boolean(
+    channel.value || safeHttpsUrl(channel.url) || safeHttpsUrl(channel.qrUrl),
+  );
+}
+
+/**
+ * 对话框里列出的渠道：关掉的、什么都用不上的（只有一条 http 链接这种）不列；
+ * 推荐的排最前，其余保持站长排好的顺序（网关已经按 sort_order 排过）。
+ */
+export function usableChannels(
+  channels: readonly ContactChannel[] | null | undefined,
+): ContactChannel[] {
+  const list = (channels ?? []).filter(
+    (channel) => channel.enabled !== false && isUsable(channel),
+  );
+  return [
+    ...list.filter((channel) => channel.primary),
+    ...list.filter((channel) => !channel.primary),
+  ];
 }
 
 /** 复制给客服的问题描述：一句话问题 + 细节（都没有时是空串） */
 export function problemSummary(topic?: string, detail?: string): string {
   return [topic?.trim(), detail?.trim()].filter(Boolean).join("\n");
+}
+
+/**
+ * 「复制全部联系方式」的文字：每个渠道一行（`headOf` 给出「名字：号码」，按界面语言），
+ * 有链接的另起一行写上链接；有服务时间的放在最后一行。
+ */
+export function channelsText(
+  channels: readonly ContactChannel[],
+  headOf: (channel: ContactChannel) => string,
+  hoursLine?: string,
+): string {
+  const lines = channels.flatMap((channel) => {
+    const url = safeHttpsUrl(channel.url);
+    const head = headOf(channel);
+    return url ? [head, `  ${url}`] : [head];
+  });
+  return [...lines, ...(hoursLine ? [hoursLine] : [])].join("\n");
+}
+
+/** 兑换码只带最后 4 位给客服（整码不外传：复制、截图都可能被别人看到） */
+export function codeTail(code: string, size = 4): string {
+  const trimmed = code.trim();
+  return trimmed.length <= size ? trimmed : trimmed.slice(-size);
 }

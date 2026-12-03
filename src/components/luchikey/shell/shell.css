@@ -149,6 +149,25 @@
   }
 }
 
+/* 更矮（600–659，含 Windows 默认的 650 高）：加了第 6 颗「全部功能」胶囊后再收一点，
+   导航胶囊 30 → 28、各段间距 6 → 4、会员卡 134 → 126，整列在 600 高里也不用滚动 */
+@media (max-height: 659px) {
+  .lk-pane {
+    --lk-pane-nav-h: 28px;
+    --lk-pane-gap-actions: 4px;
+    --lk-pane-gap-nav: 4px;
+    --lk-pane-gap-tools: 4px;
+    --lk-pane-gap-dock: 4px;
+    --lk-pane-gap-ext: 4px;
+  }
+
+  .lk-pane .lk-member {
+    min-height: 126px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+}
+
 /* ── 标题条 ─────────────────────────────────────────────────────── */
 /* 账号胶囊里的头像：会员卡的蓝（两种主题都不变） */
 .lk-avatar {

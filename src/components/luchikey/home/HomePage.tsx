@@ -24,6 +24,8 @@ import { useSubscriptions } from "../account/subscriptionQueries";
 import { HomeDownBanner, HomeStatusRow } from "../status/HomeStatusRow";
 import { HomeStudioSection } from "../studio/HomeStudioSection";
 import { useSupportCenter } from "../support/SupportCenter";
+import { requestCreateKey } from "../keys/createKeyIntent";
+import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { useHomeGreeting } from "./greeting";
 import {
   ExpiredNotice,
@@ -31,8 +33,11 @@ import {
   SubscriptionNotices,
 } from "./HomeNotices";
 import { HomeSection } from "./HomeSection";
+import { LowBalanceBanner } from "./LowBalanceBanner";
+import { NewUserChecklist } from "./NewUserChecklist";
+import { TodayStrip } from "./TodayStrip";
 import { ToolCard } from "./ToolCard";
-import { UsageOverview } from "./UsageOverview";
+import { USAGE_HEADING_ID, UsageOverview } from "./UsageOverview";
 
 /**
  * 工具色块最窄多宽：Windows 最小窗口（1000×640）时白纸只有约 680px 宽，三块还能并排；
@@ -43,6 +48,22 @@ const TOOL_GRID_STYLE: CSSProperties = {
   gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${TOOL_TILE_MIN_WIDTH}px), 1fr))`,
 };
 
+/** 滚到下面的「用量概览」（减少动态效果时直接跳过去） */
+function scrollToUsageOverview(): void {
+  const heading = document.getElementById(USAGE_HEADING_ID);
+  const reduced =
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  heading?.scrollIntoView?.({
+    behavior: reduced ? "auto" : "smooth",
+    block: "start",
+  });
+}
+
+/** 新手第 2 步先配哪个工具：本机装了的第一个，都没检测到时 Claude Code */
+function firstToolToSetUp(installed: Map<string, boolean>): RelayAppId {
+  return RELAY_APPS.find((appId) => installed.get(appId)) ?? RELAY_APPS[0];
+}
+
 interface HomePageProps {
   /** 从侧栏隐藏了的工具不给「高级设置」入口（它的页面打不开） */
   visibleApps: VisibleApps;
@@ -51,8 +72,9 @@ interface HomePageProps {
 }
 
 /**
- * 客户端首页（风格 D，放在右边的白纸里）：页头问候 + 刷新、三个工具的状态与切换、用量概览
- * （今日与累计四格、近 7 天花费图）。
+ * 客户端首页（风格 D，放在右边的白纸里）：页头问候 + 刷新；第一屏是要紧的事——余额不足提醒、
+ * 今日概况条（今日花费、今日请求、可用 Key）、新手三步、三个工具的状态与切换；
+ * 下面是服务状态、在线工作室、用量概览（Token 与累计四格、近 7 天花费图）。
  * 余额和常用操作（充值、兑换码、签到、新建 Key）在左边的钱包栏，这里不重复。
  */
 export function HomePage({
@@ -89,6 +111,7 @@ export function HomePage({
     ]),
   );
   const support = useSupportCenter();
+  const openConsole = useOpenRelayConsole();
   const greeting = useHomeGreeting(signedIn ? status?.user : null);
   const [setupApp, setSetupApp] = useState<RelayAppId | null>(null);
   const [quickSetup, setQuickSetup] = useState<{
@@ -145,6 +168,7 @@ export function HomePage({
               }
             />
           )}
+          {signedIn && <LowBalanceBanner onNavigate={onNavigate} />}
           {signedIn &&
             settings.data?.subscriptionEnabled &&
             subscriptionsQuery.data && (
@@ -160,6 +184,21 @@ export function HomePage({
           {/* 登录过期时上面已经有一条带「重新登录」的提示，不再叠一张「登录」卡 */}
           {!signedIn && !loading && !sessionExpired && (
             <SignedOutCard onSignIn={openLogin} />
+          )}
+          {signedIn && <TodayStrip onShowOverview={scrollToUsageOverview} />}
+          {signedIn && (
+            <NewUserChecklist
+              // 换账号时重来：「×」只隐藏当前账号的这张卡
+              key={status?.user?.id ?? "none"}
+              onCreateKey={() => {
+                requestCreateKey();
+                onNavigate("lkKeys");
+              }}
+              onSetUpTool={() =>
+                setQuickSetup({ appId: firstToolToSetUp(cliInstalledByApp) })
+              }
+              onOpenTutorial={() => void openConsole("tutorial")}
+            />
           )}
 
           <HomeSection

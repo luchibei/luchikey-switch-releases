@@ -155,7 +155,16 @@ export function ForgotPasswordForm({
           </InlineNote>
         )}
       </div>
-      {error && <FormAlert>{error}</FormAlert>}
+      {error && (
+        <FormAlert
+          contact={{
+            topic: t("luchikey.contact.topics.forgot"),
+            detail: error,
+          }}
+        >
+          {error}
+        </FormAlert>
+      )}
 
       {/* 发出去以后下一步是去粘贴链接：它变成主按钮，重发退到描边按钮 */}
       {sentTo && (

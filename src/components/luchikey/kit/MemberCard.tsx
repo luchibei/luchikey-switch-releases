@@ -3,11 +3,13 @@ import { useTranslation } from "react-i18next";
 import { CloudOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
+  CardAlertChip,
   CardChip,
   CardDecor,
   CardLogo,
   MiniMemberCard,
   PeekStack,
+  type MemberCardAlert,
 } from "./MemberCardParts";
 import type { KeyTone } from "./types";
 
@@ -46,6 +48,10 @@ interface MemberCardBaseProps {
   stale?: string;
   /** 会员卡底部紧凑指标条（如主订阅额度进度） */
   meter?: ReactNode;
+  /**
+   * 余额旁边的小提示（如「余额不足」）。可点的卡读屏读按钮名字，提示要写进 ariaLabel 才读得到。
+   */
+  alert?: MemberCardAlert;
   className?: string;
 }
 
@@ -84,6 +90,7 @@ export function MemberCard(props: MemberCardProps) {
       signedOutText={props.signedOutText}
       stale={props.stale}
       meter={props.meter}
+      alert={props.alert}
       onClick={props.onClick}
       className={withPeeks ? undefined : className}
     >
@@ -109,6 +116,7 @@ interface CardBodyProps {
   signedOutText?: ReactNode;
   stale?: string;
   meter?: ReactNode;
+  alert?: MemberCardAlert;
   onClick?: MouseEventHandler<HTMLButtonElement>;
   children?: ReactNode;
   className?: string;
@@ -124,6 +132,7 @@ function CardBody({
   signedOutText,
   stale,
   meter,
+  alert,
   onClick,
   children,
   className,
@@ -154,6 +163,7 @@ function CardBody({
           balance={balance}
           bonus={bonus}
           stale={stale}
+          alert={alert}
         />
       ) : (
         <span
@@ -220,11 +230,13 @@ function CardBalance({
   balance,
   bonus,
   stale,
+  alert,
 }: {
   large: boolean;
   balance: string;
   bonus?: string;
   stale?: string;
+  alert?: MemberCardAlert;
 }) {
   const { t } = useTranslation();
   const small = large
@@ -251,6 +263,7 @@ function CardBalance({
             <span className="sr-only">{stale}</span>
           </>
         )}
+        {alert && <CardAlertChip alert={alert} />}
       </span>
       <span
         className={cn(

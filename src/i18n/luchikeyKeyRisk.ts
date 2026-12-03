@@ -36,6 +36,8 @@ const zh: Messages = {
     stale: "这条提醒已更新，已刷新",
     acknowledgeFailed: "没能标成已知晓：{{error}}",
     showMore: "再显示 {{count}} 条",
+    view: "查看",
+    collapse: "收起",
     rowBadge: "风险",
     rowBadgeLabel: "这把 Key 有 {{count}} 条风险提醒待处理，详情在页面上方",
     rowBadgeSeenLabel:
@@ -74,6 +76,8 @@ const zhTW: Messages = {
     stale: "這則提醒已更新，已重新整理",
     acknowledgeFailed: "沒能標成已知曉：{{error}}",
     showMore: "再顯示 {{count}} 則",
+    view: "查看",
+    collapse: "收起",
     rowBadge: "風險",
     rowBadgeLabel: "這把 Key 有 {{count}} 則風險提醒待處理，詳情在頁面上方",
     rowBadgeSeenLabel:
@@ -114,6 +118,8 @@ const en: Messages = {
     stale: "This alert has changed and was refreshed",
     acknowledgeFailed: "Could not mark it as seen: {{error}}",
     showMore: "Show {{count}} more",
+    view: "View",
+    collapse: "Hide",
     rowBadge: "Risk",
     rowBadgeLabel:
       "Risk alerts to review for this key: {{count}}. Details at the top of the page",

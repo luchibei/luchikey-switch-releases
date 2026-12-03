@@ -1,0 +1,185 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { ChevronDown, ChevronRight, RotateCw } from "lucide-react";
+import {
+  PillButton,
+  StatusPill,
+  StatusStrip,
+  type StatusStripCell,
+} from "@/components/luchikey/kit";
+import type { V1ListData } from "@/lib/api/relayStatus";
+import { formatPlatformName } from "@/lib/luchikey/relay";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { useV1MonitorDetail } from "../account/statusQueries";
+import { TONE_FOR_HEALTH, formatClock, formatRatio } from "./statusFormat";
+
+/** V1 的可用率窗口（和网页控制台一样：7 / 15 / 30 天） */
+export const V1_WINDOWS = ["7d", "15d", "30d"] as const;
+export type V1Window = (typeof V1_WINDOWS)[number];
+
+type V1Item = V1ListData["items"][number];
+
+/**
+ * 窗口内的可用率：7 天直接用列表里的数；15 / 30 天要读详情里主模型那一行（读到之前 null）。
+ * 网关给的是百分数（如 99.4）。
+ */
+function windowAvailability(
+  item: V1Item,
+  window: V1Window,
+  detail: ReturnType<typeof useV1MonitorDetail>["data"],
+): number | null {
+  if (window === "7d") return item.availability7d;
+  const primary = detail?.models.find((m) => m.model === item.primaryModel);
+  if (!primary) return null;
+  return window === "15d" ? primary.availability15d : primary.availability30d;
+}
+
+export function V1MonitorRow({
+  item,
+  locale,
+  window,
+  onReportIssue,
+}: {
+  item: V1Item;
+  locale: string;
+  window: V1Window;
+  onReportIssue?: (name: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const needDetail = expanded || window !== "7d";
+  const detailQuery = useV1MonitorDetail(needDetail ? item.id : null);
+  const availability = windowAvailability(item, window, detailQuery.data);
+
+  const cells: StatusStripCell[] = item.timeline.map((slot, idx) => ({
+    key: `${slot.checkedAt}-${idx}`,
+    state: slot.health,
+    label: formatClock(slot.checkedAt, locale) || slot.checkedAt,
+    detail: slot.latencyMs ? `${Math.round(slot.latencyMs)} ms` : undefined,
+  }));
+  const cache = item.todayCacheRate;
+
+  return (
+    <section className="lk-row rounded-[20px] p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+            className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-left text-[14.5px] font-bold text-[var(--lk-ink-1)] hover:text-[var(--lk-link)]"
+          >
+            {expanded ? (
+              <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0" />
+            ) : (
+              <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0" />
+            )}
+            <span title={item.name} className="truncate">
+              {item.name}
+            </span>
+          </button>
+          <StatusPill tone={TONE_FOR_HEALTH[item.health]}>
+            {formatPlatformName(item.provider, t)}
+          </StatusPill>
+          {item.primaryModel && (
+            <StatusPill tone="off">{item.primaryModel}</StatusPill>
+          )}
+        </div>
+        <div className="lk-num flex flex-wrap items-center gap-2 text-[12px] text-[var(--lk-ink-2)]">
+          <span>
+            {availability === null
+              ? t("luchikey.status.range.availabilityLoading")
+              : t("luchikey.status.availabilityPercent", {
+                  percent: Math.round(availability * 10) / 10,
+                })}
+          </span>
+          {cache?.hasSamples && (
+            <span>
+              {t("luchikey.status.metrics.cacheTodayValue", {
+                value: formatRatio(cache.cacheRate),
+              })}
+            </span>
+          )}
+          {onReportIssue &&
+            (item.health === "down" || item.health === "degraded") && (
+              <PillButton
+                size="sm"
+                variant="outline"
+                onClick={() => onReportIssue(item.name)}
+              >
+                {t("luchikey.status.reportIssue")}
+              </PillButton>
+            )}
+        </div>
+      </div>
+
+      <StatusStrip
+        className="mt-2.5"
+        cells={cells}
+        ariaLabel={item.name}
+        emptyText={t("luchikey.status.unknownSummary")}
+      />
+
+      {expanded && <V1ModelDetail query={detailQuery} />}
+    </section>
+  );
+}
+
+function V1ModelDetail({
+  query,
+}: {
+  query: ReturnType<typeof useV1MonitorDetail>;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="mt-2.5 border-t border-[var(--lk-line)] pt-2.5 text-[12px]">
+      {query.isLoading ? (
+        <span role="status" className="text-[var(--lk-ink-3)]">
+          {t("luchikey.status.loadingDetail")}
+        </span>
+      ) : query.isError ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--lk-status-exhausted-fg)]">
+          <span>
+            {t("luchikey.status.errors.loadFailed", {
+              error: relayErrorMessage(t, query.error),
+            })}
+          </span>
+          <PillButton
+            size="sm"
+            variant="outline"
+            icon={RotateCw}
+            loading={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            {t("luchikey.status.retry")}
+          </PillButton>
+        </div>
+      ) : (
+        <div className="grid gap-1.5">
+          {(query.data?.models ?? []).map((m) => (
+            <div
+              key={m.model}
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <StatusPill tone={TONE_FOR_HEALTH[m.health]}>
+                {m.model}
+              </StatusPill>
+              <div className="lk-num flex items-center gap-3 text-[var(--lk-ink-3)]">
+                <span>
+                  {t("luchikey.status.range.v1Windows", {
+                    a7: m.availability7d.toFixed(1),
+                    a15: m.availability15d.toFixed(1),
+                    a30: m.availability30d.toFixed(1),
+                  })}
+                </span>
+                {m.latestLatencyMs !== null && (
+                  <span>{Math.round(m.latestLatencyMs)} ms</span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

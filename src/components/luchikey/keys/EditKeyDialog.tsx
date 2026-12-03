@@ -54,7 +54,12 @@ interface EditKeyDialogProps {
   onClose: () => void;
   /** 保存之后（刷新列表） */
   onSaved: () => void;
+  /** 打开后焦点放在哪个输入框上（Key 卡上的「调整额度」「续期」） */
+  focusField?: EditKeyFocusField | null;
 }
+
+/** 打开编辑对话框时直接聚焦的输入框 */
+export type EditKeyFocusField = "quota" | "expiry";
 
 /**
  * 编辑 Key（原生，不再去网页控制台）：名字、分组、启停、额度、到期日；「更多设置」里是 IP 名单、
@@ -68,6 +73,7 @@ export function EditKeyDialog({
   inUseBy,
   onClose,
   onSaved,
+  focusField = null,
 }: EditKeyDialogProps) {
   const [saving, setSaving] = useState(false);
 
@@ -90,6 +96,7 @@ export function EditKeyDialog({
             onClose={onClose}
             onSavingChange={setSaving}
             onSaved={onSaved}
+            focusField={focusField}
           />
         )}
       </DialogContent>
@@ -106,6 +113,7 @@ function EditKeyBody({
   onClose,
   onSavingChange,
   onSaved,
+  focusField,
 }: Omit<EditKeyDialogProps, "apiKey"> & {
   apiKey: RelayApiKey;
   onSavingChange?: (busy: boolean) => void;
@@ -181,6 +189,7 @@ function EditKeyBody({
         onClose={onClose}
         onSavingChange={onSavingChange}
         onSaved={onSaved}
+        focusField={focusField}
       />
     </>
   );
@@ -196,6 +205,7 @@ function EditKeyForm({
   onClose,
   onSavingChange,
   onSaved,
+  focusField,
 }: Omit<EditKeyDialogProps, "apiKey"> & {
   apiKey: RelayApiKey;
   initial: KeyFormValues;
@@ -220,6 +230,18 @@ function EditKeyForm({
     resetQuota: useId(),
     never: useId(),
   };
+  // 从「调整额度」「续期」打开：表单出来时把焦点放到那个输入框上（只在打开时做一次）
+  const focusId = focusField ? ids[focusField] : null;
+  useEffect(() => {
+    if (!focusId) return;
+    const input = document.getElementById(focusId);
+    if (input instanceof HTMLInputElement && !input.disabled) {
+      input.focus();
+      // 日期框没有可选中的文字
+      if (input.type !== "date") input.select();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在表单出来时聚焦一次
+  }, []);
   // 打开时的样子是比较的基准（父组件每次渲染都会重新算一份 initial）
   const [baseline] = useState(initial);
   const [values, setValues] = useState(initial);

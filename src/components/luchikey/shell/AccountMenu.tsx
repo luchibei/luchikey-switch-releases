@@ -3,14 +3,19 @@ import { useTranslation } from "react-i18next";
 import { QueryClientContext } from "@tanstack/react-query";
 import {
   Activity,
+  Check,
   ChevronDown,
+  Copy,
+  Headset,
+  LayoutGrid,
   LifeBuoy,
   LogIn,
   LogOut,
+  ReceiptText,
   UserRoundCog,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { RoundBadge } from "@/components/luchikey/kit";
+import { RoundBadge, useCopyFeedback } from "@/components/luchikey/kit";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,6 +25,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { Profile } from "@/lib/api/relayProfile";
+import type { GlobalPage } from "@/lib/navigation";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -27,7 +33,9 @@ import { relayQueryKeys } from "../account/queries";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useTicketSummary } from "../account/supportQueries";
 import { initialOf, isInlineImage } from "../accountPage/profile/avatar";
+import { useContactSupport } from "../support/contact/ContactCenter";
 import { useSupportCenter } from "../support/SupportCenter";
+import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 
 /** 标题条上的白色小胶囊（账号、登录） */
 const CHIP_CLASS =
@@ -51,19 +59,25 @@ function useCachedAvatarUrl(): string | null {
   return isInlineImage(raw) ? raw : null;
 }
 
-/**
- * 标题条右边的账号：没登录是「登录」；登录了是头像 + 邮箱的胶囊，点开菜单里是账号与安全、
- * 我的工单和退出登录（退出前确认：已配置给工具的 Key 不受影响）。
- */
-export function AccountMenu({
-  onOpenAccount,
-  onOpenStatus,
-}: {
+interface AccountMenuProps {
   /** 打开「账号与安全」页（不给时菜单里没有这一项） */
   onOpenAccount?: () => void;
   /** 打开「服务状态」页 */
   onOpenStatus?: () => void;
-} = {}) {
+  /** 打开应用里的某一页（「全部功能」用；不给时菜单里没有这一项） */
+  onOpenPage?: (page: GlobalPage) => void;
+}
+
+/**
+ * 标题条右边的账号：没登录是「登录」；登录了是头像 + 邮箱的胶囊，点开菜单里是用户 ID（点了复制）、
+ * 账号与安全、服务状态、我的订单、我的工单、联系客服、全部功能和退出登录（退出前确认：
+ * 已配置给工具的 Key 不受影响）。
+ */
+export function AccountMenu({
+  onOpenAccount,
+  onOpenStatus,
+  onOpenPage,
+}: AccountMenuProps = {}) {
   const { t } = useTranslation();
   const { signedIn, status, openLogin } = useRelayAccount();
 
@@ -82,24 +96,26 @@ export function AccountMenu({
   return (
     <AccountPill
       email={status?.user?.email ?? ""}
+      userId={status?.user?.id}
       onOpenAccount={onOpenAccount}
       onOpenStatus={onOpenStatus}
+      onOpenPage={onOpenPage}
     />
   );
 }
 
 function AccountPill({
   email,
+  userId,
   onOpenAccount,
   onOpenStatus,
-}: {
-  email: string;
-  onOpenAccount?: () => void;
-  onOpenStatus?: () => void;
-}) {
+  onOpenPage,
+}: AccountMenuProps & { email: string; userId?: number }) {
   const { t } = useTranslation();
   const { signOut } = useRelayAccount();
   const support = useSupportCenter();
+  const contact = useContactSupport();
+  const { openOrders } = usePaymentCenter();
   const ticketUnread = useTicketSummary().data?.unreadCount ?? 0;
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
@@ -168,6 +184,7 @@ function AccountPill({
           >
             {accountLabel}
           </DropdownMenuLabel>
+          {userId !== undefined && <UserIdItem userId={userId} />}
           <DropdownMenuSeparator />
           {onOpenAccount && (
             <DropdownMenuItem onSelect={onOpenAccount}>
@@ -181,6 +198,10 @@ function AccountPill({
               {t("luchikey.status.title")}
             </DropdownMenuItem>
           )}
+          <DropdownMenuItem onSelect={() => openOrders()}>
+            <ReceiptText className="me-2 h-4 w-4" aria-hidden />
+            {t("luchikey.hub.menu.orders")}
+          </DropdownMenuItem>
           {/* 网关开了工单才有：客服回了的显示数字 */}
           {support.enabled && (
             <DropdownMenuItem onSelect={() => support.openTickets()}>
@@ -198,6 +219,17 @@ function AccountPill({
               )}
             </DropdownMenuItem>
           )}
+          <DropdownMenuItem onSelect={() => contact.open()}>
+            <Headset className="me-2 h-4 w-4" aria-hidden />
+            {t("luchikey.hub.menu.contact")}
+          </DropdownMenuItem>
+          {onOpenPage && (
+            <DropdownMenuItem onSelect={() => onOpenPage("lkAll")}>
+              <LayoutGrid className="me-2 h-4 w-4" aria-hidden />
+              {t("luchikey.hub.menu.allFeatures")}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => setConfirming(true)}>
             <LogOut className="me-2 h-4 w-4" aria-hidden />
             {t("luchikey.nav.signOut")}
@@ -215,5 +247,34 @@ function AccountPill({
         onCancel={() => setConfirming(false)}
       />
     </>
+  );
+}
+
+/** 菜单里的用户 ID：联系客服时常被问到，点一下复制（菜单不关，打勾表示复制好了） */
+function UserIdItem({ userId }: { userId: number }) {
+  const { t } = useTranslation();
+  const { copied, copy } = useCopyFeedback();
+  const id = String(userId);
+  return (
+    <DropdownMenuItem
+      aria-label={t("luchikey.hub.menu.copyUserId", { id })}
+      onSelect={(event) => {
+        event.preventDefault();
+        void copy(id, {
+          successMessage: t("luchikey.hub.menu.userIdCopied"),
+          errorMessage: t("luchikey.hub.menu.copyFailed", { id }),
+        });
+      }}
+      className="text-fg-2"
+    >
+      <span className="lk-num flex-1">
+        {t("luchikey.hub.menu.userId", { id })}
+      </span>
+      {copied ? (
+        <Check className="ms-3 h-4 w-4 text-success" aria-hidden />
+      ) : (
+        <Copy className="ms-3 h-4 w-4" aria-hidden />
+      )}
+    </DropdownMenuItem>
   );
 }

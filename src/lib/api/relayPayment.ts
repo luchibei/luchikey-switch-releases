@@ -4,6 +4,7 @@ import type {
   BonusTier,
   PayMethodLimits,
 } from "@/lib/luchikey/payment";
+import { safePaymentUrl } from "@/lib/luchikey/safeUrl";
 import {
   bool,
   list,
@@ -222,7 +223,8 @@ const CreatedSchema = z
       ? "subscription"
       : "balance") as "balance" | "subscription",
     currency: order.currency,
-    payUrl: order.pay_url,
+    /** 只认 https（站内相对路径按控制台补全）；不合规时当没有付款页 */
+    payUrl: safePaymentUrl(order.pay_url),
     qrCode: order.qr_code,
     /** 银行卡（Stripe、Airwallex）才有：要在网页里填卡 */
     hasCardSecret: Boolean(order.client_secret),
@@ -235,6 +237,23 @@ const CreatedSchema = z
   }));
 
 export type CreatedOrder = z.output<typeof CreatedSchema>;
+
+/** 订单用了的券（网关 `coupon`）：券名、减免、加赠；付了款但券冲突时要人工核对 */
+const OrderCouponSchema = z
+  .object({
+    id: num(),
+    name: str(),
+    discount_amount: num(),
+    bonus_amount: num(),
+    review_required: bool(),
+  })
+  .transform((coupon) => ({
+    id: coupon.id,
+    name: coupon.name,
+    discountAmount: coupon.discount_amount,
+    bonusAmount: coupon.bonus_amount,
+    reviewRequired: coupon.review_required,
+  }));
 
 const OrderSchema = z
   .object({
@@ -253,6 +272,12 @@ const OrderSchema = z
     paid_at: optionalStr(),
     completed_at: optionalStr(),
     refund_amount: optionalNum(),
+    refund_reason: optionalStr(),
+    payment_review_required: bool(),
+    coupon: OrderCouponSchema.nullish().transform((value) => value ?? null),
+    /** 待支付时网关才给：付款页 / 二维码（换了电脑、本机没记下也能继续付） */
+    pay_url: optionalStr(),
+    qr_code: optionalStr(),
     provider_instance_id: z
       .union([z.string(), z.number()])
       .nullish()
@@ -276,6 +301,14 @@ const OrderSchema = z
     paidAt: order.paid_at,
     completedAt: order.completed_at,
     refundAmount: order.refund_amount,
+    refundReason: order.refund_reason,
+    /** 付了款但优惠券冲突，平台在人工核对（别再付一次） */
+    reviewRequired:
+      order.payment_review_required || Boolean(order.coupon?.reviewRequired),
+    coupon: order.coupon,
+    /** 只认 https（站内相对路径按控制台补全）；不合规时当没有付款页 */
+    payUrl: safePaymentUrl(order.pay_url),
+    qrCode: order.qr_code,
     providerInstanceId: order.provider_instance_id,
   }));
 
@@ -309,6 +342,13 @@ export interface CreateOrderInput {
   /** 输入的金额（支付币种）；网关自己算优惠和手续费 */
   amount: number;
   paymentType: string;
+  /** 用的券（UserCoupon.id）；不用券时不给 */
+  couponId?: number | null;
+  /**
+   * 幂等键（UUID）：同一次下单因为断网、超时重试时给同一个，网关不会建两单；
+   * 金额、方式、券变了就是另一次下单，要换新的（见 wallet/payment/orderAttempt.ts）
+   */
+  idempotencyKey?: string;
 }
 
 export interface CreateSubscriptionInput {
@@ -316,6 +356,13 @@ export interface CreateSubscriptionInput {
   price: number;
   paymentType: string;
   renewalMode: "extend" | "restart";
+  /** 幂等键（UUID）；不给时每次调用新生成一个（每次都是一次新的下单） */
+  idempotencyKey?: string;
+}
+
+/** 新的一次下单用的幂等键 */
+export function newIdempotencyKey(): string {
+  return crypto.randomUUID();
 }
 
 export interface OrderListQuery {
@@ -344,7 +391,11 @@ export const paymentApi = {
         is_mobile: false,
         payment_source: "hosted_redirect",
         return_url: PAYMENT_RETURN_URL,
+        ...(input.couponId && input.couponId > 0
+          ? { coupon_id: input.couponId }
+          : {}),
       },
+      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
     }),
 
   /** 购买或续费订阅下单 */
@@ -362,6 +413,7 @@ export const paymentApi = {
         payment_source: "hosted_redirect",
         return_url: PAYMENT_RETURN_URL,
       },
+      idempotencyKey: input.idempotencyKey ?? newIdempotencyKey(),
     });
     return { ...order, orderType: "subscription" };
   },

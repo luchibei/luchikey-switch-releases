@@ -1,21 +1,265 @@
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Gift } from "lucide-react";
-import { SheetHeader } from "@/components/luchikey/kit";
+import { useQueryClient } from "@tanstack/react-query";
+import { Gift, LogIn, RefreshCw, RotateCw } from "lucide-react";
+import {
+  FormErrorAlert,
+  PillButton,
+  RoundBadge,
+  SheetHeader,
+} from "@/components/luchikey/kit";
+import type { LotteryDraw, LotteryPool } from "@/lib/api/relayLottery";
 import type { GlobalPage } from "@/lib/navigation";
+import { useRelayAccount } from "../account/RelayAccountProvider";
+import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
+import { DrawResultDialog } from "./DrawResultDialog";
+import { LotteryRecords } from "./LotteryRecords";
+import { PoolCard } from "./PoolCard";
+import {
+  lotteryQueryKeys,
+  useLotteryEnabled,
+  useLotteryPools,
+} from "./lotteryQueries";
+import { lotteryErrorMessage } from "./lotteryText";
+import { useLotteryDraw } from "./useLotteryDraw";
 
-/** 抽奖页（占位，见 lottery/ 下的实现）。 */
+/**
+ * 抽奖（原生，和网页控制台的「幸运抽奖」一样）：每个奖池一张卡（怎么得到次数、还能抽几次、
+ * 奖品和概率、邀请链接），抽到的结果弹窗显示；下面是中奖记录。
+ * 页头固定，下面的内容自己滚动；留白和首页、钱包一致。
+ */
 export function LotteryPage({
   onNavigate,
 }: {
   onNavigate: (page: GlobalPage) => void;
 }) {
   const { t } = useTranslation();
-  void onNavigate;
+  const { signedIn, loading } = useRelayAccount();
+  const { enabled, settled } = useLotteryEnabled();
+  const pools = useLotteryPools(enabled);
+  const queryClient = useQueryClient();
+
   return (
-    <SheetHeader
-      icon={Gift}
-      title={t("luchikey.lottery.title")}
-      className="px-[30px] pt-6"
-    />
+    <>
+      <SheetHeader
+        className="px-[30px] pt-6"
+        icon={Gift}
+        tone="amber"
+        title={t("luchikey.lottery.title")}
+        subtitle={t("luchikey.lottery.subtitle")}
+        actions={
+          enabled ? (
+            <PillButton
+              variant="muted"
+              icon={RefreshCw}
+              loading={pools.isFetching}
+              onClick={() =>
+                void queryClient.invalidateQueries({
+                  queryKey: lotteryQueryKeys.all,
+                })
+              }
+            >
+              {t("luchikey.lottery.refresh")}
+            </PillButton>
+          ) : undefined
+        }
+      />
+      <div
+        id="main-content"
+        className="min-h-0 flex-1 overflow-y-auto scroll-stable"
+      >
+        <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
+          {!signedIn && !loading && <SignedOutState />}
+          {signedIn && !settled && <PoolsSkeleton />}
+          {signedIn && settled && !enabled && (
+            <>
+              <EmptyState
+                title={t("luchikey.lottery.disabledTitle")}
+                body={t("luchikey.lottery.disabledBody")}
+                action={<AllFeaturesButton onNavigate={onNavigate} />}
+              />
+              <RecordsOnly />
+            </>
+          )}
+          {enabled && <LotteryBody pools={pools} onNavigate={onNavigate} />}
+        </div>
+      </div>
+    </>
+  );
+}
+
+type PoolsQuery = ReturnType<typeof useLotteryPools>;
+
+/** 抽奖开着：奖池（取不到说原因、没有说暂无）、中奖记录、结果弹窗 */
+function LotteryBody({
+  pools,
+  onNavigate,
+}: {
+  pools: PoolsQuery;
+  onNavigate: (page: GlobalPage) => void;
+}) {
+  const { t } = useTranslation();
+  const { openTopUp } = usePaymentCenter();
+  const drawing = useLotteryDraw();
+  const [viewing, setViewing] = useState<LotteryDraw | null>(null);
+  const list = pools.data ?? [];
+
+  let poolsView: ReactNode;
+  if (pools.isError && !pools.data) {
+    poolsView = <LoadFailed pools={pools} />;
+  } else if (!pools.data) {
+    poolsView = <PoolsSkeleton />;
+  } else if (list.length === 0) {
+    poolsView = (
+      <EmptyState
+        title={t("luchikey.lottery.emptyTitle")}
+        body={t("luchikey.lottery.emptyBody")}
+        action={<AllFeaturesButton onNavigate={onNavigate} />}
+      />
+    );
+  } else {
+    poolsView = (
+      <div className="flex flex-col gap-3">
+        {pools.isError && <LoadFailed pools={pools} />}
+        {list.map((pool) => (
+          <PoolCard
+            key={pool.id}
+            pool={pool}
+            drawing={drawing.drawingPoolId === pool.id}
+            busy={drawing.drawingPoolId !== null}
+            pending={drawing.hasPending(pool.id)}
+            failure={
+              drawing.failure?.poolId === pool.id ? drawing.failure : null
+            }
+            onDraw={() => void drawing.draw(pool.id)}
+            onTopUp={openTopUp}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {poolsView}
+      <LotteryRecords pools={list} onOpen={setViewing} />
+      <DrawResultDialog
+        draw={drawing.result}
+        variant="fresh"
+        onClose={drawing.closeResult}
+      />
+      <DrawResultDialog
+        draw={drawing.result ? null : viewing}
+        variant="record"
+        onClose={() => setViewing(null)}
+      />
+    </>
+  );
+}
+
+/** 抽奖没开：历史记录仍可查看（网关连路由都没有时这一块不显示） */
+function RecordsOnly() {
+  const [viewing, setViewing] = useState<LotteryDraw | null>(null);
+  return (
+    <>
+      <LotteryRecords pools={NO_POOLS} quietErrors onOpen={setViewing} />
+      <DrawResultDialog
+        draw={viewing}
+        variant="record"
+        onClose={() => setViewing(null)}
+      />
+    </>
+  );
+}
+
+function LoadFailed({ pools }: { pools: PoolsQuery }) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <FormErrorAlert>
+        {t("luchikey.lottery.poolsFailed", {
+          error: lotteryErrorMessage(t, pools.error),
+        })}
+      </FormErrorAlert>
+      <PillButton
+        variant="outline"
+        icon={RotateCw}
+        loading={pools.isFetching}
+        onClick={() => void pools.refetch()}
+      >
+        {t("luchikey.lottery.retry")}
+      </PillButton>
+    </div>
+  );
+}
+
+const NO_POOLS: readonly LotteryPool[] = [];
+
+/** 回到「全部功能」看看别的 */
+function AllFeaturesButton({
+  onNavigate,
+}: {
+  onNavigate: (page: GlobalPage) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <PillButton variant="outline" onClick={() => onNavigate("lkAll")}>
+      {t("luchikey.lottery.allFeatures")}
+    </PillButton>
+  );
+}
+
+function EmptyState({
+  title,
+  body,
+  action,
+}: {
+  title: string;
+  body: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div
+      data-testid="lk-lottery-empty"
+      className="lk-row flex flex-col items-center gap-2 px-6 py-10 text-center"
+    >
+      <RoundBadge icon={Gift} tone="amber" size={44} />
+      <p className="m-0 text-[15px] font-extrabold leading-[22px] text-[var(--lk-ink-1)]">
+        {title}
+      </p>
+      <p className="m-0 max-w-[420px] text-[13px] leading-5 text-[var(--lk-ink-3)]">
+        {body}
+      </p>
+      {action && <div className="mt-2">{action}</div>}
+    </div>
+  );
+}
+
+function SignedOutState() {
+  const { t } = useTranslation();
+  const { openLogin } = useRelayAccount();
+  return (
+    <div className="lk-row flex flex-col items-center gap-3 px-6 py-10 text-center">
+      <RoundBadge icon={Gift} tone="amber" size={44} />
+      <p className="m-0 text-[13px] leading-5 text-[var(--lk-ink-2)]">
+        {t("luchikey.lottery.signedOut")}
+      </p>
+      <PillButton icon={LogIn} onClick={openLogin}>
+        {t("luchikey.lottery.signIn")}
+      </PillButton>
+    </div>
+  );
+}
+
+function PoolsSkeleton() {
+  return (
+    <div aria-hidden="true" className="flex flex-col gap-3">
+      {[0, 1].map((index) => (
+        <div
+          key={index}
+          className="h-[220px] rounded-[var(--lk-radius-card)] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+        />
+      ))}
+    </div>
   );
 }

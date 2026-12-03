@@ -146,6 +146,20 @@ const BADGE_WAITING = "这把 Key 有 1 条风险提醒待处理，详情在页�
 const BADGE_SEEN =
   "这把 Key 有 1 条已知晓的风险提醒，风险未解除，详情在页面上方";
 
+/**
+ * API Key 页上的提醒卡是紧凑的：默认只有一行（标题 + 「查看」），点开才看得到每一条。
+ * 返回展开后的提醒卡。
+ */
+async function openRiskCard(
+  user: ReturnType<typeof userEvent.setup>,
+  name = CARD_NAME,
+) {
+  const card = await screen.findByRole("region", { name });
+  const toggle = within(card).getByRole("button", { name });
+  if (toggle.getAttribute("aria-expanded") !== "true") await user.click(toggle);
+  return card;
+}
+
 function renderPage() {
   render(
     <QueryClientProvider client={createTestQueryClient()}>
@@ -230,7 +244,7 @@ describe("KeysPage key risk alerts", () => {
     // 每张 Key 卡上的「风险」只读页面那份查询，不各自去取
     expect(keyRiskApi.list).toHaveBeenCalledTimes(1);
 
-    const card = screen.getByRole("region", { name: CARD_NAME });
+    const card = await openRiskCard(user);
     await user.click(within(card).getByRole("button", { name: "我已知晓" }));
     await user.click(within(card).getByRole("button", { name: "确认知晓" }));
 
@@ -282,8 +296,9 @@ describe("KeysPage key risk alerts", () => {
         ],
       },
     ]);
+    const user = userEvent.setup();
     renderPage();
-    const card = await screen.findByRole("region", { name: CARD_NAME });
+    const card = await openRiskCard(user);
     const [mine, gone] = within(
       await within(card).findByRole("list", { name: "涉及的 Key" }),
     ).getAllByRole("listitem");
@@ -300,7 +315,7 @@ describe("KeysPage key risk alerts", () => {
   it("disables an affected key the same way as the key's own menu", async () => {
     const user = userEvent.setup();
     renderPage();
-    const card = await screen.findByRole("region", { name: CARD_NAME });
+    const card = await openRiskCard(user);
     // 工具的配置读出来了：Claude Code 正在用这把 Key
     await within(await screen.findByTestId("lk-key-1")).findByText(
       "正在用于 Claude Code",
@@ -324,7 +339,7 @@ describe("KeysPage key risk alerts", () => {
   it("opens the key's edit dialog from the alert", async () => {
     const user = userEvent.setup();
     renderPage();
-    const card = await screen.findByRole("region", { name: CARD_NAME });
+    const card = await openRiskCard(user);
     await user.click(
       await within(card).findByRole("button", { name: "编辑…" }),
     );
@@ -334,6 +349,23 @@ describe("KeysPage key risk alerts", () => {
       "我的电脑",
     );
     expect(keyEditApi.detail).toHaveBeenCalledWith(1);
+  });
+
+  it("keeps the alert card to one line until 查看 is clicked, so the keys stay in view", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const card = await screen.findByRole("region", { name: CARD_NAME });
+    const toggle = within(card).getByRole("button", { name: CARD_NAME });
+    // 有待处理的：琥珀色、带「查看」，但不展开
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveTextContent("查看");
+    expect(within(card).queryByTestId("lk-key-risk-41")).toBeNull();
+    expect(await screen.findByTestId("lk-key-1")).toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveTextContent("收起");
+    expect(within(card).getByTestId("lk-key-risk-41")).toBeInTheDocument();
   });
 
   it("looks the same as before when there is no risk alert", async () => {

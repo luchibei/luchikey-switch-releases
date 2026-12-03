@@ -71,6 +71,14 @@ describe("typed console calls", () => {
       nextMilestoneDays: 7,
       weekRecords: [],
       temporaryExpiresAt: "2026-11-30T16:00:00Z",
+      // 老网关不带清零字段：按最近有调用、没锁处理（细节见 relayCheckin.test.ts）
+      inactivity: {
+        consecutiveDays: 0,
+        hasRecentApiUsage: true,
+        daysUntilReset: 0,
+        locked: false,
+        streakLimit: 7,
+      },
     });
   });
 

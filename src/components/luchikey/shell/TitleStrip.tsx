@@ -4,6 +4,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Search,
   Settings,
   Sun,
 } from "lucide-react";
@@ -18,7 +19,9 @@ import { useOptionalTheme } from "@/components/theme-provider";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { EDITION } from "@/config/edition";
 import { useUpdate } from "@/contexts/UpdateContext";
+import type { GlobalPage } from "@/lib/navigation";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
+import { paletteShortcutLabel } from "../hub/useCommandPalette";
 import { NoticeBell } from "../notices/NoticeBell";
 import { TitleStatusDot } from "../status/HomeStatusRow";
 import { StudioMenu } from "../studio/StudioMenu";
@@ -44,6 +47,10 @@ interface TitleStripProps {
   onOpenAccount?: () => void;
   /** 打开「服务状态」页 */
   onOpenStatus?: () => void;
+  /** 打开应用里的某一页（账号菜单里的「全部功能」） */
+  onOpenPage?: (page: GlobalPage) => void;
+  /** 打开快捷搜索（Ctrl K）；不给时没有搜索钮 */
+  onOpenSearch?: () => void;
   /** 「收起 / 展开钱包栏」（窗口窄、钱包栏已经自动收起时不给，按钮不出现） */
   walletToggle?: { collapsed: boolean; onToggle: () => void };
 }
@@ -57,6 +64,8 @@ export function TitleStrip({
   onOpenSettings,
   onOpenAccount,
   onOpenStatus,
+  onOpenPage,
+  onOpenSearch,
   walletToggle,
 }: TitleStripProps) {
   const { t } = useTranslation();
@@ -151,8 +160,10 @@ export function TitleStrip({
         <AccountMenu
           onOpenAccount={onOpenAccount}
           onOpenStatus={onOpenStatus}
+          onOpenPage={onOpenPage}
         />
         <StudioMenu />
+        {onOpenSearch && <SearchButton onOpenSearch={onOpenSearch} />}
         {/* 公告：未读的显示数字，点开看全部公告 */}
         <NoticeBell />
         {themeCtx && (
@@ -197,5 +208,28 @@ export function TitleStrip({
         )}
       </div>
     </header>
+  );
+}
+
+/** 标题条的搜索钮（公告铃铛前面）：打开快捷搜索，提示里写着快捷键 */
+function SearchButton({ onOpenSearch }: { onOpenSearch: () => void }) {
+  const { t } = useTranslation();
+  const label = t("luchikey.hub.searchButton", {
+    shortcut: paletteShortcutLabel(),
+  });
+  return (
+    <span className="ms-1 inline-flex">
+      <HoverTip content={label} disableHoverableContent>
+        <IconCircleButton
+          aria-label={label}
+          aria-haspopup="dialog"
+          aria-keyshortcuts={isMac() ? "Meta+K" : "Control+K"}
+          title=""
+          icon={Search}
+          variant="white"
+          onClick={onOpenSearch}
+        />
+      </HoverTip>
+    </span>
   );
 }

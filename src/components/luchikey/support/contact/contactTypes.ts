@@ -7,4 +7,9 @@ export interface ContactContext {
   readonly topic?: string;
   /** 细节：错误提示、错误码、订单号……（复制、提交工单时附上） */
   readonly detail?: string;
+  /**
+   * 从工单对话框里打开的：对话框里不再放「提交工单」（点了会把正在写的工单换掉，
+   * 用户本来就在工单里）
+   */
+  readonly fromTickets?: boolean;
 }

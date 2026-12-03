@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { KeyRound, Plus, RefreshCw } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
+import { HelpTip } from "@/components/ui/help-tip";
 
 interface KeysHeaderProps {
   signedIn: boolean;
@@ -14,7 +15,10 @@ interface KeysHeaderProps {
   onCreate: () => void;
 }
 
-/** 白纸页头：蓝色钥匙图标 + API Key + 计数；登录后右边是「刷新」和藏青的「新建 Key」。 */
+/**
+ * 白纸页头：蓝色钥匙图标 + API Key + 计数；登录后右边是「刷新」和藏青的「新建 Key」。
+ * 「Key 只在这台电脑上用于配置工具……」收进计数后面的「?」说明卡，不在列表上面占一行。
+ */
 export function KeysHeader({
   signedIn,
   summary,
@@ -30,7 +34,16 @@ export function KeysHeader({
       icon={KeyRound}
       tone="blue"
       title={t("luchikey.keys.title")}
-      subtitle={summary}
+      subtitle={
+        signedIn ? (
+          <span className="inline-flex max-w-full items-center gap-1">
+            {summary && <span className="truncate">{summary}</span>}
+            <HelpTip title={t("luchikey.keyTools.noticeTitle")} side="bottom">
+              {t("luchikey.keys.subtitle")}
+            </HelpTip>
+          </span>
+        ) : undefined
+      }
       actions={
         signedIn ? (
           <>

@@ -7,8 +7,10 @@ import {
   Copy,
   Ellipsis,
   Pencil,
+  Activity,
   Power,
   PowerOff,
+  Share2,
   Trash2,
 } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
@@ -62,6 +64,12 @@ interface KeyRowActionsProps {
   toggleable: boolean;
   /** 正在启用 / 停用这把 Key */
   toggling: boolean;
+  /** 测试连接（不给时菜单里没有这一项） */
+  onTest?: () => void;
+  /** 正在测试这把 Key（菜单项禁用） */
+  testing?: boolean;
+  /** 在其他软件中使用（Base URL、代码片段） */
+  onUseElsewhere?: () => void;
 }
 
 /** Key 行右上角：「用于…」、复制、更多操作（编辑 / 启用或停用 / 删除）。 */
@@ -79,6 +87,9 @@ export function KeyRowActions({
   active,
   toggleable,
   toggling,
+  onTest,
+  testing = false,
+  onUseElsewhere,
 }: KeyRowActionsProps) {
   return (
     <div className="ms-auto flex shrink-0 items-center gap-1.5">
@@ -98,6 +109,9 @@ export function KeyRowActions({
         active={active}
         toggleable={toggleable}
         toggling={toggling}
+        onTest={onTest}
+        testing={testing}
+        onUseElsewhere={onUseElsewhere}
       />
     </div>
   );
@@ -197,6 +211,9 @@ function MoreActionsMenu({
   active,
   toggleable,
   toggling,
+  onTest,
+  testing,
+  onUseElsewhere,
 }: Pick<
   KeyRowActionsProps,
   | "onDelete"
@@ -207,6 +224,9 @@ function MoreActionsMenu({
   | "active"
   | "toggleable"
   | "toggling"
+  | "onTest"
+  | "testing"
+  | "onUseElsewhere"
 >) {
   const { t } = useTranslation();
   return (
@@ -242,6 +262,31 @@ function MoreActionsMenu({
               className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
             />
             {t("luchikey.pricing.viewPrices")}
+          </DropdownMenuItem>
+        )}
+        {onTest && (
+          <DropdownMenuItem
+            disabled={testing}
+            onSelect={onTest}
+            className={MENU_ITEM_CLASS}
+          >
+            <Activity
+              aria-hidden="true"
+              className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
+            />
+            {t("luchikey.keyTools.test.menu")}
+          </DropdownMenuItem>
+        )}
+        {onUseElsewhere && (
+          <DropdownMenuItem
+            onSelect={onUseElsewhere}
+            className={MENU_ITEM_CLASS}
+          >
+            <Share2
+              aria-hidden="true"
+              className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
+            />
+            {t("luchikey.keyTools.elsewhere.menu")}
           </DropdownMenuItem>
         )}
         {toggleable && (

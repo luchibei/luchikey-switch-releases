@@ -1,0 +1,277 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import i18n from "i18next";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+import type { GatewaySettings } from "@/lib/api/relayUsage";
+
+const account = vi.hoisted(() => ({
+  signedIn: true,
+  status: { user: { id: 42, email: "user@example.com" } } as
+    | { user: { id: number; email: string } | null }
+    | undefined,
+  openLogin: vi.fn(),
+}));
+const gateway = vi.hoisted(() => ({
+  settings: undefined as Partial<GatewaySettings> | undefined,
+}));
+const badges = vi.hoisted(() => ({ draws: 0, ticketUnread: 0 }));
+const openers = vi.hoisted(() => ({
+  openConsole: vi.fn(async () => undefined),
+  openTopUp: vi.fn(),
+  openOrders: vi.fn(),
+  openTickets: vi.fn(),
+  openContact: vi.fn(),
+  openStudio: vi.fn(async () => undefined),
+}));
+
+vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
+  useRelayAccount: () => account,
+}));
+vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/luchikey/account/queries")
+  >()),
+  useGatewaySettings: () => ({ data: gateway.settings }),
+}));
+vi.mock("@/components/luchikey/account/supportQueries", () => ({
+  useTicketSummary: () => ({ data: { unreadCount: badges.ticketUnread } }),
+}));
+vi.mock("@/components/luchikey/lottery/lotteryBadge", () => ({
+  useLotteryDrawsAvailable: () => badges.draws,
+}));
+vi.mock("@/components/luchikey/useOpenRelayConsole", () => ({
+  useOpenRelayConsole: () => openers.openConsole,
+}));
+vi.mock("@/components/luchikey/studio/useOpenStudio", () => ({
+  useOpenStudio: () => ({ open: openers.openStudio }),
+}));
+vi.mock("@/components/luchikey/support/SupportCenter", () => ({
+  useSupportCenter: () => ({ openTickets: openers.openTickets, enabled: true }),
+}));
+vi.mock("@/components/luchikey/support/contact/ContactCenter", () => ({
+  useContactSupport: () => ({ open: openers.openContact, hasChannels: true }),
+}));
+vi.mock("@/components/luchikey/wallet/payment/PaymentCenter", () => ({
+  usePaymentCenter: () => ({
+    openTopUp: openers.openTopUp,
+    openOrders: openers.openOrders,
+  }),
+}));
+// 签到、邀请返利、公告对话框各有自己的测试：这里只看打没打开
+vi.mock("@/components/luchikey/checkin/CheckinDialog", () => ({
+  CheckinDialog: ({ open }: { open: boolean }) =>
+    open ? <div role="dialog" aria-label="checkin-dialog" /> : null,
+}));
+vi.mock("@/components/luchikey/wallet/AffiliateDialog", () => ({
+  AffiliateDialog: ({ open }: { open: boolean }) =>
+    open ? <div role="dialog" aria-label="affiliate-dialog" /> : null,
+}));
+vi.mock("@/components/luchikey/notices/NoticeCenterDialog", () => ({
+  NoticeCenterDialog: ({ open }: { open: boolean }) =>
+    open ? <div role="dialog" aria-label="notices-dialog" /> : null,
+}));
+vi.mock("@/lib/toast", () => ({
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+}));
+
+import { AllFeaturesPage } from "@/components/luchikey/hub/AllFeaturesPage";
+import { CommandPalette } from "@/components/luchikey/hub/CommandPalette";
+import { useCommandPalette } from "@/components/luchikey/hub/useCommandPalette";
+import { readRecentFeatures } from "@/components/luchikey/hub/hubSearch";
+import type { GlobalPage } from "@/lib/navigation";
+
+const ALL_ON: Partial<GatewaySettings> = {
+  lotteryEnabled: true,
+  affiliateEnabled: true,
+  supportTicketsEnabled: true,
+  subscriptionEnabled: true,
+  paymentEnabled: true,
+  paymentBalanceDisabled: false,
+  mcpEnabled: true,
+  modelPlazaEnabled: true,
+  channelMonitorEnabled: true,
+  pelicanShowcaseEnabled: true,
+};
+
+function tile(name: string) {
+  return screen.getByRole("button", { name: new RegExp(`^${name}`) });
+}
+
+function renderPage() {
+  const onNavigate = vi.fn<(page: GlobalPage | "settings") => void>();
+  render(<AllFeaturesPage onNavigate={onNavigate} />);
+  return { onNavigate };
+}
+
+function PaletteHarness({
+  onNavigate,
+}: {
+  onNavigate: (page: GlobalPage | "settings") => void;
+}) {
+  const palette = useCommandPalette();
+  return (
+    <>
+      <button type="button" onClick={palette.show}>
+        open-search
+      </button>
+      <CommandPalette
+        open={palette.open}
+        onOpenChange={palette.setOpen}
+        onNavigate={onNavigate}
+      />
+    </>
+  );
+}
+
+function renderPalette() {
+  const onNavigate = vi.fn<(page: GlobalPage | "settings") => void>();
+  render(<PaletteHarness onNavigate={onNavigate} />);
+  return { onNavigate };
+}
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+  // cmdk 会把选中的一项滚进视野：jsdom 没有 scrollIntoView
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => undefined;
+  }
+});
+
+beforeEach(() => {
+  localStorage.clear();
+  account.signedIn = true;
+  account.status = { user: { id: 42, email: "user@example.com" } };
+  account.openLogin.mockReset();
+  gateway.settings = ALL_ON;
+  badges.draws = 0;
+  badges.ticketUnread = 0;
+  Object.values(openers).forEach((fn) => fn.mockClear());
+});
+
+describe("AllFeaturesPage", () => {
+  it("lists the groups and opens native, dialog and console entries", async () => {
+    const user = userEvent.setup();
+    const { onNavigate } = renderPage();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "全部功能" }),
+    ).toBeInTheDocument();
+    for (const heading of ["账户与安全", "钱包与订单", "工具与扩展"]) {
+      expect(
+        screen.getByRole("heading", { level: 2, name: heading }),
+      ).toBeInTheDocument();
+    }
+
+    await user.click(tile("模型价格"));
+    expect(onNavigate).toHaveBeenLastCalledWith("lkPrices");
+    await user.click(tile("我的订单"));
+    expect(openers.openOrders).toHaveBeenCalledTimes(1);
+    await user.click(tile("降智检测"));
+    expect(openers.openConsole).toHaveBeenCalledWith("degradationCheck");
+    await user.click(tile("每日签到"));
+    expect(
+      screen.getByRole("dialog", { name: "checkin-dialog" }),
+    ).toBeInTheDocument();
+  });
+
+  it("filters tiles while typing and says when nothing matches", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const search = screen.getByRole("searchbox", { name: "搜索功能" });
+
+    await user.type(search, "cz");
+    expect(tile("充值")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^钱包/ })).toBeNull();
+
+    await user.clear(search);
+    await user.type(search, "不存在的功能");
+    expect(screen.getByRole("status")).toHaveTextContent("没有找到");
+
+    await user.keyboard("{Escape}");
+    expect(search).toHaveValue("");
+    expect(tile("钱包")).toBeInTheDocument();
+  });
+
+  it("hides switched-off features and shows badges", () => {
+    gateway.settings = { ...ALL_ON, affiliateEnabled: false };
+    badges.draws = 3;
+    badges.ticketUnread = 2;
+    renderPage();
+    expect(screen.queryByRole("button", { name: /^邀请返利/ })).toBeNull();
+    expect(tile("抽奖")).toHaveAccessibleName(/还有 3 次抽奖机会/);
+    expect(tile("我的工单")).toHaveTextContent("2");
+  });
+
+  it("puts sign-in first and hides account features when signed out", async () => {
+    const user = userEvent.setup();
+    account.signedIn = false;
+    account.status = undefined;
+    renderPage();
+    const firstTile = document.querySelector("[data-hub-feature]");
+    expect(firstTile).toHaveAttribute("data-hub-feature", "signIn");
+    expect(screen.queryByRole("button", { name: /^新建 Key/ })).toBeNull();
+    expect(tile("模型价格")).toBeInTheDocument();
+
+    await user.click(firstTile as HTMLElement);
+    expect(account.openLogin).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("CommandPalette", () => {
+  it("opens with Ctrl+K, runs the chosen action and closes", async () => {
+    const user = userEvent.setup();
+    renderPalette();
+    expect(screen.queryByTestId("lk-command-palette")).toBeNull();
+
+    await user.keyboard("{Control>}k{/Control}");
+    const palette = await screen.findByTestId("lk-command-palette");
+    const input = within(palette).getByRole("combobox");
+    expect(input).toHaveFocus();
+
+    await user.type(input, "签到");
+    expect(
+      within(palette).getByRole("option", { name: /每日签到/ }),
+    ).toBeInTheDocument();
+    expect(within(palette).queryByRole("option", { name: /^充值/ })).toBeNull();
+    await user.keyboard("{Enter}");
+
+    expect(
+      await screen.findByRole("dialog", { name: "checkin-dialog" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("lk-command-palette")).toBeNull();
+    expect(readRecentFeatures()[0]).toBe("checkin");
+  });
+
+  it("opens from the button, navigates to a page and toggles with Ctrl+K", async () => {
+    const user = userEvent.setup();
+    const { onNavigate } = renderPalette();
+
+    await user.click(screen.getByRole("button", { name: "open-search" }));
+    const palette = await screen.findByTestId("lk-command-palette");
+    await user.click(within(palette).getByRole("option", { name: /^首页/ }));
+    await vi.waitFor(() => expect(onNavigate).toHaveBeenCalledWith("lkHome"));
+
+    await user.keyboard("{Control>}k{/Control}");
+    expect(await screen.findByTestId("lk-command-palette")).toBeVisible();
+    // 「最近使用」排在最前
+    expect(screen.getByRole("group", { name: "最近使用" })).toBeInTheDocument();
+    await user.keyboard("{Control>}k{/Control}");
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("lk-command-palette")).toBeNull(),
+    );
+  });
+
+  it("does not open over another dialog", async () => {
+    const user = userEvent.setup();
+    renderPalette();
+    const other = document.createElement("div");
+    other.setAttribute("role", "dialog");
+    document.body.appendChild(other);
+    try {
+      await user.keyboard("{Control>}k{/Control}");
+      expect(screen.queryByTestId("lk-command-palette")).toBeNull();
+    } finally {
+      other.remove();
+    }
+  });
+});

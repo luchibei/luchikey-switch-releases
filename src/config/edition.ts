@@ -82,6 +82,14 @@ export const RELAY_CONSOLE_PAGES = {
   price: "/price",
   profile: "/profile",
   tutorial: "/tutorial",
+  // 全部功能 / 快捷搜索：应用里还没有原生页面的控制台页
+  keyUsage: "/key-usage",
+  degradationCheck: "/degradation-check",
+  batchImage: "/batch-image",
+  tutorialClaudeCode: "/tutorial/claude-code",
+  tutorialCodex: "/tutorial/codex",
+  tutorialCodexImage: "/tutorial/codex-image",
+  apiDocs: "/api-docs",
   // 登录页上的「注册」「忘记密码」
   register: "/register",
   forgotPassword: "/forgot-password",

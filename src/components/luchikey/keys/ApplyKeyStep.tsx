@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { PlugZap } from "lucide-react";
+import { Activity, Check, Copy, PlugZap } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
   DialogActions,
   DialogHeading,
   PillButton,
   ToolMark,
+  useCopyFeedback,
 } from "@/components/luchikey/kit";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
@@ -16,6 +17,8 @@ import { relayBaseUrlFor, supportedTools } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useApplyRelayKey } from "../useRelayActions";
+import { KeyTestResultLine } from "./KeyTestResultLine";
+import { useKeyTests } from "./useKeyTests";
 
 const TOOL_MARK_SIZE = 32;
 
@@ -26,7 +29,9 @@ interface ApplyKeyStepProps {
   onDone: () => void;
 }
 
-/** 新建对话框的第二步：问「用于哪些工具」，选好后写配置并切到中转站。 */
+/**
+ * 新建对话框的第二步：先能复制这把 Key、测一下连接；再问「用于哪些工具」，选好后写配置并切到中转站。
+ */
 export function ApplyKeyStep({
   apiKey,
   groups,
@@ -93,6 +98,7 @@ export function ApplyKeyStep({
             : t("luchikey.keys.applyNone")
         }
       />
+      <NewKeyQuickActions apiKey={apiKey} />
       {tools.length > 0 && (
         <div className="flex max-h-[min(50vh,420px)] flex-col gap-2 overflow-y-auto px-7 py-3">
           {tools.map((app) => (
@@ -129,5 +135,47 @@ export function ApplyKeyStep({
         )}
       </DialogActions>
     </>
+  );
+}
+
+/** 刚建好的 Key：「复制 Key」「测试连接」，测试结果就地显示 */
+function NewKeyQuickActions({ apiKey }: { apiKey: RelayApiKey }) {
+  const { t } = useTranslation();
+  const { copied, copy } = useCopyFeedback();
+  const tests = useKeyTests();
+  const state = tests.stateOf(apiKey.id);
+  const test = () => void tests.run(apiKey.id);
+  return (
+    <div className="flex flex-col gap-2 px-7 pt-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <PillButton
+          variant="outline"
+          size="sm"
+          icon={copied ? Check : Copy}
+          onClick={() =>
+            void copy(apiKey.key, {
+              secret: true,
+              successMessage: t("luchikey.keys.copied"),
+              errorMessage: (error) =>
+                t("luchikey.keys.copyFailed", {
+                  error: extractErrorMessage(error) || String(error),
+                }),
+            })
+          }
+        >
+          {t("luchikey.keyTools.applyStep.copyKey")}
+        </PillButton>
+        <PillButton
+          variant="outline"
+          size="sm"
+          icon={Activity}
+          loading={state.phase === "running"}
+          onClick={test}
+        >
+          {t("luchikey.keyTools.test.button")}
+        </PillButton>
+      </div>
+      <KeyTestResultLine apiKey={apiKey} state={state} onRetry={test} />
+    </div>
   );
 }

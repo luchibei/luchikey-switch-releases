@@ -98,7 +98,12 @@ describe("StatusPage V2 mode", () => {
           };
         }
         if (cmd === "relay_call" && args?.endpoint === "pelican.list") {
-          return { items: [] };
+          return {
+            enabled: true,
+            max_items: 20,
+            retention_days: 7,
+            groups: [],
+          };
         }
         return null;
       },

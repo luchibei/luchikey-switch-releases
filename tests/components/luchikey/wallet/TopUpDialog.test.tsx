@@ -38,6 +38,8 @@ const paymentApi = vi.hoisted(() => ({
   submitTransaction: vi.fn(),
 }));
 const qrApi = vi.hoisted(() => ({ matrix: vi.fn() }));
+// 没有券：充值对话框里不显示选券（选券见 TopUpCoupons.test.tsx）
+const couponsApi = vi.hoisted(() => ({ mine: vi.fn(), quote: vi.fn() }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
 const account = vi.hoisted(() => ({
   watchRecharge: vi.fn(),
@@ -56,6 +58,10 @@ vi.mock("@/lib/api/relayPayment", async (importOriginal) => ({
   paymentApi,
 }));
 vi.mock("@/lib/api/relayQr", () => ({ qrApi }));
+vi.mock("@/lib/api/relayCoupons", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayCoupons")>()),
+  couponsApi,
+}));
 // 登录着：付款这一步才会每 3 秒查一次订单
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
@@ -143,6 +149,11 @@ const order = (
   paidAt: null,
   completedAt: null,
   refundAmount: null,
+  refundReason: null,
+  reviewRequired: false,
+  coupon: null,
+  payUrl: null,
+  qrCode: null,
   providerInstanceId: null,
   ...extra,
 });
@@ -185,6 +196,14 @@ beforeEach(() => {
     maxPendingOrders: 3,
   });
   paymentApi.createTopUp.mockReset().mockResolvedValue(CREATED);
+  couponsApi.mine.mockReset().mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 100,
+    pages: 0,
+  });
+  couponsApi.quote.mockReset();
   paymentApi.order.mockReset().mockResolvedValue(order("PENDING"));
   paymentApi.verify.mockReset().mockResolvedValue(order("COMPLETED"));
   paymentApi.cancel.mockReset();
@@ -218,9 +237,11 @@ describe("TopUpDialog", () => {
     await user.click(
       within(dialog).getByRole("button", { name: "去付 ¥50.50" }),
     );
+    // 每次下单带一个新的幂等键（UUID）；没选券时不带券
     expect(paymentApi.createTopUp).toHaveBeenCalledWith({
       amount: 50,
       paymentType: "alipay",
+      idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
     expect(account.watchRecharge).toHaveBeenCalled();
     expect(

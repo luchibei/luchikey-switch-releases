@@ -18,6 +18,8 @@ import {
   isSameSessionTarget,
 } from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
+import { ContactSupportLink } from "../support/contact/ContactSupportLink";
+import { codeTail } from "../support/contact/contactChannels";
 import {
   subscribeRedeemFocusRequest,
   takeRedeemFocusRequest,
@@ -68,7 +70,12 @@ export function RedeemBox() {
   const errorId = useId();
   const [code, setCode] = useState("");
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // 失败的原因和当时兑换的码的末 4 位（联系客服时带上；整码不外传）
+  const [failure, setFailure] = useState<{
+    message: string;
+    tail: string;
+  } | null>(null);
+  const error = failure?.message ?? null;
   const inputRef = useRef<HTMLInputElement>(null);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
@@ -94,7 +101,7 @@ export function RedeemBox() {
     if (!trimmed || pending || inFlightRef.current) return;
     inFlightRef.current = true;
     setPending(true);
-    setError(null);
+    setFailure(null);
     const target = captureProfileTarget(queryClient);
     try {
       const result = await relayAccountApi.redeem(trimmed);
@@ -124,7 +131,12 @@ export function RedeemBox() {
       });
     } catch (err) {
       if (!isSameSessionTarget(queryClient, target)) return;
-      if (mountedRef.current) setError(relayErrorMessage(t, err));
+      if (mountedRef.current) {
+        setFailure({
+          message: relayErrorMessage(t, err),
+          tail: codeTail(trimmed),
+        });
+      }
       reportError(err);
     } finally {
       inFlightRef.current = false;
@@ -154,7 +166,7 @@ export function RedeemBox() {
           onChange={(event) => {
             setCode(event.target.value);
             // 改了兑换码，上一次的错（红框和那句原因）就不再说的是这个码
-            if (error) setError(null);
+            if (failure) setFailure(null);
           }}
         />
         <PillButton
@@ -168,18 +180,27 @@ export function RedeemBox() {
             : t("luchikey.wallet.redeemSubmit")}
         </PillButton>
       </form>
-      {error && (
-        <p
-          id={errorId}
-          role="alert"
-          className="flex items-start gap-1.5 px-1 text-[12.5px] font-medium leading-[18px] text-[var(--lk-danger-fg)]"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="lk-icon mt-px h-4 w-4 shrink-0"
+      {failure && (
+        <div className="flex flex-wrap items-start gap-x-3 gap-y-1 px-1">
+          <p
+            id={errorId}
+            role="alert"
+            className="m-0 flex min-w-0 flex-[1_1_180px] items-start gap-1.5 text-[12.5px] font-medium leading-[18px] text-[var(--lk-danger-fg)]"
+          >
+            <CircleAlert
+              aria-hidden="true"
+              className="lk-icon mt-px h-4 w-4 shrink-0"
+            />
+            <span className="min-w-0">{failure.message}</span>
+          </p>
+          <ContactSupportLink
+            topic={t("luchikey.contact.topics.redeem")}
+            detail={t("luchikey.contact.redeemDetail", {
+              tail: failure.tail,
+              error: failure.message,
+            })}
           />
-          <span className="min-w-0">{error}</span>
-        </p>
+        </div>
       )}
     </div>
   );

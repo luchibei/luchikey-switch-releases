@@ -363,25 +363,37 @@ const V2BucketSchema = z
     health: b.health,
   }));
 
+/** 数据覆盖范围（矩阵、汇总、按模型、错误分布共用） */
+const V2CoverageSchema = z
+  .object({
+    requested_start: str(),
+    requested_end: optionalStr(),
+    data_through: str(),
+    coverage_complete: bool(),
+    bucket_seconds: num(),
+    bootstrap: z
+      .object({
+        active: bool(),
+        progress_percent: num(),
+      })
+      .nullish()
+      .transform((b) =>
+        b ? { active: b.active, progressPercent: b.progress_percent } : null,
+      ),
+  })
+  .transform((c) => ({
+    requestedStart: c.requested_start,
+    requestedEnd: c.requested_end,
+    dataThrough: c.data_through,
+    coverageComplete: c.coverage_complete,
+    bucketSeconds: c.bucket_seconds,
+    bootstrap: c.bootstrap,
+  }));
+
 const V2MatrixSchema = z
   .object({
     group_by: str("platform_group"),
-    coverage: z.object({
-      requested_start: str(),
-      requested_end: optionalStr(),
-      data_through: str(),
-      coverage_complete: bool(),
-      bucket_seconds: num(),
-      bootstrap: z
-        .object({
-          active: bool(),
-          progress_percent: num(),
-        })
-        .nullish()
-        .transform((b) =>
-          b ? { active: b.active, progressPercent: b.progress_percent } : null,
-        ),
-    }),
+    coverage: V2CoverageSchema,
     items: list(
       z
         .object({
@@ -443,53 +455,134 @@ const V2MatrixSchema = z
   })
   .transform((d) => ({
     groupBy: d.group_by,
-    coverage: {
-      requestedStart: d.coverage.requested_start,
-      requestedEnd: d.coverage.requested_end,
-      dataThrough: d.coverage.data_through,
-      coverageComplete: d.coverage.coverage_complete,
-      bucketSeconds: d.coverage.bucket_seconds,
-      bootstrap: d.coverage.bootstrap,
-    },
+    coverage: d.coverage,
     items: d.items,
   }));
 
-// ── 鹈鹕测智作品列表（纯文本摘要，永不在应用内加载 HTML）─────────────────────
-
-const PelicanListSchema = z
+/** 整体汇总（只取指标与健康度；趋势和配置不在应用里用，丢掉） */
+const V2SnapshotSchema = z
   .object({
+    coverage: V2CoverageSchema,
+    metrics: V2MetricSchema,
+    health: V2HealthSchema,
+  })
+  .transform((d) => ({
+    coverage: d.coverage,
+    metrics: d.metrics,
+    health: d.health,
+  }));
+
+/** 按模型统计（普通用户只拿到比率、延迟和健康度，请求量都被网关清零） */
+const V2ModelsSchema = z
+  .object({
+    coverage: V2CoverageSchema,
     items: list(
       z
         .object({
-          id: num(),
-          group_name: str(),
+          platform: str(),
           model: str(),
-          reasoning_effort: optionalStr(),
-          checked_at: str(),
-          verdict: optionalStr(),
+          metrics: V2MetricSchema,
+          health: V2HealthSchema,
         })
-        .transform((p) => ({
-          id: p.id,
-          groupName: p.group_name,
-          model: p.model,
-          reasoningEffort: p.reasoning_effort,
-          checkedAt: p.checked_at,
-          verdict: p.verdict,
+        .transform((m) => ({
+          platform: m.platform,
+          model: m.model,
+          metrics: m.metrics,
+          health: m.health,
         })),
     ),
   })
-  .transform((d) => d.items);
+  .transform((d) => ({ coverage: d.coverage, items: d.items }));
+
+/** 错误类别分布（普通用户只有比例和「已忽略」标记，没有条数和明细） */
+const V2ErrorsSchema = z
+  .object({
+    coverage: V2CoverageSchema,
+    items: list(
+      z.object({
+        category: str("other"),
+        rate: num(),
+        ignored: bool(),
+      }),
+    ),
+  })
+  .transform((d) => ({ coverage: d.coverage, items: d.items }));
+
+// ── 鹈鹕测智作品展示（只取元数据摘要，永不在应用内加载 HTML）──────────────────
+// 网关 GET /pelican-showcase 回 { enabled, max_items, retention_days, groups:[{ id, name,
+// platform, items:[{ id, group_id, model_id, reasoning_effort, latency_ms, generated_at }] }] }；
+// 分组按站点顺序，作品按生成时间从新到旧。展示关闭时 enabled=false、groups=[]。
+
+const PelicanItemSchema = z
+  .object({
+    id: num(),
+    group_id: num(),
+    model_id: str(),
+    reasoning_effort: optionalStr(),
+    latency_ms: optionalNum(),
+    generated_at: str(),
+  })
+  .transform((p) => ({
+    id: p.id,
+    groupId: p.group_id,
+    model: p.model_id,
+    reasoningEffort: p.reasoning_effort,
+    latencyMs: p.latency_ms,
+    generatedAt: p.generated_at,
+  }));
+
+const PelicanGroupSchema = z
+  .object({
+    id: num(),
+    name: str(),
+    platform: str(),
+    items: list(PelicanItemSchema),
+  })
+  .transform((g) => ({
+    id: g.id,
+    name: g.name,
+    platform: g.platform,
+    items: g.items,
+  }));
+
+const PelicanShowcaseSchema = z
+  .object({
+    enabled: bool(),
+    max_items: num(),
+    retention_days: num(),
+    groups: list(PelicanGroupSchema),
+  })
+  .transform((d) => ({
+    enabled: d.enabled,
+    maxItems: d.max_items,
+    retentionDays: d.retention_days,
+    groups: d.groups,
+  }));
 
 export type V3StatusData = z.output<typeof V3StatusSchema>;
 export type V3IncidentsData = z.output<typeof V3IncidentsSchema>;
 export type V1ListData = z.output<typeof V1ListSchema>;
 export type V1DetailData = z.output<typeof V1DetailSchema>;
 export type V2MatrixData = z.output<typeof V2MatrixSchema>;
-export type PelicanSummaryItem = z.output<typeof PelicanListSchema>[number];
+export type V2SnapshotData = z.output<typeof V2SnapshotSchema>;
+export type V2ModelsData = z.output<typeof V2ModelsSchema>;
+export type V2ErrorsData = z.output<typeof V2ErrorsSchema>;
+export type PelicanShowcase = z.output<typeof PelicanShowcaseSchema>;
+export type PelicanShowcaseGroup = PelicanShowcase["groups"][number];
+
+/** 渠道状态 V2 的时间范围（和网页控制台一样） */
+export const V2_MONITOR_RANGES = ["90m", "24h", "7d", "30d"] as const;
+export type V2MonitorRange = (typeof V2_MONITOR_RANGES)[number];
 
 export const statusApi = {
   v2Matrix: (query: Record<string, string>): Promise<V2MatrixData> =>
     relayCall("monitor.v2Matrix", V2MatrixSchema, { query }),
+  v2Snapshot: (range: V2MonitorRange): Promise<V2SnapshotData> =>
+    relayCall("monitor.v2Snapshot", V2SnapshotSchema, { query: { range } }),
+  v2Models: (range: V2MonitorRange): Promise<V2ModelsData> =>
+    relayCall("monitor.v2Models", V2ModelsSchema, { query: { range } }),
+  v2Errors: (range: V2MonitorRange): Promise<V2ErrorsData> =>
+    relayCall("monitor.v2Errors", V2ErrorsSchema, { query: { range } }),
   v3Status: (end?: string): Promise<V3StatusData> =>
     relayCall(
       "monitor.v3Status",
@@ -503,6 +596,6 @@ export const statusApi = {
   v1List: (): Promise<V1ListData> => relayCall("monitor.v1List", V1ListSchema),
   v1Detail: (id: number): Promise<V1DetailData> =>
     relayCall("monitor.v1Detail", V1DetailSchema, { path: { id: String(id) } }),
-  pelicanList: (): Promise<PelicanSummaryItem[]> =>
-    relayCall("pelican.list", PelicanListSchema),
+  pelicanList: (): Promise<PelicanShowcase> =>
+    relayCall("pelican.list", PelicanShowcaseSchema),
 };

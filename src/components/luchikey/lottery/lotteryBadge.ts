@@ -1,7 +1,13 @@
+import { totalDrawsAvailable } from "@/lib/api/relayLottery";
+import { useLotteryEnabled, useLotteryPools } from "./lotteryQueries";
+
 /**
- * 还能抽几次（所有奖池加起来）：全部功能、账号菜单上的小红点用。
- * 占位实现总是 0；抽奖页的查询（lottery/）接上以后读奖池的 available。
+ * 还能抽几次（所有开放的奖池加起来）：全部功能、钱包栏导航上的小红点用。
+ * 只在已登录、网关开了抽奖时查（和抽奖页共用奖池的缓存）；其余情况、还没取到、取失败都是 0。
  */
 export function useLotteryDrawsAvailable(): number {
-  return 0;
+  const { enabled } = useLotteryEnabled();
+  const pools = useLotteryPools(enabled);
+  if (!enabled || !pools.data) return 0;
+  return totalDrawsAvailable(pools.data);
 }

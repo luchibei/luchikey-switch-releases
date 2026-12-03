@@ -5,6 +5,8 @@ import { PillButton } from "@/components/luchikey/kit";
 import { ChromePlacementContext } from "@/components/shell/AppPageHeader";
 import type { SettingsSection } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
+import { CommandPalette } from "../hub/CommandPalette";
+import { useCommandPalette } from "../hub/useCommandPalette";
 import { ShellRailContext, useCollapsedWallet, useNarrowWindow } from "./rail";
 import { SettingsPane } from "./SettingsPane";
 import { SHELL_FLAG_VALUE, SHELL_ROOT_PROPS } from "./shellRoot";
@@ -49,7 +51,7 @@ function useShellFlag() {
  * LuchiKey 客户端的外壳（风格 D「卡包」）：窗口底色上，顶部 44px 标题条，左边 280px 的钱包栏
  * （进了设置换成设置目录），右边一张圆角 28 的白纸放页面（main#content-area）。
  * 窗口窄时（rail.ts）钱包栏收成 76px 的图标轨。窗口按钮在标题条里（ChromePlacementContext
- * 为 strip），页头不再放。
+ * 为 strip），页头不再放。Ctrl K（macOS ⌘K）或标题条的搜索钮打开快捷搜索（hub/）。
  */
 export function LuchiKeyShell({
   settingsSection,
@@ -68,6 +70,7 @@ export function LuchiKeyShell({
   // 窗口窄时一定收起；宽窗口里听用户的
   const rail = narrow || collapsed;
   const inSettings = pane.view === "settings";
+  const palette = useCommandPalette();
 
   return (
     <ChromePlacementContext.Provider value="strip">
@@ -88,6 +91,8 @@ export function LuchiKeyShell({
             onOpenSettings={() => pane.onSelectPage("settings")}
             onOpenAccount={() => pane.onSelectPage("lkAccount")}
             onOpenStatus={() => pane.onSelectPage("lkStatus")}
+            onOpenPage={pane.onSelectPage}
+            onOpenSearch={palette.show}
             walletToggle={
               narrow
                 ? undefined
@@ -196,6 +201,11 @@ export function LuchiKeyShell({
               {children}
             </main>
           </div>
+          <CommandPalette
+            open={palette.open}
+            onOpenChange={palette.setOpen}
+            onNavigate={pane.onSelectPage}
+          />
         </div>
       </ShellRailContext.Provider>
     </ChromePlacementContext.Provider>

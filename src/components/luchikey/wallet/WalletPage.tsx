@@ -3,7 +3,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, Wallet } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { relayQueryKeys, useRelayDashboard } from "../account/queries";
+import {
+  relayQueryKeys,
+  usePublicSettings,
+  useRelayDashboard,
+} from "../account/queries";
+import { CouponsSection } from "./coupons/CouponsSection";
+import { couponKeys } from "./coupons/couponQueries";
 import { RedeemHistory } from "./RedeemHistory";
 import { PlatformQuotasSection } from "./PlatformQuotasSection";
 import { SubscriptionSection } from "./subscriptions/SubscriptionSection";
@@ -11,8 +17,9 @@ import { SignedOutWalletHero, WalletHero } from "./WalletHero";
 import { WalletMoreLinks } from "./WalletMoreLinks";
 
 /**
- * 钱包（风格 D）：大会员卡（余额）、充值、兑换码、订阅与平台限额、订单等入口，最下面是兑换记录（列表可能
- * 很长，放在入口后面，免得把「订单与其他」挤到下面去）。
+ * 钱包（风格 D）：大会员卡（余额）、充值、兑换码、订阅与平台限额、订单等入口、我的优惠券，最下面是
+ * 兑换记录（列表可能很长，放在入口后面，免得把「订单与其他」挤到下面去）。网关关了在线支付时
+ * 不显示优惠券（券只能在充值时用）。
  * 页头固定在白纸顶上，下面的内容自己滚动；留白和首页一致，切页时内容不跳。
  */
 export function WalletPage({
@@ -28,7 +35,8 @@ export function WalletPage({
   const { signedIn, loading } = useRelayAccount();
   const dashboard = useRelayDashboard();
   const queryClient = useQueryClient();
-  // 刷新：余额、订阅、平台限额和兑换记录一起
+  const paymentOff = usePublicSettings().data?.paymentEnabled === false;
+  // 刷新：余额、订阅、平台限额、优惠券和兑换记录一起
   const refresh = () => {
     void dashboard.refetch();
     void queryClient.invalidateQueries({
@@ -40,6 +48,7 @@ export function WalletPage({
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.redeemHistory,
     });
+    void queryClient.invalidateQueries({ queryKey: couponKeys.all });
   };
 
   return (
@@ -78,6 +87,7 @@ export function WalletPage({
               onOpenPrices={onOpenPrices}
             />
           )}
+          {signedIn && !paymentOff && <CouponsSection />}
           {signedIn && <RedeemHistory />}
           {/* 还在读本机记住的登录时先不画：已登录的用户不会先闪一下「登录后查看…」 */}
           {!signedIn && !loading && <SignedOutWalletHero />}

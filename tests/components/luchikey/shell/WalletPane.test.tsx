@@ -58,6 +58,13 @@ vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   useRelayKeys: () => relay.keys,
   useCheckinStatus: () => relay.checkin,
 }));
+// 会员卡登录后会取账号资料（里面有用户自己设的余额提醒金额）
+vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
+  profileApi: {
+    get: vi.fn(async () => ({ id: 1, email: "user@example.com" })),
+  },
+}));
 vi.mock("@/components/luchikey/account/subscriptionQueries", () => ({
   useSubscriptions: () => ({
     data: undefined,

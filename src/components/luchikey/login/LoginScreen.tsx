@@ -18,6 +18,7 @@ import {
 import type { RelayAccountStatus } from "@/lib/api/relayAccount";
 import type { GatewaySettings } from "@/lib/api/relayUsage";
 import { toast } from "@/lib/toast";
+import { ContactSupportLink } from "../support/contact/ContactSupportLink";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { useGatewaySettings } from "../account/queries";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -283,6 +284,7 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
                   {t("luchikey.login.skip")}
                 </PillButton>
               </div>
+              <LoginHelpLine />
             </div>
           </section>
         </div>
@@ -364,5 +366,22 @@ function RegisterEntry({
     >
       {t("luchikey.login.register")}
     </PillButton>
+  );
+}
+
+/** 白纸最下面一行不显眼的「登录遇到问题？联系客服」：没登录也能找到客服 */
+function LoginHelpLine() {
+  const { t } = useTranslation();
+  return (
+    <p
+      data-testid="lk-login-help"
+      className="-mt-2 flex flex-wrap items-center justify-center gap-x-1 text-[12px] leading-[17px] text-[var(--lk-ink-3)]"
+    >
+      <span>{t("luchikey.contact.loginHelp")}</span>
+      <ContactSupportLink
+        topic={t("luchikey.contact.topics.loginHelp")}
+        className="text-[12px]"
+      />
+    </p>
   );
 }

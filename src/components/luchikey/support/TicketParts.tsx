@@ -16,6 +16,8 @@ import {
 import { settingsApi } from "@/lib/api/settings";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { useContactSupport } from "./contact/ContactCenter";
+import { ContactSupportLink } from "./contact/ContactSupportLink";
 import { splitLinks } from "./linkify";
 import { statusLabel, statusTone } from "./ticketText";
 
@@ -36,6 +38,8 @@ interface TicketsHeaderProps {
   descriptionAside?: ReactNode;
   /** 右边（状态、关闭工单） */
   trailing?: ReactNode;
+  /** 右边放「急事？联系客服」（站长配了联系方式时）：工单要等，急事直接找客服 */
+  urgentContact?: boolean;
 }
 
 /**
@@ -51,8 +55,11 @@ export function TicketsHeader({
   backDisabled = false,
   descriptionAside,
   trailing,
+  urgentContact = false,
 }: TicketsHeaderProps) {
   const { t } = useTranslation();
+  const contact = useContactSupport();
+  const showContact = urgentContact && contact.hasChannels;
   return (
     <DialogHeader className="flex-row items-center gap-3.5 px-7 pb-2 pt-6">
       {onBack ? (
@@ -78,8 +85,17 @@ export function TicketsHeader({
           {descriptionAside}
         </div>
       </div>
-      {trailing && (
-        <div className="flex shrink-0 items-center gap-2">{trailing}</div>
+      {(trailing || showContact) && (
+        <div className="flex shrink-0 items-center gap-2">
+          {showContact && (
+            <ContactSupportLink
+              fromTickets
+              topic={t("luchikey.contact.topics.urgent")}
+              label={t("luchikey.contact.urgent")}
+            />
+          )}
+          {trailing}
+        </div>
       )}
     </DialogHeader>
   );

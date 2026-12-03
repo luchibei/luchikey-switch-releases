@@ -8,8 +8,8 @@ import {
   CloudOff,
   Coins,
   Gift,
-  KeyRound,
-  Receipt,
+  Hash,
+  Layers,
   RotateCw,
   type LucideIcon,
 } from "lucide-react";
@@ -19,16 +19,17 @@ import {
   type BadgeTone,
   type StatHintTone,
 } from "@/components/luchikey/kit";
-import type { RelayApiKey, RelayDashboardStats } from "@/lib/api/relayAccount";
+import type { RelayDashboardStats } from "@/lib/api/relayAccount";
 import { formatCount, formatUsd } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
 import { bonusText } from "../account/bonusText";
-import { useRelayDashboard, useRelayKeys } from "../account/queries";
+import { useRelayDashboard } from "../account/queries";
 import { HomeSection } from "./HomeSection";
 import { SpendChart } from "./SpendChart";
 
-const USAGE_HEADING_ID = "lk-home-usage";
+/** 「用量概览」标题的 id（首页的今日概况条要滚到这里） */
+export const USAGE_HEADING_ID = "lk-home-usage";
 /**
  * 左边 2×2 的指标格、右边「近 7 天花费」图。一栏至少这么宽，一格才放得下「$1,234.56」这样的
  * 金额：默认的 1100 宽窗口（白纸里约 716px）并排；最小的 1000×640 窗口（约 620px）放不下，
@@ -38,8 +39,7 @@ const USAGE_COLUMN_MIN_WIDTH = 330;
 const USAGE_GRID_STYLE: CSSProperties = {
   gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${USAGE_COLUMN_MIN_WIDTH}px), 1fr))`,
 };
-const QUOTA_EXHAUSTED = "quota_exhausted";
-const SKELETON_GROUPS = ["today", "totals"] as const;
+const SKELETON_GROUPS = ["tokens", "totals"] as const;
 const SKELETON_TILES = ["first", "second"] as const;
 
 interface StatSpec {
@@ -57,34 +57,32 @@ interface StatGroup {
   tiles: readonly StatSpec[];
 }
 
-function countExhausted(keys: readonly RelayApiKey[] | undefined): number {
-  return (keys ?? []).filter((key) => key.status === QUOTA_EXHAUSTED).length;
-}
-
-/** 四格：今日花费、今日请求一组，累计花费、可用 Key 一组（有 Key 额度用完时在后面标出来） */
+/**
+ * 四格：今日 Token、累计 Token 一组，累计花费、累计请求一组。今日花费、今日请求、可用 Key 在
+ * 第一屏的今日概况条（TodayStrip）里，这里不重复。老网关不给 Token 和累计请求时是 0。
+ */
 function statGroups(
   t: TFunction,
   data: RelayDashboardStats,
   locale: string,
-  exhaustedKeys: number,
 ): StatGroup[] {
   return [
     {
-      id: "today",
+      id: "tokens",
       tiles: [
         {
-          id: "todayCost",
-          label: t("luchikey.home.todayCost"),
-          value: formatUsd(data.todayActualCost, locale),
-          icon: Receipt,
-          tone: "green",
+          id: "todayTokens",
+          label: t("luchikey.homeGlance.todayTokens"),
+          value: formatCount(data.todayTokens ?? 0, locale),
+          icon: Hash,
+          tone: "purple",
         },
         {
-          id: "todayRequests",
-          label: t("luchikey.home.todayRequests"),
-          value: formatCount(data.todayRequests, locale),
-          icon: Activity,
-          tone: "purple",
+          id: "totalTokens",
+          label: t("luchikey.homeGlance.totalTokens"),
+          value: formatCount(data.totalTokens ?? 0, locale),
+          icon: Layers,
+          tone: "blue",
         },
       ],
     },
@@ -99,19 +97,11 @@ function statGroups(
           tone: "cyan",
         },
         {
-          id: "keys",
-          label: t("luchikey.home.activeKeys"),
-          value: t("luchikey.home.keysValue", {
-            active: formatCount(data.activeApiKeys, locale),
-            total: formatCount(data.totalApiKeys, locale),
-          }),
-          icon: KeyRound,
-          tone: "blue",
-          hint:
-            exhaustedKeys > 0
-              ? t("luchikey.home.keysExhausted", { count: exhaustedKeys })
-              : undefined,
-          hintTone: "exhausted",
+          id: "totalRequests",
+          label: t("luchikey.homeGlance.totalRequests"),
+          value: formatCount(data.totalRequests ?? 0, locale),
+          icon: Activity,
+          tone: "green",
         },
       ],
     },
@@ -124,13 +114,12 @@ interface UsageOverviewProps {
 }
 
 /**
- * 首页「用量概览」（登录后才有）：今日花费、今日请求、累计花费、可用 Key 四格，旁边是近 7 天
+ * 首页「用量概览」（登录后才有）：今日 Token、累计 Token、累计花费、累计请求四格，旁边是近 7 天
  * 花费的柱状图（数据单独取，取不到时只有图那一块报错），下面是签到赠送和「数据不是最新」的说明。
  */
 export function UsageOverview({ onOpenDetails }: UsageOverviewProps) {
   const { t, i18n } = useTranslation();
   const dashboard = useRelayDashboard();
-  const keys = useRelayKeys();
   const { data, error, isError } = dashboard;
 
   return (
@@ -152,11 +141,7 @@ export function UsageOverview({ onOpenDetails }: UsageOverviewProps) {
     >
       <div className="grid gap-3.5" style={USAGE_GRID_STYLE}>
         {data ? (
-          <StatPanel
-            data={data}
-            locale={i18n.language}
-            exhaustedKeys={countExhausted(keys.data)}
-          />
+          <StatPanel data={data} locale={i18n.language} />
         ) : isError ? (
           <UsageError
             message={t("luchikey.home.usageLoadFailed", {
@@ -184,15 +169,14 @@ export function UsageOverview({ onOpenDetails }: UsageOverviewProps) {
 interface StatPanelProps {
   data: RelayDashboardStats;
   locale: string;
-  exhaustedKeys: number;
 }
 
-/** 四格：今日一行、累计一行（2×2） */
-function StatPanel({ data, locale, exhaustedKeys }: StatPanelProps) {
+/** 四格：Token 一行、累计一行（2×2） */
+function StatPanel({ data, locale }: StatPanelProps) {
   const { t } = useTranslation();
   return (
     <div className="lk-panel grid min-w-0 content-start gap-1.5 p-1.5">
-      {statGroups(t, data, locale, exhaustedKeys).map((group) => (
+      {statGroups(t, data, locale).map((group) => (
         <div key={group.id} className="grid min-w-0 grid-cols-2 gap-1.5">
           {group.tiles.map((tile) => (
             <StatTile

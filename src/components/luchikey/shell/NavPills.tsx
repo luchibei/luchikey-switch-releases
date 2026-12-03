@@ -1,12 +1,27 @@
 import { useTranslation } from "react-i18next";
-import { ChartColumn, House, KeyRound, Tags, Wallet } from "lucide-react";
+import type { TFunction } from "i18next";
+import {
+  ChartColumn,
+  House,
+  KeyRound,
+  LayoutGrid,
+  Tags,
+  Wallet,
+} from "lucide-react";
 import type { BadgeTone, KitIcon } from "@/components/luchikey/kit";
 import type { GlobalPage, View } from "@/lib/navigation";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayKeys } from "../account/queries";
+import { useLotteryDrawsAvailable } from "../lottery/lotteryBadge";
 import { NavPill } from "./NavPill";
 
-type ClientPage = "lkHome" | "lkKeys" | "lkWallet" | "usage" | "lkPrices";
+type ClientPage =
+  | "lkHome"
+  | "lkKeys"
+  | "lkWallet"
+  | "usage"
+  | "lkPrices"
+  | "lkAll";
 
 const PAGES: readonly {
   page: ClientPage;
@@ -44,6 +59,13 @@ const PAGES: readonly {
     icon: Tags,
     tone: "cyan",
   },
+  {
+    // 网页控制台的每一项在应用里的入口（Ctrl+6）
+    page: "lkAll",
+    labelKey: "luchikey.hub.navLabel",
+    icon: LayoutGrid,
+    tone: "slate",
+  },
 ];
 
 function isCurrentPage(view: View, page: ClientPage): boolean {
@@ -51,22 +73,39 @@ function isCurrentPage(view: View, page: ClientPage): boolean {
   return view === page || (page === "lkHome" && view === "luchikeyAccount");
 }
 
+/** 胶囊的补充说明：Key 的把数，或还有几次抽奖机会 */
+function pillHint(
+  t: TFunction,
+  count: number | undefined,
+  draws: number,
+): string | undefined {
+  if (count !== undefined) return t("luchikey.nav.keysCount", { n: count });
+  if (draws > 0) return t("luchikey.hub.drawsAvailable", { n: draws });
+  return undefined;
+}
+
 interface NavPillsProps {
   view: View;
   onSelectPage: (page: GlobalPage) => void;
 }
 
-/** 钱包栏的导航：首页、API Key（登录后带 Key 的把数）、钱包、用量。 */
+/**
+ * 钱包栏的导航：首页、API Key（登录后带 Key 的把数）、钱包、用量、模型价格、全部功能
+ * （还有抽奖机会时带个小绿点）。
+ */
 export function NavPills({ view, onSelectPage }: NavPillsProps) {
   const { t } = useTranslation();
   const { signedIn } = useRelayAccount();
   const keys = useRelayKeys();
   const keyCount = signedIn ? keys.data?.length : undefined;
+  const draws = useLotteryDrawsAvailable();
+  const drawsDot = signedIn && draws > 0;
 
   return (
     <div className="mt-[var(--lk-pane-gap-nav)] flex shrink-0 flex-col gap-0.5">
       {PAGES.map(({ page, labelKey, icon, tone }) => {
         const count = page === "lkKeys" ? keyCount : undefined;
+        const dot = page === "lkAll" && drawsDot;
         return (
           <NavPill
             key={page}
@@ -75,11 +114,8 @@ export function NavPills({ view, onSelectPage }: NavPillsProps) {
             tone={tone}
             current={isCurrentPage(view, page)}
             count={count}
-            hint={
-              count === undefined
-                ? undefined
-                : t("luchikey.nav.keysCount", { n: count })
-            }
+            dot={dot}
+            hint={pillHint(t, count, dot ? draws : 0)}
             onClick={() => onSelectPage(page)}
           />
         );

@@ -1,53 +1,24 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { CircleDollarSign, LifeBuoy, ListOrdered, Undo2 } from "lucide-react";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { CircleDollarSign, ListOrdered } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
   FormErrorAlert,
   PillButton,
-  StatusPill,
-  type StatusTone,
 } from "@/components/luchikey/kit";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { Textarea } from "@/components/ui/textarea";
-import type { RelayAccountStatus } from "@/lib/api/relayAccount";
 import {
   paymentApi,
   type CreatedOrder,
   type PaymentOrder,
 } from "@/lib/api/relayPayment";
-import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
-import {
-  formatPayAmount,
-  isCrediting,
-  isCryptoMethod,
-  orderPhase,
-  type OrderPhase,
-} from "@/lib/luchikey/payment";
-import { forgetPayment, recallPayment } from "@/lib/luchikey/paymentStore";
+import { formatPayAmount } from "@/lib/luchikey/payment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
-import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
-import {
-  captureProfileTarget,
-  isSameSessionTarget,
-} from "../../account/accountQueries";
 import { useSupportCenter } from "../../support/SupportCenter";
+import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import {
   draftFromOrder,
   type OrderTicketKind,
@@ -58,26 +29,15 @@ import {
   usePublicSettings,
   useRelaySignedIn,
 } from "../../account/queries";
-import { MethodBadge } from "./MethodBadge";
-import { methodLabel, paymentErrorText } from "./paymentText";
+import { OrderRow } from "./OrderRow";
+import { methodLabel } from "./paymentText";
+import { RefundDialog } from "./RefundDialog";
 
 const PAGE_SIZE = 20;
 /** 状态筛选：全部、待支付、已完成（选择记在本机） */
 const FILTERS = ["", "PENDING", "COMPLETED"] as const;
 type OrderFilter = (typeof FILTERS)[number];
 const FILTER_KEY = "luchikey-orders-filter";
-const MAX_REASON_LENGTH = 500;
-
-const PHASE_TONE: Record<OrderPhase, StatusTone> = {
-  paid: "ok",
-  pending: "info",
-  expired: "off",
-  cancelled: "off",
-  failed: "exhausted",
-  refunding: "warn",
-  refunded: "off",
-  refundFailed: "exhausted",
-};
 
 function readFilter(): OrderFilter {
   try {
@@ -99,8 +59,9 @@ interface OrdersDialogProps {
 }
 
 /**
- * 我的订单（原生）：充值记录和状态；待支付的能继续付（二维码 / 地址记在本机）或取消，
- * 能退的已完成订单可以申请退款（管理员处理）。
+ * 我的订单（原生）：充值记录和状态（和网关的状态一一对应：已付款、入账中、部分退款……）；
+ * 待支付的能继续付（二维码 / 地址记在本机，没有时用网关给的付款页）或取消，能退的已完成订单
+ * 可以申请退款（管理员处理）。订单号点一下就复制；出错时能直接联系客服。
  */
 export function OrdersDialog({
   open,
@@ -258,23 +219,11 @@ function OrdersBody({
         ))}
       </div>
       {orders.isError && items.length === 0 ? (
-        <FormErrorAlert>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              {t("luchikey.orders.loadFailed", {
-                error: relayErrorMessage(t, orders.error),
-              })}
-            </span>
-            <PillButton
-              size="sm"
-              variant="outline"
-              loading={orders.isFetching}
-              onClick={() => void orders.refetch()}
-            >
-              {t("common.retry")}
-            </PillButton>
-          </div>
-        </FormErrorAlert>
+        <LoadError
+          error={orders.error}
+          retrying={orders.isFetching}
+          onRetry={() => void orders.refetch()}
+        />
       ) : orders.isLoading ? (
         <div aria-hidden="true" className="flex flex-col gap-2">
           {[0, 1, 2].map((index) => (
@@ -321,27 +270,15 @@ function OrdersBody({
         </ul>
       )}
       {orders.isError && items.length > 0 && (
-        <FormErrorAlert>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              {t("luchikey.orders.loadFailed", {
-                error: relayErrorMessage(t, orders.error),
-              })}
-            </span>
-            <PillButton
-              size="sm"
-              variant="outline"
-              loading={orders.isFetchingNextPage || orders.isFetching}
-              onClick={() =>
-                void (orders.isFetchNextPageError
-                  ? orders.fetchNextPage()
-                  : orders.refetch())
-              }
-            >
-              {t("common.retry")}
-            </PillButton>
-          </div>
-        </FormErrorAlert>
+        <LoadError
+          error={orders.error}
+          retrying={orders.isFetchingNextPage || orders.isFetching}
+          onRetry={() =>
+            void (orders.isFetchNextPageError
+              ? orders.fetchNextPage()
+              : orders.refetch())
+          }
+        />
       )}
       {orders.hasNextPage && (
         <PillButton
@@ -358,314 +295,34 @@ function OrdersBody({
   );
 }
 
-/** 各类订单开哪种工单（付了还在入账的另算，见 orderTicketKind）；没列出的不显示按钮 */
-const TICKET_PHASES: Partial<Record<OrderPhase, OrderTicketKind>> = {
-  paid: "invoice",
-  failed: "problem",
-  expired: "problem",
-  refunding: "problem",
-  refundFailed: "problem",
-};
-
-/**
- * 这笔订单开哪种工单，按钮上的字和预填的内容都只看这里：只有已完成（COMPLETED）的是
- * 「开票 / 售后」；付了还在入账的（PAID / RECHARGING）和失败、过期、退款中、退款失败的是
- * 「问题反馈」；待支付、自己取消的、已退款的不用开（null）。
- */
-function orderTicketKind(status: string): OrderTicketKind | null {
-  // orderPhase 把付了还在入账的也算成 paid：钱还没加到余额里，多半是来问为什么没到账，不是开票
-  if (isCrediting(status)) return "problem";
-  return TICKET_PHASES[orderPhase(status)] ?? null;
-}
-
-function OrderRow({
-  order,
-  canRefund,
-  onResume,
-  onRefund,
-  onTicket,
-  onCancellingChange,
+/** 订单没加载出来：原因、重试，和联系客服（带上错误） */
+function LoadError({
+  error,
+  retrying,
+  onRetry,
 }: {
-  order: PaymentOrder;
-  canRefund: boolean;
-  onResume: (order: CreatedOrder) => void;
-  onRefund: () => void;
-  /** 开这一种工单（就是按钮上写的那种） */
-  onTicket: ((kind: OrderTicketKind) => void) | null;
-  onCancellingChange: (busy: boolean) => void;
+  error: unknown;
+  retrying: boolean;
+  onRetry: () => void;
 }) {
-  const { t, i18n } = useTranslation();
-  const locale = i18n.language;
-  const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
-  const [cancelling, setCancelling] = useState(false);
-  const [confirming, setConfirming] = useState(false);
-  const mountedRef = useRef(true);
-  const cancellingRef = useRef(false);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (cancellingRef.current) {
-        cancellingRef.current = false;
-        onCancellingChange(false);
-      }
-    };
-  }, [onCancellingChange]);
-  const phase = orderPhase(order.status);
-  const currentUserId = queryClient.getQueryData<RelayAccountStatus>(
-    relayQueryKeys.status,
-  )?.user?.id;
-  const expiredCrypto =
-    phase === "expired" && isCryptoMethod(order.paymentType);
-  const stored =
-    phase === "pending" || expiredCrypto
-      ? recallPayment(order.id, Date.now(), currentUserId)
-      : null;
-  const ticketKind = orderTicketKind(order.status);
-
-  const cancel = async () => {
-    if (cancelling || cancellingRef.current) return;
-    cancellingRef.current = true;
-    setCancelling(true);
-    onCancellingChange(true);
-    const target = captureProfileTarget(queryClient);
-    try {
-      const result = await paymentApi.cancel(order.id);
-      if (!isSameSessionTarget(queryClient, target)) return;
-      forgetPayment(order.id);
-      toast.success(
-        result.alreadyPaid
-          ? t("luchikey.orders.alreadyPaid")
-          : t("luchikey.orders.cancelled"),
-      );
-      await queryClient.invalidateQueries({
-        queryKey: ["luchikey-relay", "payment-orders"],
-      });
-      if (result.alreadyPaid) {
-        // 其实已经付了：余额变了；入账时网关生成一张兑换码当场兑换掉，兑换记录里也多一条
-        void queryClient.invalidateQueries({
-          queryKey: relayQueryKeys.dashboard,
-        });
-        void queryClient.invalidateQueries({
-          queryKey: relayQueryKeys.redeemHistory,
-        });
-        if (order.orderType === "subscription") {
-          void queryClient.invalidateQueries({
-            queryKey: relayQueryKeys.subscriptions,
-          });
-          void queryClient.invalidateQueries({
-            queryKey: relayQueryKeys.platformQuotas,
-          });
-        }
-      }
-    } catch (error) {
-      if (!isSameSessionTarget(queryClient, target)) {
-        return;
-      }
-      toast.error(
-        t("luchikey.pay.cancelFailed", { error: paymentErrorText(t, error) }),
-      );
-      reportError(error);
-    } finally {
-      if (cancellingRef.current) {
-        cancellingRef.current = false;
-        onCancellingChange(false);
-      }
-      if (mountedRef.current) setCancelling(false);
-    }
-  };
-
-  const title =
-    order.orderType === "subscription"
-      ? t("luchikey.orders.subscription")
-      : t("luchikey.orders.topUpRow", {
-          amount: formatUsd(order.amount, locale),
-        });
+  const { t } = useTranslation();
+  const text = t("luchikey.orders.loadFailed", {
+    error: relayErrorMessage(t, error),
+  });
   return (
-    <li className="lk-row flex flex-wrap items-center gap-3 px-3 py-2.5">
-      <MethodBadge method={order.paymentType} />
-      <div className="flex min-w-0 flex-[1_1_180px] flex-col">
-        <span className="truncate text-[13.5px] font-bold leading-5 text-[var(--lk-ink-1)]">
-          {title}
-        </span>
-        <span className="lk-num truncate text-[12px] leading-4 text-[var(--lk-ink-3)]">
-          {[
-            formatPayAmount(order.payAmount, order.currency, locale),
-            methodLabel(t, order.paymentType),
-            formatDateTime(order.createdAt, locale),
-          ].join(" · ")}
-        </span>
+    <div className="flex flex-col gap-1.5">
+      <FormErrorAlert>{text}</FormErrorAlert>
+      <div className="flex flex-wrap items-center gap-3">
+        <PillButton
+          size="sm"
+          variant="outline"
+          loading={retrying}
+          onClick={onRetry}
+        >
+          {t("common.retry")}
+        </PillButton>
+        <ContactSupportLink topic={t("luchikey.orders.title")} detail={text} />
       </div>
-      <StatusPill tone={PHASE_TONE[phase]}>
-        {t(`luchikey.orders.phase.${phase}`)}
-      </StatusPill>
-      <div className="flex items-center gap-1.5">
-        {stored && (
-          <PillButton size="sm" variant="soft" onClick={() => onResume(stored)}>
-            {expiredCrypto
-              ? t("luchikey.orders.submitHashResume")
-              : t("luchikey.orders.resume")}
-          </PillButton>
-        )}
-        {phase === "pending" && (
-          <PillButton
-            size="sm"
-            variant="muted"
-            loading={cancelling}
-            onClick={() => setConfirming(true)}
-          >
-            {t("luchikey.orders.cancel")}
-          </PillButton>
-        )}
-        {canRefund && (
-          <PillButton size="sm" variant="muted" icon={Undo2} onClick={onRefund}>
-            {t("luchikey.orders.refund")}
-          </PillButton>
-        )}
-        {onTicket && ticketKind && (
-          <PillButton
-            size="sm"
-            variant="ghost"
-            icon={LifeBuoy}
-            onClick={() => onTicket(ticketKind)}
-          >
-            {t(
-              ticketKind === "invoice"
-                ? "luchikey.orders.invoiceTicket"
-                : "luchikey.orders.problemTicket",
-            )}
-          </PillButton>
-        )}
-      </div>
-      <ConfirmDialog
-        isOpen={confirming}
-        title={t("luchikey.orders.cancelTitle")}
-        message={t("luchikey.orders.cancelMessage")}
-        confirmText={t("luchikey.orders.cancelConfirm")}
-        cancelText={t("luchikey.orders.keepOrder")}
-        variant="destructive"
-        zIndex="top"
-        onConfirm={() => {
-          setConfirming(false);
-          void cancel();
-        }}
-        onCancel={() => setConfirming(false)}
-      />
-    </li>
-  );
-}
-
-/** 申请退款：写个原因，提交后等管理员处理 */
-function RefundDialog({
-  order,
-  onClose,
-}: {
-  order: PaymentOrder | null;
-  onClose: () => void;
-}) {
-  const { t, i18n } = useTranslation();
-  const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
-  const reasonId = useId();
-  const [reason, setReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
-  const inFlightRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const close = () => {
-    setReason("");
-    setError(null);
-    onClose();
-  };
-
-  const submit = async () => {
-    if (!order || sending || inFlightRef.current) return;
-    const text = reason.trim();
-    if (!text) {
-      setError(t("luchikey.orders.needReason"));
-      return;
-    }
-    inFlightRef.current = true;
-    setSending(true);
-    const target = captureProfileTarget(queryClient);
-    try {
-      await paymentApi.requestRefund(order.id, text);
-      if (!isSameSessionTarget(queryClient, target)) return;
-      toast.success(t("luchikey.orders.refundRequested"));
-      await queryClient.invalidateQueries({
-        queryKey: ["luchikey-relay", "payment-orders"],
-      });
-      if (mountedRef.current && isSameSessionTarget(queryClient, target)) {
-        close();
-      }
-    } catch (err) {
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
-        return;
-      }
-      setError(paymentErrorText(t, err));
-      reportError(err);
-    } finally {
-      inFlightRef.current = false;
-      if (mountedRef.current) setSending(false);
-    }
-  };
-
-  return (
-    <Dialog
-      open={order !== null}
-      onOpenChange={(open) => !open && !sending && close()}
-    >
-      <DialogContent className="max-w-[440px]" zIndex="nested">
-        <DialogHeading
-          icon={Undo2}
-          tone="amber"
-          title={t("luchikey.orders.refundTitle")}
-          description={
-            order
-              ? t("luchikey.orders.refundHint", {
-                  amount: formatUsd(order.amount, i18n.language),
-                })
-              : ""
-          }
-        />
-        <div className="flex flex-col gap-2 px-7 py-3">
-          <label
-            htmlFor={reasonId}
-            className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
-          >
-            {t("luchikey.orders.reason")}
-          </label>
-          <Textarea
-            id={reasonId}
-            rows={3}
-            maxLength={MAX_REASON_LENGTH}
-            disabled={sending}
-            className="rounded-[14px]"
-            value={reason}
-            onChange={(event) => {
-              setReason(event.target.value);
-              setError(null);
-            }}
-          />
-          {error && <FormErrorAlert>{error}</FormErrorAlert>}
-        </div>
-        <DialogActions>
-          <PillButton variant="muted" disabled={sending} onClick={close}>
-            {t("common.cancel")}
-          </PillButton>
-          <PillButton loading={sending} onClick={() => void submit()}>
-            {t("luchikey.orders.submitRefund")}
-          </PillButton>
-        </DialogActions>
-      </DialogContent>
-    </Dialog>
+    </div>
   );
 }

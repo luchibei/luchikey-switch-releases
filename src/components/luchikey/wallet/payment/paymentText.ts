@@ -3,6 +3,8 @@ import { isRelayError } from "@/lib/api/relayAccount";
 import type { CheckoutInfo, PayMethod } from "@/lib/api/relayPayment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { visibleMethod } from "@/lib/luchikey/payment";
+import { couponErrorText, isCouponReason } from "../coupons/couponText";
+import { isUnsettledError } from "./orderAttempt";
 
 /** 用户看到的付款方式 → 网关给的限制（别名合并，正名优先） */
 export function methodsByName(info: CheckoutInfo): Map<string, PayMethod> {
@@ -65,4 +67,33 @@ export function paymentErrorText(t: TFunction, error: unknown): string {
 
 export function isTooManyPending(error: unknown): boolean {
   return isRelayError(error) && error.reason === "TOO_MANY_PENDING";
+}
+
+/** 下单幂等键的错误码（网关 409 / 503）里有专门说法的 */
+const IDEMPOTENCY_REASONS = new Set([
+  "IDEMPOTENCY_IN_PROGRESS",
+  "IDEMPOTENCY_RETRY_BACKOFF",
+  "IDEMPOTENCY_KEY_CONFLICT",
+  "IDEMPOTENCY_STORE_UNAVAILABLE",
+]);
+
+/**
+ * 下单失败的提示：券的问题直接说券（不带「没下成单」）；同一单还在处理的说稍等再点；
+ * 断网、超时的告诉用户再点一次不会重复下单。
+ */
+export function createOrderErrorText(t: TFunction, error: unknown): string {
+  if (isCouponReason(error)) return couponErrorText(t, error);
+  if (
+    isRelayError(error) &&
+    error.reason &&
+    IDEMPOTENCY_REASONS.has(error.reason)
+  ) {
+    return t(`luchikey.coupons.orderErrors.${error.reason}`);
+  }
+  const failed = t("luchikey.pay.createFailed", {
+    error: paymentErrorText(t, error),
+  });
+  return isUnsettledError(error)
+    ? `${failed} ${t("luchikey.coupons.orderErrors.unsettled")}`
+    : failed;
 }

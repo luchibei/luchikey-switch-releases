@@ -2,7 +2,7 @@ import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { CircleAlert } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
-import { KeyCardFace, StatusPill } from "@/components/luchikey/kit";
+import { KeyCardFace, PillButton, StatusPill } from "@/components/luchikey/kit";
 import type {
   RelayApiKey,
   RelayGroup,
@@ -12,13 +12,14 @@ import type { KeyConcurrencyItem } from "@/lib/api/relayKeyConcurrency";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import type { RelayAppId } from "@/config/edition";
 import { formatUsd } from "@/lib/luchikey/format";
-import { keyToolSupport, maskKey } from "@/lib/luchikey/keyTools";
+import { maskKey } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { cn } from "@/lib/utils";
 import { KeyFacts } from "./KeyFacts";
 import { KeyLimit } from "./KeyLimit";
 import { KeyRiskBadge } from "./keyRiskBadge";
 import { useAcknowledgedKeyRiskCount } from "./keyRiskQuery";
+import type { EditKeyFocusField } from "./EditKeyDialog";
 import { KeyRowActions } from "./KeyRowActions";
 import {
   keyCardTone,
@@ -26,8 +27,10 @@ import {
   keyGroupText,
   keyStatusPillTone,
   keyStatusText,
-  toolBlockedReason,
 } from "./keyRowModel";
+import { keyRowView, RECOVER_ICON } from "./keyRowView";
+import { KeyTestResultLine } from "./KeyTestResultLine";
+import { KEY_TEST_IDLE, type KeyTestState } from "./keyTestModel";
 
 /** 卡面宽度：照效果图 196；列表窄（窗口 1100 宽以下）时 168。高度按比例 */
 const FACE_WIDTH = 196;
@@ -39,7 +42,7 @@ const FACE_WIDTH_COMPACT = 168;
  */
 const ROW_RADIUS_CLASS = "[--lk-radius-card:26px]";
 
-interface KeyRowProps {
+export interface KeyRowProps {
   apiKey: RelayApiKey;
   groups: RelayGroup[];
   groupRates?: RelayGroupRates;
@@ -66,6 +69,14 @@ interface KeyRowProps {
    * 「风险」自己从同一份查询里看出来，显示成灰色
    */
   riskCount?: number;
+  /** 「测试连接」的状态和结果（就地显示在这把 Key 下面） */
+  testState?: KeyTestState;
+  onTest?: () => void;
+  onDismissTest?: () => void;
+  /** 在其他软件中使用 */
+  onUseElsewhere?: () => void;
+  /** 一键补救（额度用完 → 调整额度，已过期 → 续期）：打开编辑并聚焦那一项 */
+  onRecover?: (field: EditKeyFocusField) => void;
 }
 
 /**
@@ -90,6 +101,11 @@ export function KeyRow({
   onToggleStatus,
   toggling = false,
   riskCount = 0,
+  testState = KEY_TEST_IDLE,
+  onTest,
+  onDismissTest,
+  onUseElsewhere,
+  onRecover,
 }: KeyRowProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -99,28 +115,12 @@ export function KeyRow({
   const primaryGroup = groups.find((g) => g.id === apiKey.groupId);
   const subType = (primaryGroup ?? apiKey.group)?.subscriptionType;
   const isSubscriptionGroup = Boolean(subType && subType !== "standard");
-  const expiresAtMs = apiKey.expiresAt ? Date.parse(apiKey.expiresAt) : NaN;
-  const isExpiredByTime =
-    Number.isFinite(expiresAtMs) &&
-    expiresAtMs <= Date.now() &&
-    apiKey.status !== "expired";
-  const effectiveStatus = isExpiredByTime ? "expired" : apiKey.status;
-  const effectiveStatusText = isExpiredByTime
-    ? keyStatusText(t, "expired")
-    : statusText;
-  const support = keyToolSupport(apiKey, groups);
-  const usable = support
-    .filter((item) => item.supported)
-    .map((item) => item.app);
-  const options = support.map((item) => ({
-    app: item.app,
-    blockedReason: toolBlockedReason(
-      t,
-      item,
-      effectiveStatus,
-      effectiveStatusText,
-    ),
-  }));
+  const { isExpiredByTime, usable, options, recover } = keyRowView(
+    t,
+    apiKey,
+    groups,
+    Date.now(),
+  );
 
   return (
     <article
@@ -167,6 +167,17 @@ export function KeyRow({
                 <StatusPill tone="warn">
                   {t("luchikey.subscriptions.keyExpiredTag")}
                 </StatusPill>
+              )}
+              {recover && onRecover && (
+                <PillButton
+                  variant="soft"
+                  size="sm"
+                  icon={RECOVER_ICON[recover]}
+                  className="h-[26px] px-2.5 text-[12px]"
+                  onClick={() => onRecover(recover)}
+                >
+                  {t(`luchikey.keyTools.recover.${recover}`)}
+                </PillButton>
               )}
             </div>
             {(inUseBy.length > 0 ||
@@ -223,6 +234,9 @@ export function KeyRow({
               apiKey.status === "active" || apiKey.status === "inactive"
             }
             toggling={toggling}
+            onTest={onTest}
+            testing={testState.phase === "running"}
+            onUseElsewhere={onUseElsewhere}
           />
         </div>
         <KeyFacts
@@ -237,6 +251,15 @@ export function KeyRow({
           }
         />
         <KeyLimit apiKey={apiKey} />
+        {onTest && (
+          <KeyTestResultLine
+            className="mt-3"
+            apiKey={apiKey}
+            state={testState}
+            onRetry={onTest}
+            onDismiss={onDismissTest}
+          />
+        )}
       </div>
     </article>
   );

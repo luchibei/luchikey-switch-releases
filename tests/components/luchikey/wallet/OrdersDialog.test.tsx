@@ -67,6 +67,11 @@ const order = (
   paidAt: null,
   completedAt: null,
   refundAmount: null,
+  refundReason: null,
+  reviewRequired: false,
+  coupon: null,
+  payUrl: null,
+  qrCode: null,
   providerInstanceId: "alipay-1",
   ...extra,
 });
@@ -152,7 +157,7 @@ describe("OrdersDialog", () => {
         within(row(title)).queryByRole("button", { name: "申请退款" }),
       ).not.toBeInTheDocument();
     }
-    expect(within(row("充值 $3.00")).getByText("已到账")).toBeInTheDocument();
+    expect(within(row("充值 $3.00")).getByText("已付款")).toBeInTheDocument();
     expect(within(row("充值 $5.00")).getByText("已退款")).toBeInTheDocument();
 
     await user.click(

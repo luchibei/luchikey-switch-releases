@@ -73,9 +73,11 @@ export function LoginForm({
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
   const [captchaAnswer, setCaptchaAnswer] = useState("");
+  // kind：agreement 没勾协议、submit 没填好（本地就能说清）、request 网关拒绝或连不上
+  // （只有这种在提示下面放「联系客服」）
   const [errorState, setErrorState] = useState<{
     message: string;
-    kind: "agreement" | "submit";
+    kind: "agreement" | "submit" | "request";
   } | null>(null);
   const error = errorState?.message ?? null;
   const [submitNetworkError, setSubmitNetworkError] = useState(false);
@@ -232,7 +234,7 @@ export function LoginForm({
       }
     } catch (err) {
       if (!mountedRef.current) return;
-      setErrorState({ message: relayErrorMessage(t, err), kind: "submit" });
+      setErrorState({ message: relayErrorMessage(t, err), kind: "request" });
       setSubmitNetworkError(
         !isRelayError(err) ||
           err.kind === "network" ||
@@ -265,7 +267,7 @@ export function LoginForm({
           setPassword("");
           // 原来那张验证码已经用掉，回来会换一张新的
           setCaptchaAnswer("");
-          setErrorState(message ? { message, kind: "submit" } : null);
+          setErrorState(message ? { message, kind: "request" } : null);
         }}
       />
     );
@@ -398,7 +400,15 @@ export function LoginForm({
 
       {error && (
         <div className="flex flex-col gap-1">
-          <FormAlert>{error}</FormAlert>
+          <FormAlert
+            contact={
+              errorState?.kind === "request"
+                ? { topic: t("luchikey.contact.topics.login"), detail: error }
+                : undefined
+            }
+          >
+            {error}
+          </FormAlert>
           {submitNetworkError && onOpenProxy && (
             <PillButton
               type="button"

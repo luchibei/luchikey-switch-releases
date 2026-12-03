@@ -17,6 +17,7 @@ import {
   LifeBuoy,
   ReceiptText,
   Tags,
+  TicketPercent,
   Users,
 } from "lucide-react";
 import {
@@ -29,7 +30,7 @@ import type { AffiliateDetail } from "@/lib/api/relayAffiliate";
 import { settingsApi } from "@/lib/api/settings";
 import { formatUsd } from "@/lib/luchikey/format";
 import { toast } from "@/lib/toast";
-import { relayQueryKeys } from "../account/queries";
+import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import {
   useAffiliateEnabled,
   useTicketSummary,
@@ -37,6 +38,7 @@ import {
 import { useSupportCenter } from "../support/SupportCenter";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { AffiliateDialog } from "./AffiliateDialog";
+import { requestCouponsView } from "./coupons/couponsIntent";
 import { usePaymentCenter } from "./payment/PaymentCenter";
 
 /**
@@ -53,7 +55,14 @@ const UNREAD_DISPLAY_MAX = 99;
 
 /** 「订单与其他」里的一格 */
 interface MoreLink {
-  id: "orders" | "usage" | "prices" | "affiliate" | "membership" | "tickets";
+  id:
+    | "orders"
+    | "coupons"
+    | "usage"
+    | "prices"
+    | "affiliate"
+    | "membership"
+    | "tickets";
   label: string;
   icon: KitIcon;
   tone: BadgeTone;
@@ -86,7 +95,7 @@ function useReturnFocus(open: boolean): RefObject<HTMLButtonElement> {
 }
 
 /**
- * 「订单与其他」：订单、使用记录、模型价格、邀请返利、工单在应用里打开（›）；会员代充是另一个系统的
+ * 「订单与其他」：订单、优惠券（滚到本页「我的优惠券」）、使用记录、模型价格、邀请返利、工单在应用里打开（›）；会员代充是另一个系统的
  * 商店，在浏览器里打开（↗），下面提示买到的兑换码在上面的兑换码框里兑换。邀请返利、工单要
  * 网关开了才显示。一格一个，纸宽了自动多排几列。
  */
@@ -105,6 +114,8 @@ export function WalletMoreLinks({
   const { openOrders } = usePaymentCenter();
   const support = useSupportCenter();
   const affiliateOn = useAffiliateEnabled();
+  // 网关关了在线支付：券用不上，钱包页也不显示「我的优惠券」
+  const paymentOff = usePublicSettings().data?.paymentEnabled === false;
   const subscribeAffiliate = useCallback(
     (listener: () => void) => queryClient.getQueryCache().subscribe(listener),
     [queryClient],
@@ -141,6 +152,17 @@ export function WalletMoreLinks({
       native: true,
       open: openOrders,
     },
+    paymentOff
+      ? null
+      : {
+          id: "coupons",
+          label: t("luchikey.coupons.title"),
+          icon: TicketPercent,
+          tone: "amber",
+          native: true,
+          hint: t("luchikey.coupons.hint"),
+          open: requestCouponsView,
+        },
     {
       id: "usage",
       label: t("luchikey.wallet.usageRecords"),

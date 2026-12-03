@@ -186,6 +186,7 @@ export function TicketCreateView({
         description={t("luchikey.tickets.create.subtitle")}
         onBack={onBack}
         backDisabled={sending}
+        urgentContact
       />
       {/* 窗口矮时只滚表单：标题和底下的按钮一直看得见 */}
       <div className="min-h-0 flex-auto overflow-y-auto">

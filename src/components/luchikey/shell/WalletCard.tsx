@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { CloudOff, LogIn } from "lucide-react";
 import {
   MemberCard,
@@ -7,12 +8,15 @@ import {
   type KeyTone,
 } from "@/components/luchikey/kit";
 import { HoverTip } from "@/components/ui/hover-tip";
+import type { MemberCardAlert } from "@/components/luchikey/kit/MemberCardParts";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import { formatUsd } from "@/lib/luchikey/format";
+import { cn } from "@/lib/utils";
 import { bonusText } from "../account/bonusText";
 import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayDashboard, useRelayKeys } from "../account/queries";
+import { useLowBalance, type LowBalanceAlert } from "../home/useLowBalance";
 import { useShellRail } from "./rail";
 
 /** 余额还没取到（或取不到）时卡上的占位 */
@@ -27,6 +31,17 @@ function peekTonesOf(keys: readonly RelayApiKey[] | undefined): KeyTone[] {
     .map((key) => keyToneForPlatform(key.group?.platform));
 }
 
+/** 余额不足的提示：会员卡上的小胶囊（文字、颜色） */
+function cardAlertOf(
+  alert: LowBalanceAlert | null,
+  t: TFunction,
+): MemberCardAlert | undefined {
+  if (!alert) return undefined;
+  return alert.level === "empty"
+    ? { label: t("luchikey.balanceAlert.chipEmpty"), tone: "danger" }
+    : { label: t("luchikey.balanceAlert.chipLow"), tone: "warn" };
+}
+
 interface WalletCardProps {
   onOpenWallet: () => void;
 }
@@ -38,11 +53,19 @@ interface RailCardProps {
   caption: string;
   /** 余额是上次取到的：后面画「断网」小图标 */
   stale?: boolean;
+  /** 余额不足 / 用完：余额前面画一个小圆点 */
+  alertTone?: MemberCardAlert["tone"];
   onClick: () => void;
 }
 
 /** 图标轨里的会员卡：一张小卡（渐变 + 金色芯片），下面一行余额；点了去钱包（没登录时去登录） */
-function RailCard({ label, caption, stale = false, onClick }: RailCardProps) {
+function RailCard({
+  label,
+  caption,
+  stale = false,
+  alertTone,
+  onClick,
+}: RailCardProps) {
   return (
     <HoverTip content={label} side="right" disableHoverableContent>
       <button
@@ -58,6 +81,18 @@ function RailCard({ label, caption, stale = false, onClick }: RailCardProps) {
           <span className="lk-rail-chip h-[11px] w-[15px] rounded-[3px]" />
         </span>
         <span className="flex max-w-full items-center gap-0.5 text-[var(--lk-ink-1)]">
+          {alertTone && (
+            <span
+              aria-hidden="true"
+              data-lk-rail-alert={alertTone}
+              className={cn(
+                "me-0.5 h-1.5 w-1.5 shrink-0 rounded-full",
+                alertTone === "danger"
+                  ? "bg-[var(--lk-danger)]"
+                  : "bg-[var(--lk-status-warn-dot)]",
+              )}
+            />
+          )}
           <span className="lk-num truncate text-[11.5px] font-extrabold leading-[14px]">
             {caption}
           </span>
@@ -83,6 +118,7 @@ export function WalletCard({ onOpenWallet }: WalletCardProps) {
   const dashboard = useRelayDashboard();
   const keys = useRelayKeys();
   const rail = useShellRail();
+  const cardAlert = cardAlertOf(useLowBalance(), t);
 
   if (!signedIn && rail) {
     return (
@@ -115,13 +151,16 @@ export function WalletCard({ onOpenWallet }: WalletCardProps) {
     ? formatUsd(stats.availableBalance, locale)
     : NO_BALANCE;
   const stale = staleText(t, dashboard, locale);
-  const label = t("luchikey.nav.walletCard", { balance });
+  const baseLabel = t("luchikey.nav.walletCard", { balance });
+  // 按钮的名字盖过卡上的字：余额不足要写进名字里才读得到
+  const label = cardAlert ? `${baseLabel} ${cardAlert.label}` : baseLabel;
   if (rail) {
     return (
       <RailCard
         label={stale ? `${label} ${stale}` : label}
         caption={balance}
         stale={Boolean(stale)}
+        alertTone={cardAlert?.tone}
         onClick={onOpenWallet}
       />
     );
@@ -136,6 +175,7 @@ export function WalletCard({ onOpenWallet }: WalletCardProps) {
       peekKeys={peekTonesOf(keys.data)}
       // 连不上时显示的是上次的余额：卡上有「断网」图标，读屏读出是什么时候的数据
       stale={stale}
+      alert={cardAlert}
       ariaLabel={label}
       onClick={onOpenWallet}
     />

@@ -1,0 +1,338 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
+import { usageApi, type UsageQuery } from "@/lib/api/relayUsage";
+import {
+  ExportTooLarge,
+  buildUsageExport,
+  exportHeader,
+  formatCacheRate,
+  type ExportColumns,
+} from "@/components/luchikey/usage/usageExportCsv";
+import {
+  formatTps,
+  outputTps,
+} from "@/components/luchikey/usage/usageRowMetrics";
+
+const QUERY: UsageQuery = {
+  startDate: "2026-11-01",
+  endDate: "2026-11-30",
+  timezone: "Asia/Shanghai",
+  apiKeyId: null,
+  groupId: null,
+  model: null,
+  requestType: null,
+  billingMode: null,
+  nativeCompaction: false,
+};
+
+const LABELS = {
+  billingMode: (mode: string) => `mode:${mode}`,
+  imageSizeNotRecorded: "未记录",
+  imageSizeLegacy: "历史非标准",
+};
+
+/** 网关明细一条（字段名照网关，数值都是虚构的） */
+const rawLog = (id: number, patch: Record<string, unknown> = {}) => ({
+  id,
+  request_id: `req-${id}`,
+  api_key_id: 5,
+  api_key: { id: 5, name: "我的电脑" },
+  group_id: 3,
+  group: { id: 3, name: "Claude 标准" },
+  model: "claude-sonnet-4-5",
+  reasoning_effort: "high",
+  inbound_endpoint: "/v1/messages",
+  request_type: "stream",
+  stream: true,
+  billing_mode: "token",
+  billing_type: 0,
+  input_tokens: 200,
+  output_tokens: 300,
+  cache_creation_tokens: 0,
+  cache_read_tokens: 800,
+  image_count: 0,
+  total_cost: 0.01,
+  actual_cost: 0.008,
+  rate_multiplier: 0.8,
+  duration_ms: 2000,
+  first_token_ms: 640,
+  ip_address: "203.0.113.8",
+  created_at: `2026-11-2${id}T07:30:00Z`,
+  ...patch,
+});
+
+const envelope = (items: unknown[], page: number, pages: number) => ({
+  items,
+  total: items.length * pages,
+  page,
+  page_size: 1000,
+  pages,
+});
+
+const fetchFromGateway = (page: number) =>
+  usageApi.list(QUERY, page, 1000, "asc");
+
+const ALL: ExportColumns = { cacheRate: true, upstreamModel: true };
+const NONE: ExportColumns = { cacheRate: false, upstreamModel: false };
+
+beforeEach(() => invoke.mockReset());
+
+describe("exportHeader", () => {
+  it("matches the web console order with both optional columns", () => {
+    expect(exportHeader(ALL)).toEqual([
+      "Time",
+      "API Key Name",
+      "Model",
+      "Upstream Response Model",
+      "Reasoning Effort",
+      "Inbound Endpoint",
+      "IP Address",
+      "Type",
+      "Billing Mode",
+      "Input Tokens",
+      "Output Tokens",
+      "Cache Read Tokens",
+      "Cache Creation Tokens",
+      "Cache Rate",
+      "Rate Multiplier",
+      "Billed Cost",
+      "Original Cost",
+      "First Token (ms)",
+      "Duration (ms)",
+      "Image Count",
+      "Image Size",
+      "Refund Status",
+      "Refunded Amount",
+      "Net Billed Cost",
+    ]);
+  });
+
+  it("leaves out the optional columns when the site hides them", () => {
+    const header = exportHeader(NONE);
+    expect(header).toHaveLength(22);
+    expect(header).not.toContain("Cache Rate");
+    expect(header).not.toContain("Upstream Response Model");
+  });
+});
+
+describe("buildUsageExport", () => {
+  it("asks the gateway oldest-first and writes the new columns newest-first", async () => {
+    invoke
+      .mockResolvedValueOnce(
+        envelope(
+          [
+            rawLog(1, {
+              upstream_response_model: " claude-sonnet-4-5-20250929 ",
+              refund_status: "reconciled",
+              refunded_amount: 0.003,
+              net_actual_cost: 0.005,
+            }),
+          ],
+          1,
+          2,
+        ),
+      )
+      .mockResolvedValueOnce(
+        envelope(
+          [
+            rawLog(2, {
+              billing_mode: null,
+              image_count: 2,
+              image_size: "2K",
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_read_tokens: 0,
+            }),
+          ],
+          2,
+          2,
+        ),
+      );
+
+    const result = await buildUsageExport(fetchFromGateway, {
+      columns: ALL,
+      labels: LABELS,
+    });
+
+    expect(invoke).toHaveBeenNthCalledWith(1, "relay_call", {
+      endpoint: "usage.list",
+      args: {
+        query: expect.objectContaining({
+          page: "1",
+          page_size: "1000",
+          sort_order: "asc",
+        }),
+      },
+    });
+    expect(result.rows).toBe(2);
+    expect(result.truncated).toBe(false);
+    const lines = result.csv.replace(/^﻿/, "").trimEnd().split("\r\n");
+    expect(lines).toHaveLength(3);
+    // 图片记录（较新）在前
+    expect(lines[1]).toBe(
+      [
+        "2026-11-22T07:30:00Z",
+        "我的电脑",
+        "claude-sonnet-4-5",
+        "",
+        "high",
+        "/v1/messages",
+        "203.0.113.8",
+        "Stream",
+        "mode:image",
+        "0",
+        "0",
+        "0",
+        "0",
+        "",
+        "0.8",
+        "0.00800000",
+        "0.01000000",
+        "640",
+        "2000",
+        "2",
+        "2K",
+        "",
+        "",
+        "0.00800000",
+      ].join(","),
+    );
+    expect(lines[2]).toBe(
+      [
+        "2026-11-21T07:30:00Z",
+        "我的电脑",
+        "claude-sonnet-4-5",
+        "claude-sonnet-4-5-20250929",
+        "high",
+        "/v1/messages",
+        "203.0.113.8",
+        "Stream",
+        "mode:token",
+        "200",
+        "300",
+        "800",
+        "0",
+        "80.0%",
+        "0.8",
+        "0.00800000",
+        "0.01000000",
+        "640",
+        "2000",
+        "",
+        "",
+        "reconciled",
+        "0.00300000",
+        "0.00500000",
+      ].join(","),
+    );
+  });
+
+  it("writes legacy image sizes and not-charged rows like the web export", async () => {
+    invoke.mockResolvedValueOnce(
+      envelope(
+        [
+          rawLog(1, {
+            billing_mode: "image",
+            image_count: 1,
+            image_size: "1024x1024",
+            refund_status: "not_charged",
+          }),
+          rawLog(2, {
+            billing_mode: "image",
+            image_count: 1,
+            image_size: null,
+          }),
+        ],
+        1,
+        1,
+      ),
+    );
+    const result = await buildUsageExport(fetchFromGateway, {
+      columns: NONE,
+      labels: LABELS,
+    });
+    const lines = result.csv.trimEnd().split("\r\n");
+    expect(lines[1].split(",").slice(-5)).toEqual([
+      "1",
+      "未记录",
+      "",
+      "",
+      "0.00800000",
+    ]);
+    expect(lines[2].split(",").slice(-5)).toEqual([
+      "1",
+      "历史非标准: 1024x1024",
+      "not_charged",
+      "",
+      "0.00000000",
+    ]);
+  });
+
+  it("stops early when the file would exceed the byte limit", async () => {
+    invoke.mockResolvedValue(envelope([rawLog(1), rawLog(2)], 1, 50));
+    await expect(
+      buildUsageExport(fetchFromGateway, {
+        columns: ALL,
+        labels: LABELS,
+        maxBytes: 600,
+      }),
+    ).rejects.toBeInstanceOf(ExportTooLarge);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks the export truncated at the row limit", async () => {
+    invoke.mockResolvedValue(envelope([rawLog(1), rawLog(2)], 1, 3));
+    const result = await buildUsageExport(fetchFromGateway, {
+      columns: NONE,
+      labels: LABELS,
+      maxRows: 2,
+    });
+    expect(result.rows).toBe(2);
+    expect(result.truncated).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns no rows for an empty period", async () => {
+    invoke.mockResolvedValueOnce(envelope([], 1, 0));
+    const result = await buildUsageExport(fetchFromGateway, {
+      columns: NONE,
+      labels: LABELS,
+    });
+    expect(result).toEqual({ csv: "", rows: 0, truncated: false });
+  });
+});
+
+describe("row metrics", () => {
+  it("formats cache rate like the web console", () => {
+    const counts = (input: number, read: number, write: number) => ({
+      inputTokens: input,
+      cacheReadTokens: read,
+      cacheCreationTokens: write,
+    });
+    expect(formatCacheRate(counts(0, 0, 0))).toBe("");
+    expect(formatCacheRate(counts(100, 0, 0))).toBe("0%");
+    expect(formatCacheRate(counts(1, 837, 162))).toBe("83.7%");
+    expect(formatCacheRate(counts(0, 10, 0))).toBe("100%");
+    expect(formatCacheRate(counts(100000, 1, 0))).toBe("<0.1%");
+  });
+
+  it("computes output speed over the whole duration and skips images", () => {
+    const base = {
+      outputTokens: 300,
+      durationMs: 2000,
+      imageCount: 0,
+      imageOutputTokens: 0,
+      billingMode: "token" as string | null,
+    };
+    expect(outputTps(base)).toBe(150);
+    expect(formatTps(150)).toBe("150");
+    expect(formatTps(30.84)).toBe("30.8");
+    expect(outputTps({ ...base, outputTokens: 1 })).toBeNull();
+    expect(outputTps({ ...base, durationMs: null })).toBeNull();
+    expect(outputTps({ ...base, imageCount: 1 })).toBeNull();
+    expect(outputTps({ ...base, billingMode: "video" })).toBeNull();
+  });
+});

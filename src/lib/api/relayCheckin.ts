@@ -1,11 +1,16 @@
 import { z } from "zod";
-import { list, num, optionalNum, relayCall, str } from "./relayGateway";
+import { bool, list, num, optionalNum, relayCall, str } from "./relayGateway";
 
 /**
  * 每日签到（网关 `GET / POST /api/v1/user/check-in`）：每天转一次轮盘，领本周有效的临时余额；
  * 本月累计 7 / 15 / 26 天各有一次里程碑奖励。签到过了再签网关回 409
  * `CHECKIN_ALREADY_COMPLETED`；没开签到功能回 501 `CHECKIN_UNAVAILABLE`。
+ * 连续签到 7 天都没调用过 API 时，网关把签到临时余额和连续签到清零，签到回 403
+ * `CHECKIN_INACTIVITY_RESET`；状态里的 `consecutive_days` 等字段用来提前提醒（老网关没有）。
  */
+
+/** 网关的默认值：连续签到几天没调用 API 就清零（`service.CheckinInactivityStreakDays`） */
+const DEFAULT_INACTIVITY_STREAK_LIMIT = 7;
 
 const RecordSchema = z
   .object({
@@ -40,6 +45,12 @@ const StatusSchema = z
     result: z
       .object({ record: RecordSchema.nullish(), total_days: num() })
       .nullish(),
+    consecutive_days: num(),
+    // 老网关没有这几个字段：当作有调用、没锁，不提醒
+    has_recent_api_usage: bool(true),
+    days_until_inactivity_reset: num(),
+    inactivity_locked: bool(false),
+    inactivity_streak_limit: num(DEFAULT_INACTIVITY_STREAK_LIMIT),
   })
   .transform((status) => ({
     currentDate: status.current_date.slice(0, 10),
@@ -53,9 +64,31 @@ const StatusSchema = z
     weekRecords: status.week_records,
     /** 临时余额到什么时候失效（RFC 3339） */
     temporaryExpiresAt: status.temporary_expires_at,
+    /** 签到不调用 API 的清零提醒（见 checkin/inactivity.ts） */
+    inactivity: {
+      /** 连续签到几天（到今天，今天没签时到昨天） */
+      consecutiveDays: status.consecutive_days,
+      /** 近 `streakLimit` 天有没有调用过 API */
+      hasRecentApiUsage: status.has_recent_api_usage,
+      /** 再连续签到几天仍不调用就清零（0：不会清零或已经清零） */
+      daysUntilReset: status.days_until_inactivity_reset,
+      /** 已经清零过、之后一直没调用：签到暂时锁住，调用一次后自动恢复 */
+      locked: status.inactivity_locked,
+      streakLimit:
+        status.inactivity_streak_limit > 0
+          ? status.inactivity_streak_limit
+          : DEFAULT_INACTIVITY_STREAK_LIMIT,
+    },
   }));
 
-export type CheckinStatus = z.output<typeof StatusSchema>;
+type ParsedCheckinStatus = z.output<typeof StatusSchema>;
+
+export type CheckinInactivity = ParsedCheckinStatus["inactivity"];
+
+/** 解析出来总有 `inactivity`；类型上可以没有（手写的状态、老的缓存不带它） */
+export type CheckinStatus = Omit<ParsedCheckinStatus, "inactivity"> & {
+  inactivity?: CheckinInactivity;
+};
 
 export const checkinApi = {
   status: (): Promise<CheckinStatus> =>

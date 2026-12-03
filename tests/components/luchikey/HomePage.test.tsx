@@ -51,6 +51,8 @@ const relayHelpers = vi.hoisted(() => ({
   applyRelayKey: vi.fn(),
   checkRelayKey: vi.fn(),
 }));
+// 首页的余额提醒会取一次账号资料（用户自己设的提醒金额）
+const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -60,6 +62,10 @@ const toast = vi.hoisted(() => ({
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
+}));
+vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
+  profileApi,
 }));
 vi.mock("@/lib/api/relayPricing", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayPricing")>()),
@@ -125,6 +131,7 @@ import {
   useRelayAccount,
 } from "@/components/luchikey/account/RelayAccountProvider";
 import { HomePage } from "@/components/luchikey/home/HomePage";
+import { takeCreateKeyRequest } from "@/components/luchikey/keys/createKeyIntent";
 
 /** 点过「先不登录」：启动时不自动打开登录页（和 RelayAccountProvider 里的键一致） */
 const SKIP_LOGIN_STORAGE_KEY = "luchikey-login-skipped";
@@ -291,6 +298,17 @@ beforeEach(() => {
     }),
   );
   pricingApi.groupRates.mockReset().mockResolvedValue({});
+  profileApi.get.mockReset().mockResolvedValue({
+    id: 1,
+    email: "smoke@example.com",
+    balanceNotify: {
+      enabled: true,
+      thresholdType: "fixed",
+      threshold: null,
+      extraEmails: [],
+    },
+    totalRecharged: 0,
+  });
   settingsApi.getToolVersions.mockReset().mockResolvedValue([
     { name: "claude", version: "1.0.0", latestVersion: null, error: null },
     { name: "codex", version: "1.0.0", latestVersion: null, error: null },
@@ -609,7 +627,12 @@ describe("HomePage", () => {
     expect(
       await screen.findByText("用量没加载出来：没有权限做这个操作"),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "重试" }));
+    // 第一屏的今日概况条也说了一声
+    expect(
+      screen.getByText("今日用量没加载出来：没有权限做这个操作"),
+    ).toBeInTheDocument();
+    const usage = screen.getByRole("region", { name: "用量概览" });
+    await user.click(within(usage).getByRole("button", { name: "重试" }));
     expect(await screen.findByText("$6.42")).toBeInTheDocument();
   });
 
@@ -776,5 +799,52 @@ describe("HomePage", () => {
     ).toBeInTheDocument();
     await user.click(within(gemini).getByRole("button", { name: "去安装" }));
     expect(onNavigate).toHaveBeenCalledWith("apps");
+  });
+  it("puts a low balance warning and today's usage above the tools", async () => {
+    relayAccountApi.dashboard
+      .mockReset()
+      .mockResolvedValue({ ...stats, availableBalance: 0.4, balance: 0.4 });
+    renderHome();
+    const banner = await screen.findByTestId("lk-low-balance-banner");
+    expect(banner).toHaveTextContent("余额不足");
+    expect(banner).toHaveTextContent("低于提醒金额 $1.00");
+    const strip = screen.getByRole("region", { name: "今日概况" });
+    expect(await within(strip).findByText("$6.42")).toBeInTheDocument();
+    const tools = screen.getByRole("heading", { level: 2, name: "我的工具" });
+    const usage = screen.getByRole("heading", { level: 2, name: "用量概览" });
+    expect(
+      banner.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      strip.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      tools.compareDocumentPosition(usage) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("guides a new user without keys to create one", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.keys.mockReset().mockResolvedValue([]);
+    relayAccountApi.dashboard.mockReset().mockResolvedValue({
+      ...stats,
+      todayRequests: 0,
+      totalRequests: 0,
+      activeApiKeys: 0,
+      totalApiKeys: 0,
+    });
+    const { onNavigate } = renderHome();
+    const checklist = await screen.findByRole("region", {
+      name: /三步开始使用/,
+    });
+    // Claude Code 已经配了中转站：第 2 步算完成
+    expect(
+      within(checklist).getByTestId("lk-home-checklist-tool"),
+    ).toHaveAttribute("data-done", "true");
+    await user.click(
+      within(checklist).getByRole("button", { name: "新建 Key" }),
+    );
+    expect(onNavigate).toHaveBeenCalledWith("lkKeys");
+    expect(takeCreateKeyRequest()).toBe(true);
   });
 });

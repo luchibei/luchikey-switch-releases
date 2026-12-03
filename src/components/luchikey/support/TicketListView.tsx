@@ -63,6 +63,7 @@ export function TicketListView({
         icon={LifeBuoy}
         title={t("luchikey.tickets.title")}
         description={t("luchikey.tickets.subtitle")}
+        urgentContact
       />
       {disabled ? (
         <div className="min-h-0 flex-auto overflow-y-auto px-7">

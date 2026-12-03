@@ -28,6 +28,7 @@ import { settingsApi } from "@/lib/api/settings";
 import { formatUsd } from "@/lib/luchikey/format";
 import { formatPayAmount, type OrderPhase } from "@/lib/luchikey/payment";
 import { forgetPayment } from "@/lib/luchikey/paymentStore";
+import { safePaymentUrl } from "@/lib/luchikey/safeUrl";
 import { stopSubscriptionWatch } from "@/lib/luchikey/subscriptionWatch";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
@@ -37,6 +38,7 @@ import {
 } from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
 import { MethodBadge } from "./MethodBadge";
+import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import { QrCode } from "./QrCode";
 import { methodLabel, paymentErrorText } from "./paymentText";
 import { useOrderWatch } from "./useOrderWatch";
@@ -48,13 +50,14 @@ const TX_HASH_PATTERN = /^(0x)?[0-9a-fA-F]{64}$/;
 
 type PayKind = "qr" | "crypto" | "browser" | "none";
 
-function payKind(order: CreatedOrder): PayKind {
+/** `payUrl`：已经过 https 检查的付款页（本机早先记下的订单也再查一次） */
+function payKind(order: CreatedOrder, payUrl: string | null): PayKind {
   if (order.cryptoAddress) return "crypto";
   const mode = order.paymentMode?.trim().toLowerCase() ?? "";
   const prefersBrowser = mode === "redirect" || mode === "popup";
-  if (order.payUrl && (prefersBrowser || !order.qrCode)) return "browser";
+  if (payUrl && (prefersBrowser || !order.qrCode)) return "browser";
   if (order.qrCode) return "qr";
-  return order.payUrl ? "browser" : "none";
+  return payUrl ? "browser" : "none";
 }
 
 /** 还剩多久（毫秒）；没给到期时间时 null */
@@ -109,7 +112,8 @@ export function PayStep({
     order.paymentType,
   );
   const remaining = useRemaining(order.expiresAt);
-  const kind = payKind(order);
+  const payUrl = safePaymentUrl(order.payUrl);
+  const kind = payKind(order, payUrl);
   const [cancelling, setCancelling] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelled, setCancelled] = useState(false);
@@ -135,10 +139,10 @@ export function PayStep({
   // 付款页在浏览器里：进这一步时打开一次
   const opened = useRef(false);
   useEffect(() => {
-    if (kind !== "browser" || opened.current || !order.payUrl) return;
+    if (kind !== "browser" || opened.current || !payUrl) return;
     opened.current = true;
-    void settingsApi.openExternal(order.payUrl).catch(() => undefined);
-  }, [kind, order.payUrl]);
+    void settingsApi.openExternal(payUrl).catch(() => undefined);
+  }, [kind, payUrl]);
 
   // 倒计时归零时主动向网关核验一次状态（避免界面停在待支付）
   const zeroCheckedRef = useRef(false);
@@ -323,6 +327,16 @@ export function PayStep({
             />
           </div>
         )}
+        <div className="px-7 pb-1">
+          {/* 扣了钱没到账、退款有问题：订单号和状态一起带给客服 */}
+          <ContactSupportLink
+            topic={t("luchikey.coupons.contactTopic")}
+            detail={t("luchikey.coupons.orders.contactDetail", {
+              no: order.outTradeNo,
+              status: t(`luchikey.pay.ended.${phase}`),
+            })}
+          />
+        </div>
         <DialogActions>
           <PillButton variant="muted" onClick={onClose}>
             {t("common.close")}
@@ -402,13 +416,13 @@ export function PayStep({
                   }
                 />
               )}
-              {kind === "browser" && order.payUrl && (
+              {kind === "browser" && payUrl && (
                 <PillButton
                   variant="outline"
                   icon={ExternalLink}
                   onClick={() =>
                     void settingsApi
-                      .openExternal(order.payUrl ?? "")
+                      .openExternal(payUrl)
                       .catch((error: unknown) => {
                         console.error(
                           "[PayStep] Failed to open payment URL",
@@ -437,12 +451,20 @@ export function PayStep({
             orderNo={order.outTradeNo}
           />
           {watch.error && (
-            <div className="w-full">
+            <div className="flex w-full flex-col gap-1.5">
               <FormErrorAlert>
                 {t("luchikey.pay.watchFailed", {
                   error: paymentErrorText(t, watch.error),
                 })}
               </FormErrorAlert>
+              <ContactSupportLink
+                className="self-start"
+                topic={t("luchikey.coupons.contactTopic")}
+                detail={t("luchikey.coupons.orders.contactDetail", {
+                  no: order.outTradeNo,
+                  status: paymentErrorText(t, watch.error),
+                })}
+              />
             </div>
           )}
         </div>

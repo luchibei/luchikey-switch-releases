@@ -10,13 +10,7 @@ import {
 } from "@/lib/api/relayUsage";
 import { formatCount } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
-import {
-  ExportCancelled,
-  buildUsageCsv,
-  collectUsage,
-  usageCsvName,
-  type ExportProgress,
-} from "@/lib/luchikey/usageCsv";
+import { ExportCancelled, usageCsvName } from "@/lib/luchikey/usageCsv";
 import type { DateSpan } from "@/lib/luchikey/usageRange";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -25,14 +19,19 @@ import {
   isSameSessionTarget,
 } from "../account/accountQueries";
 import { ExportBusyContext } from "./useAccountUsage";
+import {
+  ExportTooLarge,
+  MAX_CSV_BYTES,
+  buildUsageExport,
+  type ExportProgress,
+} from "./usageExportCsv";
+import { loadUsageDisplaySettings } from "./useUsageDisplaySettings";
 
-/** 与 Rust 端 `MAX_CSV_BYTES` 保持一致（64 MiB） */
-const MAX_CSV_BYTES = 64 * 1024 * 1024;
-const MAX_CSV_MB = 64;
+const MAX_CSV_MB = MAX_CSV_BYTES / (1024 * 1024);
 
 /**
- * 导出 CSV：按当前的时间段和筛选一页一页取（每页 1000 条，从旧到新、不并发），再弹保存
- * 对话框；文件里从新到旧排。进行中显示第几页、可以取消；离开用量页也会停（切到「错误请求」不停）。
+ * 导出 CSV：按当前的时间段和筛选一页一页取（每页 1000 条，从旧到新、不并发），边取边转成
+ * CSV 行（列与网页控制台一致，见 usageExportCsv），再弹保存对话框；文件里从新到旧排。进行中显示第几页、可以取消；离开用量页也会停（切到「错误请求」不停）。
  */
 export function ExportUsageButton({
   query,
@@ -73,32 +72,41 @@ export function ExportUsageButton({
     reportExportBusy(true);
     setProgress({ page: 0, pages: 0 });
     try {
-      const result = await collectUsage(
+      const display = await loadUsageDisplaySettings(queryClient);
+      const result = await buildUsageExport(
         (page) => {
           if (!isSameSessionTarget(queryClient, target)) {
             throw new ExportCancelled();
           }
           return usageApi.list(query, page, USAGE_EXPORT_PAGE_SIZE, "asc");
         },
-        { signal: abort.signal, onProgress: setProgress },
+        {
+          columns: {
+            cacheRate: display.showCacheRate,
+            upstreamModel: display.showUpstreamResponseModel,
+          },
+          labels: {
+            billingMode: (mode) =>
+              t(`luchikey.usage.billingMode.${mode}`, { defaultValue: mode }),
+            imageSizeNotRecorded: t(
+              "luchikey.usage.export.imageSizeNotRecorded",
+            ),
+            imageSizeLegacy: t("luchikey.usage.export.imageSizeLegacy"),
+          },
+          signal: abort.signal,
+          onProgress: setProgress,
+        },
       );
       if (abort.signal.aborted || !isSameSessionTarget(queryClient, target)) {
         throw new ExportCancelled();
       }
-      if (result.logs.length === 0) {
+      if (result.rows === 0) {
         toast.info(t("luchikey.usage.export.empty"));
         return;
       }
-      const csv = buildUsageCsv([...result.logs].reverse(), (mode) =>
-        t(`luchikey.usage.billingMode.${mode}`, { defaultValue: mode }),
-      );
-      if (new Blob([csv]).size > MAX_CSV_BYTES) {
-        toast.error(t("luchikey.usage.export.tooLarge", { maxMb: MAX_CSV_MB }));
-        return;
-      }
-      const path = await saveCsv(span, csv);
+      const path = await saveCsv(span, result.csv);
       if (path === null || !isSameSessionTarget(queryClient, target)) return;
-      const rows = formatCount(result.logs.length, locale);
+      const rows = formatCount(result.rows, locale);
       toast.success(t("luchikey.usage.export.saved", { rows, path }));
       if (result.truncated) {
         toast.warning(t("luchikey.usage.export.truncated", { rows }));
@@ -107,6 +115,10 @@ export function ExportUsageButton({
       if (!isSameSessionTarget(queryClient, target)) return;
       if (error instanceof ExportCancelled) {
         toast.info(t("luchikey.usage.export.cancelled"));
+        return;
+      }
+      if (error instanceof ExportTooLarge) {
+        toast.error(t("luchikey.usage.export.tooLarge", { maxMb: MAX_CSV_MB }));
         return;
       }
       toast.error(

@@ -25,6 +25,8 @@ import {
   isSameSessionTarget,
 } from "../account/accountQueries";
 import { relayQueryKeys, useCheckinStatus } from "../account/queries";
+import { CheckinInactivityNotice } from "./CheckinInactivityNotice";
+import { DEFAULT_INACTIVITY_LIMIT, isInactivityResetError } from "./inactivity";
 import {
   CHECKIN_MILESTONES,
   landingIndex,
@@ -42,6 +44,8 @@ const SPIN_MS = 2200;
 const LABEL_RADIUS = 34;
 /** 网关：签到功能没开 */
 const CHECKIN_UNAVAILABLE = "CHECKIN_UNAVAILABLE";
+/** 清零的提示多停一会，看得清怎么恢复 */
+const RESET_TOAST_MS = 8000;
 /** 网关：今天已经签过（比如在别的设备上） */
 const CHECKIN_ALREADY_COMPLETED = "CHECKIN_ALREADY_COMPLETED";
 
@@ -218,7 +222,20 @@ function CheckinBody({
       const today = refreshed.data?.today;
       const alreadyDone =
         isRelayError(error) && error.reason === CHECKIN_ALREADY_COMPLETED;
-      if (today || alreadyDone) {
+      if (!today && isInactivityResetError(error)) {
+        // 连续签到不调用 API 被清零：临时余额没了，会员卡跟着刷新；说清楚原因和怎么恢复
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.dashboard,
+        });
+        toast.error(
+          t("luchikey.checkinAlert.reset", {
+            limit:
+              refreshed.data?.inactivity?.streakLimit ??
+              DEFAULT_INACTIVITY_LIMIT,
+          }),
+          { duration: RESET_TOAST_MS, closeButton: true },
+        );
+      } else if (today || alreadyDone) {
         // 签到其实成了：余额照样刷新
         void queryClient.invalidateQueries({
           queryKey: relayQueryKeys.dashboard,
@@ -301,6 +318,7 @@ function CheckinBody({
     <>
       {/* 窗口矮时只滚这一块：标题和底下的按钮一直看得见 */}
       <div className="min-h-0 flex-auto overflow-y-auto">
+        <CheckinInactivityNotice inactivity={status.inactivity} />
         <div className="flex flex-col items-center px-7 pt-2">
           <Wheel
             slots={activeWheel}

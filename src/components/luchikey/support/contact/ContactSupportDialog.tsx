@@ -1,20 +1,16 @@
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   BookOpen,
   Check,
-  Copy,
-  ExternalLink,
+  ClipboardList,
   Headset,
   LifeBuoy,
-  QrCode,
 } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
   NARROW_DIALOG_CLASS,
   PillButton,
-  RoundBadge,
   useCopyFeedback,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -22,22 +18,20 @@ import type { ContactChannel } from "@/lib/api/relayUsage";
 import { settingsApi } from "@/lib/api/settings";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useOptionalRelayAccount } from "../../account/RelayAccountProvider";
 import { useGatewaySettings } from "../../account/queries";
-import { ContactSupportCard } from "../../accountPage/ContactSupportCard";
-import { safeDocUrl } from "../../EditionAboutSection";
 import { useSupportCenter } from "../SupportCenter";
-import {
-  channelLook,
-  channelTypeKey,
-  problemSummary,
-  safeHttpsUrl,
-} from "./contactChannels";
+import { ContactChannelRow } from "./ContactChannelRow";
+import { ContactProblemBox } from "./ContactProblemBox";
+import { LegacyContactCard } from "./LegacyContactCard";
+import { docsUrlOf, safeHttpsUrl, usableChannels } from "./contactChannels";
+import { allChannelsText, ticketPrefillFrom } from "./contactText";
 import type { ContactContext } from "./contactTypes";
 
 /**
- * 联系客服：站长配置的渠道（复制号码、打开链接、看二维码）、服务时间；遇到的问题写在顶部，
- * 可以一键复制给客服。没有渠道时退到旧的联系方式文字；另外总有工单和帮助文档两条路。
+ * 联系客服：站长配置的渠道（推荐的在前；复制号码、打开链接、看二维码、复制全部）、服务时间；
+ * 遇到的问题写在顶部，可以一键复制给客服。没有渠道时退到旧的联系方式文字；另外总有帮助文档，
+ * 登录了、开了工单时还能直接提交工单（带上遇到的问题）。没登录也能打开。
  */
 export function ContactSupportDialog({
   open,
@@ -49,15 +43,23 @@ export function ContactSupportDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const settings = useGatewaySettings(open).data;
-  const { signedIn } = useRelayAccount();
+  const settingsQuery = useGatewaySettings(open);
+  const settings = settingsQuery.data;
+  const signedIn = useOptionalRelayAccount()?.signedIn ?? false;
   const support = useSupportCenter();
-  const channels = settings?.contactChannels ?? [];
-  const hours = settings?.contactServiceHours ?? "";
-  const summary = problemSummary(context?.topic, context?.detail);
-  const docsUrl = safeDocUrl(settings?.docUrl);
+  const channels = usableChannels(settings?.contactChannels);
+  const hours = settings?.contactServiceHours?.trim() ?? "";
+  const legacy = settings?.contactInfo?.trim() ?? "";
+  const docsUrl = docsUrlOf(settings?.docUrl);
+  const canTicket = signedIn && support.enabled && !context?.fromTickets;
 
-  const openUrl = (url: string) => {
+  // 只打开 https（渠道链接在行里已经筛过；这里再挡一次，帮助文档也走这里）
+  const openUrl = (raw: string) => {
+    const url = safeHttpsUrl(raw);
+    if (!url) {
+      toast.error(t("luchikey.contact.unsafeUrl"));
+      return;
+    }
     void settingsApi.openExternal(url).catch(() => {
       toast.error(t("luchikey.contact.openFailed", { url }));
     });
@@ -65,19 +67,15 @@ export function ContactSupportDialog({
 
   const openTickets = () => {
     onOpenChange(false);
-    support.openTickets(
-      summary
-        ? {
-            title: context?.topic?.trim() || t("luchikey.contact.title"),
-            body: summary,
-          }
-        : undefined,
-    );
+    support.openTickets(ticketPrefillFrom(t, context));
   };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={cn(NARROW_DIALOG_CLASS, "p-0")}>
+      <DialogContent
+        className={cn(NARROW_DIALOG_CLASS, "p-0")}
+        data-testid="lk-contact-dialog"
+      >
         <DialogHeading
           icon={Headset}
           tone="blue"
@@ -89,23 +87,22 @@ export function ContactSupportDialog({
           }
         />
         <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto px-7 pt-2">
-          {summary && <ProblemBox summary={summary} />}
+          <ContactProblemBox topic={context?.topic} detail={context?.detail} />
           {channels.length > 0 ? (
-            <ul className="m-0 flex list-none flex-col gap-2 p-0">
-              {channels.map((channel) => (
-                <ChannelRow
-                  key={channel.id || `${channel.type}:${channel.value}`}
-                  channel={channel}
-                  onOpenUrl={openUrl}
-                />
-              ))}
-            </ul>
-          ) : settings?.contactInfo ? (
-            <ContactSupportCard />
+            <ChannelList
+              channels={channels}
+              hours={hours}
+              onOpenUrl={openUrl}
+            />
+          ) : legacy ? (
+            <LegacyContactCard contact={legacy} />
           ) : (
-            <p className="m-0 rounded-[14px] bg-[var(--lk-soft)] px-3.5 py-3 text-[13px] leading-5 text-[var(--lk-ink-2)]">
-              {t("luchikey.contact.noChannels")}
-            </p>
+            <NoChannelsState
+              loading={settingsQuery.isPending && settingsQuery.isFetching}
+              failed={settingsQuery.isError && !settings}
+              canTicket={canTicket}
+              onRetry={() => void settingsQuery.refetch()}
+            />
           )}
         </div>
         <DialogActions>
@@ -116,7 +113,7 @@ export function ContactSupportDialog({
           >
             {t("luchikey.contact.docs")}
           </PillButton>
-          {signedIn && support.enabled && (
+          {canTicket && (
             <PillButton variant="outline" icon={LifeBuoy} onClick={openTickets}>
               {t("luchikey.contact.ticket")}
             </PillButton>
@@ -130,126 +127,95 @@ export function ContactSupportDialog({
   );
 }
 
-/** 顶部：遇到的问题（可以复制给客服） */
-function ProblemBox({ summary }: { summary: string }) {
-  const { t } = useTranslation();
-  const { copied, copy } = useCopyFeedback();
-  return (
-    <section className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3.5 py-2.5 text-[var(--lk-status-warn-fg)]">
-      <div className="min-w-0 flex-1">
-        <p className="m-0 text-[12px] font-bold leading-[18px]">
-          {t("luchikey.contact.problem")}
-        </p>
-        <p className="m-0 whitespace-pre-wrap break-words text-[12.5px] leading-[18px] [overflow-wrap:anywhere]">
-          {summary}
-        </p>
-      </div>
-      <PillButton
-        size="sm"
-        variant="white"
-        icon={copied ? Check : Copy}
-        onClick={() =>
-          void copy(summary, {
-            successMessage: t("luchikey.contact.problemCopied"),
-            errorMessage: t("luchikey.contact.copyFailed"),
-          })
-        }
-      >
-        {t("luchikey.contact.copy")}
-      </PillButton>
-    </section>
-  );
-}
-
-/** 一个联系渠道：名字、号码（可复制）、说明；有链接的可以打开，有二维码的可以展开 */
-function ChannelRow({
-  channel,
+/** 渠道列表：上面一行「联系方式 · 复制全部」，下面一个渠道一张小卡 */
+function ChannelList({
+  channels,
+  hours,
   onOpenUrl,
 }: {
-  channel: ContactChannel;
+  channels: readonly ContactChannel[];
+  hours: string;
   onOpenUrl: (url: string) => void;
 }) {
   const { t } = useTranslation();
   const { copied, copy } = useCopyFeedback();
-  const [showQr, setShowQr] = useState(false);
-  const look = channelLook(channel.type);
-  const url = safeHttpsUrl(channel.url);
-  const qrUrl = safeHttpsUrl(channel.qrUrl);
-  const name =
-    channel.label ||
-    t(`luchikey.contact.types.${channelTypeKey(channel.type)}`);
   return (
-    <li className="rounded-[16px] bg-[var(--lk-raised)] px-3.5 py-3 lk-shadow-chip">
-      <div className="flex items-center gap-3">
-        <RoundBadge icon={look.icon} tone={look.tone} size={36} />
-        <div className="min-w-0 flex-1">
-          <p className="m-0 flex items-center gap-1.5 text-[13.5px] font-bold leading-5 text-[var(--lk-ink-1)]">
-            <span className="truncate">{name}</span>
-            {channel.primary && (
-              <span className="shrink-0 rounded-full bg-[var(--lk-soft)] px-1.5 text-[11px] font-bold leading-[18px] text-[var(--lk-soft-fg)]">
-                {t("luchikey.contact.primary")}
-              </span>
-            )}
-          </p>
-          {channel.value && (
-            <p className="lk-num m-0 select-text truncate text-[13px] leading-5 text-[var(--lk-ink-2)]">
-              {channel.value}
-            </p>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {channel.value && (
-            <PillButton
-              size="sm"
-              variant="muted"
-              icon={copied ? Check : Copy}
-              aria-label={t("luchikey.contact.copyValue", { name })}
-              onClick={() =>
-                void copy(channel.value, {
-                  successMessage: t("luchikey.contact.valueCopied", { name }),
-                  errorMessage: t("luchikey.contact.copyFailed"),
-                })
-              }
-            >
-              {t("luchikey.contact.copy")}
-            </PillButton>
-          )}
-          {url && (
-            <PillButton
-              size="sm"
-              variant="muted"
-              icon={ExternalLink}
-              aria-label={t("luchikey.contact.openLink", { name })}
-              onClick={() => onOpenUrl(url)}
-            >
-              {t("luchikey.contact.open")}
-            </PillButton>
-          )}
-          {qrUrl && (
-            <PillButton
-              size="sm"
-              variant="muted"
-              icon={QrCode}
-              aria-expanded={showQr}
-              aria-label={t("luchikey.contact.qr", { name })}
-              onClick={() => setShowQr((value) => !value)}
-            />
-          )}
-        </div>
+    <section
+      aria-label={t("luchikey.contact.channels")}
+      className="flex flex-col gap-2"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="m-0 text-[12.5px] font-bold leading-[18px] text-[var(--lk-ink-3)]">
+          {t("luchikey.contact.channels")}
+        </h3>
+        <PillButton
+          size="sm"
+          variant="link"
+          icon={copied ? Check : ClipboardList}
+          className="-me-3"
+          aria-label={t("luchikey.contact.copyAll")}
+          onClick={() =>
+            void copy(allChannelsText(t, channels, hours), {
+              successMessage: t("luchikey.contact.allCopied"),
+              errorMessage: t("luchikey.contact.copyFailed"),
+            })
+          }
+        >
+          {t("luchikey.contact.copyAllShort")}
+        </PillButton>
       </div>
-      {channel.description && (
-        <p className="m-0 mt-1.5 ps-[48px] text-[12px] leading-[18px] text-[var(--lk-ink-3)]">
-          {channel.description}
-        </p>
-      )}
-      {qrUrl && showQr && (
-        <img
-          src={qrUrl}
-          alt={t("luchikey.contact.qr", { name })}
-          referrerPolicy="no-referrer"
-          className="mx-auto mt-2 block h-40 w-40 rounded-[12px] bg-white object-contain p-1"
-        />
-      )}
-    </li>
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {channels.map((channel, index) => (
+          <ContactChannelRow
+            key={channel.id || `${channel.type}:${channel.value}:${index}`}
+            channel={channel}
+            onOpenUrl={onOpenUrl}
+          />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** 没有任何联系方式：还在读、读失败（可以重试），或者站点真的没填（指向工单、文档） */
+function NoChannelsState({
+  loading,
+  failed,
+  canTicket,
+  onRetry,
+}: {
+  loading: boolean;
+  failed: boolean;
+  canTicket: boolean;
+  onRetry: () => void;
+}) {
+  const { t } = useTranslation();
+  const box =
+    "m-0 rounded-[14px] bg-[var(--lk-soft)] px-3.5 py-3 text-[13px] leading-5 text-[var(--lk-ink-2)]";
+  if (loading) {
+    return (
+      <p role="status" className={box}>
+        {t("luchikey.contact.loading")}
+      </p>
+    );
+  }
+  if (failed) {
+    return (
+      <div role="alert" className={cn(box, "flex items-center gap-2")}>
+        <span className="min-w-0 flex-1">
+          {t("luchikey.contact.loadFailed")}
+        </span>
+        <PillButton size="sm" variant="white" onClick={onRetry}>
+          {t("luchikey.contact.retry")}
+        </PillButton>
+      </div>
+    );
+  }
+  return (
+    <p className={box}>
+      {canTicket
+        ? t("luchikey.contact.noChannels")
+        : t("luchikey.contact.noChannelsDocs")}
+    </p>
   );
 }

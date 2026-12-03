@@ -21,6 +21,8 @@ const relayConsoleApi = vi.hoisted(() => ({
 // 钱包页下面的兑换记录、「订单与其他」看的网关开关（邀请返利、工单）
 const redeemHistoryApi = vi.hoisted(() => ({ history: vi.fn() }));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
+// 钱包页「我的优惠券」
+const couponsApi = vi.hoisted(() => ({ mine: vi.fn(), quote: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -42,6 +44,10 @@ vi.mock("@/lib/api/relayRedeem", async (importOriginal) => ({
 vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
   usageApi,
+}));
+vi.mock("@/lib/api/relayCoupons", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayCoupons")>()),
+  couponsApi,
 }));
 vi.mock("@/lib/api/relayPlatformQuotas", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayPlatformQuotas")>()),
@@ -147,6 +153,13 @@ beforeEach(() => {
     errorRequestsVisible: false,
     supportTicketsEnabled: false,
     affiliateEnabled: false,
+  });
+  couponsApi.mine.mockReset().mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 20,
+    pages: 0,
   });
   relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
   toast.success.mockReset();

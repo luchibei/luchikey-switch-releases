@@ -489,7 +489,20 @@ export function RegisterForm({
         }
       />
 
-      {formError && <FormAlert>{formError.message}</FormAlert>}
+      {formError && (
+        <FormAlert
+          contact={
+            formError.agreement
+              ? undefined
+              : {
+                  topic: t("luchikey.contact.topics.register"),
+                  detail: formError.message,
+                }
+          }
+        >
+          {formError.message}
+        </FormAlert>
+      )}
 
       <PillButton
         type="submit"

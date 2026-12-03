@@ -29,8 +29,12 @@ import {
   takeCreateKeyPayload,
 } from "./createKeyIntent";
 import { DeleteKeyDialog } from "./DeleteKeyDialog";
-import { EditKeyDialog } from "./EditKeyDialog";
+import { EditKeyDialog, type EditKeyFocusField } from "./EditKeyDialog";
 import { KeyList } from "./KeyList";
+import { KeysToolbar } from "./KeysToolbar";
+import { UseElsewhereDialog } from "./UseElsewhereDialog";
+import { useKeyListView } from "./useKeyListView";
+import { useKeyTests } from "./useKeyTests";
 import { KeyRiskNotices } from "./KeyRiskNotices";
 import { useOpenKeyRisks } from "./keyRiskQuery";
 import { KeyUsageDialog } from "./KeyUsageDialog";
@@ -91,6 +95,11 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   >(null);
   const [deleting, setDeleting] = useState<RelayApiKey | null>(null);
   const [editing, setEditing] = useState<RelayApiKey | null>(null);
+  // 从「调整额度」「续期」打开编辑时直接聚焦的那一项
+  const [editFocus, setEditFocus] = useState<EditKeyFocusField | null>(null);
+  // 在其他软件中使用（Base URL、代码片段）
+  const [elsewhere, setElsewhere] = useState<RelayApiKey | null>(null);
+  const keyTests = useKeyTests();
   // 看哪把 Key 近 30 天的用量
   const [usageKey, setUsageKey] = useState<RelayApiKey | null>(null);
   // 停用一把正在用的 Key 之前先问一句
@@ -114,9 +123,12 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     setCreateInitialGroupId(null);
     setDeleting(null);
     setEditing(null);
+    setEditFocus(null);
+    setElsewhere(null);
     setUsageKey(null);
     setDisabling(null);
-  }, [signedIn, currentOwner]);
+    keyTests.reset();
+  }, [signedIn, currentOwner, keyTests.reset]);
 
   // 别处点了「新建 Key」：进页面（或刚登录）时看一次；页面已经开着时由订阅马上收到
   useEffect(() => {
@@ -136,6 +148,14 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     () => new Map((usageQuery.data ?? []).map((item) => [item.apiKeyId, item])),
     [usageQuery.data],
   );
+  const listView = useKeyListView(keys, groups, usageById);
+  const openEdit = (
+    key: RelayApiKey,
+    focus: EditKeyFocusField | null = null,
+  ) => {
+    setEditFocus(focus);
+    setEditing(key);
+  };
   const concurrencyById = useMemo(
     () =>
       new Map(
@@ -245,8 +265,25 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
             </PillButton>
           </div>
         )}
+        {listView.showToolbar && (
+          <KeysToolbar
+            query={listView.query}
+            onQueryChange={listView.setQuery}
+            status={listView.status}
+            onStatusChange={listView.setStatus}
+            counts={listView.counts}
+            sort={listView.sort}
+            onSortChange={listView.setSort}
+            showViewToggle={listView.showViewToggle}
+            dense={listView.dense}
+            onDenseChange={listView.setDense}
+            total={keys.length}
+            shown={listView.visible.length}
+            filtering={listView.filtering}
+          />
+        )}
         <KeyList
-          keys={keys}
+          keys={listView.visible}
           groups={groups}
           groupRates={groupRates}
           usageById={usageById}
@@ -258,7 +295,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           onCreate={openCreate}
           onUseFor={(key, app) => void applyKeyTo(key, app)}
           onDelete={setDeleting}
-          onEdit={setEditing}
+          onEdit={(key) => openEdit(key)}
           onShowUsage={setUsageKey}
           onShowPrices={
             onOpenPrices
@@ -275,6 +312,14 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           onToggleStatus={toggleStatus}
           togglingId={togglingId}
           riskCounts={keyRisks.countsByKey}
+          dense={listView.dense}
+          filtering={listView.filtering}
+          onClearFilters={listView.clearFilters}
+          testStateOf={keyTests.stateOf}
+          onTest={(key) => void keyTests.run(key.id)}
+          onDismissTest={(key) => keyTests.dismiss(key.id)}
+          onUseElsewhere={setElsewhere}
+          onRecover={openEdit}
         />
       </div>
     );
@@ -311,10 +356,11 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           {signedIn && (
             <KeyRiskNotices
               className="mb-3"
+              compact
               keys={keys}
               togglingId={togglingId}
               onDisable={toggleStatus}
-              onEdit={setEditing}
+              onEdit={(key) => openEdit(key)}
             />
           )}
           {renderBody()}
@@ -339,8 +385,15 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         groupsLoading={groupsQuery.isPending && !groupsQuery.data}
         groupRates={groupRates}
         inUseBy={editing ? toolsUsingKey(toolKeys, editing.key) : []}
+        focusField={editFocus}
         onClose={() => setEditing(null)}
         onSaved={() => void refreshAll()}
+      />
+
+      <UseElsewhereDialog
+        apiKey={elsewhere}
+        groups={groups}
+        onClose={() => setElsewhere(null)}
       />
 
       <KeyUsageDialog

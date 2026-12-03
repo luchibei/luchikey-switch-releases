@@ -226,7 +226,17 @@ export function TwoFactorStep({
         </PillButton>
       </div>
 
-      {error && <FormAlert id={errorId}>{error}</FormAlert>}
+      {error && (
+        <FormAlert
+          id={errorId}
+          contact={{
+            topic: t("luchikey.contact.topics.twoFactor"),
+            detail: error,
+          }}
+        >
+          {error}
+        </FormAlert>
+      )}
 
       <PillButton
         type="submit"

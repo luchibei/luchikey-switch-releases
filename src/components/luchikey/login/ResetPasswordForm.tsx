@@ -248,7 +248,16 @@ export function ResetPasswordForm({
         </>
       )}
 
-      {formError && <FormAlert>{formError.message}</FormAlert>}
+      {formError && (
+        <FormAlert
+          contact={{
+            topic: t("luchikey.contact.topics.forgot"),
+            detail: formError.message,
+          }}
+        >
+          {formError.message}
+        </FormAlert>
+      )}
       {formError?.tokenInvalid && link && (
         <PillButton
           variant="soft"

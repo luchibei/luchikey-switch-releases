@@ -56,6 +56,11 @@ interface KeyRiskNoticesProps {
   onEdit: (key: RelayApiKey) => void;
   /** 外边距等（不显示时整块不占位置） */
   className?: string;
+  /**
+   * 紧凑：默认只占一行（标题、条数、「查看」），点开才展开，免得把 Key 列表挤到第一屏下面；
+   * 有待处理的仍是琥珀色，都知晓过了换成浅灰。新来的提醒也不自己展开。
+   */
+  compact?: boolean;
 }
 
 /**
@@ -70,6 +75,7 @@ export function KeyRiskNotices({
   onDisable,
   onEdit,
   className,
+  compact = false,
 }: KeyRiskNoticesProps) {
   const { t } = useTranslation();
   const { query, pending, open } = useOpenKeyRisks();
@@ -111,7 +117,11 @@ export function KeyRiskNotices({
   const hasNew = (seen: ReadonlySet<string>) =>
     open.some((notice) => !seen.has(foldKey(notice)));
   const expanded =
-    fold === null ? open.length > 0 : fold.expanded || hasNew(fold.seen);
+    fold === null
+      ? !compact && open.length > 0
+      : fold.expanded || (!compact && hasNew(fold.seen));
+  // 紧凑时都知晓过了就不再用琥珀色抢眼（风险未解除的字样还在）
+  const quiet = compact && open.length === 0;
   const toggleExpanded = () =>
     setFold({ expanded: !expanded, seen: new Set(open.map(foldKey)) });
   const shown = showAll ? pending : pending.slice(0, VISIBLE_LIMIT);
@@ -149,7 +159,9 @@ export function KeyRiskNotices({
       aria-labelledby={titleId}
       data-testid="lk-key-risks"
       className={cn(
-        "rounded-[var(--lk-radius-panel)] bg-[var(--lk-status-warn-bg)] p-2",
+        "rounded-[var(--lk-radius-panel)]",
+        quiet ? "bg-[var(--lk-fill)]" : "bg-[var(--lk-status-warn-bg)]",
+        compact ? "p-1.5" : "p-2",
         className,
       )}
     >
@@ -161,7 +173,13 @@ export function KeyRiskNotices({
             aria-expanded={expanded}
             aria-controls={bodyId}
             onClick={toggleExpanded}
-            className="flex w-full items-center gap-2.5 rounded-[16px] py-1 pe-2 ps-1 text-start text-[14px] font-extrabold leading-5 text-[var(--lk-status-warn-fg)] hover:bg-[var(--lk-window-hover)] motion-safe:transition-colors"
+            className={cn(
+              "flex w-full items-center gap-2.5 rounded-[16px] py-1 pe-2 ps-1 text-start font-extrabold leading-5 hover:bg-[var(--lk-window-hover)] motion-safe:transition-colors",
+              compact ? "text-[13.5px]" : "text-[14px]",
+              quiet
+                ? "text-[var(--lk-ink-2)]"
+                : "text-[var(--lk-status-warn-fg)]",
+            )}
           >
             <span
               aria-hidden="true"
@@ -172,6 +190,17 @@ export function KeyRiskNotices({
             <span className="min-w-0 flex-1 truncate">
               {keyRiskTitle(t, open.length, pending.length - open.length)}
             </span>
+            {compact && (
+              // 只是看得见的提示：按钮的名字仍是标题，展开与否由 aria-expanded 读出
+              <span
+                aria-hidden="true"
+                className="shrink-0 text-[12.5px] font-bold text-[var(--lk-link)]"
+              >
+                {expanded
+                  ? t("luchikey.keyRisk.collapse")
+                  : t("luchikey.keyRisk.view")}
+              </span>
+            )}
             <ChevronDown
               aria-hidden="true"
               className={cn(

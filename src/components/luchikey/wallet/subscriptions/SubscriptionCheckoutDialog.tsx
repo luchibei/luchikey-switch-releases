@@ -12,6 +12,7 @@ import {
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
+  newIdempotencyKey,
   paymentApi,
   type CreatedOrder,
   type PayMethod,
@@ -44,6 +45,11 @@ import {
   methodsByName,
   paymentErrorText,
 } from "../payment/paymentText";
+import {
+  afterFailure,
+  nextAttempt,
+  type OrderAttempt,
+} from "../payment/orderAttempt";
 
 export function SubscriptionCheckoutDialog({
   open,
@@ -102,6 +108,8 @@ export function SubscriptionCheckoutDialog({
   const [selectedMethod, setSelectedMethod] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  /** 上一次下单（断网、超时后原样重试沿用同一个幂等键，不会建两单） */
+  const attemptRef = useRef<OrderAttempt | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -211,13 +219,29 @@ export function SubscriptionCheckoutDialog({
     submittingRef.current = true;
     setSubmitting(true);
     const target = captureProfileTarget(queryClient);
+    const mode = hasExistingSub ? renewalMode : "extend";
+    // 套餐、价格、方式、续费方式任何一个变了就是另一次下单，换新键
+    const attempt = nextAttempt(
+      attemptRef.current,
+      [
+        "sub",
+        effectivePlan.id,
+        effectivePlan.price,
+        effectiveMethod,
+        mode,
+      ].join("|"),
+      newIdempotencyKey,
+    );
+    attemptRef.current = attempt;
     try {
       const order = await paymentApi.createSubscription({
         planId: effectivePlan.id,
         price: effectivePlan.price,
         paymentType: effectiveMethod,
-        renewalMode: hasExistingSub ? renewalMode : "extend",
+        renewalMode: mode,
+        idempotencyKey: attempt.key,
       });
+      attemptRef.current = null;
       if (!isSameSessionTarget(queryClient, target)) {
         return;
       }
@@ -229,6 +253,7 @@ export function SubscriptionCheckoutDialog({
       onOpenChange(false);
       onOrderCreated(order);
     } catch (err) {
+      attemptRef.current = afterFailure(attempt, err);
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
       }
