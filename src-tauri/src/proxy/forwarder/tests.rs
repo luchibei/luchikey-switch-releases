@@ -1978,6 +1978,47 @@ fn streaming_gzip_header_is_scoped_strictly_to_luchikey_hosts() {
     assert_eq!(plan_third_party[http::header::ACCEPT_ENCODING], "identity");
 }
 
+#[tokio::test]
+async fn hold_opaque_state_stream_rejects_gzip_response_failed_across_chunk_sizes() {
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    let raw_sse = concat!(
+        "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fail_1\"}}\n\n",
+        "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_fail_1\",\"error\":{\"code\":\"invalid_encrypted_content\",\"message\":\"The encrypted content could not be verified.\"}}}\n\n",
+    );
+    let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+    enc.write_all(raw_sse.as_bytes()).unwrap();
+    let compressed = enc.finish().unwrap();
+
+    let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+    let req_body = serde_json::json!({
+        "model": "gpt-6.1-sol",
+        "input": [{"type": "compaction", "encrypted_content": "enc_xyz"}]
+    });
+
+    for chunk_size in [1usize, 7, 8192] {
+        let chunks: Vec<Result<Bytes, std::io::Error>> = compressed
+            .chunks(chunk_size)
+            .map(|c| Ok(Bytes::copy_from_slice(c)))
+            .collect();
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", "text/event-stream".parse().unwrap());
+        headers.insert("content-encoding", "gzip".parse().unwrap());
+        let resp = ProxyResponse::streamed(http::StatusCode::OK, headers, futures::stream::iter(chunks));
+        let err = forwarder
+            .hold_opaque_state_stream(resp, &req_body)
+            .await
+            .err()
+            .expect("gzip-wrapped pre-output response.failed must trigger failover error");
+        assert!(
+            matches!(err, ProxyError::UpstreamError { status: 400, .. } | ProxyError::UpstreamError { .. }),
+            "unexpected error for chunk_size={chunk_size}: {err:?}"
+        );
+    }
+}
+
 // ==================== Copilot 动态 endpoint 路由相关测试 ====================
 
 fn codex_copilot_headers(forwarder: &RequestForwarder, body: &Value) -> HeaderMap {
