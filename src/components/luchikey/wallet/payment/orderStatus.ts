@@ -50,6 +50,18 @@ export function orderStatusLabel(t: TFunction, order: PaymentOrder): string {
     : order.status;
 }
 
+/** 只有网关状态码时（券卡、用券记录里的 order_status）：认识的说人话，其余原样；空时 null */
+export function orderStatusCodeLabel(
+  t: TFunction,
+  status: string | null,
+): string | null {
+  const code = (status ?? "").trim().toUpperCase();
+  if (!code) return null;
+  return KNOWN_STATUSES.has(code)
+    ? t(`luchikey.coupons.orders.status.${code}`)
+    : (status ?? "").trim();
+}
+
 export function orderStatusTone(order: PaymentOrder): StatusTone {
   if (order.reviewRequired) return "warn";
   // 付了、还没加到余额里：蓝色（在路上），不是绿色的「到账」

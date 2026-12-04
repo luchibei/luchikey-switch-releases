@@ -19,8 +19,12 @@ export const lotteryQueryKeys = {
     ["luchikey-relay", "lottery", "invite", poolId] as const,
 };
 
-/** 奖池里的次数只在充值、邀请、抽奖时变：几分钟算新鲜，切回窗口时再看一眼 */
+/**
+ * 奖池里的次数只在充值、邀请、抽奖时变：几分钟算新鲜，切回窗口时再看一眼；另外由一直挂着的
+ * 铃铛每 5 分钟轮询一次（窗口隐藏时不轮询）
+ */
 const POOLS_STALE_MS = 3 * 60_000;
+const POOLS_REFETCH_MS = 5 * 60_000;
 const RECORDS_STALE_MS = 60_000;
 const INVITE_STALE_MS = 2 * 60_000;
 
@@ -40,13 +44,26 @@ export function useLotteryEnabled(): { enabled: boolean; settled: boolean } {
   };
 }
 
-export function useLotteryPools(enabled: boolean) {
+export interface LotteryPoolsOptions {
+  /**
+   * 定时轮询：react-query 每个观察者各跑各的定时器，不看 staleTime。只让一直挂着的那一个
+   * （标题条的铃铛）开，别的地方读缓存，过期或切回窗口时再取，免得几处错开各轮询一遍
+   */
+  poll?: boolean;
+}
+
+export function useLotteryPools(
+  enabled: boolean,
+  { poll = false }: LotteryPoolsOptions = {},
+) {
   return useQuery({
     queryKey: lotteryQueryKeys.pools,
     queryFn: () => lotteryApi.pools(),
     enabled,
     staleTime: POOLS_STALE_MS,
     refetchOnWindowFocus: true,
+    refetchInterval: poll ? POOLS_REFETCH_MS : false,
+    refetchIntervalInBackground: false,
     retry: retryTransient,
   });
 }

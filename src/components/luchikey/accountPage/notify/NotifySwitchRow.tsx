@@ -17,6 +17,7 @@ import {
   enqueueProfileWrite,
   isStaleProfileTargetError,
 } from "../../account/accountQueries";
+import { appWarningThreshold } from "../../home/lowBalance";
 import { AccountRow } from "../parts";
 import {
   applyProfileChange,
@@ -51,8 +52,11 @@ export function NotifySwitchRow({
     profile.totalRecharged,
     null,
   );
+  // 邮件关着时应用里仍会提示：说清按多少提示（站点默认金额，没有就 1 美元，见 lowBalance.ts）
   const sentence = !notify.enabled
-    ? t("luchikey.notify.offHint")
+    ? t("luchikey.notify.offHint", {
+        amount: formatUsd(appWarningThreshold(siteDefault), i18n.language),
+      })
     : savedAmount > 0
       ? t("luchikey.notify.sentence", {
           amount: formatUsd(savedAmount, i18n.language),

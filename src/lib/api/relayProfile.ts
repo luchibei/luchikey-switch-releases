@@ -41,6 +41,8 @@ const ProfileSchema = z
     role: str(),
     status: str(),
     balance: num(),
+    // 进行中的任务（如批量生图）先冻结的金额；老网关没有这个字段时当 0
+    frozen_balance: num(),
     concurrency: num(),
     created_at: optionalStr(),
     avatar_url: optionalStr(),
@@ -63,6 +65,8 @@ const ProfileSchema = z
     role: profile.role,
     status: profile.status,
     balance: profile.balance,
+    /** 冻结金额（美元）：任务结束后按实际用量结算；可用余额 + 冻结金额 = 总余额 */
+    frozenBalance: profile.frozen_balance,
     concurrency: profile.concurrency,
     createdAt: profile.created_at,
     /** `data:image/...` 或 http(s) 地址；没设时 null */
@@ -91,7 +95,15 @@ const ProfileSchema = z
     },
   }));
 
-export type Profile = z.output<typeof ProfileSchema>;
+type ParsedProfile = z.output<typeof ProfileSchema>;
+
+/**
+ * 解析出来的资料一定带 `frozenBalance`（缺了是 0）；类型上把它标成可选，
+ * 手写的资料（测试夹具、乐观更新）可以不写它，读的地方按 `?? 0` 处理。
+ */
+export type Profile = Omit<ParsedProfile, "frozenBalance"> & {
+  frozenBalance?: number;
+};
 
 /** 改资料：只发给了的字段 */
 export interface ProfileUpdate {

@@ -559,6 +559,9 @@ const PublicSettingsSchema = z
     // 第 5 批：状态监控、模型广场、订阅、支付、MCP 接入、文档与服务器时区
     channel_monitor_enabled: bool(),
     channel_monitor_mode: str("v1"),
+    // 渠道监控 V2：隐藏吞吐（网关缺省就隐藏，读不到时也按隐藏）与隐藏用户排行
+    channel_monitor_hide_throughput: bool(true),
+    channel_monitor_hide_user_ranking: bool(false),
     pelican_showcase_enabled: bool(),
     model_plaza_enabled: bool(),
     model_plaza_require_auth: bool(),
@@ -622,6 +625,10 @@ const PublicSettingsSchema = z
     /** 服务 / 渠道状态监控总开关与模式（v1 / v2 / v3） */
     channelMonitorEnabled: settings.channel_monitor_enabled,
     channelMonitorMode: settings.channel_monitor_mode,
+    /** V2 分析视图不显示每秒 Token 和 RPM（网关这时也把 rpm/tpm 清零） */
+    channelMonitorHideThroughput: settings.channel_monitor_hide_throughput,
+    /** V2 不提供用户排行 */
+    channelMonitorHideUserRanking: settings.channel_monitor_hide_user_ranking,
     /** 鹈鹕测智作品展示页开关（仅外跳浏览器） */
     pelicanShowcaseEnabled: settings.pelican_showcase_enabled,
     /** 模型广场开关与是否要求登录 */

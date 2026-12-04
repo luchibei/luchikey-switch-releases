@@ -28,14 +28,6 @@ export function lotteryErrorMessage(t: TFunction, error: unknown): string {
   return relayErrorMessage(t, error);
 }
 
-/** 连接断在半路（网关可能已经抽了）：用同一个幂等键重试，网关回原来那一次 */
-export function isAmbiguousDrawError(error: unknown): boolean {
-  return (
-    isRelayError(error) &&
-    (error.kind === "network" || error.kind === "timeout")
-  );
-}
-
 /** 怎么得到次数：单笔满多少、累计每满多少、邀请好友访问 / 注册 / 充值 */
 export function poolRuleText(
   t: TFunction,
@@ -58,24 +50,20 @@ export function poolRuleText(
   }
 }
 
-/** 概率：0.125 → 12.5%（最多两位小数，太小的写成 <0.01%） */
+/** 概率：0.123456 → 12.3456%（最多四位小数，同网页；太小的写成 <0.0001%） */
 export function formatProbability(value: number, locale: string): string {
-  if (value > 0 && value < 0.0001) {
-    return `<${new Intl.NumberFormat(locale, {
-      style: "percent",
-      maximumFractionDigits: 2,
-    }).format(0.0001)}`;
-  }
-  return new Intl.NumberFormat(locale, {
+  const format = new Intl.NumberFormat(locale, {
     style: "percent",
-    maximumFractionDigits: 2,
-  }).format(value);
+    maximumFractionDigits: 4,
+  });
+  if (value > 0 && value < 0.000001) return `<${format.format(0.000001)}`;
+  return format.format(value);
 }
 
 /** 奖品的主值：余额是金额，订阅是天数，文字奖品是「心意好礼」 */
 export function prizeValueText(
   t: TFunction,
-  prize: LotteryPrize,
+  prize: Pick<LotteryPrize, "kind" | "amount" | "validityDays">,
   locale: string,
 ): string {
   if (prize.kind === "balance") return formatUsd(prize.amount, locale);

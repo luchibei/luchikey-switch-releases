@@ -1,5 +1,5 @@
-//! 第 6 批（和网页控制台对齐）：抽奖、充值优惠券、通道监控 V2 的筛选项和分表、鹈鹕作品原文、
-//! 流量统计。路径照线上网关（334db3191）的路由；检查规则和别的批一样，见上一层。
+//! 第 6 批（和网页控制台对齐）：抽奖、充值优惠券、通道监控 V2 的筛选项、分表和用户排行、
+//! 鹈鹕作品原文、流量统计。路径照线上网关（334db3191）的路由；检查规则和别的批一样，见上一层。
 
 use reqwest::Method;
 
@@ -28,7 +28,7 @@ const TRAFFIC_QUERY: &[&str] = &[
 ];
 /// 流量统计里能筛的 Key（含已删除的）：按名字搜
 const TRAFFIC_KEYS_QUERY: &[&str] = &["q"];
-/// 通道监控 V2 的筛选项、按模型、按错误类别三张分表，筛选参数和快照一样
+/// 通道监控 V2 的筛选项、按模型、按错误类别、用户排行，筛选参数和快照一样
 const MONITOR_V2_FILTER_QUERY: &[&str] = MONITOR_V2_SNAPSHOT_QUERY;
 
 pub(super) static ENDPOINTS: &[Endpoint] = &[
@@ -123,6 +123,15 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
         "monitor.v2Errors",
         Method::GET,
         "/channel-monitor-v2/errors",
+        MONITOR_V2_FILTER_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    // 用户排行：前 10 名加本人（别人匿名），最多 11 行；网关另限每人 10 秒 30 次
+    endpoint(
+        "monitor.v2Users",
+        Method::GET,
+        "/channel-monitor-v2/users",
         MONITOR_V2_FILTER_QUERY,
         Body::None,
         Access::User,
@@ -359,6 +368,7 @@ mod tests {
                 Some(LARGE_RESPONSE_BYTES),
             ),
             ("monitor.v2Errors", "/channel-monitor-v2/errors", None),
+            ("monitor.v2Users", "/channel-monitor-v2/users", None),
         ];
         for (name, path, cap) in cases {
             let request = build(name, args(&[], &filters, None)).unwrap();

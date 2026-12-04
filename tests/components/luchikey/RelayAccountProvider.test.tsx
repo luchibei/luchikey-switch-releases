@@ -1,7 +1,11 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import i18n from "i18next";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  focusManager,
+} from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 
 const relayAccountApi = vi.hoisted(() => ({
@@ -35,6 +39,12 @@ import {
   type RelayAccountContextValue,
 } from "@/components/luchikey/account/RelayAccountProvider";
 import { relayQueryKeys } from "@/components/luchikey/account/queries";
+import {
+  openLotteryPage,
+  takeLotteryIntent,
+} from "@/components/luchikey/lottery/lotteryIntent";
+import { lotteryQueryKeys } from "@/components/luchikey/lottery/lotteryQueries";
+import { savePendingDraw } from "@/lib/luchikey/lotteryDrawStore";
 
 const account = (id: number, email: string) => ({
   signedIn: true,
@@ -292,5 +302,53 @@ describe("RelayAccountProvider", () => {
       resolveStatus(signedOut);
       await signOutPromise;
     });
+  });
+});
+
+describe("RelayAccountProvider and the lucky draw", () => {
+  const KEY = "11111111-1111-4111-8111-111111111111";
+
+  it("clears a pending lottery jump on account switch but keeps pending draw keys", async () => {
+    renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
+    );
+    openLotteryPage(3);
+    savePendingDraw(1, 3, [KEY]);
+
+    act(() => context.completeLogin(account(2, "b@x.io")));
+
+    expect(takeLotteryIntent()).toBeUndefined();
+    // 待确认的抽奖键按账号分开记：换回原账号还能查询
+    expect(
+      JSON.parse(
+        localStorage.getItem("luchikey-lottery-pending-draws") ?? "[]",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("refreshes the lottery when a recharge arrives", async () => {
+    const queryClient = renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
+    );
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    queryClient.setQueryData(relayQueryKeys.dashboard, { availableBalance: 5 });
+    relayAccountApi.dashboard.mockReset().mockResolvedValue({
+      availableBalance: 15,
+    });
+
+    act(() => context.watchRecharge());
+    act(() => focusManager.setFocused(true));
+
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: lotteryQueryKeys.all,
+      }),
+    );
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: relayQueryKeys.redeemHistory,
+    });
+    act(() => focusManager.setFocused(undefined));
   });
 });

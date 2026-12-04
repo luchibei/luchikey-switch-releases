@@ -83,14 +83,28 @@ export const relayQueryKeys = {
     ["luchikey-relay", "channel-status", "v2-matrix", params] as const,
   statusV2Snapshot: (params: Record<string, string>) =>
     ["luchikey-relay", "channel-status", "v2-snapshot", params] as const,
+  /** V2 筛选项目录（只按范围取，不受筛选影响） */
+  statusV2Dimensions: (range: string) =>
+    ["luchikey-relay", "channel-status", "v2-dimensions", range] as const,
+  statusV2Models: (params: Record<string, string>) =>
+    ["luchikey-relay", "channel-status", "v2-models", params] as const,
+  statusV2Errors: (params: Record<string, string>) =>
+    ["luchikey-relay", "channel-status", "v2-errors", params] as const,
+  statusV2Users: (params: Record<string, string>) =>
+    ["luchikey-relay", "channel-status", "v2-users", params] as const,
   channelStatus: ["luchikey-relay", "channel-status"] as const,
   statusV3: ["luchikey-relay", "channel-status", "v3"] as const,
+  /** V3 历史时段（end 为 unix 秒；在 channelStatus 前缀下，刷新和换号会一起清） */
+  statusV3Window: (end: number) =>
+    ["luchikey-relay", "channel-status", "v3-window", end] as const,
   statusV3Incidents: (page: number) =>
     ["luchikey-relay", "channel-status", "v3-incidents", page] as const,
   statusV1List: ["luchikey-relay", "channel-status", "v1-list"] as const,
   statusV1Detail: (id: number) =>
     ["luchikey-relay", "channel-status", "v1-detail", id] as const,
   pelicanList: ["luchikey-relay", "pelican-list"] as const,
+  /** 一个鹈鹕测智作品的正文（处理后的静态文档；作品快照不会变） */
+  pelicanItem: (id: number) => ["luchikey-relay", "pelican-item", id] as const,
   subscriptions: ["luchikey-relay", "subscriptions"] as const,
   platformQuotas: ["luchikey-relay", "platform-quotas"] as const,
   keysConcurrency: (ids: readonly number[]) =>

@@ -30,13 +30,16 @@ export function WalletPage({
   onOpenPrices?: () => void;
 } = {}) {
   const { t } = useTranslation();
-  const { signedIn, loading } = useRelayAccount();
+  const { signedIn, loading, status } = useRelayAccount();
+  const userId = status?.user?.id ?? null;
   const dashboard = useRelayDashboard();
   const queryClient = useQueryClient();
   const couponsOn = useTopUpState() === "available";
-  // 刷新：余额、订阅、平台限额、优惠券、兑换记录，还有支付开关（网关重新打开支付后「充值」马上回来）
+  // 刷新：余额、冻结金额（账号资料，余额明细的冻结和总余额两格）、订阅、平台限额、优惠券、
+  // 兑换记录，还有支付开关（网关重新打开支付后「充值」马上回来）
   const refresh = () => {
     void dashboard.refetch();
+    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.profile });
     refreshPaymentSwitches(queryClient);
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.subscriptions,
@@ -86,7 +89,8 @@ export function WalletPage({
               onOpenPrices={onOpenPrices}
             />
           )}
-          {signedIn && couponsOn && <CouponsSection />}
+          {/* 换账号时整节重新挂载：里面的筛选、对话框都复位 */}
+          {signedIn && couponsOn && <CouponsSection key={userId ?? "guest"} />}
           {signedIn && <RedeemHistory />}
           {/* 还在读本机记住的登录时先不画：已登录的用户不会先闪一下「登录后查看…」 */}
           {!signedIn && !loading && <SignedOutWalletHero />}

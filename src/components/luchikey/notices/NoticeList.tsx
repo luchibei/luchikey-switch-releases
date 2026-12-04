@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type MutableRefObject,
+  type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { CheckCheck, Megaphone, RotateCw } from "lucide-react";
@@ -39,6 +40,8 @@ export interface NoticeListProps {
   /** 点开一条；`ids` 是当时列表里的顺序（详情里的「上一条 / 下一条」按它走） */
   onOpen: (id: number, ids: readonly number[]) => void;
   onClose: () => void;
+  /** 列表（或空状态）上面放的内容（如「待抽奖」），跟着列表一起滚 */
+  top?: ReactNode;
 }
 
 const FILTER_CLASS =
@@ -53,6 +56,7 @@ export function NoticeList({
   scrollTop,
   onOpen,
   onClose,
+  top,
 }: NoticeListProps) {
   const { t } = useTranslation();
   const announcements = useAnnouncements();
@@ -93,6 +97,7 @@ export function NoticeList({
         scrollTop={scrollTop}
         onOpen={onOpen}
         onShowAll={() => onOnlyUnreadChange(false)}
+        top={top}
       />
       <DialogActions>
         <PillButton variant="muted" onClick={onClose}>
@@ -184,6 +189,7 @@ function ListArea({
   scrollTop,
   onOpen,
   onShowAll,
+  top,
 }: {
   visible: readonly Announcement[];
   hasItems: boolean;
@@ -191,6 +197,7 @@ function ListArea({
   scrollTop: MutableRefObject<number>;
   onOpen: (id: number, ids: readonly number[]) => void;
   onShowAll: () => void;
+  top?: ReactNode;
 }) {
   const { t } = useTranslation();
   const announcements = useAnnouncements();
@@ -263,6 +270,7 @@ function ListArea({
       }}
       className="min-h-0 flex-auto overflow-y-auto px-7 py-2 focus:outline-none"
     >
+      {top}
       {announcements.isError && (
         <ListError
           announcements={announcements}

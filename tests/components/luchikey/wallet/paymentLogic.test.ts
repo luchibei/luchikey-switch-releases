@@ -22,6 +22,7 @@ import {
   couponRuleText,
   couponUnusable,
   couponValueText,
+  shortMoney,
   unusableText,
 } from "@/components/luchikey/wallet/coupons/couponText";
 
@@ -165,6 +166,14 @@ describe("coupon texts", () => {
     const bonus = coupon({ kind: "bonus", value: 7.5, minAmount: 0 });
     expect(couponValueText(t, bonus.template, "zh")).toBe("加赠 7.5%");
     expect(couponRuleText(t, bonus.template, "zh")).toBe("无门槛");
+  });
+
+  it("drops only the zero cents, never a thousands group", () => {
+    expect(shortMoney(1000, "CNY", "en")).toBe("¥1,000");
+    expect(shortMoney(1000.5, "CNY", "en")).toBe("¥1,000.50");
+    // 没有小数的币种：「¥1,000」不能被当成小数削成「¥1」
+    expect(shortMoney(1000, "JPY", "en")).toBe("¥1,000");
+    expect(shortMoney(10000, "KRW", "en")).toBe("₩10,000");
   });
 
   it("explains why a coupon cannot be used for this amount", () => {

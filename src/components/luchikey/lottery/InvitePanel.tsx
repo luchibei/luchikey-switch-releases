@@ -16,6 +16,14 @@ import { lotteryErrorMessage } from "./lotteryText";
 
 const METRICS = ["visits", "registered", "qualified"] as const;
 
+/** 网关限定每日人数 1..1000、同 IP 1..100；取不到时按网关默认值 */
+const DEFAULT_DAILY_LIMIT = 10;
+const DEFAULT_IP_LIMIT = 1;
+
+function positiveOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && value > 0 ? Math.floor(value) : fallback;
+}
+
 /**
  * 邀请奖池：专属邀请链接（网关给相对路径，拼上站点地址）、复制、有效访问 / 已注册 / 已达标。
  * 第一次查的时候网关才生成链接，所以只在邀请奖池的卡片里查。
@@ -119,17 +127,23 @@ export function InvitePanel({ pool }: { pool: LotteryPool }) {
           })}
         </p>
       )}
-      {config && (
-        <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-          {config.dailyLimit > 0
-            ? t("luchikey.lottery.invite.dailyLimit", {
-                count: config.dailyLimit,
-              })
-            : t("luchikey.lottery.invite.noDailyLimit")}
-          {" · "}
-          {t("luchikey.lottery.invite.once")}
+      {pool.mode === "invite_visit" && config?.rewardTo === "both" && (
+        <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-2)]">
+          {t("luchikey.lottery.invite.visitRecipientNote")}
         </p>
       )}
+      <p className="lk-num m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+        {t("luchikey.lottery.invite.limits", {
+          limit: formatCount(
+            positiveOr(config?.dailyLimit, DEFAULT_DAILY_LIMIT),
+            locale,
+          ),
+          ip: formatCount(
+            positiveOr(config?.ipDailyLimit, DEFAULT_IP_LIMIT),
+            locale,
+          ),
+        })}
+      </p>
     </div>
   );
 }

@@ -7,6 +7,7 @@ import {
   PillButton,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import type { UserCoupon } from "@/lib/api/relayCoupons";
 import { paymentApi, type CreatedOrder } from "@/lib/api/relayPayment";
 import type { BonusMode } from "@/lib/luchikey/payment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -29,6 +30,8 @@ interface TopUpDialogProps {
   /** 「我的订单」里点「继续支付」：直接到付款这一步 */
   resume: CreatedOrder | null;
   onOpenOrders: () => void;
+  /** 从券卡「去使用」打开：预选这张券 */
+  initialCoupon?: UserCoupon | null;
 }
 
 /**
@@ -41,6 +44,7 @@ export function TopUpDialog({
   onOpenChange,
   resume,
   onOpenOrders,
+  initialCoupon = null,
 }: TopUpDialogProps) {
   // 每次打开都是新挂载的（PaymentCenter 换 key），这里只取一次
   const [order, setOrder] = useState<CreatedOrder | null>(resume);
@@ -70,6 +74,7 @@ export function TopUpDialog({
             />
           ) : (
             <AmountStep
+              initialCoupon={initialCoupon}
               onCreated={setOrder}
               onClose={close}
               onCreatingChange={setCreating}
@@ -83,11 +88,13 @@ export function TopUpDialog({
 
 /** 先取充值信息（付款方式、档位）；取到了才画表单，没取到给重试和联系客服 */
 function AmountStep({
+  initialCoupon,
   onCreated,
   onClose,
   onCreatingChange,
   onOpenOrders,
 }: {
+  initialCoupon: UserCoupon | null;
   onCreated: (order: CreatedOrder) => void;
   onClose: () => void;
   onCreatingChange: (creating: boolean) => void;
@@ -117,6 +124,7 @@ function AmountStep({
       <AmountForm
         info={checkout.data}
         configMode={configMode}
+        initialCoupon={initialCoupon}
         onCreated={onCreated}
         onClose={onClose}
         onCreatingChange={onCreatingChange}

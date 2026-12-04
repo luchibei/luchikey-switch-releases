@@ -138,6 +138,114 @@ describe("couponsApi", () => {
   });
 });
 
+const USAGE = {
+  order_id: 1001,
+  coupon_id: 41,
+  user_id: 9,
+  user_email: "someone@example.com",
+  name: "满100减10",
+  status: "used",
+  order_status: " completed ",
+  original_amount: 100,
+  discount_amount: 10,
+  bonus_amount: 0,
+  currency: "cny",
+  created_at: "2026-12-03T10:00:00Z",
+  used_at: null,
+};
+
+describe("couponsApi status filter and usage log", () => {
+  it("asks for every status when the status is null", async () => {
+    invoke.mockResolvedValueOnce({ items: [], total: 0, page: 1, pages: 0 });
+    await couponsApi.mine({ page: 1, pageSize: 20, status: null });
+    expect(invoke).toHaveBeenLastCalledWith("relay_call", {
+      endpoint: "payment.coupons",
+      args: { query: { page: "1", page_size: "20" } },
+    });
+  });
+
+  it("leaves out an empty status and search and caps the page size", async () => {
+    invoke.mockResolvedValueOnce({ items: [], total: 0, page: 1, pages: 0 });
+    await couponsApi.usage({
+      page: 1,
+      pageSize: 500,
+      status: null,
+      search: "  ",
+    });
+    expect(invoke).toHaveBeenLastCalledWith("relay_call", {
+      endpoint: "payment.couponUsage",
+      args: { query: { page: "1", page_size: "100" } },
+    });
+  });
+
+  it("sends the status and search when given", async () => {
+    invoke.mockResolvedValueOnce({ items: [], total: 0, page: 2, pages: 2 });
+    await couponsApi.usage({
+      page: 2,
+      pageSize: 20,
+      status: "conflict",
+      search: "1024",
+    });
+    expect(invoke).toHaveBeenLastCalledWith("relay_call", {
+      endpoint: "payment.couponUsage",
+      args: {
+        query: {
+          page: "2",
+          page_size: "20",
+          status: "conflict",
+          search: "1024",
+        },
+      },
+    });
+  });
+
+  it("reads usage rows in the app's terms", async () => {
+    invoke.mockResolvedValueOnce({
+      items: [USAGE, { ...USAGE, order_id: 1002, status: "frozen" }],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    });
+    const page = await couponsApi.usage({
+      page: 1,
+      pageSize: 20,
+      status: null,
+      search: "",
+    });
+    expect(page.items[0]).toEqual({
+      orderId: 1001,
+      couponId: 41,
+      name: "满100减10",
+      status: "used",
+      rawStatus: "used",
+      orderStatus: "COMPLETED",
+      originalAmount: 100,
+      discountAmount: 10,
+      bonusAmount: 0,
+      currency: "CNY",
+      createdAt: "2026-12-03T10:00:00Z",
+      usedAt: null,
+    });
+    // 网关以后加的新状态：不认识就是 null，界面写原文
+    expect(page.items[1].status).toBeNull();
+    expect(page.items[1].rawStatus).toBe("frozen");
+  });
+
+  it("rejects a usage row without an order id", async () => {
+    const { order_id: _omit, ...withoutOrder } = USAGE;
+    invoke.mockResolvedValueOnce({
+      items: [withoutOrder],
+      total: 1,
+      page: 1,
+      pages: 1,
+    });
+    await expect(
+      couponsApi.usage({ page: 1, pageSize: 20, status: null, search: "" }),
+    ).rejects.toMatchObject({ kind: "unexpectedResponse" });
+  });
+});
+
 describe("ordering with a coupon and an idempotency key", () => {
   it("sends coupon_id and the key with a top-up", async () => {
     invoke.mockResolvedValueOnce(CREATED);

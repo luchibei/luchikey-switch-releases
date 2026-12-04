@@ -16,6 +16,7 @@ const account = vi.hoisted(() => ({
 }));
 const relay = vi.hoisted(() => ({
   dashboard: {} as Record<string, unknown>,
+  settings: { data: undefined, isError: false } as Record<string, unknown>,
 }));
 const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
 
@@ -27,7 +28,7 @@ vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
     typeof import("@/components/luchikey/account/queries")
   >()),
   useRelaySignedIn: () => account.signedIn,
-  usePublicSettings: () => ({ data: undefined, isError: false }),
+  usePublicSettings: () => relay.settings,
   useRelayDashboard: () => relay.dashboard,
   useRelayKeys: () => ({ data: [] }),
 }));
@@ -85,7 +86,35 @@ const PLAIN_PROFILE = {
   totalRecharged: 0,
 } as unknown as Profile;
 
+/** 公开设置里的站点提醒开关和默认金额 */
+function siteSettings(enabled: boolean, threshold: number) {
+  relay.settings = {
+    data: {
+      balanceLowNotifyEnabled: enabled,
+      balanceLowNotifyThreshold: threshold,
+    },
+    isError: false,
+    fetchStatus: "idle",
+  };
+}
+
+/** 用户自己设了提醒金额的资料；enabled 是用户的提醒邮件开关 */
+function ownAmountProfile(threshold: number, enabled: boolean): Profile {
+  return {
+    id: 7,
+    email: "user@example.com",
+    balanceNotify: {
+      enabled,
+      thresholdType: "fixed",
+      threshold,
+      extraEmails: [],
+    },
+    totalRecharged: 0,
+  } as unknown as Profile;
+}
+
 beforeEach(() => {
+  relay.settings = { data: undefined, isError: false };
   withBalance(0.5);
   profileApi.get.mockReset();
   profileApi.get.mockResolvedValue(PLAIN_PROFILE);
@@ -144,20 +173,36 @@ describe("WalletCard low balance", () => {
   });
 
   it("follows the user's own alert amount from the cached profile", () => {
+    siteSettings(true, 2);
     withBalance(20);
-    renderCard({
-      profile: {
-        id: 7,
-        email: "user@example.com",
-        balanceNotify: {
-          enabled: true,
-          thresholdType: "fixed",
-          threshold: 50,
-          extraEmails: [],
-        },
-        totalRecharged: 0,
-      } as unknown as Profile,
-    });
+    renderCard({ profile: ownAmountProfile(50, true) });
+    expect(document.querySelector("[data-lk-card-alert]")).toHaveAttribute(
+      "data-lk-card-alert",
+      "warn",
+    );
+  });
+
+  it("goes by the site amount, not the user's own, once alert emails are off", () => {
+    siteSettings(true, 2);
+    withBalance(20);
+    renderCard({ profile: ownAmountProfile(50, false) });
+    expect(document.querySelector("[data-lk-card-alert]")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "会员卡，可用余额 $20.00，打开钱包" }),
+    ).toBeInTheDocument();
+  });
+
+  it("goes by 1 USD when emails are off and the site has no amount", () => {
+    siteSettings(false, 0);
+    withBalance(1.5);
+    renderCard({ profile: ownAmountProfile(50, false) });
+    expect(document.querySelector("[data-lk-card-alert]")).toBeNull();
+  });
+
+  it("warns under the site amount when emails are off", () => {
+    siteSettings(false, 2);
+    withBalance(1.5);
+    renderCard({ profile: ownAmountProfile(50, false) });
     expect(document.querySelector("[data-lk-card-alert]")).toHaveAttribute(
       "data-lk-card-alert",
       "warn",

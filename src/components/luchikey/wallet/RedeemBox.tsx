@@ -18,6 +18,9 @@ import {
   isSameSessionTarget,
 } from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
+import { LotteryAfterCredit } from "../lottery/LotteryAfterCredit";
+import { LotteryRechargeHint } from "../lottery/LotteryRechargeHint";
+import { lotteryQueryKeys } from "../lottery/lotteryQueries";
 import { ContactSupportLink } from "../support/contact/ContactSupportLink";
 import { codeTail } from "../support/contact/contactChannels";
 import {
@@ -27,6 +30,8 @@ import {
 
 /** 兑换码最多多少个字符 */
 const REDEEM_CODE_MAX_LENGTH = 128;
+/** 兑换余额后「去抽奖」那一行显示多久 */
+const LOTTERY_LINE_MS = 30_000;
 
 /**
  * 兑换码输入框：白色胶囊，放在灰色面板上；悬停描一圈深一点的线，聚焦和出错时的描边、光晕
@@ -60,8 +65,26 @@ function redeemedMessage(
 }
 
 /**
+ * 兑换到余额（> 0）后的「去抽奖」一行：再输入或 30 秒后藏起来。返回 [第几次兑换（0 = 不显示）,
+ * 显示, 藏起来]；次数当 key 用，每次兑换都重新挂载、重新读次数。
+ */
+function useLotteryLine() {
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (shown === 0) return;
+    const timer = window.setTimeout(() => setShown(0), LOTTERY_LINE_MS);
+    return () => window.clearTimeout(timer);
+  }, [shown]);
+  return [
+    shown,
+    () => setShown((current) => current + 1),
+    () => setShown(0),
+  ] as const;
+}
+
+/**
  * 原生兑换码（POST /redeem）：成功后弹提示、清空输入、刷新余额；失败的原因写在框下面
- * （登录失效时交给 reportError，界面回到未登录）。
+ * （登录失效时交给 reportError，界面回到未登录）。兑换余额也算抽奖赠送：之后显示「去抽奖」。
  */
 export function RedeemBox() {
   const { t, i18n } = useTranslation();
@@ -76,6 +99,7 @@ export function RedeemBox() {
     tail: string;
   } | null>(null);
   const error = failure?.message ?? null;
+  const [lotteryLine, showLotteryLine, hideLotteryLine] = useLotteryLine();
   const inputRef = useRef<HTMLInputElement>(null);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
@@ -112,6 +136,11 @@ export function RedeemBox() {
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.redeemHistory,
       });
+      if (result.type === "balance" && result.value > 0) {
+        // 兑换的余额也计入抽奖赠送：次数、奖池一起刷新
+        void queryClient.invalidateQueries({ queryKey: lotteryQueryKeys.all });
+        if (mountedRef.current) showLotteryLine();
+      }
       if (result.type === "subscription") {
         void queryClient.invalidateQueries({
           queryKey: relayQueryKeys.subscriptions,
@@ -167,6 +196,7 @@ export function RedeemBox() {
             setCode(event.target.value);
             // 改了兑换码，上一次的错（红框和那句原因）就不再说的是这个码
             if (failure) setFailure(null);
+            hideLotteryLine();
           }}
         />
         <PillButton
@@ -202,6 +232,13 @@ export function RedeemBox() {
           />
         </div>
       )}
+      {/* 这一行自己是 role="status"：外面不再包一层，免得读屏念两遍 */}
+      {lotteryLine > 0 && (
+        <div className="px-1">
+          <LotteryAfterCredit key={lotteryLine} variant="redeem" />
+        </div>
+      )}
+      <LotteryRechargeHint source="redeem" />
     </div>
   );
 }

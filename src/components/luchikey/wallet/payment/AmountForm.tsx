@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { ExternalLink, ListOrdered } from "lucide-react";
@@ -7,6 +7,7 @@ import {
   FormErrorAlert,
   PillButton,
 } from "@/components/luchikey/kit";
+import type { UserCoupon } from "@/lib/api/relayCoupons";
 import type {
   CheckoutInfo,
   CreatedOrder,
@@ -23,10 +24,16 @@ import {
   type TopUpQuote,
 } from "@/lib/luchikey/payment";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { LotteryRechargeHint } from "../../lottery/LotteryRechargeHint";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import { useOpenRelayConsole } from "../../useOpenRelayConsole";
 import { AmountField } from "./AmountField";
 import { CouponPicker } from "./CouponPicker";
+import {
+  cardOnlyCurrencies,
+  initialAmountForCoupon,
+  initialMethodForCoupon,
+} from "./couponPreselect";
 import { readLastChoice } from "./lastChoice";
 import { MethodPicker } from "./MethodPicker";
 import { methodsByName } from "./paymentText";
@@ -48,6 +55,8 @@ interface AmountFormProps {
   onClose: () => void;
   onCreatingChange: (creating: boolean) => void;
   onOpenOrders: () => void;
+  /** 从券卡「去使用」打开：预选这张券，方式和金额尽量配上它 */
+  initialCoupon?: UserCoupon | null;
 }
 
 /** 充值返现活动（网关确认这个账号有资格时）：统一按一档赠送算，和网关下单时一样 */
@@ -105,25 +114,48 @@ function useDefaultMethod(
   return [method, setMethod] as const;
 }
 
+/** 首次挂载时的方式和金额：上次的选择；从券卡进来时按这张券调整（只算一次） */
+function useInitialChoice(
+  initialCoupon: UserCoupon | null,
+  names: readonly string[],
+  methods: ReadonlyMap<string, PayMethod>,
+) {
+  const [initial] = useState(() => {
+    const last = readLastChoice();
+    const lastMethod = last?.method ?? null;
+    const lastAmount = last?.amount ?? "";
+    if (!initialCoupon) return { method: lastMethod, amount: lastAmount };
+    const method = initialMethodForCoupon(
+      initialCoupon,
+      names,
+      methods,
+      lastMethod,
+    );
+    const currency = method ? (methods.get(method)?.currency ?? null) : null;
+    return {
+      method,
+      amount: initialAmountForCoupon(initialCoupon, currency, lastAmount),
+    };
+  });
+  return initial;
+}
+
 /**
  * 充值第一步：付款方式、金额、优惠券，下面是实付和到账的明细。用券时明细全按网关的试算，
  * 试算出来之前不让付（免得按旧数付）。
  */
 export function AmountForm(props: AmountFormProps) {
   const { info, onClose, onOpenOrders } = props;
+  const initialCoupon = props.initialCoupon ?? null;
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const { watchRecharge } = useRelayAccount();
   const openConsole = useOpenRelayConsole();
-  const last = useMemo(readLastChoice, []);
-  const [amountText, setAmountText] = useState(last?.amount ?? "");
   const methods = useMemo(() => methodsByName(info), [info]);
   const names = useMemo(() => orderMethods([...methods.keys()]), [methods]);
-  const [method, setMethod] = useDefaultMethod(
-    names,
-    methods,
-    last?.method ?? null,
-  );
+  const initial = useInitialChoice(initialCoupon, names, methods);
+  const [amountText, setAmountText] = useState(initial.amount);
+  const [method, setMethod] = useDefaultMethod(names, methods, initial.method);
   const order = useTopUpSubmit(props);
   const { creating } = order;
   const topUp = useTopUpState();
@@ -160,7 +192,12 @@ export function AmountForm(props: AmountFormProps) {
     amount: validAmount ? amount : null,
     method: card ? null : method,
     currency,
+    initialCoupon,
   });
+  const cardOnly = useMemo(
+    () => cardOnlyCurrencies(names, methods),
+    [names, methods],
+  );
   useRefreshOnPaymentSwitch({
     checkoutClosed: info.balanceDisabled,
     settingsOpen: topUp === "available",
@@ -168,11 +205,16 @@ export function AmountForm(props: AmountFormProps) {
   });
   // 关着时被拒的「没下成单：…关了」在重新开放后过时了：清掉，免得和能点的「去付款」矛盾
   useOnPaymentReopen(closed, order.clearSwitchRefusal);
-  // 用券时等网关试算出来（或改了金额正在重算）才能付，按的就是显示的那个数
+  // 用券时等网关试算出来（或改了金额正在重算）才能付，按的就是显示的那个数；
+  // 预选了券、券列表还在取或没取到时也先不让付（不然会悄悄按原价付）：
+  // 没取到时等重新加载成功，或用户自己选「不用券」
+  const couponLoading =
+    coupon.selectedId !== null && (coupon.loading || coupon.loadFailed);
   const couponBlocks =
-    coupon.activeId !== null &&
-    validAmount &&
-    (coupon.quote === null || coupon.quoteState.settling);
+    couponLoading ||
+    (coupon.activeId !== null &&
+      validAmount &&
+      (coupon.quote === null || coupon.quoteState.settling));
 
   const submit = () => {
     if (creating || closed || !method || !selected) return;
@@ -201,21 +243,27 @@ export function AmountForm(props: AmountFormProps) {
     ? t("luchikey.pay.payInBrowser")
     : creating
       ? t("luchikey.pay.creating")
-      : coupon.activeId !== null
-        ? coupon.quote
-          ? t("luchikey.pay.payAmount", {
-              amount: formatPayAmount(
-                coupon.quote.payAmount,
-                coupon.quote.currency,
-                locale,
-              ),
-            })
-          : t("luchikey.pay.pay")
-        : quote && !problem
-          ? t("luchikey.pay.payAmount", {
-              amount: formatPayAmount(quote.total.max, quote.currency, locale),
-            })
-          : t("luchikey.pay.pay");
+      : couponLoading
+        ? t("luchikey.pay.pay")
+        : coupon.activeId !== null
+          ? coupon.quote
+            ? t("luchikey.pay.payAmount", {
+                amount: formatPayAmount(
+                  coupon.quote.payAmount,
+                  coupon.quote.currency,
+                  locale,
+                ),
+              })
+            : t("luchikey.pay.pay")
+          : quote && !problem
+            ? t("luchikey.pay.payAmount", {
+                amount: formatPayAmount(
+                  quote.total.max,
+                  quote.currency,
+                  locale,
+                ),
+              })
+            : t("luchikey.pay.pay");
 
   return (
     <form
@@ -254,7 +302,11 @@ export function AmountForm(props: AmountFormProps) {
         {!card && !closed && (
           <CouponPicker
             coupons={coupon.coupons}
+            loading={coupon.loading}
             loadFailed={coupon.loadFailed}
+            goneName={coupon.goneName}
+            tierBonus={info.campaign !== null || info.bonusTiers.length > 0}
+            cardOnlyCurrencies={cardOnly}
             onReload={coupon.reload}
             selectedId={coupon.selectedId}
             onChange={(id) => {
@@ -272,6 +324,10 @@ export function AmountForm(props: AmountFormProps) {
         )}
         {!card && coupon.activeId === null && quote && !problem && (
           <QuotePanel quote={quote} locale={locale} />
+        )}
+        {/* 充值赠送抽奖（抽奖开着、有参与赠送的奖池时）；「查看奖池」先关掉这个对话框 */}
+        {!closed && (
+          <LotteryRechargeHint source="recharge" onBeforeOpen={onClose} />
         )}
         {card && (
           <p className="m-0 rounded-[14px] bg-[var(--lk-fill)] px-3 py-2.5 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
@@ -311,7 +367,11 @@ export function AmountForm(props: AmountFormProps) {
   );
 }
 
-/** 金额不对、下单失败（带「联系客服」）、待支付太多（去「我的订单」） */
+/**
+ * 金额不对、下单失败（带「联系客服」）、待支付太多（去「我的订单」）。
+ * 排在可滚动正文最下面（选券、明细、抽奖提示都在它上面）：下单失败时滚到能看见的地方，
+ * 不然按钮在滚动区外，点了「付款」只看到没反应。
+ */
 function FormProblems({
   problem,
   error,
@@ -324,10 +384,14 @@ function FormProblems({
   onOpenOrders: () => void;
 }) {
   const { t } = useTranslation();
+  const boxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) boxRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error]);
   const text = error ?? problem;
   if (!text) return null;
   return (
-    <div className="flex flex-col gap-1.5">
+    <div ref={boxRef} className="flex flex-col gap-1.5">
       <FormErrorAlert>{text}</FormErrorAlert>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {pendingLimit && (

@@ -1,16 +1,27 @@
 import type { TFunction } from "i18next";
 import { isRelayError } from "@/lib/api/relayAccount";
 import type { CouponTemplate, UserCoupon } from "@/lib/api/relayCoupons";
-import { formatPayAmount, normalizeCurrency } from "@/lib/luchikey/payment";
+import { formatDate } from "@/lib/luchikey/format";
+import {
+  currencyDigits,
+  formatPayAmount,
+  normalizeCurrency,
+} from "@/lib/luchikey/payment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 
-/** 整数金额不写 .00：「满 ¥100 可用」 */
+/**
+ * 整数金额不写 .00：「满 ¥100 可用」。只去掉恰好那几位小数的零（看币种的小数位数）：
+ * 日元、韩元这类没有小数的币种不动，免得把千分位「¥1,000」误当成小数削成「¥1」。
+ */
 export function shortMoney(
   amount: number,
   currency: string,
   locale: string,
 ): string {
-  return formatPayAmount(amount, currency, locale).replace(/[.,]0+$/, "");
+  const text = formatPayAmount(amount, currency, locale);
+  const digits = currencyDigits(currency);
+  if (digits === 0) return text;
+  return text.replace(new RegExp(`[.,]0{${digits}}$`), "");
 }
 
 /** 百分比最多两位小数（7.5 → 7.5，7.000000001 → 7） */
@@ -148,4 +159,67 @@ export function couponErrorText(t: TFunction, error: unknown): string {
     return t(`luchikey.coupons.errors.${error.reason}`);
   }
   return relayErrorMessage(t, error);
+}
+
+/** 几天内到期算「快到期」（用警示色） */
+const EXPIRES_SOON_DAYS = 3;
+const DAY_MS = 86_400_000;
+
+const startOfDay = (time: number) => {
+  const date = new Date(time);
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+  ).getTime();
+};
+
+export interface CouponExpiry {
+  text: string;
+  /** 3 天内到期：用警示色 */
+  soon: boolean;
+}
+
+/**
+ * 到期时间（按本机日期算天数）：当天写「今天到期」，1–3 天写「N 天后到期」，其余写「日期 到期」。
+ * 没有到期时间或认不出时 null。
+ */
+export function couponExpiryText(
+  t: TFunction,
+  expiresAt: string | null,
+  locale: string,
+  now: number = Date.now(),
+): CouponExpiry | null {
+  if (!expiresAt) return null;
+  const at = Date.parse(expiresAt);
+  if (!Number.isFinite(at)) return null;
+  const days = Math.round((startOfDay(at) - startOfDay(now)) / DAY_MS);
+  if (days <= 0) {
+    return { text: t("luchikey.coupons.picker.expiresToday"), soon: true };
+  }
+  if (days <= EXPIRES_SOON_DAYS) {
+    return {
+      text: t("luchikey.coupons.picker.expiresSoon", { count: days }),
+      soon: true,
+    };
+  }
+  return {
+    text: t("luchikey.coupons.picker.expires", {
+      date: formatDate(expiresAt, locale),
+    }),
+    soon: false,
+  };
+}
+
+/** 可用的券按到期先后排（快到期的在前，没有到期时间的放最后；同时到期按 id） */
+export function sortByExpiry(coupons: readonly UserCoupon[]): UserCoupon[] {
+  const expiry = (coupon: UserCoupon) => {
+    const at = coupon.expiresAt ? Date.parse(coupon.expiresAt) : Number.NaN;
+    return Number.isFinite(at) ? at : Number.POSITIVE_INFINITY;
+  };
+  return [...coupons].sort((a, b) => {
+    const [first, second] = [expiry(a), expiry(b)];
+    if (first !== second) return first < second ? -1 : 1;
+    return a.id - b.id;
+  });
 }

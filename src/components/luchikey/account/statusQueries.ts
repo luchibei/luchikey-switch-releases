@@ -47,10 +47,10 @@ function shouldRetryStatus(failureCount: number, error: unknown): boolean {
   return retryTransient(failureCount, error);
 }
 
+// 不带 recent_samples：应用不画网页卡片的「最近样本」小格，省掉网关的一次额外查询
 const DEFAULT_V2_QUERY = {
   range: "90m",
   group_by: "platform_group",
-  recent_samples: "1",
 };
 
 export interface ChannelStatusOverview {
@@ -168,7 +168,8 @@ export function buildOverviewFromV3(data: V3StatusData): ChannelStatusOverview {
   return {
     mode: "v3",
     ...summarizeHealth(healths),
-    dataThrough: data.dataThrough || data.generatedAt || null,
+    // 网页无数据时写「暂无统计数据」，不拿生成时间冒充
+    dataThrough: data.dataThrough || null,
     byGroupId,
     byGroupName,
     v3: data,
@@ -272,6 +273,44 @@ export function useChannelStatusOverview(pollIntervalMs: number = 5 * 60_000) {
   };
 }
 
+/** 网关接受的 end：正的安全整数秒（0、负数、NaN 会被网关 400） */
+export function isValidV3End(end: number | null): end is number {
+  return end !== null && Number.isSafeInteger(end) && end > 0;
+}
+
+/**
+ * V3 历史时段（end 为 unix 秒）。最新时段用首页共用的总览，这里只取翻过的时段：
+ * 看过的 5 分钟内走缓存，不轮询、不随焦点刷新（同网页只在最新时段自动刷新）。
+ */
+export function useV3StatusWindow(end: number | null) {
+  const signedIn = useRelaySignedIn();
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: relayQueryKeys.statusV3Window(end ?? 0),
+    queryFn: () => statusApi.v3Status(String(end)),
+    enabled: signedIn && isValidV3End(end),
+    staleTime: 5 * 60_000,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
+    retry: shouldRetryStatus,
+  });
+
+  // 模式漂移：重取公开设置，页面随之切到新的模式
+  useEffect(() => {
+    if (
+      isRelayError(query.error) &&
+      query.error.reason === "CHANNEL_MONITOR_MODE_MISMATCH"
+    ) {
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.publicSettings,
+      });
+    }
+  }, [query.error, queryClient]);
+
+  return query;
+}
+
 export function useV3Incidents(page: number, enabled: boolean) {
   const signedIn = useRelaySignedIn();
   return useQuery({
@@ -291,17 +330,6 @@ export function useV1MonitorDetail(id: number | null) {
     queryFn: () => statusApi.v1Detail(id!),
     enabled: signedIn && id !== null && id > 0,
     staleTime: 60_000,
-    retry: shouldRetryStatus,
-  });
-}
-
-export function usePelicanList(enabled: boolean) {
-  const signedIn = useRelaySignedIn();
-  return useQuery({
-    queryKey: relayQueryKeys.pelicanList,
-    queryFn: () => statusApi.pelicanList(),
-    enabled: signedIn && enabled,
-    staleTime: 5 * 60_000,
     retry: shouldRetryStatus,
   });
 }

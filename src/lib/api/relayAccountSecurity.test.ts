@@ -106,6 +106,15 @@ describe("profileApi", () => {
       wechat: true,
       dingtalk: false,
     });
+    // 老网关没有冻结金额字段：当 0
+    expect(read.frozenBalance).toBe(0);
+  });
+
+  it("reads the frozen balance, also when the gateway sends it as text", async () => {
+    invoke.mockResolvedValueOnce({ ...profile, frozen_balance: 3.5 });
+    expect((await profileApi.get()).frozenBalance).toBe(3.5);
+    invoke.mockResolvedValueOnce({ ...profile, frozen_balance: "1.25" });
+    expect((await profileApi.get()).frozenBalance).toBe(1.25);
   });
 
   it("sends only the fields being changed, in the gateway's names", async () => {

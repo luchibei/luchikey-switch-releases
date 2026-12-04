@@ -123,6 +123,8 @@ function gateway(mode: "v1" | "v2") {
           metrics: metric(0.55),
           health: HEALTH,
         };
+      case "monitor.v2Dimensions":
+        return { platforms: [], groups: [], models: [] };
       case "monitor.v2Models":
         return {
           coverage: coverage(300),
@@ -214,8 +216,9 @@ describe("StatusPage time ranges (V2)", () => {
     expect(matrixQueries).toContainEqual({
       range: "24h",
       group_by: "platform_group",
-      recent_samples: "1",
     });
+    // 应用不画「最近样本」小格，任何矩阵请求都不带 recent_samples
+    expect(matrixQueries.some((q) => q && "recent_samples" in q)).toBe(false);
     const snapshotRanges = callsTo("monitor.v2Snapshot").map(
       ([, args]) => (args as CallArgs).args?.query?.range,
     );

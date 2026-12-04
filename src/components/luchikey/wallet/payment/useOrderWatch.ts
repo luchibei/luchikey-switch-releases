@@ -75,6 +75,8 @@ export function useOrderWatch(
             2 ** Math.min(3, Math.max(1, current.state.fetchFailureCount)),
         );
       }
+      // 付了但券冲突、等人工核对：立即停（和网页一样），不会马上到账
+      if (current.state.data?.reviewRequired) return false;
       const status = current.state.data?.status;
       // 待支付、以及付了还在入账时接着查：真加到余额里了对话框才说「到账了」
       if (!status || orderPhase(status) === "pending" || isCrediting(status)) {
@@ -88,7 +90,9 @@ export function useOrderWatch(
   });
 
   const verifies = useRef(0);
-  const pending = !query.data || orderPhase(query.data.status) === "pending";
+  const pending =
+    (!query.data || orderPhase(query.data.status) === "pending") &&
+    !query.data?.reviewRequired;
   useEffect(() => {
     verifies.current = 0;
   }, [orderId]);

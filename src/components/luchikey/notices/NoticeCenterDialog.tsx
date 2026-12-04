@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useAnnouncements } from "../account/supportQueries";
+import { LotteryPendingSection } from "./LotteryPendingSection";
 import { NoticeDetail } from "./NoticeDetail";
 import { NoticeList } from "./NoticeList";
 import { isUnread } from "./noticeModel";
@@ -26,7 +27,8 @@ const NO_IDS: ReadonlySet<number> = new Set();
 
 /**
  * 公告（原生，标题条的铃铛打开）：列表（未读在前、只看未读、全部已读），点一条在同一个对话框里
- * 看全文（打开就标为已读），左上角或 Esc 回到列表，再按 Esc 才关掉。
+ * 看全文（打开就标为已读），左上角或 Esc 回到列表，再按 Esc 才关掉。列表顶上是「待抽奖」
+ * （有抽奖次数时），点一行关掉公告、打开抽奖页。
  */
 export function NoticeCenterDialog({
   open,
@@ -41,6 +43,8 @@ export function NoticeCenterDialog({
   const [focusId, setFocusId] = useState<number | null>(null);
   const [wasOpen, setWasOpen] = useState(open);
   const listScroll = useRef(0);
+  // 这次是点「待抽奖」一行关掉的：焦点交给抽奖页（定位到的奖池标题），不再放回铃铛
+  const closedToNavigate = useRef(false);
 
   // 每次打开都从列表开始（「只看未读」保留）。在打开的这一次渲染里就改，不等画出来；
   // 关的时候不动，淡出动画里还是刚才的样子
@@ -53,9 +57,10 @@ export function NoticeCenterDialog({
     }
   }
 
-  // 列表滚到哪儿只在这一次打开里记着（关掉时清零，不影响画面）
+  // 列表滚到哪儿只在这一次打开里记着（关掉时清零，不影响画面）；每次打开时焦点照常放回铃铛
   useEffect(() => {
-    if (!open) listScroll.current = 0;
+    if (open) closedToNavigate.current = false;
+    else listScroll.current = 0;
   }, [open]);
 
   const openNotice = (id: number, ids: readonly number[]) => {
@@ -74,6 +79,11 @@ export function NoticeCenterDialog({
 
   const close = () => onOpenChange(false);
 
+  const closeToNavigate = () => {
+    closedToNavigate.current = true;
+    close();
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -85,6 +95,12 @@ export function NoticeCenterDialog({
           backToList();
         }}
         onCloseAutoFocus={(event) => {
+          if (closedToNavigate.current) {
+            // Radix 默认会把焦点放回打开前的元素（铃铛），会抢走抽奖页已经放好的焦点
+            closedToNavigate.current = false;
+            event.preventDefault();
+            return;
+          }
           const target = returnFocusRef?.current;
           if (!target) return;
           event.preventDefault();
@@ -108,6 +124,7 @@ export function NoticeCenterDialog({
             scrollTop={listScroll}
             onOpen={openNotice}
             onClose={close}
+            top={<LotteryPendingSection onBeforeOpen={closeToNavigate} />}
           />
         )}
       </DialogContent>

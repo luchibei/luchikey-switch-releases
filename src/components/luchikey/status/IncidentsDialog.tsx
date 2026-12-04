@@ -11,28 +11,52 @@ import {
   FormErrorAlert,
   NARROW_DIALOG_CLASS,
   PillButton,
-  StatusPill,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { cn } from "@/lib/utils";
 import { useV3Incidents } from "../account/statusQueries";
+import { V3IncidentRow } from "./V3IncidentRow";
+
+const P = "luchikey.status.v3.incidents";
+
+/** 事件跳到状态条：resolve 给出要看的 end（null 不给入口），onJump 关闭对话框并跳过去 */
+export interface IncidentJump {
+  resolve: (startedAt: string) => number | "latest" | null;
+  onJump: (end: number | "latest") => void;
+}
 
 export function IncidentsDialog({
   open,
   onOpenChange,
+  jump,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  jump?: IncidentJump;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const [page, setPage] = useState(1);
   const query = useV3Incidents(page, open);
+  const data = query.data;
+  const items = data?.items ?? [];
+  // 进行中事件的时长按本机时钟算到现在（只影响显示）
+  const nowMs = Date.now();
 
   const handleOpenChange = (next: boolean) => {
     if (!next) setPage(1);
     onOpenChange(next);
+  };
+
+  const jumpFor = (startedAt: string) => {
+    const target = jump?.resolve(startedAt) ?? null;
+    if (target === null || !jump) return undefined;
+    return () => {
+      handleOpenChange(false);
+      jump.onJump(target);
+    };
   };
 
   return (
@@ -41,20 +65,22 @@ export function IncidentsDialog({
         <DialogHeading
           icon={TriangleAlert}
           tone="amber"
-          title={t("luchikey.status.incidentsTitle")}
-          description={t("luchikey.status.subtitleV3")}
+          title={t(`${P}.title`)}
+          description={t(`${P}.hint`, {
+            since: data?.since ? formatDateTime(data.since, locale) : "—",
+          })}
         />
         <div className="flex max-h-[min(60vh,460px)] flex-col gap-2.5 overflow-y-auto px-7 pb-5 pt-2">
           {query.isLoading && (
             <p role="status" className="text-[13px] text-[var(--lk-ink-3)]">
-              {t("luchikey.status.loadingIncidents")}
+              {t(`${P}.loading`)}
             </p>
           )}
           {query.isError && (
             <FormErrorAlert>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  {t("luchikey.status.incidentsLoadFailed", {
+                  {t(`${P}.loadFailed`, {
                     error: relayErrorMessage(t, query.error),
                   })}
                 </span>
@@ -70,69 +96,93 @@ export function IncidentsDialog({
               </div>
             </FormErrorAlert>
           )}
-          {!query.isLoading &&
-            !query.isError &&
-            (query.data?.items.length ?? 0) === 0 && (
-              <p className="text-[13px] text-[var(--lk-ink-3)]">
-                {t("luchikey.status.incidentsEmpty")}
-              </p>
+          {!query.isLoading && !query.isError && items.length === 0 && (
+            <p className="text-[13px] text-[var(--lk-ink-3)]">
+              {t(`${P}.empty`)}
+            </p>
+          )}
+          <div
+            aria-busy={query.isPlaceholderData || undefined}
+            className={cn(
+              "flex flex-col gap-2.5 motion-safe:transition-opacity",
+              query.isPlaceholderData && "opacity-60",
             )}
-          {query.data?.items.map((item, idx) => (
-            <div
-              key={`${item.componentId}-${item.startedAt}-${idx}`}
-              className="lk-row rounded-2xl p-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[13px] font-bold text-[var(--lk-ink-1)]">
-                  {item.componentName}
-                </span>
-                <StatusPill tone={item.endedAt ? "off" : "exhausted"}>
-                  <span className="lk-num">
-                    {item.endedAt
-                      ? formatDateTime(item.endedAt, locale)
-                      : t("luchikey.status.ongoing")}
-                  </span>
-                </StatusPill>
-              </div>
-              <div className="lk-num mt-1 text-[11.5px] text-[var(--lk-ink-3)]">
-                {formatDateTime(item.startedAt, locale)} ·{" "}
-                {t("luchikey.status.durationSlots", { n: item.downSlots })}
-              </div>
-              {item.topError && (
-                <div className="mt-1 whitespace-pre-wrap break-all rounded-lg bg-[var(--lk-fill)] px-2 py-1 font-mono text-[11px] text-[var(--lk-ink-2)]">
-                  {item.topError}
-                </div>
-              )}
-            </div>
-          ))}
-          {query.data && query.data.total > query.data.pageSize && (
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <span className="lk-num mr-auto text-[12px] text-[var(--lk-ink-3)]">
-                {t("luchikey.status.incidentsPage", { page })}
-              </span>
-              <PillButton
-                size="sm"
-                variant="outline"
-                icon={ChevronLeft}
-                aria-label={t("luchikey.status.prevPage")}
-                disabled={page <= 1 || query.isFetching}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
+          >
+            {items.map((item, idx) => (
+              <V3IncidentRow
+                key={`${item.componentId}-${item.startedAt}-${idx}`}
+                item={item}
+                locale={locale}
+                nowMs={nowMs}
+                onViewInStrip={jumpFor(item.startedAt)}
               />
-              <PillButton
-                size="sm"
-                variant="outline"
-                icon={ChevronRight}
-                aria-label={t("luchikey.status.nextPage")}
-                disabled={
-                  page * query.data.pageSize >= query.data.total ||
-                  query.isFetching
-                }
-                onClick={() => setPage((p) => p + 1)}
-              />
-            </div>
+            ))}
+          </div>
+          {data && (
+            <IncidentsPager
+              total={data.total}
+              page={page}
+              shownPage={data.page}
+              pageSize={data.pageSize}
+              busy={query.isFetching}
+              onPage={setPage}
+            />
           )}
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** 页脚：始终「共 N 条」；超过一页时再给上一页、下一页和「页 / 总页」 */
+function IncidentsPager({
+  total,
+  page,
+  shownPage,
+  pageSize,
+  busy,
+  onPage,
+}: {
+  total: number;
+  page: number;
+  /** 网关回的页码（翻页途中仍是上一页的） */
+  shownPage: number;
+  pageSize: number;
+  busy: boolean;
+  onPage: (page: number) => void;
+}) {
+  const { t } = useTranslation();
+  const size = Math.max(1, pageSize);
+  const pages = Math.max(1, Math.ceil(total / size));
+  const paged = total > size || page > 1;
+  return (
+    <div className="flex items-center justify-end gap-2 pt-2">
+      <span className="lk-num me-auto text-[12px] text-[var(--lk-ink-3)]">
+        {t(`${P}.total`, { count: total })}
+      </span>
+      {paged && (
+        <>
+          <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
+            {t(`${P}.pageOf`, { page: shownPage, pages })}
+          </span>
+          <PillButton
+            size="sm"
+            variant="outline"
+            icon={ChevronLeft}
+            aria-label={t("luchikey.status.prevPage")}
+            disabled={page <= 1 || busy}
+            onClick={() => onPage(Math.max(1, page - 1))}
+          />
+          <PillButton
+            size="sm"
+            variant="outline"
+            icon={ChevronRight}
+            aria-label={t("luchikey.status.nextPage")}
+            disabled={page >= pages || busy}
+            onClick={() => onPage(page + 1)}
+          />
+        </>
+      )}
+    </div>
   );
 }

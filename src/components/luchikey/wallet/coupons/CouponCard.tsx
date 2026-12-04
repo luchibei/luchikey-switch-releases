@@ -1,8 +1,11 @@
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { StatusPill, type StatusTone } from "@/components/luchikey/kit";
 import type { CouponKind, UserCoupon } from "@/lib/api/relayCoupons";
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import { cn } from "@/lib/utils";
+import { orderStatusCodeLabel } from "../payment/orderStatus";
 import {
   couponKindLabel,
   couponRuleText,
@@ -30,10 +33,16 @@ const STATUS_TONE: Record<string, StatusTone> = {
 };
 
 /**
- * 一张券（卡包风格的票根）：左边是优惠多少和种类，右边是券名、门槛、有效期和来源；
- * 用过的写用在哪一单、省了多少。
+ * 一张券（卡包风格的票根）：左边是优惠多少和种类，右边是券名、门槛、有效期、来源和券号；
+ * 用过的写用在哪一单（和那一单现在的状态）、省了多少。`actions` 放在右列底部（去使用、查看订单）。
  */
-export function CouponCard({ coupon }: { coupon: UserCoupon }) {
+export function CouponCard({
+  coupon,
+  actions,
+}: {
+  coupon: UserCoupon;
+  actions?: ReactNode;
+}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const template = coupon.template;
@@ -78,28 +87,44 @@ export function CouponCard({ coupon }: { coupon: UserCoupon }) {
           ].join(" · ")}
         </p>
         <CouponMeta coupon={coupon} />
+        {actions && (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            {actions}
+          </div>
+        )}
       </div>
     </article>
   );
 }
 
-/** 小字：有效期 / 用在哪一单、省了多少、来源、能不能叠加 */
+/** 第一行小字：用在哪一单（加上那一单现在的状态，比如「已退款」）/ 锁在哪一单 / 有效期 */
+function orderLine(t: TFunction, coupon: UserCoupon, locale: string) {
+  if (coupon.status === "used" && coupon.usedAt && coupon.orderId) {
+    const line = t("luchikey.coupons.card.usedOn", {
+      date: formatDateTime(coupon.usedAt, locale),
+      order: coupon.orderId,
+    });
+    const status = orderStatusCodeLabel(t, coupon.orderStatus);
+    return status
+      ? t("luchikey.coupons.card.orderStatus", { line, status })
+      : line;
+  }
+  if (coupon.status === "reserved" && coupon.orderId) {
+    return t("luchikey.coupons.card.lockedOn", { order: coupon.orderId });
+  }
+  return coupon.expiresAt
+    ? t("luchikey.coupons.card.expires", {
+        date: formatDateTime(coupon.expiresAt, locale),
+      })
+    : null;
+}
+
+/** 小字：有效期 / 用在哪一单、省了多少、来源和券号、能不能叠加 */
 function CouponMeta({ coupon }: { coupon: UserCoupon }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const lines = [
-    coupon.status === "used" && coupon.usedAt && coupon.orderId
-      ? t("luchikey.coupons.card.usedOn", {
-          date: formatDateTime(coupon.usedAt, locale),
-          order: coupon.orderId,
-        })
-      : coupon.status === "reserved" && coupon.orderId
-        ? t("luchikey.coupons.card.lockedOn", { order: coupon.orderId })
-        : coupon.expiresAt
-          ? t("luchikey.coupons.card.expires", {
-              date: formatDateTime(coupon.expiresAt, locale),
-            })
-          : null,
+    orderLine(t, coupon, locale),
     coupon.status === "used" && coupon.discountAmount > 0
       ? t("luchikey.coupons.card.saved", {
           amount: shortMoney(
@@ -118,6 +143,8 @@ function CouponMeta({ coupon }: { coupon: UserCoupon }) {
       t("luchikey.coupons.card.source", {
         source: couponSourceLabel(t, coupon.source),
       }),
+      // 券号：用券记录按券 ID 搜索时要用
+      `#${coupon.id}`,
       t(
         coupon.template.stackable
           ? "luchikey.coupons.card.stackYes"

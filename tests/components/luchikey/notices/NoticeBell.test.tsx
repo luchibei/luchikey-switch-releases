@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -9,6 +9,10 @@ import { notice, readNotice, signedIn } from "./noticeFixtures";
 
 const noticesApi = vi.hoisted(() => ({ list: vi.fn(), markRead: vi.fn() }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
+// 铃铛和公告里的「待抽奖」读公开设置和奖池
+const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
+const lotteryApi = vi.hoisted(() => ({ pools: vi.fn() }));
+const lotteryIntent = vi.hoisted(() => ({ openLotteryPage: vi.fn() }));
 const account = vi.hoisted(() => ({
   signedIn: true,
   status: undefined as unknown,
@@ -29,6 +33,15 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
 }));
+vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
+  usageApi,
+}));
+vi.mock("@/lib/api/relayLottery", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayLottery")>()),
+  lotteryApi,
+}));
+vi.mock("@/components/luchikey/lottery/lotteryIntent", () => lotteryIntent);
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
 }));
@@ -59,6 +72,10 @@ beforeEach(() => {
   account.status = signedIn();
   account.reportError.mockReset();
   relayAccountApi.status.mockReset().mockResolvedValue(signedIn());
+  usageApi.publicSettings
+    .mockReset()
+    .mockResolvedValue({ lotteryEnabled: false });
+  lotteryApi.pools.mockReset().mockResolvedValue([]);
   noticesApi.list.mockReset().mockResolvedValue([]);
   noticesApi.markRead.mockReset().mockResolvedValue(undefined);
   toast.success.mockReset();
@@ -157,6 +174,127 @@ describe("NoticeBell", () => {
     await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(bell).toHaveFocus());
+  });
+});
+
+describe("NoticeBell lottery draws", () => {
+  // 奖池的形状只取铃铛用到的字段（解析后的 LotteryPool）
+  function pools(...available: [number, boolean][]) {
+    return available.map(([count, drawEnabled], index) => ({
+      id: index + 1,
+      name: `池${index + 1}`,
+      mode: "single",
+      threshold: 10,
+      grantEnabled: true,
+      drawEnabled,
+      sortOrder: index,
+      available: count,
+      debt: 0,
+      progress: 0,
+      prizes: [],
+      inviteConfig: null,
+    }));
+  }
+
+  beforeEach(() => {
+    usageApi.publicSettings.mockResolvedValue({ lotteryEnabled: true });
+  });
+
+  it("shows a green count when only draws are waiting", async () => {
+    lotteryApi.pools.mockResolvedValue(pools([3, true], [5, false]));
+    renderBell();
+    expect(
+      await screen.findByRole("button", { name: "公告；3 次待抽奖" }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("lk-notice-draws-badge")).toHaveTextContent("3");
+    expect(screen.queryByTestId("lk-notice-badge")).toBeNull();
+    expect(screen.queryByTestId("lk-notice-draws-dot")).toBeNull();
+  });
+
+  it("caps the draws badge at 99+", async () => {
+    lotteryApi.pools.mockResolvedValue(pools([150, true]));
+    renderBell();
+    await screen.findByRole("button", { name: "公告；150 次待抽奖" });
+    expect(screen.getByTestId("lk-notice-draws-badge")).toHaveTextContent(
+      "99+",
+    );
+  });
+
+  it("keeps the red unread count and adds a green dot", async () => {
+    noticesApi.list.mockResolvedValue([notice(3), notice(2)]);
+    lotteryApi.pools.mockResolvedValue(pools([3, true]));
+    renderBell();
+    expect(
+      await screen.findByRole("button", {
+        name: "公告，2 条未读；3 次待抽奖",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("lk-notice-badge")).toHaveTextContent("2");
+    expect(screen.getByTestId("lk-notice-draws-dot")).toBeInTheDocument();
+    expect(screen.queryByTestId("lk-notice-draws-badge")).toBeNull();
+  });
+
+  it.each([
+    ["the lottery is off", false, pools([3, true])],
+    ["no draws are waiting", true, pools([0, true], [4, false])],
+  ])("looks as before when %s", async (_name, lotteryEnabled, list) => {
+    usageApi.publicSettings.mockResolvedValue({ lotteryEnabled });
+    lotteryApi.pools.mockResolvedValue(list);
+    noticesApi.list.mockResolvedValue([notice(1)]);
+    renderBell();
+    await screen.findByRole("button", { name: "公告，1 条未读" });
+    await waitFor(() => expect(usageApi.publicSettings).toHaveBeenCalled());
+    if (lotteryEnabled) {
+      await waitFor(() => expect(lotteryApi.pools).toHaveBeenCalled());
+    }
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 0));
+    });
+    expect(
+      screen.getByRole("button", { name: "公告，1 条未读" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("lk-notice-draws-dot")).toBeNull();
+    expect(screen.queryByTestId("lk-notice-draws-badge")).toBeNull();
+  });
+
+  it("leaves focus on the lottery page when a waiting pool is opened", async () => {
+    const user = userEvent.setup();
+    lotteryApi.pools.mockResolvedValue(pools([3, true]));
+    // 抽奖页定位到奖池后把焦点放到卡片标题上（真实页面在下一次渲染之后才放）
+    const poolTitle = document.createElement("h2");
+    poolTitle.tabIndex = -1;
+    document.body.append(poolTitle);
+    lotteryIntent.openLotteryPage.mockReset().mockImplementation(() => {
+      window.setTimeout(() => poolTitle.focus(), 0);
+    });
+    renderBell();
+    const bell = await screen.findByRole("button", {
+      name: "公告；3 次待抽奖",
+    });
+    await user.click(bell);
+    const dialog = await screen.findByRole("dialog", { name: "公告" });
+    await user.click(
+      await within(dialog).findByRole("button", { name: /池1/ }),
+    );
+    expect(lotteryIntent.openLotteryPage).toHaveBeenCalledWith(1);
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    // 等关掉后的自动聚焦跑完：不把焦点抢回铃铛
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 20));
+    });
+    expect(poolTitle).toHaveFocus();
+    expect(bell).not.toHaveFocus();
+    poolTitle.remove();
+
+    // 下一次照常关掉时焦点还是回到铃铛
+    await user.click(bell);
+    const again = await screen.findByRole("dialog", { name: "公告" });
+    await user.click(
+      within(again).getByRole("button", { name: "common.close" }),
     );
     await waitFor(() => expect(bell).toHaveFocus());
   });

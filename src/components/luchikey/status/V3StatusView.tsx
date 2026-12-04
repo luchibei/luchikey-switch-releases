@@ -1,134 +1,113 @@
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  PillButton,
-  StatusPill,
-  StatusStrip,
-  type StatusStripCell,
-} from "@/components/luchikey/kit";
-import type { V3StatusData } from "@/lib/api/relayStatus";
-import { formatMultiplier } from "@/lib/luchikey/modelPrice";
-import { TONE_FOR_HEALTH, formatClock, healthLabel } from "./statusFormat";
+import { ChevronDown } from "lucide-react";
+import { HelpTip } from "@/components/ui/help-tip";
+import { cn } from "@/lib/utils";
+import { V3ComponentRow } from "./V3ComponentRow";
+import type { V3CellContext } from "./v3Cells";
+import { formatV3Availability, type V3Category } from "./v3Format";
 
+/**
+ * V3 分类列表：分类名（有说明时带「?」）、可折叠的「N 个组件」、分类可用率，以及各组件行。
+ * 过滤和折叠状态由 V3Section 管，这里只画。
+ */
 export function V3StatusView({
-  data,
-  locale,
+  categories,
+  cellContext,
+  collapsed,
+  onToggle,
   onReportIssue,
 }: {
-  data: V3StatusData;
-  locale: string;
+  categories: readonly V3Category[];
+  cellContext: V3CellContext;
+  collapsed: ReadonlySet<number>;
+  onToggle: (categoryId: number) => void;
+  onReportIssue?: (name: string) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-4">
+      {categories.map((cat) => (
+        <V3CategoryBlock
+          key={cat.id}
+          category={cat}
+          cellContext={cellContext}
+          expanded={!collapsed.has(cat.id)}
+          onToggle={() => onToggle(cat.id)}
+          onReportIssue={onReportIssue}
+        />
+      ))}
+    </div>
+  );
+}
+
+function V3CategoryBlock({
+  category,
+  cellContext,
+  expanded,
+  onToggle,
+  onReportIssue,
+}: {
+  category: V3Category;
+  cellContext: V3CellContext;
+  expanded: boolean;
+  onToggle: () => void;
   onReportIssue?: (name: string) => void;
 }) {
   const { t } = useTranslation();
-
-  const renderComponent = (
-    comp: V3StatusData["categories"][number]["components"][number],
-  ) => {
-    const cells: StatusStripCell[] = comp.cells.map((cell, idx) =>
-      cell
-        ? {
-            key: `${cell.start}-${idx}`,
-            state: cell.health,
-            label: formatClock(cell.start, locale) || cell.start,
-            detail: [
-              cell.insufficient
-                ? t("luchikey.status.unknownSummary")
-                : `${(cell.successRate * 100).toFixed(1)}%`,
-              cell.ttftP50Ms ? `${Math.round(cell.ttftP50Ms)} ms` : null,
-              cell.probed && cell.probeLatencyMs
-                ? t("luchikey.status.probedBadge", {
-                    ms: Math.round(cell.probeLatencyMs),
-                  })
-                : null,
-              cell.topError,
-            ]
-              .filter(Boolean)
-              .join(" · "),
-          }
-        : {
-            key: `empty-${idx}`,
-            state: "unknown",
-            label: "—",
-          },
-    );
-
-    return (
-      <section key={comp.id} className="lk-row rounded-[20px] p-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <span
-              title={comp.name}
-              className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]"
-            >
-              {comp.name}
-            </span>
-            <StatusPill tone={TONE_FOR_HEALTH[comp.health]}>
-              {comp.model || healthLabel(t, comp.health)}
-            </StatusPill>
-            {comp.multiplier !== null && (
-              <StatusPill tone="info">
-                {t("luchikey.status.multiplierBadge", {
-                  rate: formatMultiplier(comp.multiplier),
-                })}
-              </StatusPill>
-            )}
-          </div>
-          <div className="lk-num flex shrink-0 flex-wrap items-center gap-2 text-[12px] text-[var(--lk-ink-2)]">
-            {comp.availability !== null && (
-              <span>
-                {t("luchikey.status.availabilityPercent", {
-                  percent: comp.availability.toFixed(1),
-                })}
-              </span>
-            )}
-            {onReportIssue &&
-              (comp.health === "down" || comp.health === "degraded") && (
-                <PillButton
-                  size="sm"
-                  variant="outline"
-                  onClick={() => onReportIssue(comp.name)}
-                >
-                  {t("luchikey.status.reportIssue")}
-                </PillButton>
-              )}
-          </div>
-        </div>
-        <StatusStrip
-          className="mt-2.5"
-          cells={cells}
-          ariaLabel={comp.name}
-          emptyText={t("luchikey.status.unknownSummary")}
-        />
-      </section>
-    );
-  };
-
-  const featuredListed =
-    data.featured !== null &&
-    data.categories.some((cat) =>
-      cat.components.some((comp) => comp.id === data.featured?.id),
-    );
-
+  const listId = useId();
   return (
-    <div className="flex flex-col gap-4">
-      {data.featured && !featuredListed && renderComponent(data.featured)}
-      {data.categories.map((cat) => (
-        <div key={cat.id} className="flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
-            <h2 className="m-0 text-[13.5px] font-bold text-[var(--lk-ink-2)]">
-              {cat.name}
-            </h2>
-            {cat.availability !== null && (
-              <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
-                {t("luchikey.status.availabilityPercent", {
-                  percent: cat.availability.toFixed(1),
-                })}
+    <div className="flex flex-col gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <h2
+            title={category.name}
+            className="m-0 truncate text-[13.5px] font-bold text-[var(--lk-ink-2)]"
+          >
+            {category.name}
+          </h2>
+          {category.description && (
+            <HelpTip title={category.name} side="bottom">
+              <span className="whitespace-pre-line">
+                {category.description}
               </span>
-            )}
-          </div>
-
-          {cat.components.map(renderComponent)}
+            </HelpTip>
+          )}
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={listId}
+            onClick={onToggle}
+            className="lk-num inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[12px] text-[var(--lk-ink-3)] hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
+          >
+            {t("luchikey.status.v3.componentCount", {
+              count: category.components.length,
+            })}
+            <ChevronDown
+              aria-hidden="true"
+              className={cn(
+                "h-3.5 w-3.5 motion-safe:transition-transform",
+                expanded && "rotate-180",
+              )}
+            />
+          </button>
         </div>
-      ))}
+        <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
+          {t("luchikey.status.v3.availabilityValue", {
+            value: formatV3Availability(category.availability),
+          })}
+        </span>
+      </div>
+      <div id={listId} hidden={!expanded} className="flex flex-col gap-2.5">
+        {expanded &&
+          category.components.map((comp) => (
+            <V3ComponentRow
+              key={comp.id}
+              comp={comp}
+              cellContext={cellContext}
+              onReportIssue={onReportIssue}
+            />
+          ))}
+      </div>
     </div>
   );
 }

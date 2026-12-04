@@ -1043,6 +1043,7 @@ fn query_value_limit(endpoint: &str, key: &str) -> usize {
             | "monitor.v2Dimensions"
             | "monitor.v2Models"
             | "monitor.v2Errors"
+            | "monitor.v2Users"
     );
     match (endpoint, key) {
         (_, "model" | "group_id" | "platform") if monitor_v2 => MAX_MONITOR_MULTI_FILTER_CHARS,

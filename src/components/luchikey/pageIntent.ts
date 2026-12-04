@@ -25,23 +25,49 @@ export interface PageIntent {
 }
 
 export function createPageIntent(now: () => number = Date.now): PageIntent {
-  let requestedAt: number | null = null;
+  const inner = createPayloadIntent<true>(now);
+  return {
+    request: () => inner.request(true),
+    take: () => inner.take() === true,
+    clear: inner.clear,
+    subscribe: inner.subscribe,
+  };
+}
+
+/** 带内容的一次性请求（比如「打开抽奖页并滚到 3 号奖池」）；规则同 PageIntent */
+export interface PayloadIntent<T> {
+  /** 发出请求：记下内容，并通知开着的页面（新请求替换还没读的旧请求） */
+  request(payload: T): void;
+  /** 页面读取请求：几秒内发出的返回内容，过期或没有返回 undefined；读过就清掉 */
+  take(): T | undefined;
+  /** 退出或换账号时清掉还没消费的请求 */
+  clear(): void;
+  /** 开着的页面订阅请求；返回退订函数（给 useEffect 的清理用） */
+  subscribe(listener: IntentListener): () => void;
+}
+
+export function createPayloadIntent<T>(
+  now: () => number = Date.now,
+): PayloadIntent<T> {
+  let pending: { payload: T; requestedAt: number } | null = null;
   // 每次订阅、退订都换一个新数组：通知途中有人退订也不影响这一轮
   let listeners: readonly IntentListener[] = [];
 
   return {
-    request() {
-      requestedAt = now();
+    request(payload) {
+      pending = { payload, requestedAt: now() };
       listeners.forEach((listener) => listener());
     },
     take() {
-      const fresh =
-        requestedAt !== null && now() - requestedAt <= INTENT_TTL_MS;
-      requestedAt = null;
-      return fresh;
+      const current = pending;
+      pending = null;
+      if (current === null || now() - current.requestedAt > INTENT_TTL_MS) {
+        return undefined;
+      }
+      return current.payload;
     },
     clear() {
-      requestedAt = null;
+      pending = null;
     },
     subscribe(listener) {
       listeners = [...listeners, listener];

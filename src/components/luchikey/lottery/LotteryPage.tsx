@@ -8,7 +8,11 @@ import {
   RoundBadge,
   SheetHeader,
 } from "@/components/luchikey/kit";
-import type { LotteryDraw, LotteryPool } from "@/lib/api/relayLottery";
+import type {
+  LotteryDraw,
+  LotteryPool,
+  LotteryPrize,
+} from "@/lib/api/relayLottery";
 import type { GlobalPage } from "@/lib/navigation";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
@@ -24,6 +28,7 @@ import {
 } from "./lotteryQueries";
 import { lotteryErrorMessage } from "./lotteryText";
 import { useLotteryDraw } from "./useLotteryDraw";
+import { usePoolIntent } from "./usePoolIntent";
 
 /**
  * 抽奖（原生，和网页控制台的「幸运抽奖」一样）：每个奖池一张卡（怎么得到次数、还能抽几次、
@@ -40,6 +45,11 @@ export function LotteryPage({
   const { enabled, settled } = useLotteryEnabled();
   const pools = useLotteryPools(enabled);
   const queryClient = useQueryClient();
+  // 从别处跳来定位奖池：没登录、抽奖没开时忽略
+  const highlighted = usePoolIntent(
+    enabled ? pools.data : undefined,
+    (!signedIn && !loading) || (settled && !enabled),
+  );
 
   return (
     <>
@@ -85,7 +95,13 @@ export function LotteryPage({
               <RecordsOnly />
             </>
           )}
-          {enabled && <LotteryBody pools={pools} onNavigate={onNavigate} />}
+          {enabled && (
+            <LotteryBody
+              pools={pools}
+              highlighted={highlighted}
+              onNavigate={onNavigate}
+            />
+          )}
         </div>
       </div>
     </>
@@ -97,9 +113,11 @@ type PoolsQuery = ReturnType<typeof useLotteryPools>;
 /** 抽奖开着：奖池（取不到说原因、没有说暂无）、中奖记录、结果弹窗 */
 function LotteryBody({
   pools,
+  highlighted,
   onNavigate,
 }: {
   pools: PoolsQuery;
+  highlighted: number | null;
   onNavigate: (page: GlobalPage) => void;
 }) {
   const { t } = useTranslation();
@@ -109,6 +127,12 @@ function LotteryBody({
   const drawing = useLotteryDraw();
   const [viewing, setViewing] = useState<LotteryDraw | null>(null);
   const list = pools.data ?? [];
+  // 揭晓动画按这个奖池的奖品排卡片
+  const resultPoolId = drawing.result?.draws[0]?.poolId;
+  const resultPrizes =
+    resultPoolId === undefined
+      ? undefined
+      : (list.find((pool) => pool.id === resultPoolId)?.prizes ?? NO_PRIZES);
 
   let poolsView: ReactNode;
   if (pools.isError && !pools.data) {
@@ -131,14 +155,17 @@ function LotteryBody({
           <PoolCard
             key={pool.id}
             pool={pool}
-            drawing={drawing.drawingPoolId === pool.id}
-            busy={drawing.drawingPoolId !== null}
-            pending={drawing.hasPending(pool.id)}
+            userId={drawing.userId}
+            progress={
+              drawing.progress?.poolId === pool.id ? drawing.progress : null
+            }
+            busy={drawing.progress !== null}
             failure={
               drawing.failure?.poolId === pool.id ? drawing.failure : null
             }
-            onDraw={() => void drawing.draw(pool.id)}
+            onDraw={(count) => void drawing.draw(pool.id, count)}
             onTopUp={topUp}
+            highlighted={highlighted === pool.id}
           />
         ))}
       </div>
@@ -150,12 +177,15 @@ function LotteryBody({
       {poolsView}
       <LotteryRecords pools={list} onOpen={setViewing} />
       <DrawResultDialog
-        draw={drawing.result}
+        draws={drawing.result?.draws ?? NO_DRAWS}
+        notice={drawing.result?.notice}
         variant="fresh"
+        prizes={resultPrizes}
+        onRevealed={drawing.settleResult}
         onClose={drawing.closeResult}
       />
       <DrawResultDialog
-        draw={drawing.result ? null : viewing}
+        draws={!drawing.result && viewing ? [viewing] : NO_DRAWS}
         variant="record"
         onClose={() => setViewing(null)}
       />
@@ -170,7 +200,7 @@ function RecordsOnly() {
     <>
       <LotteryRecords pools={NO_POOLS} quietErrors onOpen={setViewing} />
       <DrawResultDialog
-        draw={viewing}
+        draws={viewing ? [viewing] : NO_DRAWS}
         variant="record"
         onClose={() => setViewing(null)}
       />
@@ -200,6 +230,8 @@ function LoadFailed({ pools }: { pools: PoolsQuery }) {
 }
 
 const NO_POOLS: readonly LotteryPool[] = [];
+const NO_DRAWS: readonly LotteryDraw[] = [];
+const NO_PRIZES: readonly LotteryPrize[] = [];
 
 /** 回到「全部功能」看看别的 */
 function AllFeaturesButton({

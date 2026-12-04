@@ -8,6 +8,8 @@ export interface StatusStripCell {
   state: ChannelHealthState;
   label: string;
   detail?: string;
+  /** 这一格还在统计中：轻微闪烁（遵守减少动态效果），默认关 */
+  pulse?: boolean;
 }
 
 export interface StatusStripProps {
@@ -110,6 +112,7 @@ export function StatusStrip({
             className={cn(
               "lk-status-cell min-w-[2px] flex-1 rounded-[2px] motion-safe:transition-opacity",
               CELL_COLORS[cell.state],
+              cell.pulse && "motion-safe:animate-pulse",
               activeIndex !== null && activeIndex !== index && "opacity-65",
             )}
           />

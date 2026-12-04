@@ -106,6 +106,7 @@ export type RelayEndpoint =
   | "monitor.v2Dimensions"
   | "monitor.v2Models"
   | "monitor.v2Errors"
+  | "monitor.v2Users"
   | "pelican.item"
   | "usage.traffic"
   | "usage.trafficKeys";

@@ -166,8 +166,10 @@ describe("AllFeaturesPage", () => {
     expect(onNavigate).toHaveBeenLastCalledWith("lkPrices");
     await user.click(tile("我的订单"));
     expect(openers.openOrders).toHaveBeenCalledTimes(1);
-    await user.click(tile("降智检测"));
-    expect(openers.openConsole).toHaveBeenCalledWith("degradationCheck");
+    await user.click(tile("鹈鹕测智"));
+    expect(onNavigate).toHaveBeenLastCalledWith("lkPelican");
+    await user.click(tile("批量生图"));
+    expect(openers.openConsole).toHaveBeenCalledWith("batchImage");
     await user.click(tile("每日签到"));
     expect(
       screen.getByRole("dialog", { name: "checkin-dialog" }),
@@ -198,7 +200,7 @@ describe("AllFeaturesPage", () => {
     badges.ticketUnread = 2;
     renderPage();
     expect(screen.queryByRole("button", { name: /^邀请返利/ })).toBeNull();
-    expect(tile("抽奖")).toHaveAccessibleName(/还有 3 次抽奖机会/);
+    expect(tile("幸运抽奖")).toHaveAccessibleName(/还能抽 3 次/);
     expect(tile("我的工单")).toHaveTextContent("2");
   });
 

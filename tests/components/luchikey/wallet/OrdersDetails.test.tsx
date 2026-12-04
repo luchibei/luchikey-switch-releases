@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
-import type { PaymentOrder } from "@/lib/api/relayPayment";
+import type { CreatedOrder, PaymentOrder } from "@/lib/api/relayPayment";
+import { rememberPayment } from "@/lib/luchikey/paymentStore";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 const paymentApi = vi.hoisted(() => ({
@@ -197,6 +198,53 @@ describe("OrdersDialog details", () => {
         qrCode: "https://qr.alipay.com/bax6",
       }),
     );
+  });
+
+  it("does not offer to pay again or submit a hash while an order is under review", async () => {
+    // 两笔过期的 USDT 单，本机都记着付款信息；其中一笔付了款但券冲突、等人工核对
+    const stored = (orderId: number): CreatedOrder => ({
+      orderId,
+      outTradeNo: `LK2026120300${orderId}`,
+      amount: orderId,
+      payAmount: orderId * 7,
+      feeRate: 0,
+      bonusAmount: 0,
+      status: "PENDING",
+      paymentType: "usdt_trc20",
+      orderType: "balance",
+      currency: "CNY",
+      payUrl: null,
+      qrCode: null,
+      hasCardSecret: false,
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      paymentMode: null,
+      cryptoAmount: "1.000001",
+      cryptoAddress: "TXabc",
+      cryptoNetwork: "TRC20",
+      cryptoToken: "USDT",
+    });
+    rememberPayment(stored(8), Date.now(), 1);
+    rememberPayment(stored(9), Date.now(), 1);
+    renderDialog([
+      order(8, "EXPIRED", { paymentType: "usdt_trc20", reviewRequired: true }),
+      order(9, "EXPIRED", { paymentType: "usdt_trc20" }),
+    ]);
+    await screen.findByText("充值 $8.00");
+    // 没在核对的那一笔照常能补交哈希（说明本机确实记着）
+    expect(
+      within(row("充值 $9.00")).getByRole("button", { name: "补交哈希" }),
+    ).toBeInTheDocument();
+    const review = row("充值 $8.00");
+    expect(within(review).getByText("待人工核对")).toBeInTheDocument();
+    expect(
+      within(review).queryByRole("button", { name: "补交哈希" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(review).queryByRole("button", { name: "继续支付" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(review).getByRole("button", { name: "联系客服" }),
+    ).toBeInTheDocument();
   });
 
   it("offers support when the orders did not load", async () => {

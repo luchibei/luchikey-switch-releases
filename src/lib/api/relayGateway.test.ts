@@ -427,6 +427,9 @@ describe("usage calls", () => {
       docUrl: "",
       channelMonitorEnabled: false,
       channelMonitorMode: "v1",
+      // 吞吐缺省隐藏（与网关一致），用户排行缺省显示
+      channelMonitorHideThroughput: true,
+      channelMonitorHideUserRanking: false,
       subscriptionEnabled: false,
       modelPlazaEnabled: false,
       modelPlazaRequireAuth: false,

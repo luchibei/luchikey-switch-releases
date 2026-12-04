@@ -115,7 +115,7 @@ describe("LotteryPage states", () => {
         within(card).queryByRole("button", { name: "去充值" }),
       ).not.toBeInTheDocument(),
     );
-    expect(within(card).getByRole("button", { name: /抽/ })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "抽奖" })).toBeTruthy();
   });
 
   it("keeps 去充值 on the pools while payment is on", async () => {
@@ -191,11 +191,11 @@ describe("LotteryPage states", () => {
     renderPage();
     const single = await screen.findByRole("region", { name: "单笔池" });
     expect(
-      within(single).getByText(/单笔充值满 \$10\.00 得 1 次/),
+      within(single).getByText("每笔到账满 $10.00，赠送 1 次"),
     ).toBeTruthy();
     const cumulative = screen.getByRole("region", { name: "累计池" });
     expect(
-      within(cumulative).getByText(/累计充值每满 \$20\.00 得 1 次/),
+      within(cumulative).getByText("累计到账每满 $20.00，赠送 1 次"),
     ).toBeTruthy();
     expect(within(cumulative).getByRole("progressbar")).toHaveAttribute(
       "aria-valuenow",
@@ -204,6 +204,60 @@ describe("LotteryPage states", () => {
     expect(within(cumulative).getByText("$5.00 / $20.00")).toBeTruthy();
     expect(within(cumulative).getByText("概率 12.5%")).toBeTruthy();
     expect(within(cumulative).getByText("已抽完")).toBeTruthy();
+    expect(
+      within(cumulative).getByText("概率随可用奖品和库存变化，以抽奖时为准。"),
+    ).toBeTruthy();
+  });
+
+  it("folds the grant and draw rules per pool", async () => {
+    lotteryApi.pools.mockResolvedValue([
+      pool({ id: 1, name: "单笔池" }),
+      pool({ id: 2, name: "邀请注册池", mode: "invite_signup" }),
+      pool({ id: 3, name: "受邀充值池", mode: "invite_recharge" }),
+    ]);
+    lotteryApi.invite.mockResolvedValue({
+      path: "/register?lottery_invite=abc",
+      visits: 0,
+      registered: 0,
+      qualified: 0,
+      incomingProgress: 0,
+      invited: false,
+    });
+    renderPage();
+    const credit = /按实际到账的 USD 余额计算/;
+    const once = /以首次有效邀请为准，有效期 30 天/;
+    const refund = /退款会扣回资格/;
+
+    const single = await screen.findByRole("region", { name: "单笔池" });
+    const toggle = within(single).getByRole("button", {
+      name: "赠送与抽奖规则",
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(single).queryByText(refund)).toBeNull();
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(single).getByText(credit)).toBeTruthy();
+    expect(within(single).getByText(refund)).toBeTruthy();
+    expect(within(single).queryByText(once)).toBeNull();
+
+    const signup = screen.getByRole("region", { name: "邀请注册池" });
+    await userEvent.click(
+      within(signup).getByRole("button", { name: "赠送与抽奖规则" }),
+    );
+    expect(within(signup).getByText(once)).toBeTruthy();
+    expect(within(signup).queryByText(credit)).toBeNull();
+    expect(within(signup).getByText(refund)).toBeTruthy();
+
+    const recharge = screen.getByRole("region", { name: "受邀充值池" });
+    await userEvent.click(
+      within(recharge).getByRole("button", { name: "赠送与抽奖规则" }),
+    );
+    expect(within(recharge).getByText(once)).toBeTruthy();
+    expect(within(recharge).getByText(credit)).toBeTruthy();
+    await userEvent.click(
+      within(single).getByRole("button", { name: "赠送与抽奖规则" }),
+    );
+    expect(within(single).queryByText(refund)).toBeNull();
   });
 
   it("disables drawing for a paused pool and for a pool without draws", async () => {
@@ -216,7 +270,7 @@ describe("LotteryPage states", () => {
     expect(within(paused).getAllByText("抽奖已暂停").length).toBeGreaterThan(0);
     expect(within(paused).getByRole("button", { name: "抽奖" })).toBeDisabled();
     const empty = screen.getByRole("region", { name: "没次数" });
-    expect(within(empty).getByText("暂无可用次数")).toBeTruthy();
+    expect(within(empty).getByText("暂无可抽次数")).toBeTruthy();
     expect(within(empty).getByRole("button", { name: "抽奖" })).toBeDisabled();
   });
 
@@ -270,6 +324,42 @@ describe("LotteryPage invite pool", () => {
       within(card).getByRole("button", { name: "复制邀请链接" }),
     );
     expect(copyText).toHaveBeenCalledWith(link);
+    const limits = within(card).getByText(/每个奖池每天最多接受 10 位好友/);
+    expect(limits.textContent).toContain("同一 IP 每天最多 3 次有效访问");
+    expect(limits.textContent).not.toMatch(/UTC/);
+    expect(within(card).queryByText(/不限人数/)).toBeNull();
+    // 邀请注册的奖池不说「访问成功先奖励邀请人」
+    expect(within(card).queryByText(/访问成功先奖励邀请人/)).toBeNull();
+  });
+
+  it("explains the visit reward for both sides and falls back to default limits", async () => {
+    lotteryApi.pools.mockResolvedValue([
+      pool({
+        id: 6,
+        name: "访问池",
+        mode: "invite_visit",
+        inviteConfig: {
+          rewardTo: "both",
+          tickets: 1,
+          dailyLimit: 0,
+          ipDailyLimit: 0,
+        },
+      }),
+    ]);
+    lotteryApi.invite.mockResolvedValue({
+      path: "/register?lottery_invite=abc",
+      visits: 0,
+      registered: 0,
+      qualified: 0,
+      incomingProgress: 0,
+      invited: false,
+    });
+    renderPage();
+    const card = await screen.findByRole("region", { name: "访问池" });
+    expect(within(card).getByText(/访问成功先奖励邀请人/)).toBeInTheDocument();
+    const limits = within(card).getByText(/每个奖池每天最多接受 10 位好友/);
+    expect(limits.textContent).toContain("同一 IP 每天最多 1 次有效访问");
+    expect(within(card).queryByText(/不限人数/)).toBeNull();
   });
 });
 

@@ -12,6 +12,8 @@ export interface SegmentedOption<T extends string> {
   disabled?: boolean;
   /** 悬停提示（如不能选的原因） */
   title?: string;
+  /** 读屏念的名字（要以看得见的文字开头），如把不能选的原因接在后面 */
+  ariaLabel?: string;
 }
 
 export type SegmentedSize = "md" | "lg";
@@ -128,6 +130,7 @@ function SegmentButton<T extends string>({
       aria-pressed={selected}
       disabled={disabled}
       title={option.title}
+      aria-label={option.ariaLabel}
       onClick={() => {
         if (!selected) onSelect(option.value);
       }}

@@ -1,34 +1,55 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { RotateCw } from "lucide-react";
-import {
-  PillButton,
-  SegmentedSwitch,
-  StatTile,
-} from "@/components/luchikey/kit";
+import { SegmentedSwitch } from "@/components/luchikey/kit";
 import {
   V2_MONITOR_RANGES,
   type V2MatrixData,
   type V2MonitorRange,
 } from "@/lib/api/relayStatus";
-import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
-import { cn } from "@/lib/utils";
-import { V2ErrorsList, V2ModelsTable } from "./V2Breakdowns";
-import { V2MatrixView } from "./V2MatrixView";
+import { usePublicSettings } from "../account/queries";
+import { V2BootstrapBanner } from "./V2BootstrapBanner";
+import { V2ErrorsList, type V2EmptyContext } from "./V2Breakdowns";
+import { V2FilterBar } from "./V2FilterBar";
+import { V2GroupsView } from "./V2GroupsView";
+import { V2ModelsTable } from "./V2ModelsTable";
+import { V2SnapshotTiles } from "./V2SnapshotTiles";
+import { V2StatusLine } from "./V2StatusLine";
+import { V2TrendView } from "./V2TrendView";
+import { V2UsersTable } from "./V2UsersTable";
+import { rangeLabel } from "./statusFormat";
 import {
+  DEFAULT_GROUP_BY,
+  snapshotRefreshMs,
+  useV2Dimensions,
   useV2Errors,
   useV2Models,
   useV2RangeMatrix,
   useV2Snapshot,
+  useV2Users,
+  v2AnalysisMatrixParams,
+  type V2GroupBy,
 } from "./statusRangeQueries";
-import { formatLatency, formatRatio, rangeLabel } from "./statusFormat";
+import { useClearGoneGroups } from "./useClearGoneGroups";
+import { useV2Filters } from "./useV2Filters";
+import { hasV2Filters, visibleGroups } from "./v2Filters";
+import type { V2HealthMode } from "./v2Health";
 
-type V2View = "groups" | "models" | "errors";
+type V2View = "groups" | "trend" | "models" | "errors" | "users";
+
+function scrollToTop(el: HTMLElement | null) {
+  const reduced =
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  el?.scrollIntoView?.({
+    block: "start",
+    behavior: reduced ? "auto" : "smooth",
+  });
+}
 
 /**
- * 渠道状态 V2：时间范围（90 分钟 / 24 小时 / 7 天 / 30 天，和网页控制台一样）+ 整体指标
- * （成功率、首字、缓存命中率）+ 三个视图（按分组、按模型、错误分布）。90 分钟的分组数据
- * 直接用首页那份（不重复请求），其余范围和视图按需再取。
+ * 渠道状态 V2 分析：时间范围、平台 / 分组 / 模型筛选、状态行（更新时间、倒计时、覆盖）、
+ * 回填横幅、整体指标，以及视图（按分组、趋势、按模型、错误分布，站点没隐藏时还有用户排行）。
+ * 90 分钟、默认维度、无筛选的分组数据直接用首页那份（不重复请求），其余组合和视图按需再取。
  */
 export function V2Section({
   liveMatrix,
@@ -40,15 +61,71 @@ export function V2Section({
   onReportIssue?: (name: string) => void;
 }) {
   const { t } = useTranslation();
+  const topRef = useRef<HTMLDivElement>(null);
   const [range, setRange] = useState<V2MonitorRange>("90m");
-  const [view, setView] = useState<V2View>("groups");
-  const rangeMatrix = useV2RangeMatrix(range, view === "groups");
-  const snapshot = useV2Snapshot(range, true);
-  const models = useV2Models(range, view === "models");
-  const errors = useV2Errors(range, view === "errors");
+  const [chosenView, setView] = useState<V2View>("groups");
+  const [groupBy, setGroupBy] = useState<V2GroupBy>(DEFAULT_GROUP_BY);
+  const [mode, setMode] = useState<V2HealthMode>("overall");
+  const settings = usePublicSettings();
+  const showThroughput = settings.data?.channelMonitorHideThroughput === false;
+  // 设置读到之前、或站点隐藏排行时没有这一页；停在排行时被隐藏就回到「按分组」
+  const showUsers = settings.data?.channelMonitorHideUserRanking === false;
+  const view: V2View =
+    chosenView === "users" && !showUsers ? "groups" : chosenView;
+  const dims = useV2Dimensions(range, true);
+  const { filters, settled, setFilters, applyNow, reset } = useV2Filters(
+    dims.data,
+    Boolean(dims.data) && !dims.isPlaceholderData,
+  );
+  const filtered = hasV2Filters(settled);
+  const useLive = range === "90m" && groupBy === DEFAULT_GROUP_BY && !filtered;
+  const matrixParams = v2AnalysisMatrixParams(range, groupBy, settled);
+  const rangeMatrix = useV2RangeMatrix(
+    range,
+    matrixParams,
+    view === "groups" && !useLive,
+  );
+  const snapshot = useV2Snapshot(range, settled, true);
+  const models = useV2Models(range, settled, view === "models");
+  const errors = useV2Errors(range, settled, view === "errors");
+  const users = useV2Users(range, settled, view === "users");
+  const notice = useClearGoneGroups(
+    [
+      snapshot.error,
+      rangeMatrix.error,
+      models.error,
+      errors.error,
+      users.error,
+    ],
+    settled,
+    applyNow,
+  );
+
+  const ctx: V2EmptyContext = {
+    range,
+    filtered,
+    bootstrapping: Boolean(snapshot.data?.coverage.bootstrap?.active),
+    onReset: reset,
+  };
+  const onlyModel =
+    settled.platforms.length === 1 && settled.models.length === 1
+      ? `${settled.platforms[0]}:${settled.models[0]}`
+      : null;
+  const drill = (platform: string, model: string) => {
+    const allowed = dims.data ? visibleGroups(dims.data, [platform]) : [];
+    applyNow({
+      platforms: [platform],
+      groupIds: settled.groupIds.filter((id) =>
+        allowed.some((g) => g.id === id),
+      ),
+      models: [model],
+    });
+    setView("groups");
+    scrollToTop(topRef.current);
+  };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div ref={topRef} className="flex scroll-mt-4 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SegmentedSwitch<V2MonitorRange>
           ariaLabel={t("luchikey.status.range.label")}
@@ -68,171 +145,87 @@ export function V2Section({
           onChange={setView}
           options={[
             { value: "groups", label: t("luchikey.status.views.groups") },
+            { value: "trend", label: t("luchikey.statusV2.views.trend") },
             { value: "models", label: t("luchikey.status.views.models") },
             { value: "errors", label: t("luchikey.status.views.errors") },
+            ...(showUsers
+              ? [
+                  {
+                    value: "users" as const,
+                    label: t("luchikey.statusV2.views.users"),
+                  },
+                ]
+              : []),
           ]}
         />
       </div>
-
-      <SnapshotTiles query={snapshot} range={range} />
+      <V2FilterBar
+        filters={filters}
+        onChange={setFilters}
+        onReset={reset}
+        dimensions={dims}
+      />
+      {notice && (
+        <p
+          role="status"
+          className="m-0 rounded-2xl bg-[var(--lk-notice-bg)] px-4 py-2 text-[12.5px] text-[var(--lk-ink-2)]"
+        >
+          {notice}
+        </p>
+      )}
+      <V2StatusLine
+        snapshot={snapshot}
+        intervalMs={snapshotRefreshMs(range, snapshot.data)}
+        locale={locale}
+      />
+      <V2BootstrapBanner coverage={snapshot.data?.coverage} />
+      <V2SnapshotTiles
+        query={snapshot}
+        range={range}
+        filtered={filtered}
+        showThroughput={showThroughput}
+      />
 
       {view === "groups" && (
-        <GroupsView
+        <V2GroupsView
           range={range}
-          liveMatrix={liveMatrix}
+          liveMatrix={useLive ? liveMatrix : null}
           query={rangeMatrix}
+          groupBy={groupBy}
+          onGroupByChange={setGroupBy}
+          mode={mode}
+          onModeChange={setMode}
+          ctx={ctx}
           locale={locale}
           onReportIssue={onReportIssue}
         />
       )}
-      {view === "models" && <V2ModelsTable query={models} range={range} />}
-      {view === "errors" && <V2ErrorsList query={errors} range={range} />}
-    </div>
-  );
-}
-
-function SnapshotTiles({
-  query,
-  range,
-}: {
-  query: ReturnType<typeof useV2Snapshot>;
-  range: V2MonitorRange;
-}) {
-  const { t } = useTranslation();
-  const data = query.data;
-  if (!data) {
-    // 汇总取不到时不挡住下面的分组（各分组自己有指标）
-    return query.isLoading ? (
-      <div
-        aria-hidden="true"
-        className="grid grid-cols-3 gap-3 rounded-[22px] bg-[var(--lk-fill)] p-3"
-      >
-        {[0, 1, 2].map((i) => (
-          <div
-            key={i}
-            className="h-[84px] rounded-[17px] bg-[var(--lk-page)] motion-safe:animate-pulse"
-          />
-        ))}
-      </div>
-    ) : null;
-  }
-  const has = data.metrics.hasSamples;
-  return (
-    <section
-      aria-label={t("luchikey.status.metrics.summary", {
-        range: rangeLabel(t, range),
-      })}
-      aria-busy={query.isPlaceholderData}
-      className={cn(
-        "lk-panel grid grid-cols-3 gap-3 rounded-[22px] p-3 motion-safe:transition-opacity",
-        query.isPlaceholderData && "opacity-60",
+      {view === "trend" && (
+        <V2TrendView query={snapshot} range={range} locale={locale} ctx={ctx} />
       )}
-    >
-      <StatTile
-        label={t("luchikey.status.metrics.successRate")}
-        value={has ? formatRatio(1 - data.metrics.errorRate) : "—"}
-        hint={
-          has
-            ? t("luchikey.status.metrics.errorRateValue", {
-                value: formatRatio(data.metrics.errorRate),
-              })
-            : undefined
-        }
-      />
-      <StatTile
-        label={t("luchikey.status.metrics.ttftP50")}
-        value={formatLatency(data.metrics.ttft?.p50Ms)}
-        hint={
-          data.metrics.ttft?.p90Ms
-            ? t("luchikey.status.metrics.p90Value", {
-                value: formatLatency(data.metrics.ttft.p90Ms),
-              })
-            : undefined
-        }
-      />
-      <StatTile
-        label={t("luchikey.status.metrics.cacheRate")}
-        value={has ? formatRatio(data.metrics.cacheRate) : "—"}
-        hint={rangeLabel(t, range)}
-      />
-    </section>
-  );
-}
-
-function GroupsView({
-  range,
-  liveMatrix,
-  query,
-  locale,
-  onReportIssue,
-}: {
-  range: V2MonitorRange;
-  liveMatrix: V2MatrixData;
-  query: ReturnType<typeof useV2RangeMatrix>;
-  locale: string;
-  onReportIssue?: (name: string) => void;
-}) {
-  const { t } = useTranslation();
-  if (range === "90m") {
-    return (
-      <V2MatrixView
-        data={liveMatrix}
-        range={range}
-        locale={locale}
-        onReportIssue={onReportIssue}
-      />
-    );
-  }
-  if (query.isError && !query.data) {
-    return (
-      <div className="lk-row flex flex-wrap items-center justify-between gap-3 rounded-[20px] p-4 text-[13px] text-[var(--lk-ink-1)]">
-        <span>
-          {t("luchikey.status.errors.loadFailed", {
-            error: relayErrorMessage(t, query.error),
-          })}
-        </span>
-        <PillButton
-          size="sm"
-          variant="outline"
-          icon={RotateCw}
-          loading={query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          {t("luchikey.status.retry")}
-        </PillButton>
-      </div>
-    );
-  }
-  if (!query.data) {
-    return (
-      <div
-        role="status"
-        aria-label={t("luchikey.status.loadingDetail")}
-        className="flex flex-col gap-3"
-      >
-        {[0, 1].map((i) => (
-          <div
-            key={i}
-            className="lk-row h-24 rounded-[20px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
-          />
-        ))}
-      </div>
-    );
-  }
-  return (
-    <div
-      aria-busy={query.isPlaceholderData}
-      className={cn(
-        "motion-safe:transition-opacity",
-        query.isPlaceholderData && "opacity-60",
+      {view === "models" && (
+        <V2ModelsTable
+          query={models}
+          ctx={ctx}
+          showThroughput={showThroughput}
+          onlyModel={onlyModel}
+          onDrill={drill}
+        />
       )}
-    >
-      <V2MatrixView
-        data={query.data}
-        range={range}
-        locale={locale}
-        onReportIssue={onReportIssue}
-      />
+      {view === "users" && (
+        <V2UsersTable query={users} ctx={ctx} showThroughput={showThroughput} />
+      )}
+      {view === "errors" && (
+        <V2ErrorsList
+          query={errors}
+          ctx={ctx}
+          hasSamples={
+            snapshot.isPlaceholderData
+              ? undefined
+              : snapshot.data?.metrics.hasSamples
+          }
+        />
+      )}
     </div>
   );
 }

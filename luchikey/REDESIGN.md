@@ -154,7 +154,7 @@ v2 吸收了三位审稿人（用户体验、技术与安全、工作量）的�
 | `DashedAddRow` | 列表最后的虚线「添加」行 |
 | `SheetHeader` | 白纸页头：44px 圆形图标 + h1 标题 + 副标题 + 操作（窄了操作换行） |
 | `StatusPill` | 状态药丸 / 状态行：颜色之外总有文字和圆点（或图标） |
-| `MemberCard` | 会员卡：pane（钱包栏，可露出 Key 卡边）/ large（钱包页）/ mini（接入工具页横幅里的小卡组合） |
+| `MemberCard` | 会员卡：pane（钱包栏，可露出 Key 卡边）/ large（钱包页：只放可用余额主数、断网图标和主订阅进度；打码账号和签到赠送不重复放，永久余额、签到赠送及到期时间、冻结金额、总余额放在卡下面的「余额明细」`BalanceBreakdown` 里；没登录时钱包页不画大卡，只放一块登录面板，未登录卡只在钱包栏）/ mini（接入工具页横幅里的小卡组合） |
 | `KeyCardFace` | Key 卡面：打码的 Key 当卡号，按分组平台上色 |
 | `ToolMark` / `ToolGlyph` | 白圆里的工具标志 / 单独的标志图形（Claude、Codex、Gemini） |
 | 辅助函数 | `maskEmail`（`smoke@example.com` → `sm•••@example.com`）、`keyToneForPlatform`（anthropic → claude、openai → codex、gemini → gemini，其余 default）、`clampPercent` |

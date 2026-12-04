@@ -1,9 +1,14 @@
 import { useEffect, useState } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useQuery,
+} from "@tanstack/react-query";
 import {
   COUPON_PAGE_SIZE_MAX,
   couponsApi,
   type CouponStatus,
+  type CouponUsageStatus,
   type UserCoupon,
 } from "@/lib/api/relayCoupons";
 import { retryTransient, useRelaySignedIn } from "../../account/queries";
@@ -20,26 +25,78 @@ const QUOTE_DEBOUNCE_MS = 250;
 /** 都在 luchikey-relay 下面：退出、换账号时一起清掉 */
 export const couponKeys = {
   all: ["luchikey-relay", "coupons"] as const,
-  list: (status: CouponStatus) =>
+  /** 全部状态统一写 'all'（不混用 null，免得缓存分成两份） */
+  list: (status: CouponStatus | "all") =>
     ["luchikey-relay", "coupons", "list", status] as const,
+  count: (status: CouponStatus | "all") =>
+    ["luchikey-relay", "coupons", "count", status] as const,
+  usage: (status: CouponUsageStatus | "all", search: string) =>
+    ["luchikey-relay", "coupons", "usage", status, search] as const,
   usable: ["luchikey-relay", "coupons", "usable"] as const,
   quote: (couponId: number, amount: number, method: string) =>
     ["luchikey-relay", "coupons", "quote", couponId, amount, method] as const,
 };
 
-/** 我的优惠券（按状态，一次 20 张，「加载更多」往后翻） */
-export function useCouponList(status: CouponStatus) {
+const nextPage = (last: { page: number; pages: number }) =>
+  last.page < last.pages ? last.page + 1 : undefined;
+
+/** 我的优惠券（按状态，null = 全部；一次 20 张，「加载更多」往后翻） */
+export function useCouponList(
+  status: CouponStatus | null,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
   const signedIn = useRelaySignedIn();
   return useInfiniteQuery({
-    queryKey: couponKeys.list(status),
+    queryKey: couponKeys.list(status ?? "all"),
     queryFn: ({ pageParam }) =>
       couponsApi.mine({ page: pageParam, pageSize: LIST_PAGE_SIZE, status }),
     initialPageParam: 1,
-    getNextPageParam: (last) =>
-      last.page < last.pages ? last.page + 1 : undefined,
-    enabled: signedIn,
+    getNextPageParam: nextPage,
+    enabled: signedIn && enabled,
     staleTime: LIST_STALE_MS,
     retry: retryTransient,
+  });
+}
+
+/** 某个状态有几张券（只取一条，看 total） */
+export function useCouponCount(status: CouponStatus | null, enabled: boolean) {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: couponKeys.count(status ?? "all"),
+    queryFn: async () =>
+      (await couponsApi.mine({ page: 1, pageSize: 1, status })).total,
+    enabled: signedIn && enabled,
+    staleTime: LIST_STALE_MS,
+    retry: retryTransient,
+  });
+}
+
+/** 用券记录（按状态、券 ID / 订单 ID 搜索；一次 20 条）。换筛选时先留着上一份 */
+export function useCouponUsage({
+  status,
+  search,
+  enabled,
+}: {
+  status: CouponUsageStatus | null;
+  search: string;
+  enabled: boolean;
+}) {
+  const signedIn = useRelaySignedIn();
+  return useInfiniteQuery({
+    queryKey: couponKeys.usage(status ?? "all", search),
+    queryFn: ({ pageParam }) =>
+      couponsApi.usage({
+        page: pageParam,
+        pageSize: LIST_PAGE_SIZE,
+        status,
+        search,
+      }),
+    initialPageParam: 1,
+    getNextPageParam: nextPage,
+    enabled: signedIn && enabled,
+    staleTime: LIST_STALE_MS,
+    retry: retryTransient,
+    placeholderData: keepPreviousData,
   });
 }
 

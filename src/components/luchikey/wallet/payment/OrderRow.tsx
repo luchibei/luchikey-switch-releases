@@ -81,10 +81,12 @@ export function OrderRow(props: OrderRowProps) {
   const currentUserId = queryClient.getQueryData<RelayAccountStatus>(
     relayQueryKeys.status,
   )?.user?.id;
+  // 付了但券冲突、等人工核对：不再给「继续支付」「补交哈希」（免得再付一次）
+  const reviewing = order.reviewRequired;
   const expiredCrypto =
-    phase === "expired" && isCryptoMethod(order.paymentType);
+    !reviewing && phase === "expired" && isCryptoMethod(order.paymentType);
   const stored =
-    phase === "pending" || expiredCrypto
+    !reviewing && (phase === "pending" || expiredCrypto)
       ? (recallPayment(order.id, Date.now(), currentUserId) ??
         resumeFromServer(order))
       : null;
@@ -236,8 +238,11 @@ function useCancelOrder(
       await queryClient.invalidateQueries({
         queryKey: ["luchikey-relay", "payment-orders"],
       });
-      // 用了券的单取消后券退回来
+      // 用了券的单取消后券退回来；按 id 打开的订单详情也要刷新，不然一直停在待支付
       void queryClient.invalidateQueries({ queryKey: couponKeys.all });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.paymentOrder(order.id),
+      });
       if (result.alreadyPaid) refreshAfterPaid();
     } catch (error) {
       if (!isSameSessionTarget(queryClient, target)) return;

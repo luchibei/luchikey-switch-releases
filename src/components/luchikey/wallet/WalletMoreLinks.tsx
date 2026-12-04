@@ -1,7 +1,5 @@
 import {
   useCallback,
-  useEffect,
-  useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
@@ -30,7 +28,7 @@ import type { AffiliateDetail } from "@/lib/api/relayAffiliate";
 import { settingsApi } from "@/lib/api/settings";
 import { formatUsd } from "@/lib/luchikey/format";
 import { toast } from "@/lib/toast";
-import { relayQueryKeys } from "../account/queries";
+import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import {
   useAffiliateEnabled,
   useTicketSummary,
@@ -38,7 +36,9 @@ import {
 import { useSupportCenter } from "../support/SupportCenter";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { AffiliateDialog } from "./AffiliateDialog";
+import { useCouponList } from "./coupons/couponQueries";
 import { requestCouponsView } from "./coupons/couponsIntent";
+import { useReturnFocus } from "./coupons/useReturnFocus";
 import { usePaymentCenter } from "./payment/PaymentCenter";
 import { useTopUpState } from "./payment/useTopUpState";
 
@@ -81,21 +81,6 @@ interface MoreLink {
 }
 
 /**
- * 对话框关掉后把焦点还给打开它的那一格。邀请返利不是用 DialogTrigger 打开的，Radix 关掉时
- * 不知道还给谁，焦点会落到 <body>，下一次 Tab 又从窗口最上面开始。
- * effect 在对话框松开焦点陷阱之后才跑，这时候移焦点不会被拉回对话框里。
- */
-function useReturnFocus(open: boolean): RefObject<HTMLButtonElement> {
-  const button = useRef<HTMLButtonElement>(null);
-  const wasOpen = useRef(open);
-  useEffect(() => {
-    if (wasOpen.current && !open) button.current?.focus();
-    wasOpen.current = open;
-  }, [open]);
-  return button;
-}
-
-/**
  * 「订单与其他」：订单、优惠券（滚到本页「我的优惠券」）、使用记录、模型价格、邀请返利、工单在应用里打开（›）；会员代充是另一个系统的
  * 商店，在浏览器里打开（↗），下面提示买到的兑换码在上面的兑换码框里兑换。邀请返利、工单要
  * 网关开了才显示。一格一个，纸宽了自动多排几列。
@@ -117,6 +102,12 @@ export function WalletMoreLinks({
   const affiliateOn = useAffiliateEnabled();
   // 网关关了在线支付或余额直充：券（只能用在余额充值上）用不上，钱包页也不显示「我的优惠券」
   const couponsOn = useTopUpState() === "available";
+  // 和下面「我的优惠券」的可用列表是同一个查询：不多发请求。设置读到之前先不问
+  // （读到余额直充关着就不该问）
+  const settingsKnown = usePublicSettings().isSuccess;
+  const usableCount =
+    useCouponList("available", { enabled: couponsOn && settingsKnown }).data
+      ?.pages[0]?.total ?? 0;
   const subscribeAffiliate = useCallback(
     (listener: () => void) => queryClient.getQueryCache().subscribe(listener),
     [queryClient],
@@ -160,7 +151,10 @@ export function WalletMoreLinks({
           icon: TicketPercent,
           tone: "amber",
           native: true,
-          hint: t("luchikey.coupons.hint"),
+          hint:
+            usableCount > 0
+              ? t("luchikey.coupons.hintCount", { count: usableCount })
+              : t("luchikey.coupons.hint"),
           open: requestCouponsView,
         }
       : null,

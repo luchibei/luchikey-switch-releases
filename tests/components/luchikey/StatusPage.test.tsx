@@ -129,7 +129,8 @@ describe("StatusPage V2 mode", () => {
     });
     expect(screen.getByText("1×")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /Open showcase|在浏览器中查看作品/ }),
+      // 作品改在应用的鹈鹕测智页里看（Pelican 页），摘要只给入口
+      screen.getByRole("button", { name: /View all works|查看全部作品/ }),
     ).toBeInTheDocument();
   });
 
@@ -307,7 +308,9 @@ describe("StatusPage V2 mode", () => {
     );
 
     expect(
-      await screen.findByRole("button", { name: /99\.5% · 320 ms/ }),
+      await screen.findByRole("button", {
+        name: /成功率 99\.5% · 首 Token 中位数 ≤ 0\.32s/,
+      }),
     ).toBeInTheDocument();
     unmount();
 
@@ -463,7 +466,8 @@ describe("StatusPage V2 mode", () => {
             items: [
               {
                 platform: "anthropic",
-                group_id: null,
+                // 分组没有名字时卡片用平台名（没有分组 id 的行会被丢掉，同网页）
+                group_id: 7,
                 group_name: "",
                 group_rate_multiplier: null,
                 metrics: {

@@ -1,10 +1,17 @@
 import { useTranslation } from "react-i18next";
-import { CircleDollarSign, Info, LogIn, RefreshCw, Tags } from "lucide-react";
+import {
+  CircleDollarSign,
+  Info,
+  LogIn,
+  RefreshCw,
+  Tags,
+  Wallet,
+} from "lucide-react";
 import {
   MemberCard,
   MemberCardMeter,
   PillButton,
-  maskEmail,
+  RoundBadge,
 } from "@/components/luchikey/kit";
 import { formatUsd } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -12,11 +19,11 @@ import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
 import { cn } from "@/lib/utils";
 import { usePaymentCenter } from "./payment/PaymentCenter";
 import { useTopUpState } from "./payment/useTopUpState";
-import { bonusText } from "../account/bonusText";
 import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayDashboard } from "../account/queries";
 import { useSubscriptions } from "../account/subscriptionQueries";
+import { BalanceBreakdown } from "./BalanceBreakdown";
 import { RedeemBox } from "./RedeemBox";
 
 /** 余额还没取到（加载中、没取到）时卡上的占位 */
@@ -30,13 +37,16 @@ const CARD_COLUMN_CLASS =
   "flex min-w-0 max-w-[400px] flex-[1_1_300px] flex-col";
 const ACTION_COLUMN_CLASS = "flex min-w-0 flex-[1_1_280px] flex-col";
 
-/** 已登录：大会员卡（余额、签到赠送、主订阅进度、打码的账号）+ 充值 + 兑换码 */
+/**
+ * 已登录：大会员卡 + 余额明细 + 充值 + 兑换码。
+ * 大卡只放钱包栏那张卡没有的东西：可用余额主数、断网图标、主订阅进度。打码的账号（钱包栏卡和页头的
+ * 账号胶囊都有）和「其中签到赠送」那一行（挪进下面的余额明细，带到期时间）不再放在卡上。
+ */
 export function WalletHero({
   onOpenPrices,
 }: { onOpenPrices?: () => void } = {}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const { status } = useRelayAccount();
   const { openTopUp } = usePaymentCenter();
   const topUp = useTopUpState();
   const dashboard = useRelayDashboard();
@@ -62,8 +72,6 @@ export function WalletHero({
           variant="large"
           signedIn
           balance={data ? formatUsd(data.availableBalance, locale) : NO_BALANCE}
-          bonus={data ? bonusText(t, data, locale) : undefined}
-          account={maskEmail(status?.user?.email ?? "")}
           // 连不上时显示上次的余额：卡上有「断网」图标，下面写是什么时候的数据
           stale={staleText(t, dashboard, locale)}
           meter={
@@ -80,6 +88,7 @@ export function WalletHero({
             ) : undefined
           }
         />
+        <BalanceBreakdown />
         <BalanceProblem />
       </div>
 
@@ -163,37 +172,21 @@ function BalanceProblem() {
 }
 
 /**
- * 没登录：一张没登录的大会员卡，卡上就是「登录后查看余额和 Key」和登录按钮；旁边一段说明。
- * 充值、兑换码、订单要登录才有，不显示。
+ * 没登录：钱包栏里已经有一张未登录的会员卡和登录按钮，这里不再画第二张，只放一块和抽奖页一样的面板：
+ * 一句「登录后查看余额、充值和兑换码」和登录按钮。充值、兑换码、订单要登录才有，不显示。
  */
 export function SignedOutWalletHero() {
   const { t } = useTranslation();
   const { openLogin } = useRelayAccount();
   return (
-    <div className="flex flex-wrap items-center gap-5">
-      <div className={CARD_COLUMN_CLASS}>
-        <MemberCard
-          variant="large"
-          signedIn={false}
-          balance=""
-          signedOutText={t("luchikey.home.signedOutTitle")}
-        >
-          {/* 卡面两种主题下颜色不变，按钮跟着用不变的白纸 + 卡面藏青 */}
-          <PillButton
-            variant="white"
-            icon={LogIn}
-            className="bg-[var(--lk-paper)] text-[var(--lk-card-from)] hover:bg-[var(--lk-card-ink-label)]"
-            onClick={openLogin}
-          >
-            {t("luchikey.home.signIn")}
-          </PillButton>
-        </MemberCard>
-      </div>
-      <div className={ACTION_COLUMN_CLASS}>
-        <p className="text-[13.5px] leading-[21px] text-[var(--lk-ink-2)]">
-          {t("luchikey.home.signedOutBody")}
-        </p>
-      </div>
+    <div className="lk-row flex flex-col items-center gap-3 px-6 py-10 text-center">
+      <RoundBadge icon={Wallet} tone="navy" size={44} />
+      <p className="m-0 text-[13px] leading-5 text-[var(--lk-ink-2)]">
+        {t("luchikey.walletBreakdown.signedOut")}
+      </p>
+      <PillButton icon={LogIn} onClick={openLogin}>
+        {t("luchikey.walletBreakdown.signIn")}
+      </PillButton>
     </div>
   );
 }

@@ -2,8 +2,13 @@ import type { Profile } from "@/lib/api/relayProfile";
 
 /*
  * 余额不足提醒：按多少美元算「不足」、算出来是「不足」还是「用完」，以及「先不提醒」记在哪。
- * 提醒金额：用户在「账号 → 余额不足提醒」里自己设的优先；没设时用站点默认值（站点开了提醒才算）；
- * 都没有时按 1 美元。管理员设成按累计充值百分比时，和网关一样折成美元。
+ * 应用里的提示不跟邮件开关走（和网页的仪表盘横幅、顶栏一致），邮件开关只管邮件。提醒金额按这个顺序取：
+ * 1. 站点开了提醒、用户也开着提醒邮件时，和网关发邮件用同一个金额：用户自己设的，没设就用站点默认的；
+ *    提醒方式是按累计充值百分比时，和网关一样折成美元。这时账号页能看到、能改这个金额。
+ * 2. 否则用站点默认金额：大于 0 就用，不看站点开关（和网页一致）。
+ * 3. 都没有时按 1 美元。
+ * 账号页关着邮件或站点没开时，说明里显示的「应用里仍会提示的金额」就是 2、3 两步的结果
+ * （{@link appWarningThreshold}），和这里算出来的一致。
  */
 
 /** 用户和站点都没设时，余额低于多少美元算不足 */
@@ -37,26 +42,40 @@ function positive(value: number | null | undefined): number | null {
     : null;
 }
 
-/** 现在按多少美元提醒（见文件开头） */
-export function resolveLowBalanceThreshold(
-  inputs: ThresholdInputs,
-): LowBalanceThreshold {
-  const own = positive(inputs.notify?.threshold);
-  const site = inputs.siteEnabled ? positive(inputs.siteThreshold) : null;
-  const picked = own ?? site;
-  if (picked === null) {
-    return { value: DEFAULT_LOW_BALANCE_USD, source: "default" };
-  }
+/** 不用用户自己的金额时，应用里按多少美元提示：站点默认金额大于 0 就用它，否则 1 美元 */
+export function appWarningThreshold(siteThreshold: number | undefined): number {
+  return positive(siteThreshold) ?? DEFAULT_LOW_BALANCE_USD;
+}
+
+/**
+ * 站点和用户的提醒都开着时，和网关发邮件一样算：用户自己的金额，没设就用站点默认金额；
+ * 用户的提醒方式是按累计充值百分比时折成美元。任一开关关着、或算不出正数时为 null。
+ */
+function notifyThreshold(inputs: ThresholdInputs): LowBalanceThreshold | null {
+  const notify = inputs.notify;
+  if (!inputs.siteEnabled || !notify?.enabled) return null;
+  const own = positive(notify.threshold);
+  const picked = own ?? positive(inputs.siteThreshold);
+  if (picked === null) return null;
   const source: ThresholdSource = own !== null ? "user" : "site";
-  if (inputs.notify?.thresholdType !== "percentage") {
-    return { value: picked, source };
-  }
+  if (notify.thresholdType !== "percentage") return { value: picked, source };
   // 按累计充值的百分比；还没充过值时网关直接把这个数当美元用
   const recharged = positive(inputs.totalRecharged);
   return {
     value: recharged === null ? picked : (recharged * picked) / 100,
     source,
   };
+}
+
+/** 现在按多少美元提醒（见文件开头） */
+export function resolveLowBalanceThreshold(
+  inputs: ThresholdInputs,
+): LowBalanceThreshold {
+  const fromNotify = notifyThreshold(inputs);
+  if (fromNotify !== null) return fromNotify;
+  const site = positive(inputs.siteThreshold);
+  if (site !== null) return { value: site, source: "site" };
+  return { value: DEFAULT_LOW_BALANCE_USD, source: "default" };
 }
 
 export type LowBalanceLevel = "low" | "empty";

@@ -23,8 +23,12 @@ vi.mock("@/lib/api/relayLottery", async (importOriginal) => ({
 
 import { useLotteryDrawsAvailable } from "@/components/luchikey/lottery/lotteryBadge";
 
-function Probe() {
-  return <span data-testid="draws">{useLotteryDrawsAvailable()}</span>;
+function Probe({ poll = false }: { poll?: boolean }) {
+  return (
+    <span data-testid={poll ? "polled" : "draws"}>
+      {useLotteryDrawsAvailable({ poll })}
+    </span>
+  );
 }
 
 function renderProbe() {
@@ -88,5 +92,30 @@ describe("useLotteryDrawsAvailable", () => {
     renderProbe();
     await waitFor(() => expect(lotteryApi.pools).toHaveBeenCalled());
     expect(screen.getByTestId("draws")).toHaveTextContent("0");
+  });
+
+  it("polls only from the observer that asks for it", async () => {
+    const client = createTestQueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <Probe poll />
+        <Probe />
+        <Probe />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("polled")).toHaveTextContent("3"),
+    );
+    const query = client
+      .getQueryCache()
+      .find({ queryKey: ["luchikey-relay", "lottery", "pools"] });
+    const intervals = (query?.observers ?? []).map(
+      (observer) => observer.options.refetchInterval,
+    );
+    // 三个观察者里只有铃铛那一个带定时器（react-query 每个观察者各跑各的）
+    expect(intervals).toHaveLength(3);
+    expect(intervals.filter((interval) => interval !== false)).toEqual([
+      5 * 60_000,
+    ]);
   });
 });

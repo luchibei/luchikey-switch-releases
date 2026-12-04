@@ -1,7 +1,8 @@
 /**
  * LuchiKey 客户端（第 3 批）：公告（标题条的铃铛、公告列表和详情、登录后弹出的公告）的文案，并进 `luchikey.*`。
  * 三种语言的键和占位符必须一致（`tests/i18n/brand.test.ts` 检查）。
- * 数量用 `{{n}}`（不用 count：i18next 遇到 count 会去找复数形式的键）。
+ * 数量多用 `{{n}}`（不用 count：i18next 遇到 count 会去找复数形式的键）；英文要分单复数的
+ * （抽奖次数）用 count，三种语言都写 `_one` / `_other` 和不带后缀的键（中文只用到 `_other`）。
  */
 
 type Messages = { [key: string]: string | Messages };
@@ -53,6 +54,22 @@ const zh: Messages = {
     openImage: "在浏览器中查看图片：{{host}}",
     copyCode: "复制代码",
     codeCopied: "已复制代码",
+    bellDraws_one: "公告；{{count}} 次待抽奖",
+    bellDraws_other: "公告；{{count}} 次待抽奖",
+    bellDraws: "公告；{{count}} 次待抽奖",
+    bellUnreadDraws_one: "公告，{{n}} 条未读；{{count}} 次待抽奖",
+    bellUnreadDraws_other: "公告，{{n}} 条未读；{{count}} 次待抽奖",
+    bellUnreadDraws: "公告，{{n}} 条未读；{{count}} 次待抽奖",
+    draws: {
+      title: "待抽奖",
+      total_one: "{{count}} 次",
+      total_other: "{{count}} 次",
+      total: "{{count}} 次",
+      row_one: "可抽 {{count}} 次",
+      row_other: "可抽 {{count}} 次",
+      row: "可抽 {{count}} 次",
+      paused: " · 抽奖已暂停",
+    },
   },
 };
 
@@ -103,6 +120,22 @@ const zhTW: Messages = {
     openImage: "在瀏覽器中查看圖片：{{host}}",
     copyCode: "複製程式碼",
     codeCopied: "已複製程式碼",
+    bellDraws_one: "公告；{{count}} 次待抽獎",
+    bellDraws_other: "公告；{{count}} 次待抽獎",
+    bellDraws: "公告；{{count}} 次待抽獎",
+    bellUnreadDraws_one: "公告，{{n}} 則未讀；{{count}} 次待抽獎",
+    bellUnreadDraws_other: "公告，{{n}} 則未讀；{{count}} 次待抽獎",
+    bellUnreadDraws: "公告，{{n}} 則未讀；{{count}} 次待抽獎",
+    draws: {
+      title: "待抽獎",
+      total_one: "{{count}} 次",
+      total_other: "{{count}} 次",
+      total: "{{count}} 次",
+      row_one: "可抽 {{count}} 次",
+      row_other: "可抽 {{count}} 次",
+      row: "可抽 {{count}} 次",
+      paused: " · 抽獎已暫停",
+    },
   },
 };
 
@@ -156,6 +189,25 @@ const en: Messages = {
     openImage: "View image in browser: {{host}}",
     copyCode: "Copy code",
     codeCopied: "Code copied",
+    bellDraws_one: "Announcements; {{count}} lucky draw waiting",
+    bellDraws_other: "Announcements; {{count}} lucky draws waiting",
+    bellDraws: "Announcements; {{count}} lucky draws waiting",
+    bellUnreadDraws_one:
+      "Announcements, {{n}} unread; {{count}} lucky draw waiting",
+    bellUnreadDraws_other:
+      "Announcements, {{n}} unread; {{count}} lucky draws waiting",
+    bellUnreadDraws:
+      "Announcements, {{n}} unread; {{count}} lucky draws waiting",
+    draws: {
+      title: "Lucky draws waiting",
+      total_one: "{{count}} draw",
+      total_other: "{{count}} draws",
+      total: "{{count}} draws",
+      row_one: "{{count}} draw to use",
+      row_other: "{{count}} draws to use",
+      row: "{{count}} draws to use",
+      paused: " · draws paused",
+    },
   },
 };
 

@@ -31,6 +31,9 @@ import { clearNoticePreviewCache } from "../notices/noticeMarkdownPreview";
 import { clearPriceViewIntent } from "../prices/priceIntent";
 import { resetStudioLaunchState } from "../studio/useOpenStudio";
 import { clearRedeemFocusIntent } from "../wallet/redeemIntent";
+import { clearLotteryIntent } from "../lottery/lotteryIntent";
+import { clearPelicanIntent } from "../pelican/pelicanIntent";
+import { lotteryQueryKeys } from "../lottery/lotteryQueries";
 import { relayQueryKeys, useRelayStatus } from "./queries";
 import { clearPendingProfileWrites } from "./accountQueries";
 
@@ -156,6 +159,8 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     clearCreateKeyIntent();
     clearPriceViewIntent();
     clearRedeemFocusIntent();
+    clearLotteryIntent();
+    clearPelicanIntent();
     clearNoticePreviewCache();
     resetStudioLaunchState();
     setGatewayError(null);
@@ -412,6 +417,10 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
             // 加上的余额在网关那边记成一条兑换记录（充值入账也是当场兑换一张兑换码）：跟着刷新
             void queryClient.invalidateQueries({
               queryKey: relayQueryKeys.redeemHistory,
+            });
+            // 充值到账的同一个事务里网关会发抽奖次数：奖池、铃铛上的角标跟着刷新
+            void queryClient.invalidateQueries({
+              queryKey: lotteryQueryKeys.all,
             });
             setWatchUntil(0);
           }

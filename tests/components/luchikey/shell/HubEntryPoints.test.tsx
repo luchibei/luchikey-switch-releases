@@ -108,7 +108,7 @@ describe("NavPills", () => {
     render(<NavPills view="lkHome" onSelectPage={vi.fn()} />);
     expect(
       screen.getByRole("button", { name: "全部功能" }),
-    ).toHaveAccessibleDescription("还有 2 次抽奖机会");
+    ).toHaveAccessibleDescription("还能抽 2 次");
   });
 });
 

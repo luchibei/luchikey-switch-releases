@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { createPageIntent } from "@/components/luchikey/pageIntent";
+import {
+  createPageIntent,
+  createPayloadIntent,
+} from "@/components/luchikey/pageIntent";
 
 describe("createPageIntent", () => {
   it("counts a request only for a few seconds", () => {
@@ -30,5 +33,44 @@ describe("createPageIntent", () => {
     intent.request();
     expect(listener).toHaveBeenCalledTimes(1);
     expect(intent.take()).toBe(true);
+  });
+});
+
+describe("createPayloadIntent", () => {
+  it("hands the payload over once within the TTL", () => {
+    let clock = 0;
+    const intent = createPayloadIntent<{ poolId: number | null }>(() => clock);
+
+    intent.request({ poolId: 3 });
+    clock = 4_999;
+    expect(intent.take()).toEqual({ poolId: 3 });
+    // 读过就清掉
+    expect(intent.take()).toBeUndefined();
+
+    intent.request({ poolId: 4 });
+    clock += 5_001;
+    expect(intent.take()).toBeUndefined();
+  });
+
+  it("lets a newer request replace an unread one, and clear drops it", () => {
+    const intent = createPayloadIntent<number>(() => 0);
+    intent.request(1);
+    intent.request(2);
+    expect(intent.take()).toBe(2);
+
+    intent.request(3);
+    intent.clear();
+    expect(intent.take()).toBeUndefined();
+  });
+
+  it("notifies subscribers until they leave", () => {
+    const intent = createPayloadIntent<string>(() => 0);
+    const seen: (string | undefined)[] = [];
+    const unsubscribe = intent.subscribe(() => seen.push(intent.take()));
+    intent.request("a");
+    unsubscribe();
+    intent.request("b");
+    expect(seen).toEqual(["a"]);
+    expect(intent.take()).toBe("b");
   });
 });

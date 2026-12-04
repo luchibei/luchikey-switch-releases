@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   AlertCircle,
@@ -21,11 +21,13 @@ import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useChannelStatusOverview } from "../account/statusQueries";
 import { useSupportCenter } from "../support/SupportCenter";
-import { IncidentsDialog } from "./IncidentsDialog";
+import { IncidentsDialog, type IncidentJump } from "./IncidentsDialog";
 import { PelicanSection } from "./PelicanSection";
 import { V1MonitorRow, V1_WINDOWS, type V1Window } from "./V1MonitorRow";
 import { V2Section } from "./V2Section";
-import { V3StatusView } from "./V3StatusView";
+import { V3Section } from "./V3Section";
+import type { V3JumpRequest } from "./useV3Window";
+import { v3IncidentJumpEnd } from "./v3Format";
 import { TONE_FOR_HEALTH, formatClock } from "./statusFormat";
 
 export function StatusPage() {
@@ -43,6 +45,10 @@ export function StatusPage() {
   const support = useSupportCenter();
   const [incidentsOpen, setIncidentsOpen] = useState(false);
   const [v1Window, setV1Window] = useState<V1Window>("7d");
+  const [v3Jump, setV3Jump] = useState<V3JumpRequest | undefined>();
+  // 换范围、换筛选、各页签取数时头部「刷新」也转圈（服务状态的键都在 channelStatus 下）
+  const statusFetching =
+    useIsFetching({ queryKey: relayQueryKeys.channelStatus }) > 0;
 
   useEffect(() => {
     const prevOwner = lastOwnerRef.current;
@@ -81,6 +87,21 @@ export function StatusPage() {
 
   const reportIssue = support.enabled ? openSupportWithContext : undefined;
 
+  // 事件记录「在状态条中查看」：按最新窗口算 end，交给 V3Section 翻过去
+  const v3Live = overview?.v3;
+  const incidentJump: IncidentJump | undefined = v3Live
+    ? {
+        resolve: (startedAt) =>
+          v3IncidentJumpEnd(startedAt, {
+            windowEnd: v3Live.window.end,
+            intervalMinutes: v3Live.intervalMinutes,
+            cellCount: v3Live.cellCount,
+          }),
+        onJump: (end) =>
+          setV3Jump((prev) => ({ end, seq: (prev?.seq ?? 0) + 1 })),
+      }
+    : undefined;
+
   const subtitle =
     status.mode === "v2"
       ? t("luchikey.status.subtitleV2")
@@ -116,7 +137,7 @@ export function StatusPage() {
                 size="md"
                 variant="muted"
                 icon={RefreshCw}
-                loading={status.isFetching}
+                loading={status.isFetching || statusFetching}
                 onClick={refreshStatus}
               >
                 {t("luchikey.status.refresh")}
@@ -238,27 +259,41 @@ export function StatusPage() {
                             : t("luchikey.status.unknownSummary")}
                     </StatusPill>
                   </div>
-                  {overview.dataThrough && (
-                    <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
-                      {t("luchikey.status.dataThrough", {
-                        time: formatClock(overview.dataThrough, i18n.language),
-                      })}
-                    </span>
-                  )}
+                  {/* V2 的更新时间跟着所选范围和筛选，在 V2 区的状态行里显示 */}
+                  {overview.mode !== "v2" &&
+                    (overview.dataThrough ? (
+                      <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
+                        {t("luchikey.status.dataThrough", {
+                          time: formatClock(
+                            overview.dataThrough,
+                            i18n.language,
+                          ),
+                        })}
+                      </span>
+                    ) : (
+                      overview.mode === "v3" && (
+                        <span className="text-[12px] text-[var(--lk-ink-3)]">
+                          {t("luchikey.status.v3.noData")}
+                        </span>
+                      )
+                    ))}
                 </div>
 
                 {overview.mode === "v2" && overview.v2 && (
                   <V2Section
+                    key={currentOwner ?? "signed-out"}
                     liveMatrix={overview.v2}
                     locale={i18n.language}
                     onReportIssue={reportIssue}
                   />
                 )}
                 {overview.mode === "v3" && overview.v3 && (
-                  <V3StatusView
-                    data={overview.v3}
+                  <V3Section
+                    key={currentOwner ?? "signed-out"}
+                    live={overview.v3}
                     locale={i18n.language}
                     onReportIssue={reportIssue}
+                    jump={v3Jump}
                   />
                 )}
                 {overview.mode === "v1" && overview.v1 && (
@@ -279,7 +314,11 @@ export function StatusPage() {
       </div>
 
       {signedIn && !loading && status.mode === "v3" && (
-        <IncidentsDialog open={incidentsOpen} onOpenChange={setIncidentsOpen} />
+        <IncidentsDialog
+          open={incidentsOpen}
+          onOpenChange={setIncidentsOpen}
+          jump={incidentJump}
+        />
       )}
     </>
   );

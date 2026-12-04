@@ -14,23 +14,18 @@ import {
   type CreatedOrder,
   type PaymentOrder,
 } from "@/lib/api/relayPayment";
-import { formatPayAmount } from "@/lib/luchikey/payment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
-import { useSupportCenter } from "../../support/SupportCenter";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
-import {
-  draftFromOrder,
-  type OrderTicketKind,
-} from "../../support/ticketDraft";
+import type { OrderTicketKind } from "../../support/ticketDraft";
 import {
   relayQueryKeys,
   retryTransient,
   useRelaySignedIn,
 } from "../../account/queries";
 import { OrderRow } from "./OrderRow";
-import { methodLabel } from "./paymentText";
 import { RefundDialog } from "./RefundDialog";
+import { useOrderTicketOpener } from "./useOrderTicketOpener";
 import { useTopUpState } from "./useTopUpState";
 
 const PAGE_SIZE = 20;
@@ -69,26 +64,11 @@ export function OrdersDialog({
   onResume,
   onTopUp,
 }: OrdersDialogProps) {
-  const { t, i18n } = useTranslation();
-  const support = useSupportCenter();
+  const { t } = useTranslation();
   // 网关关了在线支付或余额直充：不放「充值」
   const balanceDisabled = useTopUpState() !== "available";
-  // 开工单：关掉订单，进应用里的「提交工单」，订单号、金额、付款方式都预先填好；
-  // 开哪种是那一行按钮上写的那种（orderTicketKind 定的）
-  const openTicket = support.enabled
-    ? (order: PaymentOrder, kind: OrderTicketKind) => {
-        const draft = draftFromOrder(t, order, kind, {
-          method: methodLabel(t, order.paymentType),
-          amount: formatPayAmount(
-            order.payAmount,
-            order.currency,
-            i18n.language,
-          ),
-        });
-        onOpenChange(false);
-        support.openTickets(draft);
-      }
-    : null;
+  // 开工单：关掉订单，进应用里的「提交工单」（见 useOrderTicketOpener）
+  const openTicket = useOrderTicketOpener(() => onOpenChange(false));
   const [cancellingCount, setCancellingCount] = useState(0);
   const handleCancellingChange = useCallback((busy: boolean) => {
     setCancellingCount((n) => Math.max(0, n + (busy ? 1 : -1)));

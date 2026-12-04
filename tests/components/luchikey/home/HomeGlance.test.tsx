@@ -101,6 +101,7 @@ const apiKey = (overrides: Partial<RelayApiKey>): RelayApiKey => ({
 function profileWith(
   threshold: number | null,
   thresholdType: "fixed" | "percentage" = "fixed",
+  enabled = true,
 ): Profile {
   return {
     id: 7,
@@ -113,7 +114,7 @@ function profileWith(
     createdAt: null,
     avatarUrl: null,
     balanceNotify: {
-      enabled: true,
+      enabled,
       thresholdType,
       threshold,
       extraEmails: [],
@@ -194,6 +195,34 @@ describe("LowBalanceBanner", () => {
     expect(banner).toHaveAttribute("data-level", "low");
     expect(banner).toHaveTextContent("余额不足");
     expect(banner).toHaveTextContent("可用余额 $3.00，低于提醒金额 $5.00");
+  });
+
+  it("ignores the user's own amount once their alert emails are off", async () => {
+    // 邮件关着：账号页看不到也改不了用户自己的金额，应用里按站点默认金额提示
+    profileApi.get.mockResolvedValue(profileWith(5, "fixed", false));
+    siteSettings(true, 2);
+    withBalance(1.5);
+    const { rerender } = renderUi(<LowBalanceBanner onNavigate={vi.fn()} />);
+    const banner = await screen.findByRole("status");
+    expect(banner).toHaveTextContent("低于提醒金额 $2.00");
+    expect(banner).not.toHaveTextContent("$5.00");
+
+    // $3 低于用户的 $5、高于站点默认 $2：不再提示
+    withBalance(3);
+    rerender(<LowBalanceBanner onNavigate={vi.fn()} />);
+    await waitFor(() =>
+      expect(screen.queryByTestId("lk-low-balance-banner")).toBeNull(),
+    );
+  });
+
+  it("uses the site amount even while the site alert emails are off", async () => {
+    profileApi.get.mockResolvedValue(profileWith(5));
+    siteSettings(false, 2);
+    withBalance(1.5);
+    renderUi(<LowBalanceBanner onNavigate={vi.fn()} />);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "低于提醒金额 $2.00",
+    );
   });
 
   it("uses the site default when the user set no amount", async () => {

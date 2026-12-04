@@ -1,7 +1,13 @@
+import { STATUS_V1_MESSAGES } from "@/components/luchikey/status/messages/statusV1Messages";
+import { STATUS_V3_MESSAGES } from "@/components/luchikey/status/messages/statusV3Messages";
+
 type Messages = { [key: string]: string | Messages };
 
 const zh: Messages = {
   status: {
+    // V3 组件状态页、V1 卡片的文案在 status/messages/ 下
+    v3: STATUS_V3_MESSAGES.zh,
+    v1: STATUS_V1_MESSAGES.zh,
     title: "服务状态",
     subtitleV3: "根据本站用户的真实请求统计，每分钟更新",
     subtitleV2: "根据近期真实请求与可用率统计你可见的分组",
@@ -38,11 +44,8 @@ const zh: Messages = {
     loadingDetail: "正在加载各模型明细…",
     reportIssue: "提交状态工单",
     openErrors: "查看错误请求",
-    v2Bootstrap: "正在汇总最新时段数据（{{percent}}%）…",
     v2SamplesEmpty: "近 90 分钟暂无足够请求样本",
     pelicanTitle: "测智最新作品摘要",
-    pelicanHint: "为保证应用安全，生成结果仅可在系统浏览器中打开查看。",
-    pelicanOpenBrowser: "在浏览器中查看作品",
     probedBadge: "请求较少，由系统探测判断（{{ms}} ms）",
     incidentsTitle: "近期异常事件",
     incidentsEmpty: "近期无异常事件",
@@ -122,10 +125,13 @@ const zh: Messages = {
       loadFailed: "读取测智作品失败：{{error}}",
       disabled: "作品展示目前已关闭。",
       empty: "暂无已发布的检测作品。",
+      itemCount_one: "共 {{count}} 个作品",
+      itemCount_other: "共 {{count}} 个作品",
       itemCount: "共 {{count}} 个作品",
       keepRule: "每个分组最多保留 {{count}} 个",
-      retentionRule: "保留 {{days}} 天",
-      moreGroups: "还有 {{n}} 个分组，请在浏览器中查看",
+      retentionRule_one: "保留 {{count}} 天",
+      retentionRule_other: "保留 {{count}} 天",
+      retentionRule: "保留 {{count}} 天",
       duration: "耗时 {{seconds}} 秒",
       effort: {
         minimal: "极简推理",
@@ -140,8 +146,11 @@ const zh: Messages = {
 
 const zhTW: Messages = {
   status: {
+    // V3 组件状态页、V1 卡片的文案在 status/messages/ 下
+    v3: STATUS_V3_MESSAGES["zh-TW"],
+    v1: STATUS_V1_MESSAGES["zh-TW"],
     title: "服務狀態",
-    subtitleV3: "依本站用戶真實請求統計，每分鐘更新",
+    subtitleV3: "依本站使用者真實請求統計，每分鐘更新",
     subtitleV2: "依近期真實請求與可用率統計你可見的分組",
     subtitleV1: "定時探測各通道可用性與延遲",
     refresh: "重新整理",
@@ -176,11 +185,8 @@ const zhTW: Messages = {
     loadingDetail: "正在載入各模型明細…",
     reportIssue: "送出狀態工單",
     openErrors: "查看錯誤請求",
-    v2Bootstrap: "正在彙整最新時段資料（{{percent}}%）…",
     v2SamplesEmpty: "近 90 分鐘暫無足夠請求樣本",
     pelicanTitle: "測智最新作品摘要",
-    pelicanHint: "為保障本應用程式安全，生成結果僅可在系統瀏覽器中開啟查看。",
-    pelicanOpenBrowser: "在瀏覽器中查看作品",
     probedBadge: "請求較少，由系統探測判斷（{{ms}} ms）",
     incidentsTitle: "近期異常事件",
     incidentsEmpty: "近期無異常事件",
@@ -260,10 +266,13 @@ const zhTW: Messages = {
       loadFailed: "讀取測智作品失敗：{{error}}",
       disabled: "作品展示目前已關閉。",
       empty: "暫無已發布的檢測作品。",
+      itemCount_one: "共 {{count}} 個作品",
+      itemCount_other: "共 {{count}} 個作品",
       itemCount: "共 {{count}} 個作品",
       keepRule: "每個分組最多保留 {{count}} 個",
-      retentionRule: "保留 {{days}} 天",
-      moreGroups: "還有 {{n}} 個分組，請在瀏覽器中查看",
+      retentionRule_one: "保留 {{count}} 天",
+      retentionRule_other: "保留 {{count}} 天",
+      retentionRule: "保留 {{count}} 天",
       duration: "耗時 {{seconds}} 秒",
       effort: {
         minimal: "極簡推理",
@@ -278,6 +287,9 @@ const zhTW: Messages = {
 
 const en: Messages = {
   status: {
+    // V3 组件状态页、V1 卡片的文案在 status/messages/ 下
+    v3: STATUS_V3_MESSAGES.en,
+    v1: STATUS_V1_MESSAGES.en,
     title: "Service Status",
     subtitleV3:
       "Live request health across user traffic, refreshed every minute",
@@ -316,12 +328,8 @@ const en: Messages = {
     loadingDetail: "Loading model breakdown…",
     reportIssue: "Report issue",
     openErrors: "View error logs",
-    v2Bootstrap: "Aggregating recent metrics ({{percent}}%)…",
     v2SamplesEmpty: "Not enough requests in the last 90 minutes",
     pelicanTitle: "Latest benchmark samples",
-    pelicanHint:
-      "For safety, benchmark HTML artifacts open in your system browser only.",
-    pelicanOpenBrowser: "Open showcase in browser",
     probedBadge: "Low traffic; inferred by probe ({{ms}} ms)",
     incidentsTitle: "Recent incidents",
     incidentsEmpty: "No recent incidents",
@@ -402,10 +410,13 @@ const en: Messages = {
       loadFailed: "Failed to load Pelican works: {{error}}",
       disabled: "The showcase is currently closed.",
       empty: "No published works yet.",
+      itemCount_one: "{{count}} work",
+      itemCount_other: "{{count}} works",
       itemCount: "{{count}} works",
       keepRule: "Up to {{count}} per group",
-      retentionRule: "kept {{days}} days",
-      moreGroups: "{{n}} more groups — open the browser to see them",
+      retentionRule_one: "kept {{count}} day",
+      retentionRule_other: "kept {{count}} days",
+      retentionRule: "kept {{count}} days",
       duration: "{{seconds}} s",
       effort: {
         minimal: "minimal reasoning",

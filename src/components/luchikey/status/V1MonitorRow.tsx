@@ -1,17 +1,13 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, RotateCw } from "lucide-react";
-import {
-  PillButton,
-  StatusPill,
-  StatusStrip,
-  type StatusStripCell,
-} from "@/components/luchikey/kit";
+import { PillButton, StatusPill, StatusStrip } from "@/components/luchikey/kit";
 import type { V1ListData } from "@/lib/api/relayStatus";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useV1MonitorDetail } from "../account/statusQueries";
-import { TONE_FOR_HEALTH, formatClock, formatRatio } from "./statusFormat";
+import { TONE_FOR_HEALTH, formatLatency, formatRatio } from "./statusFormat";
+import { buildV1Cells, v1HealthReasonText } from "./v1Format";
 
 /** V1 的可用率窗口（和网页控制台一样：7 / 15 / 30 天） */
 export const V1_WINDOWS = ["7d", "15d", "30d"] as const;
@@ -51,13 +47,15 @@ export function V1MonitorRow({
   const detailQuery = useV1MonitorDetail(needDetail ? item.id : null);
   const availability = windowAvailability(item, window, detailQuery.data);
 
-  const cells: StatusStripCell[] = item.timeline.map((slot, idx) => ({
-    key: `${slot.checkedAt}-${idx}`,
-    state: slot.health,
-    label: formatClock(slot.checkedAt, locale) || slot.checkedAt,
-    detail: slot.latencyMs ? `${Math.round(slot.latencyMs)} ms` : undefined,
-  }));
+  const cells = buildV1Cells(t, item.timeline, locale);
   const cache = item.todayCacheRate;
+  const providerName = formatPlatformName(item.provider, t);
+  const groupName = item.groupName.trim();
+  const showGroup =
+    groupName !== "" &&
+    groupName.toLowerCase() !== item.provider.trim().toLowerCase() &&
+    groupName !== providerName;
+  const reason = v1HealthReasonText(t, item.healthReason);
 
   return (
     <section className="lk-row rounded-[20px] p-4">
@@ -79,10 +77,23 @@ export function V1MonitorRow({
             </span>
           </button>
           <StatusPill tone={TONE_FOR_HEALTH[item.health]}>
-            {formatPlatformName(item.provider, t)}
+            {providerName}
           </StatusPill>
+          {showGroup && <StatusPill tone="off">{groupName}</StatusPill>}
           {item.primaryModel && (
             <StatusPill tone="off">{item.primaryModel}</StatusPill>
+          )}
+          {item.extraModels.length > 0 && (
+            <StatusPill tone="info">
+              {t("luchikey.status.v1.extraModels", {
+                n: item.extraModels.length,
+              })}
+            </StatusPill>
+          )}
+          {reason && (
+            <p className="m-0 w-full text-[12px] text-[var(--lk-ink-3)]">
+              {reason}
+            </p>
           )}
         </div>
         <div className="lk-num flex flex-wrap items-center gap-2 text-[12px] text-[var(--lk-ink-2)]">
@@ -92,6 +103,16 @@ export function V1MonitorRow({
               : t("luchikey.status.availabilityPercent", {
                   percent: Math.round(availability * 10) / 10,
                 })}
+          </span>
+          <span>
+            {t("luchikey.status.v1.dialogLatency", {
+              value: formatLatency(item.primaryLatencyMs),
+            })}
+          </span>
+          <span>
+            {t("luchikey.status.v1.endpointPing", {
+              value: formatLatency(item.primaryPingLatencyMs),
+            })}
           </span>
           {cache?.hasSamples && (
             <span>

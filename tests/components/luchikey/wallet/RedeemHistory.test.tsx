@@ -35,6 +35,13 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
+// 兑换框里的抽奖入口由抽奖负责人管（会查抽奖接口）：这里换成空的，只看兑换记录
+vi.mock("@/components/luchikey/lottery/LotteryAfterCredit", () => ({
+  LotteryAfterCredit: () => null,
+}));
+vi.mock("@/components/luchikey/lottery/LotteryRechargeHint", () => ({
+  LotteryRechargeHint: () => null,
+}));
 
 import { RedeemBox } from "@/components/luchikey/wallet/RedeemBox";
 import { RedeemHistory } from "@/components/luchikey/wallet/RedeemHistory";

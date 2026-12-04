@@ -146,7 +146,67 @@ interface CouponListQuery {
   page: number;
   /** 最多 100（见 COUPON_PAGE_SIZE_MAX） */
   pageSize: number;
-  status: CouponStatus;
+  /** null = 全部状态（不带 status，网关把空当作全部） */
+  status: CouponStatus | null;
+}
+
+/** 使用记录（核销流水）的状态：网关只认这五种，别的回 400 COUPON_INVALID */
+export const COUPON_USAGE_STATUSES = [
+  "reserved",
+  "released",
+  "used",
+  "conflict",
+  "honored",
+] as const;
+export type CouponUsageStatus = (typeof COUPON_USAGE_STATUSES)[number];
+
+const usageStatusOf = (value: string): CouponUsageStatus | null =>
+  (COUPON_USAGE_STATUSES as readonly string[]).includes(value)
+    ? (value as CouponUsageStatus)
+    : null;
+
+/** 一笔用券记录：哪张券、哪一单、占用 / 退回 / 核销，省了多少（user_id、user_email 不要） */
+const CouponUsageSchema = z
+  .object({
+    order_id: z.number().int().positive(),
+    coupon_id: num(),
+    name: str(),
+    status: str(),
+    order_status: str(),
+    original_amount: num(),
+    discount_amount: num(),
+    bonus_amount: num(),
+    currency: str("CNY"),
+    created_at: optionalStr(),
+    used_at: optionalStr(),
+  })
+  .transform((usage) => ({
+    orderId: usage.order_id,
+    couponId: usage.coupon_id,
+    name: usage.name,
+    /** 认识的状态原样留下；网关以后加了新状态时 null（界面写原文） */
+    status: usageStatusOf(usage.status.trim().toLowerCase()),
+    rawStatus: usage.status,
+    orderStatus: usage.order_status.trim().toUpperCase() || null,
+    originalAmount: usage.original_amount,
+    /** 减免（支付币种） */
+    discountAmount: usage.discount_amount,
+    /** 券加赠（美元） */
+    bonusAmount: usage.bonus_amount,
+    currency: usage.currency.trim().toUpperCase() || "CNY",
+    createdAt: usage.created_at,
+    usedAt: usage.used_at,
+  }));
+
+export type CouponUsage = z.output<typeof CouponUsageSchema>;
+
+interface CouponUsageQuery {
+  page: number;
+  pageSize: number;
+  /** null = 全部状态 */
+  status: CouponUsageStatus | null;
+  /** 券 ID 或订单 ID（全等匹配）；空串 = 不搜 */
+  search: string;
 }
 
 interface CouponQuoteInput {
@@ -164,9 +224,22 @@ export const couponsApi = {
       query: {
         page: String(Math.max(1, Math.floor(query.page))),
         page_size: String(clampPageSize(query.pageSize)),
-        status: query.status,
+        ...(query.status ? { status: query.status } : {}),
       },
     }),
+
+  /** 用券记录：占用、取消退回、付款核销（按订单倒序） */
+  usage: (query: CouponUsageQuery): Promise<Page<CouponUsage>> => {
+    const search = query.search.trim();
+    return relayCall("payment.couponUsage", page(CouponUsageSchema), {
+      query: {
+        page: String(Math.max(1, Math.floor(query.page))),
+        page_size: String(clampPageSize(query.pageSize)),
+        ...(query.status ? { status: query.status } : {}),
+        ...(search ? { search } : {}),
+      },
+    });
+  },
 
   /** 用这张券充这么多钱，实付和到账各是多少（只读，不占券） */
   quote: (couponId: number, input: CouponQuoteInput): Promise<CouponQuote> =>

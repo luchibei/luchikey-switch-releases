@@ -93,6 +93,8 @@ describe("lotteryApi.pools", () => {
       kind: "balance",
       stock: -1,
       probability: 0.25,
+      weight: 10,
+      enabled: true,
       text: null,
     });
     expect(invite.inviteConfig).toEqual({
@@ -125,7 +127,24 @@ describe("lotteryApi.pools", () => {
       kind: "text",
       stock: -1,
       available: true,
+      enabled: true,
       probability: 0,
+      weight: 0,
+    });
+  });
+
+  it("keeps a disabled prize and clamps a negative weight to 0", async () => {
+    invoke.mockResolvedValueOnce([
+      {
+        id: 1,
+        prizes: [{ ...PRIZE, enabled: false, available: false, weight: -3 }],
+      },
+    ]);
+    const [pool] = await lotteryApi.pools();
+    expect(pool.prizes[0]).toMatchObject({
+      enabled: false,
+      available: false,
+      weight: 0,
     });
   });
 

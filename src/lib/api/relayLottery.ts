@@ -66,6 +66,7 @@ const PrizeSchema = z
     plan_name: str(),
     validity_days: num(),
     probability: num(),
+    weight: num(),
     text: optionalStr(),
     pool_name: str(),
   })
@@ -76,6 +77,8 @@ const PrizeSchema = z
     kind: prize.kind,
     /** 剩余库存；-1 不限 */
     stock: prize.stock,
+    /** 后台有没有启用（停用的奖品抽不到） */
+    enabled: prize.enabled,
     /** 还能不能抽到（停用或抽完了是 false） */
     available: prize.available,
     sortOrder: prize.sort_order,
@@ -87,6 +90,8 @@ const PrizeSchema = z
     validityDays: prize.validity_days,
     /** 当前概率 0..1 */
     probability: Math.min(1, Math.max(0, prize.probability)),
+    /** 权重（揭晓动画按它排卡片；不参与概率计算，概率以网关给的为准） */
+    weight: Math.max(0, prize.weight),
     /** 文字奖品的内容：只有抽中的那一份带（奖池列表里没有） */
     text: prize.text,
     /** 抽奖记录里带的奖池名 */
@@ -107,7 +112,7 @@ const InviteConfigSchema = z
     rewardTo: config.reward_to === "both" ? ("both" as const) : "inviter",
     /** 每邀请到一位赠送几次 */
     tickets: config.tickets > 0 ? config.tickets : 1,
-    /** 每个奖池每天最多接受几位好友（0 不限） */
+    /** 每个奖池每天最多接受几位好友（网关限定 1..1000） */
     dailyLimit: config.daily_limit,
     ipDailyLimit: config.ip_daily_limit,
   }));

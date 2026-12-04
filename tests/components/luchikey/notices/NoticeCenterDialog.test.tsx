@@ -6,7 +6,9 @@ import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import type { Announcement } from "@/lib/api/relayNotices";
+import { lotteryQueryKeys } from "@/components/luchikey/lottery/lotteryQueries";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
+import { lotteryPool } from "./lotteryPools";
 import {
   notice,
   pause,
@@ -17,6 +19,10 @@ import {
 
 const noticesApi = vi.hoisted(() => ({ list: vi.fn(), markRead: vi.fn() }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
+// 铃铛和公告里的「待抽奖」读公开设置和奖池
+const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
+const lotteryApi = vi.hoisted(() => ({ pools: vi.fn() }));
+const lotteryIntent = vi.hoisted(() => ({ openLotteryPage: vi.fn() }));
 const account = vi.hoisted(() => ({ signedIn: true, reportError: vi.fn() }));
 const copyText = vi.hoisted(() => vi.fn());
 const toast = vi.hoisted(() => ({
@@ -34,6 +40,15 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
 }));
+vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
+  usageApi,
+}));
+vi.mock("@/lib/api/relayLottery", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayLottery")>()),
+  lotteryApi,
+}));
+vi.mock("@/components/luchikey/lottery/lotteryIntent", () => lotteryIntent);
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
 }));
@@ -86,6 +101,10 @@ beforeAll(() => {
 beforeEach(() => {
   account.reportError.mockReset();
   relayAccountApi.status.mockReset().mockResolvedValue(signedIn());
+  usageApi.publicSettings
+    .mockReset()
+    .mockResolvedValue({ lotteryEnabled: false });
+  lotteryApi.pools.mockReset().mockResolvedValue([]);
   noticesApi.list.mockReset().mockResolvedValue([]);
   noticesApi.markRead.mockReset().mockResolvedValue(undefined);
   copyText.mockReset().mockResolvedValue(undefined);
@@ -437,5 +456,70 @@ describe("NoticeCenterDialog", () => {
     await user.click(within(dialog).getByRole("button", { name: "重试" }));
     expect(await within(dialog).findByText("重试后出来了")).toBeInTheDocument();
     expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("NoticeCenterDialog lottery section", () => {
+  function renderWith(client: QueryClient) {
+    const onOpenChange = vi.fn();
+    render(
+      <QueryClientProvider client={client}>
+        <NoticeCenterDialog open onOpenChange={onOpenChange} />
+      </QueryClientProvider>,
+    );
+    return onOpenChange;
+  }
+
+  beforeEach(() => {
+    usageApi.publicSettings.mockResolvedValue({ lotteryEnabled: true });
+    lotteryApi.pools.mockResolvedValue([
+      lotteryPool({ id: 4, name: "四号池" }),
+    ]);
+  });
+
+  it("shows the waiting draws above the empty state and closes before jumping", async () => {
+    const onOpenChange = renderWith(createTestQueryClient());
+    const dialog = await screen.findByRole("dialog", { name: "公告" });
+    const section = await within(dialog).findByRole("region", {
+      name: "待抽奖",
+    });
+    const empty = within(dialog).getByText("暂无公告");
+    expect(
+      section.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await userEvent.click(
+      within(section).getByRole("button", { name: /四号池/ }),
+    );
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(lotteryIntent.openLotteryPage).toHaveBeenCalledWith(4);
+  });
+
+  it("refreshes the pools on open only when they are older than a minute", async () => {
+    const stale = createTestQueryClient();
+    stale.setQueryData(lotteryQueryKeys.pools, [lotteryPool()], {
+      updatedAt: Date.now() - 61_000,
+    });
+    const invalidateStale = vi.spyOn(stale, "invalidateQueries");
+    renderWith(stale);
+    await screen.findByRole("dialog", { name: "公告" });
+    await waitFor(() =>
+      expect(invalidateStale).toHaveBeenCalledWith({
+        queryKey: lotteryQueryKeys.pools,
+      }),
+    );
+  });
+
+  it("leaves fresh pools alone", async () => {
+    const fresh = createTestQueryClient();
+    fresh.setQueryData(lotteryQueryKeys.pools, [lotteryPool()], {
+      updatedAt: Date.now() - 10_000,
+    });
+    const invalidateFresh = vi.spyOn(fresh, "invalidateQueries");
+    renderWith(fresh);
+    const dialog = await screen.findByRole("dialog", { name: "公告" });
+    await within(dialog).findByRole("region", { name: "待抽奖" });
+    expect(invalidateFresh).not.toHaveBeenCalledWith({
+      queryKey: lotteryQueryKeys.pools,
+    });
   });
 });

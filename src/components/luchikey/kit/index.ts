@@ -15,6 +15,7 @@ export {
 } from "./DialogParts";
 export { IconCircleButton } from "./IconCircleButton";
 export { KeyCardFace } from "./KeyCardFace";
+export { LineChart, type LinePoint } from "./LineChart";
 export { MemberCard } from "./MemberCard";
 export { MemberCardMeter } from "./MemberCardParts";
 export { PasswordInput } from "./PasswordInput";

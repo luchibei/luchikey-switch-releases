@@ -1,13 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  CircleCheck,
-  Check,
   Clock,
-  Copy,
   ExternalLink,
-  ListOrdered,
   RefreshCw,
   RotateCcw,
   TriangleAlert,
@@ -16,13 +12,9 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   DialogActions,
   DialogHeading,
-  FIELD_CLASS,
   FormErrorAlert,
-  IconCircleButton,
   PillButton,
-  useCopyFeedback,
 } from "@/components/luchikey/kit";
-import { Input } from "@/components/ui/input";
 import { paymentApi, type CreatedOrder } from "@/lib/api/relayPayment";
 import { settingsApi } from "@/lib/api/settings";
 import { formatUsd } from "@/lib/luchikey/format";
@@ -36,18 +28,19 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../../account/accountQueries";
-import { relayQueryKeys } from "../../account/queries";
-import { MethodBadge } from "./MethodBadge";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
+import { couponKeys } from "../coupons/couponQueries";
+import { CryptoDetails, CryptoHashForm } from "./CryptoPayment";
+import { MethodBadge } from "./MethodBadge";
+import { PaidPanel, useCreditedRefresh } from "./PaidPanel";
 import { QrCode } from "./QrCode";
+import { ReviewPanel, useReviewEffects } from "./ReviewPanel";
 import { methodLabel, paymentErrorText } from "./paymentText";
 import { useOrderWatch } from "./useOrderWatch";
 import { useTopUpState } from "./useTopUpState";
 
 const QR_SIZE = 208;
 const SECOND_MS = 1000;
-/** 交易哈希：0x 开头的 64 位十六进制（EVM 链），或 64 位十六进制（TRON） */
-const TX_HASH_PATTERN = /^(0x)?[0-9a-fA-F]{64}$/;
 
 type PayKind = "qr" | "crypto" | "browser" | "none";
 
@@ -132,6 +125,8 @@ export function PayStep({
   }, [onCancellingChange]);
   const phase: OrderPhase = cancelled ? "cancelled" : watch.phase;
   const credited = !cancelled && watch.credited;
+  // 付了款但券冲突、等人工核对：先于「已付款」「已结束」两个分支（本地取消成功的不算）
+  const review = !cancelled && watch.order?.reviewRequired === true;
   const isSubscription = order.orderType === "subscription";
   // 订单结束后能不能「重新充值」：订阅单不行，网关关了充值也不行（点进去付不了）
   const canTopUpAgain = useTopUpState() === "available" && !isSubscription;
@@ -159,8 +154,10 @@ export function PayStep({
   // 已付款（未入账）与已到账分开处理：避免经历 PAID -> COMPLETED 时漏掉到账提示和停止余额监听
   const paidHandledRef = useRef(false);
   const creditedAnnouncedRef = useRef(false);
+  useReviewEffects(review, order.orderId);
   useEffect(() => {
-    if (phase === "pending") return;
+    // 待核对的单不会马上到账：不盯余额、不提示到账（useReviewEffects 已经处理）
+    if (phase === "pending" || review) return;
     if (phase !== "expired" || kind !== "crypto") {
       forgetPayment(order.orderId);
     }
@@ -195,6 +192,7 @@ export function PayStep({
     }
   }, [
     phase,
+    review,
     kind,
     credited,
     isSubscription,
@@ -206,25 +204,15 @@ export function PayStep({
     watchRecharge,
     stopRechargeWatch,
   ]);
-  // 加到余额里了：刷新会员卡上的余额和兑换记录（入账时网关生成一张兑换码当场兑换掉，
-  // 兑换记录里多一条「+$x」；扫码付款时窗口一直在前台，这里不刷新就要等用户自己点「刷新」）
-  const refreshed = useRef(false);
+  useCreditedRefresh(credited, isSubscription);
+  // 用了券的单结束了（付了 → 券已使用；过期、失败 → 网关把券退回来）：券包和选券列表跟着刷新
+  const couponSettledRef = useRef(false);
+  const usedCoupon = Boolean(watch.order?.coupon);
   useEffect(() => {
-    if (!credited || refreshed.current) return;
-    refreshed.current = true;
-    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
-    void queryClient.invalidateQueries({
-      queryKey: relayQueryKeys.subscriptions,
-    });
-    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.groups });
-    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.pricing });
-    void queryClient.invalidateQueries({
-      queryKey: relayQueryKeys.platformQuotas,
-    });
-    void queryClient.invalidateQueries({
-      queryKey: relayQueryKeys.redeemHistory,
-    });
-  }, [credited, queryClient]);
+    if (phase === "pending" || !usedCoupon || couponSettledRef.current) return;
+    couponSettledRef.current = true;
+    void queryClient.invalidateQueries({ queryKey: couponKeys.all });
+  }, [phase, usedCoupon, queryClient]);
 
   const cancel = async () => {
     if (cancelling || cancellingRef.current) return;
@@ -241,10 +229,14 @@ export function PayStep({
         await watch.checkNow();
       } else {
         forgetPayment(order.orderId);
+        // 取消后网关把占着的券退回来（和「我的订单」里取消一样刷新券；
+        // 还没查到订单详情时不知道用没用券，照样刷新）
+        couponSettledRef.current = true;
         if (mountedRef.current) setCancelled(true);
         void queryClient.invalidateQueries({
           queryKey: ["luchikey-relay", "payment-orders"],
         });
+        void queryClient.invalidateQueries({ queryKey: couponKeys.all });
       }
     } catch (error) {
       if (!isSameSessionTarget(queryClient, target)) {
@@ -263,42 +255,24 @@ export function PayStep({
     }
   };
 
+  if (review && watch.order) {
+    return (
+      <ReviewPanel
+        order={order}
+        onClose={onClose}
+        onOpenOrders={onOpenOrders}
+      />
+    );
+  }
+
   if (phase === "paid") {
     return (
-      <>
-        <DialogHeading
-          icon={CircleCheck}
-          tone="green"
-          title={t(
-            credited ? "luchikey.pay.paidTitle" : "luchikey.pay.creditingTitle",
-          )}
-          description={
-            isSubscription
-              ? t("luchikey.subscriptions.subPaidNotice")
-              : t(
-                  credited
-                    ? "luchikey.pay.paidSubtitle"
-                    : "luchikey.pay.creditingSubtitle",
-                  { amount: formatUsd(order.amount, locale) },
-                )
-          }
-        />
-        <div className="px-7 py-3">
-          <p className="lk-num m-0 text-center text-[32px] font-extrabold leading-10 text-[var(--lk-status-ok-fg)]">
-            {isSubscription ? payAmount : `+${formatUsd(order.amount, locale)}`}
-          </p>
-        </div>
-        <DialogActions>
-          <PillButton
-            variant="outline"
-            icon={ListOrdered}
-            onClick={onOpenOrders}
-          >
-            {t("luchikey.pay.openOrders")}
-          </PillButton>
-          <PillButton onClick={onClose}>{t("luchikey.pay.done")}</PillButton>
-        </DialogActions>
-      </>
+      <PaidPanel
+        order={order}
+        credited={credited}
+        onClose={onClose}
+        onOpenOrders={onOpenOrders}
+      />
     );
   }
 
@@ -550,212 +524,5 @@ function StatusLine({
         {t("luchikey.pay.orderNo", { no: orderNo })}
       </p>
     </div>
-  );
-}
-
-/** USDT：网络、要转的确切金额、收款地址（都能复制）、地址二维码、交易哈希 */
-function CryptoDetails({
-  order,
-  onCheckNow,
-}: {
-  order: CreatedOrder;
-  onCheckNow: () => void;
-}) {
-  const { t } = useTranslation();
-  const network = [order.cryptoToken, order.cryptoNetwork]
-    .filter(Boolean)
-    .join(" · ");
-
-  return (
-    <div className="flex w-full flex-col items-center gap-3">
-      {order.cryptoAddress && (
-        <QrCode
-          text={order.cryptoAddress}
-          size={168}
-          label={t("luchikey.pay.addressQrLabel")}
-        />
-      )}
-      <p className="m-0 rounded-[12px] bg-[var(--lk-status-warn-bg)] px-3 py-1.5 text-center text-[12.5px] font-semibold leading-[18px] text-[var(--lk-status-warn-fg)]">
-        {t("luchikey.pay.exactAmount", { network })}
-      </p>
-      <dl className="lk-panel m-0 grid w-full grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-2 px-4 py-3">
-        <CopyRow
-          label={t("luchikey.pay.cryptoAmount")}
-          value={order.cryptoAmount ?? ""}
-        />
-        <CopyRow
-          label={t("luchikey.pay.cryptoAddress")}
-          value={order.cryptoAddress ?? ""}
-          mono
-        />
-      </dl>
-      <CryptoHashForm order={order} onCheckNow={onCheckNow} />
-    </div>
-  );
-}
-
-/** 补交/核验链上交易哈希（待支付和过期宽限期共用） */
-function CryptoHashForm({
-  order,
-  onCheckNow,
-}: {
-  order: CreatedOrder;
-  onCheckNow: () => void;
-}) {
-  const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
-  const hashId = useId();
-  const [hash, setHash] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [blocked, setBlocked] = useState(false);
-  const [cooldown, setCooldown] = useState(0);
-  const inFlightRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (cooldown <= 0) return;
-    const timer = window.setInterval(() => {
-      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [cooldown]);
-
-  const submit = async () => {
-    if (inFlightRef.current || submitting || cooldown > 0) return;
-    const value = hash.trim();
-    if (!TX_HASH_PATTERN.test(value)) {
-      setResult(null);
-      setError(t("luchikey.pay.badHash"));
-      return;
-    }
-    setError(null);
-    setResult(null);
-    inFlightRef.current = true;
-    setSubmitting(true);
-    const target = captureProfileTarget(queryClient);
-    try {
-      const outcome = await paymentApi.submitTransaction(order.orderId, value);
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
-        return;
-      }
-      if (outcome.retryAfter && outcome.retryAfter > 0) {
-        setCooldown(Math.ceil(outcome.retryAfter));
-      }
-      if (outcome.accepted) {
-        setBlocked(!outcome.canSubmit && !outcome.retryAfter);
-        setResult(outcome.message || t("luchikey.pay.hashSubmitted"));
-        onCheckNow();
-      } else {
-        setBlocked(!outcome.canSubmit && !outcome.retryAfter);
-        setError(
-          outcome.message || t("luchikey.pay.reason.TRANSACTION_HASH_REJECTED"),
-        );
-      }
-    } catch (err) {
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
-        return;
-      }
-      setError(paymentErrorText(t, err));
-      reportError(err);
-    } finally {
-      inFlightRef.current = false;
-      if (mountedRef.current) setSubmitting(false);
-    }
-  };
-
-  const disabledSubmit = blocked || cooldown > 0;
-
-  return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submit();
-      }}
-      className="flex w-full flex-col gap-1.5"
-    >
-      <label
-        htmlFor={hashId}
-        className="text-[12.5px] font-semibold leading-[18px] text-[var(--lk-ink-2)]"
-      >
-        {t("luchikey.pay.hashLabel")}
-      </label>
-      <div className="flex gap-2">
-        <Input
-          id={hashId}
-          disabled={submitting}
-          className={`${FIELD_CLASS} min-w-0 flex-1 font-mono text-[12px]`}
-          placeholder={t("luchikey.pay.hashPlaceholder")}
-          value={hash}
-          onChange={(event) => {
-            setHash(event.target.value);
-            setError(null);
-            setBlocked(false);
-          }}
-        />
-        <PillButton
-          type="submit"
-          variant="soft"
-          loading={submitting}
-          disabled={disabledSubmit}
-        >
-          {cooldown > 0
-            ? t("luchikey.pay.retryCooldown", { seconds: cooldown })
-            : t("luchikey.pay.submitHash")}
-        </PillButton>
-      </div>
-      {result && (
-        <p
-          role="status"
-          className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-status-ok-fg)]"
-        >
-          {result}
-        </p>
-      )}
-      {error && <FormErrorAlert>{error}</FormErrorAlert>}
-    </form>
-  );
-}
-
-function CopyRow({
-  label,
-  value,
-  mono = false,
-}: {
-  label: string;
-  value: string;
-  mono?: boolean;
-}) {
-  const { t } = useTranslation();
-  const { copied, copy: copyValue } = useCopyFeedback();
-  const copy = () => {
-    void copyValue(value, {
-      successMessage: t("luchikey.pay.copied", { what: label }),
-      errorMessage: t("luchikey.pay.copyFailed"),
-    });
-  };
-  return (
-    <>
-      <dt className="text-[12px] leading-4 text-[var(--lk-ink-3)]">{label}</dt>
-      <dd
-        className={`m-0 min-w-0 break-all text-[13px] leading-[18px] text-[var(--lk-ink-1)] ${mono ? "font-mono font-semibold" : "lk-num font-bold"}`}
-      >
-        {value}
-      </dd>
-      <IconCircleButton
-        aria-label={t("luchikey.pay.copyWhat", { what: label })}
-        icon={copied ? Check : Copy}
-        size={32}
-        onClick={copy}
-      />
-    </>
   );
 }

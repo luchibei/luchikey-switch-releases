@@ -4,6 +4,7 @@ import {
   matchesSearch,
   readRecentFeatures,
   rememberRecentFeature,
+  searchTextOf,
   visibleFeatures,
 } from "@/components/luchikey/hub/hubSearch";
 import { hubFlagsOf } from "@/components/luchikey/hub/useHubItems";
@@ -49,7 +50,6 @@ describe("hub feature registry", () => {
       "availableChannels",
       "status",
       "pelican",
-      "degradationCheck",
       "topUp",
       "orders",
       "redeem",
@@ -127,6 +127,32 @@ describe("hub feature registry", () => {
     expect(
       ids(visibleFeatures(HUB_FEATURES, context, { includePaletteOnly: true })),
     ).toContain("toggleTheme");
+  });
+
+  it("merges 降智检测 into the native 鹈鹕测智 page behind its switch", () => {
+    expect(ids(HUB_FEATURES)).not.toContain("degradationCheck");
+    const pelican = HUB_FEATURES.find((feature) => feature.id === "pelican");
+    expect(pelican).toMatchObject({
+      kind: "native",
+      target: { type: "page", page: "lkPelican" },
+      access: "account",
+      flag: "pelicanShowcaseEnabled",
+    });
+    const search = (query: string, flags: typeof ALL_FLAGS) =>
+      ids(
+        visibleFeatures(HUB_FEATURES, { signedIn: true, flags }).filter(
+          (feature) => matchesSearch(searchTextOf(feature, "", ""), query),
+        ),
+      );
+    expect(search("降智", ALL_FLAGS)).toEqual(["pelican"]);
+    expect(search("jzjc", ALL_FLAGS)).toEqual(["pelican"]);
+    expect(
+      search("降智", { ...ALL_FLAGS, pelicanShowcaseEnabled: false }),
+    ).toEqual([]);
+    // 原生页要登录：没登录时不显示
+    expect(
+      ids(visibleFeatures(HUB_FEATURES, { signedIn: false, flags: ALL_FLAGS })),
+    ).not.toContain("pelican");
   });
 
   it("reads the switches from the public settings", () => {

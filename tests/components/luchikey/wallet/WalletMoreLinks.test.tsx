@@ -13,6 +13,8 @@ const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const ticketsApi = vi.hoisted(() => ({ summary: vi.fn() }));
 const affiliateApi = vi.hoisted(() => ({ detail: vi.fn(), transfer: vi.fn() }));
 const qrApi = vi.hoisted(() => ({ matrix: vi.fn() }));
+/** 「优惠券」那一格写几张可用（和「我的优惠券」同一个查询） */
+const couponsApi = vi.hoisted(() => ({ mine: vi.fn(), quote: vi.fn() }));
 const openExternal = vi.hoisted(() => vi.fn());
 const openConsole = vi.hoisted(() => vi.fn());
 const support = vi.hoisted(() => ({ openTickets: vi.fn(), enabled: true }));
@@ -43,6 +45,10 @@ vi.mock("@/lib/api/relayAffiliate", async (importOriginal) => ({
   affiliateApi,
 }));
 vi.mock("@/lib/api/relayQr", () => ({ qrApi }));
+vi.mock("@/lib/api/relayCoupons", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayCoupons")>()),
+  couponsApi,
+}));
 vi.mock("@/lib/api/settings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api/settings")>();
   return { ...actual, settingsApi: { ...actual.settingsApi, openExternal } };
@@ -122,6 +128,13 @@ beforeEach(() => {
   });
   affiliateApi.detail.mockReset().mockResolvedValue(DETAIL);
   affiliateApi.transfer.mockReset();
+  couponsApi.mine.mockReset().mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 20,
+    pages: 0,
+  });
   qrApi.matrix
     .mockReset()
     .mockResolvedValue({ size: 21, path: "M0 0h7v1h-7z" });
@@ -248,6 +261,64 @@ describe("WalletMoreLinks", () => {
       ).toBeInTheDocument();
     },
   );
+
+  it("says how many coupons are available on the coupons tile", async () => {
+    usageApi.publicSettings.mockResolvedValue({
+      ...settings(true),
+      paymentEnabled: true,
+      paymentBalanceDisabled: false,
+    });
+    couponsApi.mine.mockResolvedValue({
+      items: [],
+      total: 3,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+    });
+    renderLinks(vi.fn());
+    await waitFor(() =>
+      expect(screen.getByRole("button", COUPONS_TILE)).toHaveTextContent(
+        "3 张可用",
+      ),
+    );
+    expect(couponsApi.mine).toHaveBeenCalledWith({
+      page: 1,
+      pageSize: 20,
+      status: "available",
+    });
+  });
+
+  it("keeps the plain coupons hint when none are available or they did not load", async () => {
+    usageApi.publicSettings.mockResolvedValue({
+      ...settings(true),
+      paymentEnabled: true,
+      paymentBalanceDisabled: false,
+    });
+    couponsApi.mine.mockRejectedValue({
+      kind: "unexpectedResponse",
+      message: "bad",
+    });
+    renderLinks(vi.fn());
+    await waitFor(() => expect(couponsApi.mine).toHaveBeenCalled());
+    await screen.findByRole("button", { name: "邀请返利" });
+    expect(screen.getByRole("button", COUPONS_TILE)).toHaveTextContent(
+      "充值时抵扣",
+    );
+    expect(screen.getByRole("button", COUPONS_TILE)).not.toHaveTextContent(
+      "张可用",
+    );
+  });
+
+  it("does not ask for coupons while balance top-ups are off", async () => {
+    usageApi.publicSettings.mockResolvedValue({
+      ...settings(true),
+      paymentEnabled: true,
+      paymentBalanceDisabled: true,
+    });
+    renderLinks(vi.fn());
+    await screen.findByRole("button", { name: "邀请返利" });
+    expect(couponsApi.mine).not.toHaveBeenCalled();
+  });
 
   it("opens the member shop in the browser and points to the redeem box", async () => {
     const user = userEvent.setup();

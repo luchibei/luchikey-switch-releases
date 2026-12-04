@@ -1,40 +1,65 @@
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion, useReducedMotion } from "framer-motion";
-import { Check, Copy, PartyPopper } from "lucide-react";
+import { PartyPopper } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
   NARROW_DIALOG_CLASS,
   PillButton,
   RoundBadge,
-  useCopyFeedback,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import type { LotteryDraw } from "@/lib/api/relayLottery";
+import type { LotteryDraw, LotteryPrize } from "@/lib/api/relayLottery";
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
+import { DrawReel } from "./DrawReel";
+import { DrawResultList } from "./DrawResultList";
 import { PRIZE_ICON, PRIZE_TONE } from "./PrizeGrid";
+import { PrizeText } from "./PrizeText";
 
 export interface DrawResultDialogProps {
-  /** 要看的那一次抽奖；null 时关着 */
-  draw: LotteryDraw | null;
+  /** 要看的抽奖（连抽时多项）；空数组时关着 */
+  draws: readonly LotteryDraw[];
   /** fresh：刚抽到（带揭晓动画、说「已到账」）；record：从中奖记录里点开 */
   variant: "fresh" | "record";
+  /** 连抽半路出错时的说明（「本轮已确认 1 / 3 个结果……」） */
+  notice?: string;
+  /** 结果已经显示给用户（刚抽到时；有揭晓动画时等动画播完或跳过）：调用方这时才删掉待确认的键 */
+  onRevealed?: () => void;
+  /** 奖池里的奖品：给了就先播揭晓动画（减少动态效果时不播） */
+  prizes?: readonly LotteryPrize[];
   onClose: () => void;
 }
 
 /**
- * 抽奖结果：余额奖品「+$x 已到账」，订阅奖品是套餐名和有效天数，文字奖品显示文字并可复制。
- * 刚抽到时奖品从小弹出来（系统设了减少动态效果时直接显示）。
+ * 抽奖结果：一项时是大字单项（余额「+$x 已到账」，订阅是套餐名和有效天数，文字奖品显示文字
+ * 并可复制）；连抽多项时是摘要加列表。刚抽到时奖品从小弹出来（减少动态效果时直接显示）。
  */
 export function DrawResultDialog({
-  draw,
+  draws,
   variant,
+  notice,
+  onRevealed,
+  prizes,
   onClose,
 }: DrawResultDialogProps) {
   const { t } = useTranslation();
+  const reduceMotion = useReducedMotion();
   const fresh = variant === "fresh";
+  const open = draws.length > 0;
+  const first = draws[0];
+  const wantsReel = fresh && !reduceMotion && prizes !== undefined;
+  // 哪一批已经揭晓完（新的一批进来时重新播）
+  const [revealedFor, setRevealedFor] = useState<readonly LotteryDraw[] | null>(
+    null,
+  );
+  const revealed = !wantsReel || revealedFor === draws;
+  // 结果画出来以后通知调用方（effect 在提交之后才跑）
+  useEffect(() => {
+    if (open && fresh && revealed) onRevealed?.();
+  }, [open, fresh, revealed, draws, onRevealed]);
   return (
-    <Dialog open={draw !== null} onOpenChange={(open) => !open && onClose()}>
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent
         className={NARROW_DIALOG_CLASS}
         data-testid="lk-lottery-result"
@@ -47,9 +72,27 @@ export function DrawResultDialog({
               ? "luchikey.lottery.resultTitle"
               : "luchikey.lottery.recordTitle",
           )}
-          description={draw?.prize.poolName || t("luchikey.lottery.title")}
+          description={first?.prize.poolName || t("luchikey.lottery.title")}
         />
-        {draw && <ResultBody draw={draw} fresh={fresh} />}
+        {open && !revealed && (
+          <DrawReel
+            draws={draws}
+            prizes={prizes ?? []}
+            onDone={() => setRevealedFor(draws)}
+          />
+        )}
+        {revealed && draws.length > 1 && <DrawResultList draws={draws} />}
+        {revealed && draws.length === 1 && first && (
+          <ResultBody draw={first} fresh={fresh} />
+        )}
+        {notice && (
+          <p
+            role="status"
+            className="m-0 px-7 text-[12.5px] font-semibold leading-[18px] text-[var(--lk-status-warn-fg)]"
+          >
+            {notice}
+          </p>
+        )}
         <DialogActions>
           <PillButton onClick={onClose}>
             {t(fresh ? "luchikey.lottery.great" : "common.close")}
@@ -134,40 +177,4 @@ function PrizeHeadline({ draw, fresh }: { draw: LotteryDraw; fresh: boolean }) {
     );
   }
   return null;
-}
-
-/** 文字奖品（如兑换说明、口令）：原样显示，可复制 */
-function PrizeText({ text }: { text: string }) {
-  const { t } = useTranslation();
-  const { copied, copy } = useCopyFeedback();
-  if (!text) {
-    return (
-      <p className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
-        {t("luchikey.lottery.textMissing")}
-      </p>
-    );
-  }
-  return (
-    <div className="mt-1 flex w-full flex-col items-center gap-2">
-      <p
-        data-testid="lk-lottery-text-prize"
-        className="m-0 w-full select-text whitespace-pre-wrap break-words rounded-[var(--lk-radius-inner)] bg-[var(--lk-fill)] px-3 py-2.5 text-start text-[13px] leading-5 text-[var(--lk-ink-1)] [overflow-wrap:anywhere]"
-      >
-        {text}
-      </p>
-      <PillButton
-        variant="soft"
-        size="sm"
-        icon={copied ? Check : Copy}
-        onClick={() =>
-          void copy(text, {
-            successMessage: t("luchikey.lottery.textCopied"),
-            errorMessage: t("luchikey.lottery.copyFailed"),
-          })
-        }
-      >
-        {t("luchikey.lottery.copyText")}
-      </PillButton>
-    </div>
-  );
 }

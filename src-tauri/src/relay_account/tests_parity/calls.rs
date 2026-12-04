@@ -108,6 +108,12 @@ fn expected_calls() -> Vec<Expected> {
             "/api/v1/channel-monitor-v2/errors",
         ),
         get(
+            "monitor.v2Users",
+            &[],
+            filters,
+            "/api/v1/channel-monitor-v2/users",
+        ),
+        get(
             "pelican.item",
             &[("id", "42")],
             &[],

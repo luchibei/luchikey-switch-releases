@@ -13,10 +13,12 @@ const zh: Messages = {
     loading: "正在读取提醒设置…",
     settingsFailed: "没读到站点的提醒设置：{{reason}}",
     retry: "重试",
-    siteOff: "站点没有开启余额不足提醒",
+    siteOff:
+      "站点没有开启余额不足提醒邮件；应用里可用余额低于 {{amount}} 时仍会提示",
     switchTitle: "邮件提醒",
     switchLabel: "余额不足时发邮件提醒",
-    offHint: "已关闭，余额再低也不发提醒邮件",
+    offHint:
+      "已关闭，余额再低也不发提醒邮件；应用里可用余额低于 {{amount}} 时仍会提示",
     sentence: "余额低于 {{amount}} 时发邮件提醒（每天最多一封）",
     noThreshold: "站点没有设默认金额：填一个金额才会提醒",
     toggleFailed: "没改成：{{reason}}",
@@ -122,10 +124,12 @@ const zhTW: Messages = {
     loading: "正在讀取提醒設定…",
     settingsFailed: "沒讀到網站的提醒設定：{{reason}}",
     retry: "重試",
-    siteOff: "網站沒有開啟餘額不足提醒",
+    siteOff:
+      "網站沒有開啟餘額不足提醒信；應用程式裡可用餘額低於 {{amount}} 時仍會提示",
     switchTitle: "郵件提醒",
     switchLabel: "餘額不足時寄信提醒",
-    offHint: "已關閉，餘額再低也不寄提醒信",
+    offHint:
+      "已關閉，餘額再低也不寄提醒信；應用程式裡可用餘額低於 {{amount}} 時仍會提示",
     sentence: "餘額低於 {{amount}} 時寄信提醒（每天最多一封）",
     noThreshold: "網站沒有設預設金額：填一個金額才會提醒",
     toggleFailed: "沒改成：{{reason}}",
@@ -234,10 +238,12 @@ const en: Messages = {
     loading: "Loading alert settings…",
     settingsFailed: "Could not load the site's alert settings: {{reason}}",
     retry: "Retry",
-    siteOff: "This site has not turned on low-balance alerts",
+    siteOff:
+      "This site has not turned on low-balance alert emails; the app still warns you when your available balance drops below {{amount}}",
     switchTitle: "Email alerts",
     switchLabel: "Email me when my balance is low",
-    offHint: "Off: no alert emails, however low the balance gets",
+    offHint:
+      "Off: no alert emails, however low the balance gets; the app still warns you when your available balance drops below {{amount}}",
     sentence:
       "Email me when the balance drops below {{amount}} (at most one email a day)",
     noThreshold: "The site has no default amount: enter one to get alerts",

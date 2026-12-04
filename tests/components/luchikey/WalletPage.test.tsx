@@ -8,6 +8,7 @@ import type {
   RelayDashboardStats,
   RelayRedeemResult,
 } from "@/lib/api/relayAccount";
+import type { Profile } from "@/lib/api/relayProfile";
 import type { GatewaySettings } from "@/lib/api/relayUsage";
 
 const relayAccountApi = vi.hoisted(() => ({
@@ -24,6 +25,8 @@ const redeemHistoryApi = vi.hoisted(() => ({ history: vi.fn() }));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 // 钱包页「我的优惠券」
 const couponsApi = vi.hoisted(() => ({ mine: vi.fn(), quote: vi.fn() }));
+// 余额明细里的冻结金额来自账号资料
+const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -49,6 +52,10 @@ vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
 vi.mock("@/lib/api/relayCoupons", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayCoupons")>()),
   couponsApi,
+}));
+vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
+  profileApi,
 }));
 vi.mock("@/lib/api/relayPlatformQuotas", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayPlatformQuotas")>()),
@@ -99,6 +106,21 @@ const stats = (
   totalActualCost: 20,
   ...overrides,
 });
+
+/** 账号资料：只有余额明细用得上的字段 */
+const profileOf = (frozenBalance: number, id = 42) =>
+  ({
+    id,
+    email: "user@example.com",
+    balanceNotify: {
+      enabled: true,
+      thresholdType: "fixed",
+      threshold: null,
+      extraEmails: [],
+    },
+    totalRecharged: 0,
+    frozenBalance,
+  }) as unknown as Profile;
 
 /** 网关回了认不出的内容：不是暂时的错误，查询不自动重试，测试不用等 */
 const badResponse = {
@@ -181,6 +203,7 @@ beforeEach(() => {
     pages: 0,
   });
   relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
+  profileApi.get.mockReset().mockResolvedValue(profileOf(0));
   toast.success.mockReset();
   toast.error.mockReset();
   // 上一个用例留下的「兑换码」请求不带进下一个
@@ -188,18 +211,57 @@ beforeEach(() => {
 });
 
 describe("WalletPage", () => {
-  it("shows the balance, the check-in bonus and the masked account on the card", async () => {
+  it("keeps only the balance on the card and moves the bonus into the breakdown", async () => {
     relayAccountApi.dashboard.mockResolvedValue(
-      stats(128.5, { activeTemporaryBalance: 3.5 }),
+      stats(128.5, { balance: 125, activeTemporaryBalance: 3.5 }),
     );
     renderPage();
     const { card } = await findSignedInWallet();
 
     await waitFor(() => expect(card).toHaveTextContent("$128.50"));
     expect(card).toHaveTextContent("可用余额");
-    expect(card).toHaveTextContent("其中签到赠送 $3.50");
-    expect(card).toHaveTextContent("us•••@example.com");
+    // 钱包栏的卡和页头已经有打码账号；签到赠送挪进下面的余额明细
+    expect(card).not.toHaveTextContent("其中签到赠送");
+    expect(card).not.toHaveTextContent("us•••@example.com");
+    const breakdown = screen.getByRole("region", { name: "余额明细" });
+    expect(breakdown).toHaveTextContent("永久余额");
+    expect(breakdown).toHaveTextContent("$125.00");
+    expect(breakdown).toHaveTextContent("签到赠送");
+    expect(breakdown).toHaveTextContent("$3.50");
     expect(screen.getByRole("heading", { name: "钱包" })).toBeTruthy();
+  });
+
+  it("adds the frozen amount and the total once the profile has one", async () => {
+    profileApi.get.mockResolvedValue(profileOf(2.25));
+    renderPage();
+    await findSignedInWallet();
+
+    const breakdown = await screen.findByRole("region", { name: "余额明细" });
+    expect(breakdown).toHaveTextContent("冻结金额");
+    expect(breakdown).toHaveTextContent("$2.25");
+    // 总余额 = 可用 $128.50 + 冻结 $2.25
+    expect(breakdown).toHaveTextContent("总余额");
+    expect(breakdown).toHaveTextContent("$130.75");
+  });
+
+  it("re-reads the frozen amount when 刷新 is pressed", async () => {
+    const user = userEvent.setup();
+    // 批量生图结束了：冻结金额结算掉，「刷新」后冻结和总余额两格不能还停在旧数
+    profileApi.get
+      .mockResolvedValueOnce(profileOf(2.25))
+      .mockResolvedValue(profileOf(0));
+    renderPage();
+    await findSignedInWallet();
+    const breakdown = await screen.findByRole("region", { name: "余额明细" });
+    await waitFor(() => expect(breakdown).toHaveTextContent("$2.25"));
+
+    const refresh = screen.getByRole("button", { name: "刷新" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    await user.click(refresh);
+    await waitFor(() => expect(profileApi.get).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "余额明细" })).toBeNull(),
+    );
   });
 
   it("redeems a code, says what arrived and refreshes the balance", async () => {
@@ -370,7 +432,7 @@ describe("WalletPage", () => {
     },
   );
 
-  it("shows a sign-in card when signed out", async () => {
+  it("shows a sign-in panel, not a second signed-out card, when signed out", async () => {
     const user = userEvent.setup();
     relayAccountApi.status.mockResolvedValue(signedOut);
     // 点过「先不登录」：启动时登录页不自己盖上来，点了「登录」才盖
@@ -378,15 +440,19 @@ describe("WalletPage", () => {
     renderPage();
     await waitFor(() => expect(relayAccountApi.status).toHaveBeenCalled());
 
-    const card = await screen.findByRole("group", { name: "会员卡" });
-    expect(card).toHaveTextContent("登录后查看余额和 Key");
+    const hint = await screen.findByText("登录后查看余额、充值和兑换码");
+    // 未登录的会员卡只在钱包栏里（这里没挂钱包栏），钱包页不再画大卡
+    expect(screen.queryByRole("group", { name: "会员卡" })).toBeNull();
+    expect(screen.queryByText("登录后查看余额和 Key")).toBeNull();
     expect(screen.queryByLabelText("兑换码")).toBeNull();
     expect(screen.queryByRole("button", { name: "刷新" })).toBeNull();
     expect(screen.queryByText("login-open")).toBeNull();
 
-    await user.click(within(card).getByRole("button", { name: "登录" }));
+    const panel = hint.parentElement as HTMLElement;
+    await user.click(within(panel).getByRole("button", { name: "登录" }));
     expect(await screen.findByText("login-open")).toBeTruthy();
     expect(relayAccountApi.dashboard).not.toHaveBeenCalled();
+    expect(profileApi.get).not.toHaveBeenCalled();
   });
 
   it("says why the balance did not load and retries", async () => {

@@ -10,6 +10,7 @@ import type { UserCoupon } from "@/lib/api/relayCoupons";
 import { cn } from "@/lib/utils";
 import {
   couponErrorText,
+  couponExpiryText,
   couponRuleText,
   couponUnusable,
   couponValueText,
@@ -25,8 +26,16 @@ export interface CouponQuoteState {
 
 interface CouponPickerProps {
   coupons: readonly UserCoupon[];
+  /** 可用券列表还没有数据（有预选时先画骨架，不说「用不了」） */
+  loading: boolean;
   /** 券列表没取到：可以先不用券 */
   loadFailed: boolean;
+  /** 选中的券已经不在可用列表里、自动换成了「不用券」：它的名字（见 useTopUpCoupon） */
+  goneName: string | null;
+  /** 这次本来有充值赠送（活动或阶梯）：选了不叠加的券要说一声 */
+  tierBonus: boolean;
+  /** 只能用银行卡付的币种（应用里选不了这种币种的券） */
+  cardOnlyCurrencies: ReadonlySet<string>;
   onReload: () => void;
   selectedId: number | null;
   onChange: (id: number | null) => void;
@@ -45,8 +54,24 @@ export function CouponPicker(props: CouponPickerProps) {
   const { t } = useTranslation();
   const labelId = useId();
   const { coupons, loadFailed, selectedId } = props;
-  if (loadFailed) return <LoadFailedNote onReload={props.onReload} />;
-  if (coupons.length === 0 && selectedId === null) return null;
+  if (loadFailed) {
+    return (
+      <LoadFailedNote
+        onReload={props.onReload}
+        selected={selectedId !== null}
+        disabled={props.disabled}
+        onUseNone={() => props.onChange(null)}
+      />
+    );
+  }
+  const waiting = props.loading && selectedId !== null;
+  if (coupons.length === 0 && selectedId === null && props.goneName === null) {
+    return null;
+  }
+  // 「N 张可用」只数这次金额、币种能用的（灰掉的不算）
+  const usableCount = coupons.filter(
+    (coupon) => couponUnusable(coupon, props.amount, props.currency) === null,
+  ).length;
   return (
     <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
       <legend
@@ -55,7 +80,7 @@ export function CouponPicker(props: CouponPickerProps) {
       >
         <span className="flex-1">{t("luchikey.coupons.picker.label")}</span>
         <span className="lk-num font-normal text-[var(--lk-ink-3)]">
-          {t("luchikey.coupons.picker.count", { count: coupons.length })}
+          {t("luchikey.coupons.picker.count", { count: usableCount })}
         </span>
       </legend>
       <div
@@ -71,6 +96,12 @@ export function CouponPicker(props: CouponPickerProps) {
           detail={t("luchikey.coupons.picker.noneHint")}
           onSelect={() => props.onChange(null)}
         />
+        {waiting && (
+          <div
+            aria-hidden="true"
+            className="h-10 shrink-0 rounded-[14px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+          />
+        )}
         {coupons.map((coupon) => (
           <CouponChoice
             key={coupon.id}
@@ -80,6 +111,7 @@ export function CouponPicker(props: CouponPickerProps) {
           />
         ))}
       </div>
+      <NoStackNote {...props} />
       <PickerStatus {...props} />
     </fieldset>
   );
@@ -98,6 +130,8 @@ function CouponChoice({
   const locale = i18n.language;
   const blocked = couponUnusable(coupon, amount, currency);
   const checked = coupon.id === selectedId;
+  const expiry = couponExpiryText(t, coupon.expiresAt, locale);
+  const rule = couponRuleText(t, coupon.template, locale);
   return (
     <CouponOption
       name={group}
@@ -107,11 +141,8 @@ function CouponChoice({
       dimmed={blocked !== null}
       title={coupon.name || couponValueText(t, coupon.template, locale)}
       badge={couponValueText(t, coupon.template, locale)}
-      detail={
-        blocked
-          ? unusableText(t, blocked, locale)
-          : couponRuleText(t, coupon.template, locale)
-      }
+      detail={blocked ? unusableText(t, blocked, locale) : rule}
+      expiry={blocked ? null : expiry}
       onSelect={() => onChange(coupon.id)}
     />
   );
@@ -125,6 +156,7 @@ function CouponOption({
   title,
   badge,
   detail,
+  expiry = null,
   onSelect,
 }: {
   name: string;
@@ -134,10 +166,18 @@ function CouponOption({
   title: string;
   badge?: string;
   detail: string;
+  /** 到期时间（快到期的用警示色）；用不了的券只写原因 */
+  expiry?: { text: string; soon: boolean } | null;
   onSelect: () => void;
 }) {
   return (
     <label
+      // 窄窗口里说明行可能放不下：悬停能看到全文
+      title={
+        expiry
+          ? `${title} · ${detail} · ${expiry.text}`
+          : `${title} · ${detail}`
+      }
       className={cn(
         "block",
         disabled ? "cursor-not-allowed" : "cursor-pointer",
@@ -165,8 +205,22 @@ function CouponOption({
           <span className="truncate text-[13px] font-bold leading-5 text-[var(--lk-ink-1)]">
             {title}
           </span>
-          <span className="truncate text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+          {/* 说明（含用不了的原因）最多两行，不截成一行：灰掉的券要看得到为什么 */}
+          <span className="lk-num line-clamp-2 break-words text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
             {detail}
+            {expiry && (
+              <>
+                {" · "}
+                <span
+                  className={cn(
+                    expiry.soon &&
+                      "font-semibold text-[var(--lk-status-warn-fg)]",
+                  )}
+                >
+                  {expiry.text}
+                </span>
+              </>
+            )}
           </span>
         </span>
         {badge && (
@@ -179,29 +233,66 @@ function CouponOption({
   );
 }
 
-/** 选中的券这次用不了 / 已经没了 / 正在核算 / 核算失败 */
-function PickerStatus({
-  coupons,
-  selectedId,
-  amount,
-  currency,
-  quote,
-}: CouponPickerProps) {
+/** 选中的券不叠加充值赠送，而这次本来有赠送：提示一句（不拦着付款） */
+function NoStackNote({ coupons, selectedId, tierBonus }: CouponPickerProps) {
+  const { t } = useTranslation();
+  const selected = coupons.find((coupon) => coupon.id === selectedId);
+  if (!tierBonus || !selected || selected.template.stackable) return null;
+  return (
+    <p className="m-0 text-[12px] leading-[18px] text-[var(--lk-ink-3)]">
+      {t("luchikey.coupons.picker.noStack")}
+    </p>
+  );
+}
+
+/** 已经自动换成「不用券」：说是哪一张、为什么 */
+function GoneNote({ name }: { name: string }) {
+  const { t } = useTranslation();
+  return (
+    <StatusNote>
+      {name
+        ? t("luchikey.coupons.picker.preselectGone", { name })
+        : t("luchikey.coupons.picker.gone")}
+    </StatusNote>
+  );
+}
+
+/** 选中的券还在加载 / 这次用不了 / 已经没了 / 正在核算 / 核算失败 */
+function PickerStatus(props: CouponPickerProps) {
+  const { coupons, selectedId, amount, currency, quote } = props;
   const { t, i18n } = useTranslation();
-  if (selectedId === null) return null;
+  if (selectedId === null) {
+    return props.goneName !== null ? <GoneNote name={props.goneName} /> : null;
+  }
   const selected = coupons.find((coupon) => coupon.id === selectedId);
   if (!selected) {
-    return <StatusNote>{t("luchikey.coupons.picker.gone")}</StatusNote>;
+    return props.loading ? (
+      <StatusNote muted>{t("luchikey.coupons.picker.loading")}</StatusNote>
+    ) : (
+      <GoneNote name="" />
+    );
   }
   const blocked = couponUnusable(selected, amount, currency);
   if (blocked) {
+    const cardOnly =
+      blocked.kind === "currency" &&
+      props.cardOnlyCurrencies.has(blocked.currency);
     return (
-      <StatusNote>
-        {t("luchikey.coupons.picker.notUsed", {
-          name: selected.name,
-          reason: unusableText(t, blocked, i18n.language),
-        })}
-      </StatusNote>
+      <div className="flex flex-col gap-1">
+        <StatusNote>
+          {t("luchikey.coupons.picker.notUsed", {
+            name: selected.name,
+            reason: unusableText(t, blocked, i18n.language),
+          })}
+        </StatusNote>
+        {cardOnly && (
+          <StatusNote muted>
+            {t("luchikey.coupons.picker.cardOnlyCurrency", {
+              currency: blocked.currency,
+            })}
+          </StatusNote>
+        )}
+      </div>
     );
   }
   if (quote.error) {
@@ -250,16 +341,52 @@ function StatusNote({
   );
 }
 
-function LoadFailedNote({ onReload }: { onReload: () => void }) {
+/**
+ * 券列表没取到。选着（或从券卡预选了）一张券时不能悄悄按原价付：说清这张券还用不上，
+ * 付款按钮由 AmountForm 拦着，直到重新加载成功或用户点「不用券」。
+ */
+function LoadFailedNote({
+  onReload,
+  selected,
+  disabled,
+  onUseNone,
+}: {
+  onReload: () => void;
+  selected: boolean;
+  disabled: boolean;
+  onUseNone: () => void;
+}) {
   const { t } = useTranslation();
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <p className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
-        {t("luchikey.coupons.picker.loadFailed")}
+      <p
+        role={selected ? "status" : undefined}
+        className={cn(
+          "m-0 text-[12.5px] leading-[18px]",
+          selected
+            ? "text-[var(--lk-status-warn-fg)]"
+            : "text-[var(--lk-ink-3)]",
+        )}
+      >
+        {t(
+          selected
+            ? "luchikey.coupons.picker.loadFailedSelected"
+            : "luchikey.coupons.picker.loadFailed",
+        )}
       </p>
       <PillButton size="sm" variant="link" icon={RefreshCw} onClick={onReload}>
         {t("luchikey.coupons.picker.reload")}
       </PillButton>
+      {selected && (
+        <PillButton
+          size="sm"
+          variant="link"
+          disabled={disabled}
+          onClick={onUseNone}
+        >
+          {t("luchikey.coupons.picker.useNone")}
+        </PillButton>
+      )}
     </div>
   );
 }

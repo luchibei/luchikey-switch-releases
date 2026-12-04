@@ -146,6 +146,7 @@ import { NoticePopup } from "@/components/luchikey/notices/NoticePopup";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
 import { useOptionalRelayAccount } from "@/components/luchikey/account/RelayAccountProvider";
 import { LuchiKeyShell } from "@/components/luchikey/shell/LuchiKeyShell";
+import { provideAppNavigation } from "@/components/luchikey/appNavigation";
 import { EditProviderHost } from "@/components/providers/EditProviderHost";
 import { preloadOnIdle } from "@/lib/preloadOnIdle";
 import { useCreateEditProviderStore } from "@/components/providers/editProviderStore";
@@ -227,6 +228,11 @@ const AllFeaturesPage = lazy(() =>
 const LotteryPage = lazy(() =>
   import("@/components/luchikey/lottery/LotteryPage").then((m) => ({
     default: m.LotteryPage,
+  })),
+);
+const PelicanPage = lazy(() =>
+  import("@/components/luchikey/pelican/PelicanPage").then((m) => ({
+    default: m.PelicanPage,
   })),
 );
 const SessionManagerPage = lazy(() =>
@@ -1178,6 +1184,11 @@ function App() {
   openSettingsRef.current = openSettings;
   const openPageFromNavRef = useRef(openPageFromNav);
   openPageFromNavRef.current = openPageFromNav;
+  // 包在 App 外层的付款中心、通知这些也能跳页（见 appNavigation.ts）；仍然走 openPageFromNav 的保护
+  useEffect(
+    () => provideAppNavigation((page) => openPageFromNavRef.current(page)),
+    [],
+  );
   const [usageAppFilter, setUsageAppFilter] = useState<AppTypeFilter>("all");
   // LuchiKey 外壳里的用量页：账户用量（默认）或本机统计
   const [usageTab, setUsageTab] = useState<UsageTab>("account");
@@ -2133,6 +2144,8 @@ function App() {
         return <AllFeaturesPage onNavigate={openPageFromNav} />;
       case "lkLottery":
         return <LotteryPage onNavigate={openPageFromNav} />;
+      case "lkPelican":
+        return <PelicanPage onNavigate={openPageFromNav} />;
       default:
         return null;
     }

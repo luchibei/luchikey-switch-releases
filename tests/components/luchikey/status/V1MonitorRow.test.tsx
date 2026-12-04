@@ -1,0 +1,109 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import i18n from "i18next";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+const { mockInvoke } = vi.hoisted(() => ({ mockInvoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
+
+import { statusApi } from "@/lib/api/relayStatus";
+import { V1MonitorRow } from "@/components/luchikey/status/V1MonitorRow";
+import { formatClock } from "@/components/luchikey/status/statusFormat";
+
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+const item = (overrides: Record<string, unknown> = {}) => ({
+  id: 7,
+  name: "Claude V1",
+  provider: "anthropic",
+  group_name: "Claude 默认",
+  primary_model: "claude-sonnet-4-5",
+  primary_status: "operational",
+  primary_latency_ms: 820,
+  primary_ping_latency_ms: null,
+  availability_7d: 99.8,
+  health_reason: "slow_response",
+  extra_models: [
+    { model: "claude-opus-4-1", status: "operational" },
+    { model: "claude-haiku-4-5", status: "degraded" },
+  ],
+  // 网关新在前（checked_at DESC）
+  timeline: [
+    {
+      status: "degraded",
+      health_reason: "slow_response",
+      latency_ms: 2600,
+      checked_at: "2026-11-26T01:20:00Z",
+    },
+    {
+      status: "operational",
+      latency_ms: 800,
+      checked_at: "2026-11-26T01:10:00Z",
+    },
+    {
+      status: "failed",
+      raw_status: "error",
+      checked_at: "2026-11-26T01:00:00Z",
+    },
+  ],
+  ...overrides,
+});
+
+async function renderRow(overrides: Record<string, unknown> = {}) {
+  mockInvoke.mockResolvedValueOnce({ items: [item(overrides)] });
+  const data = await statusApi.v1List();
+  mockInvoke.mockResolvedValue(null);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <V1MonitorRow item={data.items[0]} locale={i18n.language} window="7d" />
+    </QueryClientProvider>,
+  );
+}
+
+describe("V1 monitor row", () => {
+  it("draws the timeline oldest first, newest on the right", async () => {
+    await renderRow();
+    const cells = screen.getAllByRole("button", {
+      name: (name) => /^\d{2}:\d{2}/.test(name),
+    });
+    const lang = i18n.language;
+    expect(cells[0].getAttribute("aria-label")).toMatch(
+      new RegExp(`^${formatClock("2026-11-26T01:00:00Z", lang)}`),
+    );
+    expect(cells[2].getAttribute("aria-label")).toMatch(
+      new RegExp(`^${formatClock("2026-11-26T01:20:00Z", lang)}`),
+    );
+    expect(cells[0].getAttribute("aria-label")).toContain("失败");
+    expect(cells[0].getAttribute("aria-label")).toContain("错误");
+    expect(cells[2].getAttribute("aria-label")).toContain("性能下降");
+    expect(cells[2].getAttribute("aria-label")).toContain("可用，但响应较慢");
+  });
+
+  it("shows the group, chat latency, ping and extra models", async () => {
+    await renderRow();
+    expect(screen.getByText("Claude 默认")).toBeInTheDocument();
+    expect(screen.getByText("对话延迟 820 ms")).toBeInTheDocument();
+    expect(screen.getByText("端点 PING —")).toBeInTheDocument();
+    expect(screen.getByText("+2 模型")).toBeInTheDocument();
+    expect(screen.getByText("可用，但响应较慢")).toBeInTheDocument();
+  });
+
+  it("hides unknown health reasons", async () => {
+    await renderRow({
+      health_reason: "internal_secret_reason",
+      extra_models: [],
+    });
+    expect(screen.queryByText(/internal_secret_reason/)).toBeNull();
+    expect(screen.queryByText(/模型$/)).toBeNull();
+  });
+});

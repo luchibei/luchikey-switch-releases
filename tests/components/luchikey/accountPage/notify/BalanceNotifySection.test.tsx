@@ -128,8 +128,11 @@ describe("BalanceNotifySection: site switch", () => {
     usageApi.publicSettings.mockResolvedValue(settings(false));
     renderSection(profile());
 
+    // 站点不发邮件，但应用里仍按站点默认金额（这里 $5.00）提示
     expect(
-      await screen.findByText("站点没有开启余额不足提醒"),
+      await screen.findByText(
+        "站点没有开启余额不足提醒邮件；应用里可用余额低于 $5.00 时仍会提示",
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("heading", { name: "余额不足提醒" }),
@@ -137,6 +140,19 @@ describe("BalanceNotifySection: site switch", () => {
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByLabelText(AMOUNT_LABEL)).toBeNull();
     expect(screen.queryByRole("button", { name: "添加邮箱" })).toBeNull();
+  });
+
+  it("names 1 USD as the in-app amount when the site is off and has no amount", async () => {
+    usageApi.publicSettings.mockResolvedValue(settings(false, 0));
+    renderSection(profile({ threshold: 20 }));
+
+    // 用户以前设的 $20 不再算数（账号页看不到也改不了）
+    expect(
+      await screen.findByText(
+        "站点没有开启余额不足提醒邮件；应用里可用余额低于 $1.00 时仍会提示",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/\$20\.00/)).toBeNull();
   });
 
   it("says why the site settings did not load and retries", async () => {
@@ -155,7 +171,7 @@ describe("BalanceNotifySection: site switch", () => {
       "没读到站点的提醒设置",
     );
     // 没取到不等于站点没开
-    expect(screen.queryByText("站点没有开启余额不足提醒")).toBeNull();
+    expect(screen.queryByText(/站点没有开启余额不足提醒/)).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(
@@ -192,8 +208,11 @@ describe("BalanceNotifySection: main switch", () => {
     expect(profileApi.update).toHaveBeenCalledWith({
       balanceNotifyEnabled: false,
     });
+    // 关掉邮件后说清应用里仍按多少提示：站点默认金额 $5.00
     expect(
-      screen.getByText("已关闭，余额再低也不发提醒邮件"),
+      screen.getByText(
+        "已关闭，余额再低也不发提醒邮件；应用里可用余额低于 $5.00 时仍会提示",
+      ),
     ).toBeInTheDocument();
     expect(screen.queryByLabelText(AMOUNT_LABEL)).toBeNull();
 
@@ -222,6 +241,31 @@ describe("BalanceNotifySection: main switch", () => {
     await waitFor(() => expect(toggle).not.toHaveAttribute("aria-disabled"));
     expect(toggle).toHaveAttribute("aria-checked", "false");
     expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+describe("BalanceNotifySection: emails off", () => {
+  it("names the site amount, not the user's own, as what still warns in the app", async () => {
+    usageApi.publicSettings.mockResolvedValue(settings(true, 3));
+    renderSection(profile({ enabled: false, threshold: 20 }));
+
+    expect(
+      await screen.findByText(
+        "已关闭，余额再低也不发提醒邮件；应用里可用余额低于 $3.00 时仍会提示",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText(AMOUNT_LABEL)).toBeNull();
+  });
+
+  it("names 1 USD when the site has no default amount", async () => {
+    usageApi.publicSettings.mockResolvedValue(settings(true, 0));
+    renderSection(profile({ enabled: false, threshold: 20 }));
+
+    expect(
+      await screen.findByText(
+        "已关闭，余额再低也不发提醒邮件；应用里可用余额低于 $1.00 时仍会提示",
+      ),
+    ).toBeInTheDocument();
   });
 });
 

@@ -31,8 +31,6 @@ export const EDITION = {
   /** 生图工作台与对话工作台地址（带一次性 ?handoff= 跳转） */
   imageStudioUrl: "https://image.luchikey.com/",
   chatStudioUrl: "https://chat.luchikey.com/",
-  /** 鹈鹕测智作品展示页（返回不可信 HTML/SVG，始终在外部系统浏览器中查看） */
-  pelicanShowcaseUrl: `${RELAY_ORIGIN}/pelican-showcase`,
   /** 邀请链接：注册页 + `?aff=邀请码`（网关只给邀请码，链接照控制台的写法拼） */
   registerUrl: `${RELAY_ORIGIN}/register`,
   /** 会员代充的商店（另一个系统；控制台里也是写死的这个地址） */
@@ -84,7 +82,6 @@ export const RELAY_CONSOLE_PAGES = {
   tutorial: "/tutorial",
   // 全部功能 / 快捷搜索：应用里还没有原生页面的控制台页
   keyUsage: "/key-usage",
-  degradationCheck: "/degradation-check",
   batchImage: "/batch-image",
   tutorialClaudeCode: "/tutorial/claude-code",
   tutorialCodex: "/tutorial/codex",

@@ -33,6 +33,9 @@ import { CONTACT_MESSAGES } from "./luchikeyContact";
 import { COUPONS_MESSAGES } from "./luchikeyCoupons";
 import { KEY_TOOLS_MESSAGES } from "./luchikeyKeyTools";
 import { BALANCE_ALERT_MESSAGES } from "./luchikeyBalanceAlert";
+import { STATUS_V2_MESSAGES } from "./luchikeyStatusV2";
+import { WALLET_BREAKDOWN_MESSAGES } from "./luchikeyWalletBreakdown";
+import { PELICAN_MESSAGES } from "./luchikeyPelican";
 
 /** 品牌名：标题、侧栏、托盘这些要露出名字的地方用它（改版前是「LuchiKey Switch」）。 */
 export const BRAND_NAME = "LuchiKey";
@@ -291,6 +294,9 @@ const zh: Messages = {
     ...COUPONS_MESSAGES.zh,
     ...KEY_TOOLS_MESSAGES.zh,
     ...BALANCE_ALERT_MESSAGES.zh,
+    ...STATUS_V2_MESSAGES.zh,
+    ...WALLET_BREAKDOWN_MESSAGES.zh,
+    ...PELICAN_MESSAGES.zh,
     nav: {
       ...(CLIENT_MESSAGES.zh.nav as Messages),
       ...(PRICING_MESSAGES.zh.nav as Messages),
@@ -530,6 +536,9 @@ const zhTW: Messages = {
     ...COUPONS_MESSAGES["zh-TW"],
     ...KEY_TOOLS_MESSAGES["zh-TW"],
     ...BALANCE_ALERT_MESSAGES["zh-TW"],
+    ...STATUS_V2_MESSAGES["zh-TW"],
+    ...WALLET_BREAKDOWN_MESSAGES["zh-TW"],
+    ...PELICAN_MESSAGES["zh-TW"],
     nav: {
       ...(CLIENT_MESSAGES["zh-TW"].nav as Messages),
       ...(PRICING_MESSAGES["zh-TW"].nav as Messages),
@@ -781,6 +790,9 @@ const en: Messages = {
     ...COUPONS_MESSAGES.en,
     ...KEY_TOOLS_MESSAGES.en,
     ...BALANCE_ALERT_MESSAGES.en,
+    ...STATUS_V2_MESSAGES.en,
+    ...WALLET_BREAKDOWN_MESSAGES.en,
+    ...PELICAN_MESSAGES.en,
     nav: {
       ...(CLIENT_MESSAGES.en.nav as Messages),
       ...(PRICING_MESSAGES.en.nav as Messages),
