@@ -493,8 +493,14 @@ fn base_builder() -> reqwest::ClientBuilder {
     Client::builder()
         .timeout(Duration::from_secs(600))
         .connect_timeout(Duration::from_secs(30))
-        .pool_max_idle_per_host(10)
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(Some(Duration::from_secs(90)))
         .tcp_keepalive(Duration::from_secs(60))
+        .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Some(Duration::from_secs(30)))
+        .http2_keep_alive_timeout(Duration::from_secs(15))
+        .http2_keep_alive_while_idle(true)
         // 禁用 reqwest 自动解压：防止 reqwest 覆盖客户端原始 accept-encoding header。
         // 响应解压由 response_processor 根据 content-encoding 手动处理。
         .no_gzip()
@@ -1139,5 +1145,10 @@ mod tests {
 
         // 还原直连状态，避免影响同进程其他测试
         apply_proxy(None).expect("restore direct proxy");
+    }
+
+    #[test]
+    fn base_builder_builds_with_h2_keepalive_and_pool_tuning() {
+        assert!(base_builder().no_proxy().build().is_ok());
     }
 }
