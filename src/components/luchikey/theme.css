@@ -43,10 +43,10 @@
 /* ── D 的设计变量（浅色）──────────────────────────────────────────── */
 :root {
   --lk-font-sans:
-    "Plus Jakarta Sans", "Microsoft YaHei UI", "PingFang SC", -apple-system,
-    BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans GB",
-    "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", Roboto,
-    "Helvetica Neue", Arial, system-ui, sans-serif;
+    "Plus Jakarta Sans", "PingFang SC", "Hiragino Sans GB", -apple-system,
+    BlinkMacSystemFont, "SF Pro Text", "Microsoft YaHei UI", "Microsoft YaHei",
+    "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    system-ui, sans-serif;
   --lk-font-mono:
     "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular,
     "SF Mono", Menlo, "Liberation Mono", monospace;
@@ -709,4 +709,29 @@ pre,
 /* 直接铺在窗口底色上的一列（左边的钱包栏、设置目录）：上游的悬停底和窗口底几乎同色，换成半透明白 */
 .lk-on-window {
   --bg-subtle: var(--lk-window-hover);
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --lk-line: #8f9bb8;
+    --lk-line-soft: #9aa5bf;
+    --lk-line-strong: #64718f;
+    --lk-ink-2: #1f2744;
+    --lk-ink-3: #3b4462;
+    --lk-control-off: #5c6682;
+  }
+
+  .dark {
+    --lk-line: #5b6787;
+    --lk-line-soft: #4e5977;
+    --lk-line-strong: #7b88ab;
+    --lk-ink-2: #e2e6f3;
+    --lk-ink-3: #c3c9da;
+    --lk-control-off: #8a95b5;
+  }
+
+  html[data-keyboard] *:focus-visible {
+    outline: 2px solid var(--lk-link) !important;
+    outline-offset: 2px !important;
+  }
 }
