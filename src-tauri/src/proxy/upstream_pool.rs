@@ -78,9 +78,9 @@ pub(crate) struct PoolConfig {
 impl Default for PoolConfig {
     fn default() -> Self {
         Self {
-            max_idle_per_key: 4,
+            max_idle_per_key: 16,
             max_idle_total: 64,
-            idle_ttl: Duration::from_secs(30),
+            idle_ttl: Duration::from_secs(90),
         }
     }
 }

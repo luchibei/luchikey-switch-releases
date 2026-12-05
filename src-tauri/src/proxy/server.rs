@@ -185,6 +185,7 @@ impl ProxyServer {
                                 continue;
                             }
                         };
+                        let _ = stream.set_nodelay(true);
 
                         let app = app.clone();
                         let mut conn_shutdown = shutdown_rx.clone();

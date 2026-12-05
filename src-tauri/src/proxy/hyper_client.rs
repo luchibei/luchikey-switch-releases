@@ -72,11 +72,17 @@ type HyperClient = Client<
 fn global_hyper_client() -> &'static HyperClient {
     static CLIENT: OnceLock<HyperClient> = OnceLock::new();
     CLIENT.get_or_init(|| {
+        let mut http = hyper_util::client::legacy::connect::HttpConnector::new();
+        http.enforce_http(false);
+        http.set_nodelay(true);
+        http.set_keepalive(Some(std::time::Duration::from_secs(60)));
+        http.set_connect_timeout(Some(std::time::Duration::from_secs(15)));
+
         let connector = HttpsConnectorBuilder::new()
             .with_webpki_roots()
             .https_or_http()
             .enable_http1()
-            .build();
+            .wrap_connector(http);
 
         Client::builder(TokioExecutor::new())
             .http1_preserve_header_case(true)
@@ -676,6 +682,9 @@ async fn connect_direct(host: &str, port: u16) -> Result<tokio::net::TcpStream, 
         .map_err(|e| ProxyError::ForwardFailed(format!("Invalid upstream address: {e}")))?;
     let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
     connector.enforce_http(false);
+    connector.set_nodelay(true);
+    connector.set_keepalive(Some(std::time::Duration::from_secs(60)));
+    connector.set_connect_timeout(Some(std::time::Duration::from_secs(15)));
     std::future::poll_fn(|cx| connector.poll_ready(cx))
         .await
         .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?;
@@ -810,15 +819,20 @@ async fn connect_via_proxy(
     };
 
     // Connect to the proxy
-    let tcp = tokio::net::TcpStream::connect((proxy_host, proxy_port))
-        .await
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::ConnectionRefused {
-                ProxyError::ForwardFailed(format!("{PROXY_TCP_CONN_REFUSED_PREFIX}{e}"))
-            } else {
-                ProxyError::ForwardFailed(format!("Proxy TCP connect failed: {e}"))
-            }
-        })?;
+    let tcp = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        tokio::net::TcpStream::connect((proxy_host, proxy_port)),
+    )
+    .await
+    .map_err(|_| ProxyError::Timeout("Proxy TCP connect timed out: 15s".into()))?
+    .map_err(|e| {
+        if e.kind() == std::io::ErrorKind::ConnectionRefused {
+            ProxyError::ForwardFailed(format!("{PROXY_TCP_CONN_REFUSED_PREFIX}{e}"))
+        } else {
+            ProxyError::ForwardFailed(format!("Proxy TCP connect failed: {e}"))
+        }
+    })?;
+    let _ = tcp.set_nodelay(true);
     let tcp = ProxySocket::new(tcp);
 
     // Wrap with TLS if the proxy URL uses https://
