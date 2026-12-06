@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { SettingsRow } from "@/components/settings/SettingsLayout";
 import { providersApi, settingsApi } from "@/lib/api";
+import { invoke } from "@tauri-apps/api/core";
 import { EDITION } from "@/config/edition";
 import {
   useOptionalUpdate,
@@ -340,7 +341,11 @@ export function EditionAboutSection({
             type="button"
             variant="neutral"
             size="regular"
-            onClick={() => open(EDITION.downloadUrl)}
+            onClick={() =>
+              void invoke("check_for_updates").catch(() =>
+                open(EDITION.downloadUrl),
+              )
+            }
           >
             <Download className="h-3.5 w-3.5" />
             {t("luchikey.about.getNewVersion")}
@@ -491,7 +496,11 @@ export function EditionAboutSection({
             type="button"
             variant="neutral"
             size="compact"
-            onClick={() => open(EDITION.downloadUrl)}
+            onClick={() =>
+              void invoke("check_for_updates").catch(() =>
+                open(EDITION.downloadUrl),
+              )
+            }
           >
             <Download className="h-3.5 w-3.5" />
             {t("luchikey.about.getNewVersion")}

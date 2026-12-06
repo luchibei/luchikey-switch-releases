@@ -306,9 +306,33 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             rendered = html_out.read_text(encoding="utf-8")
             self.assertIn("Windows 10 / 11 (x64) · Linux (x64)", rendered)
+            self.assertIn("随后续多平台构建发布，当前 Windows x64 与 Linux x64 已可下载", rendered)
+            self.assertIn('id="lk-mirror-link"', rendered)
+            self.assertIn('min-height: 44px;', rendered)
             self.assertIn(deb.name, rendered)
             self.assertIn(tar_gz.name, rendered)
             self.assertIn(f"sha256sum ./{deb.name}", rendered)
+
+            # Simulate nginx sub_filter on static.luchikey.cn: inline JS must remain valid and not rewrite mirror target
+            sub_filtered = rendered.replace("https://static.luchikey.com", "https://static.luchikey.cn")
+            self.assertIn('["static", "luchikey", "com"].join(".")', sub_filtered)
+            self.assertIn('["static", "luchikey", "cn"].join(".")', sub_filtered)
+
+            win_only = render_mod.build_html(
+                version="1.0.9",
+                pub_date="2026-12-02T00:00:00Z",
+                setup_name="LuchiKey-Switch_1.0.9_x64-setup.exe",
+                setup_size=1024,
+                setup_sha="a" * 64,
+                portable_name="LuchiKey-Switch_1.0.9_x64-portable.zip",
+                portable_size=2048,
+                portable_sha="b" * 64,
+                notes=["Win only"],
+                mac_downloads=[],
+                logo_src="./luchikey-logo.svg",
+                base_url="https://static.luchikey.com/luchikey-switch/",
+            )
+            self.assertIn("随后续多平台构建发布，当前 Windows x64 已可下载", win_only)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { EDITION } from "@/config/edition";
+import { EDITION, getEditionUrlsForHost } from "@/config/edition";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -21,6 +21,7 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 
 // LuchiKey 版：新版本从自己的入口获取，不指向上游的 Releases
 const RELEASES_URL = EDITION.downloadUrl;
+const CN_RELEASES_URL = getEditionUrlsForHost("sub2api.luchikey.cn").downloadUrl;
 
 interface DatabaseUpgradeProps {
   payload: {
@@ -131,6 +132,12 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
       toast.error(extractErrorMessage(error));
     });
   }, []);
+
+  const openDownloadPage = useCallback(() => {
+    void invoke("check_for_updates").catch(() => {
+      openExternalSafe(RELEASES_URL);
+    });
+  }, [openExternalSafe]);
 
   const openConfigDirSafe = useCallback(() => {
     void invoke("open_app_config_folder").catch((error: unknown) => {
@@ -337,7 +344,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
               <Button
                 variant="solid"
                 className="gap-2"
-                onClick={() => openExternalSafe(RELEASES_URL)}
+                onClick={openDownloadPage}
               >
                 <ExternalLink className="h-4 w-4" />
                 {t("dbUpgrade.openDownloadPage", "前往下载最新版")}
@@ -363,7 +370,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
               <Button
                 variant="outline"
                 className="gap-2"
-                onClick={() => openExternalSafe(RELEASES_URL)}
+                onClick={openDownloadPage}
               >
                 <ExternalLink className="h-4 w-4" />
                 {phase === "upgradable"
@@ -381,6 +388,20 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
               <FolderOpen className="h-4 w-4" />
               {t("dbUpgrade.openConfigDir", "打开配置目录")}
             </Button>
+
+            {(phase === "manualUpgrade" ||
+              phase === "incompatible" ||
+              phase === "error" ||
+              (phase === "upgradable" && availableVersion === null)) && (
+              <Button
+                variant="ghost"
+                className="gap-1.5 text-fg-2"
+                onClick={() => openExternalSafe(CN_RELEASES_URL)}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                {t("dbUpgrade.openCnMirror", "国内线路 (.cn)")}
+              </Button>
+            )}
 
             <Button
               variant="ghost"

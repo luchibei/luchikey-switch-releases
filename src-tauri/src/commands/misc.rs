@@ -83,10 +83,22 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
     .map_err(|e| format!("剪贴板任务执行失败: {e}"))?
 }
 
+fn resolve_download_url(active_origin: Option<&str>) -> String {
+    crate::edition::map_url_for_host(crate::edition::DOWNLOAD_URL, active_origin)
+}
+
+fn resolve_download_url_for_app(handle: &AppHandle) -> String {
+    let active_origin = handle
+        .try_state::<super::RelayAccountState>()
+        .and_then(|state| state.0.as_ref().ok().map(|acc| acc.effective_origin().to_string()));
+    resolve_download_url(active_origin.as_deref())
+}
+
 #[tauri::command]
 pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
-    // LuchiKey 版：新版本从自己的入口获取，不去上游的 Releases 页。
-    crate::host_open::open_url(&handle, crate::edition::DOWNLOAD_URL)
+    // LuchiKey 版：新版本从自己的入口获取，不去上游的 Releases 页，并跟随当前活跃镜像域。
+    let url = resolve_download_url_for_app(&handle);
+    crate::host_open::open_url(&handle, &url)
         .map_err(|e| format!("打开更新页面失败: {e}"))?;
 
     Ok(true)
@@ -101,7 +113,8 @@ pub async fn open_portable_update_download(
 ) -> Result<bool, String> {
     // LuchiKey 版：上游 Releases 里的便携包是 CC Switch，这里统一打开自己的下载入口。
     let _ = version;
-    crate::host_open::open_url(&handle, crate::edition::DOWNLOAD_URL)
+    let url = resolve_download_url_for_app(&handle);
+    crate::host_open::open_url(&handle, &url)
         .map_err(|e| format!("打开更新页面失败: {e}"))?;
 
     Ok(true)
@@ -1708,5 +1721,22 @@ mod tests {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
+    #[test]
+    fn resolve_download_url_maps_cn_and_falls_back_to_com() {
+        assert_eq!(resolve_download_url(None), crate::edition::DOWNLOAD_URL);
+        assert_eq!(
+            resolve_download_url(Some("https://sub2api.luchikey.com")),
+            "https://static.luchikey.com/luchikey-switch/"
+        );
+        assert_eq!(
+            resolve_download_url(Some("https://sub2api.luchikey.cn/v1")),
+            "https://static.luchikey.cn/luchikey-switch/"
+        );
+        assert_eq!(
+            resolve_download_url(Some("SUB2API.LUCHIKEY.CN")),
+            "https://static.luchikey.cn/luchikey-switch/"
+        );
     }
 }
