@@ -1601,11 +1601,6 @@ fn codex_desktop_cli_versions_in(home: &Path) -> Vec<String> {
 
     #[cfg(windows)]
     {
-        for candidate in collect_windows_msix_codex_cli_candidates_from_roots(
-            &windows_msix_codex_package_roots(),
-        ) {
-            push_codex_cli_candidate(candidates, seen, candidate);
-        }
         if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") {
             versions.extend(codex_cli_version_dir_names(
                 &PathBuf::from(local_appdata)
