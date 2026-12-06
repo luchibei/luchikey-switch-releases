@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use tauri::menu::{ContextMenu, Menu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{AppHandle, PhysicalPosition, PhysicalSize, Rect, Wry};
+use tauri::{Emitter, Manager};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, S_OK, WPARAM};
 use windows_sys::Win32::UI::Shell::{
     DefSubclassProc, SetWindowSubclass, Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER,
@@ -33,6 +34,8 @@ const TRAY_CALLBACK_MSG: u32 = 6002;
 const SUBCLASS_ID: usize = 0x4343_5357;
 /// 一次右键可能既有回调又有 `WM_CONTEXTMENU`：这段时间内的第二条不再处理。
 const RIGHT_CLICK_DEDUP: Duration = Duration::from_millis(300);
+const WM_POWERBROADCAST: u32 = 0x0218;
+const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static LAST_RIGHT_CLICK: Mutex<Option<Instant>> = Mutex::new(None);
@@ -100,6 +103,21 @@ unsafe extern "system" fn subclass_proc(
         WM_SETTINGCHANGE => {
             if let Some(app) = APP.get() {
                 crate::tray::refresh_tray_theme_if_changed(app);
+            }
+            tauri::async_runtime::spawn_blocking(|| {
+                crate::proxy::http_client::refresh_if_system_proxy_changed();
+            });
+        }
+        WM_POWERBROADCAST if wparam == PBT_APMRESUMEAUTOMATIC => {
+            tauri::async_runtime::spawn_blocking(|| {
+                crate::proxy::http_client::refresh_system_proxy();
+            });
+            if let Some(app) = APP.get() {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.emit("luchikey://system-resumed", ());
+                } else {
+                    let _ = app.emit("luchikey://system-resumed", ());
+                }
             }
         }
         _ => {}

@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { Sparkles } from "lucide-react";
+import { Gift, Sparkles } from "lucide-react";
 import { NavPill } from "@/components/luchikey/shell/NavPill";
 import { ShellRailContext } from "@/components/luchikey/shell/rail";
 
@@ -44,4 +44,51 @@ describe("NavPill new-item dot", () => {
       expect(dot?.className).toContain("bg-[var(--lk-navy-fg)]");
     },
   );
+
+  it("adds high-contrast ring on danger dot when current is true", () => {
+    render(
+      <ShellRailContext.Provider value={false}>
+        <NavPill
+          label="服务状态"
+          icon={Sparkles}
+          tone="blue"
+          current
+          onClick={vi.fn()}
+          dot
+          dotTone="danger"
+        />
+      </ShellRailContext.Provider>,
+    );
+    const pill = screen.getByRole("button", { name: "服务状态" });
+    const dot = Array.from(
+      pill.querySelectorAll("span[aria-hidden='true']"),
+    ).find((el) => el.className.includes("h-2 w-2"));
+    expect(dot?.className).toContain("bg-[var(--lk-danger)]");
+    expect(dot?.className).toContain("ring-2");
+  });
+
+  it("positions draws badge away from dot in rail mode", () => {
+    render(
+      <ShellRailContext.Provider value>
+        <NavPill
+          label="抽奖"
+          icon={Gift}
+          tone="green"
+          current={false}
+          onClick={vi.fn()}
+          dot
+          draws={2}
+        />
+      </ShellRailContext.Provider>,
+    );
+    const pill = screen.getByRole("button", { name: "抽奖" });
+    const spans = Array.from(pill.querySelectorAll("span[aria-hidden='true']"));
+    const dot = spans.find((el) => el.className.includes("h-2 w-2"));
+    const drawsBadge = spans.find((el) =>
+      el.className.includes("bg-[var(--lk-status-ok-dot)]"),
+    );
+    expect(dot?.className).toContain("top-1");
+    expect(drawsBadge?.className).toContain("bottom-0");
+    expect(drawsBadge?.className).toContain("start-1");
+  });
 });

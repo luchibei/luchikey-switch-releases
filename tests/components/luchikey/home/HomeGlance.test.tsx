@@ -341,6 +341,25 @@ describe("LowBalanceBanner", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("$0.20");
   });
 
+  it("shows neutral 'no balance yet' status banner for fresh accounts with 0 balance and 0 requests", async () => {
+    relay.keys = { data: [] };
+    relay.dashboard = {
+      ...relay.dashboard,
+      data: {
+        ...STATS,
+        availableBalance: 0,
+        balance: 0,
+        todayRequests: 0,
+        totalRequests: 0,
+      },
+    };
+    renderUi(<LowBalanceBanner onNavigate={vi.fn()} />);
+    const banner = await screen.findByRole("status");
+    expect(banner).toHaveAttribute("data-level", "empty");
+    expect(banner.className).toContain("bg-[var(--lk-fill)]");
+    expect(banner).toHaveTextContent("还没有余额");
+  });
+
   it("shows nothing when signed out", async () => {
     account.signedIn = false;
     withBalance(0);
@@ -400,18 +419,26 @@ describe("NewUserChecklist", () => {
     onOpenTutorial: vi.fn(),
   });
 
-  it("walks a new user through key, tool and first message", async () => {
+  it("walks a new user through fund, key, tool and first message", async () => {
     const user = userEvent.setup();
     const actions = handlers();
     relay.keys = { data: [] };
-    withBalance(10);
+    withBalance(0);
     relay.dashboard = {
       ...relay.dashboard,
-      data: { ...STATS, todayRequests: 0, totalRequests: 0 },
+      data: {
+        ...STATS,
+        availableBalance: 0,
+        balance: 0,
+        todayRequests: 0,
+        totalRequests: 0,
+      },
     };
     renderUi(<NewUserChecklist {...actions} />);
-    const card = await screen.findByRole("region", { name: /三步开始使用/ });
-    expect(card).toHaveTextContent("已完成 0/3");
+    const card = await screen.findByRole("region", { name: /四步开始使用/ });
+    expect(card).toHaveTextContent("已完成 0/4");
+    await user.click(within(card).getByRole("button", { name: "去充值" }));
+    expect(payment.openTopUp).toHaveBeenCalledTimes(1);
     await user.click(within(card).getByRole("button", { name: "新建 Key" }));
     expect(actions.onCreateKey).toHaveBeenCalledTimes(1);
     await user.click(within(card).getByRole("button", { name: "去配置" }));
@@ -420,14 +447,18 @@ describe("NewUserChecklist", () => {
     expect(actions.onOpenTutorial).toHaveBeenCalledTimes(1);
   });
 
-  it("marks the key step done and keeps going until a tool is set up", async () => {
+  it("marks the fund and key steps done and keeps going until a tool is set up", async () => {
     relay.dashboard = {
       ...relay.dashboard,
       data: { ...STATS, todayRequests: 0, totalRequests: 0 },
     };
     renderUi(<NewUserChecklist {...handlers()} />);
-    const card = await screen.findByRole("region", { name: /三步开始使用/ });
-    expect(card).toHaveTextContent("已完成 1/3");
+    const card = await screen.findByRole("region", { name: /四步开始使用/ });
+    expect(card).toHaveTextContent("已完成 2/4");
+    expect(within(card).getByTestId("lk-home-checklist-fund")).toHaveAttribute(
+      "data-done",
+      "true",
+    );
     expect(within(card).getByTestId("lk-home-checklist-key")).toHaveAttribute(
       "data-done",
       "true",
@@ -461,7 +492,7 @@ describe("NewUserChecklist", () => {
     const user = userEvent.setup();
     relay.keys = { data: [] };
     renderUi(<NewUserChecklist {...handlers()} />);
-    const card = await screen.findByRole("region", { name: /三步开始使用/ });
+    const card = await screen.findByRole("region", { name: /四步开始使用/ });
     await user.click(
       within(card).getByRole("button", { name: "隐藏新手引导" }),
     );

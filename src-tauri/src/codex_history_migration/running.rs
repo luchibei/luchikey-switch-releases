@@ -4,9 +4,17 @@
 //! 再改名），替换以后 Codex 手里的句柄指向的是被换掉的旧文件，之后追加的内容就丢了。
 //! 所以只在 Codex 没有运行时迁移（见 `relay::schedule_codex_history_migration`）。
 
-/// Codex 有没有在运行：命令行、桌面版和编辑器插件的 app-server 都算。读不了进程列表时是 None。
+/// Codex 有没有在运行：命令行、桌面版和编辑器插件的 app-server 都算。
+/// 读不了进程列表时保守视为正在运行（`Some(true)`），避免在未知状态下迁移损坏 rollout。
 pub(crate) fn codex_process_running() -> Option<bool> {
-    running_process_names().map(|names| names.iter().any(|name| is_codex_process_name(name)))
+    codex_process_running_from(running_process_names())
+}
+
+fn codex_process_running_from(names: Option<Vec<String>>) -> Option<bool> {
+    match names {
+        Some(names) => Some(names.iter().any(|name| is_codex_process_name(name))),
+        None => Some(true),
+    }
 }
 
 /// 会写会话文件的 Codex 程序（去掉 `.exe`、转成小写以后的名字）。命令行、桌面版和编辑器插件
@@ -186,5 +194,18 @@ mod tests {
         assert!(!names.is_empty());
         // 能读到进程列表时一定能给出答案（测试进程自己就在列表里）
         assert!(codex_process_running().is_some());
+    }
+
+    #[test]
+    fn unreadable_process_list_conservatively_treats_codex_as_running() {
+        assert_eq!(codex_process_running_from(None), Some(true));
+        assert_eq!(
+            codex_process_running_from(Some(vec!["node.exe".to_string()])),
+            Some(false)
+        );
+        assert_eq!(
+            codex_process_running_from(Some(vec!["codex.exe".to_string()])),
+            Some(true)
+        );
     }
 }

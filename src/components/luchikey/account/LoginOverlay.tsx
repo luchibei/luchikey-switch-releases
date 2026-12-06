@@ -39,7 +39,7 @@ export function LoginOverlay({ onOpenProxy }: { onOpenProxy?: () => void }) {
   }
   if (!loginOpen) return null;
   return (
-    <div className="fixed inset-0 z-30">
+    <div className="fixed inset-0 z-30" data-lk-login-overlay="">
       <Suspense fallback={<div className="h-screen bg-[var(--lk-window)]" />}>
         <LoginScreen onOpenProxy={onOpenProxy} />
       </Suspense>

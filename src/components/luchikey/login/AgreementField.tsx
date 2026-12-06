@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, RefreshCw } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -54,6 +54,7 @@ export function AgreementField({
   attention = 0,
 }: AgreementFieldProps) {
   const { t, i18n } = useTranslation();
+  const checkboxId = useId();
   const locale = i18n.language;
   const [reading, setReading] = useState<RelayAgreementDocument | null>(null);
   const [flagged, setFlagged] = useState(false);
@@ -98,7 +99,7 @@ export function AgreementField({
       {/* 勾选框只有 16px：垫一块透明的 36px 标签在它下面，点周围也能勾上 */}
       <span className="relative flex shrink-0">
         <label
-          htmlFor="lk-login-agreement"
+          htmlFor={checkboxId}
           aria-hidden="true"
           className={cn(
             "absolute -inset-2.5 rounded-full",
@@ -107,7 +108,7 @@ export function AgreementField({
         />
         <Checkbox
           ref={checkboxRef}
-          id="lk-login-agreement"
+          id={checkboxId}
           className="relative mt-px"
           checked={checked}
           disabled={disabled}
@@ -117,7 +118,7 @@ export function AgreementField({
       </span>
       <div className="min-w-0">
         <label
-          htmlFor="lk-login-agreement"
+          htmlFor={checkboxId}
           className={cn(
             disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
           )}

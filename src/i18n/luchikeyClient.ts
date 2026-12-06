@@ -320,7 +320,7 @@ const zh: Messages = {
     status: "状态",
     statusActive: "启用",
     statusInactive: "停用",
-    quota: "额度上限（美元）",
+    quota: "额度上限（¥ / $ 1:1）",
     unlimited: "不限",
     expiry: "到期时间",
     neverExpires: "长期有效",
@@ -655,6 +655,7 @@ const zh: Messages = {
     unexpectedResponse: "LuchiKey 返回了无法识别的内容，请更新到最新版本",
     local: "这台电脑上出错了：{{message}}",
     redeemUsed: "这个兑换码已经用过了",
+    redeemAlreadyRedeemedBySelf: "你已经兑换过这个兑换码了",
     redeemExpired: "这个兑换码已过期",
     redeemNotFound: "兑换码不存在，请检查后重试",
     redeemLocked: "这个兑换码正在被使用，请稍后再试",
@@ -672,6 +673,7 @@ const zh: Messages = {
     keyConcurrencyInvalid: "并发上限要填 0 到 1,000,000 的整数（0 是不限）",
     keyLimitInvalid: "额度和花费上限要填 0 到 1,000,000 的数字（0 是不限）",
     keyMultiGroupDisabled: "这个站点不允许一把 Key 用多个分组：只留主分组再试",
+    modelNotAllowedForKey: "这把 Key 的分组权限不支持所选模型",
     cherryImportInvalid:
       "Cherry Studio 的导入信息不对（API 地址要用 https，Key 里不能有空格），可以按下面的参数手动填写",
     cherryImportOpenFailed:
@@ -997,7 +999,7 @@ const zhTW: Messages = {
     status: "狀態",
     statusActive: "啟用",
     statusInactive: "停用",
-    quota: "額度上限（美元）",
+    quota: "額度上限（¥ / $ 1:1）",
     unlimited: "不限",
     expiry: "到期時間",
     neverExpires: "長期有效",
@@ -1331,6 +1333,7 @@ const zhTW: Messages = {
     unexpectedResponse: "LuchiKey 回傳了無法識別的內容，請更新到最新版本",
     local: "這台電腦上出錯了：{{message}}",
     redeemUsed: "這個兌換碼已經用過了",
+    redeemAlreadyRedeemedBySelf: "你已經兌換過這個兌換碼了",
     redeemExpired: "這個兌換碼已過期",
     redeemNotFound: "兌換碼不存在，請檢查後重試",
     redeemLocked: "這個兌換碼正在被使用，請稍後再試",
@@ -1348,6 +1351,7 @@ const zhTW: Messages = {
     keyConcurrencyInvalid: "並行上限要填 0 到 1,000,000 的整數（0 是不限）",
     keyLimitInvalid: "額度和花費上限要填 0 到 1,000,000 的數字（0 是不限）",
     keyMultiGroupDisabled: "這個站點不允許一把 Key 用多個分組：只留主分組再試",
+    modelNotAllowedForKey: "這把 Key 的分組權限不支援所選模型",
     cherryImportInvalid:
       "Cherry Studio 的匯入資訊不對（API 位址要用 https，Key 裡不能有空格），可以按下面的參數手動填寫",
     cherryImportOpenFailed:
@@ -1688,7 +1692,7 @@ const en: Messages = {
     status: "Status",
     statusActive: "Enabled",
     statusInactive: "Disabled",
-    quota: "Quota limit (USD)",
+    quota: "Quota limit (CNY / USD 1:1)",
     unlimited: "No limit",
     expiry: "Expires at",
     neverExpires: "Never expires",
@@ -2052,6 +2056,7 @@ const en: Messages = {
       "LuchiKey sent something this app does not understand. Please update the app",
     local: "Something went wrong on this computer: {{message}}",
     redeemUsed: "This code has already been used",
+    redeemAlreadyRedeemedBySelf: "You have already redeemed this code",
     redeemExpired: "This code has expired",
     redeemNotFound: "No such code. Check it and try again",
     redeemLocked: "This code is being redeemed. Try again later",
@@ -2076,6 +2081,7 @@ const en: Messages = {
       "Quotas and spending limits must be numbers from 0 to 1,000,000 (0 means no limit)",
     keyMultiGroupDisabled:
       "This site allows only one group per key. Keep just the main group and try again",
+    modelNotAllowedForKey: "This key's group does not allow the selected model",
     cherryImportInvalid:
       "The Cherry Studio import details are not valid (the API address must use https and the key can't contain spaces). Fill in the settings below by hand instead",
     cherryImportOpenFailed:

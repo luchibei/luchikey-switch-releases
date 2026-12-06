@@ -12,14 +12,65 @@ use std::time::Duration;
 /// 全局代理 URL、主客户端和辅助客户端缓存共享同一把锁。
 struct ProxyHttpState {
     proxy_url: Option<String>,
+    system_snapshot: Option<SystemProxySnapshot>,
     client: Option<Client>,
     generation: u64,
     no_redirect: Option<Client>,
     https_only: Option<Client>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SystemProxySnapshot {
+    env_http: Option<String>,
+    env_https: Option<String>,
+    env_all: Option<String>,
+    env_no_proxy: Option<String>,
+    win_proxy_enable: Option<u32>,
+    win_proxy_server: Option<String>,
+    win_proxy_override: Option<String>,
+}
+
+impl SystemProxySnapshot {
+    fn capture() -> Self {
+        let env_non_empty = |k: &str| {
+            env::var(k)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        #[cfg(windows)]
+        let (win_proxy_enable, win_proxy_server, win_proxy_override) = {
+            use winreg::enums::HKEY_CURRENT_USER;
+            use winreg::RegKey;
+            if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+                .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
+            {
+                let enable: Option<u32> = key.get_value("ProxyEnable").ok();
+                let server: Option<String> = key.get_value("ProxyServer").ok();
+                let override_list: Option<String> = key.get_value("ProxyOverride").ok();
+                (enable, server, override_list)
+            } else {
+                (None, None, None)
+            }
+        };
+        #[cfg(not(windows))]
+        let (win_proxy_enable, win_proxy_server, win_proxy_override) = (None, None, None);
+
+        Self {
+            env_http: env_non_empty("HTTP_PROXY").or_else(|| env_non_empty("http_proxy")),
+            env_https: env_non_empty("HTTPS_PROXY").or_else(|| env_non_empty("https_proxy")),
+            env_all: env_non_empty("ALL_PROXY").or_else(|| env_non_empty("all_proxy")),
+            env_no_proxy: env_non_empty("NO_PROXY").or_else(|| env_non_empty("no_proxy")),
+            win_proxy_enable,
+            win_proxy_server,
+            win_proxy_override,
+        }
+    }
+}
+
 static PROXY_STATE: RwLock<ProxyHttpState> = RwLock::new(ProxyHttpState {
     proxy_url: None,
+    system_snapshot: None,
     client: None,
     generation: 0,
     no_redirect: None,
@@ -142,6 +193,11 @@ pub fn validate_proxy(proxy_url: Option<&str>) -> Result<(), String> {
 /// * `proxy_url` - 代理 URL，None 或空字符串表示直连
 pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
+    let snapshot = if effective_url.is_none() {
+        Some(SystemProxySnapshot::capture())
+    } else {
+        None
+    };
     let client = build_client(effective_url)?;
     let mut state = PROXY_STATE.write().map_err(|e| {
         log::error!("[GlobalProxy] [GP-001] Failed to acquire write lock: {e}");
@@ -149,6 +205,7 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     })?;
     let next = ProxyHttpState {
         proxy_url: effective_url.map(str::to_owned),
+        system_snapshot: snapshot,
         client: Some(client),
         generation: state.generation.wrapping_add(1),
         no_redirect: None,
@@ -170,6 +227,67 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// 当未配置显式全局代理（跟随系统代理）时，对比轻量系统代理快照；若有变化则重建全局客户端。
+/// 返回 `true` 表示确实发生了重建。
+pub fn refresh_if_system_proxy_changed() -> bool {
+    let current_snapshot = {
+        let Ok(state) = PROXY_STATE.read() else {
+            return false;
+        };
+        if state.proxy_url.is_some() {
+            return false;
+        }
+        let current = SystemProxySnapshot::capture();
+        if state.system_snapshot.as_ref() == Some(&current) && state.client.is_some() {
+            return false;
+        }
+        current
+    };
+
+    let Ok(client) = build_client(None) else {
+        return false;
+    };
+    let Ok(mut state) = PROXY_STATE.write() else {
+        return false;
+    };
+    if state.proxy_url.is_some() {
+        return false;
+    }
+    if state.system_snapshot.as_ref() == Some(&current_snapshot) && state.client.is_some() {
+        return false;
+    }
+    let next = ProxyHttpState {
+        proxy_url: None,
+        system_snapshot: Some(current_snapshot),
+        client: Some(client),
+        generation: state.generation.wrapping_add(1),
+        no_redirect: None,
+        https_only: None,
+    };
+    let previous = std::mem::replace(&mut *state, next);
+    drop(state);
+    drop(previous);
+    super::hyper_client::clear_raw_pool();
+    log::info!("[GlobalProxy] System proxy changed, rebuilt HTTP client");
+    true
+}
+
+/// 强制刷新系统代理客户端（例如系统休眠唤醒后）。若当前配置了显式全局代理，则仅清理空闲连接池。
+#[allow(dead_code)]
+pub fn refresh_system_proxy() {
+    let is_following_system = PROXY_STATE
+        .read()
+        .map(|s| s.proxy_url.is_none())
+        .unwrap_or(false);
+    if !is_following_system {
+        super::hyper_client::clear_raw_pool();
+        return;
+    }
+    if !refresh_if_system_proxy_changed() {
+        let _ = apply_proxy(None);
+    }
+}
+
 fn fallback_client() -> Client {
     log::warn!("[GlobalProxy] [GP-004] Client not initialized, using fallback");
     build_client(None).unwrap_or_default()
@@ -177,6 +295,7 @@ fn fallback_client() -> Client {
 
 /// 获取配置了代理的客户端。未设置代理时，客户端跟随系统代理。
 pub fn get() -> Client {
+    refresh_if_system_proxy_changed();
     PROXY_STATE
         .read()
         .ok()
@@ -221,6 +340,7 @@ pub(crate) fn upstream_for_url(url: &str) -> (Option<String>, Client) {
     if is_loopback_url(url) {
         return (None, direct_client());
     }
+    refresh_if_system_proxy_changed();
     PROXY_STATE
         .read()
         .ok()
@@ -521,6 +641,7 @@ fn build_https_only_client(proxy_url: Option<&str>) -> Result<Client, String> {
 }
 
 fn get_or_init_secondary(slot: SecondarySlot) -> Result<Client, String> {
+    refresh_if_system_proxy_changed();
     loop {
         let (generation, proxy_url) = {
             let state = PROXY_STATE
@@ -616,6 +737,44 @@ pub fn no_redirect_for_url(url: &str) -> Result<Client, String> {
     } else {
         no_redirect()
     }
+}
+
+/// 死代理回退用的不跟随重定向直连客户端。
+pub(crate) fn direct_no_redirect_client_for_fallback() -> Result<Client, String> {
+    direct_no_redirect_client()
+}
+
+/// 错误链中是否包含 `ConnectionRefused`。
+pub(crate) fn is_connection_refused_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = current {
+        if let Some(io_err) = e.downcast_ref::<std::io::Error>() {
+            if io_err.kind() == std::io::ErrorKind::ConnectionRefused {
+                return true;
+            }
+        }
+        current = e.source();
+    }
+    false
+}
+
+/// 当目标 URL 正在走本地代理（`127.0.0.1` / `localhost` / `::1`）且请求在连接阶段被拒绝时，
+/// 允许受控回退到直连（例如本地代理软件已退出但系统代理尚未关闭）。
+pub(crate) fn should_fallback_to_direct_on_proxy_error(
+    target_url: &str,
+    err: &reqwest::Error,
+) -> bool {
+    if !err.is_connect() || !is_connection_refused_error(err) {
+        return false;
+    }
+    should_fallback_to_direct_for_proxy_url(effective_proxy_url_for(target_url).as_deref(), true)
+}
+
+fn should_fallback_to_direct_for_proxy_url(
+    effective_proxy: Option<&str>,
+    is_conn_refused: bool,
+) -> bool {
+    is_conn_refused && effective_proxy.is_some_and(is_loopback_url)
 }
 
 /// 构建 HTTP 客户端
@@ -1139,5 +1298,52 @@ mod tests {
 
         // 还原直连状态，避免影响同进程其他测试
         apply_proxy(None).expect("restore direct proxy");
+    }
+
+    #[test]
+    fn test_system_proxy_snapshot_detects_changes() {
+        let base = SystemProxySnapshot {
+            env_http: None,
+            env_https: None,
+            env_all: None,
+            env_no_proxy: None,
+            win_proxy_enable: Some(0),
+            win_proxy_server: None,
+            win_proxy_override: None,
+        };
+        let mut enabled = base.clone();
+        enabled.win_proxy_enable = Some(1);
+        enabled.win_proxy_server = Some("127.0.0.1:7890".to_string());
+        assert_ne!(base, enabled);
+
+        let mut env_changed = base.clone();
+        env_changed.env_https = Some("http://127.0.0.1:7890".to_string());
+        assert_ne!(base, env_changed);
+    }
+
+    #[test]
+    fn test_dead_local_proxy_fallback_policy() {
+        assert!(should_fallback_to_direct_for_proxy_url(
+            Some("http://127.0.0.1:7890"),
+            true
+        ));
+        assert!(should_fallback_to_direct_for_proxy_url(
+            Some("socks5://localhost:1080"),
+            true
+        ));
+        assert!(!should_fallback_to_direct_for_proxy_url(
+            Some("http://proxy.corp.example:8080"),
+            true
+        ));
+        assert!(!should_fallback_to_direct_for_proxy_url(
+            Some("http://127.0.0.1:7890"),
+            false
+        ));
+        assert!(!should_fallback_to_direct_for_proxy_url(None, true));
+
+        let refused = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");
+        assert!(is_connection_refused_error(&refused));
+        let timed_out = std::io::Error::new(std::io::ErrorKind::TimedOut, "timeout");
+        assert!(!is_connection_refused_error(&timed_out));
     }
 }

@@ -275,7 +275,7 @@ export function RelayQuickBar({
       <section
         aria-label={t("luchikey.bar.title")}
         data-testid="relay-quick-bar"
-        className="lk-banner mx-6 mb-3 mt-3 flex shrink-0 items-center gap-[26px] px-[26px] py-6"
+        className="lk-banner mx-6 mb-3 mt-3 flex shrink-0 flex-wrap items-center gap-[26px] px-[26px] py-6"
       >
         {/* 右上角的同心细圆纹样（装饰，线色由 lk-banner 给） */}
         <span

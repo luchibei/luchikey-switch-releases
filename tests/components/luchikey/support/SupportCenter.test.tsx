@@ -217,3 +217,85 @@ describe("focusReturnTarget", () => {
     expect(focusReturnTarget(null)).toBeNull();
   });
 });
+
+describe("SupportCenterProvider hidden reply notifications", () => {
+  it("sends native window.Notification when polling detects a new staff reply while hidden", async () => {
+    vi.useFakeTimers();
+    const originalHidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    const originalNotification = window.Notification;
+    const notifInstances: Array<{
+      title: string;
+      options?: NotificationOptions;
+      onclick: (() => void) | null;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    const notifSpy = vi.fn();
+    class MockNotification {
+      static permission = "granted";
+      onclick: (() => void) | null = null;
+      close = vi.fn();
+      constructor(title: string, options?: NotificationOptions) {
+        notifSpy(title, options);
+        notifInstances.push({
+          title,
+          options,
+          onclick: this.onclick,
+          close: this.close,
+        });
+      }
+    }
+    Object.defineProperty(window, "Notification", {
+      value: MockNotification,
+      configurable: true,
+    });
+    Object.defineProperty(document, "hidden", {
+      value: true,
+      configurable: true,
+    });
+
+    try {
+      ticketsApi.summary
+        .mockResolvedValueOnce(summary({ unreadCount: 0 }))
+        .mockResolvedValueOnce(summary({ unreadCount: 1 }));
+      ticketsApi.list.mockResolvedValue(
+        page([
+          {
+            id: 42,
+            category: "billing",
+            title: "充值未到账",
+            status: "replied",
+            messageCount: 2,
+            lastMessageAt: "2026-12-06T00:00:00Z",
+            lastFromStaff: true,
+            unread: true,
+            createdAt: "2026-12-05T00:00:00Z",
+            closedAt: null,
+            closedBy: null,
+          },
+        ]),
+      );
+
+      renderCenter(<Opener />);
+      // 第一次 30s 轮询建立基线 (unreadCount=0)，第二次检测到新回复 (unreadCount=1) 触发系统通知
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(notifSpy).toHaveBeenCalledTimes(1);
+      expect(notifInstances[0]?.options?.body).toBe("充值未到账");
+    } finally {
+      vi.useRealTimers();
+      if (originalHidden) {
+        Object.defineProperty(document, "hidden", originalHidden);
+      } else {
+        Object.defineProperty(document, "hidden", {
+          value: false,
+          configurable: true,
+        });
+      }
+      Object.defineProperty(window, "Notification", {
+        value: originalNotification,
+        configurable: true,
+      });
+    }
+  });
+});

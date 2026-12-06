@@ -82,6 +82,10 @@ export function ExtensionsMenu({ view, onSelectPage }: ExtensionsMenuProps) {
   const inExtension = items.some((item) => item.current);
   const rail = useShellRail();
   const summary = items.map((item) => item.label).join(" · ");
+  const compactSummary = items
+    .slice(0, 3)
+    .map((item) => item.label)
+    .join(" · ");
 
   if (rail) {
     return (
@@ -140,14 +144,17 @@ export function ExtensionsMenu({ view, onSelectPage }: ExtensionsMenuProps) {
             <span className="text-[14px] font-semibold leading-[18px]">
               {t("luchikey.nav.extensionsGroup")}
             </span>
+            <span id={summaryId} className="sr-only">
+              {summary}
+            </span>
             <span
-              id={summaryId}
+              aria-hidden="true"
               className={cn(
                 "truncate text-[11px] leading-[15px]",
                 inExtension ? "opacity-80" : "text-[var(--lk-ink-3)]",
               )}
             >
-              {summary}
+              {compactSummary}
             </span>
           </span>
           <ChevronRight

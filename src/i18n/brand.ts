@@ -158,12 +158,20 @@ export function brandResources<T>(value: T, language?: string): T {
 
 type Messages = { [key: string]: string | Messages };
 
+const UNSAFE_MERGE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+const isPlainRecord = (value: unknown): value is Messages =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 function mergeMessages(base: Messages, extra: Messages): Messages {
   const merged: Messages = { ...base };
   for (const [key, value] of Object.entries(extra)) {
-    const current = merged[key];
+    if (UNSAFE_MERGE_KEYS.has(key)) continue;
+    const current = Object.prototype.hasOwnProperty.call(merged, key)
+      ? merged[key]
+      : undefined;
     merged[key] =
-      typeof value === "object" && current && typeof current === "object"
+      isPlainRecord(value) && isPlainRecord(current)
         ? mergeMessages(current, value)
         : value;
   }

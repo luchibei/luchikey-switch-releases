@@ -30,6 +30,12 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   providersApi,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
+vi.mock("@/i18n", () => ({
+  syncLanguageFromSettings: vi.fn(async (lang: string) => {
+    localStorage.setItem("language", lang);
+    await i18n.changeLanguage(lang);
+  }),
+}));
 
 import { LanguageMenu } from "@/components/luchikey/shell/LanguageMenu";
 
@@ -97,7 +103,7 @@ describe("LanguageMenu", () => {
     await waitFor(() =>
       expect(settingsApi.save).toHaveBeenCalledWith({ language: "en" }),
     );
-    expect(providersApi.updateTrayMenu).toHaveBeenCalled();
+    await waitFor(() => expect(providersApi.updateTrayMenu).toHaveBeenCalled());
     expect(localStorage.getItem("language")).toBe("en");
     expect(
       screen.getByRole("button", { name: "Language: English" }),

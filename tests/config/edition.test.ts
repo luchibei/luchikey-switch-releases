@@ -232,6 +232,7 @@ describe("relay Codex config", () => {
     const config = parseToml(buildRelayCodexConfig()) as Record<string, any>;
     expect(config.model_provider).toBe("custom");
     expect(config.model).toBe(RELAY_DEFAULT_MODELS.codex);
+    expect(RELAY_DEFAULT_MODELS.codex).toBe("gpt-6.2-sol");
     expect(config.model_reasoning_effort).toBe("high");
     expect(config.model_context_window).toBe(272000);
     expect(config.model_providers.custom).toEqual({

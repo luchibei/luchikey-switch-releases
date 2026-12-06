@@ -253,7 +253,7 @@ export function CopyModelButton({
       onClick={onCopy}
       title={t("luchikey.pricing.copyModelId")}
       aria-label={t("luchikey.pricing.copyModelId")}
-      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)]"
+      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)]"
     >
       {copied ? (
         <span className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[var(--lk-badge-green-bg)] text-[var(--lk-badge-green-fg)]">

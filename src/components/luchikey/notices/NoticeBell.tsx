@@ -41,7 +41,7 @@ function SignedInBell() {
   const label = bellLabel(t, unread, draws);
 
   return (
-    <span className="relative ms-1 inline-flex" style={NO_DRAG_STYLE}>
+    <span className="relative mx-1 inline-flex" style={NO_DRAG_STYLE}>
       <HoverTip content={label} disableHoverableContent>
         <IconCircleButton
           ref={bellRef}
@@ -57,7 +57,7 @@ function SignedInBell() {
         <span
           aria-hidden="true"
           data-testid="lk-notice-badge"
-          className="lk-num pointer-events-none absolute -end-1.5 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-[color:var(--lk-window)] bg-[var(--lk-danger)] px-1 text-[10.5px] font-extrabold leading-none text-[var(--lk-page)]"
+          className="lk-num pointer-events-none absolute -end-1.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-[color:var(--lk-window)] bg-[var(--lk-danger)] px-1 text-[10.5px] font-extrabold leading-none text-[var(--lk-page)]"
         >
           {badgeText(unread)}
         </span>
@@ -66,7 +66,7 @@ function SignedInBell() {
         <span
           aria-hidden="true"
           data-testid="lk-notice-draws-mark"
-          className="pointer-events-none absolute -bottom-1 -start-1 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--lk-status-ok-dot)] ring-2 ring-[color:var(--lk-window)]"
+          className="pointer-events-none absolute -bottom-1.5 -start-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--lk-status-ok-dot)] ring-2 ring-[color:var(--lk-window)]"
         >
           <Gift
             className="h-2.5 w-2.5 text-[var(--lk-page)]"

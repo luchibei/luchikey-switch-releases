@@ -351,4 +351,45 @@ describe("RelayAccountProvider and the lucky draw", () => {
     });
     act(() => focusManager.setFocused(undefined));
   });
+
+  it("clears luchikey.hub.recent on signOut and refreshes status and channelStatus on online", async () => {
+    localStorage.setItem("luchikey.hub.recent", JSON.stringify(["lkKeys"]));
+    const queryClient = renderProvider();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+
+    await waitFor(() => expect(context.signedIn).toBe(true));
+    await act(async () => {
+      await context.signOut();
+    });
+    expect(localStorage.getItem("luchikey.hub.recent")).toBeNull();
+
+    invalidate.mockClear();
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: relayQueryKeys.status,
+    });
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: relayQueryKeys.channelStatus,
+    });
+  });
+
+  it("guards queued dropAccountData against re-login race", async () => {
+    const queryClient = renderProvider();
+    await waitFor(() => expect(context.signedIn).toBe(true));
+
+    act(() => {
+      context.reportError({ kind: "sessionExpired", message: "expired" });
+      context.completeLogin(account(99, "new@example.com"));
+      queryClient.setQueryData(relayQueryKeys.dashboard, {
+        availableBalance: 42,
+      });
+    });
+
+    await Promise.resolve();
+    expect(queryClient.getQueryData(relayQueryKeys.dashboard)).toEqual({
+      availableBalance: 42,
+    });
+  });
 });

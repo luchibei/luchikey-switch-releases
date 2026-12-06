@@ -68,6 +68,7 @@ fn parity_keys_parse_new_and_old_payloads() {
         "rate_limit_7d": 3.0, "usage_7d": 0.3, "reset_7d_at": "2026-12-08T00:00:00Z",
         "created_at": "2026-11-01T08:00:00Z", "updated_at": "2026-11-02T08:00:00Z",
         "last_used_at": "2026-12-01T23:59:59Z", "last_used_ip": "203.0.113.7",
+        "allowed_models": ["claude-sonnet-4-5", "gpt-5"],
         "group": full_group(),
     }))
     .unwrap();
@@ -77,6 +78,7 @@ fn parity_keys_parse_new_and_old_payloads() {
     assert_eq!(key.reset_5h_at.as_deref(), Some("2026-12-02T05:00:00Z"));
     assert_eq!(key.reset_1d_at.as_deref(), Some("2026-12-03T00:00:00Z"));
     assert_eq!(key.reset_7d_at.as_deref(), Some("2026-12-08T00:00:00Z"));
+    assert_eq!(key.allowed_models, vec!["claude-sonnet-4-5", "gpt-5"]);
     assert_eq!(key.group.as_ref().map(|group| group.rpm_limit), Some(60));
     let sent = serde_json::to_value(&key).unwrap();
     for (field, value) in [
@@ -88,6 +90,7 @@ fn parity_keys_parse_new_and_old_payloads() {
     ] {
         assert_eq!(sent[field], json!(value), "{field}");
     }
+    assert_eq!(sent["allowedModels"], json!(["claude-sonnet-4-5", "gpt-5"]));
 
     // 没用过的 Key（网关给 null）和旧网关（不给）都读得出来
     for payload in [

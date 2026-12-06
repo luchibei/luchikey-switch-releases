@@ -276,10 +276,7 @@ describe("editionTranslation", () => {
   it("keeps interpolation placeholders consistent across languages", () => {
     const placeholders = (text: string) =>
       (text.match(/\{\{\w+\}\}/g) ?? []).sort();
-    // 英文用百分数表达折扣，中文用「折」（十分制），PriceModelRow 同时传入 discount 和 percent
-    const allowedOverrides: Record<string, string[]> = {
-      "en luchikey.pricing.officialDiscount": ["{{percent}}"],
-    };
+    const allowedOverrides: Record<string, string[]> = {};
     const zhStrings = new Map(strings(EDITION_MESSAGES.zh));
     for (const language of ["zh-TW", "en"] as const) {
       for (const [key, text] of strings(EDITION_MESSAGES[language])) {

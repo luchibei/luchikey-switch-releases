@@ -19,6 +19,9 @@ const relay = vi.hoisted(() => ({
   settings: { data: undefined, isError: false } as Record<string, unknown>,
 }));
 const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
+const providersApi = vi.hoisted(() => ({
+  getAll: vi.fn().mockResolvedValue({}),
+}));
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -35,6 +38,10 @@ vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
 vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
   profileApi,
+}));
+vi.mock("@/lib/api/providers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/providers")>()),
+  providersApi,
 }));
 
 import { WalletCard } from "@/components/luchikey/shell/WalletCard";
@@ -135,8 +142,32 @@ describe("WalletCard low balance", () => {
     expect(profileApi.get).toHaveBeenCalledTimes(1);
   });
 
-  it("says the balance is used up at zero", async () => {
+  it("says 待充值 in neutral tone when balance is zero with no requests", async () => {
     withBalance(0);
+    renderCard();
+    await waitFor(() =>
+      expect(document.querySelector("[data-lk-card-alert]")).toHaveAttribute(
+        "data-lk-card-alert",
+        "neutral",
+      ),
+    );
+    expect(document.querySelector("[data-lk-card-alert]")).toHaveTextContent(
+      "待充值",
+    );
+  });
+
+  it("says the balance is used up at zero when user has requests", async () => {
+    relay.dashboard = {
+      data: {
+        ...STATS,
+        availableBalance: 0,
+        balance: 0,
+        todayRequests: 1,
+        totalRequests: 5,
+      },
+      isError: false,
+      dataUpdatedAt: 0,
+    };
     renderCard();
     await waitFor(() =>
       expect(document.querySelector("[data-lk-card-alert]")).toHaveAttribute(

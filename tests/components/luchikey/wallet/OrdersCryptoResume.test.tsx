@@ -321,4 +321,66 @@ describe("Orders crypto resume", () => {
     await screen.findByRole("button", { name: "继续支付" });
     expect(fetchCryptoCheckout).not.toHaveBeenCalled();
   });
+
+  it("allows submitting tx hash for expired USDT order when local cache is missing and crypto endpoint returns 404", async () => {
+    const expiredOrder = usdtOrder({
+      status: "EXPIRED",
+      expiresAt: "2020-01-01T00:00:00Z",
+      payUrl: null,
+    });
+    paymentApi.myOrders.mockResolvedValue({
+      items: [expiredOrder],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+    });
+    fetchCryptoCheckout.mockRejectedValue({
+      kind: "notFound",
+      status: 404,
+      message: "not found",
+    });
+
+    const onResume = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <OrdersDialog
+          open
+          onOpenChange={vi.fn()}
+          onResume={onResume}
+          onTopUp={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    const submitHashBtn = await screen.findByRole("button", {
+      name: "补交哈希",
+    });
+    await user.click(submitHashBtn);
+    expect(onResume).toHaveBeenCalledTimes(1);
+    const resumedOrder: CreatedOrder = onResume.mock.calls[0][0];
+    expect(resumedOrder.orderId).toBe(expiredOrder.id);
+
+    paymentApi.order.mockResolvedValue(expiredOrder);
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <Dialog open onOpenChange={vi.fn()}>
+          <DialogContent>
+            <PayStep
+              order={resumedOrder}
+              onRestart={vi.fn()}
+              onClose={vi.fn()}
+              onOpenOrders={vi.fn()}
+            />
+          </DialogContent>
+        </Dialog>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByPlaceholderText(/交易哈希|0x/i),
+    ).toBeInTheDocument();
+    expect(settingsApi.openExternal).not.toHaveBeenCalled();
+  });
 });

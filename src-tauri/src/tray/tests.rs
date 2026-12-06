@@ -1824,6 +1824,11 @@ fn top_level_order_is_open_apps_lightweight_website_quit() {
         [
             "打开 LuchiKey",
             "---",
+            "LuchiKey · 未登录",
+            "打开充值",
+            "打开 API Key",
+            "打开服务状态",
+            "---",
             "Claude Code · Kimi For Coding",
             "Grok Build · 添加供应商…",
             "---",
@@ -1833,8 +1838,8 @@ fn top_level_order_is_open_apps_lightweight_website_quit() {
             "退出 LuchiKey",
         ]
     );
-    assert!(matches!(&menu[3], TrayEntry::Item { id, .. } if id == "nav:add:grokbuild"));
-    assert!(matches!(&menu[8], TrayEntry::Item { id, .. } if id == "quit"));
+    assert!(matches!(&menu[8], TrayEntry::Item { id, .. } if id == "nav:add:grokbuild"));
+    assert!(matches!(&menu[13], TrayEntry::Item { id, .. } if id == "quit"));
 }
 
 #[test]
@@ -1931,7 +1936,7 @@ fn route_submenu_disables_official_plans_with_the_reason() {
         vec![entry("or", "OpenRouter"), official],
     );
     let menu = model(&[], &[app]);
-    assert_eq!(text_of(&menu[2]), "Grok Build · 路由 · OpenRouter");
+    assert_eq!(text_of(&menu[7]), "Grok Build · 路由 · OpenRouter");
     let children = children_of(&menu, &AppType::GrokBuild);
     assert_eq!(text_of(&children[0]), "路由");
     assert!(
@@ -1995,7 +2000,7 @@ fn stack_submenu_lists_members_and_the_codex_official_card() {
     );
     app.stack_members = vec!["deepseek".to_string(), "kimi".to_string()];
     let menu = model(&[], &[app]);
-    assert_eq!(text_of(&menu[2]), "Codex · 聚合 · DeepSeek");
+    assert_eq!(text_of(&menu[7]), "Codex · 聚合 · DeepSeek");
     let children = children_of(&menu, &AppType::Codex);
     assert_eq!(
         texts_of(&children),
@@ -2035,7 +2040,7 @@ fn desktop_uses_the_same_mode_rows_as_the_routing_apps() {
     );
     routed.current_id = Some("kimi".to_string());
     let menu = model(&[], &[routed]);
-    assert_eq!(text_of(&menu[2]), "Claude Desktop · 路由 · Kimi For Coding");
+    assert_eq!(text_of(&menu[7]), "Claude Desktop · 路由 · Kimi For Coding");
     let children = children_of(&menu, &AppType::ClaudeDesktop);
     assert!(
         matches!(&children[1], TrayEntry::Check { id, checked: true, .. } if id == "prov:claude-desktop:kimi")
@@ -2066,7 +2071,7 @@ fn service_down_shows_the_problem_row_and_needs_attention_instead_of_quota() {
     assert_eq!(text_of(&menu[1]), "---");
     assert_eq!(text_of(&menu[2]), "打开 LuchiKey");
     assert_eq!(
-        text_of(&menu[4]),
+        text_of(&menu[9]),
         "Claude Desktop · 路由 · Kimi For Coding · 需要处理"
     );
     // 子菜单和其他路由应用一样以模式标题开头，服务没在跑由顶部问题区说。

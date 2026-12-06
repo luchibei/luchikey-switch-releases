@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { useTopUpState } from "../wallet/payment/useTopUpState";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
+import { useOnboardingProgress } from "./onboarding";
 import { useLowBalance, useLowBalanceDismissal } from "./useLowBalance";
 
 interface LowBalanceBannerProps {
@@ -14,7 +15,12 @@ interface LowBalanceBannerProps {
 }
 
 /** 正文按级别挑；关了充值的不劝「充值」，只说兑换码 */
-function bodyKey(empty: boolean, canTopUp: boolean): string {
+function bodyKey(start: boolean, empty: boolean, canTopUp: boolean): string {
+  if (start) {
+    return canTopUp
+      ? "luchikey.balanceAlert.startBody"
+      : "luchikey.balanceAlert.startBodyRedeemOnly";
+  }
   if (empty) {
     return canTopUp
       ? "luchikey.balanceAlert.emptyBody"
@@ -33,6 +39,7 @@ function bodyKey(empty: boolean, canTopUp: boolean): string {
 export function LowBalanceBanner({ onNavigate }: LowBalanceBannerProps) {
   const { t, i18n } = useTranslation();
   const alert = useLowBalance();
+  const progress = useOnboardingProgress();
   const { dismissed, dismiss } = useLowBalanceDismissal(alert);
   const payment = usePaymentCenter();
   // 网关关了充值：只给「兑换码」这一个出口
@@ -40,6 +47,7 @@ export function LowBalanceBanner({ onNavigate }: LowBalanceBannerProps) {
   if (!alert || dismissed) return null;
 
   const empty = alert.level === "empty";
+  const start = empty && progress !== null && !progress.hasRequests;
   const locale = i18n.language;
   const values = {
     balance: formatUsd(alert.balance, locale),
@@ -49,36 +57,45 @@ export function LowBalanceBanner({ onNavigate }: LowBalanceBannerProps) {
     requestRedeemFocus();
     onNavigate("lkWallet");
   };
+  const Icon = start ? Wallet : CircleAlert;
 
   return (
     <div
-      role={empty ? "alert" : "status"}
+      role={!start && empty ? "alert" : "status"}
       data-testid="lk-low-balance-banner"
       data-level={alert.level}
       className={cn(
         "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[20px] py-2.5 pe-2.5 ps-4",
-        empty ? "bg-[var(--lk-danger-bg)]" : "bg-[var(--lk-status-warn-bg)]",
+        start
+          ? "bg-[var(--lk-fill)]"
+          : empty
+            ? "bg-[var(--lk-danger-bg)]"
+            : "bg-[var(--lk-status-warn-bg)]",
       )}
     >
-      <CircleAlert
+      <Icon
         aria-hidden="true"
         className={cn(
           "lk-icon h-[18px] w-[18px] shrink-0",
-          empty
-            ? "text-[var(--lk-danger-fg)]"
-            : "text-[var(--lk-status-warn-fg)]",
+          start
+            ? "text-[var(--lk-ink-2)]"
+            : empty
+              ? "text-[var(--lk-danger-fg)]"
+              : "text-[var(--lk-status-warn-fg)]",
         )}
       />
       <p className="m-0 min-w-0 flex-[1_1_240px] text-[13px] leading-5 text-[var(--lk-ink-1)]">
         <strong className="font-extrabold">
           {t(
-            empty
-              ? "luchikey.balanceAlert.emptyTitle"
-              : "luchikey.balanceAlert.lowTitle",
+            start
+              ? "luchikey.balanceAlert.startTitle"
+              : empty
+                ? "luchikey.balanceAlert.emptyTitle"
+                : "luchikey.balanceAlert.lowTitle",
           )}
         </strong>
         <span className="ms-1.5 text-[var(--lk-ink-2)]">
-          {t(bodyKey(empty, canTopUp), values)}
+          {t(bodyKey(start, empty, canTopUp), values)}
         </span>
       </p>
       <div className="flex shrink-0 items-center gap-1.5">

@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, RotateCw } from "lucide-react";
 import { PillButton, StatusPill, StatusStrip } from "@/components/luchikey/kit";
 import type { V1ListData } from "@/lib/api/relayStatus";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { relayQueryKeys } from "../account/queries";
 import { useV1MonitorDetail } from "../account/statusQueries";
 import { TONE_FOR_HEALTH, formatLatency, formatRatio } from "./statusFormat";
 import { buildV1Cells, v1HealthReasonText } from "./v1Format";
@@ -12,6 +14,48 @@ import { buildV1Cells, v1HealthReasonText } from "./v1Format";
 /** V1 的可用率窗口（和网页控制台一样：7 / 15 / 30 天） */
 export const V1_WINDOWS = ["7d", "15d", "30d"] as const;
 export type V1Window = (typeof V1_WINDOWS)[number];
+
+const MAX_CONCURRENT_V1_DETAILS = 4;
+const activeV1Details = new Set<number>();
+const waitingV1Details: Array<() => void> = [];
+
+function releaseV1DetailSlot(id: number) {
+  if (!activeV1Details.delete(id)) return;
+  while (
+    activeV1Details.size < MAX_CONCURRENT_V1_DETAILS &&
+    waitingV1Details.length > 0
+  ) {
+    const next = waitingV1Details.shift();
+    next?.();
+  }
+}
+
+function useNearRow(): [React.RefObject<HTMLElement>, boolean] {
+  const ref = useRef<HTMLElement>(null);
+  const [near, setNear] = useState(
+    () => typeof IntersectionObserver === "undefined",
+  );
+  useEffect(() => {
+    if (near) return;
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setNear(true);
+          observer.disconnect();
+        }
+      },
+      {
+        root: el.closest(".lk-page-scroll"),
+        rootMargin: "200px",
+      },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [near]);
+  return [ref, near];
+}
 
 type V1Item = V1ListData["items"][number];
 
@@ -42,10 +86,60 @@ export function V1MonitorRow({
   onReportIssue?: (name: string) => void;
 }) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState(false);
-  const needDetail = expanded || window !== "7d";
+  const [rowRef, near] = useNearRow();
+  const wantDetail = expanded || (window !== "7d" && near);
+  const hasCached =
+    queryClient.getQueryData(relayQueryKeys.statusV1Detail(item.id)) !==
+    undefined;
+  const [granted, setGranted] = useState(false);
+  const needDetail = expanded || (wantDetail && (hasCached || granted));
   const detailQuery = useV1MonitorDetail(needDetail ? item.id : null);
   const availability = windowAvailability(item, window, detailQuery.data);
+
+  const settled = detailQuery.isSuccess || detailQuery.isError;
+  useEffect(() => {
+    if (!wantDetail || expanded || hasCached) {
+      releaseV1DetailSlot(item.id);
+      return;
+    }
+    if (granted) {
+      if (settled && !detailQuery.isFetching) {
+        releaseV1DetailSlot(item.id);
+      }
+      return;
+    }
+    let cancelled = false;
+    const tryAcquire = () => {
+      if (cancelled) return;
+      if (
+        activeV1Details.size < MAX_CONCURRENT_V1_DETAILS ||
+        activeV1Details.has(item.id)
+      ) {
+        activeV1Details.add(item.id);
+        setGranted(true);
+        return;
+      }
+      waitingV1Details.push(tryAcquire);
+    };
+    tryAcquire();
+    return () => {
+      cancelled = true;
+      const idx = waitingV1Details.indexOf(tryAcquire);
+      if (idx >= 0) waitingV1Details.splice(idx, 1);
+    };
+  }, [
+    wantDetail,
+    expanded,
+    hasCached,
+    granted,
+    settled,
+    detailQuery.isFetching,
+    item.id,
+  ]);
+
+  useEffect(() => () => releaseV1DetailSlot(item.id), [item.id]);
 
   const cells = buildV1Cells(t, item.timeline, locale);
   const cache = item.todayCacheRate;
@@ -58,7 +152,7 @@ export function V1MonitorRow({
   const reason = v1HealthReasonText(t, item.healthReason);
 
   return (
-    <section className="lk-row rounded-[20px] p-4">
+    <section ref={rowRef} className="lk-row rounded-[20px] p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <button
@@ -101,11 +195,23 @@ export function V1MonitorRow({
         </div>
         <div className="lk-num flex flex-wrap items-center gap-2 text-[12px] text-[var(--lk-ink-2)]">
           <span>
-            {availability === null
-              ? t("luchikey.status.range.availabilityLoading")
-              : t("luchikey.status.availabilityPercent", {
-                  percent: Math.round(availability * 10) / 10,
-                })}
+            {availability !== null ? (
+              t("luchikey.status.availabilityPercent", {
+                percent: Math.round(availability * 10) / 10,
+              })
+            ) : detailQuery.isError ? (
+              <PillButton
+                size="sm"
+                variant="outline"
+                icon={RotateCw}
+                loading={detailQuery.isFetching}
+                onClick={() => void detailQuery.refetch()}
+              >
+                {t("luchikey.status.retry")}
+              </PillButton>
+            ) : (
+              t("luchikey.status.range.availabilityLoading")
+            )}
           </span>
           <span>
             {t("luchikey.status.v1.dialogLatency", {

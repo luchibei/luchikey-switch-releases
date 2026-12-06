@@ -342,7 +342,7 @@ describe("KeysPage key actions", () => {
     const row = await screen.findByTestId("lk-key-3");
     await user.click(within(row).getByRole("button", { name: "调整额度" }));
     const dialog = await screen.findByTestId("lk-edit-key-dialog");
-    const quota = await within(dialog).findByLabelText("额度上限（美元）");
+    const quota = await within(dialog).findByLabelText("额度上限（¥ / $ 1:1）");
     await waitFor(() => expect(quota).toHaveFocus());
   });
 

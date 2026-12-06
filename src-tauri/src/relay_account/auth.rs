@@ -290,6 +290,7 @@ impl RelayAccount {
     /// 退出登录：先清本机（内存、凭据库、索引），再请网关注销这次的会话。
     /// 已配置给工具的 Key 不受影响。
     pub async fn logout(&self) -> LogoutOutcome {
+        crate::tray::update_luchikey_summary(false, None, None);
         let refresh_token = self.take_refresh_token_and_forget_async().await;
         let Some(refresh_token) = refresh_token else {
             return LogoutOutcome {

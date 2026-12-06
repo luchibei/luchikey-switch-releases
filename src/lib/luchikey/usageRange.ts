@@ -1,6 +1,7 @@
 /**
  * 用量页的时间段：快捷范围（今天、近 7 天……）换成本机日期。日期都是本机的 `YYYY-MM-DD`，
  * 结束日包含当天（网关按 `timezone` 解释）。
+ * 注意：`24h` 传 `[昨天, 今天]` 两个本机日历日（网关按 `timezone` 返回这两天的小时桶）。
  */
 
 export const USAGE_RANGES = [
@@ -59,6 +60,7 @@ export function spanFor(range: PresetRange, now: Date): DateSpan {
     case "today":
       return { startDate: localDay(today), endDate: localDay(today) };
     case "24h":
+      // 跨两天日历日（now - 24h 到 now），按本机日期传给网关并按请求 timezone 对齐小时桶
       return {
         startDate: localDay(new Date(now.getTime() - DAY_MS)),
         endDate: localDay(now),

@@ -245,7 +245,7 @@
   --lk-chart-axis: #cdd4e2;
 
   /* 分段开关的轨道（叠在工具色块和白纸上都成立） */
-  --lk-seg-track: rgba(255, 255, 255, 0.8);
+  --lk-seg-track: var(--lk-fill);
   --lk-seg-ring: rgba(20, 30, 60, 0.07);
   --lk-seg-hover: rgba(20, 30, 60, 0.05);
 
@@ -402,7 +402,7 @@
   --lk-chart-grid: #2a3149;
   --lk-chart-axis: #3a4363;
 
-  --lk-seg-track: rgba(255, 255, 255, 0.05);
+  --lk-seg-track: var(--lk-fill-hover);
   --lk-seg-ring: rgba(255, 255, 255, 0.08);
   --lk-seg-hover: rgba(255, 255, 255, 0.06);
 

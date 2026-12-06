@@ -114,7 +114,7 @@ describe("RelaySetupDialog", () => {
   it("recognises what a pasted key works with and ticks those tools", async () => {
     fetchModelsForConfig.mockResolvedValue([
       { id: "claude-sonnet-4-6", ownedBy: null },
-      { id: "gpt-6.1-sol", ownedBy: null },
+      { id: "gpt-6.2-sol", ownedBy: null },
     ]);
     const user = userEvent.setup();
     renderDialog({ initialApp: "gemini" });

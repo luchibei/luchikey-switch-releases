@@ -33,6 +33,20 @@ describe("relayErrorMessage", () => {
         message: "redeem code already used",
       }),
     ).toBe("这个兑换码已经用过了");
+    expect(
+      relayErrorMessage(t, {
+        kind: "conflict",
+        reason: "REDEEM_CODE_ALREADY_REDEEMED_BY_SELF",
+        message: "already redeemed by self",
+      }),
+    ).toBe("你已经兑换过这个兑换码了");
+    expect(
+      relayErrorMessage(t, {
+        kind: "forbidden",
+        reason: "MODEL_NOT_ALLOWED_FOR_KEY",
+        message: "model not allowed",
+      }),
+    ).toBe("这把 Key 的分组权限不支持所选模型");
   });
 
   it("names a disabled account even when it arrives as an expired session", () => {

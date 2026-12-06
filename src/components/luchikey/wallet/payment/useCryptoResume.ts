@@ -6,6 +6,7 @@ import {
 } from "@/lib/api/relayPaymentCrypto";
 import { isCryptoMethod, orderPhase } from "@/lib/luchikey/payment";
 import {
+  baseCreatedOrder,
   cryptoCheckoutFallback,
   cryptoResumeFromCheckout,
 } from "./cryptoResume";
@@ -50,7 +51,11 @@ export function useCryptoResume(
     : null;
   const resolved =
     fromCheckout ??
-    (phase === "pending" ? cryptoCheckoutFallback(order) : null);
+    (phase === "pending"
+      ? cryptoCheckoutFallback(order)
+      : expiredCrypto
+        ? (cryptoCheckoutFallback(order) ?? baseCreatedOrder(order))
+        : null);
   return {
     loading: false,
     resolved,

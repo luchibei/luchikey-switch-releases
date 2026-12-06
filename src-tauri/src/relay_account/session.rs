@@ -402,9 +402,19 @@ impl RelayAccount {
     }
 
     pub(crate) fn status_of(&self, state: &SessionState) -> AccountStatus {
+        let signed_in = state.session.is_some();
+        let user = state.session.as_ref().and_then(|s| s.user.clone());
+        let label = user.as_ref().map(|u| {
+            if !u.email.trim().is_empty() {
+                u.email.clone()
+            } else {
+                u.username.clone()
+            }
+        });
+        crate::tray::update_luchikey_summary(signed_in, label, None);
         AccountStatus {
-            signed_in: state.session.is_some(),
-            user: state.session.as_ref().and_then(|s| s.user.clone()),
+            signed_in,
+            user,
             remembered: state.session.as_ref().is_some_and(|s| s.remembered),
             two_factor_pending: state.pending_two_factor.is_some(),
             host: self.store.host().to_string(),

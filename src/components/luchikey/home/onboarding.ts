@@ -9,6 +9,8 @@ import { useRelayDashboard, useRelayKeys } from "../account/queries";
 const HIDDEN_STORAGE_PREFIX = "luchikey-onboarding-hidden:";
 
 export interface OnboardingProgress {
+  /** 账号有可用余额（> 0） */
+  hasBalance: boolean;
   /** 账号里有 Key */
   hasKey: boolean;
   /** 至少一个工具配过中转站 */
@@ -69,11 +71,13 @@ export function useOnboardingProgress(): OnboardingProgress | null {
     return null;
   }
   const stats = dashboard.data;
+  const hasBalance = stats.availableBalance > 0;
   const hasKey = keys.data.length > 0;
   const hasRequests = (stats.totalRequests ?? 0) > 0 || stats.todayRequests > 0;
   const needed = !hasKey || !toolConfigured;
   const seasoned = hasKey && hasRequests;
   return {
+    hasBalance,
     hasKey,
     toolConfigured,
     hasRequests,

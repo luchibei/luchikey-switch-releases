@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import {
   formValuesFromKey,
+  ipList,
+  isValidIpOrCidr,
   keyUpdateFromForm,
 } from "@/components/luchikey/keys/editKeyForm";
 import {
@@ -236,5 +238,85 @@ describe("editKeyForm", () => {
     if ("update" in renamed) {
       expect(keyUpdateBody(renamed.update)).toEqual({ name: "新名称" });
     }
+  });
+});
+
+describe("isValidIpOrCidr & ipList (aligned with key_rules.rs)", () => {
+  it("accepts valid IPv4, IPv6, IPv4-mapped IPv6 and CIDR masks", () => {
+    for (const good of [
+      "203.0.113.8",
+      "0.0.0.0",
+      "255.255.255.255",
+      "10.0.0.0/24",
+      "10.0.0.1/32",
+      "0.0.0.0/0",
+      "10.0.0.0/024",
+      "::",
+      "::1",
+      "2001:db8::1",
+      "2001:DB8::/32",
+      "::ffff:192.0.2.1",
+      "::ffff:192.0.2.0/120",
+      "2001:db8::/128",
+      "2001:0db8:0000:0000:0000:ff00:0042:8329",
+    ]) {
+      expect(isValidIpOrCidr(good), `${good} should be accepted`).toBe(true);
+    }
+  });
+
+  it("rejects leading zeros in IPv4, zone IDs in IPv6, and invalid CIDR prefixes", () => {
+    for (const bad of [
+      "",
+      "abc",
+      "localhost",
+      "999.1.1.1",
+      "256.0.0.1",
+      "10.0.0",
+      "01.2.3.4",
+      "1.02.3.4",
+      "1.2.3.00",
+      "1.2.3.4 ",
+      " 1.2.3.4",
+      "10.0.0.0/33",
+      "2001:db8::/129",
+      "10.0.0.0/",
+      "/24",
+      "10.0.0.0/+8",
+      "10.0.0.0/-8",
+      "10.0.0.0/ 8",
+      "10.0.0.0/8/8",
+      "10.0.0.0/99999999999",
+      "fe80::1%eth0",
+      "[::1]",
+      "2001:db8:::1",
+      "1::2::3",
+      "1:2:3:4:5:6:7::8",
+      "::ffff:01.0.2.1",
+      "1.2.3.4\n5.6.7.8",
+    ]) {
+      expect(
+        isValidIpOrCidr(bad),
+        `${JSON.stringify(bad)} should be refused`,
+      ).toBe(false);
+    }
+  });
+
+  it("property: rejects every IPv4 octet > 255 or with leading zero, and every out-of-range CIDR prefix", () => {
+    for (let octet = 0; octet <= 300; octet += 17) {
+      const expected = octet <= 255;
+      expect(isValidIpOrCidr(`10.0.0.${octet}`)).toBe(expected);
+      if (octet >= 1 && octet <= 99) {
+        expect(isValidIpOrCidr(`10.0.0.0${octet}`)).toBe(false);
+      }
+    }
+    for (let prefix = 0; prefix <= 140; prefix += 1) {
+      expect(isValidIpOrCidr(`10.0.0.0/${prefix}`)).toBe(prefix <= 32);
+      expect(isValidIpOrCidr(`2001:db8::/${prefix}`)).toBe(prefix <= 128);
+    }
+    expect(ipList(" 10.0.0.0/24 \n\n 10.0.0.0/24 \n ::1 ")).toEqual([
+      "10.0.0.0/24",
+      "::1",
+    ]);
+    expect(ipList("01.2.3.4")).toBeNull();
   });
 });

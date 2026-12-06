@@ -3041,10 +3041,26 @@ async fn agy_upstream_model_list_with(
             return Err(err.error);
         }
     };
+    const AGY_MODELS_MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+    let body_timeout = if ctx.app_config.non_streaming_timeout > 0 {
+        std::time::Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
+    } else {
+        std::time::Duration::from_secs(30)
+    };
     let response = result.response;
     let status = response.status();
     let response_headers = response.headers().clone();
-    let bytes = response.bytes_with_limit(MAX_REQUEST_BODY_BYTES).await?;
+    let bytes = tokio::time::timeout(
+        body_timeout,
+        response.bytes_with_limit(AGY_MODELS_MAX_BODY_BYTES),
+    )
+    .await
+    .map_err(|_| {
+        ProxyError::Timeout(format!(
+            "响应体读取超时: {}s（AGY /models 上游发完响应头后 body 未到达）",
+            body_timeout.as_secs()
+        ))
+    })??;
     if status.is_success() {
         if let Ok(mut list) = serde_json::from_slice::<Value>(&bytes) {
             if list.get("models").is_some_and(Value::is_array) {

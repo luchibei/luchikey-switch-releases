@@ -19,18 +19,13 @@ import type {
   UsageSort,
   UsageSortField,
 } from "@/lib/api/relayUsage";
-import { formatCount } from "@/lib/luchikey/format";
 import type { DateSpan } from "@/lib/luchikey/usageRange";
 import { cn } from "@/lib/utils";
-import { ErrorRequestList } from "./ErrorRequestList";
 import { ExportUsageButton } from "./ExportUsageButton";
 import { UsageApiGuideDialog } from "./UsageApiGuideDialog";
 import { UsageLogList, type UsageLogsQuery } from "./UsageLogList";
 import { UsageLogTable } from "./UsageLogTable";
-import { UsageTrafficPanel } from "./UsageTrafficPanel";
-import { useErrorRequestsVisible, useUsageErrorCount } from "./useAccountUsage";
 
-type RecordsTab = "logs" | "errors" | "traffic";
 type RecordsView = "cards" | "table";
 
 const RECORDS_VIEW_STORAGE_KEY = "luchikey-usage-records-view";
@@ -79,40 +74,13 @@ export function UsageRecords({
   sort: UsageSort;
   onSortChange: (next: UsageSort) => void;
 }) {
-  const { t, i18n } = useTranslation();
-  const locale = i18n.language;
+  const { t } = useTranslation();
   const titleId = useId();
   const [panelRef, compact] = useCompactRows<HTMLElement>();
-  const errorsVisible = useErrorRequestsVisible();
-  const errorCountQuery = useUsageErrorCount(query);
-  const errorCount = errorCountQuery.data ?? 0;
-  const [tab, setTab] = useState<RecordsTab>("logs");
   const [view, setView] = useState<RecordsView>(readRecordsView);
   const [apiGuideOpen, setApiGuideOpen] = useState(false);
-  const current: RecordsTab = tab === "errors" && !errorsVisible ? "logs" : tab;
   const effectiveView: RecordsView =
     !compact && view === "table" ? "table" : "cards";
-
-  const errorOption =
-    errorCount > 0
-      ? {
-          value: "errors" as const,
-          label: t("luchikey.usageErrors.tabWithCount", {
-            count: (errorCount > 999
-              ? "999+"
-              : String(errorCount)) as unknown as number,
-          }),
-          title: t("luchikey.usageErrors.countTitle", {
-            count: formatCount(errorCount, locale) as unknown as number,
-          }),
-        }
-      : { value: "errors" as const, label: t("luchikey.usage.records.errors") };
-
-  const tabOptions = [
-    { value: "logs" as const, label: t("luchikey.usage.records.logs") },
-    ...(errorsVisible ? [errorOption] : []),
-    { value: "traffic" as const, label: t("luchikey.usageTraffic.tab") },
-  ];
 
   return (
     <section
@@ -121,26 +89,14 @@ export function UsageRecords({
       className="lk-panel flex min-w-0 flex-col gap-3 px-[18px] pb-4 pt-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-3">
-          <h2
-            id={titleId}
-            className="m-0 text-[14px] font-extrabold leading-5 text-[var(--lk-ink-1)]"
-          >
-            {t("luchikey.usage.records.label")}
-          </h2>
-          <SegmentedSwitch<RecordsTab>
-            ariaLabel={t("luchikey.usage.records.label")}
-            value={current}
-            onChange={setTab}
-            options={tabOptions}
-          />
-        </div>
+        <h2
+          id={titleId}
+          className="m-0 text-[14px] font-extrabold leading-5 text-[var(--lk-ink-1)]"
+        >
+          {t("luchikey.usage.records.label")}
+        </h2>
         <div className="flex flex-wrap items-center gap-2">
-          {/* 切到「错误请求」或「流量」时只藏起来：正在导出的不能因为换一栏就停了 */}
-          <div
-            hidden={current !== "logs"}
-            className="flex flex-wrap items-center gap-2"
-          >
+          <div className="flex flex-wrap items-center gap-2">
             <Select
               value={`${sort.by}:${sort.order}`}
               onValueChange={(value) => {
@@ -201,16 +157,10 @@ export function UsageRecords({
           </PillButton>
         </div>
       </div>
-      {current === "logs" ? (
-        effectiveView === "table" ? (
-          <UsageLogTable logs={logs} sort={sort} onSortChange={onSortChange} />
-        ) : (
-          <UsageLogList logs={logs} />
-        )
-      ) : current === "errors" ? (
-        <ErrorRequestList base={query} />
+      {effectiveView === "table" ? (
+        <UsageLogTable logs={logs} sort={sort} onSortChange={onSortChange} />
       ) : (
-        <UsageTrafficPanel />
+        <UsageLogList logs={logs} />
       )}
       <UsageApiGuideDialog open={apiGuideOpen} onOpenChange={setApiGuideOpen} />
     </section>

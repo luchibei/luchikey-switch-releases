@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import type { CreatedOrder, PaymentOrder } from "@/lib/api/relayPayment";
 import { rememberPayment } from "@/lib/luchikey/paymentStore";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
@@ -47,6 +48,7 @@ vi.mock("@/components/luchikey/support/SupportCenter", () => ({
 }));
 
 import { OrdersDialog } from "@/components/luchikey/wallet/payment/OrdersDialog";
+import { RefundDialog } from "@/components/luchikey/wallet/payment/RefundDialog";
 
 const order = (
   amount: number,
@@ -268,5 +270,28 @@ describe("OrdersDialog details", () => {
     expect(
       screen.getByRole("button", { name: "联系客服" }),
     ).toBeInTheDocument();
+  });
+
+  it("invalidates paymentOrder query after submitting a refund", async () => {
+    const user = userEvent.setup();
+    const targetOrder = order(42, "COMPLETED");
+    paymentApi.requestRefund.mockResolvedValue({ ok: true });
+    const client = createTestQueryClient();
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    render(
+      <QueryClientProvider client={client}>
+        <RefundDialog order={targetOrder} onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    await user.type(screen.getByRole("textbox"), "不需要了");
+    await user.click(screen.getByRole("button", { name: "提交申请" }));
+
+    await waitFor(() =>
+      expect(paymentApi.requestRefund).toHaveBeenCalledWith(42, "不需要了"),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: relayQueryKeys.paymentOrder(42),
+    });
   });
 });

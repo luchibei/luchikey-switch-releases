@@ -99,7 +99,7 @@ describe("EditKeyDialog recovery and limit usage", () => {
     expect(within(dialog).getByRole("status")).toHaveTextContent(/额度已用完/);
     expect(within(dialog).queryByRole("button", { name: "停用" })).toBeNull();
 
-    const quotaInput = within(dialog).getByLabelText("额度上限（美元）");
+    const quotaInput = within(dialog).getByLabelText("额度上限（¥ / $ 1:1）");
     await user.clear(quotaInput);
     await user.type(quotaInput, "20");
     await user.click(within(dialog).getByRole("button", { name: "保存" }));

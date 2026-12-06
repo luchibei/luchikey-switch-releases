@@ -557,7 +557,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
           <PriceDescription
             text={
               signedIn
-                ? (descriptionQuery.data ?? "")
+                ? descriptionQuery.data || pricingQuery.data?.description || ""
                 : (plazaQuery.data?.description ?? "")
             }
           />

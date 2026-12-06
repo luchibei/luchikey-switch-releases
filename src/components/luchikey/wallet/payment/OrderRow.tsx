@@ -88,12 +88,31 @@ export function OrderRow(props: OrderRowProps) {
   const reviewing = order.reviewRequired;
   const expiredCrypto =
     !reviewing && phase === "expired" && isCryptoMethod(order.paymentType);
-  const localStored =
-    !reviewing && (phase === "pending" || expiredCrypto)
-      ? (recallPayment(order.id, Date.now(), currentUserId) ??
-        resumeFromServer(order))
-      : null;
-  const cryptoResume = useCryptoResume(order, localStored !== null);
+  const needResume = !reviewing && (phase === "pending" || expiredCrypto);
+  const recallKey = needResume ? `${order.id}:${currentUserId ?? ""}` : null;
+  const [recallState, setRecallState] = useState<{
+    key: string;
+    order: CreatedOrder | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!recallKey) {
+      setRecallState(null);
+      return;
+    }
+    setRecallState({
+      key: recallKey,
+      order: recallPayment(order.id, Date.now(), currentUserId),
+    });
+  }, [recallKey, order.id, currentUserId]);
+  const recallPending = recallKey !== null && recallState?.key !== recallKey;
+  const localStored = needResume
+    ? ((recallState?.key === recallKey ? recallState.order : null) ??
+      resumeFromServer(order))
+    : null;
+  const cryptoResume = useCryptoResume(
+    order,
+    localStored !== null || recallPending,
+  );
   const stored = localStored ?? cryptoResume.resolved;
   const canVerify = canVerifyOrder(order);
   const verify = useVerifyOrder(order);

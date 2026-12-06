@@ -23,6 +23,7 @@ import {
   formatTokens,
 } from "@/lib/luchikey/usageFormat";
 import { cn } from "@/lib/utils";
+import { usePrefersReducedMotion } from "./usePrefersReducedMotion";
 
 type TokenSeriesKey = "input" | "output" | "cacheWrite" | "cacheRead";
 
@@ -72,6 +73,7 @@ export function AccountTrendChart({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
+  const reducedMotion = usePrefersReducedMotion();
   const [visibleTokens, setVisibleTokens] = useState<
     Record<TokenSeriesKey, boolean>
   >({
@@ -223,6 +225,7 @@ export function AccountTrendChart({
                 dataKey="actualCost"
                 fill="var(--lk-chart-past)"
                 radius={[3, 3, 0, 0]}
+                isAnimationActive={!reducedMotion}
               />
             )}
             {metric === "requests" && (
@@ -231,6 +234,7 @@ export function AccountTrendChart({
                 dataKey="requests"
                 fill="var(--lk-chart-past)"
                 radius={[3, 3, 0, 0]}
+                isAnimationActive={!reducedMotion}
               />
             )}
             {metric === "tokens" &&
@@ -241,6 +245,7 @@ export function AccountTrendChart({
                   dataKey={series.key}
                   stackId="tokens"
                   fill={series.color}
+                  isAnimationActive={!reducedMotion}
                 />
               ))}
             {metric === "tokens" && showRate && (
@@ -253,6 +258,7 @@ export function AccountTrendChart({
                 strokeDasharray="4 3"
                 dot={false}
                 connectNulls={false}
+                isAnimationActive={!reducedMotion}
               />
             )}
           </ComposedChart>

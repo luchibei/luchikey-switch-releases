@@ -10,7 +10,7 @@ export function BonusNoticeCard({ notice }: { notice: string }) {
     <div
       role="note"
       aria-label={t("luchikey.pay.bonusNoticeLabel")}
-      className="flex max-h-[160px] gap-3 overflow-y-auto rounded-[16px] bg-[var(--lk-status-warn-bg)] px-4 py-3"
+      className="flex max-h-[160px] shrink-0 gap-3 overflow-y-auto rounded-[16px] bg-[var(--lk-status-warn-bg)] px-4 py-3"
     >
       <RoundBadge icon={Gift} tone="amber" size={28} />
       <NoticeMarkdown

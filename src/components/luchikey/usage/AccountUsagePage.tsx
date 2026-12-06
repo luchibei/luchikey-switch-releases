@@ -2,7 +2,11 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChartColumn, LogIn, RefreshCw } from "lucide-react";
-import { PillButton, SheetHeader } from "@/components/luchikey/kit";
+import {
+  PillButton,
+  SegmentedSwitch,
+  SheetHeader,
+} from "@/components/luchikey/kit";
 import {
   filterSpan,
   modelScope,
@@ -14,6 +18,7 @@ import {
   type UsageFilters,
 } from "@/lib/luchikey/usageFilters";
 import { DEFAULT_USAGE_SORT, type UsageSort } from "@/lib/api/relayUsage";
+import { formatCount } from "@/lib/luchikey/format";
 import { granularityFor, localTimezone } from "@/lib/luchikey/usageRange";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
@@ -24,16 +29,22 @@ import {
   useRelaySignedIn,
 } from "../account/queries";
 import { useSubscriptions } from "../account/subscriptionQueries";
+import { ErrorRequestList } from "./ErrorRequestList";
 import { UsageBreakdown } from "./UsageBreakdown";
 import { UsageFilterBar } from "./UsageFilterBar";
 import { UsageRecords } from "./UsageRecords";
 import { UsageStatTiles } from "./UsageStatTiles";
+import { UsageTrafficPanel } from "./UsageTrafficPanel";
 import { UsageTrend } from "./UsageTrend";
 import {
+  useErrorRequestsVisible,
+  useUsageErrorCount,
   useUsageLogs,
   useUsageSnapshot,
   useUsageStats,
 } from "./useAccountUsage";
+
+type UsageTopTab = "logs" | "errors" | "traffic";
 
 /** 趋势和分布并排时一栏至少多宽 */
 const CHART_GRID_STYLE = {
@@ -45,7 +56,8 @@ const CHART_GRID_STYLE = {
  * 明细和错误请求、导出 CSV。数据都来自网关，和网站上的一致。
  */
 export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
   const queryClient = useQueryClient();
   const signedIn = useRelaySignedIn();
   const { loading, status, openLogin } = useRelayAccount();
@@ -53,6 +65,7 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   const lastOwnerRef = useRef<number | null>(currentOwner);
   const [filters, setFilters] = useState<UsageFilters>(readUsageFilters);
   const [logSort, setLogSort] = useState<UsageSort>(DEFAULT_USAGE_SORT);
+  const [topTab, setTopTab] = useState<UsageTopTab>("logs");
   const [granularityChoice, setGranularityChoice] = useState<
     "auto" | "hour" | "day"
   >("auto");
@@ -122,6 +135,32 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   const stats = useUsageStats(query);
   const snapshot = useUsageSnapshot(query, granularity);
   const logs = useUsageLogs(query, logSort);
+  const errorsVisible = useErrorRequestsVisible();
+  const errorCountQuery = useUsageErrorCount(query);
+  const errorCount = errorCountQuery.data ?? 0;
+  const currentTab: UsageTopTab =
+    topTab === "errors" && !errorsVisible ? "logs" : topTab;
+
+  const errorTabOption =
+    errorCount > 0
+      ? {
+          value: "errors" as const,
+          label: t("luchikey.usageErrors.tabWithCount", {
+            count: (errorCount > 999
+              ? "999+"
+              : String(errorCount)) as unknown as number,
+          }),
+          title: t("luchikey.usageErrors.countTitle", {
+            count: formatCount(errorCount, locale) as unknown as number,
+          }),
+        }
+      : { value: "errors" as const, label: t("luchikey.usage.records.errors") };
+
+  const topTabOptions = [
+    { value: "logs" as const, label: t("luchikey.usage.records.logs") },
+    ...(errorsVisible ? [errorTabOption] : []),
+    { value: "traffic" as const, label: t("luchikey.usageTraffic.tab") },
+  ];
 
   // 模型下拉框的候选：按某个模型筛时网关只回这一个模型，沿用没按模型筛时的完整列表。
   // 只认属于这次查询的数据（换筛选时先留着的旧数据不算）
@@ -212,49 +251,65 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
             </div>
           ) : (
             <>
-              <UsageFilterBar
-                filters={effective}
-                onChange={update}
-                now={now}
-                keys={keys.data ?? []}
-                groups={groups.data ?? []}
-                models={
-                  modelChoices?.names ??
-                  snapshot.data?.models.map((model) => model.name) ??
-                  []
-                }
-                showBillingType={showBillingType}
-              />
-              {span ? (
-                <>
-                  <UsageStatTiles query={stats} />
-                  <div className="grid gap-4" style={CHART_GRID_STYLE}>
-                    <UsageTrend
-                      query={snapshot}
-                      granularity={granularity}
-                      onGranularityChange={setGranularityChoice}
-                      span={span}
-                    />
-                    <UsageBreakdown
-                      snapshot={snapshot}
-                      stats={stats}
-                      filterKey={`${spanKey}:${effective.apiKeyId ?? ""}:${effective.groupId ?? ""}:${effective.model ?? ""}`}
-                    />
-                  </div>
-                  <UsageRecords
-                    key={currentOwner ?? "guest"}
-                    query={query}
-                    logs={logs}
-                    span={span}
-                    sort={logSort}
-                    onSortChange={setLogSort}
-                  />
-                </>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <SegmentedSwitch<UsageTopTab>
+                  ariaLabel={t("luchikey.usage.records.label")}
+                  value={currentTab}
+                  onChange={setTopTab}
+                  options={topTabOptions}
+                />
+              </div>
+              {currentTab === "traffic" ? (
+                <UsageTrafficPanel />
               ) : (
-                // 自定义日期不对：上面已经说了哪里不对，这里不画旧数据
-                <p className="m-0 py-10 text-center text-[13px] text-[var(--lk-ink-3)]">
-                  {t("luchikey.usage.pickRange")}
-                </p>
+                <>
+                  <UsageFilterBar
+                    filters={effective}
+                    onChange={update}
+                    now={now}
+                    keys={keys.data ?? []}
+                    groups={groups.data ?? []}
+                    models={
+                      modelChoices?.names ??
+                      snapshot.data?.models.map((model) => model.name) ??
+                      []
+                    }
+                    showBillingType={showBillingType}
+                  />
+                  {!span ? (
+                    // 自定义日期不对：上面已经说了哪里不对，这里不画旧数据
+                    <p className="m-0 py-10 text-center text-[13px] text-[var(--lk-ink-3)]">
+                      {t("luchikey.usage.pickRange")}
+                    </p>
+                  ) : currentTab === "errors" ? (
+                    <ErrorRequestList base={query} />
+                  ) : (
+                    <>
+                      <UsageStatTiles query={stats} />
+                      <div className="grid gap-4" style={CHART_GRID_STYLE}>
+                        <UsageTrend
+                          query={snapshot}
+                          granularity={granularity}
+                          onGranularityChange={setGranularityChoice}
+                          span={span}
+                        />
+                        <UsageBreakdown
+                          snapshot={snapshot}
+                          stats={stats}
+                          filterKey={`${spanKey}:${effective.apiKeyId ?? ""}:${effective.groupId ?? ""}:${effective.model ?? ""}`}
+                        />
+                      </div>
+                      <UsageRecords
+                        key={currentOwner ?? "guest"}
+                        query={query}
+                        logs={logs}
+                        span={span}
+                        sort={logSort}
+                        onSortChange={setLogSort}
+                      />
+                    </>
+                  )}
+                </>
               )}
             </>
           )}

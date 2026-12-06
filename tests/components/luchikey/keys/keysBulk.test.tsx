@@ -120,11 +120,14 @@ function renderPage() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={client}>
-      <KeysPage />
-    </QueryClientProvider>,
-  );
+  return {
+    client,
+    ...render(
+      <QueryClientProvider client={client}>
+        <KeysPage />
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 beforeAll(() => {
@@ -249,7 +252,7 @@ describe("Keys bulk operations", () => {
     );
 
     const dialog = await screen.findByTestId("lk-bulk-edit-keys-dialog");
-    await user.click(within(dialog).getByLabelText("额度上限（美元）"));
+    await user.click(within(dialog).getByLabelText("额度上限（¥ / $ 1:1）"));
     await user.click(
       within(dialog).getByRole("button", { name: "应用到 2 张 Key" }),
     );
@@ -285,5 +288,87 @@ describe("Keys bulk operations", () => {
     await waitFor(() =>
       expect(relayAccountApi.deleteKey).toHaveBeenCalledWith(1),
     );
+  });
+
+  it("preserves user input and failure list when keys refresh while bulk edit dialog is open", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.keys.mockResolvedValue([
+      makeKey(1),
+      makeKey(2),
+      makeKey(3),
+      makeKey(4),
+    ]);
+    keyEditApi.update.mockImplementation(async (id: number) => {
+      if (id === 2) throw new Error("fail 2");
+    });
+    const { client } = renderPage();
+
+    const toolbar = await screen.findByTestId("lk-keys-toolbar");
+    await user.click(within(toolbar).getByRole("button", { name: "多选" }));
+    await user.click(screen.getByLabelText("选择「Key 1」"));
+    await user.click(screen.getByLabelText("选择「Key 2」"));
+    await user.click(
+      within(screen.getByTestId("lk-key-bulk-bar")).getByRole("button", {
+        name: "批量编辑…",
+      }),
+    );
+
+    const dialog = await screen.findByTestId("lk-bulk-edit-keys-dialog");
+    await user.click(within(dialog).getByLabelText("额度上限（¥ / $ 1:1）"));
+    const quotaInput = within(dialog).getByPlaceholderText("不限");
+    await user.type(quotaInput, "50");
+    await user.click(
+      within(dialog).getByRole("button", { name: "应用到 2 张 Key" }),
+    );
+    await waitFor(() =>
+      expect(within(dialog).getByText(/#2 Key 2/)).toBeInTheDocument(),
+    );
+
+    // 模拟后台刷新返回新数组引用
+    const callsBefore = relayAccountApi.keys.mock.calls.length;
+    relayAccountApi.keys.mockResolvedValue([
+      makeKey(1, { quota: 50 }),
+      makeKey(2),
+      makeKey(3),
+      makeKey(4),
+    ]);
+    await client.invalidateQueries({ queryKey: ["luchikey-relay", "keys"] });
+    await waitFor(() =>
+      expect(relayAccountApi.keys.mock.calls.length).toBeGreaterThan(
+        callsBefore,
+      ),
+    );
+
+    expect(quotaInput).toHaveValue("50");
+    expect(within(dialog).getByText(/#2 Key 2/)).toBeInTheDocument();
+  });
+
+  it("shows per-item failure reasons when bulk status or delete partially fails", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.keys.mockResolvedValue([
+      makeKey(1),
+      makeKey(2),
+      makeKey(3),
+      makeKey(4),
+    ]);
+    relayAccountApi.deleteKey.mockImplementation(async (id: number) => {
+      if (id === 2) throw new Error("delete blocked");
+    });
+    renderPage();
+
+    const toolbar = await screen.findByTestId("lk-keys-toolbar");
+    await user.click(within(toolbar).getByRole("button", { name: "多选" }));
+    await user.click(screen.getByLabelText("选择「Key 1」"));
+    await user.click(screen.getByLabelText("选择「Key 2」"));
+    await user.click(
+      within(screen.getByTestId("lk-key-bulk-bar")).getByRole("button", {
+        name: "删除…",
+      }),
+    );
+    await user.click(await screen.findByRole("button", { name: "删除 2 张" }));
+
+    const alert = await screen.findByTestId("lk-key-bulk-failures");
+    expect(alert).toHaveTextContent("#2 Key 2");
+    expect(alert).toHaveTextContent("delete blocked");
   });
 });

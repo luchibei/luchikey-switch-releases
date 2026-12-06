@@ -779,8 +779,22 @@ impl Database {
         &self,
         backup_file_guard: &BackupFileOperationGuard,
     ) -> Result<Option<PathBuf>, AppError> {
-        let conn = lock_conn!(self.conn);
-        Self::backup_database_file_from_conn(backup_file_guard, &conn, &[])
+        let Some((backup_dir, temp_path, dest_conn)) = ({
+            let conn = lock_conn!(self.conn);
+            Self::prepare_backup_image(&conn)?
+        }) else {
+            return Ok(None);
+        };
+        // `self.conn` 锁已在 `drop(backup)` 与作用域结束时释放；后续完整性校验、关闭、原子发布与清理不再持有数据库锁。
+        let path = Self::finalize_backup_image(
+            backup_file_guard,
+            &backup_dir,
+            temp_path,
+            dest_conn,
+            &[],
+            |_, _| Ok(()),
+        )?;
+        Ok(Some(path))
     }
 
     /// Create a safety backup from a connection whose caller already owns both
@@ -807,6 +821,24 @@ impl Database {
     where
         F: FnOnce(&Path, &Path) -> Result<(), AppError>,
     {
+        let Some((backup_dir, temp_path, dest_conn)) = Self::prepare_backup_image(source_conn)?
+        else {
+            return Ok(None);
+        };
+        let path = Self::finalize_backup_image(
+            backup_file_guard,
+            &backup_dir,
+            temp_path,
+            dest_conn,
+            protected_paths,
+            before_publish,
+        )?;
+        Ok(Some(path))
+    }
+
+    fn prepare_backup_image(
+        source_conn: &Connection,
+    ) -> Result<Option<(PathBuf, tempfile::TempPath, Connection)>, AppError> {
         let db_path = get_app_config_dir().join("cc-switch.db");
         if !db_path.exists() {
             return Ok(None);
@@ -819,15 +851,10 @@ impl Database {
 
         fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
 
-        let base_id = format!("db_backup_{}", Local::now().format("%Y%m%d_%H%M%S"));
-        let mut next_suffix = 0;
-        let mut backup_path =
-            Self::next_available_backup_path(&backup_dir, &base_id, &mut next_suffix);
-
         // Build and validate the backup under a non-.db temporary name. Backup
         // discovery and retention only see the final path after the complete
         // SQLite image has been atomically published.
-        let mut temp_path = Builder::new()
+        let temp_path = Builder::new()
             .prefix(BACKUP_TEMP_PREFIX)
             .suffix(".tmp")
             .tempfile_in(&backup_dir)
@@ -840,11 +867,30 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         Self::complete_backup(&backup, "创建数据库安全备份")?;
         drop(backup);
+        Ok(Some((backup_dir, temp_path, dest_conn)))
+    }
+
+    fn finalize_backup_image<F>(
+        backup_file_guard: &BackupFileOperationGuard,
+        backup_dir: &Path,
+        mut temp_path: tempfile::TempPath,
+        dest_conn: Connection,
+        protected_paths: &[&Path],
+        before_publish: F,
+    ) -> Result<PathBuf, AppError>
+    where
+        F: FnOnce(&Path, &Path) -> Result<(), AppError>,
+    {
+        let base_id = format!("db_backup_{}", Local::now().format("%Y%m%d_%H%M%S"));
+        let mut next_suffix = 0;
+        let mut backup_path =
+            Self::next_available_backup_path(backup_dir, &base_id, &mut next_suffix);
+
         Self::validate_sqlite_integrity(&dest_conn)?;
         dest_conn
             .close()
             .map_err(|(_, e)| AppError::Database(format!("关闭数据库安全备份失败: {e}")))?;
-        before_publish(temp_db_path, &backup_path)?;
+        before_publish(temp_path.as_ref(), &backup_path)?;
 
         loop {
             match temp_path.persist_noclobber(&backup_path) {
@@ -852,7 +898,7 @@ impl Database {
                 Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
                     temp_path = error.path;
                     backup_path =
-                        Self::next_available_backup_path(&backup_dir, &base_id, &mut next_suffix);
+                        Self::next_available_backup_path(backup_dir, &base_id, &mut next_suffix);
                 }
                 Err(error) => return Err(AppError::io(&backup_path, error.error)),
             }
@@ -865,8 +911,8 @@ impl Database {
         let mut cleanup_protected = Vec::with_capacity(protected_paths.len() + 1);
         cleanup_protected.push(backup_path.as_path());
         cleanup_protected.extend_from_slice(protected_paths);
-        Self::cleanup_db_backups(backup_file_guard, &backup_dir, &cleanup_protected)?;
-        Ok(Some(backup_path))
+        Self::cleanup_db_backups(backup_file_guard, backup_dir, &cleanup_protected)?;
+        Ok(backup_path)
     }
 
     fn next_available_backup_path(

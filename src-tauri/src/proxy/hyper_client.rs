@@ -507,7 +507,7 @@ async fn send_raw_request(
     // usable one, otherwise over a connection established here — direct, or through an
     // HTTP CONNECT proxy.
     let key = PoolKey::new(scheme, host, port, proxy_url);
-    exchange_raw_request(
+    let result = exchange_raw_request(
         &UpstreamPool::global(),
         &key,
         RawRequest {
@@ -522,21 +522,67 @@ async fn send_raw_request(
             } else {
                 ProxyStream::tcp(connect_direct(host, port).await?)
             };
-            if scheme == "https" {
-                let tls_connector = global_tls_connector();
-                let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
-                    .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
-                let tls_stream = tls_connector
-                    .connect(server_name, stream)
-                    .await
-                    .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))?;
-                Ok(PooledStream::Tls(Box::new(tls_stream)))
-            } else {
-                Ok(PooledStream::Plain(stream))
-            }
+            wrap_tls_if_needed(scheme, host, stream).await
         },
     )
-    .await
+    .await;
+
+    match result {
+        Err(RawExchangeError::Final(err))
+            if proxy_url.is_some_and(|p| {
+                super::http_client::is_loopback_url(p) && is_proxy_tcp_connection_refused(&err)
+            }) =>
+        {
+            if let Some(proxy) = proxy_url {
+                log::warn!(
+                    "[HyperClient] Local proxy {} refused connection, falling back to direct connection for {host}:{port}",
+                    super::http_client::mask_url(proxy)
+                );
+            }
+            let direct_key = PoolKey::new(scheme, host, port, None);
+            exchange_raw_request(
+                &UpstreamPool::global(),
+                &direct_key,
+                RawRequest {
+                    bytes: &raw,
+                    connection_close: upstream_pool::connection_forbids_reuse(headers),
+                },
+                method,
+                true,
+                async {
+                    let stream = ProxyStream::tcp(connect_direct(host, port).await?);
+                    wrap_tls_if_needed(scheme, host, stream).await
+                },
+            )
+            .await
+        }
+        other => other,
+    }
+}
+
+async fn wrap_tls_if_needed(
+    scheme: &str,
+    host: &str,
+    stream: ProxyStream,
+) -> Result<PooledStream, ProxyError> {
+    if scheme == "https" {
+        let tls_connector = global_tls_connector();
+        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
+        let tls_stream = tls_connector
+            .connect(server_name, stream)
+            .await
+            .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))?;
+        Ok(PooledStream::Tls(Box::new(tls_stream)))
+    } else {
+        Ok(PooledStream::Plain(stream))
+    }
+}
+
+const PROXY_TCP_CONN_REFUSED_PREFIX: &str = "Proxy TCP connect refused: ";
+
+fn is_proxy_tcp_connection_refused(err: &ProxyError) -> bool {
+    matches!(err, ProxyError::ForwardFailed(msg) if msg.starts_with(PROXY_TCP_CONN_REFUSED_PREFIX))
 }
 
 async fn exchange_raw_request(
@@ -735,7 +781,13 @@ async fn connect_via_proxy(
     // Connect to the proxy
     let tcp = tokio::net::TcpStream::connect((proxy_host, proxy_port))
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Proxy TCP connect failed: {e}")))?;
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::ConnectionRefused {
+                ProxyError::ForwardFailed(format!("{PROXY_TCP_CONN_REFUSED_PREFIX}{e}"))
+            } else {
+                ProxyError::ForwardFailed(format!("Proxy TCP connect failed: {e}"))
+            }
+        })?;
     let tcp = ProxySocket::new(tcp);
 
     // Wrap with TLS if the proxy URL uses https://

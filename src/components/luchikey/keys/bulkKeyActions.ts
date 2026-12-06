@@ -1,4 +1,6 @@
 import { isRelayError } from "@/lib/api/relayAccount";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import type { TFunction } from "i18next";
 
 export const BULK_BATCH_SIZE = 5;
 
@@ -12,6 +14,23 @@ export interface BulkResult<T> {
   failed: BulkFailure<T>[];
   skipped: T[];
   authAborted: boolean;
+}
+
+/** 把批量操作中失败与因登录失效跳过的条目格式化为逐条原因列表 */
+export function formatBulkFailureLines<T extends { id: number; name: string }>(
+  t: TFunction,
+  result: Pick<BulkResult<T>, "failed" | "skipped">,
+): string[] {
+  return [
+    ...result.failed.map(
+      ({ item, error }) =>
+        `#${item.id} ${item.name}：${relayErrorMessage(t, error)}`,
+    ),
+    ...result.skipped.map(
+      (item) =>
+        `#${item.id} ${item.name}：${t("luchikey.keyTools.bulk.skippedAuth")}`,
+    ),
+  ];
 }
 
 function isAuthError(error: unknown): boolean {

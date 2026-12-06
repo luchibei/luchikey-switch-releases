@@ -9,6 +9,8 @@ import {
   type ReactNode,
 } from "react";
 import { focusManager, useQueryClient } from "@tanstack/react-query";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import {
   isRelayError,
@@ -60,6 +62,7 @@ const ACCOUNT_LOCAL_STORAGE_KEYS = [
   "luchikey-topup-last",
   "luchikey-orders-filter",
   "luchikey-tickets-filter",
+  "luchikey.hub.recent",
 ] as const;
 /** 打开充值后盯余额多久、多久看一次（到账了提示一下） */
 const RECHARGE_WATCH_MS = 10 * 60_000;
@@ -155,6 +158,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   const signOutInFlightRef = useRef(false);
   const dropScheduledRef = useRef(false);
   const consoleClearPendingRef = useRef(false);
+  const sessionGenRef = useRef(0);
 
   /** 丢掉缓存里的账号数据（余额、Key……），免得换了账号还显示上一个的 */
   const dropAccountData = useCallback(() => {
@@ -231,9 +235,14 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       void queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
       if (dropScheduledRef.current) return;
       dropScheduledRef.current = true;
-      // 可能正在查询缓存的通知里：等这一轮通知发完再删，并合并同微任务内的重复清理
+      const gen = sessionGenRef.current;
+      // 可能正在查询缓存的通知里：等这一轮通知发完再删，并合并同微任务内的重复清理；代次守卫防重登竞态误删
       queueMicrotask(() => {
         dropScheduledRef.current = false;
+        if (gen !== sessionGenRef.current) {
+          consoleClearPendingRef.current = false;
+          return;
+        }
         const shouldClearConsole = consoleClearPendingRef.current;
         consoleClearPendingRef.current = false;
         dropAccountData();
@@ -291,6 +300,50 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     setGatewayError(null);
   }, []);
 
+  // 切回前台、网络恢复或系统休眠唤醒时，自动刷新登录状态与通道健康
+  useEffect(() => {
+    const refreshOnResume = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.channelStatus,
+      });
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        refreshOnResume();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", refreshOnResume);
+    }
+    let disposed = false;
+    let unlisten: UnlistenFn | undefined;
+    if (isTauri()) {
+      void listen("luchikey://system-resumed", refreshOnResume)
+        .then((off) => {
+          if (disposed) off();
+          else unlisten = off;
+        })
+        .catch(() => {
+          // 非 Tauri 或监听失败时忽略
+        });
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", refreshOnResume);
+      }
+    };
+  }, [queryClient]);
+
   const signedIn = status?.signedIn === true;
   // 启动时：没登录、也没选过「先不登录」，先显示登录页
   const loginOpen =
@@ -306,6 +359,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
 
   const completeLogin = useCallback(
     (next: RelayAccountStatus) => {
+      sessionGenRef.current += 1;
       dropAccountData();
       queryClient.setQueryData(relayQueryKeys.status, next);
       setSessionError(null);
@@ -320,6 +374,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     if (signOutInFlightRef.current) return;
     signOutInFlightRef.current = true;
+    sessionGenRef.current += 1;
     try {
       // 先同步取消订阅状态并置为已退出、清空账号缓存，再调用后端注销（避免等待 /auth/logout 期间界面卡顿或查询读到 NotSignedIn 误报失效）
       void queryClient.cancelQueries({ queryKey: relayQueryKeys.all });
@@ -343,6 +398,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
 
   const endSession = useCallback(
     async (notice: LoginNotice) => {
+      sessionGenRef.current += 1;
       // 先打开登录页并同步清除本地账号数据，阻断活跃查询在 invalidateQueries 期间复用旧缓存
       setLoginNotice(notice);
       setLoginRequested(true);

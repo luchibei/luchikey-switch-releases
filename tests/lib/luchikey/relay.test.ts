@@ -99,11 +99,11 @@ describe("classifyRelayModels", () => {
 
   it("maps a GPT group key to Codex and keeps the default model when listed", () => {
     expect(
-      classifyRelayModels(["gpt-5.6-sol", "gpt-6.1-sol", "gpt-image-2"]),
+      classifyRelayModels(["gpt-5.6-sol", "gpt-6.2-sol", "gpt-image-2"]),
     ).toEqual({
       apps: ["codex"],
-      models: { codex: "gpt-6.1-sol" },
-      catalog: { codex: ["gpt-5.6-sol", "gpt-6.1-sol"], gemini: [] },
+      models: { codex: "gpt-6.2-sol" },
+      catalog: { codex: ["gpt-5.6-sol", "gpt-6.2-sol"], gemini: [] },
     });
   });
 
@@ -126,17 +126,17 @@ describe("classifyRelayModels", () => {
   it("recognises a composite group that serves all three tools", () => {
     const result = classifyRelayModels([
       " claude-sonnet-4-6 ",
-      "gpt-6.1-sol",
+      "gpt-6.2-sol",
       "gemini-3.8-flash",
       "grok-4.5",
     ]);
     expect(result.apps).toEqual(["claude", "codex", "gemini"]);
     expect(result.models).toEqual({
-      codex: "gpt-6.1-sol",
+      codex: "gpt-6.2-sol",
       gemini: "gemini-3.8-flash",
     });
     expect(result.catalog).toEqual({
-      codex: ["gpt-6.1-sol"],
+      codex: ["gpt-6.2-sol"],
       gemini: ["gemini-3.8-flash"],
     });
   });
@@ -163,13 +163,13 @@ describe("classifyRelayModels", () => {
 describe("checkRelayKey", () => {
   it("asks the relay for its model list with the key", async () => {
     fetchModelsForConfig.mockResolvedValue([
-      { id: "gpt-6.1-sol", ownedBy: "openai" },
+      { id: "gpt-6.2-sol", ownedBy: "openai" },
     ]);
     await expect(checkRelayKey("sk-good")).resolves.toEqual({
       status: "ok",
       apps: ["codex"],
-      models: { codex: "gpt-6.1-sol" },
-      catalog: { codex: ["gpt-6.1-sol"], gemini: [] },
+      models: { codex: "gpt-6.2-sol" },
+      catalog: { codex: ["gpt-6.2-sol"], gemini: [] },
     });
     expect(fetchModelsForConfig).toHaveBeenCalledWith(
       "https://sub2api.luchikey.com",
@@ -698,7 +698,7 @@ describe("review fixes", () => {
   });
 
   it("switches a re-keyed card to a model the new key can use", async () => {
-    const codex = buildRelayProvider("codex", "sk-old"); // gpt-6.1-sol
+    const codex = buildRelayProvider("codex", "sk-old"); // gpt-6.2-sol
     const gemini = buildRelayProvider("gemini", "sk-old"); // gemini-3.8-flash
     providersApi.getAll.mockImplementation(async (app: string) =>
       app === "codex" ? { [codex.id]: codex } : { [gemini.id]: gemini },
@@ -717,7 +717,7 @@ describe("review fixes", () => {
     expect(currentRelayModel("codex", updatedCodex.settingsConfig)).toBe(
       "gpt-6.2-astra",
     );
-    // gpt-6.1-sol 专属的上下文窗口跟着去掉
+    // gpt-6.2-sol 专属的上下文窗口跟着去掉
     expect(updatedCodex.settingsConfig.config).not.toContain(
       "model_context_window",
     );
@@ -728,7 +728,7 @@ describe("review fixes", () => {
   });
 
   it("keeps the card's model when the new key still offers it, or nothing was detected", async () => {
-    const codex = buildRelayProvider("codex", "sk-old"); // gpt-6.1-sol
+    const codex = buildRelayProvider("codex", "sk-old"); // gpt-6.2-sol
     providersApi.getAll.mockResolvedValue({ [codex.id]: codex });
     providersApi.getCurrent.mockResolvedValue("");
 
@@ -737,14 +737,14 @@ describe("review fixes", () => {
       apps: ["codex"],
       activate: false,
       models: { codex: "gpt-6.2-astra" },
-      catalog: { codex: ["gpt-6.1-sol", "gpt-6.2-astra"], gemini: [] },
+      catalog: { codex: ["gpt-6.2-sol", "gpt-6.2-astra"], gemini: [] },
     });
     await applyRelayKey({ apiKey: "sk-new", apps: ["codex"], activate: false });
 
     for (const call of providersApi.update.mock.calls) {
       const updated = call[0] as Provider;
       expect(currentRelayModel("codex", updated.settingsConfig)).toBe(
-        "gpt-6.1-sol",
+        "gpt-6.2-sol",
       );
       expect(updated.settingsConfig.config).toContain(
         "model_context_window = 272000",

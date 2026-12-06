@@ -2,7 +2,7 @@ import type { CreatedOrder, PaymentOrder } from "@/lib/api/relayPayment";
 import type { CryptoCheckout } from "@/lib/api/relayPaymentCrypto";
 import { safePaymentUrl } from "@/lib/luchikey/safeUrl";
 
-function baseCreatedOrder(order: PaymentOrder): CreatedOrder {
+export function baseCreatedOrder(order: PaymentOrder): CreatedOrder {
   return {
     orderId: order.id,
     outTradeNo: order.outTradeNo,

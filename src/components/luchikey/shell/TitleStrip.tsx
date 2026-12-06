@@ -134,14 +134,14 @@ export function TitleStrip({
       }}
     >
       {/* 标志和名字不接收指针：按在上面也是在拖窗口 */}
-      <span className="pointer-events-none flex min-w-0 items-center gap-2.5">
+      <span className="pointer-events-none flex shrink-0 items-center gap-2.5">
         <img
           src={luchikeyLogo}
           alt=""
           draggable={false}
           className="h-7 w-7 shrink-0 rounded-[8px] shadow-[0_1px_2px_rgba(14,27,66,0.25)]"
         />
-        <span className="truncate text-[15px] font-extrabold tracking-[-0.01em] text-[var(--lk-ink-1)]">
+        <span className="whitespace-nowrap text-[15px] font-extrabold tracking-[-0.01em] text-[var(--lk-ink-1)]">
           {EDITION.appName}
         </span>
         {walletToggle && (

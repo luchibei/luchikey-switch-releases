@@ -184,27 +184,31 @@ impl GatewayClient {
                 REQUEST_TIMEOUT
             }
         });
-        let mut builder = http
-            .request(request.method.clone(), &url)
-            .timeout(timeout)
-            .header(header::USER_AGENT, USER_AGENT)
-            .header(header::ACCEPT, "application/json")
-            .header(header::ACCEPT_ENCODING, "gzip, br")
-            .header(header::ACCEPT_LANGUAGE, accept_language());
-        if !request.query.is_empty() {
-            builder = builder.query(&request.query);
-        }
-        if let Some(token) = bearer {
-            builder = builder.bearer_auth(token);
-        }
-        if let Some(key) = &request.idempotency_key {
-            builder = builder.header("Idempotency-Key", key);
-        }
-        if let Some(body) = &request.body {
-            builder = builder.json(body);
-        }
-
-        let response = builder.send().await.map_err(transport_error)?;
+        let response = match build_gateway_request(&http, &url, request, bearer, timeout)
+            .send()
+            .await
+        {
+            Ok(resp) => resp,
+            Err(err)
+                if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
+                    &url, &err,
+                ) =>
+            {
+                log::warn!(
+                    "[RelayAccount] Local proxy connection refused for {}, falling back to direct connection",
+                    crate::url_for_log(&url)
+                );
+                let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                    .map_err(|e| {
+                        RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e)
+                    })?;
+                build_gateway_request(&direct, &url, request, bearer, timeout)
+                    .send()
+                    .await
+                    .map_err(transport_error)?
+            }
+            Err(err) => return Err(transport_error(err)),
+        };
         let status = response.status();
         let retry_after = parse_retry_after(response.headers());
         let content_encoding = response
@@ -217,6 +221,35 @@ impl GatewayClient {
         let body = decompress_if_needed(content_encoding.as_deref(), raw_body, limit)?;
         decode(status, retry_after, &body)
     }
+}
+
+fn build_gateway_request(
+    http: &reqwest::Client,
+    url: &str,
+    request: &ApiRequest,
+    bearer: Option<&str>,
+    timeout: Duration,
+) -> reqwest::RequestBuilder {
+    let mut builder = http
+        .request(request.method.clone(), url)
+        .timeout(timeout)
+        .header(header::USER_AGENT, USER_AGENT)
+        .header(header::ACCEPT, "application/json")
+        .header(header::ACCEPT_ENCODING, "gzip, br")
+        .header(header::ACCEPT_LANGUAGE, accept_language());
+    if !request.query.is_empty() {
+        builder = builder.query(&request.query);
+    }
+    if let Some(token) = bearer {
+        builder = builder.bearer_auth(token);
+    }
+    if let Some(key) = &request.idempotency_key {
+        builder = builder.header("Idempotency-Key", key);
+    }
+    if let Some(body) = &request.body {
+        builder = builder.json(body);
+    }
+    builder
 }
 
 /// 按应用的界面语言要网关的本地化文案（分组名、兑换结果）。

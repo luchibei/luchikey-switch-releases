@@ -108,6 +108,7 @@ const zh: Messages = {
         geminiCli: "Gemini CLI",
         grokCli: "Grok CLI",
         cursor: "Cursor",
+        windsurf: "Windsurf",
         cline: "Cline / Roo",
         cherryStudio: "Cherry Studio",
         openCode: "OpenCode",
@@ -123,6 +124,8 @@ const zh: Messages = {
           "设好环境变量，把 config.toml 存进 .grok 文件夹，再运行 grok；可以用 grok inspect 检查。",
         cursor:
           "在 Cursor 的 Settings → Models 里打开 OpenAI API Key，填下面三项；Tab 补全等功能只走 Cursor 自己的服务。",
+        windsurf:
+          "在 Windsurf 的 Settings → Custom Provider（或 Cascade 自定义模型）里填入 Base URL、API Key 与模型 ID。",
         cline:
           "在 Cline / Roo Code 的设置里选 API Provider，按下面任一块填写。",
         cherryStudio:
@@ -428,6 +431,7 @@ const zhTW: Messages = {
         geminiCli: "Gemini CLI",
         grokCli: "Grok CLI",
         cursor: "Cursor",
+        windsurf: "Windsurf",
         cline: "Cline / Roo",
         cherryStudio: "Cherry Studio",
         openCode: "OpenCode",
@@ -443,6 +447,8 @@ const zhTW: Messages = {
           "設好環境變數，把 config.toml 存進 .grok 資料夾，再執行 grok；可以用 grok inspect 檢查。",
         cursor:
           "在 Cursor 的 Settings → Models 裡打開 OpenAI API Key，填下面三項；Tab 補全等功能只走 Cursor 自己的服務。",
+        windsurf:
+          "在 Windsurf 的 Settings → Custom Provider（或 Cascade 自訂模型）裡填入 Base URL、API Key 與模型 ID。",
         cline:
           "在 Cline / Roo Code 的設定裡選 API Provider，按下面任一塊填寫。",
         cherryStudio:
@@ -751,6 +757,7 @@ const en: Messages = {
         geminiCli: "Gemini CLI",
         grokCli: "Grok CLI",
         cursor: "Cursor",
+        windsurf: "Windsurf",
         cline: "Cline / Roo",
         cherryStudio: "Cherry Studio",
         openCode: "OpenCode",
@@ -766,6 +773,8 @@ const en: Messages = {
           "Set env vars, save config.toml to ~/.grok, then run grok; check with grok inspect.",
         cursor:
           "Enable OpenAI API Key in Cursor Settings → Models and fill these three fields.",
+        windsurf:
+          "In Windsurf Settings → Custom Provider (or Cascade custom models), fill in the Base URL, API Key, and Model IDs.",
         cline:
           "Pick API Provider in Cline / Roo Code settings and fill one of the blocks below.",
         cherryStudio:

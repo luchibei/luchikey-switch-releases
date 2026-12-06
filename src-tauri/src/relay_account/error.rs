@@ -24,7 +24,7 @@ pub enum RelayErrorKind {
     NotSignedIn,
     /// 登录已失效（过期、被吊销、改过密码……），要重新登录
     SessionExpired,
-    /// 账号已停用，或网关只允许管理员登录
+    /// 账号已停用（`USER_NOT_ACTIVE` / `USER_INACTIVE`）
     AccountDisabled,
     /// 网关拒绝（403，原因看 `reason`）
     Forbidden,

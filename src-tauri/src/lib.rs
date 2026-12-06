@@ -359,6 +359,17 @@ fn handle_deeplink_url(
         url_for_log(url_str)
     );
 
+    // LuchiKey 浏览器认证深链接回调：`luchikey://auth/callback?code=...&state=...`
+    if crate::relay_account::deliver_browser_auth_deeplink(url_str) {
+        if focus_main_window {
+            if let Some(window) = app.get_webview_window("main") {
+                tray::reveal_main_window(&window, "deeplink");
+                log::info!("✓ Window shown and focused");
+            }
+        }
+        return true;
+    }
+
     // LuchiKey MCP OAuth 授权确认深链接：不进通用 /import 解析，转交专用内存队列与弹窗
     if let Ok(parsed) = url::Url::parse(url_str) {
         if parsed.scheme() == crate::edition::DEEPLINK_SCHEME
@@ -1096,160 +1107,155 @@ pub fn run() {
                 }
             }
 
-            // 1.6. 自动同步累加模式应用的原生 providers 到数据库
-            //
-            // additive 模式的 import 函数按 id 幂等——
-            // 新 id 执行导入，已有 id 则更新 settings 和 display name，所以每次
-            // 启动都跑是安全的：既保证新装用户开箱可见 live 中的供应商，也让外部
-            // 修改的 live 文件能在重启后同步到数据库（与之前依赖前端"导入当前配置"
-            // 按钮手动触发不同）。
-            //
-            // 底层 read_*_config 在文件不存在时返回默认空配置，因此新装且无
-            // live 文件的用户走 Ok(0) 路径，不会产生错误日志噪音。
-            match crate::services::provider::import_opencode_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} OpenCode provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No OpenCode provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import OpenCode providers: {e}"),
-            }
-            match crate::services::provider::import_openclaw_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} OpenClaw provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No OpenClaw provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import OpenClaw providers: {e}"),
-            }
-            match crate::services::provider::import_hermes_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} Hermes provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No Hermes provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import Hermes providers: {e}"),
-            }
-            match crate::services::provider::import_pi_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} Pi provider(s) from native config");
-                }
-                Ok(_) => log::debug!("○ No Pi provider changes from native config"),
-                Err(e) => log::warn!("✗ Failed to import Pi providers: {e}"),
-            }
-            match crate::services::provider::import_omp_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} Oh My Pi provider(s) from native config");
-                }
-                Ok(_) => log::debug!("○ No Oh My Pi provider changes from native config"),
-                Err(e) => log::warn!("✗ Failed to import Oh My Pi providers: {e}"),
-            }
-            match crate::services::provider::import_zcode_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} ZCode provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No ZCode provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import ZCode providers: {e}"),
-            }
+            // 1.6 - 4. 非首屏必需的多应用磁盘扫描与首次导入（OpenCode/OpenClaw/Hermes/Pi/OMP/ZCode、
+            // OMO/OMO Slim、MCP、Prompts）移至后台 spawn_blocking 并发执行，完成后刷新托盘并 emit 事件。
+            {
+                let bg_state = app_state.clone();
+                let bg_app = app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    use std::sync::atomic::{AtomicBool, Ordering};
+                    let any_changed = AtomicBool::new(false);
 
-            // 2. OMO / OMO Slim 配置导入（当数据库中对应分类为空时，一次查询完成复用）
-            let (has_omo, has_omo_slim) = app_state
-                .db
-                .get_all_providers(&AppType::OpenCode)
-                .map(|providers| {
-                    let omo = providers.values().any(|p| p.category.as_deref() == Some("omo"));
-                    let slim = providers
-                        .values()
-                        .any(|p| p.category.as_deref() == Some("omo-slim"));
-                    (omo, slim)
-                })
-                // 读不出 OpenCode 的供应商时不导入：没法确认已有，导入会每次启动都多加一份。
-                .unwrap_or((true, true));
-            if !has_omo {
-                match crate::services::OmoService::import_from_local(
-                    &app_state,
-                    &crate::services::omo::STANDARD,
-                ) {
-                    Ok(provider) => {
-                        log::info!("✓ Imported OMO config from local as provider '{}'", provider.name);
-                    }
-                    Err(AppError::OmoConfigNotFound) => {
-                        log::debug!("○ No OMO config to import");
-                    }
-                    Err(e) => {
-                        log::warn!("✗ Failed to import OMO config from local: {e}");
-                    }
-                }
-            }
+                    std::thread::scope(|s| {
+                        // 1.6. 自动同步累加模式应用的原生 providers 到数据库
+                        s.spawn(|| {
+                            type LiveProviderImportFn = fn(&AppState) -> Result<usize, AppError>;
+                            let tasks: [(&str, LiveProviderImportFn); 6] = [
+                                ("OpenCode", crate::services::provider::import_opencode_providers_from_live),
+                                ("OpenClaw", crate::services::provider::import_openclaw_providers_from_live),
+                                ("Hermes", crate::services::provider::import_hermes_providers_from_live),
+                                ("Pi", crate::services::provider::import_pi_providers_from_live),
+                                ("Oh My Pi", crate::services::provider::import_omp_providers_from_live),
+                                ("ZCode", crate::services::provider::import_zcode_providers_from_live),
+                            ];
+                            for (label, import_fn) in tasks {
+                                match import_fn(&bg_state) {
+                                    Ok(count) if count > 0 => {
+                                        any_changed.store(true, Ordering::Relaxed);
+                                        log::info!("✓ Synced {count} {label} provider(s) from live config");
+                                    }
+                                    Ok(_) => log::debug!("○ No {label} provider changes from live config"),
+                                    Err(e) => log::warn!("✗ Failed to import {label} providers: {e}"),
+                                }
+                            }
+                        });
 
-            // 2.3 OMO Slim config import (when no omo-slim provider in DB, import from local)
-            if !has_omo_slim {
-                match crate::services::OmoService::import_from_local(
-                    &app_state,
-                    &crate::services::omo::SLIM,
-                ) {
-                    Ok(provider) => {
-                        log::info!(
-                            "✓ Imported OMO Slim config from local as provider '{}'",
-                            provider.name
-                        );
-                    }
-                    Err(AppError::OmoConfigNotFound) => {
-                        log::debug!("○ No OMO Slim config to import");
-                    }
-                    Err(e) => {
-                        log::warn!("✗ Failed to import OMO Slim config from local: {e}");
-                    }
-                }
-            }
+                        // 2. OMO / OMO Slim 配置导入
+                        s.spawn(|| {
+                            let (has_omo, has_omo_slim) = bg_state
+                                .db
+                                .get_all_providers(&AppType::OpenCode)
+                                .map(|providers| {
+                                    let omo = providers.values().any(|p| p.category.as_deref() == Some("omo"));
+                                    let slim = providers
+                                        .values()
+                                        .any(|p| p.category.as_deref() == Some("omo-slim"));
+                                    (omo, slim)
+                                })
+                                .unwrap_or((true, true));
+                            if !has_omo {
+                                match crate::services::OmoService::import_from_local(
+                                    &bg_state,
+                                    &crate::services::omo::STANDARD,
+                                ) {
+                                    Ok(provider) => {
+                                        any_changed.store(true, Ordering::Relaxed);
+                                        log::info!("✓ Imported OMO config from local as provider '{}'", provider.name);
+                                    }
+                                    Err(AppError::OmoConfigNotFound) => {
+                                        log::debug!("○ No OMO config to import");
+                                    }
+                                    Err(e) => {
+                                        log::warn!("✗ Failed to import OMO config from local: {e}");
+                                    }
+                                }
+                            }
+                            if !has_omo_slim {
+                                match crate::services::OmoService::import_from_local(
+                                    &bg_state,
+                                    &crate::services::omo::SLIM,
+                                ) {
+                                    Ok(provider) => {
+                                        any_changed.store(true, Ordering::Relaxed);
+                                        log::info!(
+                                            "✓ Imported OMO Slim config from local as provider '{}'",
+                                            provider.name
+                                        );
+                                    }
+                                    Err(AppError::OmoConfigNotFound) => {
+                                        log::debug!("○ No OMO Slim config to import");
+                                    }
+                                    Err(e) => {
+                                        log::warn!("✗ Failed to import OMO Slim config from local: {e}");
+                                    }
+                                }
+                            }
+                        });
 
-            // 3. 导入 MCP 服务器配置（表空时触发）
-            if app_state.db.is_mcp_table_empty().unwrap_or(false) {
-                log::info!("MCP table empty, importing from live configurations...");
+                        // 3. 导入 MCP 服务器配置（表空时触发）
+                        s.spawn(|| {
+                            if bg_state.db.is_mcp_table_empty().unwrap_or(false) {
+                                log::info!("MCP table empty, importing from live configurations...");
+                                for (app, label) in [
+                                    (crate::app_config::AppType::Claude, "Claude"),
+                                    (crate::app_config::AppType::Codex, "Codex"),
+                                    (crate::app_config::AppType::Gemini, "Gemini"),
+                                    (crate::app_config::AppType::GrokBuild, "Grok Build"),
+                                    (crate::app_config::AppType::OpenCode, "OpenCode"),
+                                    (crate::app_config::AppType::Hermes, "Hermes"),
+                                ] {
+                                    match crate::services::mcp::McpService::import_from_app(&bg_state, &app) {
+                                        Ok(count) if count > 0 => {
+                                            any_changed.store(true, Ordering::Relaxed);
+                                            log::info!("✓ Imported {count} MCP server(s) from {label}");
+                                        }
+                                        Ok(_) => log::debug!("○ No {label} MCP servers found to import"),
+                                        Err(e) => log::warn!("✗ Failed to import {label} MCP: {e}"),
+                                    }
+                                }
+                            }
+                        });
 
-                for (app, label) in [
-                    (crate::app_config::AppType::Claude, "Claude"),
-                    (crate::app_config::AppType::Codex, "Codex"),
-                    (crate::app_config::AppType::Gemini, "Gemini"),
-                    (crate::app_config::AppType::GrokBuild, "Grok Build"),
-                    (crate::app_config::AppType::OpenCode, "OpenCode"),
-                    (crate::app_config::AppType::Hermes, "Hermes"),
-                ] {
-                    match crate::services::mcp::McpService::import_from_app(&app_state, &app) {
-                        Ok(count) if count > 0 => {
-                            log::info!("✓ Imported {count} MCP server(s) from {label}");
-                        }
-                        Ok(_) => log::debug!("○ No {label} MCP servers found to import"),
-                        Err(e) => log::warn!("✗ Failed to import {label} MCP: {e}"),
+                        // 4. 导入提示词文件（表空时触发）
+                        s.spawn(|| {
+                            if bg_state.db.is_prompts_table_empty().unwrap_or(false) {
+                                log::info!("Prompts table empty, importing from live configurations...");
+                                for app in [
+                                    crate::app_config::AppType::Claude,
+                                    crate::app_config::AppType::Codex,
+                                    crate::app_config::AppType::Gemini,
+                                    crate::app_config::AppType::GrokBuild,
+                                    crate::app_config::AppType::OpenCode,
+                                    crate::app_config::AppType::OpenClaw,
+                                    crate::app_config::AppType::Hermes,
+                                    crate::app_config::AppType::Pi,
+                                    crate::app_config::AppType::Mcode,
+                                    crate::app_config::AppType::WorkBuddy,
+                                    crate::app_config::AppType::Codebuddy,
+                                ] {
+                                    match crate::services::prompt::PromptService::import_from_file_on_first_launch(
+                                        &bg_state,
+                                        app.clone(),
+                                    ) {
+                                        Ok(count) if count > 0 => {
+                                            any_changed.store(true, Ordering::Relaxed);
+                                            log::info!("✓ Imported {count} prompt(s) for {}", app.as_str());
+                                        }
+                                        Ok(_) => log::debug!("○ No prompt file found for {}", app.as_str()),
+                                        Err(e) => log::warn!("✗ Failed to import prompt for {}: {e}", app.as_str()),
+                                    }
+                                }
+                            }
+                        });
+                    });
+
+                    if any_changed.load(Ordering::Relaxed) {
+                        crate::tray::refresh_tray_menu(&bg_app);
                     }
-                }
-            }
-
-            // 4. 导入提示词文件（表空时触发）
-            if app_state.db.is_prompts_table_empty().unwrap_or(false) {
-                log::info!("Prompts table empty, importing from live configurations...");
-
-                for app in [
-                    crate::app_config::AppType::Claude,
-                    crate::app_config::AppType::Codex,
-                    crate::app_config::AppType::Gemini,
-                    crate::app_config::AppType::GrokBuild,
-                    crate::app_config::AppType::OpenCode,
-                    crate::app_config::AppType::OpenClaw,
-                    crate::app_config::AppType::Hermes,
-                    crate::app_config::AppType::Pi,
-                    crate::app_config::AppType::Mcode,
-                    crate::app_config::AppType::WorkBuddy,
-                    crate::app_config::AppType::Codebuddy,
-                ] {
-                    match crate::services::prompt::PromptService::import_from_file_on_first_launch(
-                        &app_state,
-                        app.clone(),
-                    ) {
-                        Ok(count) if count > 0 => {
-                            log::info!("✓ Imported {count} prompt(s) for {}", app.as_str());
-                        }
-                        Ok(_) => log::debug!("○ No prompt file found for {}", app.as_str()),
-                        Err(e) => log::warn!("✗ Failed to import prompt for {}: {e}", app.as_str()),
+                    if let Err(e) = bg_app.emit("luchikey://startup-import-completed", ()) {
+                        log::debug!("Emit startup-import-completed failed: {e}");
                     }
-                }
+                });
             }
 
             // 迁移旧的 app_config_dir 配置到 Store

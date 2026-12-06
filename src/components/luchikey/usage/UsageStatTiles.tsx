@@ -131,15 +131,23 @@ export function UsageStatTiles({
           label={t("luchikey.usage.stats.cost")}
           value={formatCost(stats.actualCost, TOTAL_COST_DIGITS, locale)}
           hint={
-            showStandard
-              ? t("luchikey.usage.stats.standardCost", {
-                  amount: formatCost(
-                    stats.standardCost,
-                    TOTAL_COST_DIGITS,
-                    locale,
-                  ),
-                })
-              : undefined
+            showStandard ? (
+              <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+                <span>
+                  {t("luchikey.usage.stats.standardCost", {
+                    amount: formatCost(
+                      stats.standardCost,
+                      TOTAL_COST_DIGITS,
+                      locale,
+                    ),
+                  })}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{t("luchikey.usage.stats.costParity")}</span>
+              </span>
+            ) : (
+              t("luchikey.usage.stats.costParity")
+            )
           }
         />
         <StatTile

@@ -146,10 +146,10 @@
 }
 
 .lk-seg > button[aria-pressed="true"] {
-  background: var(--lk-navy);
-  color: var(--lk-navy-fg);
+  background: var(--lk-raised);
+  color: var(--lk-ink-1);
   font-weight: 700;
-  box-shadow: var(--lk-shadow-navy);
+  box-shadow: var(--lk-shadow-chip);
 }
 
 /* 描边款（tone="outline"）：选中项是凸起的白块 + 藏青内描边（深色下是近白描边），

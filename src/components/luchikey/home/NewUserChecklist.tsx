@@ -1,22 +1,34 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { BookOpen, Check, KeyRound, SlidersHorizontal, X } from "lucide-react";
+import {
+  BookOpen,
+  Check,
+  Gift,
+  KeyRound,
+  SlidersHorizontal,
+  Wallet,
+  X,
+} from "lucide-react";
 import {
   IconCircleButton,
   PillButton,
   type KitIcon,
 } from "@/components/luchikey/kit";
 import { cn } from "@/lib/utils";
+import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
+import { useTopUpState } from "../wallet/payment/useTopUpState";
 import { useOnboardingProgress, type OnboardingProgress } from "./onboarding";
 
 const HEADING_ID = "lk-home-checklist";
 
 interface NewUserChecklistProps {
-  /** 第 1 步「新建 Key」：去 API Key 页并弹出新建 */
+  /** 第 1 步（仅兑换码模式）：去钱包页兑换码 */
+  onRedeem?: () => void;
+  /** 第 2 步「新建 Key」：去 API Key 页并弹出新建 */
   onCreateKey: () => void;
-  /** 第 2 步「去配置」：打开某个工具的快速配置 */
+  /** 第 3 步「去配置」：打开某个工具的快速配置 */
   onSetUpTool: () => void;
-  /** 第 3 步「看教程」 */
+  /** 第 4 步「看教程」 */
   onOpenTutorial: () => void;
 }
 
@@ -50,6 +62,7 @@ export function NewUserChecklist(props: NewUserChecklistProps) {
 }
 
 function ChecklistCard({
+  onRedeem,
   onCreateKey,
   onSetUpTool,
   onOpenTutorial,
@@ -60,7 +73,19 @@ function ChecklistCard({
   onHide: () => void;
 }) {
   const { t } = useTranslation();
+  const payment = usePaymentCenter();
+  const canTopUp = useTopUpState() === "available";
   const steps: StepSpec[] = [
+    {
+      id: "fund",
+      title: t("luchikey.homeGlance.stepFund"),
+      done: progress.hasBalance,
+      action: canTopUp
+        ? t("luchikey.homeGlance.stepFundAction")
+        : t("luchikey.balanceAlert.redeem"),
+      icon: canTopUp ? Wallet : Gift,
+      onAction: canTopUp ? () => payment.openTopUp() : (onRedeem ?? (() => {})),
+    },
     {
       id: "key",
       title: t("luchikey.homeGlance.stepKey"),

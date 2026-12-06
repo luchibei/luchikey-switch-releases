@@ -230,7 +230,7 @@ export const couponsApi = {
 
   /** 用券记录：占用、取消退回、付款核销（按订单倒序） */
   usage: (query: CouponUsageQuery): Promise<Page<CouponUsage>> => {
-    const search = query.search.trim();
+    const search = query.search.trim().slice(0, 200);
     return relayCall("payment.couponUsage", page(CouponUsageSchema), {
       query: {
         page: String(Math.max(1, Math.floor(query.page))),

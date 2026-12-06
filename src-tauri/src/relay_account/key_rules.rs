@@ -18,6 +18,9 @@ pub(super) const MAX_CONCURRENCY_LIMIT: i64 = 1_000_000;
 /// 一份 IP 名单最多几条、每条最长几个字符（和编辑框 `editKeyForm.ts` 一样）
 pub(super) const MAX_IP_RULES: usize = 100;
 pub(super) const MAX_IP_RULE_CHARS: usize = 64;
+/// 允许模型白名单上限
+pub(super) const MAX_ALLOWED_MODELS: usize = 200;
+pub(super) const MAX_ALLOWED_MODEL_CHARS: usize = 128;
 
 const IP_PATTERN_INVALID: &str = "INVALID_IP_PATTERN";
 const CONCURRENCY_INVALID: &str = "INVALID_CONCURRENCY_LIMIT";
@@ -92,6 +95,36 @@ pub(super) fn check_spend_limit(
         return Err(refuse(LIMIT_INVALID, what));
     }
     Ok(())
+}
+
+/// 清理允许模型白名单：去掉首尾空白、空项与重复项（保持原顺序）。
+pub(super) fn clean_allowed_models(models: Option<&[String]>) -> Vec<String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    models
+        .unwrap_or_default()
+        .iter()
+        .map(|model| model.trim())
+        .filter(|model| !model.is_empty() && seen.insert(*model))
+        .map(str::to_string)
+        .collect()
+}
+
+/// 校验清理后的允许模型白名单：最多 [`MAX_ALLOWED_MODELS`] 条，每条不超过
+/// [`MAX_ALLOWED_MODEL_CHARS`] 个字符且不含空白或控制字符。
+pub(super) fn check_allowed_models(models: &[String]) -> Result<(), RelayError> {
+    if models.len() > MAX_ALLOWED_MODELS {
+        return Err(RelayError::invalid_input("too many allowed models"));
+    }
+    let valid = models.iter().all(|model| {
+        !model.is_empty()
+            && model.chars().count() <= MAX_ALLOWED_MODEL_CHARS
+            && !model.chars().any(|c| c.is_control() || c.is_whitespace())
+    });
+    if valid {
+        Ok(())
+    } else {
+        Err(RelayError::invalid_input("invalid allowed models"))
+    }
 }
 
 #[cfg(test)]

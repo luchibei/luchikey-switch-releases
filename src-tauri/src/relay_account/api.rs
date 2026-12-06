@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 use super::client::{normalize_idempotency_key, ApiRequest};
 use super::error::{RelayError, RelayErrorKind};
 use super::key_rules::{
-    check_concurrency_limit, check_ip_rules, check_spend_limit, clean_ip_rules,
+    check_allowed_models, check_concurrency_limit, check_ip_rules, check_spend_limit,
+    clean_allowed_models, clean_ip_rules,
 };
 use super::types::{
     CreateKeyInput, DashboardStats, KeyUsage, Paginated, RedeemResult, RelayApiKey, RelayGroup,
@@ -129,7 +130,8 @@ impl CreateKeyInput {
             check_spend_limit(limit, MAX_QUOTA_USD, "invalid rate limit")?;
         }
         check_ip_rules(&clean_ip_rules(self.ip_whitelist.as_deref()))?;
-        check_ip_rules(&clean_ip_rules(self.ip_blacklist.as_deref()))
+        check_ip_rules(&clean_ip_rules(self.ip_blacklist.as_deref()))?;
+        check_allowed_models(&clean_allowed_models(self.allowed_models.as_deref()))
     }
 
     fn validate_service_tier(&self) -> Result<(), RelayError> {
@@ -196,6 +198,10 @@ impl CreateKeyInput {
                 body[field] = json!(rules);
             }
         }
+        let allowed_models = clean_allowed_models(self.allowed_models.as_deref());
+        if !allowed_models.is_empty() {
+            body["allowed_models"] = json!(allowed_models);
+        }
         body
     }
 }
@@ -230,7 +236,11 @@ fn normalize_redeem_code(code: &str) -> Result<String, RelayError> {
 impl RelayAccount {
     /// 首页统计：可用余额、签到赠送、今日花费与请求……
     pub async fn dashboard(&self) -> Result<DashboardStats, RelayError> {
-        self.authed(ApiRequest::get("/usage/dashboard/stats")).await
+        let stats: DashboardStats = self
+            .authed(ApiRequest::get("/usage/dashboard/stats"))
+            .await?;
+        crate::tray::update_luchikey_summary(true, None, Some(stats.available_balance));
+        Ok(stats)
     }
 
     /// 近几天按天的花费（首页「近 7 天花费」图）
@@ -664,5 +674,32 @@ mod tests {
         assert!(normalize_redeem_code(&"A".repeat(MAX_REDEEM_CODE_LEN + 1)).is_err());
         assert!(check_key_id(0).is_err());
         assert!(check_key_id(12).is_ok());
+    }
+
+    #[test]
+    fn create_key_allowed_models_are_cleaned_and_validated() {
+        let input = CreateKeyInput {
+            allowed_models: Some(vec![
+                " claude-sonnet-4-5 ".to_string(),
+                "".to_string(),
+                "claude-sonnet-4-5".to_string(),
+                "gpt-5".to_string(),
+            ]),
+            ..key_input("models-key")
+        };
+        assert!(input.validate().is_ok());
+        assert_eq!(
+            input.body()["allowed_models"],
+            json!(["claude-sonnet-4-5", "gpt-5"])
+        );
+
+        let bad_whitespace = CreateKeyInput {
+            allowed_models: Some(vec!["bad model".to_string()]),
+            ..key_input("bad-models")
+        };
+        assert_eq!(
+            bad_whitespace.validate().unwrap_err().kind,
+            RelayErrorKind::InvalidRequest
+        );
     }
 }

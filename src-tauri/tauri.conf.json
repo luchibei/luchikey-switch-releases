@@ -15,7 +15,8 @@
     "windows": [
       {
         "label": "main",
-        "title": "",
+        "title": "LuchiKey",
+        "hiddenTitle": true,
         "titleBarStyle": "Overlay",
         "trafficLightPosition": { "x": 14, "y": 16 },
         "width": 1000,

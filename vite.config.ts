@@ -22,6 +22,50 @@ export default defineConfig(({ command }) => ({
         main: path.resolve(__dirname, "src/index.html"),
         "tray-panel": path.resolve(__dirname, "src/tray-panel.html"),
       },
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (
+            id.includes("/react/") ||
+            id.includes("/react-dom/") ||
+            id.includes("\\react\\") ||
+            id.includes("\\react-dom\\") ||
+            id.includes("scheduler")
+          ) {
+            return "vendor-react";
+          }
+          if (
+            id.includes("@codemirror/") ||
+            id.includes("/codemirror/") ||
+            id.includes("\\codemirror\\") ||
+            id.includes("@lezer/")
+          ) {
+            return "vendor-codemirror";
+          }
+          if (
+            id.includes("recharts") ||
+            id.includes("d3-") ||
+            id.includes("victory-vendor")
+          ) {
+            return "vendor-charts";
+          }
+          if (id.includes("framer-motion") || id.includes("motion-")) {
+            return "vendor-motion";
+          }
+          if (id.includes("@radix-ui/")) {
+            return "vendor-radix";
+          }
+          if (id.includes("lucide-react")) {
+            return "vendor-icons";
+          }
+          if (id.includes("i18next") || id.includes("react-i18next")) {
+            return "vendor-i18n";
+          }
+          if (id.includes("@tanstack/")) {
+            return "vendor-tanstack";
+          }
+        },
+      },
     },
   },
   server: {

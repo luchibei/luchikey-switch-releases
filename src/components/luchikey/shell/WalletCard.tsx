@@ -17,6 +17,10 @@ import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayDashboard, useRelayKeys } from "../account/queries";
 import { useBonusClock } from "../account/useBonusClock";
 import { useFrozenBalance } from "../account/useFrozenBalance";
+import {
+  useOnboardingProgress,
+  type OnboardingProgress,
+} from "../home/onboarding";
 import { useLowBalance, type LowBalanceAlert } from "../home/useLowBalance";
 import { useShellRail } from "./rail";
 import { cardSubline } from "./walletCardText";
@@ -36,12 +40,17 @@ function peekTonesOf(keys: readonly RelayApiKey[] | undefined): KeyTone[] {
 /** 余额不足的提示：会员卡上的小胶囊（文字、颜色） */
 function cardAlertOf(
   alert: LowBalanceAlert | null,
+  progress: OnboardingProgress | null,
   t: TFunction,
 ): MemberCardAlert | undefined {
   if (!alert) return undefined;
-  return alert.level === "empty"
-    ? { label: t("luchikey.balanceAlert.chipEmpty"), tone: "danger" }
-    : { label: t("luchikey.balanceAlert.chipLow"), tone: "warn" };
+  if (alert.level === "empty") {
+    if (progress !== null && !progress.hasRequests) {
+      return { label: t("luchikey.balanceAlert.chipStart"), tone: "neutral" };
+    }
+    return { label: t("luchikey.balanceAlert.chipEmpty"), tone: "danger" };
+  }
+  return { label: t("luchikey.balanceAlert.chipLow"), tone: "warn" };
 }
 
 interface WalletCardProps {
@@ -122,7 +131,7 @@ export function WalletCard({ onOpenWallet }: WalletCardProps) {
   const dashboard = useRelayDashboard();
   const keys = useRelayKeys();
   const rail = useShellRail();
-  const cardAlert = cardAlertOf(useLowBalance(), t);
+  const cardAlert = cardAlertOf(useLowBalance(), useOnboardingProgress(), t);
   const stats = dashboard.data;
   const bonusNowMs = useBonusClock(stats);
   const frozen = useFrozenBalance();

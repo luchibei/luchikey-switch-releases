@@ -312,8 +312,8 @@ export function DshAccountCard({ status }: { status: DshAccountStatus }) {
         <ProviderIconBox
           icon={resolveProviderIcon("dsh", "deepseek")}
           name={name}
-          className="bg-white text-neutral-900"
-          fallbackClassName="bg-transparent text-neutral-600"
+          className="bg-surface text-fg-1"
+          fallbackClassName="bg-transparent text-fg-2"
         />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">

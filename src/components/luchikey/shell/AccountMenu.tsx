@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Copy,
   Headset,
+  Languages,
   LifeBuoy,
   LogIn,
   LogOut,
@@ -21,8 +22,12 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { LANGUAGES } from "@/i18n/languages";
 import type { Profile } from "@/lib/api/relayProfile";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
@@ -34,6 +39,8 @@ import { initialOf, isInlineImage } from "../accountPage/profile/avatar";
 import { useContactSupport } from "../support/contact/ContactCenter";
 import { useSupportCenter } from "../support/SupportCenter";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
+import { LanguageRadioItems } from "./LanguageMenu";
+import { useQuickLanguage } from "./useQuickLanguage";
 
 /** 标题条上的白色小胶囊（账号、登录） */
 const CHIP_CLASS =
@@ -110,6 +117,13 @@ function AccountPill({
 }: AccountMenuProps & { email: string; userId?: number }) {
   const { t } = useTranslation();
   const { signOut } = useRelayAccount();
+  const {
+    language,
+    changing: changingLanguage,
+    change: changeLanguage,
+  } = useQuickLanguage();
+  const currentLangEntry =
+    LANGUAGES.find((item) => item.id === language) ?? LANGUAGES[0];
   const support = useSupportCenter();
   const contact = useContactSupport();
   const { openOrders } = usePaymentCenter();
@@ -236,6 +250,19 @@ function AccountPill({
               {t("luchikey.status.title")}
             </DropdownMenuItem>
           )}
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger className="min-[1000px]:hidden">
+              <Languages className="me-2 h-4 w-4" aria-hidden />
+              <span className="flex-1">{t(currentLangEntry.labelKey)}</span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <LanguageRadioItems
+                language={language}
+                changing={changingLanguage}
+                onChange={(next) => void changeLanguage(next)}
+              />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => setConfirming(true)}>
             <LogOut className="me-2 h-4 w-4" aria-hidden />

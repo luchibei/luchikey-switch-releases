@@ -898,6 +898,63 @@ static ENDPOINTS: &[Endpoint] = &[
         Body::None,
         Access::User,
     ),
+    // Wave 2/3 接口铺路
+    endpoint(
+        "groups.models",
+        Method::GET,
+        "/groups/{id}/models",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "channels.available",
+        Method::GET,
+        "/channels/available",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "usage.timing",
+        Method::GET,
+        "/usage/{id}/timing",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "usage.dashboardModels",
+        Method::GET,
+        "/usage/dashboard/models",
+        USAGE_STATS_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "monitor.v1DegradationChecks",
+        Method::GET,
+        "/channel-monitors/{id}/degradation-checks",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "account.unbindIdentity",
+        Method::DELETE,
+        "/user/account-bindings/{provider}",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "account.startIdentityBinding",
+        Method::POST,
+        "/user/auth-identities/bind/start",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
 ];
 
 /// 前端给的参数：路径参数、查询参数、请求体、幂等键。
@@ -995,6 +1052,18 @@ fn path_value(placeholder: &str, value: &str) -> Result<String, RelayError> {
         }
         "grant" => {
             let valid = value.len() == 43
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+            if valid {
+                Ok(value.to_string())
+            } else {
+                Err(bad())
+            }
+        }
+        "provider" => {
+            let valid = !value.is_empty()
+                && value.len() <= 32
                 && value
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');

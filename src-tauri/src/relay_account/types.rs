@@ -291,6 +291,9 @@ pub struct RelayApiKey {
     /// 这把 Key 的并发上限，0 = 不额外限制（旧网关不给时也是 0）
     #[serde(default, deserialize_with = "null_as_default")]
     pub concurrency_limit: i64,
+    /// 允许使用的模型白名单（为空表示不限模型；网关没设时给 null，旧网关不给，都按空列表）
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub allowed_models: Vec<String>,
 }
 
 impl std::fmt::Debug for RelayApiKey {
@@ -428,6 +431,9 @@ pub struct CreateKeyInput {
     pub ip_whitelist: Option<Vec<String>>,
     #[serde(default)]
     pub ip_blacklist: Option<Vec<String>>,
+    /// 允许使用的模型白名单，不给或空 = 不限
+    #[serde(default)]
+    pub allowed_models: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for CreateKeyInput {
@@ -458,6 +464,10 @@ impl std::fmt::Debug for CreateKeyInput {
                     rule_count(self.ip_whitelist.as_ref()),
                     rule_count(self.ip_blacklist.as_ref()),
                 ),
+            )
+            .field(
+                "allowed_model_count",
+                &rule_count(self.allowed_models.as_ref()),
             )
             .finish()
     }

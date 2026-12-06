@@ -97,6 +97,26 @@ describe("AgreementField", () => {
     expect(checkbox.closest("[data-attention='true']")).toBeNull();
   });
 
+  it("generates unique checkbox ids when multiple instances render", () => {
+    const agreement = {
+      enabled: true,
+      mode: "checkbox" as const,
+      revision: "v1",
+      updatedAt: "",
+      documents: [{ id: "terms", title: "服务条款", contentMd: "Text" }],
+    };
+    render(
+      <>
+        <Harness agreement={agreement} />
+        <Harness agreement={agreement} />
+      </>,
+    );
+    const checkboxes = screen.getAllByRole("checkbox");
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0].id).toBeTruthy();
+    expect(checkboxes[0].id).not.toBe(checkboxes[1].id);
+  });
+
   it("localizes agreement title in English", async () => {
     await i18n.changeLanguage("en");
     try {

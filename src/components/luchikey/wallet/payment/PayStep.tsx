@@ -136,12 +136,16 @@ export function PayStep({
   const canTopUpAgain = useTopUpState() === "available" && !isSubscription;
   const method = methodLabel(t, order.paymentType);
   const payAmount = formatPayAmount(order.payAmount, order.currency, locale);
-  const expiredCrypto = phase === "expired" && kind === "crypto";
+  const expiredCrypto =
+    phase === "expired" &&
+    (kind === "crypto" || isCryptoMethod(order.paymentType));
 
-  // 付款页在浏览器里：进这一步时打开一次
+  // 付款页在浏览器里：进这一步时打开一次（已过期的加密货币订单直接走补交哈希，不再外跳）
   const opened = useRef(false);
   useEffect(() => {
-    if (kind !== "browser" || opened.current || !payUrl) return;
+    if (expiredCrypto || kind !== "browser" || opened.current || !payUrl) {
+      return;
+    }
     opened.current = true;
     void settingsApi.openExternal(payUrl).catch(() => undefined);
   }, [kind, payUrl]);

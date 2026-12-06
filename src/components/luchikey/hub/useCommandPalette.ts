@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isMac } from "@/lib/platform";
+import { SHELL_ROOT_SELECTOR } from "../shell/shellRoot";
 
 /** 快捷键的写法（提示文字里用）：macOS 是 ⌘ K，其他是 Ctrl K */
 export function shortcutLabel(key: string): string {
@@ -26,9 +27,12 @@ export function isPaletteHotkey(event: KeyboardEvent): boolean {
 
 /** 别的对话框（或盖住窗口的登录页）开着：这时不抢它的键盘 */
 function anotherLayerIsOpen(): boolean {
+  const shell = document.querySelector<HTMLElement>(SHELL_ROOT_SELECTOR);
+  if (shell?.inert || shell?.hasAttribute("inert")) return true;
   return (
-    document.querySelector('[role="dialog"], [role="alertdialog"]') !== null ||
-    document.body.style.overflow === "hidden"
+    document.querySelector(
+      '[role="dialog"], [role="alertdialog"], [data-lk-login-overlay], [data-testid="luchikey-login-loading"]',
+    ) !== null || document.body.style.overflow === "hidden"
   );
 }
 

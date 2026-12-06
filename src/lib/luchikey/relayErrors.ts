@@ -10,6 +10,8 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 const REASON_KEYS: Record<string, string> = {
   REDEEM_CODE_USED: "luchikey.errors.redeemUsed",
   REDEEM_BATCH_USER_USED: "luchikey.errors.redeemUsed",
+  REDEEM_CODE_ALREADY_REDEEMED_BY_SELF:
+    "luchikey.errors.redeemAlreadyRedeemedBySelf",
   REDEEM_CODE_EXPIRED: "luchikey.errors.redeemExpired",
   REDEEM_CODE_NOT_FOUND: "luchikey.errors.redeemNotFound",
   REDEEM_CODE_INVALID: "luchikey.errors.redeemNotFound",
@@ -35,6 +37,7 @@ const REASON_KEYS: Record<string, string> = {
   GROUP_NOT_ALLOWED: "luchikey.extraGroups.notAllowed",
   INVALID_API_KEY_GROUPS: "luchikey.extraGroups.invalid",
   API_KEY_MULTI_GROUP_DISABLED: "luchikey.errors.keyMultiGroupDisabled",
+  MODEL_NOT_ALLOWED_FOR_KEY: "luchikey.errors.modelNotAllowedForKey",
   TOTP_TOO_MANY_ATTEMPTS: "luchikey.errors.twoFactorTooMany",
   // 账号被停用：网关回的是 401 / 刷新被拒，后端按登录失效处理，提示要说真实原因
   USER_NOT_ACTIVE: "luchikey.errors.accountDisabled",

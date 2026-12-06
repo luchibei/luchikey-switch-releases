@@ -25,6 +25,10 @@ import {
 } from "../account/queries";
 import { useGroupRates } from "../account/pricingQueries";
 import { relayPollInterval } from "../account/supportQueries";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { CreateKeyDialog } from "./CreateKeyDialog";
 import {
   subscribeCreateKeyRequest,
@@ -32,7 +36,7 @@ import {
 } from "./createKeyIntent";
 import { DeleteKeyDialog } from "./DeleteKeyDialog";
 import { BulkEditKeysDialog } from "./BulkEditKeysDialog";
-import { runBulk } from "./bulkKeyActions";
+import { formatBulkFailureLines, runBulk } from "./bulkKeyActions";
 import { EditKeyDialog, type EditKeyFocusField } from "./EditKeyDialog";
 import { KeyBulkBar } from "./KeyBulkBar";
 import { KeyList } from "./KeyList";
@@ -138,6 +142,9 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     setElsewhere(null);
     setUsageKey(null);
     setDisabling(null);
+    setBulkEditOpen(false);
+    setBulkConfirm(null);
+    setBulkFailures([]);
     keyTests.reset();
   }, [signedIn, currentOwner, keyTests.reset]);
 
@@ -178,15 +185,19 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   const [bulkConfirm, setBulkConfirm] = useState<"disable" | "delete" | null>(
     null,
   );
+  const [bulkFailures, setBulkFailures] = useState<string[]>([]);
 
   useEffect(() => {
-    if (!selection.selecting) return;
+    if (!selection.selecting) {
+      setBulkFailures((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") selection.exitSelectMode();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selection]);
+  }, [selection.selecting, selection.exitSelectMode]);
 
   const selectedKeys = useMemo(
     () =>
@@ -205,18 +216,20 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     return [...apps];
   }, [selectedKeys, toolKeys]);
 
-  const runBulkStatus = async (
+  const executeBulkAction = async (
     items: readonly RelayApiKey[],
-    nextStatus: "active" | "inactive",
+    action: (key: RelayApiKey) => Promise<unknown>,
+    clearConfirm = false,
   ) => {
     if (bulkBusy || items.length === 0) return;
     setBulkBusy(true);
-    const result = await runBulk(
-      items,
-      (key) => keyEditApi.update(key.id, { status: nextStatus }),
-      reportError,
-    );
+    setBulkFailures([]);
+    const profile = captureProfileTarget(queryClient);
+    const result = await runBulk(items, action, reportError);
     setBulkBusy(false);
+    if (clearConfirm) setBulkConfirm(null);
+    if (!isSameSessionTarget(queryClient, profile)) return;
+
     void refreshAll();
     if (result.failed.length === 0 && result.skipped.length === 0) {
       toast.success(
@@ -226,6 +239,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       );
       selection.exitSelectMode();
     } else {
+      setBulkFailures(formatBulkFailureLines(t, result));
       toast.error(
         t("luchikey.keyTools.bulk.partialDone", {
           success: result.succeeded.length,
@@ -238,6 +252,14 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       ]);
     }
   };
+
+  const runBulkStatus = (
+    items: readonly RelayApiKey[],
+    nextStatus: "active" | "inactive",
+  ) =>
+    executeBulkAction(items, (key) =>
+      keyEditApi.update(key.id, { status: nextStatus }),
+    );
 
   const handleBulkEnable = () => {
     const now = Date.now();
@@ -263,37 +285,12 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     void runBulkStatus(selectedKeys, "inactive");
   };
 
-  const runBulkDelete = async () => {
-    if (bulkBusy || selectedKeys.length === 0) return;
-    setBulkBusy(true);
-    const result = await runBulk(
+  const runBulkDelete = () =>
+    executeBulkAction(
       selectedKeys,
       (key) => relayAccountApi.deleteKey(key.id),
-      reportError,
+      true,
     );
-    setBulkBusy(false);
-    setBulkConfirm(null);
-    void refreshAll();
-    if (result.failed.length === 0 && result.skipped.length === 0) {
-      toast.success(
-        t("luchikey.keyTools.bulk.actionDone", {
-          count: result.succeeded.length,
-        }),
-      );
-      selection.exitSelectMode();
-    } else {
-      toast.error(
-        t("luchikey.keyTools.bulk.partialDone", {
-          success: result.succeeded.length,
-          failed: result.failed.length + result.skipped.length,
-        }),
-      );
-      selection.retainOnly([
-        ...result.failed.map((f) => f.item.id),
-        ...result.skipped.map((k) => k.id),
-      ]);
-    }
-  };
   const openEdit = (
     key: RelayApiKey,
     focus: EditKeyFocusField | null = null,
@@ -483,6 +480,32 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           selectedIds={selection.selectedIds}
           onToggleSelect={(key) => selection.toggleId(key.id)}
         />
+        {bulkFailures.length > 0 && (
+          <div
+            role="alert"
+            data-testid="lk-key-bulk-failures"
+            className="rounded-[14px] bg-[var(--lk-status-exhausted-bg)] p-3 text-[12px] text-[var(--lk-status-exhausted-fg)]"
+          >
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <p className="m-0 font-bold">
+                {t("luchikey.keyTools.bulk.retryHint")}
+              </p>
+              <button
+                type="button"
+                aria-label={t("common.close")}
+                onClick={() => setBulkFailures([])}
+                className="rounded px-1.5 py-0.5 text-[11px] font-semibold hover:bg-black/5"
+              >
+                ×
+              </button>
+            </div>
+            <ul className="m-0 flex list-none flex-col gap-0.5 ps-0">
+              {bulkFailures.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {selection.selecting && selectedKeys.length > 0 && (
           <KeyBulkBar
             count={selectedKeys.length}

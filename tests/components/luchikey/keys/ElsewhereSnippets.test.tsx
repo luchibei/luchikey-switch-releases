@@ -103,4 +103,17 @@ describe("ElsewhereSnippets", () => {
     );
     expect(screen.getByText(/还没有分组/)).toBeInTheDocument();
   });
+
+  it("provides a dedicated Windsurf setup guide", async () => {
+    const user = userEvent.setup();
+    renderElsewhere(baseKey);
+    const tab = screen.getByRole("tab", { name: "Windsurf" });
+    await user.click(tab);
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(
+      screen.getByText("Windsurf → Settings → Custom Provider"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("lk-key-snippet")).toHaveTextContent("Base URL:");
+    expect(screen.getByText(/Cascade 自定义模型/)).toBeInTheDocument();
+  });
 });

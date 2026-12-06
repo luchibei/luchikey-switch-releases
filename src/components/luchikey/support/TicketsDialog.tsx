@@ -50,6 +50,8 @@ export interface TicketsDialogProps {
   onOpenChange: (open: boolean) => void;
   /** 带上时直接进「提交工单」，标题、正文（和想选的分类）预先填好 */
   prefill: TicketPrefill | null;
+  /** 带上时直接打开指定工单的对话视图 */
+  initialTicketId?: number | null;
   /**
    * 关掉以后焦点去哪儿（`SupportCenterProvider` 送回打开它的按钮）。不给就照 Radix 的默认：
    * 回到 DialogTrigger，这里没有 Trigger，焦点会落到 body
@@ -66,6 +68,7 @@ export function TicketsDialog({
   open,
   onOpenChange,
   prefill,
+  initialTicketId = null,
   onCloseAutoFocus,
 }: TicketsDialogProps) {
   const [creating, setCreating] = useState(false);
@@ -80,6 +83,7 @@ export function TicketsDialog({
     >
       <TicketsBody
         prefill={prefill}
+        initialTicketId={initialTicketId}
         creating={creating}
         onCreatingChange={setCreating}
         threadBusy={threadBusy}
@@ -95,6 +99,7 @@ export function TicketsDialog({
 
 interface TicketsBodyProps {
   prefill: TicketPrefill | null;
+  initialTicketId: number | null;
   creating: boolean;
   onCreatingChange: (creating: boolean) => void;
   threadBusy: boolean;
@@ -110,6 +115,7 @@ interface TicketsBodyProps {
  */
 function TicketsBody({
   prefill,
+  initialTicketId,
   creating,
   onCreatingChange,
   threadBusy,
@@ -118,7 +124,11 @@ function TicketsBody({
   onCloseAutoFocus,
 }: TicketsBodyProps) {
   const [view, setView] = useState<TicketView>(() =>
-    prefill ? { kind: "create" } : { kind: "list" },
+    prefill
+      ? { kind: "create" }
+      : initialTicketId != null
+        ? { kind: "thread", id: initialTicketId, preview: null }
+        : { kind: "list" },
   );
   const [filter, setFilter] = useState<TicketFilter>(readFilter);
   const [draft, setDraft] = useState<CreateDraft>(() =>

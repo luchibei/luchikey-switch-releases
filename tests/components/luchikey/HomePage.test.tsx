@@ -893,7 +893,7 @@ describe("HomePage", () => {
     });
     const { onNavigate } = renderHome();
     const checklist = await screen.findByRole("region", {
-      name: /三步开始使用/,
+      name: /四步开始使用/,
     });
     // Claude Code 已经配了中转站：第 2 步算完成
     expect(

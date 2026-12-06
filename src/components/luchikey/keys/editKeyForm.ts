@@ -41,8 +41,79 @@ export type KeyFormProblem =
 export const MAX_KEY_NAME_LENGTH = 100;
 const MAX_IP_ENTRIES = 100;
 const MAX_IP_LENGTH = 64;
-/** IPv4 / IPv6，可以带网段（/24） */
-const IP_PATTERN = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/;
+const IPV4_PART_RE = /^(?:0|[1-9]\d{0,2})$/;
+const IPV6_HEX_RE = /^[0-9a-fA-F]{1,4}$/;
+const IPV6_CHARS_RE = /^[0-9a-fA-F:.]+$/;
+
+function isValidIpv4(addr: string): boolean {
+  const parts = addr.split(".");
+  if (parts.length !== 4) return false;
+  return parts.every((part) => IPV4_PART_RE.test(part) && Number(part) <= 255);
+}
+
+function isValidIpv6(addr: string): boolean {
+  // 禁止 zone id（%eth0）及方括号/空白等非标准字符
+  if (!addr || !IPV6_CHARS_RE.test(addr)) return false;
+
+  const dbl = addr.indexOf("::");
+  if (dbl !== -1) {
+    if (addr.indexOf("::", dbl + 2) !== -1) return false;
+    const left = addr.slice(0, dbl);
+    const right = addr.slice(dbl + 2);
+    const leftGroups = left === "" ? [] : left.split(":");
+    const rightGroups = right === "" ? [] : right.split(":");
+
+    if (
+      rightGroups.length > 0 &&
+      rightGroups[rightGroups.length - 1].includes(".")
+    ) {
+      const last = rightGroups.pop()!;
+      if (!isValidIpv4(last)) return false;
+      return (
+        leftGroups.length + rightGroups.length < 6 &&
+        leftGroups.every((g) => IPV6_HEX_RE.test(g)) &&
+        rightGroups.every((g) => IPV6_HEX_RE.test(g))
+      );
+    }
+
+    return (
+      leftGroups.length + rightGroups.length < 8 &&
+      leftGroups.every((g) => IPV6_HEX_RE.test(g)) &&
+      rightGroups.every((g) => IPV6_HEX_RE.test(g))
+    );
+  }
+
+  const groups = addr.split(":");
+  if (groups.length > 0 && groups[groups.length - 1].includes(".")) {
+    const last = groups.pop()!;
+    if (!isValidIpv4(last)) return false;
+    return groups.length === 6 && groups.every((g) => IPV6_HEX_RE.test(g));
+  }
+
+  return groups.length === 8 && groups.every((g) => IPV6_HEX_RE.test(g));
+}
+
+/**
+ * 与后端 `src-tauri/src/relay_account/key_rules.rs` 严格一致的 IP / CIDR 校验：
+ * - IPv4：禁止前导零，每段 0..255
+ * - IPv6：禁止 zone id，支持压缩零与 IPv4 映射尾段
+ * - CIDR：纯数字掩码，IPv4 为 0..32，IPv6 为 0..128
+ */
+export function isValidIpOrCidr(rule: string): boolean {
+  const slash = rule.indexOf("/");
+  if (slash === -1) {
+    return isValidIpv4(rule) || isValidIpv6(rule);
+  }
+  const addr = rule.slice(0, slash);
+  const prefix = rule.slice(slash + 1);
+  if (!/^\d+$/.test(prefix)) return false;
+
+  const maxBits = isValidIpv4(addr) ? 32 : isValidIpv6(addr) ? 128 : null;
+  if (maxBits === null) return false;
+
+  const bits = Number(prefix);
+  return Number.isSafeInteger(bits) && bits >= 0 && bits <= maxBits;
+}
 
 const limitText = (value: number) => (value > 0 ? String(value) : "");
 
@@ -131,7 +202,7 @@ export function ipList(raw: string): string[] | null {
   const valid =
     entries.length <= MAX_IP_ENTRIES &&
     entries.every(
-      (entry) => entry.length <= MAX_IP_LENGTH && IP_PATTERN.test(entry),
+      (entry) => entry.length <= MAX_IP_LENGTH && isValidIpOrCidr(entry),
     );
   return valid ? entries : null;
 }

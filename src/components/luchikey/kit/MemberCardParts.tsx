@@ -12,10 +12,10 @@ const PEEK_TOP_STEP = 12;
 const PEEK_BOTTOM_STEP = 7;
 const PEEK_RADII = [19, 18] as const;
 
-/** 会员卡余额旁边的小提示：warn 琥珀色（余额不足），danger 红色（余额已用完） */
+/** 会员卡余额旁边的小提示：warn 琥珀色（余额不足），danger 红色（余额已用完），neutral 中性（新账号待充值） */
 export interface MemberCardAlert {
   label: string;
-  tone: "warn" | "danger";
+  tone: "warn" | "danger" | "neutral";
 }
 
 /** 「可用余额」后面的小胶囊（如「余额不足」）：卡面是深色渐变，用状态色的实底保证对比度 */
@@ -27,7 +27,9 @@ export function CardAlertChip({ alert }: { alert: MemberCardAlert }) {
         "inline-flex shrink-0 items-center rounded-full px-1.5 text-[10.5px] font-bold leading-4 tracking-normal",
         alert.tone === "danger"
           ? "bg-[var(--lk-danger-bg)] text-[var(--lk-danger-fg)]"
-          : "bg-[var(--lk-status-warn-bg)] text-[var(--lk-status-warn-fg)]",
+          : alert.tone === "neutral"
+            ? "bg-[var(--lk-fill)] text-[var(--lk-ink-2)]"
+            : "bg-[var(--lk-status-warn-bg)] text-[var(--lk-status-warn-fg)]",
       )}
     >
       {alert.label}

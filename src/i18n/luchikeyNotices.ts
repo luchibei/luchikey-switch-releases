@@ -60,6 +60,10 @@ const zh: Messages = {
     bellUnreadDraws_one: "公告，{{n}} 条未读；{{count}} 次待抽奖",
     bellUnreadDraws_other: "公告，{{n}} 条未读；{{count}} 次待抽奖",
     bellUnreadDraws: "公告，{{n}} 条未读；{{count}} 次待抽奖",
+    ticketReplyTitle: "客服回复了你的工单",
+    ticketReplyBody: "有 {{n}} 条工单新回复，点击查看",
+    enableSystemNotify: "开启系统通知",
+    openTicket: "查看工单",
     draws: {
       title: "待抽奖",
       total_one: "可抽 {{count}} 次",
@@ -128,6 +132,10 @@ const zhTW: Messages = {
     bellUnreadDraws_one: "公告，{{n}} 則未讀；{{count}} 次待抽獎",
     bellUnreadDraws_other: "公告，{{n}} 則未讀；{{count}} 次待抽獎",
     bellUnreadDraws: "公告，{{n}} 則未讀；{{count}} 次待抽獎",
+    ticketReplyTitle: "客服回覆了你的工單",
+    ticketReplyBody: "有 {{n}} 則工單新回覆，點擊查看",
+    enableSystemNotify: "開啟系統通知",
+    openTicket: "查看工單",
     draws: {
       title: "待抽獎",
       total_one: "可抽 {{count}} 次",
@@ -202,6 +210,10 @@ const en: Messages = {
       "Announcements, {{n}} unread; {{count}} lucky draws waiting",
     bellUnreadDraws:
       "Announcements, {{n}} unread; {{count}} lucky draws waiting",
+    ticketReplyTitle: "Support replied to your ticket",
+    ticketReplyBody: "You have {{n}} unread ticket reply",
+    enableSystemNotify: "Enable notifications",
+    openTicket: "View ticket",
     draws: {
       title: "Lucky draws waiting",
       total_one: "{{count}} ready",

@@ -32,6 +32,10 @@ const relayAccountApi = vi.hoisted(() => ({
   groups: vi.fn(),
   dashboard: vi.fn(),
 }));
+const trafficApi = vi.hoisted(() => ({
+  report: vi.fn(),
+  keys: vi.fn(),
+}));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
@@ -47,6 +51,10 @@ vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
+}));
+vi.mock("@/lib/api/relayTraffic", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayTraffic")>()),
+  trafficApi,
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -218,6 +226,22 @@ beforeEach(() => {
   usageApi.errors.mockReset();
   usageApi.errorDetail.mockReset();
   usageApi.saveCsv.mockReset().mockResolvedValue("C:/x/usage.csv");
+  trafficApi.report.mockReset().mockResolvedValue({
+    uploadBytes: 0,
+    downloadBytes: 0,
+    totalBytes: 0,
+    requests: 0,
+    items: [],
+    trend: [],
+    hasMore: false,
+    nextCursor: null,
+    period: "month",
+    start: "2026-11-01",
+    end: "2026-11-30",
+    timezone: "Asia/Shanghai",
+    recordedSince: null,
+  });
+  trafficApi.keys.mockReset().mockResolvedValue([]);
   account.reportError.mockReset();
   toast.success.mockReset();
   toast.error.mockReset();
@@ -232,6 +256,7 @@ describe("AccountUsagePage", () => {
     expect(await screen.findByText("1,284")).toBeInTheDocument();
     expect(screen.getByText("$12.3456")).toBeInTheDocument();
     expect(screen.getByText("标准价 $15.0000")).toBeInTheDocument();
+    expect(screen.getByText("¥1 = $1 平台美元")).toBeInTheDocument();
     expect(
       await screen.findByRole("img", { name: /^花费趋势：/ }),
     ).toBeInTheDocument();
@@ -488,5 +513,29 @@ describe("AccountUsagePage", () => {
     expect(await screen.findByText(/错误请求没加载出来/)).toBeInTheDocument();
     expect(screen.queryByText("这段时间没有错误请求")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+  });
+
+  it("shows top-level tabs with error count badge and jumps to error requests", async () => {
+    usageApi.publicSettings.mockResolvedValue({ errorRequestsVisible: true });
+    usageApi.errors.mockResolvedValue({
+      items: [],
+      total: 12,
+      page: 1,
+      pageSize: 50,
+      pages: 1,
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    const errorTab = await screen.findByRole("button", {
+      name: "错误请求 12",
+    });
+    await user.click(errorTab);
+    expect(await screen.findByText("这段时间没有错误请求")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "流量" }));
+    expect(
+      await screen.findByText(/统计已认证 API 请求的 HTTP\/SSE 正文读写量/),
+    ).toBeInTheDocument();
   });
 });

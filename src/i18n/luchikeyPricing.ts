@@ -340,7 +340,7 @@ const en: Messages = {
     cacheWrite12hShort: "12h write",
     cacheReadShort: "read",
     officialTiersTitle: "Official tiers ({{n}})",
-    officialDiscount: "~{{percent}}% of official",
+    officialDiscount: "~{{discount}}/10 of official",
     inputOnlyTag: "Input only",
     reasoningMultiplierBadge: "{{effort}} ×{{multiplier}}",
     reasoningMultiplierHint:

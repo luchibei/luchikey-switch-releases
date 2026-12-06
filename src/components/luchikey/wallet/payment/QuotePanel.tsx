@@ -8,6 +8,13 @@ import {
 } from "@/lib/luchikey/payment";
 import { cn } from "@/lib/utils";
 
+const AMOUNT_EPSILON = 1e-9;
+
+function positiveDelta(a: number, b: number): number {
+  const diff = a - b;
+  return diff > AMOUNT_EPSILON ? diff : 0;
+}
+
 interface QuoteRow {
   id: string;
   label: string;
@@ -32,7 +39,7 @@ export function QuotePanel({
     low === high ? money(low) : `${money(low)} – ${money(high)}`;
   const hasFeeRange = quote.feeRate.min !== quote.feeRate.max;
   const rows: QuoteRow[] = [
-    ...(quote.discount > 0
+    ...(quote.discount > AMOUNT_EPSILON
       ? [
           {
             id: "discount",
@@ -41,7 +48,7 @@ export function QuotePanel({
           },
         ]
       : []),
-    ...(quote.feeRate.max > 0
+    ...(quote.feeRate.max > AMOUNT_EPSILON
       ? [
           {
             id: "fee",
@@ -65,7 +72,7 @@ export function QuotePanel({
       value: range(quote.total.min, quote.total.max),
       strong: true,
     },
-    ...(quote.mode === "bonus" && quote.bonus > 0
+    ...(quote.mode === "bonus" && quote.bonus > AMOUNT_EPSILON
       ? [
           {
             id: "bonus",
@@ -113,8 +120,8 @@ export function CouponQuotePanel({
   const { t } = useTranslation();
   const money = (value: number) =>
     formatPayAmount(value, quote.currency, locale);
-  const fee = Math.max(0, quote.payAmount - quote.payBase);
-  const tierBonus = Math.max(0, quote.bonusAmount - quote.couponBonus);
+  const fee = positiveDelta(quote.payAmount, quote.payBase);
+  const tierBonus = positiveDelta(quote.bonusAmount, quote.couponBonus);
   const optional = (show: boolean, row: QuoteRow): QuoteRow[] =>
     show ? [row] : [];
   const rows: QuoteRow[] = [
@@ -123,12 +130,12 @@ export function CouponQuotePanel({
       label: t("luchikey.coupons.quote.original"),
       value: money(quote.originalAmount),
     },
-    ...optional(quote.discountAmount > 0, {
+    ...optional(quote.discountAmount > AMOUNT_EPSILON, {
       id: "discount",
       label: t("luchikey.coupons.quote.discount"),
       value: `−${money(quote.discountAmount)}`,
     }),
-    ...optional(fee > 0, {
+    ...optional(fee > AMOUNT_EPSILON, {
       id: "fee",
       label: t("luchikey.coupons.quote.fee"),
       value: money(fee),
@@ -139,12 +146,12 @@ export function CouponQuotePanel({
       value: money(quote.payAmount),
       strong: true,
     },
-    ...optional(tierBonus > 0, {
+    ...optional(tierBonus > AMOUNT_EPSILON, {
       id: "tierBonus",
       label: t("luchikey.coupons.quote.tierBonus"),
       value: `+${formatUsd(tierBonus, locale)}`,
     }),
-    ...optional(quote.couponBonus > 0, {
+    ...optional(quote.couponBonus > AMOUNT_EPSILON, {
       id: "couponBonus",
       label: t("luchikey.coupons.quote.couponBonus"),
       value: `+${formatUsd(quote.couponBonus, locale)}`,

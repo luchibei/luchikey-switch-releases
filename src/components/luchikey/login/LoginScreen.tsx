@@ -329,7 +329,7 @@ function LoginSheetHeader({
         >
           {t(header.title)}
         </h1>
-        <p className="m-0 mt-px text-[13px] leading-[18px] text-[var(--lk-ink-3)]">
+        <p className="m-0 mt-px text-balance text-[13px] leading-[18px] text-[var(--lk-ink-3)]">
           {t(header.subtitle)}
         </p>
       </div>

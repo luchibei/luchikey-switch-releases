@@ -14,12 +14,13 @@ use super::client::ApiRequest;
 use super::error::{RelayError, RelayErrorKind};
 use super::RelayAccount;
 
-/// 生图工作台 / 对话工作台。
+/// 生图工作台 / 对话工作台 / 网页控制台。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StudioTarget {
     Image,
     Chat,
+    Console,
 }
 
 impl StudioTarget {
@@ -27,6 +28,7 @@ impl StudioTarget {
         match self {
             Self::Image => "image",
             Self::Chat => "chat",
+            Self::Console => "console",
         }
     }
 
@@ -34,6 +36,7 @@ impl StudioTarget {
         match self {
             Self::Image => crate::edition::IMAGE_STUDIO_URL,
             Self::Chat => crate::edition::CHAT_STUDIO_URL,
+            Self::Console => crate::edition::HOME_URL,
         }
     }
 

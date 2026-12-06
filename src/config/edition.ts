@@ -118,13 +118,13 @@ export const OFFICIAL_PROVIDER_IDS: Record<RelayAppId, string> = {
 
 /** 各工具的默认模型；一键配置时会按 Key 实际能用的模型调整（见 `pickRelayModel`）。 */
 export const RELAY_DEFAULT_MODELS = {
-  codex: "gpt-6.1-sol",
+  codex: "gpt-6.2-sol",
   gemini: "gemini-3.8-flash",
 } as const;
 
-/** 控制台给 gpt-6.1-sol 配的上下文窗口，其他模型不写这一项。 */
+/** 控制台给 gpt-6.2-sol 配的上下文窗口，其他模型不写这一项。 */
 const CODEX_CONTEXT_WINDOWS: Record<string, number> = {
-  "gpt-6.1-sol": 272000,
+  "gpt-6.2-sol": 272000,
 };
 
 /** 控制台给这个模型配的上下文窗口；没配的模型返回 undefined（用 Codex 自己的默认值）。 */
@@ -169,7 +169,7 @@ const tomlString = (value: string) => JSON.stringify(value);
 /**
  * Codex 卡片的 config.toml。形状和上游第三方预设（`generateThirdPartyConfig`）一致，
  * 多出来的两行是控制台现在给用户的配置里有的：
- * - `model_context_window`：只对 gpt-6.1-sol 写；
+ * - `model_context_window`：只对 gpt-6.2-sol 写；
  * - `http_headers` 里的标记：Codex 0.164 起靠它给自定义 Key 的供应商启用自带的图片工具，
  *   它不是凭据。
  * Key 不写在这里：存在卡片的 `auth.OPENAI_API_KEY` 里，切换时由后端写进这张表的

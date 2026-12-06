@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { Pencil } from "lucide-react";
@@ -17,7 +17,6 @@ import { Textarea } from "@/components/ui/textarea";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { keyEditApi } from "@/lib/api/relayKeyEdit";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
-import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
@@ -30,7 +29,7 @@ import {
   bulkUpdateFromForm,
   type BulkEditFormValues,
 } from "./bulkEditForm";
-import { runBulk } from "./bulkKeyActions";
+import { formatBulkFailureLines, runBulk } from "./bulkKeyActions";
 import { ExtraGroupsPicker } from "./ExtraGroupsPicker";
 import { GroupSelector } from "./GroupSelector";
 
@@ -100,13 +99,6 @@ function BulkEditBody({
   const [error, setError] = useState<string | null>(null);
   const [failures, setFailures] = useState<string[]>([]);
 
-  useEffect(() => {
-    setTargets(initialKeys);
-    setValues(INITIAL_BULK_EDIT_VALUES);
-    setError(null);
-    setFailures([]);
-  }, [initialKeys]);
-
   const set = <K extends keyof BulkEditFormValues>(
     field: K,
     value: BulkEditFormValues[K],
@@ -169,16 +161,7 @@ function BulkEditBody({
       return;
     }
 
-    const lines = [
-      ...result.failed.map(
-        ({ item, error: err }) =>
-          `#${item.id} ${item.name}：${relayErrorMessage(t, err)}`,
-      ),
-      ...result.skipped.map(
-        (item) =>
-          `#${item.id} ${item.name}：${t("luchikey.keyTools.bulk.skippedAuth")}`,
-      ),
-    ];
+    const lines = formatBulkFailureLines(t, result);
     setFailures(lines);
     toast.error(
       t("luchikey.keyTools.bulk.partialDone", {

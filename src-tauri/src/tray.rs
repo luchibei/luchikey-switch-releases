@@ -1,8 +1,8 @@
 //! 托盘菜单（v7）
 //!
-//! 结构：问题区（出问题才有）→ 反馈行（托盘里刚做完要重启才生效的操作）→ 打开 CC Switch →
-//! 切换式应用的子菜单（Claude Code、Claude Desktop、Codex、Gemini CLI、Grok Build；在「应用」页
-//! 隐藏的不列）→ 轻量模式 → 打开官方网站 / 退出 CC Switch。累加式应用（OpenCode / OpenClaw /
+//! 结构：问题区（出问题才有）→ 反馈行（托盘里刚做完要重启才生效的操作）→ 打开 LuchiKey →
+//! LuchiKey 账号与快捷入口 → 切换式应用的子菜单（Claude Code、Claude Desktop、Codex、Gemini CLI、
+//! Grok Build；在「应用」页隐藏的不列）→ 轻量模式 → 打开官方网站 / 退出 LuchiKey。累加式应用（OpenCode / OpenClaw /
 //! Hermes / Pi / MiniMax Code）不进托盘；托盘里不切模式、不启停路由服务。
 //!
 //! 分三层：`collect_*` 从数据库和设备状态读出快照，`build_menu_model` 把快照变成纯数据的菜单
@@ -78,6 +78,12 @@ static TRAY_SECTION_SUBMENUS: LazyLock<Mutex<HashMap<AppType, Submenu<tauri::Wry
 #[derive(Clone, Copy)]
 pub struct TrayTexts {
     pub show_main: &'static str,
+    pub luchikey_signed_in: &'static str,
+    pub luchikey_signed_in_balance: &'static str,
+    pub luchikey_signed_out: &'static str,
+    pub luchikey_topup: &'static str,
+    pub luchikey_keys: &'static str,
+    pub luchikey_status: &'static str,
     pub open_website: &'static str,
     pub lightweight_mode: &'static str,
     pub quit: &'static str,
@@ -205,6 +211,12 @@ impl TrayTexts {
         match language {
             "en" => Self {
                 show_main: "Open LuchiKey",
+                luchikey_signed_in: "LuchiKey · {account}",
+                luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
+                luchikey_signed_out: "LuchiKey · Not signed in",
+                luchikey_topup: "Open Top-up",
+                luchikey_keys: "Open API Keys",
+                luchikey_status: "Open Service Status",
                 open_website: "Open official website",
                 lightweight_mode: "Lightweight mode",
                 quit: "Quit LuchiKey",
@@ -270,6 +282,12 @@ impl TrayTexts {
             },
             "ko" => Self {
                 show_main: "LuchiKey 열기",
+                luchikey_signed_in: "LuchiKey · {account}",
+                luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
+                luchikey_signed_out: "LuchiKey · 로그인되지 않음",
+                luchikey_topup: "충전 열기",
+                luchikey_keys: "API Key 열기",
+                luchikey_status: "서비스 상태 열기",
                 open_website: "공식 웹사이트 열기",
                 lightweight_mode: "경량 모드",
                 quit: "LuchiKey 종료",
@@ -333,6 +351,12 @@ impl TrayTexts {
             },
             "de" => Self {
                 show_main: "LuchiKey öffnen",
+                luchikey_signed_in: "LuchiKey · {account}",
+                luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
+                luchikey_signed_out: "LuchiKey · Nicht angemeldet",
+                luchikey_topup: "Aufladen öffnen",
+                luchikey_keys: "API-Schlüssel öffnen",
+                luchikey_status: "Dienststatus öffnen",
                 open_website: "Offizielle Website öffnen",
                 lightweight_mode: "Lightweight-Modus",
                 quit: "LuchiKey beenden",
@@ -398,6 +422,12 @@ impl TrayTexts {
             },
             "ru" => Self {
                 show_main: "Открыть LuchiKey",
+                luchikey_signed_in: "LuchiKey · {account}",
+                luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
+                luchikey_signed_out: "LuchiKey · Не выполнен вход",
+                luchikey_topup: "Открыть пополнение",
+                luchikey_keys: "Открыть API-ключи",
+                luchikey_status: "Открыть статус сервиса",
                 open_website: "Открыть официальный сайт",
                 lightweight_mode: "Облегчённый режим",
                 quit: "Выйти из LuchiKey",
@@ -461,6 +491,12 @@ impl TrayTexts {
             },
             "tr" => Self {
                 show_main: "LuchiKey'i aç",
+                luchikey_signed_in: "LuchiKey · {account}",
+                luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
+                luchikey_signed_out: "LuchiKey · Oturum açılmadı",
+                luchikey_topup: "Bakiye Yükle'yi aç",
+                luchikey_keys: "API Anahtarları'nı aç",
+                luchikey_status: "Hizmet Durumu'nu aç",
                 open_website: "Resmî web sitesini aç",
                 lightweight_mode: "Hafif mod",
                 // LuchiKey 版：词尾跟着 LuchiKey 的末音走（'den），上游接在 Switch 后面是 'ten
@@ -525,6 +561,12 @@ impl TrayTexts {
             },
             "ja" => Self {
                 show_main: "LuchiKey を開く",
+                luchikey_signed_in: "LuchiKey · {account}",
+                luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
+                luchikey_signed_out: "LuchiKey · 未ログイン",
+                luchikey_topup: "チャージを開く",
+                luchikey_keys: "API Key を開く",
+                luchikey_status: "サービス状態を開く",
                 open_website: "公式サイトを開く",
                 lightweight_mode: "軽量モード",
                 quit: "LuchiKey を終了",
@@ -590,6 +632,12 @@ impl TrayTexts {
             },
             "zh-TW" => Self {
                 show_main: "開啟 LuchiKey",
+                luchikey_signed_in: "LuchiKey · {account}",
+                luchikey_signed_in_balance: "LuchiKey · {account}（¥{balance}）",
+                luchikey_signed_out: "LuchiKey · 未登入",
+                luchikey_topup: "開啟儲值",
+                luchikey_keys: "開啟 API Key",
+                luchikey_status: "開啟服務狀態",
                 open_website: "開啟官方網站",
                 lightweight_mode: "輕量模式",
                 quit: "退出 LuchiKey",
@@ -653,6 +701,12 @@ impl TrayTexts {
             },
             _ => Self {
                 show_main: "打开 LuchiKey",
+                luchikey_signed_in: "LuchiKey · {account}",
+                luchikey_signed_in_balance: "LuchiKey · {account}（¥{balance}）",
+                luchikey_signed_out: "LuchiKey · 未登录",
+                luchikey_topup: "打开充值",
+                luchikey_keys: "打开 API Key",
+                luchikey_status: "打开服务状态",
                 open_website: "打开官方网站",
                 lightweight_mode: "轻量模式",
                 quit: "退出 LuchiKey",
@@ -2118,6 +2172,59 @@ fn feedback_text(texts: &TrayTexts, feedback: &TrayFeedback) -> String {
 
 /// 菜单上会自己过时的那部分：问题区、反馈行、账号副标题、「退出」写不写后果。
 #[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct LuchikeyTraySummary {
+    pub signed_in: bool,
+    pub account_label: Option<String>,
+    pub balance: Option<f64>,
+}
+
+static LUCHIKEY_TRAY_SUMMARY: LazyLock<Mutex<LuchikeyTraySummary>> =
+    LazyLock::new(|| Mutex::new(LuchikeyTraySummary::default()));
+
+/// 由 `relay_account` 在登录状态或余额刷新后更新托盘展示快照。
+pub(crate) fn update_luchikey_summary(
+    signed_in: bool,
+    account_label: Option<String>,
+    balance: Option<f64>,
+) {
+    let mut guard = LUCHIKEY_TRAY_SUMMARY.lock_recover();
+    guard.signed_in = signed_in;
+    guard.account_label = account_label.filter(|s| !s.trim().is_empty());
+    if signed_in {
+        if balance.is_some() {
+            guard.balance = balance;
+        }
+    } else {
+        guard.balance = None;
+    }
+}
+
+fn current_luchikey_summary() -> LuchikeyTraySummary {
+    LUCHIKEY_TRAY_SUMMARY.lock_recover().clone()
+}
+
+fn format_luchikey_summary_line(texts: &TrayTexts, summary: &LuchikeyTraySummary) -> String {
+    if !summary.signed_in {
+        return texts.luchikey_signed_out.to_string();
+    }
+    let account = summary
+        .account_label
+        .as_deref()
+        .map(|s| truncate_chars(s, MAX_NAME_CHARS))
+        .unwrap_or_else(|| "LuchiKey".to_string());
+    match summary.balance {
+        Some(balance) => {
+            let formatted = format!("{balance:.2}");
+            fill(
+                texts.luchikey_signed_in_balance,
+                &[("account", &account), ("balance", &formatted)],
+            )
+        }
+        None => fill(texts.luchikey_signed_in, &[("account", &account)]),
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 struct MenuStatus {
     problems: Vec<TrayProblem>,
     feedback: Option<TrayFeedback>,
@@ -2126,6 +2233,8 @@ struct MenuStatus {
     update_ready: Option<String>,
     /// 授权中心切号或代理令牌失效也会改变副标题，不能只比较路由状态。
     provider_hints: Vec<(AppType, String, Option<String>)>,
+    /// LuchiKey 账号与余额摘要。
+    luchikey: LuchikeyTraySummary,
 }
 
 // ─── 菜单模型（纯数据）────────────────────────────────────────────────────────
@@ -2501,7 +2610,7 @@ fn build_menu_model(
         menu.push(TrayEntry::Separator);
     }
 
-    // 窗口找不回来时托盘是唯一入口，「打开 CC Switch」一直放在最上面。
+    // 窗口找不回来时托盘是唯一入口，「打开 LuchiKey」一直放在最上面。
     menu.push(TrayEntry::item("show_main", texts.show_main));
     if let Some(version) = &status.update_ready {
         menu.push(TrayEntry::item(
@@ -2509,6 +2618,14 @@ fn build_menu_model(
             fill(texts.install_update, &[("version", version)]),
         ));
     }
+    menu.push(TrayEntry::Separator);
+    menu.push(TrayEntry::label(
+        "info:luchikey",
+        format_luchikey_summary_line(texts, &status.luchikey),
+    ));
+    menu.push(TrayEntry::item("nav:page:lkWallet", texts.luchikey_topup));
+    menu.push(TrayEntry::item("nav:page:lkKeys", texts.luchikey_keys));
+    menu.push(TrayEntry::item("nav:page:lkStatus", texts.luchikey_status));
     menu.push(TrayEntry::Separator);
 
     if !apps.is_empty() {
@@ -2600,6 +2717,7 @@ fn collect_status(
                 })
             })
             .collect(),
+        luchikey: current_luchikey_summary(),
     };
     Ok((snapshots, status))
 }
@@ -3511,6 +3629,9 @@ pub struct TrayNavigation {
     /// 设置分组（`routing`）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
+    /// LuchiKey 全局页（`lkWallet` / `lkKeys` / `lkStatus`）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
     /// `needsRoute`：弹「需要路由」对话框；`add`：开始添加供应商
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intent: Option<String>,
@@ -3520,7 +3641,7 @@ pub struct TrayNavigation {
 
 impl TrayNavigation {
     fn is_empty(&self) -> bool {
-        self.app.is_none() && self.section.is_none()
+        self.app.is_none() && self.section.is_none() && self.page.is_none()
     }
 }
 
@@ -3545,6 +3666,10 @@ fn parse_nav_id(id: &str) -> Option<TrayNavigation> {
         "main" => TrayNavigation::default(),
         "settings" => TrayNavigation {
             section: Some(target?.to_string()),
+            ..Default::default()
+        },
+        "page" => TrayNavigation {
+            page: Some(target?.to_string()),
             ..Default::default()
         },
         "app" => TrayNavigation {

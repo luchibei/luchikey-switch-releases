@@ -54,10 +54,12 @@ export function NavPill({
 }: NavPillProps) {
   const hintId = useId();
   const rail = useShellRail();
-  // 当前页是藏青胶囊：蓝点放上去不到 3:1，改用胶囊上文字的颜色（和名字一样醒目）
+  // 当前页是藏青胶囊：蓝点/红点放上去对比度不够，红点加高对比描边，默认蓝点改用胶囊文字色
   const dotFill =
     dotTone === "danger"
-      ? "bg-[var(--lk-danger)]"
+      ? current
+        ? "bg-[var(--lk-danger)] ring-2 ring-[color:var(--lk-navy-fg)]"
+        : "bg-[var(--lk-danger)]"
       : dotTone === "ok"
         ? "bg-success"
         : current
@@ -119,7 +121,7 @@ export function NavPill({
           {draws !== undefined && draws > 0 && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute end-1 top-0 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--lk-status-ok-dot)] ring-2 ring-[color:var(--lk-window)]"
+              className="pointer-events-none absolute bottom-0 start-1 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--lk-status-ok-dot)] ring-2 ring-[color:var(--lk-window)]"
             >
               <Gift
                 className="h-2.5 w-2.5 text-[var(--lk-page)]"

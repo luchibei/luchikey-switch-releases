@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import i18n from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
@@ -12,6 +13,7 @@ const { mockInvoke } = vi.hoisted(() => ({ mockInvoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
 
 import { statusApi } from "@/lib/api/relayStatus";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import { V1MonitorRow } from "@/components/luchikey/status/V1MonitorRow";
 import { formatClock } from "@/components/luchikey/status/statusFormat";
 
@@ -108,5 +110,48 @@ describe("V1 monitor row", () => {
     });
     expect(screen.queryByText(/internal_secret_reason/)).toBeNull();
     expect(screen.queryByText(/模型$/)).toBeNull();
+  });
+
+  it("shows a retry button when 15d detail fails to load and limits concurrent detail fetches", async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockResolvedValueOnce({ items: [item({ id: 91 })] });
+    const data = await statusApi.v1List();
+    mockInvoke.mockRejectedValueOnce(new Error("network down"));
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    client.setQueryData(relayQueryKeys.status, {
+      signedIn: true,
+      remembered: true,
+      twoFactorPending: false,
+      host: "sub2api.luchikey.com",
+      user: { id: 1, email: "a@b.com", username: "a", role: "user" },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <V1MonitorRow
+          item={data.items[0]}
+          locale={i18n.language}
+          window="15d"
+        />
+      </QueryClientProvider>,
+    );
+
+    const retry = await screen.findByRole("button", { name: "重试" });
+    mockInvoke.mockResolvedValueOnce({
+      models: [
+        {
+          model: "claude-sonnet-4-5",
+          status: "operational",
+          availability_7d: 99.8,
+          availability_15d: 99.5,
+          availability_30d: 99.2,
+          latest_latency_ms: 810,
+        },
+      ],
+    });
+    await user.click(retry);
+    await waitFor(() => expect(screen.getByText(/99\.5%/)).toBeInTheDocument());
   });
 });

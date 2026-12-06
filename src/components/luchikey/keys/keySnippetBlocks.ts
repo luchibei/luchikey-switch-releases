@@ -290,6 +290,23 @@ export function buildClientBlocks(
       ];
     }
 
+    case "windsurf": {
+      const block = (k: string) =>
+        [
+          `Base URL: ${endpoints.openai}`,
+          `API Key: ${cleanEnvValue(k)}`,
+          `Model IDs: ${recModels}`,
+        ].join("\n");
+      return [
+        {
+          id: "windsurf-settings",
+          title: "Windsurf → Settings → Custom Provider",
+          code: block(shownKey),
+          copyCode: block(fullKey),
+        },
+      ];
+    }
+
     case "cline": {
       const blocks: SnippetBlock[] = [];
       if (norm === "gemini") {

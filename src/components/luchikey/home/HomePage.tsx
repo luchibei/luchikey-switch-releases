@@ -28,6 +28,7 @@ import { HomeStudioSection } from "../studio/HomeStudioSection";
 import { useSupportCenter } from "../support/SupportCenter";
 import { requestCreateKey } from "../keys/createKeyIntent";
 import { refreshPaymentSwitches } from "../wallet/payment/paymentSwitches";
+import { requestRedeemFocus } from "../wallet/redeemIntent";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { useHomeGreeting } from "./greeting";
 import {
@@ -211,6 +212,10 @@ export function HomePage({
             <NewUserChecklist
               // 换账号时重来：「×」只隐藏当前账号的这张卡
               key={status?.user?.id ?? "none"}
+              onRedeem={() => {
+                requestRedeemFocus();
+                onNavigate("lkWallet");
+              }}
               onCreateKey={() => {
                 requestCreateKey();
                 onNavigate("lkKeys");

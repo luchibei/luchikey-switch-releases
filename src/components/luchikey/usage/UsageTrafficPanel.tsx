@@ -40,6 +40,7 @@ import {
 import { localDay } from "@/lib/luchikey/usageRange";
 import { cn } from "@/lib/utils";
 import { SearchableSelect } from "./SearchableSelect";
+import { usePrefersReducedMotion } from "./usePrefersReducedMotion";
 import {
   useTrafficDetails,
   useTrafficKeys,
@@ -77,6 +78,7 @@ function formatSiteTimestamp(iso: string, timeZone: string, locale: string) {
 export function UsageTrafficPanel() {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
+  const reducedMotion = usePrefersReducedMotion();
   const today = localDay(new Date());
 
   const [period, setPeriod] = useState<TrafficPeriod>("month");
@@ -448,11 +450,13 @@ export function UsageTrafficPanel() {
                       dataKey="uploadBytes"
                       stackId="traffic"
                       fill="var(--lk-status-info-dot)"
+                      isAnimationActive={!reducedMotion}
                     />
                     <Bar
                       dataKey="downloadBytes"
                       stackId="traffic"
                       fill="var(--lk-status-ok-dot)"
+                      isAnimationActive={!reducedMotion}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>

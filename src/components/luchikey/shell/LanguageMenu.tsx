@@ -12,6 +12,36 @@ import { HoverTip } from "@/components/ui/hover-tip";
 import { LANGUAGES, type Language } from "@/i18n/languages";
 import { useQuickLanguage } from "./useQuickLanguage";
 
+/** 语言单选列表（标题条和窄窗账号溢出子菜单共用） */
+export function LanguageRadioItems({
+  language,
+  changing,
+  onChange,
+}: {
+  language: Language;
+  changing: boolean;
+  onChange: (next: Language) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <DropdownMenuRadioGroup
+      value={language}
+      onValueChange={(value) => onChange(value as Language)}
+    >
+      {LANGUAGES.map((item) => (
+        <DropdownMenuRadioItem
+          key={item.id}
+          value={item.id}
+          lang={item.locale}
+          disabled={changing}
+        >
+          {t(item.labelKey)}
+        </DropdownMenuRadioItem>
+      ))}
+    </DropdownMenuRadioGroup>
+  );
+}
+
 /** 标题条语言切换菜单（8 种语言，均显示本族名） */
 export function LanguageMenu({ className }: { className?: string }) {
   const { t } = useTranslation();
@@ -36,21 +66,11 @@ export function LanguageMenu({ className }: { className?: string }) {
         </DropdownMenuTrigger>
       </HoverTip>
       <DropdownMenuContent align="end">
-        <DropdownMenuRadioGroup
-          value={language}
-          onValueChange={(value) => void change(value as Language)}
-        >
-          {LANGUAGES.map((item) => (
-            <DropdownMenuRadioItem
-              key={item.id}
-              value={item.id}
-              lang={item.locale}
-              disabled={changing}
-            >
-              {t(item.labelKey)}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
+        <LanguageRadioItems
+          language={language}
+          changing={changing}
+          onChange={(next) => void change(next)}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );

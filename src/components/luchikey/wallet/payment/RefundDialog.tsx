@@ -19,6 +19,7 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../../account/accountQueries";
+import { relayQueryKeys } from "../../account/queries";
 import { methodLabel, paymentErrorText } from "./paymentText";
 
 const MAX_REASON_LENGTH = 500;
@@ -69,6 +70,9 @@ export function RefundDialog({
       toast.success(t("luchikey.orders.refundRequested"));
       await queryClient.invalidateQueries({
         queryKey: ["luchikey-relay", "payment-orders"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.paymentOrder(order.id),
       });
       if (mountedRef.current && isSameSessionTarget(queryClient, target)) {
         close();

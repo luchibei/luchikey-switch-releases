@@ -259,7 +259,7 @@ describe("PricesPage", () => {
         expect(screen.getByText(/In ¥1\.50 \/ 1M/)).toBeInTheDocument();
       });
       expect(screen.getByText(/Official In ¥21\.60 \/ 1M/)).toBeInTheDocument();
-      expect(screen.getByText(/~50% of official/)).toBeInTheDocument();
+      expect(screen.getByText(/~5\/10 of official/)).toBeInTheDocument();
     } finally {
       await i18n.changeLanguage("zh");
     }
@@ -800,6 +800,58 @@ describe("PricesPage", () => {
 
       await user.click(screen.getByRole("button", { name: "重置筛选" }));
       expect(screen.getByText("claude-sonnet-4")).toBeInTheDocument();
+      const copyBtns = screen.getAllByRole("button", { name: "复制模型名" });
+      expect(copyBtns[0].className).toContain("h-7");
+      expect(copyBtns[0].className).toContain("w-7");
+    });
+
+    it("falls back to pricingQuery.data.description when signed in with modelPlazaRequireAuth", async () => {
+      mockInvoke.mockImplementation(
+        async (cmd: string, args?: { endpoint?: string }) => {
+          if (cmd === "relay_account_status") {
+            return {
+              signedIn: true,
+              remembered: true,
+              twoFactorPending: false,
+              host: "sub2api.luchikey.com",
+              user: { id: 1, email: "user@example.com", username: "" },
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+            return {
+              model_plaza_enabled: true,
+              model_plaza_require_auth: true,
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "pricing.list") {
+            return {
+              description: "受保护广场说明",
+              usd_to_cny_rate: 7.2,
+              usd_to_cny_rate_defaulted: false,
+              currency: { wallet_currency: "USD", wallet_unit_value: 1 },
+              groups: [],
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "groups.rates") {
+            return {};
+          }
+          if (cmd === "relay_groups_list") {
+            return [];
+          }
+          return null;
+        },
+      );
+
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <PricesPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText("受保护广场说明")).toBeInTheDocument();
     });
   });
 });
