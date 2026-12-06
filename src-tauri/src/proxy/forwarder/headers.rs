@@ -204,7 +204,12 @@ pub(super) fn should_preserve_exact_header_case(
 }
 
 const DISABLE_STREAM_GZIP_ENV: &str = "LUCHIKEY_DISABLE_STREAM_GZIP";
-const STREAM_GZIP_HOSTS: [&str; 2] = ["sub2api.luchikey.com", "api.luchikey.com"];
+const STREAM_GZIP_HOSTS: [&str; 4] = [
+    "sub2api.luchikey.com",
+    "api.luchikey.com",
+    "sub2api.luchikey.cn",
+    "api.luchikey.cn",
+];
 
 fn normalized_host_name(authority_or_host: &str) -> String {
     let trimmed = authority_or_host.trim().trim_end_matches('.');

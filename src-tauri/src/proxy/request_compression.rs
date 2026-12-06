@@ -6,7 +6,12 @@ use std::io::Write;
 const MIN_COMPRESS_BYTES: usize = 16 * 1024;
 const ASYNC_COMPRESS_THRESHOLD_BYTES: usize = 1024 * 1024;
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
-const ALLOWED_HOSTS: [&str; 2] = ["sub2api.luchikey.com", "api.luchikey.com"];
+const ALLOWED_HOSTS: [&str; 4] = [
+    "sub2api.luchikey.com",
+    "api.luchikey.com",
+    "sub2api.luchikey.cn",
+    "api.luchikey.cn",
+];
 const GENERATION_PATHS: [&str; 10] = [
     "/v1/responses",
     "/v1/responses/compact",
