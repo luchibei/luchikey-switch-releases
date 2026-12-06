@@ -2462,6 +2462,14 @@ impl RequestForwarder {
             .parse::<http::Uri>()
             .ok()
             .and_then(|u| u.authority().map(|a| a.to_string()));
+        let request_streaming_gzip = !needs_transform
+            && !codex_responses_to_chat
+            && !codex_responses_to_anthropic
+            && should_request_streaming_gzip(
+                upstream_host.as_deref(),
+                request_is_streaming,
+                headers,
+            );
 
         // OpenCode Go places two hard requirements on clients
         // (<https://opencode.ai/docs/go/>); satisfy both, only for its upstream.
@@ -2524,6 +2532,7 @@ impl RequestForwarder {
             codex_unmanaged_upstream: matches!(app_type, AppType::Codex)
                 && !provider.is_codex_oauth(),
             force_identity_encoding,
+            request_streaming_gzip,
             is_copilot,
             custom_user_agent,
             opencode_fallback_user_agent,

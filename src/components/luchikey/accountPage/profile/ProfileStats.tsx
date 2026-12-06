@@ -33,7 +33,7 @@ export function ProfileStats({ profile }: { profile: Profile }) {
   return (
     <ul
       aria-label={t("luchikey.profile.statsLabel")}
-      className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2.5 p-0"
+      className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(196px,1fr))] gap-2.5 p-0"
     >
       <li className="min-w-0">
         <StatTile

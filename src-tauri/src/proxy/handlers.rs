@@ -691,6 +691,7 @@ async fn handle_claude_transform(
 
     if use_streaming {
         // 根据 api_format 选择流式转换器
+        let response = response.into_gzip_decoded_stream();
         let stream = response.bytes_stream();
         let stream = if let Some(hook) = terminal_hook.take() {
             let succeeded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1438,7 +1439,7 @@ fn codex_native_responses_stream(
     response: super::hyper_client::ProxyResponse,
     ctx: &RequestContext,
 ) -> std::pin::Pin<Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send>> {
-    let stream = response.bytes_stream();
+    let stream = response.into_gzip_decoded_stream().bytes_stream();
     if matches!(ctx.app_type, AppType::Codex)
         && ProviderKind::declared(&ctx.provider) == Some(ProviderKind::GitHubCopilot)
     {
@@ -1872,6 +1873,7 @@ async fn handle_codex_chat_to_responses_transform(
     }
 
     if is_stream || response.is_sse() {
+        let response = response.into_gzip_decoded_stream();
         let stream = response.bytes_stream();
         let sse_stream = create_responses_sse_stream_from_chat_with_context(stream, tool_context);
         let sse_stream = record_responses_sse_stream(
@@ -2132,6 +2134,7 @@ async fn handle_codex_anthropic_to_responses_transform(
     // explicit JSON media type. Explicit JSON is buffered below so 2xx error
     // envelopes and gateways that ignore stream:true can be converted faithfully.
     if response.is_sse() || (is_stream && !response.is_json()) {
+        let response = response.into_gzip_decoded_stream();
         let stream = response.bytes_stream();
         let sse_stream =
             create_responses_sse_stream_from_anthropic_with_context(stream, codex_tool_context);
@@ -3941,7 +3944,7 @@ mod tests {
     #[test]
     fn claude_desktop_gateway_auth_rejects_missing_malformed_and_non_utf8_headers() {
         assert_gateway_auth_rejected(validate_claude_desktop_gateway_token(
-            &HeaderMap::new(),
+            &axum::http::HeaderMap::new(),
             TEST_GATEWAY_TOKEN,
         ));
 
@@ -4569,7 +4572,7 @@ data: [DONE]\n\n";
         let ctx = RequestContext::new(
             &state,
             &request,
-            &HeaderMap::new(),
+            &axum::http::HeaderMap::new(),
             AppType::Claude,
             "Claude",
             "claude",
@@ -4620,7 +4623,7 @@ data: [DONE]\n\n";
             ),
         ] {
             for content_type in ["text/event-stream", "application/json"] {
-                let mut headers = HeaderMap::new();
+                let mut headers = axum::http::HeaderMap::new();
                 headers.insert("content-type", HeaderValue::from_static(content_type));
                 headers.insert(
                     "content-length",
@@ -4701,7 +4704,7 @@ data: [DONE]\n\n";
         let ctx = RequestContext::new(
             &state,
             &request,
-            &HeaderMap::new(),
+            &axum::http::HeaderMap::new(),
             AppType::Claude,
             "Claude",
             "claude",
@@ -4752,7 +4755,7 @@ data: [DONE]\n\n";
                 .as_ref()
                 .unwrap()
                 .contains_key("lookup"));
-            let mut headers = HeaderMap::new();
+            let mut headers = axum::http::HeaderMap::new();
             headers.insert(
                 "content-type",
                 HeaderValue::from_static(if upstream_sse {
@@ -6286,6 +6289,99 @@ mod stack_tests {
             assert_eq!(decoded.as_ref(), raw_json);
             assert!(headers.get(axum::http::header::CONTENT_ENCODING).is_none());
             assert!(headers.get(axum::http::header::CONTENT_LENGTH).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_codex_native_compaction_response_decodes_gzip_sse_across_chunk_sizes() {
+        use crate::database::Database;
+        use crate::mode::stack::StackTarget;
+        use crate::provider::Provider;
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use http_body_util::BodyExt;
+        use std::io::Write;
+        use std::sync::Arc;
+
+        let raw_sse = concat!(
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_cmp_1\"}}\n\n",
+            "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"summary text\"}\n\n",
+            "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"summary text\"}]}}\n\n",
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_cmp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"summary text\"}]}],\"usage\":{\"input_tokens\":100,\"output_tokens\":20}}}\n\n",
+        );
+        let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(raw_sse.as_bytes()).unwrap();
+        let compressed = enc.finish().unwrap();
+
+        let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
+        state.config.write().await.enable_logging = false;
+        let req_json = serde_json::json!({ "model": "gpt-6.1-sol", "stream": true });
+        let ctx = RequestContext::new(
+            &state,
+            &req_json,
+            &axum::http::HeaderMap::new(),
+            AppType::Codex,
+            "Codex",
+            "codex",
+            Some(StackTarget {
+                provider: Provider::with_id("p1".into(), "P1".into(), serde_json::json!({}), None),
+                upstream_model: "gpt-6.1-sol".into(),
+                original_model: "gpt-6.1-sol".into(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        for chunk_size in [1usize, 7, 8192] {
+            let chunks: Vec<Result<Bytes, std::io::Error>> = compressed
+                .chunks(chunk_size)
+                .map(|c| Ok(Bytes::copy_from_slice(c)))
+                .collect();
+            let stream = futures::stream::iter(chunks);
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("content-type", "text/event-stream".parse().unwrap());
+            headers.insert("content-encoding", "gzip".parse().unwrap());
+            headers.insert(
+                "content-length",
+                compressed.len().to_string().parse().unwrap(),
+            );
+
+            let resp = super::super::hyper_client::ProxyResponse::streamed(
+                StatusCode::OK,
+                headers,
+                stream,
+            );
+            let out = handle_codex_native_compaction_response(resp, &ctx, &state, None)
+                .await
+                .expect("compaction response should succeed");
+            assert!(out.headers().get("content-encoding").is_none());
+            assert!(out.headers().get("content-length").is_none());
+
+            let mut body = out.into_body();
+            let mut collected = Vec::new();
+            let mut io_errors = 0usize;
+            while let Some(frame_res) = body.frame().await {
+                match frame_res {
+                    Ok(frame) => {
+                        if let Ok(data) = frame.into_data() {
+                            collected.extend_from_slice(&data);
+                        }
+                    }
+                    Err(_) => io_errors += 1,
+                }
+            }
+            assert_eq!(io_errors, 0, "chunk_size={chunk_size}");
+            let text = String::from_utf8(collected).expect("decoded SSE must be valid UTF-8");
+            assert_eq!(
+                text.matches("\"type\":\"compaction\"").count(),
+                2,
+                "expected compaction item in output_item.done + completed (chunk_size={chunk_size})"
+            );
+            assert_eq!(
+                text.matches("response.completed").count(),
+                2,
+                "expected event + data type for response.completed (chunk_size={chunk_size})"
+            );
         }
     }
 }

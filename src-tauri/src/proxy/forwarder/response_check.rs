@@ -330,6 +330,7 @@ impl RequestForwarder {
     ) -> Result<ProxyResponse, ProxyError> {
         const MAX_PRIME_BYTES: usize = 256 * 1024;
 
+        let response = response.into_gzip_decoded_stream();
         let status = response.status();
         let headers = response.headers().clone();
         let mut stream = Box::pin(response.bytes_stream());
@@ -429,6 +430,7 @@ impl RequestForwarder {
             timeout => timeout.min(MAX_HOLD),
         };
         let deadline = tokio::time::Instant::now() + window;
+        let response = response.into_gzip_decoded_stream();
         let status = response.status();
         let headers = response.headers().clone();
         let mut stream = Box::pin(response.bytes_stream());

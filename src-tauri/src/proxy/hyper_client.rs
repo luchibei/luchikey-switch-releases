@@ -149,6 +149,37 @@ impl ProxyResponse {
         }
     }
 
+    /// If upstream returned `content-encoding: gzip|x-gzip`, wrap the byte stream
+    /// in an incremental gzip decoder and strip stale encoding/length headers so
+    /// downstream SSE parsers and preflight checks always see plaintext SSE.
+    /// Idempotent once stripped.
+    pub fn into_gzip_decoded_stream(self) -> Self {
+        let (inner, hook) = self.take_success_terminal_hook();
+        let decode = matches!(
+            crate::proxy::content_encoding::get_content_encoding(inner.headers()).as_deref(),
+            Some("gzip" | "x-gzip")
+        );
+        if !decode {
+            return match hook {
+                Some(h) => inner.with_success_terminal_hook(h),
+                None => inner,
+            };
+        }
+        let status = inner.status();
+        let mut headers = inner.headers().clone();
+        crate::proxy::response_processor::strip_entity_headers_for_rebuilt_body(&mut headers);
+        crate::proxy::response_processor::strip_hop_by_hop_response_headers(&mut headers);
+        let decoded = crate::proxy::content_encoding::decode_gzip_stream(
+            inner.bytes_stream(),
+            MAX_RESPONSE_BODY_BYTES,
+        );
+        let out = Self::streamed(status, headers, decoded);
+        match hook {
+            Some(h) => out.with_success_terminal_hook(h),
+            None => out,
+        }
+    }
+
     pub fn status(&self) -> http::StatusCode {
         match self {
             Self::Hyper(r) => r.status(),

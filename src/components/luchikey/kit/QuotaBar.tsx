@@ -36,8 +36,11 @@ export function QuotaBar({
   return (
     <div className={cn("min-w-0", className)} {...rest}>
       {hasCaption && (
-        <div className="lk-num flex min-w-0 items-baseline justify-between gap-3 text-[12.5px] leading-[18px]">
-          <span className="min-w-0 truncate text-[var(--lk-ink-2)]">
+        <div className="lk-num flex min-w-0 flex-wrap items-baseline justify-between gap-x-2.5 gap-y-0.5 text-[12.5px] leading-[18px]">
+          <span
+            title={typeof label === "string" ? label : undefined}
+            className="min-w-0 text-[var(--lk-ink-2)]"
+          >
             {label}
           </span>
           {hint && (
