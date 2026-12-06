@@ -60,7 +60,9 @@ function bucketDetail(
     score !== null
       ? t("luchikey.statusV2.matrix.score", { score: Math.round(score) })
       : null,
-    formatMonitorPercent(m.successRate),
+    t("luchikey.status.availabilityPercent", {
+      percent: (m.successRate * 100).toFixed(1),
+    }),
     formatLatencyDetail(
       m.ttft?.avgMs,
       m.ttft?.p50Ms,
@@ -133,8 +135,18 @@ export function V2MatrixRow({
         <span className="lk-num flex shrink-0 flex-wrap gap-x-2.5 text-[12px] text-[var(--lk-ink-2)]">
           {m.hasSamples ? (
             <>
-              <span>{formatMonitorPercent(m.successRate)}</span>
-              <span>{formatLatency(m.ttft?.p50Ms)}</span>
+              <span>
+                {t("luchikey.status.availabilityPercent", {
+                  percent: (m.successRate * 100).toFixed(1),
+                })}
+              </span>
+              {m.ttft?.p50Ms !== null && m.ttft?.p50Ms !== undefined && (
+                <span>
+                  {t("luchikey.status.ttftMs", {
+                    ms: Math.round(m.ttft.p50Ms),
+                  })}
+                </span>
+              )}
               <span>
                 {t("luchikey.status.metrics.cacheValue", {
                   value: formatMonitorPercent(m.cacheRate),

@@ -374,7 +374,7 @@ describe("LuchiKeyShell", () => {
     );
 
     const banner = screen.getByTestId("lk-gateway-offline-banner");
-    expect(banner).toHaveTextContent("暂时连不上 LuchiKey：连接超时");
+    expect(banner).toHaveTextContent("连接超时");
     await user.click(
       within(banner).getByRole("button", { name: "检查代理设置" }),
     );

@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RefreshCw } from "lucide-react";
 import {
@@ -53,6 +53,7 @@ interface CouponPickerProps {
 export function CouponPicker(props: CouponPickerProps) {
   const { t } = useTranslation();
   const labelId = useId();
+  const [expanded, setExpanded] = useState(false);
   const { coupons, loadFailed, selectedId } = props;
   if (loadFailed) {
     return (
@@ -72,6 +73,10 @@ export function CouponPicker(props: CouponPickerProps) {
   const usableCount = coupons.filter(
     (coupon) => couponUnusable(coupon, props.amount, props.currency) === null,
   ).length;
+  const visibleCoupons =
+    expanded || coupons.length <= 3
+      ? coupons
+      : coupons.filter((c, i) => i < 3 || c.id === selectedId);
   return (
     <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
       <legend
@@ -86,7 +91,7 @@ export function CouponPicker(props: CouponPickerProps) {
       <div
         role="radiogroup"
         aria-labelledby={labelId}
-        className="flex max-h-[188px] flex-col gap-1.5 overflow-y-auto"
+        className="flex min-w-0 flex-col gap-1.5"
       >
         <CouponOption
           name={labelId}
@@ -99,10 +104,10 @@ export function CouponPicker(props: CouponPickerProps) {
         {waiting && (
           <div
             aria-hidden="true"
-            className="h-10 shrink-0 rounded-[14px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+            className="h-10 rounded-[14px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
           />
         )}
-        {coupons.map((coupon) => (
+        {visibleCoupons.map((coupon) => (
           <CouponChoice
             key={coupon.id}
             group={labelId}
@@ -111,6 +116,16 @@ export function CouponPicker(props: CouponPickerProps) {
           />
         ))}
       </div>
+      {!expanded && coupons.length > 3 && (
+        <PillButton
+          size="sm"
+          variant="link"
+          className="-ms-2.5 self-start"
+          onClick={() => setExpanded(true)}
+        >
+          {t("luchikey.coupons.picker.showAll", { count: coupons.length })}
+        </PillButton>
+      )}
       <NoStackNote {...props} />
       <PickerStatus {...props} />
     </fieldset>
@@ -191,18 +206,28 @@ function CouponOption({
         disabled={disabled}
         onChange={onSelect}
       />
+      {/* lk-choice + data-checked：Windows 对比度主题里补边框、选中的换高亮色，键盘焦点画在这里（kit.css） */}
       <span
+        data-checked={checked || undefined}
         className={cn(
-          "flex min-w-0 items-center gap-2.5 rounded-[14px] px-3 py-2 motion-safe:transition-colors",
+          "lk-choice flex min-w-0 items-center gap-2.5 rounded-[14px] px-3 py-2 motion-safe:transition-colors",
           "peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--lk-link)]",
           checked
             ? "bg-[var(--lk-selected)] shadow-[inset_0_0_0_1.5px_var(--lk-link)]"
-            : "bg-[var(--lk-fill)] hover:bg-[var(--lk-fill-hover)]",
-          dimmed && "opacity-55",
+            : dimmed
+              ? "bg-transparent shadow-[inset_0_0_0_1px_var(--lk-line)]"
+              : "bg-[var(--lk-fill)] hover:bg-[var(--lk-fill-hover)]",
         )}
       >
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[13px] font-bold leading-5 text-[var(--lk-ink-1)]">
+          <span
+            className={cn(
+              "truncate text-[13px] font-bold leading-5",
+              dimmed && !checked
+                ? "text-[var(--lk-ink-2)]"
+                : "text-[var(--lk-ink-1)]",
+            )}
+          >
             {title}
           </span>
           {/* 说明（含用不了的原因）最多两行，不截成一行：灰掉的券要看得到为什么 */}
@@ -224,7 +249,14 @@ function CouponOption({
           </span>
         </span>
         {badge && (
-          <span className="lk-num shrink-0 text-[13px] font-extrabold text-[var(--lk-status-warn-fg)]">
+          <span
+            className={cn(
+              "lk-num shrink-0 text-[13px] font-extrabold",
+              dimmed
+                ? "text-[var(--lk-ink-3)]"
+                : "text-[var(--lk-status-warn-fg)]",
+            )}
+          >
             {badge}
           </span>
         )}

@@ -90,4 +90,16 @@ describe("SegmentedSwitch", () => {
     const { group } = renderSwitch();
     expect(group).not.toHaveAttribute("aria-busy");
   });
+
+  it("uses the navy tone by default", () => {
+    const { group } = renderSwitch();
+    expect(group).toHaveAttribute("data-tone", "navy");
+  });
+
+  it("can use the outlined tone next to a navy primary button", () => {
+    const { group, button } = renderSwitch({ tone: "outline" });
+    // kit.css 按 data-tone 画描边款；选中语义不变
+    expect(group).toHaveAttribute("data-tone", "outline");
+    expect(button("中转站")).toHaveAttribute("aria-pressed", "true");
+  });
 });

@@ -34,7 +34,7 @@ const zhFeatures: FeatureTexts = {
   modelPlaza: ["模型广场", "全部可用的模型"],
   availableChannels: ["可用渠道", "各分组能用哪些模型"],
   status: ["服务状态", "渠道是否正常、最近的故障"],
-  pelican: ["鹈鹕测智", "各模型定时画同一只鹈鹕，看看有没有降智"],
+  pelican: ["鹈鹕测智", "降智检测：各模型定时画鹈鹕"],
   checkin: ["每日签到", "转一转，领今天的奖励"],
   lottery: ["幸运抽奖", "用抽奖次数赢余额和奖品"],
   affiliate: ["邀请返利", "邀请朋友注册，得返利"],
@@ -56,7 +56,7 @@ const zhFeatures: FeatureTexts = {
   plugins: ["插件", "工具的插件"],
   apps: ["更多工具", "安装和显示其他命令行工具"],
   settings: ["设置", "代理、更新、数据和关于"],
-  toggleTheme: ["切换深色 / 浅色", "换一种外观"],
+  toggleTheme: ["外观：跟随系统 / 浅色 / 深色", "在设置里选择外观"],
 };
 
 const zhTWFeatures: FeatureTexts = {
@@ -83,7 +83,7 @@ const zhTWFeatures: FeatureTexts = {
   modelPlaza: ["模型廣場", "全部可用的模型"],
   availableChannels: ["可用渠道", "各分組能用哪些模型"],
   status: ["服務狀態", "渠道是否正常、最近的故障"],
-  pelican: ["鵜鶘測智", "各模型定時畫同一隻鵜鶘，看看有沒有降智"],
+  pelican: ["鵜鶘測智", "降智檢測：各模型定時畫鵜鶘"],
   checkin: ["每日簽到", "轉一轉，領今天的獎勵"],
   lottery: ["幸運抽獎", "用抽獎次數贏餘額和獎品"],
   affiliate: ["邀請返利", "邀請朋友註冊，得返利"],
@@ -105,7 +105,7 @@ const zhTWFeatures: FeatureTexts = {
   plugins: ["外掛", "工具的外掛"],
   apps: ["更多工具", "安裝和顯示其他命令列工具"],
   settings: ["設定", "代理、更新、資料和關於"],
-  toggleTheme: ["切換深色 / 淺色", "換一種外觀"],
+  toggleTheme: ["外觀：跟隨系統 / 淺色 / 深色", "在設定裡選擇外觀"],
 };
 
 const enFeatures: FeatureTexts = {
@@ -134,7 +134,7 @@ const enFeatures: FeatureTexts = {
   status: ["Service status", "Channel health and recent incidents"],
   pelican: [
     "Pelican showcase",
-    "Each model draws the same pelican on a schedule: spot downgrades",
+    "Spot downgrades: every model draws the same pelican",
   ],
   checkin: ["Daily check-in", "Spin for today's reward"],
   lottery: ["Lucky draw", "Use your draws to win balance and prizes"],
@@ -157,7 +157,10 @@ const enFeatures: FeatureTexts = {
   plugins: ["Plugins", "Plugins for your tools"],
   apps: ["More tools", "Install and show other CLI tools"],
   settings: ["Settings", "Proxy, updates, data and about"],
-  toggleTheme: ["Toggle dark / light", "Switch the appearance"],
+  toggleTheme: [
+    "Appearance: system, light or dark",
+    "Choose the appearance in Settings",
+  ],
 };
 
 const zh: Messages = {

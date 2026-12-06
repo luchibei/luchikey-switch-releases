@@ -100,18 +100,24 @@ export function PelicanLoadFailed({
 
 /** 列表加载中：2 行 × 4 张 4:3 灰卡 */
 export function PelicanSkeleton() {
+  const { t } = useTranslation();
   return (
-    <ul
-      aria-hidden="true"
-      data-testid="lk-pelican-skeleton"
-      className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3 p-0"
-    >
-      {Array.from({ length: 8 }, (_, index) => (
-        <li
-          key={index}
-          className="aspect-[4/3] rounded-[var(--lk-radius-card)] bg-[var(--lk-fill)] motion-safe:animate-pulse"
-        />
-      ))}
-    </ul>
+    <>
+      <p role="status" className="sr-only">
+        {t("luchikey.pelican.stage.loading")}
+      </p>
+      <ul
+        aria-hidden="true"
+        data-testid="lk-pelican-skeleton"
+        className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3 p-0"
+      >
+        {Array.from({ length: 8 }, (_, index) => (
+          <li
+            key={index}
+            className="aspect-[4/3] rounded-[var(--lk-radius-card)] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+          />
+        ))}
+      </ul>
+    </>
   );
 }

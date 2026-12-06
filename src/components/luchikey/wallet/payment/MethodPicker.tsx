@@ -98,18 +98,32 @@ function MethodOption({
         if (unavailable || disabled) return;
         onChange(name);
       }}
+      // lk-choice：Windows 对比度主题里补边框，选中的一项换高亮色（kit.css）
       className={cn(
-        "flex min-w-0 items-center gap-2.5 rounded-[16px] px-3 py-2.5 text-start motion-safe:transition-colors",
+        "lk-choice flex min-w-0 items-center gap-2.5 rounded-[16px] px-3 py-2.5 text-start motion-safe:transition-colors",
         checked
           ? "bg-[var(--lk-selected)] shadow-[inset_0_0_0_1.5px_var(--lk-link)]"
-          : "bg-[var(--lk-fill)]",
-        !checked && !unavailable && "hover:bg-[var(--lk-fill-hover)]",
-        unavailable && "cursor-not-allowed opacity-55",
+          : unavailable
+            ? "bg-transparent shadow-[inset_0_0_0_1px_var(--lk-line)]"
+            : "bg-[var(--lk-fill)] hover:bg-[var(--lk-fill-hover)]",
+        unavailable && "cursor-not-allowed",
       )}
     >
-      <MethodBadge method={name} />
+      <span
+        className={cn(
+          "inline-flex shrink-0",
+          unavailable && "opacity-50 grayscale",
+        )}
+      >
+        <MethodBadge method={name} />
+      </span>
       <span className="flex min-w-0 flex-col">
-        <span className="truncate text-[13.5px] font-bold leading-5 text-[var(--lk-ink-1)]">
+        <span
+          className={cn(
+            "truncate text-[13.5px] font-bold leading-5",
+            unavailable ? "text-[var(--lk-ink-2)]" : "text-[var(--lk-ink-1)]",
+          )}
+        >
           {methodLabel(t, name, limits?.displayName)}
         </span>
         <span className="truncate text-[11.5px] leading-4 text-[var(--lk-ink-3)]">

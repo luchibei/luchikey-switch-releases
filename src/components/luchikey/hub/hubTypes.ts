@@ -42,8 +42,7 @@ export type HubAction =
   | "contact"
   | "notices"
   | "imageStudio"
-  | "chatStudio"
-  | "toggleTheme";
+  | "chatStudio";
 
 /** 外部地址：会员代充商店（另一个系统，在系统浏览器里打开） */
 export type HubExternal = "shop";
@@ -77,6 +76,8 @@ export interface HubFeature {
   paletteOnly?: boolean;
   /** 快捷搜索里放在「快捷操作」一组 */
   quick?: boolean;
+  /** 全局快捷键（如 "1".."6" 或 ","），用于在命令面板显示 */
+  shortcut?: string;
 }
 
 /** 过滤入口要看的状态 */

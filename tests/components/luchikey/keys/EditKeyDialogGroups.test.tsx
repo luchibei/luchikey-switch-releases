@@ -166,7 +166,7 @@ describe("EditKeyDialog other groups", () => {
     );
   });
 
-  it("embeds GroupSelector for primary group and only reveals OpenAI tier when an OpenAI group is chosen", async () => {
+  it("embeds GroupSelector for the primary group without any tier switch", async () => {
     const user = userEvent.setup();
     renderDialog();
     const dialog = await screen.findByTestId("lk-edit-key-dialog");
@@ -176,8 +176,8 @@ describe("EditKeyDialog other groups", () => {
     await user.click(within(dialog).getByRole("button", { name: /更多设置/ }));
     expect(within(dialog).queryByText("OpenAI 默认服务档位")).toBeNull();
 
-    // 在嵌入式 GroupSelector 中切换主分组到 OpenAI (#5)
+    // 切换主分组到 OpenAI (#5) 后同样不显示 OpenAI 档位
     await user.click(within(dialog).getByTestId("lk-group-option-5"));
-    expect(within(dialog).getByText("OpenAI 默认服务档位")).toBeInTheDocument();
+    expect(within(dialog).queryByText("OpenAI 默认服务档位")).toBeNull();
   });
 });

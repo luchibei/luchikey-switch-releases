@@ -15,9 +15,26 @@ const REASON_KEYS: Record<string, string> = {
   REDEEM_CODE_INVALID: "luchikey.errors.redeemNotFound",
   REDEEM_CODE_LOCKED: "luchikey.errors.redeemLocked",
   API_KEY_CREATE_RATE_LIMITED: "luchikey.errors.keyCreateLimited",
-  // Key 的分组（新建、编辑）：停用或没权限的分组、分组列表不合规
+  // 新建 Key：自定义 Key 重复、太短、有不认的字符，Key 数量到上限。API_KEY_RATE_LIMITED 是
+  // 自定义 Key 和已有的 Key 重复满 20 次（只数重复，填错格式不算；24 小时窗口，每重复一次
+  // 从头算），之后要等窗口过去才能再自定义
+  API_KEY_EXISTS: "luchikey.errors.keyExists",
+  API_KEY_TOO_SHORT: "luchikey.errors.keyTooShort",
+  API_KEY_INVALID_CHARS: "luchikey.errors.keyInvalidChars",
+  API_KEY_RATE_LIMITED: "luchikey.errors.keyRetryLimited",
+  API_KEY_COUNT_EXCEEDED: "luchikey.errors.keyCountExceeded",
+  // 启用一把额度用完、已过期的 Key（网关回 400，要先改额度或到期时间）
+  API_KEY_QUOTA_EXHAUSTED: "luchikey.errors.keyQuotaExhausted",
+  API_KEY_EXPIRED: "luchikey.errors.keyExpired",
+  // 新建 Key 的限额和 IP 名单：后端在本机按网关的规则先拦下。INVALID_IP_PATTERN 网关的接口也会回
+  // （新建、编辑都会）；限额的两个码只有应用在用，网关的接口对同样的输入回不带原因码的 400
+  INVALID_IP_PATTERN: "luchikey.errors.keyIpInvalid",
+  INVALID_CONCURRENCY_LIMIT: "luchikey.errors.keyConcurrencyInvalid",
+  API_KEY_LIMIT_INVALID: "luchikey.errors.keyLimitInvalid",
+  // Key 的分组（新建、编辑）：停用或没权限的分组、分组列表不合规、站点关了一把 Key 用多个分组
   GROUP_NOT_ALLOWED: "luchikey.extraGroups.notAllowed",
   INVALID_API_KEY_GROUPS: "luchikey.extraGroups.invalid",
+  API_KEY_MULTI_GROUP_DISABLED: "luchikey.errors.keyMultiGroupDisabled",
   TOTP_TOO_MANY_ATTEMPTS: "luchikey.errors.twoFactorTooMany",
   // 账号被停用：网关回的是 401 / 刷新被拒，后端按登录失效处理，提示要说真实原因
   USER_NOT_ACTIVE: "luchikey.errors.accountDisabled",
@@ -68,6 +85,9 @@ const REASON_KEYS: Record<string, string> = {
   CHANNEL_MONITOR_DISABLED: "luchikey.status.errors.disabled",
   CHANNEL_MONITOR_MODE_MISMATCH: "luchikey.status.errors.modeMismatch",
   STUDIO_OPEN_FAILED: "luchikey.studio.errors.openFailed",
+  // Cherry Studio 一键导入（命令 open_cherry_studio_import）：导入内容不合规、系统没打开
+  CHERRY_IMPORT_INVALID: "luchikey.errors.cherryImportInvalid",
+  CHERRY_IMPORT_OPEN_FAILED: "luchikey.errors.cherryImportOpenFailed",
   HTTP_CLIENT_INIT_FAILED: "luchikey.mcp.errors.httpInitFailed",
   MCP_GRANT_LIMIT: "luchikey.mcp.errors.grantLimit",
   MCP_GRANT_NOT_FOUND: "luchikey.mcp.errors.grantNotFound",

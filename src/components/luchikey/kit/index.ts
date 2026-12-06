@@ -5,11 +5,13 @@
  * 这里只转出页面用得上的类型；其余 Props 类型需要时从组件文件里直接引。
  */
 export { BarChart } from "./BarChart";
+export { ChipGroup, type ChipOption } from "./ChipGroup";
 export { CODE_DIGITS, CodeInput } from "./CodeInput";
 export { DashedAddRow } from "./DashedAddRow";
 export {
   DialogActions,
   DialogHeading,
+  FieldError,
   FormErrorAlert,
   NARROW_DIALOG_CLASS,
 } from "./DialogParts";
@@ -31,7 +33,7 @@ export { SendCodeButton } from "./SendCodeButton";
 export { SheetHeader } from "./SheetHeader";
 export { StatTile, type StatHintTone } from "./StatTile";
 export { StatusPill } from "./StatusPill";
-export { StatusStrip, type StatusStripCell } from "./StatusStrip";
+export { StatusLegend, StatusStrip, type StatusStripCell } from "./StatusStrip";
 export { ToolGlyph, ToolMark } from "./ToolMark";
 export { FIELD_CLASS, FIELD_LABEL_CLASS } from "./fieldStyles";
 export {

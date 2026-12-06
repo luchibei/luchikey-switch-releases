@@ -23,6 +23,7 @@ import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayDashboard } from "../account/queries";
 import { useSubscriptions } from "../account/subscriptionQueries";
+import { LotteryRechargeHint } from "../lottery/LotteryRechargeHint";
 import { BalanceBreakdown } from "./BalanceBreakdown";
 import { RedeemBox } from "./RedeemBox";
 
@@ -88,7 +89,6 @@ export function WalletHero({
             ) : undefined
           }
         />
-        <BalanceBreakdown />
         <BalanceProblem />
       </div>
 
@@ -127,6 +127,8 @@ export function WalletHero({
         </div>
         <RedeemBox />
       </div>
+      <BalanceBreakdown className="basis-full" />
+      <LotteryRechargeHint source="redeem" className="basis-full" />
     </div>
   );
 }

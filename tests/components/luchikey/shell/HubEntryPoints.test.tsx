@@ -138,15 +138,6 @@ describe("AccountMenu", () => {
     check();
   });
 
-  it("opens All features through the page callback", async () => {
-    const user = userEvent.setup();
-    const onOpenPage = vi.fn();
-    render(<AccountMenu onOpenPage={onOpenPage} />);
-    await openAccountMenu(user);
-    await user.click(await screen.findByRole("menuitem", { name: "全部功能" }));
-    expect(onOpenPage).toHaveBeenCalledWith("lkAll");
-  });
-
   it("leaves the id out when the account has none", async () => {
     const user = userEvent.setup();
     account.status = { user: { email: "smoke@example.com" } };
@@ -154,8 +145,6 @@ describe("AccountMenu", () => {
     await openAccountMenu(user);
     await screen.findByRole("menuitem", { name: "我的订单" });
     expect(screen.queryByRole("menuitem", { name: /用户 ID/ })).toBeNull();
-    // 没给页面回调时没有「全部功能」
-    expect(screen.queryByRole("menuitem", { name: "全部功能" })).toBeNull();
   });
 });
 

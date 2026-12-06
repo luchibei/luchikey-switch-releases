@@ -25,8 +25,8 @@ const toast = vi.hoisted(() => ({
   error: vi.fn(),
   info: vi.fn(),
 }));
-// 抽奖的两个组件由抽奖负责人实现：这里换成假的，只看放没放、放在哪
-const lottery = vi.hoisted(() => ({ afterCredit: vi.fn(), hint: vi.fn() }));
+// 抽奖组件由抽奖负责人实现：这里换成假的，只看放没放、放在哪
+const lottery = vi.hoisted(() => ({ afterCredit: vi.fn() }));
 
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
@@ -40,12 +40,6 @@ vi.mock("@/components/luchikey/lottery/LotteryAfterCredit", () => ({
   LotteryAfterCredit: (props: { variant: string }) => {
     lottery.afterCredit(props);
     return <span>{`fake-after-credit-${props.variant}`}</span>;
-  },
-}));
-vi.mock("@/components/luchikey/lottery/LotteryRechargeHint", () => ({
-  LotteryRechargeHint: (props: { source: string }) => {
-    lottery.hint(props);
-    return <span>{`fake-recharge-hint-${props.source}`}</span>;
   },
 }));
 
@@ -86,11 +80,6 @@ afterEach(() => {
 });
 
 describe("RedeemBox lottery hooks", () => {
-  it("puts the lottery hint for redeems under the box", () => {
-    renderBox();
-    expect(screen.getByText("fake-recharge-hint-redeem")).toBeInTheDocument();
-  });
-
   it("offers the lottery after a balance redeem and hides it on new input", async () => {
     relayAccountApi.redeem.mockResolvedValue({
       type: "balance",

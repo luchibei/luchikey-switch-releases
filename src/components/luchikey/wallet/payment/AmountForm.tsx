@@ -15,6 +15,7 @@ import type {
 } from "@/lib/api/relayPayment";
 import {
   amountProblem,
+  currencyDigits,
   formatPayAmount,
   isCardMethod,
   orderMethods,
@@ -155,6 +156,8 @@ export function AmountForm(props: AmountFormProps) {
   const names = useMemo(() => orderMethods([...methods.keys()]), [methods]);
   const initial = useInitialChoice(initialCoupon, names, methods);
   const [amountText, setAmountText] = useState(initial.amount);
+  const [amountTouched, setAmountTouched] = useState(false);
+  const amountInputRef = useRef<HTMLInputElement>(null);
   const [method, setMethod] = useDefaultMethod(names, methods, initial.method);
   const order = useTopUpSubmit(props);
   const { creating } = order;
@@ -227,7 +230,8 @@ export function AmountForm(props: AmountFormProps) {
       return;
     }
     if (!validAmount || problem) {
-      order.setError(problem ?? t("luchikey.pay.needAmount"));
+      setAmountTouched(true);
+      amountInputRef.current?.focus();
       return;
     }
     if (couponBlocks) return;
@@ -265,6 +269,18 @@ export function AmountForm(props: AmountFormProps) {
               })
             : t("luchikey.pay.pay");
 
+  const payDigits = currencyDigits(currency);
+  const payFor =
+    info.multiplier > 0 && currency !== "USD"
+      ? (usd: number) =>
+          formatPayAmount(
+            Math.ceil((usd / info.multiplier) * 10 ** payDigits) /
+              10 ** payDigits,
+            currency,
+            locale,
+          )
+      : undefined;
+
   return (
     <form
       onSubmit={(event) => {
@@ -290,11 +306,21 @@ export function AmountForm(props: AmountFormProps) {
             currency={currency}
             globalMin={info.globalMin}
             globalMax={info.globalMax}
+            min={selected?.singleMin ?? 0}
+            max={selected?.singleMax ?? 0}
             bonusNotice={info.bonusNotice}
             value={amountText}
+            problem={
+              problem ??
+              (amountTouched && !validAmount
+                ? t("luchikey.pay.needAmount")
+                : null)
+            }
             disabled={creating}
+            inputRef={amountInputRef}
             onChange={(next) => {
               setAmountText(next);
+              setAmountTouched(false);
               order.setError(null);
             }}
           />
@@ -327,7 +353,11 @@ export function AmountForm(props: AmountFormProps) {
         )}
         {/* 充值赠送抽奖（抽奖开着、有参与赠送的奖池时）；「查看奖池」先关掉这个对话框 */}
         {!closed && (
-          <LotteryRechargeHint source="recharge" onBeforeOpen={onClose} />
+          <LotteryRechargeHint
+            source="recharge"
+            payFor={payFor}
+            onBeforeOpen={onClose}
+          />
         )}
         {card && (
           <p className="m-0 rounded-[14px] bg-[var(--lk-fill)] px-3 py-2.5 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
@@ -337,7 +367,7 @@ export function AmountForm(props: AmountFormProps) {
         {/* 关着时顶上已经说了原因：下单被拒的那条（还带「联系客服」）不再重复 */}
         {!closed && (
           <FormProblems
-            problem={problem}
+            problem={null}
             error={order.error}
             pendingLimit={order.pendingLimit}
             onOpenOrders={onOpenOrders}

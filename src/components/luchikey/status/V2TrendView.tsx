@@ -1,13 +1,16 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { LineChart, type LinePoint } from "@/components/luchikey/kit";
+import {
+  ChipGroup,
+  LineChart,
+  type LinePoint,
+} from "@/components/luchikey/kit";
 import type {
   V2Bucket,
   V2MonitorRange,
   V2SnapshotData,
 } from "@/lib/api/relayStatus";
 import { cn } from "@/lib/utils";
-import { ChipGroup } from "../usage/ChipGroup";
 import { V2EmptyState, V2LoadError, type V2EmptyContext } from "./V2Breakdowns";
 import {
   formatClock,
@@ -87,9 +90,12 @@ export function V2TrendView({
   }
   const empty = data.trend.every((b) => !b.metrics.hasSamples);
   const granularity = granularityLabel(t, data.coverage.bucketSeconds);
+  const metricTitle = t("luchikey.statusV2.trend.title", {
+    metric: t(`luchikey.statusV2.trend.${metric}`),
+  });
   return (
     <section
-      aria-label={t("luchikey.statusV2.trend.title")}
+      aria-label={metricTitle}
       aria-busy={query.isPlaceholderData}
       className={cn(
         "lk-row flex flex-col gap-3 rounded-[20px] p-4 motion-safe:transition-opacity",
@@ -98,7 +104,7 @@ export function V2TrendView({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="m-0 flex items-center gap-2 text-[13.5px] font-bold text-[var(--lk-ink-1)]">
-          {t("luchikey.statusV2.trend.title")}
+          {metricTitle}
           {granularity && (
             <span className="rounded-full bg-[var(--lk-fill)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lk-ink-3)]">
               {granularity}
@@ -106,7 +112,7 @@ export function V2TrendView({
           )}
         </h3>
         <ChipGroup<TrendMetric>
-          label={t("luchikey.statusV2.trend.metricLabel")}
+          ariaLabel={t("luchikey.statusV2.trend.metricLabel")}
           value={metric}
           onChange={setMetric}
           options={METRICS.map((value) => ({

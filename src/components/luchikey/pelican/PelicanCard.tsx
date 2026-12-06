@@ -50,7 +50,7 @@ export function PelicanCard({ item, group, onOpen, onGone }: PelicanCardProps) {
         />
       </div>
       <div className="flex min-w-0 flex-col gap-0.5 px-3 pb-2.5 pt-2">
-        <span className="truncate text-[12.5px] font-bold leading-[17px] text-[var(--lk-ink-1)]">
+        <span className="line-clamp-2 text-[12.5px] font-bold leading-[17px] text-[var(--lk-ink-1)] [overflow-wrap:anywhere]">
           {item.model}
         </span>
         {facts && (

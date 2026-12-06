@@ -9,6 +9,7 @@ mod auth;
 mod client;
 mod endpoints;
 mod error;
+mod key_rules;
 mod key_test;
 mod mcp;
 pub mod qr;
@@ -27,7 +28,7 @@ use tokio::sync::Mutex;
 
 pub use auth::{LoginInput, LoginOutcome, LogoutOutcome};
 pub use endpoints::CallArgs;
-pub use error::RelayError;
+pub use error::{RelayError, RelayErrorKind};
 pub(crate) use mcp::{
     has_pending_mcp_authorize_link, set_pending_mcp_authorize_link, take_pending_mcp_authorize_link,
 };

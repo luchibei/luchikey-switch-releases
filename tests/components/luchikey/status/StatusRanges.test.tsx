@@ -231,7 +231,7 @@ describe("StatusPage time ranges (V2)", () => {
     expect(callsTo("monitor.v2Models")).toHaveLength(0);
 
     fireEvent.click(screen.getByRole("button", { name: "30 天" }));
-    fireEvent.click(screen.getByRole("button", { name: "按模型" }));
+    fireEvent.click(screen.getByRole("tab", { name: "按模型" }));
 
     expect(await screen.findByText("gpt-5.2-codex")).toBeInTheDocument();
     expect(screen.getByText("73.1%")).toBeInTheDocument();

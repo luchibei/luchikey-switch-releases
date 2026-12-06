@@ -100,22 +100,22 @@ export function V3WindowNav({
             )}
           </>
         )}
-        <div className="ms-auto">
-          <V3Legend data={shown} />
-        </div>
       </div>
-      {latest ? (
-        <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
-          {t(`${P}.availabilityBasis`, { range: rangeName })}
-        </p>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          <StatusPill tone="info">{t(`${P}.historyNotice`)}</StatusPill>
-          <span className="text-[11.5px] text-[var(--lk-ink-3)]">
-            {t(`${P}.historyBasis`, { range: rangeName })}
-          </span>
-        </div>
-      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {latest ? (
+          <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
+            {t(`${P}.availabilityBasis`, { range: rangeName })}
+          </p>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusPill tone="info">{t(`${P}.historyNotice`)}</StatusPill>
+            <span className="text-[11.5px] text-[var(--lk-ink-3)]">
+              {t(`${P}.historyBasis`, { range: rangeName })}
+            </span>
+          </div>
+        )}
+        <V3Legend data={shown} />
+      </div>
     </div>
   );
 }

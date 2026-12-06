@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import {
+  ChipGroup,
   FIELD_CLASS,
   FIELD_LABEL_CLASS,
   PillButton,
@@ -94,28 +95,16 @@ export function UsageFilterBar({
 
   return (
     <section className="flex flex-col gap-3">
-      <div
-        role="group"
-        aria-label={t("luchikey.usage.range.label")}
-        className="flex flex-wrap gap-1.5"
-      >
-        {USAGE_RANGES.map((range) => (
-          <button
-            key={range}
-            type="button"
-            aria-pressed={filters.range === range}
-            onClick={() => chooseRange(range)}
-            className={cn(
-              "h-8 rounded-full px-3.5 text-[12.5px] font-bold motion-safe:transition-colors",
-              filters.range === range
-                ? "bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
-                : "bg-[var(--lk-fill)] text-[var(--lk-ink-2)] hover:bg-[var(--lk-fill-hover)]",
-            )}
-          >
-            {t(`luchikey.usage.range.${range}`)}
-          </button>
-        ))}
-      </div>
+      <ChipGroup<UsageRange>
+        ariaLabel={t("luchikey.usage.range.label")}
+        size="md"
+        value={filters.range}
+        onChange={chooseRange}
+        options={USAGE_RANGES.map((range) => ({
+          value: range,
+          label: t(`luchikey.usage.range.${range}`),
+        }))}
+      />
       {filters.range === "custom" && filters.custom && (
         <CustomRange filters={filters} now={now} onChange={onChange} />
       )}

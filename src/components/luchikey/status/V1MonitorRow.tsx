@@ -76,7 +76,10 @@ export function V1MonitorRow({
               {item.name}
             </span>
           </button>
-          <StatusPill tone={TONE_FOR_HEALTH[item.health]}>
+          <StatusPill tone={TONE_FOR_HEALTH[item.health]} className="shrink-0">
+            {t(`luchikey.statusV2.health.${item.health}`)}
+          </StatusPill>
+          <StatusPill tone="off" dot={false}>
             {providerName}
           </StatusPill>
           {showGroup && <StatusPill tone="off">{groupName}</StatusPill>}
@@ -182,9 +185,18 @@ function V1ModelDetail({
               key={m.model}
               className="flex flex-wrap items-center justify-between gap-2"
             >
-              <StatusPill tone={TONE_FOR_HEALTH[m.health]}>
-                {m.model}
-              </StatusPill>
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-semibold text-[var(--lk-ink-1)]">
+                  {m.model}
+                </span>
+                <StatusPill
+                  tone={TONE_FOR_HEALTH[m.health]}
+                  size="sm"
+                  className="shrink-0"
+                >
+                  {t(`luchikey.statusV2.health.${m.health}`)}
+                </StatusPill>
+              </span>
               <div className="lk-num flex items-center gap-3 text-[var(--lk-ink-3)]">
                 <span>
                   {t("luchikey.status.range.v1Windows", {

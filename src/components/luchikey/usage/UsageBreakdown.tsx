@@ -2,7 +2,11 @@ import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
-import { FormErrorAlert, PillButton } from "@/components/luchikey/kit";
+import {
+  ChipGroup,
+  FormErrorAlert,
+  PillButton,
+} from "@/components/luchikey/kit";
 import type {
   UsageShare,
   UsageSnapshot,
@@ -16,7 +20,6 @@ import {
   type UsageMetric,
 } from "@/lib/luchikey/usageChart";
 import { formatPercent } from "@/lib/luchikey/usageFormat";
-import { ChipGroup } from "./ChipGroup";
 
 const DIMENSIONS = ["models", "groups", "endpoints"] as const;
 type Dimension = (typeof DIMENSIONS)[number];
@@ -61,7 +64,7 @@ export function UsageBreakdown({
           {t("luchikey.usage.breakdown.title")}
         </h2>
         <ChipGroup
-          label={t("luchikey.usage.breakdown.metricLabel")}
+          ariaLabel={t("luchikey.usage.breakdown.metricLabel")}
           value={metric}
           onChange={setMetric}
           options={USAGE_METRICS.map((value) => ({
@@ -71,7 +74,7 @@ export function UsageBreakdown({
         />
       </div>
       <ChipGroup
-        label={t("luchikey.usage.breakdown.dimensionLabel")}
+        ariaLabel={t("luchikey.usage.breakdown.dimensionLabel")}
         value={dimension}
         onChange={setDimension}
         options={DIMENSIONS.map((value) => ({

@@ -1,8 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
-import { FastForward } from "lucide-react";
-import { PillButton, RoundBadge } from "@/components/luchikey/kit";
+import { RoundBadge } from "@/components/luchikey/kit";
 import type { LotteryDraw, LotteryPrize } from "@/lib/api/relayLottery";
 import { cn } from "@/lib/utils";
 import { PRIZE_ICON, PRIZE_TONE } from "./PrizeGrid";
@@ -127,16 +126,6 @@ export function DrawReel({ draws, prizes, onDone }: DrawReelProps) {
       <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
         {t("luchikey.lottery.reel.note")}
       </p>
-      <div className="flex justify-center">
-        <PillButton
-          variant="soft"
-          size="sm"
-          icon={FastForward}
-          onClick={onDone}
-        >
-          {t("luchikey.lottery.reel.skip")}
-        </PillButton>
-      </div>
     </div>
   );
 }

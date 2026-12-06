@@ -1,6 +1,8 @@
 mod agy_account;
 mod auth;
 mod balance;
+// LuchiKey 版：Cherry Studio 一键导入
+mod cherry_import;
 mod claude_account;
 mod codebuddy_account;
 mod codex_oauth;
@@ -59,6 +61,7 @@ mod startup_tests;
 pub use agy_account::*;
 pub use auth::*;
 pub use balance::*;
+pub use cherry_import::*;
 pub use claude_account::*;
 pub use codebuddy_account::*;
 pub use codex_oauth::*;

@@ -55,6 +55,8 @@ export function DrawCountSwitch({
       }}
       ariaLabel={t("luchikey.lottery.drawCount")}
       size="md"
+      // 描边款：选中的次数不和旁边藏青的「抽奖」主按钮长得一样
+      tone="outline"
       disabled={disabled}
     />
   );

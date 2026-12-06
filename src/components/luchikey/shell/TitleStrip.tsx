@@ -1,6 +1,7 @@
 import { useContext, useEffect, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  Monitor,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -16,12 +17,22 @@ import {
   WindowControlsContext,
 } from "@/components/shell/AppPageHeader";
 import { useOptionalTheme } from "@/components/theme-provider";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { EDITION } from "@/config/edition";
 import { useUpdate } from "@/contexts/UpdateContext";
-import type { GlobalPage } from "@/lib/navigation";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
-import { paletteShortcutLabel } from "../hub/useCommandPalette";
+import {
+  ariaShortcut,
+  paletteShortcutLabel,
+  shortcutLabel,
+} from "../hub/useCommandPalette";
 import { NoticeBell } from "../notices/NoticeBell";
 import { TitleStatusDot } from "../status/HomeStatusRow";
 import { StudioMenu } from "../studio/StudioMenu";
@@ -47,8 +58,6 @@ interface TitleStripProps {
   onOpenAccount?: () => void;
   /** 打开「服务状态」页 */
   onOpenStatus?: () => void;
-  /** 打开应用里的某一页（账号菜单里的「全部功能」） */
-  onOpenPage?: (page: GlobalPage) => void;
   /** 打开快捷搜索（Ctrl K）；不给时没有搜索钮 */
   onOpenSearch?: () => void;
   /** 「收起 / 展开钱包栏」（窗口窄、钱包栏已经自动收起时不给，按钮不出现） */
@@ -64,7 +73,6 @@ export function TitleStrip({
   onOpenSettings,
   onOpenAccount,
   onOpenStatus,
-  onOpenPage,
   onOpenSearch,
   walletToggle,
 }: TitleStripProps) {
@@ -103,9 +111,9 @@ export function TitleStrip({
   const resolvedDark =
     themeCtx != null &&
     (themeCtx.theme === "dark" || (themeCtx.theme === "system" && systemDark));
-  const themeLabel = resolvedDark
-    ? t("luchikey.nav.switchToLight")
-    : t("luchikey.nav.switchToDark");
+  const appearanceLabel = t("luchikey.nav.appearance");
+  const appearanceIcon =
+    themeCtx?.theme === "system" ? Monitor : resolvedDark ? Moon : Sun;
   const walletToggleLabel = walletToggle?.collapsed
     ? t("luchikey.nav.expandWallet")
     : t("luchikey.nav.collapseWallet");
@@ -117,7 +125,10 @@ export function TitleStrip({
       style={{
         height: TITLE_STRIP.height,
         paddingInlineStart: startPadding,
-        paddingInlineEnd: TITLE_STRIP.controlsInset,
+        // Windows 的窗口按钮贴着窗口右上角（同系统），Linux 的离 6；没有应用内按钮时留 6
+        paddingInlineEnd: windowControls
+          ? TITLE_STRIP.controlsInset
+          : TITLE_STRIP.endPadding,
         ...(DRAG_REGION_STYLE as CSSProperties),
       }}
     >
@@ -160,27 +171,51 @@ export function TitleStrip({
         <AccountMenu
           onOpenAccount={onOpenAccount}
           onOpenStatus={onOpenStatus}
-          onOpenPage={onOpenPage}
         />
         <StudioMenu />
         {onOpenSearch && <SearchButton onOpenSearch={onOpenSearch} />}
         {/* 公告：未读的显示数字，点开看全部公告 */}
         <NoticeBell />
         {themeCtx && (
-          <HoverTip content={themeLabel} disableHoverableContent>
-            <IconCircleButton
-              aria-label={themeLabel}
-              title=""
-              icon={resolvedDark ? Sun : Moon}
-              variant="white"
-              onClick={() => themeCtx.setTheme(resolvedDark ? "light" : "dark")}
-            />
-          </HoverTip>
+          <DropdownMenu>
+            <HoverTip content={appearanceLabel} disableHoverableContent>
+              <DropdownMenuTrigger asChild>
+                <IconCircleButton
+                  aria-label={appearanceLabel}
+                  title=""
+                  icon={appearanceIcon}
+                  variant="white"
+                />
+              </DropdownMenuTrigger>
+            </HoverTip>
+            <DropdownMenuContent align="end">
+              <DropdownMenuRadioGroup
+                value={themeCtx.theme}
+                onValueChange={(v) =>
+                  themeCtx.setTheme(v as "system" | "light" | "dark")
+                }
+              >
+                <DropdownMenuRadioItem value="system">
+                  {t("settings.themeSystem")}
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="light">
+                  {t("settings.themeLight")}
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="dark">
+                  {t("settings.themeDark")}
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
         <span className="relative ms-1 inline-flex">
-          <HoverTip content={settingsLabel} disableHoverableContent>
+          <HoverTip
+            content={`${settingsLabel} · ${shortcutLabel(",")}`}
+            disableHoverableContent
+          >
             <IconCircleButton
               aria-label={settingsLabel}
+              aria-keyshortcuts={ariaShortcut(",")}
               title=""
               aria-current={inSettings ? "page" : undefined}
               icon={Settings}

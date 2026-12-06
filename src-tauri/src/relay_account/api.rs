@@ -6,7 +6,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::client::{normalize_idempotency_key, ApiRequest};
-use super::error::RelayError;
+use super::error::{RelayError, RelayErrorKind};
+use super::key_rules::{
+    check_concurrency_limit, check_ip_rules, check_spend_limit, clean_ip_rules,
+};
 use super::types::{
     CreateKeyInput, DashboardStats, KeyUsage, Paginated, RedeemResult, RelayApiKey, RelayGroup,
     UsageTrend,
@@ -22,6 +25,8 @@ const USAGE_BATCH: usize = 100;
 const MAX_USAGE_IDS: usize = 1000;
 const MAX_KEY_NAME_CHARS: usize = 100;
 const MAX_EXPIRES_IN_DAYS: u32 = 3650;
+/// 额度和 5h/1d/7d 花费上限最多填多少（美元）：网关不设上限，这里挡住明显填错的大数（提示文案
+/// 里写明了这个数，改的话 `src/i18n/luchikeyClient.ts` 的 `keyLimitInvalid` 也要改）
 const MAX_QUOTA_USD: f64 = 1_000_000.0;
 /// 一把 Key 最多几个分组（网关的 `maxAPIKeyGroups`，含主分组）
 const MAX_KEY_GROUPS: usize = 20;
@@ -41,12 +46,33 @@ struct UsageStats {
     stats: HashMap<String, KeyUsage>,
 }
 
-/// 和网关一样不裁空白：带空格的直接算不合规
-fn is_valid_custom_key(key: &str) -> bool {
-    (MIN_CUSTOM_KEY_LEN..=MAX_CUSTOM_KEY_LEN).contains(&key.len())
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+/// 自定义 Key：和网关的 `ValidateCustomKey` 同样的顺序、同样的原因码。先看长度（按字节，
+/// 不到 16 是 `API_KEY_TOO_SHORT`），再看字符（只能有字母、数字、`_`、`-`，否则是
+/// `API_KEY_INVALID_CHARS`）。和网关一样不裁空白：带空格的算字符不对。超过 128（数据库列宽）
+/// 网关没有对应的原因码，这里报不带原因码的「输入不对」
+fn check_custom_key(key: &str) -> Result<(), RelayError> {
+    let refuse = |reason: &str, message: &str| {
+        RelayError::with_reason(RelayErrorKind::InvalidRequest, reason, message)
+    };
+    if key.len() < MIN_CUSTOM_KEY_LEN {
+        return Err(refuse(
+            "API_KEY_TOO_SHORT",
+            "custom key under the minimum length",
+        ));
+    }
+    if !key
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(refuse(
+            "API_KEY_INVALID_CHARS",
+            "invalid custom key characters",
+        ));
+    }
+    if key.len() > MAX_CUSTOM_KEY_LEN {
+        return Err(RelayError::invalid_input("custom key too long"));
+    }
+    Ok(())
 }
 
 impl CreateKeyInput {
@@ -57,14 +83,9 @@ impl CreateKeyInput {
 
     fn validate(&self) -> Result<(), RelayError> {
         self.validate_limits()?;
+        self.validate_key_rules()?;
         self.validate_service_tier()?;
-        if self
-            .chosen_key()
-            .is_some_and(|key| !is_valid_custom_key(key))
-        {
-            return Err(RelayError::invalid_input("invalid custom key"));
-        }
-        Ok(())
+        self.chosen_key().map_or(Ok(()), check_custom_key)
     }
 
     fn validate_limits(&self) -> Result<(), RelayError> {
@@ -90,12 +111,7 @@ impl CreateKeyInput {
                 return Err(RelayError::invalid_input("invalid groups"));
             }
         }
-        if self
-            .quota
-            .is_some_and(|q| !q.is_finite() || !(0.0..=MAX_QUOTA_USD).contains(&q))
-        {
-            return Err(RelayError::invalid_input("invalid quota"));
-        }
+        check_spend_limit(self.quota, MAX_QUOTA_USD, "invalid quota")?;
         if self
             .expires_in_days
             .is_some_and(|d| d == 0 || d > MAX_EXPIRES_IN_DAYS)
@@ -103,6 +119,17 @@ impl CreateKeyInput {
             return Err(RelayError::invalid_input("invalid expiry"));
         }
         Ok(())
+    }
+
+    /// 并发上限、5h/1d/7d 花费上限、IP 名单：在本机按网关的规则查，原因码见 `key_rules`
+    /// （限额的两个是应用自己用的，网关的接口对同样的输入回不带原因码的 400）
+    fn validate_key_rules(&self) -> Result<(), RelayError> {
+        check_concurrency_limit(self.concurrency_limit)?;
+        for limit in [self.rate_limit_5h, self.rate_limit_1d, self.rate_limit_7d] {
+            check_spend_limit(limit, MAX_QUOTA_USD, "invalid rate limit")?;
+        }
+        check_ip_rules(&clean_ip_rules(self.ip_whitelist.as_deref()))?;
+        check_ip_rules(&clean_ip_rules(self.ip_blacklist.as_deref()))
     }
 
     fn validate_service_tier(&self) -> Result<(), RelayError> {
@@ -145,6 +172,29 @@ impl CreateKeyInput {
         }
         if let Some(key) = self.chosen_key() {
             body["custom_key"] = json!(key);
+        }
+        // 限额只发大于 0 的：0 = 不限，和不填一样
+        if let Some(limit) = self.concurrency_limit.filter(|n| *n > 0) {
+            body["concurrency_limit"] = json!(limit);
+        }
+        for (field, limit) in [
+            ("rate_limit_5h", self.rate_limit_5h),
+            ("rate_limit_1d", self.rate_limit_1d),
+            ("rate_limit_7d", self.rate_limit_7d),
+        ] {
+            if let Some(limit) = limit.filter(|v| *v > 0.0) {
+                body[field] = json!(limit);
+            }
+        }
+        // IP 名单：去掉空行和重复以后还有内容才发
+        for (field, rules) in [
+            ("ip_whitelist", &self.ip_whitelist),
+            ("ip_blacklist", &self.ip_blacklist),
+        ] {
+            let rules = clean_ip_rules(rules.as_deref());
+            if !rules.is_empty() {
+                body[field] = json!(rules);
+            }
         }
         body
     }
@@ -258,20 +308,19 @@ impl RelayAccount {
 
 #[cfg(test)]
 mod tests {
+    use super::super::key_rules::{MAX_CONCURRENCY_LIMIT, MAX_IP_RULES};
     use super::*;
 
     fn key_input(name: &str) -> CreateKeyInput {
         CreateKeyInput {
             name: name.into(),
             group_id: Some(3),
-            group_ids: None,
-            quota: None,
-            expires_in_days: None,
-            request_id: None,
-            openai_default_service_tier: None,
-            openai_default_fast_mode: None,
-            custom_key: None,
+            ..CreateKeyInput::default()
         }
+    }
+
+    fn ip_rules(items: &[&str]) -> Option<Vec<String>> {
+        Some(items.iter().map(|item| item.to_string()).collect())
     }
 
     #[test]
@@ -366,6 +415,7 @@ mod tests {
             openai_default_service_tier: None,
             openai_default_fast_mode: None,
             custom_key: None,
+            ..CreateKeyInput::default()
         }
         .body();
         assert_eq!(
@@ -416,17 +466,45 @@ mod tests {
         assert_eq!(empty.body(), json!({"name": "k", "group_id": 3}));
         let too_short = "a".repeat(MIN_CUSTOM_KEY_LEN - 1);
         let too_long = "a".repeat(MAX_CUSTOM_KEY_LEN + 1);
-        for bad in [
-            too_short.as_str(),
-            too_long.as_str(),
-            " sk-my_own-KEY-0001",
-            "sk-my_own-KEY-0001 ",
-            "sk.my.own.key.00001",
-            "sk-my-own-key-密钥-0001",
-            "sk-my-own-key\n0001",
+        // 原因码和网关一样，顺序也一样：先看长度（按字节），再看字符；超长网关没有对应的码
+        for (bad, reason) in [
+            (too_short.as_str(), Some("API_KEY_TOO_SHORT")),
+            ("a.b", Some("API_KEY_TOO_SHORT")),
+            ("密钥密钥", Some("API_KEY_TOO_SHORT")),
+            (" sk-my_own-KEY-0001", Some("API_KEY_INVALID_CHARS")),
+            ("sk-my_own-KEY-0001 ", Some("API_KEY_INVALID_CHARS")),
+            ("sk.my.own.key.00001", Some("API_KEY_INVALID_CHARS")),
+            ("sk-my-own-key-密钥-0001", Some("API_KEY_INVALID_CHARS")),
+            ("sk-my-own-key\n0001", Some("API_KEY_INVALID_CHARS")),
+            (too_long.as_str(), None),
         ] {
-            assert!(custom(bad).validate().is_err(), "{} chars", bad.len());
+            let error = custom(bad).validate().unwrap_err();
+            assert_eq!(error.kind, RelayErrorKind::InvalidRequest, "{bad:?}");
+            assert_eq!(error.reason.as_deref(), reason, "{bad:?}");
+            assert!(!error.message.contains(bad), "{error}");
         }
+    }
+
+    #[test]
+    fn create_key_input_reads_the_fields_the_frontend_sends() {
+        // 和 relayAccount.test.ts 里 createKey 交给 invoke 的参数一字不差：两边的字段名锁在一起，
+        // 哪边改了名，这里就读不到值（CreateKeyInput 不拒绝多余的字段，改名会被悄悄丢掉）
+        let sent = json!({
+            "name": "k", "groupId": 3, "groupIds": null, "quota": null,
+            "expiresInDays": null, "requestId": null,
+            "concurrencyLimit": 4, "rateLimit5h": 1.5, "rateLimit1d": 2, "rateLimit7d": 3,
+            "ipWhitelist": ["203.0.113.8"], "ipBlacklist": ["10.0.0.0/8"],
+        });
+        let input: CreateKeyInput = serde_json::from_value(sent).unwrap();
+        assert!(input.validate().is_ok());
+        assert_eq!(
+            input.body(),
+            json!({
+                "name": "k", "group_id": 3, "concurrency_limit": 4,
+                "rate_limit_5h": 1.5, "rate_limit_1d": 2.0, "rate_limit_7d": 3.0,
+                "ip_whitelist": ["203.0.113.8"], "ip_blacklist": ["10.0.0.0/8"],
+            })
+        );
     }
 
     #[test]
@@ -441,6 +519,141 @@ mod tests {
         assert!(!printed.contains("0f8fad5b"));
         assert!(printed.contains("visible-name"));
         assert!(printed.contains("has_custom_key: true"));
+    }
+
+    #[test]
+    fn create_key_body_carries_limits_and_ip_rules() {
+        let input = CreateKeyInput {
+            concurrency_limit: Some(4),
+            rate_limit_5h: Some(1.5),
+            rate_limit_1d: Some(10.0),
+            rate_limit_7d: Some(50.0),
+            ip_whitelist: ip_rules(&[" 203.0.113.8 ", "", "10.0.0.0/24", "203.0.113.8"]),
+            ip_blacklist: ip_rules(&["2001:db8::/32"]),
+            ..key_input("k")
+        };
+        assert!(input.validate().is_ok());
+        assert_eq!(
+            input.body(),
+            json!({
+                "name": "k", "group_id": 3, "concurrency_limit": 4,
+                "rate_limit_5h": 1.5, "rate_limit_1d": 10.0, "rate_limit_7d": 50.0,
+                // 去掉首尾空白、空行和重复，顺序不变
+                "ip_whitelist": ["203.0.113.8", "10.0.0.0/24"],
+                "ip_blacklist": ["2001:db8::/32"],
+            })
+        );
+        // 0、空列表、只有空行：和不填一样，不发
+        let unset = CreateKeyInput {
+            concurrency_limit: Some(0),
+            rate_limit_5h: Some(0.0),
+            rate_limit_7d: Some(0.0),
+            ip_whitelist: Some(Vec::new()),
+            ip_blacklist: ip_rules(&["", "  "]),
+            ..key_input("k")
+        };
+        assert!(unset.validate().is_ok());
+        assert_eq!(unset.body(), json!({"name": "k", "group_id": 3}));
+    }
+
+    #[test]
+    fn create_key_input_refuses_bad_limits_and_ip_rules() {
+        let concurrency = |n: i64| CreateKeyInput {
+            concurrency_limit: Some(n),
+            ..key_input("k")
+        };
+        let whitelist = |items: &[&str]| CreateKeyInput {
+            ip_whitelist: ip_rules(items),
+            ..key_input("k")
+        };
+        let blacklist = |items: &[&str]| CreateKeyInput {
+            ip_blacklist: ip_rules(items),
+            ..key_input("k")
+        };
+        let too_many: Vec<String> = (0..=MAX_IP_RULES).map(|i| format!("10.0.0.{i}")).collect();
+        let cases = [
+            (concurrency(-1), Some("INVALID_CONCURRENCY_LIMIT")),
+            (
+                concurrency(MAX_CONCURRENCY_LIMIT + 1),
+                Some("INVALID_CONCURRENCY_LIMIT"),
+            ),
+            (
+                CreateKeyInput {
+                    rate_limit_5h: Some(-0.5),
+                    ..key_input("k")
+                },
+                Some("API_KEY_LIMIT_INVALID"),
+            ),
+            (
+                CreateKeyInput {
+                    rate_limit_1d: Some(f64::NAN),
+                    ..key_input("k")
+                },
+                Some("API_KEY_LIMIT_INVALID"),
+            ),
+            (
+                CreateKeyInput {
+                    rate_limit_7d: Some(MAX_QUOTA_USD + 1.0),
+                    ..key_input("k")
+                },
+                Some("API_KEY_LIMIT_INVALID"),
+            ),
+            (
+                CreateKeyInput {
+                    quota: Some(f64::INFINITY),
+                    ..key_input("k")
+                },
+                Some("API_KEY_LIMIT_INVALID"),
+            ),
+            // 超过上限（网关不设上限，应用挡住明显填错的大数）：提示里写明了 0 到 1,000,000
+            (
+                CreateKeyInput {
+                    quota: Some(2_000_000.0),
+                    ..key_input("k")
+                },
+                Some("API_KEY_LIMIT_INVALID"),
+            ),
+            (
+                whitelist(&["10.0.0.1", "999.1.1.1"]),
+                Some("INVALID_IP_PATTERN"),
+            ),
+            (blacklist(&["10.0.0.0/33"]), Some("INVALID_IP_PATTERN")),
+            (blacklist(&["fe80::1%eth0"]), Some("INVALID_IP_PATTERN")),
+            (
+                CreateKeyInput {
+                    ip_whitelist: Some(too_many),
+                    ..key_input("k")
+                },
+                None,
+            ),
+        ];
+        for (input, reason) in cases {
+            let error = input.validate().unwrap_err();
+            assert_eq!(error.kind, RelayErrorKind::InvalidRequest, "{input:?}");
+            assert_eq!(error.reason.as_deref(), reason, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn create_key_input_debug_hides_ip_addresses() {
+        let input = CreateKeyInput {
+            concurrency_limit: Some(4),
+            rate_limit_5h: Some(1.5),
+            ip_whitelist: ip_rules(&["203.0.113.8", "10.0.0.0/24"]),
+            ip_blacklist: ip_rules(&["198.51.100.7"]),
+            ..key_input("visible-name")
+        };
+        let printed = format!("{input:?}");
+        for address in ["203.0.113.8", "10.0.0.0/24", "198.51.100.7"] {
+            assert!(!printed.contains(address), "{printed}");
+        }
+        assert!(printed.contains("ip_rule_counts: (2, 1)"), "{printed}");
+        assert!(printed.contains("concurrency_limit: Some(4)"), "{printed}");
+        assert!(
+            printed.contains("rate_limits: (Some(1.5), None, None)"),
+            "{printed}"
+        );
+        assert!(printed.contains("visible-name"));
     }
 
     #[test]

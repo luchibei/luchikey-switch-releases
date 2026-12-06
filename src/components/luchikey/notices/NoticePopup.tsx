@@ -33,29 +33,32 @@ import { noticeTimeLabel } from "./noticeTime";
 import {
   FIRST_POPUP_DELAY_MS,
   NEXT_POPUP_DELAY_MS,
+  POPUP_IDLE_MS,
   POPUP_RECHECK_MS,
 } from "./popupTiming";
 import { useNoticeActions } from "./useNoticeActions";
 
-/** 开着别的对话框（充值、首次启动说明、公告列表……）时先不弹，等它关了 */
+let lastInteractionAt = 0;
+
+/** 开着别的对话框或菜单（充值、公告列表、下拉菜单、选择器……）时先不弹，等它关了 */
 function anotherDialogOpen(): boolean {
   return (
     document.querySelector(
-      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]',
+      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"][data-state="open"], [role="listbox"][data-state="open"]',
     ) !== null
   );
 }
 
 /**
- * 现在弹会打扰用户：窗口在后台、开着别的对话框，或者正在打字（焦点在输入框、文本框、下拉框、
- * 可编辑的区域里，比如编辑供应商的全屏页）。打字时弹出来，正在敲的键会落到弹窗上。
+ * 现在弹会打扰用户：窗口在后台、开着别的对话框/菜单、正在打字或刚有交互。
  */
 function shouldHoldPopup(): boolean {
   return (
     document.visibilityState === "hidden" ||
     !focusManager.isFocused() ||
     anotherDialogOpen() ||
-    isTextEditableTarget(document.activeElement)
+    isTextEditableTarget(document.activeElement) ||
+    Date.now() - lastInteractionAt < POPUP_IDLE_MS
   );
 }
 
@@ -101,6 +104,21 @@ function SignedInNoticePopup({ userId }: { userId: number }) {
       : (items?.find((item) => item.id === currentId) ?? null);
   const nextId = queue[0]?.id ?? null;
   if (current && current !== lastShown) setLastShown(current);
+
+  useEffect(() => {
+    const touch = () => {
+      lastInteractionAt = Date.now();
+    };
+    const opts: AddEventListenerOptions = { capture: true, passive: true };
+    window.addEventListener("pointerdown", touch, opts);
+    window.addEventListener("keydown", touch, opts);
+    window.addEventListener("wheel", touch, opts);
+    return () => {
+      window.removeEventListener("pointerdown", touch, opts);
+      window.removeEventListener("keydown", touch, opts);
+      window.removeEventListener("wheel", touch, opts);
+    };
+  }, []);
 
   // 一次只弹一条：没在弹、队里还有，等一会儿再弹；窗口在后台、未聚焦、开着别的对话框、正在打字或首次运行说明刚打开时再等等
   useEffect(() => {

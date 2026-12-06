@@ -24,11 +24,14 @@ type UserRow = V2UsersData["items"][number];
 const TH_CLASS = "px-3 py-2 font-semibold";
 const SUB_CLASS = "block text-[11px] text-[var(--lk-ink-3)]";
 
-/** 前三名的奖牌（金 / 银 / 铜），颜色照网页 MonitorRankBadge 的三档 */
+/**
+ * 前三名的奖牌（金 / 银 / 铜），色相照网页 MonitorRankBadge 的三档；颜色是 theme.css 的
+ * --lk-medal-*（浅色加深以达到对比度）。只有图标带奖牌色，名次数字用正文色
+ */
 const MEDALS = {
-  1: { key: "gold", className: "text-[#c9a227]" },
-  2: { key: "silver", className: "text-[#8e99a8]" },
-  3: { key: "bronze", className: "text-[#b87333]" },
+  1: { key: "gold", className: "text-[var(--lk-medal-gold)]" },
+  2: { key: "silver", className: "text-[var(--lk-medal-silver)]" },
+  3: { key: "bronze", className: "text-[var(--lk-medal-bronze)]" },
 } as const;
 
 /** 网关给别人的匿名名是「Other user #N」：取出 N，界面自己翻译；取不到就用行序 */
@@ -186,7 +189,7 @@ function RankBadge({ rank }: { rank: number }) {
       )}
     >
       <Medal aria-hidden="true" className="h-4 w-4" />
-      <span aria-hidden="true" className="lk-num">
+      <span aria-hidden="true" className="lk-num text-[var(--lk-ink-1)]">
         {rank}
       </span>
     </span>

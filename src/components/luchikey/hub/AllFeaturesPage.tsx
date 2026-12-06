@@ -148,7 +148,7 @@ function HubSearchBox({
             }
           }}
           placeholder={t("luchikey.hub.searchPlaceholder")}
-          className="h-10 rounded-full border-[var(--lk-line)] bg-[var(--lk-fill)] pe-8 ps-8 text-[13px] text-[var(--lk-ink-1)] focus:bg-[var(--lk-page)]"
+          className="h-10 rounded-full border-[var(--lk-line)] bg-[var(--lk-fill)] pe-8 ps-8 text-[13px] text-[var(--lk-ink-1)] focus:bg-[var(--lk-page)] [&::-webkit-search-cancel-button]:hidden"
         />
         {value && (
           <button

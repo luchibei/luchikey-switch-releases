@@ -327,18 +327,6 @@ function EditKeyForm({
     }
   };
 
-  const selectedPrimary = groups.find(
-    (group) => String(group.id) === values.groupId,
-  );
-  const showOpenAiTier =
-    [
-      selectedPrimary,
-      ...values.extraGroupIds.map((id) =>
-        groups.find((group) => group.id === id),
-      ),
-    ].some((group) => group?.platform.trim().toLowerCase() === "openai") ||
-    values.openaiServiceTier !== "default";
-
   return (
     <form
       onSubmit={(event) => {
@@ -368,7 +356,7 @@ function EditKeyForm({
               groupRates={groupRates}
               loading={groupsLoading}
               disabled={saving}
-              listMaxHeightClass="max-h-[min(190px,26vh)]"
+              listMaxHeightClass="max-h-none"
               onChange={(value) => {
                 // 选了原来的一个其他分组当主分组：它不再算「其他分组」
                 setValues((current) => ({
@@ -456,7 +444,6 @@ function EditKeyForm({
             onToggle={() => setMoreOpen((open) => !open)}
             values={values}
             set={set}
-            showOpenAiTier={showOpenAiTier}
           />
         </fieldset>
         {warning && (
@@ -532,7 +519,6 @@ function MoreSettings({
   onToggle,
   values,
   set,
-  showOpenAiTier = true,
 }: {
   open: boolean;
   onToggle: () => void;
@@ -541,7 +527,6 @@ function MoreSettings({
     field: K,
     value: KeyFormValues[K],
   ) => void;
-  showOpenAiTier?: boolean;
 }) {
   const { t } = useTranslation();
   const panelId = useId();
@@ -642,38 +627,6 @@ function MoreSettings({
           >
             {t("luchikey.keyEdit.resetRateLimit")}
           </CheckRow>
-          {showOpenAiTier && (
-            <Field label={t("luchikey.openaiTier.label")}>
-              <SegmentedSwitch
-                ariaLabel={t("luchikey.openaiTier.label")}
-                value={values.openaiServiceTier}
-                options={[
-                  {
-                    value: "default",
-                    label: t("luchikey.openaiTier.tierDefault"),
-                  },
-                  {
-                    value: "priority",
-                    label: t("luchikey.openaiTier.tierPriority"),
-                  },
-                  {
-                    value: "ultrafast",
-                    label: t("luchikey.openaiTier.tierUltrafast"),
-                  },
-                ]}
-                onChange={(value) =>
-                  set(
-                    "openaiServiceTier",
-                    value as "default" | "priority" | "ultrafast",
-                  )
-                }
-                className="self-start"
-              />
-              <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-                {t("luchikey.openaiTier.hint")}
-              </p>
-            </Field>
-          )}
         </div>
       )}
     </div>

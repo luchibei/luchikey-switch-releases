@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SegmentedSwitch } from "@/components/luchikey/kit";
+import { PageTabs } from "@/components/ui/page-tabs";
 import {
   V2_MONITOR_RANGES,
   type V2MatrixData,
@@ -126,6 +127,27 @@ export function V2Section({
 
   return (
     <div ref={topRef} className="flex scroll-mt-4 flex-col gap-4">
+      <PageTabs<V2View>
+        aria-label={t("luchikey.status.views.label")}
+        idPrefix="lk-status-v2-view"
+        controls="lk-status-v2-panel"
+        value={view}
+        onValueChange={setView}
+        items={[
+          { value: "groups", label: t("luchikey.status.views.groups") },
+          { value: "trend", label: t("luchikey.statusV2.views.trend") },
+          { value: "models", label: t("luchikey.status.views.models") },
+          { value: "errors", label: t("luchikey.status.views.errors") },
+          ...(showUsers
+            ? [
+                {
+                  value: "users" as const,
+                  label: t("luchikey.statusV2.views.users"),
+                },
+              ]
+            : []),
+        ]}
+      />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SegmentedSwitch<V2MonitorRange>
           ariaLabel={t("luchikey.status.range.label")}
@@ -138,25 +160,6 @@ export function V2Section({
             value,
             label: rangeLabel(t, value),
           }))}
-        />
-        <SegmentedSwitch<V2View>
-          ariaLabel={t("luchikey.status.views.label")}
-          value={view}
-          onChange={setView}
-          options={[
-            { value: "groups", label: t("luchikey.status.views.groups") },
-            { value: "trend", label: t("luchikey.statusV2.views.trend") },
-            { value: "models", label: t("luchikey.status.views.models") },
-            { value: "errors", label: t("luchikey.status.views.errors") },
-            ...(showUsers
-              ? [
-                  {
-                    value: "users" as const,
-                    label: t("luchikey.statusV2.views.users"),
-                  },
-                ]
-              : []),
-          ]}
         />
       </div>
       <V2FilterBar
@@ -186,46 +189,62 @@ export function V2Section({
         showThroughput={showThroughput}
       />
 
-      {view === "groups" && (
-        <V2GroupsView
-          range={range}
-          liveMatrix={useLive ? liveMatrix : null}
-          query={rangeMatrix}
-          groupBy={groupBy}
-          onGroupByChange={setGroupBy}
-          mode={mode}
-          onModeChange={setMode}
-          ctx={ctx}
-          locale={locale}
-          onReportIssue={onReportIssue}
-        />
-      )}
-      {view === "trend" && (
-        <V2TrendView query={snapshot} range={range} locale={locale} ctx={ctx} />
-      )}
-      {view === "models" && (
-        <V2ModelsTable
-          query={models}
-          ctx={ctx}
-          showThroughput={showThroughput}
-          onlyModel={onlyModel}
-          onDrill={drill}
-        />
-      )}
-      {view === "users" && (
-        <V2UsersTable query={users} ctx={ctx} showThroughput={showThroughput} />
-      )}
-      {view === "errors" && (
-        <V2ErrorsList
-          query={errors}
-          ctx={ctx}
-          hasSamples={
-            snapshot.isPlaceholderData
-              ? undefined
-              : snapshot.data?.metrics.hasSamples
-          }
-        />
-      )}
+      <div
+        id="lk-status-v2-panel"
+        role="tabpanel"
+        aria-labelledby={`lk-status-v2-view-${view}`}
+        className="flex flex-col gap-4"
+      >
+        {view === "groups" && (
+          <V2GroupsView
+            range={range}
+            liveMatrix={useLive ? liveMatrix : null}
+            query={rangeMatrix}
+            groupBy={groupBy}
+            onGroupByChange={setGroupBy}
+            mode={mode}
+            onModeChange={setMode}
+            ctx={ctx}
+            locale={locale}
+            onReportIssue={onReportIssue}
+          />
+        )}
+        {view === "trend" && (
+          <V2TrendView
+            query={snapshot}
+            range={range}
+            locale={locale}
+            ctx={ctx}
+          />
+        )}
+        {view === "models" && (
+          <V2ModelsTable
+            query={models}
+            ctx={ctx}
+            showThroughput={showThroughput}
+            onlyModel={onlyModel}
+            onDrill={drill}
+          />
+        )}
+        {view === "users" && (
+          <V2UsersTable
+            query={users}
+            ctx={ctx}
+            showThroughput={showThroughput}
+          />
+        )}
+        {view === "errors" && (
+          <V2ErrorsList
+            query={errors}
+            ctx={ctx}
+            hasSamples={
+              snapshot.isPlaceholderData
+                ? undefined
+                : snapshot.data?.metrics.hasSamples
+            }
+          />
+        )}
+      </div>
     </div>
   );
 }

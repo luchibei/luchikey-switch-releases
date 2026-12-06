@@ -237,20 +237,26 @@ export function PriceModelRow({
     official && (official.inputPrice !== null || official.outputPrice !== null)
       ? [
           official.inputPrice !== null
-            ? formatModelAmount(
-                official.inputPrice * 1e6,
-                officialDisplayCurrency,
-                usdToCnyRate,
-              )
-            : "—",
+            ? t("luchikey.pricing.inputPerM", {
+                price: formatModelAmount(
+                  official.inputPrice * 1e6,
+                  officialDisplayCurrency,
+                  usdToCnyRate,
+                ),
+              })
+            : null,
           official.outputPrice !== null
-            ? formatModelAmount(
-                official.outputPrice * 1e6,
-                officialDisplayCurrency,
-                usdToCnyRate,
-              )
-            : "—",
-        ].join(" / ") + " / 1M"
+            ? t("luchikey.pricing.outputPerM", {
+                price: formatModelAmount(
+                  official.outputPrice * 1e6,
+                  officialDisplayCurrency,
+                  usdToCnyRate,
+                ),
+              })
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
       : null;
 
   const intervals =
@@ -293,7 +299,7 @@ export function PriceModelRow({
           )}
         </div>
 
-        <div className="lk-num flex flex-col items-end gap-0.5 text-right text-[12.5px]">
+        <div className="lk-num ms-auto flex flex-col items-end gap-0.5 text-right text-[12.5px]">
           <div className="flex flex-wrap justify-end gap-x-3 gap-y-0.5 font-semibold text-[var(--lk-ink-1)]">
             {primaryLines.map((line, idx) => (
               <span key={`${idx}-${line}`}>{line}</span>

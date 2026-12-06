@@ -2,8 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isMac } from "@/lib/platform";
 
 /** 快捷键的写法（提示文字里用）：macOS 是 ⌘ K，其他是 Ctrl K */
+export function shortcutLabel(key: string): string {
+  return isMac() ? `⌘ ${key}` : `Ctrl ${key}`;
+}
+
+/** 读屏快捷键属性（aria-keyshortcuts）：macOS 是 Meta+K，其他是 Control+K */
+export function ariaShortcut(key: string): string {
+  return isMac() ? `Meta+${key}` : `Control+${key}`;
+}
+
+/** 快捷搜索快捷键的写法 */
 export function paletteShortcutLabel(): string {
-  return isMac() ? "⌘ K" : "Ctrl K";
+  return shortcutLabel("K");
 }
 
 /** 是不是打开快捷搜索的那一下：Ctrl+K（macOS 上 ⌘+K），不带 Alt、Shift */

@@ -29,7 +29,7 @@ afterEach(() => {
 });
 
 async function openUsers() {
-  fireEvent.click(await screen.findByRole("button", { name: "用户排行" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "用户排行" }));
   return screen.findByRole("table", { name: /用户排行/ });
 }
 
@@ -40,8 +40,8 @@ describe("V2 user ranking", () => {
     );
     renderStatusPage();
     await screen.findByText("实时分组");
-    await screen.findByRole("button", { name: "错误分布" });
-    expect(screen.queryByRole("button", { name: "用户排行" })).toBeNull();
+    await screen.findByRole("tab", { name: "错误分布" });
+    expect(screen.queryByRole("tab", { name: "用户排行" })).toBeNull();
     expect(queriesTo(mockInvoke, "monitor.v2Users")).toHaveLength(0);
   });
 
@@ -135,7 +135,7 @@ describe("V2 user ranking", () => {
     );
     renderStatusPage();
     await screen.findByText("实时分组");
-    fireEvent.click(await screen.findByRole("button", { name: "用户排行" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "用户排行" }));
     expect(await screen.findByText("排行暂不可用")).toBeInTheDocument();
   });
 });

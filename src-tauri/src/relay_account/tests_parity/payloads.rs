@@ -104,6 +104,40 @@ fn parity_keys_parse_new_and_old_payloads() {
 }
 
 #[test]
+fn parity_keys_keep_ip_rules_and_concurrency_limit() {
+    let key: RelayApiKey = serde_json::from_value(json!({
+        "id": 5, "key": API_KEY, "name": "mine", "status": "active",
+        "ip_whitelist": ["203.0.113.8", "10.0.0.0/24"], "ip_blacklist": ["198.51.100.0/24"],
+        "concurrency_limit": 3, "current_concurrency": 1,
+    }))
+    .unwrap();
+    assert_eq!(key.ip_whitelist, vec!["203.0.113.8", "10.0.0.0/24"]);
+    assert_eq!(key.ip_blacklist, vec!["198.51.100.0/24"]);
+    assert_eq!(key.concurrency_limit, 3);
+    let sent = serde_json::to_value(&key).unwrap();
+    assert_eq!(sent["ipWhitelist"], json!(["203.0.113.8", "10.0.0.0/24"]));
+    assert_eq!(sent["ipBlacklist"], json!(["198.51.100.0/24"]));
+    assert_eq!(sent["concurrencyLimit"], json!(3));
+    // 日志里不出现 IP
+    assert!(!format!("{key:?}").contains("203.0.113.8"));
+
+    // 网关没设时给 null；旧网关不给：都按空名单、0（不额外限制）
+    for payload in [
+        json!({"id": 6, "key": API_KEY, "ip_whitelist": null, "ip_blacklist": null,
+               "concurrency_limit": null}),
+        json!({"id": 6, "key": API_KEY, "name": "old", "status": "active"}),
+    ] {
+        let old: RelayApiKey = serde_json::from_value(payload).unwrap();
+        assert!(old.ip_whitelist.is_empty() && old.ip_blacklist.is_empty());
+        assert_eq!(old.concurrency_limit, 0);
+        let sent = serde_json::to_value(&old).unwrap();
+        assert_eq!(sent["ipWhitelist"], json!([]));
+        assert_eq!(sent["ipBlacklist"], json!([]));
+        assert_eq!(sent["concurrencyLimit"], json!(0));
+    }
+}
+
+#[test]
 fn parity_dashboard_parses_new_and_old_payloads() {
     let stats: DashboardStats = serde_json::from_value(json!({
         "balance": 12.5, "available_balance": 13.5, "active_temporary_balance": 1.0,

@@ -57,18 +57,21 @@ function PrizeTile({ prize }: { prize: LotteryPrize }) {
   return (
     <li
       data-testid="lk-lottery-prize"
-      className={cn(
-        "lk-row flex min-w-0 items-start gap-2.5 px-3 py-2.5",
-        out && "opacity-60",
-      )}
+      className="lk-row flex min-w-0 items-start gap-2.5 px-3 py-2.5"
     >
       <RoundBadge
         icon={PRIZE_ICON[prize.kind]}
         tone={PRIZE_TONE[prize.kind]}
         size={32}
+        className={out ? "opacity-50 grayscale" : undefined}
       />
       <div className="flex min-w-0 flex-1 flex-col">
-        <span className="lk-num truncate text-[14px] font-extrabold leading-5 text-[var(--lk-ink-1)]">
+        <span
+          className={cn(
+            "lk-num truncate text-[14px] font-extrabold leading-5",
+            out ? "text-[var(--lk-ink-3)]" : "text-[var(--lk-ink-1)]",
+          )}
+        >
           {prizeValueText(t, prize, locale)}
         </span>
         <span

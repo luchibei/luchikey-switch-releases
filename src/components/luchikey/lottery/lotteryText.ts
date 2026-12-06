@@ -33,8 +33,16 @@ export function poolRuleText(
   t: TFunction,
   pool: LotteryPool,
   locale: string,
+  payFor?: (usd: number) => string,
 ): string {
-  const amount = formatUsd(pool.threshold, locale);
+  const usd = formatUsd(pool.threshold, locale);
+  const amount =
+    payFor && pool.threshold > 0
+      ? t("luchikey.lottery.hint.usdWithPay", {
+          usd,
+          pay: payFor(pool.threshold),
+        })
+      : usd;
   const count = pool.inviteConfig?.tickets ?? 1;
   switch (pool.mode) {
     case "cumulative":

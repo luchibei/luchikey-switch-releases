@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { PillButton, StatusPill, StatusStrip } from "@/components/luchikey/kit";
+import { HelpTip } from "@/components/ui/help-tip";
 import { formatMultiplier } from "@/lib/luchikey/modelPrice";
 import { TONE_FOR_HEALTH } from "./statusFormat";
 import { buildV3Cells, v3HealthText, type V3CellContext } from "./v3Cells";
@@ -45,16 +46,19 @@ export function V3ComponentRow({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span
-              title={comp.description || comp.name}
+              title={comp.name}
               className="truncate text-[14.5px] font-bold text-[var(--lk-ink-1)]"
             >
               {comp.name}
             </span>
+            {comp.description && (
+              <HelpTip title={comp.name}>{comp.description}</HelpTip>
+            )}
             <StatusPill tone={TONE_FOR_HEALTH[comp.health]}>
               {v3HealthText(t, comp.health)}
             </StatusPill>
             {comp.multiplier !== null && (
-              <StatusPill tone="info">
+              <StatusPill tone="info" dot={false}>
                 {t("luchikey.status.multiplierBadge", {
                   rate: formatMultiplier(comp.multiplier),
                 })}

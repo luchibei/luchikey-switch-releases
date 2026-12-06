@@ -211,7 +211,10 @@ function UsageLogRow({
           <span className="truncate">
             {images
               ? t("luchikey.usage.records.images", { count: log.imageCount })
-              : `↓${formatTokens(log.inputTokens, locale)} ↑${formatTokens(log.outputTokens, locale)}`}
+              : t("luchikey.usage.records.tokensInOut", {
+                  input: formatTokens(log.inputTokens, locale),
+                  output: formatTokens(log.outputTokens, locale),
+                })}
           </span>
           <span title={speed} className="truncate text-[var(--lk-ink-3)]">
             {speed}

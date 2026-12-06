@@ -166,8 +166,10 @@ describe("V3 component header", () => {
     );
     expect(screen.getByText("Claude 标准")).toHaveAttribute(
       "title",
-      "组件说明",
+      "Claude 标准",
     );
+    fireEvent.click(screen.getByRole("button", { name: "Claude 标准" }));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("组件说明");
   });
 });
 

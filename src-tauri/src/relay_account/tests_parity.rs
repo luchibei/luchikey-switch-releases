@@ -301,6 +301,7 @@ fn key_input(name: &str, custom_key: Option<&str>) -> CreateKeyInput {
         openai_default_service_tier: None,
         openai_default_fast_mode: None,
         custom_key: custom_key.map(str::to_string),
+        ..CreateKeyInput::default()
     }
 }
 

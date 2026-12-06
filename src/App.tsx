@@ -86,6 +86,7 @@ import {
   type View,
 } from "@/lib/navigation";
 import { Sidebar } from "@/components/shell/Sidebar";
+import { SHELL_HOTKEY_PAGES } from "@/components/luchikey/shell/NavPills";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { AutoUpdatePrompt } from "@/components/AutoUpdatePrompt";
 import {
@@ -1204,14 +1205,6 @@ function App() {
   };
 
   useEffect(() => {
-    const shellHotkeyPages: readonly GlobalPage[] = [
-      "lkHome",
-      "lkKeys",
-      "lkWallet",
-      "usage",
-      "lkPrices",
-      "lkAll",
-    ];
     const handleKeyDown = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key === ",") {
@@ -1239,7 +1232,7 @@ function App() {
         ) {
           return;
         }
-        const targetPage = shellHotkeyPages[Number(event.key) - 1];
+        const targetPage = SHELL_HOTKEY_PAGES[Number(event.key) - 1];
         if (targetPage) {
           event.preventDefault();
           openPageFromNavRef.current(targetPage);

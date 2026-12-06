@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion, useReducedMotion } from "framer-motion";
-import { PartyPopper } from "lucide-react";
+import { FastForward, PartyPopper } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
@@ -54,12 +54,23 @@ export function DrawResultDialog({
     null,
   );
   const revealed = !wantsReel || revealedFor === draws;
+  const reveal = () => setRevealedFor(draws);
   // 结果画出来以后通知调用方（effect 在提交之后才跑）
   useEffect(() => {
     if (open && fresh && revealed) onRevealed?.();
   }, [open, fresh, revealed, draws, onRevealed]);
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) return;
+        if (!revealed) {
+          reveal();
+          return;
+        }
+        onClose();
+      }}
+    >
       <DialogContent
         className={NARROW_DIALOG_CLASS}
         data-testid="lk-lottery-result"
@@ -68,18 +79,16 @@ export function DrawResultDialog({
           icon={PartyPopper}
           tone="amber"
           title={t(
-            fresh
-              ? "luchikey.lottery.resultTitle"
-              : "luchikey.lottery.recordTitle",
+            !revealed
+              ? "luchikey.lottery.drawing"
+              : fresh
+                ? "luchikey.lottery.resultTitle"
+                : "luchikey.lottery.recordTitle",
           )}
           description={first?.prize.poolName || t("luchikey.lottery.title")}
         />
         {open && !revealed && (
-          <DrawReel
-            draws={draws}
-            prizes={prizes ?? []}
-            onDone={() => setRevealedFor(draws)}
-          />
+          <DrawReel draws={draws} prizes={prizes ?? []} onDone={reveal} />
         )}
         {revealed && draws.length > 1 && <DrawResultList draws={draws} />}
         {revealed && draws.length === 1 && first && (
@@ -94,9 +103,15 @@ export function DrawResultDialog({
           </p>
         )}
         <DialogActions>
-          <PillButton onClick={onClose}>
-            {t(fresh ? "luchikey.lottery.great" : "common.close")}
-          </PillButton>
+          {revealed ? (
+            <PillButton onClick={onClose}>
+              {t(fresh ? "luchikey.lottery.great" : "common.close")}
+            </PillButton>
+          ) : (
+            <PillButton variant="muted" icon={FastForward} onClick={reveal}>
+              {t("luchikey.lottery.reel.skip")}
+            </PillButton>
+          )}
         </DialogActions>
       </DialogContent>
     </Dialog>

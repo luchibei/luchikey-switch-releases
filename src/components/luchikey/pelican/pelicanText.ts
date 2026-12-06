@@ -60,17 +60,15 @@ export function showcaseRules(t: TFunction, data: PelicanShowcase): string {
     .join(" · ");
 }
 
-/** 分组副标题：「OpenAI · 3 个作品 · 最近 11-30 20:00」（作品最新在前） */
+/** 分组副标题：「3 个作品 · 最近 11-30 20:00」（作品最新在前） */
 export function groupMeta(
   t: TFunction,
   group: PelicanShowcaseGroup,
   locale: string,
 ): string {
-  const platform = formatPlatformName(group.platform, t);
   const latest = group.items[0]?.generatedAt;
   return [
     t("luchikey.pelican.groupMeta", {
-      platform,
       count: group.items.length,
     }),
     latest

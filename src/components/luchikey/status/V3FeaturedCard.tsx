@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { PillButton, StatusPill, StatusStrip } from "@/components/luchikey/kit";
+import { HelpTip } from "@/components/ui/help-tip";
 import type { V3StatusData } from "@/lib/api/relayStatus";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { formatMultiplier } from "@/lib/luchikey/modelPrice";
@@ -52,18 +53,23 @@ export function V3FeaturedCard({
     <section className="lk-panel rounded-[22px] p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h2
-            title={featured.description || featured.name}
-            className="m-0 truncate text-[17px] font-bold text-[var(--lk-ink-1)]"
-          >
-            {featured.name}
-          </h2>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h2
+              title={featured.name}
+              className="m-0 truncate text-[17px] font-bold text-[var(--lk-ink-1)]"
+            >
+              {featured.name}
+            </h2>
+            {featured.description && (
+              <HelpTip title={featured.name}>{featured.description}</HelpTip>
+            )}
+          </div>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <StatusPill tone={TONE_FOR_HEALTH[featured.health]}>
               {t(`${P}.headline.${featured.health}`)}
             </StatusPill>
             {featured.multiplier !== null && (
-              <StatusPill tone="info">
+              <StatusPill tone="info" dot={false}>
                 {t("luchikey.status.multiplierBadge", {
                   rate: formatMultiplier(featured.multiplier),
                 })}

@@ -26,7 +26,9 @@ export function formatGroupRateLabel(
       original: formatMultiplier(group.rateMultiplier),
     });
   }
-  return t("luchikey.keys.rate", { rate: group.rateMultiplier });
+  return t("luchikey.keys.rate", {
+    rate: formatMultiplier(group.rateMultiplier),
+  });
 }
 
 /** 分组下拉的一项：「Claude 标准 · 1 倍 · Claude Code」（新建、编辑 Key 共用） */

@@ -109,16 +109,16 @@ export function PriceGroupCard({
               </StatusPill>
             ) : (
               <StatusPill tone="info">
-                {t("luchikey.pricing.rateBadge", {
-                  rate: formatMultiplier(baseRate),
-                })}
-                {hasPersonalDiff && (
-                  <span className="lk-num ml-1 line-through opacity-70">
-                    {t("luchikey.pricing.rateBadge", {
-                      rate: formatMultiplier(group.rateMultiplier),
-                    })}
-                  </span>
-                )}
+                <span className="lk-num">
+                  {hasPersonalDiff
+                    ? t("luchikey.pricing.personalRateInline", {
+                        personal: formatMultiplier(baseRate),
+                        original: formatMultiplier(group.rateMultiplier),
+                      })
+                    : t("luchikey.pricing.rateBadge", {
+                        rate: formatMultiplier(baseRate),
+                      })}
+                </span>
               </StatusPill>
             )}
             {isSubscription && (

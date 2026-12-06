@@ -19,7 +19,6 @@ import {
 } from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 import { LotteryAfterCredit } from "../lottery/LotteryAfterCredit";
-import { LotteryRechargeHint } from "../lottery/LotteryRechargeHint";
 import { lotteryQueryKeys } from "../lottery/lotteryQueries";
 import { ContactSupportLink } from "../support/contact/ContactSupportLink";
 import { codeTail } from "../support/contact/contactChannels";
@@ -238,7 +237,6 @@ export function RedeemBox() {
           <LotteryAfterCredit key={lotteryLine} variant="redeem" />
         </div>
       )}
-      <LotteryRechargeHint source="redeem" />
     </div>
   );
 }

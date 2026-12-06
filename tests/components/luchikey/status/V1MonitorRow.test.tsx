@@ -91,6 +91,9 @@ describe("V1 monitor row", () => {
 
   it("shows the group, chat latency, ping and extra models", async () => {
     await renderRow();
+    expect(
+      screen.getByText(/^(正常|性能下降|服务异常|样本不足)$/),
+    ).toBeInTheDocument();
     expect(screen.getByText("Claude 默认")).toBeInTheDocument();
     expect(screen.getByText("对话延迟 820 ms")).toBeInTheDocument();
     expect(screen.getByText("端点 PING —")).toBeInTheDocument();

@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { RotateCcw } from "lucide-react";
+import { RotateCcw, RotateCw } from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
 import type { V2DimensionsData } from "@/lib/api/relayStatus";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -27,6 +27,8 @@ export interface V2FilterBarProps {
     isLoading: boolean;
     isError: boolean;
     error: unknown;
+    refetch?: () => unknown;
+    isFetching?: boolean;
   };
 }
 
@@ -93,6 +95,25 @@ export function V2FilterBar({
         >
           {t("luchikey.statusV2.filters.reset")}
         </PillButton>
+      )}
+      {failed && (
+        <p
+          role="alert"
+          className="m-0 flex basis-full flex-wrap items-center gap-2 text-[12.5px] text-[var(--lk-ink-2)]"
+        >
+          {disabledReason}
+          {dimensions.refetch && (
+            <PillButton
+              size="sm"
+              variant="outline"
+              icon={RotateCw}
+              loading={dimensions.isFetching}
+              onClick={() => void dimensions.refetch?.()}
+            >
+              {t("luchikey.status.retry")}
+            </PillButton>
+          )}
+        </p>
       )}
     </div>
   );

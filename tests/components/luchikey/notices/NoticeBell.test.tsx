@@ -202,27 +202,17 @@ describe("NoticeBell lottery draws", () => {
     usageApi.publicSettings.mockResolvedValue({ lotteryEnabled: true });
   });
 
-  it("shows a green count when only draws are waiting", async () => {
+  it("shows a draws mark when only draws are waiting", async () => {
     lotteryApi.pools.mockResolvedValue(pools([3, true], [5, false]));
     renderBell();
     expect(
       await screen.findByRole("button", { name: "公告；3 次待抽奖" }),
     ).toBeInTheDocument();
-    expect(screen.getByTestId("lk-notice-draws-badge")).toHaveTextContent("3");
+    expect(screen.getByTestId("lk-notice-draws-mark")).toBeInTheDocument();
     expect(screen.queryByTestId("lk-notice-badge")).toBeNull();
-    expect(screen.queryByTestId("lk-notice-draws-dot")).toBeNull();
   });
 
-  it("caps the draws badge at 99+", async () => {
-    lotteryApi.pools.mockResolvedValue(pools([150, true]));
-    renderBell();
-    await screen.findByRole("button", { name: "公告；150 次待抽奖" });
-    expect(screen.getByTestId("lk-notice-draws-badge")).toHaveTextContent(
-      "99+",
-    );
-  });
-
-  it("keeps the red unread count and adds a green dot", async () => {
+  it("keeps the red unread count and adds a draws mark", async () => {
     noticesApi.list.mockResolvedValue([notice(3), notice(2)]);
     lotteryApi.pools.mockResolvedValue(pools([3, true]));
     renderBell();
@@ -232,8 +222,7 @@ describe("NoticeBell lottery draws", () => {
       }),
     ).toBeInTheDocument();
     expect(screen.getByTestId("lk-notice-badge")).toHaveTextContent("2");
-    expect(screen.getByTestId("lk-notice-draws-dot")).toBeInTheDocument();
-    expect(screen.queryByTestId("lk-notice-draws-badge")).toBeNull();
+    expect(screen.getByTestId("lk-notice-draws-mark")).toBeInTheDocument();
   });
 
   it.each([
@@ -255,8 +244,7 @@ describe("NoticeBell lottery draws", () => {
     expect(
       screen.getByRole("button", { name: "公告，1 条未读" }),
     ).toBeInTheDocument();
-    expect(screen.queryByTestId("lk-notice-draws-dot")).toBeNull();
-    expect(screen.queryByTestId("lk-notice-draws-badge")).toBeNull();
+    expect(screen.queryByTestId("lk-notice-draws-mark")).toBeNull();
   });
 
   it("leaves focus on the lottery page when a waiting pool is opened", async () => {

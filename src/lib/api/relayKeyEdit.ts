@@ -27,10 +27,7 @@ export interface KeyUpdate {
   rateLimit7d?: number;
   /** 把三个限速窗口的用量清零 */
   resetRateLimitUsage?: boolean;
-  /** OpenAI 默认服务档位（default / priority / ultrafast） */
-  openaiDefaultServiceTier?: "default" | "priority" | "ultrafast" | null;
-  /** OpenAI 默认快速模式（必须与档位一致：`tier !== "default"`） */
-  openaiDefaultFastMode?: boolean;
+  // 按 Key 的 OpenAI 默认档位（openai_default_service_tier / fast_mode）网关已退役，不再发
 }
 
 /** 前端的字段名换成网关的；没给的不发 */
@@ -54,10 +51,17 @@ export function keyUpdateBody(update: KeyUpdate): Record<string, unknown> {
     ["rate_limit_1d", update.rateLimit1d],
     ["rate_limit_7d", update.rateLimit7d],
     ["reset_rate_limit_usage", update.resetRateLimitUsage],
-    ["openai_default_service_tier", update.openaiDefaultServiceTier],
-    ["openai_default_fast_mode", update.openaiDefaultFastMode],
   ];
   return Object.fromEntries(fields.filter(([, value]) => value !== undefined));
+}
+
+type RetiredServiceTier = "default" | "priority" | "ultrafast";
+
+/** 老 Key 上留着的 OpenAI 默认档位：认得的三种照读，别的（包括不是字符串的）当没设 */
+function retiredServiceTier(raw: unknown): RetiredServiceTier | null {
+  return raw === "default" || raw === "priority" || raw === "ultrafast"
+    ? raw
+    : null;
 }
 
 /** 列表里没有、编辑时要的几项（`GET /api/v1/keys/:id`） */
@@ -68,32 +72,22 @@ const DetailSchema = z
     concurrency_limit: num(),
     group_id: z.number().int().positive().nullish(),
     group_ids: z.array(z.number().int().positive()).nullish(),
-    openai_default_service_tier: z.string().nullish(),
-    openai_default_fast_mode: z.boolean().optional(),
+    // 按 Key 的 OpenAI 默认档位网关已退役（不再发）：只为读得出老 Key，值不对也不让整个详情读失败
+    openai_default_service_tier: z.unknown(),
+    openai_default_fast_mode: z.unknown(),
   })
   .transform((key) => {
     const rawTier = key.openai_default_service_tier;
-    const openaiDefaultServiceTier:
-      | "default"
-      | "priority"
-      | "ultrafast"
-      | null =
-      rawTier === "default" || rawTier === "priority" || rawTier === "ultrafast"
-        ? rawTier
-        : null;
-    const openaiDefaultFastMode =
-      key.openai_default_fast_mode ??
-      (openaiDefaultServiceTier !== null &&
-        openaiDefaultServiceTier !== "default");
+    const rawFast = key.openai_default_fast_mode;
     return {
       ipWhitelist: key.ip_whitelist,
       ipBlacklist: key.ip_blacklist,
       /** 0 = 不限 */
       concurrencyLimit: key.concurrency_limit,
-      ...(rawTier !== undefined && { openaiDefaultServiceTier }),
-      ...(key.openai_default_fast_mode !== undefined && {
-        openaiDefaultFastMode,
+      ...(rawTier !== undefined && {
+        openaiDefaultServiceTier: retiredServiceTier(rawTier),
       }),
+      ...(typeof rawFast === "boolean" && { openaiDefaultFastMode: rawFast }),
       // 分组：网关给了才有（主分组排第一）；没给时编辑框用列表里的
       ...(key.group_id !== undefined && { groupId: key.group_id }),
       ...(key.group_ids != null && { groupIds: key.group_ids }),

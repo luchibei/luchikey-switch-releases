@@ -34,9 +34,7 @@ const zh: Messages = {
     tickets: "我的工单",
     accountSecurity: "账号与安全",
     ticketsUnread: "{{n}} 张工单有新回复",
-    switchToDark: "切换到深色外观",
-    switchToLight: "切换到浅色外观",
-    gatewayOffline: "暂时连不上 LuchiKey：{{error}}",
+    appearance: "外观",
     checkProxy: "检查代理设置",
     dismissNotice: "关闭提示",
   },
@@ -73,8 +71,11 @@ const zh: Messages = {
     forgot: "忘记密码",
     register: "注册账号",
     skip: "先不登录，只用本地切换",
-    oauthHint:
-      "用 GitHub、Google 注册的：用那个邮箱和注册时设的密码登录，忘了可点「忘记密码」；用 LinuxDo、微信、钉钉等注册的：先在网页「个人设置」里绑定登录邮箱并设好密码，再回来登录。",
+    oauthToggle: "用 GitHub、Google、LinuxDo 等账号注册的？",
+    oauthEmailPassword:
+      "GitHub、Google：用那个邮箱和注册时设的密码登录，忘了可点「忘记密码」",
+    oauthBindFirst:
+      "LinuxDo、微信、钉钉等：先在网页「个人设置」里绑定登录邮箱并设好密码，再回来登录",
     forgotNudge: "密码多次输错会被暂时锁定，忘了密码可以先重设。",
     twoFactorTitle: "两步验证",
     twoFactorHint: "输入 {{email}} 绑定的验证器上的 6 位动态码",
@@ -195,6 +196,7 @@ const zh: Messages = {
     milestonesTitle: "本月累计签到奖励",
     days: "{{days}} 天",
     claimed: "已领取",
+    milestoneProgress: "已签 {{done}}/{{days}} 天",
     progress: "本月已累计签到 {{days}} 天",
     nextMilestone: "离下一档还差 {{days}} 天",
     monthlyReset: "每月 1 日重新累计，每档奖励每月领一次",
@@ -217,7 +219,7 @@ const zh: Messages = {
     groupsLoadFailed: "分组没加载出来，暂时不能新建 Key：{{error}}",
     group: "分组",
     noGroup: "未分组",
-    rate: "{{rate}} 倍",
+    rate: "{{rate}}×",
     tools: "可用于",
     noTools: "不能用于这三个工具",
     status: {
@@ -288,7 +290,6 @@ const zh: Messages = {
     extraCountBadge: "多分组 +{{n}}",
     quotaSetBadge: "已设额度",
     expirySetBadge: "{{days}} 天有效",
-    tierSetBadge: "快速档",
     createQuota: "额度上限（¥ / $ 1:1）",
     createQuotaPlaceholder: "不填表示不限",
     createQuota1to1Hint: "充值 ¥1 = $1 平台美元，填 10 即限 ¥10",
@@ -321,7 +322,7 @@ const zh: Messages = {
     unlimited: "不限",
     resetQuota: "把已用的 {{amount}} 清零",
     expiry: "到期日",
-    neverExpires: "永不过期",
+    neverExpires: "长期有效",
     more: "更多设置：IP 名单、并发、花费上限",
     ipWhitelist: "只允许这些 IP 使用（一行一个，可写网段）",
     ipBlacklist: "不允许这些 IP 使用",
@@ -380,6 +381,9 @@ const zh: Messages = {
     noFee: "无手续费",
     amount: "金额（{{currency}}）",
     amountPlaceholder: "或者输入金额",
+    amountRange: "单笔实付 {{min}}–{{max}}（含手续费）",
+    amountMin: "单笔实付至少 {{min}}（含手续费）",
+    amountMax: "单笔实付最多 {{max}}（含手续费）",
     methodTooLow: "这种付款方式最少付 {{min}}（含手续费）",
     methodTooHigh: "这种付款方式最多付 {{max}}（含手续费）",
     precision: "金额最多 {{digits}} 位小数",
@@ -427,6 +431,7 @@ const zh: Messages = {
     reopen: "重新打开付款页",
     noInstructions: "网关没给付款二维码或付款页，请取消后换一种方式",
     cancelOrder: "取消订单",
+    payLater: "稍后再付",
     checkNow: "我已付款",
     cancelFailed: "没取消成功：{{error}}",
     waiting: "等待付款，付完到账 {{credited}}",
@@ -479,6 +484,10 @@ const zh: Messages = {
     },
     loadFailed: "订单没加载出来：{{error}}",
     empty: "还没有订单",
+    emptyFiltered: {
+      PENDING: "没有待支付的订单",
+      COMPLETED: "没有已完成的订单",
+    },
     more: "加载更多",
     subscription: "订阅",
     topUpRow: "充值 {{amount}}",
@@ -568,6 +577,23 @@ const zh: Messages = {
     redeemNotFound: "兑换码不存在，请检查后重试",
     redeemLocked: "这个兑换码正在被使用，请稍后再试",
     keyCreateLimited: "新建 Key 太频繁，请稍后再试",
+    keyExists: "这个 Key 已被占用，换一个再试",
+    keyTooShort: "自定义 Key 至少要 16 个字符",
+    keyInvalidChars: "自定义 Key 只能用字母、数字、下划线（_）和连字符（-）",
+    keyRetryLimited:
+      "自定义 Key 和已有的 Key 重复太多次，暂时不能再自定义（最长 24 小时）。可以留空让系统生成",
+    keyCountExceeded: "Key 的数量到上限了：先删掉不用的 Key 再新建",
+    keyQuotaExhausted: "这把 Key 的额度已用完：先提高额度上限或清零已用额度",
+    keyExpired: "这把 Key 已过期：先延长到期时间或改成永不过期",
+    keyIpInvalid:
+      "IP 名单里有一行不像 IP 或网段（例如 203.0.113.8、10.0.0.0/24）",
+    keyConcurrencyInvalid: "并发上限要填 0 到 1,000,000 的整数（0 是不限）",
+    keyLimitInvalid: "额度和花费上限要填 0 到 1,000,000 的数字（0 是不限）",
+    keyMultiGroupDisabled: "这个站点不允许一把 Key 用多个分组：只留主分组再试",
+    cherryImportInvalid:
+      "Cherry Studio 的导入信息不对（API 地址要用 https，Key 里不能有空格），可以按下面的参数手动填写",
+    cherryImportOpenFailed:
+      "系统没能打开 Cherry Studio：请确认已经安装，或按下面的参数手动填写",
     crashRecoveryHint:
       "已尝试记录诊断信息。点击下方按钮将重置回首页并重新加载；如果问题持续，请在桌面端内提交工单反馈。",
     pageCrashHint: "当前页面遇到意外错误，侧栏和其余功能仍可正常切换使用。",
@@ -604,9 +630,7 @@ const zhTW: Messages = {
     tickets: "我的工單",
     accountSecurity: "帳號與安全",
     ticketsUnread: "{{n}} 張工單有新回覆",
-    switchToDark: "切換到深色外觀",
-    switchToLight: "切換到淺色外觀",
-    gatewayOffline: "暫時連不上 LuchiKey：{{error}}",
+    appearance: "外觀",
     checkProxy: "檢查代理設定",
     dismissNotice: "關閉提示",
   },
@@ -643,8 +667,11 @@ const zhTW: Messages = {
     forgot: "忘記密碼",
     register: "註冊帳號",
     skip: "先不登入，只用本機切換",
-    oauthHint:
-      "用 GitHub、Google 註冊的：用那個信箱和註冊時設的密碼登入，忘了可點「忘記密碼」；用 LinuxDo、微信、釘釘等註冊的：先在網頁「個人設定」裡綁定登入信箱並設好密碼，再回來登入。",
+    oauthToggle: "用 GitHub、Google、LinuxDo 等帳號註冊的？",
+    oauthEmailPassword:
+      "GitHub、Google：用那個信箱和註冊時設的密碼登入，忘了可點「忘記密碼」",
+    oauthBindFirst:
+      "LinuxDo、微信、釘釘等：先在網頁「個人設定」裡綁定登入信箱並設好密碼，再回來登入",
     forgotNudge: "密碼多次輸錯會被暫時鎖定，忘了密碼可以先重設。",
     twoFactorTitle: "兩步驟驗證",
     twoFactorHint: "輸入 {{email}} 綁定的驗證器上的 6 位數動態碼",
@@ -765,6 +792,7 @@ const zhTW: Messages = {
     milestonesTitle: "本月累計簽到獎勵",
     days: "{{days}} 天",
     claimed: "已領取",
+    milestoneProgress: "已簽 {{done}}/{{days}} 天",
     progress: "本月已累計簽到 {{days}} 天",
     nextMilestone: "離下一檔還差 {{days}} 天",
     monthlyReset: "每月 1 日重新累計，每檔獎勵每月領一次",
@@ -787,7 +815,7 @@ const zhTW: Messages = {
     groupsLoadFailed: "分組沒有載入，暫時無法建立 Key：{{error}}",
     group: "分組",
     noGroup: "未分組",
-    rate: "{{rate}} 倍",
+    rate: "{{rate}}×",
     tools: "可用於",
     noTools: "不能用於這三個工具",
     status: {
@@ -857,7 +885,6 @@ const zhTW: Messages = {
     extraCountBadge: "多分組 +{{n}}",
     quotaSetBadge: "已設額度",
     expirySetBadge: "{{days}} 天有效",
-    tierSetBadge: "快速檔",
     createQuota: "額度上限（¥ / $ 1:1）",
     createQuotaPlaceholder: "不填表示不限",
     createQuota1to1Hint: "儲值 ¥1 = $1 平台美元，填 10 即限 ¥10",
@@ -890,7 +917,7 @@ const zhTW: Messages = {
     unlimited: "不限",
     resetQuota: "把已用的 {{amount}} 歸零",
     expiry: "到期日",
-    neverExpires: "永不過期",
+    neverExpires: "長期有效",
     more: "更多設定：IP 名單、並行、花費上限",
     ipWhitelist: "只允許這些 IP 使用（一行一個，可寫網段）",
     ipBlacklist: "不允許這些 IP 使用",
@@ -949,6 +976,9 @@ const zhTW: Messages = {
     noFee: "無手續費",
     amount: "金額（{{currency}}）",
     amountPlaceholder: "或輸入金額",
+    amountRange: "單筆實付 {{min}}–{{max}}（含手續費）",
+    amountMin: "單筆實付至少 {{min}}（含手續費）",
+    amountMax: "單筆實付最多 {{max}}（含手續費）",
     methodTooLow: "這種付款方式最少付 {{min}}（含手續費）",
     methodTooHigh: "這種付款方式最多付 {{max}}（含手續費）",
     precision: "金額最多 {{digits}} 位小數",
@@ -995,6 +1025,7 @@ const zhTW: Messages = {
     reopen: "重新打開付款頁",
     noInstructions: "閘道沒有給付款 QR 碼或付款頁，請取消後換一種方式",
     cancelOrder: "取消訂單",
+    payLater: "稍後再付",
     checkNow: "我已付款",
     cancelFailed: "沒有取消成功：{{error}}",
     waiting: "等待付款，付完入帳 {{credited}}",
@@ -1047,6 +1078,10 @@ const zhTW: Messages = {
     },
     loadFailed: "訂單沒有載入：{{error}}",
     empty: "還沒有訂單",
+    emptyFiltered: {
+      PENDING: "沒有待付款的訂單",
+      COMPLETED: "沒有已完成的訂單",
+    },
     more: "載入更多",
     subscription: "訂閱",
     topUpRow: "儲值 {{amount}}",
@@ -1136,6 +1171,23 @@ const zhTW: Messages = {
     redeemNotFound: "兌換碼不存在，請檢查後重試",
     redeemLocked: "這個兌換碼正在被使用，請稍後再試",
     keyCreateLimited: "建立 Key 太頻繁，請稍後再試",
+    keyExists: "這個 Key 已被占用，換一個再試",
+    keyTooShort: "自訂 Key 至少要 16 個字元",
+    keyInvalidChars: "自訂 Key 只能用字母、數字、底線（_）和連字號（-）",
+    keyRetryLimited:
+      "自訂 Key 和已有的 Key 重複太多次，暫時不能再自訂（最長 24 小時）。可以留空讓系統產生",
+    keyCountExceeded: "Key 的數量到上限了：先刪掉不用的 Key 再建立",
+    keyQuotaExhausted: "這把 Key 的額度已用完：先提高額度上限或清零已用額度",
+    keyExpired: "這把 Key 已過期：先延長到期時間或改成永不過期",
+    keyIpInvalid:
+      "IP 名單裡有一行不像 IP 或網段（例如 203.0.113.8、10.0.0.0/24）",
+    keyConcurrencyInvalid: "並行上限要填 0 到 1,000,000 的整數（0 是不限）",
+    keyLimitInvalid: "額度和花費上限要填 0 到 1,000,000 的數字（0 是不限）",
+    keyMultiGroupDisabled: "這個站點不允許一把 Key 用多個分組：只留主分組再試",
+    cherryImportInvalid:
+      "Cherry Studio 的匯入資訊不對（API 位址要用 https，Key 裡不能有空格），可以按下面的參數手動填寫",
+    cherryImportOpenFailed:
+      "系統沒能開啟 Cherry Studio：請確認已經安裝，或按下面的參數手動填寫",
     crashRecoveryHint:
       "已嘗試記錄診斷資訊。點擊下方按鈕將重設回首頁並重新載入；如果問題持續，請在桌面端內提交工單回報。",
     pageCrashHint: "目前頁面遇到意外錯誤，側欄和其餘功能仍可正常切換使用。",
@@ -1172,9 +1224,7 @@ const en: Messages = {
     tickets: "My tickets",
     accountSecurity: "Account & security",
     ticketsUnread: "Tickets with new replies: {{n}}",
-    switchToDark: "Switch to dark mode",
-    switchToLight: "Switch to light mode",
-    gatewayOffline: "Cannot reach LuchiKey right now: {{error}}",
+    appearance: "Appearance",
     checkProxy: "Check proxy settings",
     dismissNotice: "Dismiss",
   },
@@ -1213,8 +1263,11 @@ const en: Messages = {
     forgot: "Forgot password",
     register: "Create account",
     skip: "Skip sign-in and only switch tools locally",
-    oauthHint:
-      "Signed up with GitHub or Google? Sign in with that email and the password you set (or use “Forgot password”). Signed up with LinuxDo, WeChat, DingTalk or OIDC? Bind a sign-in email and set a password under Profile on the website first.",
+    oauthToggle: "Signed up with GitHub, Google, LinuxDo or another account?",
+    oauthEmailPassword:
+      "GitHub or Google: sign in with that email and the password you set, or use Forgot password",
+    oauthBindFirst:
+      "LinuxDo, WeChat, DingTalk or OIDC: bind a sign-in email and set a password under Profile on the website first",
     forgotNudge:
       "Too many wrong passwords lock sign-in for a while. You can reset your password instead.",
     twoFactorTitle: "Two-step verification",
@@ -1342,6 +1395,7 @@ const en: Messages = {
     milestonesTitle: "Check-in rewards this month",
     days: "{{days}} days",
     claimed: "Claimed",
+    milestoneProgress: "{{done}} of {{days}} days",
     progress: "Check-ins this month: {{days}}",
     nextMilestone: "{{days}} more to the next reward",
     monthlyReset: "Counts restart on the 1st; each reward once a month",
@@ -1439,7 +1493,6 @@ const en: Messages = {
     extraCountBadge: "+{{n}} groups",
     quotaSetBadge: "Quota set",
     expirySetBadge: "{{days}}d valid",
-    tierSetBadge: "Fast tier",
     createQuota: "Quota limit (CNY / USD 1:1)",
     createQuotaPlaceholder: "Leave empty for no limit",
     createQuota1to1Hint: "¥1 top-up = $1 platform credit (e.g. 10 = ¥10 cap)",
@@ -1539,6 +1592,9 @@ const en: Messages = {
     noFee: "No fee",
     amount: "Amount ({{currency}})",
     amountPlaceholder: "Or enter an amount",
+    amountRange: "{{min}}–{{max}} per payment, fee included",
+    amountMin: "At least {{min}} per payment, fee included",
+    amountMax: "Up to {{max}} per payment, fee included",
     methodTooLow: "This method needs at least {{min}} including the fee",
     methodTooHigh: "This method allows at most {{max}} including the fee",
     precision: "Use at most {{digits}} decimal places",
@@ -1591,6 +1647,7 @@ const en: Messages = {
     noInstructions:
       "The gateway sent no payment code or page. Cancel and try another method",
     cancelOrder: "Cancel order",
+    payLater: "Pay later",
     checkNow: "I have paid",
     cancelFailed: "Could not cancel: {{error}}",
     waiting: "Waiting for payment; {{credited}} will be added",
@@ -1653,6 +1710,10 @@ const en: Messages = {
     },
     loadFailed: "Orders did not load: {{error}}",
     empty: "No orders yet",
+    emptyFiltered: {
+      PENDING: "No unpaid orders",
+      COMPLETED: "No completed orders",
+    },
     more: "Load more",
     subscription: "Subscription",
     topUpRow: "Top-up {{amount}}",
@@ -1745,6 +1806,30 @@ const en: Messages = {
     redeemNotFound: "No such code. Check it and try again",
     redeemLocked: "This code is being redeemed. Try again later",
     keyCreateLimited: "Too many new keys. Try again later",
+    keyExists: "This key is already taken. Choose another one",
+    keyTooShort: "A custom key needs at least 16 characters",
+    keyInvalidChars:
+      "A custom key may only use letters, digits, underscores (_) and hyphens (-)",
+    keyRetryLimited:
+      "Too many of your custom keys were already taken, so custom keys are paused for up to 24 hours. Leave it empty to generate one",
+    keyCountExceeded:
+      "You have reached the maximum number of keys. Delete keys you no longer use first",
+    keyQuotaExhausted:
+      "This key's quota is used up. Raise the quota or reset the used amount first",
+    keyExpired:
+      "This key has expired. Extend the expiry or set it to never expire first",
+    keyIpInvalid:
+      "One line in the IP list is not an IP address or range (for example 203.0.113.8 or 10.0.0.0/24)",
+    keyConcurrencyInvalid:
+      "Concurrency must be a whole number from 0 to 1,000,000 (0 means no limit)",
+    keyLimitInvalid:
+      "Quotas and spending limits must be numbers from 0 to 1,000,000 (0 means no limit)",
+    keyMultiGroupDisabled:
+      "This site allows only one group per key. Keep just the main group and try again",
+    cherryImportInvalid:
+      "The Cherry Studio import details are not valid (the API address must use https and the key can't contain spaces). Fill in the settings below by hand instead",
+    cherryImportOpenFailed:
+      "The system couldn't open Cherry Studio. Check that it's installed, or fill in the settings below by hand",
     crashRecoveryHint:
       "Diagnostic details have been logged. Reloading will reset to the home screen; if the issue persists, open a support ticket in the app.",
     pageCrashHint:

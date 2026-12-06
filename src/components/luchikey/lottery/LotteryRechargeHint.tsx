@@ -5,6 +5,7 @@ import { Gift } from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
 import type { LotteryPool } from "@/lib/api/relayLottery";
 import { formatUsd } from "@/lib/luchikey/format";
+import { cn } from "@/lib/utils";
 import { openLotteryPage } from "./lotteryIntent";
 import { useLotteryEnabled, useLotteryPools } from "./lotteryQueries";
 import { poolRuleText } from "./lotteryText";
@@ -18,6 +19,8 @@ import { poolRuleText } from "./lotteryText";
 export interface LotteryRechargeHintProps {
   /** recharge：充值对话框（只在余额充值时放）；redeem：钱包页兑换码框 */
   source: "recharge" | "redeem";
+  payFor?: (usd: number) => string;
+  className?: string;
   onBeforeOpen?: () => void;
 }
 
@@ -56,6 +59,8 @@ function poolNotes(t: TFunction, pool: LotteryPool, locale: string): string[] {
 
 export function LotteryRechargeHint({
   source,
+  payFor,
+  className,
   onBeforeOpen,
 }: LotteryRechargeHintProps) {
   const { t, i18n } = useTranslation();
@@ -73,7 +78,7 @@ export function LotteryRechargeHint({
     <section
       aria-labelledby={titleId}
       data-testid="lk-lottery-recharge-hint"
-      className="lk-row flex flex-col gap-2 px-3.5 py-3"
+      className={cn("lk-row flex flex-col gap-2 px-3.5 py-3", className)}
     >
       <div className="flex flex-wrap items-center gap-2">
         <Gift
@@ -82,7 +87,7 @@ export function LotteryRechargeHint({
         />
         <h3
           id={titleId}
-          className="m-0 min-w-0 flex-1 text-[13px] font-extrabold leading-5 text-[var(--lk-ink-1)]"
+          className="m-0 min-w-0 flex-auto text-[13px] font-extrabold leading-5 text-[var(--lk-ink-1)]"
         >
           {t(
             recharge
@@ -118,7 +123,7 @@ export function LotteryRechargeHint({
             </span>
             {" · "}
             {[
-              poolRuleText(t, pool, locale),
+              poolRuleText(t, pool, locale, recharge ? payFor : undefined),
               ...poolNotes(t, pool, locale),
             ].join(t("luchikey.lottery.hint.separator"))}
           </li>

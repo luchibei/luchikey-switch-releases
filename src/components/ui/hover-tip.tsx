@@ -32,6 +32,14 @@ function keepClosedUnlessKeyboard(event: React.FocusEvent) {
 
 const TooltipProviderActiveContext = React.createContext(false);
 
+/**
+ * 指针在按钮上停多久才出提示（毫秒）：鼠标只是划过一排按钮时不会一个接一个地闪
+ * （HIG offering-help：提示在指针停留在元素上时出现）。
+ */
+const TOOLTIP_OPEN_DELAY_MS = 400;
+/** 一个提示刚关上，这么久之内移到相邻的按钮上，提示直接切过去，不用再等 */
+const TOOLTIP_SKIP_DELAY_MS = 300;
+
 /** 在应用与托盘根节点复用同一 TooltipProvider，避免每个图标按钮各自挂载 Context 并恢复 skipDelayDuration 共享。 */
 export function AppTooltipProvider({
   children,
@@ -39,7 +47,10 @@ export function AppTooltipProvider({
   children: React.ReactNode;
 }) {
   return (
-    <TooltipProvider delayDuration={0} skipDelayDuration={0}>
+    <TooltipProvider
+      delayDuration={TOOLTIP_OPEN_DELAY_MS}
+      skipDelayDuration={TOOLTIP_SKIP_DELAY_MS}
+    >
       <TooltipProviderActiveContext.Provider value={true}>
         {children}
       </TooltipProviderActiveContext.Provider>
@@ -48,8 +59,8 @@ export function AppTooltipProvider({
 }
 
 /**
- * 全局悬停提示：移上去立即显示深色胶囊。若外部已挂载 `AppTooltipProvider` 则直接复用，
- * 未挂载时自带 0 延迟 Provider 兜底，保证独立单测也能渲染。
+ * 全局悬停提示：指针停留片刻后显示深色胶囊，键盘聚焦时立即显示。若外部已挂载 `AppTooltipProvider`
+ * 则直接复用，未挂载时自带 0 延迟 Provider 兜底，保证独立单测也能渲染。
  * 纯图标按钮一律用它报操作内容；按钮自己仍要有 aria-label。
  *
  * 只认键盘带来的聚焦：菜单 / 弹层关闭时 Radix 会把焦点还给触发按钮，

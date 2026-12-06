@@ -93,7 +93,6 @@ export function LuchiKeyShell({
             onOpenSettings={() => pane.onSelectPage("settings")}
             onOpenAccount={() => pane.onSelectPage("lkAccount")}
             onOpenStatus={() => pane.onSelectPage("lkStatus")}
-            onOpenPage={pane.onSelectPage}
             onOpenSearch={palette.show}
             walletToggle={
               narrow
@@ -135,14 +134,10 @@ export function LuchiKeyShell({
                   <div className="flex min-w-0 flex-1 items-center gap-2">
                     <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span
-                      title={t("luchikey.nav.gatewayOffline", {
-                        error: gatewayBanner.error,
-                      })}
+                      title={gatewayBanner.error}
                       className="min-w-0 truncate text-[12.5px] font-medium"
                     >
-                      {t("luchikey.nav.gatewayOffline", {
-                        error: gatewayBanner.error,
-                      })}
+                      {gatewayBanner.error}
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -164,7 +159,7 @@ export function LuchiKeyShell({
                       type="button"
                       aria-label={t("luchikey.nav.dismissNotice")}
                       onClick={gatewayBanner.onDismiss}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-full text-current/75 motion-safe:transition-colors hover:bg-black/5 hover:text-current dark:hover:bg-white/10"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-full text-current/75 motion-safe:transition-colors hover:bg-black/5 hover:text-current dark:hover:bg-white/10"
                     >
                       <X className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>

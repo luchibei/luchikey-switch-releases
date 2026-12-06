@@ -100,10 +100,13 @@
   --lk-soft-fg: #16224a;
   --lk-soft-hover: #dce3f5;
   --lk-add-hover: rgba(229, 236, 255, 0.45);
-  --lk-control-off: #8a93ad;
+  /* 关着的开关轨道：放在白纸、灰面板、悬停底上都要有 3:1（白 4.0、#f2f4fa 3.7、#e8ecf5 3.4） */
+  --lk-control-off: #747e9b;
   --lk-danger: #dc2626;
   --lk-danger-fg: #b42318;
   --lk-danger-bg: #fee4e2;
+  /* Windows 窗口关闭钮悬停的系统红（白字 5.66:1），两种主题一样 */
+  --lk-win-close-hover: #c42b1c;
 
   /* 圆形图标底：底色 / 图标色 */
   --lk-badge-blue-bg: #e5ecff;
@@ -142,6 +145,15 @@
   --lk-status-cyan-bg: #daf1f3;
   --lk-status-cyan-fg: #0a6370;
   --lk-status-cyan-dot: #0e8a99;
+  /* 状态条里「性能下降」的格子：比圆点深一档，对行底 #f6f8fc 有 3.5:1（圆点只有 2.6:1） */
+  --lk-status-warn-cell: #b87410;
+  /* 「有新东西」的小点和角标（可抽奖、新提示）：用信息蓝，绿色只表示「正常」。
+     写成引用：深色下跟着 .dark 的 info-dot 变 */
+  --lk-new-dot: var(--lk-status-info-dot);
+  /* 用户排行前三名的奖牌图标（名次数字用正文色）：浅色加深，在本人行 #e5ecff 上也有 3:1 */
+  --lk-medal-gold: #a07b00;
+  --lk-medal-silver: #6e7a8a;
+  --lk-medal-bronze: #a4612a;
 
   /* 工具色块（首页「我的工具」）：渐变两端 + 内描边 */
   --lk-tool-claude-from: #fef5f0;
@@ -306,11 +318,12 @@
   --lk-soft-fg: #c9d5ff;
   --lk-soft-hover: #2a3556;
   --lk-add-hover: rgba(143, 168, 255, 0.06);
-  /* 关着的开关轨道：在深色卡片（#1c2236）上要有 3:1 */
-  --lk-control-off: #6b7593;
+  /* 关着的开关轨道：在对话框（#29324e）上也要有 3:1；白圆点对轨道 3.3:1 */
+  --lk-control-off: #838daa;
   --lk-danger: #f87171;
   --lk-danger-fg: #fca5a5;
   --lk-danger-bg: #3a1618;
+  --lk-win-close-hover: #c42b1c;
 
   --lk-badge-blue-bg: #1e2a52;
   --lk-badge-blue-fg: #9db4ff;
@@ -347,6 +360,11 @@
   --lk-status-cyan-bg: #0f3236;
   --lk-status-cyan-fg: #6cd3dc;
   --lk-status-cyan-dot: #3fbfcb;
+  --lk-status-warn-cell: #f5c26b;
+  /* 奖牌在深色底上本来就够亮（本人行 #1e2a52 上最低 3.7:1），沿用原色 */
+  --lk-medal-gold: #c9a227;
+  --lk-medal-silver: #8e99a8;
+  --lk-medal-bronze: #b87333;
 
   --lk-tool-claude-from: #2b1e1a;
   --lk-tool-claude-to: #33221b;
@@ -410,6 +428,28 @@
   --lk-shadow-member:
     inset 0 0 0 1px var(--lk-card-edge), 0 14px 26px -10px rgba(0, 0, 0, 0.55),
     0 28px 48px -24px rgba(36, 83, 201, 0.35);
+}
+
+/* ── 增强对比度（系统设置里的「增强对比度」，prefers-contrast: more）─────────
+   辅助字改用次级正文色；分隔线、输入框描边、虚线加深到对底色约 3:1。Windows 对比度主题
+   （forced-colors）另在 kit.css 里处理。:root 和 .dark 写同一组变量、放在 .dark 块后面，
+   深浅两套都盖得住 */
+@media (prefers-contrast: more) {
+  :root {
+    --lk-ink-3: var(--lk-ink-2);
+    --lk-line: #8a93ad;
+    --lk-line-soft: #a9b3c9;
+    --lk-line-strong: #747e9b;
+    --lk-dash: #8a93ad;
+  }
+
+  .dark {
+    --lk-ink-3: var(--lk-ink-2);
+    --lk-line: #6b7593;
+    --lk-line-soft: #505a78;
+    --lk-line-strong: #838daa;
+    --lk-dash: #6b7593;
+  }
 }
 
 /* ── 上游变量映射到 D：上游页面不改代码跟着换色 ──────────────────────

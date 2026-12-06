@@ -53,7 +53,7 @@ export function StatTile({
         {icon && <RoundBadge icon={icon} tone={tone} size={26} />}
         <span
           title={typeof label === "string" ? label : undefined}
-          className="truncate text-[12.5px] font-semibold leading-4 text-[var(--lk-ink-3)]"
+          className="truncate text-caption font-semibold leading-4 text-[var(--lk-ink-3)]"
         >
           {label}
         </span>
@@ -61,7 +61,7 @@ export function StatTile({
       <div className="mt-2.5 flex min-w-0 flex-wrap items-baseline gap-x-2">
         <span
           title={typeof value === "string" ? value : undefined}
-          className="lk-num min-w-0 truncate text-[24px] font-extrabold leading-[30px] tracking-[-0.01em] text-[var(--lk-ink-1)]"
+          className="lk-num min-w-0 truncate text-metric font-extrabold leading-[30px] tracking-[-0.01em] text-[var(--lk-ink-1)]"
         >
           {value}
         </span>
@@ -69,7 +69,7 @@ export function StatTile({
           // 窄的时候折行，不伸出卡片（如「输入 · 输出 · 缓存」三段）
           <span
             className={cn(
-              "min-w-0 max-w-full text-[12px] font-semibold leading-4",
+              "min-w-0 max-w-full text-caption font-semibold leading-4",
               HINT_CLASS[hintTone],
             )}
           >

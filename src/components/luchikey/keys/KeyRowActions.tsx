@@ -1,3 +1,5 @@
+import { Fragment, type ReactElement } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
   ChartColumn,
@@ -12,6 +14,7 @@ import {
   PowerOff,
   Share2,
   Trash2,
+  type LucideIcon,
 } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
@@ -20,20 +23,27 @@ import {
   ToolMark,
   useCopyFeedback,
 } from "@/components/luchikey/kit";
+import { RowContextMenu } from "@/components/luchikey/kit/RowContextMenu";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { RelayAppId } from "@/config/edition";
 import { cn } from "@/lib/utils";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import type { KeyRowProps } from "./KeyRow";
 
 /** 卡包风格的下拉菜单：大圆角、弹层阴影 */
 const MENU_CLASS = "rounded-2xl p-1.5 shadow-v7-lg";
 const MENU_ITEM_CLASS = "rounded-xl px-2.5 py-2 text-[13.5px]";
 const MENU_TOOL_MARK_SIZE = 28;
+/** 「⋯」菜单和行的右键菜单：同一个样子 */
+const MORE_MENU_CLASS = cn(MENU_CLASS, "min-w-[180px]");
+const DANGER_ITEM_CLASS =
+  "text-[var(--lk-danger-fg)] focus:bg-[var(--lk-danger-bg)] focus:text-[var(--lk-danger-fg)]";
 
 /** 「用于…」菜单里的一项：不能点时带原因 */
 export interface UseForOption {
@@ -41,15 +51,8 @@ export interface UseForOption {
   blockedReason: string | null;
 }
 
-interface KeyRowActionsProps {
-  /** 完整的 Key（只用来复制，不显示） */
-  apiKeyValue: string;
-  options: readonly UseForOption[];
-  /** 正在给哪个工具配置（「用于…」转圈、禁用） */
-  applying: RelayAppId | null;
-  /** 别的 Key 正在配置：「用于…」禁用，不转圈 */
-  applyLocked: boolean;
-  onUseFor: (app: RelayAppId) => void;
+/** 「⋯」菜单里的那组操作；行的右键菜单（右键、Shift+F10、菜单键）用同一份 */
+export interface KeyMenuActions {
   onDelete: () => void;
   onEdit: () => void;
   /** 这把 Key 近 30 天的用量 */
@@ -67,9 +70,40 @@ interface KeyRowActionsProps {
   /** 测试连接（不给时菜单里没有这一项） */
   onTest?: () => void;
   /** 正在测试这把 Key（菜单项禁用） */
-  testing?: boolean;
+  testing: boolean;
   /** 在其他软件中使用（Base URL、代码片段） */
   onUseElsewhere?: () => void;
+}
+
+/** 从 Key 行的参数里取出「⋯」菜单要的那组操作（Key 卡和紧凑行共用） */
+export function keyMenuActions(props: KeyRowProps): KeyMenuActions {
+  const { status } = props.apiKey;
+  return {
+    onDelete: props.onDelete,
+    onEdit: props.onEdit,
+    onShowUsage: props.onShowUsage,
+    onShowPrices: props.onShowPrices,
+    onToggleStatus: props.onToggleStatus,
+    active: status === "active",
+    toggleable: status === "active" || status === "inactive",
+    toggling: props.toggling ?? false,
+    onTest: props.onTest,
+    testing: props.testState?.phase === "running",
+    onUseElsewhere: props.onUseElsewhere,
+  };
+}
+
+interface KeyRowActionsProps {
+  /** 完整的 Key（只用来复制，不显示） */
+  apiKeyValue: string;
+  options: readonly UseForOption[];
+  /** 正在给哪个工具配置（「用于…」转圈、禁用） */
+  applying: RelayAppId | null;
+  /** 别的 Key 正在配置：「用于…」禁用，不转圈 */
+  applyLocked: boolean;
+  onUseFor: (app: RelayAppId) => void;
+  /** 「⋯」里的操作（编辑 / 用量 / 启用或停用 / 删除……） */
+  menu: KeyMenuActions;
 }
 
 /** Key 行右上角：「用于…」、复制、更多操作（编辑 / 启用或停用 / 删除）。 */
@@ -79,17 +113,7 @@ export function KeyRowActions({
   applying,
   applyLocked,
   onUseFor,
-  onDelete,
-  onEdit,
-  onShowUsage,
-  onShowPrices,
-  onToggleStatus,
-  active,
-  toggleable,
-  toggling,
-  onTest,
-  testing = false,
-  onUseElsewhere,
+  menu,
 }: KeyRowActionsProps) {
   return (
     <div className="ms-auto flex shrink-0 items-center gap-1.5">
@@ -100,20 +124,33 @@ export function KeyRowActions({
         onUseFor={onUseFor}
       />
       <CopyKeyButton value={apiKeyValue} />
-      <MoreActionsMenu
-        onDelete={onDelete}
-        onEdit={onEdit}
-        onShowUsage={onShowUsage}
-        onShowPrices={onShowPrices}
-        onToggleStatus={onToggleStatus}
-        active={active}
-        toggleable={toggleable}
-        toggling={toggling}
-        onTest={onTest}
-        testing={testing}
-        onUseElsewhere={onUseElsewhere}
-      />
+      <MoreActionsMenu menu={menu} />
     </div>
+  );
+}
+
+/**
+ * 整行的右键菜单：在 Key 行上右键，或焦点在行里时按 Shift+F10 / 菜单键，弹出和「⋯」同一组操作。
+ * 眼下点不了的项（正在测试、正在启用或停用）在这里不出现，不变灰（HIG context-menus）。
+ */
+export function KeyRowContextMenu({
+  titleId,
+  menu,
+  children,
+}: {
+  /** 行标题的 id：菜单的名字 */
+  titleId: string;
+  menu: KeyMenuActions;
+  children: ReactElement;
+}) {
+  return (
+    <RowContextMenu
+      labelledBy={titleId}
+      contentClassName={MORE_MENU_CLASS}
+      items={<KeyMenuItems menu={menu} hideUnavailable />}
+    >
+      {children}
+    </RowContextMenu>
   );
 }
 
@@ -202,32 +239,7 @@ function CopyKeyButton({ value }: { value: string }) {
   );
 }
 
-function MoreActionsMenu({
-  onDelete,
-  onEdit,
-  onShowUsage,
-  onShowPrices,
-  onToggleStatus,
-  active,
-  toggleable,
-  toggling,
-  onTest,
-  testing,
-  onUseElsewhere,
-}: Pick<
-  KeyRowActionsProps,
-  | "onDelete"
-  | "onEdit"
-  | "onShowUsage"
-  | "onShowPrices"
-  | "onToggleStatus"
-  | "active"
-  | "toggleable"
-  | "toggling"
-  | "onTest"
-  | "testing"
-  | "onUseElsewhere"
->) {
+function MoreActionsMenu({ menu }: { menu: KeyMenuActions }) {
   const { t } = useTranslation();
   return (
     <DropdownMenu>
@@ -237,91 +249,146 @@ function MoreActionsMenu({
           icon={Ellipsis}
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="end"
-        className={cn(MENU_CLASS, "min-w-[180px]")}
-      >
-        <DropdownMenuItem onSelect={onEdit} className={MENU_ITEM_CLASS}>
-          <Pencil
-            aria-hidden="true"
-            className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
-          />
-          {t("luchikey.keyEdit.menuEdit")}
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={onShowUsage} className={MENU_ITEM_CLASS}>
-          <ChartColumn
-            aria-hidden="true"
-            className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
-          />
-          {t("luchikey.keyUsage.menu")}
-        </DropdownMenuItem>
-        {onShowPrices && (
-          <DropdownMenuItem onSelect={onShowPrices} className={MENU_ITEM_CLASS}>
-            <CircleDollarSign
-              aria-hidden="true"
-              className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
-            />
-            {t("luchikey.pricing.viewPrices")}
-          </DropdownMenuItem>
-        )}
-        {onTest && (
-          <DropdownMenuItem
-            disabled={testing}
-            onSelect={onTest}
-            className={MENU_ITEM_CLASS}
-          >
-            <Activity
-              aria-hidden="true"
-              className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
-            />
-            {t("luchikey.keyTools.test.menu")}
-          </DropdownMenuItem>
-        )}
-        {onUseElsewhere && (
-          <DropdownMenuItem
-            onSelect={onUseElsewhere}
-            className={MENU_ITEM_CLASS}
-          >
-            <Share2
-              aria-hidden="true"
-              className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
-            />
-            {t("luchikey.keyTools.elsewhere.menu")}
-          </DropdownMenuItem>
-        )}
-        {toggleable && (
-          <DropdownMenuItem
-            disabled={toggling}
-            onSelect={onToggleStatus}
-            className={MENU_ITEM_CLASS}
-          >
-            {active ? (
-              <PowerOff
-                aria-hidden="true"
-                className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
-              />
-            ) : (
-              <Power
-                aria-hidden="true"
-                className="lk-icon h-4 w-4 text-[var(--lk-ink-icon)]"
-              />
-            )}
-            {active
-              ? t("luchikey.keyEdit.menuDisable")
-              : t("luchikey.keyEdit.menuEnable")}
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuItem
-          onSelect={onDelete}
-          className={cn(
-            MENU_ITEM_CLASS,
-            "text-[var(--lk-danger-fg)] focus:bg-[var(--lk-danger-bg)] focus:text-[var(--lk-danger-fg)]",
-          )}
-        >
-          <Trash2 aria-hidden="true" className="lk-icon h-4 w-4" />
-          {t("luchikey.keys.delete")}
-        </DropdownMenuItem>
+      <DropdownMenuContent align="end" className={MORE_MENU_CLASS}>
+        <KeyMenuItems menu={menu} />
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+interface KeyMenuItem {
+  id: string;
+  group: 1 | 2 | 3;
+  icon: LucideIcon;
+  label: string;
+  onSelect: () => void;
+  /** 正在进行（测试、启用或停用）：「⋯」里变灰，右键菜单里不出现 */
+  disabled?: boolean;
+  /** 删除：红字，排在最后 */
+  danger?: boolean;
+}
+
+/** 「⋯」菜单和右键菜单共用的那一份菜单项清单（顺序就是显示顺序） */
+function keyMenuItems(t: TFunction, menu: KeyMenuActions): KeyMenuItem[] {
+  return [
+    {
+      id: "edit",
+      group: 1,
+      icon: Pencil,
+      label: t("luchikey.keyEdit.menuEdit"),
+      onSelect: menu.onEdit,
+    },
+    {
+      id: "usage",
+      group: 1,
+      icon: ChartColumn,
+      label: t("luchikey.keyUsage.menu"),
+      onSelect: menu.onShowUsage,
+    },
+    ...optionalKeyMenuItems(t, menu),
+    {
+      id: "delete",
+      group: 3,
+      icon: Trash2,
+      label: t("luchikey.keys.delete"),
+      onSelect: menu.onDelete,
+      danger: true,
+    },
+  ];
+}
+
+/** 看情况才有的几项：价格、测试连接、在其他软件中使用、启用或停用 */
+function optionalKeyMenuItems(
+  t: TFunction,
+  menu: KeyMenuActions,
+): KeyMenuItem[] {
+  const optional = (item: KeyMenuItem, show: unknown): KeyMenuItem[] =>
+    show ? [item] : [];
+  return [
+    ...optional(
+      {
+        id: "prices",
+        group: 1,
+        icon: CircleDollarSign,
+        label: t("luchikey.pricing.viewPrices"),
+        onSelect: () => menu.onShowPrices?.(),
+      },
+      menu.onShowPrices,
+    ),
+    ...optional(
+      {
+        id: "test",
+        group: 2,
+        icon: Activity,
+        label: t("luchikey.keyTools.test.menu"),
+        onSelect: () => menu.onTest?.(),
+        disabled: menu.testing,
+      },
+      menu.onTest,
+    ),
+    ...optional(
+      {
+        id: "elsewhere",
+        group: 2,
+        icon: Share2,
+        label: t("luchikey.keyTools.elsewhere.menu"),
+        onSelect: () => menu.onUseElsewhere?.(),
+      },
+      menu.onUseElsewhere,
+    ),
+    ...optional(
+      {
+        id: "toggle",
+        group: 3,
+        icon: menu.active ? PowerOff : Power,
+        label: menu.active
+          ? t("luchikey.keyEdit.menuDisable")
+          : t("luchikey.keyEdit.menuEnable"),
+        onSelect: menu.onToggleStatus,
+        disabled: menu.toggling,
+      },
+      menu.toggleable,
+    ),
+  ];
+}
+
+/** 把清单画成菜单项；hideUnavailable（右键菜单）时点不了的项不出现 */
+function KeyMenuItems({
+  menu,
+  hideUnavailable = false,
+}: {
+  menu: KeyMenuActions;
+  hideUnavailable?: boolean;
+}) {
+  const { t } = useTranslation();
+  const items = keyMenuItems(t, menu).filter(
+    (item) => !(hideUnavailable && item.disabled),
+  );
+  return (
+    <>
+      {items.map(
+        ({ id, group, icon: Icon, label, onSelect, disabled, danger }, idx) => (
+          <Fragment key={id}>
+            {idx > 0 && items[idx - 1].group !== group && (
+              <DropdownMenuSeparator className="-mx-1.5" />
+            )}
+            <DropdownMenuItem
+              disabled={disabled}
+              onSelect={onSelect}
+              className={cn(MENU_ITEM_CLASS, danger && DANGER_ITEM_CLASS)}
+            >
+              <Icon
+                aria-hidden="true"
+                className={cn(
+                  "lk-icon h-4 w-4",
+                  !danger && "text-[var(--lk-ink-icon)]",
+                )}
+              />
+              {label}
+            </DropdownMenuItem>
+          </Fragment>
+        ),
+      )}
+    </>
   );
 }

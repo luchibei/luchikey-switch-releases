@@ -26,7 +26,7 @@ export interface PelicanGroupSectionProps {
   onGone: () => void;
 }
 
-/** 一个分组：平台、分组名、「平台 · N 个作品 · 最近更新」，下面是作品网格（最新在前） */
+/** 一个分组：平台、分组名、「N 个作品 · 最近更新」，下面是作品网格（最新在前） */
 export function PelicanGroupSection({
   group,
   expanded,
@@ -46,7 +46,7 @@ export function PelicanGroupSection({
     <section aria-labelledby={titleId} className="flex flex-col gap-3">
       <div className="flex min-w-0 flex-col gap-1">
         <div className="flex min-w-0 items-center gap-2">
-          {group.platform && (
+          {group.platform && name !== formatPlatformName(group.platform, t) && (
             <StatusPill tone="off" size="sm">
               {formatPlatformName(group.platform, t)}
             </StatusPill>

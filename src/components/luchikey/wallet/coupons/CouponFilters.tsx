@@ -1,7 +1,6 @@
 import { useTranslation } from "react-i18next";
-import { PillButton } from "@/components/luchikey/kit";
+import { ChipGroup, PillButton } from "@/components/luchikey/kit";
 import type { CouponStatus } from "@/lib/api/relayCoupons";
-import { cn } from "@/lib/utils";
 import { useCouponCount } from "./couponQueries";
 
 /** 六个筛选：可用 · 锁定中 · 已使用 · 已过期 · 已作废 · 全部（前五个就是网关的状态名） */
@@ -19,7 +18,7 @@ export type CouponTab = (typeof COUPON_TABS)[number];
 export const tabStatus = (tab: CouponTab): CouponStatus | null =>
   tab === "all" ? null : tab;
 
-/** 能换行的筛选胶囊（6 个在最窄的窗口里也放得下）：选中的用藏青 */
+/** 能换行的筛选胶囊（6 个在最窄的窗口里也放得下）：选中的用藏青、带对勾 */
 export function CouponFilterChips({
   value,
   onChange,
@@ -29,29 +28,16 @@ export function CouponFilterChips({
 }) {
   const { t } = useTranslation();
   return (
-    <div
-      role="group"
-      aria-label={t("luchikey.coupons.section.tabs")}
-      className="flex flex-wrap gap-1.5"
-    >
-      {COUPON_TABS.map((tab) => (
-        <button
-          key={tab}
-          type="button"
-          aria-pressed={value === tab}
-          onClick={() => onChange(tab)}
-          className={cn(
-            "h-8 rounded-full px-3.5 text-[12.5px] font-bold motion-safe:transition-colors",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]",
-            value === tab
-              ? "bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
-              : "bg-[var(--lk-fill)] text-[var(--lk-ink-2)] hover:bg-[var(--lk-fill-hover)]",
-          )}
-        >
-          {t(`luchikey.coupons.tabs.${tab}`)}
-        </button>
-      ))}
-    </div>
+    <ChipGroup<CouponTab>
+      ariaLabel={t("luchikey.coupons.section.tabs")}
+      size="md"
+      value={value}
+      onChange={onChange}
+      options={COUPON_TABS.map((tab) => ({
+        value: tab,
+        label: t(`luchikey.coupons.tabs.${tab}`),
+      }))}
+    />
   );
 }
 

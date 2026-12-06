@@ -47,7 +47,7 @@ async function openErrors(
   renderStatusPage();
   await screen.findByText("实时分组");
   await screen.findByRole("region", { name: "近 90 分钟整体指标" });
-  fireEvent.click(screen.getByRole("button", { name: "错误分布" }));
+  fireEvent.click(screen.getByRole("tab", { name: "错误分布" }));
 }
 
 describe("V2 error mix", () => {

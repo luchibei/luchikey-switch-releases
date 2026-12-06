@@ -55,8 +55,8 @@ async function openTrend(
   renderStatusPage();
   await screen.findByText("实时分组");
   await screen.findByText("55.0%");
-  fireEvent.click(screen.getByRole("button", { name: "趋势" }));
-  return screen.findByRole("region", { name: "可用性趋势" });
+  fireEvent.click(screen.getByRole("tab", { name: "趋势" }));
+  return screen.findByRole("region", { name: "错误率趋势" });
 }
 
 describe("V2 trend view", () => {

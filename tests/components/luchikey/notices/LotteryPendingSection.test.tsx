@@ -78,11 +78,13 @@ describe("LotteryPendingSection", () => {
     renderSection();
     const section = await screen.findByRole("region", { name: "待抽奖" });
     // 右上角只算现在能抽的
-    expect(within(section).getByText("2 次")).toBeInTheDocument();
+    expect(
+      within(section).getByRole("heading", { name: "待抽奖" }).parentElement,
+    ).toHaveTextContent("可抽 2 次");
     const rows = within(section).getAllByRole("button");
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent("单笔池可抽 2 次");
-    expect(rows[1]).toHaveTextContent("暂停池可抽 4 次 · 抽奖已暂停");
+    expect(rows[1]).toHaveTextContent("暂停池4 次已保留 · 抽奖暂停中");
     expect(within(section).queryByText("空池")).toBeNull();
   });
 

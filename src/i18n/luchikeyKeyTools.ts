@@ -108,6 +108,11 @@ const zh: Messages = {
       },
       copySnippet: "复制代码",
       maskedHint: "Key 打码显示；复制的是完整 Key，请勿分享给他人。",
+      cherryHint:
+        "点按钮直接导入 Cherry Studio；没打开的话，按下面的参数手动填写。",
+      cherryImport: "一键导入 Cherry Studio",
+      cherryOpened: "已请求打开 Cherry Studio",
+      cherryFailed: "没打开 Cherry Studio：{{error}}",
       close: "关闭",
     },
     applyStep: {
@@ -220,6 +225,11 @@ const zhTW: Messages = {
       },
       copySnippet: "複製程式碼",
       maskedHint: "Key 遮蔽顯示；複製的是完整 Key，請勿分享給他人。",
+      cherryHint:
+        "點按鈕直接匯入 Cherry Studio；沒打開的話，按下面的參數手動填寫。",
+      cherryImport: "一鍵匯入 Cherry Studio",
+      cherryOpened: "已請求打開 Cherry Studio",
+      cherryFailed: "沒打開 Cherry Studio：{{error}}",
       close: "關閉",
     },
     applyStep: {
@@ -336,6 +346,11 @@ const en: Messages = {
       copySnippet: "Copy code",
       maskedHint:
         "The key is shown masked; copying gives the full key. Do not share it.",
+      cherryHint:
+        "Import into Cherry Studio in one click, or fill in the details below manually.",
+      cherryImport: "Import to Cherry Studio",
+      cherryOpened: "Requested to open Cherry Studio",
+      cherryFailed: "Could not open Cherry Studio: {{error}}",
       close: "Close",
     },
     applyStep: {

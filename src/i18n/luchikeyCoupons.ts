@@ -97,6 +97,7 @@ const zh: Messages = {
       none: "不用券",
       noneHint: "按原价付",
       count: "{{count}} 张可用",
+      showAll: "显示全部 {{count}} 张",
       quoting: "正在核算优惠…",
       notUsed: "「{{name}}」这次用不了（{{reason}}），这次不会使用它",
       quoteFailed: "优惠没算出来：{{error}}",
@@ -326,6 +327,7 @@ const zhTW: Messages = {
       none: "不用券",
       noneHint: "按原價付",
       count: "{{count}} 張可用",
+      showAll: "顯示全部 {{count}} 張",
       quoting: "正在核算優惠…",
       notUsed: "「{{name}}」這次用不了（{{reason}}），這次不會使用它",
       quoteFailed: "優惠沒算出來：{{error}}",
@@ -555,6 +557,7 @@ const en: Messages = {
       none: "No coupon",
       noneHint: "Pay the full price",
       count: "{{count}} available",
+      showAll: "Show all {{count}}",
       quoting: "Calculating your discount…",
       notUsed:
         "“{{name}}” can't be used this time ({{reason}}) and won't be applied",

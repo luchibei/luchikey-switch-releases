@@ -173,7 +173,7 @@ describe("status, card colour and text", () => {
         anthropic,
         openai,
       ]),
-    ).toBe("Claude 标准 · 1 倍 / GPT · 0.5 倍");
+    ).toBe("Claude 标准 · 1× / GPT · 0.5×");
     expect(
       keyGroupText(t, { groupId: null, groupIds: null, group: null }, []),
     ).toBe("未分组");

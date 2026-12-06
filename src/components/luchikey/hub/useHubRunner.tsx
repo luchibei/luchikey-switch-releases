@@ -6,7 +6,6 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { useOptionalTheme } from "@/components/theme-provider";
 import { EDITION } from "@/config/edition";
 import { settingsApi } from "@/lib/api/settings";
 import type { GlobalPage } from "@/lib/navigation";
@@ -36,26 +35,6 @@ export interface HubRunner {
   dialogs: ReactNode;
 }
 
-/** 系统现在是不是深色（主题跟随系统时用） */
-function systemPrefersDark(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true
-  );
-}
-
-/** 切换深浅主题（没有 ThemeProvider 时什么也不做） */
-function useToggleTheme(): () => void {
-  const themeCtx = useOptionalTheme();
-  return useCallback(() => {
-    if (!themeCtx) return;
-    const dark =
-      themeCtx.theme === "dark" ||
-      (themeCtx.theme === "system" && systemPrefersDark());
-    themeCtx.setTheme(dark ? "light" : "dark");
-  }, [themeCtx]);
-}
-
 /** 退出或换账号时关掉上个账号开着的对话框 */
 function useCloseOnOwnerChange(close: () => void) {
   const { signedIn, status } = useRelayAccount();
@@ -82,7 +61,6 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
   const contact = useContactSupport();
   const studio = useOpenStudio();
   const openConsole = useOpenRelayConsole();
-  const toggleTheme = useToggleTheme();
   const [dialog, setDialog] = useState<HubDialog>(null);
   const closeDialog = useCallback(() => setDialog(null), []);
   const owner = useCloseOnOwnerChange(closeDialog);
@@ -118,11 +96,10 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
         notices: () => setDialog("notices"),
         imageStudio: () => void studio.open("image"),
         chatStudio: () => void studio.open("chat"),
-        toggleTheme,
       };
       actions[action]();
     },
-    [openLogin, payment, onNavigate, support, contact, studio, toggleTheme],
+    [openLogin, payment, onNavigate, support, contact, studio],
   );
 
   const run = useCallback(

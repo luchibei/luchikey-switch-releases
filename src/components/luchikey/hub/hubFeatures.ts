@@ -81,6 +81,7 @@ const ACCOUNT: readonly FeatureSpec[] = [
     kind: "native",
     target: { type: "page", page: "lkHome" },
     access: "public",
+    shortcut: "1",
     keywords: ["首页", "仪表盘", "概览", "dashboard", "home", "sy", "ybp"],
   },
   {
@@ -226,6 +227,7 @@ const WALLET: readonly FeatureSpec[] = [
     kind: "native",
     target: { type: "page", page: "lkWallet" },
     access: "account",
+    shortcut: "3",
     keywords: ["钱包", "余额", "balance", "wallet", "qb", "ye"],
   },
   {
@@ -236,6 +238,7 @@ const WALLET: readonly FeatureSpec[] = [
     kind: "native",
     target: { type: "page", page: "lkWallet" },
     access: "account",
+    shortcut: "3",
     flag: "subscriptionEnabled",
     keywords: ["订阅", "套餐", "续费", "subscription", "plan", "dy", "tc"],
   },
@@ -260,6 +263,7 @@ const KEYS: readonly FeatureSpec[] = [
     kind: "native",
     target: { type: "page", page: "lkKeys" },
     access: "account",
+    shortcut: "2",
     keywords: ["API Key", "密钥", "令牌", "key", "token", "my"],
   },
   {
@@ -281,6 +285,7 @@ const KEYS: readonly FeatureSpec[] = [
     kind: "native",
     target: { type: "page", page: "usage" },
     access: "account",
+    shortcut: "4",
     keywords: ["用量", "使用记录", "账单", "消费", "usage", "yl", "syjl"],
   },
   {
@@ -301,6 +306,7 @@ const KEYS: readonly FeatureSpec[] = [
     kind: "native",
     target: { type: "page", page: "lkPrices" },
     access: "public",
+    shortcut: "5",
     keywords: ["模型价格", "价格", "倍率", "price", "pricing", "mxjg", "jg"],
   },
   {
@@ -311,6 +317,7 @@ const KEYS: readonly FeatureSpec[] = [
     kind: "native",
     target: { type: "page", page: "lkPrices" },
     access: "public",
+    shortcut: "5",
     flag: "modelPlazaEnabled",
     keywords: ["模型广场", "模型列表", "models", "plaza", "mxgc"],
   },
@@ -322,6 +329,7 @@ const KEYS: readonly FeatureSpec[] = [
     kind: "native",
     target: { type: "page", page: "lkPrices" },
     access: "public",
+    shortcut: "5",
     keywords: ["可用渠道", "分组", "channels", "groups", "kyqd", "fz"],
   },
   {
@@ -593,6 +601,7 @@ const TOOLS: readonly FeatureSpec[] = [
     kind: "native",
     target: { type: "page", page: "settings" },
     access: "public",
+    shortcut: ",",
     keywords: ["设置", "代理", "网络", "更新", "settings", "proxy", "sz"],
   },
   {
@@ -601,7 +610,7 @@ const TOOLS: readonly FeatureSpec[] = [
     icon: Moon,
     tone: "navy",
     kind: "native",
-    target: { type: "action", action: "toggleTheme" },
+    target: { type: "page", page: "settings" },
     access: "public",
     paletteOnly: true,
     quick: true,

@@ -5,6 +5,7 @@ import {
   fillDays,
   formatMetric,
   metricValue,
+  spokenBucketLabel,
   topShares,
   trendBuckets,
 } from "@/lib/luchikey/usageChart";
@@ -39,6 +40,37 @@ describe("usage charts", () => {
     expect(bucketLabel("2026-11-24", "day")).toBe("11/24");
     expect(bucketLabel("2026-11-24 13:00", "day")).toBe("11/24");
     expect(bucketLabel("week 47", "day")).toBe("week 47");
+  });
+
+  it("spells days out for screen readers in the reader's language", () => {
+    expect(spokenBucketLabel("2026-11-28", "day", "zh")).toBe("11月28日");
+    expect(spokenBucketLabel("2026-11-28", "day", "zh-TW")).toBe("11月28日");
+    expect(spokenBucketLabel("2026-11-28", "day", "en")).toMatch(/^Nov\s28$/);
+    // 按小时仍念钟点；认不出的照原样；不存在的日期和认不出的语言退回横轴写法
+    expect(spokenBucketLabel("2026-11-28 13:00", "hour", "zh")).toBe("13:00");
+    expect(spokenBucketLabel("week 47", "day", "en")).toBe("week 47");
+    expect(spokenBucketLabel("2026-02-30", "day", "zh")).toBe("2/30");
+    expect(spokenBucketLabel("2026-11-28", "day", "not a locale!")).toBe(
+      "11/28",
+    );
+  });
+
+  it("names the same day as the axis for every day of a leap year", () => {
+    const start = Date.UTC(2024, 0, 1);
+    for (let index = 0; index < 366; index += 1) {
+      const date = new Date(start + index * 24 * 60 * 60 * 1000);
+      const day = date.toISOString().slice(0, 10);
+      const month = date.getUTCMonth() + 1;
+      const dayOfMonth = date.getUTCDate();
+      // 横轴的「11/28」和读屏的「11月28日」说的是同一天，不受本机时区影响
+      expect(bucketLabel(day, "day")).toBe(`${month}/${dayOfMonth}`);
+      expect(spokenBucketLabel(day, "day", "zh")).toBe(
+        `${month}月${dayOfMonth}日`,
+      );
+      expect(spokenBucketLabel(day, "day", "en")).toMatch(
+        new RegExp(`^[A-Z][a-z]{2,3}\\s${dayOfMonth}$`),
+      );
+    }
   });
 
   it("keeps the top rows and folds the rest", () => {

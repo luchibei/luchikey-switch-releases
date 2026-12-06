@@ -20,13 +20,16 @@ import { KeyLimit } from "./KeyLimit";
 import { KeyRiskBadge } from "./keyRiskBadge";
 import { useAcknowledgedKeyRiskCount } from "./keyRiskQuery";
 import type { EditKeyFocusField } from "./EditKeyDialog";
-import { KeyRowActions } from "./KeyRowActions";
+import {
+  KeyRowActions,
+  KeyRowContextMenu,
+  keyMenuActions,
+} from "./KeyRowActions";
 import {
   keyCardTone,
   keyExpiryText,
   keyGroupText,
   keyStatusPillTone,
-  keyStatusText,
 } from "./keyRowModel";
 import { keyRowView, RECOVER_ICON } from "./keyRowView";
 import { KeyTestResultLine } from "./KeyTestResultLine";
@@ -82,185 +85,163 @@ export interface KeyRowProps {
 /**
  * 一把 Key：左边是按分组平台上色的卡面（打码的 Key、名字、有效期），右边是名字和状态、
  * 操作、分组 / 可用于 / 花费，最下面是额度条。放不下时明细换到卡面下面。
+ * 在行上右键（或焦点在行里时按 Shift+F10 / 菜单键）弹出和「⋯」同一组操作。
  */
-export function KeyRow({
-  apiKey,
-  groups,
-  groupRates,
-  usage,
-  concurrency,
-  inUseBy,
-  applying,
-  applyLocked = false,
-  compact,
-  onUseFor,
-  onDelete,
-  onEdit,
-  onShowUsage,
-  onShowPrices,
-  onToggleStatus,
-  toggling = false,
-  riskCount = 0,
-  testState = KEY_TEST_IDLE,
-  onTest,
-  onDismissTest,
-  onUseElsewhere,
-  onRecover,
-}: KeyRowProps) {
+export function KeyRow(props: KeyRowProps) {
+  const {
+    apiKey,
+    groups,
+    groupRates,
+    usage,
+    concurrency,
+    inUseBy,
+    applying,
+    applyLocked = false,
+    compact,
+    onUseFor,
+    riskCount = 0,
+    testState = KEY_TEST_IDLE,
+    onTest,
+    onDismissTest,
+    onRecover,
+  } = props;
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const titleId = useId();
   const acknowledgedRiskCount = useAcknowledgedKeyRiskCount(apiKey.id);
-  const statusText = keyStatusText(t, apiKey.status);
   const primaryGroup = groups.find((g) => g.id === apiKey.groupId);
   const subType = (primaryGroup ?? apiKey.group)?.subscriptionType;
   const isSubscriptionGroup = Boolean(subType && subType !== "standard");
-  const { isExpiredByTime, usable, options, recover } = keyRowView(
-    t,
-    apiKey,
-    groups,
-    Date.now(),
-  );
+  const { effectiveStatus, effectiveStatusText, usable, options, recover } =
+    keyRowView(t, apiKey, groups, Date.now());
+  const menu = keyMenuActions(props);
 
   return (
-    <article
-      data-testid={`lk-key-${apiKey.id}`}
-      aria-labelledby={titleId}
-      className={cn(
-        "lk-row flex flex-wrap items-center gap-y-4 py-4 pe-[18px] ps-4",
-        ROW_RADIUS_CLASS,
-        compact ? "gap-x-4" : "gap-x-[22px]",
-      )}
-    >
-      <KeyCardFace
-        tone={keyCardTone(apiKey, groups)}
-        name={apiKey.name}
-        maskedKey={maskKey(apiKey.key)}
-        expiry={keyExpiryText(t, apiKey.expiresAt, locale)}
-        width={compact ? FACE_WIDTH_COMPACT : FACE_WIDTH}
-      />
-      <div className="min-w-0 flex-[1_1_280px]">
-        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
-          <div className="min-w-0 flex-[1_1_160px]">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
-              <h2
-                id={titleId}
-                title={apiKey.name}
-                className="m-0 min-w-0 max-w-full truncate text-[17px] font-extrabold leading-6 text-[var(--lk-ink-1)]"
-              >
-                {apiKey.name}
-              </h2>
-              <StatusPill
-                tone={keyStatusPillTone(apiKey.status)}
-                icon={
-                  apiKey.status === "quota_exhausted" ? CircleAlert : undefined
-                }
-              >
-                {statusText}
-              </StatusPill>
-              {isSubscriptionGroup && (
-                <StatusPill tone="info">
-                  {t("luchikey.subscriptions.keySubTag")}
-                </StatusPill>
-              )}
-              {isExpiredByTime && (
-                <StatusPill tone="warn">
-                  {t("luchikey.subscriptions.keyExpiredTag")}
-                </StatusPill>
-              )}
-              {recover && onRecover && (
-                <PillButton
-                  variant="soft"
-                  size="sm"
-                  icon={RECOVER_ICON[recover]}
-                  className="h-[26px] px-2.5 text-[12px]"
-                  onClick={() => onRecover(recover)}
+    <KeyRowContextMenu titleId={titleId} menu={menu}>
+      <article
+        data-testid={`lk-key-${apiKey.id}`}
+        aria-labelledby={titleId}
+        className={cn(
+          "lk-row flex flex-wrap items-center gap-y-4 py-4 pe-[18px] ps-4",
+          ROW_RADIUS_CLASS,
+          compact ? "gap-x-4" : "gap-x-[22px]",
+        )}
+      >
+        <KeyCardFace
+          tone={keyCardTone(apiKey, groups)}
+          name={apiKey.name}
+          maskedKey={maskKey(apiKey.key)}
+          expiry={keyExpiryText(t, apiKey.expiresAt, locale)}
+          width={compact ? FACE_WIDTH_COMPACT : FACE_WIDTH}
+        />
+        <div className="min-w-0 flex-[1_1_280px]">
+          <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+            <div className="min-w-0 flex-[1_1_160px]">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                <h2
+                  id={titleId}
+                  title={apiKey.name}
+                  className="m-0 min-w-0 max-w-full truncate text-[17px] font-extrabold leading-6 text-[var(--lk-ink-1)]"
                 >
-                  {t(`luchikey.keyTools.recover.${recover}`)}
-                </PillButton>
-              )}
-            </div>
-            {(inUseBy.length > 0 ||
-              riskCount > 0 ||
-              acknowledgedRiskCount > 0 ||
-              (concurrency?.currentConcurrency ?? 0) > 0 ||
-              (concurrency?.currentWaiting ?? 0) > 0) && (
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-                {concurrency && concurrency.currentConcurrency > 0 && (
+                  {apiKey.name}
+                </h2>
+                <StatusPill
+                  tone={keyStatusPillTone(effectiveStatus)}
+                  icon={
+                    effectiveStatus === "quota_exhausted"
+                      ? CircleAlert
+                      : undefined
+                  }
+                >
+                  {effectiveStatusText}
+                </StatusPill>
+                {isSubscriptionGroup && (
                   <StatusPill tone="info">
-                    <span className="lk-num">
-                      {t("luchikey.keyConcurrency.active", {
-                        n: concurrency.currentConcurrency,
-                      })}
-                    </span>
+                    {t("luchikey.subscriptions.keySubTag")}
                   </StatusPill>
                 )}
-                {concurrency && concurrency.currentWaiting > 0 && (
-                  <StatusPill tone="warn">
-                    <span className="lk-num">
-                      {t("luchikey.keyConcurrency.waiting", {
-                        n: concurrency.currentWaiting,
-                      })}
-                    </span>
-                  </StatusPill>
-                )}
-                <KeyRiskBadge keyId={apiKey.id} count={riskCount} />
-                {inUseBy.length > 0 && (
-                  <StatusPill tone="cyan">
-                    {t("luchikey.keys.inUse", {
-                      apps: formatAppList(
-                        inUseBy.map((app) => APP_DISPLAY_NAME[app]),
-                        locale,
-                      ),
-                    })}
-                  </StatusPill>
+                {recover && onRecover && (
+                  <PillButton
+                    variant="soft"
+                    size="sm"
+                    icon={RECOVER_ICON[recover]}
+                    className="h-[26px] px-2.5 text-[12px]"
+                    onClick={() => onRecover(recover)}
+                  >
+                    {t(`luchikey.keyTools.recover.${recover}`)}
+                  </PillButton>
                 )}
               </div>
-            )}
+              {(inUseBy.length > 0 ||
+                riskCount > 0 ||
+                acknowledgedRiskCount > 0 ||
+                (concurrency?.currentConcurrency ?? 0) > 0 ||
+                (concurrency?.currentWaiting ?? 0) > 0) && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  {concurrency && concurrency.currentConcurrency > 0 && (
+                    <StatusPill tone="info">
+                      <span className="lk-num">
+                        {t("luchikey.keyConcurrency.active", {
+                          n: concurrency.currentConcurrency,
+                        })}
+                      </span>
+                    </StatusPill>
+                  )}
+                  {concurrency && concurrency.currentWaiting > 0 && (
+                    <StatusPill tone="warn">
+                      <span className="lk-num">
+                        {t("luchikey.keyConcurrency.waiting", {
+                          n: concurrency.currentWaiting,
+                        })}
+                      </span>
+                    </StatusPill>
+                  )}
+                  <KeyRiskBadge keyId={apiKey.id} count={riskCount} />
+                  {inUseBy.length > 0 && (
+                    <StatusPill tone="cyan">
+                      {t("luchikey.keys.inUse", {
+                        apps: formatAppList(
+                          inUseBy.map((app) => APP_DISPLAY_NAME[app]),
+                          locale,
+                        ),
+                      })}
+                    </StatusPill>
+                  )}
+                </div>
+              )}
+            </div>
+            <KeyRowActions
+              apiKeyValue={apiKey.key}
+              options={options}
+              applying={applying}
+              applyLocked={applyLocked}
+              onUseFor={onUseFor}
+              menu={menu}
+            />
           </div>
-          <KeyRowActions
-            apiKeyValue={apiKey.key}
-            options={options}
-            applying={applying}
-            applyLocked={applyLocked}
-            onUseFor={onUseFor}
-            onDelete={onDelete}
-            onEdit={onEdit}
-            onShowUsage={onShowUsage}
-            onShowPrices={onShowPrices}
-            onToggleStatus={onToggleStatus}
-            active={apiKey.status === "active"}
-            toggleable={
-              apiKey.status === "active" || apiKey.status === "inactive"
+          <KeyFacts
+            groupText={keyGroupText(t, apiKey, groups, groupRates)}
+            usable={usable}
+            todayText={
+              usage
+                ? t("luchikey.keys.todayCost", {
+                    amount: formatUsd(usage.todayActualCost, locale),
+                  })
+                : undefined
             }
-            toggling={toggling}
-            onTest={onTest}
-            testing={testState.phase === "running"}
-            onUseElsewhere={onUseElsewhere}
           />
+          <KeyLimit apiKey={apiKey} />
+          {onTest && (
+            <KeyTestResultLine
+              className="mt-3"
+              apiKey={apiKey}
+              state={testState}
+              onRetry={onTest}
+              onDismiss={onDismissTest}
+            />
+          )}
         </div>
-        <KeyFacts
-          groupText={keyGroupText(t, apiKey, groups, groupRates)}
-          usable={usable}
-          todayText={
-            usage
-              ? t("luchikey.keys.todayCost", {
-                  amount: formatUsd(usage.todayActualCost, locale),
-                })
-              : undefined
-          }
-        />
-        <KeyLimit apiKey={apiKey} />
-        {onTest && (
-          <KeyTestResultLine
-            className="mt-3"
-            apiKey={apiKey}
-            state={testState}
-            onRetry={onTest}
-            onDismiss={onDismissTest}
-          />
-        )}
-      </div>
-    </article>
+      </article>
+    </KeyRowContextMenu>
   );
 }

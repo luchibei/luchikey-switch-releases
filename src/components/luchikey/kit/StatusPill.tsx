@@ -35,9 +35,10 @@ const DOT_CLASS: Record<StatusTone, string> = {
 export type StatusPillVariant = "pill" | "text";
 export type StatusPillSize = "sm" | "md";
 
+// 字号用字体角色（随「界面密度」变）；字重统一由下面的 font-bold 定
 const SIZE_CLASS: Record<StatusPillSize, string> = {
-  sm: "h-[22px] gap-1 pe-2 ps-[7px] text-[11.5px]",
-  md: "h-6 gap-[5px] pe-[9px] ps-2 text-[12px]",
+  sm: "h-[22px] gap-1 pe-2 ps-[7px] text-badge",
+  md: "h-6 gap-[5px] pe-[9px] ps-2 text-caption",
 };
 
 export interface StatusPillProps
@@ -85,7 +86,7 @@ export function StatusPill({
         variant === "pill"
           ? cn("rounded-full font-bold", SIZE_CLASS[size], PILL_CLASS[tone])
           : cn(
-              "gap-1.5 text-[12.5px] font-semibold leading-[18px]",
+              "gap-1.5 text-caption font-semibold leading-[18px]",
               TEXT_CLASS[tone],
             ),
         className,

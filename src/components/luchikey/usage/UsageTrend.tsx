@@ -4,6 +4,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
 import {
   BarChart,
+  ChipGroup,
   FormErrorAlert,
   PillButton,
 } from "@/components/luchikey/kit";
@@ -16,11 +17,11 @@ import {
   formatAxis,
   formatMetric,
   metricValue,
+  spokenBucketLabel,
   trendBuckets,
   type UsageMetric,
 } from "@/lib/luchikey/usageChart";
 import type { DateSpan } from "@/lib/luchikey/usageRange";
-import { ChipGroup } from "./ChipGroup";
 
 /** 读屏那一句最多念几个点 */
 const MAX_SPOKEN_POINTS = 62;
@@ -76,9 +77,11 @@ export function UsageTrend({
           trend.map((point) => point.bucket),
         );
   const filled = trend ? fillBuckets(trend, buckets, emptyPoint) : [];
+  // 横轴写短的「11/28」，详情行和读屏写完整的「11月28日」
   const points = filled.map((point) => ({
     key: point.bucket,
     label: bucketLabel(point.bucket, granularity),
+    detailLabel: spokenBucketLabel(point.bucket, granularity, locale),
     value: metricValue(point, metric),
   }));
   const hasValue = points.some((point) => point.value > 0);
@@ -86,7 +89,8 @@ export function UsageTrend({
   const spoken = points
     .filter((_, index) => index % every === 0)
     .map(
-      (point) => `${point.label} ${formatMetric(point.value, metric, locale)}`,
+      (point) =>
+        `${point.detailLabel} ${formatMetric(point.value, metric, locale)}`,
     )
     .join(t("luchikey.home.weekListSeparator"));
 
@@ -109,7 +113,7 @@ export function UsageTrend({
           </span>
         </h2>
         <ChipGroup
-          label={t("luchikey.usage.trend.metricLabel")}
+          ariaLabel={t("luchikey.usage.trend.metricLabel")}
           value={metric}
           onChange={setMetric}
           options={USAGE_METRICS.map((value) => ({

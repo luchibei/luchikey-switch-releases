@@ -1,7 +1,7 @@
 import { useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { Bell } from "lucide-react";
+import { Bell, Gift } from "lucide-react";
 import { IconCircleButton } from "@/components/luchikey/kit";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { isMac } from "@/lib/platform";
@@ -21,8 +21,8 @@ const NO_DRAG_STYLE: CSSProperties = isMac()
 
 /**
  * 标题条的铃铛（放在设置钮前面）：有未读公告时右上角一个红色数字（最多 99+），点开是公告列表。
- * 有抽奖次数时：有未读就在左下角再加一个绿点，没未读就显示绿色的次数（暂停的奖池不算，和
- * 全部功能、导航上的角标一致）。没登录时不显示。
+ * 有抽奖次数时在左下角叠加绿色礼物标记（不含数字，具体次数在悬停提示、读屏名称与弹窗内展示）。
+ * 没登录时不显示。
  */
 export function NoticeBell() {
   const { signedIn } = useRelayAccount();
@@ -62,20 +62,16 @@ function SignedInBell() {
           {badgeText(unread)}
         </span>
       )}
-      {unread > 0 && draws > 0 && (
+      {draws > 0 && (
         <span
           aria-hidden="true"
-          data-testid="lk-notice-draws-dot"
-          className="pointer-events-none absolute -bottom-0.5 -start-0.5 h-2 w-2 rounded-full bg-[var(--lk-status-ok-dot)] ring-2 ring-[color:var(--lk-window)]"
-        />
-      )}
-      {unread === 0 && draws > 0 && (
-        <span
-          aria-hidden="true"
-          data-testid="lk-notice-draws-badge"
-          className="lk-num pointer-events-none absolute -end-1.5 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-[color:var(--lk-window)] bg-[var(--lk-status-ok-dot)] px-1 text-[10.5px] font-extrabold leading-none text-[var(--lk-page)]"
+          data-testid="lk-notice-draws-mark"
+          className="pointer-events-none absolute -bottom-1 -start-1 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--lk-status-ok-dot)] ring-2 ring-[color:var(--lk-window)]"
         >
-          {badgeText(draws)}
+          <Gift
+            className="h-2.5 w-2.5 text-[var(--lk-page)]"
+            strokeWidth={2.5}
+          />
         </span>
       )}
       <NoticeCenterDialog

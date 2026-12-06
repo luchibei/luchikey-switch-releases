@@ -204,7 +204,7 @@ describe("CreateKeyDialog UX", () => {
     expect(onCreated).toHaveBeenCalledTimes(1);
   });
 
-  it("hides OpenAI tier options for non-OpenAI groups and reveals them for OpenAI groups", async () => {
+  it("never offers an OpenAI service tier and sends no tier fields", async () => {
     const user = userEvent.setup();
     relayAccountApi.createKey.mockResolvedValue({
       id: 100,
@@ -234,16 +234,13 @@ describe("CreateKeyDialog UX", () => {
     await user.click(within(dialog).getByRole("button", { name: /更多选项/ }));
     expect(within(dialog).queryByText("OpenAI 默认服务档位")).toBeNull();
 
-    // 改选 OpenAI 组后显示 OpenAI 档位
+    // 改选 OpenAI 组后仍不应显示 OpenAI 档位
     await user.click(within(dialog).getByTestId("lk-group-option-11"));
-    expect(within(dialog).getByText("OpenAI 默认服务档位")).toBeInTheDocument();
+    expect(within(dialog).queryByText("OpenAI 默认服务档位")).toBeNull();
 
-    // 点击快捷起名胶囊并填写额度、快速档位
+    // 点击快捷起名胶囊并填写额度
     await user.click(within(dialog).getByRole("button", { name: "我的电脑" }));
     await user.type(within(dialog).getByLabelText(/额度上限/), "10");
-    await user.click(
-      within(dialog).getByRole("button", { name: "Priority（2×）" }),
-    );
 
     await user.click(within(dialog).getByRole("button", { name: "创建" }));
     await waitFor(() =>
@@ -252,11 +249,12 @@ describe("CreateKeyDialog UX", () => {
           name: "我的电脑",
           groupId: 11,
           quota: 10,
-          openaiDefaultServiceTier: "priority",
-          openaiDefaultFastMode: true,
         }),
       ),
     );
+    const payload = relayAccountApi.createKey.mock.calls[0]?.[0];
+    expect(payload).not.toHaveProperty("openaiDefaultServiceTier");
+    expect(payload).not.toHaveProperty("openaiDefaultFastMode");
   });
 
   it("capitalizes Grok, deduplicates platform pills case-insensitively, supports arrow navigation, and shows loading/empty states", async () => {

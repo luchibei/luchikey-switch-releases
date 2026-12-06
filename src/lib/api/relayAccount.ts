@@ -64,7 +64,7 @@ export interface RelayAccountStatus {
 export interface RelayAgreementDocument {
   id: string;
   title: string;
-  /** Markdown 原文：按纯文本显示，不当 HTML 渲染 */
+  /** Markdown 原文：用 NoticeMarkdown 安全渲染（丢弃 HTML、不加载远程图片），不当 HTML 插入 */
   contentMd: string;
 }
 
@@ -210,6 +210,7 @@ export interface RelayApiKey {
   usage1d: number;
   rateLimit7d: number;
   usage7d: number;
+  /** 按 Key 的 OpenAI 默认档位：网关已退役（处理请求时不看），只为读得出老 Key 才留着 */
   openaiDefaultServiceTier?: "default" | "priority" | "ultrafast" | null;
   openaiDefaultFastMode?: boolean;
   group: RelayGroup | null;
@@ -221,6 +222,11 @@ export interface RelayApiKey {
   /** 1 天、7 天限额窗口什么时候重置（窗口还没开始时是 null） */
   reset1dAt?: string | null;
   reset7dAt?: string | null;
+  /** IP 白名单 / 黑名单（IP 或网段）：没设是空列表（后端总会给，可选只是为了旧的测试数据） */
+  ipWhitelist?: string[];
+  ipBlacklist?: string[];
+  /** 这把 Key 的并发上限，0 = 不额外限制 */
+  concurrencyLimit?: number;
 }
 
 export interface RelayKeyUsage {
@@ -241,15 +247,78 @@ export interface RelayCreateKeyInput {
   expiresInDays?: number | null;
   /** 这一次新建的幂等键（UUID）：同一份表单重试时给同一个，不会建出两把 */
   requestId?: string | null;
-  /** OpenAI 默认服务档位（`default` / `priority` / `ultrafast`） */
-  openaiDefaultServiceTier?: "default" | "priority" | "ultrafast" | null;
-  /** OpenAI 默认快速模式（须与档位一致：`tier !== "default"`） */
-  openaiDefaultFastMode?: boolean | null;
   /**
-   * 自己定的 Key 值：16–128 位，只能有字母、数字、`_`、`-`（和网关的规则一样，不合规在本机
-   * 就拒绝）。不给或空串是让网关生成。重复时网关回 `conflict` / `API_KEY_EXISTS`。
+   * 自己定的 Key 值：16–128 位，只能有字母、数字、`_`、`-`。不合规在本机就拒绝，原因码和网关
+   * 一样：太短回 `API_KEY_TOO_SHORT`，有别的字符回 `API_KEY_INVALID_CHARS`；超过 128 位网关
+   * 没有对应的码，回不带原因码的 `invalidRequest`。不给或空串是让网关生成。重复时网关回
+   * `conflict` / `API_KEY_EXISTS`。
    */
   customKey?: string | null;
+  /** 并发上限：0 到 1,000,000 的整数，0 或不给 = 不额外限制；不在范围内回 `INVALID_CONCURRENCY_LIMIT` */
+  concurrencyLimit?: number | null;
+  /** 5 小时 / 1 天 / 7 天花费上限（美元）：0 到 1,000,000，0 或不给 = 不限；不合规回 `API_KEY_LIMIT_INVALID` */
+  rateLimit5h?: number | null;
+  rateLimit1d?: number | null;
+  rateLimit7d?: number | null;
+  /**
+   * IP 白名单 / 黑名单：一条一个 IP 或网段（如 `203.0.113.8`、`10.0.0.0/24`），最多 100 条。
+   * 首尾空白、空行、重复的后端会去掉；不给或空列表 = 不限。写错回 `INVALID_IP_PATTERN`。
+   */
+  ipWhitelist?: string[] | null;
+  ipBlacklist?: string[] | null;
+}
+
+/** 新建 Key 的数：NaN、Infinity 经 JSON 会变成 null（被当成「不限」），并发上限得是整数，都在本机先拦下 */
+function invalidKeyLimits(input: RelayCreateKeyInput): RelayError | null {
+  const spend = [
+    input.quota,
+    input.rateLimit5h,
+    input.rateLimit1d,
+    input.rateLimit7d,
+  ];
+  if (spend.some((value) => value != null && !Number.isFinite(value))) {
+    return {
+      kind: "invalidRequest",
+      reason: "API_KEY_LIMIT_INVALID",
+      message: "relay_key_create: invalid limit",
+    };
+  }
+  const concurrency = input.concurrencyLimit;
+  if (concurrency != null && !Number.isSafeInteger(concurrency)) {
+    return {
+      kind: "invalidRequest",
+      reason: "INVALID_CONCURRENCY_LIMIT",
+      message: "relay_key_create: invalid concurrency limit",
+    };
+  }
+  return null;
+}
+
+/** 交给 `relay_key_create` 的参数：没给的限额、名单不带（后端也只把设了的转给网关） */
+function createKeyArgs(input: RelayCreateKeyInput) {
+  const optional = {
+    customKey: input.customKey,
+    concurrencyLimit: input.concurrencyLimit,
+    rateLimit5h: input.rateLimit5h,
+    rateLimit1d: input.rateLimit1d,
+    rateLimit7d: input.rateLimit7d,
+    ipWhitelist: input.ipWhitelist,
+    ipBlacklist: input.ipBlacklist,
+  };
+  return {
+    name: input.name,
+    groupId: input.groupId ?? null,
+    groupIds: input.groupIds ?? null,
+    quota: input.quota ?? null,
+    expiresInDays: input.expiresInDays ?? null,
+    requestId: input.requestId ?? null,
+    // 给了才带：不给时让网关生成 Key、不设限
+    ...Object.fromEntries(
+      Object.entries(optional).filter(
+        ([, value]) => value !== undefined && value !== null && value !== "",
+      ),
+    ),
+  };
 }
 
 export type RelayKeyTestErrorKind =
@@ -360,21 +429,18 @@ export const relayAccountApi = {
 
   groups: (): Promise<RelayGroup[]> => invoke("relay_groups_list"),
 
-  createKey: (input: RelayCreateKeyInput): Promise<RelayApiKey> =>
-    invoke("relay_key_create", {
-      input: {
-        name: input.name,
-        groupId: input.groupId ?? null,
-        groupIds: input.groupIds ?? null,
-        quota: input.quota ?? null,
-        expiresInDays: input.expiresInDays ?? null,
-        requestId: input.requestId ?? null,
-        openaiDefaultServiceTier: input.openaiDefaultServiceTier ?? null,
-        openaiDefaultFastMode: input.openaiDefaultFastMode ?? null,
-        // 给了才带：不给时让网关生成
-        ...(input.customKey ? { customKey: input.customKey } : {}),
-      },
-    }),
+  /**
+   * 新建一把 Key。按 Key 的 OpenAI 默认档位网关已退役，不再发。限额不合规时不发请求，以带原因码
+   * 的 {@link RelayError} 拒绝：JSON 带不了的数（NaN、Infinity、小数的并发上限）这里拦，负数和
+   * 超过 1,000,000 的后端拦。这两个原因码只有应用在用（取自网关 service 层的同名码），网关的
+   * 接口对同样的输入回的是不带原因码的 400。
+   */
+  createKey: (input: RelayCreateKeyInput): Promise<RelayApiKey> => {
+    const refused = invalidKeyLimits(input);
+    return refused
+      ? Promise.reject(refused)
+      : invoke("relay_key_create", { input: createKeyArgs(input) });
+  },
 
   deleteKey: (id: number): Promise<void> => invoke("relay_key_delete", { id }),
 

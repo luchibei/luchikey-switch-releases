@@ -6,8 +6,8 @@
  * 细边两种主题都画：深色主题里输入框的底和弹窗差不多深，没有这条边就看不出框在哪。
  */
 export const FIELD_CLASS =
-  "h-10 rounded-[14px] border-[color:var(--lk-line)] bg-[var(--lk-fill)] px-3.5 text-[14px] text-[var(--lk-ink-1)] placeholder:text-[var(--lk-ink-3)] hover:border-[color:var(--lk-dash-hover)] focus:bg-[var(--lk-page)]";
+  "h-10 rounded-[14px] border-[color:var(--lk-line)] bg-[var(--lk-fill)] px-3.5 text-strong font-normal text-[var(--lk-ink-1)] placeholder:text-[var(--lk-ink-3)] hover:border-[color:var(--lk-dash-hover)] focus:bg-[var(--lk-page)]";
 
 /** 输入框上面的标签（只放标签文字：冒烟脚本按标签全文找输入框） */
 export const FIELD_LABEL_CLASS =
-  "text-[13px] font-semibold leading-[18px] text-[var(--lk-ink-2)]";
+  "text-body font-semibold leading-[18px] text-[var(--lk-ink-2)]";

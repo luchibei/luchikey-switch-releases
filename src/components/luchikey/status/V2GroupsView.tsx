@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import type { V2MatrixData, V2MonitorRange } from "@/lib/api/relayStatus";
 import { cn } from "@/lib/utils";
 import { V2EmptyState, V2LoadError, type V2EmptyContext } from "./V2Breakdowns";
-import { V2MatrixControls } from "./V2MatrixControls";
+import { V2HealthLegend, V2MatrixControls } from "./V2MatrixControls";
 import { V2MatrixView } from "./V2MatrixView";
 import type { V2GroupBy } from "./statusRangeQueries";
 import type { V2HealthMode } from "./v2Health";
@@ -116,7 +116,10 @@ function MatrixBody({
   return (
     <div
       aria-busy={busy}
-      className={cn("motion-safe:transition-opacity", busy && "opacity-60")}
+      className={cn(
+        "flex flex-col gap-3 motion-safe:transition-opacity",
+        busy && "opacity-60",
+      )}
     >
       <V2MatrixView
         data={data}
@@ -127,6 +130,7 @@ function MatrixBody({
         empty={<V2EmptyState ctx={ctx} />}
         onReportIssue={onReportIssue}
       />
+      <V2HealthLegend />
     </div>
   );
 }

@@ -15,22 +15,6 @@ export const TONE_FOR_HEALTH: Record<UnifiedChannelHealth, StatusTone> = {
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
-export function healthLabel(
-  t: Translate,
-  health: UnifiedChannelHealth,
-): string {
-  switch (health) {
-    case "ok":
-      return t("luchikey.status.homeOk");
-    case "down":
-      return t("luchikey.status.toolGroupDown");
-    case "degraded":
-      return t("luchikey.status.toolGroupDegraded");
-    default:
-      return t("luchikey.status.unknownSummary");
-  }
-}
-
 /** 时:分（解析不了时原样返回） */
 export function formatClock(iso?: string | null, locale?: string): string {
   if (!iso) return "";

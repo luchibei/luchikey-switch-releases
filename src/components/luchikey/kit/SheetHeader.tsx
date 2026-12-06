@@ -90,7 +90,7 @@ export function SheetHeader({
             <h1
               {...dragAttr}
               title={typeof title === "string" ? title : undefined}
-              className="m-0 min-w-0 truncate text-[22px] font-extrabold leading-7 tracking-[-0.01em] text-[var(--lk-ink-1)]"
+              className="m-0 min-w-0 truncate text-[length:calc(var(--fs-page)_+_4px)] font-extrabold leading-7 tracking-[-0.01em] text-[var(--lk-ink-1)]"
             >
               {title}
             </h1>
@@ -104,7 +104,7 @@ export function SheetHeader({
             <p
               {...dragAttr}
               title={typeof subtitle === "string" ? subtitle : undefined}
-              className="m-0 mt-px truncate text-[13px] leading-[18px] text-[var(--lk-ink-3)]"
+              className="m-0 mt-px truncate text-body leading-[18px] text-[var(--lk-ink-3)]"
             >
               {subtitle}
             </p>

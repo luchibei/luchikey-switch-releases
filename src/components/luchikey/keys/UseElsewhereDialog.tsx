@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Eye, EyeOff, Share2 } from "lucide-react";
+import { ExternalLink, Eye, EyeOff, Share2 } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
@@ -8,8 +8,15 @@ import {
   PillButton,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { EDITION } from "@/config/edition";
+import {
+  cherryImportInput,
+  openCherryStudioImport,
+} from "@/lib/api/cherryImport";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
-import { maskKey } from "@/lib/luchikey/keyTools";
+import { keyGroups, maskKey } from "@/lib/luchikey/keyTools";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { toast } from "@/lib/toast";
 import { usePublicSettings } from "../account/queries";
 import { CopyValueButton } from "./CopyValueButton";
 import { ElsewhereSnippets } from "./ElsewhereSnippets";
@@ -67,11 +74,39 @@ function ElsewhereBody({
   const { t } = useTranslation();
   const settings = usePublicSettings();
   const [revealed, setRevealed] = useState(false);
-  const endpoints = keyEndpoints(
-    relayApiBase(settings.data?.apiBaseUrl),
-    apiKey,
-    groups,
-  );
+  const [importingCherry, setImportingCherry] = useState(false);
+  const baseRoot = relayApiBase(settings.data?.apiBaseUrl);
+  const endpoints = keyEndpoints(baseRoot, apiKey, groups);
+  const resolvedGroups = keyGroups(apiKey, groups);
+  const primaryGroup = resolvedGroups[0] ?? apiKey.group;
+  const platformCount = new Set(
+    resolvedGroups
+      .map((group) => group.platform.trim().toLowerCase())
+      .filter(Boolean),
+  ).size;
+  const cherryInput = cherryImportInput({
+    platform: primaryGroup?.platform,
+    baseRoot,
+    apiKey: apiKey.key,
+    siteName: EDITION.relayName,
+    multiPlatform: platformCount > 1,
+  });
+  const handleCherryImport = async () => {
+    if (!cherryInput || importingCherry) return;
+    setImportingCherry(true);
+    try {
+      await openCherryStudioImport(cherryInput);
+      toast.success(t("luchikey.keyTools.elsewhere.cherryOpened"));
+    } catch (error) {
+      toast.error(
+        t("luchikey.keyTools.elsewhere.cherryFailed", {
+          error: relayErrorMessage(t, error),
+        }),
+      );
+    } finally {
+      setImportingCherry(false);
+    }
+  };
   const shownKey = revealed ? apiKey.key : maskKey(apiKey.key);
   const label = (name: string) =>
     t("luchikey.keyTools.elsewhere.copyNamed", { name });
@@ -87,6 +122,25 @@ function ElsewhereBody({
         })}
       />
       <div className="flex max-h-[min(62vh,520px)] flex-col gap-4 overflow-y-auto px-7 py-3">
+        {cherryInput && (
+          <div
+            data-testid="lk-cherry-import-banner"
+            className="flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] bg-[var(--lk-badge-purple-bg)] px-3.5 py-2.5 text-[12.5px] leading-[18px] text-[var(--lk-badge-purple-fg)]"
+          >
+            <span className="min-w-[180px] flex-1">
+              {t("luchikey.keyTools.elsewhere.cherryHint")}
+            </span>
+            <PillButton
+              variant="white"
+              size="sm"
+              icon={ExternalLink}
+              disabled={importingCherry}
+              onClick={() => void handleCherryImport()}
+            >
+              {t("luchikey.keyTools.elsewhere.cherryImport")}
+            </PillButton>
+          </div>
+        )}
         <div className="flex flex-col gap-2">
           <ValueRow
             term={t("luchikey.keyTools.elsewhere.openaiBase")}

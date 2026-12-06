@@ -50,6 +50,7 @@ vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@/components/luchikey/notices/popupTiming", () => ({
   FIRST_POPUP_DELAY_MS: 0,
   NEXT_POPUP_DELAY_MS: 0,
+  POPUP_IDLE_MS: 0,
   POPUP_RECHECK_MS: 20,
 }));
 

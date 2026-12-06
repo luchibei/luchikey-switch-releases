@@ -389,6 +389,7 @@ mod tests {
             "export_config_to_file",
             "export_diagnostic_bundle",
             "copy_secret_to_clipboard",
+            "open_cherry_studio_import",
         ] {
             assert!(
                 !TRAY_PANEL_ALLOWED_COMMANDS.contains(&blocked),

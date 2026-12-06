@@ -89,7 +89,8 @@ function xAnchor(index: number, count: number): "start" | "end" | "middle" {
   return "middle";
 }
 
-const TEXT_CLASS = "lk-num fill-[var(--lk-ink-3)] text-[11px]";
+// 刻度用最小的字体角色（随「界面密度」变）；text-badge 自带 500，这里保持常规字重
+const TEXT_CLASS = "lk-num fill-[var(--lk-ink-3)] text-badge font-normal";
 
 /** 回填区涂灰、横线和纵轴刻度、横轴时间 */
 function ChartAxes({
@@ -371,9 +372,12 @@ export function LineChart({
           <ChartSeries geom={geom} points={points} activeIndex={shownIndex} />
         </svg>
       </div>
+      {/* 方向键移动时焦点不动：aria-live 让读屏念出新的一点（空闲时只有一个空格，不会误报） */}
       <div
         id={detailId}
-        className="lk-num mt-1 min-h-[16px] truncate text-[11.5px] leading-4 text-[var(--lk-ink-3)]"
+        aria-live="polite"
+        aria-atomic="true"
+        className="lk-num mt-1 min-h-[16px] truncate text-caption leading-4 text-[var(--lk-ink-3)]"
       >
         {shownIndex !== null ? describe(shownIndex) : " "}
       </div>

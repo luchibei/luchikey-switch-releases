@@ -133,7 +133,7 @@ export function V3Section({
                 </div>
               </FormErrorAlert>
             )}
-            <div className="flex justify-end">
+            <div className="flex justify-start">
               <V3SearchBox query={query} onQueryChange={setQuery} />
             </div>
             <div
@@ -147,7 +147,7 @@ export function V3Section({
             </div>
           </>
         ))}
-      <p className="m-0 whitespace-pre-line text-[12px] text-[var(--lk-ink-3)]">
+      <p className="m-0 whitespace-pre-line text-pretty text-[12px] text-[var(--lk-ink-3)]">
         {live.footerNote.trim() ? live.footerNote : t(`${P}.defaultFooter`)}
       </p>
     </div>

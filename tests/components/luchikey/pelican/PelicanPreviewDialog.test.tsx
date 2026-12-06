@@ -111,7 +111,7 @@ describe("PelicanPreviewDialog", () => {
 
     const sizing = within(dialog).getByRole("group", { name: "预览缩放" });
     const fit = within(sizing).getByRole("button", { name: "适应窗口" });
-    const actual = within(sizing).getByRole("button", { name: "100%" });
+    const actual = within(sizing).getByRole("button", { name: "实际大小" });
     expect(fit).toHaveAttribute("aria-pressed", "true");
     expect(within(dialog).queryByRole("region")).toBeNull();
     await user.click(actual);

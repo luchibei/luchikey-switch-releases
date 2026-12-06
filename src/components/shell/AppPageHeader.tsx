@@ -9,6 +9,7 @@ import {
   DRAG_REGION_ATTR,
   DRAG_REGION_ENABLED,
   DRAG_REGION_STYLE,
+  isWindows,
 } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 
@@ -38,11 +39,30 @@ export function useInLuchiKeyShell(): boolean {
  */
 export const ShellHeaderAddonContext = createContext<ReactNode>(null);
 
-/** LuchiKey 外壳的标题条：高度，和窗口按钮离窗口右缘的距离（遮罩上复刻的那组照这两个数摆） */
-export const TITLE_STRIP = { height: 44, controlsInset: 6 } as const;
+/**
+ * Windows 的窗口按钮照系统的画（HIG windows.md：自绘的窗口按钮要和系统的一模一样）：
+ * 46×44、方角、三颗连成一片，关闭钮贴着窗口右上角。Linux 的应用内按钮保持原样。
+ */
+const WINDOWS_CAPTION = isWindows();
 
-/** 标题条里那组窗口按钮外层的标记；遮罩上复刻的一份带同一个，样式（按钮尺寸）跟着一起走 */
-export const STRIP_CONTROLS_ATTR = { "data-window-controls": "strip" } as const;
+/**
+ * LuchiKey 外壳的标题条：高度，和窗口按钮离窗口右缘的距离（遮罩上复刻的那组照这两个数摆）——
+ * Windows 贴边（0），Linux 的应用内按钮离 6；没有应用内窗口按钮时（macOS）标题条右端留 endPadding。
+ */
+export const TITLE_STRIP = {
+  height: 44,
+  controlsInset: WINDOWS_CAPTION ? 0 : 6,
+  endPadding: 6,
+} as const;
+
+/**
+ * 标题条里那组窗口按钮外层的标记；遮罩上复刻的一份带同一个，样式（按钮尺寸）跟着一起走。
+ * Windows 上多一个 data-caption="windows"：shell.css 照系统的窗口按钮画。
+ */
+export const STRIP_CONTROLS_ATTR = {
+  "data-window-controls": "strip",
+  "data-caption": WINDOWS_CAPTION ? "windows" : undefined,
+} as const;
 
 /** 外壳用：一次给出窗口按钮（没有应用内按钮时为 null）和它们放在哪 */
 export function WindowChromeProvider({
@@ -248,7 +268,7 @@ export function ModalDragStrip() {
     >
       {windowControls &&
         (inStrip ? (
-          // 和标题条里那组同样离右缘 6px、同样的按钮尺寸，半透明遮罩下不会有重影。
+          // 和标题条里那组离右缘同样远、同样的按钮尺寸，半透明遮罩下不会有重影。
           // 只有 Windows / Linux 有应用内窗口按钮，那里没有原生拖拽 CSS，不用 no-drag
           <div
             {...STRIP_CONTROLS_ATTR}

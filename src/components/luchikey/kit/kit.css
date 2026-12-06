@@ -152,6 +152,14 @@
   box-shadow: var(--lk-shadow-navy);
 }
 
+/* 描边款（tone="outline"）：选中项是凸起的白块 + 藏青内描边（深色下是近白描边），
+   和挨着的藏青实心主按钮分得开（奖池卡上「单抽 / 3 连」旁边就是「抽奖」） */
+.lk-seg[data-tone="outline"] > button[aria-pressed="true"] {
+  background: var(--lk-raised);
+  color: var(--lk-ink-1);
+  box-shadow: inset 0 0 0 1.5px var(--lk-navy);
+}
+
 .lk-seg > button:disabled {
   cursor: not-allowed;
   opacity: 0.45;
@@ -461,6 +469,22 @@
   }
 }
 
+/* 要求减少动态效果时：上游弹层（Dialog、Popover、DropdownMenu、Select……）的缩放、位移
+   是 tailwindcss-animate 的关键帧，读的就是这几个变量；归零后只留淡入淡出。Radix 的弹层都带
+   data-state；data-[state=open]:zoom-in-95 的权重是 (0,2,0)，要 !important 才压得住 */
+@media (prefers-reduced-motion: reduce) {
+  [data-state] {
+    --tw-enter-scale: 1 !important;
+    --tw-exit-scale: 1 !important;
+    --tw-enter-rotate: 0 !important;
+    --tw-exit-rotate: 0 !important;
+    --tw-enter-translate-x: 0 !important;
+    --tw-enter-translate-y: 0 !important;
+    --tw-exit-translate-x: 0 !important;
+    --tw-exit-translate-y: 0 !important;
+  }
+}
+
 /* ── Windows 对比度主题（forced-colors）──────────────────────────────────
    系统把背景换成纯色、去掉渐变和阴影：藏青的「当前页」、额度条的填充、没有边框的胶囊
    会一起消失。这里换成系统颜色画出来（Highlight / CanvasText / ButtonText） */
@@ -500,6 +524,12 @@
   .lk-chart-bar[data-today],
   .lk-chart-bar[data-highlight] {
     background: Highlight;
+  }
+
+  /* 柱状图里悬停或用方向键看到的那一根：描一圈前景色（平时的链接蓝在系统配色里可能看不清） */
+  .lk-chart-bar[data-active] {
+    outline: 2px solid CanvasText;
+    outline-offset: 1px;
   }
 
   /* 会员卡内嵌订阅进度条：高对比度下保留外框与高亮填充 */
@@ -542,7 +572,26 @@
     border: 1px solid CanvasText;
   }
 
-  .lk-status-cell {
+  /* 多选一的胶囊和卡片（ChipGroup、付款方式、优惠券）：底色和内描边一没就分不出边界，
+     补一圈边框；选中的一项换成 2px 高亮色边框。只认 .lk-choice，不碰上游的 aria-pressed 按钮 */
+  :root .lk-choice {
+    border: 1px solid ButtonText;
+  }
+
+  :root .lk-choice[aria-pressed="true"],
+  :root .lk-choice[aria-checked="true"],
+  :root .lk-choice[data-checked] {
+    border: 2px solid Highlight;
+  }
+
+  /* 优惠券的单选框看不见（sr-only），键盘焦点画在旁边的卡片里侧（外侧会被列表的滚动区裁掉） */
+  :root[data-keyboard] .peer:focus-visible + .lk-choice {
+    outline: 2px solid CanvasText;
+    outline-offset: -4px;
+  }
+
+  /* 状态条：格子的高低和颜色都要留住。边框画在里面的色条上，画在整格上会把高低差抹平 */
+  .lk-status-shape {
     forced-color-adjust: none;
     border: 1px solid CanvasText;
   }

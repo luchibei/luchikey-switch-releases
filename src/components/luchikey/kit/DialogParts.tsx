@@ -33,10 +33,10 @@ export function DialogHeading({
     <DialogHeader className="flex-row items-center gap-3.5 px-7 pb-2 pt-6">
       <RoundBadge icon={icon} tone={tone} size={44} />
       <div className="min-w-0">
-        <DialogTitle className="break-words text-[18px] font-extrabold leading-6 tracking-[-0.01em] text-[var(--lk-ink-1)] [overflow-wrap:anywhere]">
+        <DialogTitle className="break-words text-page font-extrabold leading-6 tracking-[-0.01em] text-[var(--lk-ink-1)] [overflow-wrap:anywhere]">
           {title}
         </DialogTitle>
-        <DialogDescription className="mt-0.5 text-[13px] leading-[18px] text-[var(--lk-ink-3)]">
+        <DialogDescription className="mt-0.5 text-body leading-[18px] text-[var(--lk-ink-3)]">
           {description}
         </DialogDescription>
       </div>
@@ -44,10 +44,26 @@ export function DialogHeading({
   );
 }
 
-/** 对话框底部：胶囊按钮靠右 */
-export function DialogActions({ children }: { children: ReactNode }) {
+/**
+ * 对话框底部：胶囊按钮靠右。`error` 是整张表单的出错（如创建失败）：放在按钮正上方，
+ * 点了按钮马上看得到，不会落在要滚动的正文底下。只属于某个输入框的错误用 FieldError 放在框下面。
+ */
+export function DialogActions({
+  children,
+  error,
+}: {
+  children: ReactNode;
+  error?: ReactNode;
+}) {
   return (
-    <DialogFooter className="flex-wrap px-7 pb-6 pt-4">{children}</DialogFooter>
+    <DialogFooter className="flex-wrap px-7 pb-6 pt-4">
+      {error ? (
+        <div className="w-full">
+          <FormErrorAlert>{error}</FormErrorAlert>
+        </div>
+      ) : null}
+      {children}
+    </DialogFooter>
   );
 }
 
@@ -67,7 +83,7 @@ export function FormErrorAlert({
     <div
       id={id}
       role="alert"
-      className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-danger-bg)] px-3 py-2 text-[12.5px] font-medium leading-[18px] text-[var(--lk-danger-fg)]"
+      className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-danger-bg)] px-3 py-2 text-caption font-medium leading-[18px] text-[var(--lk-danger-fg)]"
     >
       <CircleAlert
         aria-hidden="true"
@@ -75,5 +91,30 @@ export function FormErrorAlert({
       />
       <div className="min-w-0">{children}</div>
     </div>
+  );
+}
+
+/**
+ * 某个输入框的出错：紧贴在框下面，图标加文字（不只靠颜色）。输入框用 `aria-invalid` 和
+ * `aria-describedby`（指向这里的 id）关联：焦点回到框上时读屏会念出原因。
+ */
+export function FieldError({
+  id,
+  children,
+}: {
+  id: string;
+  children: ReactNode;
+}) {
+  return (
+    <p
+      id={id}
+      className="m-0 flex items-start gap-1 text-caption font-medium leading-4 text-[var(--lk-danger-fg)]"
+    >
+      <CircleAlert
+        aria-hidden="true"
+        className="lk-icon mt-px h-3.5 w-3.5 shrink-0"
+      />
+      <span className="min-w-0">{children}</span>
+    </p>
   );
 }

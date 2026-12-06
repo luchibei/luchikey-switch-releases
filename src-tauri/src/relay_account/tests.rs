@@ -1365,6 +1365,7 @@ async fn creating_a_key_sends_one_idempotency_key_even_when_retried() {
         openai_default_service_tier: None,
         openai_default_fast_mode: None,
         custom_key: None,
+        ..CreateKeyInput::default()
     };
     let key = h.account.create_key(&input).await.unwrap();
     assert_eq!(key.id, 99);
@@ -1392,6 +1393,7 @@ async fn a_retried_form_reuses_its_idempotency_key() {
         openai_default_service_tier: None,
         openai_default_fast_mode: None,
         custom_key: None,
+        ..CreateKeyInput::default()
     };
     h.account.create_key(&input).await.unwrap();
     h.account.create_key(&input).await.unwrap();

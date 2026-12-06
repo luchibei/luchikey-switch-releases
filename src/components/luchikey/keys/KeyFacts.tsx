@@ -39,6 +39,7 @@ export function KeyFacts({ groupText, usable, todayText }: KeyFactsProps) {
         label={t("luchikey.keys.group")}
         title={groupText}
         className="flex-[1.15_1_128px]"
+        wrap
       >
         {groupText}
       </Fact>
@@ -46,6 +47,7 @@ export function KeyFacts({ groupText, usable, todayText }: KeyFactsProps) {
         label={t("luchikey.keys.tools")}
         title={toolsText}
         className="flex-[1.25_1_146px]"
+        wrap
       >
         {usable.length > 0 ? (
           <span className="flex min-w-0 items-center gap-1.5">
@@ -57,7 +59,7 @@ export function KeyFacts({ groupText, usable, todayText }: KeyFactsProps) {
                 <ToolGlyph key={app} app={app} size={TOOL_GLYPH_SIZE} />
               ))}
             </span>
-            <span className="min-w-0 truncate">{toolsText}</span>
+            <span className="min-w-0 line-clamp-2">{toolsText}</span>
           </span>
         ) : (
           <span className="font-semibold text-[var(--lk-ink-3)]">
@@ -82,6 +84,7 @@ function Fact({
   title,
   className,
   valueClassName,
+  wrap = false,
   children,
 }: {
   label: string;
@@ -89,6 +92,7 @@ function Fact({
   title?: string;
   className?: string;
   valueClassName?: string;
+  wrap?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -99,7 +103,8 @@ function Fact({
       <dd
         title={title}
         className={cn(
-          "m-0 mt-[3px] truncate text-[13.5px] font-bold leading-5 text-[var(--lk-ink-1)]",
+          "m-0 mt-[3px] text-[13.5px] font-bold leading-5 text-[var(--lk-ink-1)]",
+          wrap ? "line-clamp-2 break-words" : "truncate",
           valueClassName,
         )}
       >

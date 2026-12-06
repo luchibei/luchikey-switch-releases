@@ -7,10 +7,9 @@ import {
   DialogHeading,
   FIELD_CLASS,
   FIELD_LABEL_CLASS,
-  FormErrorAlert,
+  FieldError,
   NARROW_DIALOG_CLASS,
   PillButton,
-  SegmentedSwitch,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -30,11 +29,19 @@ import {
   isSameSessionTarget,
 } from "../account/accountQueries";
 import { ApplyKeyStep } from "./ApplyKeyStep";
+import {
+  CreateKeyLimitFields,
+  fieldErrorId,
+  fieldErrorsFor,
+  invalidProps,
+  isValidExpiryDays,
+  parseOptionalNumber,
+  type CreateKeyFieldErrors,
+} from "./CreateKeyLimitFields";
 import { ExtraGroupsPicker, unavailableGroupIds } from "./ExtraGroupsPicker";
 import { GroupSelector } from "./GroupSelector";
 import { formatGroupRateLabel } from "./groupLabel";
 
-const MAX_EXPIRY_DAYS = 3650;
 const MAX_NAME_LENGTH = 100;
 
 interface CreateKeyDialogProps {
@@ -113,21 +120,6 @@ export function CreateKeyDialog({
   );
 }
 
-const STRICT_DECIMAL_RE = /^\d+(?:\.\d+)?$/;
-
-function parseOptionalNumber(raw: string): number | null | "bad" {
-  const value = raw.trim();
-  if (!value) return null;
-  if (!STRICT_DECIMAL_RE.test(value)) return "bad";
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : "bad";
-}
-
-/** 有效期要是 1–3650 的整数天 */
-function isValidExpiryDays(days: number): boolean {
-  return Number.isInteger(days) && days >= 1 && days <= MAX_EXPIRY_DAYS;
-}
-
 function FormStep({
   groups,
   groupsLoading = false,
@@ -173,12 +165,23 @@ function FormStep({
   const [extraGroupIds, setExtraGroupIds] = useState<number[]>([]);
   const [quota, setQuota] = useState("");
   const [expiry, setExpiry] = useState("");
-  const [openaiServiceTier, setOpenaiServiceTier] = useState<
-    "default" | "priority" | "ultrafast"
-  >("default");
   const [moreOpen, setMoreOpen] = useState(false);
+  // 整张表单的出错（没选分组、其他分组停用了、创建失败）：显示在按钮正上方
   const [error, setError] = useState<string | null>(null);
+  // 只属于某个输入框的出错：显示在那个框下面，提交时聚焦第一个出错的框
+  const [fieldErrors, setFieldErrors] = useState<CreateKeyFieldErrors>({});
+  const [focusTarget, setFocusTarget] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // 「更多选项」要先展开、框渲染出来以后才能聚焦：放在提交后的这一轮渲染之后
+  useEffect(() => {
+    if (!focusTarget) return;
+    document.getElementById(focusTarget)?.focus();
+    setFocusTarget(null);
+  }, [focusTarget]);
+  const clearFieldError = (field: keyof CreateKeyFieldErrors) =>
+    setFieldErrors((current) =>
+      current[field] ? { ...current, [field]: undefined } : current,
+    );
   useEffect(() => {
     onSubmittingChange?.(submitting);
     return () => onSubmittingChange?.(false);
@@ -197,16 +200,6 @@ function FormStep({
     () => groups.find((group) => String(group.id) === groupId) ?? null,
     [groups, groupId],
   );
-
-  const supportsOpenaiTier = useMemo(() => {
-    const selected = [
-      selectedGroup,
-      ...extraGroupIds.map((id) => groups.find((group) => group.id === id)),
-    ];
-    return selected.some(
-      (group) => group?.platform.trim().toLowerCase() === "openai",
-    );
-  }, [selectedGroup, extraGroupIds, groups]);
 
   const quickNameChips = useMemo(() => {
     const list: string[] = [];
@@ -238,47 +231,45 @@ function FormStep({
     ) {
       badges.push(t("luchikey.keys.expirySetBadge", { days: parsedDays }));
     }
-    if (supportsOpenaiTier && openaiServiceTier !== "default") {
-      badges.push(t("luchikey.keys.tierSetBadge"));
-    }
     return badges;
-  }, [
-    extraGroupIds.length,
-    quota,
-    expiry,
-    supportsOpenaiTier,
-    openaiServiceTier,
-    t,
-  ]);
+  }, [extraGroupIds.length, quota, expiry, t]);
 
   // 同一份表单（内容没改）再点一次用同一个幂等键：上次其实建成了、只是回应超时，也不会建两把
   const requestId = useMemo(
     () => crypto.randomUUID(),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 表单内容变了才换新键
-    [name, groupId, extraGroupIds, quota, expiry, openaiServiceTier],
+    [name, groupId, extraGroupIds, quota, expiry],
   );
 
   const submit = async () => {
     if (submitting || inFlightRef.current) return;
     if (!groupId) return setError(t("luchikey.keys.needGroup"));
     const effectiveName = name.trim() || selectedGroup?.name.trim() || "";
-    if (!effectiveName) return setError(t("luchikey.keys.needName"));
-    const quotaValue = parseOptionalNumber(quota);
-    const expiryValue = parseOptionalNumber(expiry);
+    const nextFieldErrors = fieldErrorsFor(t, {
+      name: effectiveName,
+      quota,
+      expiry,
+    });
+    setFieldErrors(nextFieldErrors);
+    // 额度、有效期在「更多选项」里：出错时展开，免得错误藏在收起的面板里
+    if (nextFieldErrors.quota || nextFieldErrors.expiry) setMoreOpen(true);
     // 勾着的其他分组在这期间停用了（分组列表刷新过）：先去掉并自动展开面板让用户可移除
     if (unavailableGroupIds(extraGroupIds, groups).length > 0) {
       setMoreOpen(true);
       return setError(t("luchikey.extraGroups.unavailableHint"));
     }
-    if (quotaValue === "bad" || (quotaValue !== null && quotaValue < 0)) {
-      return setError(t("luchikey.keys.badQuota"));
+    const firstInvalid = (["name", "quota", "expiry"] as const).find(
+      (field) => nextFieldErrors[field],
+    );
+    if (firstInvalid) {
+      setError(null);
+      setFocusTarget(ids[firstInvalid]);
+      return;
     }
-    if (
-      expiryValue === "bad" ||
-      (expiryValue !== null && !isValidExpiryDays(expiryValue))
-    ) {
-      return setError(t("luchikey.keys.badExpiry"));
-    }
+    const quotaValue = parseOptionalNumber(quota);
+    const expiryValue = parseOptionalNumber(expiry);
+    // 上面已经按同样的规则校验过，走不到这里；只为把类型收窄成数字
+    if (quotaValue === "bad" || expiryValue === "bad") return;
     setError(null);
     inFlightRef.current = true;
     setSubmitting(true);
@@ -293,11 +284,6 @@ function FormStep({
         quota: quotaValue,
         expiresInDays: expiryValue,
         requestId,
-        ...(supportsOpenaiTier &&
-          openaiServiceTier !== "default" && {
-            openaiDefaultServiceTier: openaiServiceTier,
-            openaiDefaultFastMode: true,
-          }),
       });
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
@@ -345,6 +331,7 @@ function FormStep({
               groupRates={groupRates}
               loading={groupsLoading}
               disabled={submitting}
+              listMaxHeightClass="max-h-none"
               onChange={(value) => {
                 setGroupId(value);
                 // 选成主分组的那个不再算「其他分组」
@@ -372,14 +359,26 @@ function FormStep({
                   : t("luchikey.keys.createNamePlaceholder")
               }
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                clearFieldError("name");
+              }}
+              {...invalidProps(ids.name, fieldErrors.name)}
             />
+            {fieldErrors.name && (
+              <FieldError id={fieldErrorId(ids.name)}>
+                {fieldErrors.name}
+              </FieldError>
+            )}
             <div className="flex flex-wrap items-center gap-1.5">
               {quickNameChips.map((chip) => (
                 <button
                   key={chip}
                   type="button"
-                  onClick={() => setName(chip)}
+                  onClick={() => {
+                    setName(chip);
+                    clearFieldError("name");
+                  }}
                   className={cn(
                     "rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium motion-safe:transition-colors",
                     name.trim() === chip
@@ -439,79 +438,26 @@ function FormStep({
                     disabled={submitting}
                   />
                 )}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="flex min-w-0 flex-col gap-1.5">
-                    <Label htmlFor={ids.quota} className={FIELD_LABEL_CLASS}>
-                      {t("luchikey.keys.createQuota")}
-                    </Label>
-                    <Input
-                      id={ids.quota}
-                      inputMode="decimal"
-                      className={FIELD_CLASS}
-                      placeholder={t("luchikey.keys.createQuotaPlaceholder")}
-                      value={quota}
-                      onChange={(event) => setQuota(event.target.value)}
-                    />
-                    <p className="m-0 text-[11px] leading-4 text-[var(--lk-ink-3)]">
-                      {t("luchikey.keys.createQuota1to1Hint")}
-                    </p>
-                  </div>
-                  <div className="flex min-w-0 flex-col gap-1.5">
-                    <Label htmlFor={ids.expiry} className={FIELD_LABEL_CLASS}>
-                      {t("luchikey.keys.createExpiry")}
-                    </Label>
-                    <Input
-                      id={ids.expiry}
-                      inputMode="numeric"
-                      className={FIELD_CLASS}
-                      placeholder={t("luchikey.keys.createExpiryPlaceholder")}
-                      value={expiry}
-                      onChange={(event) => setExpiry(event.target.value)}
-                    />
-                  </div>
-                </div>
-                {supportsOpenaiTier && (
-                  <div className="flex flex-col gap-1.5">
-                    <Label className={FIELD_LABEL_CLASS}>
-                      {t("luchikey.openaiTier.label")}
-                    </Label>
-                    <SegmentedSwitch
-                      ariaLabel={t("luchikey.openaiTier.label")}
-                      value={openaiServiceTier}
-                      disabled={submitting}
-                      options={[
-                        {
-                          value: "default",
-                          label: t("luchikey.openaiTier.tierDefault"),
-                        },
-                        {
-                          value: "priority",
-                          label: t("luchikey.openaiTier.tierPriority"),
-                        },
-                        {
-                          value: "ultrafast",
-                          label: t("luchikey.openaiTier.tierUltrafast"),
-                        },
-                      ]}
-                      onChange={(value) =>
-                        setOpenaiServiceTier(
-                          value as "default" | "priority" | "ultrafast",
-                        )
-                      }
-                      className="self-start"
-                    />
-                    <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-                      {t("luchikey.openaiTier.hint")}
-                    </p>
-                  </div>
-                )}
+                <CreateKeyLimitFields
+                  ids={ids}
+                  quota={quota}
+                  expiry={expiry}
+                  errors={fieldErrors}
+                  onQuotaChange={(value) => {
+                    setQuota(value);
+                    clearFieldError("quota");
+                  }}
+                  onExpiryChange={(value) => {
+                    setExpiry(value);
+                    clearFieldError("expiry");
+                  }}
+                />
               </div>
             )}
           </div>
         </fieldset>
-        {error && <FormErrorAlert>{error}</FormErrorAlert>}
       </div>
-      <DialogActions>
+      <DialogActions error={error}>
         <div className="flex w-full flex-wrap items-center justify-between gap-3">
           <p className="m-0 min-w-0 flex-1 truncate text-[12px] text-[var(--lk-ink-3)]">
             {selectedGroup ? (
@@ -533,7 +479,8 @@ function FormStep({
             >
               {t("luchikey.keys.cancel")}
             </PillButton>
-            <PillButton type="submit" loading={submitting}>
+            {/* 没选分组时不能点：左边那行已经写着「请先选择一个分组」 */}
+            <PillButton type="submit" loading={submitting} disabled={!groupId}>
               {submitting
                 ? t("luchikey.keys.creating")
                 : t("luchikey.keys.createSubmit")}

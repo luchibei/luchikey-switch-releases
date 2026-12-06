@@ -154,10 +154,10 @@ function ModelRowView({
     <tr className="border-t border-[var(--lk-line)] hover:bg-[var(--lk-fill)]">
       <th
         scope="row"
-        className="max-w-[280px] px-3 py-2 text-start font-normal"
+        className="max-w-[360px] px-3 py-2 text-start font-normal"
       >
         <span className="flex min-w-0 items-center gap-2">
-          <StatusPill tone={TONE_FOR_HEALTH[state]} size="sm">
+          <StatusPill tone="off" dot={false} size="sm">
             {formatPlatformName(row.platform, t)}
           </StatusPill>
           <span
@@ -166,6 +166,13 @@ function ModelRowView({
           >
             {name}
           </span>
+          <StatusPill
+            tone={TONE_FOR_HEALTH[state]}
+            size="sm"
+            className="shrink-0"
+          >
+            {t(`luchikey.statusV2.health.${state}`)}
+          </StatusPill>
         </span>
       </th>
       <td className="lk-num px-3 py-2 text-end text-[var(--lk-ink-1)]">

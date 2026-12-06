@@ -43,14 +43,18 @@ export function LotteryPendingSection({
   if (!enabled || !pools.data || pools.isError) return null;
   const waiting = pools.data.filter((pool) => pool.available > 0);
   if (waiting.length === 0) return null;
-  // 右上角的总数只算现在能抽的（和铃铛角标一致；暂停的奖池照样列出来）
+  // 右上角的总数只算现在能抽的（和铃铛角标一致；能抽的排前面，暂停的排后面）
   const total = totalDrawsAvailable(waiting);
+  const rows = [
+    ...waiting.filter((p) => p.drawEnabled),
+    ...waiting.filter((p) => !p.drawEnabled),
+  ];
 
   return (
     <section
       aria-labelledby={titleId}
       data-testid="lk-notice-lottery"
-      className="mb-3 flex flex-col gap-2"
+      className="mb-3 flex flex-col gap-2 border-b border-[var(--lk-line)] pb-3"
     >
       <div className="flex items-baseline justify-between gap-2">
         <h3
@@ -66,7 +70,7 @@ export function LotteryPendingSection({
         )}
       </div>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {waiting.map((pool) => (
+        {rows.map((pool) => (
           <li key={pool.id}>
             <button
               type="button"
@@ -76,14 +80,22 @@ export function LotteryPendingSection({
               }}
               className="lk-row flex w-full min-w-0 items-center gap-3 px-3.5 py-3 text-start hover:bg-[var(--lk-fill-hover)] motion-safe:transition-colors"
             >
-              <RoundBadge icon={Gift} tone="green" size={32} />
+              <RoundBadge
+                icon={Gift}
+                tone={pool.drawEnabled ? "green" : "slate"}
+                size={32}
+              />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="truncate text-[13.5px] font-extrabold leading-5 text-[var(--lk-ink-1)]">
                   {pool.name}
                 </span>
                 <span className="lk-num text-[12px] leading-4 text-[var(--lk-ink-3)]">
-                  {t("luchikey.notices.draws.row", { count: pool.available })}
-                  {!pool.drawEnabled && t("luchikey.notices.draws.paused")}
+                  {t(
+                    pool.drawEnabled
+                      ? "luchikey.notices.draws.row"
+                      : "luchikey.notices.draws.rowPaused",
+                    { count: pool.available },
+                  )}
                 </span>
               </span>
               <ChevronRight

@@ -52,7 +52,7 @@ export function CouponCard({
     <article
       aria-label={coupon.name || couponKindLabel(t, template)}
       data-testid="lk-coupon-card"
-      className="lk-row flex min-w-0 items-stretch gap-3 p-2"
+      className="lk-row flex h-full min-w-0 items-stretch gap-3 p-2"
     >
       <div
         className={cn(
@@ -78,17 +78,18 @@ export function CouponCard({
             </StatusPill>
           )}
         </div>
-        <p className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
-          {[
-            couponRuleText(t, template, locale),
-            t("luchikey.coupons.card.currency", {
+        <p className="m-0 flex flex-wrap gap-x-1 break-keep break-words text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
+          <span>{couponRuleText(t, template, locale)}</span>
+          <span>
+            ·{" "}
+            {t("luchikey.coupons.card.currency", {
               currency: template.currency,
-            }),
-          ].join(" · ")}
+            })}
+          </span>
         </p>
         <CouponMeta coupon={coupon} />
         {actions && (
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          <div className="mt-auto flex flex-wrap items-center justify-end gap-1.5 pt-1">
             {actions}
           </div>
         )}
@@ -123,6 +124,18 @@ function orderLine(t: TFunction, coupon: UserCoupon, locale: string) {
 function CouponMeta({ coupon }: { coupon: UserCoupon }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
+  const sourceParts = [
+    t("luchikey.coupons.card.source", {
+      source: couponSourceLabel(t, coupon.source),
+    }),
+    // 券号：用券记录按券 ID 搜索时要用
+    `#${coupon.id}`,
+    t(
+      coupon.template.stackable
+        ? "luchikey.coupons.card.stackYes"
+        : "luchikey.coupons.card.stackNo",
+    ),
+  ];
   const lines = [
     orderLine(t, coupon, locale),
     coupon.status === "used" && coupon.discountAmount > 0
@@ -139,29 +152,22 @@ function CouponMeta({ coupon }: { coupon: UserCoupon }) {
           amount: formatUsd(coupon.bonusAmount, locale),
         })
       : null,
-    [
-      t("luchikey.coupons.card.source", {
-        source: couponSourceLabel(t, coupon.source),
-      }),
-      // 券号：用券记录按券 ID 搜索时要用
-      `#${coupon.id}`,
-      t(
-        coupon.template.stackable
-          ? "luchikey.coupons.card.stackYes"
-          : "luchikey.coupons.card.stackNo",
-      ),
-    ].join(" · "),
   ].filter((line): line is string => Boolean(line));
   return (
     <>
       {lines.map((line) => (
         <p
           key={line}
-          className="lk-num m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]"
+          className="lk-num m-0 break-keep break-words text-[11.5px] leading-4 text-[var(--lk-ink-3)]"
         >
           {line}
         </p>
       ))}
+      <p className="lk-num m-0 flex flex-wrap gap-x-1 break-keep break-words text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+        {sourceParts.map((part, index) => (
+          <span key={part}>{index === 0 ? part : `· ${part}`}</span>
+        ))}
+      </p>
     </>
   );
 }

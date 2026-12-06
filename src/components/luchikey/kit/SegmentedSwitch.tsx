@@ -18,6 +18,12 @@ export interface SegmentedOption<T extends string> {
 
 export type SegmentedSize = "md" | "lg";
 
+/**
+ * navy：选中项是藏青胶囊（默认）；outline：选中项是凸起的白块 + 藏青内描边，
+ * 用在挨着藏青主按钮的地方（奖池卡上的「单抽 / 3 连」旁边就是「抽奖」）
+ */
+export type SegmentedTone = "navy" | "outline";
+
 export interface SegmentedSwitchProps<T extends string> {
   options: readonly SegmentedOption<T>[];
   /** 当前选中的一项；null = 哪个都没选（如工具还没配置） */
@@ -34,6 +40,8 @@ export interface SegmentedSwitchProps<T extends string> {
   disabled?: boolean;
   /** 正在切到的那一项：显示转圈 */
   busyValue?: T | null;
+  /** 默认 navy */
+  tone?: SegmentedTone;
   className?: string;
 }
 
@@ -43,13 +51,13 @@ const TRACK_CLASS: Record<SegmentedSize, string> = {
 };
 
 const BUTTON_CLASS: Record<SegmentedSize, string> = {
-  md: "px-3.5 text-[13px]",
-  lg: "px-4 text-[13.5px]",
+  md: "px-3.5 text-body",
+  lg: "px-4 text-body",
 };
 
 /**
  * 分段开关（中转站 / 官方……）：role="group" + 每项一个 aria-pressed 的按钮。
- * 选中项是藏青胶囊 + 对勾，不只靠颜色区分。样式见 kit.css 的 `.lk-seg`。
+ * 选中项是藏青胶囊（或描边白块）+ 对勾，不只靠颜色区分。样式见 kit.css 的 `.lk-seg`。
  */
 export function SegmentedSwitch<T extends string>({
   options,
@@ -60,6 +68,7 @@ export function SegmentedSwitch<T extends string>({
   fullWidth = false,
   disabled = false,
   busyValue = null,
+  tone = "navy",
   className,
 }: SegmentedSwitchProps<T>) {
   const gridStyle: CSSProperties | undefined = fullWidth
@@ -70,6 +79,7 @@ export function SegmentedSwitch<T extends string>({
       role="group"
       aria-label={ariaLabel}
       aria-busy={busyValue !== null || undefined}
+      data-tone={tone}
       className={cn(
         "lk-seg min-w-0 rounded-full",
         fullWidth ? "grid w-full" : "inline-flex",

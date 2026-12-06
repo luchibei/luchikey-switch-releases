@@ -68,6 +68,17 @@ const PAGES: readonly {
   },
 ];
 
+export const SHELL_HOTKEY_PAGES: readonly GlobalPage[] = PAGES.map(
+  (p) => p.page,
+);
+
+const HUB_CHILD_VIEWS: readonly View[] = [
+  "lkStatus",
+  "lkAccount",
+  "lkLottery",
+  "lkPelican",
+];
+
 function isCurrentPage(view: View, page: ClientPage): boolean {
   // 旧的账号页并进了首页
   return view === page || (page === "lkHome" && view === "luchikeyAccount");
@@ -103,19 +114,24 @@ export function NavPills({ view, onSelectPage }: NavPillsProps) {
 
   return (
     <div className="mt-[var(--lk-pane-gap-nav)] flex shrink-0 flex-col gap-0.5">
-      {PAGES.map(({ page, labelKey, icon, tone }) => {
+      {PAGES.map(({ page, labelKey, icon, tone }, index) => {
         const count = page === "lkKeys" ? keyCount : undefined;
-        const dot = page === "lkAll" && drawsDot;
+        const showDraws = page === "lkAll" && drawsDot;
+        const here = isCurrentPage(view, page);
+        const parent =
+          !here && page === "lkAll" && HUB_CHILD_VIEWS.includes(view);
         return (
           <NavPill
             key={page}
             label={t(labelKey)}
             icon={icon}
             tone={tone}
-            current={isCurrentPage(view, page)}
+            current={here || parent}
+            parentOfCurrent={parent}
+            shortcut={String(index + 1)}
             count={count}
-            dot={dot}
-            hint={pillHint(t, count, dot ? draws : 0)}
+            draws={showDraws ? draws : undefined}
+            hint={pillHint(t, count, showDraws ? draws : 0)}
             onClick={() => onSelectPage(page)}
           />
         );

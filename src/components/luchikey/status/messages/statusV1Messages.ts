@@ -8,6 +8,7 @@ const zh: Messages = {
   dialogLatency: "对话延迟 {{value}}",
   endpointPing: "端点 PING {{value}}",
   extraModels: "+{{n}} 模型",
+  empty: "管理员还没有配置要探测的渠道。",
   status: {
     operational: "正常",
     degraded: "性能下降",
@@ -31,6 +32,7 @@ const zhTW: Messages = {
   dialogLatency: "對話延遲 {{value}}",
   endpointPing: "端點 PING {{value}}",
   extraModels: "+{{n}} 模型",
+  empty: "管理員還沒有設定要探測的通道。",
   status: {
     operational: "正常",
     degraded: "效能下降",
@@ -54,6 +56,7 @@ const en: Messages = {
   dialogLatency: "Chat latency {{value}}",
   endpointPing: "Endpoint ping {{value}}",
   extraModels: "+{{n}} models",
+  empty: "No channels are being monitored yet.",
   status: {
     operational: "Operational",
     degraded: "Degraded",

@@ -10,6 +10,7 @@ import { CircleDollarSign, History, TicketPercent } from "lucide-react";
 import { FormErrorAlert, PillButton } from "@/components/luchikey/kit";
 import type { UserCoupon } from "@/lib/api/relayCoupons";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { scrollPageToElement } from "../../shell/pageScroll";
 import { OrderDetailDialog } from "../payment/OrderDetailDialog";
 import { usePaymentCenter } from "../payment/PaymentCenter";
 import { useTopUpState } from "../payment/useTopUpState";
@@ -34,6 +35,8 @@ const CARD_MIN_WIDTH = 280;
 const GRID_STYLE: CSSProperties = {
   gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${CARD_MIN_WIDTH}px), 1fr))`,
 };
+/** 滚过来时标题上面留的空 */
+const SCROLL_MARGIN = 16;
 
 /**
  * 钱包页「我的优惠券」：按状态筛选（默认「可用」）。可用的券卡上有「去使用」（打开充值并预选这张券），
@@ -52,12 +55,15 @@ export function CouponsSection() {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const orderActions = useCouponOrderActions(() => setOrderId(null));
 
-  // 进钱包页时（或已经在钱包页上）有人要看优惠券：滚过来，焦点放到标题上（读屏从这里念）
+  // 进钱包页时（或已经在钱包页上）有人要看优惠券：滚过来，焦点放到标题上（读屏从这里念）。
+  // 只滚钱包页自己的滚动区，不用 scrollIntoView：它会把外壳的白纸也滚上去，页头就不见了
   useEffect(() => {
     const showIfRequested = () => {
       if (!takeCouponsViewRequest()) return;
       setTab("available");
-      sectionRef.current?.scrollIntoView?.({ block: "start" });
+      if (sectionRef.current) {
+        scrollPageToElement(sectionRef.current, SCROLL_MARGIN);
+      }
       headingRef.current?.focus({ preventScroll: true });
     };
     showIfRequested();
@@ -69,7 +75,6 @@ export function CouponsSection() {
       ref={sectionRef}
       aria-labelledby="lk-wallet-coupons"
       data-testid="lk-wallet-coupons"
-      className="scroll-mt-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-[1_1_260px] flex-col">

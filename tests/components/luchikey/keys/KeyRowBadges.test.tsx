@@ -6,7 +6,11 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 
-vi.mock("@/components/luchikey/keys/KeyRowActions", () => ({
+vi.mock("@/components/luchikey/keys/KeyRowActions", async (importOriginal) => ({
+  // 行的右键菜单、菜单操作照用真的，只把右上角那排按钮换成占位
+  ...(await importOriginal<
+    typeof import("@/components/luchikey/keys/KeyRowActions")
+  >()),
   KeyRowActions: () => <div data-testid="key-row-actions" />,
 }));
 

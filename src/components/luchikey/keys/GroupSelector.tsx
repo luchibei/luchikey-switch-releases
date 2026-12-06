@@ -1,7 +1,7 @@
 import { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Search, X } from "lucide-react";
-import { FIELD_CLASS, StatusPill } from "@/components/luchikey/kit";
+import { ChipGroup, FIELD_CLASS, StatusPill } from "@/components/luchikey/kit";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { Input } from "@/components/ui/input";
 import type { RelayGroup } from "@/lib/api/relayAccount";
@@ -119,39 +119,24 @@ export function GroupSelector({
       {(platforms.length > 1 || groups.length >= SEARCH_THRESHOLD) && (
         <div className="flex flex-col gap-2">
           {platforms.length > 1 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                disabled={disabled}
-                aria-pressed={activePlatform === "all"}
-                onClick={() => setPlatformFilter("all")}
-                className={cn(
-                  "rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium motion-safe:transition-colors",
-                  activePlatform === "all"
-                    ? "border-[var(--lk-navy)] bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
-                    : "border-[var(--lk-line)] bg-[var(--lk-page)] text-[var(--lk-ink-2)] hover:border-[var(--lk-line-strong)]",
-                )}
-              >
-                {t("luchikey.keys.groupAllPlatforms", { n: groups.length })}
-              </button>
-              {platforms.map((platform) => (
-                <button
-                  key={platform}
-                  type="button"
-                  disabled={disabled}
-                  aria-pressed={activePlatform === platform}
-                  onClick={() => setPlatformFilter(platform)}
-                  className={cn(
-                    "rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium motion-safe:transition-colors",
-                    activePlatform === platform
-                      ? "border-[var(--lk-navy)] bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
-                      : "border-[var(--lk-line)] bg-[var(--lk-page)] text-[var(--lk-ink-2)] hover:border-[var(--lk-line-strong)]",
-                  )}
-                >
-                  {formatPlatformName(platform, t)}
-                </button>
-              ))}
-            </div>
+            <ChipGroup
+              ariaLabel={t("luchikey.pricing.platformFilter")}
+              value={activePlatform}
+              onChange={setPlatformFilter}
+              disabled={disabled}
+              options={[
+                {
+                  value: "all",
+                  label: t("luchikey.keys.groupAllPlatforms", {
+                    n: groups.length,
+                  }),
+                },
+                ...platforms.map((platform) => ({
+                  value: platform,
+                  label: formatPlatformName(platform, t),
+                })),
+              ]}
+            />
           )}
 
           {groups.length >= SEARCH_THRESHOLD && (
@@ -170,15 +155,15 @@ export function GroupSelector({
                 onKeyDown={(event) => {
                   if (event.key === "Enter") event.preventDefault();
                 }}
-                className={cn(FIELD_CLASS, "h-9 pl-8 pr-8 text-[13px]")}
+                className={cn(FIELD_CLASS, "h-9 pl-8 pr-10 text-[13px]")}
               />
               {search && (
                 <button
                   type="button"
                   disabled={disabled}
-                  aria-label={t("luchikey.keys.groupClearFilter")}
+                  aria-label={t("luchikey.keyTools.clearSearch")}
                   onClick={() => setSearch("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-[var(--lk-ink-3)] hover:text-[var(--lk-ink-1)]"
+                  className="absolute end-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-[var(--lk-ink-3)] hover:bg-[var(--lk-fill-hover)] hover:text-[var(--lk-ink-1)]"
                 >
                   <X aria-hidden="true" className="h-3.5 w-3.5" />
                 </button>

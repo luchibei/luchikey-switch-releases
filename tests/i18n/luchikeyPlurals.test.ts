@@ -30,7 +30,7 @@ async function englishT() {
 
 describe("luchikey English plurals", () => {
   it.each([
-    ["luchikey.notices.draws.total", "1 draw", "2 draws"],
+    ["luchikey.notices.draws.total", "1 ready", "2 ready"],
     ["luchikey.notices.draws.row", "1 draw to use", "2 draws to use"],
     ["luchikey.coupons.section.total", "1 coupon", "2 coupons"],
     ["luchikey.coupons.usage.total", "1 record", "2 records"],
@@ -55,11 +55,9 @@ describe("luchikey English plurals", () => {
     expect(t(key, { count: 2 })).toBe(two);
   });
 
-  it("names the group platform and pluralizes its works", async () => {
+  it("pluralizes group works", async () => {
     const t = await englishT();
-    expect(
-      t("luchikey.pelican.groupMeta", { platform: "OpenAI", count: 1 }),
-    ).toBe("OpenAI · 1 work");
+    expect(t("luchikey.pelican.groupMeta", { count: 1 })).toBe("1 work");
   });
 
   it("always pairs _one with _other and the bare key, in every language", () => {

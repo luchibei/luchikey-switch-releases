@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { http, HttpResponse } from "msw";
@@ -80,6 +80,13 @@ async function chooseSignOut(user: ReturnType<typeof userEvent.setup>) {
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+  i18n.addResourceBundle(
+    "zh",
+    "translation",
+    { settings: { themeSystem: "跟随系统" } },
+    true,
+    true,
+  );
 });
 
 beforeEach(() => {
@@ -224,7 +231,7 @@ describe("TitleStrip", () => {
     expect(unsafeRender.getByText("S")).toBeInTheDocument();
   });
 
-  it("toggles between light and dark themes when ThemeProvider is present", async () => {
+  it("lets users pick system, light or dark theme from the appearance menu", async () => {
     const user = userEvent.setup();
     server.use(
       http.post("http://tauri.local/set_window_theme", () =>
@@ -244,70 +251,28 @@ describe("TitleStrip", () => {
     }));
     try {
       render(
-        <ThemeProvider defaultTheme="light" storageKey="test-lk-theme">
+        <ThemeProvider defaultTheme="system" storageKey="test-lk-theme">
           <TitleStrip inSettings={false} onOpenSettings={vi.fn()} />
         </ThemeProvider>,
       );
-      const toDark = screen.getByRole("button", { name: "切换到深色外观" });
-      await user.click(toDark);
-      expect(
-        screen.getByRole("button", { name: "切换到浅色外观" }),
-      ).toBeInTheDocument();
-    } finally {
-      window.matchMedia = originalMatchMedia;
-    }
-  });
-
-  it("updates theme toggle label dynamically when system theme changes", async () => {
-    const { act } = await import("@testing-library/react");
-    server.use(
-      http.post("http://tauri.local/set_window_theme", () =>
-        HttpResponse.json(null),
-      ),
-    );
-    const listeners = new Set<(event: MediaQueryListEvent) => void>();
-    let matches = false;
-    const originalMatchMedia = window.matchMedia;
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      get matches() {
-        return matches;
-      },
-      media: query,
-      onchange: null,
-      addEventListener: vi.fn(
-        (_ev: string, fn: (e: MediaQueryListEvent) => void) => {
-          listeners.add(fn);
-        },
-      ),
-      removeEventListener: vi.fn(
-        (_ev: string, fn: (e: MediaQueryListEvent) => void) => {
-          listeners.delete(fn);
-        },
-      ),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
-    try {
-      render(
-        <ThemeProvider defaultTheme="system" storageKey="test-lk-system-theme">
-          <TitleStrip inSettings={false} onOpenSettings={vi.fn()} />
-        </ThemeProvider>,
-      );
-      expect(
-        screen.getByRole("button", { name: "切换到深色外观" }),
-      ).toBeInTheDocument();
-
-      await act(async () => {
-        matches = true;
-        for (const fn of listeners) {
-          fn({ matches: true } as MediaQueryListEvent);
-        }
+      await user.click(screen.getByRole("button", { name: "外观" }));
+      const darkItem = await screen.findByRole("menuitemradio", {
+        name: "深色",
       });
+      await user.click(darkItem);
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+      // DropdownMenu 有 200ms 过渡保护锁（overlay-animation-guard.ts），等锁释放后再点第二次
+      await act(
+        () => new Promise((resolve) => window.setTimeout(resolve, 220)),
+      );
 
-      expect(
-        screen.getByRole("button", { name: "切换到浅色外观" }),
-      ).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "外观" }));
+      const systemItem = await screen.findByRole("menuitemradio", {
+        name: "跟随系统",
+      });
+      await user.click(systemItem);
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
     } finally {
       window.matchMedia = originalMatchMedia;
     }

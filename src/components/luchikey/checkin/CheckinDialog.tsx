@@ -455,16 +455,21 @@ function Wheel({
       >
         {slots.map((slot, index) => {
           const radians = (index * angle * Math.PI) / 180;
+          const deg = (((index * angle + rotation) % 360) + 360) % 360;
+          const flip = deg > 90 && deg < 270;
           const labelStyle: CSSProperties = {
             left: `${50 + Math.sin(radians) * LABEL_RADIUS}%`,
             top: `${50 - Math.cos(radians) * LABEL_RADIUS}%`,
-            transform: `translate(-50%, -50%) rotate(${index * angle}deg)`,
+            transform: `translate(-50%, -50%) rotate(${index * angle + (flip ? 180 : 0)}deg)`,
           };
           return (
             <span
               // 同一个金额可能出现两次：位置才是唯一的
               key={index}
-              className="absolute flex w-[56px] flex-col items-center leading-tight"
+              className={cn(
+                "absolute flex w-[56px] flex-col items-center leading-tight",
+                flip && "flex-col-reverse",
+              )}
               style={labelStyle}
             >
               <strong className="lk-num text-[13px] font-extrabold text-[var(--lk-ink-1)]">
@@ -524,7 +529,10 @@ function Milestones({
             >
               {reached
                 ? t("luchikey.checkin.claimed")
-                : `${Math.min(totalDays, milestone.days)}/${milestone.days}`}
+                : t("luchikey.checkin.milestoneProgress", {
+                    done: Math.min(totalDays, milestone.days),
+                    days: milestone.days,
+                  })}
             </p>
           </li>
         );
@@ -555,7 +563,7 @@ function WeekRecords({
               className="flex items-center gap-1.5 rounded-full bg-[var(--lk-fill)] px-2.5 py-1 text-[12px] leading-4"
             >
               <span className="lk-num text-[var(--lk-ink-3)]">
-                {record.signedDate.slice(5)}
+                {record.signedDate.slice(5).replace("-", "/")}
               </span>
               <span className="lk-num font-bold text-[var(--lk-status-ok-fg)]">
                 +{formatUsd(record.totalReward, locale)}

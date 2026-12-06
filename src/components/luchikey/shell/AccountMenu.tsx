@@ -7,7 +7,6 @@ import {
   ChevronDown,
   Copy,
   Headset,
-  LayoutGrid,
   LifeBuoy,
   LogIn,
   LogOut,
@@ -25,7 +24,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { Profile } from "@/lib/api/relayProfile";
-import type { GlobalPage } from "@/lib/navigation";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -64,19 +62,16 @@ interface AccountMenuProps {
   onOpenAccount?: () => void;
   /** 打开「服务状态」页 */
   onOpenStatus?: () => void;
-  /** 打开应用里的某一页（「全部功能」用；不给时菜单里没有这一项） */
-  onOpenPage?: (page: GlobalPage) => void;
 }
 
 /**
  * 标题条右边的账号：没登录是「登录」；登录了是头像 + 邮箱的胶囊，点开菜单里是用户 ID（点了复制）、
- * 账号与安全、服务状态、我的订单、我的工单、联系客服、全部功能和退出登录（退出前确认：
+ * 账号与安全、我的订单；我的工单、联系客服、服务状态；和退出登录（退出前确认：
  * 已配置给工具的 Key 不受影响）。
  */
 export function AccountMenu({
   onOpenAccount,
   onOpenStatus,
-  onOpenPage,
 }: AccountMenuProps = {}) {
   const { t } = useTranslation();
   const { signedIn, status, openLogin } = useRelayAccount();
@@ -99,7 +94,6 @@ export function AccountMenu({
       userId={status?.user?.id}
       onOpenAccount={onOpenAccount}
       onOpenStatus={onOpenStatus}
-      onOpenPage={onOpenPage}
     />
   );
 }
@@ -109,7 +103,6 @@ function AccountPill({
   userId,
   onOpenAccount,
   onOpenStatus,
-  onOpenPage,
 }: AccountMenuProps & { email: string; userId?: number }) {
   const { t } = useTranslation();
   const { signOut } = useRelayAccount();
@@ -192,16 +185,11 @@ function AccountPill({
               {t("luchikey.nav.accountSecurity")}
             </DropdownMenuItem>
           )}
-          {onOpenStatus && (
-            <DropdownMenuItem onSelect={onOpenStatus}>
-              <Activity className="me-2 h-4 w-4" aria-hidden />
-              {t("luchikey.status.title")}
-            </DropdownMenuItem>
-          )}
           <DropdownMenuItem onSelect={() => openOrders()}>
             <ReceiptText className="me-2 h-4 w-4" aria-hidden />
             {t("luchikey.hub.menu.orders")}
           </DropdownMenuItem>
+          <DropdownMenuSeparator />
           {/* 网关开了工单才有：客服回了的显示数字 */}
           {support.enabled && (
             <DropdownMenuItem onSelect={() => support.openTickets()}>
@@ -223,10 +211,10 @@ function AccountPill({
             <Headset className="me-2 h-4 w-4" aria-hidden />
             {t("luchikey.hub.menu.contact")}
           </DropdownMenuItem>
-          {onOpenPage && (
-            <DropdownMenuItem onSelect={() => onOpenPage("lkAll")}>
-              <LayoutGrid className="me-2 h-4 w-4" aria-hidden />
-              {t("luchikey.hub.menu.allFeatures")}
+          {onOpenStatus && (
+            <DropdownMenuItem onSelect={onOpenStatus}>
+              <Activity className="me-2 h-4 w-4" aria-hidden />
+              {t("luchikey.status.title")}
             </DropdownMenuItem>
           )}
           <DropdownMenuSeparator />

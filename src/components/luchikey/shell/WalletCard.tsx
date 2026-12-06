@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { CloudOff, LogIn } from "lucide-react";
+import { CircleAlert, CloudOff, LogIn, TriangleAlert } from "lucide-react";
 import {
   MemberCard,
   keyToneForPlatform,
@@ -11,7 +11,6 @@ import { HoverTip } from "@/components/ui/hover-tip";
 import type { MemberCardAlert } from "@/components/luchikey/kit/MemberCardParts";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import { formatUsd } from "@/lib/luchikey/format";
-import { cn } from "@/lib/utils";
 import { bonusText } from "../account/bonusText";
 import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -81,16 +80,18 @@ function RailCard({
           <span className="lk-rail-chip h-[11px] w-[15px] rounded-[3px]" />
         </span>
         <span className="flex max-w-full items-center gap-0.5 text-[var(--lk-ink-1)]">
-          {alertTone && (
-            <span
+          {alertTone === "danger" && (
+            <CircleAlert
               aria-hidden="true"
-              data-lk-rail-alert={alertTone}
-              className={cn(
-                "me-0.5 h-1.5 w-1.5 shrink-0 rounded-full",
-                alertTone === "danger"
-                  ? "bg-[var(--lk-danger)]"
-                  : "bg-[var(--lk-status-warn-dot)]",
-              )}
+              data-lk-rail-alert="danger"
+              className="lk-icon me-0.5 h-3 w-3 shrink-0 text-[var(--lk-danger-fg)]"
+            />
+          )}
+          {alertTone === "warn" && (
+            <TriangleAlert
+              aria-hidden="true"
+              data-lk-rail-alert="warn"
+              className="lk-icon me-0.5 h-3 w-3 shrink-0 text-[var(--lk-status-warn-fg)]"
             />
           )}
           <span className="lk-num truncate text-[11.5px] font-extrabold leading-[14px]">

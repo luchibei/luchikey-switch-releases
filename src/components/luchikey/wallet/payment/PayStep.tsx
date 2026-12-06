@@ -450,11 +450,15 @@ export function PayStep({
       </div>
       <DialogActions>
         <PillButton
-          variant="muted"
+          variant="danger"
+          className="me-auto"
           loading={cancelling}
           onClick={() => setConfirmCancel(true)}
         >
           {t("luchikey.pay.cancelOrder")}
+        </PillButton>
+        <PillButton variant="muted" disabled={cancelling} onClick={onClose}>
+          {t("luchikey.pay.payLater")}
         </PillButton>
         <PillButton
           variant="outline"

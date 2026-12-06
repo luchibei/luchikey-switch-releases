@@ -17,6 +17,7 @@ import {
 import type { RelayApiKey, RelayDashboardStats } from "@/lib/api/relayAccount";
 import { formatCount, formatUsd } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayDashboard, useRelayKeys } from "../account/queries";
 
 const QUOTA_EXHAUSTED = "quota_exhausted";
@@ -82,13 +83,40 @@ interface TodayStripProps {
  * 首页第一屏的今日概况（登录后才有）：今日花费、今日请求、可用 Key 一行排开，
  * 窄了自动换行。详细的用量概览和近 7 天图还在页面下面。
  */
+function offlineGlanceItems(t: TFunction): GlanceItem[] {
+  return [
+    {
+      id: "todayCost",
+      label: t("luchikey.home.todayCost"),
+      value: "—",
+      icon: Receipt,
+      tone: "green",
+    },
+    {
+      id: "todayRequests",
+      label: t("luchikey.home.todayRequests"),
+      value: "—",
+      icon: Activity,
+      tone: "purple",
+    },
+    {
+      id: "keys",
+      label: t("luchikey.home.activeKeys"),
+      value: "—",
+      icon: KeyRound,
+      tone: "blue",
+    },
+  ];
+}
+
 export function TodayStrip({ onShowOverview }: TodayStripProps) {
   const { t, i18n } = useTranslation();
+  const { gatewayError } = useRelayAccount();
   const dashboard = useRelayDashboard();
   const keys = useRelayKeys();
   const { data, isError } = dashboard;
 
-  if (!data && isError) {
+  if (!data && isError && !gatewayError) {
     return (
       <div
         role="alert"
@@ -119,13 +147,16 @@ export function TodayStrip({ onShowOverview }: TodayStripProps) {
   return (
     <section
       aria-label={t("luchikey.homeGlance.stripLabel")}
-      aria-busy={!data || undefined}
+      aria-busy={(!data && !gatewayError) || undefined}
       data-testid="lk-home-today"
       className="lk-panel flex flex-wrap items-center gap-x-2 gap-y-1 py-2 pe-2 ps-3"
     >
-      {data ? (
+      {data || gatewayError ? (
         <ul className="m-0 flex min-w-0 flex-[1_1_420px] list-none flex-wrap gap-x-2 gap-y-1 p-0">
-          {glanceItems(t, data, keys.data, i18n.language).map((item) => (
+          {(data
+            ? glanceItems(t, data, keys.data, i18n.language)
+            : offlineGlanceItems(t)
+          ).map((item) => (
             <GlanceCell key={item.id} item={item} />
           ))}
         </ul>

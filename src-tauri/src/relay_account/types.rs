@@ -263,6 +263,8 @@ pub struct RelayApiKey {
     pub rate_limit_7d: f64,
     #[serde(default)]
     pub usage_7d: f64,
+    /// 按 Key 的 OpenAI 默认档位：网关已退役（处理请求时不看，见网关
+    /// `service/api_key_fast_default.go`），只为读得出老 Key 才留着，前端不再发
     #[serde(default)]
     pub openai_default_service_tier: Option<String>,
     #[serde(default)]
@@ -281,6 +283,14 @@ pub struct RelayApiKey {
     pub reset_1d_at: Option<String>,
     #[serde(default)]
     pub reset_7d_at: Option<String>,
+    /// IP 白名单 / 黑名单（IP 或网段；网关没设时给 null，旧网关不给，都按空列表）
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub ip_whitelist: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub ip_blacklist: Vec<String>,
+    /// 这把 Key 的并发上限，0 = 不额外限制（旧网关不给时也是 0）
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub concurrency_limit: i64,
 }
 
 impl std::fmt::Debug for RelayApiKey {
@@ -348,7 +358,7 @@ pub struct AgreementDocument {
     pub id: String,
     #[serde(default)]
     pub title: String,
-    /// Markdown 原文；前端按纯文本显示，不当 HTML 渲染
+    /// Markdown 原文：前端用 NoticeMarkdown 安全渲染，不当 HTML 插入
     #[serde(default)]
     pub content_md: String,
 }
@@ -375,8 +385,8 @@ pub struct RedeemGroup {
     pub name: String,
 }
 
-/// 新建 Key 的参数（前端传来的，camelCase）。`Debug` 不打印自定义的 Key。
-#[derive(Clone, Deserialize, Serialize, PartialEq)]
+/// 新建 Key 的参数（前端传来的，camelCase）。`Debug` 不打印自定义的 Key 和 IP 名单里的地址。
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateKeyInput {
     pub name: String,
@@ -394,7 +404,8 @@ pub struct CreateKeyInput {
     /// 这一次新建的幂等键（UUID）：同一份表单重试时前端给同一个，网关不会建两把
     #[serde(default)]
     pub request_id: Option<String>,
-    /// OpenAI 默认服务等级：`default` / `priority` / `ultrafast`
+    /// OpenAI 默认服务等级：`default` / `priority` / `ultrafast`。按 Key 的档位网关已退役
+    /// （处理请求时不看），前端不再发；字段留着，老版本前端发来也照旧校验后转给网关
     #[serde(default)]
     pub openai_default_service_tier: Option<String>,
     #[serde(default)]
@@ -402,10 +413,26 @@ pub struct CreateKeyInput {
     /// 自己定的 Key 值（至少 16 位，只能有字母、数字、`_`、`-`）；不给或空串是让网关生成
     #[serde(default)]
     pub custom_key: Option<String>,
+    /// 并发上限，0 或不给 = 不额外限制
+    #[serde(default)]
+    pub concurrency_limit: Option<i64>,
+    /// 5 小时 / 1 天 / 7 天花费上限（美元），0 或不给 = 不限
+    #[serde(default)]
+    pub rate_limit_5h: Option<f64>,
+    #[serde(default)]
+    pub rate_limit_1d: Option<f64>,
+    #[serde(default)]
+    pub rate_limit_7d: Option<f64>,
+    /// IP 白名单 / 黑名单（一条一个 IP 或网段），不给或空 = 不限
+    #[serde(default)]
+    pub ip_whitelist: Option<Vec<String>>,
+    #[serde(default)]
+    pub ip_blacklist: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for CreateKeyInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let rule_count = |rules: Option<&Vec<String>>| rules.map_or(0, Vec::len);
         f.debug_struct("CreateKeyInput")
             .field("name", &self.name)
             .field("group_id", &self.group_id)
@@ -419,6 +446,19 @@ impl std::fmt::Debug for CreateKeyInput {
             )
             .field("openai_default_fast_mode", &self.openai_default_fast_mode)
             .field("has_custom_key", &self.custom_key.is_some())
+            .field("concurrency_limit", &self.concurrency_limit)
+            .field(
+                "rate_limits",
+                &(self.rate_limit_5h, self.rate_limit_1d, self.rate_limit_7d),
+            )
+            // 只记条数：IP 是用户的数据，不进日志
+            .field(
+                "ip_rule_counts",
+                &(
+                    rule_count(self.ip_whitelist.as_ref()),
+                    rule_count(self.ip_blacklist.as_ref()),
+                ),
+            )
             .finish()
     }
 }

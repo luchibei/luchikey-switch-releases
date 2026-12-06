@@ -207,24 +207,7 @@ describe("editKeyForm", () => {
     expect(endOfLocalDay("31/12/2026")).toBeNull();
   });
 
-  it("pairs openaiDefaultServiceTier and openaiDefaultFastMode on change", () => {
-    const priority = keyUpdateFromForm(initial, {
-      ...initial,
-      openaiServiceTier: "priority",
-    });
-    expect(priority).toEqual({
-      update: {
-        openaiDefaultServiceTier: "priority",
-        openaiDefaultFastMode: true,
-      },
-    });
-    if ("update" in priority) {
-      expect(keyUpdateBody(priority.update)).toEqual({
-        openai_default_service_tier: "priority",
-        openai_default_fast_mode: true,
-      });
-    }
-
+  it("never sends tier fields, even for a key that stored a tier", () => {
     const fromFast = formValuesFromKey(
       {
         ...key,
@@ -233,17 +216,15 @@ describe("editKeyForm", () => {
       },
       detail,
     );
-    expect(fromFast.openaiServiceTier).toBe("ultrafast");
+    expect(fromFast).not.toHaveProperty("openaiServiceTier");
 
-    const backToDefault = keyUpdateFromForm(fromFast, {
+    const renamed = keyUpdateFromForm(fromFast, {
       ...fromFast,
-      openaiServiceTier: "default",
+      name: "新名称",
     });
-    expect(backToDefault).toEqual({
-      update: {
-        openaiDefaultServiceTier: "default",
-        openaiDefaultFastMode: false,
-      },
-    });
+    expect(renamed).toEqual({ update: { name: "新名称" } });
+    if ("update" in renamed) {
+      expect(keyUpdateBody(renamed.update)).toEqual({ name: "新名称" });
+    }
   });
 });

@@ -1,6 +1,6 @@
 import type { TFunction } from "i18next";
 import type { RelayDashboardStats } from "@/lib/api/relayAccount";
-import { formatDate, formatUsd } from "@/lib/luchikey/format";
+import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 
 /** 签到赠送那句话的说法：会员卡上是短句（其中签到赠送 $x），首页用量概览下面是长句 */
 export type BonusWording = "card" | "hint";
@@ -31,7 +31,7 @@ export function bonusText(
   return stats.temporaryBalanceExpiresAt
     ? t(keys.withDate, {
         amount,
-        date: formatDate(stats.temporaryBalanceExpiresAt, locale),
+        date: formatDateTime(stats.temporaryBalanceExpiresAt, locale),
       })
     : t(keys.noDate, { amount });
 }

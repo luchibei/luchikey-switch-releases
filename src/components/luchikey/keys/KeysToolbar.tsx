@@ -1,7 +1,11 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { LayoutList, Rows3, Search, X } from "lucide-react";
-import { FIELD_CLASS, SegmentedSwitch } from "@/components/luchikey/kit";
+import {
+  ChipGroup,
+  FIELD_CLASS,
+  SegmentedSwitch,
+} from "@/components/luchikey/kit";
 import { cn } from "@/lib/utils";
 import {
   KEY_SORT_ORDERS,
@@ -170,34 +174,18 @@ function StatusChips({
 }: Pick<KeysToolbarProps, "status" | "counts" | "onStatusChange">) {
   const { t } = useTranslation();
   return (
-    <div
-      role="group"
-      aria-label={t("luchikey.keyTools.statusFilter")}
-      className="flex flex-wrap items-center gap-1.5"
-    >
-      {KEY_STATUS_FILTERS.map((item) => {
-        const selected = item === status;
+    <ChipGroup<KeyStatusFilter>
+      ariaLabel={t("luchikey.keyTools.statusFilter")}
+      size="md"
+      value={status}
+      onChange={onStatusChange}
+      options={KEY_STATUS_FILTERS.map((item) => ({
+        value: item,
+        label: t(`luchikey.keyTools.status.${item}`),
+        count: counts[item],
         // 没有这种状态的 Key 时灰掉（正选着的除外，免得点不回来）
-        const empty = counts[item] === 0 && !selected && item !== "all";
-        return (
-          <button
-            key={item}
-            type="button"
-            aria-pressed={selected}
-            disabled={empty}
-            onClick={() => onStatusChange(item)}
-            className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-semibold motion-safe:transition-colors disabled:cursor-not-allowed disabled:opacity-45",
-              selected
-                ? "bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
-                : "bg-[var(--lk-fill)] text-[var(--lk-ink-2)] hover:bg-[var(--lk-fill-hover)]",
-            )}
-          >
-            <span>{t(`luchikey.keyTools.status.${item}`)}</span>
-            <span className="lk-num opacity-80">{counts[item]}</span>
-          </button>
-        );
-      })}
-    </div>
+        disabled: counts[item] === 0 && item !== status && item !== "all",
+      }))}
+    />
   );
 }

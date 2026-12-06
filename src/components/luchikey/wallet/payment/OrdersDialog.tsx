@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { CircleDollarSign, ListOrdered } from "lucide-react";
 import {
+  ChipGroup,
   DialogActions,
   DialogHeading,
   FormErrorAlert,
@@ -15,7 +16,6 @@ import {
   type PaymentOrder,
 } from "@/lib/api/relayPayment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
-import { cn } from "@/lib/utils";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import type { OrderTicketKind } from "../../support/ticketDraft";
 import {
@@ -36,8 +36,8 @@ const FILTER_KEY = "luchikey-orders-filter";
 
 function readFilter(): OrderFilter {
   try {
-    const saved = localStorage.getItem(FILTER_KEY);
-    return (FILTERS as readonly string[]).includes(saved ?? "")
+    const saved = localStorage.getItem(FILTER_KEY) ?? "";
+    return (FILTERS as readonly string[]).includes(saved)
       ? (saved as OrderFilter)
       : "";
   } catch {
@@ -175,28 +175,17 @@ function OrdersBody({
 
   return (
     <div className="flex max-h-[min(60vh,520px)] flex-col gap-3 overflow-y-auto px-7 py-2">
-      <div
-        role="group"
-        aria-label={t("luchikey.orders.filter")}
-        className="flex gap-1.5"
-      >
-        {FILTERS.map((value) => (
-          <button
-            key={value || "all"}
-            type="button"
-            aria-pressed={filter === value}
-            onClick={() => choose(value)}
-            className={cn(
-              "h-8 rounded-full px-3.5 text-[12.5px] font-bold motion-safe:transition-colors",
-              filter === value
-                ? "bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
-                : "bg-[var(--lk-fill)] text-[var(--lk-ink-2)] hover:bg-[var(--lk-fill-hover)]",
-            )}
-          >
-            {t(`luchikey.orders.filters.${value || "all"}`)}
-          </button>
-        ))}
-      </div>
+      {/* 「全部」在筛选里是空串：胶囊上用 all 当值（React 的 key 不能是空串） */}
+      <ChipGroup
+        ariaLabel={t("luchikey.orders.filter")}
+        size="md"
+        value={filter || "all"}
+        onChange={(next) => choose(next === "all" ? "" : next)}
+        options={FILTERS.map((value) => ({
+          value: value || ("all" as const),
+          label: t(`luchikey.orders.filters.${value || "all"}`),
+        }))}
+      />
       {orders.isError && items.length === 0 ? (
         <LoadError
           error={orders.error}
@@ -215,17 +204,28 @@ function OrdersBody({
       ) : items.length === 0 ? (
         <div className="flex flex-col items-center gap-2 py-6 text-center">
           <p className="m-0 text-[13px] text-[var(--lk-ink-3)]">
-            {t("luchikey.orders.empty")}
+            {t(
+              filter
+                ? `luchikey.orders.emptyFiltered.${filter}`
+                : "luchikey.orders.empty",
+            )}
           </p>
-          {!balanceDisabled && (
-            <PillButton
-              variant="soft"
-              icon={CircleDollarSign}
-              onClick={onTopUp}
-            >
-              {t("luchikey.orders.topUp")}
-            </PillButton>
-          )}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {!balanceDisabled && (
+              <PillButton
+                variant="soft"
+                icon={CircleDollarSign}
+                onClick={onTopUp}
+              >
+                {t("luchikey.orders.topUp")}
+              </PillButton>
+            )}
+            {filter && (
+              <PillButton variant="link" onClick={() => choose("")}>
+                {t("luchikey.orders.filters.all")}
+              </PillButton>
+            )}
+          </div>
         </div>
       ) : (
         <ul className="m-0 flex list-none flex-col gap-2 p-0">

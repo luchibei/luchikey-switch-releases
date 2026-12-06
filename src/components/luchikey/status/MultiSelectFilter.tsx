@@ -90,7 +90,6 @@ export function MultiSelectFilter({
           variant="outline"
           trailingIcon={ChevronDown}
           disabled={Boolean(disabledReason)}
-          title={disabledReason}
           aria-haspopup="dialog"
           className="max-w-[260px]"
         >

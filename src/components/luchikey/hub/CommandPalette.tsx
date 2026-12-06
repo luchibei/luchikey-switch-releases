@@ -24,7 +24,7 @@ import {
 import { HUB_GROUPS, type HubFeature } from "./hubTypes";
 import { useHubItems, type HubItem } from "./useHubItems";
 import { useHubRunner, type HubNavigate } from "./useHubRunner";
-import { paletteShortcutLabel } from "./useCommandPalette";
+import { paletteShortcutLabel, shortcutLabel } from "./useCommandPalette";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -243,6 +243,11 @@ function PaletteItem({
           <span aria-hidden="true">{item.badge.text}</span>
           <span className="sr-only">{item.badge.label}</span>
         </span>
+      )}
+      {item.feature.shortcut && (
+        <kbd className="lk-num shrink-0 rounded-[6px] border border-[var(--lk-line)] px-1.5 text-[11px] font-semibold leading-[18px] text-[var(--lk-ink-3)]">
+          {shortcutLabel(item.feature.shortcut)}
+        </kbd>
       )}
       <Trailing
         aria-hidden="true"

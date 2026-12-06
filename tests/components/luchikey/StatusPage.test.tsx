@@ -127,7 +127,7 @@ describe("StatusPage V2 mode", () => {
         "Claude 标准",
       );
     });
-    expect(screen.getByText("1×")).toBeInTheDocument();
+    expect(screen.getByText("倍率 1×")).toBeInTheDocument();
     expect(
       // 作品改在应用的鹈鹕测智页里看（Pelican 页），摘要只给入口
       screen.getByRole("button", { name: /View all works|查看全部作品/ }),

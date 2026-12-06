@@ -51,10 +51,17 @@ export function PelicanStage({
   }
   const artwork = query.data;
   if (!artwork) {
-    return (
+    return variant === "dialog" ? (
       <div
+        role="status"
         aria-busy="true"
-        aria-label={t("luchikey.pelican.stage.loading")}
+        className="h-full w-full bg-[var(--lk-fill)] motion-safe:animate-pulse"
+      >
+        <span className="sr-only">{t("luchikey.pelican.stage.loading")}</span>
+      </div>
+    ) : (
+      <div
+        aria-hidden="true"
         className="h-full w-full bg-[var(--lk-fill)] motion-safe:animate-pulse"
       />
     );

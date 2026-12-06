@@ -63,7 +63,7 @@ async function openModels(settings: Record<string, unknown> = {}) {
   );
   renderStatusPage();
   await screen.findByText("实时分组");
-  fireEvent.click(screen.getByRole("button", { name: "按模型" }));
+  fireEvent.click(screen.getByRole("tab", { name: "按模型" }));
   return screen.findByRole("table");
 }
 
@@ -90,6 +90,7 @@ describe("V2 per-model table", () => {
       .getByText("claude-sonnet-4-5")
       .closest("tr")!;
     expect(within(claudeRow).getByText("—")).toBeInTheDocument();
+    expect(within(claudeRow).getByText("正常")).toBeInTheDocument();
     expect(within(table).getByText("其他模型")).toBeInTheDocument();
   });
 
@@ -111,8 +112,8 @@ describe("V2 per-model table", () => {
   it("drills into a model: switches to groups and filters the matrix", async () => {
     await openModels();
     fireEvent.click(screen.getByRole("button", { name: "只看 gpt-5.2-codex" }));
-    expect(screen.getByRole("button", { name: "按分组" })).toHaveAttribute(
-      "aria-pressed",
+    expect(screen.getByRole("tab", { name: "状态条" })).toHaveAttribute(
+      "aria-selected",
       "true",
     );
     await waitFor(() =>

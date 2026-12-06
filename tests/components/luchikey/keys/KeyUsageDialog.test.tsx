@@ -87,9 +87,9 @@ describe("KeyUsageDialog", () => {
     const chart = within(dialog).getByRole("img", {
       name: /^近 30 天每天的花费：/,
     });
-    // 30 根柱子：第一天、中间补的 0、最后是「今天」
+    // 30 根柱子：第一天、中间补的 0、最后是「今天」；读屏念完整的「10月26日」，不念「10/26」
     expect(chart.getAttribute("aria-label")).toMatch(
-      /^近 30 天每天的花费：10\/26 \$0\.2500/,
+      /^近 30 天每天的花费：10月26日 \$0\.2500/,
     );
     expect(chart.getAttribute("aria-label")).toMatch(/今天 \$1\.50$/);
     expect(usageApi.keyDaily).toHaveBeenCalledWith(5, expect.any(String));

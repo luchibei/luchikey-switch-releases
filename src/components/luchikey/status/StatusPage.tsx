@@ -12,6 +12,7 @@ import {
   PillButton,
   SegmentedSwitch,
   SheetHeader,
+  StatusLegend,
   StatusPill,
 } from "@/components/luchikey/kit";
 import type { ChannelStatusOverview } from "../account/statusQueries";
@@ -29,6 +30,9 @@ import { V3Section } from "./V3Section";
 import type { V3JumpRequest } from "./useV3Window";
 import { v3IncidentJumpEnd } from "./v3Format";
 import { TONE_FOR_HEALTH, formatClock } from "./statusFormat";
+
+/** V1 图例的四项（文案和 V2 的健康状态共用） */
+const V1_LEGEND_STATES = ["ok", "degraded", "down", "unknown"] as const;
 
 export function StatusPage() {
   const { t, i18n } = useTranslation();
@@ -102,8 +106,9 @@ export function StatusPage() {
       }
     : undefined;
 
-  const subtitle =
-    status.mode === "v2"
+  const subtitle = status.isSettingsPending
+    ? t("luchikey.status.subtitlePending")
+    : status.mode === "v2"
       ? t("luchikey.status.subtitleV2")
       : status.mode === "v3"
         ? t("luchikey.status.subtitleV3")
@@ -153,10 +158,14 @@ export function StatusPage() {
       >
         <div className="flex flex-col gap-4 pb-8 pe-[22px] ps-[30px] pt-[18px]">
           {loading || (signedIn && status.isSettingsPending) ? (
-            <div className="flex flex-col gap-3">
+            <div role="status" className="flex flex-col gap-3">
+              <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
+                {t("luchikey.status.loading")}
+              </p>
               {[0, 1].map((i) => (
                 <div
                   key={i}
+                  aria-hidden="true"
                   className="lk-row h-24 rounded-[20px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
                 />
               ))}
@@ -192,10 +201,14 @@ export function StatusPage() {
               {t("luchikey.status.disabled")}
             </div>
           ) : status.isLoading && !overview ? (
-            <div className="flex flex-col gap-3">
+            <div role="status" className="flex flex-col gap-3">
+              <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
+                {t("luchikey.status.loading")}
+              </p>
               {[0, 1].map((i) => (
                 <div
                   key={i}
+                  aria-hidden="true"
                   className="lk-row h-24 rounded-[20px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
                 />
               ))}
@@ -338,18 +351,33 @@ function V1Monitors({
   onReportIssue?: (name: string) => void;
 }) {
   const { t } = useTranslation();
+  if (items.length === 0) {
+    return (
+      <div className="lk-row rounded-[20px] p-4 text-[13px] text-[var(--lk-ink-2)]">
+        {t("luchikey.status.v1.empty")}
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-3">
-      <SegmentedSwitch<V1Window>
-        className="self-start"
-        ariaLabel={t("luchikey.status.range.v1Label")}
-        value={window}
-        onChange={onWindowChange}
-        options={V1_WINDOWS.map((value) => ({
-          value,
-          label: t(`luchikey.status.range.${value}`),
-        }))}
-      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <SegmentedSwitch<V1Window>
+          ariaLabel={t("luchikey.status.range.v1Label")}
+          value={window}
+          onChange={onWindowChange}
+          options={V1_WINDOWS.map((value) => ({
+            value,
+            label: t(`luchikey.status.range.${value}`),
+          }))}
+        />
+        <StatusLegend
+          ariaLabel={t("luchikey.statusV2.matrix.legendLabel")}
+          items={V1_LEGEND_STATES.map((state) => ({
+            state,
+            label: t(`luchikey.statusV2.health.${state}`),
+          }))}
+        />
+      </div>
       {items.map((item) => (
         <V1MonitorRow
           key={item.id}

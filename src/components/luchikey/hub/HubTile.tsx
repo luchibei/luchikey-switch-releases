@@ -22,25 +22,27 @@ export function HubTile({
       type="button"
       data-hub-feature={item.feature.id}
       onClick={() => onOpen()}
-      title={item.hint}
-      className="lk-row group flex min-h-[60px] w-full items-center gap-3 py-2.5 pe-4 ps-2.5 text-start hover:bg-[var(--lk-fill-hover)] motion-safe:transition-colors"
+      title={`${item.label}：${item.hint}`}
+      className="lk-row group flex h-full min-h-[60px] w-full items-center gap-3 py-2.5 pe-4 ps-2.5 text-start hover:bg-[var(--lk-fill-hover)] motion-safe:transition-colors"
     >
       <RoundBadge tone={item.feature.tone} size={40} icon={item.feature.icon} />
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-[14px] font-bold leading-[18px] text-[var(--lk-ink-1)]">
-          {item.label}
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate text-[14px] font-bold leading-[18px] text-[var(--lk-ink-1)]">
+            {item.label}
+          </span>
+          {item.badge && (
+            // 数字只给眼睛看；读屏念整句
+            <span className="lk-num shrink-0 rounded-full bg-[var(--lk-danger-bg)] px-1.5 text-[11px] font-bold leading-[18px] text-[var(--lk-danger-fg)]">
+              <span aria-hidden="true">{item.badge.text}</span>
+              <span className="sr-only">{item.badge.label}</span>
+            </span>
+          )}
         </span>
         <span className="mt-0.5 line-clamp-2 text-[12px] leading-4 text-[var(--lk-ink-3)]">
           {item.hint}
         </span>
       </span>
-      {item.badge && (
-        // 数字只给眼睛看；读屏念整句
-        <span className="lk-num shrink-0 rounded-full bg-[var(--lk-danger-bg)] px-1.5 text-[11px] font-bold leading-[18px] text-[var(--lk-danger-fg)]">
-          <span aria-hidden="true">{item.badge.text}</span>
-          <span className="sr-only">{item.badge.label}</span>
-        </span>
-      )}
       <Trailing
         aria-hidden="true"
         className="lk-icon h-4 w-4 shrink-0 text-[var(--lk-ink-3)] group-hover:text-[var(--lk-ink-1)]"

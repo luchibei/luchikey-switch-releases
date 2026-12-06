@@ -246,7 +246,7 @@ describe("PricesPage", () => {
       await waitFor(() => {
         expect(screen.getByText(/In ¥1\.50 \/ 1M/)).toBeInTheDocument();
       });
-      expect(screen.getByText(/Official ¥21\.60/)).toBeInTheDocument();
+      expect(screen.getByText(/Official In ¥21\.60 \/ 1M/)).toBeInTheDocument();
       expect(screen.getByText(/~50% of official/)).toBeInTheDocument();
     } finally {
       await i18n.changeLanguage("zh");

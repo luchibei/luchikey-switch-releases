@@ -9,6 +9,7 @@ import {
 } from "@/components/luchikey/kit";
 import type { RelayDashboardStats } from "@/lib/api/relayAccount";
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
+import { cn } from "@/lib/utils";
 import { useProfile } from "../account/accountQueries";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayDashboard } from "../account/queries";
@@ -116,7 +117,7 @@ function useFrozenBalance(): number | null {
   return data.frozenBalance ?? 0;
 }
 
-export function BalanceBreakdown() {
+export function BalanceBreakdown({ className }: { className?: string } = {}) {
   const { t, i18n } = useTranslation();
   const headingId = useId();
   const { data: stats } = useRelayDashboard();
@@ -125,14 +126,17 @@ export function BalanceBreakdown() {
   const tiles = breakdownTiles(t, { stats, frozen, locale: i18n.language });
   if (tiles.length === 0) return null;
   return (
-    <section aria-labelledby={headingId} className="lk-panel p-3">
+    <section
+      aria-labelledby={headingId}
+      className={cn("lk-panel p-3", className)}
+    >
       <h2
         id={headingId}
         className="m-0 px-1 pb-2.5 text-[13px] font-bold leading-5 text-[var(--lk-ink-2)]"
       >
         {t("luchikey.walletBreakdown.title")}
       </h2>
-      <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2.5 p-0">
+      <ul className="m-0 grid list-none grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-2.5 p-0">
         {tiles.map((tile) => (
           <li key={tile.id} className="min-w-0">
             <StatTile

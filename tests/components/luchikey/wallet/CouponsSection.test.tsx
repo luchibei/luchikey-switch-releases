@@ -414,21 +414,75 @@ describe("CouponsSection", () => {
     expect(await screen.findAllByTestId("lk-coupon-card")).toHaveLength(2);
   });
 
-  it("scrolls to itself when asked before the wallet opened", async () => {
-    requestCouponsView();
-    renderSection();
-    const heading = screen.getByRole("heading", { name: "我的优惠券" });
-    expect(scrollIntoView).toHaveBeenCalledTimes(1);
-    expect(heading).toHaveFocus();
-    await screen.findAllByTestId("lk-coupon-card");
+  it("scrolls only the wallet's own scroll area when asked before the wallet opened", async () => {
+    const rects = placeSectionInPage();
+    try {
+      requestCouponsView();
+      const { sheet, scroller } = renderInPage();
+      const heading = screen.getByRole("heading", { name: "我的优惠券" });
+      // 节的上沿（420）滚到滚动区上沿（100）下面 16px 处
+      expect(scroller.scrollTop).toBe(420 - 100 - 16);
+      // 外壳的白纸（overflow-hidden）一点没动：页头还在，底下不会空出一截
+      expect(sheet.scrollTop).toBe(0);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(heading).toHaveFocus();
+      await screen.findAllByTestId("lk-coupon-card");
+    } finally {
+      rects.mockRestore();
+    }
   });
 
   it("scrolls to itself when asked while the wallet is open", async () => {
+    const rects = placeSectionInPage();
+    try {
+      const { sheet, scroller } = renderInPage();
+      await screen.findAllByTestId("lk-coupon-card");
+      expect(scroller.scrollTop).toBe(0);
+      act(() => requestCouponsView());
+      await waitFor(() => expect(scroller.scrollTop).toBe(420 - 100 - 16));
+      expect(sheet.scrollTop).toBe(0);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(screen.getByRole("heading", { name: "我的优惠券" })).toHaveFocus();
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
+  it("still focuses the heading outside a page scroll area", () => {
+    requestCouponsView();
     renderSection();
-    await screen.findAllByTestId("lk-coupon-card");
-    expect(scrollIntoView).not.toHaveBeenCalled();
-    act(() => requestCouponsView());
-    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("heading", { name: "我的优惠券" })).toHaveFocus();
+    expect(scrollIntoView).not.toHaveBeenCalled();
   });
 });
+
+/** 照外壳摆：白纸 main（overflow-hidden）里是钱包页的滚动区，「我的优惠券」在滚动区里 */
+function renderInPage() {
+  render(
+    <QueryClientProvider client={createTestQueryClient()}>
+      <main data-testid="lk-sheet" className="lk-sheet overflow-hidden">
+        <div data-testid="lk-page-scroll" className="lk-page-scroll">
+          <CouponsSection />
+        </div>
+      </main>
+    </QueryClientProvider>,
+  );
+  return {
+    sheet: screen.getByTestId("lk-sheet"),
+    scroller: screen.getByTestId("lk-page-scroll"),
+  };
+}
+
+/** jsdom 不排版：滚动区的上沿放在 y=100，「我的优惠券」这一节放在 y=420 */
+function placeSectionInPage() {
+  return vi
+    .spyOn(Element.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: Element) {
+      const top = this.matches("[data-testid='lk-wallet-coupons']")
+        ? 420
+        : this.classList.contains("lk-page-scroll")
+          ? 100
+          : 0;
+      return DOMRect.fromRect({ x: 0, y: top, width: 600, height: 200 });
+    });
+}

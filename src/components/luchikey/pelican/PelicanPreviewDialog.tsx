@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Bird, MonitorPlay, Scan } from "lucide-react";
+import { Bird, MonitorPlay } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
@@ -84,7 +84,7 @@ function PreviewBody({
     .filter(Boolean)
     .join(" · ");
   const options: readonly SegmentedOption<PelicanFitMode>[] = [
-    { value: "fit", label: t("luchikey.pelican.dialog.fit"), icon: Scan },
+    { value: "fit", label: t("luchikey.pelican.dialog.fit") },
     { value: "actual", label: t("luchikey.pelican.dialog.actual") },
   ];
   const scrollable = mode === "actual";

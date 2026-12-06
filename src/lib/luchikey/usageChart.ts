@@ -48,6 +48,30 @@ export function bucketLabel(bucket: string, granularity: "hour" | "day") {
   return bucket;
 }
 
+/**
+ * 读屏和详情行里的写法：按天写完整的「11月28日」/「Nov 28」（「11/28」念出来像分数，
+ * 不同地区的月日顺序也不一样）；按小时仍是 `13:00`；认不出的照原样。
+ */
+export function spokenBucketLabel(
+  bucket: string,
+  granularity: "hour" | "day",
+  locale?: string,
+): string {
+  if (granularity === "hour") return bucketLabel(bucket, "hour");
+  const time = utcDay(bucket);
+  if (time === null) return bucketLabel(bucket, "day");
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    }).format(time);
+  } catch {
+    // 认不出的语言代码：退回横轴的写法
+    return bucketLabel(bucket, "day");
+  }
+}
+
 export interface ShareRow {
   name: string;
   value: number;

@@ -177,8 +177,10 @@ describe("V2 platform / group / model filters", () => {
     for (const name of [/^平台：全部$/, /^分组：全部$/, /^模型：全部$/]) {
       const trigger = await screen.findByRole("button", { name });
       await waitFor(() => expect(trigger).toBeDisabled());
-      expect(trigger.getAttribute("title")).toMatch(/^筛选项读取失败：/);
     }
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /^筛选项读取失败：/,
+    );
     expect(await screen.findByText("55.0%")).toBeInTheDocument();
   });
 

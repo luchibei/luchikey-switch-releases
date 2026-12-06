@@ -120,7 +120,7 @@ export function InvitePanel({ pool }: { pool: LotteryPool }) {
         </div>
       )}
       {summary?.invited && pool.mode === "invite_recharge" && (
-        <p className="lk-num m-0 text-[12px] leading-4 text-[var(--lk-link)]">
+        <p className="lk-num m-0 text-[12px] leading-4 text-[var(--lk-ink-2)]">
           {t("luchikey.lottery.invite.incoming", {
             amount: formatUsd(summary.incomingProgress, locale),
             threshold: formatUsd(pool.threshold, locale),

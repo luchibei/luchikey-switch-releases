@@ -10,7 +10,7 @@ type Messages = { [key: string]: string | Messages };
 const zh: Messages = {
   pelican: {
     title: "鹈鹕测智",
-    subtitle: "各分组的模型定时画同一只鹈鹕，对比风格就能看出有没有降智",
+    subtitle: "各分组模型定时画同一只鹈鹕，对比风格看有没有降智",
     refresh: "刷新",
     signedOut: "登录后查看各模型的测智作品",
     signIn: "登录",
@@ -33,9 +33,9 @@ const zh: Messages = {
     filterLabel: "按分组筛选",
     allGroups: "全部分组",
     groupChip: "{{name}} {{n}}",
-    groupMeta_one: "{{platform}} · {{count}} 个作品",
-    groupMeta_other: "{{platform}} · {{count}} 个作品",
-    groupMeta: "{{platform}} · {{count}} 个作品",
+    groupMeta_one: "{{count}} 个作品",
+    groupMeta_other: "{{count}} 个作品",
+    groupMeta: "{{count}} 个作品",
     groupLatest: "最近 {{time}}",
     groupEmpty: "该分组还没有作品，定时测试成功生成后会出现在这里。",
     showAll: "查看全部 {{n}} 个",
@@ -64,7 +64,7 @@ const zh: Messages = {
       title: "{{group}} · {{model}}",
       sizing: "预览缩放",
       fit: "适应窗口",
-      actual: "100%",
+      actual: "实际大小",
       stageLabel: "作品画面，可以滚动",
       sandboxNote:
         "作品在隔离框里显示：不运行脚本、不能联网，也读取不到你的账号信息。",
@@ -106,7 +106,6 @@ const zh: Messages = {
     },
     summary: {
       viewAll: "查看全部作品",
-      hint: "作品在应用里的隔离框中显示，不运行模型写的脚本",
       moreGroups: "还有 {{n}} 个分组，点「查看全部作品」查看",
       openGroup: "查看 {{group}} 的全部作品",
     },
@@ -116,7 +115,7 @@ const zh: Messages = {
 const zhTW: Messages = {
   pelican: {
     title: "鵜鶘測智",
-    subtitle: "各分組的模型定時畫同一隻鵜鶘，對比風格就能看出有沒有降智",
+    subtitle: "各分組模型定時畫同一隻鵜鶘，對比風格看有沒有降智",
     refresh: "重新整理",
     signedOut: "登入後查看各模型的測智作品",
     signIn: "登入",
@@ -139,9 +138,9 @@ const zhTW: Messages = {
     filterLabel: "按分組篩選",
     allGroups: "全部分組",
     groupChip: "{{name}} {{n}}",
-    groupMeta_one: "{{platform}} · {{count}} 個作品",
-    groupMeta_other: "{{platform}} · {{count}} 個作品",
-    groupMeta: "{{platform}} · {{count}} 個作品",
+    groupMeta_one: "{{count}} 個作品",
+    groupMeta_other: "{{count}} 個作品",
+    groupMeta: "{{count}} 個作品",
     groupLatest: "最近 {{time}}",
     groupEmpty: "該分組還沒有作品，定時測試成功生成後會出現在這裡。",
     showAll: "查看全部 {{n}} 個",
@@ -170,7 +169,7 @@ const zhTW: Messages = {
       title: "{{group}} · {{model}}",
       sizing: "預覽縮放",
       fit: "適應視窗",
-      actual: "100%",
+      actual: "實際大小",
       stageLabel: "作品畫面，可以捲動",
       sandboxNote:
         "作品在隔離框裡顯示：不執行腳本、不能連網，也讀取不到你的帳號資訊。",
@@ -212,7 +211,6 @@ const zhTW: Messages = {
     },
     summary: {
       viewAll: "查看全部作品",
-      hint: "作品在應用程式裡的隔離框中顯示，不執行模型寫的腳本",
       moreGroups: "還有 {{n}} 個分組，點「查看全部作品」查看",
       openGroup: "查看 {{group}} 的全部作品",
     },
@@ -222,8 +220,7 @@ const zhTW: Messages = {
 const en: Messages = {
   pelican: {
     title: "Pelican showcase",
-    subtitle:
-      "Each group's model draws the same pelican on a schedule: compare the styles to spot a downgraded model",
+    subtitle: "Compare each model's pelican to spot downgrades",
     refresh: "Refresh",
     signedOut: "Sign in to see each model's benchmark drawings",
     signIn: "Sign in",
@@ -247,9 +244,9 @@ const en: Messages = {
     filterLabel: "Filter by group",
     allGroups: "All groups",
     groupChip: "{{name}} {{n}}",
-    groupMeta_one: "{{platform}} · {{count}} work",
-    groupMeta_other: "{{platform}} · {{count}} works",
-    groupMeta: "{{platform}} · {{count}} works",
+    groupMeta_one: "{{count}} work",
+    groupMeta_other: "{{count}} works",
+    groupMeta: "{{count}} works",
     groupLatest: "latest {{time}}",
     groupEmpty:
       "No works in this group yet. They appear here after a scheduled test succeeds.",
@@ -278,8 +275,8 @@ const en: Messages = {
     dialog: {
       title: "{{group}} · {{model}}",
       sizing: "Preview size",
-      fit: "Fit",
-      actual: "100%",
+      fit: "Fit to Window",
+      actual: "Actual Size",
       stageLabel: "Artwork, scrollable",
       sandboxNote:
         "The work is shown in an isolated frame: no scripts, no network, and no access to your account.",
@@ -324,7 +321,6 @@ const en: Messages = {
     },
     summary: {
       viewAll: "View all works",
-      hint: "Works are shown in an isolated frame in the app; the model's scripts never run",
       moreGroups: "{{n}} more groups: choose View all works to see them",
       openGroup: "View all works in {{group}}",
     },

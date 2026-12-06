@@ -90,7 +90,7 @@ export function DrawRow({
           value={count}
           onChange={setSelected}
           available={pool.available}
-          disabled={busy || drawing || pending}
+          disabled={busy || drawing || pending || blocked !== null}
         />
         <PillButton
           size="lg"

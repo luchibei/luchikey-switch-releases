@@ -62,6 +62,19 @@ describe("LineChart", () => {
     expect(screen.getByText("详情 T0 0.1")).toBeInTheDocument();
   });
 
+  it("announces the point picked with the keys through a live detail row", () => {
+    const points = [point(0, 0.1), point(1, 0.5)];
+    renderChart(points);
+    const chart = screen.getByRole("img");
+    const detailId = chart.getAttribute("aria-describedby");
+    const detail = detailId ? document.getElementById(detailId) : null;
+    expect(detail).toHaveAttribute("aria-live", "polite");
+    expect(detail).toHaveAttribute("aria-atomic", "true");
+    expect(detail?.textContent).toBe("\u00a0");
+    fireEvent.keyDown(chart, { key: "End" });
+    expect(detail).toHaveTextContent("详情 T1 0.5");
+  });
+
   it("names the chart with its high and low values for screen readers", () => {
     renderChart([point(0, 0.1), point(1, 0.9)]);
     expect(screen.getByRole("img").getAttribute("aria-label")).toContain(

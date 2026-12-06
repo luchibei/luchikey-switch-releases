@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 export type ChannelHealthState = "ok" | "degraded" | "down" | "unknown";
@@ -19,11 +19,31 @@ export interface StatusStripProps {
   className?: string;
 }
 
-const CELL_COLORS: Record<ChannelHealthState, string> = {
+/*
+ * 每种状态既有颜色又有高低（不只靠颜色）：正常满格，性能下降矮一截，服务异常只剩底下一小段，
+ * 没有请求是贴底的一条细线。整格仍是 24px 高的按钮，点击区和焦点框不变。
+ * 「性能下降」用 warn-cell（比圆点深一档）：浅色行底上也有 3:1。
+ */
+const STATE_FILL: Record<ChannelHealthState, string> = {
   ok: "bg-[var(--lk-status-ok-dot)]",
-  degraded: "bg-[var(--lk-status-warn-dot)]",
+  degraded: "bg-[var(--lk-status-warn-cell)]",
   down: "bg-[var(--lk-status-exhausted-dot)]",
-  unknown: "bg-[var(--lk-status-off-dot)] opacity-45",
+  unknown: "bg-[var(--lk-status-off-dot)]",
+};
+
+const CELL_HEIGHT: Record<ChannelHealthState, string> = {
+  ok: "h-full",
+  degraded: "h-4",
+  down: "h-2",
+  unknown: "h-0.5",
+};
+
+/** 图例里的小竖条：和格子同样的颜色、同样的高低比例 */
+const SWATCH_HEIGHT: Record<ChannelHealthState, string> = {
+  ok: "h-3",
+  degraded: "h-2",
+  down: "h-1",
+  unknown: "h-0.5",
 };
 
 /**
@@ -51,7 +71,7 @@ export function StatusStrip({
     return (
       <div
         className={cn(
-          "flex h-6 items-center rounded-md bg-[var(--lk-fill)] px-2 text-[11px] text-[var(--lk-ink-3)]",
+          "flex h-6 items-center rounded-md bg-[var(--lk-fill)] px-2 text-caption text-[var(--lk-ink-3)]",
           className,
         )}
       >
@@ -82,6 +102,7 @@ export function StatusStrip({
               cellRefs.current[index] = el;
             }}
             type="button"
+            data-state={cell.state}
             tabIndex={index === safeFocusIndex ? 0 : -1}
             aria-label={
               cell.detail ? `${cell.label} · ${cell.detail}` : cell.label
@@ -110,22 +131,75 @@ export function StatusStrip({
               }
             }}
             className={cn(
-              "lk-status-cell min-w-[2px] flex-1 rounded-[2px] motion-safe:transition-opacity",
-              CELL_COLORS[cell.state],
+              "lk-status-cell flex min-w-[2px] flex-1 items-end rounded-[2px] motion-safe:transition-opacity",
               cell.pulse && "motion-safe:animate-pulse",
               activeIndex !== null && activeIndex !== index && "opacity-65",
             )}
-          />
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "lk-status-shape block w-full rounded-[2px]",
+                STATE_FILL[cell.state],
+                CELL_HEIGHT[cell.state],
+              )}
+            />
+          </button>
         ))}
       </div>
       <div
         id={detailId}
-        className="lk-num mt-1 min-h-[16px] truncate text-[11px] leading-4 text-[var(--lk-ink-3)]"
+        className="lk-num mt-1 min-h-[16px] truncate text-caption leading-4 text-[var(--lk-ink-3)]"
       >
         {active
           ? `${active.label}${active.detail ? ` · ${active.detail}` : ""}`
-          : "\u00a0"}
+          : " "}
       </div>
     </div>
+  );
+}
+
+export interface StatusLegendItem {
+  state: ChannelHealthState;
+  label: ReactNode;
+}
+
+/** 状态条的图例：每项一根小竖条（同色、同高低比例）加文字。三个版本的状态页共用 */
+export function StatusLegend({
+  items,
+  ariaLabel,
+  className,
+}: {
+  items: readonly StatusLegendItem[];
+  ariaLabel: string;
+  className?: string;
+}) {
+  return (
+    <ul
+      aria-label={ariaLabel}
+      className={cn(
+        "m-0 flex list-none flex-wrap items-center gap-x-3 gap-y-1 p-0 text-caption text-[var(--lk-ink-3)]",
+        className,
+      )}
+    >
+      {items.map((item) => (
+        <li key={item.state} className="inline-flex items-center gap-1.5">
+          <span
+            aria-hidden="true"
+            data-state={item.state}
+            className="inline-flex h-3 w-1.5 shrink-0 items-end"
+          >
+            <span
+              className={cn(
+                "lk-status-shape block w-full rounded-[1px]",
+                STATE_FILL[item.state],
+                SWATCH_HEIGHT[item.state],
+              )}
+            />
+          </span>
+          {item.label}
+        </li>
+      ))}
+    </ul>
   );
 }

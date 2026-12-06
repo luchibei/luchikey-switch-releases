@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useIsFetching } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { StatusPill } from "@/components/luchikey/kit";
+import { HelpTip } from "@/components/ui/help-tip";
 import { isRelayError } from "@/lib/api/relayAccount";
 import type { V2SnapshotData } from "@/lib/api/relayStatus";
 import { relayQueryKeys } from "../account/queries";
@@ -99,13 +100,14 @@ export function V2StatusLine({
           </span>
         )}
         {partial && (
-          <StatusPill
-            tone="warn"
-            size="sm"
-            title={t("luchikey.statusV2.statusLine.partialHint")}
-          >
-            {t("luchikey.statusV2.statusLine.partial")}
-          </StatusPill>
+          <>
+            <StatusPill tone="warn" size="sm">
+              {t("luchikey.statusV2.statusLine.partial")}
+            </StatusPill>
+            <HelpTip title={t("luchikey.statusV2.statusLine.partial")}>
+              {t("luchikey.statusV2.statusLine.partialHint")}
+            </HelpTip>
+          </>
         )}
       </span>
       <span aria-live="off" className="flex items-center gap-1.5">

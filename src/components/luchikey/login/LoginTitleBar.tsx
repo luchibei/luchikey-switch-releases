@@ -25,8 +25,8 @@ const NO_DRAG_STYLE: CSSProperties = isMac()
 
 /**
  * 登录页顶上 44px 的标题条：左边标志 + LuchiKey，右边窗口按钮（应用内画窗口按钮时才有，
- * 带 STRIP_CONTROLS_ATTR，尺寸和外壳标题条里的一样是 44×36）。整条可以拖动窗口；
- * 标志不接收指针事件，按在上面也是在拖窗口。
+ * 带 STRIP_CONTROLS_ATTR，尺寸和外壳标题条里的一样：Windows 照系统 46×44 贴着右上角，
+ * Linux 44×36）。整条可以拖动窗口；标志不接收指针事件，按在上面也是在拖窗口。
  */
 export function LoginTitleBar() {
   const windowControls = useContext(WindowControlsContext);
@@ -44,7 +44,9 @@ export function LoginTitleBar() {
       style={{
         height: TITLE_STRIP.height,
         paddingInlineStart: startPadding,
-        paddingInlineEnd: TITLE_STRIP.controlsInset,
+        paddingInlineEnd: windowControls
+          ? TITLE_STRIP.controlsInset
+          : TITLE_STRIP.endPadding,
         ...(DRAG_REGION_STYLE as CSSProperties),
       }}
     >

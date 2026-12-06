@@ -40,8 +40,8 @@ const zh: Messages = {
     pendingHint:
       "上次抽奖还有结果没确认，点「查询上次抽奖结果」继续，不会多扣次数。",
     rule: {
-      single: "每笔到账满 {{amount}}，赠送 1 次",
-      cumulative: "累计到账每满 {{amount}}，赠送 1 次",
+      single: "每笔到账满 {{amount}}，赠送\u00A01\u00A0次",
+      cumulative: "累计到账每满 {{amount}}，赠送\u00A01\u00A0次",
       inviteVisit_one: "邀请好友访问专属链接，每位得 {{count}} 次",
       inviteVisit_other: "邀请好友访问专属链接，每位得 {{count}} 次",
       inviteVisit: "邀请好友访问专属链接，每位得 {{count}} 次",
@@ -152,6 +152,7 @@ const zh: Messages = {
       bodyRedeem: "仅余额兑换码实际增加的 USD 余额参与，订阅和并发兑换不参与。",
       paused: "仍可获得次数，抽奖暂时关闭",
       separator: "；",
+      usdWithPay: "{{usd}}（约 {{pay}}）",
       noPrizes: "暂无可抽的奖品",
       debt_one: "后续赠送先抵扣 {{count}} 次，再增加可抽次数",
       debt_other: "后续赠送先抵扣 {{count}} 次，再增加可抽次数",
@@ -225,8 +226,8 @@ const zhTW: Messages = {
     pendingHint:
       "上次抽獎還有結果沒確認，點「查詢上次抽獎結果」繼續，不會多扣次數。",
     rule: {
-      single: "每筆到帳滿 {{amount}}，贈送 1 次",
-      cumulative: "累計到帳每滿 {{amount}}，贈送 1 次",
+      single: "每筆到帳滿 {{amount}}，贈送\u00A01\u00A0次",
+      cumulative: "累計到帳每滿 {{amount}}，贈送\u00A01\u00A0次",
       inviteVisit_one: "邀請好友造訪專屬連結，每位得 {{count}} 次",
       inviteVisit_other: "邀請好友造訪專屬連結，每位得 {{count}} 次",
       inviteVisit: "邀請好友造訪專屬連結，每位得 {{count}} 次",
@@ -337,6 +338,7 @@ const zhTW: Messages = {
       bodyRedeem: "僅餘額兌換碼實際增加的 USD 餘額參與，訂閱和並發兌換不參與。",
       paused: "仍可獲得次數，抽獎暫時關閉",
       separator: "；",
+      usdWithPay: "{{usd}}（約 {{pay}}）",
       noPrizes: "暫無可抽的獎品",
       debt_one: "後續贈送先抵扣 {{count}} 次，再增加可抽次數",
       debt_other: "後續贈送先抵扣 {{count}} 次，再增加可抽次數",
@@ -414,8 +416,8 @@ const en: Messages = {
     pendingHint:
       "Your last draw has unconfirmed results. Use Check last draw to continue; it will not use another draw.",
     rule: {
-      single: "1 draw for each credit of {{amount}} or more",
-      cumulative: "1 draw for every {{amount}} credited in total",
+      single: "1\u00A0draw for each credit of {{amount}} or more",
+      cumulative: "1\u00A0draw for every {{amount}} credited in total",
       inviteVisit_one:
         "{{count}} draw for each friend who opens your invite link",
       inviteVisit_other:
@@ -533,6 +535,7 @@ const en: Messages = {
         "Only USD balance added by balance codes counts; subscription and concurrency codes do not.",
       paused: "draws still accrue, drawing is paused for now",
       separator: "; ",
+      usdWithPay: "{{usd}} (about {{pay}})",
       noPrizes: "no prizes to win right now",
       debt_one:
         "future grants first cover {{count}} draw before adding new ones",

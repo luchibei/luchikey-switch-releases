@@ -67,7 +67,7 @@ const zh: Messages = {
       aria: "后台聚合中…",
     },
     trend: {
-      title: "可用性趋势",
+      title: "{{metric}}趋势",
       granularityMinutes: "{{count}} 分钟粒度",
       granularityHours: "{{count}} 小时粒度",
       granularityDays: "{{count}} 天粒度",
@@ -117,6 +117,7 @@ const zh: Messages = {
         ttft: "首字",
         cache: "缓存率",
       },
+      legendTitle: "健康分",
       legendLabel: "图例",
       legend: {
         ok: "正常 (≥80)",
@@ -195,7 +196,7 @@ const zhTW: Messages = {
       aria: "背景彙整中…",
     },
     trend: {
-      title: "可用性趨勢",
+      title: "{{metric}}趨勢",
       granularityMinutes: "{{count}} 分鐘粒度",
       granularityHours: "{{count}} 小時粒度",
       granularityDays: "{{count}} 天粒度",
@@ -245,6 +246,7 @@ const zhTW: Messages = {
         ttft: "首字",
         cache: "快取率",
       },
+      legendTitle: "健康分",
       legendLabel: "圖例",
       legend: {
         ok: "正常 (≥80)",
@@ -325,7 +327,7 @@ const en: Messages = {
       aria: "Aggregating in the background…",
     },
     trend: {
-      title: "Availability trend",
+      title: "{{metric}} trend",
       granularityMinutes: "{{count}}-minute buckets",
       granularityHours: "{{count}}-hour buckets",
       granularityDays: "{{count}}-day buckets",
@@ -376,6 +378,7 @@ const en: Messages = {
         ttft: "TTFT",
         cache: "Cache",
       },
+      legendTitle: "Health score",
       legendLabel: "Legend",
       legend: {
         ok: "Healthy (≥80)",

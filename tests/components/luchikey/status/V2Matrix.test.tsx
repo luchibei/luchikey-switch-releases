@@ -135,15 +135,17 @@ describe("V2 matrix rows and health mode", () => {
     ]);
     const strip = await screen.findByRole("group", { name: "实时分组" });
     const cells = within(strip).getAllByRole("button");
-    expect(cells[0].className).toContain("--lk-status-ok-dot");
-    expect(cells[1].className).toContain("--lk-status-warn-dot");
-    expect(cells[2].className).toContain("--lk-status-exhausted-dot");
+    // 颜色和高度都跟着 data-state 走（kit/StatusStrip 的测试管具体颜色和高度）
+    expect(cells[0]).toHaveAttribute("data-state", "ok");
+    expect(cells[1]).toHaveAttribute("data-state", "degraded");
+    expect(cells[2]).toHaveAttribute("data-state", "down");
     expect(cells[0].getAttribute("aria-label")).toContain("健康分 85");
 
     fireEvent.click(screen.getByRole("button", { name: "首字" }));
     await waitFor(() =>
-      expect(within(strip).getAllByRole("button")[0].className).toContain(
-        "--lk-status-off-dot",
+      expect(within(strip).getAllByRole("button")[0]).toHaveAttribute(
+        "data-state",
+        "unknown",
       ),
     );
   });

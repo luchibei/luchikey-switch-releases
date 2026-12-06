@@ -36,6 +36,9 @@ import { BALANCE_ALERT_MESSAGES } from "./luchikeyBalanceAlert";
 import { STATUS_V2_MESSAGES } from "./luchikeyStatusV2";
 import { WALLET_BREAKDOWN_MESSAGES } from "./luchikeyWalletBreakdown";
 import { PELICAN_MESSAGES } from "./luchikeyPelican";
+import { DASHBOARD_MESSAGES } from "./luchikeyDashboard";
+import { SHELL_MESSAGES } from "./luchikeyShell";
+import { CHECKIN_BOARD_MESSAGES } from "./luchikeyCheckin";
 
 /** 品牌名：标题、侧栏、托盘这些要露出名字的地方用它（改版前是「LuchiKey Switch」）。 */
 export const BRAND_NAME = "LuchiKey";
@@ -199,6 +202,8 @@ const zh: Messages = {
     openDownloadPage: "前往下载最新版",
   },
   settings: {
+    themeLight: "浅色",
+    themeDark: "深色",
     selectDirFailed: "选择目录失败",
     directoryPath: "目录路径",
     globalProxy: {
@@ -297,6 +302,9 @@ const zh: Messages = {
     ...STATUS_V2_MESSAGES.zh,
     ...WALLET_BREAKDOWN_MESSAGES.zh,
     ...PELICAN_MESSAGES.zh,
+    ...DASHBOARD_MESSAGES.zh,
+    ...SHELL_MESSAGES.zh,
+    ...CHECKIN_BOARD_MESSAGES.zh,
     nav: {
       ...(CLIENT_MESSAGES.zh.nav as Messages),
       ...(PRICING_MESSAGES.zh.nav as Messages),
@@ -441,6 +449,8 @@ const zhTW: Messages = {
     openDownloadPage: "前往下載最新版",
   },
   settings: {
+    themeLight: "淺色",
+    themeDark: "深色",
     selectDirFailed: "選擇目錄失敗",
     directoryPath: "目錄路徑",
     globalProxy: {
@@ -539,6 +549,9 @@ const zhTW: Messages = {
     ...STATUS_V2_MESSAGES["zh-TW"],
     ...WALLET_BREAKDOWN_MESSAGES["zh-TW"],
     ...PELICAN_MESSAGES["zh-TW"],
+    ...DASHBOARD_MESSAGES["zh-TW"],
+    ...SHELL_MESSAGES["zh-TW"],
+    ...CHECKIN_BOARD_MESSAGES["zh-TW"],
     nav: {
       ...(CLIENT_MESSAGES["zh-TW"].nav as Messages),
       ...(PRICING_MESSAGES["zh-TW"].nav as Messages),
@@ -723,6 +736,8 @@ const en: Messages = {
     openDownloadPage: "Download latest version",
   },
   settings: {
+    themeLight: "Light",
+    themeDark: "Dark",
     importExportHint:
       "Import or export database SQL backups (only backups exported by LuchiKey are supported). Backups include plaintext API keys and proxy settings (excluding your LuchiKey account sign-in), and importing overwrites local settings and tool-bound keys.",
     portableUpdateHint:
@@ -793,6 +808,9 @@ const en: Messages = {
     ...STATUS_V2_MESSAGES.en,
     ...WALLET_BREAKDOWN_MESSAGES.en,
     ...PELICAN_MESSAGES.en,
+    ...DASHBOARD_MESSAGES.en,
+    ...SHELL_MESSAGES.en,
+    ...CHECKIN_BOARD_MESSAGES.en,
     nav: {
       ...(CLIENT_MESSAGES.en.nav as Messages),
       ...(PRICING_MESSAGES.en.nav as Messages),

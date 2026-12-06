@@ -38,11 +38,12 @@ const VARIANT_CLASS: Record<PillVariant, string> = {
   link: "bg-transparent font-bold text-[var(--lk-link)] hover:bg-[var(--lk-selected)] hover:text-[var(--lk-link-hover)]",
 };
 
-// 行高写在字号后面：tailwind-merge 遇到后出现的字号类会去掉前面的行高类
+// 字号用字体角色（随「界面密度」变）：sm 辅助字、md 正文、lg 强调。字重由 VARIANT_CLASS 定
+// （压过 text-strong 自带的 500）。行高写在字号后面：tailwind-merge 遇到后出现的字号类会去掉前面的行高类
 const SIZE_CLASS: Record<PillSize, string> = {
-  sm: "h-8 gap-1.5 px-3 text-[12.5px] leading-none",
-  md: "h-9 gap-1.5 px-4 text-[13.5px] leading-none",
-  lg: "h-11 gap-2 px-[18px] text-[14px] leading-none",
+  sm: "h-8 gap-1.5 px-3 text-caption leading-none",
+  md: "h-9 gap-1.5 px-4 text-body leading-none",
+  lg: "h-11 gap-2 px-[18px] text-strong leading-none",
 };
 
 /** 带图标时左边留得窄一点，和效果图一致 */

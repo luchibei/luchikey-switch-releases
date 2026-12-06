@@ -12,12 +12,7 @@ import {
   type V2MatrixItem,
 } from "./V2MatrixRow";
 import type { V2GroupBy } from "./statusRangeQueries";
-import {
-  TONE_FOR_HEALTH,
-  formatRatio,
-  healthLabel,
-  rangeLabel,
-} from "./statusFormat";
+import { TONE_FOR_HEALTH, formatRatio, rangeLabel } from "./statusFormat";
 import type { V2HealthMode } from "./v2Health";
 
 type V2Item = V2MatrixItem;
@@ -220,10 +215,10 @@ function V2GroupCard({
             {displayName}
           </span>
           <StatusPill tone={TONE_FOR_HEALTH[item.health.health]}>
-            {healthLabel(t, item.health.health)}
+            {t(`luchikey.statusV2.health.${item.health.health}`)}
           </StatusPill>
           {item.groupRateMultiplier !== null && (
-            <StatusPill tone="info">
+            <StatusPill tone="info" dot={false}>
               {t("luchikey.status.multiplierBadge", {
                 rate: formatMultiplier(item.groupRateMultiplier),
               })}

@@ -43,8 +43,9 @@ export function PoolCard(props: PoolCardProps) {
   const locale = i18n.language;
   const titleId = useId();
   const invite = isInvitePool(pool);
-  // 受邀充值的奖池，好友充值也算：给充值入口（充值关了就不给）
-  const canTopUp = !invite || pool.mode === "invite_recharge";
+  // 受邀充值的奖池，好友充值也算：给充值入口（充值关了或已停止赠送就不给）
+  const canTopUp =
+    pool.grantEnabled && (!invite || pool.mode === "invite_recharge");
 
   return (
     <section

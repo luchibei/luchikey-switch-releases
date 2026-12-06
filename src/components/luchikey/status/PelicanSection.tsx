@@ -39,7 +39,7 @@ export function PelicanSection({ enabled }: { enabled: boolean }) {
             {t("luchikey.status.pelicanTitle")}
           </h2>
           <p className="m-0 mt-0.5 text-[12px] text-[var(--lk-ink-3)]">
-            {t("luchikey.pelican.summary.hint")}
+            {t("luchikey.pelican.subtitle")}
           </p>
         </div>
         <PillButton
@@ -61,9 +61,11 @@ function PelicanBody({ query }: { query: ReturnType<typeof usePelicanList> }) {
   if (query.isLoading) {
     return (
       <div
-        aria-hidden="true"
+        role="status"
         className="mt-3 h-16 rounded-xl bg-[var(--lk-fill)] motion-safe:animate-pulse"
-      />
+      >
+        <span className="sr-only">{t("luchikey.pelican.stage.loading")}</span>
+      </div>
     );
   }
   if (query.isError) {
@@ -125,7 +127,7 @@ function PelicanGroups({ data }: { data: PelicanShowcase }) {
       <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
         {rules.join(" · ")}
       </p>
-      <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] gap-2 p-0">
+      <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,340px),1fr))] gap-2 p-0">
         {groups.slice(0, MAX_GROUPS).map((group) => (
           <PelicanGroupCard key={group.id} group={group} />
         ))}
@@ -172,10 +174,14 @@ function PelicanGroupCard({ group }: { group: PelicanShowcaseGroup }) {
           return (
             <li
               key={item.id}
-              className="flex min-w-0 items-center justify-between gap-2 text-[12px]"
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 gap-y-0.5 text-[12px]"
             >
               <span
-                title={item.model}
+                title={
+                  KNOWN_EFFORTS.has(effort)
+                    ? `${item.model} · ${t(`luchikey.status.pelican.effort.${effort}`)}`
+                    : item.model
+                }
                 className="truncate text-[var(--lk-ink-2)]"
               >
                 {item.model}

@@ -19,6 +19,7 @@ import {
   fillDays,
   formatAxis,
   formatMetric,
+  spokenBucketLabel,
 } from "@/lib/luchikey/usageChart";
 import { formatTokens } from "@/lib/luchikey/usageFormat";
 import { localTimezone } from "@/lib/luchikey/usageRange";
@@ -136,17 +137,24 @@ function KeyUsageBody({ apiKey }: { apiKey: RelayApiKey }) {
     }),
     { requests: 0, totalTokens: 0, actualCost: 0 },
   );
-  const points = days.map((day, index) => ({
-    key: day.date,
-    label:
-      index === days.length - 1
+  // 横轴写短的「11/28」，详情行和读屏写完整的「11月28日」；最后一天都写「今天」
+  const points = days.map((day, index) => {
+    const today = index === days.length - 1;
+    return {
+      key: day.date,
+      label: today
         ? t("luchikey.keyUsage.today")
         : bucketLabel(day.date, "day"),
-    value: day.actualCost,
-  }));
+      detailLabel: today
+        ? t("luchikey.keyUsage.today")
+        : spokenBucketLabel(day.date, "day", locale),
+      value: day.actualCost,
+    };
+  });
   const spoken = points
     .map(
-      (point) => `${point.label} ${formatMetric(point.value, "cost", locale)}`,
+      (point) =>
+        `${point.detailLabel} ${formatMetric(point.value, "cost", locale)}`,
     )
     .join(t("luchikey.home.weekListSeparator"));
 

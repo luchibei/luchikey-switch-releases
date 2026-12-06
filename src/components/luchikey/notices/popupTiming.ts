@@ -6,3 +6,5 @@ export const FIRST_POPUP_DELAY_MS = 1500;
 export const NEXT_POPUP_DELAY_MS = 400;
 /** 窗口在后台、或者开着别的对话框时，隔多久再看一次能不能弹 */
 export const POPUP_RECHECK_MS = 1000;
+/** 用户刚点过、按过键或滚过页面后，至少等这么久再弹 */
+export const POPUP_IDLE_MS = 3000;
