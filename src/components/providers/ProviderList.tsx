@@ -103,6 +103,9 @@ interface ProviderListProps {
   /** 切换式应用必传：按模式 tab 算卡片 */
   switchMode?: SwitchModeProps;
   isLoading?: boolean;
+  isError?: boolean;
+  error?: unknown;
+  onRetry?: () => void;
   /** 搜索面板开关由页头按钮控制时传入；不传则列表自己管（只能 ⌘F 打开） */
   searchOpen?: boolean;
   onSearchOpenChange?: (open: boolean) => void;
@@ -131,6 +134,9 @@ export function ProviderList({
   onSetAsDefault,
   switchMode,
   isLoading = false,
+  isError = false,
+  error,
+  onRetry,
   searchOpen,
   onSearchOpenChange,
   searchSlot,
@@ -597,6 +603,28 @@ export function ProviderList({
     />
   );
 
+  const providersErrorMessage = isError ? extractErrorMessage(error) : "";
+  const providersErrorNotice = isError ? (
+    <div role="alert">
+      <Notice
+        tone="danger"
+        title={t("provider.loadFailed", {
+          defaultValue: "加载供应商列表失败",
+        })}
+        actions={
+          onRetry ? (
+            <Button type="button" variant="outline" size="compact" onClick={onRetry}>
+              {t("common.retry", { defaultValue: "重试" })}
+            </Button>
+          ) : undefined
+        }
+      >
+        {providersErrorMessage ||
+          t("common.unknown", { defaultValue: "未知错误" })}
+      </Notice>
+    </div>
+  ) : null;
+
   if (isLoading || (isLiveMembershipPending && sortedProviders.length > 0)) {
     return (
       <div className="space-y-2">
@@ -606,6 +634,17 @@ export function ProviderList({
             className="h-[60px] w-full rounded-panel border border-dashed border-border bg-subtle"
           />
         ))}
+      </div>
+    );
+  }
+
+  if (isError && sortedProviders.length === 0 && !dshAccountCard) {
+    return (
+      <div className="space-y-4">
+        {providersErrorNotice}
+        {piStateErrorNotice}
+        {liveConfigErrorNotice}
+        {unreadableNotice}
       </div>
     );
   }

@@ -30,6 +30,7 @@ import {
   Search,
   Settings,
   Wallet,
+  X,
 } from "lucide-react";
 import { AppGlyph } from "@/components/shell/AppGlyph";
 import { AppTooltipProvider } from "@/components/ui/hover-tip";
@@ -41,6 +42,7 @@ import {
   syncDocumentLanguage,
 } from "@/i18n/languages";
 import { cn } from "@/lib/utils";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import type { AppMode } from "@/types/proxy";
 import {
   CHANGED_EVENT,
@@ -849,6 +851,8 @@ export function TrayPanel() {
   /** 子面板是从另一个应用换过来的（不是刚展开）：内容做一次很短的淡入 */
   const [swapped, setSwapped] = useState(false);
   const [query, setQuery] = useState("");
+  const [panelError, setPanelError] = useState<string | null>(null);
+  const errorTimerRef = useRef<number | undefined>();
   const [shownCount, setShownCount] = useState(0);
   const [, setLanguageTick] = useState(0);
   const theme = usePanelTheme(shownCount);
@@ -895,8 +899,10 @@ export function TrayPanel() {
       if (key === lastState.current) return;
       lastState.current = key;
       setState(next);
+      setPanelError(null);
     } catch (error) {
       console.error("[TrayPanel] 读取托盘面板数据失败", error);
+      setPanelError(extractErrorMessage(error) || "读取托盘面板数据失败");
     }
   }, []);
 
@@ -1163,9 +1169,14 @@ export function TrayPanel() {
   }, [relayout, openEntry, placement]);
 
   const action = useCallback((id: string) => {
-    void Promise.resolve(trayPanelApi.action(id)).catch(
-      reportTrayInvokeError("action"),
-    );
+    void Promise.resolve(trayPanelApi.action(id)).catch((error) => {
+      reportTrayInvokeError("action")(error);
+      setPanelError(extractErrorMessage(error) || "操作执行失败，请重试");
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = window.setTimeout(() => {
+        setPanelError(null);
+      }, 6000);
+    });
   }, []);
 
   const openSub = useCallback((app: PanelApp | null) => {
@@ -1463,10 +1474,32 @@ export function TrayPanel() {
           <div className="tp-scroll min-h-0 flex-1" onScroll={() => relayout()}>
             {tab === "config" ? (
               <div className="flex flex-col gap-0.5 px-1.5 pb-1.5">
+                {panelError && (
+                  <div
+                    role="alert"
+                    data-testid="tray-panel-error"
+                    className="mx-1 mb-1 flex items-start justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-600 dark:text-red-400"
+                  >
+                    <span className="min-w-0 flex-1 break-words">
+                      {panelError}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPanelError(null)}
+                      aria-label="关闭"
+                      className={cn(
+                        "shrink-0 rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10",
+                        FOCUS_RING,
+                      )}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
                 {/* 数据没到：列表区先转圈；头部、标签和底部的「打开主窗口 / 退出」照常可用 */}
                 {!state && (
                   <div className="flex justify-center py-6">
-                    <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                    <Loader2 className="h-4 w-4 motion-safe:animate-spin text-muted-foreground" />
                   </div>
                 )}
                 {state?.update && (
@@ -1544,7 +1577,7 @@ export function TrayPanel() {
               <Suspense
                 fallback={
                   <div className="flex h-40 items-center justify-center text-muted-foreground">
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
                   </div>
                 }
               >

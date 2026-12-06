@@ -173,6 +173,10 @@ export function AboutSection({
           );
         } catch (error) {
           console.error("[AboutSection] Portable update failed", error);
+          toast.error(t("settings.updateFailed"), {
+            description: extractErrorMessage(error) || undefined,
+            closeButton: true,
+          });
         }
         return;
       }
@@ -240,7 +244,7 @@ export function AboutSection({
           <div className="text-title text-fg-1">LuchiKey</div>
           <div className="flex flex-wrap items-center gap-2 text-caption text-fg-2">
             {isLoadingVersion ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
+              <Loader2 className="h-3 w-3 motion-safe:animate-spin" />
             ) : (
               <span className="tabular-nums">{`${t("common.version")} v${displayVersion}`}</span>
             )}
@@ -264,7 +268,7 @@ export function AboutSection({
         >
           {isDownloading ? (
             <>
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
               {t("settings.updating")}
             </>
           ) : hasUpdate ? (
@@ -276,7 +280,7 @@ export function AboutSection({
             </>
           ) : isChecking ? (
             <>
-              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              <RefreshCw className="h-3.5 w-3.5 motion-safe:animate-spin" />
               {t("settings.checking")}
             </>
           ) : (
@@ -311,7 +315,7 @@ export function AboutSection({
                 </p>
               ) : autoUpdateDownloading ? (
                 <p className="flex items-center gap-1.5 text-fg-2">
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />
                   {t("autoUpdate.downloadingInline")}
                 </p>
               ) : null}

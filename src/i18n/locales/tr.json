@@ -528,7 +528,7 @@
       },
       "globalProxy": {
         "title": "Genel çıkış proxy’si",
-        "description": "CC Switch’in harici API'lere erişmesi için proxy'yi yapılandırın"
+        "description": "LuchiKey’in harici API'lere erişmesi için proxy'yi yapılandırın"
       },
       "data": {
         "title": "Veri Yönetimi",
@@ -1165,7 +1165,7 @@
     "saving": "Kaydediliyor...",
     "globalProxy": {
       "label": "Küresel Vekil",
-      "hint": "Tüm istekleri proxy olarak gönderin (API, Beceri indirme vb.). Yerel yönlendirme etkinleştirildiğinde uygulama trafiği de bu proxy üzerinden yönlendirilir. Doğrudan bağlantı için boş bırakın.",
+      "hint": "Tüm istekleri proxy olarak gönderin (API, Beceri indirme vb.). Yerel yönlendirme etkinleştirildiğinde uygulama trafiği de bu proxy üzerinden yönlendirilir. Boş bırakılırsa sistem proxy'si devralınır (ayarlı değilse doğrudan bağlanılır); elle girilen değer sistem proxy'sini geçersiz kılar.",
       "username": "Kullanıcı adı (isteğe bağlı)",
       "password": "Şifre (isteğe bağlı)",
       "test": "Bağlantıyı Test Et",

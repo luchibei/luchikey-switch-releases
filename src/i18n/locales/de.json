@@ -528,7 +528,7 @@
       },
       "globalProxy": {
         "title": "Globaler ausgehender Proxy",
-        "description": "Proxy für den Zugriff von CC Switch auf externe APIs konfigurieren"
+        "description": "Proxy für den Zugriff von LuchiKey auf externe APIs konfigurieren"
       },
       "data": {
         "title": "Datenverwaltung",
@@ -1165,7 +1165,7 @@
     "saving": "Wird gespeichert …",
     "globalProxy": {
       "label": "Globaler Proxy",
-      "hint": "Alle Anfragen über den Proxy leiten (API, Skills-Download usw.). Ist das lokale Routing aktiviert, läuft auch der App-Verkehr über diesen Proxy. Leer lassen für eine direkte Verbindung.",
+      "hint": "Alle Anfragen über den Proxy leiten (API, Skills-Download usw.). Ist das lokale Routing aktiviert, läuft auch der App-Verkehr über diesen Proxy. Leer lassen, um den Systemproxy zu übernehmen (ohne Systemproxy direkte Verbindung); ein manueller Eintrag überschreibt den Systemproxy.",
       "username": "Benutzername (optional)",
       "password": "Passwort (optional)",
       "test": "Verbindung testen",

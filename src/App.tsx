@@ -495,7 +495,13 @@ function App() {
     ? takeoverStatus?.[modeAppId] || false
     : false;
 
-  const { data, isLoading, refetch } = useProvidersQuery(activeApp, {
+  const {
+    data,
+    isLoading,
+    isError: isProvidersError,
+    error: providersError,
+    refetch,
+  } = useProvidersQuery(activeApp, {
     isProxyRunning: currentAppUsesProxy && isProxyRunning,
   });
   const { data: piCurrentState } = usePiCurrentState(activeApp === "pi");
@@ -1887,6 +1893,9 @@ function App() {
             currentProviderId={currentProviderId}
             appId={activeApp}
             isLoading={isLoading}
+            isError={isProvidersError}
+            error={providersError}
+            onRetry={() => void refetch()}
             onSwitch={(provider) =>
               void (appHas(activeApp, "piFamily")
                 ? handleEnablePiProvider(provider, activeApp)

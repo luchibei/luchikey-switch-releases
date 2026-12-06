@@ -1,8 +1,14 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
-import { Check, Clock, RefreshCw, X } from "lucide-react";
+import { Check, Clock, Copy, RefreshCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   barPercent,
   cardRows,
@@ -250,9 +256,15 @@ export function QuotaLines({
   const [quiet, setQuiet] = useState(false);
   // 拆开布局时刷新区不止一块，悬停改用状态记（见下）
   const [hovered, setHovered] = useState(false);
+  const [errorOpen, setErrorOpen] = useState(false);
+  const [copiedError, setCopiedError] = useState(false);
   const ResultIcon = refresh.phase === "failed" ? X : Check;
   const rows = cardRows(lines, max);
   if (rows.length === 0) return null;
+  const isFailed = lines.some((line) => line.key === FAILED_LINE_KEY);
+  const failedReasonLine = isFailed
+    ? lines.find((line) => line.key === "reason")
+    : undefined;
 
   const title = [
     ...lines.map((line) => lineHint(t, line, now)),
@@ -389,6 +401,89 @@ export function QuotaLines({
 
   // ↻ 放在第一行左边：列是右对齐的，它出现 / 消失只占左侧空白，文字不挪位置
   const [firstRow, ...restRows] = rowNodes;
+  if (isFailed && failedReasonLine && rows.length >= 2) {
+    const handleCopyError = async () => {
+      try {
+        await navigator.clipboard?.writeText(failedReasonLine.text);
+        setCopiedError(true);
+        window.setTimeout(() => setCopiedError(false), 1500);
+      } catch {
+        // 剪贴板不可用时静默忽略
+      }
+    };
+    return (
+      <div className={cn(className, "items-end")}>
+        <button
+          type="button"
+          className="group inline-flex max-w-full items-center justify-end gap-1 rounded-control text-end transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          title={title}
+          {...refreshProps}
+        >
+          {icon}
+          <span className="flex min-w-0 flex-col items-end">{firstRow}</span>
+        </button>
+        <Popover open={errorOpen} onOpenChange={setErrorOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              data-testid="quota-error-detail-trigger"
+              onClick={(event) => event.stopPropagation()}
+              aria-label={t("quota.viewErrorDetail", {
+                defaultValue: "查看额度查询失败详情",
+              })}
+              title={failedReasonLine.text}
+              className="max-w-full truncate rounded-control text-end text-caption leading-[18px] text-fg-2 underline decoration-dotted underline-offset-2 hover:text-fg-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <TonedText text={failedReasonLine.text} line={failedReasonLine} />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            side="bottom"
+            className="w-72 max-w-[calc(100vw-2rem)] whitespace-normal p-3 text-left"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="text-xs font-medium text-danger-text">
+              {t("quota.failed")}
+            </div>
+            <p
+              data-testid="quota-error-detail-text"
+              className="mt-1 select-text break-words text-xs leading-relaxed text-fg-1"
+            >
+              {failedReasonLine.text}
+            </p>
+            <div className="mt-2.5 flex items-center justify-end gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="compact"
+                onClick={() => void handleCopyError()}
+              >
+                <Copy className="mr-1 h-3 w-3" />
+                {copiedError
+                  ? t("common.copied", { defaultValue: "已复制" })
+                  : t("common.copy", { defaultValue: "复制" })}
+              </Button>
+              {onRefresh && (
+                <Button
+                  type="button"
+                  variant="default"
+                  size="compact"
+                  onClick={() => {
+                    setErrorOpen(false);
+                    refresh.start(onRefresh());
+                  }}
+                >
+                  {t("common.retry", { defaultValue: "重试" })}
+                </Button>
+              )}
+            </div>
+          </PopoverContent>
+        </Popover>
+      </div>
+    );
+  }
+
   return (
     <button
       type="button"

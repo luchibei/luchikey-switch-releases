@@ -528,7 +528,7 @@
       },
       "globalProxy": {
         "title": "全域出站代理伺服器",
-        "description": "設定 CC Switch 存取外部 API 時使用的代理伺服器"
+        "description": "設定 LuchiKey 存取外部 API 時使用的代理伺服器"
       },
       "data": {
         "title": "資料管理",
@@ -1165,7 +1165,7 @@
     "saving": "正在儲存...",
     "globalProxy": {
       "label": "全域代理伺服器",
-      "hint": "代理所有請求（API、Skills 下載等）。開啟本地路由時，應用程式的請求也會經過此代理伺服器。留空表示直連。",
+      "hint": "代理所有請求（API、Skills 下載等）。開啟本地路由時，應用程式的請求也會經過此代理伺服器。留空將繼承系統代理（無系統代理時直連），手動填寫則優先覆蓋系統代理。",
       "username": "使用者名稱（選填）",
       "password": "密碼（選填）",
       "test": "測試連線",

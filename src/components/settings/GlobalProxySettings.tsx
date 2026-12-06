@@ -156,7 +156,7 @@ export function GlobalProxySettings() {
   if (isLoading && savedUrl === undefined) {
     return (
       <div className="flex items-center justify-center p-4">
-        <Loader2 className="h-5 w-5 animate-spin text-fg-2" />
+        <Loader2 className="h-5 w-5 motion-safe:animate-spin text-fg-2" />
       </div>
     );
   }
@@ -187,7 +187,7 @@ export function GlobalProxySettings() {
             aria-label={t("settings.globalProxy.scan")}
           >
             {scanMutation.isPending ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
             ) : (
               <Search className="h-4 w-4" />
             )}
@@ -202,7 +202,7 @@ export function GlobalProxySettings() {
             aria-label={t("settings.globalProxy.test")}
           >
             {testMutation.isPending ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
             ) : (
               <TestTube2 className="h-4 w-4" />
             )}
@@ -225,7 +225,7 @@ export function GlobalProxySettings() {
           size="sm"
         >
           {setMutation.isPending && (
-            <Loader2 className="h-4 w-4 animate-spin" />
+            <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
           )}
           {t("common.save")}
         </Button>

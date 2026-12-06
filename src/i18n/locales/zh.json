@@ -528,7 +528,7 @@
       },
       "globalProxy": {
         "title": "全局出站代理",
-        "description": "配置 CC Switch 访问外部 API 时使用的代理"
+        "description": "配置 LuchiKey 访问外部 API 时使用的代理"
       },
       "data": {
         "title": "数据管理",
@@ -1165,7 +1165,7 @@
     "saving": "正在保存...",
     "globalProxy": {
       "label": "全局代理",
-      "hint": "代理所有请求（API、Skills 下载等）。开启本地路由时，应用的请求也会经过此代理。留空表示直连。",
+      "hint": "代理所有请求（API、Skills 下载等）。开启本地路由时，应用的请求也会经过此代理。留空将继承系统代理（无系统代理时直连），手动填写则优先覆盖系统代理。",
       "username": "用户名（可选）",
       "password": "密码（可选）",
       "test": "测试连接",

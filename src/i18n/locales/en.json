@@ -528,7 +528,7 @@
       },
       "globalProxy": {
         "title": "Global Outbound Proxy",
-        "description": "Configure proxy for CC Switch to access external APIs"
+        "description": "Configure proxy for LuchiKey to access external APIs"
       },
       "data": {
         "title": "Data Management",
@@ -1165,7 +1165,7 @@
     "saving": "Saving...",
     "globalProxy": {
       "label": "Global Proxy",
-      "hint": "Proxy all requests (API, Skills download, etc.). When local routing is enabled, app traffic is also routed through this proxy. Leave empty for direct connection.",
+      "hint": "Proxy all requests (API, Skills download, etc.). When local routing is enabled, app traffic is also routed through this proxy. Leave empty to inherit the system proxy (direct when none is set); a manual value overrides the system proxy.",
       "username": "Username (optional)",
       "password": "Password (optional)",
       "test": "Test Connection",

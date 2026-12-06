@@ -107,7 +107,7 @@ describe("quota column refresh", () => {
   it("crosses a failed retry even when the column already showed the failure", () => {
     const failed = failedLines(t, "HTTP 500");
     render(<QuotaLines lines={failed} onRefresh={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(screen.getByRole("button", { name: /quota\.failed/ }));
     act(() => vi.advanceTimersByTime(MIN_REFRESH_SPIN_MS));
     expect(result()).toBe("✗");
   });
