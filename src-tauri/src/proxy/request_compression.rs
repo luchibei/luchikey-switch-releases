@@ -4,6 +4,7 @@ use flate2::{write::GzEncoder, Compression};
 use std::io::Write;
 
 const MIN_COMPRESS_BYTES: usize = 16 * 1024;
+const ASYNC_COMPRESS_THRESHOLD_BYTES: usize = 1024 * 1024;
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
 const ALLOWED_HOSTS: [&str; 2] = ["sub2api.luchikey.com", "api.luchikey.com"];
 const GENERATION_PATHS: [&str; 10] = [
@@ -59,57 +60,36 @@ fn is_json_content_type(headers: &http::HeaderMap) -> bool {
     media_type == "application/json" || media_type.ends_with("+json")
 }
 
-/// Conditionally gzip-compresses large JSON POST request bodies targeting
-/// `sub2api.luchikey.com` or `api.luchikey.com` generation endpoints.
-///
-/// Updates `Content-Encoding` and `Content-Length` in `headers` only when the
-/// compressed payload is strictly smaller than the original body.
-pub(crate) fn maybe_compress_request_body(
+fn should_attempt_compression(
     uri: &http::Uri,
     method: &http::Method,
-    headers: &mut http::HeaderMap,
-    body: &mut Vec<u8>,
-) -> bool {
-    let disabled = std::env::var(DISABLE_GZIP_ENV).ok();
-    maybe_compress_request_body_with_disabled(
-        uri,
-        method,
-        headers,
-        body,
-        is_gzip_disabled_by_env(disabled.as_deref()),
-    )
-}
-
-fn maybe_compress_request_body_with_disabled(
-    uri: &http::Uri,
-    method: &http::Method,
-    headers: &mut http::HeaderMap,
-    body: &mut Vec<u8>,
+    headers: &http::HeaderMap,
+    body_len: usize,
     disabled: bool,
 ) -> bool {
-    if disabled
+    !(disabled
         || *method != http::Method::POST
-        || body.len() < MIN_COMPRESS_BYTES
+        || body_len < MIN_COMPRESS_BYTES
         || headers.contains_key(http::header::CONTENT_ENCODING)
         || headers.contains_key(http::header::TRANSFER_ENCODING)
         || !is_allowed_host(uri)
         || !is_generation_path(uri)
-        || !is_json_content_type(headers)
-    {
-        return false;
-    }
+        || !is_json_content_type(headers))
+}
 
+fn gzip_compress_bytes(body: &[u8]) -> Option<Vec<u8>> {
     let mut encoder = GzEncoder::new(Vec::with_capacity(body.len() / 2), Compression::fast());
-    if encoder.write_all(body).is_err() {
-        return false;
-    }
-    let Ok(compressed) = encoder.finish() else {
-        return false;
-    };
-    if compressed.len() >= body.len() {
-        return false;
-    }
+    encoder.write_all(body).ok()?;
+    let compressed = encoder.finish().ok()?;
+    (compressed.len() < body.len()).then_some(compressed)
+}
 
+fn apply_compressed_body(
+    uri: &http::Uri,
+    headers: &mut http::HeaderMap,
+    body: &mut Vec<u8>,
+    compressed: Vec<u8>,
+) -> bool {
     let Ok(len_header) = http::HeaderValue::from_str(&compressed.len().to_string()) else {
         return false;
     };
@@ -129,6 +109,86 @@ fn maybe_compress_request_body_with_disabled(
         uri.path()
     );
     true
+}
+
+/// Conditionally gzip-compresses large JSON POST request bodies targeting
+/// `sub2api.luchikey.com`, `api.luchikey.com`, `sub2api.luchikey.cn`, or
+/// `api.luchikey.cn` generation endpoints.
+///
+/// Payloads `>= 1 MiB` are compressed on Tokio's blocking pool to avoid
+/// stalling async worker threads; smaller payloads compress inline.
+pub(crate) async fn maybe_compress_request_body_async(
+    uri: &http::Uri,
+    method: &http::Method,
+    headers: &mut http::HeaderMap,
+    body: &mut Vec<u8>,
+) -> bool {
+    let disabled = std::env::var(DISABLE_GZIP_ENV).ok();
+    maybe_compress_request_body_async_with_disabled(
+        uri,
+        method,
+        headers,
+        body,
+        is_gzip_disabled_by_env(disabled.as_deref()),
+    )
+    .await
+}
+
+async fn maybe_compress_request_body_async_with_disabled(
+    uri: &http::Uri,
+    method: &http::Method,
+    headers: &mut http::HeaderMap,
+    body: &mut Vec<u8>,
+    disabled: bool,
+) -> bool {
+    if !should_attempt_compression(uri, method, headers, body.len(), disabled) {
+        return false;
+    }
+
+    if body.len() < ASYNC_COMPRESS_THRESHOLD_BYTES {
+        let Some(compressed) = gzip_compress_bytes(body) else {
+            return false;
+        };
+        return apply_compressed_body(uri, headers, body, compressed);
+    }
+
+    let raw = std::mem::take(body);
+    match tokio::task::spawn_blocking(move || {
+        let compressed = gzip_compress_bytes(&raw);
+        (raw, compressed)
+    })
+    .await
+    {
+        Ok((orig, Some(compressed))) => {
+            *body = orig;
+            apply_compressed_body(uri, headers, body, compressed)
+        }
+        Ok((orig, None)) => {
+            *body = orig;
+            false
+        }
+        Err(e) => {
+            log::warn!("[RequestCompression] spawn_blocking failed: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+fn maybe_compress_request_body_with_disabled(
+    uri: &http::Uri,
+    method: &http::Method,
+    headers: &mut http::HeaderMap,
+    body: &mut Vec<u8>,
+    disabled: bool,
+) -> bool {
+    if !should_attempt_compression(uri, method, headers, body.len(), disabled) {
+        return false;
+    }
+    let Some(compressed) = gzip_compress_bytes(body) else {
+        return false;
+    };
+    apply_compressed_body(uri, headers, body, compressed)
 }
 
 #[cfg(test)]
@@ -309,6 +369,32 @@ mod tests {
             &mut b_ct,
             false
         ));
+    }
+
+    #[tokio::test]
+    async fn compresses_large_1mib_body_via_spawn_blocking_and_cn_host() {
+        let uri: http::Uri = "https://sub2api.luchikey.cn/v1/responses".parse().unwrap();
+        let orig = large_json_payload(ASYNC_COMPRESS_THRESHOLD_BYTES + 64 * 1024);
+        assert!(orig.len() >= ASYNC_COMPRESS_THRESHOLD_BYTES);
+        let mut headers = json_headers(orig.len());
+        let mut body = orig.clone();
+
+        assert!(
+            maybe_compress_request_body_async_with_disabled(
+                &uri,
+                &http::Method::POST,
+                &mut headers,
+                &mut body,
+                false
+            )
+            .await
+        );
+        assert_eq!(headers_ce(&headers), Some("gzip"));
+        assert!(body.len() < orig.len());
+
+        let mut decoded = Vec::new();
+        GzDecoder::new(&body[..]).read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, orig);
     }
 
     fn headers_ce(h: &http::HeaderMap) -> Option<&str> {

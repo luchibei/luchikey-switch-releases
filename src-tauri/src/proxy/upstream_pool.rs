@@ -502,8 +502,10 @@ fn close_stream(mut stream: PooledStream) {
 
 /// The request as the pool module needs it.
 pub(crate) struct RawRequest<'a> {
-    /// Exactly the bytes that must reach the upstream (`build_raw_request` output).
+    /// Request line and headers (`build_raw_request_head` output), or full wire bytes in tests.
     pub(crate) bytes: &'a [u8],
+    /// Trailing body slice written directly without copying into the header buffer.
+    pub(crate) body: &'a [u8],
     /// The request itself carries `Connection: close`, so the upstream will close the
     /// connection after responding whether or not the response says so.
     pub(crate) connection_close: bool,
@@ -526,7 +528,17 @@ pub(crate) async fn write_raw_request(
     stream.socket_mut().wrote_bytes = false;
     let failure = match stream.write_all(request.bytes).await {
         Err(error) => Some(("Write", error)),
-        Ok(()) => stream.flush().await.err().map(|error| ("Flush", error)),
+        Ok(()) => {
+            let body_result = if request.body.is_empty() {
+                Ok(())
+            } else {
+                stream.write_all(request.body).await
+            };
+            match body_result {
+                Err(error) => Some(("Write", error)),
+                Ok(()) => stream.flush().await.err().map(|error| ("Flush", error)),
+            }
+        }
     };
     if let Some((stage, error)) = failure {
         return Err(RawWriteError {
@@ -1697,6 +1709,7 @@ mod tests {
             &key,
             &RawRequest {
                 bytes: b"GET / HTTP/1.1\r\n\r\n",
+                body: &[],
                 connection_close: false,
             },
             stream,
@@ -1723,6 +1736,7 @@ mod tests {
             &key,
             &RawRequest {
                 bytes: b"GET / HTTP/1.1\r\n\r\n",
+                body: &[],
                 connection_close: false,
             },
             stream,
@@ -1850,5 +1864,34 @@ mod tests {
             .expect("peer read timed out")
             .expect("peer read failed");
         assert_eq!(read, 0, "the peer must see close_notify as a clean EOF");
+    }
+
+    #[tokio::test]
+    async fn write_raw_request_streams_head_and_body_without_concat_copy() {
+        use tokio::io::AsyncReadExt;
+
+        let pool = UpstreamPool::new(PoolConfig::default());
+        let key = PoolKey::new("http", "localhost", 80, None);
+        let (stream, mut peer) = tcp_pair().await;
+        let head = b"POST /v1/messages HTTP/1.1\r\nContent-Length: 11\r\n\r\n";
+        let body = b"hello world";
+        let _io = write_raw_request(
+            &pool,
+            &key,
+            &RawRequest {
+                bytes: head,
+                body,
+                connection_close: false,
+            },
+            stream,
+        )
+        .await
+        .expect("segmented write should succeed");
+
+        let mut received = vec![0u8; head.len() + body.len()];
+        peer.read_exact(&mut received).await.unwrap();
+        let mut expected = head.to_vec();
+        expected.extend_from_slice(body);
+        assert_eq!(received, expected);
     }
 }

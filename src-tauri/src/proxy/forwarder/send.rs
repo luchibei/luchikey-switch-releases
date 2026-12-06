@@ -76,12 +76,13 @@ impl RequestForwarder {
         let mut headers = headers;
         let mut body_bytes = body_bytes;
         // 统一在传输分叉前执行条件 Gzip 压缩，确保 Codex / Gemini / Antigravity / SOCKS5 均生效
-        crate::proxy::request_compression::maybe_compress_request_body(
+        crate::proxy::request_compression::maybe_compress_request_body_async(
             &uri,
             method,
             &mut headers,
             &mut body_bytes,
-        );
+        )
+        .await;
 
         // 发送请求
         Ok(if is_socks_proxy || !preserve_exact_header_case {

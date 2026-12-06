@@ -353,7 +353,13 @@ pub async fn send_request(
     timeout: std::time::Duration,
     proxy_url: Option<&str>,
 ) -> Result<ProxyResponse, ProxyError> {
-    super::request_compression::maybe_compress_request_body(&uri, &method, &mut headers, &mut body);
+    super::request_compression::maybe_compress_request_body_async(
+        &uri,
+        &method,
+        &mut headers,
+        &mut body,
+    )
+    .await;
 
     // Extract our own OriginalHeaderCases if available
     let original_cases = original_extensions.get::<OriginalHeaderCases>().cloned();
@@ -537,8 +543,8 @@ async fn send_raw_request(
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
     let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
 
-    // Build raw HTTP request bytes
-    let raw = build_raw_request(method, path_and_query, headers, original_cases, body);
+    // Build raw HTTP request head only; stream body separately to avoid a 2x copy.
+    let raw_head = build_raw_request_head(method, path_and_query, headers, original_cases, body.len());
 
     // Write the bytes over an idle connection to the same target when the pool has a
     // usable one, otherwise over a connection established here — direct, or through an
@@ -548,7 +554,8 @@ async fn send_raw_request(
         &UpstreamPool::global(),
         &key,
         RawRequest {
-            bytes: &raw,
+            bytes: &raw_head,
+            body,
             connection_close: upstream_pool::connection_forbids_reuse(headers),
         },
         method,
@@ -948,15 +955,16 @@ fn global_tls_connector() -> &'static tokio_rustls::TlsConnector {
     })
 }
 
-/// Build raw HTTP/1.1 request bytes with original header casing.
-fn build_raw_request(
+/// Build raw HTTP/1.1 request head bytes (request line + headers + CRLF) with original
+/// header casing, leaving the body slice to be written directly without copying.
+fn build_raw_request_head(
     method: &http::Method,
     path_and_query: &str,
     headers: &http::HeaderMap,
     original_cases: &OriginalHeaderCases,
-    body: &[u8],
+    body_len: usize,
 ) -> Vec<u8> {
-    let mut raw = Vec::with_capacity(4096 + body.len());
+    let mut raw = Vec::with_capacity(4096);
 
     // Request line
     raw.extend_from_slice(method.as_str().as_bytes());
@@ -1017,14 +1025,25 @@ fn build_raw_request(
     // Add Content-Length if not already present
     if !headers.contains_key(http::header::CONTENT_LENGTH) {
         raw.extend_from_slice(b"Content-Length: ");
-        raw.extend_from_slice(body.len().to_string().as_bytes());
+        raw.extend_from_slice(body_len.to_string().as_bytes());
         raw.extend_from_slice(b"\r\n");
     }
 
-    // End of headers + body
+    // End of headers
     raw.extend_from_slice(b"\r\n");
-    raw.extend_from_slice(body);
+    raw
+}
 
+#[cfg(test)]
+fn build_raw_request(
+    method: &http::Method,
+    path_and_query: &str,
+    headers: &http::HeaderMap,
+    original_cases: &OriginalHeaderCases,
+    body: &[u8],
+) -> Vec<u8> {
+    let mut raw = build_raw_request_head(method, path_and_query, headers, original_cases, body.len());
+    raw.extend_from_slice(body);
     raw
 }
 
@@ -1447,6 +1466,7 @@ mod tests {
             &key,
             RawRequest {
                 bytes: &raw,
+                body: &[],
                 connection_close: false,
             },
             &method,
@@ -1574,6 +1594,7 @@ mod tests {
                 &key,
                 RawRequest {
                     bytes: &raw,
+                    body: &[],
                     connection_close: false,
                 },
                 &http::Method::POST,
@@ -2071,6 +2092,7 @@ mod tests {
                         &key,
                         RawRequest {
                             bytes: &raw,
+                            body: &[],
                             connection_close: false,
                         },
                         &http::Method::POST,

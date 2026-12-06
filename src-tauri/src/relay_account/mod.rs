@@ -56,21 +56,52 @@ pub struct RelayAccount {
     store_gate: Mutex<()>,
 }
 
-/// 用哪个网关。正式使用永远是 [`crate::edition::HOME_URL`]。只有在隔离的测试主目录里运行
-/// （设了 `CC_SWITCH_TEST_HOME`）、并且 `LUCHIKEY_RELAY_ORIGIN` 是本机回环地址时才换成它：
-/// 这样可以在真实的安装包上对着模拟网关验证登录、凭据库、重启恢复，不碰线上账号；别的地址
-/// 一律不认，免得被环境变量骗去把密码发给别人。
-fn gateway_origin(sandboxed: bool, requested: Option<&str>) -> String {
-    match requested.map(str::trim) {
-        Some(origin)
-            if sandboxed
-                && !origin.is_empty()
-                && crate::proxy::http_client::is_loopback_url(origin) =>
-        {
-            origin.to_string()
-        }
-        _ => crate::edition::HOME_URL.to_string(),
+/// 生产模式安全放行的官方双域网关白名单。
+const OFFICIAL_GATEWAY_ORIGINS: [&str; 2] = [
+    crate::edition::HOME_URL,
+    "https://sub2api.luchikey.cn",
+];
+
+fn normalize_official_gateway_origin(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
     }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !matches!(parsed.path(), "" | "/")
+    {
+        return None;
+    }
+    let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    OFFICIAL_GATEWAY_ORIGINS.into_iter().find(|official| {
+        url::Url::parse(official)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+            .as_deref()
+            == Some(host.as_str())
+    })
+}
+
+/// 用哪个网关。生产模式仅安全放行官方双域白名单（`https://sub2api.luchikey.com` 与
+/// `https://sub2api.luchikey.cn`），默认回退 [`crate::edition::HOME_URL`]。只有在隔离的测试
+/// 主目录里运行（设了 `CC_SWITCH_TEST_HOME`）、并且 `LUCHIKEY_RELAY_ORIGIN` 是本机回环地址时
+/// 才额外放行本机模拟网关；其余任意第三方域名或非回环 `http://` 一律拒绝。
+fn gateway_origin(sandboxed: bool, requested: Option<&str>) -> String {
+    if let Some(origin) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(official) = normalize_official_gateway_origin(origin) {
+            return official.to_string();
+        }
+        if sandboxed && crate::proxy::http_client::is_loopback_url(origin) {
+            return origin.to_string();
+        }
+    }
+    crate::edition::HOME_URL.to_string()
 }
 
 impl RelayAccount {
@@ -126,5 +157,32 @@ mod origin_tests {
             assert_eq!(gateway_origin(true, Some(remote)), HOME_URL, "{remote}");
         }
         assert_eq!(gateway_origin(true, None), HOME_URL);
+    }
+
+    #[test]
+    fn production_allows_official_com_and_cn_gateway_origins_only() {
+        assert_eq!(
+            gateway_origin(false, Some("https://sub2api.luchikey.cn")),
+            "https://sub2api.luchikey.cn"
+        );
+        assert_eq!(
+            gateway_origin(false, Some("  HTTPS://SUB2API.LUCHIKEY.CN/  ")),
+            "https://sub2api.luchikey.cn"
+        );
+        assert_eq!(
+            gateway_origin(false, Some("https://sub2api.luchikey.com/")),
+            HOME_URL
+        );
+        for rejected in [
+            "http://sub2api.luchikey.cn",
+            "https://sub2api.luchikey.cn:8443",
+            "https://sub2api.luchikey.cn/api",
+            "https://sub2api.luchikey.cn/?x=1",
+            "https://user@sub2api.luchikey.cn",
+            "https://sub2api.luchikey.cn.evil.example",
+            "https://evil.example",
+        ] {
+            assert_eq!(gateway_origin(false, Some(rejected)), HOME_URL, "{rejected}");
+        }
     }
 }
