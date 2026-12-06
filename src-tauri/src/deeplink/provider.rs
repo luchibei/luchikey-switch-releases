@@ -892,11 +892,16 @@ fn build_codex_settings(request: &DeepLinkImportRequest) -> Result<serde_json::V
         .unwrap_or("gpt-5-codex")
         .to_string();
 
-    // Endpoint: normalize trailing slashes (use primary endpoint only)
-    let endpoint = get_primary_endpoint(request)
+    // Endpoint: normalize trailing slashes (use primary endpoint only), and ensure bare-origin Codex links have /v1.
+    let mut endpoint = get_primary_endpoint(request)
         .trim()
         .trim_end_matches('/')
         .to_string();
+    if let Ok(parsed) = url::Url::parse(&endpoint) {
+        if parsed.path().is_empty() || parsed.path() == "/" {
+            endpoint = format!("{endpoint}/v1");
+        }
+    }
 
     let link_config = match decode_link_config(request)? {
         Some(config) => codex_link::config_text(&config)?,

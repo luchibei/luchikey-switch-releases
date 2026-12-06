@@ -20,9 +20,22 @@
   "bundle": {
     "linux": {
       "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0",
+          "libayatana-appindicator3-1 | libappindicator3-1",
+          "libssl3t64 | libssl3"
+        ],
         "desktopTemplate": "desktop/luchikey-switch.desktop.hbs"
       },
       "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3",
+          "libappindicator-gtk3",
+          "libssl.so.3(OPENSSL_3.0.0)(64bit)",
+          "libcrypto.so.3(OPENSSL_3.0.0)(64bit)"
+        ],
         "desktopTemplate": "desktop/luchikey-switch.desktop.hbs"
       }
     }
