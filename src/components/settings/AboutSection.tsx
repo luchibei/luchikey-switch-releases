@@ -151,9 +151,16 @@ export function AboutSection({
     }
   }, [t, updateInfo?.availableVersion, version]);
 
-  const handleOpenGithub = useCallback(() => {
-    void settingsApi.openExternal("https://github.com/farion1231/cc-switch");
-  }, []);
+  const handleOpenGithub = useCallback(async () => {
+    try {
+      await settingsApi.openExternal("https://github.com/farion1231/cc-switch");
+    } catch (error) {
+      console.error("[AboutSection] Failed to open GitHub", error);
+      toast.error(
+        t("notifications.openLinkFailed", { defaultValue: "链接打开失败" }),
+      );
+    }
+  }, [t]);
 
   const handleDismissStarPrompt = useCallback(() => {
     setStarPromptDismissed(true);

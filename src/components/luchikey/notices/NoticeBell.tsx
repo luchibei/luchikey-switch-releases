@@ -57,7 +57,7 @@ function SignedInBell() {
         <span
           aria-hidden="true"
           data-testid="lk-notice-badge"
-          className="lk-num pointer-events-none absolute -end-1.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-[color:var(--lk-window)] bg-[var(--lk-danger)] px-1 text-[10.5px] font-extrabold leading-none text-[var(--lk-page)]"
+          className="lk-num pointer-events-none absolute -end-1.5 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-[color:var(--lk-window)] bg-[var(--lk-danger)] px-1 text-[10.5px] font-extrabold leading-none text-[var(--lk-page)]"
         >
           {badgeText(unread)}
         </span>

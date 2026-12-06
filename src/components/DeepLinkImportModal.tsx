@@ -13,7 +13,7 @@ import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
 import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
 import { toast } from "@/lib/toast";
 import { decodeBase64Utf8 } from "@/lib/utils/base64";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { localizeDeeplinkError } from "@/utils/deeplinkError";
 import { Button } from "@/components/ui/button";
 import {
   DialogContent,
@@ -86,8 +86,10 @@ export function DeepLinkImportModal({
   // 链接带 iconUrl 时，确认框一打开就下载图标并直接预览，不再单独询问；
   // 导入时等这次下载结束（最多几秒），拿到的图标随请求交给后端，后端保存时再完整校验
   const [linkIcon, setLinkIcon] = useState<string>();
+  const [importError, setImportError] = useState<string | null>(null);
   const linkIconTaskRef = useRef<Promise<string | undefined>>();
   useEffect(() => {
+    setImportError(null);
     setLinkIcon(undefined);
     const url = request.resource === "provider" ? request.iconUrl : undefined;
     if (!url) {
@@ -121,6 +123,7 @@ export function DeepLinkImportModal({
   const handleImport = async () => {
     if (importingRef.current || isImporting) return;
     importingRef.current = true;
+    setImportError(null);
     const importingRequest = request;
     onImportingChange(true);
 
@@ -225,8 +228,10 @@ export function DeepLinkImportModal({
       onImported(importingRequest);
     } catch (error) {
       console.error("Failed to import from deep link:", error);
+      const message = localizeDeeplinkError(t, error);
+      setImportError(message);
       toast.error(t("deeplink.importError"), {
-        description: extractErrorMessage(error),
+        description: message,
       });
     } finally {
       importingRef.current = false;
@@ -329,7 +334,7 @@ export function DeepLinkImportModal({
       </DialogHeader>
 
       {/* 主体内容整体右移，略大于标题内边距，让内容看起来不贴边 */}
-      <div className="space-y-4 px-8 py-4 max-h-[60vh] overflow-y-auto [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar]:block [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-subtle">
+      <div className="min-h-0 flex-auto space-y-4 overflow-y-auto px-8 py-4 [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar]:block [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-subtle">
         {request.resource === "prompt" && (
           <PromptConfirmation
             request={request}
@@ -868,6 +873,16 @@ export function DeepLinkImportModal({
             </div>
           </>
         )}
+
+        {importError && (
+          <div
+            role="alert"
+            data-testid="deeplink-import-error"
+            className="rounded-lg border border-danger-text/30 bg-danger-soft px-3 py-2 text-sm text-danger-text"
+          >
+            {importError}
+          </div>
+        )}
       </div>
 
       <DialogFooter>
@@ -875,7 +890,11 @@ export function DeepLinkImportModal({
           {t("common.cancel")}
         </Button>
         <Button onClick={handleImport} disabled={isImporting}>
-          {isImporting ? t("deeplink.importing") : t("deeplink.import")}
+          {isImporting
+            ? t("deeplink.importing")
+            : importError
+              ? t("common.retry", { defaultValue: "重试" })
+              : t("deeplink.import")}
         </Button>
       </DialogFooter>
     </DialogContent>
