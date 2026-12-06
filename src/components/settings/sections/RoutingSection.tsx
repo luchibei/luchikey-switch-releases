@@ -5,7 +5,7 @@ import { useQueries } from "@tanstack/react-query";
 import { ChevronRight, Loader2 } from "lucide-react";
 import type { AppId } from "@/lib/api";
 import { proxyApi } from "@/lib/api/proxy";
-import { useProvidersQuery } from "@/lib/query";
+import { providersQueryOptions } from "@/lib/query/queries";
 import {
   useGlobalProxyConfig,
   useProxyClientHost,
@@ -127,21 +127,22 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
       queryFn: () => proxyApi.getAppMode(app),
     })),
   });
-  const providerQueries = {
-    claude: useProvidersQuery("claude").data,
-    codex: useProvidersQuery("codex").data,
-    gemini: useProvidersQuery("gemini").data,
-    grokbuild: useProvidersQuery("grokbuild").data,
-    "claude-desktop": useProvidersQuery("claude-desktop").data,
-    agy: useProvidersQuery("agy").data,
-  };
+  const providerQueries = useQueries({
+    queries: ROUTE_MODE_APP_IDS.map((app, index) => {
+      const view = modeQueries[index]?.data;
+      return {
+        ...providersQueryOptions(app),
+        enabled: Boolean(view && view.mode !== "direct"),
+      };
+    }),
+  });
 
   const usingApps = ROUTE_MODE_APP_IDS.flatMap((app, index) => {
     const view = modeQueries[index]?.data;
     if (!view || view.mode === "direct") return [];
     const routeName =
       (view.routeProviderId &&
-        providerQueries[app]?.providers[view.routeProviderId]?.name) ||
+        providerQueries[index]?.data?.providers[view.routeProviderId]?.name) ||
       "—";
     return [{ app, mode: view.mode as AppMode, routeName }];
   });
@@ -282,7 +283,7 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
           <SettingsRow
             label={t("routingSettings.listen")}
             control={
-              <div className="flex items-start gap-3">
+              <div className="flex flex-wrap items-start gap-3">
                 <label className="space-y-1">
                   <span className="block text-caption font-medium text-fg-2">
                     {t("routingSettings.address")}
@@ -337,7 +338,7 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
                   onClick={() => void saveListen()}
                 >
                   {updateConfig.isPending && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
                   )}
                   {t("routingSettings.saveAndRestart")}
                 </Button>
@@ -351,7 +352,7 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
               body: t("routingSettings.clientHostHelp"),
             }}
             control={
-              <div className="flex items-start gap-3">
+              <div className="flex flex-wrap items-start gap-3">
                 <label className="space-y-1">
                   <Input
                     value={clientHost}
@@ -384,7 +385,7 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
                   onClick={() => void saveClientHost()}
                 >
                   {saveClientHostMutation.isPending && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
                   )}
                   {t("common.save")}
                 </Button>

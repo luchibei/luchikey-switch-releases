@@ -48,6 +48,8 @@ import {
 } from "./useUsageTraffic";
 
 const PERIODS: readonly TrafficPeriod[] = ["day", "week", "month", "year"];
+const AXIS_TICK = { fill: "var(--lk-ink-3)", fontSize: 11 } as const;
+const formatByteTick = (v: number) => formatBytes(v);
 
 function isInvalidCursorError(err: unknown): boolean {
   if (!isRelayError(err)) return false;
@@ -409,16 +411,16 @@ export function UsageTrafficPanel() {
                     <XAxis
                       dataKey="bucket"
                       minTickGap={24}
-                      tick={{ fill: "var(--lk-ink-3)", fontSize: 11 }}
+                      tick={AXIS_TICK}
                       axisLine={false}
                       tickLine={false}
                     />
                     <YAxis
                       width={58}
-                      tick={{ fill: "var(--lk-ink-3)", fontSize: 11 }}
+                      tick={AXIS_TICK}
                       axisLine={false}
                       tickLine={false}
-                      tickFormatter={(v: number) => formatBytes(v)}
+                      tickFormatter={formatByteTick}
                     />
                     <Tooltip
                       content={({ active, payload }) => {

@@ -25,6 +25,12 @@ describe("safePaymentUrl", () => {
     expect(safePaymentUrl("/payment/airwallex?order_id=101")).toBe(
       new URL("/payment/airwallex?order_id=101", EDITION.consoleUrl).toString(),
     );
+    expect(
+      safePaymentUrl(
+        "/payment/airwallex?order_id=101",
+        "https://sub2api.luchikey.cn",
+      ),
+    ).toBe("https://sub2api.luchikey.cn/payment/airwallex?order_id=101");
   });
 
   it("treats downgraded, protocol-relative or odd links as absent", () => {

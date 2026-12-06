@@ -10,11 +10,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useRelayAccount } from "../account/RelayAccountProvider";
 import { studioTargetHost, useOpenStudio } from "./useOpenStudio";
 
 export function StudioMenu() {
   const { t } = useTranslation();
+  const { status } = useRelayAccount();
   const { open, openPlain, signedIn, isOpening } = useOpenStudio();
+  const relayOrigin = status?.effectiveOrigin ?? status?.host;
 
   const trigger = (target: "image" | "chat") => {
     if (signedIn) void open(target);
@@ -51,7 +54,7 @@ export function StudioMenu() {
               {t("luchikey.studio.imageTitle")}
             </div>
             <div className="text-[11px] text-fg-2">
-              {studioTargetHost("image")}
+              {studioTargetHost("image", relayOrigin)}
             </div>
           </div>
           <ArrowUpRight className="ms-2 h-3.5 w-3.5 text-fg-2" />
@@ -66,7 +69,7 @@ export function StudioMenu() {
               {t("luchikey.studio.chatTitle")}
             </div>
             <div className="text-[11px] text-fg-2">
-              {studioTargetHost("chat")}
+              {studioTargetHost("chat", relayOrigin)}
             </div>
           </div>
           <ArrowUpRight className="ms-2 h-3.5 w-3.5 text-fg-2" />

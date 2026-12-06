@@ -90,13 +90,14 @@ export function CryptoHashForm({
     };
   }, []);
 
+  const cooling = cooldown > 0;
   useEffect(() => {
-    if (cooldown <= 0) return;
+    if (!cooling) return;
     const timer = window.setInterval(() => {
       setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [cooldown]);
+  }, [cooling]);
 
   const submit = async () => {
     if (inFlightRef.current || submitting || cooldown > 0) return;

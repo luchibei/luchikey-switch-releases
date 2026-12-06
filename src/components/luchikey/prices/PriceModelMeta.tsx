@@ -246,7 +246,7 @@ export function PriceModelMeta({
                 : null,
               pricing.outputPrice !== null
                 ? t("luchikey.pricing.outputPerM", {
-                    price: fmt(pricing.outputPrice * 1e6 * pRate, fmtSite),
+                    price: fmtSite(pricing.outputPrice * 1e6 * pRate),
                   })
                 : null,
               pricing.cacheWritePrice !== null
@@ -302,8 +302,4 @@ export function PriceModelMeta({
       )}
     </>
   );
-}
-
-function fmt(amount: number, formatter: (v: number) => string): string {
-  return formatter(amount);
 }

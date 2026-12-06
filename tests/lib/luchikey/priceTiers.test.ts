@@ -132,6 +132,8 @@ describe("priceTiers", () => {
 
     expect(periodRate(0.8, 0.5)).toBe(0.4);
     expect(formatTimeWindow("00:30:00", "08:30:00")).toBe("00:30–08:30");
+    expect(formatTimeWindow("09:00", "18:00")).toBe("09:00–18:00");
+    expect(formatTimeWindow("09:30", "18:00")).toBe("09:30–18:00");
 
     expect(
       orderedEffortEntries({ high: 1.5, low: 0.8, max: 2, bad: 0, neg: -1 }),

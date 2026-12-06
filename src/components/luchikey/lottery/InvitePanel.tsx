@@ -7,7 +7,8 @@ import {
   PillButton,
   useCopyFeedback,
 } from "@/components/luchikey/kit";
-import { EDITION } from "@/config/edition";
+import { EDITION, mapEditionUrlForHost } from "@/config/edition";
+import { useRelayAccount } from "../account/RelayAccountProvider";
 import { lotteryInviteLink, type LotteryPool } from "@/lib/api/relayLottery";
 import { formatCount, formatUsd } from "@/lib/luchikey/format";
 import { cn } from "@/lib/utils";
@@ -30,14 +31,17 @@ function positiveOr(value: number | undefined, fallback: number): number {
  */
 export function InvitePanel({ pool }: { pool: LotteryPool }) {
   const { t, i18n } = useTranslation();
+  const { status } = useRelayAccount();
   const locale = i18n.language;
   const linkId = useId();
   const invite = useLotteryInvite(pool.id, true);
   const { copied, copy } = useCopyFeedback();
   const summary = invite.data;
-  const link = summary
-    ? lotteryInviteLink(summary.path, EDITION.consoleUrl)
-    : "";
+  const consoleOrigin = mapEditionUrlForHost(
+    EDITION.consoleUrl,
+    status?.effectiveOrigin ?? status?.host,
+  );
+  const link = summary ? lotteryInviteLink(summary.path, consoleOrigin) : "";
   const config = pool.inviteConfig;
 
   return (

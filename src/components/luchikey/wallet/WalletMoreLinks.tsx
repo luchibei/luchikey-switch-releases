@@ -36,6 +36,7 @@ import { AffiliateDialog } from "./AffiliateDialog";
 import { useCouponList } from "./coupons/couponQueries";
 import { requestCouponsView } from "./coupons/couponsIntent";
 import { useReturnFocus } from "./coupons/useReturnFocus";
+import { useRelayAccount } from "../account/RelayAccountProvider";
 import { openShop } from "./openShop";
 import { usePaymentCenter } from "./payment/PaymentCenter";
 import { useTopUpState } from "./payment/useTopUpState";
@@ -94,6 +95,7 @@ export function WalletMoreLinks({
 }) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
+  const { status } = useRelayAccount();
   const openConsole = useOpenRelayConsole();
   const { openOrders } = usePaymentCenter();
   const support = useSupportCenter();
@@ -189,7 +191,8 @@ export function WalletMoreLinks({
       native: false,
       hint: t("luchikey.shop.hint"),
       title: t("luchikey.wallet.membershipHint"),
-      open: () => openShop(t, i18n.language),
+      open: () =>
+        openShop(t, i18n.language, status?.effectiveOrigin ?? status?.host),
     },
     support.enabled
       ? {

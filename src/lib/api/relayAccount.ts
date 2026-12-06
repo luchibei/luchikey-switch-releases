@@ -59,6 +59,8 @@ export interface RelayAccountStatus {
   /** 密码已通过，正等两步验证码 */
   twoFactorPending: boolean;
   host: string;
+  /** 当前实际命中的网关 origin（主域不可达回退 `.cn` 时为 `.cn` origin） */
+  effectiveOrigin?: string;
 }
 
 export interface RelayAgreementDocument {

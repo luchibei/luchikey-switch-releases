@@ -1,14 +1,6 @@
-import { useContext, useEffect, useState, type CSSProperties } from "react";
+import { useContext, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Monitor,
-  Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Search,
-  Settings,
-  Sun,
-} from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, Search, Settings } from "lucide-react";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { IconCircleButton } from "@/components/luchikey/kit";
 import {
@@ -16,14 +8,6 @@ import {
   TITLE_STRIP,
   WindowControlsContext,
 } from "@/components/shell/AppPageHeader";
-import { useOptionalTheme } from "@/components/theme-provider";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { EDITION } from "@/config/edition";
 import { useUpdate } from "@/contexts/UpdateContext";
@@ -33,10 +17,12 @@ import {
   paletteShortcutLabel,
   shortcutLabel,
 } from "../hub/useCommandPalette";
+import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
 import { NoticeBell } from "../notices/NoticeBell";
 import { TitleStatusDot } from "../status/HomeStatusRow";
 import { StudioMenu } from "../studio/StudioMenu";
 import { AccountMenu } from "./AccountMenu";
+import { AppearanceMenu } from "./AppearanceMenu";
 import { LanguageMenu } from "./LanguageMenu";
 
 /** 左边留白；macOS 左上角是红绿灯（约 70px），标志往右让开 */
@@ -79,42 +65,18 @@ export function TitleStrip({
 }: TitleStripProps) {
   const { t } = useTranslation();
   const windowControls = useContext(WindowControlsContext);
-  const { hasUpdate } = useUpdate();
-  const themeCtx = useOptionalTheme();
-  const [systemDark, setSystemDark] = useState<boolean>(
-    () =>
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true,
-  );
-  useEffect(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return;
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    setSystemDark(media.matches);
-    const onChange = (event?: MediaQueryListEvent) => {
-      setSystemDark(event?.matches ?? media.matches);
-    };
-    if (typeof media.addEventListener === "function") {
-      media.addEventListener("change", onChange);
-      return () => media.removeEventListener("change", onChange);
-    }
-    media.addListener?.(onChange);
-    return () => media.removeListener?.(onChange);
-  }, []);
+  const { hasUpdate, isDismissed } = useUpdate();
+  const showUpdateDot = hasUpdate && !isDismissed;
+  const signedIn = Boolean(useOptionalRelayAccount()?.signedIn);
   // 自绘窗口按钮时没有系统标题栏，标题条必须能拖（Linux 也强制带上，同 AppPageHeader）
   const dragAttr = windowControls
     ? { "data-tauri-drag-region": true }
     : DRAG_REGION_ATTR;
   const startPadding =
     isMac() && !windowControls ? MAC_TRAFFIC_LIGHTS_PADDING : START_PADDING;
-  const settingsLabel = hasUpdate
+  const settingsLabel = showUpdateDot
     ? t("nav.settingsHasUpdate")
     : t("nav.settings");
-  const resolvedDark =
-    themeCtx != null &&
-    (themeCtx.theme === "dark" || (themeCtx.theme === "system" && systemDark));
-  const appearanceLabel = t("luchikey.nav.appearance");
-  const appearanceIcon =
-    themeCtx?.theme === "system" ? Monitor : resolvedDark ? Moon : Sun;
   const walletToggleLabel = walletToggle?.collapsed
     ? t("luchikey.nav.expandWallet")
     : t("luchikey.nav.collapseWallet");
@@ -177,39 +139,10 @@ export function TitleStrip({
         {onOpenSearch && <SearchButton onOpenSearch={onOpenSearch} />}
         {/* 公告：未读的显示数字，点开看全部公告 */}
         <NoticeBell />
-        <LanguageMenu className="hidden min-[1000px]:inline-flex" />
-        {themeCtx && (
-          <DropdownMenu>
-            <HoverTip content={appearanceLabel} disableHoverableContent>
-              <DropdownMenuTrigger asChild>
-                <IconCircleButton
-                  aria-label={appearanceLabel}
-                  title=""
-                  icon={appearanceIcon}
-                  variant="white"
-                />
-              </DropdownMenuTrigger>
-            </HoverTip>
-            <DropdownMenuContent align="end">
-              <DropdownMenuRadioGroup
-                value={themeCtx.theme}
-                onValueChange={(v) =>
-                  themeCtx.setTheme(v as "system" | "light" | "dark")
-                }
-              >
-                <DropdownMenuRadioItem value="system">
-                  {t("settings.themeSystem")}
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="light">
-                  {t("settings.themeLight")}
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="dark">
-                  {t("settings.themeDark")}
-                </DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+        <LanguageMenu
+          className={signedIn ? "hidden min-[1000px]:inline-flex" : undefined}
+        />
+        <AppearanceMenu />
         <span className="relative ms-1 inline-flex">
           <HoverTip
             content={`${settingsLabel} · ${shortcutLabel(",")}`}
@@ -225,7 +158,7 @@ export function TitleStrip({
               onClick={onOpenSettings}
             />
           </HoverTip>
-          {hasUpdate && (
+          {showUpdateDot && (
             <span
               aria-hidden="true"
               className="pointer-events-none absolute -end-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-[color:var(--lk-window)] bg-success"

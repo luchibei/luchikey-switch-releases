@@ -71,10 +71,12 @@ function formatDay(time: number): string {
 
 /** 同一天出现几次就加起来；不是有限数或者是负数的金额不算 */
 function costsByDate(points: readonly SpendPoint[]): Map<string, number> {
-  return points.reduce((byDate, { date, actualCost }) => {
-    if (!Number.isFinite(actualCost) || actualCost < 0) return byDate;
-    return new Map(byDate).set(date, (byDate.get(date) ?? 0) + actualCost);
-  }, new Map<string, number>());
+  const byDate = new Map<string, number>();
+  for (const { date, actualCost } of points) {
+    if (!Number.isFinite(actualCost) || actualCost < 0) continue;
+    byDate.set(date, (byDate.get(date) ?? 0) + actualCost);
+  }
+  return byDate;
 }
 
 /** 以网关的「今天」结尾的 7 天；认不出网关给的日期时返回 null（不画图） */

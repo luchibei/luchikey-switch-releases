@@ -23,7 +23,7 @@ export LUCHIKEY_WORK_VOLUME="${LUCHIKEY_WORK_VOLUME:-luchikey-switch-winbuild-wo
 exec bash "$script_dir/run.sh" '
 target=x86_64-pc-windows-gnu
 release="$CARGO_TARGET_DIR/$target/release"
-version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+version=$(node -p "require(\"./src-tauri/tauri.conf.json\").version")
 
 # Clean stale NSIS installers before building so old versions can never be picked.
 rm -f "$release"/bundle/nsis/*-setup.exe "$release"/bundle/nsis/*-setup.exe.sig
@@ -53,7 +53,7 @@ fi
 cp -v "$release"/luchikey-switch.exe /out/portable/
 # The GNU target cannot link the WebView2 loader statically; it has to sit next to the exe.
 find "$release" -maxdepth 1 -name "WebView2Loader.dll" -exec cp -v {} /out/portable/ \;
-cat > /out/portable/portable.ini <<'EOF'
+cat > /out/portable/portable.ini <<'\''EOF'\''
 # LuchiKey Switch portable build marker
 portable=true
 EOF

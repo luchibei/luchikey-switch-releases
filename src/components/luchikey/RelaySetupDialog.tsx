@@ -23,14 +23,16 @@ import {
   RoundBadge,
   ToolMark,
 } from "@/components/luchikey/kit";
-import { providersApi } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { RELAY_APPS, type RelayAppId } from "@/config/edition";
+import type { ProvidersQueryData } from "@/lib/query/queries";
 import {
   applyRelayKey,
   checkRelayKey,
+  findRelayProvider,
   formatAppList,
+  isCodexRelayImageEnabled,
   resolveEffectiveRelayBaseUrl,
   type RelayKeyCheck,
 } from "@/lib/luchikey/relay";
@@ -38,6 +40,8 @@ import { useOpenRelayConsole } from "./useOpenRelayConsole";
 import {
   notifySwitchResultExtras,
   useAccountKeyContext,
+  useRefreshTools,
+  type AccountKeyContext,
 } from "./useRelayActions";
 
 /** 输入停下来这么久之后再去识别 Key，免得边粘贴边发请求 */
@@ -73,6 +77,7 @@ export function RelaySetupDialog({
   const openConsole = useOpenRelayConsole();
   const queryClient = useQueryClient();
   const accountKeyContext = useAccountKeyContext();
+  const refresh = useRefreshTools();
   const keyInputId = useId();
   const codexImageId = useId();
   const activateId = useId();
@@ -82,9 +87,8 @@ export function RelaySetupDialog({
   const [selected, setSelected] = useState<readonly RelayAppId[]>([initialApp]);
   const [activate, setActivate] = useState(true);
   const [codexImageEnabled, setCodexImageEnabled] = useState(true);
-  const [accountCodexImageSupport, setAccountCodexImageSupport] = useState<
-    boolean | undefined
-  >(undefined);
+  const [accountKeyInfo, setAccountKeyInfo] = useState<AccountKeyContext>({});
+  const [hasExistingCodexRelay, setHasExistingCodexRelay] = useState(false);
   const [check, setCheck] = useState<CheckState>({ status: "idle" });
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -95,15 +99,25 @@ export function RelaySetupDialog({
   const manualCodexImageRef = useRef(false);
   const savingRef = useRef(false);
 
-  // 每次打开都从头开始：不把上次粘贴的 Key 留在界面上
+  // 每次打开都从头开始：不把上次粘贴的 Key 留在界面上；已有 Codex 中转站卡时继承当前生图开关状态
   useEffect(() => {
     if (!open) return;
+    const codexData = queryClient.getQueryData<ProvidersQueryData>([
+      "providers",
+      "codex",
+    ]);
+    const existingCodex = codexData
+      ? findRelayProvider("codex", codexData.providers)
+      : undefined;
+    setHasExistingCodexRelay(Boolean(existingCodex));
     setApiKey("");
     setShowKey(false);
     setSelected([initialApp]);
     setActivate(true);
-    setCodexImageEnabled(true);
-    setAccountCodexImageSupport(undefined);
+    setCodexImageEnabled(
+      existingCodex ? isCodexRelayImageEnabled(existingCodex) : true,
+    );
+    setAccountKeyInfo({});
     setCheck({ status: "idle" });
     setSaving(false);
     setFormError(null);
@@ -111,7 +125,7 @@ export function RelaySetupDialog({
     manualSelectionRef.current = false;
     manualCodexImageRef.current = false;
     savingRef.current = false;
-  }, [open, initialApp]);
+  }, [open, initialApp, queryClient]);
 
   const trimmedKey = apiKey.trim();
 
@@ -136,7 +150,7 @@ export function RelaySetupDialog({
         if (result.status === "ok") {
           void accountKeyContext(trimmedKey).then((ctx) => {
             if (latestKey.current !== trimmedKey) return;
-            setAccountCodexImageSupport(ctx.codexAllowImageGeneration);
+            setAccountKeyInfo(ctx);
             if (
               !manualCodexImageRef.current &&
               ctx.codexAllowImageGeneration !== undefined
@@ -205,8 +219,14 @@ export function RelaySetupDialog({
         ? !manualCodexImageRef.current &&
           keyContext.codexAllowImageGeneration !== undefined
           ? keyContext.codexAllowImageGeneration
-          : codexImageEnabled
+          : !manualCodexImageRef.current &&
+              keyContext.codexAllowImageGeneration === undefined &&
+              hasExistingCodexRelay
+            ? undefined
+            : codexImageEnabled
         : undefined;
+      const verifiedOrigin =
+        verified.status === "ok" ? verified.relayOrigin : undefined;
       const results = await applyRelayKey({
         apiKey: trimmedKey,
         apps,
@@ -216,32 +236,32 @@ export function RelaySetupDialog({
         // 是当前账号里的 Key 时按它的分组定请求地址；回退 .cn 验证成功时同步切到 .cn
         baseUrl: resolveEffectiveRelayBaseUrl(
           keyContext.baseUrl,
-          verified.status === "ok" ? verified.relayOrigin : undefined,
+          verifiedOrigin,
         ),
+        relayOrigin: verifiedOrigin,
         codexAllowImageGeneration: resolvedCodexImage,
       });
 
-      await Promise.all(
-        results.map((result) =>
-          queryClient.invalidateQueries({
-            queryKey: ["providers", result.appId],
-          }),
-        ),
+      await refresh(
+        results.map((result) => ({
+          appId: result.appId,
+          providerId: result.providerId,
+        })),
       );
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
-      try {
-        await providersApi.updateTrayMenu();
-      } catch (error) {
-        console.error("[luchikey] Failed to update tray menu", error);
-      }
 
       const succeeded = results.filter((result) => result.ok);
       const failed = results.filter((result) => !result.ok);
       for (const result of failed) {
+        const errorText = result.savedBeforeSwitchError
+          ? t("luchikey.setup.savedPartialSwitchFailed", {
+              error: result.error ?? t("common.unknown"),
+              defaultValue: "配置已保存，但切换失败：{{error}}",
+            })
+          : (result.error ?? t("common.unknown"));
         toast.error(
           t("luchikey.setup.failed", {
             app: APP_DISPLAY_NAME[result.appId],
-            error: result.error ?? t("common.unknown"),
+            error: errorText,
           }),
           { duration: 8000, closeButton: true },
         );
@@ -385,11 +405,29 @@ export function RelaySetupDialog({
                     }}
                   />
                 </div>
-                {accountCodexImageSupport === false && codexImageEnabled && (
-                  <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-status-warn-fg)]">
-                    {t("luchikey.setup.codexImageTextOnlyWarn")}
-                  </p>
-                )}
+                {accountKeyInfo.codexAllowImageGeneration === false &&
+                  codexImageEnabled && (
+                    <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-status-warn-fg)]">
+                      {t("luchikey.setup.codexImageTextOnlyWarn")}
+                    </p>
+                  )}
+                {accountKeyInfo.codexImageFallbackVia &&
+                  accountKeyInfo.codexImageFallbackGroupName &&
+                  codexImageEnabled && (
+                    <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+                      {accountKeyInfo.codexImageFallbackPrice &&
+                      accountKeyInfo.codexImageFallbackPrice > 0
+                        ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
+                            group: accountKeyInfo.codexImageFallbackGroupName,
+                            price: accountKeyInfo.codexImageFallbackPrice,
+                            defaultValue: `跨分组生图：${accountKeyInfo.codexImageFallbackGroupName}（$${accountKeyInfo.codexImageFallbackPrice}/次）`,
+                          })
+                        : t("luchikey.tools.codexImageFallbackHint", {
+                            group: accountKeyInfo.codexImageFallbackGroupName,
+                            defaultValue: `跨分组生图：${accountKeyInfo.codexImageFallbackGroupName}`,
+                          })}
+                    </p>
+                  )}
               </div>
             )}
 

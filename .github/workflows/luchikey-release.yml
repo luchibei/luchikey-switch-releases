@@ -170,6 +170,8 @@ jobs:
         env:
           VERSION: ${{ needs.setup.outputs.version }}
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           $targetRoot = 'src-tauri/target/release'
@@ -525,12 +527,11 @@ jobs:
           fi
 
           tar_root="LuchiKey-Switch_${VERSION}_linux-x64"
-          mkdir -p "/tmp/$tar_root"
-          cp -v "$release/luchikey-switch" "/tmp/$tar_root/luchikey-switch"
-          chmod 0755 "/tmp/$tar_root/luchikey-switch"
-          cp -v "src-tauri/icons/128x128.png" "/tmp/$tar_root/luchikey-switch.png"
-          tar -C /tmp -czf "$out_dir/${tar_root}.tar.gz" "$tar_root"
-          rm -rf "/tmp/$tar_root"
+          bash luchikey/scripts/package-linux-portable.sh \
+            --version "$VERSION" \
+            --binary "$release/luchikey-switch" \
+            --icon "src-tauri/icons/128x128.png" \
+            --out "$out_dir/${tar_root}.tar.gz"
           ls -la "$out_dir"
 
       - name: Upload Linux artifacts

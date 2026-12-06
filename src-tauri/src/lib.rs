@@ -39,6 +39,8 @@ mod kimi_session;
 mod lightweight;
 #[cfg(target_os = "linux")]
 mod linux_fix;
+#[cfg(target_os = "linux")]
+mod linux_window_geometry;
 pub mod live;
 #[cfg(target_os = "macos")]
 mod macos_tray_window;
@@ -82,7 +84,7 @@ use crate::sync_utils::MutexExt;
 pub use app_config::{AppType, InstalledSkill, McpApps, McpServer, MultiAppConfig, SkillApps};
 pub use codex_config::{
     extract_codex_experimental_bearer_token, get_codex_auth_path, get_codex_config_path,
-    read_codex_live_settings, write_codex_live_atomic,
+    read_codex_live_settings,
 };
 pub use commands::*;
 pub use config::{get_claude_mcp_path, get_claude_settings_path, read_json_file};
@@ -555,6 +557,7 @@ pub fn run() {
                 .on_webview_ready(|webview| linux_fix::configure_webview(&webview))
                 .build(),
         );
+        builder = builder.plugin(linux_window_geometry::init());
     }
 
     #[cfg(target_os = "windows")]
@@ -608,6 +611,12 @@ pub fn run() {
         });
     }
 
+    let window_state = tauri_plugin_window_state::Builder::default()
+        .with_state_flags(window_state_flags())
+        .with_denylist(&[tray_panel::PANEL_LABEL]);
+    #[cfg(target_os = "linux")]
+    let window_state = window_state.skip_initial_state("main");
+
     let builder = builder
         // 注册 deep-link 插件（处理 macOS AppleEvent 和其他平台的深链接）
         .plugin(tauri_plugin_deep_link::init())
@@ -649,12 +658,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::new().build())
-        .plugin(
-            tauri_plugin_window_state::Builder::default()
-                .with_state_flags(window_state_flags())
-                .with_denylist(&[tray_panel::PANEL_LABEL])
-                .build(),
-        )
+        .plugin(window_state.build())
         .setup(|app| {
             let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -668,9 +672,23 @@ pub fn run() {
 
                 let log_dir = panic_hook::get_log_dir();
 
-                // 确保日志目录存在
+                // 确保日志目录存在且 Unix 下收紧日志目录及日志文件权限为仅当前用户可读写
                 if let Err(e) = std::fs::create_dir_all(&log_dir) {
                     eprintln!("创建日志目录失败: {e}");
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                    let _ = std::fs::set_permissions(&log_dir, std::fs::Permissions::from_mode(0o700));
+                    let log_file = log_dir.join("cc-switch.log");
+                    if let Ok(file) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .mode(0o600)
+                        .open(&log_file)
+                    {
+                        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+                    }
                 }
 
                 app.handle().plugin(
@@ -716,16 +734,15 @@ pub fn run() {
             // 注册 Updater 插件（桌面端）；仅在配置了真实公钥时启用，避免占位符公钥启动报错。
             #[cfg(desktop)]
             {
-                let updater_configured = serde_json::from_str::<serde_json::Value>(include_str!(
-                    "../tauri.conf.json"
-                ))
-                .ok()
-                .and_then(|cfg| {
-                    cfg.pointer("/plugins/updater/pubkey")
-                        .and_then(serde_json::Value::as_str)
-                        .map(|s| !s.trim().is_empty() && s != "LUCHIKEY_UPDATER_PUBKEY_NOT_CONFIGURED")
-                })
-                .unwrap_or(false);
+                let updater_configured = app
+                    .config()
+                    .plugins
+                    .0
+                    .get("updater")
+                    .and_then(|cfg| cfg.get("pubkey"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| !s.trim().is_empty() && s != "LUCHIKEY_UPDATER_PUBKEY_NOT_CONFIGURED")
+                    .unwrap_or(false);
                 if updater_configured {
                     if let Err(e) = app
                         .handle()
@@ -820,6 +837,7 @@ pub fn run() {
                         {
                             let _ = window.set_skip_taskbar(false);
                         }
+                        #[cfg(not(target_os = "linux"))]
                         window_fit::fit_to_work_area(&window);
                         let _ = window.show();
                         let _ = window.set_focus();
@@ -1282,8 +1300,29 @@ pub fn run() {
                         .ok()
                         .and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned()))
                         .map(|binary| format!("applications/{binary}-handler.desktop"));
+                    let expected_exec = std::env::var_os("APPIMAGE")
+                        .filter(|v| !v.is_empty())
+                        .map(std::path::PathBuf::from)
+                        .filter(|p| p.is_absolute())
+                        .or_else(|| std::env::current_exe().ok());
                     let should_register = match (app.path().data_dir(), handler_file) {
-                        (Ok(dir), Some(file)) => !dir.join(file).exists(),
+                        (Ok(dir), Some(file)) => {
+                            let path = dir.join(file);
+                            if !path.exists() {
+                                true
+                            } else if let (Ok(content), Some(exe)) =
+                                (std::fs::read_to_string(&path), expected_exec)
+                            {
+                                let exe_str = exe.to_string_lossy();
+                                !content.lines().any(|line| {
+                                    line.trim_start()
+                                        .strip_prefix("Exec=")
+                                        .is_some_and(|cmd| cmd.contains(exe_str.as_ref()))
+                                })
+                            } else {
+                                false
+                            }
+                        }
                         _ => true,
                     };
 
@@ -1661,6 +1700,7 @@ pub fn run() {
                 }
                 // window-state 插件恢复的位置可能压在任务栏 / Dock 下面，首次显示前收回工作区。
                 // 放在装饰设置之后，按最终的窗口外框计算。
+                #[cfg(not(target_os = "linux"))]
                 window_fit::fit_to_work_area(&window);
                 // 上次退出时在轻量模式：照旧只留托盘。由深链接冷启动的要给用户看导入对话框，正常启动。
                 if settings.lightweight_mode && !startup_deeplink {
@@ -1691,8 +1731,7 @@ pub fn run() {
                     log::info!("正常启动模式：主窗口已显示");
 
                     // Linux: 解决首次启动 UI 无响应问题（Tauri #10746 + wry #637）。
-                    // 启动时 webview 未获取焦点 + surface 尺寸协商失败，导致点击无效。
-                    // 这里做 set_focus + 伪 resize，等价于无视觉版本的"最大化-还原"。
+                    // 激活焦点并重新分配 WebView 的 GTK 布局。
                     #[cfg(target_os = "linux")]
                     {
                         linux_fix::nudge_main_window(window.clone(), "startup");
@@ -1757,7 +1796,6 @@ pub fn run() {
             commands::download_app_update,
             commands::check_app_update_available,
             commands::check_app_update_details,
-            commands::check_for_updates,
             commands::open_portable_update_download,
             commands::is_portable_mode,
             commands::is_auto_install_supported,
@@ -2213,6 +2251,7 @@ pub fn run() {
                 // 注册的图标仍残留在系统托盘（鼠标悬停 Shell 才会重绘发现进程已死）。
                 // macOS 上不移除（会删掉菜单栏位置），见函数注释。
                 remove_tray_icon_before_exit(&app_handle);
+                destroy_single_instance_lock(&app_handle);
                 log::info!("清理完成，退出应用");
 
                 // 短暂等待确保所有 I/O 操作（如数据库写入）刷新到磁盘
@@ -2262,7 +2301,7 @@ pub fn run() {
 /// 把接上代理的客户端都指回直连（模式和代理路由保留，下次启动再接上），再停止代理。
 /// 客户端不能一直指着代理：开机自启默认关闭，CC Switch 一关客户端就连不上了。
 pub async fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
-    commands::clear_pending_secret();
+    let _ = tokio::task::spawn_blocking(commands::clear_pending_secret).await;
     // 「添加账号」登到一半就退出：写回被临时清空的 agy 登录
     if let Some(agy) = app_handle.try_state::<commands::AgyAccountState>() {
         agy.0.abandon_pending_logins().await;
@@ -2617,12 +2656,17 @@ fn classify_exit_request(code: Option<i32>) -> ExitRequestAction {
 // ============================================================
 
 fn window_state_flags() -> StateFlags {
-    StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED
+    let flags = StateFlags::POSITION | StateFlags::MAXIMIZED;
+    #[cfg(not(target_os = "linux"))]
+    let flags = flags | StateFlags::SIZE;
+    flags
 }
 
 /// 当前应用的退出路径会拦截 `ExitRequested` 并最终直接 `std::process::exit(0)`，
 /// 这里需要在真正结束进程前手动落盘，避免 window-state 插件的默认退出钩子被绕过。
 pub fn save_window_state_before_exit(app_handle: &tauri::AppHandle) {
+    #[cfg(target_os = "linux")]
+    linux_window_geometry::save(app_handle);
     if let Err(err) = app_handle.save_window_state(window_state_flags()) {
         log::error!("退出前保存窗口状态失败: {err}");
     } else {

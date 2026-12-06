@@ -265,7 +265,7 @@ describe("RelayAccountProvider", () => {
     await waitFor(() => expect(context.gatewayError).not.toBeNull());
 
     await queryClient.fetchQuery({
-      queryKey: relayQueryKeys.mcpLocalServers,
+      queryKey: ["mcp", "all"],
       queryFn: async () => [],
     });
     expect(context.gatewayError).not.toBeNull();

@@ -2,7 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ExternalLink } from "lucide-react";
 import { PillButton, SegmentedSwitch } from "@/components/luchikey/kit";
-import { EDITION } from "@/config/edition";
+import { EDITION, mapEditionUrlForHost } from "@/config/edition";
+import { getPreferredRelayOrigin } from "@/lib/luchikey/relay";
 import { settingsApi } from "@/lib/api/settings";
 import { groupAllowsImageGeneration } from "@/lib/luchikey/keyTools";
 import type { RelayGroup } from "@/lib/api/relayAccount";
@@ -81,7 +82,15 @@ export function ElsewhereSnippets({
           variant="outline"
           size="sm"
           icon={ExternalLink}
-          onClick={() => void settingsApi.openExternal(EDITION.docsUrl)}
+          onClick={() => {
+            const docsUrl = mapEditionUrlForHost(
+              EDITION.docsUrl,
+              getPreferredRelayOrigin(),
+            );
+            void settingsApi.openExternal(docsUrl).catch((error) => {
+              console.warn("[luchikey] Failed to open docs URL", error);
+            });
+          }}
         >
           {t("luchikey.keyTools.elsewhere.typesafeDocs")}
         </PillButton>

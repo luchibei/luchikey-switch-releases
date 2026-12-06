@@ -1,9 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { z } from "zod";
-import { EDITION } from "@/config/edition";
+import { RELAY_ORIGINS } from "@/config/edition";
 import { bool, list, optionalStr, relayCall, str } from "./relayGateway";
 
 const BASE64URL_GRANT_RE = /^[A-Za-z0-9_-]{43}$/;
+
+const ALLOWED_MCP_HOSTS = new Set(
+  RELAY_ORIGINS.map((url) => new URL(url).host.toLowerCase()),
+);
 
 /**
  * 校验网关返回的 MCP resource 地址：
@@ -24,14 +28,10 @@ export function validateMcpResourceUrl(raw: string): string {
   if (parsed.pathname !== "/api/v1/mcp") {
     throw new Error("INVALID_MCP_RESOURCE_PATH");
   }
-  const expectedOrigin = new URL(EDITION.relayBaseUrl);
   const host = parsed.hostname.toLowerCase();
   const isLoopback = host === "127.0.0.1" || host === "localhost";
   if (parsed.protocol === "https:") {
-    if (
-      !isLoopback &&
-      parsed.host.toLowerCase() !== expectedOrigin.host.toLowerCase()
-    ) {
+    if (!isLoopback && !ALLOWED_MCP_HOSTS.has(parsed.host.toLowerCase())) {
       throw new Error("MCP_RESOURCE_HOST_MISMATCH");
     }
   } else if (!(parsed.protocol === "http:" && isLoopback)) {

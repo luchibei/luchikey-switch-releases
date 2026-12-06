@@ -98,6 +98,24 @@ def resolve_mac_hash_entries(
     return entries
 
 
+def resolve_windows_msi(
+    version: str,
+    version_dir: pathlib.Path,
+    sums: dict[str, str],
+) -> tuple[str, int, str] | None:
+    """Return (filename, size, sha256) for Windows MSI installer if present with checksum."""
+    candidates = [
+        version_dir / f"LuchiKey-Switch_{version}_x64_en-US.msi",
+        *sorted(version_dir.glob(f"LuchiKey-Switch_{version}_x64*.msi")),
+    ]
+    for path in candidates:
+        if path.is_file():
+            digest = sums.get(path.name)
+            if digest:
+                return (path.name, path.stat().st_size, digest)
+    return None
+
+
 def resolve_linux_downloads(
     version: str,
     version_dir: pathlib.Path,
@@ -149,6 +167,7 @@ def build_html(
     notes: list[str],
     mac_downloads: list[tuple[str, str]],
     mac_hash_entries: list[tuple[str, str, str]] | None = None,
+    windows_msi: tuple[str, int, str] | None = None,
     linux_downloads: list[tuple[str, str]] | None = None,
     linux_hash_entries: list[tuple[str, str, str]] | None = None,
     logo_src: str,
@@ -174,6 +193,36 @@ def build_html(
     )
     ps_setup_cmd = html.escape(f"Get-FileHash .\\{setup_name} -Algorithm SHA256")
     ps_portable_cmd = html.escape(f"Get-FileHash .\\{portable_name} -Algorithm SHA256")
+
+    if windows_msi is not None:
+        msi_name, msi_size, msi_sha = windows_msi
+        msi_name_esc = html.escape(msi_name)
+        msi_size_esc = html.escape(format_size(msi_size))
+        msi_sha_esc = html.escape(msi_sha)
+        msi_href = html.escape(f"./v{version}/{msi_name}")
+        ps_msi_cmd = html.escape(f"Get-FileHash .\\{msi_name} -Algorithm SHA256")
+        msi_cta_block = f"""
+          <div class="mac-row" aria-label="Windows MSI 安装包">
+            <span class="mac-label">Windows MSI：</span>
+            <a id="lk-msi-link" class="mac-pill" href="{msi_href}" download="{msi_name_esc}">{msi_name_esc} · {msi_size_esc}</a>
+          </div>"""
+        msi_hash_item_html = f"""
+          <div class="hash-item">
+            <div class="hash-meta">
+              <div class="hash-file">{msi_name_esc}</div>
+              <code class="hash-code">{msi_sha_esc}</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy="{msi_sha_esc}" data-label="Windows MSI SHA-256 摘要">复制摘要</button>
+          </div>"""
+        msi_cmd_box_html = f"""
+          <div class="cmd-box">
+            <code>{ps_msi_cmd}</code>
+            <button type="button" class="copy-btn" data-copy="{ps_msi_cmd}" data-label="Windows MSI PowerShell 校验命令">复制 MSI 校验命令</button>
+          </div>"""
+    else:
+        msi_cta_block = ""
+        msi_hash_item_html = ""
+        msi_cmd_box_html = ""
     notes_items = "".join(f"<li>{html.escape(item)}</li>" for item in notes)
 
     if mac_downloads:
@@ -998,7 +1047,7 @@ def build_html(
               </span>
               <span class="btn-badge">免安装 ZIP</span>
             </a>
-          </div>{mac_cta_block}{linux_cta_block}
+          </div>{msi_cta_block}{mac_cta_block}{linux_cta_block}
 
           <ul class="mode-notes">
             <li><strong>安装版 (.exe)</strong>：支持应用内检测新版本、Ed25519 验签（含版本防降级绑定）与一键静默覆盖升级，不丢失现有配置与登录状态。</li>
@@ -1069,7 +1118,7 @@ def build_html(
               <code class="hash-code">{portable_sha_esc}</code>
             </div>
             <button type="button" class="copy-btn" data-copy="{portable_sha_esc}" data-label="便携版 SHA-256 摘要">复制摘要</button>
-          </div>{mac_hash_items_html}{linux_hash_items_html}
+          </div>{msi_hash_item_html}{mac_hash_items_html}{linux_hash_items_html}
         </div>
 
         <div class="cmd-list">
@@ -1080,7 +1129,7 @@ def build_html(
           <div class="cmd-box">
             <code>{ps_portable_cmd}</code>
             <button type="button" class="copy-btn" data-copy="{ps_portable_cmd}" data-label="便携版 PowerShell 校验命令">复制便携版校验命令</button>
-          </div>{mac_cmd_boxes_html}{linux_cmd_boxes_html}
+          </div>{msi_cmd_box_html}{mac_cmd_boxes_html}{linux_cmd_boxes_html}
         </div>
       </section>
     </section>
@@ -1286,6 +1335,7 @@ def main(argv: list[str] | None = None) -> int:
         notes=normalize_notes(raw_notes, version),
         mac_downloads=resolve_mac_downloads(version, args.version_dir, platforms),
         mac_hash_entries=resolve_mac_hash_entries(version, args.version_dir, sums),
+        windows_msi=resolve_windows_msi(version, args.version_dir, sums),
         linux_downloads=resolve_linux_downloads(version, args.version_dir),
         linux_hash_entries=resolve_linux_hash_entries(version, args.version_dir, sums),
         logo_src=logo_src,

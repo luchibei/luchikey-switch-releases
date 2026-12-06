@@ -52,7 +52,7 @@ function parseClockMinutes(hhmm: string): number | null {
   ) {
     return null;
   }
-  return h * 60 + m;
+  return h * 60 + m + s / 60;
 }
 
 /** 判断两个 HH:mm / HH:mm:ss 时间构成的窗口是否为可解析的有效高峰时段 */
@@ -90,6 +90,7 @@ function parseUtcOffsetMinutes(utcOffset?: string): number | null {
   const sign = match[1] === "-" ? -1 : 1;
   const hours = Number(match[2]);
   const mins = Number(match[3] ?? "0");
+  if (hours > 14 || mins > 59 || (hours === 14 && mins > 0)) return null;
   return sign * (hours * 60 + mins);
 }
 
@@ -319,14 +320,14 @@ export function resolveIntervalPrices(
   const cacheWrite1hPerMillion =
     interval.cacheWrite1hPrice !== null
       ? interval.cacheWrite1hPrice * 1e6 * rate
-      : interval.cacheWritePrice !== null
-        ? interval.cacheWritePrice * 1e6 * rate
-        : base.cacheWrite1hPrice !== null
-          ? base.cacheWrite1hPrice *
+      : base.cacheWrite1hPrice === null
+        ? null
+        : interval.cacheWritePrice !== null
+          ? interval.cacheWritePrice * 1e6 * rate
+          : base.cacheWrite1hPrice *
             (interval.cacheWriteMultiplier ?? 1) *
             1e6 *
-            rate
-          : null;
+            rate;
   const cacheWrite12hPerMillion =
     interval.cacheWrite12hPrice !== null
       ? interval.cacheWrite12hPrice * 1e6 * rate

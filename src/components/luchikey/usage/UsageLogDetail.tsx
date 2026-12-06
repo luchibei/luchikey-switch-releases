@@ -289,9 +289,17 @@ export function UsageLogDetail({ log, id }: { log: UsageLog; id: string }) {
         )}
         {log.cacheTtlOverridden && (
           <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-            {split.h1 > 0
-              ? t("luchikey.usageDetail.ttl1h")
-              : t("luchikey.usageDetail.ttl5m")}
+            {split.h12 > 0
+              ? t("luchikey.usageDetail.ttl12h", {
+                  defaultValue: "缓存时长被改写：按 12 小时计费",
+                })
+              : split.h1 > 0
+                ? t("luchikey.usageDetail.ttl1h")
+                : split.m30 > 0
+                  ? t("luchikey.usageDetail.ttl30m", {
+                      defaultValue: "缓存时长被改写：按 30 分钟计费",
+                    })
+                  : t("luchikey.usageDetail.ttl5m")}
           </p>
         )}
       </DetailGroup>

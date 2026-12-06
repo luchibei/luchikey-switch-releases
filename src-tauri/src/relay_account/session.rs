@@ -46,6 +46,8 @@ pub struct AccountStatus {
     pub two_factor_pending: bool,
     /// 网关主机名
     pub host: String,
+    /// 当前激活的网关站点 origin（可能已回退到 `.cn` 备用域）
+    pub effective_origin: String,
 }
 
 /// 每次登录（或从凭据库恢复）一个新编号，刷新时不变：用来认出「还是不是同一次登录」，
@@ -418,6 +420,7 @@ impl RelayAccount {
             remembered: state.session.as_ref().is_some_and(|s| s.remembered),
             two_factor_pending: state.pending_two_factor.is_some(),
             host: self.store.host().to_string(),
+            effective_origin: self.client.effective_origin().to_string(),
         }
     }
 

@@ -176,10 +176,3 @@ export function formatResetCountdown(
     ? t("luchikey.subscriptions.countdownMinutes", { mins })
     : `${mins}m`;
 }
-
-export function gatewayValidityDays(days: number, unit: string): number {
-  const cleanUnit = unit.trim().toLowerCase();
-  if (cleanUnit === "week" || cleanUnit === "weeks") return days * 7;
-  if (cleanUnit === "month" || cleanUnit === "months") return days * 30;
-  return days;
-}

@@ -194,7 +194,8 @@ export function couponExpiryText(
   const at = Date.parse(expiresAt);
   if (!Number.isFinite(at)) return null;
   const days = Math.round((startOfDay(at) - startOfDay(now)) / DAY_MS);
-  if (days <= 0) {
+  if (days < 0) return null;
+  if (days === 0) {
     return { text: t("luchikey.coupons.picker.expiresToday"), soon: true };
   }
   if (days <= EXPIRES_SOON_DAYS) {

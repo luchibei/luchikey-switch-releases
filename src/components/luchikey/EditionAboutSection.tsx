@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { SettingsRow } from "@/components/settings/SettingsLayout";
 import { providersApi, settingsApi } from "@/lib/api";
-import { EDITION } from "@/config/edition";
+import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 import {
   useOptionalUpdate,
   useUpdateDownloadProgress,
@@ -76,8 +76,24 @@ export function EditionAboutSection({
   const autoUpdateSavingRef = useRef(false);
   const [notesExpanded, setNotesExpanded] = useState(false);
   const publicSettings = useGatewaySettings(true);
-  const docsUrl = safeDocUrl(publicSettings.data?.docUrl);
   const relayAccount = useOptionalRelayAccount();
+  const relayOrigin =
+    (
+      relayAccount?.status as
+        | { effectiveOrigin?: string; host?: string }
+        | undefined
+    )?.effectiveOrigin ?? relayAccount?.status?.host;
+  const isFallbackCn = Boolean(
+    relayOrigin && /\.luchikey\.cn(?:[:/]|$)/i.test(relayOrigin),
+  );
+  const docsUrl = mapEditionUrlForHost(
+    safeDocUrl(publicSettings.data?.docUrl),
+    relayOrigin,
+  );
+  const downloadUrl = mapEditionUrlForHost(EDITION.downloadUrl, relayOrigin);
+  const isLinux =
+    typeof navigator !== "undefined" &&
+    /linux/i.test(navigator.userAgent || navigator.platform || "");
   const signedIn = Boolean(relayAccount?.signedIn);
   const updateCtx = useOptionalUpdate();
   const selfUpdateActive = EDITION.selfUpdateEnabled && Boolean(updateCtx);
@@ -178,7 +194,10 @@ export function EditionAboutSection({
           );
         } catch (error) {
           console.error("[EditionAboutSection] Portable update failed", error);
-          toast.error(extractErrorMessage(error) || String(error));
+          toast.error(t("settings.updateFailed"), {
+            description: extractErrorMessage(error) || undefined,
+            closeButton: true,
+          });
         }
         return;
       }
@@ -279,6 +298,15 @@ export function EditionAboutSection({
                 {t("settings.portableMode")}
               </Badge>
             )}
+            {isFallbackCn && (
+              <Badge
+                variant="secondary"
+                className="gap-1 px-1.5 py-0 text-badge"
+                title={relayOrigin}
+              >
+                {t("luchikey.about.fallbackCnBadge")}
+              </Badge>
+            )}
           </div>
         </div>
         {selfUpdateActive ? (
@@ -292,7 +320,7 @@ export function EditionAboutSection({
             >
               {isDownloading || autoUpdateDownloading ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
                   {progressText
                     ? `${t("settings.updating")} ${progressText}`
                     : t("settings.updating")}
@@ -300,13 +328,17 @@ export function EditionAboutSection({
               ) : hasUpdate ? (
                 <>
                   <Download className="h-3.5 w-3.5" />
-                  {t("settings.updateTo", {
-                    version: updateInfo?.availableVersion ?? "",
-                  })}
+                  {isPortable || !autoUpdateSupported
+                    ? t("settings.goToDownloadVersion", {
+                        version: updateInfo?.availableVersion ?? "",
+                      })
+                    : t("settings.updateTo", {
+                        version: updateInfo?.availableVersion ?? "",
+                      })}
                 </>
               ) : isChecking ? (
                 <>
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  <RefreshCw className="h-3.5 w-3.5 motion-safe:animate-spin" />
                   {t("settings.checking")}
                 </>
               ) : (
@@ -328,7 +360,9 @@ export function EditionAboutSection({
               >
                 <RefreshCw
                   className={
-                    isChecking ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"
+                    isChecking
+                      ? "h-3.5 w-3.5 motion-safe:animate-spin"
+                      : "h-3.5 w-3.5"
                   }
                 />
                 {t("settings.checkForUpdates")}
@@ -340,7 +374,7 @@ export function EditionAboutSection({
             type="button"
             variant="neutral"
             size="regular"
-            onClick={() => open(EDITION.downloadUrl)}
+            onClick={() => open(downloadUrl)}
           >
             <Download className="h-3.5 w-3.5" />
             {t("luchikey.about.getNewVersion")}
@@ -376,12 +410,18 @@ export function EditionAboutSection({
               )}
             </div>
           )}
-          {isPortable && (
-            <p className="text-fg-2">{t("settings.portableUpdateHint")}</p>
-          )}
+          {isPortable ? (
+            <p className="text-fg-2">
+              {isLinux
+                ? t("settings.portableUpdateHintLinux")
+                : t("settings.portableUpdateHint")}
+            </p>
+          ) : !autoUpdateSupported ? (
+            <p className="text-fg-2">{t("settings.manualUpdateHintLinux")}</p>
+          ) : null}
           {isDownloading && progressText ? (
             <p className="flex items-center gap-1.5 text-fg-2">
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />
               {`${t("settings.updating")} ${progressText}`}
             </p>
           ) : autoUpdateEnabled && autoUpdateSupported && !isPortable ? (
@@ -393,7 +433,7 @@ export function EditionAboutSection({
                 </p>
               ) : autoUpdateDownloading ? (
                 <p className="flex items-center gap-1.5 text-fg-2">
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />
                   {t("autoUpdate.downloadingInline")}
                   {progressText ? ` (${progressText})` : ""}
                 </p>
@@ -491,7 +531,7 @@ export function EditionAboutSection({
             type="button"
             variant="neutral"
             size="compact"
-            onClick={() => open(EDITION.downloadUrl)}
+            onClick={() => open(downloadUrl)}
           >
             <Download className="h-3.5 w-3.5" />
             {t("luchikey.about.getNewVersion")}
@@ -507,7 +547,7 @@ export function EditionAboutSection({
             onClick={() => void clearConsoleLogin()}
           >
             {clearingConsole ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
             ) : (
               <LogOut className="h-3.5 w-3.5" />
             )}

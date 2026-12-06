@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { paymentApi, type PaymentOrder } from "@/lib/api/relayPayment";
@@ -48,9 +48,25 @@ export function useOrderWatch(
     orderId,
     at: Date.now(),
   });
+  const [watchTimedOut, setWatchTimedOut] = useState(false);
+  const [watchGeneration, setWatchGeneration] = useState(0);
   if (startedAtRef.current.orderId !== orderId) {
     startedAtRef.current = { orderId, at: Date.now() };
   }
+
+  useEffect(() => {
+    setWatchTimedOut(false);
+  }, [orderId]);
+
+  useEffect(() => {
+    if (orderId === null || !signedIn) return;
+    const elapsed = Date.now() - startedAtRef.current.at;
+    const remainingMs = Math.max(0, MAX_WATCH_MS - elapsed);
+    const timer = window.setTimeout(() => {
+      setWatchTimedOut(true);
+    }, remainingMs);
+    return () => window.clearTimeout(timer);
+  }, [orderId, signedIn, watchGeneration]);
 
   const query = useQuery({
     queryKey: relayQueryKeys.paymentOrder(orderId ?? 0),
@@ -92,7 +108,8 @@ export function useOrderWatch(
   const verifies = useRef(0);
   const pending =
     (!query.data || orderPhase(query.data.status) === "pending") &&
-    !query.data?.reviewRequired;
+    !query.data?.reviewRequired &&
+    !(query.isError && isTerminalWatchError(query.error));
   useEffect(() => {
     verifies.current = 0;
   }, [orderId]);
@@ -125,9 +142,12 @@ export function useOrderWatch(
     return () => window.clearInterval(timer);
   }, [orderId, outTradeNo, paymentType, pending, queryClient, signedIn]);
 
-  /** 「我付好了」：马上查一次（支付宝、微信顺带去渠道查） */
+  /** 「我付好了」：马上查一次（支付宝、微信顺带去渠道查），并重置自动轮询计时 */
   const checkNow = async () => {
     if (orderId === null) return;
+    startedAtRef.current = { orderId, at: Date.now() };
+    setWatchTimedOut(false);
+    setWatchGeneration((g) => g + 1);
     if (outTradeNo && canVerifyWithProvider(paymentType)) {
       const target = captureProfileTarget(queryClient);
       try {
@@ -151,6 +171,7 @@ export function useOrderWatch(
     credited:
       phase === "paid" && !!query.data && !isCrediting(query.data.status),
     checking: query.isFetching,
+    watchTimedOut,
     error: query.isError ? query.error : null,
     checkNow,
   };

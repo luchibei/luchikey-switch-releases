@@ -14,10 +14,11 @@ import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayAppId } from "@/config/edition";
 import { toast } from "@/lib/toast";
 import {
-  codexAllowsImageGeneration,
+  codexImageGenerationInfo,
   relayBaseUrlFor,
   supportedTools,
 } from "@/lib/luchikey/keyTools";
+import { usePublicSettings } from "../account/queries";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useApplyRelayKey } from "../useRelayActions";
@@ -48,8 +49,20 @@ export function ApplyKeyStep({
 }: ApplyKeyStepProps) {
   const { t, i18n } = useTranslation();
   const applyKey = useApplyRelayKey();
+  const publicSettings = usePublicSettings().data;
   const tools = supportedTools(apiKey, groups);
-  const codexImageSupport = codexAllowsImageGeneration(apiKey, groups);
+  const codexImageInfo = codexImageGenerationInfo(
+    apiKey,
+    groups,
+    publicSettings
+      ? {
+          enabled: publicSettings.codexImageFallbackEnabled,
+          groupName: publicSettings.codexImageFallbackGroupName,
+          price: publicSettings.codexImageFallbackPrice,
+        }
+      : undefined,
+  );
+  const codexImageSupport = codexImageInfo.allowed;
   const [selected, setSelected] = useState<RelayAppId[]>(tools);
   const [applying, setApplying] = useState(false);
   const [revealed, setRevealed] = useState(false);
@@ -158,7 +171,23 @@ export function ApplyKeyStep({
                   {app === "codex" && codexImageSupport !== undefined && (
                     <span className="block truncate text-[12px] leading-4 text-[var(--lk-ink-3)]">
                       {codexImageSupport
-                        ? t("luchikey.tools.codexImageApplySupportedHint")
+                        ? codexImageInfo.viaFallback &&
+                          codexImageInfo.fallbackGroupName
+                          ? codexImageInfo.fallbackPrice &&
+                            codexImageInfo.fallbackPrice > 0
+                            ? t(
+                                "luchikey.tools.codexImageFallbackHintWithPrice",
+                                {
+                                  group: codexImageInfo.fallbackGroupName,
+                                  price: codexImageInfo.fallbackPrice,
+                                  defaultValue: `跨分组生图：${codexImageInfo.fallbackGroupName}（$${codexImageInfo.fallbackPrice}/次）`,
+                                },
+                              )
+                            : t("luchikey.tools.codexImageFallbackHint", {
+                                group: codexImageInfo.fallbackGroupName,
+                                defaultValue: `跨分组生图：${codexImageInfo.fallbackGroupName}`,
+                              })
+                          : t("luchikey.tools.codexImageApplySupportedHint")
                         : t("luchikey.tools.codexImageApplyTextOnlyHint")}
                     </span>
                   )}

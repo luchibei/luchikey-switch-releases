@@ -2198,12 +2198,15 @@ pub(crate) fn update_luchikey_summary(
 ) {
     let mut guard = LUCHIKEY_TRAY_SUMMARY.lock_recover();
     guard.signed_in = signed_in;
-    guard.account_label = account_label.filter(|s| !s.trim().is_empty());
     if signed_in {
+        if let Some(label) = account_label.filter(|s| !s.trim().is_empty()) {
+            guard.account_label = Some(label);
+        }
         if balance.is_some() {
             guard.balance = balance;
         }
     } else {
+        guard.account_label = None;
         guard.balance = None;
     }
 }
@@ -3788,6 +3791,7 @@ pub(crate) fn reveal_main_window(window: &tauri::WebviewWindow, _source: &'stati
     #[cfg(target_os = "windows")]
     let _ = window.set_skip_taskbar(false);
     let _ = window.unminimize();
+    #[cfg(not(target_os = "linux"))]
     crate::window_fit::fit_to_work_area(window);
     if window.show().is_ok() {
         let _ = window.emit("main-window-visibility-changed", ());
@@ -4081,7 +4085,11 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
             });
         }
         "open_website" => {
-            if let Err(e) = crate::host_open::open_url(app, crate::edition::HOME_URL) {
+            let origin = app
+                .try_state::<crate::commands::RelayAccountState>()
+                .and_then(|state| state.effective_origin_opt());
+            let url = crate::edition::map_url_for_host(crate::edition::HOME_URL, origin.as_deref());
+            if let Err(e) = crate::host_open::open_url(app, &url) {
                 log::error!("打开官方网站失败: {e}");
             }
         }

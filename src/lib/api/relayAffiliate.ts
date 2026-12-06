@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EDITION } from "@/config/edition";
+import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 import { isRelayError } from "./relayAccount";
 import {
   list,
@@ -93,6 +93,9 @@ export function isAffiliateQuotaEmpty(error: unknown): boolean {
 }
 
 /** 邀请链接：注册页 + `?aff=邀请码`（和控制台一样） */
-export function inviteLink(code: string): string {
-  return `${EDITION.registerUrl}?aff=${encodeURIComponent(code)}`;
+export function inviteLink(
+  code: string,
+  relayHostOrUrl?: string | null,
+): string {
+  return `${mapEditionUrlForHost(EDITION.registerUrl, relayHostOrUrl)}?aff=${encodeURIComponent(code)}`;
 }

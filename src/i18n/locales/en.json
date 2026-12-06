@@ -5621,7 +5621,7 @@
   "autoUpdate": {
     "toggle": "Download updates automatically",
     "toggleHelp": "Downloads new versions in the background and asks before installing. Nothing is installed without your confirmation.",
-    "unsupported": "Not available for the portable build or Linux deb / rpm packages",
+    "unsupported": "Not available for the portable build or Linux deb / .tar.gz / rpm packages",
     "readyTitle": "v{{version}} has been downloaded",
     "readyBody": "Install it now? CC Switch will restart.",
     "readyBodyRouting": "Install it now? CC Switch will restart, and requests in progress through local routing will be cut off.",

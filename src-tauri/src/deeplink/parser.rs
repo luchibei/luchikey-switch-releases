@@ -135,6 +135,11 @@ fn parse_provider_deeplink(
         .get("name")
         .ok_or_else(|| AppError::InvalidInput("Missing 'name' parameter".to_string()))?
         .clone();
+    if name.trim().is_empty() {
+        return Err(AppError::InvalidInput(
+            "Parameter 'name' cannot be empty".to_string(),
+        ));
+    }
 
     // Make these optional for config file auto-fill (v3.8+)
     let homepage = params.get("homepage").cloned();
@@ -201,12 +206,24 @@ fn parse_provider_deeplink(
         ));
     }
     let config_url = None;
-    let enabled = params.get("enabled").and_then(|v| v.parse::<bool>().ok());
+    let enabled = params
+        .get("enabled")
+        .map(|v| {
+            v.parse::<bool>().map_err(|_| {
+                AppError::InvalidInput(format!("Invalid boolean for 'enabled': '{v}'"))
+            })
+        })
+        .transpose()?;
 
     // Extract usage script fields (v3.9+)
     let usage_enabled = params
         .get("usageEnabled")
-        .and_then(|v| v.parse::<bool>().ok());
+        .map(|v| {
+            v.parse::<bool>().map_err(|_| {
+                AppError::InvalidInput(format!("Invalid boolean for 'usageEnabled': '{v}'"))
+            })
+        })
+        .transpose()?;
     let usage_script = params.get("usageScript").cloned();
     let usage_api_key = params.get("usageApiKey").cloned();
     let usage_base_url = params.get("usageBaseUrl").cloned();
@@ -220,7 +237,12 @@ fn parse_provider_deeplink(
     let usage_user_id = params.get("usageUserId").cloned();
     let usage_auto_interval = params
         .get("usageAutoInterval")
-        .and_then(|v| v.parse::<u64>().ok());
+        .map(|v| {
+            v.parse::<u64>().map_err(|_| {
+                AppError::InvalidInput(format!("Invalid integer for 'usageAutoInterval': '{v}'"))
+            })
+        })
+        .transpose()?;
 
     let request = DeepLinkImportRequest {
         version,
@@ -312,7 +334,14 @@ fn parse_prompt_deeplink(
         .clone();
 
     let description = params.get("description").cloned();
-    let enabled = params.get("enabled").and_then(|v| v.parse::<bool>().ok());
+    let enabled = params
+        .get("enabled")
+        .map(|v| {
+            v.parse::<bool>().map_err(|_| {
+                AppError::InvalidInput(format!("Invalid boolean for 'enabled': '{v}'"))
+            })
+        })
+        .transpose()?;
 
     Ok(DeepLinkImportRequest {
         version,
@@ -399,7 +428,14 @@ fn parse_mcp_deeplink(
         .ok_or_else(|| AppError::InvalidInput("Missing 'config' parameter for MCP".to_string()))?
         .clone();
 
-    let enabled = params.get("enabled").and_then(|v| v.parse::<bool>().ok());
+    let enabled = params
+        .get("enabled")
+        .map(|v| {
+            v.parse::<bool>().map_err(|_| {
+                AppError::InvalidInput(format!("Invalid boolean for 'enabled': '{v}'"))
+            })
+        })
+        .transpose()?;
 
     Ok(DeepLinkImportRequest {
         version,
@@ -448,8 +484,14 @@ fn parse_skill_deeplink(
         .ok_or_else(|| AppError::InvalidInput("Missing 'repo' parameter for skill".to_string()))?
         .clone();
 
-    // Validate repo format (should be "owner/name")
-    if !repo.contains('/') || repo.split('/').count() != 2 {
+    // Validate repo format (should be "owner/name" with non-empty owner and name)
+    let mut parts = repo.split('/');
+    let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(AppError::InvalidInput(format!(
+            "Invalid repo format: expected 'owner/name', got '{repo}'"
+        )));
+    };
+    if owner.trim().is_empty() || name.trim().is_empty() {
         return Err(AppError::InvalidInput(format!(
             "Invalid repo format: expected 'owner/name', got '{repo}'"
         )));

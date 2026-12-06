@@ -6,7 +6,7 @@
 //! 插件也会原样恢复异常小的非零尺寸（#9496），不能只依赖系统的最小尺寸限制。
 
 use tauri::utils::config::WindowConfig;
-use tauri::{LogicalSize, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewWindow};
+use tauri::{LogicalSize, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewWindow, Window};
 
 /// 物理像素下的矩形。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +129,7 @@ fn widen_by_hidden_border(work: Rect, frame: PhysicalSize<u32>, scale: f64) -> R
 }
 
 /// 窗口状态恢复后、首次显示或从托盘唤回时调用。
+#[cfg(not(target_os = "linux"))]
 pub fn fit_to_work_area<R: Runtime>(window: &WebviewWindow<R>) {
     // LuchiKey 版：读窗口几何、算修正、应用修正这几步挪进了 `fit_window`，和控制台窗口共用
     // （`fit_to_work_area_with`）；这里只剩「大小从窗口配置里取」。合并上游对这个函数的改动
@@ -143,7 +144,45 @@ pub fn fit_to_work_area<R: Runtime>(window: &WebviewWindow<R>) {
     else {
         return;
     };
-    fit_window(window, |scale, frame| size_bounds(config, scale, frame));
+    fit_window(&window.as_ref().window(), None, |scale, frame| {
+        size_bounds(config, scale, frame)
+    });
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn fit_linux_window<R: Runtime>(
+    window: &Window<R>,
+    gtk_window: &gtk::ApplicationWindow,
+) {
+    use gtk::prelude::{GtkWindowExt, WidgetExt};
+
+    let Some(surface) = gtk_window.window() else {
+        return;
+    };
+    let Some(config) = window
+        .app_handle()
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|config| config.label == window.label())
+    else {
+        return;
+    };
+    // Tao's cached outer size is initially populated from the window origin.
+    // Read both sizes from the mapped GTK surface before its first configure.
+    let scale = gtk_window.scale_factor() as f64;
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    let (width, height) = gtk_window.size();
+    let frame = surface.frame_extents();
+    let outer =
+        LogicalSize::new(frame.width().max(width), frame.height().max(height)).to_physical(scale);
+    let inner = LogicalSize::new(width, height).to_physical(scale);
+    fit_window(window, Some((outer, inner)), |s, f| {
+        size_bounds(config, s, f)
+    });
 }
 
 /// LuchiKey 版：给不在 `tauri.conf.json` 里的窗口（代码里建的控制台窗口）做同样的修正，最小
@@ -153,7 +192,7 @@ pub fn fit_to_work_area_with<R: Runtime>(
     minimum: LogicalSize<f64>,
     default: LogicalSize<f64>,
 ) {
-    fit_window(window, |scale, frame| {
+    fit_window(&window.as_ref().window(), None, |scale, frame| {
         let minimum: PhysicalSize<u32> = minimum.to_physical(scale);
         (minimum, outer_size(default, scale, frame))
     });
@@ -162,7 +201,8 @@ pub fn fit_to_work_area_with<R: Runtime>(
 /// 读窗口几何、算出修正、应用修正。`bounds` 按窗口的缩放比例和外框大小给出（最小内容区
 /// 大小，默认外框大小），都是物理像素。
 fn fit_window<R: Runtime>(
-    window: &WebviewWindow<R>,
+    window: &Window<R>,
+    native_sizes: Option<(PhysicalSize<u32>, PhysicalSize<u32>)>,
     bounds: impl FnOnce(f64, PhysicalSize<u32>) -> (PhysicalSize<u32>, PhysicalSize<u32>),
 ) {
     // 不把最小化的临时尺寸当成损坏；最大化 / 全屏窗口由系统负责。
@@ -172,8 +212,13 @@ fn fit_window<R: Runtime>(
     {
         return;
     }
-    let (Ok(size), Ok(inner)) = (window.outer_size(), window.inner_size()) else {
-        return;
+    let (size, inner) = if let Some(sizes) = native_sizes {
+        sizes
+    } else {
+        let (Ok(outer), Ok(inner)) = (window.outer_size(), window.inner_size()) else {
+            return;
+        };
+        (outer, inner)
     };
     let Some(monitor) = window
         .current_monitor()
@@ -195,7 +240,14 @@ fn fit_window<R: Runtime>(
         width: work.size.width,
         height: work.size.height,
     };
-    let scale = window.scale_factor().unwrap_or(monitor.scale_factor());
+    let scale = window
+        .scale_factor()
+        .ok()
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or_else(|| monitor.scale_factor());
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
     let frame = PhysicalSize::new(
         size.width.saturating_sub(inner.width),
         size.height.saturating_sub(inner.height),

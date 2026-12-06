@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { EDITION } from "@/config/edition";
+import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 import { settingsApi } from "@/lib/api/settings";
 import type { GlobalPage } from "@/lib/navigation";
 import { toast } from "@/lib/toast";
@@ -57,7 +57,8 @@ function useCloseOnOwnerChange(close: () => void) {
  */
 export function useHubRunner(onNavigate: HubNavigate): HubRunner {
   const { t, i18n } = useTranslation();
-  const { signedIn, openLogin } = useRelayAccount();
+  const { signedIn, status, openLogin } = useRelayAccount();
+  const relayOrigin = status?.effectiveOrigin ?? status?.host;
   const payment = usePaymentCenter();
   const support = useSupportCenter();
   const contact = useContactSupport();
@@ -68,16 +69,15 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
   const owner = useCloseOnOwnerChange(closeDialog);
 
   const openShop = useCallback(() => {
-    openShopExternal(t, i18n.language);
-  }, [t, i18n.language]);
+    openShopExternal(t, i18n.language, relayOrigin);
+  }, [t, i18n.language, relayOrigin]);
 
   const openVideoTutorial = useCallback(() => {
-    settingsApi.openExternal(EDITION.videoTutorialUrl).catch(() => {
-      toast.error(
-        t("luchikey.hub.videoOpenFailed", { url: EDITION.videoTutorialUrl }),
-      );
+    const url = mapEditionUrlForHost(EDITION.videoTutorialUrl, relayOrigin);
+    settingsApi.openExternal(url).catch(() => {
+      toast.error(t("luchikey.hub.videoOpenFailed", { url }));
     });
-  }, [t]);
+  }, [t, relayOrigin]);
 
   const runAction = useCallback(
     (action: HubAction) => {

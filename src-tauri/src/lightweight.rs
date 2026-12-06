@@ -20,6 +20,10 @@ pub fn enter_lightweight_mode(app: &tauri::AppHandle) -> Result<(), String> {
         window
             .destroy()
             .map_err(|e| format!("销毁主窗口失败: {e}"))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while app.get_webview_window("main").is_some() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
     }
     // else: already in lightweight mode or window not found, just set the flag
 
@@ -76,7 +80,7 @@ pub fn exit_lightweight_mode(app: &tauri::AppHandle) -> Result<(), String> {
             let _ = window.set_decorations(false);
             let _ = window.set_shadow(true);
         }
-        // 重建时 window-state 插件同样会恢复旧位置和尺寸，reveal_main_window 会在显示前调用 fit_to_work_area
+        // 重建会重新注册平台的窗口状态恢复钩子。
         crate::tray::reveal_main_window(&window, "lightweight-recreated");
     }
 

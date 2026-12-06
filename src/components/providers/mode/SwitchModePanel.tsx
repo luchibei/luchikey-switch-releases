@@ -67,6 +67,9 @@ type ListCallbacks = Pick<
   | "onCreate"
   | "searchOpen"
   | "onSearchOpenChange"
+  | "isError"
+  | "error"
+  | "onRetry"
 >;
 
 interface SwitchModePanelProps extends ListCallbacks {

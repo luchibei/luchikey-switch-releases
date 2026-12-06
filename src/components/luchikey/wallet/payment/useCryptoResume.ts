@@ -5,6 +5,7 @@ import {
   isValidCryptoTradeNo,
 } from "@/lib/api/relayPaymentCrypto";
 import { isCryptoMethod, orderPhase } from "@/lib/luchikey/payment";
+import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
   baseCreatedOrder,
   cryptoCheckoutFallback,
@@ -23,6 +24,8 @@ export function useCryptoResume(
   resolved: CreatedOrder | null;
   unavailable: boolean;
 } {
+  const { status } = useRelayAccount();
+  const consoleOrigin = status?.effectiveOrigin ?? status?.host;
   const phase = orderPhase(order.status);
   const crypto = isCryptoMethod(order.paymentType);
   const expiredCrypto = !order.reviewRequired && phase === "expired" && crypto;
@@ -52,9 +55,10 @@ export function useCryptoResume(
   const resolved =
     fromCheckout ??
     (phase === "pending"
-      ? cryptoCheckoutFallback(order)
+      ? cryptoCheckoutFallback(order, consoleOrigin)
       : expiredCrypto
-        ? (cryptoCheckoutFallback(order) ?? baseCreatedOrder(order))
+        ? (cryptoCheckoutFallback(order, consoleOrigin) ??
+          baseCreatedOrder(order))
         : null);
   return {
     loading: false,

@@ -20,7 +20,9 @@ const zh: Messages = {
       "输入 {{input}} · 输出 {{output}} · 读缓存 {{read}} · 写缓存 {{write}}",
     duration: "总耗时 {{value}}",
     totalTokens: "合计",
+    ttl12h: "缓存时长被改写：按 12 小时计费",
     ttl1h: "缓存时长被改写：按 1 小时计费",
+    ttl30m: "缓存时长被改写：按 30 分钟计费",
     ttl5m: "缓存时长被改写：按 5 分钟计费",
     cost: {
       perMillion: "{{price}} / 百万 tokens",
@@ -139,7 +141,9 @@ const zhTW: Messages = {
       "輸入 {{input}} · 輸出 {{output}} · 讀快取 {{read}} · 寫快取 {{write}}",
     duration: "總耗時 {{value}}",
     totalTokens: "合計",
+    ttl12h: "快取時長被改寫：依 12 小時計費",
     ttl1h: "快取時長被改寫：依 1 小時計費",
+    ttl30m: "快取時長被改寫：依 30 分鐘計費",
     ttl5m: "快取時長被改寫：依 5 分鐘計費",
     cost: {
       perMillion: "{{price}} / 百萬 tokens",
@@ -258,7 +262,9 @@ const en: Messages = {
       "Input {{input}} · Output {{output}} · Cache read {{read}} · Cache write {{write}}",
     duration: "Total {{value}}",
     totalTokens: "Total",
+    ttl12h: "Cache TTL overridden: billed at 12h",
     ttl1h: "Cache TTL overridden: billed at 1h",
+    ttl30m: "Cache TTL overridden: billed at 30m",
     ttl5m: "Cache TTL overridden: billed at 5m",
     cost: {
       perMillion: "{{price}} / 1M tokens",

@@ -3,9 +3,26 @@ use std::path::{Path, PathBuf};
 
 use cc_switch_lib::{
     get_codex_auth_path, get_codex_config_path, import_default_config_test_hook, read_json_file,
-    switch_provider_test_hook, write_codex_live_atomic, AppError, AppType, McpApps, McpServer,
-    MultiAppConfig, Provider, ProviderService,
+    switch_provider_test_hook, AppError, AppType, McpApps, McpServer, MultiAppConfig, Provider,
+    ProviderService,
 };
+
+fn write_codex_live_atomic(
+    auth: &serde_json::Value,
+    config_text_opt: Option<&str>,
+) -> Result<(), AppError> {
+    let auth_path = get_codex_auth_path();
+    let config_path = get_codex_config_path();
+    if let Some(parent) = auth_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+    }
+    let auth_json =
+        serde_json::to_string_pretty(auth).map_err(|e| AppError::JsonSerialize { source: e })?;
+    std::fs::write(&auth_path, auth_json).map_err(|e| AppError::io(&auth_path, e))?;
+    std::fs::write(&config_path, config_text_opt.unwrap_or_default())
+        .map_err(|e| AppError::io(&config_path, e))?;
+    Ok(())
+}
 
 use crate::support::{
     create_test_state, create_test_state_with_config, enable_codex_official_auth_preservation,

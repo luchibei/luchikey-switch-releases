@@ -24,11 +24,15 @@ export function FirstRunNoticeDialog() {
   const { data: settings } = useSettingsQuery();
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [dismissedForSession, setDismissedForSession] = useState(false);
   const savingRef = useRef(false);
 
   // 后端启动时已经决定好要不要弹：条件不满足的话字段会立即被写成 true，
   // 所以前端这里只需要判空即可——与其他既有确认标记的模式一致。
-  const isOpen = settings != null && settings.firstRunNoticeConfirmed !== true;
+  const isOpen =
+    settings != null &&
+    settings.firstRunNoticeConfirmed !== true &&
+    !dismissedForSession;
 
   useEffect(() => {
     if (isOpen) {
@@ -68,7 +72,11 @@ export function FirstRunNoticeDialog() {
       open={isOpen}
       onOpenChange={(open) => {
         if (!open && !savingRef.current && !saving) {
-          void handleAcknowledge();
+          if (saveError) {
+            setDismissedForSession(true);
+          } else {
+            void handleAcknowledge();
+          }
         }
       }}
     >
@@ -79,7 +87,7 @@ export function FirstRunNoticeDialog() {
             {t("firstRunNotice.title")}
           </DialogTitle>
         </DialogHeader>
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 py-5">
+        <div className="min-h-0 flex-auto space-y-3 overflow-y-auto px-6 py-5">
           <DialogDescription className="whitespace-pre-line leading-relaxed">
             {t("firstRunNotice.bodyDefault")}
           </DialogDescription>
@@ -96,6 +104,16 @@ export function FirstRunNoticeDialog() {
           )}
         </div>
         <DialogFooter>
+          {saveError && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDismissedForSession(true)}
+              disabled={saving}
+            >
+              {t("firstRunNotice.dismissForSession")}
+            </Button>
+          )}
           <Button onClick={() => void handleAcknowledge()} disabled={saving}>
             {t("firstRunNotice.confirm")}
           </Button>

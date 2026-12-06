@@ -34,6 +34,8 @@ param(
 
   [string]$PublicBaseUrl = "https://static.luchikey.com/luchikey-switch",
 
+  [string]$CnPublicBaseUrl = "",
+
   [switch]$AllowOverwritePublishedVersion,
 
   [switch]$DryRun
@@ -212,9 +214,9 @@ echo "PUBLISH_ROLLBACK_REMOTE_OK version=${VERSION}"
     if (-not $winEntry -or [string]::IsNullOrWhiteSpace($winEntry.url)) {
       throw "latest.json missing platforms.windows-x86_64.url"
     }
-    $expectedSuffix = "/v${Version}/${setupName}"
-    if (-not $winEntry.url.EndsWith($expectedSuffix)) {
-      throw "latest.json windows-x86_64.url '$($winEntry.url)' does not end with '$expectedSuffix'"
+    $expectedSuffixes = @("/v${Version}/${setupName}", "/v${Version}/LuchiKey-Switch_${Version}_x64_en-US.msi")
+    if (-not ($expectedSuffixes | Where-Object { $winEntry.url.EndsWith($_) })) {
+      throw "latest.json windows-x86_64.url '$($winEntry.url)' does not end with any expected suffix: $($expectedSuffixes -join ', ')"
     }
 
     Write-Host "[publish] Verifying local SHA256SUMS.txt..."
@@ -241,6 +243,14 @@ echo "PUBLISH_ROLLBACK_REMOTE_OK version=${VERSION}"
     Write-Host "[publish] Verifying local Ed25519 signature (sig file + all manifest platforms with version binding)..."
     & python $verifyPy --pubkey $pubKeyResolved --file $setupExe --sig-file $setupSig --expected-version $Version
     if ($LASTEXITCODE -ne 0) { throw "verify-minisign.py (.sig) failed with exit $LASTEXITCODE" }
+
+    $appImageName = "LuchiKey-Switch_${Version}_amd64.AppImage"
+    $appImagePath = Join-Path $versionDir $appImageName
+    if (Test-Path -LiteralPath $appImagePath -PathType Leaf) {
+      $appImageSig = Resolve-ExistingFile (Join-Path $versionDir "${appImageName}.sig") "AppImage .sig"
+      & python $verifyPy --pubkey $pubKeyResolved --file $appImagePath --sig-file $appImageSig --expected-version $Version
+      if ($LASTEXITCODE -ne 0) { throw "verify-minisign.py (AppImage .sig) failed with exit $LASTEXITCODE" }
+    }
 
     foreach ($prop in $manifest.platforms.PSObject.Properties) {
       $platName = $prop.Name
@@ -281,11 +291,52 @@ echo "PUBLISH_ROLLBACK_REMOTE_OK version=${VERSION}"
     Copy-Item -LiteralPath $versionDir -Destination $stageVerDir -Recurse -Force
     $stageManifestPath = Join-Path $stageDir "latest.json"
     Copy-Item -LiteralPath $manifestPath -Destination $stageManifestPath -Force
-    if (-not [string]::IsNullOrWhiteSpace($NotesFile)) {
-      $notesResolved = Resolve-ExistingFile $NotesFile "Release notes file"
-      & python -c "import json,pathlib,sys; p=pathlib.Path(sys.argv[1]); n=pathlib.Path(sys.argv[2]).read_text(encoding='utf-8').strip(); d=json.loads(p.read_text(encoding='utf-8')); d['notes']=n if n else d.get('notes',''); p.write_text(json.dumps(d,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')" $stageManifestPath $notesResolved
-      if ($LASTEXITCODE -ne 0) { throw "Failed syncing -NotesFile into staged latest.json" }
-    }
+    $notesResolvedForStage = if (-not [string]::IsNullOrWhiteSpace($NotesFile)) { Resolve-ExistingFile $NotesFile "Release notes file" } else { "" }
+    $stageDownloadsPath = Join-Path $stageVerDir "downloads.json"
+    $stageSumsPath = Join-Path $stageVerDir "SHA256SUMS.txt"
+    & python -c @"
+import hashlib, json, pathlib, sys
+manifest_path = pathlib.Path(sys.argv[1])
+downloads_path = pathlib.Path(sys.argv[2])
+sums_path = pathlib.Path(sys.argv[3])
+base_trimmed = sys.argv[4].rstrip('/')
+version = sys.argv[5]
+notes_file = sys.argv[6]
+
+data = json.loads(manifest_path.read_text(encoding='utf-8'))
+for plat, info in (data.get('platforms') or {}).items():
+    if isinstance(info, dict) and isinstance(info.get('url'), str) and info['url']:
+        leaf = info['url'].rsplit('/', 1)[-1]
+        info['url'] = f'{base_trimmed}/v{version}/{leaf}'
+
+notes_text = None
+if notes_file:
+    notes_text = pathlib.Path(notes_file).read_text(encoding='utf-8').strip()
+    if notes_text:
+        data['notes'] = notes_text
+
+manifest_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+if notes_text and downloads_path.is_file():
+    dl = json.loads(downloads_path.read_text(encoding='utf-8'))
+    dl['notes'] = notes_text
+    downloads_path.write_text(json.dumps(dl, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    if sums_path.is_file():
+        dl_sha = hashlib.sha256(downloads_path.read_bytes()).hexdigest()
+        new_lines = []
+        replaced = False
+        for line in sums_path.read_text(encoding='utf-8').splitlines():
+            parts = line.strip().split()
+            if len(parts) == 2 and parts[1].lstrip('*') == 'downloads.json':
+                new_lines.append(f'{dl_sha}  downloads.json')
+                replaced = True
+            elif line.strip():
+                new_lines.append(line)
+        if not replaced:
+            new_lines.append(f'{dl_sha}  downloads.json')
+        sums_path.write_text('\n'.join(new_lines) + '\n', encoding='utf-8')
+"@ $stageManifestPath $stageDownloadsPath $stageSumsPath $baseTrimmed $Version $notesResolvedForStage
+    if ($LASTEXITCODE -ne 0) { throw "Failed preparing staged latest.json / downloads.json" }
     Copy-Item -LiteralPath $stageManifestPath -Destination (Join-Path $stageVerDir "latest.json") -Force
     Copy-Item -LiteralPath $logoResolved -Destination (Join-Path $stageDir "logo.png") -Force
     Copy-Item -LiteralPath $logoResolved -Destination (Join-Path $stageVerDir "logo.png") -Force
@@ -477,6 +528,24 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
     throw "Public latest.json version mismatch: expected '$Version', got '$($pubManifest.version)'"
   }
 
+  $archivedManifestPath = Join-Path $verifyTmp "public-archived-latest.json"
+  & curl.exe -fsSL --max-time 30 "${baseTrimmed}/v${Version}/latest.json" -o $archivedManifestPath
+  if ($LASTEXITCODE -ne 0) { throw "Failed to download public v${Version}/latest.json" }
+  $archivedManifest = Get-Content -LiteralPath $archivedManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($archivedManifest.version -ne $Version) {
+    throw "Public v${Version}/latest.json version mismatch: expected '$Version', got '$($archivedManifest.version)'"
+  }
+  foreach ($prop in $archivedManifest.platforms.PSObject.Properties) {
+    $platUrl = [string]$prop.Value.url
+    if (-not $platUrl.StartsWith("${baseTrimmed}/v${Version}/")) {
+      throw "Public archived v${Version}/latest.json platform '$($prop.Name)' URL '$platUrl' does not point to ${baseTrimmed}/v${Version}/"
+    }
+  }
+  $archivedPageCode = Invoke-CurlStatusOnly "${baseTrimmed}/v${Version}/index.html"
+  if ($archivedPageCode -ne "200") {
+    throw "Expected ${baseTrimmed}/v${Version}/index.html HTTP 200, got $archivedPageCode"
+  }
+
   if ($localHashes.Count -eq 0) {
     $publicSumsUrl = "${baseTrimmed}/v${Version}/SHA256SUMS.txt"
     $publicSumsPath = Join-Path $verifyTmp "public-SHA256SUMS.txt"
@@ -566,6 +635,31 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
     if ($dlMeta.version -ne $Version) {
       throw "Public downloads.json version mismatch: expected '$Version', got '$($dlMeta.version)'"
     }
+  }
+
+  if (-not [string]::IsNullOrWhiteSpace($CnPublicBaseUrl) -and $CnPublicBaseUrl.TrimEnd('/') -ne $baseTrimmed) {
+    $cnTrimmed = $CnPublicBaseUrl.TrimEnd('/')
+    $cnOrigin = ([Uri]$CnPublicBaseUrl).GetLeftPart([System.UriPartial]::Authority)
+    $cnHealth = Invoke-CurlStatusOnly "$cnOrigin/health"
+    if ($cnHealth -ne "204") { throw "Expected $cnOrigin/health HTTP 204, got $cnHealth" }
+    $cnPageCode = Invoke-CurlStatusOnly "${cnTrimmed}/v${Version}/index.html"
+    if ($cnPageCode -ne "200") { throw "Expected ${cnTrimmed}/v${Version}/index.html HTTP 200, got $cnPageCode" }
+    foreach ($manifestRel in @("latest.json", "v${Version}/latest.json")) {
+      $cnManifestFile = Join-Path $verifyTmp ("cn-" + ($manifestRel -replace '/', '-'))
+      & curl.exe -fsSL --max-time 30 "${cnTrimmed}/${manifestRel}" -o $cnManifestFile
+      if ($LASTEXITCODE -ne 0) { throw "Failed to download ${cnTrimmed}/${manifestRel}" }
+      $cnManifest = Get-Content -LiteralPath $cnManifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($cnManifest.version -ne $Version) {
+        throw "Public ${cnTrimmed}/${manifestRel} version mismatch: expected '$Version', got '$($cnManifest.version)'"
+      }
+      foreach ($prop in $cnManifest.platforms.PSObject.Properties) {
+        $platUrl = [string]$prop.Value.url
+        if (-not $platUrl.StartsWith("${cnTrimmed}/v${Version}/")) {
+          throw "Public ${cnTrimmed}/${manifestRel} platform '$($prop.Name)' URL '$platUrl' does not point to ${cnTrimmed}/v${Version}/"
+        }
+      }
+    }
+    Write-Host "PUBLISH_CN_MIRROR_VERIFY_OK version=$Version base=$cnTrimmed"
   }
 
   Write-Host "PUBLISH_PUBLIC_VERIFY_OK version=$Version platforms=$($pubManifest.platforms.PSObject.Properties.Name -join ',') portable_sha256=$downloadedPortableHash"

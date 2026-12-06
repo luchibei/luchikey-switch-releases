@@ -12,7 +12,6 @@ import {
 import { listen } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
 import i18n from "i18next";
-import { useTranslation } from "react-i18next";
 import {
   Activity,
   AlertTriangle,
@@ -274,7 +273,7 @@ function EmphasizedText({
   return (
     <>
       {text.slice(0, at)}
-      <span className="text-green-600 dark:text-green-400">{emphasis}</span>
+      <span className="text-green-700 dark:text-green-400">{emphasis}</span>
       {text.slice(at + emphasis.length)}
     </>
   );
@@ -342,7 +341,7 @@ function QuotaBlock({
                 className={cn(
                   "truncate text-[11.5px] font-medium",
                   line.warn
-                    ? "text-amber-600 dark:text-amber-400"
+                    ? "text-amber-700 dark:text-amber-400"
                     : "text-muted-foreground",
                 )}
               >
@@ -365,7 +364,7 @@ function QuotaBlock({
                 className={cn(
                   "text-right text-[11.5px] font-medium tabular-nums",
                   line.warn
-                    ? "text-amber-600 dark:text-amber-400"
+                    ? "text-amber-700 dark:text-amber-400"
                     : "text-foreground/80",
                 )}
               >
@@ -388,7 +387,7 @@ function QuotaBlock({
           </span>
         )}
         {quota.note && (
-          <span className="col-span-full text-[11px] text-amber-600 dark:text-amber-400">
+          <span className="col-span-full text-[11px] text-amber-700 dark:text-amber-400">
             {quota.note}
           </span>
         )}
@@ -414,7 +413,7 @@ function QuotaBlock({
               className={cn(
                 "whitespace-nowrap text-[11.5px] tabular-nums",
                 line.warn
-                  ? "text-amber-600 dark:text-amber-400"
+                  ? "text-amber-700 dark:text-amber-400"
                   : "text-muted-foreground",
               )}
             >
@@ -456,7 +455,7 @@ function QuotaBlock({
         </span>
       )}
       {quota.note && (
-        <span className="col-span-full text-[11px] text-amber-600 dark:text-amber-400">
+        <span className="col-span-full text-[11px] text-amber-700 dark:text-amber-400">
           {quota.note}
         </span>
       )}
@@ -524,13 +523,13 @@ function AppRow({
           <span
             className={cn(
               "truncate text-[13.5px] font-semibold",
-              active && "text-blue-600 dark:text-blue-400",
+              active && "text-blue-700 dark:text-blue-400",
             )}
           >
             {app.name}
           </span>
           {app.attention && (
-            <span className="shrink-0 rounded bg-amber-500/15 px-1 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+            <span className="shrink-0 rounded bg-amber-500/15 px-1 text-[10px] font-medium text-amber-700 dark:text-amber-400">
               {app.attention}
             </span>
           )}
@@ -558,7 +557,7 @@ function AppRow({
         {balanceLine && (
           <span
             title={balanceLine.text}
-            className="whitespace-nowrap text-[12px] font-medium tabular-nums text-green-600 dark:text-green-400"
+            className="whitespace-nowrap text-[12px] font-medium tabular-nums text-green-700 dark:text-green-400"
           >
             {balanceLine.emphasis}
           </span>
@@ -651,7 +650,7 @@ function SubRow({
       <span className="flex h-6 w-6 shrink-0 items-center justify-center">
         {row.checked ? (
           <Check
-            className="h-4 w-4 text-blue-600 dark:text-blue-400"
+            className="h-4 w-4 text-blue-700 dark:text-blue-400"
             strokeWidth={2.5}
           />
         ) : provider ? (
@@ -681,13 +680,13 @@ function SubRow({
           {balanceLine && (
             <span
               title={balanceLine.text}
-              className="whitespace-nowrap text-[11.5px] font-medium tabular-nums text-green-600 dark:text-green-400"
+              className="whitespace-nowrap text-[11.5px] font-medium tabular-nums text-green-700 dark:text-green-400"
             >
               {balanceLine.emphasis}
             </span>
           )}
           {inUse && (
-            <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400">
+            <span className="text-[11px] font-medium text-blue-700 dark:text-blue-400">
               {texts.inUse}
             </span>
           )}
@@ -818,10 +817,38 @@ function FooterButton({
   );
 }
 
+function getFallbackPanelTexts(texts?: PanelTexts | null) {
+  const lang = (
+    typeof document !== "undefined" ? document.documentElement.lang : ""
+  ).toLowerCase();
+  const isTw = lang.startsWith("zh-tw") || lang.startsWith("zh-hant");
+  const isZh = lang.startsWith("zh");
+  return {
+    tabsLabel:
+      texts?.tabsLabel ||
+      (isTw ? "托盤面板分頁" : isZh ? "托盘面板标签页" : "Tray panel tabs"),
+    close: texts?.close || (isTw ? "關閉" : isZh ? "关闭" : "Close"),
+    retry: texts?.retry || (isTw ? "重試" : isZh ? "重试" : "Retry"),
+    loadFailed:
+      texts?.loadFailed ||
+      (isTw
+        ? "讀取托盤面板資料失敗"
+        : isZh
+          ? "读取托盘面板数据失败"
+          : "Failed to load tray panel data"),
+    actionFailed:
+      texts?.actionFailed ||
+      (isTw
+        ? "操作執行失敗，請重試"
+        : isZh
+          ? "操作执行失败，请重试"
+          : "Action failed, please retry"),
+  };
+}
+
 // ─── 面板 ─────────────────────────────────────────────────────────────────────
 
 export function TrayPanel() {
-  const { t } = useTranslation();
   const [nativePlacement, setPlacement] = useState<PanelPlacement | null>(null);
   const [panelVisible, setPanelVisible] = useState(false);
   const [pixelRatio, setPixelRatio] = useState(window.devicePixelRatio || 1);
@@ -892,6 +919,7 @@ export function TrayPanel() {
   }, [pixelRatio]);
 
   const load = useCallback(async () => {
+    window.clearTimeout(errorTimerRef.current);
     try {
       const next = await trayPanelApi.state();
       // 额度刷新会连着通知好几次，内容没变就不重新渲染
@@ -902,7 +930,8 @@ export function TrayPanel() {
       setPanelError(null);
     } catch (error) {
       console.error("[TrayPanel] 读取托盘面板数据失败", error);
-      setPanelError(extractErrorMessage(error) || "读取托盘面板数据失败");
+      const fallback = getFallbackPanelTexts(placementRef.current?.texts);
+      setPanelError(extractErrorMessage(error) || fallback.loadFailed);
     }
   }, []);
 
@@ -1006,6 +1035,10 @@ export function TrayPanel() {
     return () => {
       disposed = true;
       window.clearTimeout(hoverTimer.current);
+      window.clearTimeout(errorTimerRef.current);
+      if (scrollRafRef.current !== undefined) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
       i18n.off("languageChanged", onLanguageChanged);
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("blur", onBlur);
@@ -1157,9 +1190,29 @@ export function TrayPanel() {
     [],
   );
 
+  const scrollRafRef = useRef<number | undefined>(undefined);
+  const handleScroll = useCallback(() => {
+    const p = placementRef.current;
+    if (!p || p.layout !== "floating" || !openAppRef.current) return;
+    if (scrollRafRef.current !== undefined) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = undefined;
+      relayout();
+    });
+  }, [relayout]);
+
   useLayoutEffect(() => {
     relayout();
-  });
+  }, [
+    relayout,
+    placement,
+    state,
+    tab,
+    openEntry,
+    panelVisible,
+    panelError,
+    query,
+  ]);
 
   useEffect(() => {
     const observer = new ResizeObserver(() => relayout());
@@ -1171,7 +1224,8 @@ export function TrayPanel() {
   const action = useCallback((id: string) => {
     void Promise.resolve(trayPanelApi.action(id)).catch((error) => {
       reportTrayInvokeError("action")(error);
-      setPanelError(extractErrorMessage(error) || "操作执行失败，请重试");
+      const fallback = getFallbackPanelTexts(placementRef.current?.texts);
+      setPanelError(extractErrorMessage(error) || fallback.actionFailed);
       window.clearTimeout(errorTimerRef.current);
       errorTimerRef.current = window.setTimeout(() => {
         setPanelError(null);
@@ -1377,6 +1431,7 @@ export function TrayPanel() {
 
   if (!placement) return null;
   const { texts } = placement;
+  const fallbackTexts = getFallbackPanelTexts(texts);
 
   return (
     <AppTooltipProvider>
@@ -1434,7 +1489,7 @@ export function TrayPanel() {
           <div data-other-item className="shrink-0 px-3 pb-2">
             <div
               role="tablist"
-              aria-label={t("trayPanel.tabsLabel")}
+              aria-label={fallbackTexts.tabsLabel}
               onKeyDown={(event) => {
                 if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
                   return;
@@ -1471,37 +1526,49 @@ export function TrayPanel() {
             </div>
           </div>
 
-          <div className="tp-scroll min-h-0 flex-1" onScroll={() => relayout()}>
+          <div className="tp-scroll min-h-0 flex-1" onScroll={handleScroll}>
+            {panelError && (
+              <div
+                role="alert"
+                data-testid="tray-panel-error"
+                className="mx-2.5 mb-1.5 flex items-start justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-400"
+              >
+                <span className="min-w-0 flex-1 break-words">{panelError}</span>
+                <button
+                  type="button"
+                  onClick={() => setPanelError(null)}
+                  aria-label={fallbackTexts.close}
+                  className={cn(
+                    "shrink-0 rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10",
+                    FOCUS_RING,
+                  )}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             {tab === "config" ? (
               <div className="flex flex-col gap-0.5 px-1.5 pb-1.5">
-                {panelError && (
-                  <div
-                    role="alert"
-                    data-testid="tray-panel-error"
-                    className="mx-1 mb-1 flex items-start justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-600 dark:text-red-400"
-                  >
-                    <span className="min-w-0 flex-1 break-words">
-                      {panelError}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setPanelError(null)}
-                      aria-label={t("common.close")}
-                      className={cn(
-                        "shrink-0 rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10",
-                        FOCUS_RING,
-                      )}
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                )}
-                {/* 数据没到：列表区先转圈；头部、标签和底部的「打开主窗口 / 退出」照常可用 */}
-                {!state && (
-                  <div className="flex justify-center py-6">
-                    <Loader2 className="h-4 w-4 motion-safe:animate-spin text-muted-foreground" />
-                  </div>
-                )}
+                {/* 数据没到：列表区先转圈；冷启失败时提供重试按钮，避免死转圈 */}
+                {!state &&
+                  (panelError ? (
+                    <div className="flex justify-center py-4">
+                      <button
+                        type="button"
+                        onClick={() => void load()}
+                        className={cn(
+                          "rounded-md bg-white px-3 py-1 text-xs font-medium text-foreground shadow-sm hover:bg-white/90 dark:bg-white/[0.16] dark:hover:bg-white/[0.24]",
+                          FOCUS_RING,
+                        )}
+                      >
+                        {fallbackTexts.retry}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex justify-center py-6">
+                      <Loader2 className="h-4 w-4 motion-safe:animate-spin text-muted-foreground" />
+                    </div>
+                  ))}
                 {state?.update && (
                   <button
                     key={state.update.id}
@@ -1509,7 +1576,7 @@ export function TrayPanel() {
                     data-other-item
                     onClick={() => action(state.update!.id)}
                     className={cn(
-                      "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-blue-600 dark:text-blue-400",
+                      "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-blue-700 dark:text-blue-400",
                       FOCUS_RING,
                       ROW_HOVER,
                     )}
@@ -1525,7 +1592,7 @@ export function TrayPanel() {
                     data-other-item
                     onClick={() => action(problem.id)}
                     className={cn(
-                      "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-amber-600 dark:text-amber-400",
+                      "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-amber-700 dark:text-amber-400",
                       FOCUS_RING,
                       ROW_HOVER,
                     )}
@@ -1611,17 +1678,18 @@ export function TrayPanel() {
                 </span>
                 <span className="flex-1">{texts.lightweightMode}</span>
                 <span
+                  aria-hidden="true"
                   className={cn(
-                    "relative h-[18px] w-8 shrink-0 rounded-full transition-colors",
+                    "relative h-[18px] w-8 shrink-0 rounded-full border transition-colors",
                     state.lightweight
-                      ? "bg-blue-500"
-                      : "bg-black/15 dark:bg-white/20",
+                      ? "border-blue-600 bg-blue-600"
+                      : "border-slate-500/70 bg-slate-400/50 dark:border-white/45 dark:bg-white/20",
                   )}
                 >
                   <span
                     className={cn(
-                      "absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white shadow transition-[left]",
-                      state.lightweight ? "left-[16px]" : "left-[2px]",
+                      "absolute top-[1px] h-[14px] w-[14px] rounded-full bg-white shadow transition-[left]",
+                      state.lightweight ? "left-[15px]" : "left-[1px]",
                     )}
                   />
                 </span>
@@ -1713,7 +1781,7 @@ function LuchikeyTrayCard({
         {balanceText && (
           <span
             data-testid="tray-luchikey-balance"
-            className="shrink-0 text-[12px] font-bold tabular-nums text-emerald-600 dark:text-emerald-400"
+            className="shrink-0 text-[12px] font-bold tabular-nums text-emerald-700 dark:text-emerald-400"
           >
             {balanceText}
           </span>

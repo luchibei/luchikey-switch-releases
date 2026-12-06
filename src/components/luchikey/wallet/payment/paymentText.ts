@@ -8,11 +8,13 @@ import { isUnsettledError } from "./orderAttempt";
 
 /** 用户看到的付款方式 → 网关给的限制（别名合并，正名优先） */
 export function methodsByName(info: CheckoutInfo): Map<string, PayMethod> {
-  return Object.entries(info.methods).reduce((byName, [type, limits]) => {
+  const byName = new Map<string, PayMethod>();
+  for (const [type, limits] of Object.entries(info.methods)) {
     const name = visibleMethod(type);
-    if (byName.has(name) && name !== type) return byName;
-    return new Map(byName).set(name, limits);
-  }, new Map<string, PayMethod>());
+    if (byName.has(name) && name !== type) continue;
+    byName.set(name, limits);
+  }
+  return byName;
 }
 
 /** 有中文名的付款方式（其余用网关给的显示名） */

@@ -39,30 +39,17 @@ pub(super) const CREATE_NO_WINDOW: u32 = 0x08000000;
 /// 不带协议的裸域名（如 `example.com/docs`）按旧行为补 `https://`；
 /// `javascript:`、`file:`、`data:` 及其他自定义协议一律拒绝（前端已过滤，这里是第二道）。
 fn validate_external_url(raw: &str) -> Result<String, String> {
-    let raw = raw.trim();
-    let parsed = match url::Url::parse(raw) {
-        Ok(parsed) => parsed,
-        Err(url::ParseError::RelativeUrlWithoutBase) => {
-            url::Url::parse(&format!("https://{raw}")).map_err(|_| "链接格式无效".to_string())?
-        }
-        Err(_) => return Err("链接格式无效".to_string()),
-    };
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("链接不能包含用户名或密码".to_string());
-    }
-    match parsed.scheme() {
-        "http" | "https" if parsed.host_str().is_some_and(|h| !h.is_empty()) => Ok(parsed.into()),
-        "mailto" => Ok(parsed.into()),
-        "http" | "https" => Err("链接格式无效".to_string()),
-        _ => Err("只能打开 http、https 或 mailto 链接".to_string()),
-    }
+    crate::host_open::validate_open_url_allowing_bare_host(raw)
 }
 
 #[tauri::command]
 pub async fn open_external(app: AppHandle, url: String) -> Result<bool, String> {
     let url = validate_external_url(&url)?;
 
-    crate::host_open::open_url(&app, &url).map_err(|e| format!("打开链接失败: {e}"))?;
+    tokio::task::spawn_blocking(move || crate::host_open::open_url(&app, &url))
+        .await
+        .map_err(|e| format!("打开链接失败: {e}"))?
+        .map_err(|e| format!("打开链接失败: {e}"))?;
 
     Ok(true)
 }
@@ -83,25 +70,23 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
     .map_err(|e| format!("剪贴板任务执行失败: {e}"))?
 }
 
-#[tauri::command]
-pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
-    // LuchiKey 版：新版本从自己的入口获取，不去上游的 Releases 页。
-    crate::host_open::open_url(&handle, crate::edition::DOWNLOAD_URL)
-        .map_err(|e| format!("打开更新页面失败: {e}"))?;
-
-    Ok(true)
-}
-
 /// 便携版更新：直接下载对应架构的新版压缩包（解压覆盖即可，数据在 ~/.cc-switch 不受影响）。
 /// 不做原地替换自身 exe：那样很容易被杀毒软件当成病毒拦截。
 #[tauri::command]
 pub async fn open_portable_update_download(
     handle: AppHandle,
+    state: tauri::State<'_, crate::commands::RelayAccountState>,
     version: String,
 ) -> Result<bool, String> {
     // LuchiKey 版：上游 Releases 里的便携包是 CC Switch，这里统一打开自己的下载入口。
     let _ = version;
-    crate::host_open::open_url(&handle, crate::edition::DOWNLOAD_URL)
+    let url = crate::edition::map_url_for_host(
+        crate::edition::DOWNLOAD_URL,
+        state.effective_origin_opt().as_deref(),
+    );
+    tokio::task::spawn_blocking(move || crate::host_open::open_url(&handle, &url))
+        .await
+        .map_err(|e| format!("打开更新页面失败: {e}"))?
         .map_err(|e| format!("打开更新页面失败: {e}"))?;
 
     Ok(true)

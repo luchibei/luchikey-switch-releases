@@ -2,9 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EDITION } from "@/config/edition";
 import type { RelayGroup } from "@/lib/api/relayAccount";
 import {
-  buildSnippet,
   defaultShell,
-  defaultSnippet,
   keyEndpoints,
   relayApiBase,
 } from "@/components/luchikey/keys/keySnippets";
@@ -36,7 +34,6 @@ const ENDPOINTS = {
   openai: `${BASE}/v1`,
   gemini: `${BASE}/v1beta`,
 };
-const KEY = "sk-test-not-a-real-key-0001";
 
 describe("relayApiBase", () => {
   it("uses the gateway's https address and falls back otherwise", () => {
@@ -76,64 +73,13 @@ describe("keyEndpoints", () => {
   });
 });
 
-describe("defaultSnippet / defaultShell", () => {
-  it("picks the snippet by the key's main group platform", () => {
-    expect(defaultSnippet(keyIn(1), GROUPS)).toBe("claudeCode");
-    expect(defaultSnippet(keyIn(3), GROUPS)).toBe("claudeCode");
-    expect(defaultSnippet(keyIn(2, 1), GROUPS)).toBe("codex");
-    expect(defaultSnippet(keyIn(4), GROUPS)).toBe("curl");
-    expect(defaultSnippet(keyIn(), GROUPS)).toBe("curl");
-  });
-
+describe("defaultShell", () => {
   it("picks PowerShell on Windows", () => {
     expect(defaultShell("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe(
       "powershell",
     );
     expect(defaultShell("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)")).toBe(
       "bash",
-    );
-  });
-});
-
-describe("buildSnippet", () => {
-  it("writes Claude Code variables for both shells", () => {
-    expect(buildSnippet("claudeCode", ENDPOINTS, KEY, "bash")).toBe(
-      `export ANTHROPIC_BASE_URL="${BASE}"\nexport ANTHROPIC_AUTH_TOKEN="${KEY}"`,
-    );
-    expect(buildSnippet("claudeCode", ENDPOINTS, KEY, "powershell")).toBe(
-      `$env:ANTHROPIC_BASE_URL = "${BASE}"\n$env:ANTHROPIC_AUTH_TOKEN = "${KEY}"`,
-    );
-  });
-
-  it("writes OpenAI variables with /v1 and set NAME=value for CMD", () => {
-    expect(buildSnippet("codex", ENDPOINTS, KEY, "bash")).toBe(
-      `export OPENAI_BASE_URL="${BASE}/v1"\nexport OPENAI_API_KEY="${KEY}"`,
-    );
-    expect(buildSnippet("codex", ENDPOINTS, KEY, "cmd")).toBe(
-      `set OPENAI_BASE_URL=${BASE}/v1\nset OPENAI_API_KEY=${KEY}`,
-    );
-  });
-
-  it("tests /v1/models with curl, using curl.exe in PowerShell", () => {
-    expect(buildSnippet("curl", ENDPOINTS, KEY, "bash")).toBe(
-      `curl "${BASE}/v1/models" -H "Authorization: Bearer ${KEY}"`,
-    );
-    expect(buildSnippet("curl", ENDPOINTS, KEY, "powershell")).toMatch(
-      /^curl\.exe /,
-    );
-  });
-
-  it("lists models with the Python openai SDK", () => {
-    const code = buildSnippet("python", ENDPOINTS, KEY, "bash");
-    expect(code).toContain("from openai import OpenAI");
-    expect(code).toContain(`base_url="${BASE}/v1"`);
-    expect(code).toContain(`api_key="${KEY}"`);
-    expect(code).toContain("client.models.list()");
-  });
-
-  it("keeps quotes and $ out of the quoted values", () => {
-    expect(buildSnippet("codex", ENDPOINTS, 'k"$`x', "bash")).toContain(
-      'OPENAI_API_KEY="kx"',
     );
   });
 });

@@ -82,7 +82,7 @@ impl RequestForwarder {
             &mut headers,
             &mut body_bytes,
         )
-        .await;
+        .await?;
 
         // 发送请求
         Ok(if is_socks_proxy || !preserve_exact_header_case {
@@ -91,38 +91,85 @@ impl RequestForwarder {
             log::debug!(
                 "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, socks_proxy={is_socks_proxy})"
             );
-            let client = crate::proxy::http_client::no_redirect_for_url(url)
+            let mut client = crate::proxy::http_client::no_redirect_for_url(url)
                 .map_err(ProxyError::ConfigError)?;
-            let mut request = client.request(method.clone(), url);
-            if request_is_streaming {
-                // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
-                // 的首包/静默期超时控制，避免长流被总时长误杀。
-                // Only bound waiting for response headers here. Once headers arrive the
-                // stream owns its first-chunk and idle windows; a short total reqwest
-                // timeout would truncate otherwise healthy long completions.
-                request = request.timeout(std::time::Duration::from_secs(24 * 60 * 60));
-            } else if deadline.is_some() || !self.non_streaming_timeout.is_zero() {
-                request = request.timeout(send_timeout);
-            }
-            for (key, value) in &headers {
-                request = request.header(key, value);
-            }
-            let send = request.body(body_bytes).send();
-            let send_result = if request_is_streaming {
-                let header_deadline =
-                    effective_deadline.expect("streaming requests have a header deadline");
-                tokio::time::timeout_at(header_deadline, send)
-                    .await
-                    .map_err(|_| {
-                        ProxyError::Timeout(format!(
+            let body = bytes::Bytes::from(body_bytes);
+            let mut retried = false;
+            let reqwest_resp = loop {
+                let mut request = client.request(method.clone(), url);
+                if request_is_streaming {
+                    // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
+                    // 的首包/静默期超时控制，避免长流被总时长误杀。
+                    // Only bound waiting for response headers here. Once headers arrive the
+                    // stream owns its first-chunk and idle windows; a short total reqwest
+                    // timeout would truncate otherwise healthy long completions.
+                    request = request.timeout(std::time::Duration::from_secs(24 * 60 * 60));
+                } else if deadline.is_some() || !self.non_streaming_timeout.is_zero() {
+                    let remaining = effective_deadline.map_or(send_timeout, |at| {
+                        at.saturating_duration_since(tokio::time::Instant::now())
+                    });
+                    request = request.timeout(remaining);
+                }
+                for (key, value) in &headers {
+                    request = request.header(key, value);
+                }
+                let header_deadline = if request_is_streaming {
+                    Some(effective_deadline.expect("streaming requests have a header deadline"))
+                } else {
+                    None
+                };
+                let send = request.body(body.clone()).send();
+                match send_awaiting_headers(send, header_deadline).await {
+                    Ok(response) => break response,
+                    Err(SendError::FirstByteTimeout) => {
+                        return Err(ProxyError::Timeout(format!(
                             "流式响应首包超时: {}s（上游未返回响应头）",
                             send_timeout.as_secs()
-                        ))
-                    })?
-            } else {
-                send.await
+                        )));
+                    }
+                    Err(SendError::Transport(err)) => {
+                        let deadline_passed =
+                            effective_deadline.is_some_and(|at| at <= tokio::time::Instant::now());
+                        let can_retry = !retried
+                            && !deadline_passed
+                            && crate::proxy::http_client::get_current_proxy_url().is_none()
+                            && !crate::proxy::http_client::is_loopback_url(url);
+                        if can_retry {
+                            if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
+                                url, &err,
+                            ) {
+                                if let Ok(direct_client) =
+                                    crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                                {
+                                    log::warn!(
+                                        "[Forwarder] Local proxy refused connection for {target_for_log}, falling back to direct"
+                                    );
+                                    client = direct_client;
+                                    retried = true;
+                                    continue;
+                                }
+                            } else if crate::proxy::error::classify_reqwest_error(&err)
+                                == crate::proxy::error::NetworkErrorKind::Refused
+                            {
+                                crate::proxy::http_client::invalidate_system_proxy_cache();
+                                if crate::proxy::http_client::refresh_if_system_proxy_changed() {
+                                    if let Ok(fresh) =
+                                        crate::proxy::http_client::no_redirect_for_url(url)
+                                    {
+                                        log::warn!(
+                                            "[Forwarder] System proxy changed after refused connect for {target_for_log}, retrying"
+                                        );
+                                        client = fresh;
+                                        retried = true;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        return Err(map_reqwest_send_error(err));
+                    }
+                }
             };
-            let reqwest_resp = send_result.map_err(map_reqwest_send_error)?;
             ProxyResponse::Reqwest(reqwest_resp)
         } else {
             // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
@@ -148,6 +195,27 @@ impl RequestForwarder {
             }
         })
     }
+}
+
+/// pooled reqwest 路径一次发送没拿到响应头
+enum SendError {
+    /// 流式请求在首包截止时间内没等到响应头
+    FirstByteTimeout,
+    /// 传输失败。保留 reqwest 原始错误，调用方据此判断要不要换客户端重试
+    Transport(reqwest::Error),
+}
+
+async fn send_awaiting_headers(
+    send: impl std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
+    header_deadline: Option<tokio::time::Instant>,
+) -> Result<reqwest::Response, SendError> {
+    let response = match header_deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, send)
+            .await
+            .map_err(|_| SendError::FirstByteTimeout)?,
+        None => send.await,
+    };
+    response.map_err(SendError::Transport)
 }
 
 #[cfg(test)]

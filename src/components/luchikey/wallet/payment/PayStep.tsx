@@ -103,14 +103,18 @@ export function PayStep({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const queryClient = useQueryClient();
-  const { reportError, watchRecharge, stopRechargeWatch } = useRelayAccount();
+  const { status, reportError, watchRecharge, stopRechargeWatch } =
+    useRelayAccount();
   const watch = useOrderWatch(
     order.orderId,
     order.outTradeNo,
     order.paymentType,
   );
   const remaining = useRemaining(order.expiresAt);
-  const payUrl = safePaymentUrl(order.payUrl);
+  const payUrl = safePaymentUrl(
+    order.payUrl,
+    status?.effectiveOrigin ?? status?.host,
+  );
   const kind = payKind(order, payUrl);
   const [cancelling, setCancelling] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
@@ -140,15 +144,22 @@ export function PayStep({
     phase === "expired" &&
     (kind === "crypto" || isCryptoMethod(order.paymentType));
 
-  // 付款页在浏览器里：进这一步时打开一次（已过期的加密货币订单直接走补交哈希，不再外跳）
+  // 付款页在浏览器里：进这一步时打开一次（已过期或非待支付订单不再外跳）
   const opened = useRef(false);
   useEffect(() => {
-    if (expiredCrypto || kind !== "browser" || opened.current || !payUrl) {
+    if (
+      expiredCrypto ||
+      remaining === 0 ||
+      phase !== "pending" ||
+      kind !== "browser" ||
+      opened.current ||
+      !payUrl
+    ) {
       return;
     }
     opened.current = true;
     void settingsApi.openExternal(payUrl).catch(() => undefined);
-  }, [kind, payUrl]);
+  }, [expiredCrypto, remaining, phase, kind, payUrl]);
 
   // 倒计时归零时主动向网关核验一次状态（避免界面停在待支付）
   const zeroCheckedRef = useRef(false);
@@ -450,14 +461,24 @@ export function PayStep({
               )}
             </>
           )}
-          <StatusLine
-            remaining={remaining}
-            isSubscription={isSubscription}
-            credited={
-              isSubscription ? payAmount : formatUsd(order.amount, locale)
-            }
-            orderNo={order.outTradeNo}
-          />
+          {!timedOut && (
+            <StatusLine
+              remaining={remaining}
+              watchTimedOut={watch.watchTimedOut}
+              isSubscription={isSubscription}
+              credited={
+                isSubscription ? payAmount : formatUsd(order.amount, locale)
+              }
+              orderNo={order.outTradeNo}
+            />
+          )}
+          {watch.watchTimedOut && !timedOut && (
+            <FormErrorAlert>
+              {t("luchikey.pay.watchTimedOut", {
+                defaultValue: "自动检测已停止，请点击「我已付款」手动刷新",
+              })}
+            </FormErrorAlert>
+          )}
           {watch.error && (
             <div className="flex w-full flex-col gap-1.5">
               <FormErrorAlert>
@@ -524,11 +545,13 @@ export function PayStep({
 /** 等待付款时的一行：读屏在状态变化时念出来 */
 function StatusLine({
   remaining,
+  watchTimedOut,
   isSubscription,
   credited,
   orderNo,
 }: {
   remaining: number | null;
+  watchTimedOut?: boolean;
   isSubscription?: boolean;
   credited: string;
   orderNo: string;
@@ -536,19 +559,21 @@ function StatusLine({
   const { t } = useTranslation();
   return (
     <div className="flex flex-col items-center gap-1 text-center">
-      <p
-        role="status"
-        aria-live="polite"
-        className="lk-num m-0 flex items-center gap-1.5 text-[12.5px] font-semibold leading-[18px] text-[var(--lk-ink-2)]"
-      >
-        <span
-          aria-hidden="true"
-          className="h-2 w-2 rounded-full bg-[var(--lk-link)] motion-safe:animate-pulse"
-        />
-        {isSubscription
-          ? `${t("luchikey.subscriptions.orderTypeSubscription")} · ${credited}`
-          : t("luchikey.pay.waiting", { credited })}
-      </p>
+      {!watchTimedOut && (
+        <p
+          role="status"
+          aria-live="polite"
+          className="lk-num m-0 flex items-center gap-1.5 text-[12.5px] font-semibold leading-[18px] text-[var(--lk-ink-2)]"
+        >
+          <span
+            aria-hidden="true"
+            className="h-2 w-2 rounded-full bg-[var(--lk-link)] motion-safe:animate-pulse"
+          />
+          {isSubscription
+            ? `${t("luchikey.subscriptions.orderTypeSubscription")} · ${credited}`
+            : t("luchikey.pay.waiting", { credited })}
+        </p>
+      )}
       <p className="lk-num m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
         {remaining !== null
           ? t("luchikey.pay.expiresIn", { time: formatCountdown(remaining) })

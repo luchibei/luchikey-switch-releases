@@ -8,6 +8,11 @@ use url::Url;
 
 /// Validate that a string is a valid HTTP(S) URL
 pub fn validate_url(url_str: &str, field_name: &str) -> Result<(), AppError> {
+    if url_str.chars().any(char::is_control) {
+        return Err(AppError::InvalidInput(format!(
+            "Invalid URL for '{field_name}': control characters are not allowed"
+        )));
+    }
     let url = Url::parse(url_str)
         .map_err(|e| AppError::InvalidInput(format!("Invalid URL for '{field_name}': {e}")))?;
 
@@ -15,6 +20,12 @@ pub fn validate_url(url_str: &str, field_name: &str) -> Result<(), AppError> {
     if scheme != "http" && scheme != "https" {
         return Err(AppError::InvalidInput(format!(
             "Invalid URL scheme for '{field_name}': must be http or https, got '{scheme}'"
+        )));
+    }
+
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(AppError::InvalidInput(format!(
+            "Invalid URL for '{field_name}': embedded credentials are not allowed"
         )));
     }
 

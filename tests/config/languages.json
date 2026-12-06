@@ -1,5 +1,14 @@
 {
-  "languages": ["zh", "zh-TW", "en", "de", "ja", "ko", "ru", "tr"],
+  "languages": [
+    "zh",
+    "zh-TW",
+    "en",
+    "de",
+    "ja",
+    "ko",
+    "ru",
+    "tr"
+  ],
   "localeToLanguage": {
     "": "zh",
     "zh": "zh",

@@ -327,8 +327,11 @@ describe("Skills management mutation hooks", () => {
       void mutation.catch(() => undefined);
     });
 
-    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(3));
     expect(result.current.isPending).toBe(true);
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "installed"],
+    });
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: ["skills", "backups"],
     });
@@ -365,8 +368,11 @@ describe("Skills management mutation hooks", () => {
       void mutation.catch(() => undefined);
     });
 
-    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(2));
     expect(result.current.isPending).toBe(true);
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "installed"],
+    });
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: ["skills", "backups"],
     });
@@ -400,8 +406,11 @@ describe("Skills management mutation hooks", () => {
       void mutation.catch(() => undefined);
     });
 
-    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(2));
     expect(result.current.isPending).toBe(true);
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "installed"],
+    });
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: ["skills", "backups"],
     });

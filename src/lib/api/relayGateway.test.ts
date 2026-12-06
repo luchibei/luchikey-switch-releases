@@ -13,7 +13,7 @@ import {
   paymentApi,
 } from "./relayPayment";
 import { parseResetLink } from "./relayAuthPublic";
-import { getEditionUrlsForHost, mapEditionUrlForHost } from "@/config/edition";
+import { mapEditionUrlForHost } from "@/config/edition";
 import { usageApi } from "./relayUsage";
 
 beforeEach(() => invoke.mockReset());
@@ -453,6 +453,9 @@ describe("usage calls", () => {
       googleOAuthEnabled: false,
       otherOAuthProviders: [],
       oidcProviderName: "OIDC",
+      codexImageFallbackEnabled: false,
+      codexImageFallbackGroupName: null,
+      codexImageFallbackPrice: null,
     });
   });
 
@@ -641,12 +644,20 @@ describe("usage calls", () => {
     expect(
       mapEditionUrlForHost("https://shop.luchikey.com/", "sub2api.luchikey.cn"),
     ).toBe("https://shop.luchikey.cn/");
-    expect(getEditionUrlsForHost("sub2api.luchikey.cn")).toMatchObject({
-      relayBaseUrl: "https://sub2api.luchikey.cn",
-      imageStudioUrl: "https://image.luchikey.cn/",
-      chatStudioUrl: "https://chat.luchikey.cn/",
-      shopUrl: "https://shop.luchikey.cn/",
-      downloadUrl: "https://static.luchikey.cn/luchikey-switch/",
-    });
+    expect(
+      mapEditionUrlForHost("https://shop.luchikey.cn/", "sub2api.luchikey.com"),
+    ).toBe("https://shop.luchikey.com/");
+    expect(mapEditionUrlForHost("https://shop.luchikey.cn/", "")).toBe(
+      "https://shop.luchikey.cn/",
+    );
+    expect(mapEditionUrlForHost("https://shop.luchikey.cn/")).toBe(
+      "https://shop.luchikey.cn/",
+    );
+    expect(
+      mapEditionUrlForHost(
+        "https://static.luchikey.cn/luchikey-switch/",
+        "https://sub2api.luchikey.com",
+      ),
+    ).toBe("https://static.luchikey.com/luchikey-switch/");
   });
 });

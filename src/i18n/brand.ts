@@ -190,6 +190,8 @@ const zh: Messages = {
     mcp: {
       headers: "请求头",
     },
+    codexAuthLabel: "Auth 配置：",
+    codexTomlLabel: "TOML 配置：",
   },
   sessionManager: {
     loadFailed: "加载会话列表失败",
@@ -230,6 +232,11 @@ const zh: Messages = {
       "导入/导出数据库 SQL 备份（仅支持导入由 LuchiKey 导出的备份）。备份包含明文 API Key 与代理配置（不含 LuchiKey 账号登录态），导入会覆盖本机配置与工具已绑定的 Key。",
     portableUpdateHint:
       "便携版：点击上方按钮将打开下载页，下载新版便携压缩包后解压并覆盖目录内的 luchikey-switch.exe 及同目录运行库（MinGW 构建如附带 WebView2Loader.dll 也请一并覆盖，注意保留 portable.ini）即可。配置与数据保存在用户目录下的 .luchikey-switch，不会因覆盖而丢失。",
+    portableUpdateHintLinux:
+      "便携版：点击上方按钮将打开下载页，下载新版 Linux 压缩包后解压并覆盖目录内的 luchikey-switch 及运行库（注意保留 portable.ini）即可。配置与数据保存在用户目录下的 .luchikey-switch，不会因覆盖而丢失。",
+    manualUpdateHintLinux:
+      "当前 Linux 安装包不支持应用内自动更新，请点击上方按钮前往下载页获取最新 .deb 或 .tar.gz 安装包手动升级。",
+    goToDownloadVersion: "前往下载 v{{version}}",
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
@@ -269,8 +276,12 @@ const zh: Messages = {
         "用于 Grok Build 的 xAI 官方登录绑定；没指定账号的官方连接会使用「默认」账号。",
     },
   },
+  autoUpdate: {
+    downloadFailed: "下载更新失败",
+  },
   firstRunNotice: {
     title: "欢迎使用 LuchiKey",
+    dismissForSession: "本次先关闭",
     bodyDefault:
       "本应用帮你在 LuchiKey 中转站和官方账号之间一键切换 Claude Code / Codex / Gemini CLI。登录后在「API Key」页选一把 Key，点「用于…」就能用（不登录也可以在工具页面顶部点「配置中转站」，粘贴 API Key）；想回官方账号时，在首页把开关拨到「官方」。如果你之前已经配置过这些工具，现有设置会自动保存为名为 “default” 的供应商，不会丢失。",
     bodyOfficial:
@@ -363,6 +374,7 @@ const zh: Messages = {
       needKey: "请先粘贴 API Key",
       needApp: "请至少勾选一个工具",
       saved: "已保存：{{apps}}",
+      savedPartialSwitchFailed: "配置已保存，但切换失败：{{error}}",
       switched: "已切到 LuchiKey 中转站：{{apps}}",
       failed: "{{app}} 配置失败：{{error}}",
     },
@@ -384,6 +396,7 @@ const zh: Messages = {
         "基于开源项目 {{upstream}}（MIT License，© Jason Young）构建，感谢原作者与社区。",
       viewUpstream: "查看开源项目",
       getNewVersion: "获取新版本",
+      fallbackCnBadge: "已切至 .cn 备用域",
       docs: "接口文档",
       noSelfUpdate: "本版本不自动更新，新版本请从官网获取。",
     },
@@ -444,6 +457,8 @@ const zhTW: Messages = {
     mcp: {
       headers: "請求標頭",
     },
+    codexAuthLabel: "Auth 設定：",
+    codexTomlLabel: "TOML 設定：",
   },
   sessionManager: {
     loadFailed: "載入對話列表失敗",
@@ -483,6 +498,11 @@ const zhTW: Messages = {
       "匯入/匯出資料庫 SQL 備份（僅支援匯入由 LuchiKey 匯出的備份）。備份包含明文 API Key 與代理設定（不含 LuchiKey 帳號登入態），匯入會覆寫本機設定與工具已綁定的 Key。",
     portableUpdateHint:
       "可攜版：點擊上方按鈕將開啟下載頁，下載新版可攜壓縮包後解壓並覆寫目錄內的 luchikey-switch.exe 及同目錄執行庫（MinGW 建置如附帶 WebView2Loader.dll 也請一併覆寫，注意保留 portable.ini）即可。設定與資料儲存在使用者目錄下的 .luchikey-switch，不會因覆寫而遺失。",
+    portableUpdateHintLinux:
+      "可攜版：點擊上方按鈕將開啟下載頁，下載新版 Linux 壓縮包後解壓並覆寫目錄內的 luchikey-switch 及執行庫（注意保留 portable.ini）即可。設定與資料儲存在使用者目錄下的 .luchikey-switch，不會因覆寫而遺失。",
+    manualUpdateHintLinux:
+      "目前 Linux 安裝套件不支援應用內自動更新，請點擊上方按鈕前往下載頁取得最新 .deb 或 .tar.gz 安裝套件手動升級。",
+    goToDownloadVersion: "前往下載 v{{version}}",
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
@@ -522,8 +542,12 @@ const zhTW: Messages = {
         "用於 Grok Build 的 xAI 官方登入綁定；沒指定帳號的官方連線會使用「預設」帳號。",
     },
   },
+  autoUpdate: {
+    downloadFailed: "下載更新失敗",
+  },
   firstRunNotice: {
     title: "歡迎使用 LuchiKey",
+    dismissForSession: "本次先關閉",
     bodyDefault:
       "本應用程式幫你在 LuchiKey 中轉站和官方帳號之間一鍵切換 Claude Code / Codex / Gemini CLI。登入後在「API Key」頁選一把 Key，點「用於…」就能用（不登入也可以在工具頁面頂部點「設定中轉站」，貼上 API Key）；想回官方帳號時，在首頁把開關撥到「官方」。如果你之前已經設定過這些工具，現有設定會自動儲存為名為 “default” 的供應商，不會遺失。",
     bodyOfficial:
@@ -616,6 +640,7 @@ const zhTW: Messages = {
       needKey: "請先貼上 API Key",
       needApp: "請至少勾選一個工具",
       saved: "已儲存：{{apps}}",
+      savedPartialSwitchFailed: "設定已儲存，但切換失敗：{{error}}",
       switched: "已切到 LuchiKey 中轉站：{{apps}}",
       failed: "{{app}} 設定失敗：{{error}}",
     },
@@ -637,6 +662,7 @@ const zhTW: Messages = {
         "基於開源專案 {{upstream}}（MIT License，© Jason Young）建構，感謝原作者與社群。",
       viewUpstream: "查看開源專案",
       getNewVersion: "取得新版本",
+      fallbackCnBadge: "已切至 .cn 備用網域",
       docs: "介面文件",
       noSelfUpdate: "本版本不自動更新，新版本請從官網取得。",
     },
@@ -696,6 +722,8 @@ const enNewDeeplink: Messages = {
   mcp: {
     headers: "Headers",
   },
+  codexAuthLabel: "Auth:",
+  codexTomlLabel: "TOML Config:",
 };
 
 const enNewSessionManager: Messages = {
@@ -762,6 +790,11 @@ const en: Messages = {
       "Import or export database SQL backups (only backups exported by LuchiKey are supported). Backups include plaintext API keys and proxy settings (excluding your LuchiKey account sign-in), and importing overwrites local settings and tool-bound keys.",
     portableUpdateHint:
       "Portable mode: the button above opens the download page for the new portable zip. Extract and overwrite luchikey-switch.exe along with any bundled runtime files (also overwrite WebView2Loader.dll if present in MinGW builds, and keep portable.ini). Your settings and data live in .luchikey-switch under your user folder and are not affected.",
+    portableUpdateHintLinux:
+      "Portable mode: the button above opens the download page for the new Linux archive. Extract and overwrite luchikey-switch and its runtime files (keep portable.ini). Your settings and data live in .luchikey-switch under your user folder and are not affected.",
+    manualUpdateHintLinux:
+      "This Linux package does not support in-app auto-updates. Click above to open the download page and install the latest .deb or .tar.gz package.",
+    goToDownloadVersion: "Download v{{version}}",
     general: {
       sidebarAndHeader: "Tools dock and header",
       visibleApps: "Apps shown in Tools",
@@ -787,8 +820,12 @@ const en: Messages = {
         "Used by Grok Build's official-login binding. Official connections without a chosen account use the Default one.",
     },
   },
+  autoUpdate: {
+    downloadFailed: "Failed to download update",
+  },
   firstRunNotice: {
     title: "Welcome to LuchiKey",
+    dismissForSession: "Close for now",
     bodyDefault:
       "This app switches Claude Code, Codex and Gemini CLI between the LuchiKey relay and your official accounts with one click. After signing in, pick a key on the API Keys page and choose “Use for…” (without signing in you can still click “Set up relay” at the top of a tool's page and paste an API key); to go back, flip the switch on Home to “Official”. If these tools were already configured, the existing setup is saved as a provider named “default”, so nothing is lost.",
     bodyOfficial:
@@ -885,6 +922,7 @@ const en: Messages = {
       needKey: "Paste an API key first",
       needApp: "Pick at least one tool",
       saved: "Saved: {{apps}}",
+      savedPartialSwitchFailed: "Config saved, but switching failed: {{error}}",
       switched: "Now using the LuchiKey relay: {{apps}}",
       failed: "{{app}} setup failed: {{error}}",
     },
@@ -906,6 +944,7 @@ const en: Messages = {
         "Built on the open-source project {{upstream}} (MIT License, © Jason Young). Thanks to its author and community.",
       viewUpstream: "View the open-source project",
       getNewVersion: "Get the latest version",
+      fallbackCnBadge: "Using .cn fallback",
       docs: "API docs",
       noSelfUpdate:
         "This edition does not update itself. Get new versions from the website.",

@@ -114,7 +114,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   const [editFocus, setEditFocus] = useState<EditKeyFocusField | null>(null);
   // 在其他软件中使用（Base URL、代码片段）
   const [elsewhere, setElsewhere] = useState<RelayApiKey | null>(null);
-  const keyTests = useKeyTests();
+  const keyTests = useKeyTests(reportError);
   // 看哪把 Key 近 30 天的用量
   const [usageKey, setUsageKey] = useState<RelayApiKey | null>(null);
   // 停用一把正在用的 Key 之前先问一句
@@ -141,6 +141,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     setEditFocus(null);
     setElsewhere(null);
     setUsageKey(null);
+    setResetting(null);
     setDisabling(null);
     setBulkEditOpen(false);
     setBulkConfirm(null);
@@ -181,6 +182,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   );
   const selection = useKeySelection(keyIds);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const bulkInFlightRef = useRef(false);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [bulkConfirm, setBulkConfirm] = useState<"disable" | "delete" | null>(
     null,
@@ -193,11 +195,13 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") selection.exitSelectMode();
+      if (event.key !== "Escape") return;
+      if (bulkBusy || document.querySelector('[role="dialog"]')) return;
+      selection.exitSelectMode();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selection.selecting, selection.exitSelectMode]);
+  }, [selection.selecting, selection.exitSelectMode, bulkBusy]);
 
   const selectedKeys = useMemo(
     () =>
@@ -221,35 +225,40 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     action: (key: RelayApiKey) => Promise<unknown>,
     clearConfirm = false,
   ) => {
-    if (bulkBusy || items.length === 0) return;
+    if (bulkInFlightRef.current || bulkBusy || items.length === 0) return;
+    bulkInFlightRef.current = true;
     setBulkBusy(true);
     setBulkFailures([]);
     const profile = captureProfileTarget(queryClient);
-    const result = await runBulk(items, action, reportError);
-    setBulkBusy(false);
-    if (clearConfirm) setBulkConfirm(null);
-    if (!isSameSessionTarget(queryClient, profile)) return;
+    try {
+      const result = await runBulk(items, action, reportError);
+      if (clearConfirm) setBulkConfirm(null);
+      if (!isSameSessionTarget(queryClient, profile)) return;
 
-    void refreshAll();
-    if (result.failed.length === 0 && result.skipped.length === 0) {
-      toast.success(
-        t("luchikey.keyTools.bulk.actionDone", {
-          count: result.succeeded.length,
-        }),
-      );
-      selection.exitSelectMode();
-    } else {
-      setBulkFailures(formatBulkFailureLines(t, result));
-      toast.error(
-        t("luchikey.keyTools.bulk.partialDone", {
-          success: result.succeeded.length,
-          failed: result.failed.length + result.skipped.length,
-        }),
-      );
-      selection.retainOnly([
-        ...result.failed.map((f) => f.item.id),
-        ...result.skipped.map((k) => k.id),
-      ]);
+      void refreshAll();
+      if (result.failed.length === 0 && result.skipped.length === 0) {
+        toast.success(
+          t("luchikey.keyTools.bulk.actionDone", {
+            count: result.succeeded.length,
+          }),
+        );
+        selection.exitSelectMode();
+      } else {
+        setBulkFailures(formatBulkFailureLines(t, result));
+        toast.error(
+          t("luchikey.keyTools.bulk.partialDone", {
+            success: result.succeeded.length,
+            failed: result.failed.length + result.skipped.length,
+          }),
+        );
+        selection.retainOnly([
+          ...result.failed.map((f) => f.item.id),
+          ...result.skipped.map((k) => k.id),
+        ]);
+      }
+    } finally {
+      bulkInFlightRef.current = false;
+      setBulkBusy(false);
     }
   };
 

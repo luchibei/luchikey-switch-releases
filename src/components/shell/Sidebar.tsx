@@ -233,7 +233,8 @@ function MainDirectory({
   const { t, i18n } = useTranslation();
   const { moneyShort } = useMoneyFormat();
   const { data: settings } = useSettingsQuery();
-  const { hasUpdate } = useUpdate();
+  const { hasUpdate, isDismissed } = useUpdate();
+  const showUpdateDot = hasUpdate && !isDismissed;
   const {
     appStatus,
     todayCost,
@@ -399,8 +400,8 @@ function MainDirectory({
           selected={false}
           icon={Settings}
           label={t("nav.settings")}
-          title={hasUpdate ? t("nav.settingsHasUpdate") : t("nav.settings")}
-          dot={hasUpdate}
+          title={showUpdateDot ? t("nav.settingsHasUpdate") : t("nav.settings")}
+          dot={showUpdateDot}
           dotTone="success"
           onClick={() => onSelectPage("settings")}
         />

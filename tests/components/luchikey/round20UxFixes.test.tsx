@@ -110,7 +110,22 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@/contexts/UpdateContext", () => ({
   useUpdate: () => updateState,
+  useOptionalUpdate: () => updateState,
+  useUpdateDownloadProgress: () => null,
 }));
+vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
+  useOptionalRelayAccount: () => null,
+}));
+vi.mock("@/components/luchikey/account/queries", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/luchikey/account/queries")
+    >();
+  return {
+    ...actual,
+    useGatewaySettings: () => ({ data: undefined }),
+  };
+});
 vi.mock("@/tray-panel/api", () => ({
   CHANGED_EVENT: "tray-panel:changed",
   HIDE_EVENT: "tray-panel:hide",
@@ -125,7 +140,7 @@ import { QuotaLines } from "@/components/quota/QuotaLines";
 import { failedLines } from "@/components/quota/quotaRules";
 import { providersQueryOptions } from "@/lib/query/queries";
 import { ProviderList } from "@/components/providers/ProviderList";
-import { AboutSection } from "@/components/settings/AboutSection";
+import { EditionAboutSection } from "@/components/luchikey/EditionAboutSection";
 import { TrayPanel } from "@/tray-panel/TrayPanel";
 
 function renderWithQuery(ui: ReactNode) {
@@ -237,16 +252,16 @@ describe("Round-20 Desktop Switch UX fixes", () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it("R20-P1-10: AboutSection shows toast.error when portable update download fails", async () => {
+  it("R20-P1-10: EditionAboutSection shows toast.error when portable update download fails", async () => {
     const user = userEvent.setup();
     settingsApi.openPortableUpdateDownload.mockRejectedValueOnce(
       new Error("network unreachable"),
     );
 
-    render(<AboutSection isPortable={true} />);
+    renderWithQuery(<EditionAboutSection isPortable={true} />);
 
     const updateBtn = await screen.findByRole("button", {
-      name: /下载|更新|Update|Download/i,
+      name: /前往下载 v|settings\.goToDownloadVersion/i,
     });
     await user.click(updateBtn);
 
@@ -301,9 +316,9 @@ describe("Round-20 Desktop Switch UX fixes", () => {
     expect(screen.queryByTestId("tray-panel-error")).not.toBeInTheDocument();
   });
 
-  it("R20-P2-13: AboutSection and GlobalProxySettings use motion-safe:animate-spin on Loader2", () => {
+  it("R20-P2-13: EditionAboutSection and GlobalProxySettings use motion-safe:animate-spin on Loader2", () => {
     const aboutSrc = readFileSync(
-      resolve(process.cwd(), "src/components/settings/AboutSection.tsx"),
+      resolve(process.cwd(), "src/components/luchikey/EditionAboutSection.tsx"),
       "utf-8",
     );
     const proxySrc = readFileSync(

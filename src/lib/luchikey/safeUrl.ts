@@ -1,4 +1,4 @@
-import { EDITION } from "@/config/edition";
+import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 
 /**
  * 只打开、只加载 https 链接（站长填的、网关回的地址也不信任：javascript:、http:、data: 这些一律不认）。
@@ -18,14 +18,20 @@ export function safeHttpsUrl(raw: string | null | undefined): string | null {
 }
 
 /**
- * 网关回的付款页地址：站内相对路径（如 `/payment/airwallex?order_id=1`）按控制台地址补全，
+ * 网关回的付款页地址：站内相对路径（如 `/payment/airwallex?order_id=1`）按当前控制台地址补全，
  * 其余和 `safeHttpsUrl` 一样只认 https。不合规时当作没有付款页（改用二维码或提示）。
  */
-export function safePaymentUrl(raw: string | null | undefined): string | null {
+export function safePaymentUrl(
+  raw: string | null | undefined,
+  consoleOrigin?: string | null,
+): string | null {
   const trimmed = raw?.trim() ?? "";
   if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    const base =
+      safeHttpsUrl(consoleOrigin) ??
+      mapEditionUrlForHost(EDITION.consoleUrl, consoleOrigin);
     try {
-      return safeHttpsUrl(new URL(trimmed, EDITION.consoleUrl).toString());
+      return safeHttpsUrl(new URL(trimmed, base).toString());
     } catch {
       return null;
     }

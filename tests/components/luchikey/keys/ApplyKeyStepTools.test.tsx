@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
@@ -58,12 +59,17 @@ const created: RelayApiKey = {
 
 /** 第二步只在新建对话框里出现：标题要在对话框里 */
 function renderStep() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
-    <Dialog open>
-      <DialogContent>
-        <ApplyKeyStep apiKey={created} groups={[group]} onDone={vi.fn()} />
-      </DialogContent>
-    </Dialog>,
+    <QueryClientProvider client={queryClient}>
+      <Dialog open>
+        <DialogContent>
+          <ApplyKeyStep apiKey={created} groups={[group]} onDone={vi.fn()} />
+        </DialogContent>
+      </Dialog>
+    </QueryClientProvider>,
   );
 }
 
@@ -136,17 +142,22 @@ describe("ApplyKeyStep quick actions", () => {
     const user = userEvent.setup();
     const onUseElsewhere = vi.fn();
     const apiOnlyGroup: RelayGroup = { ...group, id: 9, platform: "grok" };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
     render(
-      <Dialog open>
-        <DialogContent>
-          <ApplyKeyStep
-            apiKey={{ ...created, groupId: 9, group: apiOnlyGroup }}
-            groups={[apiOnlyGroup]}
-            onUseElsewhere={onUseElsewhere}
-            onDone={vi.fn()}
-          />
-        </DialogContent>
-      </Dialog>,
+      <QueryClientProvider client={queryClient}>
+        <Dialog open>
+          <DialogContent>
+            <ApplyKeyStep
+              apiKey={{ ...created, groupId: 9, group: apiOnlyGroup }}
+              groups={[apiOnlyGroup]}
+              onUseElsewhere={onUseElsewhere}
+              onDone={vi.fn()}
+            />
+          </DialogContent>
+        </Dialog>
+      </QueryClientProvider>,
     );
     expect(
       screen.getByText(/不能用于 Claude Code、Codex、Gemini CLI/),

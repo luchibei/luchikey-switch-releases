@@ -360,7 +360,11 @@ pub async fn get_claude_desktop_status(
     state: State<'_, AppState>,
 ) -> Result<crate::claude_desktop_config::ClaudeDesktopStatus, AppError> {
     let proxy_running = state.proxy_service.is_running().await;
-    crate::claude_desktop_config::get_status(state.db.as_ref(), proxy_running)
+    let db = state.db.clone();
+    super::run_blocking_app_task(move || {
+        crate::claude_desktop_config::get_status(db.as_ref(), proxy_running)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -957,9 +961,9 @@ pub async fn testUsageScript(
 }
 
 #[tauri::command]
-pub fn read_live_provider_settings(app: String) -> Result<serde_json::Value, AppError> {
+pub async fn read_live_provider_settings(app: String) -> Result<serde_json::Value, AppError> {
     let app_type = AppType::from_str(&app)?;
-    ProviderService::read_live_settings(app_type)
+    super::run_blocking_app_task(move || ProviderService::read_live_settings(app_type)).await
 }
 
 #[tauri::command]
@@ -1143,19 +1147,22 @@ pub async fn import_opencode_providers_from_live(
 }
 
 #[tauri::command]
-pub fn get_opencode_live_provider_ids() -> Result<Vec<String>, AppError> {
-    crate::opencode_config::get_providers().map(|providers| providers.keys().cloned().collect())
+pub async fn get_opencode_live_provider_ids() -> Result<Vec<String>, AppError> {
+    super::run_blocking_app_task(|| {
+        crate::opencode_config::get_providers().map(|providers| providers.keys().cloned().collect())
+    })
+    .await
 }
 
 /// OpenCode 顶层 `model`（`<provider>/<model>`）
 #[tauri::command]
-pub fn get_opencode_default_model() -> Result<Option<String>, AppError> {
-    crate::opencode_config::get_default_model()
+pub async fn get_opencode_default_model() -> Result<Option<String>, AppError> {
+    super::run_blocking_app_task(crate::opencode_config::get_default_model).await
 }
 
 #[tauri::command]
-pub fn set_opencode_default_model(model: String) -> Result<(), AppError> {
-    crate::opencode_config::set_default_model(&model)
+pub async fn set_opencode_default_model(model: String) -> Result<(), AppError> {
+    super::run_blocking_app_task(move || crate::opencode_config::set_default_model(&model)).await
 }
 
 // ============================================================================

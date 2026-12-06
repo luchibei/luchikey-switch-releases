@@ -28,9 +28,11 @@ import {
   codexAllowsImageGeneration,
   groupAllowsImageGeneration,
   groupTools,
+  isKeyExpiredByTime,
   maskKey,
   relayBaseUrlFor,
   supportedTools,
+  type CodexImageFallbackConfig,
 } from "@/lib/luchikey/keyTools";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
@@ -42,7 +44,7 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../account/accountQueries";
-import { relayQueryKeys } from "../account/queries";
+import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import { GroupSelector } from "../keys/GroupSelector";
 import { keyGroupText } from "../keys/keyRowModel";
 import { useApplyRelayKey } from "../useRelayActions";
@@ -65,10 +67,24 @@ export interface HomeQuickSetupDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
-function isKeyExpiredByTime(key: Pick<RelayApiKey, "expiresAt">): boolean {
-  if (!key.expiresAt) return false;
-  const ms = Date.parse(key.expiresAt);
-  return Number.isFinite(ms) && ms <= Date.now();
+export function pickInitialKeyId(
+  compatibleKeys: readonly RelayApiKey[],
+  groups: readonly RelayGroup[],
+  appId: RelayAppId,
+  preferImageKey: boolean | undefined,
+  currentKey: string | undefined,
+  fallback?: CodexImageFallbackConfig,
+): number | null {
+  if (appId === "codex" && preferImageKey) {
+    const firstImage = compatibleKeys.find(
+      (k) => codexAllowsImageGeneration(k, groups, fallback) === true,
+    );
+    if (firstImage) return firstImage.id;
+  }
+  const matched = currentKey
+    ? compatibleKeys.find((k) => k.key === currentKey)
+    : undefined;
+  return (matched ?? compatibleKeys[0])?.id ?? null;
 }
 
 /** 已登录状态点击首页「配置中转站」后弹出：选一把可用 Key 或当场新建并切到中转站，1 步闭环。 */
@@ -131,6 +147,19 @@ function QuickSetupBody({
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
 
+  const publicSettings = usePublicSettings(appId === "codex").data;
+  const codexFallback = useMemo<CodexImageFallbackConfig | undefined>(
+    () =>
+      publicSettings
+        ? {
+            enabled: publicSettings.codexImageFallbackEnabled,
+            groupName: publicSettings.codexImageFallbackGroupName,
+            price: publicSettings.codexImageFallbackPrice,
+          }
+        : undefined,
+    [publicSettings],
+  );
+
   const compatibleKeys = useMemo(() => {
     const filtered = keys.filter(
       (key) =>
@@ -141,36 +170,46 @@ function QuickSetupBody({
     );
     if (appId !== "codex" || !preferImageKey) return filtered;
     return [...filtered].sort((a, b) => {
-      const aImg = codexAllowsImageGeneration(a, groups) === true ? 0 : 1;
-      const bImg = codexAllowsImageGeneration(b, groups) === true ? 0 : 1;
+      const aImg =
+        codexAllowsImageGeneration(a, groups, codexFallback) === true ? 0 : 1;
+      const bImg =
+        codexAllowsImageGeneration(b, groups, codexFallback) === true ? 0 : 1;
       return aImg - bImg;
     });
-  }, [keys, groups, appId, preferImageKey]);
+  }, [keys, groups, appId, preferImageKey, codexFallback]);
   const compatibleGroups = useMemo(() => {
     const filtered = groups.filter((group) =>
       groupTools(group).includes(appId),
     );
     if (appId !== "codex" || !preferImageKey) return filtered;
     return [...filtered].sort((a, b) => {
-      const aImg = a.allowImageGeneration ? 0 : 1;
-      const bImg = b.allowImageGeneration ? 0 : 1;
+      const aImg =
+        a.allowImageGeneration ||
+        (a.platform.trim().toLowerCase() === "openai" &&
+          codexFallback?.enabled === true)
+          ? 0
+          : 1;
+      const bImg =
+        b.allowImageGeneration ||
+        (b.platform.trim().toLowerCase() === "openai" &&
+          codexFallback?.enabled === true)
+          ? 0
+          : 1;
       return aImg - bImg;
     });
-  }, [groups, appId, preferImageKey]);
+  }, [groups, appId, preferImageKey, codexFallback]);
 
   const [tab, setTab] = useState<SetupTab>("pick");
-  const [selectedKeyId, setSelectedKeyId] = useState<number | null>(() => {
-    if (appId === "codex" && preferImageKey) {
-      const firstImage = compatibleKeys.find(
-        (k) => codexAllowsImageGeneration(k, groups) === true,
-      );
-      if (firstImage) return firstImage.id;
-    }
-    const matched = currentKey
-      ? compatibleKeys.find((k) => k.key === currentKey)
-      : undefined;
-    return (matched ?? compatibleKeys[0])?.id ?? null;
-  });
+  const [selectedKeyId, setSelectedKeyId] = useState<number | null>(() =>
+    pickInitialKeyId(
+      compatibleKeys,
+      groups,
+      appId,
+      preferImageKey,
+      currentKey,
+      codexFallback,
+    ),
+  );
   const [selectedGroupId, setSelectedGroupId] = useState<string>(() =>
     compatibleGroups[0] ? String(compatibleGroups[0].id) : "",
   );
@@ -195,11 +234,25 @@ function QuickSetupBody({
     ) {
       return;
     }
-    const matched = currentKey
-      ? compatibleKeys.find((k) => k.key === currentKey)
-      : undefined;
-    setSelectedKeyId((matched ?? compatibleKeys[0])?.id ?? null);
-  }, [compatibleKeys, currentKey, selectedKeyId]);
+    setSelectedKeyId(
+      pickInitialKeyId(
+        compatibleKeys,
+        groups,
+        appId,
+        preferImageKey,
+        currentKey,
+        codexFallback,
+      ),
+    );
+  }, [
+    compatibleKeys,
+    groups,
+    appId,
+    preferImageKey,
+    currentKey,
+    codexFallback,
+    selectedKeyId,
+  ]);
 
   useEffect(() => {
     if (!loading && compatibleKeys.length === 0 && tab === "pick") {
@@ -236,7 +289,7 @@ function QuickSetupBody({
         baseUrl: relayBaseUrlFor(selectedKey, groups),
         codexAllowImageGeneration:
           appId === "codex"
-            ? codexAllowsImageGeneration(selectedKey, groups)
+            ? codexAllowsImageGeneration(selectedKey, groups, codexFallback)
             : undefined,
       });
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
@@ -320,8 +373,11 @@ function QuickSetupBody({
         baseUrl: relayBaseUrlFor(created, groups),
         codexAllowImageGeneration:
           appId === "codex"
-            ? (codexAllowsImageGeneration(created, groups) ??
-              groupAllowsImageGeneration(chosenGroup))
+            ? (codexAllowsImageGeneration(created, groups, codexFallback) ??
+              (chosenGroup?.platform.trim().toLowerCase() === "openai" &&
+              codexFallback?.enabled === true
+                ? true
+                : groupAllowsImageGeneration(chosenGroup)))
             : undefined,
       });
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
@@ -454,7 +510,7 @@ function QuickSetupBody({
                       currentKey !== undefined && key.key === currentKey;
                     const keyCodexImage =
                       appId === "codex"
-                        ? codexAllowsImageGeneration(key, groups)
+                        ? codexAllowsImageGeneration(key, groups, codexFallback)
                         : undefined;
                     return (
                       <button

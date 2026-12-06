@@ -279,6 +279,29 @@ fn is_valid_client_id(client_id: &str) -> bool {
     })
 }
 
+fn is_luchikey_gateway_origin(url: &Url, expected_gateway_origin: &str) -> bool {
+    let Ok(expected) = Url::parse(expected_gateway_origin) else {
+        return false;
+    };
+    if same_origin(url, &expected) {
+        return true;
+    }
+    if url.scheme() != "https" || expected.scheme() != "https" {
+        return false;
+    }
+    let expected_is_luchikey = crate::edition::HOME_URLS
+        .iter()
+        .filter_map(|origin| Url::parse(origin).ok())
+        .any(|home| same_origin(&expected, &home));
+    if !expected_is_luchikey {
+        return false;
+    }
+    crate::edition::HOME_URLS
+        .iter()
+        .filter_map(|origin| Url::parse(origin).ok())
+        .any(|home| same_origin(url, &home))
+}
+
 fn unwrap_authorize_url(link: &str, expected_gateway_origin: &str) -> Result<Url, RelayError> {
     let trimmed = link.trim();
     if trimmed.is_empty()
@@ -290,7 +313,7 @@ fn unwrap_authorize_url(link: &str, expected_gateway_origin: &str) -> Result<Url
             "invalid mcp authorize link",
         ));
     }
-    let gateway_url = Url::parse(expected_gateway_origin)
+    let _gateway_url = Url::parse(expected_gateway_origin)
         .map_err(|_| RelayError::new(RelayErrorKind::Local, "invalid gateway origin"))?;
     let parsed = Url::parse(trimmed)
         .map_err(|_| link_invalid("MCP_LINK_INVALID", "invalid mcp authorize link"))?;
@@ -313,7 +336,7 @@ fn unwrap_authorize_url(link: &str, expected_gateway_origin: &str) -> Result<Url
         ));
     }
 
-    if !same_origin(&parsed, &gateway_url) {
+    if !is_luchikey_gateway_origin(&parsed, expected_gateway_origin) {
         return Err(link_invalid(
             "MCP_LINK_INVALID",
             "authorize link origin mismatch",
@@ -334,10 +357,10 @@ fn unwrap_authorize_url(link: &str, expected_gateway_origin: &str) -> Result<Url
             let target = redirect_param
                 .filter(|r| r.starts_with("/oauth/mcp/authorize?"))
                 .ok_or_else(|| link_invalid("MCP_LINK_INVALID", "missing authorize redirect"))?;
-            let joined = gateway_url
+            let joined = parsed
                 .join(&target)
                 .map_err(|_| link_invalid("MCP_LINK_INVALID", "invalid authorize redirect"))?;
-            if !same_origin(&joined, &gateway_url) || joined.path() != "/oauth/mcp/authorize" {
+            if !same_origin(&joined, &parsed) || joined.path() != "/oauth/mcp/authorize" {
                 return Err(link_invalid(
                     "MCP_LINK_INVALID",
                     "invalid authorize redirect",
@@ -364,7 +387,7 @@ pub(crate) fn parse_mcp_authorize_link(
     session_id: u64,
 ) -> Result<FrozenMcpAuthorize, RelayError> {
     let url = unwrap_authorize_url(link, expected_gateway_origin)?;
-    let gateway_url = Url::parse(expected_gateway_origin)
+    let _gateway_url = Url::parse(expected_gateway_origin)
         .map_err(|_| RelayError::new(RelayErrorKind::Local, "invalid gateway origin"))?;
 
     let mut params: HashMap<String, String> = HashMap::new();
@@ -445,7 +468,7 @@ pub(crate) fn parse_mcp_authorize_link(
     let resource = req_param("resource", MAX_RESOURCE_CHARS)?;
     let parsed_resource =
         Url::parse(&resource).map_err(|_| link_invalid("MCP_LINK_INVALID", "invalid resource"))?;
-    if !same_origin(&parsed_resource, &gateway_url)
+    if !is_luchikey_gateway_origin(&parsed_resource, expected_gateway_origin)
         || parsed_resource.path() != "/api/v1/mcp"
         || parsed_resource.query().is_some()
         || parsed_resource.fragment().is_some()
@@ -621,7 +644,7 @@ impl RelayAccount {
     /// 打开并预校验粘贴的 MCP OAuth 授权链接。
     pub async fn mcp_consent_open(&self, link: &str) -> Result<McpConsentPreview, RelayError> {
         let (session_id, email) = self.require_active_session_identity().await?;
-        let auth = parse_mcp_authorize_link(link, self.client.origin(), session_id)?;
+        let auth = parse_mcp_authorize_link(link, self.client.effective_origin(), session_id)?;
 
         // 校验资源与服务端实际下发一致（绑定同一个 session_id，切号立即终止）
         let config: GatewayMcpConfig = self

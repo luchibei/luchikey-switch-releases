@@ -103,9 +103,19 @@ export function PaidFacts({
                   {t("luchikey.pay.paidFacts.balanceNow")}
                 </dt>
                 <dd className="lk-num m-0 font-semibold text-[var(--lk-ink-1)]">
-                  {balanceReady && dashboard.data
-                    ? formatUsd(dashboard.data.availableBalance, locale)
-                    : t("luchikey.pay.paidFacts.refreshing")}
+                  {balanceReady && dashboard.data ? (
+                    formatUsd(dashboard.data.availableBalance, locale)
+                  ) : dashboard.isError ? (
+                    <button
+                      type="button"
+                      onClick={() => void dashboard.refetch()}
+                      className="text-[var(--lk-link)] underline underline-offset-2 hover:opacity-80"
+                    >
+                      {t("luchikey.home.retry")}
+                    </button>
+                  ) : (
+                    t("luchikey.pay.paidFacts.refreshing")
+                  )}
                 </dd>
               </>
             )}

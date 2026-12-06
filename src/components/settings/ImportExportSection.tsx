@@ -65,7 +65,7 @@ export function ImportExportSection({
             >
               <div className="flex items-center gap-2 w-full justify-center">
                 {isImporting ? (
-                  <Loader2 className="h-4 w-4 animate-spin flex-shrink-0" />
+                  <Loader2 className="h-4 w-4 motion-safe:animate-spin flex-shrink-0" />
                 ) : selectedFile ? (
                   <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
                 ) : (
@@ -147,7 +147,7 @@ function ImportStatusMessage({
   if (status === "importing") {
     return (
       <div className={`${baseClass} border-border-strong bg-subtle text-fg-1 `}>
-        <Loader2 className="mt-0.5 h-5 w-5 flex-shrink-0 animate-spin" />
+        <Loader2 className="mt-0.5 h-5 w-5 flex-shrink-0 motion-safe:animate-spin" />
         <div>
           <p className="font-semibold">{t("settings.importing")}</p>
           <p className="text-fg-1">{t("common.loading")}</p>

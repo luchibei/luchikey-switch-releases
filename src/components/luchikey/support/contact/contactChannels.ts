@@ -7,7 +7,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { BadgeTone } from "@/components/luchikey/kit";
-import { EDITION } from "@/config/edition";
+import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 import type { ContactChannel } from "@/lib/api/relayUsage";
 import { safeHttpsUrl } from "@/lib/luchikey/safeUrl";
 
@@ -52,8 +52,13 @@ export { safeHttpsUrl };
  * 「帮助文档」的地址：站长填的不是 https 时用应用自带的文档地址。
  * （不从 EditionAboutSection 引：它会连带加载整套设置页和 i18n 初始化，登录页用不着）
  */
-export function docsUrlOf(raw: string | null | undefined): string {
-  return safeHttpsUrl(raw) ?? EDITION.docsUrl;
+export function docsUrlOf(
+  raw: string | null | undefined,
+  relayHostOrUrl?: string | null,
+): string {
+  return (
+    safeHttpsUrl(raw) ?? mapEditionUrlForHost(EDITION.docsUrl, relayHostOrUrl)
+  );
 }
 
 /** 渠道自带的 https 链接优先；Telegram 用户名/链接转 t.me；合法邮箱转 mailto */

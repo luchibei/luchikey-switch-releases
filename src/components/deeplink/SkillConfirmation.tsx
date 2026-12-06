@@ -16,7 +16,7 @@ export function SkillConfirmation({
         <label className="block text-sm font-medium text-fg-2">
           {t("deeplink.skill.repo")}
         </label>
-        <div className="mt-1 text-sm font-mono bg-subtle p-2 rounded border">
+        <div className="mt-1 text-sm font-mono bg-subtle p-2 rounded border break-all">
           {request.repo}
         </div>
       </div>
@@ -25,7 +25,7 @@ export function SkillConfirmation({
         <label className="block text-sm font-medium text-fg-2">
           {t("deeplink.skill.directory")}
         </label>
-        <div className="mt-1 text-sm font-mono bg-subtle p-2 rounded border">
+        <div className="mt-1 text-sm font-mono bg-subtle p-2 rounded border break-all">
           {request.directory}
         </div>
       </div>
@@ -38,7 +38,10 @@ export function SkillConfirmation({
       </div>
 
       <div className="text-fg-1 text-sm bg-subtle p-3 rounded border border-border-strong">
-        <p>ℹ️ {t("deeplink.skill.hint")}</p>
+        <p>
+          <span aria-hidden="true">ℹ️ </span>
+          {t("deeplink.skill.hint")}
+        </p>
         <p className="mt-1">{t("deeplink.skill.hintDetail")}</p>
       </div>
     </div>

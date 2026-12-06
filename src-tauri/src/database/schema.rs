@@ -275,6 +275,12 @@ impl Database {
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_created_at ON proxy_request_logs(created_at)", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_request_logs_usage_filter_cover
+             ON proxy_request_logs(created_at, COALESCE(data_source, 'proxy'), status_code)",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_request_logs_model ON proxy_request_logs(model)",
             [],
         )
@@ -4063,6 +4069,17 @@ impl Database {
                 [],
             )
             .map_err(|e| AppError::Database(format!("创建使用量应用时间索引失败: {e}")))?;
+        }
+        if has_created_at
+            && Self::has_column(conn, "proxy_request_logs", "data_source")?
+            && Self::has_column(conn, "proxy_request_logs", "status_code")?
+        {
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_request_logs_usage_filter_cover
+                 ON proxy_request_logs(created_at, COALESCE(data_source, 'proxy'), status_code)",
+                [],
+            )
+            .map_err(|e| AppError::Database(format!("创建使用量筛选覆盖索引失败: {e}")))?;
         }
 
         let required_columns = [

@@ -29,6 +29,7 @@ import {
   extractCodexBaseUrl,
   extractCodexModelName,
   isCodexImageExtensionEnabled,
+  mapCodexModelCatalogUrl,
   removeCodexTopLevelField,
   setCodexBaseUrl,
   setCodexImageExtension,
@@ -224,14 +225,28 @@ export function withRelayKey(
   options: {
     model?: string;
     baseUrl?: string;
+    relayOrigin?: string;
     codexAllowImageGeneration?: boolean;
   } = {},
 ): Record<string, any> {
   const normalizedKey = apiKey.trim();
   const settings = settingsConfig ?? {};
-  const relayUrl = (current: unknown) =>
-    options.baseUrl ??
-    (isRelayUrl(current) ? (current as string) : EDITION.relayBaseUrl);
+  const targetOrigin = options.relayOrigin?.trim() || undefined;
+  const relayUrl = (current: unknown) => {
+    if (options.baseUrl) {
+      return targetOrigin
+        ? mapEditionUrlForHost(options.baseUrl, targetOrigin)
+        : options.baseUrl;
+    }
+    if (isRelayUrl(current)) {
+      return targetOrigin
+        ? mapEditionUrlForHost(current as string, targetOrigin)
+        : (current as string);
+    }
+    return targetOrigin
+      ? mapEditionUrlForHost(EDITION.relayBaseUrl, targetOrigin)
+      : EDITION.relayBaseUrl;
+  };
   switch (appId) {
     case "claude": {
       const env = { ...(settings.env ?? {}) };
@@ -266,10 +281,16 @@ export function withRelayKey(
         options.model ??
         extractCodexModelName(current) ??
         RELAY_DEFAULT_MODELS.codex;
+      const existingBaseUrl = extractCodexBaseUrl(current);
+      const effectiveBaseOrigin =
+        options.baseUrl?.trim() ||
+        (targetOrigin && isRelayUrl(existingBaseUrl)
+          ? mapEditionUrlForHost(existingBaseUrl!, targetOrigin)
+          : targetOrigin);
       // 地址不是中转站的：整份换成中转站的配置（保留模型与目标域名）
-      const base = isRelayUrl(extractCodexBaseUrl(current))
+      const base = isRelayUrl(existingBaseUrl)
         ? current
-        : buildRelayCodexConfig(model, options.baseUrl, {
+        : buildRelayCodexConfig(model, effectiveBaseOrigin, {
             allowImageGeneration: options.codexAllowImageGeneration,
           });
       const withModel =
@@ -280,14 +301,30 @@ export function withRelayKey(
         options.codexAllowImageGeneration !== undefined
           ? setCodexImageExtension(withModel, options.codexAllowImageGeneration)
           : withModel;
-      const withBase = options.baseUrl?.trim()
-        ? setCodexBaseUrl(withImage, codexRelayBaseUrl(options.baseUrl))
+      const codexBaseTarget = effectiveBaseOrigin?.trim()
+        ? codexRelayBaseUrl(
+            targetOrigin
+              ? mapEditionUrlForHost(effectiveBaseOrigin, targetOrigin)
+              : effectiveBaseOrigin,
+          )
+        : undefined;
+      const withBase = codexBaseTarget
+        ? setCodexBaseUrl(withImage, codexBaseTarget)
         : withImage;
+      const catalogTargetOrigin =
+        originOf(codexBaseTarget) ?? targetOrigin ?? originOf(existingBaseUrl);
+      const withCatalog = catalogTargetOrigin
+        ? mapCodexModelCatalogUrl(withBase, (url) =>
+            isRelayUrl(url)
+              ? mapEditionUrlForHost(url, catalogTargetOrigin)
+              : undefined,
+          )
+        : withBase;
       return {
         ...settings,
         auth: { ...(settings.auth ?? {}), OPENAI_API_KEY: normalizedKey },
         // 链接导入的卡把 Key 也写在 config 里；有就一起换，没有不新增
-        config: updateCodexExperimentalBearerToken(withBase, normalizedKey),
+        config: updateCodexExperimentalBearerToken(withCatalog, normalizedKey),
       };
     }
     case "gemini": {
@@ -320,6 +357,8 @@ export interface RelayKeyCapabilities {
   models: RelayModelChoice;
   /** 这把 Key 能用的 Codex、Gemini 模型（换 Key 时判断卡片原来的模型还能不能用） */
   catalog: { codex: string[]; gemini: string[] };
+  /** 这把 Key 返回的可用对话模型总数（含 Claude 等不枚举到 catalog 的模型） */
+  chatModelCount: number;
 }
 
 /** 默认模型在列表里就用它，否则用版本号最大的（按数字比较：gpt-6.10 排在 gpt-6.9 前面）。 */
@@ -362,6 +401,7 @@ export function classifyRelayModels(modelIds: string[]): RelayKeyCapabilities {
       ...(gemini ? { gemini } : {}),
     },
     catalog: { codex: codexModels, gemini: geminiModels },
+    chatModelCount: chatModels.length,
   };
 }
 
@@ -380,12 +420,29 @@ export function formatAppList(
   return names.join(language?.startsWith("zh") ? "、" : ", ");
 }
 
-/** 用这把 Key 向中转站要模型列表（主域失败时自动回退国内备用域），据此判断 Key 是否有效、能给哪些工具用。 */
+let preferredRelayOrigin: string | null = null;
+
+export function getPreferredRelayOrigin(): string {
+  return preferredRelayOrigin ?? EDITION.relayBaseUrl;
+}
+
+export function resetPreferredRelayOriginForTests(): void {
+  preferredRelayOrigin = null;
+}
+
+/** 用这把 Key 向中转站要模型列表（主域失败时自动回退国内备用域；会话内粘性记住可用域），据此判断 Key 是否有效、能给哪些工具用。 */
 export async function checkRelayKey(apiKey: string): Promise<RelayKeyCheck> {
   let lastErrorMessage = "";
-  for (const origin of RELAY_ORIGINS) {
+  const origins = preferredRelayOrigin
+    ? [
+        preferredRelayOrigin,
+        ...RELAY_ORIGINS.filter((origin) => origin !== preferredRelayOrigin),
+      ]
+    : RELAY_ORIGINS;
+  for (const origin of origins) {
     try {
       const models = await fetchModelsForConfig(origin, apiKey);
+      preferredRelayOrigin = origin;
       return {
         status: "ok",
         ...(origin !== EDITION.relayBaseUrl ? { relayOrigin: origin } : {}),
@@ -405,6 +462,10 @@ export async function checkRelayKey(apiKey: string): Promise<RelayKeyCheck> {
 export interface RelayAppResult {
   appId: RelayAppId;
   ok: boolean;
+  /** 目标供应商卡片 ID（用于失效 usageKeys.script 等按卡缓存） */
+  providerId?: string;
+  /** 配置已保存但激活切换失败 */
+  savedBeforeSwitchError?: boolean;
   /** 没出错但什么都没改：已经是目标状态 */
   unchanged?: boolean;
   error?: string;
@@ -450,6 +511,8 @@ export interface ApplyRelayKeyOptions {
   catalog?: RelayKeyCapabilities["catalog"];
   /** Claude Code、Gemini CLI 的请求地址（见 {@link withRelayKey}） */
   baseUrl?: string;
+  /** 本次验证命中的中转站域（未验证时为 undefined，已有 `.cn` 卡保持原域） */
+  relayOrigin?: string;
   /** Codex 是否允许原生生图扩展；undefined 表示保留已有设置（新建默认开启） */
   codexAllowImageGeneration?: boolean;
 }
@@ -500,17 +563,32 @@ export async function applyRelayKey({
   models = {},
   catalog,
   baseUrl,
+  relayOrigin,
   codexAllowImageGeneration,
 }: ApplyRelayKeyOptions): Promise<RelayAppResult[]> {
   const key = apiKey.trim();
   const results: RelayAppResult[] = [];
   for (const appId of apps) {
+    let savedTargetId: string | undefined;
     try {
       const providers = await providersApi.getAll(appId);
       const existing = findRelayProvider(appId, providers);
       const now = Date.now();
       let targetId = existing?.id ?? RELAY_PROVIDER_IDS[appId];
       let providerName = existing?.name;
+      // 若本次未验证出可用域（如 /v1/models 瞬时超时），且已有卡片已在使用中转站某域（如 .cn），保留其原域
+      const existingOrigin = existing
+        ? originOf(providerBaseUrl(appId, existing))
+        : null;
+      const effectiveRelayOrigin =
+        relayOrigin ??
+        (existingOrigin && RELAY_ORIGIN_SET.has(existingOrigin)
+          ? existingOrigin
+          : undefined);
+      const effectiveBaseUrl =
+        baseUrl && effectiveRelayOrigin
+          ? mapEditionUrlForHost(baseUrl, effectiveRelayOrigin)
+          : baseUrl;
       if (existing) {
         const model = replacementModel(appId, existing, models, catalog);
         await providersApi.update(
@@ -518,7 +596,8 @@ export async function applyRelayKey({
             ...existing,
             settingsConfig: withRelayKey(appId, existing.settingsConfig, key, {
               model,
-              baseUrl,
+              baseUrl: effectiveBaseUrl,
+              relayOrigin: effectiveRelayOrigin,
               codexAllowImageGeneration,
             }),
           },
@@ -531,14 +610,22 @@ export async function applyRelayKey({
           now,
         );
         const created: Provider = {
-          ...buildRelayProvider(appId, key, models, now, baseUrl, {
-            codexAllowImageGeneration,
-          }),
+          ...buildRelayProvider(
+            appId,
+            key,
+            models,
+            now,
+            effectiveBaseUrl ?? effectiveRelayOrigin,
+            {
+              codexAllowImageGeneration,
+            },
+          ),
           id: targetId,
         };
         providerName = created.name;
         await providersApi.add(created, appId);
       }
+      savedTargetId = targetId;
       if (appId === "claude") {
         await skipClaudeOnboarding();
       }
@@ -552,12 +639,19 @@ export async function applyRelayKey({
         }
       }
       results.push(
-        attachSwitchExtras({ appId, ok: true }, switchResult, providerName),
+        attachSwitchExtras(
+          { appId, ok: true, providerId: targetId },
+          switchResult,
+          providerName,
+        ),
       );
     } catch (error) {
       results.push({
         appId,
         ok: false,
+        ...(savedTargetId
+          ? { providerId: savedTargetId, savedBeforeSwitchError: true }
+          : {}),
         error: extractErrorMessage(error) || String(error),
       });
     }
@@ -623,17 +717,36 @@ export async function setCodexRelayImageEnabled(
     const settings = target.settingsConfig ?? {};
     const currentConfig =
       typeof settings.config === "string" ? settings.config : "";
-    const nextConfig =
-      currentConfig && isRelayUrl(extractCodexBaseUrl(currentConfig))
-        ? setCodexImageExtension(currentConfig, enabled)
-        : buildRelayCodexConfig(undefined, EDITION.relayCodexBaseUrl, {
-            allowImageGeneration: enabled,
-          });
-    if (nextConfig === currentConfig) {
+    let nextConfig: string;
+    if (currentConfig.trim() === "") {
+      nextConfig = buildRelayCodexConfig(
+        undefined,
+        codexRelayBaseUrl(getPreferredRelayOrigin()),
+        { allowImageGeneration: enabled },
+      );
+    } else if (isRelayUrl(extractCodexBaseUrl(currentConfig))) {
+      nextConfig = setCodexImageExtension(currentConfig, enabled);
+    } else {
       return {
         appId: "codex",
-        ok: true,
-        unchanged: true,
+        ok: false,
+        error: "unsupported_config_format",
+        providerName: target.name,
+      };
+    }
+    if (nextConfig === currentConfig) {
+      if (isCodexImageExtensionEnabled(nextConfig) === enabled) {
+        return {
+          appId: "codex",
+          ok: true,
+          unchanged: true,
+          providerName: target.name,
+        };
+      }
+      return {
+        appId: "codex",
+        ok: false,
+        error: "unsupported_config_format",
         providerName: target.name,
       };
     }

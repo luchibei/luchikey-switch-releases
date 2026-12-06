@@ -430,28 +430,6 @@
     0 28px 48px -24px rgba(36, 83, 201, 0.35);
 }
 
-/* ── 增强对比度（系统设置里的「增强对比度」，prefers-contrast: more）─────────
-   辅助字改用次级正文色；分隔线、输入框描边、虚线加深到对底色约 3:1。Windows 对比度主题
-   （forced-colors）另在 kit.css 里处理。:root 和 .dark 写同一组变量、放在 .dark 块后面，
-   深浅两套都盖得住 */
-@media (prefers-contrast: more) {
-  :root {
-    --lk-ink-3: var(--lk-ink-2);
-    --lk-line: #8a93ad;
-    --lk-line-soft: #a9b3c9;
-    --lk-line-strong: #747e9b;
-    --lk-dash: #8a93ad;
-  }
-
-  .dark {
-    --lk-ink-3: var(--lk-ink-2);
-    --lk-line: #6b7593;
-    --lk-line-soft: #505a78;
-    --lk-line-strong: #838daa;
-    --lk-dash: #6b7593;
-  }
-}
-
 /* ── 上游变量映射到 D：上游页面不改代码跟着换色 ──────────────────────
    引用 --lk-* 的映射只写一次（深色时 --lk-* 自己会变）；HSL 三元组和深浅取法不同的写两份。 */
 :root {
@@ -711,23 +689,34 @@ pre,
   --bg-subtle: var(--lk-window-hover);
 }
 
+/* ── 增强对比度（系统设置里的「增强对比度」，prefers-contrast: more）─────────
+   辅助字改用次级正文色；分隔线、输入框描边、虚线加深到对底色 ≥ 3:1。Windows 对比度主题
+   （forced-colors）另在 kit.css 里处理。放在文件末尾，深浅两套都盖得住 */
 @media (prefers-contrast: more) {
   :root {
-    --lk-line: #8f9bb8;
+    --lk-line: #8a93ad;
     --lk-line-soft: #9aa5bf;
     --lk-line-strong: #64718f;
+    --lk-dash: #8a93ad;
     --lk-ink-2: #1f2744;
-    --lk-ink-3: #3b4462;
+    --lk-ink-3: var(--lk-ink-2);
     --lk-control-off: #5c6682;
+    --border: 224.6 18.7% 60.9%;
+    --input: 224.6 18.7% 60.9%;
+    --muted-foreground: 226 25% 30%;
   }
 
   .dark {
-    --lk-line: #5b6787;
-    --lk-line-soft: #4e5977;
-    --lk-line-strong: #7b88ab;
+    --lk-line: #6b7593;
+    --lk-line-soft: #505a78;
+    --lk-line-strong: #838daa;
+    --lk-dash: #6b7593;
     --lk-ink-2: #e2e6f3;
-    --lk-ink-3: #c3c9da;
+    --lk-ink-3: var(--lk-ink-2);
     --lk-control-off: #8a95b5;
+    --border: 225 16% 50%;
+    --input: 225 16% 50%;
+    --muted-foreground: 224 25% 81%;
   }
 
   html[data-keyboard] *:focus-visible {

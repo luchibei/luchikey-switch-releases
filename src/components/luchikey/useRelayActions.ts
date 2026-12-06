@@ -8,6 +8,9 @@ import {
   relayAccountApi,
   type RelayAccountStatus,
 } from "@/lib/api/relayAccount";
+import type { GatewaySettings } from "@/lib/api/relayUsage";
+import { notifySwitchWarnings } from "@/hooks/useProviderActions";
+import { usageKeys } from "@/lib/query/usage";
 import { toast } from "@/lib/toast";
 import { EDITION, type RelayAppId } from "@/config/edition";
 import {
@@ -20,7 +23,7 @@ import {
   type RelayAppResult,
 } from "@/lib/luchikey/relay";
 import {
-  codexAllowsImageGeneration,
+  codexImageGenerationInfo,
   relayBaseUrlFor,
 } from "@/lib/luchikey/keyTools";
 import { codexHistorySplitToastExtras } from "@/utils/codexHistorySplitHint";
@@ -54,15 +57,7 @@ export function notifySwitchResultExtras(
 ) {
   for (const result of results) {
     if (!result.ok) continue;
-    if (result.warnings && result.warnings.length > 0) {
-      toast.warning(
-        t("notifications.backfillWarning", {
-          defaultValue:
-            "切换成功，但旧供应商配置回填失败，您手动修改的配置可能未保存",
-        }),
-        { duration: 5000 },
-      );
-    }
+    notifySwitchWarnings(result.warnings, t);
     if (result.route) {
       toast.info(
         routeSwitchNotification(
@@ -82,17 +77,41 @@ export function notifySwitchResultExtras(
   }
 }
 
-/** 改了工具配置之后：刷新这些工具的供应商列表和托盘菜单。 */
-function useRefreshTools() {
+export type RefreshToolsTarget =
+  | RelayAppId
+  | { appId: RelayAppId; providerId?: string };
+
+/** 改了工具配置之后：刷新这些工具的供应商列表、用量脚本缓存、Claude 托管认证状态和托盘菜单。 */
+export function useRefreshTools() {
   const queryClient = useQueryClient();
   return useCallback(
-    async (apps: readonly RelayAppId[]) => {
-      await Promise.all(
-        apps.map((app) =>
+    async (targets: readonly RefreshToolsTarget[]) => {
+      const normalized = targets.map((item) =>
+        typeof item === "string" ? { appId: item } : item,
+      );
+      const uniqueApps = [...new Set(normalized.map((item) => item.appId))];
+      await Promise.all([
+        ...uniqueApps.map((app) =>
           queryClient.invalidateQueries({ queryKey: ["providers", app] }),
         ),
-      );
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+        ...normalized.flatMap((item) =>
+          item.providerId
+            ? [
+                queryClient.invalidateQueries({
+                  queryKey: usageKeys.script(item.providerId, item.appId),
+                }),
+              ]
+            : [],
+        ),
+        ...(uniqueApps.includes("claude")
+          ? [
+              queryClient.invalidateQueries({
+                queryKey: ["managed-auth-status", "claude_official"],
+              }),
+            ]
+          : []),
+        queryClient.invalidateQueries({ queryKey: ["settings"] }),
+      ]);
       try {
         await providersApi.updateTrayMenu();
       } catch (error) {
@@ -154,6 +173,9 @@ export function useRelaySwitch() {
 export interface AccountKeyContext {
   baseUrl?: string;
   codexAllowImageGeneration?: boolean;
+  codexImageFallbackVia?: boolean;
+  codexImageFallbackGroupName?: string;
+  codexImageFallbackPrice?: number | null;
 }
 
 /**
@@ -183,9 +205,26 @@ export function useAccountKeyContext() {
         ]);
         const match = keys.find((key) => key.key === apiKey.trim());
         if (!match) return {};
+        const publicSettings = queryClient.getQueryData<GatewaySettings>(
+          relayQueryKeys.publicSettings,
+        );
+        const imageInfo = codexImageGenerationInfo(
+          match,
+          groups,
+          publicSettings
+            ? {
+                enabled: publicSettings.codexImageFallbackEnabled,
+                groupName: publicSettings.codexImageFallbackGroupName,
+                price: publicSettings.codexImageFallbackPrice,
+              }
+            : undefined,
+        );
         return {
           baseUrl: relayBaseUrlFor(match, groups),
-          codexAllowImageGeneration: codexAllowsImageGeneration(match, groups),
+          codexAllowImageGeneration: imageInfo.allowed,
+          codexImageFallbackVia: imageInfo.viaFallback,
+          codexImageFallbackGroupName: imageInfo.fallbackGroupName,
+          codexImageFallbackPrice: imageInfo.fallbackPrice,
         };
       } catch (error) {
         console.warn(
@@ -199,17 +238,35 @@ export function useAccountKeyContext() {
   );
 }
 
+export interface ToggleCodexImageOptions {
+  /** 当前不是中转站模式时，提示“将在切回中转站并重启 Codex 后生效” */
+  inactive?: boolean;
+  onNotConfigured?: () => void;
+}
+
 /** 一键开启或关闭 Codex 中转站原生生图扩展并刷新工具列表与托盘菜单。 */
 export function useToggleCodexImageGeneration() {
   const { t } = useTranslation();
   const refresh = useRefreshTools();
   return useCallback(
-    async (enabled: boolean): Promise<RelayAppResult> => {
+    async (
+      enabled: boolean,
+      options?: ToggleCodexImageOptions,
+    ): Promise<RelayAppResult> => {
       const result = await setCodexRelayImageEnabled(enabled);
       await refresh(["codex"]);
       if (!result.ok) {
         if (result.error === "relay_not_configured") {
           toast.info(t("luchikey.switch.noRelay"));
+          options?.onNotConfigured?.();
+        } else if (result.error === "unsupported_config_format") {
+          toast.error(
+            t("luchikey.tools.codexImageUnsupportedFormat", {
+              defaultValue:
+                "当前 Codex config.toml 格式暂不支持自动切换，请手动编辑配置。",
+            }),
+            { duration: 8000, closeButton: true },
+          );
         } else {
           toast.error(
             t("luchikey.tools.codexImageToggleFailed", {
@@ -230,7 +287,11 @@ export function useToggleCodexImageGeneration() {
             ? t("luchikey.tools.codexImageEnabledToast")
             : t("luchikey.tools.codexImageDisabledToast"),
           {
-            description: t("luchikey.tools.codexImageRestartHint"),
+            description: options?.inactive
+              ? t("luchikey.tools.codexImageInactiveRestartHint", {
+                  defaultValue: "将在切回中转站并完全重启 Codex 后生效。",
+                })
+              : t("luchikey.tools.codexImageRestartHint"),
             duration: 6000,
             closeButton: true,
           },
@@ -281,15 +342,27 @@ export function useApplyRelayKey() {
           baseUrl,
           check.status === "ok" ? check.relayOrigin : undefined,
         ),
+        relayOrigin: check.status === "ok" ? check.relayOrigin : undefined,
         codexAllowImageGeneration,
       });
-      await refresh(results.map((result) => result.appId));
+      await refresh(
+        results.map((result) => ({
+          appId: result.appId,
+          providerId: result.providerId,
+        })),
+      );
 
       for (const result of results.filter((item) => !item.ok)) {
+        const errorText = result.savedBeforeSwitchError
+          ? t("luchikey.setup.savedPartialSwitchFailed", {
+              error: result.error ?? t("common.unknown"),
+              defaultValue: "配置已保存，但切换失败：{{error}}",
+            })
+          : (result.error ?? t("common.unknown"));
         toast.error(
           t("luchikey.setup.failed", {
             app: APP_DISPLAY_NAME[result.appId],
-            error: result.error ?? t("common.unknown"),
+            error: errorText,
           }),
           { duration: 8000, closeButton: true },
         );

@@ -12,6 +12,7 @@ import { isRelayError, type RelayAccountStatus } from "@/lib/api/relayAccount";
 import { authApi } from "@/lib/api/relayAuthPublic";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useCooldown } from "../account/useCooldown";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import {
   BrowserAuthSection,
   type BrowserAuthSettings,
@@ -63,8 +64,10 @@ export function ForgotPasswordForm({
   const [cooldownEmail, setCooldownEmail] = useState<string | null>(null);
   const [sends, setSends] = useState(0);
   const [sending, setSending] = useState(false);
+  const [browserAuthBusy, setBrowserAuthBusy] = useState(false);
+  const formBusy = sending || browserAuthBusy;
   const inFlight = useRef(false);
-  const mountedRef = useRef(true);
+  const mountedRef = useMountedRef();
   const emailRef = useRef<HTMLInputElement>(null);
   const resetRef = useRef<HTMLButtonElement>(null);
   const { remaining, start } = useCooldown();
@@ -73,15 +76,14 @@ export function ForgotPasswordForm({
 
   useEffect(
     () => () => {
-      mountedRef.current = false;
       onBusyChange?.(false);
     },
     [onBusyChange],
   );
 
   useEffect(() => {
-    onBusyChange?.(sending);
-  }, [sending, onBusyChange]);
+    onBusyChange?.(formBusy);
+  }, [formBusy, onBusyChange]);
 
   // 发出去以后发送按钮要等 30 秒（禁用的按钮留不住焦点）：焦点交给下一步「去重设」
   useEffect(() => {
@@ -90,7 +92,7 @@ export function ForgotPasswordForm({
 
   const send = async (event: FormEvent) => {
     event.preventDefault();
-    if (inFlight.current || emailCooldown) return;
+    if (inFlight.current || browserAuthBusy || emailCooldown) return;
     const problem = emailMessage(t, emailProblem(email));
     if (problem) {
       setEmailError(problem);
@@ -199,7 +201,7 @@ export function ForgotPasswordForm({
         fullWidth
         variant={sentTo ? "outline" : "primary"}
         loading={sending}
-        disabled={emailCooldown || sending}
+        disabled={emailCooldown || formBusy}
       >
         <span className="lk-num">{sendLabel}</span>
       </PillButton>
@@ -209,7 +211,7 @@ export function ForgotPasswordForm({
         settings={settings}
         onSignedIn={onSignedIn}
         disabled={sending}
-        onBusyChange={onBusyChange}
+        onBusyChange={setBrowserAuthBusy}
       />
 
       <div className="flex flex-col items-start">
@@ -217,7 +219,7 @@ export function ForgotPasswordForm({
           variant="link"
           size="sm"
           className="-ms-3"
-          disabled={sending}
+          disabled={formBusy}
           onClick={onReset}
         >
           {sentTo
@@ -229,7 +231,7 @@ export function ForgotPasswordForm({
           size="sm"
           className="-ms-3"
           trailingIcon={ArrowUpRight}
-          disabled={sending}
+          disabled={formBusy}
           onClick={onOpenWeb}
         >
           {t("luchikey.auth.forgot.openWeb")}

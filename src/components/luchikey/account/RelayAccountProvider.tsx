@@ -12,6 +12,7 @@ import { focusManager, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import {
   isRelayError,
   relayAccountApi,
@@ -28,6 +29,23 @@ import {
   isSignedOutError,
   relayErrorMessage,
 } from "@/lib/luchikey/relayErrors";
+
+/** 账号被停用（网关按登录失效处理）：横幅与登录页要说真实原因，不说「登录已过期」 */
+export const ACCOUNT_DISABLED_REASONS: ReadonlySet<string> = new Set([
+  "USER_NOT_ACTIVE",
+  "USER_INACTIVE",
+]);
+
+export function formatSessionExpiredMessage(
+  t: TFunction,
+  error: unknown,
+): string {
+  return isRelayError(error) &&
+    error.reason &&
+    ACCOUNT_DISABLED_REASONS.has(error.reason)
+    ? relayErrorMessage(t, error)
+    : t("luchikey.home.expiredBanner");
+}
 import { clearCreateKeyIntent } from "../keys/createKeyIntent";
 import { clearNoticePreviewCache } from "../notices/noticeMarkdownPreview";
 import { clearPriceViewIntent } from "../prices/priceIntent";
@@ -222,6 +240,8 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
           ?.signedIn === true;
       if (wasSignedIn) {
         consoleClearPendingRef.current = true;
+        // 统一转为未盖屏状态，走全局过期横幅，不强行整窗覆盖打断用户当前操作
+        setLoginRequested(false);
       }
       // 先在本地状态同步标记已退出，阻断紧接着触发的新查询与跨账号复用
       queryClient.setQueryData<RelayAccountStatus | undefined>(

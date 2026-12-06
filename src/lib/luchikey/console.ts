@@ -8,6 +8,7 @@
 import { relayConsoleApi, settingsApi } from "@/lib/api";
 import {
   EDITION,
+  mapEditionUrlForHost,
   RELAY_CONSOLE_PAGES,
   type RelayConsolePage,
 } from "@/config/edition";
@@ -16,19 +17,22 @@ import {
 export type RelayConsoleOpenResult = "app" | "browser" | "failed";
 
 /** 控制台某一页的完整地址；不给页面时是控制台首页。 */
-export function relayConsoleUrl(page?: RelayConsolePage): string {
+export function relayConsoleUrl(
+  page?: RelayConsolePage,
+  relayHostOrUrl?: string | null,
+): string {
   return new URL(
     page ? RELAY_CONSOLE_PAGES[page] : "/",
-    EDITION.consoleUrl,
+    mapEditionUrlForHost(EDITION.consoleUrl, relayHostOrUrl),
   ).toString();
 }
 
-function isSafeConsolePath(path: string): boolean {
+function isSafeConsolePath(path: string, consoleUrl: string): boolean {
   if (!path.startsWith("/") || path.startsWith("//") || /[\r\n\\]/.test(path)) {
     return false;
   }
   try {
-    const base = new URL(EDITION.consoleUrl);
+    const base = new URL(consoleUrl);
     return new URL(path, base).origin === base.origin;
   } catch {
     return false;
@@ -41,8 +45,13 @@ let pendingClear: Promise<void> = Promise.resolve();
 export async function openRelayConsolePath(
   path: string | undefined,
   title: string,
+  relayHostOrUrl?: string | null,
 ): Promise<RelayConsoleOpenResult> {
-  if (path !== undefined && !isSafeConsolePath(path)) {
+  const consoleOrigin = mapEditionUrlForHost(
+    EDITION.consoleUrl,
+    relayHostOrUrl,
+  );
+  if (path !== undefined && !isSafeConsolePath(path, consoleOrigin)) {
     console.error("[luchikey] Refusing unsafe console path");
     return "failed";
   }
@@ -54,7 +63,7 @@ export async function openRelayConsolePath(
     console.error("[luchikey] Failed to open the console window", error);
   }
   try {
-    const url = new URL(path ?? "/", EDITION.consoleUrl).toString();
+    const url = new URL(path ?? "/", consoleOrigin).toString();
     await settingsApi.openExternal(url);
     return "browser";
   } catch (error) {
@@ -67,10 +76,12 @@ export async function openRelayConsolePath(
 export async function openRelayConsole(
   page: RelayConsolePage | undefined,
   title: string,
+  relayHostOrUrl?: string | null,
 ): Promise<RelayConsoleOpenResult> {
   return openRelayConsolePath(
     page ? RELAY_CONSOLE_PAGES[page] : undefined,
     title,
+    relayHostOrUrl,
   );
 }
 

@@ -41,6 +41,7 @@ import {
 import { relayQueryKeys, retryTransient } from "../../account/queries";
 import { useSubscriptions } from "../../account/subscriptionQueries";
 import {
+  createOrderErrorText,
   isPaymentSwitchReason,
   methodLabel,
   methodsByName,
@@ -261,6 +262,7 @@ export function SubscriptionCheckoutDialog({
         paymentType: effectiveMethod,
         renewalMode: mode,
         idempotencyKey: attempt.key,
+        relayBaseUrl: status?.effectiveOrigin ?? status?.host,
       });
       attemptRef.current = null;
       if (!isSameSessionTarget(queryClient, target)) {
@@ -279,7 +281,7 @@ export function SubscriptionCheckoutDialog({
       // 网关说在线支付关了（订阅单也会被拒）：刷新开关，各处「续费」「开通订阅」跟着收起
       refreshIfPaymentSwitched(queryClient, err);
       if (!mountedRef.current) return;
-      setError(paymentErrorText(t, err));
+      setError(createOrderErrorText(t, err));
       setSwitchRefused(isPaymentSwitchReason(err));
       reportError(err);
     } finally {

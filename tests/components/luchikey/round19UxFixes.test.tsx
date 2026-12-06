@@ -43,8 +43,8 @@ vi.mock("@tauri-apps/api/app", () => ({
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => undefined),
 }));
-vi.mock("@/contexts/UpdateContext", () => ({
-  useUpdate: () => ({
+vi.mock("@/contexts/UpdateContext", () => {
+  const value = {
     hasUpdate: false,
     updateInfo: null,
     checkUpdate: vi.fn(),
@@ -55,11 +55,27 @@ vi.mock("@/contexts/UpdateContext", () => ({
     readyUpdate: null,
     refreshAutoUpdate: vi.fn(),
     startAutoDownload: vi.fn(),
-  }),
-}));
+  };
+  return {
+    useUpdate: () => value,
+    useOptionalUpdate: () => value,
+    useUpdateDownloadProgress: () => null,
+  };
+});
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({ signedIn: true }),
+  useOptionalRelayAccount: () => ({ signedIn: true }),
 }));
+vi.mock("@/components/luchikey/account/queries", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/luchikey/account/queries")
+    >();
+  return {
+    ...actual,
+    useGatewaySettings: () => ({ data: undefined }),
+  };
+});
 vi.mock("@/components/luchikey/account/supportQueries", () => ({
   useAnnouncements: () => ({
     data: [
@@ -77,7 +93,7 @@ vi.mock("@/components/luchikey/account/supportQueries", () => ({
 import { DeepLinkImportModal } from "@/components/DeepLinkImportModal";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { NoticeBell } from "@/components/luchikey/notices/NoticeBell";
-import { AboutSection } from "@/components/settings/AboutSection";
+import { EditionAboutSection } from "@/components/luchikey/EditionAboutSection";
 
 function renderWithQuery(ui: ReactNode) {
   const queryClient = createTestQueryClient();
@@ -203,15 +219,17 @@ describe("Round-19 UX fixes", () => {
     expect(badge.className).toContain("-top-1");
   });
 
-  it("catches openExternal failure when clicking GitHub link in AboutSection", async () => {
+  it("catches openExternal failure when clicking upstream link in EditionAboutSection", async () => {
     settingsApi.openExternal.mockRejectedValueOnce(
       new Error("Browser unavailable"),
     );
     const user = userEvent.setup();
-    renderWithQuery(<AboutSection isPortable={false} />);
+    renderWithQuery(<EditionAboutSection isPortable={false} />);
 
-    const githubBtn = screen.getByRole("button", { name: /GitHub/i });
-    await user.click(githubBtn);
+    const upstreamBtn = screen.getByRole("button", {
+      name: /GitHub|upstream|源码|开源|luchikey\.about\.viewUpstream/i,
+    });
+    await user.click(upstreamBtn);
 
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledTimes(1);

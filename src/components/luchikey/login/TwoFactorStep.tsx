@@ -7,6 +7,7 @@ import {
   type Ref,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import type { TFunction } from "i18next";
 import { ArrowLeft, ShieldCheck } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -99,12 +100,11 @@ export function TwoFactorStep({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
-  const mountedRef = useRef(true);
+  const mountedRef = useMountedRef();
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(
     () => () => {
-      mountedRef.current = false;
       onBusyChange?.(false);
     },
     [onBusyChange],

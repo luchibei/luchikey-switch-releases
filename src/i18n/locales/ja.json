@@ -5621,7 +5621,7 @@
   "autoUpdate": {
     "toggle": "アップデートを自動でダウンロード",
     "toggleHelp": "新しいバージョンをバックグラウンドでダウンロードし、インストール前に確認します。確認なしにインストールすることはありません。",
-    "unsupported": "ポータブル版と Linux の deb / rpm パッケージでは利用できません",
+    "unsupported": "ポータブル版と Linux の deb / .tar.gz / rpm パッケージでは利用できません",
     "readyTitle": "新しいバージョン v{{version}} のダウンロードが完了しました",
     "readyBody": "今すぐインストールしますか？CC Switch が再起動します。",
     "readyBodyRouting": "今すぐインストールしますか？CC Switch が再起動し、ローカルルーティングを経由中のリクエストは中断されます。",

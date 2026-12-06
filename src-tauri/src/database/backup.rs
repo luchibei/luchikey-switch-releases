@@ -482,11 +482,11 @@ impl Database {
                 Self::restore_settings_keys(&main_conn, &temp_conn, preserve_settings_keys)?;
             }
             self.replace_from_staging(&temp_conn, &mut main_conn, "替换主数据库")?;
+            *lock_conn!(self.log_count_cache) = None;
             backup_path
         };
         drop(temp_conn);
         drop(temp_file);
-        *lock_conn!(self.log_count_cache) = None;
 
         let backup_id = backup_path
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
@@ -1556,11 +1556,11 @@ impl Database {
             )?;
             before_replace(safety_backup.as_deref())?;
             self.replace_from_staging(&staging_conn, &mut main_conn, "恢复主数据库")?;
+            *lock_conn!(self.log_count_cache) = None;
             safety_backup
         };
         drop(staging_conn);
         drop(temp_file);
-        *lock_conn!(self.log_count_cache) = None;
         let safety_id = safety_backup
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .unwrap_or_default();

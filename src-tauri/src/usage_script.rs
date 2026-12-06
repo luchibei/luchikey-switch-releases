@@ -258,10 +258,11 @@ async fn read_response_text_limited(
 
     let mut buf = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        let sanitized = e.without_url();
         AppError::localized(
             "usage_script.read_response_failed",
-            format!("读取响应失败: {e}"),
-            format!("Failed to read response: {e}"),
+            format!("读取响应失败: {sanitized}"),
+            format!("Failed to read response: {sanitized}"),
         )
     })? {
         if buf.len().saturating_add(chunk.len()) > max_bytes {
@@ -385,7 +386,7 @@ fn classify_transport_error(
         );
     }
 
-    let root = source_chain
+    let root_raw = source_chain
         .split(" | ")
         .filter(|segment| {
             let s = segment.trim();
@@ -397,10 +398,27 @@ fn classify_transport_error(
         .last()
         .unwrap_or("transport error")
         .trim();
+    let root = if root_raw.contains("://") {
+        "transport error"
+    } else {
+        root_raw
+    };
     (
         format!("请求失败: {root}"),
         format!("Request failed: {root}"),
     )
+}
+
+fn is_retryable_pooled_transport_error(err: &reqwest::Error) -> bool {
+    if err.is_timeout() || err.is_connect() {
+        return false;
+    }
+    let chain = collect_error_source_chain(err).to_ascii_lowercase();
+    chain.contains("connection reset")
+        || chain.contains("unexpected eof")
+        || chain.contains("broken pipe")
+        || chain.contains("incomplete message")
+        || chain.contains("connection closed before message completed")
 }
 
 fn format_usage_request_error(
@@ -437,12 +455,16 @@ async fn send_http_request_with_context(
     })?;
 
     let is_idempotent = matches!(method, reqwest::Method::GET | reqwest::Method::HEAD);
+    let total_deadline = std::time::Instant::now() + request_timeout;
     let resp = match send_once(&primary_client, &method, config, request_timeout).await {
         Ok(r) => r,
         Err(first_err) => {
+            let remaining = total_deadline.saturating_duration_since(std::time::Instant::now());
             if is_idempotent
+                && !remaining.is_zero()
                 && explicit_proxy.is_none()
                 && first_err.is_connect()
+                && crate::proxy::http_client::is_connection_refused_error(&first_err)
                 && active_proxy
                     .as_deref()
                     .is_some_and(crate::proxy::http_client::is_loopback_url)
@@ -462,11 +484,10 @@ async fn send_http_request_with_context(
                             format!("Failed to build HTTP client: {e}"),
                         )
                     })?;
-                send_once(&direct_client, &method, config, request_timeout)
+                send_once(&direct_client, &method, config, remaining)
                     .await
                     .map_err(|direct_err| {
-                        let (_, direct_en) = format_usage_request_error(&direct_err, None);
-                        let (direct_zh, _) = format_usage_request_error(&direct_err, None);
+                        let (direct_zh, direct_en) = format_usage_request_error(&direct_err, None);
                         AppError::localized(
                             "usage_script.request_failed",
                             format!("代理连接失败（{masked}），直连也失败: {direct_zh}"),
@@ -475,7 +496,10 @@ async fn send_http_request_with_context(
                             ),
                         )
                     })?
-            } else if is_idempotent && !first_err.is_timeout() {
+            } else if is_idempotent
+                && !remaining.is_zero()
+                && is_retryable_pooled_transport_error(&first_err)
+            {
                 let fresh_client = crate::proxy::http_client::fresh_no_redirect_for_url(
                     &config.url,
                 )
@@ -486,11 +510,12 @@ async fn send_http_request_with_context(
                         format!("Failed to build HTTP client: {e}"),
                     )
                 })?;
-                send_once(&fresh_client, &method, config, request_timeout)
+                let retry_proxy = crate::proxy::http_client::effective_proxy_url_for(&config.url);
+                send_once(&fresh_client, &method, config, remaining)
                     .await
                     .map_err(|retry_err| {
                         let (zh, en) =
-                            format_usage_request_error(&retry_err, active_proxy.as_deref());
+                            format_usage_request_error(&retry_err, retry_proxy.as_deref());
                         AppError::localized("usage_script.request_failed", zh, en)
                     })?
             } else {
@@ -546,9 +571,7 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
     // 1. 防止 301/302/307/308 重定向绕过 validate_request_url 的同源与 HTTPS 限制（SSRF）；
     // 2. 防止跨主机或降级重定向泄露自定义认证头（如 x-api-key）与 POST 请求体。
     let explicit_proxy = crate::proxy::http_client::get_current_proxy_url();
-    let active_proxy = explicit_proxy
-        .clone()
-        .or_else(|| crate::proxy::http_client::effective_proxy_url_for(&config.url));
+    let active_proxy = crate::proxy::http_client::effective_proxy_url_for(&config.url);
     let client = crate::proxy::http_client::no_redirect_for_url(&config.url).map_err(|e| {
         AppError::localized(
             "usage_script.http_client_failed",

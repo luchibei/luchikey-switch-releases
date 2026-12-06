@@ -197,16 +197,20 @@ fn app_config_dir(app: &str) -> Result<std::path::PathBuf, String> {
 
 #[tauri::command]
 pub async fn open_config_folder(handle: AppHandle, app: String) -> Result<bool, String> {
-    let config_dir = app_config_dir(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let config_dir = app_config_dir(&app)?;
 
-    if !config_dir.exists() {
-        std::fs::create_dir_all(&config_dir).map_err(|e| format!("创建目录失败: {e}"))?;
-    }
+        if !config_dir.exists() {
+            std::fs::create_dir_all(&config_dir).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
 
-    crate::host_open::open_path(&handle, &config_dir)
-        .map_err(|e| format!("打开文件夹失败: {e}"))?;
+        crate::host_open::open_path(&handle, &config_dir)
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
 
-    Ok(true)
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("打开文件夹任务失败: {e}"))?
 }
 
 #[tauri::command]
@@ -242,34 +246,43 @@ pub async fn pick_directory(
 
 #[tauri::command]
 pub async fn open_app_config_folder(handle: AppHandle) -> Result<bool, String> {
-    let config_dir = config::get_app_config_dir();
+    tokio::task::spawn_blocking(move || {
+        let config_dir = config::get_app_config_dir();
 
-    if !config_dir.exists() {
-        std::fs::create_dir_all(&config_dir).map_err(|e| format!("创建目录失败: {e}"))?;
-    }
+        if !config_dir.exists() {
+            std::fs::create_dir_all(&config_dir).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
 
-    crate::host_open::open_path(&handle, &config_dir)
-        .map_err(|e| format!("打开文件夹失败: {e}"))?;
+        crate::host_open::open_path(&handle, &config_dir)
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
 
-    Ok(true)
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("打开文件夹任务失败: {e}"))?
 }
 
 /// 在文件管理器中定位应用诊断日志 cc-switch.log；文件还没生成时打开日志目录
 #[tauri::command]
 pub async fn reveal_app_log_file() -> Result<bool, String> {
-    let log_dir = crate::panic_hook::get_log_dir();
-    let log_file = log_dir.join("cc-switch.log");
+    tokio::task::spawn_blocking(|| {
+        let log_dir = crate::panic_hook::get_log_dir();
+        let log_file = log_dir.join("cc-switch.log");
 
-    let target = if log_file.exists() {
-        log_file
-    } else {
-        std::fs::create_dir_all(&log_dir).map_err(|e| format!("创建目录失败: {e}"))?;
-        log_dir
-    };
+        let target = if log_file.exists() {
+            log_file
+        } else {
+            std::fs::create_dir_all(&log_dir).map_err(|e| format!("创建目录失败: {e}"))?;
+            log_dir
+        };
 
-    crate::host_open::reveal_item_in_dir(&target).map_err(|e| format!("打开文件夹失败: {e}"))?;
+        crate::host_open::reveal_item_in_dir(&target)
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
 
-    Ok(true)
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("定位日志任务失败: {e}"))?
 }
 
 const DIAGNOSTIC_LOG_FILE_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -386,11 +399,9 @@ pub(crate) fn write_diagnostic_bundle_to_path(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
-    let temp = tempfile::NamedTempFile::new_in(parent_dir)
+    let mut temp = tempfile::NamedTempFile::new_in(parent_dir)
         .map_err(|e| format!("创建诊断包临时文件失败: {e}"))?;
-    let file =
-        std::fs::File::create(temp.path()).map_err(|e| format!("打开诊断包临时文件失败: {e}"))?;
-    let mut writer = zip::ZipWriter::new(file);
+    let mut writer = zip::ZipWriter::new(temp.as_file_mut());
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
     let config_dir = config::get_app_config_dir();
@@ -474,10 +485,9 @@ pub(crate) fn write_diagnostic_bundle_to_path(
         .map_err(|e| format!("写入诊断信息内容失败: {e}"))?;
 
     let count = included_files.len() + 1;
-    let file = writer
+    let _ = writer
         .finish()
         .map_err(|e| format!("封包诊断压缩包失败: {e}"))?;
-    drop(file);
 
     #[cfg(unix)]
     {

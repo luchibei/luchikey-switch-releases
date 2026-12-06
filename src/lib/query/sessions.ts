@@ -114,28 +114,83 @@ export const loadTranscript = async (
   sourcePath: string,
   onProgress?: (state: TranscriptState) => void,
 ): Promise<TranscriptState> => {
-  let state = EMPTY_TRANSCRIPT;
+  let header: TranscriptHeader | null = null;
+  const messages: SessionMessage[] = [];
+  let done = false;
+  let payloadBytes: number | undefined;
   let received = false;
+  let emittedFirstMessages = false;
   let failure: unknown;
+  let rafId: number | null = null;
   let settle: () => void = () => {};
   const finished = new Promise<void>((resolve) => {
     settle = resolve;
   });
 
+  const snapshot = (): TranscriptState => ({
+    header,
+    messages: messages.slice(),
+    done,
+    ...(payloadBytes !== undefined ? { payloadBytes } : {}),
+  });
+
+  const flushProgress = () => {
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    onProgress?.(snapshot());
+  };
+
+  const scheduleProgress = () => {
+    if (!onProgress) return;
+    if (!emittedFirstMessages || typeof requestAnimationFrame !== "function") {
+      emittedFirstMessages = true;
+      onProgress(snapshot());
+      return;
+    }
+    if (rafId !== null) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      onProgress(snapshot());
+    });
+  };
+
   try {
     await sessionsApi.streamMessages(providerId, sourcePath, (chunk) => {
       received = true;
-      try {
-        state = applyTranscriptChunk(state, chunk);
-      } catch (error) {
-        failure = error;
-        settle();
-        return;
+      switch (chunk.type) {
+        case "header":
+          header = chunk;
+          flushProgress();
+          return;
+        case "messages": {
+          if (chunk.start < messages.length) {
+            messages.length = chunk.start;
+          }
+          for (let i = 0; i < chunk.messages.length; i += 1) {
+            messages.push(chunk.messages[i]);
+          }
+          scheduleProgress();
+          return;
+        }
+        case "done":
+          done = true;
+          payloadBytes = chunk.payloadBytes;
+          flushProgress();
+          settle();
+          return;
+        case "error":
+          failure = new Error(chunk.message);
+          settle();
+          return;
       }
-      onProgress?.(state);
-      if (state.done) settle();
     });
   } catch (error) {
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
     if (!received) return loadTranscriptOnce(providerId, sourcePath);
     throw error;
   }
@@ -148,8 +203,17 @@ export const loadTranscript = async (
     }),
   ]);
   clearTimeout(timer);
+  if (rafId !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
   if (failure) throw failure;
-  return { ...state, done: true };
+  return {
+    header,
+    messages: messages.slice(),
+    done: true,
+    ...(payloadBytes !== undefined ? { payloadBytes } : {}),
+  };
 };
 
 export interface SessionTranscriptResult {

@@ -6,7 +6,7 @@ import { KEY_TEST_IDLE, type KeyTestState } from "./keyTestModel";
  * 一把或几把 Key 的「测试连接」：按 Key 的 ID 记结果（Key 在后端查、在后端用，界面拿不到也不需要 Key）。
  * 同一把 Key 正在测时再点不重复发；`reset()`（退出、换账号）之后，之前还没回来的结果不再写进来。
  */
-export function useKeyTests() {
+export function useKeyTests(onError?: (error: unknown) => void) {
   const [states, setStates] = useState<ReadonlyMap<number, KeyTestState>>(
     () => new Map(),
   );
@@ -40,6 +40,7 @@ export function useKeyTests() {
         outcome = { phase: "done", result: await relayAccountApi.testKey(id) };
       } catch (error) {
         // Key 不通是正常的结果；走到这里是没测成（登录失效、Key 已删除……），照样显示在这一行
+        onError?.(error);
         outcome = { phase: "error", error };
       } finally {
         // reset() 之后旧的这次不能删掉新一轮同一把 Key 的占位
@@ -47,7 +48,7 @@ export function useKeyTests() {
       }
       if (mounted.current && generation.current === started) put(id, outcome);
     },
-    [put],
+    [put, onError],
   );
 
   const dismiss = useCallback((id: number) => put(id, null), [put]);

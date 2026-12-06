@@ -128,6 +128,16 @@ where
         .map_err(Into::into)
 }
 
+pub(super) async fn run_blocking_app_task<T, F>(task: F) -> Result<T, crate::error::AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, crate::error::AppError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|error| crate::error::AppError::Message(format!("后台任务失败: {error}")))?
+}
+
 #[cfg(not(target_os = "windows"))]
 pub(crate) use misc::tool_discovery::{cached_login_shell_path, merge_path_segments};
 pub(crate) use misc::tool_process::{

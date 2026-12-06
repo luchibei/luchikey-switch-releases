@@ -90,20 +90,31 @@ pub fn is_cn_relay_host(relay_host_or_url: Option<&str>) -> bool {
     normalized == "luchikey.cn" || normalized.ends_with(".luchikey.cn")
 }
 
-/// 将默认 `.com` 站点 URL 按当前网关域名映射到 `.cn` 或保持 `.com`。
+/// 将官方站点 URL 按当前网关域名在 `.com` 与 `.cn` 之间双向映射（`None` 或空串原样返回）。
 pub fn map_url_for_host(url: &str, relay_host_or_url: Option<&str>) -> String {
-    if !is_cn_relay_host(relay_host_or_url) {
+    let Some(raw) = relay_host_or_url.map(str::trim).filter(|s| !s.is_empty()) else {
         return url.to_string();
-    }
+    };
+    let to_cn = is_cn_relay_host(Some(raw));
     let Ok(mut parsed) = url::Url::parse(url) else {
         return url.to_string();
     };
     let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
         return url.to_string();
     };
-    if host == "luchikey.com" || host.ends_with(".luchikey.com") {
-        let cn_host = format!("{}.cn", host.trim_end_matches(".com"));
-        if parsed.set_host(Some(&cn_host)).is_ok() {
+    let target_host = if to_cn {
+        if host == "luchikey.com" || host.ends_with(".luchikey.com") {
+            Some(format!("{}.cn", host.trim_end_matches(".com")))
+        } else {
+            None
+        }
+    } else if host == "luchikey.cn" || host.ends_with(".luchikey.cn") {
+        Some(format!("{}.com", host.trim_end_matches(".cn")))
+    } else {
+        None
+    };
+    if let Some(target_host) = target_host {
+        if parsed.set_host(Some(&target_host)).is_ok() {
             let mapped = parsed.to_string();
             if !url.ends_with('/') && mapped.ends_with('/') {
                 return mapped.trim_end_matches('/').to_string();
@@ -228,11 +239,24 @@ mod tests {
     }
 
     #[test]
-    fn maps_edition_urls_for_cn_and_preserves_com_by_default() {
+    fn maps_edition_urls_bidirectionally_and_preserves_none_or_empty() {
         assert_eq!(map_url_for_host(HOME_URL, None), HOME_URL);
+        assert_eq!(map_url_for_host(HOME_CN_URL, None), HOME_CN_URL);
+        assert_eq!(map_url_for_host(HOME_CN_URL, Some("   ")), HOME_CN_URL);
         assert_eq!(
             map_url_for_host(HOME_URL, Some("sub2api.luchikey.com")),
             HOME_URL
+        );
+        assert_eq!(
+            map_url_for_host(HOME_CN_URL, Some("sub2api.luchikey.com")),
+            HOME_URL
+        );
+        assert_eq!(
+            map_url_for_host(
+                "https://sub2api.luchikey.cn/orders/1?tab=pay#top",
+                Some("https://sub2api.luchikey.com")
+            ),
+            "https://sub2api.luchikey.com/orders/1?tab=pay#top"
         );
         assert_eq!(
             map_url_for_host(HOME_URL, Some("sub2api.luchikey.cn")),
@@ -241,6 +265,13 @@ mod tests {
         assert_eq!(
             map_url_for_host(DOWNLOAD_URL, Some("https://sub2api.luchikey.cn/v1")),
             "https://static.luchikey.cn/luchikey-switch/"
+        );
+        assert_eq!(
+            map_url_for_host(
+                "https://static.luchikey.cn/luchikey-switch/",
+                Some("https://sub2api.luchikey.com")
+            ),
+            DOWNLOAD_URL
         );
         assert_eq!(
             studio_url_for_host(true, Some("sub2api.luchikey.cn")),

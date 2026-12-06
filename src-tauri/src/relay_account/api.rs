@@ -236,10 +236,16 @@ fn normalize_redeem_code(code: &str) -> Result<String, RelayError> {
 impl RelayAccount {
     /// 首页统计：可用余额、签到赠送、今日花费与请求……
     pub async fn dashboard(&self) -> Result<DashboardStats, RelayError> {
-        let stats: DashboardStats = self
-            .authed(ApiRequest::get("/usage/dashboard/stats"))
+        let (stats, session_id): (DashboardStats, u64) = self
+            .authed_with_session(ApiRequest::get("/usage/dashboard/stats"))
             .await?;
-        crate::tray::update_luchikey_summary(true, None, Some(stats.available_balance));
+        let still_same_session = {
+            let state = self.state.lock().await;
+            state.session.as_ref().is_some_and(|s| s.id() == session_id)
+        };
+        if still_same_session {
+            crate::tray::update_luchikey_summary(true, None, Some(stats.available_balance));
+        }
         Ok(stats)
     }
 
@@ -256,35 +262,68 @@ impl RelayAccount {
 
     /// 全部 Key（新建的在前）
     pub async fn keys(&self) -> Result<Vec<RelayApiKey>, RelayError> {
-        let mut keys: Vec<RelayApiKey> = Vec::new();
-        for page in 1..=MAX_KEY_PAGES {
-            let request = ApiRequest::get("/keys")
-                .with_query("page", page)
-                .with_query("page_size", KEY_PAGE_SIZE);
-            let batch: Paginated<RelayApiKey> = self.authed(request).await?;
-            let fetched = batch.items.len();
-            keys.extend(batch.items);
-            if fetched < KEY_PAGE_SIZE || keys.len() as i64 >= batch.total {
-                break;
-            }
+        use futures::stream::{self, StreamExt};
+
+        let first_req = ApiRequest::get("/keys")
+            .with_query("page", 1usize)
+            .with_query("page_size", KEY_PAGE_SIZE);
+        let first: Paginated<RelayApiKey> = self.authed(first_req).await?;
+        let fetched = first.items.len();
+        let total = usize::try_from(first.total.max(0)).unwrap_or(0);
+        if fetched < KEY_PAGE_SIZE || fetched >= total {
+            return Ok(first.items);
+        }
+        let last_page = total.div_ceil(KEY_PAGE_SIZE).min(MAX_KEY_PAGES);
+        let mut pages: Vec<(usize, Vec<RelayApiKey>)> = stream::iter(2..=last_page)
+            .map(|page| async move {
+                let request = ApiRequest::get("/keys")
+                    .with_query("page", page)
+                    .with_query("page_size", KEY_PAGE_SIZE);
+                let batch: Paginated<RelayApiKey> = self.authed(request).await?;
+                Ok::<_, RelayError>((page, batch.items))
+            })
+            .buffer_unordered(4)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        pages.sort_by_key(|(page, _)| *page);
+
+        let mut keys = first.items;
+        for (_, items) in pages {
+            keys.extend(items);
         }
         Ok(keys)
     }
 
     /// 每把 Key 今天和近 30 天的花费（按网关所在时区算「今天」）。
     pub async fn keys_usage(&self, ids: &[i64]) -> Result<Vec<KeyUsage>, RelayError> {
+        use futures::stream::{self, StreamExt};
+
         let ids: BTreeSet<i64> = ids.iter().copied().collect();
         if ids.len() > MAX_USAGE_IDS || ids.iter().any(|id| *id <= 0) {
             return Err(RelayError::invalid_input("invalid key ids"));
         }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
         let ids: Vec<i64> = ids.into_iter().collect();
+        let chunks: Vec<Vec<i64>> = ids.chunks(USAGE_BATCH).map(|c| c.to_vec()).collect();
+        let batches: Vec<UsageStats> = stream::iter(chunks)
+            .map(|chunk| async move {
+                let request = ApiRequest::post(
+                    "/usage/dashboard/api-keys-usage",
+                    json!({ "api_key_ids": chunk }),
+                );
+                self.authed::<UsageStats>(request).await
+            })
+            .buffer_unordered(4)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
         let mut usage: Vec<KeyUsage> = Vec::with_capacity(ids.len());
-        for chunk in ids.chunks(USAGE_BATCH) {
-            let request = ApiRequest::post(
-                "/usage/dashboard/api-keys-usage",
-                json!({ "api_key_ids": chunk }),
-            );
-            let batch: UsageStats = self.authed(request).await?;
+        for batch in batches {
             usage.extend(batch.stats.into_values());
         }
         usage.sort_by_key(|u| u.api_key_id);

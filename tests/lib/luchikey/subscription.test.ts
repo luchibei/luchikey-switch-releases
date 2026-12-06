@@ -6,7 +6,6 @@ import {
   canRenewSubscription,
   daysUntilExpiry,
   formatResetCountdown,
-  gatewayValidityDays,
   primarySubscriptionMeter,
   subscriptionWindowProgress,
 } from "@/lib/luchikey/subscription";
@@ -80,9 +79,6 @@ describe("subscription helpers and schema", () => {
     ]);
     const windows = subscriptionWindowProgress(sub, now);
     expect(windows[0].usedUsd).toBe(0);
-    expect(gatewayValidityDays(2, "weeks")).toBe(14);
-    expect(gatewayValidityDays(1, "month")).toBe(30);
-    expect(gatewayValidityDays(15, "day")).toBe(15);
   });
 
   it("distinguishes expired from <24h and formats localized reset countdowns", () => {

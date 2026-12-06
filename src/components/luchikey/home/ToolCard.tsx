@@ -10,8 +10,15 @@ import {
   type SegmentedOption,
 } from "@/components/luchikey/kit";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
-import { codexAllowsImageGeneration } from "@/lib/luchikey/keyTools";
+import {
+  codexAllowsImageGeneration,
+  codexImageGenerationInfo,
+  groupTools,
+  isKeyExpiredByTime,
+} from "@/lib/luchikey/keyTools";
+import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
 import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
+import { usePublicSettings } from "../account/queries";
 import type { ChannelStatusOverview } from "../account/statusQueries";
 import type { RelayAppId } from "@/config/edition";
 import { useToggleCodexImageGeneration } from "../useRelayActions";
@@ -78,23 +85,39 @@ export function ToolCard({
   const name = APP_DISPLAY_NAME[appId];
   // 读完配置才知道配没配：读的时候先画成次按钮，免得藏青色一闪而过
   const needsSetUp = !isLoading && !state.configured;
-  const codexGroupImageSupport =
+  const publicSettings = usePublicSettings(
+    appId === "codex" && Boolean(accountGroups),
+  ).data;
+  const codexFallback = publicSettings
+    ? {
+        enabled: publicSettings.codexImageFallbackEnabled,
+        groupName: publicSettings.codexImageFallbackGroupName,
+        price: publicSettings.codexImageFallbackPrice,
+      }
+    : undefined;
+  const codexImageInfo =
     appId === "codex" && state.accountKey && accountGroups
-      ? codexAllowsImageGeneration(state.accountKey, accountGroups)
+      ? codexImageGenerationInfo(state.accountKey, accountGroups, codexFallback)
       : undefined;
+  const codexGroupImageSupport = codexImageInfo?.allowed;
   const hasImageAlternative =
     appId === "codex" &&
     accountGroups !== undefined &&
     (accountKeys?.some(
       (k) =>
+        !isStudioManagedKey(k) &&
         k.status === "active" &&
-        codexAllowsImageGeneration(k, accountGroups) === true,
+        !isKeyExpiredByTime(k) &&
+        codexAllowsImageGeneration(k, accountGroups, codexFallback) === true,
     ) ||
       accountGroups.some(
         (g) =>
-          g.platform.trim().toLowerCase() === "openai" &&
-          g.allowImageGeneration === true,
+          groupTools(g).includes("codex") &&
+          (g.allowImageGeneration === true ||
+            (g.platform.trim().toLowerCase() === "openai" &&
+              codexFallback?.enabled === true)),
       ));
+  const cardBusy = busy !== null || togglingImage;
   const handleToggleCodexImage = async (enabled: boolean) => {
     if (togglingImageRef.current || togglingImage) return;
     togglingImageRef.current = true;
@@ -151,7 +174,7 @@ export function ToolCard({
           variant={needsSetUp ? "primary" : "outline"}
           size="sm"
           icon={SlidersHorizontal}
-          disabled={busy !== null}
+          disabled={cardBusy}
           // sm 的字号和内边距 + 36px 的高度（点击区域不小于 36）
           className="h-9"
           onClick={() => handleSetUpTarget(appId)}
@@ -173,7 +196,7 @@ export function ToolCard({
             aria-label={t("luchikey.tools.advanced")}
             icon={Settings}
             variant="ghost"
-            disabled={busy !== null}
+            disabled={cardBusy}
             // 36px 的按钮不撑高 22px 的标题行
             className="-my-[7px]"
             onClick={() => onOpenToolPage(appId)}
@@ -192,8 +215,16 @@ export function ToolCard({
         model={state.model}
         codexImageEnabled={state.codexImageEnabled}
         codexGroupImageSupport={codexGroupImageSupport}
+        codexImageFallbackGroupName={
+          codexImageInfo?.viaFallback
+            ? codexImageInfo.fallbackGroupName
+            : undefined
+        }
+        codexImageFallbackPrice={
+          codexImageInfo?.viaFallback ? codexImageInfo.fallbackPrice : undefined
+        }
         hasImageAlternative={hasImageAlternative}
-        togglingCodexImage={togglingImage}
+        togglingCodexImage={cardBusy}
         onToggleCodexImage={(enabled) => void handleToggleCodexImage(enabled)}
         onSwitchToImageKey={() =>
           onSetUp(appId, state.configuredKey, { preferImageKey: true })
@@ -213,7 +244,7 @@ export function ToolCard({
           ariaLabel={name}
           size="lg"
           fullWidth
-          disabled={isLoading || busy !== null}
+          disabled={isLoading || cardBusy}
           busyValue={busy}
           // 三块并排时一块只有 ~200px 宽：按钮左右留窄一点，「✓ 中转站」不被截断
           className="[&>button]:px-1.5"

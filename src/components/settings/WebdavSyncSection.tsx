@@ -247,7 +247,7 @@ function ActionButton({
     <Button {...props} disabled={actionState !== "idle" || disabled}>
       <span className="inline-flex items-center gap-2">
         {isActive ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
         ) : (
           <Icon className="h-3.5 w-3.5" />
         )}
@@ -2068,7 +2068,7 @@ export function WebdavSyncSection({
                 )}
                 {remoteRequiresPlaintextConfirm && (
                   <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 space-y-2">
-                    <p className="text-xs font-medium text-destructive">
+                    <p className="text-xs font-medium text-danger-text">
                       {t(
                         "settings.webdavSync.confirmUpload.plaintextDowngradeWarning",
                       )}
@@ -2240,7 +2240,7 @@ export function WebdavSyncSection({
                 )}
                 {s3RemoteRequiresPlaintextConfirm && (
                   <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 space-y-2">
-                    <p className="text-xs font-medium text-destructive">
+                    <p className="text-xs font-medium text-danger-text">
                       {t(
                         "settings.webdavSync.confirmUpload.plaintextDowngradeWarning",
                       )}

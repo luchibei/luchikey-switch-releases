@@ -297,6 +297,7 @@ describe("top-up opened from a coupon card", () => {
       paymentType: "alipay",
       couponId: 41,
       idempotencyKey: expect.stringMatching(UUID),
+      relayBaseUrl: expect.any(String),
     });
   });
 
@@ -374,6 +375,7 @@ describe("top-up opened from a coupon card", () => {
       amount: 100,
       paymentType: "alipay",
       idempotencyKey: expect.stringMatching(UUID),
+      relayBaseUrl: expect.any(String),
     });
   });
 
@@ -427,6 +429,7 @@ describe("top-up opened from a coupon card", () => {
       amount: 100,
       paymentType: "alipay",
       idempotencyKey: expect.stringMatching(UUID),
+      relayBaseUrl: expect.any(String),
     });
   });
 

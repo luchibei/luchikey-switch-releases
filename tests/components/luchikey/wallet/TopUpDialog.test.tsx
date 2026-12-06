@@ -307,11 +307,12 @@ describe("TopUpDialog", () => {
     await user.click(
       within(dialog).getByRole("button", { name: "去付 ¥50.50" }),
     );
-    // 每次下单带一个新的幂等键（UUID）；没选券时不带券
+    // 每次下单带一个新的幂等键（UUID）与当前网关域；没选券时不带券
     expect(paymentApi.createTopUp).toHaveBeenCalledWith({
       amount: 50,
       paymentType: "alipay",
       idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      relayBaseUrl: expect.any(String),
     });
     expect(account.watchRecharge).toHaveBeenCalled();
     expect(

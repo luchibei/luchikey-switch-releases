@@ -1231,7 +1231,14 @@ pub fn tray_panel_layout(app: AppHandle, layout: PanelLayout) {
     let Some(anchor) = ANCHOR.lock_recover().clone() else {
         return;
     };
-    if layout.seq != anchor.placement.seq || layout.width <= 0.0 || layout.height <= 0.0 {
+    if layout.seq != anchor.placement.seq
+        || !layout.width.is_finite()
+        || layout.width <= 0.0
+        || !layout.height.is_finite()
+        || layout.height <= 0.0
+        || !layout.offset_x.is_finite()
+        || !layout.offset_y.is_finite()
+    {
         return;
     }
     let Some(window) = panel_window(&app) else {

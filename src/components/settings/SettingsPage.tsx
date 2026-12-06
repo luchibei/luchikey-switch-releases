@@ -23,6 +23,7 @@ import { useTranslation } from "react-i18next";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -477,7 +478,7 @@ export function SettingsPage({
                     onClick={() => void handleSave()}
                   >
                     {isSaving && (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
                     )}
                     {t("common.save")}
                   </Button>
@@ -581,7 +582,7 @@ export function SettingsPage({
                     onClick={() => void handleExportDiagnosticBundle()}
                   >
                     {exportingDiagnostics ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
                     ) : (
                       <Download className="h-3.5 w-3.5" />
                     )}
@@ -630,7 +631,7 @@ export function SettingsPage({
       >
         {isBusy ? (
           <div className="flex h-full items-center justify-center">
-            <Loader2 className="h-8 w-8 animate-spin text-fg-3" />
+            <Loader2 className="h-8 w-8 motion-safe:animate-spin text-fg-3" />
           </div>
         ) : (
           <SettingsBody>{renderSection()}</SettingsBody>
@@ -644,12 +645,10 @@ export function SettingsPage({
         <DialogContent zIndex="alert" className="max-w-md">
           <DialogHeader>
             <DialogTitle>{t("settings.restartRequired")}</DialogTitle>
-          </DialogHeader>
-          <div className="px-6">
-            <p className="text-body text-fg-2">
+            <DialogDescription>
               {t("settings.restartRequiredMessage")}
-            </p>
-          </div>
+            </DialogDescription>
+          </DialogHeader>
           <DialogFooter>
             <Button
               variant="neutral"

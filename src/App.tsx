@@ -28,7 +28,11 @@ import type { SubscriptionQuota } from "@/types/subscription";
 import { invalidateGrokCliLoginCaches } from "@/lib/query/subscription";
 import { providersQueryOptions, useProvidersQuery } from "@/lib/query/queries";
 import { useSettingsQuery } from "@/lib/query/settings";
-import { proxyKeys } from "@/lib/query/proxy";
+import {
+  proxyKeys,
+  useProxyRunning,
+  useProxyTakeoverStatus,
+} from "@/lib/query/proxy";
 import { piApi } from "@/lib/api/pi";
 import { providersApi } from "@/lib/api/providers";
 import { settingsApi } from "@/lib/api/settings";
@@ -45,7 +49,6 @@ import { hermesKeys, useOpenHermesWebUI } from "@/hooks/useHermes";
 import { zcodeKeys } from "@/hooks/useZcode";
 import { hermesApi } from "@/lib/api/hermes";
 import type { ProviderEditorSave } from "@/lib/api/providers";
-import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
 import {
   useTrayAppPageSeen,
@@ -311,8 +314,17 @@ const getInitialApp = (): AppId => {
   return "claude";
 };
 
+function hasOpenModal(): boolean {
+  return (
+    document.body.style.overflow === "hidden" ||
+    document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+  );
+}
+
 function App() {
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const queryClient = useQueryClient();
   const { hasUpdate, isDismissed = false } = useUpdate();
   const relayAccount = useOptionalRelayAccount();
@@ -481,7 +493,8 @@ function App() {
     }
   }, [activeApp, currentView]);
 
-  const { isRunning: isProxyRunning, takeoverStatus } = useProxyStatus();
+  const isProxyRunning = useProxyRunning();
+  const { data: takeoverStatus } = useProxyTakeoverStatus(isProxyRunning);
   const modeAppId = appHas(activeApp, "routeMode") ? activeApp : null;
   // 换了应用、新面板还没报上来时为 undefined：表单按应用实际生效的模式
   const currentModeView =
@@ -943,7 +956,7 @@ function App() {
         const migrated = await invoke<boolean>("get_migration_result");
         if (migrated) {
           toast.success(
-            t("migration.success", { defaultValue: "配置迁移成功" }),
+            tRef.current("migration.success", { defaultValue: "配置迁移成功" }),
             { closeButton: true },
           );
         }
@@ -953,7 +966,7 @@ function App() {
     };
 
     checkMigration();
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     const checkSkillsMigration = async () => {
@@ -962,17 +975,20 @@ function App() {
           "get_skills_migration_result",
         );
         if (result?.error) {
-          toast.error(t("migration.skillsFailed"), {
-            description: t("migration.skillsFailedDescription"),
+          toast.error(tRef.current("migration.skillsFailed"), {
+            description: tRef.current("migration.skillsFailedDescription"),
             closeButton: true,
           });
           console.error("[App] Skills SSOT migration failed:", result.error);
           return;
         }
         if (result && result.count > 0) {
-          toast.success(t("migration.skillsSuccess", { count: result.count }), {
-            closeButton: true,
-          });
+          toast.success(
+            tRef.current("migration.skillsSuccess", { count: result.count }),
+            {
+              closeButton: true,
+            },
+          );
           await queryClient.invalidateQueries({ queryKey: ["skills"] });
         }
       } catch (error) {
@@ -981,7 +997,7 @@ function App() {
     };
 
     checkSkillsMigration();
-  }, [t, queryClient]);
+  }, [queryClient]);
 
   // 启动时 checkAllEnvConflicts 已查过全部应用，首帧（prev === activeApp）跳过重复查询
   const prevActiveAppRef = useRef<AppId>(activeApp);
@@ -1232,8 +1248,7 @@ function App() {
       ) {
         if (
           authCoveringRef.current ||
-          document.body.style.overflow === "hidden" ||
-          document.querySelector('[role="dialog"]') !== null ||
+          hasOpenModal() ||
           isTextEditableTarget(event.target)
         ) {
           return;
@@ -1266,7 +1281,7 @@ function App() {
 
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (authCoveringRef.current) return;
-      if (document.body.style.overflow === "hidden") return;
+      if (hasOpenModal()) return;
       if (managementBusyRef.current) return;
       if (isTextEditableTarget(event.target)) return;
 
@@ -1798,7 +1813,10 @@ function App() {
             aria-label={APP_DISPLAY_NAME.openclaw}
             idPrefix="openclaw-page"
             value={currentView}
-            onValueChange={(view) => setCurrentView(view)}
+            onValueChange={(view) => {
+              if (confirmLeave(() => setCurrentView(view))) return;
+              setCurrentView(view);
+            }}
             items={[
               { value: "providers", label: t("appPage.providers") },
               { value: "workspace", label: t("appPage.workspace") },
@@ -1815,7 +1833,10 @@ function App() {
             aria-label={APP_DISPLAY_NAME.hermes}
             idPrefix="hermes-page"
             value={currentView}
-            onValueChange={(view) => setCurrentView(view)}
+            onValueChange={(view) => {
+              if (confirmLeave(() => setCurrentView(view))) return;
+              setCurrentView(view);
+            }}
             items={[
               { value: "providers", label: t("appPage.providers") },
               { value: "hermesMemory", label: t("appPage.memory") },
@@ -1861,6 +1882,9 @@ function App() {
           providers={providers}
           currentProviderId={currentProviderId}
           isLoading={isLoading}
+          isError={isProvidersError}
+          error={providersError}
+          onRetry={() => void refetch()}
           scrollRef={providerScrollContainerRef}
           onSwitch={switchProvider}
           onOpenRoutingSettings={() => openSettings("routing")}
@@ -2217,7 +2241,10 @@ function App() {
         </PageErrorBoundary>
       </div>
       <AutoUpdatePrompt
-        hidden={currentView === "settings" && settingsSection === "about"}
+        hidden={
+          authCovering ||
+          (currentView === "settings" && settingsSection === "about")
+        }
       />
     </>
   );
@@ -2262,7 +2289,10 @@ function App() {
             }
             sessionExpiredBanner={
               relayAccount?.sessionExpired
-                ? { onSignIn: relayAccount.openLogin }
+                ? {
+                    error: relayAccount.sessionError,
+                    onSignIn: relayAccount.openLogin,
+                  }
                 : undefined
             }
           >

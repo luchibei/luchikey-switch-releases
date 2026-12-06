@@ -119,22 +119,40 @@ fn elapsed_ms(started: Instant) -> u64 {
 }
 
 impl GatewayClient {
-    /// 拿一把 Key 要一次模型列表，回状态码和（解压后的）回应体
-    async fn fetch_models(&self, key: &str) -> Result<(StatusCode, Vec<u8>), RelayError> {
-        let url = format!("{}{MODELS_PATH}", self.origin());
+    async fn fetch_models_from_origin(
+        &self,
+        origin: &str,
+        key: &str,
+    ) -> Result<(StatusCode, Vec<u8>), RelayError> {
+        let url = format!("{origin}{MODELS_PATH}");
         let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
             RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e)
         })?;
-        let response = http
-            .get(&url)
-            .timeout(PROBE_TIMEOUT)
-            .header(header::USER_AGENT, USER_AGENT)
-            .header(header::ACCEPT, "application/json")
-            .header(header::ACCEPT_ENCODING, "gzip, br")
-            .bearer_auth(key)
-            .send()
-            .await
-            .map_err(transport_error)?;
+        let send_with = |client: &reqwest::Client| {
+            client
+                .get(&url)
+                .timeout(PROBE_TIMEOUT)
+                .header(header::USER_AGENT, USER_AGENT)
+                .header(header::ACCEPT, "application/json")
+                .header(header::ACCEPT_ENCODING, "gzip, br")
+                .bearer_auth(key)
+                .send()
+        };
+        let response = match send_with(&http).await {
+            Ok(resp) => resp,
+            Err(err)
+                if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
+                    &url, &err,
+                ) =>
+            {
+                let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                    .map_err(|e| {
+                        RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e)
+                    })?;
+                send_with(&direct).await.map_err(transport_error)?
+            }
+            Err(err) => return Err(transport_error(err)),
+        };
         let status = response.status();
         let encoding = response
             .headers()
@@ -144,6 +162,25 @@ impl GatewayClient {
         let raw = read_limited(response, MAX_PROBE_BYTES).await?;
         let body = decompress_if_needed(encoding.as_deref(), raw, MAX_PROBE_BYTES)?;
         Ok((status, body))
+    }
+
+    /// 拿一把 Key 要一次模型列表，回状态码和（解压后的）回应体（支持 `.cn` 与死代理直连回退）
+    async fn fetch_models(&self, key: &str) -> Result<(StatusCode, Vec<u8>), RelayError> {
+        let origins = self.candidate_origins();
+        let mut last_err = None;
+        for origin in origins {
+            match self.fetch_models_from_origin(origin, key).await {
+                Ok(ok) => return Ok(ok),
+                Err(err)
+                    if matches!(err.kind, RelayErrorKind::Network | RelayErrorKind::Timeout) =>
+                {
+                    last_err = Some(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err
+            .unwrap_or_else(|| RelayError::new(RelayErrorKind::Network, "key probe failed")))
     }
 
     /// 用一把 Key 探一次网关。Key 不通、网络不通都是 `ok: false` 的结果，不是错误。

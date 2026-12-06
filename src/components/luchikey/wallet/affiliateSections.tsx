@@ -27,6 +27,7 @@ import { formatCount, formatUsd } from "@/lib/luchikey/format";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys } from "../account/queries";
+import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   affiliateShareText,
   formatJoinedAt,
@@ -60,12 +61,13 @@ function useCopyWithToast() {
  */
 export function AffiliateInviteCard({ detail }: { detail: AffiliateDetail }) {
   const { t, i18n } = useTranslation();
+  const { status } = useRelayAccount();
   const copy = useCopyWithToast();
   // 网关第一次打开时就会生成邀请码；万一没给，不拼出一条没有邀请码的链接
   if (!detail.code.trim()) {
     return <FormErrorAlert>{t("luchikey.affiliate.noCode")}</FormErrorAlert>;
   }
-  const link = inviteLink(detail.code);
+  const link = inviteLink(detail.code, status?.effectiveOrigin ?? status?.host);
   const share = affiliateShareText(
     t,
     link,

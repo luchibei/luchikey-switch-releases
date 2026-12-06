@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
   piApi,
@@ -37,6 +38,50 @@ import { getRoutingReason } from "@/utils/routingReason";
 import { logFrontendInfo } from "@/lib/frontendLogger";
 import { codexHistorySplitToastExtras } from "@/utils/codexHistorySplitHint";
 import { appHas } from "@/config/appSpecs";
+
+/**
+ * Surface switch warnings by code — a generic "backfill failed" message for an
+ * auth-cleanup warning would point the user at the wrong problem entirely.
+ */
+export function notifySwitchWarnings(
+  warnings: readonly string[] | undefined,
+  t: TFunction,
+): void {
+  if (!warnings?.length) return;
+  const coded = [
+    {
+      code: "codex_auth_cleanup_failed",
+      message: t("notifications.codexAuthCleanupFailed", {
+        defaultValue:
+          "切换成功，但未能删除 auth.json，官方登录凭据仍留在磁盘上；如需彻底移除请手动删除 Codex 配置目录中的 auth.json",
+      }),
+    },
+    {
+      code: "omo_variant_cleanup_failed",
+      message: t("notifications.omoVariantCleanupFailed", {
+        defaultValue:
+          "切换成功，但未能删除另一个 OMO 变体（OMO / OMO Slim）的配置文件，OpenCode 可能同时加载两者；请在 OpenCode 配置目录中手动删除它",
+      }),
+    },
+  ];
+  for (const { code, message } of coded) {
+    if (warnings.some((warning) => warning.startsWith(code))) {
+      toast.warning(message, { duration: 6000 });
+    }
+  }
+  const hasOtherWarnings = warnings.some(
+    (warning) => !coded.some(({ code }) => warning.startsWith(code)),
+  );
+  if (hasOtherWarnings) {
+    toast.warning(
+      t("notifications.backfillWarning", {
+        defaultValue:
+          "切换成功，但旧供应商配置回填失败，您手动修改的配置可能未保存",
+      }),
+      { duration: 5000 },
+    );
+  }
+}
 
 /**
  * Hook for managing provider actions (add, update, delete, switch)
@@ -255,44 +300,7 @@ export function useProviderActions(
         const result = await switchProviderMutation.mutateAsync(provider.id);
         await syncClaudePlugin(provider);
 
-        // Surface switch warnings by code — a generic "backfill failed"
-        // message for an auth-cleanup warning would point the user at the
-        // wrong problem entirely.
-        if (result?.warnings?.length) {
-          const coded = [
-            {
-              code: "codex_auth_cleanup_failed",
-              message: t("notifications.codexAuthCleanupFailed", {
-                defaultValue:
-                  "切换成功，但未能删除 auth.json，官方登录凭据仍留在磁盘上；如需彻底移除请手动删除 Codex 配置目录中的 auth.json",
-              }),
-            },
-            {
-              code: "omo_variant_cleanup_failed",
-              message: t("notifications.omoVariantCleanupFailed", {
-                defaultValue:
-                  "切换成功，但未能删除另一个 OMO 变体（OMO / OMO Slim）的配置文件，OpenCode 可能同时加载两者；请在 OpenCode 配置目录中手动删除它",
-              }),
-            },
-          ];
-          for (const { code, message } of coded) {
-            if (result.warnings.some((warning) => warning.startsWith(code))) {
-              toast.warning(message, { duration: 6000 });
-            }
-          }
-          const hasOtherWarnings = result.warnings.some(
-            (warning) => !coded.some(({ code }) => warning.startsWith(code)),
-          );
-          if (hasOtherWarnings) {
-            toast.warning(
-              t("notifications.backfillWarning", {
-                defaultValue:
-                  "切换成功，但旧供应商配置回填失败，您手动修改的配置可能未保存",
-              }),
-              { duration: 5000 },
-            );
-          }
-        }
+        notifySwitchWarnings(result?.warnings, t);
 
         // 会话分组的提醒并进「切换成功」那条，不另弹
         const splitExtras = result?.codexHistorySplit

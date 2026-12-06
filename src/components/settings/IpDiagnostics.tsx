@@ -150,7 +150,10 @@ function DiagnosticRun({ url, disabled }: { url: string; disabled: boolean }) {
       <p className="text-sm text-fg-2">{label("privacy")}</p>
       <Button onClick={() => void run()} disabled={disabled || busy}>
         {busy && (
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          <Loader2
+            className="h-4 w-4 motion-safe:animate-spin"
+            aria-hidden="true"
+          />
         )}
         {label(busy ? "running" : "run")}
       </Button>

@@ -125,7 +125,7 @@ export function McpConfirmation({
   }) => {
     const riskClass =
       risk === "mcpDangerousField"
-        ? "text-destructive font-semibold"
+        ? "text-danger-text font-semibold"
         : risk
           ? "text-warning-text font-semibold"
           : "";
@@ -345,7 +345,7 @@ export function McpConfirmation({
               key={kind}
               className={`text-sm flex items-start gap-2 ${
                 kind === "mcpDangerousField"
-                  ? "text-destructive font-medium"
+                  ? "text-danger-text font-medium"
                   : "text-warning-text"
               }`}
             >
@@ -366,7 +366,7 @@ export function McpConfirmation({
         一模一样——把提示变成了可被攻击者关掉的开关。
       */}
       <div className="text-warning-text text-sm flex items-center gap-2">
-        <span>⚠️</span>
+        <span aria-hidden="true">⚠️</span>
         <span>{t("deeplink.mcp.enabledWarning")}</span>
       </div>
     </div>

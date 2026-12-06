@@ -715,12 +715,10 @@ pub(crate) fn commit_staged(tmp: &Path, path: &Path) -> Result<(), AppError> {
         let mut last_error = None;
 
         for (attempt, &delay_ms) in REPLACE_RETRY_DELAYS_MS.iter().enumerate() {
-            // SAFETY: both path buffers are NUL-terminated UTF-16 and remain alive for the
-            // duration of the call. Backup, exclusion, and reserved pointers are intentionally null.
-            let replaced_ok = if skip_replace {
-                0
-            } else {
-                unsafe {
+            if !skip_replace {
+                // SAFETY: both path buffers are NUL-terminated UTF-16 and remain alive for the
+                // duration of the call. Backup, exclusion, and reserved pointers are intentionally null.
+                let replaced_ok = unsafe {
                     ReplaceFileW(
                         replaced.as_ptr(),
                         replacement.as_ptr(),
@@ -729,30 +727,31 @@ pub(crate) fn commit_staged(tmp: &Path, path: &Path) -> Result<(), AppError> {
                         std::ptr::null(),
                         std::ptr::null(),
                     )
+                };
+                if replaced_ok != 0 {
+                    completed = true;
+                    break;
                 }
-            };
-            if replaced_ok != 0 {
-                completed = true;
-                break;
-            }
 
-            let replace_error = std::io::Error::last_os_error();
-            let raw_err = replace_error.raw_os_error();
-            // ERROR_SHARING_VIOLATION (32) / ERROR_ACCESS_DENIED (5): 常见于杀毒软件、索引服务或编辑器瞬时占锁
-            if matches!(raw_err, Some(32) | Some(5)) {
-                last_error = Some(replace_error);
-                if attempt + 1 < REPLACE_RETRY_DELAYS_MS.len() {
-                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                    continue;
+                let replace_error = std::io::Error::last_os_error();
+                let raw_err = replace_error.raw_os_error();
+                // ERROR_SHARING_VIOLATION (32) / ERROR_ACCESS_DENIED (5): 常见于杀毒软件、索引服务或编辑器瞬时占锁
+                if matches!(raw_err, Some(32) | Some(5)) {
+                    last_error = Some(replace_error);
+                    if attempt + 1 < REPLACE_RETRY_DELAYS_MS.len() {
+                        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                        continue;
+                    }
+                    break;
                 }
-                break;
-            }
-            // WSL UNC paths reject ReplaceFileW with ERROR_NOT_SUPPORTED (50).
-            // std::fs::rename uses a different replace-existing API on Windows.
-            let replace_not_supported = skip_replace || raw_err == Some(ERROR_NOT_SUPPORTED as i32);
-            if replace_error.kind() != std::io::ErrorKind::NotFound && !replace_not_supported {
-                last_error = Some(replace_error);
-                break;
+                // WSL UNC paths reject ReplaceFileW with ERROR_NOT_SUPPORTED (50).
+                // std::fs::rename uses a different replace-existing API on Windows.
+                if replace_error.kind() != std::io::ErrorKind::NotFound
+                    && raw_err != Some(ERROR_NOT_SUPPORTED as i32)
+                {
+                    last_error = Some(replace_error);
+                    break;
+                }
             }
 
             match fs::rename(tmp, path) {

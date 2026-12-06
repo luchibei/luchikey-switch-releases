@@ -104,5 +104,28 @@ describe("methodFit", () => {
       min: 10,
       max: 0,
     });
+
+    const multiCurrency = new Map<string, PayMethod>([
+      [
+        "alipay",
+        makeMethod({ currency: "CNY", singleMin: 10, singleMax: 5000 }),
+      ],
+      [
+        "usdt_trc20",
+        makeMethod({ currency: "USD", singleMin: 5, singleMax: 10000 }),
+      ],
+    ]);
+    expect(
+      payableRange(["alipay", "usdt_trc20"], multiCurrency, "CNY"),
+    ).toEqual({
+      min: 10,
+      max: 5000,
+    });
+    expect(
+      payableRange(["alipay", "usdt_trc20"], multiCurrency, "USD"),
+    ).toEqual({
+      min: 5,
+      max: 10000,
+    });
   });
 });

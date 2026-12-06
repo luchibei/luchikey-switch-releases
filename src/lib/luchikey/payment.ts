@@ -97,7 +97,9 @@ export function formatPayAmount(
 export function roundAmount(value: number, digits = 2): number {
   if (!Number.isFinite(value)) return 0;
   const factor = 10 ** digits;
-  return Math.round((value + Number.EPSILON) * factor) / factor;
+  const scaled = value * factor;
+  const rounded = Math.round(scaled + Math.sign(scaled) * 1e-9) / factor;
+  return rounded === 0 ? 0 : rounded;
 }
 
 /** 金额的小数位不超过币种允许的位数 */
@@ -128,7 +130,7 @@ export function quotePaymentFee(
   const factor = 10 ** digits;
   const scaled = Math.round(amount * factor);
   if (!Number.isSafeInteger(scaled)) {
-    return { fee: 0, total: 0 };
+    return { fee: Number.POSITIVE_INFINITY, total: Number.POSITIVE_INFINITY };
   }
   const minor = BigInt(scaled);
   const hundredths = BigInt(Math.round(Math.max(0, ratePercent) * 100));
@@ -299,6 +301,17 @@ export function amountProblem(
   if (amount <= 0) return null;
   if (!hasAmountPrecision(amount, quote.currency)) {
     return { kind: "precision", digits: currencyDigits(quote.currency) };
+  }
+  if (!Number.isFinite(quote.total.min) || !Number.isFinite(quote.total.max)) {
+    return {
+      kind: "tooHigh",
+      max:
+        method.singleMax > 0
+          ? method.singleMax
+          : Math.floor(
+              Number.MAX_SAFE_INTEGER / 10 ** currencyDigits(quote.currency),
+            ),
+    };
   }
   if (method.singleMin > 0 && quote.total.max < method.singleMin) {
     return { kind: "tooLow", min: method.singleMin };

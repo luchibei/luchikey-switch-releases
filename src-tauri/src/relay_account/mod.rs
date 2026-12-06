@@ -113,7 +113,7 @@ impl RelayAccount {
             crate::config::has_test_home_override(),
             requested.as_deref(),
         );
-        if origin != crate::edition::HOME_URL {
+        if !crate::edition::HOME_URLS.contains(&origin.as_str()) {
             log::warn!("relay account: using the test gateway at {origin}");
         }
         let client = GatewayClient::new(&origin)?;
@@ -125,6 +125,12 @@ impl RelayAccount {
     /// 当前实际通信使用的网关 origin（主域 `.com` 或已自动回退的 `.cn`）。
     pub fn effective_origin(&self) -> &str {
         self.client.effective_origin()
+    }
+
+    /// 系统唤醒等场景重置粘性回退路由，使下次请求重新探测主域。
+    #[cfg(target_os = "windows")]
+    pub fn reset_fallback(&self) {
+        self.client.reset_fallback();
     }
 
     fn new(client: GatewayClient, store: SessionStore) -> Self {

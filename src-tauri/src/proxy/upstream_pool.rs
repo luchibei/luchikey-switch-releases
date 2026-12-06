@@ -80,7 +80,7 @@ impl Default for PoolConfig {
         Self {
             max_idle_per_key: 16,
             max_idle_total: 64,
-            idle_ttl: Duration::from_secs(90),
+            idle_ttl: Duration::from_secs(55),
         }
     }
 }
@@ -445,6 +445,24 @@ impl AsyncWrite for PooledStream {
         }
     }
 
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_write_vectored(cx, bufs),
+            Self::Tls(stream) => Pin::new(stream.as_mut()).poll_write_vectored(cx, bufs),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            Self::Plain(stream) => stream.is_write_vectored(),
+            Self::Tls(stream) => stream.is_write_vectored(),
+        }
+    }
+
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_flush(cx),
@@ -517,6 +535,47 @@ pub(crate) struct RawWriteError {
     pub(crate) wrote_bytes: bool,
 }
 
+async fn write_all_vectored(
+    stream: &mut PooledStream,
+    head: &[u8],
+    body: &[u8],
+) -> std::io::Result<()> {
+    let mut head_offset = 0usize;
+    let mut body_offset = 0usize;
+    while head_offset < head.len() || body_offset < body.len() {
+        let n = std::future::poll_fn(|cx| {
+            let mut slices = [std::io::IoSlice::new(&[]), std::io::IoSlice::new(&[])];
+            let count = if head_offset < head.len() && body_offset < body.len() {
+                slices[0] = std::io::IoSlice::new(&head[head_offset..]);
+                slices[1] = std::io::IoSlice::new(&body[body_offset..]);
+                2
+            } else if head_offset < head.len() {
+                slices[0] = std::io::IoSlice::new(&head[head_offset..]);
+                1
+            } else {
+                slices[0] = std::io::IoSlice::new(&body[body_offset..]);
+                1
+            };
+            Pin::new(&mut *stream).poll_write_vectored(cx, &slices[..count])
+        })
+        .await?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "failed to write whole vectored buffer",
+            ));
+        }
+        let head_rem = head.len() - head_offset;
+        if n <= head_rem {
+            head_offset += n;
+        } else {
+            head_offset = head.len();
+            body_offset += n - head_rem;
+        }
+    }
+    Ok(())
+}
+
 /// Write the original request bytes. If writing fails, drop the socket without
 /// flushing buffered TLS records or returning the socket to the pool.
 pub(crate) async fn write_raw_request(
@@ -526,18 +585,15 @@ pub(crate) async fn write_raw_request(
     mut stream: PooledStream,
 ) -> Result<PooledIo, RawWriteError> {
     stream.socket_mut().wrote_bytes = false;
-    let failure = match stream.write_all(request.bytes).await {
-        Err(error) => Some(("Write", error)),
-        Ok(()) => {
-            let body_result = if request.body.is_empty() {
-                Ok(())
-            } else {
-                stream.write_all(request.body).await
-            };
-            match body_result {
-                Err(error) => Some(("Write", error)),
-                Ok(()) => stream.flush().await.err().map(|error| ("Flush", error)),
-            }
+    let failure = if request.body.is_empty() {
+        match stream.write_all(request.bytes).await {
+            Err(error) => Some(("Write", error)),
+            Ok(()) => stream.flush().await.err().map(|error| ("Flush", error)),
+        }
+    } else {
+        match write_all_vectored(&mut stream, request.bytes, request.body).await {
+            Err(error) => Some(("Write", error)),
+            Ok(()) => stream.flush().await.err().map(|error| ("Flush", error)),
         }
     };
     if let Some((stage, error)) = failure {

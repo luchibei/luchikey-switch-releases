@@ -204,7 +204,9 @@ describe("SettingsPage", () => {
     expect(
       screen.queryByText("settings.general.appearance"),
     ).not.toBeInTheDocument();
-    expect(document.querySelector(".animate-spin")).toBeInTheDocument();
+    expect(
+      document.querySelector('[class*="animate-spin"]'),
+    ).toBeInTheDocument();
   });
 
   it("titles the page with the current section", () => {

@@ -51,6 +51,13 @@ const zh: Messages = {
     duplicateParam: "深链接包含重复参数，请重新获取链接后再试。",
     unsupportedResource: "深链接缺少资源类型或类型不受支持。",
     unsupportedApp: "深链接缺少目标应用或当前版本不支持该应用。",
+    invalidEndpoint: "深链接缺少接口地址或地址格式无效。",
+    missingApiKey: "深链接缺少 API Key。",
+    missingName: "深链接缺少名称参数。",
+    invalidPayload: "深链接配置数据解码失败，请检查链接是否完整。",
+    invalidMcpPayload: "深链接缺少 MCP 目标应用或配置内容。",
+    missingPromptContent: "深链接缺少提示词内容。",
+    missingSkillRepo: "深链接缺少技能仓库地址。",
   },
   login: {
     tagline: "余额、Key、切换，一个客户端搞定",
@@ -146,6 +153,13 @@ const zh: Messages = {
   },
   tools: {
     relay: "中转站",
+    codexImageFallbackHint: "跨分组生图：{{group}}",
+    codexImageFallbackHintWithPrice: "跨分组生图：{{group}}（${{price}}/次）",
+    codexImageSwitchKeyHint:
+      "当前 Key 所在分组不支持生图，请更换支持生图的 Key。",
+    codexImageInactiveRestartHint: "将在切回中转站并完全重启 Codex 后生效。",
+    codexImageUnsupportedFormat:
+      "当前 Codex config.toml 格式暂不支持自动切换，请手动编辑配置。",
     official: "官方",
     other: "其他",
     none: "未配置",
@@ -537,6 +551,7 @@ const zh: Messages = {
     expiredCryptoHint:
       "如您在过期前已发出 USDT 转账，仍可在此补交交易哈希以核验入账",
     retryCooldown: "{{seconds}} 秒后可重试",
+    watchTimedOut: "自动检测已停止，请点击「我已付款」手动刷新",
     watchFailed: "查询订单状态失败（{{error}}），可点「我已付款」重试",
     copied: "已复制{{what}}",
     copyFailed: "复制失败",
@@ -763,6 +778,13 @@ const zhTW: Messages = {
     duplicateParam: "深層連結包含重複參數，請重新取得連結後再試。",
     unsupportedResource: "深層連結缺少資源類型或類型不受支援。",
     unsupportedApp: "深層連結缺少目標應用程式或目前版本不支援該應用。",
+    invalidEndpoint: "深層連結缺少介面位址或位址格式無效。",
+    missingApiKey: "深層連結缺少 API Key。",
+    missingName: "深層連結缺少名稱參數。",
+    invalidPayload: "深層連結設定資料解碼失敗，請檢查連結是否完整。",
+    invalidMcpPayload: "深層連結缺少 MCP 目標應用或設定內容。",
+    missingPromptContent: "深層連結缺少提示詞內容。",
+    missingSkillRepo: "深層連結缺少技能倉庫位址。",
   },
   login: {
     tagline: "餘額、Key、切換，一個用戶端搞定",
@@ -858,6 +880,13 @@ const zhTW: Messages = {
   },
   tools: {
     relay: "中轉站",
+    codexImageFallbackHint: "跨分組生圖：{{group}}",
+    codexImageFallbackHintWithPrice: "跨分組生圖：{{group}}（${{price}}/次）",
+    codexImageSwitchKeyHint:
+      "目前 Key 所在分組不支援生圖，請更換支援生圖的 Key。",
+    codexImageInactiveRestartHint: "將在切回中轉站並完全重啟 Codex 後生效。",
+    codexImageUnsupportedFormat:
+      "目前 Codex config.toml 格式暫不支援自動切換，請手動編輯設定。",
     official: "官方",
     other: "其他",
     none: "未設定",
@@ -1247,6 +1276,7 @@ const zhTW: Messages = {
     expiredCryptoHint:
       "如您在過期前已發出 USDT 轉帳，仍可在此補交交易雜湊以核驗入帳",
     retryCooldown: "{{seconds}} 秒後可重試",
+    watchTimedOut: "自動偵測已停止，請點擊「我已付款」手動重新整理",
     watchFailed: "查詢訂單狀態失敗（{{error}}），可點「我已付款」重試",
     copied: "已複製{{what}}",
     copyFailed: "複製失敗",
@@ -1475,6 +1505,15 @@ const en: Messages = {
     unsupportedResource:
       "Missing or unsupported resource type in the deep link.",
     unsupportedApp: "Missing or unsupported target app in the deep link.",
+    invalidEndpoint: "Missing or invalid endpoint URL in the deep link.",
+    missingApiKey: "Missing API key in the deep link.",
+    missingName: "Missing provider name in the deep link.",
+    invalidPayload:
+      "Failed to decode deep link configuration. Check that the link is complete.",
+    invalidMcpPayload:
+      "Missing target apps or MCP configuration in the deep link.",
+    missingPromptContent: "Missing prompt content in the deep link.",
+    missingSkillRepo: "Missing skill repository in the deep link.",
   },
   login: {
     tagline: "Balance, keys and switching in one app",
@@ -1577,6 +1616,15 @@ const en: Messages = {
   },
   tools: {
     relay: "Relay",
+    codexImageFallbackHint: "Image fallback: {{group}}",
+    codexImageFallbackHintWithPrice:
+      "Image fallback: {{group}} (${{price}}/img)",
+    codexImageSwitchKeyHint:
+      "Current key's group does not support image generation. Please switch to a supported key.",
+    codexImageInactiveRestartHint:
+      "Takes effect after switching back to relay and restarting Codex.",
+    codexImageUnsupportedFormat:
+      "Current Codex config.toml format cannot be updated automatically. Please edit the config manually.",
     official: "Official",
     other: "Other",
     none: "Not set up",
@@ -1992,6 +2040,8 @@ const en: Messages = {
     expiredCryptoHint:
       "If you sent the USDT transfer before expiry, you can still submit the transaction hash below.",
     retryCooldown: "Retry in {{seconds}}s",
+    watchTimedOut:
+      "Automatic status check stopped. Click I have paid to refresh manually.",
     watchFailed:
       "Could not check order status ({{error}}). Click I have paid to retry.",
     copied: "Copied {{what}}",

@@ -161,7 +161,7 @@ export function useErrorRequestsVisible(): boolean {
 export function useKeyDailyUsage(id: number | null, timezone: string) {
   const signedIn = useRelaySignedIn();
   return useQuery({
-    queryKey: relayQueryKeys.keyDaily(id ?? 0),
+    queryKey: [...relayQueryKeys.keyDaily(id ?? 0), timezone] as const,
     queryFn: () => usageApi.keyDaily(id ?? 0, timezone),
     enabled: signedIn && id !== null,
     staleTime: USAGE_STALE_MS,

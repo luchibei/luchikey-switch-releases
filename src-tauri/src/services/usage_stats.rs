@@ -2263,9 +2263,11 @@ impl Database {
         drop(count_cache);
 
         // 获取数据
-        let offset = page * page_size;
+        let offset = (page as u64)
+            .saturating_mul(page_size as u64)
+            .min(i64::MAX as u64) as i64;
         params.push(Box::new(page_size as i64));
-        params.push(Box::new(offset as i64));
+        params.push(Box::new(offset));
 
         let logs_pname = provider_name_coalesce("l", "p");
         let logs_fresh_input = fresh_input_sql("l");
@@ -2284,17 +2286,34 @@ impl Database {
              LIMIT ? OFFSET ?"
         );
 
-        let mut stmt = conn.prepare(&sql)?;
-        let params_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-        let rows = stmt.query_map(params_refs.as_slice(), row_to_request_log_detail)?;
-
         let mut logs = Vec::new();
-        let mut pricing_cache = HashMap::new();
+        {
+            let mut stmt = conn.prepare(&sql)?;
+            let params_refs: Vec<&dyn rusqlite::ToSql> =
+                params.iter().map(|p| p.as_ref()).collect();
+            let rows = stmt.query_map(params_refs.as_slice(), row_to_request_log_detail)?;
+            for row in rows {
+                logs.push(row?);
+            }
+        }
 
-        for row in rows {
-            let mut log = row?;
-            Self::maybe_backfill_log_costs(&conn, &mut log, &mut pricing_cache)?;
-            logs.push(log);
+        let mut pricing_cache = HashMap::new();
+        let mut backfilled_indices = Vec::new();
+        for (idx, log) in logs.iter_mut().enumerate() {
+            if Self::compute_log_cost_backfill(&conn, log, &mut pricing_cache)? {
+                backfilled_indices.push(idx);
+            }
+        }
+        if !backfilled_indices.is_empty() {
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|e| AppError::Database(format!("启动日志成本回填事务失败: {e}")))?;
+            Self::persist_backfilled_log_costs(
+                &tx,
+                backfilled_indices.iter().map(|&idx| &logs[idx]),
+            )?;
+            tx.commit()
+                .map_err(|e| AppError::Database(format!("提交日志成本回填事务失败: {e}")))?;
         }
 
         Ok(PaginatedLogs {
@@ -2430,6 +2449,19 @@ impl Database {
         log: &mut RequestLogDetail,
         pricing_cache: &mut HashMap<String, PricingInfo>,
     ) -> Result<bool, AppError> {
+        if !Self::compute_log_cost_backfill(conn, log, pricing_cache)? {
+            return Ok(false);
+        }
+        Self::persist_backfilled_log_costs(conn, std::iter::once(&*log))?;
+        Ok(true)
+    }
+
+    /// 仅在内存中计算并填充缺失成本，不执行数据库写入。
+    fn compute_log_cost_backfill(
+        conn: &Connection,
+        log: &mut RequestLogDetail,
+        pricing_cache: &mut HashMap<String, PricingInfo>,
+    ) -> Result<bool, AppError> {
         let existing_cost = rust_decimal::Decimal::from_str(&log.total_cost_usd)
             .unwrap_or(rust_decimal::Decimal::ZERO);
         let has_cost = existing_cost > rust_decimal::Decimal::ZERO;
@@ -2514,26 +2546,36 @@ impl Database {
         log.cache_creation_cost_usd = cost_string(cache_creation_cost);
         log.total_cost_usd = cost_string(total_cost);
 
-        conn.execute(
-            "UPDATE proxy_request_logs
-             SET input_cost_usd = ?1,
-                 output_cost_usd = ?2,
-                 cache_read_cost_usd = ?3,
-                 cache_creation_cost_usd = ?4,
-                 total_cost_usd = ?5
-             WHERE request_id = ?6",
-            params![
+        Ok(true)
+    }
+
+    fn persist_backfilled_log_costs<'a>(
+        conn: &Connection,
+        logs: impl IntoIterator<Item = &'a RequestLogDetail>,
+    ) -> Result<(), AppError> {
+        let mut stmt = conn
+            .prepare_cached(
+                "UPDATE proxy_request_logs
+                 SET input_cost_usd = ?1,
+                     output_cost_usd = ?2,
+                     cache_read_cost_usd = ?3,
+                     cache_creation_cost_usd = ?4,
+                     total_cost_usd = ?5
+                 WHERE request_id = ?6",
+            )
+            .map_err(|e| AppError::Database(format!("准备更新请求成本语句失败: {e}")))?;
+        for log in logs {
+            stmt.execute(params![
                 log.input_cost_usd,
                 log.output_cost_usd,
                 log.cache_read_cost_usd,
                 log.cache_creation_cost_usd,
                 log.total_cost_usd,
                 log.request_id
-            ],
-        )
-        .map_err(|e| AppError::Database(format!("更新请求成本失败: {e}")))?;
-
-        Ok(true)
+            ])
+            .map_err(|e| AppError::Database(format!("更新请求成本失败: {e}")))?;
+        }
+        Ok(())
     }
 
     fn get_model_pricing_cached(

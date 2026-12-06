@@ -7,6 +7,7 @@ import {
   type FormEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import { ClipboardPaste, Send } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -63,7 +64,7 @@ export function ResetPasswordForm({
   const [formError, setFormError] = useState<FormError | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
-  const mountedRef = useRef(true);
+  const mountedRef = useMountedRef();
   const focusPasswordNext = useRef(false);
   const linkRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
@@ -71,7 +72,6 @@ export function ResetPasswordForm({
 
   useEffect(
     () => () => {
-      mountedRef.current = false;
       onBusyChange?.(false);
     },
     [onBusyChange],

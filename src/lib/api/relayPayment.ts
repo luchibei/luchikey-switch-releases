@@ -218,55 +218,59 @@ const ConfigSchema = z
 
 export type PaymentConfig = z.output<typeof ConfigSchema>;
 
-const CreatedSchema = z
-  .object({
-    order_id: num(),
-    out_trade_no: str(),
-    amount: num(),
-    pay_amount: num(),
-    fee_rate: num(),
-    bonus_amount: num(),
-    status: str("PENDING"),
-    payment_type: str(),
-    order_type: optionalStr(),
-    currency: optionalStr(),
-    pay_url: optionalStr(),
-    qr_code: optionalStr(),
-    client_secret: optionalStr(),
-    expires_at: optionalStr(),
-    payment_mode: optionalStr(),
-    crypto_amount: optionalStr(),
-    crypto_address: optionalStr(),
-    crypto_network: optionalStr(),
-    crypto_token: optionalStr(),
-  })
-  .transform((order) => ({
-    orderId: order.order_id,
-    outTradeNo: order.out_trade_no,
-    /** 到账的美元（含赠送） */
-    amount: order.amount,
-    /** 要付的钱（支付币种，含手续费） */
-    payAmount: order.pay_amount,
-    feeRate: order.fee_rate,
-    bonusAmount: order.bonus_amount,
-    status: order.status,
-    paymentType: order.payment_type,
-    orderType: (order.order_type === "subscription"
-      ? "subscription"
-      : "balance") as "balance" | "subscription",
-    currency: order.currency,
-    /** 只认 https（站内相对路径按控制台补全）；不合规时当没有付款页 */
-    payUrl: safePaymentUrl(order.pay_url),
-    qrCode: order.qr_code,
-    /** 银行卡（Stripe、Airwallex）才有：要在网页里填卡 */
-    hasCardSecret: Boolean(order.client_secret),
-    expiresAt: order.expires_at,
-    paymentMode: order.payment_mode,
-    cryptoAmount: order.crypto_amount,
-    cryptoAddress: order.crypto_address,
-    cryptoNetwork: order.crypto_network,
-    cryptoToken: order.crypto_token,
-  }));
+function createCreatedSchema(consoleOrigin?: string | null) {
+  return z
+    .object({
+      order_id: num(),
+      out_trade_no: str(),
+      amount: num(),
+      pay_amount: num(),
+      fee_rate: num(),
+      bonus_amount: num(),
+      status: str("PENDING"),
+      payment_type: str(),
+      order_type: optionalStr(),
+      currency: optionalStr(),
+      pay_url: optionalStr(),
+      qr_code: optionalStr(),
+      client_secret: optionalStr(),
+      expires_at: optionalStr(),
+      payment_mode: optionalStr(),
+      crypto_amount: optionalStr(),
+      crypto_address: optionalStr(),
+      crypto_network: optionalStr(),
+      crypto_token: optionalStr(),
+    })
+    .transform((order) => ({
+      orderId: order.order_id,
+      outTradeNo: order.out_trade_no,
+      /** 到账的美元（含赠送） */
+      amount: order.amount,
+      /** 要付的钱（支付币种，含手续费） */
+      payAmount: order.pay_amount,
+      feeRate: order.fee_rate,
+      bonusAmount: order.bonus_amount,
+      status: order.status,
+      paymentType: order.payment_type,
+      orderType: (order.order_type === "subscription"
+        ? "subscription"
+        : "balance") as "balance" | "subscription",
+      currency: order.currency,
+      /** 只认 https（站内相对路径按当前控制台补全）；不合规时当没有付款页 */
+      payUrl: safePaymentUrl(order.pay_url, consoleOrigin),
+      qrCode: order.qr_code,
+      /** 银行卡（Stripe、Airwallex）才有：要在网页里填卡 */
+      hasCardSecret: Boolean(order.client_secret),
+      expiresAt: order.expires_at,
+      paymentMode: order.payment_mode,
+      cryptoAmount: order.crypto_amount,
+      cryptoAddress: order.crypto_address,
+      cryptoNetwork: order.crypto_network,
+      cryptoToken: order.crypto_token,
+    }));
+}
+
+const CreatedSchema = createCreatedSchema();
 
 export type CreatedOrder = z.output<typeof CreatedSchema>;
 
@@ -287,62 +291,66 @@ const OrderCouponSchema = z
     reviewRequired: coupon.review_required,
   }));
 
-const OrderSchema = z
-  .object({
-    id: num(),
-    out_trade_no: str(),
-    amount: num(),
-    pay_amount: num(),
-    fee_rate: num(),
-    bonus_amount: num(),
-    currency: optionalStr(),
-    payment_type: str(),
-    order_type: str("balance"),
-    status: str(),
-    created_at: str(),
-    expires_at: optionalStr(),
-    paid_at: optionalStr(),
-    completed_at: optionalStr(),
-    refund_amount: optionalNum(),
-    refund_reason: optionalStr(),
-    payment_review_required: bool(),
-    coupon: OrderCouponSchema.nullish().transform((value) => value ?? null),
-    /** 待支付时网关才给：付款页 / 二维码（换了电脑、本机没记下也能继续付） */
-    pay_url: optionalStr(),
-    qr_code: optionalStr(),
-    provider_instance_id: z
-      .union([z.string(), z.number()])
-      .nullish()
-      .transform((value) =>
-        value === null || value === undefined ? null : String(value),
-      ),
-  })
-  .transform((order) => ({
-    id: order.id,
-    outTradeNo: order.out_trade_no,
-    amount: order.amount,
-    payAmount: order.pay_amount,
-    feeRate: order.fee_rate,
-    bonusAmount: order.bonus_amount,
-    currency: order.currency,
-    paymentType: order.payment_type,
-    orderType: order.order_type,
-    status: order.status,
-    createdAt: order.created_at,
-    expiresAt: order.expires_at,
-    paidAt: order.paid_at,
-    completedAt: order.completed_at,
-    refundAmount: order.refund_amount,
-    refundReason: order.refund_reason,
-    /** 付了款但优惠券冲突，平台在人工核对（别再付一次） */
-    reviewRequired:
-      order.payment_review_required || Boolean(order.coupon?.reviewRequired),
-    coupon: order.coupon,
-    /** 只认 https（站内相对路径按控制台补全）；不合规时当没有付款页 */
-    payUrl: safePaymentUrl(order.pay_url),
-    qrCode: order.qr_code,
-    providerInstanceId: order.provider_instance_id,
-  }));
+function createOrderSchema(consoleOrigin?: string | null) {
+  return z
+    .object({
+      id: num(),
+      out_trade_no: str(),
+      amount: num(),
+      pay_amount: num(),
+      fee_rate: num(),
+      bonus_amount: num(),
+      currency: optionalStr(),
+      payment_type: str(),
+      order_type: str("balance"),
+      status: str(),
+      created_at: str(),
+      expires_at: optionalStr(),
+      paid_at: optionalStr(),
+      completed_at: optionalStr(),
+      refund_amount: optionalNum(),
+      refund_reason: optionalStr(),
+      payment_review_required: bool(),
+      coupon: OrderCouponSchema.nullish().transform((value) => value ?? null),
+      /** 待支付时网关才给：付款页 / 二维码（换了电脑、本机没记下也能继续付） */
+      pay_url: optionalStr(),
+      qr_code: optionalStr(),
+      provider_instance_id: z
+        .union([z.string(), z.number()])
+        .nullish()
+        .transform((value) =>
+          value === null || value === undefined ? null : String(value),
+        ),
+    })
+    .transform((order) => ({
+      id: order.id,
+      outTradeNo: order.out_trade_no,
+      amount: order.amount,
+      payAmount: order.pay_amount,
+      feeRate: order.fee_rate,
+      bonusAmount: order.bonus_amount,
+      currency: order.currency,
+      paymentType: order.payment_type,
+      orderType: order.order_type,
+      status: order.status,
+      createdAt: order.created_at,
+      expiresAt: order.expires_at,
+      paidAt: order.paid_at,
+      completedAt: order.completed_at,
+      refundAmount: order.refund_amount,
+      refundReason: order.refund_reason,
+      /** 付了款但优惠券冲突，平台在人工核对（别再付一次） */
+      reviewRequired:
+        order.payment_review_required || Boolean(order.coupon?.reviewRequired),
+      coupon: order.coupon,
+      /** 只认 https（站内相对路径按当前控制台补全）；不合规时当没有付款页 */
+      payUrl: safePaymentUrl(order.pay_url, consoleOrigin),
+      qrCode: order.qr_code,
+      providerInstanceId: order.provider_instance_id,
+    }));
+}
+
+const OrderSchema = createOrderSchema();
 
 export type PaymentOrder = z.output<typeof OrderSchema>;
 
@@ -419,7 +427,7 @@ export const paymentApi = {
 
   /** 余额充值下单（桌面端：不是手机、付完回到网关的结果页） */
   createTopUp: (input: CreateOrderInput): Promise<CreatedOrder> =>
-    relayCall("payment.createOrder", CreatedSchema, {
+    relayCall("payment.createOrder", createCreatedSchema(input.relayBaseUrl), {
       body: {
         amount: input.amount,
         payment_type: input.paymentType,
@@ -438,28 +446,37 @@ export const paymentApi = {
   createSubscription: async (
     input: CreateSubscriptionInput,
   ): Promise<CreatedOrder> => {
-    const order = await relayCall("payment.createOrder", CreatedSchema, {
-      body: {
-        amount: input.price,
-        payment_type: input.paymentType,
-        order_type: "subscription",
-        plan_id: input.planId,
-        renewal_mode: input.renewalMode,
-        is_mobile: false,
-        payment_source: "hosted_redirect",
-        return_url: getPaymentReturnUrl(input.relayBaseUrl),
+    const order = await relayCall(
+      "payment.createOrder",
+      createCreatedSchema(input.relayBaseUrl),
+      {
+        body: {
+          amount: input.price,
+          payment_type: input.paymentType,
+          order_type: "subscription",
+          plan_id: input.planId,
+          renewal_mode: input.renewalMode,
+          is_mobile: false,
+          payment_source: "hosted_redirect",
+          return_url: getPaymentReturnUrl(input.relayBaseUrl),
+        },
+        idempotencyKey: input.idempotencyKey ?? newIdempotencyKey(),
       },
-      idempotencyKey: input.idempotencyKey ?? newIdempotencyKey(),
-    });
+    );
     return { ...order, orderType: "subscription" };
   },
 
-  order: (id: number): Promise<PaymentOrder> =>
-    relayCall("payment.order", OrderSchema, { path: orderPath(id) }),
+  order: (id: number, relayBaseUrl?: string | null): Promise<PaymentOrder> =>
+    relayCall("payment.order", createOrderSchema(relayBaseUrl), {
+      path: orderPath(id),
+    }),
 
   /** 让网关去渠道查一次（支付宝、微信）；付了的话顺手入账 */
-  verify: (outTradeNo: string): Promise<PaymentOrder> =>
-    relayCall("payment.verify", OrderSchema, {
+  verify: (
+    outTradeNo: string,
+    relayBaseUrl?: string | null,
+  ): Promise<PaymentOrder> =>
+    relayCall("payment.verify", createOrderSchema(relayBaseUrl), {
       body: { out_trade_no: outTradeNo },
     }),
 
@@ -473,14 +490,21 @@ export const paymentApi = {
       body: { transaction_hash: hash },
     }),
 
-  myOrders: (query: OrderListQuery): Promise<Page<PaymentOrder>> =>
-    relayCall("payment.myOrders", page(OrderSchema), {
-      query: {
-        page: String(query.page),
-        page_size: String(query.pageSize),
-        ...(query.status ? { status: query.status } : {}),
+  myOrders: (
+    query: OrderListQuery,
+    relayBaseUrl?: string | null,
+  ): Promise<Page<PaymentOrder>> =>
+    relayCall(
+      "payment.myOrders",
+      page(relayBaseUrl ? createOrderSchema(relayBaseUrl) : OrderSchema),
+      {
+        query: {
+          page: String(query.page),
+          page_size: String(query.pageSize),
+          ...(query.status ? { status: query.status } : {}),
+        },
       },
-    }),
+    ),
 
   /** 能申请退款的渠道（订单的 providerInstanceId 在里面才能申请） */
   refundProviders: (): Promise<string[]> =>

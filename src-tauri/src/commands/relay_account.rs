@@ -25,6 +25,20 @@ impl RelayAccountState {
     fn account(&self) -> Result<&Arc<RelayAccount>, RelayError> {
         self.0.as_ref().map_err(Clone::clone)
     }
+
+    pub(crate) fn effective_origin_opt(&self) -> Option<String> {
+        self.0
+            .as_ref()
+            .ok()
+            .map(|account| account.effective_origin().to_string())
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn reset_fallback(&self) {
+        if let Ok(account) = &self.0 {
+            account.reset_fallback();
+        }
+    }
 }
 
 /// 当前账号状态（第一次调用时恢复上次记住的登录，不联网）

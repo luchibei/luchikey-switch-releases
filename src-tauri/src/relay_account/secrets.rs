@@ -210,10 +210,12 @@ mod macos {
         // `security -i` 出错也可能退出 0，仅在 stderr 出现真实 security 错误行时判失败（忽略系统库非致命 warning）
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() || has_security_error(&stderr) {
+            let safe_stderr =
+                crate::panic_hook::sanitize_diagnostic_text(&stderr.replace(value, "<redacted>"));
             return Err(anyhow!(
                 "security exit code {:?}: {}",
                 output.status.code(),
-                stderr.trim()
+                safe_stderr.trim()
             ));
         }
         Ok(())

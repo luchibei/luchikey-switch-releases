@@ -1,4 +1,10 @@
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { Check, Clock, Copy, RefreshCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
@@ -237,6 +243,16 @@ interface QuotaLinesProps {
  * 能重查时，悬停 / 键盘聚焦在第一行左边露出 ↻，点了之后它转到查完，再按结果换成 ✓ / ✗ 停一秒。
  * 给了 `breakdown`（卡片只写得下其中几档）时整列是一个下拉，点开逐档列出；重查改点 ↻。
  */
+function sanitizeQuotaError(text: string): string {
+  return text
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, "sk-[REDACTED]")
+    .replace(
+      /([?&](?:token|key|api_key|apikey|secret|password|access_token)=)[^&\s]+/gi,
+      "$1[REDACTED]",
+    );
+}
+
 export function QuotaLines({
   lines,
   max = 2,
@@ -258,6 +274,14 @@ export function QuotaLines({
   const [hovered, setHovered] = useState(false);
   const [errorOpen, setErrorOpen] = useState(false);
   const [copiedError, setCopiedError] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
   const ResultIcon = refresh.phase === "failed" ? X : Check;
   const rows = cardRows(lines, max);
   if (rows.length === 0) return null;
@@ -312,7 +336,116 @@ export function QuotaLines({
     loading && !spinning && "opacity-60",
   );
 
+  const busy = loading || spinning;
+  const split = rows.some((row) => row.some((line) => line.breakdown));
+  const [firstRow, ...restRows] = rowNodes;
+  const sanitizedErrorText = failedReasonLine
+    ? sanitizeQuotaError(failedReasonLine.text)
+    : "";
+
+  const renderFailedWithPopover = (header: ReactNode) => {
+    if (!failedReasonLine) return null;
+    const handleCopyError = async () => {
+      const writeText = navigator.clipboard?.writeText?.bind(
+        navigator.clipboard,
+      );
+      if (!writeText) return;
+      try {
+        await writeText(sanitizedErrorText);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        setCopiedError(true);
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedError(false);
+        }, 1500);
+      } catch {
+        // 剪贴板不可用时静默忽略
+      }
+    };
+    return (
+      <div className={cn(className, "items-end")}>
+        {header}
+        <Popover open={errorOpen} onOpenChange={setErrorOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              data-testid="quota-error-detail-trigger"
+              onClick={(event) => event.stopPropagation()}
+              aria-label={t("quota.viewErrorDetail", {
+                defaultValue: "查看额度查询失败详情",
+              })}
+              title={sanitizedErrorText}
+              className="max-w-full truncate rounded-control text-end text-caption leading-[18px] text-fg-2 underline decoration-dotted underline-offset-2 hover:text-fg-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <TonedText text={sanitizedErrorText} line={failedReasonLine} />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            side="bottom"
+            className="w-72 max-w-[calc(100vw-2rem)] whitespace-normal p-3 text-left"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="text-xs font-medium text-danger-text">
+              {t("quota.failed")}
+            </div>
+            <p
+              data-testid="quota-error-detail-text"
+              className="mt-1 max-h-48 select-text overflow-y-auto break-words text-xs leading-relaxed text-fg-1"
+            >
+              {sanitizedErrorText}
+            </p>
+            <div className="mt-2.5 flex items-center justify-end gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="compact"
+                onClick={() => void handleCopyError()}
+              >
+                <Copy className="mr-1 h-3 w-3" />
+                {copiedError
+                  ? t("common.copied", { defaultValue: "已复制" })
+                  : t("common.copy", { defaultValue: "复制" })}
+              </Button>
+              {onRefresh && (
+                <Button
+                  type="button"
+                  variant="default"
+                  size="compact"
+                  disabled={busy}
+                  onClick={() => {
+                    if (busy) return;
+                    setErrorOpen(false);
+                    setQuiet(true);
+                    refresh.start(onRefresh());
+                  }}
+                >
+                  {t("common.retry", { defaultValue: "重试" })}
+                </Button>
+              )}
+            </div>
+          </PopoverContent>
+        </Popover>
+      </div>
+    );
+  };
+
   if (!onRefresh) {
+    if (
+      isFailed &&
+      failedReasonLine &&
+      rows.length >= 2 &&
+      !breakdown &&
+      !split
+    ) {
+      return renderFailedWithPopover(
+        <span className="flex min-w-0 flex-col items-end" title={title}>
+          {firstRow}
+        </span>,
+      );
+    }
     return (
       <span className={className} title={title}>
         {rowNodes}
@@ -322,7 +455,6 @@ export function QuotaLines({
 
   // 用 aria-disabled 不用 disabled：禁用的按钮在 Chromium 里可能收不到 mouseleave，
   // 转圈时把鼠标移走，quiet 就解不开了
-  const busy = loading || spinning;
   const refreshProps = {
     "aria-busy": busy,
     "aria-disabled": busy,
@@ -339,7 +471,6 @@ export function QuotaLines({
     },
     onBlur: () => setQuiet(false),
   };
-  const split = rows.some((row) => row.some((line) => line.breakdown));
   const icon =
     refresh.phase === "succeeded" || refresh.phase === "failed" ? (
       <ResultIcon
@@ -400,87 +531,17 @@ export function QuotaLines({
   }
 
   // ↻ 放在第一行左边：列是右对齐的，它出现 / 消失只占左侧空白，文字不挪位置
-  const [firstRow, ...restRows] = rowNodes;
   if (isFailed && failedReasonLine && rows.length >= 2) {
-    const handleCopyError = async () => {
-      try {
-        await navigator.clipboard?.writeText(failedReasonLine.text);
-        setCopiedError(true);
-        window.setTimeout(() => setCopiedError(false), 1500);
-      } catch {
-        // 剪贴板不可用时静默忽略
-      }
-    };
-    return (
-      <div className={cn(className, "items-end")}>
-        <button
-          type="button"
-          className="group inline-flex max-w-full items-center justify-end gap-1 rounded-control text-end transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          title={title}
-          {...refreshProps}
-        >
-          {icon}
-          <span className="flex min-w-0 flex-col items-end">{firstRow}</span>
-        </button>
-        <Popover open={errorOpen} onOpenChange={setErrorOpen}>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              data-testid="quota-error-detail-trigger"
-              onClick={(event) => event.stopPropagation()}
-              aria-label={t("quota.viewErrorDetail", {
-                defaultValue: "查看额度查询失败详情",
-              })}
-              title={failedReasonLine.text}
-              className="max-w-full truncate rounded-control text-end text-caption leading-[18px] text-fg-2 underline decoration-dotted underline-offset-2 hover:text-fg-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <TonedText text={failedReasonLine.text} line={failedReasonLine} />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent
-            align="end"
-            side="bottom"
-            className="w-72 max-w-[calc(100vw-2rem)] whitespace-normal p-3 text-left"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="text-xs font-medium text-danger-text">
-              {t("quota.failed")}
-            </div>
-            <p
-              data-testid="quota-error-detail-text"
-              className="mt-1 select-text break-words text-xs leading-relaxed text-fg-1"
-            >
-              {failedReasonLine.text}
-            </p>
-            <div className="mt-2.5 flex items-center justify-end gap-1.5">
-              <Button
-                type="button"
-                variant="outline"
-                size="compact"
-                onClick={() => void handleCopyError()}
-              >
-                <Copy className="mr-1 h-3 w-3" />
-                {copiedError
-                  ? t("common.copied", { defaultValue: "已复制" })
-                  : t("common.copy", { defaultValue: "复制" })}
-              </Button>
-              {onRefresh && (
-                <Button
-                  type="button"
-                  variant="default"
-                  size="compact"
-                  onClick={() => {
-                    setErrorOpen(false);
-                    refresh.start(onRefresh());
-                  }}
-                >
-                  {t("common.retry", { defaultValue: "重试" })}
-                </Button>
-              )}
-            </div>
-          </PopoverContent>
-        </Popover>
-      </div>
+    return renderFailedWithPopover(
+      <button
+        type="button"
+        className="group inline-flex max-w-full items-center justify-end gap-1 rounded-control text-end transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        title={title}
+        {...refreshProps}
+      >
+        {icon}
+        <span className="flex min-w-0 flex-col items-end">{firstRow}</span>
+      </button>,
     );
   }
 

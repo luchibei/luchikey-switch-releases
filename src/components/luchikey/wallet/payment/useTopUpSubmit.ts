@@ -122,11 +122,16 @@ export function useTopUpSubmit({
     );
     attemptRef.current = attempt;
     const target = captureProfileTarget(queryClient);
+    const accountStatus = queryClient.getQueryData<RelayAccountStatus>(
+      relayQueryKeys.status,
+    );
+    const relayBaseUrl = accountStatus?.effectiveOrigin ?? accountStatus?.host;
     try {
       const order = await paymentApi.createTopUp({
         amount: request.amount,
         paymentType: request.method,
         idempotencyKey: attempt.key,
+        relayBaseUrl,
         ...(request.couponId !== null ? { couponId: request.couponId } : {}),
       });
       if (isSameSessionTarget(queryClient, target)) succeed(order, request);

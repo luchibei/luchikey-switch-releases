@@ -102,9 +102,20 @@
     "wss://api.deepseek.com/v1": "deepseek",
     "https://api.openai.com/v1": null
   },
-  "kimiMonthlyTiers": ["kimi_monthly_total", "kimi_monthly_code"],
+  "kimiMonthlyTiers": [
+    "kimi_monthly_total",
+    "kimi_monthly_code"
+  ],
   "quotaWarnBelowPercent": 20.0,
-  "exchangeRateCurrencies": ["CNY", "EUR", "JPY", "TWD", "TRY", "KRW", "THB"],
+  "exchangeRateCurrencies": [
+    "CNY",
+    "EUR",
+    "JPY",
+    "TWD",
+    "TRY",
+    "KRW",
+    "THB"
+  ],
   "customIcon": {
     "prefix": "data:image/png;base64,",
     "maxLength": 65536,
@@ -347,7 +358,12 @@
       ]
     },
     {
-      "saved": ["codex", "claude", "agy", "grokbuild"],
+      "saved": [
+        "codex",
+        "claude",
+        "agy",
+        "grokbuild"
+      ],
       "ordered": [
         "codex",
         "gemini",
@@ -370,7 +386,10 @@
       ]
     },
     {
-      "saved": ["zcode", "gemini"],
+      "saved": [
+        "zcode",
+        "gemini"
+      ],
       "ordered": [
         "claude",
         "claude-desktop",
@@ -393,7 +412,13 @@
       ]
     },
     {
-      "saved": ["agy", "agy", "future-app", "claude_desktop", "claude-desktop"],
+      "saved": [
+        "agy",
+        "agy",
+        "future-app",
+        "claude_desktop",
+        "claude-desktop"
+      ],
       "ordered": [
         "claude",
         "agy",

@@ -10,9 +10,8 @@ import {
 import type { RelayDashboardStats } from "@/lib/api/relayAccount";
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import { cn } from "@/lib/utils";
-import { useProfile } from "../account/accountQueries";
-import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayDashboard } from "../account/queries";
+import { useFrozenBalance } from "../account/useFrozenBalance";
 
 /**
  * 钱包页大卡下面的「余额明细」：卡上只有可用余额，这里拆开说（和网页仪表盘的余额卡、顶栏悬停一致）：
@@ -105,16 +104,6 @@ export function breakdownTiles(
   const bonus = bonusTile(t, inputs);
   const extra = [...(bonus ? [bonus] : []), ...frozenTiles(t, inputs)];
   return extra.length === 0 ? [] : [permanent, ...extra];
-}
-
-/** 冻结金额：只用这个账号自己的资料（刚换号、缓存还没清时不用别人的） */
-function useFrozenBalance(): number | null {
-  const { status } = useRelayAccount();
-  const profile = useProfile();
-  const userId = status?.user?.id;
-  const data = profile.data;
-  if (!data || userId === undefined || data.id !== userId) return null;
-  return data.frozenBalance ?? 0;
 }
 
 export function BalanceBreakdown({ className }: { className?: string } = {}) {

@@ -512,6 +512,9 @@ const PublicSettingsSchema = z
     dingtalk_oauth_enabled: bool(),
     oidc_oauth_enabled: bool(),
     oidc_oauth_provider_name: str(),
+    codex_image_fallback_enabled: bool(),
+    codex_image_fallback_group_name: optionalStr(),
+    codex_image_fallback_price: optionalNum(),
   })
   .transform((settings) => ({
     errorRequestsVisible: settings.allow_user_view_error_requests,
@@ -614,6 +617,10 @@ const PublicSettingsSchema = z
         .trim()
         .replace(/\s+/g, " ")
         .slice(0, 32) || "OIDC",
+    codexImageFallbackEnabled: settings.codex_image_fallback_enabled,
+    codexImageFallbackGroupName:
+      settings.codex_image_fallback_group_name?.trim() || null,
+    codexImageFallbackPrice: settings.codex_image_fallback_price ?? null,
   }));
 
 export type GatewaySettings = z.output<typeof PublicSettingsSchema>;

@@ -16,10 +16,14 @@ describe("parseHelpImage", () => {
     expect(parseHelpImage(huge)).toBeNull();
   });
 
-  it("treats luchikey.com https URLs as inline and third-party https as external", () => {
+  it("treats luchikey.com and luchikey.cn https URLs as inline and third-party https as external", () => {
     expect(parseHelpImage("https://static.luchikey.com/x.png")).toEqual({
       kind: "inline",
       src: "https://static.luchikey.com/x.png",
+    });
+    expect(parseHelpImage("https://static.luchikey.cn/x.png")).toEqual({
+      kind: "inline",
+      src: "https://static.luchikey.cn/x.png",
     });
     expect(parseHelpImage("https://evil.example/x.png")).toEqual({
       kind: "external",

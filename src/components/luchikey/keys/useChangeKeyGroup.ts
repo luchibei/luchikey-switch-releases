@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
@@ -17,6 +17,7 @@ export function useChangeKeyGroup(onDone: () => void) {
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const [busy, setBusy] = useState(false);
+  const inFlightRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   const clearError = () => setError(null);
@@ -26,7 +27,8 @@ export function useChangeKeyGroup(onDone: () => void) {
     newGroupId: number,
     newGroupName: string,
   ) => {
-    if (busy) return;
+    if (inFlightRef.current || busy) return;
+    inFlightRef.current = true;
     setBusy(true);
     setError(null);
     const target = captureProfileTarget(queryClient);
@@ -59,6 +61,7 @@ export function useChangeKeyGroup(onDone: () => void) {
       );
       reportError(err);
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   };

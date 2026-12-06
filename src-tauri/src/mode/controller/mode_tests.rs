@@ -1069,8 +1069,16 @@ async fn codex_routes_between_official_and_third_party_contracts() {
         },
         "last_refresh": "2026-01-01T00:00:00Z"
     });
-    crate::codex_config::write_codex_live_atomic(&native_auth, Some("model = \"gpt-5.4\"\n"))
-        .unwrap();
+    crate::config::write_json_file_private(
+        &crate::codex_config::get_codex_auth_path(),
+        &native_auth,
+    )
+    .unwrap();
+    crate::config::write_text_file_private(
+        &crate::codex_config::get_codex_config_path(),
+        "model = \"gpt-5.4\"\n",
+    )
+    .unwrap();
     let mut official = Provider::with_id(
         crate::database::CODEX_OFFICIAL_PROVIDER_ID.to_string(),
         "OpenAI Official".to_string(),
@@ -1188,8 +1196,16 @@ async fn codex_official_route_keeps_the_direct_session_bucket() {
             },
             "last_refresh": "2026-01-01T00:00:00Z"
         });
-        crate::codex_config::write_codex_live_atomic(&native_auth, Some("model = \"gpt-5.4\"\n"))
-            .unwrap();
+        crate::config::write_json_file_private(
+            &crate::codex_config::get_codex_auth_path(),
+            &native_auth,
+        )
+        .unwrap();
+        crate::config::write_text_file_private(
+            &crate::codex_config::get_codex_config_path(),
+            "model = \"gpt-5.4\"\n",
+        )
+        .unwrap();
         let mut official = Provider::with_id(
             crate::database::CODEX_OFFICIAL_PROVIDER_ID.to_string(),
             "OpenAI Official".to_string(),

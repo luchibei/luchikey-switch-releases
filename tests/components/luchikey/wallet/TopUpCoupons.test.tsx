@@ -292,6 +292,7 @@ describe("top-up with a coupon", () => {
       paymentType: "alipay",
       couponId: 41,
       idempotencyKey: expect.stringMatching(UUID),
+      relayBaseUrl: expect.any(String),
     });
   });
 
@@ -324,6 +325,7 @@ describe("top-up with a coupon", () => {
       amount: 50,
       paymentType: "alipay",
       idempotencyKey: expect.stringMatching(UUID),
+      relayBaseUrl: expect.any(String),
     });
   });
 

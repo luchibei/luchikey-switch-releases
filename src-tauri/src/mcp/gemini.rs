@@ -92,14 +92,7 @@ pub fn sync_single_server_to_gemini(id: &str, server_spec: &Value) -> Result<(),
     if !should_sync_gemini_mcp() {
         return Ok(());
     }
-    // 读取现有的 MCP 配置
-    let mut current = crate::gemini_mcp::read_mcp_servers_map()?;
-
-    // 添加/更新当前服务器
-    current.insert(id.to_string(), server_spec.clone());
-
-    // 写回
-    crate::gemini_mcp::set_mcp_servers_map(&current)
+    crate::gemini_mcp::upsert_single_mcp_server(id, server_spec)
 }
 
 /// 从 Gemini live 配置中移除单个 MCP 服务器
@@ -107,12 +100,5 @@ pub fn remove_server_from_gemini(id: &str) -> Result<(), AppError> {
     if !should_sync_gemini_mcp() {
         return Ok(());
     }
-    // 读取现有的 MCP 配置
-    let mut current = crate::gemini_mcp::read_mcp_servers_map()?;
-
-    // 移除指定服务器
-    current.remove(id);
-
-    // 写回
-    crate::gemini_mcp::set_mcp_servers_map(&current)
+    crate::gemini_mcp::remove_single_mcp_server(id)
 }

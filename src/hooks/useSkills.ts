@@ -88,7 +88,10 @@ export function useDeleteSkillBackup() {
     // remove_dir_all can partially change the backup directory before
     // returning an error, so reconcile the authoritative list either way.
     onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: ["skills", "backups"] }),
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["skills", "installed"] }),
+        queryClient.invalidateQueries({ queryKey: ["skills", "backups"] }),
+      ]),
   });
 }
 
@@ -217,11 +220,17 @@ async function patchRepoDiscovery(
     return;
   }
   discoverGeneration += 1;
+  const cached = readLocalCache<CachedSkillDiscovery>(DISCOVER_CACHE_KEY);
   const updated = queryClient.setQueryData<SkillDiscoveryResult>(
     DISCOVERABLE_QUERY_KEY,
     (old) => replaceRepoDiscovery(old, repo, next),
   );
-  if (updated) writeLocalCache(DISCOVER_CACHE_KEY, updated);
+  if (updated) {
+    writeLocalCache(DISCOVER_CACHE_KEY, {
+      ...updated,
+      ...(cached?.repoConfig ? { repoConfig: cached.repoConfig } : {}),
+    });
+  }
 }
 
 // 同一仓库的增删改各记一个序号：单仓库发现要下载归档，期间如果又停用 /
@@ -317,6 +326,7 @@ export function useUninstallSkill() {
     // unmanaged copy after a successful uninstall.
     onSettled: () =>
       Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["skills", "installed"] }),
         queryClient.invalidateQueries({ queryKey: ["skills", "backups"] }),
         queryClient.invalidateQueries({ queryKey: ["skills", "unmanaged"] }),
       ]),
@@ -679,7 +689,10 @@ export function useUpdateSkill() {
     // Updating creates an uninstall-style backup before replacing SSOT files;
     // refresh even when replacement or persistence fails later.
     onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: ["skills", "backups"] }),
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["skills", "installed"] }),
+        queryClient.invalidateQueries({ queryKey: ["skills", "backups"] }),
+      ]),
   });
 }
 

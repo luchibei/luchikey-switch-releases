@@ -99,7 +99,9 @@ export function useOpenStudio() {
 
     setTargetOpening(target, true);
     try {
-      await settingsApi.openExternal(studioTargetUrl(target, status?.host));
+      await settingsApi.openExternal(
+        studioTargetUrl(target, status?.effectiveOrigin ?? status?.host),
+      );
       lastOpenedAt[target] = Date.now();
     } catch (error) {
       toast.error(

@@ -54,6 +54,26 @@ def read_signature(ver_dir: pathlib.Path, filename: str) -> str:
     return sig
 
 
+CHUNK_SIZE = 1024 * 1024
+
+
+def sha256_file(path: pathlib.Path, cache: dict[str, str] | None = None) -> str:
+    key = str(path)
+    if cache is not None and key in cache:
+        return cache[key]
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(CHUNK_SIZE)
+            if not chunk:
+                break
+            digest.update(chunk)
+    hex_digest = digest.hexdigest()
+    if cache is not None:
+        cache[key] = hex_digest
+    return hex_digest
+
+
 def copy_unique_file(src: pathlib.Path, dst_dir: pathlib.Path, seen: dict[str, pathlib.Path]) -> None:
     dst = dst_dir / src.name
     if src.name in seen:
@@ -70,12 +90,13 @@ def classify_artifact(
     path: pathlib.Path,
     ver_dir: pathlib.Path,
     platforms: dict[str, dict[str, str]],
+    sha256_cache: dict[str, str] | None = None,
 ) -> dict[str, object] | None:
     name = path.name
     lower = name.lower()
     if lower.endswith(".sig"):
         return None
-    sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    sha256 = sha256_file(path, sha256_cache)
     size = path.stat().st_size
     sig_name = f"{name}.sig"
     has_sig = (ver_dir / sig_name).is_file()
@@ -278,7 +299,7 @@ def build_bundle(
             }
 
     appimage_name = f"LuchiKey-Switch_{version}_amd64.AppImage"
-    if (ver_dir / appimage_name).is_file() and (ver_dir / f"{appimage_name}.sig").is_file():
+    if (ver_dir / appimage_name).is_file():
         appimage_entry = {
             "signature": read_signature(ver_dir, appimage_name),
             "url": f"{base_url}/{appimage_name}",
@@ -304,10 +325,17 @@ def build_bundle(
     latest_path = out_root / "latest.json"
     latest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+    sha256_cache: dict[str, str] = {}
     artifacts: list[dict[str, object]] = []
     for item in sorted(ver_dir.iterdir()):
         if item.is_file() and item.name not in ("SHA256SUMS.txt", "downloads.json"):
-            entry = classify_artifact(version=version, path=item, ver_dir=ver_dir, platforms=platforms)
+            entry = classify_artifact(
+                version=version,
+                path=item,
+                ver_dir=ver_dir,
+                platforms=platforms,
+                sha256_cache=sha256_cache,
+            )
             if entry is not None:
                 artifacts.append(entry)
 
@@ -325,7 +353,7 @@ def build_bundle(
     sums = []
     for item in sorted(ver_dir.iterdir()):
         if item.is_file() and item.name != "SHA256SUMS.txt":
-            digest = hashlib.sha256(item.read_bytes()).hexdigest()
+            digest = sha256_file(item, sha256_cache)
             sums.append(f"{digest}  {item.name}")
     (ver_dir / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
 

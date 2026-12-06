@@ -400,6 +400,35 @@ describe("modelPrice schemas and calculations", () => {
     );
     expect(resolved.cacheWrite1hPerMillion).toBeCloseTo(4);
     expect(resolved.cacheWrite12hPerMillion).toBeNull();
+
+    const no1h = resolveIntervalPrices(
+      {
+        inputPrice: 0.000003,
+        outputPrice: 0.000015,
+        cacheWritePrice: 0.00000375,
+        cacheWrite1hPrice: null,
+        cacheWrite12hPrice: null,
+        cacheReadPrice: 0.0000003,
+      },
+      {
+        minTokens: 0,
+        maxTokens: 200_000,
+        tierLabel: "",
+        inputPrice: 0.000003,
+        outputPrice: 0.000015,
+        cacheWritePrice: 0.000004,
+        cacheWrite1hPrice: null,
+        cacheWrite12hPrice: null,
+        cacheReadPrice: null,
+        inputMultiplier: null,
+        outputMultiplier: null,
+        cacheWriteMultiplier: null,
+        cacheReadMultiplier: null,
+        perRequestPrice: null,
+      },
+      1,
+    );
+    expect(no1h.cacheWrite1hPerMillion).toBeNull();
   });
 
   it("computes primaryComparisonCost for image models from tiers then imageOutputPrice", () => {

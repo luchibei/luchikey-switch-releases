@@ -24,6 +24,11 @@ export interface PanelTexts {
   durationSep: string;
   /** 可用的额度重置次数：`{count}` */
   resetCredits: string;
+  tabsLabel?: string;
+  close?: string;
+  retry?: string;
+  loadFailed?: string;
+  actionFailed?: string;
 }
 
 export interface PanelLink {

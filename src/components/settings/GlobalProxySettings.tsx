@@ -169,6 +169,7 @@ export function GlobalProxySettings() {
       {/* 代理地址输入框和按钮 */}
       <div className="flex gap-2">
         <Input
+          aria-label={t("settings.globalProxy.label")}
           placeholder="http://127.0.0.1:7890 / socks5://127.0.0.1:1080"
           value={url}
           onChange={(e) => {
@@ -234,6 +235,7 @@ export function GlobalProxySettings() {
       {/* 认证信息：用户名 + 密码（可选） */}
       <div className="flex gap-2">
         <Input
+          aria-label={t("settings.globalProxy.username")}
           placeholder={t("settings.globalProxy.username")}
           value={username}
           onChange={(e) => {
@@ -246,6 +248,7 @@ export function GlobalProxySettings() {
         <div className="relative flex-1">
           <Input
             type={showPassword ? "text" : "password"}
+            aria-label={t("settings.globalProxy.password")}
             placeholder={t("settings.globalProxy.password")}
             value={password}
             onChange={(e) => {

@@ -256,23 +256,31 @@ pub async fn get_cc_switch_skills_dir() -> Result<String, String> {
 /// 在系统文件管理器里打开 CC Switch 目录下的 Skills 目录（不存在就先建）
 #[tauri::command]
 pub async fn open_cc_switch_skills_dir(handle: AppHandle) -> Result<bool, String> {
-    let dir = cc_switch_skills_dir();
-    if !dir.exists() {
-        std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败: {e}"))?;
-    }
-    crate::host_open::open_path(&handle, &dir).map_err(|e| format!("打开文件夹失败: {e}"))?;
-    Ok(true)
+    tokio::task::spawn_blocking(move || {
+        let dir = cc_switch_skills_dir();
+        if !dir.exists() {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
+        crate::host_open::open_path(&handle, &dir).map_err(|e| format!("打开文件夹失败: {e}"))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("打开 Skills 目录任务失败: {e}"))?
 }
 
 /// 在系统文件管理器里打开某个已安装 Skill 的主副本目录
 #[tauri::command]
 pub async fn open_skill_dir(handle: AppHandle, directory: String) -> Result<bool, String> {
-    let dir = SkillService::get_installed_skill_dir(&directory).map_err(|e| e.to_string())?;
-    if !dir.is_dir() {
-        return Err(format!("目录不存在: {}", dir.display()));
-    }
-    crate::host_open::open_path(&handle, &dir).map_err(|e| format!("打开文件夹失败: {e}"))?;
-    Ok(true)
+    tokio::task::spawn_blocking(move || {
+        let dir = SkillService::get_installed_skill_dir(&directory).map_err(|e| e.to_string())?;
+        if !dir.is_dir() {
+            return Err(format!("目录不存在: {}", dir.display()));
+        }
+        crate::host_open::open_path(&handle, &dir).map_err(|e| format!("打开文件夹失败: {e}"))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("打开 Skill 目录任务失败: {e}"))?
 }
 
 /// 搜索 skills.sh 公共目录

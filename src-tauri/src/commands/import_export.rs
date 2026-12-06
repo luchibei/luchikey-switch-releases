@@ -115,7 +115,15 @@ pub async fn save_file_dialog<R: tauri::Runtime>(
             .set_file_name(&defaultName)
             .blocking_save_file();
 
-        Ok(result.map(|p| p.to_string()))
+        match result {
+            Some(p) => {
+                let resolved = p
+                    .into_path()
+                    .map_err(|e| format!("解析保存路径失败: {e}"))?;
+                Ok(Some(resolved.to_string_lossy().to_string()))
+            }
+            None => Ok(None),
+        }
     })
     .await
     .map_err(|e| format!("打开保存文件对话框失败: {e}"))?
@@ -132,7 +140,15 @@ pub async fn open_file_dialog<R: tauri::Runtime>(
             .add_filter("SQL", &["sql"])
             .blocking_pick_file();
 
-        Ok(result.map(|p| p.to_string()))
+        match result {
+            Some(p) => {
+                let resolved = p
+                    .into_path()
+                    .map_err(|e| format!("解析选择文件路径失败: {e}"))?;
+                Ok(Some(resolved.to_string_lossy().to_string()))
+            }
+            None => Ok(None),
+        }
     })
     .await
     .map_err(|e| format!("打开选择文件对话框失败: {e}"))?
@@ -149,7 +165,15 @@ pub async fn open_zip_file_dialog<R: tauri::Runtime>(
             .add_filter("ZIP / Skill", &["zip", "skill"])
             .blocking_pick_file();
 
-        Ok(result.map(|p| p.to_string()))
+        match result {
+            Some(p) => {
+                let resolved = p
+                    .into_path()
+                    .map_err(|e| format!("解析压缩包路径失败: {e}"))?;
+                Ok(Some(resolved.to_string_lossy().to_string()))
+            }
+            None => Ok(None),
+        }
     })
     .await
     .map_err(|e| format!("打开选择压缩包对话框失败: {e}"))?
@@ -264,9 +288,13 @@ pub async fn delete_backup_location(id: String) -> Result<u64, String> {
 /// 在文件管理器中显示一类备份所在的目录
 #[tauri::command]
 pub async fn reveal_backup_location(id: String) -> Result<bool, String> {
-    let dir = crate::services::backup_storage::location_dir(&id)?;
-    crate::host_open::reveal_item_in_dir(&dir).map_err(|e| format!("打开文件夹失败: {e}"))?;
-    Ok(true)
+    tokio::task::spawn_blocking(move || {
+        let dir = crate::services::backup_storage::location_dir(&id)?;
+        crate::host_open::reveal_item_in_dir(&dir).map_err(|e| format!("打开文件夹失败: {e}"))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("打开备份目录任务失败: {e}"))?
 }
 
 #[cfg(test)]

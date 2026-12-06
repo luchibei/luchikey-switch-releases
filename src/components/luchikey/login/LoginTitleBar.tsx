@@ -1,24 +1,13 @@
-import { useContext, useEffect, useState, type CSSProperties } from "react";
-import { useTranslation } from "react-i18next";
-import { Monitor, Moon, Sun } from "lucide-react";
+import { useContext, type CSSProperties } from "react";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
-import { IconCircleButton } from "@/components/luchikey/kit";
 import {
   STRIP_CONTROLS_ATTR,
   TITLE_STRIP,
   WindowControlsContext,
 } from "@/components/shell/AppPageHeader";
-import { useOptionalTheme } from "@/components/theme-provider";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { HoverTip } from "@/components/ui/hover-tip";
 import { EDITION } from "@/config/edition";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
+import { AppearanceMenu } from "../shell/AppearanceMenu";
 import { LanguageMenu } from "../shell/LanguageMenu";
 
 /**
@@ -42,28 +31,7 @@ const NO_DRAG_STYLE: CSSProperties = isMac()
  * Linux 44×36）。整条可以拖动窗口；标志不接收指针事件，按在上面也是在拖窗口。
  */
 export function LoginTitleBar() {
-  const { t } = useTranslation();
   const windowControls = useContext(WindowControlsContext);
-  const themeCtx = useOptionalTheme();
-  const [systemDark, setSystemDark] = useState<boolean>(
-    () =>
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true,
-  );
-  useEffect(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return;
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    setSystemDark(media.matches);
-    const onChange = (event?: MediaQueryListEvent) => {
-      setSystemDark(event?.matches ?? media.matches);
-    };
-    if (typeof media.addEventListener === "function") {
-      media.addEventListener("change", onChange);
-      return () => media.removeEventListener("change", onChange);
-    }
-    media.addListener?.(onChange);
-    return () => media.removeListener?.(onChange);
-  }, []);
 
   // 自绘窗口按钮时没有系统标题栏，这一条必须能拖（Linux 也强制带上，同 AppPageHeader）
   const dragAttr = windowControls
@@ -71,12 +39,6 @@ export function LoginTitleBar() {
     : DRAG_REGION_ATTR;
   const startPadding =
     isMac() && !windowControls ? MAC_TRAFFIC_LIGHTS_PADDING : START_PADDING;
-  const resolvedDark =
-    themeCtx != null &&
-    (themeCtx.theme === "dark" || (themeCtx.theme === "system" && systemDark));
-  const appearanceLabel = t("luchikey.nav.appearance");
-  const appearanceIcon =
-    themeCtx?.theme === "system" ? Monitor : resolvedDark ? Moon : Sun;
 
   return (
     <header
@@ -107,38 +69,7 @@ export function LoginTitleBar() {
         style={NO_DRAG_STYLE}
       >
         <LanguageMenu />
-        {themeCtx && (
-          <DropdownMenu>
-            <HoverTip content={appearanceLabel} disableHoverableContent>
-              <DropdownMenuTrigger asChild>
-                <IconCircleButton
-                  aria-label={appearanceLabel}
-                  title=""
-                  icon={appearanceIcon}
-                  variant="white"
-                />
-              </DropdownMenuTrigger>
-            </HoverTip>
-            <DropdownMenuContent align="end">
-              <DropdownMenuRadioGroup
-                value={themeCtx.theme}
-                onValueChange={(v) =>
-                  themeCtx.setTheme(v as "system" | "light" | "dark")
-                }
-              >
-                <DropdownMenuRadioItem value="system">
-                  {t("settings.themeSystem")}
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="light">
-                  {t("settings.themeLight")}
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="dark">
-                  {t("settings.themeDark")}
-                </DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+        <AppearanceMenu />
         {windowControls && (
           <span
             aria-hidden

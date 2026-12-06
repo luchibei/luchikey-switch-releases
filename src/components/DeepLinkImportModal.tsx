@@ -37,6 +37,20 @@ import { McpConfirmation } from "./deeplink/McpConfirmation";
 import { PromptConfirmation } from "./deeplink/PromptConfirmation";
 import { SkillConfirmation } from "./deeplink/SkillConfirmation";
 
+function previewEndpoint(raw: string, app?: string): string {
+  const trimmed = raw.trim();
+  if (app !== "codex" || !trimmed) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.pathname === "/" && !parsed.search && !parsed.hash) {
+      return `${parsed.origin}/v1`;
+    }
+  } catch {
+    // 非法 URL 原样展示
+  }
+  return trimmed;
+}
+
 const API_FORMAT_LABELS: Record<
   NonNullable<DeepLinkImportRequest["apiFormat"]>,
   string
@@ -119,6 +133,8 @@ export function DeepLinkImportModal({
   };
 
   const importingRef = useRef(false);
+  const requestRef = useRef(request);
+  requestRef.current = request;
 
   const handleImport = async () => {
     if (importingRef.current || isImporting) return;
@@ -229,7 +245,9 @@ export function DeepLinkImportModal({
     } catch (error) {
       console.error("Failed to import from deep link:", error);
       const message = localizeDeeplinkError(t, error);
-      setImportError(message);
+      if (requestRef.current === importingRequest) {
+        setImportError(message);
+      }
       toast.error(t("deeplink.importError"), {
         description: message,
       });
@@ -340,6 +358,7 @@ export function DeepLinkImportModal({
             request={request}
             enableAfterImport={activateAfterImport}
             onEnableAfterImportChange={onActivateAfterImportChange}
+            disabled={isImporting}
           />
         )}
         {request.resource === "mcp" && <McpConfirmation request={request} />}
@@ -414,7 +433,7 @@ export function DeepLinkImportModal({
                     >
                       {idx === 0 ? "🔹 " : "└ "}
                       {endpointRisk && <span aria-hidden="true">⚠ </span>}
-                      {ep.trim()}
+                      {previewEndpoint(ep, request.app)}
                       {idx === 0 && request.endpoint?.includes(",") && (
                         <span className="text-xs text-fg-2 ml-2">
                           ({t("deeplink.primaryEndpoint")})
@@ -576,7 +595,9 @@ export function DeepLinkImportModal({
                           parsedConfig.auth &&
                           Object.keys(parsedConfig.auth).length > 0 && (
                             <div className="space-y-1.5">
-                              <div className="text-xs text-fg-2">Auth:</div>
+                              <div className="text-xs text-fg-2">
+                                {t("deeplink.codexAuthLabel")}
+                              </div>
                               <div className="pl-2 space-y-1.5">
                                 {Object.entries(parsedConfig.auth).map(
                                   ([key, value]) => (
@@ -593,7 +614,7 @@ export function DeepLinkImportModal({
                         {parsedConfig.tomlConfig && (
                           <div className="space-y-1">
                             <div className="text-xs text-fg-2">
-                              TOML Config:
+                              {t("deeplink.codexTomlLabel")}
                             </div>
                             <pre className="text-xs font-mono bg-surface p-2 rounded overflow-auto max-h-24 whitespace-pre-wrap break-all">
                               {parsedConfig.tomlConfig}
@@ -857,6 +878,7 @@ export function DeepLinkImportModal({
                 id="deeplink-activate-after-import"
                 checked={activateAfterImport}
                 onCheckedChange={onActivateAfterImportChange}
+                disabled={isImporting}
               />
             </div>
             {activateAfterImport &&
@@ -873,17 +895,17 @@ export function DeepLinkImportModal({
             </div>
           </>
         )}
-
-        {importError && (
-          <div
-            role="alert"
-            data-testid="deeplink-import-error"
-            className="rounded-lg border border-danger-text/30 bg-danger-soft px-3 py-2 text-sm text-danger-text"
-          >
-            {importError}
-          </div>
-        )}
       </div>
+
+      {importError && (
+        <div
+          role="alert"
+          data-testid="deeplink-import-error"
+          className="mx-8 mb-2 rounded-lg border border-danger-text/30 bg-danger-soft px-3 py-2 text-sm text-danger-text"
+        >
+          {importError}
+        </div>
+      )}
 
       <DialogFooter>
         <Button variant="outline" onClick={onCancel} disabled={isImporting}>

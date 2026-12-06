@@ -87,7 +87,9 @@ export function AppConfigSection({
         disabled={isSaving}
         onClick={() => void onSaveDirectories()}
       >
-        {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+        {isSaving && (
+          <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+        )}
         {t("common.save")}
       </Button>
     ) : null;

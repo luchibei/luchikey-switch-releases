@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { Pencil } from "lucide-react";
@@ -51,11 +51,13 @@ export function BulkEditKeysDialog({
   onClose,
   onSuccess,
 }: BulkEditKeysDialogProps) {
+  const [busy, setBusy] = useState(false);
+
   return (
     <Dialog
       open={open && keys.length > 0}
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next && !busy) onClose();
       }}
     >
       <DialogContent
@@ -67,6 +69,8 @@ export function BulkEditKeysDialog({
             initialKeys={keys}
             groups={groups}
             groupRates={groupRates}
+            busy={busy}
+            onBusyChange={setBusy}
             onClose={onClose}
             onSuccess={onSuccess}
           />
@@ -80,12 +84,16 @@ function BulkEditBody({
   initialKeys,
   groups,
   groupRates,
+  busy,
+  onBusyChange,
   onClose,
   onSuccess,
 }: {
   initialKeys: readonly RelayApiKey[];
   groups: RelayGroup[];
   groupRates?: RelayGroupRates;
+  busy: boolean;
+  onBusyChange: (busy: boolean) => void;
   onClose: () => void;
   onSuccess: () => void;
 }) {
@@ -96,7 +104,7 @@ function BulkEditBody({
   const [values, setValues] = useState<BulkEditFormValues>(
     INITIAL_BULK_EDIT_VALUES,
   );
-  const [busy, setBusy] = useState(false);
+  const inFlightRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [failures, setFailures] = useState<string[]>([]);
 
@@ -121,7 +129,7 @@ function BulkEditBody({
   };
 
   const submit = async () => {
-    if (busy) return;
+    if (inFlightRef.current || busy) return;
     const diff = bulkUpdateFromForm(values);
     if ("problem" in diff) {
       if (diff.problem === "nothingChecked") {
@@ -132,45 +140,52 @@ function BulkEditBody({
       return;
     }
 
-    setBusy(true);
+    inFlightRef.current = true;
+    onBusyChange(true);
     setError(null);
     setFailures([]);
     const profile = captureProfileTarget(queryClient);
 
-    const result = await runBulk(
-      targets,
-      (item) => keyEditApi.update(item.id, diff.update),
-      reportError,
-    );
+    try {
+      const result = await runBulk(
+        targets,
+        (item) => keyEditApi.update(item.id, diff.update),
+        reportError,
+      );
 
-    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.keys });
-    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
-    void queryClient.invalidateQueries({
-      queryKey: relayQueryKeys.accountUsage,
-    });
+      if (!isSameSessionTarget(queryClient, profile)) return;
 
-    if (!isSameSessionTarget(queryClient, profile)) return;
-    setBusy(false);
+      void queryClient.invalidateQueries({ queryKey: relayQueryKeys.keys });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.dashboard,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.accountUsage,
+      });
 
-    if (result.failed.length === 0 && result.skipped.length === 0) {
-      toast.success(
-        t("luchikey.keyTools.bulk.editDone", {
-          count: result.succeeded.length,
+      if (result.failed.length === 0 && result.skipped.length === 0) {
+        toast.success(
+          t("luchikey.keyTools.bulk.editDone", {
+            count: result.succeeded.length,
+          }),
+        );
+        onSuccess();
+        return;
+      }
+
+      const lines = formatBulkFailureLines(t, result);
+      setFailures(lines);
+      toast.error(
+        t("luchikey.keyTools.bulk.partialDone", {
+          success: result.succeeded.length,
+          failed: result.failed.length + result.skipped.length,
         }),
       );
-      onSuccess();
-      return;
+      setTargets([...result.failed.map((f) => f.item), ...result.skipped]);
+    } finally {
+      inFlightRef.current = false;
+      onBusyChange(false);
     }
-
-    const lines = formatBulkFailureLines(t, result);
-    setFailures(lines);
-    toast.error(
-      t("luchikey.keyTools.bulk.partialDone", {
-        success: result.succeeded.length,
-        failed: result.failed.length + result.skipped.length,
-      }),
-    );
-    setTargets([...result.failed.map((f) => f.item), ...result.skipped]);
   };
 
   return (

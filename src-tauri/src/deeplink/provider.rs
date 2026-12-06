@@ -864,6 +864,17 @@ fn extract_claude_config_env(
     Some(filtered)
 }
 
+fn normalize_codex_endpoint(raw_endpoint: &str) -> String {
+    let trimmed = raw_endpoint.trim();
+    if let Ok(mut parsed) = url::Url::parse(trimmed) {
+        if parsed.path().is_empty() || parsed.path() == "/" {
+            parsed.set_path("/v1");
+            return parsed.to_string();
+        }
+    }
+    trimmed.trim_end_matches('/').to_string()
+}
+
 /// Build Codex settings configuration
 ///
 /// 链接附带了 `config.toml` 时，按白名单收下其中属于这个供应商的部分（[`codex_link`]）；
@@ -893,15 +904,7 @@ fn build_codex_settings(request: &DeepLinkImportRequest) -> Result<serde_json::V
         .to_string();
 
     // Endpoint: normalize trailing slashes (use primary endpoint only), and ensure bare-origin Codex links have /v1.
-    let mut endpoint = get_primary_endpoint(request)
-        .trim()
-        .trim_end_matches('/')
-        .to_string();
-    if let Ok(parsed) = url::Url::parse(&endpoint) {
-        if parsed.path().is_empty() || parsed.path() == "/" {
-            endpoint = format!("{endpoint}/v1");
-        }
-    }
+    let endpoint = normalize_codex_endpoint(&get_primary_endpoint(request));
 
     let link_config = match decode_link_config(request)? {
         Some(config) => codex_link::config_text(&config)?,
@@ -2036,6 +2039,26 @@ mod tests {
                 .get("base_url")
                 .and_then(|value| value.as_str()),
             Some("https://api.example.com/v1")
+        );
+    }
+
+    #[test]
+    fn codex_bare_origin_appends_v1_preserving_query_and_fragment() {
+        assert_eq!(
+            normalize_codex_endpoint("https://sub2api.luchikey.com"),
+            "https://sub2api.luchikey.com/v1"
+        );
+        assert_eq!(
+            normalize_codex_endpoint("https://sub2api.luchikey.com/?foo=1#bar"),
+            "https://sub2api.luchikey.com/v1?foo=1#bar"
+        );
+        assert_eq!(
+            normalize_codex_endpoint("https://sub2api.luchikey.com?foo=1#bar"),
+            "https://sub2api.luchikey.com/v1?foo=1#bar"
+        );
+        assert_eq!(
+            normalize_codex_endpoint("https://sub2api.luchikey.com/custom/"),
+            "https://sub2api.luchikey.com/custom"
         );
     }
 }

@@ -2,7 +2,7 @@ use crate::error::AppError;
 use std::collections::HashMap;
 use tauri::State;
 
-use super::run_db_task;
+use super::{run_blocking_app_task, run_db_task};
 use crate::openclaw_config;
 use crate::store::AppState;
 
@@ -26,23 +26,26 @@ pub async fn import_openclaw_providers_from_live(
 
 /// Get provider IDs in the OpenClaw live config.
 #[tauri::command]
-pub fn get_openclaw_live_provider_ids() -> Result<Vec<String>, AppError> {
-    openclaw_config::get_providers().map(|providers| providers.keys().cloned().collect())
+pub async fn get_openclaw_live_provider_ids() -> Result<Vec<String>, AppError> {
+    run_blocking_app_task(|| {
+        openclaw_config::get_providers().map(|providers| providers.keys().cloned().collect())
+    })
+    .await
 }
 
 /// Get a single OpenClaw provider fragment from live config.
 #[tauri::command]
-pub fn get_openclaw_live_provider(
+pub async fn get_openclaw_live_provider(
     #[allow(non_snake_case)] providerId: String,
 ) -> Result<Option<serde_json::Value>, AppError> {
-    openclaw_config::get_provider(&providerId)
+    run_blocking_app_task(move || openclaw_config::get_provider(&providerId)).await
 }
 
 /// Scan openclaw.json for known configuration hazards.
 #[tauri::command]
-pub fn scan_openclaw_config_health() -> Result<Vec<openclaw_config::OpenClawHealthWarning>, AppError>
-{
-    openclaw_config::scan_openclaw_config_health()
+pub async fn scan_openclaw_config_health(
+) -> Result<Vec<openclaw_config::OpenClawHealthWarning>, AppError> {
+    run_blocking_app_task(openclaw_config::scan_openclaw_config_health).await
 }
 
 // ============================================================================
@@ -51,47 +54,47 @@ pub fn scan_openclaw_config_health() -> Result<Vec<openclaw_config::OpenClawHeal
 
 /// Get OpenClaw default model config (agents.defaults.model)
 #[tauri::command]
-pub fn get_openclaw_default_model(
+pub async fn get_openclaw_default_model(
 ) -> Result<Option<openclaw_config::OpenClawDefaultModel>, AppError> {
-    openclaw_config::get_default_model()
+    run_blocking_app_task(openclaw_config::get_default_model).await
 }
 
 /// Set OpenClaw default model config (agents.defaults.model)
 #[tauri::command]
-pub fn set_openclaw_default_model(
+pub async fn set_openclaw_default_model(
     model: openclaw_config::OpenClawDefaultModel,
 ) -> Result<openclaw_config::OpenClawWriteOutcome, AppError> {
-    openclaw_config::set_default_model(&model)
+    run_blocking_app_task(move || openclaw_config::set_default_model(&model)).await
 }
 
 /// Get OpenClaw model catalog/allowlist (agents.defaults.models)
 #[tauri::command]
-pub fn get_openclaw_model_catalog(
+pub async fn get_openclaw_model_catalog(
 ) -> Result<Option<HashMap<String, openclaw_config::OpenClawModelCatalogEntry>>, AppError> {
-    openclaw_config::get_model_catalog()
+    run_blocking_app_task(openclaw_config::get_model_catalog).await
 }
 
 /// Set OpenClaw model catalog/allowlist (agents.defaults.models)
 #[tauri::command]
-pub fn set_openclaw_model_catalog(
+pub async fn set_openclaw_model_catalog(
     catalog: HashMap<String, openclaw_config::OpenClawModelCatalogEntry>,
 ) -> Result<openclaw_config::OpenClawWriteOutcome, AppError> {
-    openclaw_config::set_model_catalog(&catalog)
+    run_blocking_app_task(move || openclaw_config::set_model_catalog(&catalog)).await
 }
 
 /// Get full agents.defaults config (all fields)
 #[tauri::command]
-pub fn get_openclaw_agents_defaults(
+pub async fn get_openclaw_agents_defaults(
 ) -> Result<Option<openclaw_config::OpenClawAgentsDefaults>, AppError> {
-    openclaw_config::get_agents_defaults()
+    run_blocking_app_task(openclaw_config::get_agents_defaults).await
 }
 
 /// Set full agents.defaults config (all fields)
 #[tauri::command]
-pub fn set_openclaw_agents_defaults(
+pub async fn set_openclaw_agents_defaults(
     defaults: openclaw_config::OpenClawAgentsDefaults,
 ) -> Result<openclaw_config::OpenClawWriteOutcome, AppError> {
-    openclaw_config::set_agents_defaults(&defaults)
+    run_blocking_app_task(move || openclaw_config::set_agents_defaults(&defaults)).await
 }
 
 // ============================================================================
@@ -100,16 +103,16 @@ pub fn set_openclaw_agents_defaults(
 
 /// Get OpenClaw env config (env section of openclaw.json)
 #[tauri::command]
-pub fn get_openclaw_env() -> Result<openclaw_config::OpenClawEnvConfig, AppError> {
-    openclaw_config::get_env_config()
+pub async fn get_openclaw_env() -> Result<openclaw_config::OpenClawEnvConfig, AppError> {
+    run_blocking_app_task(openclaw_config::get_env_config).await
 }
 
 /// Set OpenClaw env config (env section of openclaw.json)
 #[tauri::command]
-pub fn set_openclaw_env(
+pub async fn set_openclaw_env(
     env: openclaw_config::OpenClawEnvConfig,
 ) -> Result<openclaw_config::OpenClawWriteOutcome, AppError> {
-    openclaw_config::set_env_config(&env)
+    run_blocking_app_task(move || openclaw_config::set_env_config(&env)).await
 }
 
 // ============================================================================
@@ -118,14 +121,14 @@ pub fn set_openclaw_env(
 
 /// Get OpenClaw tools config (tools section of openclaw.json)
 #[tauri::command]
-pub fn get_openclaw_tools() -> Result<openclaw_config::OpenClawToolsConfig, AppError> {
-    openclaw_config::get_tools_config()
+pub async fn get_openclaw_tools() -> Result<openclaw_config::OpenClawToolsConfig, AppError> {
+    run_blocking_app_task(openclaw_config::get_tools_config).await
 }
 
 /// Set OpenClaw tools config (tools section of openclaw.json)
 #[tauri::command]
-pub fn set_openclaw_tools(
+pub async fn set_openclaw_tools(
     tools: openclaw_config::OpenClawToolsConfig,
 ) -> Result<openclaw_config::OpenClawWriteOutcome, AppError> {
-    openclaw_config::set_tools_config(&tools)
+    run_blocking_app_task(move || openclaw_config::set_tools_config(&tools)).await
 }

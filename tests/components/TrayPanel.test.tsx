@@ -204,11 +204,11 @@ describe("TrayPanel window layout", () => {
     renderPanel();
 
     const amount = await screen.findByText("82.10 CNY");
-    expect(amount).toHaveClass("text-green-600");
+    expect(amount).toHaveClass("text-green-700");
     expect(amount.parentElement).toHaveTextContent("Balance 82.10 CNY");
-    expect(amount.parentElement).not.toHaveClass("text-green-600");
+    expect(amount.parentElement).not.toHaveClass("text-green-700");
     expect(screen.getByText("Balance -24.96 CNY")).toHaveClass(
-      "text-amber-600",
+      "text-amber-700",
       "dark:text-amber-400",
     );
   });
@@ -1096,7 +1096,7 @@ describe("TrayPanel compact quota presentation", () => {
     // 单行余额纵向居中内联展示，完整文案保留在 title
     const balance = await screen.findByText("4.20 CNY");
     expect(balance).toHaveAttribute("title", "余额 4.20 CNY");
-    expect(balance).toHaveClass("text-green-600");
+    expect(balance).toHaveClass("text-green-700");
 
     // 紧凑四列短标签 + 百分比 + ↻×2 内联徽章
     expect(screen.getByText("5h")).toHaveAttribute("title", "5 小时剩余 100%");

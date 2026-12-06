@@ -7,6 +7,8 @@ import React, {
 } from "react";
 import { useTranslation } from "react-i18next";
 import JsonEditor from "@/components/JsonEditor";
+import { useDarkMode } from "@/hooks/useDarkMode";
+import { toast } from "@/lib/toast";
 import type { ProviderEditorInactiveField } from "@/lib/api/providers";
 import { InactiveFieldsPanel } from "./InactiveFieldsPanel";
 import {
@@ -40,22 +42,7 @@ export const CodexAuthSection: React.FC<CodexAuthSectionProps> = ({
   isProxyTakeover = false,
 }) => {
   const { t } = useTranslation();
-  const [isDarkMode, setIsDarkMode] = useState(false);
-
-  useEffect(() => {
-    setIsDarkMode(document.documentElement.classList.contains("dark"));
-
-    const observer = new MutationObserver(() => {
-      setIsDarkMode(document.documentElement.classList.contains("dark"));
-    });
-
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-
-    return () => observer.disconnect();
-  }, []);
+  const isDarkMode = useDarkMode();
 
   const handleChange = (newValue: string) => {
     onChange(newValue);
@@ -122,22 +109,7 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
   inactiveFields = [],
 }) => {
   const { t } = useTranslation();
-  const [isDarkMode, setIsDarkMode] = useState(false);
-
-  useEffect(() => {
-    setIsDarkMode(document.documentElement.classList.contains("dark"));
-
-    const observer = new MutationObserver(() => {
-      setIsDarkMode(document.documentElement.classList.contains("dark"));
-    });
-
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-
-    return () => observer.disconnect();
-  }, []);
+  const isDarkMode = useDarkMode();
 
   // Mirror value prop to local state (same pattern as CommonConfigEditor)
   const [localValue, setLocalValue] = useState(value);
@@ -181,11 +153,20 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
 
   const handleImageExtensionToggle = useCallback(
     (checked: boolean) => {
-      handleLocalChange(
-        setCodexImageExtension(localValueRef.current || "", checked),
-      );
+      const current = localValueRef.current || "";
+      const next = setCodexImageExtension(current, checked);
+      if (next === current && isCodexImageExtensionEnabled(next) !== checked) {
+        toast.error(
+          t("luchikey.tools.codexImageUnsupportedFormat", {
+            defaultValue:
+              "当前 Codex config.toml 格式暂不支持自动切换，请手动编辑配置。",
+          }),
+        );
+        return;
+      }
+      handleLocalChange(next);
     },
-    [handleLocalChange],
+    [handleLocalChange, t],
   );
 
   // Parse toggle states from TOML text

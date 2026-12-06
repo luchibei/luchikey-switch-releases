@@ -131,7 +131,7 @@ export function AutoUpdatePrompt({
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-auto absolute bottom-16 end-4 z-30 w-[264px] max-w-[calc(100%-2rem)] rounded-panel border border-border bg-surface px-3 pb-3 pt-2 shadow-v7-lg duration-200 animate-in fade-in slide-in-from-bottom-2"
+      className="pointer-events-auto absolute bottom-16 end-4 z-30 w-[264px] max-w-[calc(100%-2rem)] rounded-panel border border-border bg-surface px-3 pb-3 pt-2 shadow-v7-lg duration-200 animate-in fade-in slide-in-from-bottom-2 motion-reduce:animate-none"
     >
       {/* 图标放进标题行，文字和按钮共用卡片的左右内边距：两个按钮等宽铺满，左右两边都对齐 */}
       <div className="flex flex-col gap-0.5">
@@ -169,7 +169,7 @@ export function AutoUpdatePrompt({
           >
             {installing ? (
               <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
                 {t("settings.updating")}
               </>
             ) : (

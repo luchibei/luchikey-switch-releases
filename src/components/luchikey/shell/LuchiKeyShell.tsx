@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Headset, LogIn, TriangleAlert, WifiOff, X } from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
 import { ChromePlacementContext } from "@/components/shell/AppPageHeader";
+import { formatSessionExpiredMessage } from "../account/RelayAccountProvider";
 import type { SettingsSection } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { CommandPalette } from "../hub/CommandPalette";
@@ -31,6 +32,7 @@ export interface LuchiKeyShellProps extends WalletPaneProps {
   };
   /** 会话过期提示条（在首页之外的工具页/账号页也全局提示重新登录） */
   sessionExpiredBanner?: {
+    error?: unknown;
     onSignIn: () => void;
   };
   /** 白纸里的内容（环境变量警告条、当前页、更新提示） */
@@ -195,10 +197,16 @@ export function LuchiKeyShell({
                         aria-hidden="true"
                       />
                       <span
-                        title={t("luchikey.home.expiredBanner")}
+                        title={formatSessionExpiredMessage(
+                          t,
+                          sessionExpiredBanner.error,
+                        )}
                         className="min-w-0 truncate text-[12.5px] font-medium"
                       >
-                        {t("luchikey.home.expiredBanner")}
+                        {formatSessionExpiredMessage(
+                          t,
+                          sessionExpiredBanner.error,
+                        )}
                       </span>
                     </div>
                     <PillButton

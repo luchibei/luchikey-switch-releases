@@ -73,9 +73,6 @@ vi.mock("@/components/settings/ImportExportSection", () => ({
   ),
 }));
 
-vi.mock("@/components/settings/AboutSection", () => ({
-  AboutSection: ({ isPortable }: any) => <div>about:{String(isPortable)}</div>,
-}));
 vi.mock("@/components/luchikey/EditionAboutSection", () => ({
   EditionAboutSection: ({ isPortable }: any) => (
     <div>about:{String(isPortable)}</div>

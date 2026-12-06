@@ -306,13 +306,20 @@ describe("EditionAboutSection", () => {
     expect(settingsApi.installUpdateAndRestart).toHaveBeenCalledTimes(1);
 
     rerender(<EditionAboutSection isPortable />);
-    expect(
-      screen.getByText(
-        (EDITION_MESSAGES.zh.settings as Record<string, string>)
-          .portableUpdateHint,
-      ),
-    ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "settings.updateTo" }));
+    const isLinuxEnv =
+      typeof navigator !== "undefined" &&
+      /linux/i.test(navigator.userAgent || navigator.platform || "");
+    const expectedPortableHint = isLinuxEnv
+      ? (EDITION_MESSAGES.zh.settings as Record<string, string>)
+          .portableUpdateHintLinux
+      : (EDITION_MESSAGES.zh.settings as Record<string, string>)
+          .portableUpdateHint;
+    expect(screen.getByText(expectedPortableHint)).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", {
+        name: /前往下载 v1\.0\.1|settings\.goToDownloadVersion/,
+      }),
+    );
     expect(settingsApi.openPortableUpdateDownload).toHaveBeenCalledWith(
       "1.0.1",
     );
@@ -416,7 +423,9 @@ describe("EditionAboutSection", () => {
       };
       rerender(<EditionAboutSection isPortable={false} />);
       await user.click(
-        screen.getByRole("button", { name: "settings.updateTo" }),
+        screen.getByRole("button", {
+          name: /前往下载 v1\.0\.4|settings\.goToDownloadVersion/,
+        }),
       );
       expect(settingsApi.openPortableUpdateDownload).toHaveBeenCalledWith(
         "1.0.4",

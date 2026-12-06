@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAllMcpServers } from "@/hooks/useMcp";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import {
   Check,
   Copy,
@@ -75,12 +77,7 @@ export function McpSection() {
   const [savingTools, setSavingTools] = useState(false);
   const saveToolsInFlightRef = useRef(false);
   const [toolsDirty, setToolsDirty] = useState(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const mountedRef = useMountedRef();
   const { copied: copiedResource, copy: copyResource } = useCopyFeedback();
   const [selectedTools, setSelectedTools] = useState<
     Record<ManagedMcpTool, boolean>
@@ -106,12 +103,7 @@ export function McpSection() {
     retry: retryTransient,
   });
 
-  const localServersQuery = useQuery({
-    queryKey: relayQueryKeys.mcpLocalServers,
-    queryFn: () => mcpApi.getAllServers(),
-    enabled: mcpEnabled,
-    staleTime: 30_000,
-  });
+  const localServersQuery = useAllMcpServers();
 
   const toolVersionsQuery = useQuery({
     queryKey: relayQueryKeys.mcpToolVersions,
@@ -183,9 +175,6 @@ export function McpSection() {
       toast.error(t("luchikey.mcp.configureFailed", { error: detail }));
     } finally {
       if (isSameSessionTarget(queryClient, target)) {
-        await queryClient.invalidateQueries({
-          queryKey: relayQueryKeys.mcpLocalServers,
-        });
         await queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
       }
       saveToolsInFlightRef.current = false;

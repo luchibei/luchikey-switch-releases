@@ -13,7 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
 /// 待安装的版本变了就发给前端：载荷是 `Option<ReadyUpdate>`，`null` 表示缓存作废了
@@ -28,8 +28,10 @@ const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// 后台自动更新失败退避基准间隔（15m -> 30m -> 1h -> 2h -> 6h 封顶）。
 const BACKOFF_BASE_INTERVAL: Duration = Duration::from_secs(15 * 60);
-/// 更新清单检查超时。
-const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// 更新清单单 endpoint 检查超时。
+const UPDATE_ENDPOINT_TIMEOUT: Duration = Duration::from_secs(12);
+/// 更新清单检查兜底总超时（至少大于 `endpoints.len() * 12s + 5s`）。
+const UPDATE_CHECK_MIN_TOTAL_TIMEOUT: Duration = Duration::from_secs(29);
 /// 安装包下载超时。
 const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 /// 下载进度事件节流间隔。
@@ -97,7 +99,7 @@ pub fn is_portable() -> bool {
 /// Tauri updater 在 Linux 上只会替换 AppImage；deb / rpm 装的版本由系统包管理器管。
 #[cfg(target_os = "linux")]
 fn platform_supports_self_install() -> bool {
-    std::env::var_os("APPIMAGE").is_some()
+    std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -180,13 +182,16 @@ pub fn discard_pending(app: &AppHandle) {
     }
 }
 
-/// 若后台正在下载同一个 `version`，等待其结束以便直接复用缓存字节、避免重复拉取安装包。
+/// 若后台正在下载同一个 `version`（或尚在检查清单阶段），等待其结束以便直接复用缓存字节、避免重复拉取安装包。
 pub async fn wait_for_inflight_download(version: &str, max_wait: Duration) {
     let deadline = tokio::time::Instant::now() + max_wait;
     loop {
         let notified = download_notify().notified();
         let same_inflight = DOWNLOADING.load(Ordering::SeqCst)
-            && DOWNLOAD_VERSION.lock_recover().as_deref() == Some(version);
+            && match DOWNLOAD_VERSION.lock_recover().as_deref() {
+                None => true,
+                Some(v) => v == version,
+            };
         if !same_inflight {
             break;
         }
@@ -433,29 +438,85 @@ pub fn verify_update_signature_version(
     }
 }
 
-pub fn build_updater(app: &AppHandle) -> Result<Updater, String> {
+fn effective_relay_origin(app: &AppHandle) -> Option<String> {
+    app.try_state::<crate::commands::RelayAccountState>()
+        .and_then(|state| state.effective_origin_opt())
+}
+
+fn download_page_url(app: &AppHandle) -> String {
+    let origin = effective_relay_origin(app);
+    crate::edition::map_url_for_host(crate::edition::DOWNLOAD_URL, origin.as_deref())
+}
+
+fn updater_endpoints_for_app(app: &AppHandle, effective_origin: Option<&str>) -> Vec<url::Url> {
+    let mut urls: Vec<url::Url> = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|v| v.get("endpoints"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str())
+                .filter_map(|raw| url::Url::parse(raw).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    if crate::edition::is_cn_relay_host(effective_origin) {
+        urls.sort_by_key(|u| {
+            let is_cn = u
+                .host_str()
+                .is_some_and(|h| h == "luchikey.cn" || h.ends_with(".luchikey.cn"));
+            if is_cn {
+                0u8
+            } else {
+                1u8
+            }
+        });
+    }
+    urls
+}
+
+fn build_updater_with_proxy(
+    app: &AppHandle,
+    use_configured_proxy: bool,
+) -> Result<(Updater, Duration), String> {
     // LuchiKey 版不走上游的更新通道（那边的安装包是 CC Switch）。检查、下载、安装都经过
     // 这里，所以在这一处拦住就够了。
+    let download_url = download_page_url(app);
     if !crate::edition::SELF_UPDATE_ENABLED {
         return Err(format!(
-            "本版本不支持应用内更新，请到 {} 获取新版本 (In-app updates are not available in this edition)",
-            crate::edition::DOWNLOAD_URL
+            "本版本不支持应用内更新，请到 {download_url} 获取新版本 (In-app updates are not available in this edition)"
         ));
     }
     if !UPDATER_REGISTERED.load(Ordering::SeqCst) {
         return Err(format!(
-            "应用内更新插件未就绪，请前往 {} 手动更新",
-            crate::edition::DOWNLOAD_URL
+            "应用内更新插件未就绪，请前往 {download_url} 手动更新"
         ));
     }
-    let mut builder = app.updater_builder().timeout(UPDATE_CHECK_TIMEOUT);
-    if let Some(proxy_raw) = crate::proxy::http_client::get_current_proxy_url() {
-        match url::Url::parse(proxy_raw.trim()) {
-            Ok(proxy_url) => {
-                builder = builder.proxy(proxy_url);
-            }
-            Err(e) => {
-                log::warn!("忽略无效的全局代理地址，更新器将尝试直连: {e}");
+    let effective_origin = effective_relay_origin(app);
+    let endpoints = updater_endpoints_for_app(app, effective_origin.as_deref());
+    let total_timeout = Duration::from_secs(
+        (endpoints.len().max(1) as u64) * UPDATE_ENDPOINT_TIMEOUT.as_secs() + 5,
+    )
+    .max(UPDATE_CHECK_MIN_TOTAL_TIMEOUT);
+
+    let mut builder = app.updater_builder().timeout(UPDATE_ENDPOINT_TIMEOUT);
+    if !endpoints.is_empty() {
+        builder = builder
+            .endpoints(endpoints)
+            .map_err(|e| format!("配置更新源失败: {e}"))?;
+    }
+    if use_configured_proxy {
+        if let Some(proxy_raw) = crate::proxy::http_client::get_current_proxy_url() {
+            match url::Url::parse(proxy_raw.trim()) {
+                Ok(proxy_url) => {
+                    builder = builder.proxy(proxy_url);
+                }
+                Err(e) => {
+                    log::warn!("忽略无效的全局代理地址，更新器将尝试直连: {e}");
+                }
             }
         }
     }
@@ -468,38 +529,42 @@ pub fn build_updater(app: &AppHandle) -> Result<Updater, String> {
     ) {
         builder = builder.installer_arg("REBOOT=ReallySuppress");
     }
-    builder
+    let updater = builder
         .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))
+        .map_err(|e| format!("初始化更新器失败: {e}"))?;
+    Ok((updater, total_timeout))
 }
 
-/// 检查是否有可用更新，带 30 秒超时保护并验证签名中的版本绑定声明。
+/// 检查是否有可用更新，拆出单 endpoint 12s 与外层总超时（>= n*12s + 5s）并验证签名中的版本绑定声明。
 pub async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
-    let updater = build_updater(app)?;
-    let update = tokio::time::timeout(UPDATE_CHECK_TIMEOUT, updater.check())
-        .await
-        .map_err(|_| "检查更新超时，请检查网络或代理设置后重试".to_string())?
-        .map_err(|e| format!("检查更新失败: {e}"))?;
+    let (updater, total_timeout) = build_updater_with_proxy(app, true)?;
+    let has_configured_proxy = crate::proxy::http_client::get_current_proxy_url().is_some();
+    let first_attempt = tokio::time::timeout(total_timeout, updater.check()).await;
+    let update = match first_attempt {
+        Ok(Ok(u)) => u,
+        Ok(Err(e)) if has_configured_proxy => {
+            log::warn!("通过代理检查更新失败，尝试直连回退: {e}");
+            let (direct_updater, direct_timeout) = build_updater_with_proxy(app, false)?;
+            tokio::time::timeout(direct_timeout, direct_updater.check())
+                .await
+                .map_err(|_| "检查更新超时，请检查网络或代理设置后重试".to_string())?
+                .map_err(|err| format!("检查更新失败: {err}"))?
+        }
+        Ok(Err(e)) => return Err(format!("检查更新失败: {e}")),
+        Err(_) => return Err("检查更新超时，请检查网络或代理设置后重试".to_string()),
+    };
     if let Some(ref u) = update {
         verify_update_signature_version(&u.signature, &u.version)?;
     }
     Ok(update)
 }
 
-/// 下载更新安装包（带 600 秒超时保护与节流进度事件），并在插件完成 Ed25519 验签后返回。
-pub async fn download_update_bytes(
-    app: &AppHandle,
-    mut update: Update,
-) -> Result<(Update, Vec<u8>), String> {
-    verify_update_signature_version(&update.signature, &update.version)?;
-    // 覆盖 builder 的 30s 检查超时，避免慢速下载 15~20 MB 安装包在中途超时。
-    update.timeout = Some(UPDATE_DOWNLOAD_TIMEOUT);
-
+async fn run_download_with_progress(app: &AppHandle, update: &Update) -> Result<Vec<u8>, String> {
     let progress_handle = app.clone();
     let mut downloaded: u64 = 0;
     let mut last_emit: Option<Instant> = None;
 
-    let bytes = tokio::time::timeout(
+    tokio::time::timeout(
         UPDATE_DOWNLOAD_TIMEOUT,
         update.download(
             move |chunk_len, content_len| {
@@ -523,7 +588,57 @@ pub async fn download_update_bytes(
     )
     .await
     .map_err(|_| "下载更新超时，请检查网络或代理设置后重试".to_string())?
-    .map_err(|e| format!("下载更新失败: {e}"))?;
+    .map_err(|e| format!("下载更新失败: {e}"))
+}
+
+fn alternate_mirror_download_url(url: &url::Url) -> Option<url::Url> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    let target_relay = if host == "luchikey.com" || host.ends_with(".luchikey.com") {
+        crate::edition::HOME_CN_URL
+    } else if host == "luchikey.cn" || host.ends_with(".luchikey.cn") {
+        crate::edition::HOME_URL
+    } else {
+        return None;
+    };
+    let mapped = crate::edition::map_url_for_host(url.as_str(), Some(target_relay));
+    url::Url::parse(&mapped).ok().filter(|u| u != url)
+}
+
+/// 下载更新安装包（带 600 秒超时保护、`.cn`/`.com` 镜像回退与节流进度事件），并在插件完成 Ed25519 验签后返回。
+pub async fn download_update_bytes(
+    app: &AppHandle,
+    mut update: Update,
+) -> Result<(Update, Vec<u8>), String> {
+    verify_update_signature_version(&update.signature, &update.version)?;
+    // 覆盖 builder 的 12s 检查超时，避免慢速下载 15~20 MB 安装包在中途超时。
+    update.timeout = Some(UPDATE_DOWNLOAD_TIMEOUT);
+
+    if crate::edition::is_cn_relay_host(effective_relay_origin(app).as_deref()) {
+        let mapped = crate::edition::map_url_for_host(
+            update.download_url.as_str(),
+            Some(crate::edition::HOME_CN_URL),
+        );
+        if let Ok(cn_url) = url::Url::parse(&mapped) {
+            update.download_url = cn_url;
+        }
+    }
+
+    let bytes = match run_download_with_progress(app, &update).await {
+        Ok(bytes) => bytes,
+        Err(first_err) => {
+            if let Some(alt_url) = alternate_mirror_download_url(&update.download_url) {
+                log::warn!(
+                    "下载更新 {} 失败（{first_err}），尝试切换镜像 {}",
+                    crate::url_for_log(update.download_url.as_str()),
+                    crate::url_for_log(alt_url.as_str())
+                );
+                update.download_url = alt_url;
+                run_download_with_progress(app, &update).await?
+            } else {
+                return Err(first_err);
+            }
+        }
+    };
 
     let total = bytes.len() as u64;
     let _ = app.emit(
@@ -580,6 +695,7 @@ pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, Str
     }
 
     *DOWNLOAD_VERSION.lock_recover() = Some(update.version.clone());
+    download_notify().notify_waiters();
     log::info!("后台下载应用更新: {}", update.version);
     // download_update_bytes 内部会经过插件 Ed25519 验签及版本绑定校验。
     let (update, bytes) = download_update_bytes(app, update).await?;

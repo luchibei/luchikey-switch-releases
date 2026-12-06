@@ -6,6 +6,7 @@ import {
   KeyRound,
   LockKeyhole,
   LogIn,
+  TriangleAlert,
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
@@ -21,7 +22,10 @@ import { toast } from "@/lib/toast";
 import { ContactSupportLink } from "../support/contact/ContactSupportLink";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { useGatewaySettings } from "../account/queries";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  formatSessionExpiredMessage,
+  useRelayAccount,
+} from "../account/RelayAccountProvider";
 import { ForgotPasswordForm } from "./ForgotPasswordForm";
 import { LoginBrandPanel } from "./LoginBrandPanel";
 import { LoginForm } from "./LoginForm";
@@ -79,8 +83,13 @@ const HEADERS: Record<
  */
 export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
   const { t } = useTranslation();
-  const { completeLogin, skipLogin, loginNotice, showLoginNotice } =
-    useRelayAccount();
+  const {
+    completeLogin,
+    skipLogin,
+    loginNotice,
+    showLoginNotice,
+    sessionError,
+  } = useRelayAccount();
   const openConsole = useOpenRelayConsole();
   const settingsQuery = useGatewaySettings(true);
   const settings = settingsQuery.data;
@@ -195,13 +204,26 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
       default:
         return (
           <>
-            {loginNotice && (
+            {loginNotice ? (
               <LoginNotice
                 id={noticeId}
                 notice={loginNotice}
                 onDismiss={dismissNotice}
               />
-            )}
+            ) : sessionError ? (
+              <div
+                role="status"
+                className="mb-4 flex items-start gap-2.5 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3.5 py-2.5 text-[13px] leading-5 text-[var(--lk-ink-1)]"
+              >
+                <TriangleAlert
+                  aria-hidden="true"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-[var(--lk-status-warn-fg)]"
+                />
+                <span className="min-w-0 flex-1">
+                  {formatSessionExpiredMessage(t, sessionError)}
+                </span>
+              </div>
+            ) : null}
             <LoginForm
               initialEmail={email}
               onEmailChange={setEmail}

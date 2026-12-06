@@ -28,8 +28,15 @@ pub async fn get_agy_models(
     let base_url = baseUrl.filter(|url| !url.trim().is_empty());
     // 登录态不在 settings.json 里：首次使用、只用官方登录时它可能还不存在，列模型只依赖
     // CLI 自己。文件在但坏了照样报错，免得静默略过。
-    if api_key.is_none() && crate::agy_config::settings_path().exists() {
-        crate::agy_config::read_live_settings()?;
+    if api_key.is_none() {
+        tokio::task::spawn_blocking(|| {
+            if crate::agy_config::settings_path().exists() {
+                crate::agy_config::read_live_settings()?;
+            }
+            Ok::<_, String>(())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
     }
     let path = tokio::task::spawn_blocking(crate::agy_config::real_agy_bin)
         .await
@@ -43,12 +50,17 @@ pub async fn get_agy_models(
     // Dropped (and removed) after the command finishes.
     let _scratch = match &api_key {
         Some(key) => {
-            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-            let settings = dir.path().join("antigravity-cli").join("settings.json");
-            std::fs::create_dir_all(dir.path().join("antigravity-cli"))
-                .map_err(|e| e.to_string())?;
-            std::fs::write(&settings, br#"{"modelProvider":"gemini"}"#)
-                .map_err(|e| e.to_string())?;
+            let dir = tokio::task::spawn_blocking(|| -> Result<tempfile::TempDir, String> {
+                let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+                let settings = dir.path().join("antigravity-cli").join("settings.json");
+                std::fs::create_dir_all(dir.path().join("antigravity-cli"))
+                    .map_err(|e| e.to_string())?;
+                std::fs::write(&settings, br#"{"modelProvider":"gemini"}"#)
+                    .map_err(|e| e.to_string())?;
+                Ok(dir)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
             command
                 .arg(format!("--gemini_dir={}", dir.path().display()))
                 .current_dir(dir.path())
@@ -127,15 +139,16 @@ pub async fn get_opencode_models() -> Result<Vec<OpenCodeModelRef>, String> {
         if !output.status.success() {
             let stderr = super::misc::decode_command_output(&output.stderr);
             let stdout = super::misc::decode_command_output(&output.stdout);
-            let detail = if stderr.trim().is_empty() {
+            let raw_detail = if stderr.trim().is_empty() {
                 stdout.trim()
             } else {
                 stderr.trim()
             };
-            return Err(if detail.is_empty() {
+            let detail = crate::panic_hook::sanitize_diagnostic_text(raw_detail);
+            return Err(if detail.trim().is_empty() {
                 "Failed to load OpenCode models".to_string()
             } else {
-                format!("Failed to load OpenCode models: {detail}")
+                format!("Failed to load OpenCode models: {}", detail.trim())
             });
         }
 

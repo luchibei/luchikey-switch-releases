@@ -11,7 +11,9 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../../account/accountQueries";
+import { relayQueryKeys } from "../../account/queries";
 import { refreshAfterOrderPaid } from "./orderRefresh";
+import { orderStatusLabel } from "./orderStatus";
 import { paymentErrorText } from "./paymentText";
 
 const COOLDOWN_SECONDS = 5;
@@ -50,13 +52,14 @@ export function useVerifyOrder(order: PaymentOrder) {
     };
   }, []);
 
+  const cooling = cooldownSec > 0;
   useEffect(() => {
-    if (cooldownSec <= 0) return;
+    if (!cooling) return;
     const timer = window.setInterval(() => {
       setCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [cooldownSec]);
+  }, [cooling]);
 
   const run = async () => {
     if (inFlightRef.current || cooldownSec > 0) return;
@@ -68,8 +71,23 @@ export function useVerifyOrder(order: PaymentOrder) {
     try {
       const updated = await paymentApi.verify(order.outTradeNo);
       if (!isSameSessionTarget(queryClient, target)) return;
+      queryClient.setQueryData(relayQueryKeys.paymentOrder(order.id), updated);
+      if (
+        updated.status !== order.status ||
+        updated.reviewRequired !== order.reviewRequired
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: ["luchikey-relay", "payment-orders"],
+        });
+      }
       const code = updated.status.trim().toUpperCase();
-      if (code === "COMPLETED") {
+      if (updated.reviewRequired) {
+        forgetPayment(order.id);
+        if (mountedRef.current) {
+          setInlineMessage(orderStatusLabel(t, updated));
+          setShowSupport(true);
+        }
+      } else if (code === "COMPLETED") {
         toast.success(t("luchikey.orders.verifyCompleted"));
         forgetPayment(order.id);
         refreshAfterOrderPaid(queryClient, order);
@@ -77,6 +95,12 @@ export function useVerifyOrder(order: PaymentOrder) {
         toast.success(t("luchikey.orders.verifyCrediting"));
         forgetPayment(order.id);
         refreshAfterOrderPaid(queryClient, order);
+      } else if (orderPhase(updated.status) !== "pending") {
+        forgetPayment(order.id);
+        if (mountedRef.current) {
+          setInlineMessage(orderStatusLabel(t, updated));
+          setShowSupport(true);
+        }
       } else {
         if (mountedRef.current) {
           setInlineMessage(t("luchikey.orders.verifyPending"));

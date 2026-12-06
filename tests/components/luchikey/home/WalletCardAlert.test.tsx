@@ -21,6 +21,7 @@ const relay = vi.hoisted(() => ({
 const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
 const providersApi = vi.hoisted(() => ({
   getAll: vi.fn().mockResolvedValue({}),
+  getCurrent: vi.fn().mockResolvedValue(""),
 }));
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({

@@ -19,18 +19,29 @@ pub async fn stream_check_provider(
     provider_id: String,
 ) -> Result<StreamCheckResult, AppError> {
     let app_type: AppType = app_type.parse()?;
-    let providers = state.db.get_provider_rows(&app_type)?;
-    let provider = providers
-        .get(&provider_id)?
-        .ok_or_else(|| AppError::Message(format!("供应商 {provider_id} 不存在")))?;
+    let app_type_clone = app_type.clone();
+    let provider_id_clone = provider_id.clone();
+    let provider = super::run_db_task(&state, move |state| {
+        let providers = state
+            .db
+            .get_provider_rows(&app_type_clone)
+            .map_err(|e| e.to_string())?;
+        providers
+            .get(&provider_id_clone)
+            .map_err(|e| e.to_string())?
+            .cloned()
+            .ok_or_else(|| format!("供应商 {provider_id_clone} 不存在"))
+    })
+    .await
+    .map_err(AppError::Message)?;
 
     // Copilot 端点是动态的（随 OAuth token 解析），需预先取出 host 再探测；
     // 其余供应商传 None，由服务层从 settings_config 提取 base_url。无需鉴权。
-    let base_url_override = resolve_copilot_base_url_override(provider, &copilot_state).await?;
+    let base_url_override = resolve_copilot_base_url_override(&provider, &copilot_state).await?;
     let proxy_listener = state.proxy_service.active_listen_endpoint().await;
     StreamCheckService::check_with_retry_for_listener(
         &app_type,
-        provider,
+        &provider,
         &StreamCheckConfig::default(),
         base_url_override,
         proxy_listener,

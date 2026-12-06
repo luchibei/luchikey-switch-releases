@@ -52,14 +52,10 @@ export const providersQueryOptions = (appId: AppId) => ({
   // 不设 staleTime：Pi、Kimi、Copilot CLI 等应用的列表现读客户端自己的文件，终端里改完
   // 切回窗口要立刻重读。只想复用缓存的地方（如授权中心）在自己的订阅上加 staleTime。
   queryFn: async (): Promise<ProvidersQueryData> => {
-    const providers = await providersApi.getAll(appId);
-    let currentProviderId = "";
-
-    try {
-      currentProviderId = await providersApi.getCurrent(appId);
-    } catch (error) {
-      console.error("获取当前供应商失败:", error);
-    }
+    const [providers, currentProviderId] = await Promise.all([
+      providersApi.getAll(appId),
+      providersApi.getCurrent(appId),
+    ]);
 
     return {
       providers: sortProviders(providers),

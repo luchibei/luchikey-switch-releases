@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -144,6 +144,21 @@ function Segmented<T extends string>({
     <div
       role="tablist"
       aria-label={label}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        if (options.length <= 1) return;
+        event.preventDefault();
+        const idx = options.findIndex((o) => o.value === value);
+        const delta = event.key === "ArrowRight" ? 1 : -1;
+        const nextIdx =
+          (Math.max(0, idx) + delta + options.length) % options.length;
+        const nextOption = options[nextIdx];
+        if (!nextOption) return;
+        onChange(nextOption.value);
+        const tabs =
+          event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]');
+        tabs[nextIdx]?.focus();
+      }}
       className="flex rounded-lg bg-black/[0.06] p-0.5 dark:bg-white/[0.08]"
     >
       {options.map((option) => (
@@ -152,9 +167,10 @@ function Segmented<T extends string>({
           type="button"
           role="tab"
           aria-selected={option.value === value}
+          tabIndex={option.value === value ? 0 : -1}
           onClick={() => onChange(option.value)}
           className={cn(
-            "flex-1 whitespace-nowrap rounded-md font-medium transition-colors",
+            "flex-1 whitespace-nowrap rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             size === "sm" ? "px-2 py-0.5 text-[11px]" : "px-2 py-1 text-xs",
             option.value === value
               ? "bg-white text-foreground shadow-sm dark:bg-white/[0.16]"
@@ -218,12 +234,20 @@ export function UsageTab({
   );
 
   const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ["tray-panel-usage", range, refreshKey],
+    queryKey: ["tray-panel-usage", range],
     queryFn: () => loadUsage(range),
     enabled: visible,
     refetchInterval: visible ? 60_000 : false,
     placeholderData: (previous) => previous,
   });
+
+  const lastRefreshKeyRef = useRef(refreshKey);
+  useEffect(() => {
+    if (visible && refreshKey !== lastRefreshKeyRef.current) {
+      lastRefreshKeyRef.current = refreshKey;
+      void refetch();
+    }
+  }, [visible, refreshKey, refetch]);
 
   const tickFormatter = useMemo(
     () => createUsageTrendTokenTickFormatter(locale),
@@ -243,6 +267,34 @@ export function UsageTab({
       costShown: point.cost == null ? null : point.cost * rate,
     }));
   }, [data, locale, rate]);
+
+  const maxCostShown = useMemo(
+    () =>
+      chartData.reduce(
+        (max, point) =>
+          typeof point.costShown === "number" && point.costShown > max
+            ? point.costShown
+            : max,
+        0,
+      ),
+    [chartData],
+  );
+
+  const formatCostTick = (value: unknown) => {
+    const numeric = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(numeric)) return "";
+    if (numeric === 0) return `${currencySymbol}0`;
+    if (maxCostShown > 0 && maxCostShown < 0.1) {
+      return `${currencySymbol}${numeric.toFixed(3)}`;
+    }
+    if (maxCostShown > 0 && maxCostShown < 1) {
+      return `${currencySymbol}${numeric.toFixed(2)}`;
+    }
+    if (maxCostShown > 0 && maxCostShown < 10) {
+      return `${currencySymbol}${numeric.toFixed(1)}`;
+    }
+    return `${currencySymbol}${formatUsageTrendTokenTickLabel(numeric, tickFormatter)}`;
+  };
 
   const summary = data?.summary;
   // 显示币种的符号（从 0 的刻度里取，跟着设置里的币种）
@@ -278,9 +330,9 @@ export function UsageTab({
 
       {!summary && isLoading ? (
         <div className="flex h-40 items-center justify-center text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" />
+          <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
         </div>
-      ) : !summary && isError ? (
+      ) : isError ? (
         <div className="flex flex-col items-center justify-center gap-2 rounded-lg bg-black/[0.04] px-3 py-5 text-center dark:bg-white/[0.06]">
           <div className="text-xs font-medium text-danger-text">
             {t("usage.queryFailed")}
@@ -291,7 +343,7 @@ export function UsageTab({
           <button
             type="button"
             onClick={() => void refetch()}
-            className="rounded-md bg-white px-2.5 py-1 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-white/90 dark:bg-white/[0.16] dark:hover:bg-white/[0.24]"
+            className="rounded-md bg-white px-2.5 py-1 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-white/[0.16] dark:hover:bg-white/[0.24]"
           >
             {t("common.retry")}
           </button>
@@ -371,8 +423,7 @@ export function UsageTab({
                     tickCount={3}
                     tickFormatter={(value: unknown) =>
                       metric === "cost"
-                        ? // 金额刻度也写成紧凑形式（$8K），窄面板里放得下
-                          `${currencySymbol}${formatUsageTrendTokenTickLabel(value, tickFormatter)}`
+                        ? formatCostTick(value)
                         : formatUsageTrendTokenTickLabel(value, tickFormatter)
                     }
                   />

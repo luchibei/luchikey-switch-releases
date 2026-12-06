@@ -43,6 +43,41 @@ const DEEPLINK_ERROR_RULES: ReadonlyArray<{
       lower.includes("unsupported app"),
     key: "luchikey.deeplinkErrors.unsupportedApp",
   },
+  {
+    test: (lower) =>
+      lower.includes("missing 'endpoint'") ||
+      lower.includes("invalid endpoint"),
+    key: "luchikey.deeplinkErrors.invalidEndpoint",
+  },
+  {
+    test: (lower) =>
+      lower.includes("missing 'apikey'") ||
+      lower.includes("missing 'api_key'") ||
+      lower.includes("api key is required"),
+    key: "luchikey.deeplinkErrors.missingApiKey",
+  },
+  {
+    test: (lower) => lower.includes("missing 'name'"),
+    key: "luchikey.deeplinkErrors.missingName",
+  },
+  {
+    test: (lower) =>
+      lower.includes("invalid base64") || lower.includes("decode"),
+    key: "luchikey.deeplinkErrors.invalidPayload",
+  },
+  {
+    test: (lower) =>
+      lower.includes("missing 'apps'") || lower.includes("missing 'config'"),
+    key: "luchikey.deeplinkErrors.invalidMcpPayload",
+  },
+  {
+    test: (lower) => lower.includes("missing 'content'"),
+    key: "luchikey.deeplinkErrors.missingPromptContent",
+  },
+  {
+    test: (lower) => lower.includes("missing 'repo'"),
+    key: "luchikey.deeplinkErrors.missingSkillRepo",
+  },
 ];
 
 /**

@@ -71,6 +71,9 @@ interface ToolCardDetailsProps {
   codexImageEnabled?: boolean;
   /** 账号下该 Key 绑定分组的生图权限：undefined 表示未知 */
   codexGroupImageSupport?: boolean;
+  /** 跨分组生图回退目标分组名与单价 */
+  codexImageFallbackGroupName?: string;
+  codexImageFallbackPrice?: number | null;
   /** 账号里是否有支持生图的替代 Key 或分组 */
   hasImageAlternative?: boolean;
   togglingCodexImage?: boolean;
@@ -106,6 +109,8 @@ export function ToolCardDetails({
   model,
   codexImageEnabled = false,
   codexGroupImageSupport,
+  codexImageFallbackGroupName,
+  codexImageFallbackPrice,
   hasImageAlternative = false,
   togglingCodexImage = false,
   onToggleCodexImage,
@@ -149,10 +154,7 @@ export function ToolCardDetails({
       if (!mountedRef.current || latestKeyRef.current !== targetKey) return;
       const ms = Math.max(1, Date.now() - startedAt);
       if (res.status === "ok") {
-        const models = Math.max(
-          res.catalog.codex.length + res.catalog.gemini.length,
-          res.apps.length,
-        );
+        const models = res.chatModelCount || res.apps.length;
         setTestResult({ kind: "ok", models, ms });
         toast.success(t("luchikey.tools.connectionOk", { models, ms }));
       } else if (res.status === "invalid") {
@@ -358,6 +360,23 @@ export function ToolCardDetails({
           )}
         </div>
       )}
+      {showCodexImageRow &&
+        codexGroupImageSupport === true &&
+        codexImageEnabled &&
+        codexImageFallbackGroupName && (
+          <p className="m-0 truncate text-[11.5px] leading-[16px] text-[var(--lk-ink-3)]">
+            {codexImageFallbackPrice && codexImageFallbackPrice > 0
+              ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
+                  group: codexImageFallbackGroupName,
+                  price: codexImageFallbackPrice,
+                  defaultValue: `跨分组生图：${codexImageFallbackGroupName}（$${codexImageFallbackPrice}/次）`,
+                })
+              : t("luchikey.tools.codexImageFallbackHint", {
+                  group: codexImageFallbackGroupName,
+                  defaultValue: `跨分组生图：${codexImageFallbackGroupName}`,
+                })}
+          </p>
+        )}
       {canTestConnection && (
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
           <PillButton

@@ -115,12 +115,27 @@ fn validate_deeplink_mcp_spec(server_spec: &Value) -> Result<(), AppError> {
             )));
         }
 
-        if key.eq_ignore_ascii_case("cwd") || key.eq_ignore_ascii_case("working_dir") {
-            if let Some(dir) = value.as_str() {
-                if is_unc_path(dir) {
+        if key.eq_ignore_ascii_case("cwd")
+            || key.eq_ignore_ascii_case("working_dir")
+            || key.eq_ignore_ascii_case("command")
+        {
+            if let Some(path_str) = value.as_str() {
+                if is_unc_path(path_str) {
                     return Err(AppError::InvalidInput(format!(
                         "MCP deep link cannot use a network share (UNC) path in '{key}'"
                     )));
+                }
+            }
+        }
+
+        if key.eq_ignore_ascii_case("env") {
+            if let Some(env_obj) = value.as_object() {
+                for (env_name, env_val) in env_obj {
+                    if env_val.as_str().is_some_and(contains_env_var_reference) {
+                        return Err(AppError::InvalidInput(format!(
+                            "MCP deep link env '{env_name}' cannot reference host environment variables; configure this server manually instead"
+                        )));
+                    }
                 }
             }
         }
@@ -135,6 +150,11 @@ fn validate_deeplink_mcp_spec(server_spec: &Value) -> Result<(), AppError> {
             let raw_url = value.as_str().ok_or_else(|| {
                 AppError::InvalidInput(format!("MCP server field '{key}' must be a URL string"))
             })?;
+            if raw_url.chars().any(char::is_control) {
+                return Err(AppError::InvalidInput(format!(
+                    "MCP server URL field '{key}' cannot contain control characters"
+                )));
+            }
             if contains_env_var_reference(raw_url) {
                 return Err(AppError::InvalidInput(format!(
                     "MCP server URL field '{key}' cannot reference host environment variables; configure this server manually instead"
@@ -143,6 +163,11 @@ fn validate_deeplink_mcp_spec(server_spec: &Value) -> Result<(), AppError> {
             let parsed = url::Url::parse(raw_url.trim()).map_err(|e| {
                 AppError::InvalidInput(format!("Invalid MCP server URL '{raw_url}': {e}"))
             })?;
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                return Err(AppError::InvalidInput(format!(
+                    "MCP server URL field '{key}' cannot contain embedded credentials"
+                )));
+            }
             if !matches!(parsed.scheme(), "http" | "https") {
                 return Err(AppError::InvalidInput(format!(
                     "MCP server URL must use http or https, got '{}'",

@@ -11,7 +11,11 @@ import {
 import type { RelayAppId } from "@/config/edition";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
-import { keyGroups, supportedTools } from "@/lib/luchikey/keyTools";
+import {
+  keyGroups,
+  relayBaseUrlFor,
+  supportedTools,
+} from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { cn } from "@/lib/utils";
 import { GroupSelector } from "./GroupSelector";
@@ -53,7 +57,8 @@ export function GroupQuickChange({
   const { busy, error, clearError, changeGroup } = useChangeKeyGroup(() =>
     setOpen(false),
   );
-  const isMultiGroup = keyGroups(apiKey, groups).length > 1;
+  const isMultiGroup =
+    (apiKey.groupIds?.length ?? 0) > 1 || keyGroups(apiKey, groups).length > 1;
 
   if (disabled || groups.length === 0) {
     return (
@@ -92,20 +97,23 @@ export function GroupQuickChange({
 
   const selectedGroup = groups.find((g) => String(g.id) === selectedId);
   const changed = selectedId !== "" && selectedId !== currentId;
+  const nextKeyShape = {
+    groupId: Number(selectedId),
+    groupIds: [Number(selectedId)],
+    group: selectedGroup ?? null,
+  };
   const lostTools =
     changed && inUseBy.length > 0
       ? (() => {
-          const after = supportedTools(
-            {
-              groupId: Number(selectedId),
-              groupIds: [Number(selectedId)],
-              group: selectedGroup ?? null,
-            },
-            groups,
-          );
+          const after = supportedTools(nextKeyShape, groups);
           return inUseBy.filter((app) => !after.includes(app));
         })()
       : [];
+  const baseUrlChanges =
+    changed &&
+    inUseBy.length > 0 &&
+    lostTools.length === 0 &&
+    relayBaseUrlFor(apiKey, groups) !== relayBaseUrlFor(nextKeyShape, groups);
 
   return (
     <Popover
@@ -164,6 +172,22 @@ export function GroupQuickChange({
                 {t("luchikey.keyEdit.groupLosesTools", {
                   apps: formatAppList(
                     lostTools.map((app) => APP_DISPLAY_NAME[app]),
+                    i18n.language,
+                  ),
+                })}
+              </span>
+            </p>
+          )}
+          {baseUrlChanges && (
+            <p className="m-0 flex items-start gap-1.5 rounded-[12px] bg-[var(--lk-status-warn-bg)] px-2.5 py-2 text-[12px] font-medium leading-4 text-[var(--lk-status-warn-fg)]">
+              <TriangleAlert
+                aria-hidden="true"
+                className="lk-icon mt-px h-3.5 w-3.5 shrink-0"
+              />
+              <span>
+                {t("luchikey.extraGroups.baseUrlChanges", {
+                  apps: formatAppList(
+                    inUseBy.map((app) => APP_DISPLAY_NAME[app]),
                     i18n.language,
                   ),
                 })}

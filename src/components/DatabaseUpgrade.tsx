@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { EDITION } from "@/config/edition";
+import { EDITION, mapEditionUrlForHost } from "@/config/edition";
+import { relayAccountApi } from "@/lib/api/relayAccount";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -67,8 +68,26 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [downloadUrl, setDownloadUrl] = useState<string>(RELEASES_URL);
   const unlistenRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    let active = true;
+    relayAccountApi
+      .status()
+      .then((status) => {
+        if (!active || !status) return;
+        const origin =
+          (status as { effectiveOrigin?: string; host?: string })
+            .effectiveOrigin ?? status.host;
+        setDownloadUrl(mapEditionUrlForHost(RELEASES_URL, origin));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const dbVersion = payload.db_version;
   const supportedVersion = payload.supported_version;
@@ -250,7 +269,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
 
           {phase === "checking" && (
             <p className="flex items-center gap-2 text-sm text-fg-2">
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
               {t("dbUpgrade.checking", "正在检查可用更新…")}
             </p>
           )}
@@ -298,7 +317,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
             <div className="space-y-2">
               <div className="flex items-center justify-between text-sm">
                 <span className="flex items-center gap-2 text-fg-2">
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
                   {percent === null
                     ? t("dbUpgrade.preparing", "正在准备更新…")
                     : t("dbUpgrade.downloading", "正在下载更新…")}
@@ -310,7 +329,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
               <div className="h-2 w-full overflow-hidden rounded-full bg-subtle">
                 <div
                   className={`h-full rounded-full bg-warning transition-all duration-200 ${
-                    percent === null ? "w-1/3 animate-pulse" : ""
+                    percent === null ? "w-1/3 motion-safe:animate-pulse" : ""
                   }`}
                   style={
                     percent === null ? undefined : { width: `${percent}%` }
@@ -337,7 +356,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
               <Button
                 variant="solid"
                 className="gap-2"
-                onClick={() => openExternalSafe(RELEASES_URL)}
+                onClick={() => openExternalSafe(downloadUrl)}
               >
                 <ExternalLink className="h-4 w-4" />
                 {t("dbUpgrade.openDownloadPage", "前往下载最新版")}
@@ -363,7 +382,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
               <Button
                 variant="outline"
                 className="gap-2"
-                onClick={() => openExternalSafe(RELEASES_URL)}
+                onClick={() => openExternalSafe(downloadUrl)}
               >
                 <ExternalLink className="h-4 w-4" />
                 {phase === "upgradable"

@@ -1947,3 +1947,39 @@ export const setCodexImageExtension = (
   lines.splice(insertIndex, 0, CODEX_IMAGE_EXTENSION_HEADERS_LINE);
   return finalizeTomlText(lines);
 };
+
+const TOML_MODEL_CATALOG_URL_PATTERN = /^\s*model_catalog_url\s*=\s*(.+)$/;
+
+/**
+ * 按映射函数更新 Codex config.toml 中的 `model_catalog_url`（兼容顶层与 `[model_providers.*]` 子段）。
+ */
+export const mapCodexModelCatalogUrl = (
+  configText: string,
+  mapper: (currentUrl: string) => string | undefined,
+): string => {
+  const normalizedText = normalizeTomlText(configText);
+  if (!normalizedText) return normalizedText;
+  const lines = normalizedText.split("\n");
+  const matches = findTomlAssignments(lines, TOML_MODEL_CATALOG_URL_PATTERN);
+  if (matches.length === 0) return configText;
+
+  let changed = false;
+  for (const match of matches) {
+    let parsedUrl: unknown;
+    try {
+      parsedUrl = (parseToml(lines[match.index]) as Record<string, unknown>)
+        .model_catalog_url;
+    } catch {
+      continue;
+    }
+    if (typeof parsedUrl !== "string" || !parsedUrl.trim()) continue;
+    const nextUrl = mapper(parsedUrl.trim());
+    if (!nextUrl || nextUrl === parsedUrl.trim()) continue;
+    const indent = lines[match.index].match(/^(\s*)/)?.[1] ?? "";
+    lines[match.index] =
+      `${indent}model_catalog_url = ${tomlBasicString(nextUrl)}`;
+    changed = true;
+  }
+
+  return changed ? finalizeTomlText(lines) : configText;
+};

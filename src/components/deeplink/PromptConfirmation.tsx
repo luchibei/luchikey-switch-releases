@@ -9,11 +9,13 @@ export function PromptConfirmation({
   request,
   enableAfterImport,
   onEnableAfterImportChange,
+  disabled = false,
 }: {
   request: DeepLinkImportRequest;
   /** 导入后是否立即启用：用户在确认框里决定，链接里的 enabled 只是初始值 */
   enableAfterImport: boolean;
   onEnableAfterImportChange: (enabled: boolean) => void;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const [isContentExpanded, setIsContentExpanded] = useState(false);
@@ -84,12 +86,13 @@ export function PromptConfirmation({
           id="deeplink-prompt-enable-after-import"
           checked={enableAfterImport}
           onCheckedChange={onEnableAfterImportChange}
+          disabled={disabled}
         />
       </div>
 
       {enableAfterImport && (
         <div className="text-warning-text text-sm flex items-center gap-2">
-          <span>⚠️</span>
+          <span aria-hidden="true">⚠️</span>
           <span>{t("deeplink.prompt.enabledWarning")}</span>
         </div>
       )}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Bar,
@@ -24,6 +24,8 @@ import {
 } from "@/lib/luchikey/usageFormat";
 import { cn } from "@/lib/utils";
 import { usePrefersReducedMotion } from "./usePrefersReducedMotion";
+
+const AXIS_TICK = { fill: "var(--lk-ink-3)", fontSize: 11 } as const;
 
 type TokenSeriesKey = "input" | "output" | "cacheWrite" | "cacheRead";
 
@@ -86,6 +88,45 @@ export function AccountTrendChart({
 
   const activeTokenKeys = TOKEN_SERIES.filter((s) => visibleTokens[s.key]);
   const onlyOneTokenLeft = activeTokenKeys.length <= 1;
+
+  const chartData = useMemo(() => [...rows], [rows]);
+  const chartMargin = useMemo(
+    () => ({
+      top: 6,
+      right: metric === "tokens" && showRate ? 4 : 8,
+      left: 0,
+      bottom: 0,
+    }),
+    [metric, showRate],
+  );
+  const formatLeftTick = useCallback(
+    (value: number) => formatAxis(value, metric, locale),
+    [metric, locale],
+  );
+  const formatRateTick = useCallback((value: number) => `${value}%`, []);
+  const renderTooltip = useCallback(
+    ({
+      active,
+      payload,
+    }: {
+      active?: boolean;
+      payload?: ReadonlyArray<{ payload?: unknown }>;
+    }) => {
+      if (!active || !payload?.length) return null;
+      const row = payload[0]?.payload as TrendChartPoint | undefined;
+      if (!row) return null;
+      return (
+        <TrendTooltip
+          row={row}
+          metric={metric}
+          visibleTokens={visibleTokens}
+          showRate={showRate}
+          locale={locale}
+        />
+      );
+    },
+    [metric, visibleTokens, showRate, locale],
+  );
 
   const toggleTokenSeries = (key: TokenSeriesKey) => {
     setVisibleTokens((prev) => {
@@ -159,15 +200,7 @@ export function AccountTrendChart({
         className="h-[200px] w-full min-w-0"
       >
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart
-            data={[...rows]}
-            margin={{
-              top: 6,
-              right: metric === "tokens" && showRate ? 4 : 8,
-              left: 0,
-              bottom: 0,
-            }}
-          >
+          <ComposedChart data={chartData} margin={chartMargin}>
             <CartesianGrid
               vertical={false}
               stroke="var(--lk-chart-grid)"
@@ -177,19 +210,17 @@ export function AccountTrendChart({
               dataKey="label"
               interval="preserveStartEnd"
               minTickGap={24}
-              tick={{ fill: "var(--lk-ink-3)", fontSize: 11 }}
+              tick={AXIS_TICK}
               axisLine={false}
               tickLine={false}
             />
             <YAxis
               yAxisId="left"
               width={48}
-              tick={{ fill: "var(--lk-ink-3)", fontSize: 11 }}
+              tick={AXIS_TICK}
               axisLine={false}
               tickLine={false}
-              tickFormatter={(value: number) =>
-                formatAxis(value, metric, locale)
-              }
+              tickFormatter={formatLeftTick}
             />
             {metric === "tokens" && showRate && (
               <YAxis
@@ -197,28 +228,13 @@ export function AccountTrendChart({
                 orientation="right"
                 domain={[0, 100]}
                 width={38}
-                tick={{ fill: "var(--lk-ink-3)", fontSize: 11 }}
+                tick={AXIS_TICK}
                 axisLine={false}
                 tickLine={false}
-                tickFormatter={(value: number) => `${value}%`}
+                tickFormatter={formatRateTick}
               />
             )}
-            <Tooltip
-              content={({ active, payload }) => {
-                if (!active || !payload?.length) return null;
-                const row = payload[0]?.payload as TrendChartPoint | undefined;
-                if (!row) return null;
-                return (
-                  <TrendTooltip
-                    row={row}
-                    metric={metric}
-                    visibleTokens={visibleTokens}
-                    showRate={showRate}
-                    locale={locale}
-                  />
-                );
-              }}
-            />
+            <Tooltip content={renderTooltip} />
             {metric === "cost" && (
               <Bar
                 yAxisId="left"

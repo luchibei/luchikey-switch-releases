@@ -117,6 +117,10 @@ pub(super) fn should_strip_codex_client_fingerprint_header(
 /// 只有带着 ChatGPT 登录的内置 openai 才会发的请求头：账号、组织 / 项目、设备证明和
 /// 内置 openai 的固定版本头。会话、客户端标识（`session_id`、`originator`、`x-codex-*`）
 /// 任何 Codex 客户端都发，不在其中。
+///
+/// 注：`codex_direct.rs` 写入 Codex `config.toml` 的 `x-openai-actor-authorization =
+/// "local-image-extension"` 仅用于 Codex CLI 本地判定生图扩展开关，并非上游鉴权/能力头；
+/// 转发给非官方托管上游时由 `x-openai-` 前缀规则统一剥离，避免向第三方上游泄漏本地标记头。
 pub(super) fn is_chatgpt_identity_header(key_str: &str) -> bool {
     matches!(
         key_str,
@@ -226,22 +230,59 @@ fn normalized_host_name(authority_or_host: &str) -> String {
         .to_ascii_lowercase()
 }
 
+fn parse_accept_encoding_qvalue(part: &str) -> f32 {
+    for param in part.split(';').skip(1) {
+        let param = param.trim();
+        if let Some((k, v)) = param.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("q") {
+                return v.trim().parse::<f32>().ok().unwrap_or(0.0).clamp(0.0, 1.0);
+            }
+        }
+    }
+    1.0
+}
+
 fn client_explicitly_requests_identity(headers: &axum::http::HeaderMap) -> bool {
-    headers
+    let mut identity_positive = false;
+    let mut gzip_positive = false;
+    let mut gzip_explicit_zero = false;
+    let mut wildcard_positive = false;
+
+    for val in headers
         .get_all(http::header::ACCEPT_ENCODING)
         .iter()
         .filter_map(|v| v.to_str().ok())
-        .any(|val| {
-            val.split(',')
-                .map(|part| {
-                    part.split(';')
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase()
-                })
-                .any(|enc| enc == "identity")
-        })
+    {
+        for part in val.split(',') {
+            let coding = part
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if coding.is_empty() {
+                continue;
+            }
+            let q = parse_accept_encoding_qvalue(part);
+            match coding.as_str() {
+                "identity" if q > 0.0 => identity_positive = true,
+                "gzip" | "x-gzip" => {
+                    if q > 0.0 {
+                        gzip_positive = true;
+                    } else {
+                        gzip_explicit_zero = true;
+                    }
+                }
+                "*" if q > 0.0 => wildcard_positive = true,
+                _ => {}
+            }
+        }
+    }
+
+    if gzip_explicit_zero {
+        return true;
+    }
+    identity_positive && !gzip_positive && !wildcard_positive
 }
 
 /// Returns true when streaming `Accept-Encoding: gzip` should be requested from
@@ -759,5 +800,48 @@ impl OutboundHeaderPlan<'_> {
         }
 
         ordered_headers
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_local_image_extension_marker_header_for_unmanaged_upstream() {
+        assert!(should_strip_codex_client_fingerprint_header(
+            "x-openai-actor-authorization",
+            false,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn client_explicitly_requests_identity_respects_qvalues_and_gzip() {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(
+            http::header::ACCEPT_ENCODING,
+            http::HeaderValue::from_static("identity"),
+        );
+        assert!(client_explicitly_requests_identity(&h));
+
+        h.insert(
+            http::header::ACCEPT_ENCODING,
+            http::HeaderValue::from_static("gzip, identity"),
+        );
+        assert!(!client_explicitly_requests_identity(&h));
+
+        h.insert(
+            http::header::ACCEPT_ENCODING,
+            http::HeaderValue::from_static("identity;q=0"),
+        );
+        assert!(!client_explicitly_requests_identity(&h));
+
+        h.insert(
+            http::header::ACCEPT_ENCODING,
+            http::HeaderValue::from_static("br, gzip;q=0"),
+        );
+        assert!(client_explicitly_requests_identity(&h));
     }
 }

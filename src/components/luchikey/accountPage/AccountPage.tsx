@@ -87,7 +87,7 @@ export function AccountPage() {
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.mcpConfig });
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.mcpGrants });
     void queryClient.invalidateQueries({
-      queryKey: relayQueryKeys.mcpLocalServers,
+      queryKey: ["mcp", "all"],
     });
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.publicSettings,

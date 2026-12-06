@@ -149,9 +149,9 @@ export function periodRate(baseRate: number, periodMultiplier: number): number {
   return Math.round(baseRate * periodMultiplier * 1000) / 1000;
 }
 
-/** 格式化 HH:mm:ss–HH:mm:ss 时段，去掉末尾 :00 */
+/** 格式化 HH:mm:ss–HH:mm:ss 时段，仅去掉末尾秒级 :00，保留 HH:mm 的整点 :00 */
 export function formatTimeWindow(startTime: string, endTime: string): string {
-  const trim = (s: string) => s.trim().replace(/:00$/, "");
+  const trim = (s: string) => s.trim().replace(/^(\d{1,2}:\d{2}):00$/, "$1");
   return `${trim(startTime)}–${trim(endTime)}`;
 }
 

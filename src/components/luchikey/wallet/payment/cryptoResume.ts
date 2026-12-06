@@ -53,8 +53,9 @@ export function cryptoResumeFromCheckout(
  */
 export function cryptoCheckoutFallback(
   order: PaymentOrder,
+  consoleOrigin?: string | null,
 ): CreatedOrder | null {
-  const payUrl = safePaymentUrl(order.payUrl);
+  const payUrl = safePaymentUrl(order.payUrl, consoleOrigin);
   if (!payUrl) return null;
   return {
     ...baseCreatedOrder(order),

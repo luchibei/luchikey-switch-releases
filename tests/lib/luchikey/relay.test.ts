@@ -97,6 +97,7 @@ describe("classifyRelayModels", () => {
       apps: ["claude"],
       models: {},
       catalog: { codex: [], gemini: [] },
+      chatModelCount: 2,
     });
   });
 
@@ -107,6 +108,7 @@ describe("classifyRelayModels", () => {
       apps: ["codex"],
       models: { codex: "gpt-6.2-sol" },
       catalog: { codex: ["gpt-5.6-sol", "gpt-6.2-sol"], gemini: [] },
+      chatModelCount: 2,
     });
   });
 
@@ -153,13 +155,23 @@ describe("classifyRelayModels", () => {
         "gpt-4o-mini-tts",
         "",
       ]),
-    ).toEqual({ apps: [], models: {}, catalog: { codex: [], gemini: [] } });
+    ).toEqual({
+      apps: [],
+      models: {},
+      catalog: { codex: [], gemini: [] },
+      chatModelCount: 0,
+    });
   });
 
   it("does not mistake other vendors' models for a supported tool", () => {
     expect(
       classifyRelayModels(["grok-4.5", "deepseek-v4-pro", "kimi-k3.1-pro"]),
-    ).toEqual({ apps: [], models: {}, catalog: { codex: [], gemini: [] } });
+    ).toEqual({
+      apps: [],
+      models: {},
+      catalog: { codex: [], gemini: [] },
+      chatModelCount: 3,
+    });
   });
 });
 
@@ -173,6 +185,7 @@ describe("checkRelayKey", () => {
       apps: ["codex"],
       models: { codex: "gpt-6.2-sol" },
       catalog: { codex: ["gpt-6.2-sol"], gemini: [] },
+      chatModelCount: 1,
     });
     expect(fetchModelsForConfig).toHaveBeenCalledWith(
       "https://sub2api.luchikey.com",
@@ -393,7 +406,9 @@ describe("applyRelayKey", () => {
       models: { codex: "gpt-7-test" },
     });
 
-    expect(results).toEqual([{ appId: "codex", ok: true }]);
+    expect(results).toEqual([
+      { appId: "codex", ok: true, providerId: "luchikey-codex" },
+    ]);
     expect(providersApi.add).toHaveBeenCalledTimes(1);
     const [added, appId] = providersApi.add.mock.calls[0];
     expect(appId).toBe("codex");
@@ -501,7 +516,9 @@ describe("applyRelayKey", () => {
       activate: true,
     });
 
-    expect(results).toEqual([{ appId: "claude", ok: true }]);
+    expect(results).toEqual([
+      { appId: "claude", ok: true, providerId: "luchikey-claude" },
+    ]);
     expect(providersApi.switch).toHaveBeenCalledWith(
       "luchikey-claude",
       "claude",
@@ -525,7 +542,7 @@ describe("applyRelayKey", () => {
 
     expect(results).toEqual([
       { appId: "codex", ok: false, error: "config.toml is locked" },
-      { appId: "gemini", ok: true },
+      { appId: "gemini", ok: true, providerId: "luchikey-gemini" },
     ]);
     expect(providersApi.switch).toHaveBeenCalledTimes(1);
     expect(providersApi.switch).toHaveBeenCalledWith(
@@ -905,9 +922,10 @@ describe("applyRelayKey and switchRelayMode fixed-ID collision & live sync", () 
       activate: false,
     });
 
-    expect(results).toEqual([{ appId: "claude", ok: true }]);
+    expect(results).toMatchObject([{ appId: "claude", ok: true }]);
     expect(providersApi.add).toHaveBeenCalledTimes(1);
     const created = providersApi.add.mock.calls[0][0] as Provider;
+    expect(results[0].providerId).toBe(created.id);
     expect(created.name).toBe("LuchiKey");
     expect(created.id).not.toBe("luchikey-claude");
     expect(created.id.startsWith("luchikey-claude-")).toBe(true);

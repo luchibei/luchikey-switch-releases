@@ -216,7 +216,7 @@ function BrowserAuthView({
           <div className="flex items-center gap-2 font-semibold text-[var(--lk-ink-1)]">
             <Loader2
               aria-hidden="true"
-              className="h-4 w-4 shrink-0 animate-spin text-[var(--lk-link)]"
+              className="h-4 w-4 shrink-0 motion-safe:animate-spin text-[var(--lk-link)]"
             />
             <span>{t("luchikey.auth.browserAuth.waitingTitle")}</span>
           </div>

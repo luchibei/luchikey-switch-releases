@@ -274,7 +274,7 @@ export function AmountForm(props: AmountFormProps) {
     });
   const allOverLimitText = useMemo(() => {
     if (!allOverLimit) return null;
-    const range = payableRange(names, methods);
+    const range = payableRange(names, methods, currency);
     const fmt = (v: number) =>
       formatPayAmount(v, currency, locale).replace(/\.0+$/, "");
     const rangeText =
@@ -369,7 +369,9 @@ export function AmountForm(props: AmountFormProps) {
     info.multiplier > 0 && currency !== "USD"
       ? (usd: number) =>
           formatPayAmount(
-            Math.ceil((usd / info.multiplier) * 10 ** payDigits) /
+            Math.ceil(
+              Math.max(0, (usd / info.multiplier) * 10 ** payDigits - 1e-9),
+            ) /
               10 ** payDigits,
             currency,
             locale,

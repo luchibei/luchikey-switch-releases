@@ -924,7 +924,7 @@ pub(crate) fn usage_logging_enabled(state: &ProxyState) -> bool {
 /// 「按代理发出的请求计价、不信任上游回显」，接管场景下发出的请求模型是
 /// 映射后的 Y 而非客户端别名 X，按 X 计价会用错定价表行。
 #[allow(clippy::too_many_arguments)]
-async fn log_usage_internal(
+pub(super) async fn log_usage_internal(
     state: &ProxyState,
     provider_id: &str,
     multiplier: rust_decimal::Decimal,

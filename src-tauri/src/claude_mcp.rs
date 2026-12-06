@@ -2,7 +2,7 @@ use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::config::{atomic_write, get_claude_mcp_path, is_wsl_path};
+use crate::config::{atomic_write_private, get_claude_mcp_path, is_wsl_path};
 use crate::error::AppError;
 
 /// 需要在 Windows 上用 cmd /c 包装的命令
@@ -82,7 +82,7 @@ fn write_json_value(path: &Path, value: &Value) -> Result<(), AppError> {
     }
     let json =
         serde_json::to_string_pretty(value).map_err(|e| AppError::JsonSerialize { source: e })?;
-    atomic_write(path, json.as_bytes())
+    atomic_write_private(path, json.as_bytes())
 }
 
 pub fn read_mcp_json() -> Result<Option<String>, AppError> {
@@ -97,6 +97,7 @@ pub fn read_mcp_json() -> Result<Option<String>, AppError> {
 /// 在 ~/.claude.json 根对象写入 hasCompletedOnboarding=true（用于跳过 Claude Code 初次安装确认）
 /// 仅增量写入该字段，其他字段保持不变
 pub fn set_has_completed_onboarding() -> Result<bool, AppError> {
+    let _guard = crate::live::engine::lock_app("claude");
     let path = user_config_path();
     let mut root = if path.exists() {
         read_json_value(&path)?
@@ -124,6 +125,7 @@ pub fn set_has_completed_onboarding() -> Result<bool, AppError> {
 /// 删除 ~/.claude.json 根对象的 hasCompletedOnboarding 字段（恢复 Claude Code 初次安装确认）
 /// 仅增量删除该字段，其他字段保持不变
 pub fn clear_has_completed_onboarding() -> Result<bool, AppError> {
+    let _guard = crate::live::engine::lock_app("claude");
     let path = user_config_path();
     if !path.exists() {
         return Ok(false);
@@ -165,6 +167,7 @@ pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>
 pub fn set_mcp_servers_map(
     servers: &std::collections::HashMap<String, Value>,
 ) -> Result<(), AppError> {
+    let _guard = crate::live::engine::lock_app("claude");
     let path = user_config_path();
     let mut root = if path.exists() {
         read_json_value(&path)?

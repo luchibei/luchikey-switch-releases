@@ -5,7 +5,9 @@
 use super::run_db_task;
 use crate::proxy::http_client;
 use crate::store::AppState;
+use futures::stream::{FuturesUnordered, StreamExt};
 use serde::Serialize;
+use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -96,14 +98,124 @@ pub struct ProxyTestResult {
     pub success: bool,
     /// 延迟（毫秒）
     pub latency_ms: u64,
-    /// 错误信息
+    /// 错误信息（日志与兜底用）
     pub error: Option<String>,
+    /// 结构化错误码（供前端映射为双语提示）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+const PROXY_TEST_TIMEOUT_SECS: u64 = 10;
+
+/// 代理探测目标：优先包含中转站域名，再附公共端点，全部并发发起、首个成功即返回。
+const PROXY_TEST_TARGETS: &[&str] = &[
+    "https://sub2api.luchikey.com",
+    "https://api.anthropic.com",
+    "https://httpbin.org/get",
+    "https://www.google.com",
+];
+
+fn probe_error_priority(code: &str) -> u8 {
+    match code {
+        "auth" => 5,
+        "tls" => 4,
+        "dns" => 3,
+        "connect" => 2,
+        "timeout" => 1,
+        _ => 0,
+    }
+}
+
+fn classify_proxy_error_text(msg: &str) -> &'static str {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("407")
+        || lower.contains("proxy authentication")
+        || lower.contains("proxy auth")
+        || lower.contains("authentication required")
+    {
+        return "auth";
+    }
+    if lower.contains("tls")
+        || lower.contains("ssl")
+        || lower.contains("certificate")
+        || lower.contains("handshake")
+    {
+        return "tls";
+    }
+    if lower.contains("dns")
+        || lower.contains("failed to lookup")
+        || lower.contains("name or service not known")
+        || lower.contains("no such host")
+        || lower.contains("resolve")
+    {
+        return "dns";
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return "timeout";
+    }
+    if lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("unreachable")
+        || lower.contains("connect")
+    {
+        return "connect";
+    }
+    "all_failed"
+}
+
+fn classify_proxy_reqwest_error(err: &reqwest::Error, clean_msg: &str) -> &'static str {
+    let by_text = classify_proxy_error_text(clean_msg);
+    if by_text != "all_failed" {
+        return by_text;
+    }
+    if err.is_timeout() {
+        return "timeout";
+    }
+    if err.is_connect() {
+        return "connect";
+    }
+    "all_failed"
+}
+
+async fn probe_first_success<F, Fut>(
+    targets: &[&'static str],
+    probe: F,
+) -> Result<&'static str, (String, &'static str)>
+where
+    F: Fn(&'static str) -> Fut,
+    Fut: Future<Output = Result<(), (String, &'static str)>>,
+{
+    let mut inflight = FuturesUnordered::new();
+    for &target in targets {
+        let fut = probe(target);
+        inflight.push(async move { (target, fut.await) });
+    }
+
+    let mut best_error: Option<(String, &'static str)> = None;
+    while let Some((target, outcome)) = inflight.next().await {
+        match outcome {
+            Ok(()) => return Ok(target),
+            Err((msg, code)) => {
+                let replace = match &best_error {
+                    None => true,
+                    Some((_, current_code)) => {
+                        probe_error_priority(code) > probe_error_priority(current_code)
+                    }
+                };
+                if replace {
+                    best_error = Some((msg, code));
+                }
+            }
+        }
+    }
+
+    Err(best_error.unwrap_or_else(|| ("All test targets failed".to_string(), "all_failed")))
 }
 
 /// 测试代理连接
 ///
-/// 通过指定的代理 URL 发送测试请求，返回连接结果和延迟。
-/// 使用多个测试目标，任一成功即认为代理可用。
+/// 通过指定的代理 URL **并发**向多个目标发送探测请求，任一成功立即返回（并取消其余请求），
+/// 避免串行等待 30+ 秒。
 #[tauri::command]
 pub async fn test_proxy_url(url: String) -> Result<ProxyTestResult, String> {
     let trimmed = url.trim();
@@ -120,8 +232,8 @@ pub async fn test_proxy_url(url: String) -> Result<ProxyTestResult, String> {
     let client = reqwest::Client::builder()
         .proxy(proxy)
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(10))
-        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(Duration::from_secs(PROXY_TEST_TIMEOUT_SECS))
+        .connect_timeout(Duration::from_secs(PROXY_TEST_TIMEOUT_SECS))
         .build()
         .map_err(|e| {
             format!(
@@ -130,57 +242,65 @@ pub async fn test_proxy_url(url: String) -> Result<ProxyTestResult, String> {
             )
         })?;
 
-    // 使用多个测试目标，提高兼容性
-    // 优先使用 httpbin（专门用于 HTTP 测试），回退到其他公共端点
-    let test_urls = [
-        "https://httpbin.org/get",
-        "https://www.google.com",
-        "https://api.anthropic.com",
-    ];
-
-    let mut last_error = None;
-
-    for test_url in test_urls {
-        match client.head(test_url).send().await {
-            Ok(resp) => {
-                let latency = start.elapsed().as_millis() as u64;
-                log::debug!(
-                    "[GlobalProxy] Test successful: {} -> {} via {} ({}ms)",
-                    http_client::mask_url(trimmed),
-                    test_url,
-                    resp.status(),
-                    latency
-                );
-                return Ok(ProxyTestResult {
-                    success: true,
-                    latency_ms: latency,
-                    error: None,
-                });
-            }
-            Err(e) => {
-                let clean = e.without_url().to_string();
-                log::debug!("[GlobalProxy] Test to {test_url} failed: {clean}");
-                last_error = Some(clean);
+    let outcome = probe_first_success(PROXY_TEST_TARGETS, |test_url| {
+        let client = client.clone();
+        async move {
+            match client.head(test_url).send().await {
+                Ok(resp) => {
+                    if resp.status() == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+                        let msg = format!("HTTP {}", resp.status());
+                        log::debug!("[GlobalProxy] Test to {test_url} requires proxy auth");
+                        return Err((msg, "auth"));
+                    }
+                    log::debug!(
+                        "[GlobalProxy] Test target reachable: {test_url} -> {}",
+                        resp.status()
+                    );
+                    Ok(())
+                }
+                Err(e) => {
+                    let e = e.without_url();
+                    let clean = e.to_string();
+                    let code = classify_proxy_reqwest_error(&e, &clean);
+                    log::debug!("[GlobalProxy] Test to {test_url} failed ({code}): {clean}");
+                    Err((clean, code))
+                }
             }
         }
-    }
-
-    // 所有测试目标都失败
-    let latency = start.elapsed().as_millis() as u64;
-    let error_msg = last_error.unwrap_or_else(|| "All test targets failed".to_string());
-
-    log::debug!(
-        "[GlobalProxy] Test failed: {} -> {} ({}ms)",
-        http_client::mask_url(trimmed),
-        error_msg,
-        latency
-    );
-
-    Ok(ProxyTestResult {
-        success: false,
-        latency_ms: latency,
-        error: Some(error_msg),
     })
+    .await;
+
+    let latency = start.elapsed().as_millis() as u64;
+    match outcome {
+        Ok(hit_url) => {
+            log::debug!(
+                "[GlobalProxy] Test successful: {} -> {} ({}ms)",
+                http_client::mask_url(trimmed),
+                hit_url,
+                latency
+            );
+            Ok(ProxyTestResult {
+                success: true,
+                latency_ms: latency,
+                error: None,
+                error_code: None,
+            })
+        }
+        Err((error_msg, error_code)) => {
+            log::debug!(
+                "[GlobalProxy] Test failed ({error_code}): {} -> {} ({}ms)",
+                http_client::mask_url(trimmed),
+                error_msg,
+                latency
+            );
+            Ok(ProxyTestResult {
+                success: false,
+                latency_ms: latency,
+                error: Some(error_msg),
+                error_code: Some(error_code.to_string()),
+            })
+        }
+    }
 }
 
 /// 出站代理状态信息
@@ -258,4 +378,89 @@ pub async fn scan_local_proxies() -> Vec<DetectedProxy> {
     })
     .await
     .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::sync::{Barrier, Notify};
+
+    #[tokio::test]
+    async fn probe_first_success_short_circuits_without_waiting_for_slow_targets() {
+        let never = Arc::new(Notify::new());
+        let targets = ["https://slow-1", "https://fast", "https://slow-2"];
+        let res = tokio::time::timeout(
+            Duration::from_secs(1),
+            probe_first_success(&targets, |target| {
+                let never = Arc::clone(&never);
+                async move {
+                    if target == "https://fast" {
+                        Ok(())
+                    } else {
+                        never.notified().await;
+                        Err(("timed out".to_string(), "timeout"))
+                    }
+                }
+            }),
+        )
+        .await
+        .expect("probe must short-circuit immediately on first success");
+        assert_eq!(res, Ok("https://fast"));
+    }
+
+    #[tokio::test]
+    async fn probe_first_success_runs_all_targets_concurrently() {
+        let barrier = Arc::new(Barrier::new(3));
+        let targets = ["https://a", "https://b", "https://c"];
+        let res = tokio::time::timeout(
+            Duration::from_secs(1),
+            probe_first_success(&targets, |target| {
+                let barrier = Arc::clone(&barrier);
+                async move {
+                    // 只有 3 个探测真正并发启动才能通过 Barrier
+                    barrier.wait().await;
+                    match target {
+                        "https://a" => Err(("timed out".to_string(), "timeout")),
+                        "https://b" => {
+                            Err(("407 Proxy Authentication Required".to_string(), "auth"))
+                        }
+                        _ => Err(("connection refused".to_string(), "connect")),
+                    }
+                }
+            }),
+        )
+        .await
+        .expect("all targets must be probed concurrently");
+        assert_eq!(
+            res,
+            Err(("407 Proxy Authentication Required".to_string(), "auth"))
+        );
+    }
+
+    #[test]
+    fn classify_proxy_error_text_maps_known_failure_classes() {
+        assert_eq!(
+            classify_proxy_error_text("HTTP 407 Proxy Authentication Required"),
+            "auth"
+        );
+        assert_eq!(
+            classify_proxy_error_text("invalid peer certificate: UnknownIssuer"),
+            "tls"
+        );
+        assert_eq!(
+            classify_proxy_error_text("dns error: failed to lookup address information"),
+            "dns"
+        );
+        assert_eq!(classify_proxy_error_text("operation timed out"), "timeout");
+        assert_eq!(
+            classify_proxy_error_text("tcp connect error: connection refused"),
+            "connect"
+        );
+        assert_eq!(
+            classify_proxy_error_text("something completely unknown"),
+            "all_failed"
+        );
+        assert!(PROXY_TEST_TARGETS.contains(&"https://sub2api.luchikey.com"));
+    }
 }

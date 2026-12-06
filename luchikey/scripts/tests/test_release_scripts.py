@@ -310,6 +310,115 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             self.assertIn(tar_gz.name, rendered)
             self.assertIn(f"sha256sum ./{deb.name}", rendered)
 
+    def test_appimage_without_sig_fails_fast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            win_dir = root / "win"
+            linux_dir = root / "linux"
+            out_dir = root / "out"
+            win_dir.mkdir()
+            linux_dir.mkdir()
+
+            ver = "1.0.15"
+            exe = win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe"
+            exe.write_bytes(b"setup-binary")
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{exe.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-portable.zip").write_bytes(b"portable-zip")
+            (linux_dir / f"LuchiKey-Switch_{ver}_amd64.AppImage").write_bytes(b"appimage-bytes")
+
+            with self.assertRaises(SystemExit):
+                manifest_mod.build_bundle(
+                    version=ver,
+                    win_dir=win_dir,
+                    mac_dir=None,
+                    linux_dir=linux_dir,
+                    out_root=out_dir,
+                )
+
+    def test_streaming_sha256_and_msi_rendering(self) -> None:
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            win_dir = root / "win"
+            out_dir = root / "out"
+            win_dir.mkdir()
+
+            ver = "1.0.15"
+            payload = b"A" * (1024 * 1024 + 137)
+            expected_sha = hashlib.sha256(payload).hexdigest()
+
+            exe = win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe"
+            exe.write_bytes(payload)
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{exe.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-portable.zip").write_bytes(b"portable-zip")
+
+            msi = win_dir / f"LuchiKey-Switch_{ver}_x64_en-US.msi"
+            msi.write_bytes(b"msi-payload")
+            (win_dir / f"LuchiKey-Switch_{ver}_x64_en-US.msi.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{msi.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+
+            manifest_mod.build_bundle(
+                version=ver,
+                win_dir=win_dir,
+                mac_dir=None,
+                out_root=out_dir,
+            )
+
+            ver_dir = out_dir / f"v{ver}"
+            dl = json.loads((ver_dir / "downloads.json").read_text(encoding="utf-8"))
+            by_id = {item["id"]: item for item in dl["artifacts"]}
+            self.assertEqual(by_id["windows-x64-nsis"]["sha256"], expected_sha)
+            self.assertIn("windows-x64-msi", by_id)
+
+            html_out = out_dir / "index.html"
+            rc = render_mod.main(
+                [
+                    "--manifest",
+                    str(out_dir / "latest.json"),
+                    "--version-dir",
+                    str(ver_dir),
+                    "--out",
+                    str(html_out),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            rendered = html_out.read_text(encoding="utf-8")
+            self.assertIn(msi.name, rendered)
+            self.assertIn(f"Get-FileHash .\\{msi.name} -Algorithm SHA256", rendered)
+
+
+class CspInlineScriptHashTests(unittest.TestCase):
+    def test_html_inline_scripts_match_tauri_csp_sha256(self) -> None:
+        import hashlib
+        import re
+
+        repo_root = SCRIPTS_DIR.parent.parent
+        tauri_conf = json.loads((repo_root / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+        csp = str(tauri_conf["app"]["security"]["csp"])
+        csp_hashes = set(re.findall(r"'sha256-([A-Za-z0-9+/=]+)'", csp))
+        self.assertTrue(csp_hashes, "Expected at least one sha256 hash in tauri.conf.json CSP")
+
+        for rel_path in ("src/index.html", "src/tray-panel.html"):
+            html_text = (repo_root / rel_path).read_text(encoding="utf-8").replace("\r\n", "\n")
+            inline_scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html_text, flags=re.DOTALL)
+            self.assertTrue(inline_scripts, f"Expected inline script in {rel_path}")
+            for script_body in inline_scripts:
+                digest_b64 = base64.b64encode(hashlib.sha256(script_body.encode("utf-8")).digest()).decode("ascii")
+                self.assertIn(
+                    digest_b64,
+                    csp_hashes,
+                    f"{rel_path} inline script LF SHA-256 ({digest_b64}) missing from tauri.conf.json CSP",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

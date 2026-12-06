@@ -2,10 +2,6 @@ import { EDITION } from "@/config/edition";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { keyGroups } from "@/lib/luchikey/keyTools";
 
-/** 「在其他软件中使用」里给的几种旧写法 ID（兼容保留） */
-export const SNIPPET_IDS = ["claudeCode", "codex", "curl", "python"] as const;
-export type SnippetId = (typeof SNIPPET_IDS)[number];
-
 /** 环境变量的写法：PowerShell、Windows CMD 或 macOS / Linux shell */
 export type SnippetShell = "powershell" | "cmd" | "bash";
 
@@ -69,21 +65,6 @@ export function keyEndpoints(
   };
 }
 
-/** 按主分组的平台先打开哪一种写法 */
-export function defaultSnippet(
-  key: Pick<RelayApiKey, "groupId" | "groupIds" | "group">,
-  groups: readonly RelayGroup[],
-): SnippetId {
-  const platform = (keyGroups(key, groups)[0] ?? key.group)?.platform
-    ?.trim()
-    .toLowerCase();
-  if (platform === "anthropic" || platform === "antigravity") {
-    return "claudeCode";
-  }
-  if (platform === "openai") return "codex";
-  return "curl";
-}
-
 /** 系统是不是 Windows（决定环境变量先给哪种写法） */
 export function defaultShell(userAgent: string): SnippetShell {
   return /windows/i.test(userAgent) ? "powershell" : "bash";
@@ -117,40 +98,4 @@ export function envLines(
       return comment ? `${line} # ${comment}` : line;
     })
     .join("\n");
-}
-
-/** 一种写法的代码（兼容保留） */
-export function buildSnippet(
-  id: SnippetId,
-  endpoints: KeyEndpoints,
-  key: string,
-  shell: SnippetShell,
-): string {
-  switch (id) {
-    case "claudeCode":
-      return envLines(shell, [
-        ["ANTHROPIC_BASE_URL", endpoints.anthropic],
-        ["ANTHROPIC_AUTH_TOKEN", key],
-      ]);
-    case "codex":
-      return envLines(shell, [
-        ["OPENAI_BASE_URL", endpoints.openai],
-        ["OPENAI_API_KEY", key],
-      ]);
-    case "curl": {
-      const bin = shell === "powershell" ? "curl.exe" : "curl";
-      return `${bin} ${quoted(`${endpoints.openai}/models`)} -H ${quoted(`Authorization: Bearer ${key}`)}`;
-    }
-    case "python":
-      return [
-        "from openai import OpenAI",
-        "",
-        "client = OpenAI(",
-        `    base_url=${quoted(endpoints.openai)},`,
-        `    api_key=${quoted(key)},`,
-        ")",
-        "for model in client.models.list():",
-        "    print(model.id)",
-      ].join("\n");
-  }
 }

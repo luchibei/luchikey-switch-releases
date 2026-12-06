@@ -246,11 +246,9 @@ impl Database {
 
         let conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;
 
-        // 开启 WAL 与 busy_timeout，减少启动及后台统计任务与前台读写互相阻塞
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+        // 先设 busy_timeout，避免后续 WAL / auto_vacuum / 建表在并发占锁时立即失败
+        conn.pragma_update(None, "busy_timeout", 5000)
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
         // 数据库包含供应商 API Key 与账号凭据，在 Unix 上始终收紧为仅属主可读写（0600）。
         #[cfg(unix)]
@@ -276,7 +274,10 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         Self::configure_connection(&conn)?;
-        let read_cache = Arc::new(read_cache::ProxyReadCache::default());
+        let read_cache = Arc::new(read_cache::ProxyReadCache {
+            failover_reader: Some(Mutex::new(dao::failover::FailoverReader::open(&db_path)?)),
+            ..Default::default()
+        });
         register_db_change_hook(&conn, read_cache.clone());
 
         let db = Self {

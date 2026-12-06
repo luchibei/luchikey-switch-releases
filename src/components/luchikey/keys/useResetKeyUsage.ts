@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { isRelayError, type RelayApiKey } from "@/lib/api/relayAccount";
@@ -24,12 +24,14 @@ export function useResetKeyUsage(onDone: () => void) {
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const [busy, setBusy] = useState(false);
+  const inFlightRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   const resetError = () => setError(null);
 
   const confirmReset = async (target: ResetUsageTarget) => {
-    if (busy) return;
+    if (inFlightRef.current || busy) return;
+    inFlightRef.current = true;
     setBusy(true);
     setError(null);
     const profile = captureProfileTarget(queryClient);
@@ -71,6 +73,7 @@ export function useResetKeyUsage(onDone: () => void) {
       );
       reportError(err);
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   };

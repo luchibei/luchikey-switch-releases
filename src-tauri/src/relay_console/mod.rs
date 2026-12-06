@@ -455,6 +455,12 @@ pub fn open_with_url(
     navigate_existing: bool,
     title: Option<&str>,
 ) -> Result<(), String> {
+    if !policy::is_console_origin(&target) {
+        return Err(format!(
+            "不允许的控制台目标地址: {}",
+            crate::url_for_log(target.as_str())
+        ));
+    }
     let desired_proxy = crate::proxy::http_client::get_current_proxy_url()
         .as_deref()
         .and_then(normalize_webview_proxy_url);
@@ -469,13 +475,13 @@ pub fn open_with_url(
             .as_ref()
             .is_some_and(|applied| *applied != desired_proxy_str);
         if proxy_changed {
-            log::info!("[relay_console] 全局代理已变更，重建控制台窗口以应用新代理");
+            log::info!(
+                "[relay_console] 全局代理已变更，重建控制台窗口以应用新代理（保留登录态目录）"
+            );
             let _ = window.destroy();
             drop(window);
             *APPLIED_PROXY.lock().unwrap_or_else(PoisonError::into_inner) = None;
             wait_for_window_destroyed(app);
-            let base_dir = console_base_dir(app)?;
-            let _ = bump_generation(&base_dir)?;
             proxy_recreated = true;
         } else {
             if let Some(next_title) = title.map(str::trim).filter(|value| !value.is_empty()) {
@@ -637,7 +643,7 @@ fn dispatch_elsewhere(app: &AppHandle, url: &Url, action: NavigationAction) {
                 return;
             }
             let app = app.clone();
-            tauri::async_runtime::spawn(async move { import_deeplink(&app, &target) });
+            tauri::async_runtime::spawn_blocking(move || import_deeplink(&app, &target));
         }
         NavigationAction::External => {
             let admitted = EXTERNAL_OPENS

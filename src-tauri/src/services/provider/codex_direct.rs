@@ -709,6 +709,7 @@ pub(crate) fn plan(
                                 .get("capabilities")
                                 .and_then(|capabilities| capabilities.get("remote_compaction"))
                                 .is_some()
+                            || table_has_image_extension_marker(table)
                     }
                     _ => false,
                 };

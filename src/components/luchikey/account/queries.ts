@@ -118,7 +118,6 @@ export const relayQueryKeys = {
     ] as const,
   mcpConfig: ["luchikey-relay", "mcp", "config"] as const,
   mcpGrants: ["luchikey-relay", "mcp", "grants"] as const,
-  mcpLocalServers: ["luchikey-relay", "local-mcp-servers"] as const,
   mcpToolVersions: ["luchikey-relay", "mcp-tool-versions"] as const,
 };
 
@@ -144,10 +143,11 @@ const GROUPS_STALE_MS = 10 * 60_000;
 /** 签到状态一天才变一次（签到时直接用回应更新） */
 const CHECKIN_STALE_MS = 5 * 60_000;
 
-export function useRelayStatus() {
+export function useRelayStatus(enabled = true) {
   return useQuery({
     queryKey: relayQueryKeys.status,
     queryFn: () => relayAccountApi.status(),
+    enabled,
     staleTime: Infinity,
     retry: false,
   });
@@ -184,24 +184,24 @@ export function useRelayUsageTrend() {
   });
 }
 
-export function useRelayKeys() {
+export function useRelayKeys(enabled = true) {
   const signedIn = useRelaySignedIn();
   return useQuery({
     queryKey: relayQueryKeys.keys,
     queryFn: () => relayAccountApi.keys(),
-    enabled: signedIn,
+    enabled: enabled && signedIn,
     staleTime: KEYS_STALE_MS,
     retry: retryTransient,
     placeholderData: keepPreviousData,
   });
 }
 
-export function useRelayGroups() {
+export function useRelayGroups(enabled = true) {
   const signedIn = useRelaySignedIn();
   return useQuery({
     queryKey: relayQueryKeys.groups,
     queryFn: () => relayAccountApi.groups(),
-    enabled: signedIn,
+    enabled: enabled && signedIn,
     staleTime: GROUPS_STALE_MS,
     retry: retryTransient,
   });
@@ -236,9 +236,9 @@ export function useCheckinStatus() {
 const SETTINGS_STALE_MS = 10 * 60_000;
 
 /** 网关的公开设置：错误请求、工单、邀请返利开没开（没取到时都当没开） */
-export function usePublicSettings() {
+export function usePublicSettings(enabled = true) {
   const signedIn = useRelaySignedIn();
-  return useGatewaySettings(signedIn);
+  return useGatewaySettings(enabled && signedIn);
 }
 
 /**

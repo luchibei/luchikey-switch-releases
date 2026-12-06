@@ -79,7 +79,7 @@ fn global_hyper_client() -> &'static HyperClient {
         http.set_connect_timeout(Some(std::time::Duration::from_secs(15)));
 
         let connector = HttpsConnectorBuilder::new()
-            .with_webpki_roots()
+            .with_tls_config(global_tls_client_config().as_ref().clone())
             .https_or_http()
             .enable_http1()
             .wrap_connector(http);
@@ -347,19 +347,13 @@ pub async fn send_request(
     uri: http::Uri,
     log_display: &str,
     method: http::Method,
-    mut headers: http::HeaderMap,
+    headers: http::HeaderMap,
     original_extensions: http::Extensions,
-    mut body: Vec<u8>,
+    body: Vec<u8>,
     timeout: std::time::Duration,
     proxy_url: Option<&str>,
 ) -> Result<ProxyResponse, ProxyError> {
-    super::request_compression::maybe_compress_request_body_async(
-        &uri,
-        &method,
-        &mut headers,
-        &mut body,
-    )
-    .await;
+    let started = tokio::time::Instant::now();
 
     // Extract our own OriginalHeaderCases if available
     let original_cases = original_extensions.get::<OriginalHeaderCases>().cloned();
@@ -414,8 +408,16 @@ pub async fn send_request(
     *req.headers_mut() = headers;
     *req.extensions_mut() = original_extensions;
 
+    let remaining_timeout = timeout.saturating_sub(started.elapsed());
+    if remaining_timeout.is_zero() {
+        return Err(ProxyError::Timeout(format!(
+            "请求超时: {}s",
+            timeout.as_secs()
+        )));
+    }
+
     let client = global_hyper_client();
-    let resp = tokio::time::timeout(timeout, client.request(req))
+    let resp = tokio::time::timeout(remaining_timeout, client.request(req))
         .await
         .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?
         .map_err(|e| {
@@ -474,6 +476,24 @@ impl tokio::io::AsyncWrite for ProxyStream {
         match self.get_mut() {
             ProxyStream::Tcp(s) => std::pin::Pin::new(s).poll_write(cx, buf),
             ProxyStream::Tls(s) => std::pin::Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_write_vectored(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            ProxyStream::Tcp(s) => std::pin::Pin::new(s).poll_write_vectored(cx, bufs),
+            ProxyStream::Tls(s) => std::pin::Pin::new(s).poll_write_vectored(cx, bufs),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            ProxyStream::Tcp(s) => s.is_write_vectored(),
+            ProxyStream::Tls(s) => s.is_write_vectored(),
         }
     }
 
@@ -639,21 +659,21 @@ async fn exchange_raw_request(
     direct: bool,
     connect: impl Future<Output = Result<PooledStream, ProxyError>>,
 ) -> Result<ProxyResponse, RawExchangeError> {
+    let idempotent = method.is_idempotent();
     let fresh_error = if let Taken::Idle(stream) = pool.take(key) {
         log::debug!("[UpstreamPool] upstream connection: reused idle connection");
         let error = match upstream_pool::write_raw_request(pool, key, &request, stream).await {
             Ok(io) => match do_hyper_response(io, method.clone()).await {
                 Ok(response) => return Ok(response),
-                Err(error) if direct => error,
+                // 响应阶段失败时请求字节已发出：非幂等方法（如 POST）严禁重放
+                Err(error) if direct && idempotent => error,
                 Err(error) => return Err(RawExchangeError::Final(error)),
             },
-            Err(failure) if direct || !failure.wrote_bytes => failure.error,
+            // 仅在未写出任何字节（或直连幂等方法）时允许在新连接上重试
+            Err(failure) if !failure.wrote_bytes || (direct && idempotent) => failure.error,
             Err(failure) => return Err(RawExchangeError::Final(failure.error)),
         };
         log::debug!("[UpstreamPool] retrying on a new raw connection: {error}");
-        // For direct requests this replaces the existing hyper-util replay. A
-        // failure here must not fall through to a third attempt. Through a proxy
-        // we only get here if TCP did not accept any bytes of the failed write.
         RawExchangeError::Final
     } else {
         log::debug!("[UpstreamPool] upstream connection: opened new connection (none idle)");
@@ -667,25 +687,32 @@ async fn exchange_raw_request(
     let stream = connect.await.map_err(fresh_error)?;
     let io = upstream_pool::write_raw_request(pool, key, &request, stream)
         .await
-        .map_err(|failure| fresh_error(failure.error))?;
+        .map_err(|failure| {
+            if !failure.wrote_bytes || idempotent {
+                fresh_error(failure.error)
+            } else {
+                RawExchangeError::Final(failure.error)
+            }
+        })?;
     do_hyper_response(io, method.clone())
         .await
-        .map_err(fresh_error)
+        .map_err(|error| {
+            if idempotent {
+                fresh_error(error)
+            } else {
+                RawExchangeError::Final(error)
+            }
+        })
 }
 
-/// Open a direct TCP connection to `host:port` with Happy Eyeballs.
-///
-/// `TcpStream::connect` tries every resolved address one after another and only
-/// moves on when the OS gives up on the current one (about 75s per address on
-/// macOS, about 21s on Windows). Hosts that publish AAAA records unreachable from
-/// the user's network (e.g. two dead IPv6 addresses in front of a working IPv4)
-/// then stall every request for minutes before the first byte goes out. Reuse
-/// hyper-util's connector, which races the other address family after 300ms the
-/// same way curl and browsers do.
-async fn connect_direct(host: &str, port: u16) -> Result<tokio::net::TcpStream, ProxyError> {
+async fn connect_tcp_with_keepalive(
+    host: &str,
+    port: u16,
+    is_proxy: bool,
+) -> Result<tokio::net::TcpStream, ProxyError> {
     use tower::Service;
 
-    // `host` comes from `http::Uri::host()`, which keeps IPv6 literals bracketed.
+    // `host` comes from `http::Uri::host()` / `url::Url::host_str()`, which keeps IPv6 literals bracketed.
     let dst: http::Uri = format!("http://{host}:{port}/")
         .parse()
         .map_err(|e| ProxyError::ForwardFailed(format!("Invalid upstream address: {e}")))?;
@@ -696,14 +723,38 @@ async fn connect_direct(host: &str, port: u16) -> Result<tokio::net::TcpStream, 
     connector.set_connect_timeout(Some(std::time::Duration::from_secs(15)));
     std::future::poll_fn(|cx| connector.poll_ready(cx))
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?;
+        .map_err(|e| {
+            let prefix = if is_proxy {
+                "Proxy TCP connect failed"
+            } else {
+                "TCP connect failed"
+            };
+            ProxyError::ForwardFailed(format!("{prefix}: {e}"))
+        })?;
     let io = connector.call(dst).await.map_err(|e| {
-        ProxyError::ForwardFailed(format!(
-            "TCP connect failed: {}",
-            super::error::describe_error_chain(&e)
-        ))
+        if is_proxy && super::http_client::is_connection_refused_error(&e) {
+            ProxyError::ForwardFailed(format!(
+                "{PROXY_TCP_CONN_REFUSED_PREFIX}{}",
+                super::error::describe_error_chain(&e)
+            ))
+        } else {
+            let prefix = if is_proxy {
+                "Proxy TCP connect failed"
+            } else {
+                "TCP connect failed"
+            };
+            ProxyError::ForwardFailed(format!(
+                "{prefix}: {}",
+                super::error::describe_error_chain(&e)
+            ))
+        }
     })?;
     Ok(io.into_inner())
+}
+
+/// Open a direct TCP connection to `host:port` with Happy Eyeballs.
+async fn connect_direct(host: &str, port: u16) -> Result<tokio::net::TcpStream, ProxyError> {
+    connect_tcp_with_keepalive(host, port, false).await
 }
 
 /// Maximum number of response header lines accepted from an HTTP CONNECT proxy.
@@ -827,21 +878,8 @@ async fn connect_via_proxy(
         None
     };
 
-    // Connect to the proxy
-    let tcp = tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        tokio::net::TcpStream::connect((proxy_host, proxy_port)),
-    )
-    .await
-    .map_err(|_| ProxyError::Timeout("Proxy TCP connect timed out: 15s".into()))?
-    .map_err(|e| {
-        if e.kind() == std::io::ErrorKind::ConnectionRefused {
-            ProxyError::ForwardFailed(format!("{PROXY_TCP_CONN_REFUSED_PREFIX}{e}"))
-        } else {
-            ProxyError::ForwardFailed(format!("Proxy TCP connect failed: {e}"))
-        }
-    })?;
-    let _ = tcp.set_nodelay(true);
+    // Connect to the proxy (with TCP keepalive + nodelay via HttpConnector)
+    let tcp = connect_tcp_with_keepalive(proxy_host, proxy_port, true).await?;
     let tcp = ProxySocket::new(tcp);
 
     // Wrap with TLS if the proxy URL uses https://
@@ -935,14 +973,9 @@ async fn connect_via_proxy(
     Ok(stream)
 }
 
-/// Lazily-initialized TLS connector for raw connections.
-///
-/// Loads both webpki roots AND native system certificates so that
-/// proxy MITM CAs (e.g. Clash, mitmproxy) installed in the system
-/// keychain are trusted through the CONNECT tunnel.
-fn global_tls_connector() -> &'static tokio_rustls::TlsConnector {
-    static CONNECTOR: OnceLock<tokio_rustls::TlsConnector> = OnceLock::new();
-    CONNECTOR.get_or_init(|| {
+fn global_tls_client_config() -> &'static std::sync::Arc<rustls::ClientConfig> {
+    static CONFIG: OnceLock<std::sync::Arc<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG.get_or_init(|| {
         let mut root_store = rustls::RootCertStore::empty();
         // Baseline: Mozilla/webpki roots
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -950,11 +983,22 @@ fn global_tls_connector() -> &'static tokio_rustls::TlsConnector {
         let native = rustls_native_certs::load_native_certs();
         let (added, _errors) = root_store.add_parsable_certificates(native.certs);
         log::debug!("[HyperClient] TLS root store: webpki + {added} native certs");
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+        std::sync::Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(root_store)
+                .with_no_client_auth(),
+        )
     })
+}
+
+/// Lazily-initialized TLS connector for raw connections.
+///
+/// Loads both webpki roots AND native system certificates so that
+/// proxy MITM CAs (e.g. Clash, mitmproxy) installed in the system
+/// keychain are trusted through the CONNECT tunnel.
+fn global_tls_connector() -> &'static tokio_rustls::TlsConnector {
+    static CONNECTOR: OnceLock<tokio_rustls::TlsConnector> = OnceLock::new();
+    CONNECTOR.get_or_init(|| tokio_rustls::TlsConnector::from(global_tls_client_config().clone()))
 }
 
 /// Build raw HTTP/1.1 request head bytes (request line + headers + CRLF) with original
@@ -1535,6 +1579,15 @@ mod tests {
 
     #[tokio::test]
     async fn direct_replay_after_a_reused_connection_fails_stays_raw_and_runs_once() {
+        let send_get = |url: String| async move {
+            let uri: http::Uri = url.parse().unwrap();
+            let (_method, headers, cases, _body) = pool_test_request();
+            send_raw_request(&uri, &http::Method::GET, &headers, &cases, &[], None).await
+        };
+        let get_raw = {
+            let (_method, headers, cases, _body) = pool_test_request();
+            build_raw_request(&http::Method::GET, "/v1/messages", &headers, &cases, &[])
+        };
         for retry_succeeds in [true, false] {
             let server = TestServer::start_script(move |request| match request.index {
                 2 => None,
@@ -1543,20 +1596,39 @@ mod tests {
             })
             .await;
             let url = server.url();
-            send_and_expect_echo(&url, None).await;
+            let first = send_get(url.clone()).await.expect("initial GET");
+            assert_eq!(first.status(), http::StatusCode::OK);
+            let _ = first.bytes_with_limit(1 << 20).await.unwrap();
             assert_pooled_again(&UpstreamPool::global(), &pool_key_for(&server)).await;
 
-            let result = send_raw(&url, None).await;
+            let result = send_get(url).await;
             if retry_succeeds {
-                let response = result.expect("a fresh raw connection should recover the request");
+                let response =
+                    result.expect("idempotent GET should retry on a fresh raw connection");
                 let echoed = response.bytes_with_limit(1 << 20).await.unwrap();
-                assert_eq!(echoed.as_ref(), standard_raw_request_bytes().as_slice());
+                assert_eq!(echoed.as_ref(), get_raw.as_slice());
             } else {
-                assert!(matches!(result, Err(ProxyError::ForwardFailed(_))));
+                assert!(matches!(result, Err(RawExchangeError::Final(_))));
             }
-            assert_eq!(server.requests(), vec![standard_raw_request_bytes(); 3]);
+            assert_eq!(server.requests(), vec![get_raw.clone(); 3]);
             assert_eq!(server.accepted(), 2);
         }
+    }
+
+    #[tokio::test]
+    async fn direct_does_not_replay_a_reused_post_after_the_upstream_received_it() {
+        let server = TestServer::start_script(|request| {
+            (request.index != 2).then(|| Reply::fixed(request.bytes.clone()))
+        })
+        .await;
+        let url = server.url();
+        send_and_expect_echo(&url, None).await;
+        assert_pooled_again(&UpstreamPool::global(), &pool_key_for(&server)).await;
+
+        let result = send_raw(&url, None).await;
+        assert!(matches!(result, Err(ProxyError::ForwardFailed(_))));
+        assert_eq!(server.requests(), vec![standard_raw_request_bytes(); 2]);
+        assert_eq!(server.accepted(), 1);
     }
 
     #[tokio::test]

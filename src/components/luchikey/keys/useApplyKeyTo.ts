@@ -9,6 +9,7 @@ import {
   relayBaseUrlFor,
 } from "@/lib/luchikey/keyTools";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { usePublicSettings } from "../account/queries";
 import { useApplyRelayKey } from "../useRelayActions";
 
 /** 正在给哪把 Key 配置哪个工具（那一行的「用于…」转圈） */
@@ -26,6 +27,7 @@ export interface ApplyingKey {
 export function useApplyKeyTo(groups: readonly RelayGroup[]) {
   const { t } = useTranslation();
   const applyKey = useApplyRelayKey();
+  const publicSettings = usePublicSettings().data;
   const [applying, setApplying] = useState<ApplyingKey | null>(null);
   const running = useRef(false);
 
@@ -39,7 +41,19 @@ export function useApplyKeyTo(groups: readonly RelayGroup[]) {
         apps: [app],
         baseUrl: relayBaseUrlFor(key, groups),
         codexAllowImageGeneration:
-          app === "codex" ? codexAllowsImageGeneration(key, groups) : undefined,
+          app === "codex"
+            ? codexAllowsImageGeneration(
+                key,
+                groups,
+                publicSettings
+                  ? {
+                      enabled: publicSettings.codexImageFallbackEnabled,
+                      groupName: publicSettings.codexImageFallbackGroupName,
+                      price: publicSettings.codexImageFallbackPrice,
+                    }
+                  : undefined,
+              )
+            : undefined,
       });
     } catch (error) {
       toast.error(

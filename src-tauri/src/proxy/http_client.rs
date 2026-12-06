@@ -4,10 +4,14 @@
 //! 所有需要发送 HTTP 请求的模块都应使用此模块提供的客户端。
 
 use reqwest::Client;
+use std::collections::HashMap;
 use std::env;
 use std::net::IpAddr;
 use std::sync::{OnceLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const SYSTEM_PROXY_SNAPSHOT_TTL: Duration = Duration::from_secs(2);
+const NO_REDIRECT_BY_PROXY_MAX_ENTRIES: usize = 8;
 
 /// 全局代理 URL、主客户端和辅助客户端缓存共享同一把锁。
 struct ProxyHttpState {
@@ -16,7 +20,7 @@ struct ProxyHttpState {
     client: Option<Client>,
     generation: u64,
     no_redirect: Option<Client>,
-    no_redirect_system_proxy: Option<String>,
+    no_redirect_by_proxy: Option<HashMap<Option<String>, Client>>,
     https_only: Option<Client>,
 }
 
@@ -31,7 +35,24 @@ struct SystemProxySnapshot {
     win_proxy_override: Option<String>,
 }
 
+static SYSTEM_SNAPSHOT_CACHE: RwLock<Option<(Instant, SystemProxySnapshot)>> = RwLock::new(None);
+
 impl SystemProxySnapshot {
+    fn capture_cached() -> Self {
+        if let Ok(cache) = SYSTEM_SNAPSHOT_CACHE.read() {
+            if let Some((captured_at, ref snap)) = *cache {
+                if captured_at.elapsed() < SYSTEM_PROXY_SNAPSHOT_TTL {
+                    return snap.clone();
+                }
+            }
+        }
+        let fresh = Self::capture();
+        if let Ok(mut cache) = SYSTEM_SNAPSHOT_CACHE.write() {
+            *cache = Some((Instant::now(), fresh.clone()));
+        }
+        fresh
+    }
+
     fn capture() -> Self {
         let env_non_empty = |k: &str| {
             env::var(k)
@@ -75,9 +96,15 @@ static PROXY_STATE: RwLock<ProxyHttpState> = RwLock::new(ProxyHttpState {
     client: None,
     generation: 0,
     no_redirect: None,
-    no_redirect_system_proxy: None,
+    no_redirect_by_proxy: None,
     https_only: None,
 });
+
+pub(crate) fn invalidate_system_proxy_cache() {
+    if let Ok(mut cache) = SYSTEM_SNAPSHOT_CACHE.write() {
+        *cache = None;
+    }
+}
 
 /// 不走任何代理的客户端：上游是本机地址（Ollama、LM Studio 等）时使用
 static DIRECT_CLIENT: OnceLock<Client> = OnceLock::new();
@@ -194,9 +221,10 @@ pub fn validate_proxy(proxy_url: Option<&str>) -> Result<(), String> {
 /// # Arguments
 /// * `proxy_url` - 代理 URL，None 或空字符串表示直连
 pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
+    invalidate_system_proxy_cache();
     let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
     let snapshot = if effective_url.is_none() {
-        Some(SystemProxySnapshot::capture())
+        Some(SystemProxySnapshot::capture_cached())
     } else {
         None
     };
@@ -211,7 +239,7 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
         client: Some(client),
         generation: state.generation.wrapping_add(1),
         no_redirect: None,
-        no_redirect_system_proxy: None,
+        no_redirect_by_proxy: None,
         https_only: None,
     };
     let previous = std::mem::replace(&mut *state, next);
@@ -233,19 +261,20 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
 /// 当未配置显式全局代理（跟随系统代理）时，对比轻量系统代理快照；若有变化则重建全局客户端。
 /// 返回 `true` 表示确实发生了重建。
 pub fn refresh_if_system_proxy_changed() -> bool {
-    let current_snapshot = {
+    let (cached_snapshot, has_client) = {
         let Ok(state) = PROXY_STATE.read() else {
             return false;
         };
         if state.proxy_url.is_some() {
             return false;
         }
-        let current = SystemProxySnapshot::capture();
-        if state.system_snapshot.as_ref() == Some(&current) && state.client.is_some() {
-            return false;
-        }
-        current
+        (state.system_snapshot.clone(), state.client.is_some())
     };
+    // 锁外读取系统代理快照（带 2s TTL 缓存），避免在 PROXY_STATE 读锁期间打开注册表
+    let current_snapshot = SystemProxySnapshot::capture_cached();
+    if cached_snapshot.as_ref() == Some(&current_snapshot) && has_client {
+        return false;
+    }
 
     let Ok(client) = build_client(None) else {
         return false;
@@ -265,7 +294,7 @@ pub fn refresh_if_system_proxy_changed() -> bool {
         client: Some(client),
         generation: state.generation.wrapping_add(1),
         no_redirect: None,
-        no_redirect_system_proxy: None,
+        no_redirect_by_proxy: None,
         https_only: None,
     };
     let previous = std::mem::replace(&mut *state, next);
@@ -527,27 +556,21 @@ fn parse_windows_proxy_server(proxy_server: &str, target_scheme: &str) -> Option
 
 #[cfg(windows)]
 fn resolve_windows_registry_proxy(target_url: &str) -> Option<String> {
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-
-    let key = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
-        .ok()?;
-    let enabled: u32 = key.get_value("ProxyEnable").unwrap_or(0);
-    if enabled != 1 {
+    let snapshot = SystemProxySnapshot::capture_cached();
+    if snapshot.win_proxy_enable != Some(1) {
         return None;
     }
-    if let Ok(overrides) = key.get_value::<String, _>("ProxyOverride") {
-        if windows_proxy_override_matches(target_url, &overrides) {
+    if let Some(ref overrides) = snapshot.win_proxy_override {
+        if windows_proxy_override_matches(target_url, overrides) {
             return None;
         }
     }
-    let server: String = key.get_value("ProxyServer").ok()?;
+    let server = snapshot.win_proxy_server.as_deref()?;
     let scheme = url::Url::parse(target_url.trim())
         .ok()
         .map(|u| u.scheme().to_ascii_lowercase())
         .unwrap_or_else(|| "https".to_string());
-    parse_windows_proxy_server(&server, &scheme)
+    parse_windows_proxy_server(server, &scheme)
 }
 
 fn system_proxy_url_for(target_url: &str) -> Option<String> {
@@ -641,7 +664,9 @@ enum SecondarySlot {
 
 fn build_no_redirect_client(proxy_url: Option<&str>) -> Result<Client, String> {
     build_client_from(
-        base_builder().redirect(reqwest::redirect::Policy::none()),
+        base_builder()
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none()),
         proxy_url,
     )
 }
@@ -689,6 +714,7 @@ fn get_or_init_secondary(slot: SecondarySlot) -> Result<Client, String> {
 
 fn build_no_redirect_direct_client() -> Result<Client, String> {
     base_builder()
+        .connect_timeout(Duration::from_secs(5))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -711,6 +737,7 @@ fn effective_system_proxy_for_cache(url: &str) -> Option<String> {
 /// 每次新建、不复用连接池的不跟随重定向直连客户端（用于死回环系统代理回退）。
 pub(crate) fn fresh_no_redirect_direct() -> Result<Client, String> {
     base_builder()
+        .connect_timeout(Duration::from_secs(5))
         .no_proxy()
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none())
@@ -724,6 +751,7 @@ pub(crate) fn fresh_no_redirect_for_url(url: &str) -> Result<Client, String> {
         return fresh_no_redirect_direct();
     }
     let builder = base_builder()
+        .connect_timeout(Duration::from_secs(5))
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none());
     if let Some(explicit) = get_current_proxy_url() {
@@ -792,8 +820,11 @@ pub fn no_redirect_for_url(url: &str) -> Result<Client, String> {
     if is_loopback_url(url) {
         return direct_no_redirect_client();
     }
+    refresh_if_system_proxy_changed();
     loop {
-        let (generation, explicit_proxy, live_sys) = {
+        // 锁外解析系统代理，避免持 PROXY_STATE 读锁期间读环境变量/注册表
+        let live_sys = effective_system_proxy_for_cache(url);
+        let (generation, explicit_proxy) = {
             let state = PROXY_STATE
                 .read()
                 .map_err(|_| "Failed to read HTTP client state: lock poisoned".to_string())?;
@@ -801,15 +832,16 @@ pub fn no_redirect_for_url(url: &str) -> Result<Client, String> {
                 if let Some(client) = state.no_redirect.as_ref() {
                     return Ok(client.clone());
                 }
-                (state.generation, Some(explicit.clone()), None)
+                (state.generation, Some(explicit.clone()))
             } else {
-                let live_sys = effective_system_proxy_for_cache(url);
-                if let Some(client) = state.no_redirect.as_ref() {
-                    if state.no_redirect_system_proxy == live_sys {
-                        return Ok(client.clone());
-                    }
+                if let Some(client) = state
+                    .no_redirect_by_proxy
+                    .as_ref()
+                    .and_then(|map| map.get(&live_sys))
+                {
+                    return Ok(client.clone());
                 }
-                (state.generation, None, live_sys)
+                (state.generation, None)
             }
         };
 
@@ -837,9 +869,14 @@ pub fn no_redirect_for_url(url: &str) -> Result<Client, String> {
         if state.generation != generation {
             continue;
         }
-        state.no_redirect = Some(client.clone());
-        if explicit_proxy.is_none() {
-            state.no_redirect_system_proxy = live_sys;
+        if explicit_proxy.is_some() {
+            state.no_redirect = Some(client.clone());
+        } else {
+            let map = state.no_redirect_by_proxy.get_or_insert_with(HashMap::new);
+            if !map.contains_key(&live_sys) && map.len() >= NO_REDIRECT_BY_PROXY_MAX_ENTRIES {
+                map.clear();
+            }
+            map.entry(live_sys).or_insert_with(|| client.clone());
         }
         return Ok(client);
     }
@@ -1277,15 +1314,44 @@ mod tests {
         }
         let _ = apply_proxy(None);
         let _ = no_redirect_for_url("https://sub2api.luchikey.com/v1/usage").unwrap();
-        let snap1 = PROXY_STATE.read().unwrap().no_redirect_system_proxy.clone();
-        assert_eq!(snap1.as_deref(), Some("http://127.0.0.1:19991"));
+        assert!(PROXY_STATE
+            .read()
+            .unwrap()
+            .no_redirect_by_proxy
+            .as_ref()
+            .is_some_and(|m| m.contains_key(&Some("http://127.0.0.1:19991".to_string()))));
+        // 确认 no_redirect() 与 no_redirect_for_url() 槽位隔离
+        assert!(PROXY_STATE.read().unwrap().no_redirect.is_none());
 
         unsafe {
             std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:19992");
         }
+        invalidate_system_proxy_cache();
         let _ = no_redirect_for_url("https://sub2api.luchikey.com/v1/usage").unwrap();
-        let snap2 = PROXY_STATE.read().unwrap().no_redirect_system_proxy.clone();
-        assert_eq!(snap2.as_deref(), Some("http://127.0.0.1:19992"));
+        assert!(PROXY_STATE
+            .read()
+            .unwrap()
+            .no_redirect_by_proxy
+            .as_ref()
+            .is_some_and(|m| m.contains_key(&Some("http://127.0.0.1:19992".to_string()))));
+
+        unsafe {
+            std::env::set_var("NO_PROXY", "noproxy.luchikey.test");
+        }
+        invalidate_system_proxy_cache();
+        let _ = no_redirect_for_url("https://noproxy.luchikey.test/v1/usage").unwrap();
+        assert!(PROXY_STATE
+            .read()
+            .unwrap()
+            .no_redirect_by_proxy
+            .as_ref()
+            .is_some_and(|m| m.contains_key(&None)));
+        // no_redirect() 仍独立存在，不会被 no_redirect_for_url() 的 None 槽覆盖
+        let _ = no_redirect().unwrap();
+        assert!(PROXY_STATE.read().unwrap().no_redirect.is_some());
+        unsafe {
+            std::env::remove_var("NO_PROXY");
+        }
 
         unsafe {
             match prev_https {

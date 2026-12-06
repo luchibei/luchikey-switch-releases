@@ -15,6 +15,7 @@ import {
   quotePaymentFee,
   quoteRechargeBonus,
   quoteTopUp,
+  roundAmount,
   type PayMethodLimits,
 } from "@/lib/luchikey/payment";
 
@@ -223,13 +224,30 @@ describe("helpers", () => {
 });
 
 describe("quotePaymentFee overflow and invalid guards", () => {
-  it("returns zero instead of throwing or producing NaN for unsafe or out-of-range inputs", () => {
+  it("returns Infinity on safe-integer overflow and zero for invalid inputs", () => {
     expect(quotePaymentFee(Number.MAX_SAFE_INTEGER, 1, 2)).toEqual({
-      fee: 0,
-      total: 0,
+      fee: Number.POSITIVE_INFINITY,
+      total: Number.POSITIVE_INFINITY,
     });
     expect(quotePaymentFee(100, 1, -1)).toEqual({ fee: 0, total: 0 });
     expect(quotePaymentFee(100, 1, 7)).toEqual({ fee: 0, total: 0 });
     expect(quotePaymentFee(100, Number.NaN, 2)).toEqual({ fee: 0, total: 0 });
+  });
+
+  it("rounds half-up without float drift and flags overflow in amountProblem", () => {
+    expect(roundAmount(35.855, 2)).toBe(35.86);
+    expect(roundAmount(-35.855, 2)).toBe(-35.86);
+    expect(roundAmount(-0, 2)).toBe(0);
+    const quote = quoteTopUp({
+      amount: 99_999_999_999_999,
+      method: alipay,
+      tiers: [],
+      multiplier: 1,
+      mode: "bonus",
+      globalFeeRate: 0,
+    });
+    expect(amountProblem(99_999_999_999_999, alipay, quote)?.kind).toBe(
+      "tooHigh",
+    );
   });
 });

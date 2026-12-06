@@ -1,4 +1,4 @@
-import { Fragment, useId, useState } from "react";
+import { Fragment, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowDown,
@@ -64,9 +64,12 @@ export function UsageLogTable({
   const { showCacheRate, showUpstreamResponseModel, showLongContextBadge } =
     useUsageDisplaySettings();
 
-  const pages = logs.data?.pages ?? [];
-  const items = uniqueById(pages.flatMap((page) => page.items));
-  const total = pages[0]?.total ?? 0;
+  const pages = logs.data?.pages;
+  const items = useMemo(
+    () => uniqueById((pages ?? []).flatMap((page) => page.items)),
+    [pages],
+  );
+  const total = pages?.[0]?.total ?? 0;
 
   const toggleColumn = (id: UsageColumnId) => {
     setHidden((prev) => {
@@ -177,8 +180,13 @@ export function UsageLogTable({
         </Popover>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[960px] border-collapse text-start text-[12.5px]">
+      <div className="max-h-[70vh] overflow-auto">
+        <table
+          className={cn(
+            "w-full border-collapse text-start text-[12.5px]",
+            visibleColumns.length > 5 ? "min-w-[960px]" : "min-w-full",
+          )}
+        >
           <thead>
             <tr className="border-b border-[var(--lk-chart-grid)]">
               {visibleColumns.map((col) => {
@@ -270,8 +278,12 @@ export function UsageLogTable({
             variant="outline"
             size="sm"
             icon={RotateCw}
-            loading={logs.isFetching}
-            onClick={() => void logs.refetch()}
+            loading={logs.isFetching || logs.isFetchingNextPage}
+            onClick={() =>
+              void (logs.isFetchNextPageError
+                ? logs.fetchNextPage()
+                : logs.refetch())
+            }
           >
             {t("luchikey.home.retry")}
           </PillButton>

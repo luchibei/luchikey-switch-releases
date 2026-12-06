@@ -41,7 +41,7 @@ impl StudioTarget {
     }
 
     fn origin_for_host(self, relay_origin: &str) -> String {
-        crate::edition::studio_url_for_host(matches!(self, Self::Image), Some(relay_origin))
+        crate::edition::map_url_for_host(self.origin(), Some(relay_origin))
     }
 
     fn fallback_url(self, relay_origin: &str) -> String {
@@ -219,6 +219,13 @@ impl RelayAccount {
                 format!("failed to open studio at {bare}"),
             )
         };
+        if matches!(target, StudioTarget::Console) {
+            return Err(RelayError::with_reason(
+                RelayErrorKind::InvalidRequest,
+                "STUDIO_TARGET_UNSUPPORTED",
+                "console target must use relay console window",
+            ));
+        }
         match self.mint_handoff_code(target).await {
             Ok((code, session_id)) => {
                 let active_origin = self.client.effective_origin().to_string();
@@ -286,7 +293,7 @@ impl RelayAccount {
         if !still_same_session {
             return None;
         }
-        build_console_sso_url(StudioTarget::Console.origin(), &code, next_path).ok()
+        build_console_sso_url(self.client.effective_origin(), &code, next_path).ok()
     }
 
     async fn mint_handoff_code(&self, target: StudioTarget) -> Result<(String, u64), RelayError> {
@@ -424,5 +431,25 @@ mod unit_tests {
             Some("handoff_token_012345")
         );
         assert_eq!(params.get("next").map(String::as_str), Some("/keys"));
+    }
+
+    #[test]
+    fn studio_target_origin_for_host_maps_all_targets_without_cross_mapping_console() {
+        assert_eq!(
+            StudioTarget::Image.origin_for_host("https://sub2api.luchikey.cn"),
+            "https://image.luchikey.cn"
+        );
+        assert_eq!(
+            StudioTarget::Chat.origin_for_host("https://sub2api.luchikey.cn"),
+            "https://chat.luchikey.cn"
+        );
+        assert_eq!(
+            StudioTarget::Console.origin_for_host("https://sub2api.luchikey.cn"),
+            "https://sub2api.luchikey.cn"
+        );
+        assert_eq!(
+            StudioTarget::Console.origin_for_host("https://sub2api.luchikey.com"),
+            "https://sub2api.luchikey.com"
+        );
     }
 }

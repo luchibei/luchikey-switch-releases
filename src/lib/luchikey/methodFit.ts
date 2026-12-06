@@ -83,11 +83,14 @@ export function pickFittingMethod(
 
 /**
  * 所有非银行卡可用方式的总可付范围：只要有一个方式下限或上限为 0，该侧就当作不限（0）。
+ * 传入 `currency` 时仅统计同币种方式，避免跨币种混算上下限。
  */
 export function payableRange(
   names: readonly string[],
   methods: ReadonlyMap<string, PayMethod>,
+  currency?: string,
 ): { min: number; max: number } {
+  const targetCurrency = currency ? normalizeCurrency(currency) : null;
   let min: number | null = null;
   let max: number | null = null;
   let unlimitedMin = false;
@@ -95,6 +98,12 @@ export function payableRange(
   for (const name of names) {
     const method = methods.get(name);
     if (!method || method.available === false || isCardMethod(name)) continue;
+    if (
+      targetCurrency &&
+      normalizeCurrency(method.currency) !== targetCurrency
+    ) {
+      continue;
+    }
     if (method.singleMin <= 0) {
       unlimitedMin = true;
     } else if (min === null || method.singleMin < min) {

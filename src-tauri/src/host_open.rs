@@ -59,10 +59,36 @@ pub(crate) fn validate_open_url(url: &str) -> Result<String, String> {
     validate_web_or_mailto(&trimmed, &parsed)
 }
 
+pub(crate) fn validate_open_url_allowing_bare_host(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err("链接包含非法控制字符或为空".to_string());
+    }
+    match url::Url::parse(trimmed) {
+        Ok(parsed) => validate_web_or_mailto(trimmed, &parsed),
+        Err(url::ParseError::RelativeUrlWithoutBase) => {
+            let with_scheme = format!("https://{trimmed}");
+            let parsed = url::Url::parse(&with_scheme).map_err(|_| "链接格式无效".to_string())?;
+            validate_web_or_mailto(&with_scheme, &parsed)
+        }
+        Err(_) => Err("链接格式无效".to_string()),
+    }
+}
+
 /// 校验控制台向外跳转的链接：允许 `http` / `https` / `mailto` 以及已登记的 `cherrystudio://` 客户端导入协议。
 pub(crate) fn validate_external_app_url(url: &str) -> Result<String, String> {
     let (trimmed, parsed) = parse_clean_url(url)?;
     if parsed.scheme() == "cherrystudio" {
+        let rest = trimmed
+            .split_once(':')
+            .map(|(_, after_colon)| after_colon)
+            .unwrap_or("");
+        if !rest.starts_with("//") || rest.starts_with("///") {
+            return Err("链接格式无效".to_string());
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err("链接不能包含用户名或密码".to_string());
+        }
         let has_target = parsed.host_str().is_some_and(|h| !h.is_empty())
             || !parsed.path().trim_matches('/').is_empty();
         if has_target {
@@ -511,7 +537,9 @@ mod appimage {
 
 #[cfg(test)]
 mod url_tests {
-    use super::{validate_external_app_url, validate_open_url};
+    use super::{
+        validate_external_app_url, validate_open_url, validate_open_url_allowing_bare_host,
+    };
 
     #[test]
     fn allows_valid_web_and_mailto_urls() {
@@ -560,9 +588,18 @@ mod url_tests {
             "smb://127.0.0.1/share",
             "file:///C:/Windows/win.ini",
             "cherrystudio://",
+            "cherrystudio:providers",
+            "cherrystudio://user:pass@providers/api-key",
             "https://user:pass@example.com/",
         ] {
             assert!(validate_external_app_url(bad).is_err(), "{bad}");
         }
+
+        assert_eq!(
+            validate_open_url_allowing_bare_host("example.com/docs").unwrap(),
+            "https://example.com/docs"
+        );
+        assert!(validate_open_url_allowing_bare_host("https://example.com/\nopen").is_err());
+        assert!(validate_open_url_allowing_bare_host("https://user:pass@example.com/").is_err());
     }
 }

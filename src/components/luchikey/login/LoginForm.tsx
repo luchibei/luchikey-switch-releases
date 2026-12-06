@@ -84,6 +84,8 @@ export function LoginForm({
   const error = errorState?.message ?? null;
   const [submitNetworkError, setSubmitNetworkError] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [browserAuthBusy, setBrowserAuthBusy] = useState(false);
+  const formBusy = submitting || browserAuthBusy;
   const [wrongPasswords, setWrongPasswords] = useState(0);
   const [twoFactorEmail, setTwoFactorEmail] = useState<string | null>(null);
   const [forgotAsked, setForgotAsked] = useState(false);
@@ -104,8 +106,8 @@ export function LoginForm({
   }, [onBusyChange]);
 
   useEffect(() => {
-    if (twoFactorEmail === null) onBusyChange?.(submitting);
-  }, [submitting, twoFactorEmail, onBusyChange]);
+    if (twoFactorEmail === null) onBusyChange?.(formBusy);
+  }, [formBusy, twoFactorEmail, onBusyChange]);
 
   const captchaQuery = useQuery({
     queryKey: [...relayQueryKeys.all, "captcha"],
@@ -168,7 +170,7 @@ export function LoginForm({
   }, [refetchCaptcha, twoFactorEmail]);
 
   const canSubmit =
-    !submitting &&
+    !formBusy &&
     agreement.ready &&
     captcha !== undefined &&
     !captchaQuery.isError &&
@@ -177,6 +179,7 @@ export function LoginForm({
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (
+      browserAuthBusy ||
       !captcha ||
       captchaQuery.isError ||
       captchaQuery.isFetching ||
@@ -279,7 +282,7 @@ export function LoginForm({
 
   // 站点没开放找回密码时点了也没处去：就地说一句（设置还没读到时先记下，读到后再判断）
   const askForgot = () => {
-    if (submitting) return;
+    if (formBusy) return;
     setForgotAsked(true);
     if (!forgotClosed) onForgot();
   };
@@ -446,13 +449,13 @@ export function LoginForm({
         context="login"
         onSignedIn={onSignedIn}
         disabled={submitting}
-        onBusyChange={onBusyChange}
+        onBusyChange={setBrowserAuthBusy}
       />
 
       <OAuthAccountHint
         onForgot={askForgot}
         forgotClosed={forgotClosed}
-        disabled={submitting}
+        disabled={formBusy}
       />
     </form>
   );

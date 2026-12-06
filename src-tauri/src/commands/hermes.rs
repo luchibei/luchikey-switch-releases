@@ -2,7 +2,7 @@ use crate::error::AppError;
 use std::time::Duration;
 use tauri::{AppHandle, State};
 
-use super::run_db_task;
+use super::{run_blocking_app_task, run_db_task};
 use crate::hermes_config;
 use crate::store::AppState;
 
@@ -31,8 +31,11 @@ pub async fn import_hermes_providers_from_live(
 
 /// Get provider names in the Hermes live config.
 #[tauri::command]
-pub fn get_hermes_live_provider_ids() -> Result<Vec<String>, AppError> {
-    hermes_config::get_providers().map(|providers| providers.keys().cloned().collect())
+pub async fn get_hermes_live_provider_ids() -> Result<Vec<String>, AppError> {
+    run_blocking_app_task(|| {
+        hermes_config::get_providers().map(|providers| providers.keys().cloned().collect())
+    })
+    .await
 }
 
 // ============================================================================
@@ -42,8 +45,9 @@ pub fn get_hermes_live_provider_ids() -> Result<Vec<String>, AppError> {
 /// Get Hermes model config (model section of config.yaml). Read-only — writes
 /// happen implicitly through `apply_switch_defaults` when switching providers.
 #[tauri::command]
-pub fn get_hermes_model_config() -> Result<Option<hermes_config::HermesModelConfig>, AppError> {
-    hermes_config::get_model_config()
+pub async fn get_hermes_model_config() -> Result<Option<hermes_config::HermesModelConfig>, AppError>
+{
+    run_blocking_app_task(hermes_config::get_model_config).await
 }
 
 // ============================================================================
@@ -51,26 +55,29 @@ pub fn get_hermes_model_config() -> Result<Option<hermes_config::HermesModelConf
 // ============================================================================
 
 #[tauri::command]
-pub fn get_hermes_memory(kind: hermes_config::MemoryKind) -> Result<String, AppError> {
-    hermes_config::read_memory(kind)
+pub async fn get_hermes_memory(kind: hermes_config::MemoryKind) -> Result<String, AppError> {
+    run_blocking_app_task(move || hermes_config::read_memory(kind)).await
 }
 
 #[tauri::command]
-pub fn set_hermes_memory(kind: hermes_config::MemoryKind, content: String) -> Result<(), AppError> {
-    hermes_config::write_memory(kind, &content)
+pub async fn set_hermes_memory(
+    kind: hermes_config::MemoryKind,
+    content: String,
+) -> Result<(), AppError> {
+    run_blocking_app_task(move || hermes_config::write_memory(kind, &content)).await
 }
 
 #[tauri::command]
-pub fn get_hermes_memory_limits() -> Result<hermes_config::HermesMemoryLimits, AppError> {
-    hermes_config::read_memory_limits()
+pub async fn get_hermes_memory_limits() -> Result<hermes_config::HermesMemoryLimits, AppError> {
+    run_blocking_app_task(hermes_config::read_memory_limits).await
 }
 
 #[tauri::command]
-pub fn set_hermes_memory_enabled(
+pub async fn set_hermes_memory_enabled(
     kind: hermes_config::MemoryKind,
     enabled: bool,
 ) -> Result<hermes_config::HermesWriteOutcome, AppError> {
-    hermes_config::set_memory_enabled(kind, enabled)
+    run_blocking_app_task(move || hermes_config::set_memory_enabled(kind, enabled)).await
 }
 
 // ============================================================================

@@ -2,9 +2,16 @@
 
 use flate2::{write::GzEncoder, Compression};
 use std::io::Write;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+
+use crate::proxy::ProxyError;
 
 const MIN_COMPRESS_BYTES: usize = 16 * 1024;
 const ASYNC_COMPRESS_THRESHOLD_BYTES: usize = 1024 * 1024;
+const MAX_COMPRESS_INPUT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CONCURRENT_ASYNC_COMPRESSIONS: usize = 8;
+static COMPRESS_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_ASYNC_COMPRESSIONS);
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
 const ALLOWED_HOSTS: [&str; 4] = [
     "sub2api.luchikey.com",
@@ -74,7 +81,7 @@ fn should_attempt_compression(
 ) -> bool {
     !(disabled
         || *method != http::Method::POST
-        || body_len < MIN_COMPRESS_BYTES
+        || !(MIN_COMPRESS_BYTES..=MAX_COMPRESS_INPUT_BYTES).contains(&body_len)
         || headers.contains_key(http::header::CONTENT_ENCODING)
         || headers.contains_key(http::header::TRANSFER_ENCODING)
         || !is_allowed_host(uri)
@@ -93,12 +100,12 @@ fn apply_compressed_body(
     uri: &http::Uri,
     headers: &mut http::HeaderMap,
     body: &mut Vec<u8>,
+    orig_len: usize,
     compressed: Vec<u8>,
 ) -> bool {
     let Ok(len_header) = http::HeaderValue::from_str(&compressed.len().to_string()) else {
         return false;
     };
-    let orig_len = body.len();
     let comp_len = compressed.len();
     headers.insert(
         http::header::CONTENT_ENCODING,
@@ -120,14 +127,15 @@ fn apply_compressed_body(
 /// `sub2api.luchikey.com`, `api.luchikey.com`, `sub2api.luchikey.cn`, or
 /// `api.luchikey.cn` generation endpoints.
 ///
-/// Payloads `>= 1 MiB` are compressed on Tokio's blocking pool to avoid
-/// stalling async worker threads; smaller payloads compress inline.
+/// Payloads `>= 1 MiB` (and `<= 32 MiB`) are compressed on Tokio's blocking
+/// pool under a concurrency semaphore to avoid stalling async worker threads;
+/// smaller payloads compress inline.
 pub(crate) async fn maybe_compress_request_body_async(
     uri: &http::Uri,
     method: &http::Method,
     headers: &mut http::HeaderMap,
     body: &mut Vec<u8>,
-) -> bool {
+) -> Result<bool, ProxyError> {
     let disabled = std::env::var(DISABLE_GZIP_ENV).ok();
     maybe_compress_request_body_async_with_disabled(
         uri,
@@ -139,42 +147,82 @@ pub(crate) async fn maybe_compress_request_body_async(
     .await
 }
 
+fn restore_body_from_arc(body: &mut Vec<u8>, orig_arc: Arc<Vec<u8>>) {
+    *body = match Arc::try_unwrap(orig_arc) {
+        Ok(orig) => orig,
+        Err(shared) => (*shared).clone(),
+    };
+}
+
 async fn maybe_compress_request_body_async_with_disabled(
     uri: &http::Uri,
     method: &http::Method,
     headers: &mut http::HeaderMap,
     body: &mut Vec<u8>,
     disabled: bool,
-) -> bool {
+) -> Result<bool, ProxyError> {
+    maybe_compress_request_body_async_with_runner(uri, method, headers, body, disabled, |raw| {
+        tokio::task::spawn_blocking(move || {
+            let compressed = gzip_compress_bytes(&raw);
+            drop(raw);
+            compressed
+        })
+    })
+    .await
+}
+
+async fn maybe_compress_request_body_async_with_runner<F>(
+    uri: &http::Uri,
+    method: &http::Method,
+    headers: &mut http::HeaderMap,
+    body: &mut Vec<u8>,
+    disabled: bool,
+    spawn_compress: F,
+) -> Result<bool, ProxyError>
+where
+    F: FnOnce(Arc<Vec<u8>>) -> tokio::task::JoinHandle<Option<Vec<u8>>>,
+{
     if !should_attempt_compression(uri, method, headers, body.len(), disabled) {
-        return false;
+        return Ok(false);
     }
 
     if body.len() < ASYNC_COMPRESS_THRESHOLD_BYTES {
         let Some(compressed) = gzip_compress_bytes(body) else {
-            return false;
+            return Ok(false);
         };
-        return apply_compressed_body(uri, headers, body, compressed);
+        let orig_len = body.len();
+        return Ok(apply_compressed_body(
+            uri, headers, body, orig_len, compressed,
+        ));
     }
 
-    let raw = std::mem::take(body);
-    match tokio::task::spawn_blocking(move || {
-        let compressed = gzip_compress_bytes(&raw);
-        (raw, compressed)
-    })
-    .await
-    {
-        Ok((orig, Some(compressed))) => {
-            *body = orig;
-            apply_compressed_body(uri, headers, body, compressed)
+    let _permit = COMPRESS_SEMAPHORE.acquire().await.map_err(|e| {
+        ProxyError::ForwardFailed(format!("Request compression semaphore closed: {e}"))
+    })?;
+
+    let orig_len = body.len();
+    let orig_arc = Arc::new(std::mem::take(body));
+    let raw_for_task = Arc::clone(&orig_arc);
+    match spawn_compress(raw_for_task).await {
+        Ok(Some(compressed)) => {
+            if apply_compressed_body(uri, headers, body, orig_len, compressed) {
+                drop(orig_arc);
+                Ok(true)
+            } else {
+                restore_body_from_arc(body, orig_arc);
+                Ok(false)
+            }
         }
-        Ok((orig, None)) => {
-            *body = orig;
-            false
+        Ok(None) => {
+            restore_body_from_arc(body, orig_arc);
+            Ok(false)
         }
         Err(e) => {
+            restore_body_from_arc(body, orig_arc);
             log::warn!("[RequestCompression] spawn_blocking failed: {e}");
-            false
+            Err(ProxyError::ForwardFailed(format!(
+                "Request compression failed: {e}"
+            )))
         }
     }
 }
@@ -193,7 +241,8 @@ fn maybe_compress_request_body_with_disabled(
     let Some(compressed) = gzip_compress_bytes(body) else {
         return false;
     };
-    apply_compressed_body(uri, headers, body, compressed)
+    let orig_len = body.len();
+    apply_compressed_body(uri, headers, body, orig_len, compressed)
 }
 
 #[cfg(test)]
@@ -384,22 +433,63 @@ mod tests {
         let mut headers = json_headers(orig.len());
         let mut body = orig.clone();
 
-        assert!(
-            maybe_compress_request_body_async_with_disabled(
-                &uri,
-                &http::Method::POST,
-                &mut headers,
-                &mut body,
-                false
-            )
-            .await
-        );
+        assert!(maybe_compress_request_body_async_with_disabled(
+            &uri,
+            &http::Method::POST,
+            &mut headers,
+            &mut body,
+            false
+        )
+        .await
+        .unwrap());
         assert_eq!(headers_ce(&headers), Some("gzip"));
         assert!(body.len() < orig.len());
 
         let mut decoded = Vec::new();
         GzDecoder::new(&body[..]).read_to_end(&mut decoded).unwrap();
         assert_eq!(decoded, orig);
+    }
+
+    #[tokio::test]
+    async fn spawn_blocking_failure_preserves_body_and_returns_error() {
+        let uri: http::Uri = "https://sub2api.luchikey.cn/v1/responses".parse().unwrap();
+        let orig = large_json_payload(ASYNC_COMPRESS_THRESHOLD_BYTES + 1024);
+        let mut headers = json_headers(orig.len());
+        let mut body = orig.clone();
+
+        let result = maybe_compress_request_body_async_with_runner(
+            &uri,
+            &http::Method::POST,
+            &mut headers,
+            &mut body,
+            false,
+            |_raw| tokio::task::spawn_blocking(|| -> Option<Vec<u8>> { panic!("boom") }),
+        )
+        .await;
+
+        assert!(matches!(result, Err(ProxyError::ForwardFailed(_))));
+        assert_eq!(body, orig);
+        assert_eq!(headers_ce(&headers), None);
+    }
+
+    #[test]
+    fn skips_payloads_above_32mib_cap() {
+        let uri: http::Uri = "https://sub2api.luchikey.com/v1/responses".parse().unwrap();
+        let headers = json_headers(MAX_COMPRESS_INPUT_BYTES + 1);
+        assert!(!should_attempt_compression(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            MAX_COMPRESS_INPUT_BYTES + 1,
+            false
+        ));
+        assert!(should_attempt_compression(
+            &uri,
+            &http::Method::POST,
+            &headers,
+            MAX_COMPRESS_INPUT_BYTES,
+            false
+        ));
     }
 
     fn headers_ce(h: &http::HeaderMap) -> Option<&str> {

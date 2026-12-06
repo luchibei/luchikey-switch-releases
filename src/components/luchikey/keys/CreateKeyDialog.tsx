@@ -287,6 +287,13 @@ function FormStep({
     if (ipWhitelist.trim() || ipBlacklist.trim()) {
       badges.push(t("luchikey.keyTools.createLimits.ipBadge"));
     }
+    if (allowedModels.length > 0) {
+      badges.push(
+        t("luchikey.keyTools.allowedModels.badge", {
+          count: allowedModels.length,
+        }),
+      );
+    }
     return badges;
   }, [
     extraGroupIds.length,
@@ -300,6 +307,7 @@ function FormStep({
     rateLimit7d,
     ipWhitelist,
     ipBlacklist,
+    allowedModels.length,
     t,
   ]);
 
@@ -450,6 +458,7 @@ function FormStep({
             allowedModels,
           } as RelayApiKey;
         } catch (modelErr) {
+          reportError(modelErr);
           toast.error(
             t("luchikey.keyTools.allowedModels.applyAfterCreateFailed", {
               error: relayErrorMessage(t, modelErr),
@@ -528,6 +537,7 @@ function FormStep({
               onChange={(value) => {
                 setGroupId(value);
                 setActiveScenario(null);
+                setAllowedModels([]);
                 // 选成主分组的那个不再算「其他分组」
                 setExtraGroupIds((current) =>
                   current.filter((id) => String(id) !== value),

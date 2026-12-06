@@ -40,6 +40,8 @@ const relayConsoleApi = vi.hoisted(() => ({
 const relayAccountApi = vi.hoisted(() => ({
   status: vi.fn(),
   dashboard: vi.fn(),
+  keys: vi.fn().mockResolvedValue([]),
+  groups: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("@/lib/api/providers", async (importOriginal) => ({

@@ -102,18 +102,49 @@ pub(crate) fn sanitize_diagnostic_text(text: &str) -> String {
             variants.push(escaped);
         }
         for variant in variants {
-            let pat = if cfg!(windows) {
-                format!("(?i){}", regex::escape(&variant))
-            } else {
-                regex::escape(&variant)
-            };
-            if let Ok(re) = Regex::new(&pat) {
-                sanitized = re.replace_all(&sanitized, "~").into_owned();
-            }
+            sanitized = replace_home_literal(&sanitized, &variant);
         }
     }
 
     sanitized
+}
+
+fn replace_home_literal(input: &str, needle: &str) -> String {
+    if needle.is_empty() {
+        return input.to_string();
+    }
+    #[cfg(windows)]
+    {
+        let lower_input = input.to_ascii_lowercase();
+        let lower_needle = needle.to_ascii_lowercase();
+        if lower_input.len() == input.len() && lower_needle.len() == needle.len() {
+            let mut out = String::with_capacity(input.len());
+            let mut cursor = 0;
+            while let Some(pos) = lower_input[cursor..].find(&lower_needle) {
+                let start = cursor + pos;
+                out.push_str(&input[cursor..start]);
+                out.push('~');
+                cursor = start + needle.len();
+            }
+            if cursor == 0 {
+                return input.to_string();
+            }
+            out.push_str(&input[cursor..]);
+            return out;
+        }
+        if let Ok(re) = Regex::new(&format!("(?i){}", regex::escape(needle))) {
+            return re.replace_all(input, "~").into_owned();
+        }
+        input.to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        if input.contains(needle) {
+            input.replace(needle, "~")
+        } else {
+            input.to_string()
+        }
+    }
 }
 
 fn sanitize_panic_text(text: &str) -> String {
@@ -329,8 +360,11 @@ Stack Trace (Backtrace)
         // 同时输出到 stderr（便于开发调试）
         eprintln!("{crash_entry}");
 
-        // 调用默认 hook
+        // 仅在 debug 构建下调用 default_hook，避免 release stderr 泄露未脱敏 panic 原文
+        #[cfg(debug_assertions)]
         default_hook(panic_info);
+        #[cfg(not(debug_assertions))]
+        let _ = &default_hook;
     }));
 }
 

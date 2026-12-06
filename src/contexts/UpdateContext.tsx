@@ -19,6 +19,7 @@ import {
 import { settingsApi } from "../lib/api/settings";
 import { extractErrorMessage } from "../utils/errorUtils";
 import { notifyBackgroundTaskFailed } from "../lib/backgroundTaskNotice";
+import { toast } from "../lib/toast";
 
 interface UpdateContextValue {
   // 更新状态
@@ -144,6 +145,12 @@ export function UpdateProvider({
       await settingsApi.downloadAppUpdate();
     } catch (err) {
       console.error("后台下载更新失败:", err);
+      const msg = extractErrorMessage(err) || String(err);
+      setError(msg);
+      toast.error(i18n.t("autoUpdate.downloadFailed"), {
+        description: msg || undefined,
+        closeButton: true,
+      });
     } finally {
       downloadInFlightRef.current = false;
       setDownloadRequested(false);

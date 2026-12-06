@@ -44,12 +44,6 @@ export function usePendingTopUp(
   const userId = status?.user?.id ?? null;
   const [now, setNow] = useState(() => Date.now());
 
-  useEffect(() => {
-    if (!signedIn) return;
-    const timer = window.setInterval(() => setNow(Date.now()), TICK_MS);
-    return () => window.clearInterval(timer);
-  }, [signedIn]);
-
   const query = useQuery({
     queryKey: [...relayQueryKeys.paymentOrders("PENDING"), "resume"],
     queryFn: () =>
@@ -58,6 +52,35 @@ export function usePendingTopUp(
     staleTime: PENDING_STALE_MS,
     retry: false,
   });
+
+  const hasItems = (query.data?.items?.length ?? 0) > 0;
+  useEffect(() => {
+    if (!signedIn || !hasItems) return;
+    let timer: number | null = null;
+    const start = () => {
+      if (timer !== null || document.hidden) return;
+      timer = window.setInterval(() => setNow(Date.now()), TICK_MS);
+    };
+    const stop = () => {
+      if (timer === null) return;
+      window.clearInterval(timer);
+      timer = null;
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stop();
+      } else {
+        setNow(Date.now());
+        start();
+      }
+    };
+    start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [signedIn, hasItems]);
 
   return useMemo(() => {
     const items = query.data?.items;

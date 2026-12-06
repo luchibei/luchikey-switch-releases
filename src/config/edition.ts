@@ -88,19 +88,23 @@ export function resolveLuchiKeyDomain(
   return "luchikey.com";
 }
 
-/** 将默认 `.com` 站点 URL 按当前网关域名映射到同主域（`.cn` 或 `.com`）。 */
+/** 将站点 URL 按当前网关域名双向映射到同主域（`.cn` <-> `.com`）；未传或空串时原样返回。 */
 export function mapEditionUrlForHost(
   url: string,
   relayHostOrUrl?: string | null,
 ): string {
-  if (resolveLuchiKeyDomain(relayHostOrUrl) !== "luchikey.cn") {
+  if (!relayHostOrUrl?.trim()) {
     return url;
   }
+  const targetDomain = resolveLuchiKeyDomain(relayHostOrUrl);
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase();
-    if (host === "luchikey.com" || host.endsWith(".luchikey.com")) {
-      parsed.hostname = `${host.slice(0, -".com".length)}.cn`;
+    const fromSuffix =
+      targetDomain === "luchikey.cn" ? "luchikey.com" : "luchikey.cn";
+    const toSuffix = targetDomain;
+    if (host === fromSuffix || host.endsWith(`.${fromSuffix}`)) {
+      parsed.hostname = `${host.slice(0, -fromSuffix.length)}${toSuffix}`;
       const mapped = parsed.toString();
       if (!url.endsWith("/") && mapped.endsWith("/")) {
         return mapped.slice(0, -1);
@@ -111,22 +115,6 @@ export function mapEditionUrlForHost(
     return url;
   }
   return url;
-}
-
-/** 按当前网关 host/URL 返回对应的站点入口集合（默认 `.com`）。 */
-export function getEditionUrlsForHost(relayHostOrUrl?: string | null) {
-  return {
-    relayBaseUrl: mapEditionUrlForHost(EDITION.relayBaseUrl, relayHostOrUrl),
-    consoleUrl: mapEditionUrlForHost(EDITION.consoleUrl, relayHostOrUrl),
-    imageStudioUrl: mapEditionUrlForHost(
-      EDITION.imageStudioUrl,
-      relayHostOrUrl,
-    ),
-    chatStudioUrl: mapEditionUrlForHost(EDITION.chatStudioUrl, relayHostOrUrl),
-    shopUrl: mapEditionUrlForHost(EDITION.shopUrl, relayHostOrUrl),
-    downloadUrl: mapEditionUrlForHost(EDITION.downloadUrl, relayHostOrUrl),
-    docsUrl: mapEditionUrlForHost(EDITION.docsUrl, relayHostOrUrl),
-  };
 }
 
 /**

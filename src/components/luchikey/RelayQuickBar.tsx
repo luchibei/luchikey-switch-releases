@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   AppWindow,
   ArrowLeftRight,
@@ -18,10 +17,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { PillButton } from "@/components/luchikey/kit";
-import { providersApi } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { extractCodexExperimentalBearerToken } from "@/utils/codexConfigUtils";
 import type { Provider } from "@/types";
 import {
   LUCHIKEY_SHELL_ENABLED,
@@ -34,16 +33,24 @@ import {
   formatAppList,
   isCodexRelayImageEnabled,
   relayModeOf,
-  setCodexRelayImageEnabled,
   switchRelayMode,
   type RelayAppResult,
 } from "@/lib/luchikey/relay";
+import { codexImageGenerationInfo } from "@/lib/luchikey/keyTools";
+import {
+  usePublicSettings,
+  useRelayGroups,
+  useRelayKeys,
+  useRelayStatus,
+} from "./account/queries";
 import { RelaySetupDialog } from "./RelaySetupDialog";
 import { RelayBalanceCard, RelayModeChip } from "./RelayQuickBarParts";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
 import {
   notifySwitchResultExtras,
   showCodexOfficialHintOnce,
+  useRefreshTools,
+  useToggleCodexImageGeneration,
 } from "./useRelayActions";
 
 interface RelayQuickBarProps {
@@ -79,6 +86,8 @@ const appNames = (apps: readonly RelayAppId[], language: string | undefined) =>
     language,
   );
 
+import { providersApi } from "@/lib/api";
+
 /** 现在用的是不是这张卡；读不到按「不是」算。 */
 async function isCurrentProvider(
   appId: RelayAppId,
@@ -104,12 +113,18 @@ export function RelayQuickBar({
   showBalance = LUCHIKEY_SHELL_ENABLED,
 }: RelayQuickBarProps) {
   const { t, i18n } = useTranslation();
-  const queryClient = useQueryClient();
   const [setupOpen, setSetupOpen] = useState(false);
   const [pending, setPending] = useState<BarAction | null>(null);
   const inFlightRef = useRef(false);
   const openConsole = useOpenRelayConsole();
+  const refresh = useRefreshTools();
+  const toggleCodexImageAction = useToggleCodexImageGeneration();
   const busy = pending !== null;
+
+  const accountStatus = useRelayStatus(showBalance);
+  const signedIn = showBalance && accountStatus.data?.signedIn === true;
+  const keysQuery = useRelayKeys(signedIn && appId === "codex");
+  const groupsQuery = useRelayGroups(signedIn && appId === "codex");
 
   const mode = relayModeOf(appId, providers, currentProviderId);
   const relayProvider = findRelayProvider(appId, providers);
@@ -120,6 +135,37 @@ export function RelayQuickBar({
       : relayProvider;
   const codexImageEnabled =
     appId === "codex" && isCodexRelayImageEnabled(activeRelayProvider);
+  const activeCodexKeyValue =
+    appId === "codex" && activeRelayProvider
+      ? typeof activeRelayProvider.settingsConfig?.auth?.OPENAI_API_KEY ===
+          "string" &&
+        activeRelayProvider.settingsConfig.auth.OPENAI_API_KEY.trim()
+        ? activeRelayProvider.settingsConfig.auth.OPENAI_API_KEY.trim()
+        : typeof activeRelayProvider.settingsConfig?.config === "string"
+          ? extractCodexExperimentalBearerToken(
+              activeRelayProvider.settingsConfig.config,
+            )
+          : undefined
+      : undefined;
+  const activeCodexKey =
+    activeCodexKeyValue && keysQuery.data
+      ? keysQuery.data.find((k) => k.key === activeCodexKeyValue)
+      : undefined;
+  const publicSettings = usePublicSettings(Boolean(activeCodexKey));
+  const codexImageSupport =
+    appId === "codex" && activeCodexKey && groupsQuery.data
+      ? codexImageGenerationInfo(
+          activeCodexKey,
+          groupsQuery.data,
+          publicSettings.data
+            ? {
+                enabled: publicSettings.data.codexImageFallbackEnabled,
+                groupName: publicSettings.data.codexImageFallbackGroupName,
+                price: publicSettings.data.codexImageFallbackPrice,
+              }
+            : undefined,
+        )
+      : undefined;
   const currentName = currentProviderId
     ? providers[currentProviderId]?.name
     : undefined;
@@ -132,19 +178,6 @@ export function RelayQuickBar({
         : mode === "other"
           ? t("luchikey.bar.statusOther", { name: currentName ?? "" })
           : t("luchikey.bar.statusNone");
-
-  const refresh = async (apps: readonly RelayAppId[]) => {
-    await Promise.all(
-      apps.map((app) =>
-        queryClient.invalidateQueries({ queryKey: ["providers", app] }),
-      ),
-    );
-    try {
-      await providersApi.updateTrayMenu();
-    } catch (error) {
-      console.error("[luchikey] Failed to update tray menu", error);
-    }
-  };
 
   const run = async (action: BarAction, task: () => Promise<void>) => {
     if (inFlightRef.current || busy) return;
@@ -282,38 +315,19 @@ export function RelayQuickBar({
   const toggleCodexImage = () =>
     run("image", async () => {
       const next = !codexImageEnabled;
-      const result = await setCodexRelayImageEnabled(next);
-      await refresh(["codex"]);
-      if (!result.ok) {
-        if (result.error === "relay_not_configured") {
-          toast.info(t("luchikey.switch.noRelay"));
-          setSetupOpen(true);
-        } else {
-          toast.error(
-            t("luchikey.tools.codexImageToggleFailed", {
-              error: result.error ?? t("common.unknown"),
-            }),
-            { duration: ERROR_TOAST_MS, closeButton: true },
-          );
-        }
-      } else if (result.unchanged) {
+      if (next && codexImageSupport?.allowed === false) {
         toast.info(
-          next
-            ? t("luchikey.tools.codexImageAlreadyOn")
-            : t("luchikey.tools.codexImageAlreadyOff"),
+          t("luchikey.tools.codexImageSwitchKeyHint", {
+            defaultValue: "当前 Key 所在分组不支持生图，请更换支持生图的 Key。",
+          }),
         );
-      } else {
-        toast.success(
-          next
-            ? t("luchikey.tools.codexImageEnabledToast")
-            : t("luchikey.tools.codexImageDisabledToast"),
-          {
-            description: t("luchikey.tools.codexImageRestartHint"),
-            duration: SUCCESS_TOAST_MS,
-            closeButton: true,
-          },
-        );
+        setSetupOpen(true);
+        return;
       }
+      await toggleCodexImageAction(next, {
+        inactive: mode !== "relay",
+        onNotConfigured: () => setSetupOpen(true),
+      });
     });
 
   return (

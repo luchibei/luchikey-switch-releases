@@ -19,11 +19,12 @@ use tauri::{AppHandle, PhysicalPosition, PhysicalSize, Rect, Wry};
 use tauri::{Emitter, Manager};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, S_OK, WPARAM};
 use windows_sys::Win32::UI::Shell::{
-    DefSubclassProc, SetWindowSubclass, Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER,
+    DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconGetRect,
+    NOTIFYICONIDENTIFIER,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, SetForegroundWindow, TrackPopupMenu, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_CONTEXTMENU, WM_LBUTTONUP, WM_NCDESTROY, WM_RBUTTONUP, WM_SETTINGCHANGE,
 };
 
 use crate::tray::TRAY_ID;
@@ -67,62 +68,89 @@ pub fn install(app: &AppHandle) {
     }
 }
 
+static LAST_SETTING_CHANGE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn should_handle_setting_change() -> bool {
+    let now = Instant::now();
+    let mut guard = LAST_SETTING_CHANGE.lock_recover();
+    if guard.is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(500)) {
+        return false;
+    }
+    *guard = Some(now);
+    true
+}
+
 unsafe extern "system" fn subclass_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    _id: usize,
+    id: usize,
     _data: usize,
 ) -> LRESULT {
-    match msg {
-        // tray-icon 没调 NIM_SETVERSION，走旧协议：wParam 是图标 id，lParam 是鼠标消息。
-        TRAY_CALLBACK_MSG if matches!(lparam as u32, WM_LBUTTONUP | WM_RBUTTONUP) => {
-            let button = if lparam as u32 == WM_LBUTTONUP {
-                MouseButton::Left
-            } else {
-                MouseButton::Right
-            };
-            if icon_rect_available(hwnd, wparam as u32) {
-                if button == MouseButton::Right {
-                    claim_right_click();
-                }
-            } else {
-                if button == MouseButton::Left || claim_right_click() {
-                    post_click(hwnd, button);
-                }
-                return 0;
-            }
-        }
-        WM_CONTEXTMENU => {
-            if claim_right_click() {
-                post_click(hwnd, MouseButton::Right);
-            }
-            return 0;
-        }
-        WM_SETTINGCHANGE => {
-            if let Some(app) = APP.get() {
-                crate::tray::refresh_tray_theme_if_changed(app);
-            }
-            tauri::async_runtime::spawn_blocking(|| {
-                crate::proxy::http_client::refresh_if_system_proxy_changed();
-            });
-        }
-        WM_POWERBROADCAST if wparam == PBT_APMRESUMEAUTOMATIC => {
-            tauri::async_runtime::spawn_blocking(|| {
-                crate::proxy::http_client::refresh_system_proxy();
-            });
-            if let Some(app) = APP.get() {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.emit("luchikey://system-resumed", ());
+    let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<LRESULT> {
+        match msg {
+            // tray-icon 没调 NIM_SETVERSION，走旧协议：wParam 是图标 id，lParam 是鼠标消息。
+            TRAY_CALLBACK_MSG if matches!(lparam as u32, WM_LBUTTONUP | WM_RBUTTONUP) => {
+                let button = if lparam as u32 == WM_LBUTTONUP {
+                    MouseButton::Left
                 } else {
-                    let _ = app.emit("luchikey://system-resumed", ());
+                    MouseButton::Right
+                };
+                if icon_rect_available(hwnd, wparam as u32) {
+                    if button == MouseButton::Right {
+                        claim_right_click();
+                    }
+                } else {
+                    if button == MouseButton::Left || claim_right_click() {
+                        post_click(hwnd, button);
+                    }
+                    return Some(0);
                 }
             }
+            WM_CONTEXTMENU => {
+                if claim_right_click() {
+                    post_click(hwnd, MouseButton::Right);
+                }
+                return Some(0);
+            }
+            WM_SETTINGCHANGE => {
+                if should_handle_setting_change() {
+                    if let Some(app) = APP.get() {
+                        crate::tray::refresh_tray_theme_if_changed(app);
+                    }
+                    tauri::async_runtime::spawn_blocking(|| {
+                        crate::proxy::http_client::refresh_if_system_proxy_changed();
+                    });
+                }
+            }
+            WM_POWERBROADCAST if wparam == PBT_APMRESUMEAUTOMATIC => {
+                tauri::async_runtime::spawn_blocking(|| {
+                    crate::proxy::http_client::refresh_system_proxy();
+                });
+                if let Some(app) = APP.get() {
+                    if let Some(state) = app.try_state::<crate::commands::RelayAccountState>() {
+                        state.reset_fallback();
+                    }
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.emit("luchikey://system-resumed", ());
+                    } else {
+                        let _ = app.emit("luchikey://system-resumed", ());
+                    }
+                }
+            }
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), id);
+            }
+            _ => {}
         }
-        _ => {}
+        None
+    }));
+    match handled {
+        Ok(Some(res)) => res,
+        Ok(None) => DefSubclassProc(hwnd, msg, wparam, lparam),
+        Err(_) => DefSubclassProc(hwnd, msg, wparam, lparam),
     }
-    DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
 fn icon_rect_available(hwnd: HWND, id: u32) -> bool {

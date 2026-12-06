@@ -131,11 +131,11 @@ export function RefundDialog({
                   {order.bonusAmount > 0 && (
                     <span className="text-[var(--lk-ink-3)]">
                       {" "}
-                      （
+                      (
                       {t("luchikey.pay.paidFacts.bonusIncluded", {
                         amount: formatUsd(order.bonusAmount, i18n.language),
                       })}
-                      ）
+                      )
                     </span>
                   )}
                 </dd>

@@ -128,6 +128,7 @@ function AccountPill({
   const contact = useContactSupport();
   const { openOrders } = usePaymentCenter();
   const ticketUnread = useTicketSummary().data?.unreadCount ?? 0;
+  const visibleTicketUnread = support.enabled ? ticketUnread : 0;
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const [failedAvatar, setFailedAvatar] = useState<string | null>(null);
@@ -135,8 +136,11 @@ function AccountPill({
   const showAvatar = avatarUrl !== null && avatarUrl !== failedAvatar;
   const signedInLabel = t("luchikey.nav.signedInAs", { email });
   const accountLabel =
-    ticketUnread > 0
-      ? t("luchikey.shell.accountWithTickets", { email, n: ticketUnread })
+    visibleTicketUnread > 0
+      ? t("luchikey.shell.accountWithTickets", {
+          email,
+          n: visibleTicketUnread,
+        })
       : signedInLabel;
 
   const handleSignOut = async () => {
@@ -181,13 +185,13 @@ function AccountPill({
                   {initialOf(email)}
                 </span>
               )}
-              {ticketUnread > 0 && (
+              {visibleTicketUnread > 0 && (
                 <span
                   aria-hidden="true"
                   data-testid="lk-account-ticket-badge"
                   className="lk-num pointer-events-none absolute -end-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full border-2 border-[color:var(--lk-raised)] bg-[var(--lk-danger)] px-[3px] text-[10px] font-extrabold leading-none text-[var(--lk-page)]"
                 >
-                  {ticketBadgeText(ticketUnread)}
+                  {ticketBadgeText(visibleTicketUnread)}
                 </span>
               )}
             </span>

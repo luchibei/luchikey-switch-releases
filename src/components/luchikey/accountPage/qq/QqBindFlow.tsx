@@ -13,6 +13,7 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { relayQueryKeys } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -82,12 +83,7 @@ export function QqBindFlow({
   const [busy, setBusy] = useState<QqAction | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const inFlight = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const mountedRef = useMountedRef();
   const createRef = useRef<HTMLButtonElement>(null);
   const copyRef = useRef<HTMLButtonElement>(null);
   const pendingFocus = useRef<"created" | "failed" | null>(null);

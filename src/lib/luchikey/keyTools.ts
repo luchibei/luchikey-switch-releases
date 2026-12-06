@@ -4,6 +4,7 @@
  * 看 Key 所在分组的平台（规则见 {@link groupTools}）。多分组的 Key 取各分组的并集。
  */
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
+import { keyAllowedModels } from "@/lib/api/relayKeyEdit";
 import { EDITION, RELAY_APPS, type RelayAppId } from "@/config/edition";
 import { extractCodexExperimentalBearerToken } from "@/utils/codexConfigUtils";
 
@@ -110,28 +111,80 @@ export function groupAllowsImageGeneration(
     : undefined;
 }
 
+export interface CodexImageFallbackConfig {
+  enabled?: boolean;
+  groupName?: string | null;
+  price?: number | null;
+}
+
+export interface CodexImageSupportInfo {
+  allowed: boolean | undefined;
+  viaFallback: boolean;
+  fallbackGroupName?: string;
+  fallbackPrice?: number | null;
+}
+
 /**
- * 判断这把 Key 用于 Codex 时是否允许原生生图扩展：
- * 与网页端 UseKeyModal 一致，优先看绑定的 OpenAI 分组，任一分组允许即允许；
- * 全部明确为 false 才禁止；若分组未知或缺少该字段返回 undefined（保留兼容默认）。
+ * 判断这把 Key 用于 Codex 时是否允许原生生图扩展（含跨分组生图回退）：
+ * 优先看绑定的 OpenAI 分组，任一分组允许即直接允许；
+ * 全部明确为 false 时，若站点启用了 Codex 跨分组生图回退且 Key 为 OpenAI 分组、
+ * 模型白名单未排除 `gpt-image*`，则通过回退允许。
  */
-export function codexAllowsImageGeneration(
-  key: Pick<RelayApiKey, "groupId" | "groupIds" | "group">,
+export function codexImageGenerationInfo(
+  key: Pick<RelayApiKey, "groupId" | "groupIds" | "group"> & {
+    allowedModels?: readonly string[] | null;
+  },
   groups: readonly RelayGroup[],
-): boolean | undefined {
+  fallback?: CodexImageFallbackConfig,
+): CodexImageSupportInfo {
   const resolved = keyGroups(key, groups);
-  if (resolved.length === 0) return undefined;
+  if (resolved.length === 0) {
+    return { allowed: undefined, viaFallback: false };
+  }
   const matching = resolved.filter(
     (group) => group.platform.trim().toLowerCase() === "openai",
   );
   const target = matching.length > 0 ? matching : resolved;
   if (target.some((group) => group.allowImageGeneration === true)) {
-    return true;
+    return { allowed: true, viaFallback: false };
   }
   if (target.some((group) => group.allowImageGeneration === undefined)) {
-    return undefined;
+    return { allowed: undefined, viaFallback: false };
   }
-  return false;
+  const isOpenAi = target.some(
+    (group) => group.platform.trim().toLowerCase() === "openai",
+  );
+  if (isOpenAi && fallback?.enabled === true) {
+    const allowedModels = keyAllowedModels(key);
+    const allowsGptImage =
+      allowedModels.length === 0 ||
+      allowedModels.some((m) => m.trim().toLowerCase().startsWith("gpt-image"));
+    if (allowsGptImage) {
+      const groupName = fallback.groupName?.trim() || undefined;
+      return {
+        allowed: true,
+        viaFallback: true,
+        ...(groupName ? { fallbackGroupName: groupName } : {}),
+        fallbackPrice: fallback.price ?? null,
+      };
+    }
+  }
+  return { allowed: false, viaFallback: false };
+}
+
+/**
+ * 判断这把 Key 用于 Codex 时是否允许原生生图扩展：
+ * 与网页端 UseKeyModal 一致，优先看绑定的 OpenAI 分组，任一分组允许即允许；
+ * 全部明确为 false 时按跨分组生图回退判定；若分组未知或缺少该字段返回 undefined。
+ */
+export function codexAllowsImageGeneration(
+  key: Pick<RelayApiKey, "groupId" | "groupIds" | "group"> & {
+    allowedModels?: readonly string[] | null;
+  },
+  groups: readonly RelayGroup[],
+  fallback?: CodexImageFallbackConfig,
+): boolean | undefined {
+  return codexImageGenerationInfo(key, groups, fallback).allowed;
 }
 
 /**
@@ -156,6 +209,16 @@ export function maskKey(key: string): string {
   const value = key.trim();
   if (value.length <= 12) return `${value.slice(0, 3)}…`;
   return `${value.slice(0, 6)}…${value.slice(-4)}`;
+}
+
+/** 按过期时间判断 Key 是否已过期（状态字段未及时更新时兜底）。 */
+export function isKeyExpiredByTime(
+  key: Pick<RelayApiKey, "expiresAt">,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!key.expiresAt) return false;
+  const ts = Date.parse(key.expiresAt);
+  return Number.isFinite(ts) && ts <= nowMs;
 }
 
 export type KeyStatusTone = "ok" | "warn" | "off";

@@ -55,6 +55,12 @@ fi
 if [ -n "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
   extra_env+=(-e TAURI_SIGNING_PRIVATE_KEY_PASSWORD)
 fi
+if [ -n "${PREV_SETUP_SHA256:-}" ]; then
+  extra_env+=(-e PREV_SETUP_SHA256)
+fi
+if [ -n "${BUILD_APPIMAGE:-}" ]; then
+  extra_env+=(-e BUILD_APPIMAGE)
+fi
 
 sync_cmd='rsync -a --delete \
   --exclude .git --exclude node_modules --exclude dist --exclude src-tauri/target \

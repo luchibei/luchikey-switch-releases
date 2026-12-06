@@ -37,6 +37,20 @@ export function useProxyStatusQuery() {
 }
 
 /**
+ * 仅订阅代理是否在运行（避免 uptime_seconds 每 2s 递增触发顶层组件整树重渲染）
+ */
+export function useProxyRunning(): boolean {
+  const { data } = useQuery({
+    queryKey: proxyKeys.status,
+    queryFn: () => proxyApi.getProxyStatus(),
+    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    placeholderData: (previousData) => previousData,
+    select: (status) => status.running,
+  });
+  return data ?? false;
+}
+
+/**
  * 获取各应用接管状态
  */
 export function useProxyTakeoverStatus(poll = true) {

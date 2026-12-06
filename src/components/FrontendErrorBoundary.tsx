@@ -11,7 +11,9 @@ import i18n from "i18next";
 import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
 import { reportFrontendError } from "@/lib/frontendLogger";
 import { VIEW_STORAGE_KEY } from "@/lib/navigation";
+import { isWindows } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
+import { WindowControls } from "@/components/shell/WindowControls";
 
 interface FrontendErrorBoundaryState {
   hasError: boolean;
@@ -105,11 +107,17 @@ export class FrontendErrorBoundary extends React.Component<
 
     return (
       <main className="relative flex min-h-screen items-center justify-center bg-[var(--lk-window,var(--bg-app))] p-6 text-fg-1">
-        {/* 无边框窗口崩溃时保留顶部可拖拽区域，避免用户拖不动窗口 */}
+        {/* 无边框窗口崩溃时保留顶部可拖拽区域及 Windows 窗口控制按钮 */}
         <div
           data-tauri-drag-region="true"
-          className="fixed inset-x-0 top-0 h-11"
-        />
+          className="fixed inset-x-0 top-0 flex h-11 items-center justify-end px-3"
+        >
+          {isWindows() && (
+            <div className="flex items-center gap-0.5">
+              <WindowControls />
+            </div>
+          )}
+        </div>
         <section
           role="alert"
           className="w-full max-w-md space-y-5 rounded-[var(--lk-radius-card,18px)] border border-border bg-[var(--lk-page,hsl(var(--card)))] p-6 shadow-md"
@@ -139,7 +147,7 @@ export class FrontendErrorBoundary extends React.Component<
               onClick={() => void this.handleExportDiagnosticBundle()}
             >
               {this.state.exportingBundle ? (
-                <Loader2 className="mr-2 size-4 animate-spin" />
+                <Loader2 className="mr-2 size-4 motion-safe:animate-spin" />
               ) : (
                 <Download className="mr-2 size-4" />
               )}

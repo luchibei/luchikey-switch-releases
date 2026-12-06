@@ -29,7 +29,12 @@ export function parseHelpImage(
   const url = safeHttpsUrl(trimmed);
   if (!url) return null;
   const host = new URL(url).hostname.toLowerCase();
-  if (host === "luchikey.com" || host.endsWith(".luchikey.com")) {
+  if (
+    host === "luchikey.com" ||
+    host.endsWith(".luchikey.com") ||
+    host === "luchikey.cn" ||
+    host.endsWith(".luchikey.cn")
+  ) {
     return { kind: "inline", src: url };
   }
   return { kind: "external", url };

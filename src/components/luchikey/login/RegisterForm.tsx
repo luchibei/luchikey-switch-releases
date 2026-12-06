@@ -157,6 +157,8 @@ export function RegisterForm({
   const [emailExists, setEmailExists] = useState(false);
   const [codeSentTo, setCodeSentTo] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [browserAuthBusy, setBrowserAuthBusy] = useState(false);
+  const formBusy = submitting || browserAuthBusy;
   const [agreementAttention, setAgreementAttention] = useState(0);
   const [promoFromLinkNotice, setPromoFromLinkNotice] = useState<string | null>(
     null,
@@ -179,8 +181,8 @@ export function RegisterForm({
   }, [onBusyChange]);
 
   useEffect(() => {
-    onBusyChange?.(submitting);
-  }, [submitting, onBusyChange]);
+    onBusyChange?.(formBusy);
+  }, [formBusy, onBusyChange]);
 
   useEffect(() => {
     if (submitting || !pendingFocusRef.current) return;
@@ -289,7 +291,7 @@ export function RegisterForm({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (inFlight.current) return;
+    if (inFlight.current || browserAuthBusy) return;
     const problems = registerProblems(t, draft, {
       codeRequired: settings.emailVerifyEnabled,
       invitationRequired: settings.invitationCodeEnabled,
@@ -537,7 +539,7 @@ export function RegisterForm({
         fullWidth
         className="mt-1"
         loading={submitting}
-        disabled={submitting || !gate.ready}
+        disabled={formBusy || !gate.ready}
       >
         {submitting
           ? t("luchikey.auth.register.submitting")
@@ -549,7 +551,7 @@ export function RegisterForm({
         settings={settings}
         onSignedIn={onRegistered}
         disabled={submitting}
-        onBusyChange={onBusyChange}
+        onBusyChange={setBrowserAuthBusy}
       />
 
       <WebRegisterHint

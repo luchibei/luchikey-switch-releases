@@ -261,7 +261,7 @@ impl RelayAccount {
         let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
         let state = new_csrf_state();
         let auth_url = build_browser_auth_url(
-            self.client.origin(),
+            self.client.effective_origin(),
             mode,
             provider.as_deref(),
             &redirect_uri,
@@ -302,11 +302,15 @@ impl RelayAccount {
         let _clear_guard = ClearActiveGuard(flow_id);
 
         if let Err(err) = open_url(&auth_url).await {
+            let safe_err = crate::error_for_log(&err.replace(&state, "<redacted>"));
             return Err(RelayError::new(
                 RelayErrorKind::Local,
-                format!("failed to open browser: {err}"),
+                format!("failed to open browser: {safe_err}"),
             ));
         }
+
+        let (cb_tx, mut cb_rx) = tokio::sync::mpsc::channel::<BrowserAuthCallback>(4);
+        let conn_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
 
         let callback = tokio::time::timeout(timeout, async {
             loop {
@@ -332,34 +336,27 @@ impl RelayAccount {
                             }
                         }
                     }
+                    Some(cb) = cb_rx.recv() => {
+                        return Ok(cb);
+                    }
                     accepted = listener.accept() => {
-                        let (mut socket, _) = accepted.map_err(|e| {
+                        let (socket, _) = accepted.map_err(|e| {
                             RelayError::new(RelayErrorKind::Local, format!("callback accept failed: {e}"))
                         })?;
-                        let mut buf = vec![0u8; MAX_HTTP_CALLBACK_BYTES];
-                        let n = socket.read(&mut buf).await.unwrap_or(0);
-                        let raw = String::from_utf8_lossy(&buf[..n]);
-                        match parse_http_callback_request(&raw) {
-                            Some(cb) if cb.state == state => {
-                                let resp = html_response(
-                                    "200 OK",
-                                    "LuchiKey",
-                                    "Authentication complete. You may close this tab and return to LuchiKey.",
-                                );
-                                let _ = socket.write_all(&resp).await;
-                                let _ = socket.shutdown().await;
-                                return Ok(cb);
-                            }
-                            _ => {
-                                let resp = html_response(
-                                    "400 Bad Request",
-                                    "Invalid Callback",
-                                    "Invalid or expired authentication state.",
-                                );
-                                let _ = socket.write_all(&resp).await;
-                                let _ = socket.shutdown().await;
-                            }
-                        }
+                        let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
+                            drop(socket);
+                            continue;
+                        };
+                        let expected_state = state.clone();
+                        let cb_tx = cb_tx.clone();
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                handle_callback_connection(socket, &expected_state, &cb_tx),
+                            )
+                            .await;
+                        });
                     }
                 }
             }
@@ -395,6 +392,49 @@ impl RelayAccount {
             .await?;
         check_tokens(&tokens)?;
         self.establish_async(tokens, None).await
+    }
+}
+
+async fn handle_callback_connection(
+    mut socket: tokio::net::TcpStream,
+    expected_state: &str,
+    cb_tx: &tokio::sync::mpsc::Sender<BrowserAuthCallback>,
+) {
+    let mut buf = vec![0u8; MAX_HTTP_CALLBACK_BYTES];
+    let mut total = 0usize;
+    while total < buf.len() {
+        let Ok(n) = socket.read(&mut buf[total..]).await else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        total += n;
+        if buf[..total].windows(2).any(|w| w == b"\r\n") {
+            break;
+        }
+    }
+    let raw = String::from_utf8_lossy(&buf[..total]);
+    match parse_http_callback_request(&raw) {
+        Some(cb) if cb.state == expected_state => {
+            let resp = html_response(
+                "200 OK",
+                "LuchiKey",
+                "Authentication complete. You may close this tab and return to LuchiKey.",
+            );
+            let _ = socket.write_all(&resp).await;
+            let _ = socket.shutdown().await;
+            let _ = cb_tx.send(cb).await;
+        }
+        _ => {
+            let resp = html_response(
+                "400 Bad Request",
+                "Invalid Callback",
+                "Invalid or expired authentication state.",
+            );
+            let _ = socket.write_all(&resp).await;
+            let _ = socket.shutdown().await;
+        }
     }
 }
 

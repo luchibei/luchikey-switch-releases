@@ -4,10 +4,11 @@
 //! reason}`，认证中间件的错误回 `{code: "TOKEN_EXPIRED", message, error: {...}}`（`code` 是字符串），
 //! 限流回 `{error: "rate limit exceeded", message}` 加 `Retry-After` 头。
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use reqwest::{header, Method, StatusCode};
 use serde::de::DeserializeOwned;
@@ -120,6 +121,39 @@ pub(crate) fn normalize_idempotency_key(raw: &str) -> Option<String> {
     valid.then(|| raw.to_ascii_lowercase())
 }
 
+/// 回退到 `.cn` 后多久由单个幂等 GET 请求探测切回主域 `.com`。
+const FALLBACK_TTL: Duration = Duration::from_secs(300);
+/// 检测到死本地代理后，短时间内直接直连，避免主/备域重复踩 127.0.0.1 拒绝连接。
+const DEAD_PROXY_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Default)]
+struct RoutingState {
+    use_fallback: bool,
+    epoch: u64,
+    switched_at: Option<Instant>,
+    primary_probe_inflight: bool,
+    dead_proxy_until: Option<Instant>,
+}
+
+struct SendOnceError {
+    err: RelayError,
+    is_transport: bool,
+    is_connect: bool,
+    http_status: Option<StatusCode>,
+}
+
+struct PrimaryProbeGuard<'a> {
+    routing: &'a Mutex<RoutingState>,
+}
+
+impl Drop for PrimaryProbeGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.routing.lock() {
+            state.primary_probe_inflight = false;
+        }
+    }
+}
+
 /// 指向一个网关（正式是 [`crate::edition::HOME_URL`]，测试是本机的模拟网关）。
 /// 当主域（`.com`）发生传输层连接失败时，按幂等/握手安全策略自动回退至国内直连备用域（`.cn`），
 /// 同时保持 `host` 恒为主域主机名，避免系统凭据库条目分裂。
@@ -127,7 +161,9 @@ pub(crate) fn normalize_idempotency_key(raw: &str) -> Option<String> {
 pub(crate) struct GatewayClient {
     origin: String,
     fallback_origin: Option<String>,
-    use_fallback: Arc<AtomicBool>,
+    use_fallback_flag: Arc<AtomicBool>,
+    routing: Arc<Mutex<RoutingState>>,
+    fallback_probe_lock: Arc<tokio::sync::Mutex<()>>,
     host: String,
 }
 
@@ -156,19 +192,66 @@ impl GatewayClient {
         Ok((url.origin().ascii_serialization(), host))
     }
 
+    fn is_sticky_http_status(status: StatusCode) -> bool {
+        let code = status.as_u16();
+        code < 500 && code != 408 && code != 429
+    }
+
+    fn request_for_origin<'a>(request: &'a ApiRequest, origin: &str) -> Cow<'a, ApiRequest> {
+        if request.idempotency_key.is_none() || !crate::edition::HOME_URLS.contains(&origin) {
+            return Cow::Borrowed(request);
+        }
+        let Some(Value::Object(map)) = &request.body else {
+            return Cow::Borrowed(request);
+        };
+        let Some(Value::String(raw_return_url)) = map.get("return_url") else {
+            return Cow::Borrowed(request);
+        };
+        let rewritten = crate::edition::map_url_for_host(raw_return_url, Some(origin));
+        if rewritten == *raw_return_url {
+            return Cow::Borrowed(request);
+        }
+        let mut cloned = request.clone();
+        if let Some(Value::Object(cloned_map)) = &mut cloned.body {
+            cloned_map.insert("return_url".to_string(), Value::String(rewritten));
+        }
+        Cow::Owned(cloned)
+    }
+
     /// `origin` 只能是 `https://主机[:端口]`；本机地址（测试）可以用 http。
     pub fn new(origin: &str) -> Result<Self, RelayError> {
         let (normalized, host) = Self::validate_origin(origin)?;
-        let fallback_origin = if normalized == crate::edition::HOME_URL {
-            Some(crate::edition::HOME_CN_URL.to_string())
-        } else {
-            None
-        };
+        let (primary_origin, fallback_origin, initial_fallback, unified_host) =
+            if normalized == crate::edition::HOME_URL {
+                (
+                    crate::edition::HOME_URL.to_string(),
+                    Some(crate::edition::HOME_CN_URL.to_string()),
+                    false,
+                    "sub2api.luchikey.com".to_string(),
+                )
+            } else if normalized == crate::edition::HOME_CN_URL {
+                (
+                    crate::edition::HOME_URL.to_string(),
+                    Some(crate::edition::HOME_CN_URL.to_string()),
+                    true,
+                    "sub2api.luchikey.com".to_string(),
+                )
+            } else {
+                (normalized, None, false, host)
+            };
         Ok(Self {
-            origin: normalized,
+            origin: primary_origin,
             fallback_origin,
-            use_fallback: Arc::new(AtomicBool::new(false)),
-            host,
+            use_fallback_flag: Arc::new(AtomicBool::new(initial_fallback)),
+            routing: Arc::new(Mutex::new(RoutingState {
+                use_fallback: initial_fallback,
+                epoch: 0,
+                switched_at: initial_fallback.then(Instant::now),
+                primary_probe_inflight: false,
+                dead_proxy_until: None,
+            })),
+            fallback_probe_lock: Arc::new(tokio::sync::Mutex::new(())),
+            host: unified_host,
         })
     }
 
@@ -179,14 +262,16 @@ impl GatewayClient {
         Ok(Self {
             origin: normalized,
             fallback_origin: Some(normalized_fb),
-            use_fallback: Arc::new(AtomicBool::new(false)),
+            use_fallback_flag: Arc::new(AtomicBool::new(false)),
+            routing: Arc::new(Mutex::new(RoutingState::default())),
+            fallback_probe_lock: Arc::new(tokio::sync::Mutex::new(())),
             host,
         })
     }
 
     /// 当前激活的网关站点 origin（主域或已自动回退的 `.cn` 备用域）。
     pub fn effective_origin(&self) -> &str {
-        if self.use_fallback.load(Ordering::Relaxed) {
+        if self.use_fallback_flag.load(Ordering::Acquire) {
             if let Some(fb) = &self.fallback_origin {
                 return fb;
             }
@@ -195,6 +280,7 @@ impl GatewayClient {
     }
 
     /// 网关站点 origin（主域）
+    #[cfg(test)]
     pub fn origin(&self) -> &str {
         &self.origin
     }
@@ -202,6 +288,89 @@ impl GatewayClient {
     /// 网关主机名（凭据名、索引文件里用，恒为主域）
     pub fn host(&self) -> &str {
         &self.host
+    }
+
+    /// 按当前粘性路由返回候选 origin 列表（首选当前有效 origin，其次备用 origin）。
+    pub(super) fn candidate_origins(&self) -> Vec<&str> {
+        let current = self.effective_origin();
+        let mut list = vec![current];
+        if let Some(fb) = &self.fallback_origin {
+            if fb.as_str() != current {
+                list.push(fb.as_str());
+            } else if self.origin.as_str() != current {
+                list.push(self.origin.as_str());
+            }
+        }
+        list
+    }
+
+    /// 系统休眠唤醒等场景下重置粘性回退，下次请求优先尝试主域。
+    #[cfg(target_os = "windows")]
+    pub fn reset_fallback(&self) {
+        if let Ok(mut state) = self.routing.lock() {
+            if state.use_fallback || state.switched_at.is_some() {
+                state.use_fallback = false;
+                state.epoch = state.epoch.saturating_add(1);
+                state.switched_at = None;
+                state.primary_probe_inflight = false;
+                self.use_fallback_flag.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_fallback_age_for_test(&self, age: Duration) {
+        if let Ok(mut state) = self.routing.lock() {
+            state.use_fallback = true;
+            state.epoch = state.epoch.saturating_add(1);
+            state.switched_at = Instant::now().checked_sub(age);
+            self.use_fallback_flag.store(true, Ordering::Release);
+        }
+    }
+
+    fn commit_sticky_route(&self, expected_epoch: u64, use_fallback: bool) {
+        if let Ok(mut state) = self.routing.lock() {
+            if state.epoch != expected_epoch {
+                return;
+            }
+            if state.use_fallback != use_fallback {
+                state.use_fallback = use_fallback;
+                state.epoch = state.epoch.saturating_add(1);
+                state.switched_at = use_fallback.then(Instant::now);
+                self.use_fallback_flag
+                    .store(use_fallback, Ordering::Release);
+            } else if use_fallback {
+                state.switched_at = Some(Instant::now());
+            }
+        }
+    }
+
+    fn refresh_fallback_timer(&self) {
+        if let Ok(mut state) = self.routing.lock() {
+            if state.use_fallback {
+                state.switched_at = Some(Instant::now());
+            }
+        }
+    }
+
+    fn has_live_dead_proxy_mark(&self) -> bool {
+        self.routing
+            .lock()
+            .ok()
+            .and_then(|state| state.dead_proxy_until)
+            .is_some_and(|until| until > Instant::now())
+    }
+
+    fn mark_dead_proxy(&self) {
+        if let Ok(mut state) = self.routing.lock() {
+            state.dead_proxy_until = Some(Instant::now() + DEAD_PROXY_TTL);
+        }
+    }
+
+    fn clear_dead_proxy(&self) {
+        if let Ok(mut state) = self.routing.lock() {
+            state.dead_proxy_until = None;
+        }
     }
 
     fn can_fallback_retry(request: &ApiRequest, is_connect_err: bool) -> bool {
@@ -218,36 +387,117 @@ impl GatewayClient {
         request: &ApiRequest,
         bearer: Option<&str>,
     ) -> Result<T, RelayError> {
-        let currently_fallback = self.use_fallback.load(Ordering::Relaxed);
+        let is_idempotent_read = matches!(request.method, Method::GET | Method::HEAD);
+        let (currently_fallback, start_epoch, probe_primary_on_ttl) = {
+            let mut state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
+            let expired = state.use_fallback
+                && state
+                    .switched_at
+                    .is_some_and(|switched| switched.elapsed() >= FALLBACK_TTL);
+            let probe_primary = self.fallback_origin.is_some()
+                && is_idempotent_read
+                && expired
+                && !state.primary_probe_inflight;
+            if probe_primary {
+                state.primary_probe_inflight = true;
+            }
+            (state.use_fallback, state.epoch, probe_primary)
+        };
+        let _probe_guard = probe_primary_on_ttl.then(|| PrimaryProbeGuard {
+            routing: &self.routing,
+        });
+
         let (primary_target, alt_target) = match &self.fallback_origin {
+            Some(fb) if probe_primary_on_ttl => (self.origin.as_str(), Some((fb.as_str(), true))),
             Some(fb) if currently_fallback => (fb.as_str(), Some((self.origin.as_str(), false))),
             Some(fb) => (self.origin.as_str(), Some((fb.as_str(), true))),
             None => (self.origin.as_str(), None),
         };
-        match self.send_once(primary_target, request, bearer).await {
-            Ok(data) => Ok(data),
-            Err((err, is_transport, is_connect_err)) => {
-                if is_transport {
+
+        let first_req = Self::request_for_origin(request, primary_target);
+        match self.send_once(primary_target, &first_req, bearer).await {
+            Ok(data) => {
+                if probe_primary_on_ttl {
+                    self.commit_sticky_route(start_epoch, false);
+                }
+                Ok(data)
+            }
+            Err(first_err) => {
+                if probe_primary_on_ttl {
+                    if !first_err.is_transport {
+                        if first_err
+                            .http_status
+                            .is_some_and(Self::is_sticky_http_status)
+                        {
+                            self.commit_sticky_route(start_epoch, false);
+                        }
+                        return Err(first_err.err);
+                    }
+                    // TTL 探回主域失败：刷新备用域计时器并立即改用备用域完成本次请求
+                    self.refresh_fallback_timer();
+                }
+
+                if first_err.is_transport {
                     if let Some((alt_origin, alt_is_fallback)) = alt_target {
-                        if Self::can_fallback_retry(request, is_connect_err) {
-                            match self.send_once(alt_origin, request, bearer).await {
+                        let _probe_lock = self.fallback_probe_lock.lock().await;
+                        let (latest_fallback, latest_epoch) = {
+                            let state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
+                            (state.use_fallback, state.epoch)
+                        };
+                        let effective_epoch = if !probe_primary_on_ttl
+                            && latest_epoch != start_epoch
+                            && latest_fallback == alt_is_fallback
+                        {
+                            latest_epoch
+                        } else {
+                            start_epoch
+                        };
+
+                        if Self::can_fallback_retry(request, first_err.is_connect) {
+                            let alt_req = Self::request_for_origin(request, alt_origin);
+                            match self.send_once(alt_origin, &alt_req, bearer).await {
                                 Ok(data) => {
-                                    self.use_fallback.store(alt_is_fallback, Ordering::Relaxed);
+                                    self.commit_sticky_route(effective_epoch, alt_is_fallback);
                                     return Ok(data);
                                 }
-                                Err((alt_err, false, _)) => {
-                                    // 收到合法 HTTP 状态码说明备用链路已通，记住粘性路由
-                                    self.use_fallback.store(alt_is_fallback, Ordering::Relaxed);
-                                    return Err(alt_err);
+                                Err(alt_err) if !alt_err.is_transport => {
+                                    if alt_err.http_status.is_some_and(Self::is_sticky_http_status)
+                                    {
+                                        self.commit_sticky_route(effective_epoch, alt_is_fallback);
+                                    }
+                                    return Err(alt_err.err);
                                 }
-                                Err((_alt_err, true, _)) => {
-                                    return Err(err);
+                                Err(_) => {
+                                    return Err(first_err.err);
                                 }
+                            }
+                        }
+
+                        // 非幂等写请求发生超时/断流时严禁重放：若尚未切换过粘性域，改为只读探路
+                        if latest_epoch == start_epoch || probe_primary_on_ttl {
+                            let probe = ApiRequest::get("/settings/public")
+                                .with_timeout(Duration::from_secs(3));
+                            match self
+                                .send_once::<serde_json::Value>(alt_origin, &probe, None)
+                                .await
+                            {
+                                Ok(_) => {
+                                    self.commit_sticky_route(effective_epoch, alt_is_fallback);
+                                }
+                                Err(probe_err)
+                                    if !probe_err.is_transport
+                                        && probe_err
+                                            .http_status
+                                            .is_some_and(Self::is_sticky_http_status) =>
+                                {
+                                    self.commit_sticky_route(effective_epoch, alt_is_fallback);
+                                }
+                                Err(_) => {}
                             }
                         }
                     }
                 }
-                Err(err)
+                Err(first_err.err)
             }
         }
     }
@@ -257,15 +507,8 @@ impl GatewayClient {
         origin: &str,
         request: &ApiRequest,
         bearer: Option<&str>,
-    ) -> Result<T, (RelayError, bool, bool)> {
+    ) -> Result<T, SendOnceError> {
         let url = format!("{origin}{API_PREFIX}{}", request.path);
-        let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
-            (
-                RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e),
-                false,
-                false,
-            )
-        })?;
         let timeout = request.timeout_override.unwrap_or_else(|| {
             if request.max_body_bytes.is_some() {
                 LARGE_REQUEST_TIMEOUT
@@ -273,43 +516,96 @@ impl GatewayClient {
                 REQUEST_TIMEOUT
             }
         });
-        let response = match build_gateway_request(&http, &url, request, bearer, timeout)
-            .send()
-            .await
-        {
-            Ok(resp) => resp,
-            Err(err)
-                if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
-                    &url, &err,
-                ) =>
+
+        let response = if self.has_live_dead_proxy_mark() {
+            let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                .map_err(|e| SendOnceError {
+                    err: RelayError::with_reason(
+                        RelayErrorKind::Local,
+                        "HTTP_CLIENT_INIT_FAILED",
+                        e,
+                    ),
+                    is_transport: false,
+                    is_connect: false,
+                    http_status: None,
+                })?;
+            build_gateway_request(&direct, &url, request, bearer, timeout)
+                .send()
+                .await
+                .map_err(|e| {
+                    if e.is_connect() {
+                        self.clear_dead_proxy();
+                    }
+                    let is_connect = e.is_connect();
+                    SendOnceError {
+                        err: transport_error(e),
+                        is_transport: true,
+                        is_connect,
+                        http_status: None,
+                    }
+                })?
+        } else {
+            let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
+                SendOnceError {
+                    err: RelayError::with_reason(
+                        RelayErrorKind::Local,
+                        "HTTP_CLIENT_INIT_FAILED",
+                        e,
+                    ),
+                    is_transport: false,
+                    is_connect: false,
+                    http_status: None,
+                }
+            })?;
+            match build_gateway_request(&http, &url, request, bearer, timeout)
+                .send()
+                .await
             {
-                log::warn!(
-                    "[RelayAccount] Local proxy connection refused for {}, falling back to direct connection",
-                    crate::url_for_log(&url)
-                );
-                let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
-                    .map_err(|e| {
-                        (
-                            RelayError::with_reason(
-                                RelayErrorKind::Local,
-                                "HTTP_CLIENT_INIT_FAILED",
-                                e,
-                            ),
-                            false,
-                            false,
-                        )
-                    })?;
-                build_gateway_request(&direct, &url, request, bearer, timeout)
-                    .send()
-                    .await
-                    .map_err(|e| {
-                        let is_connect = e.is_connect();
-                        (transport_error(e), true, is_connect)
-                    })?
-            }
-            Err(err) => {
-                let is_connect = err.is_connect();
-                return Err((transport_error(err), true, is_connect));
+                Ok(resp) => resp,
+                Err(err)
+                    if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
+                        &url, &err,
+                    ) =>
+                {
+                    self.mark_dead_proxy();
+                    log::warn!(
+                        "[RelayAccount] Local proxy connection refused for {}, falling back to direct connection",
+                        crate::url_for_log(&url)
+                    );
+                    let direct =
+                        crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                            .map_err(|e| SendOnceError {
+                                err: RelayError::with_reason(
+                                    RelayErrorKind::Local,
+                                    "HTTP_CLIENT_INIT_FAILED",
+                                    e,
+                                ),
+                                is_transport: false,
+                                is_connect: false,
+                                http_status: None,
+                            })?;
+                    build_gateway_request(&direct, &url, request, bearer, timeout)
+                        .send()
+                        .await
+                        .map_err(|e| {
+                            let is_connect = e.is_connect();
+                            SendOnceError {
+                                err: transport_error(e),
+                                is_transport: true,
+                                is_connect,
+                                http_status: None,
+                            }
+                        })?
+                }
+                Err(err) => {
+                    let is_connect = err.is_connect();
+                    return Err(SendOnceError {
+                        err: transport_error(err),
+                        is_transport: true,
+                        is_connect,
+                        http_status: None,
+                    });
+                }
             }
         };
         let status = response.status();
@@ -320,12 +616,30 @@ impl GatewayClient {
             .and_then(|v| v.to_str().ok())
             .map(|s| s.trim().to_ascii_lowercase());
         let limit = request.max_body_bytes.unwrap_or(MAX_BODY_BYTES);
-        let raw_body = read_limited(response, limit)
-            .await
-            .map_err(|e| (e, false, false))?;
-        let body = decompress_if_needed(content_encoding.as_deref(), raw_body, limit)
-            .map_err(|e| (e, false, false))?;
-        decode(status, retry_after, &body).map_err(|e| (e, false, false))
+        let raw_body = read_limited(response, limit).await.map_err(|e| {
+            let is_transport = matches!(e.kind, RelayErrorKind::Network | RelayErrorKind::Timeout);
+            SendOnceError {
+                err: e,
+                is_transport,
+                is_connect: false,
+                http_status: None,
+            }
+        })?;
+        let body =
+            decompress_if_needed(content_encoding.as_deref(), raw_body, limit).map_err(|e| {
+                SendOnceError {
+                    err: e,
+                    is_transport: false,
+                    is_connect: false,
+                    http_status: Some(status),
+                }
+            })?;
+        decode(status, retry_after, &body).map_err(|e| SendOnceError {
+            err: e,
+            is_transport: false,
+            is_connect: false,
+            http_status: Some(status),
+        })
     }
 }
 
@@ -794,5 +1108,168 @@ mod tests {
             &ApiRequest::post("/k", json!({})),
             true
         ));
+
+        // 3) 黑洞超时场景：无幂等键 POST 超时不重放写请求，但只读探路后应翻转粘性域至备用域
+        let blackhole = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bh_port = blackhole.local_addr().unwrap().port();
+        let _bh_handle = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = blackhole.accept() {
+                held.push(stream);
+            }
+        });
+
+        let fb2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fb2_port = fb2.local_addr().unwrap().port();
+        let post_replayed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let post_replayed_c = post_replayed.clone();
+        let fb2_handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = fb2.accept() {
+                let mut buf = [0u8; 512];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req_head = String::from_utf8_lossy(&buf[..n]);
+                if req_head.starts_with("POST ") {
+                    post_replayed_c.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                let body = r#"{"code":0,"message":"ok","data":{}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let bh_client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{bh_port}"),
+            &format!("http://127.0.0.1:{fb2_port}"),
+        )
+        .unwrap();
+        let timeout_err = bh_client
+            .send::<serde_json::Value>(
+                &ApiRequest::post("/auth/refresh", json!({}))
+                    .with_timeout(Duration::from_millis(200)),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(timeout_err.kind, RelayErrorKind::Timeout);
+        assert!(!post_replayed.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(
+            bh_client.effective_origin(),
+            format!("http://127.0.0.1:{fb2_port}")
+        );
+        let _ = fb2_handle.join();
+    }
+
+    #[test]
+    fn cn_origin_starts_on_cn_with_unified_host_and_rewrites_return_url() {
+        let cn_client = GatewayClient::new(crate::edition::HOME_CN_URL).unwrap();
+        assert_eq!(cn_client.origin(), crate::edition::HOME_URL);
+        assert_eq!(cn_client.effective_origin(), crate::edition::HOME_CN_URL);
+        assert_eq!(cn_client.host(), "sub2api.luchikey.com");
+
+        let order_req = ApiRequest::post(
+            "/payment/orders",
+            json!({
+                "amount": 100,
+                "return_url": "https://sub2api.luchikey.com/orders?id=1#pay"
+            }),
+        )
+        .with_idempotency_key("11111111-1111-4111-8111-111111111111");
+        let mapped = GatewayClient::request_for_origin(&order_req, crate::edition::HOME_CN_URL);
+        assert_eq!(
+            mapped.body.as_ref().unwrap()["return_url"],
+            "https://sub2api.luchikey.cn/orders?id=1#pay"
+        );
+        let mapped_back =
+            GatewayClient::request_for_origin(mapped.as_ref(), crate::edition::HOME_URL);
+        assert_eq!(
+            mapped_back.body.as_ref().unwrap()["return_url"],
+            "https://sub2api.luchikey.com/orders?id=1#pay"
+        );
+    }
+
+    #[tokio::test]
+    async fn sticky_status_filter_epoch_cas_and_ttl_probe() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        assert!(GatewayClient::is_sticky_http_status(StatusCode::OK));
+        assert!(GatewayClient::is_sticky_http_status(StatusCode::NOT_FOUND));
+        assert!(!GatewayClient::is_sticky_http_status(
+            StatusCode::REQUEST_TIMEOUT
+        ));
+        assert!(!GatewayClient::is_sticky_http_status(
+            StatusCode::TOO_MANY_REQUESTS
+        ));
+        assert!(!GatewayClient::is_sticky_http_status(
+            StatusCode::BAD_GATEWAY
+        ));
+
+        // 1) 备用域返回 502 时不应固化粘性
+        let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+
+        let fb_502 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fb_port = fb_502.local_addr().unwrap().port();
+        let h_502 = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = fb_502.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad",
+                );
+            }
+        });
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_port}"),
+            &format!("http://127.0.0.1:{fb_port}"),
+        )
+        .unwrap();
+        let err = client
+            .send::<serde_json::Value>(&ApiRequest::get("/ping"), None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, Some(502));
+        assert_eq!(client.effective_origin(), client.origin());
+        let _ = h_502.join();
+
+        // 2) TTL 到期后 GET 探回主域并切回
+        let primary = TcpListener::bind("127.0.0.1:0").unwrap();
+        let primary_port = primary.local_addr().unwrap().port();
+        let h_primary = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = primary.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"code":0,"message":"ok","data":{"ok":true}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let client_ttl = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{primary_port}"),
+            &format!("http://127.0.0.1:{dead_port}"),
+        )
+        .unwrap();
+        client_ttl.force_fallback_age_for_test(FALLBACK_TTL + Duration::from_secs(10));
+        assert_ne!(client_ttl.effective_origin(), client_ttl.origin());
+        let res: serde_json::Value = client_ttl
+            .send(&ApiRequest::get("/ping"), None)
+            .await
+            .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(client_ttl.effective_origin(), client_ttl.origin());
+        let _ = h_primary.join();
+
+        // 3) CAS epoch 防陈旧写回
+        client_ttl.commit_sticky_route(0, true);
+        assert_eq!(client_ttl.effective_origin(), client_ttl.origin());
     }
 }
