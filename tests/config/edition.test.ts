@@ -13,6 +13,7 @@ import {
   buildRelayCodexConfig,
   buildRelayProvider,
   buildRelaySettingsConfig,
+  codexRelayBaseUrl,
   filterEditionPresetEntries,
   isPresetVisibleInEdition,
   isRelayApp,
@@ -420,5 +421,19 @@ describe("edition branding and surface guards", () => {
       (EDITION_MESSAGES.zh.backgroundTask as { modelsDevSyncDisabled: string })
         .modelsDevSyncDisabled,
     ).toContain("用量 → 本机统计");
+  });
+
+  it("supports .cn fallback baseUrl in codexRelayBaseUrl, buildRelayCodexConfig, and isRelayPreset", () => {
+    expect(codexRelayBaseUrl()).toBe("https://sub2api.luchikey.com/v1");
+    expect(codexRelayBaseUrl("https://sub2api.luchikey.cn/antigravity")).toBe(
+      "https://sub2api.luchikey.cn/v1",
+    );
+    const toml = buildRelayCodexConfig("gpt-6.1-sol", "https://sub2api.luchikey.cn/antigravity");
+    const parsed = parseToml(toml) as {
+      model_providers: { custom: { base_url: string } };
+    };
+    expect(parsed.model_providers.custom.base_url).toBe("https://sub2api.luchikey.cn/v1");
+    expect(isRelayPreset({ websiteUrl: "https://sub2api.luchikey.cn" })).toBe(true);
+    expect(isRelayPreset({ websiteUrl: "https://sub2api.luchikey.cn.evil.test" })).toBe(false);
   });
 });

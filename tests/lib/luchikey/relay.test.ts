@@ -44,6 +44,7 @@ import {
   isRelayProvider,
   providerBaseUrl,
   relayModeOf,
+  resolveEffectiveRelayBaseUrl,
   setCodexRelayImageEnabled,
   switchRelayMode,
   withRelayKey,
@@ -959,6 +960,7 @@ describe("applyRelayKey and switchRelayMode fixed-ID collision & live sync", () 
     expect(providersApi.switch).not.toHaveBeenCalled();
   });
 
+<<<<<<< HEAD
   it("toggles Codex image-extension marker on key switch and direct toggle", async () => {
     const imgCard = buildRelayProvider("codex", "sk-img");
     expect(isCodexRelayImageEnabled(imgCard)).toBe(true);
@@ -1007,5 +1009,62 @@ describe("applyRelayKey and switchRelayMode fixed-ID collision & live sync", () 
     const updatedCfg = (providersApi.update.mock.calls[0]?.[0] as Provider)
       .settingsConfig?.config as string;
     expect(updatedCfg).not.toContain("local-image-extension");
+  });
+
+  it("resolveEffectiveRelayBaseUrl maps .com paths to fallback .cn origin and handles missing baseUrl", () => {
+    expect(resolveEffectiveRelayBaseUrl(undefined, undefined)).toBeUndefined();
+    expect(
+      resolveEffectiveRelayBaseUrl("https://sub2api.luchikey.com/antigravity", undefined),
+    ).toBe("https://sub2api.luchikey.com/antigravity");
+    expect(
+      resolveEffectiveRelayBaseUrl(undefined, "https://sub2api.luchikey.cn"),
+    ).toBe("https://sub2api.luchikey.cn");
+    expect(
+      resolveEffectiveRelayBaseUrl(
+        "https://sub2api.luchikey.com/antigravity",
+        "https://sub2api.luchikey.cn",
+      ),
+    ).toBe("https://sub2api.luchikey.cn/antigravity");
+  });
+
+  it("writes .cn baseUrl for claude, codex, and gemini when fallback origin is provided and preserves .cn on later updates", async () => {
+    providersApi.getAll.mockResolvedValue({});
+    providersApi.getCurrent.mockResolvedValue("");
+
+    await applyRelayKey({
+      apiKey: "sk-cn-1",
+      apps: ["claude", "codex", "gemini"],
+      activate: false,
+      baseUrl: "https://sub2api.luchikey.cn/antigravity",
+    });
+
+    const addedByApp = Object.fromEntries(
+      providersApi.add.mock.calls.map(([provider, appId]) => [appId, provider as Provider]),
+    );
+    expect(addedByApp.claude.settingsConfig.env.ANTHROPIC_BASE_URL).toBe(
+      "https://sub2api.luchikey.cn/antigravity",
+    );
+    expect(addedByApp.gemini.settingsConfig.env.GOOGLE_GEMINI_BASE_URL).toBe(
+      "https://sub2api.luchikey.cn/antigravity",
+    );
+    // Codex 永远用 origin + /v1，不带 /antigravity
+    expect(addedByApp.codex.settingsConfig.config).toContain(
+      'base_url = "https://sub2api.luchikey.cn/v1"',
+    );
+    expect(isRelayProvider("claude", addedByApp.claude)).toBe(true);
+    expect(isRelayProvider("codex", addedByApp.codex)).toBe(true);
+    expect(isRelayProvider("gemini", addedByApp.gemini)).toBe(true);
+    expect(relayModeOf("codex", { [addedByApp.codex.id]: addedByApp.codex }, addedByApp.codex.id)).toBe("relay");
+
+    // 后续不传 baseUrl 轮换 Key 时，保留已有 .cn 地址
+    const updatedCodex = withRelayKey("codex", addedByApp.codex.settingsConfig, "sk-cn-2");
+    expect(updatedCodex.config).toContain('base_url = "https://sub2api.luchikey.cn/v1"');
+
+    // 显式传入 .cn 时也能把旧 .com Codex 卡切到 .cn
+    const existingComCodex = buildRelayProvider("codex", "sk-com-1");
+    const migratedCodex = withRelayKey("codex", existingComCodex.settingsConfig, "sk-cn-3", {
+      baseUrl: "https://sub2api.luchikey.cn",
+    });
+    expect(migratedCodex.config).toContain('base_url = "https://sub2api.luchikey.cn/v1"');
   });
 });

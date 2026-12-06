@@ -19,6 +19,8 @@ import {
   buildRelayCodexConfig,
   buildRelayProvider,
   codexContextWindow,
+  codexRelayBaseUrl,
+  mapEditionUrlForHost,
   type RelayAppId,
   type RelayModelChoice,
 } from "@/config/edition";
@@ -28,6 +30,7 @@ import {
   extractCodexModelName,
   isCodexImageExtensionEnabled,
   removeCodexTopLevelField,
+  setCodexBaseUrl,
   setCodexImageExtension,
   setCodexModelName,
   setCodexTopLevelInt,
@@ -66,9 +69,31 @@ export function providerBaseUrl(
   }
 }
 
+const RELAY_ORIGIN_SET = new Set(
+  RELAY_ORIGINS.map((url) => new URL(url).origin),
+);
+
 /** 地址是不是中转站的（同源，路径不限，比如 `/antigravity` 分组入口也算）。 */
 function isRelayUrl(url: unknown): boolean {
-  return originOf(url) === RELAY_ORIGIN;
+  const origin = originOf(url);
+  return origin !== null && RELAY_ORIGIN_SET.has(origin);
+}
+
+/**
+ * 结合分组路径（如 `/antigravity`）与本次验证命中的中转站域（`.com` 或回退 `.cn`）
+ * 计算最终写入配置的基础地址。
+ */
+export function resolveEffectiveRelayBaseUrl(
+  baseUrl?: string,
+  relayOrigin?: string,
+): string | undefined {
+  const normalizedOrigin = relayOrigin?.trim();
+  if (!normalizedOrigin) return baseUrl;
+  const trimmedBase = baseUrl?.trim();
+  if (trimmedBase) {
+    return mapEditionUrlForHost(trimmedBase, normalizedOrigin);
+  }
+  return normalizedOrigin;
 }
 
 /**
@@ -243,10 +268,10 @@ export function withRelayKey(
         options.model ??
         extractCodexModelName(current) ??
         RELAY_DEFAULT_MODELS.codex;
-      // 地址不是中转站的：整份换成中转站的配置（保留模型）
+      // 地址不是中转站的：整份换成中转站的配置（保留模型与目标域名）
       const base = isRelayUrl(extractCodexBaseUrl(current))
         ? current
-        : buildRelayCodexConfig(model, EDITION.relayCodexBaseUrl, {
+        : buildRelayCodexConfig(model, options.baseUrl, {
             allowImageGeneration: options.codexAllowImageGeneration,
           });
       const withModel =
@@ -257,11 +282,14 @@ export function withRelayKey(
         options.codexAllowImageGeneration !== undefined
           ? setCodexImageExtension(withModel, options.codexAllowImageGeneration)
           : withModel;
+      const withBase = options.baseUrl?.trim()
+        ? setCodexBaseUrl(withImage, codexRelayBaseUrl(options.baseUrl))
+        : withImage;
       return {
         ...settings,
         auth: { ...(settings.auth ?? {}), OPENAI_API_KEY: normalizedKey },
         // 链接导入的卡把 Key 也写在 config 里；有就一起换，没有不新增
-        config: updateCodexExperimentalBearerToken(withImage, normalizedKey),
+        config: updateCodexExperimentalBearerToken(withBase, normalizedKey),
       };
     }
     case "gemini": {

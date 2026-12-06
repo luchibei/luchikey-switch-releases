@@ -14,6 +14,7 @@ import {
   applyRelayKey,
   checkRelayKey,
   formatAppList,
+  resolveEffectiveRelayBaseUrl,
   setCodexRelayImageEnabled,
   switchRelayMode,
   type RelayAppResult,
@@ -276,7 +277,10 @@ export function useApplyRelayKey() {
         activate: true,
         models: check.status === "ok" ? check.models : undefined,
         catalog: check.status === "ok" ? check.catalog : undefined,
-        baseUrl,
+        baseUrl: resolveEffectiveRelayBaseUrl(
+          baseUrl,
+          check.status === "ok" ? check.relayOrigin : undefined,
+        ),
         codexAllowImageGeneration,
       });
       await refresh(results.map((result) => result.appId));

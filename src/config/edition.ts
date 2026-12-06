@@ -250,9 +250,21 @@ const tomlString = (value: string) => JSON.stringify(value);
  * Key 不写在这里：存在卡片的 `auth.OPENAI_API_KEY` 里，切换时由后端写进这张表的
  * `experimental_bearer_token`，不进 `auth.json`。
  */
+export function codexRelayBaseUrl(baseUrl?: string): string {
+  const raw = baseUrl?.trim();
+  if (raw) {
+    try {
+      return `${new URL(raw).origin}/v1`;
+    } catch {
+      // fall back to default below
+    }
+  }
+  return EDITION.relayCodexBaseUrl;
+}
+
 export function buildRelayCodexConfig(
   model: string = RELAY_DEFAULT_MODELS.codex,
-  baseUrl: string = EDITION.relayCodexBaseUrl,
+  baseUrl?: string,
   options: { allowImageGeneration?: boolean } = {},
 ): string {
   const contextWindow = CODEX_CONTEXT_WINDOWS[model];
@@ -264,7 +276,7 @@ export function buildRelayCodexConfig(
     ``,
     `[model_providers.custom]`,
     `name = ${tomlString(EDITION.relayName)}`,
-    `base_url = ${tomlString(baseUrl)}`,
+    `base_url = ${tomlString(codexRelayBaseUrl(baseUrl))}`,
     `wire_api = "responses"`,
     `requires_openai_auth = true`,
     ...(options.allowImageGeneration !== false
@@ -301,7 +313,7 @@ export function buildRelaySettingsConfig(
     case "codex":
       return {
         auth: { OPENAI_API_KEY: apiKey },
-        config: buildRelayCodexConfig(models.codex, EDITION.relayCodexBaseUrl, {
+        config: buildRelayCodexConfig(models.codex, baseUrl, {
           allowImageGeneration: options.codexAllowImageGeneration,
         }),
       };
@@ -366,7 +378,9 @@ function sameOrigin(url: string | undefined, origin: string): boolean {
 
 /** 这条预设是不是中转站自己的。 */
 export function isRelayPreset(preset: PresetLike): boolean {
-  return sameOrigin(preset.websiteUrl, RELAY_ORIGIN);
+  return RELAY_ORIGINS.some((origin) =>
+    sameOrigin(preset.websiteUrl, new URL(origin).origin),
+  );
 }
 
 /**

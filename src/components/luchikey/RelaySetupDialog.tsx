@@ -31,6 +31,7 @@ import {
   applyRelayKey,
   checkRelayKey,
   formatAppList,
+  resolveEffectiveRelayBaseUrl,
   type RelayKeyCheck,
 } from "@/lib/luchikey/relay";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
@@ -212,8 +213,11 @@ export function RelaySetupDialog({
         activate,
         models: verified.status === "ok" ? verified.models : undefined,
         catalog: verified.status === "ok" ? verified.catalog : undefined,
-        // 是当前账号里的 Key 时按它的分组定请求地址（把以前写进去的 /antigravity 改回来）
-        baseUrl: keyContext.baseUrl,
+        // 是当前账号里的 Key 时按它的分组定请求地址；回退 .cn 验证成功时同步切到 .cn
+        baseUrl: resolveEffectiveRelayBaseUrl(
+          keyContext.baseUrl,
+          verified.status === "ok" ? verified.relayOrigin : undefined,
+        ),
         codexAllowImageGeneration: resolvedCodexImage,
       });
 
