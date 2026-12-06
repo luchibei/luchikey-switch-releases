@@ -13,6 +13,7 @@ import {
   EDITION,
   OFFICIAL_PROVIDER_IDS,
   RELAY_APPS,
+  RELAY_ORIGINS,
   RELAY_DEFAULT_MODELS,
   RELAY_PROVIDER_IDS,
   buildRelayCodexConfig,
@@ -339,7 +340,7 @@ export function classifyRelayModels(modelIds: string[]): RelayKeyCapabilities {
 }
 
 export type RelayKeyCheck =
-  | ({ status: "ok" } & RelayKeyCapabilities)
+  | ({ status: "ok"; relayOrigin?: string } & RelayKeyCapabilities)
   | { status: "invalid" }
   | { status: "error"; message: string };
 
@@ -353,20 +354,26 @@ export function formatAppList(
   return names.join(language?.startsWith("zh") ? "、" : ", ");
 }
 
-/** 用这把 Key 向中转站要模型列表（请求由后端发出），据此判断 Key 是否有效、能给哪些工具用。 */
+/** 用这把 Key 向中转站要模型列表（主域失败时自动回退国内备用域），据此判断 Key 是否有效、能给哪些工具用。 */
 export async function checkRelayKey(apiKey: string): Promise<RelayKeyCheck> {
-  try {
-    const models = await fetchModelsForConfig(EDITION.relayBaseUrl, apiKey);
-    return {
-      status: "ok",
-      ...classifyRelayModels(models.map((model) => model.id)),
-    };
-  } catch (error) {
-    const message = extractErrorMessage(error) || String(error);
-    return INVALID_KEY.test(message)
-      ? { status: "invalid" }
-      : { status: "error", message };
+  let lastErrorMessage = "";
+  for (const origin of RELAY_ORIGINS) {
+    try {
+      const models = await fetchModelsForConfig(origin, apiKey);
+      return {
+        status: "ok",
+        ...(origin !== EDITION.relayBaseUrl ? { relayOrigin: origin } : {}),
+        ...classifyRelayModels(models.map((model) => model.id)),
+      };
+    } catch (error) {
+      const message = extractErrorMessage(error) || String(error);
+      if (INVALID_KEY.test(message)) {
+        return { status: "invalid" };
+      }
+      lastErrorMessage = message;
+    }
   }
+  return { status: "error", message: lastErrorMessage };
 }
 
 export interface RelayAppResult {

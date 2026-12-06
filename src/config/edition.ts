@@ -11,6 +11,10 @@ import type { Provider, UsageScript } from "@/types";
 import { CODEX_IMAGE_EXTENSION_HEADERS_LINE } from "@/utils/codexConfigUtils";
 
 const RELAY_ORIGIN = "https://sub2api.luchikey.com";
+const RELAY_CN_ORIGIN = "https://sub2api.luchikey.cn";
+
+/** 控制台与 API 可用域名列表：优先主域名，主域异常时自动回退至国内直连备用域名。 */
+export const RELAY_ORIGINS: readonly string[] = [RELAY_ORIGIN, RELAY_CN_ORIGIN];
 
 export const EDITION = {
   /** 应用显示名（安装包、开始菜单的名字是 tauri.conf.json 的 productName，另算） */
