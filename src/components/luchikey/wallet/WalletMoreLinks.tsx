@@ -126,6 +126,7 @@ export function WalletMoreLinks({
   const [affiliateOpen, setAffiliateOpen] = useState(false);
   const affiliateButton = useReturnFocus(affiliateOpen);
 
+
   const candidates: ReadonlyArray<MoreLink | null> = [
     {
       id: "orders",

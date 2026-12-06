@@ -60,6 +60,66 @@ pub fn is_accepted_deeplink_scheme(scheme: &str) -> bool {
         .any(|accepted| accepted.eq_ignore_ascii_case(scheme))
 }
 
+/// 根据当前网关主机名/URL 判定是否应映射到 `.cn` 镜像域。
+pub fn is_cn_relay_host(relay_host_or_url: Option<&str>) -> bool {
+    let Some(raw) = relay_host_or_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let host = if raw.contains("://") {
+        match url::Url::parse(raw) {
+            Ok(parsed) => match parsed.host_str() {
+                Some(h) => h.to_ascii_lowercase(),
+                None => return false,
+            },
+            Err(_) => return false,
+        }
+    } else {
+        raw.split('/')
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    let normalized = host.trim_end_matches('.');
+    normalized == "luchikey.cn" || normalized.ends_with(".luchikey.cn")
+}
+
+/// 将默认 `.com` 站点 URL 按当前网关域名映射到 `.cn` 或保持 `.com`。
+pub fn map_url_for_host(url: &str, relay_host_or_url: Option<&str>) -> String {
+    if !is_cn_relay_host(relay_host_or_url) {
+        return url.to_string();
+    }
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        return url.to_string();
+    };
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return url.to_string();
+    };
+    if host == "luchikey.com" || host.ends_with(".luchikey.com") {
+        let cn_host = format!("{}.cn", host.trim_end_matches(".com"));
+        if parsed.set_host(Some(&cn_host)).is_ok() {
+            let mapped = parsed.to_string();
+            if !url.ends_with('/') && mapped.ends_with('/') {
+                return mapped.trim_end_matches('/').to_string();
+            }
+            return mapped;
+        }
+    }
+    url.to_string()
+}
+
+/// 按当前网关主机名/URL 返回生图或对话工作室 URL（默认 `.com`）。
+pub fn studio_url_for_host(is_image: bool, relay_host_or_url: Option<&str>) -> String {
+    let base = if is_image {
+        IMAGE_STUDIO_URL
+    } else {
+        CHAT_STUDIO_URL
+    };
+    map_url_for_host(base, relay_host_or_url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +220,31 @@ mod tests {
                 .iter()
                 .any(|v| v.as_str()
                     == Some("https://static.luchikey.com/luchikey-switch/latest.json"))
+        );
+    }
+
+    #[test]
+    fn maps_edition_urls_for_cn_and_preserves_com_by_default() {
+        assert_eq!(map_url_for_host(HOME_URL, None), HOME_URL);
+        assert_eq!(
+            map_url_for_host(HOME_URL, Some("sub2api.luchikey.com")),
+            HOME_URL
+        );
+        assert_eq!(
+            map_url_for_host(HOME_URL, Some("sub2api.luchikey.cn")),
+            "https://sub2api.luchikey.cn"
+        );
+        assert_eq!(
+            map_url_for_host(DOWNLOAD_URL, Some("https://sub2api.luchikey.cn/v1")),
+            "https://static.luchikey.cn/luchikey-switch/"
+        );
+        assert_eq!(
+            studio_url_for_host(true, Some("sub2api.luchikey.cn")),
+            "https://image.luchikey.cn"
+        );
+        assert_eq!(
+            studio_url_for_host(false, Some("sub2api.luchikey.cn")),
+            "https://chat.luchikey.cn"
         );
     }
 

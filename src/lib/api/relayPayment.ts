@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { EDITION } from "@/config/edition";
 import type {
   BonusMode,
   BonusTier,
@@ -25,7 +26,23 @@ import {
  */
 
 /** 网关只认同一主机的 `/payment/result`；带上它网关才发 resume_token（和网页控制台一致） */
-export const PAYMENT_RETURN_URL = "https://sub2api.luchikey.com/payment/result";
+export const PAYMENT_RETURN_URL = `${new URL(EDITION.relayBaseUrl).origin}/payment/result`;
+
+/** 基于当前网关地址动态推导同源 `/payment/result` 回调地址，默认回退至 `.com`。 */
+export function getPaymentReturnUrl(relayBaseOrHost?: string | null): string {
+  const raw = relayBaseOrHost?.trim();
+  if (!raw) return PAYMENT_RETURN_URL;
+  const candidate = raw.includes("://") ? raw : `https://${raw}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return `${parsed.origin}/payment/result`;
+    }
+  } catch {
+    return PAYMENT_RETURN_URL;
+  }
+  return PAYMENT_RETURN_URL;
+}
 
 const MethodSchema = z
   .object({
@@ -364,6 +381,8 @@ export interface CreateOrderInput {
    * 金额、方式、券变了就是另一次下单，要换新的（见 wallet/payment/orderAttempt.ts）
    */
   idempotencyKey?: string;
+  /** 可选：当前网关地址或主机名，用于推导同源 `return_url`（默认 `.com`） */
+  relayBaseUrl?: string | null;
 }
 
 export interface CreateSubscriptionInput {
@@ -373,6 +392,8 @@ export interface CreateSubscriptionInput {
   renewalMode: "extend" | "restart";
   /** 幂等键（UUID）；不给时每次调用新生成一个（每次都是一次新的下单） */
   idempotencyKey?: string;
+  /** 可选：当前网关地址或主机名，用于推导同源 `return_url`（默认 `.com`） */
+  relayBaseUrl?: string | null;
 }
 
 /** 新的一次下单用的幂等键 */
@@ -405,7 +426,7 @@ export const paymentApi = {
         order_type: "balance",
         is_mobile: false,
         payment_source: "hosted_redirect",
-        return_url: PAYMENT_RETURN_URL,
+        return_url: getPaymentReturnUrl(input.relayBaseUrl),
         ...(input.couponId && input.couponId > 0
           ? { coupon_id: input.couponId }
           : {}),
@@ -426,7 +447,7 @@ export const paymentApi = {
         renewal_mode: input.renewalMode,
         is_mobile: false,
         payment_source: "hosted_redirect",
-        return_url: PAYMENT_RETURN_URL,
+        return_url: getPaymentReturnUrl(input.relayBaseUrl),
       },
       idempotencyKey: input.idempotencyKey ?? newIdempotencyKey(),
     });

@@ -2,7 +2,7 @@ import { useContext, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { QueryClientContext } from "@tanstack/react-query";
 import { maskEmail } from "@/components/luchikey/kit";
-import { EDITION } from "@/config/edition";
+import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { openRelayStudio, type StudioTarget } from "@/lib/api/relayStudio";
 import { settingsApi } from "@/lib/api/settings";
@@ -53,12 +53,20 @@ export function resetStudioLaunchState() {
   listeners.forEach((listener) => listener());
 }
 
-export function studioTargetUrl(target: StudioTarget): string {
-  return target === "image" ? EDITION.imageStudioUrl : EDITION.chatStudioUrl;
+export function studioTargetUrl(
+  target: StudioTarget,
+  relayHostOrUrl?: string | null,
+): string {
+  const base =
+    target === "image" ? EDITION.imageStudioUrl : EDITION.chatStudioUrl;
+  return mapEditionUrlForHost(base, relayHostOrUrl);
 }
 
-export function studioTargetHost(target: StudioTarget): string {
-  const raw = studioTargetUrl(target);
+export function studioTargetHost(
+  target: StudioTarget,
+  relayHostOrUrl?: string | null,
+): string {
+  const raw = studioTargetUrl(target, relayHostOrUrl);
   try {
     return new URL(raw).host;
   } catch {
@@ -91,7 +99,7 @@ export function useOpenStudio() {
 
     setTargetOpening(target, true);
     try {
-      await settingsApi.openExternal(studioTargetUrl(target));
+      await settingsApi.openExternal(studioTargetUrl(target, status?.host));
       lastOpenedAt[target] = Date.now();
     } catch (error) {
       toast.error(

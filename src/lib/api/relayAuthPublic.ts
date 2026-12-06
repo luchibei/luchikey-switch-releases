@@ -73,8 +73,8 @@ export const authApi = {
 /** 重设链接里的令牌：64 位小写十六进制 */
 const RESET_TOKEN = /^[0-9a-f]{64}$/;
 const RESET_PATH = "/reset-password";
-/** 站点自己的域名（重设邮件里的链接指向网页控制台） */
-const SITE_DOMAIN = "luchikey.com";
+/** 站点自己的双域名（重设邮件里的链接指向网页控制台，兼容 `.com` 与 `.cn`） */
+const SITE_DOMAINS = ["luchikey.com", "luchikey.cn"] as const;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 export interface ResetLink {
@@ -87,7 +87,9 @@ export function isSiteLinkHost(
   relayHost: string | undefined,
 ): boolean {
   const host = url.hostname.toLowerCase();
-  const siteHost = host === SITE_DOMAIN || host.endsWith(`.${SITE_DOMAIN}`);
+  const siteHost = SITE_DOMAINS.some(
+    (domain) => host === domain || host.endsWith(`.${domain}`),
+  );
   const isRelay = relayHost !== undefined && host === relayHost.toLowerCase();
   if (url.protocol === "https:") return siteHost || isRelay;
   // 本机的测试网关（开发时）：只认应用正连着的那个地址

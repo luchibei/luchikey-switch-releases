@@ -59,6 +59,76 @@ export const EDITION = {
   upstreamVersion: "4.0.47",
 } as const;
 
+export type LuchiKeyDomain = "luchikey.com" | "luchikey.cn";
+
+/** 根据当前网关 host/URL 判定所属主域；`*.luchikey.cn` 映射至 `luchikey.cn`，其余默认 `luchikey.com`。 */
+export function resolveLuchiKeyDomain(
+  relayHostOrUrl?: string | null,
+): LuchiKeyDomain {
+  const raw = relayHostOrUrl?.trim();
+  if (!raw) return "luchikey.com";
+  let host = raw.toLowerCase();
+  if (host.includes("://")) {
+    try {
+      host = new URL(host).hostname.toLowerCase();
+    } catch {
+      return "luchikey.com";
+    }
+  } else {
+    host = host.replace(/\/.*$/, "").replace(/:\d+$/, "");
+  }
+  host = host.replace(/\.+$/, "");
+  if (host === "luchikey.cn" || host.endsWith(".luchikey.cn")) {
+    return "luchikey.cn";
+  }
+  return "luchikey.com";
+}
+
+/** 将默认 `.com` 站点 URL 按当前网关域名映射到同主域（`.cn` 或 `.com`）。 */
+export function mapEditionUrlForHost(
+  url: string,
+  relayHostOrUrl?: string | null,
+): string {
+  if (resolveLuchiKeyDomain(relayHostOrUrl) !== "luchikey.cn") {
+    return url;
+  }
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (host === "luchikey.com" || host.endsWith(".luchikey.com")) {
+      parsed.hostname = `${host.slice(0, -".com".length)}.cn`;
+      const mapped = parsed.toString();
+      if (!url.endsWith("/") && mapped.endsWith("/")) {
+        return mapped.slice(0, -1);
+      }
+      return mapped;
+    }
+  } catch {
+    return url;
+  }
+  return url;
+}
+
+/** 按当前网关 host/URL 返回对应的站点入口集合（默认 `.com`）。 */
+export function getEditionUrlsForHost(relayHostOrUrl?: string | null) {
+  return {
+    relayBaseUrl: mapEditionUrlForHost(EDITION.relayBaseUrl, relayHostOrUrl),
+    consoleUrl: mapEditionUrlForHost(EDITION.consoleUrl, relayHostOrUrl),
+    imageStudioUrl: mapEditionUrlForHost(
+      EDITION.imageStudioUrl,
+      relayHostOrUrl,
+    ),
+    chatStudioUrl: mapEditionUrlForHost(EDITION.chatStudioUrl, relayHostOrUrl),
+    pelicanShowcaseUrl: mapEditionUrlForHost(
+      EDITION.pelicanShowcaseUrl,
+      relayHostOrUrl,
+    ),
+    shopUrl: mapEditionUrlForHost(EDITION.shopUrl, relayHostOrUrl),
+    downloadUrl: mapEditionUrlForHost(EDITION.downloadUrl, relayHostOrUrl),
+    docsUrl: mapEditionUrlForHost(EDITION.docsUrl, relayHostOrUrl),
+  };
+}
+
 /**
  * 中转站控制台里的页面（站内路径），给账号页的快捷入口和各处「去控制台」用。控制台在应用
  * 自己的窗口里打开（见 `src/lib/luchikey/console.ts`），没登录时控制台先显示登录页，登录后

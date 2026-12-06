@@ -7,7 +7,16 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 import { num, optionalStr, relayCall, str } from "./relayGateway";
 import { checkinApi } from "./relayCheckin";
 import { keyEditApi } from "./relayKeyEdit";
-import { PAYMENT_RETURN_URL, paymentApi } from "./relayPayment";
+import {
+  getPaymentReturnUrl,
+  PAYMENT_RETURN_URL,
+  paymentApi,
+} from "./relayPayment";
+import { parseResetLink } from "./relayAuthPublic";
+import {
+  getEditionUrlsForHost,
+  mapEditionUrlForHost,
+} from "@/config/edition";
 import { usageApi } from "./relayUsage";
 
 beforeEach(() => invoke.mockReset());
@@ -573,6 +582,74 @@ describe("usage calls", () => {
     expect(invoke).toHaveBeenLastCalledWith("relay_save_csv", {
       defaultName: "usage.csv",
       content: "a,b",
+    });
+  });
+
+  it("derives same-origin payment return_url and accepts dual-domain .com/.cn links", async () => {
+    expect(getPaymentReturnUrl()).toBe(PAYMENT_RETURN_URL);
+    expect(getPaymentReturnUrl("https://sub2api.luchikey.cn/v1")).toBe(
+      "https://sub2api.luchikey.cn/payment/result",
+    );
+    expect(getPaymentReturnUrl("sub2api.luchikey.cn")).toBe(
+      "https://sub2api.luchikey.cn/payment/result",
+    );
+
+    invoke.mockResolvedValueOnce({
+      order_id: 2,
+      out_trade_no: "ORD-CN-2",
+      amount: 20,
+      payment_type: "alipay",
+      qr_code: "https://qr.alipay.com/cn",
+      expires_at: "2026-12-06T12:30:00Z",
+    });
+    await paymentApi.createTopUp({
+      amount: 20,
+      paymentType: "alipay",
+      relayBaseUrl: "https://sub2api.luchikey.cn",
+    });
+    expect(invoke).toHaveBeenLastCalledWith("relay_call", {
+      endpoint: "payment.createOrder",
+      args: {
+        body: {
+          amount: 20,
+          payment_type: "alipay",
+          order_type: "balance",
+          is_mobile: false,
+          payment_source: "hosted_redirect",
+          return_url: "https://sub2api.luchikey.cn/payment/result",
+        },
+      },
+    });
+
+    const token = "a".repeat(64);
+    expect(
+      parseResetLink(
+        `https://sub2api.luchikey.cn/reset-password?email=u@example.com&token=${token}`,
+        "sub2api.luchikey.com",
+      ),
+    ).toEqual({ email: "u@example.com", token });
+    expect(
+      parseResetLink(
+        `https://sub2api.luchikey.com/reset-password?email=u@example.com&token=${token}`,
+        "sub2api.luchikey.cn",
+      ),
+    ).toEqual({ email: "u@example.com", token });
+    expect(
+      parseResetLink(
+        `https://evil.example.com/reset-password?email=u@example.com&token=${token}`,
+        "sub2api.luchikey.cn",
+      ),
+    ).toBeNull();
+
+    expect(
+      mapEditionUrlForHost("https://shop.luchikey.com/", "sub2api.luchikey.cn"),
+    ).toBe("https://shop.luchikey.cn/");
+    expect(getEditionUrlsForHost("sub2api.luchikey.cn")).toMatchObject({
+      relayBaseUrl: "https://sub2api.luchikey.cn",
+      imageStudioUrl: "https://image.luchikey.cn/",
+      chatStudioUrl: "https://chat.luchikey.cn/",
+      shopUrl: "https://shop.luchikey.cn/",
+      downloadUrl: "https://static.luchikey.cn/luchikey-switch/",
     });
   });
 });
