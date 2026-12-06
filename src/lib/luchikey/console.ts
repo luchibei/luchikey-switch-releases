@@ -6,8 +6,10 @@
  * 系统的 WebView 组件出错）退回到系统浏览器。
  */
 import { relayConsoleApi, settingsApi } from "@/lib/api";
+import { relayAccountApi } from "@/lib/api/relayAccount";
 import {
   EDITION,
+  mapEditionUrlForHost,
   RELAY_CONSOLE_PAGES,
   type RelayConsolePage,
 } from "@/config/edition";
@@ -54,7 +56,12 @@ export async function openRelayConsolePath(
     console.error("[luchikey] Failed to open the console window", error);
   }
   try {
-    const url = new URL(path ?? "/", EDITION.consoleUrl).toString();
+    const status = await relayAccountApi.status().catch(() => null);
+    const consoleOrigin = mapEditionUrlForHost(
+      EDITION.consoleUrl,
+      status?.activeOrigin ?? status?.host,
+    );
+    const url = new URL(path ?? "/", consoleOrigin).toString();
     await settingsApi.openExternal(url);
     return "browser";
   } catch (error) {

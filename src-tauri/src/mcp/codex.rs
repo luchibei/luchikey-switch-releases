@@ -611,10 +611,11 @@ fn is_luchikey_mcp_url(url_str: &str) -> bool {
     if parsed.path().trim_end_matches('/') != "/api/v1/mcp" {
         return false;
     }
-    let Ok(home) = url::Url::parse(crate::edition::HOME_URL) else {
-        return false;
-    };
-    parsed.scheme() == "https" && parsed.origin() == home.origin()
+    parsed.scheme() == "https"
+        && crate::edition::HOME_URLS
+            .iter()
+            .filter_map(|u| url::Url::parse(u).ok())
+            .any(|home| parsed.origin() == home.origin())
 }
 
 /// 生成写入 Codex `[mcp_servers.<id>]` 的 TOML 表；对 LuchiKey MCP 的 streamable HTTP 条目
@@ -1167,6 +1168,12 @@ mod tests {
         ));
         assert!(is_luchikey_mcp_url(
             "https://sub2api.luchikey.com/api/v1/mcp/"
+        ));
+        assert!(is_luchikey_mcp_url(
+            "https://sub2api.luchikey.cn/api/v1/mcp"
+        ));
+        assert!(!is_luchikey_mcp_url(
+            "https://sub2api.luchikey.cn.evil.com/api/v1/mcp"
         ));
         assert!(!is_luchikey_mcp_url(
             "http://sub2api.luchikey.com/api/v1/mcp"

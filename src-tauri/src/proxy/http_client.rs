@@ -641,7 +641,9 @@ enum SecondarySlot {
 
 fn build_no_redirect_client(proxy_url: Option<&str>) -> Result<Client, String> {
     build_client_from(
-        base_builder().redirect(reqwest::redirect::Policy::none()),
+        base_builder()
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none()),
         proxy_url,
     )
 }
@@ -689,6 +691,7 @@ fn get_or_init_secondary(slot: SecondarySlot) -> Result<Client, String> {
 
 fn build_no_redirect_direct_client() -> Result<Client, String> {
     base_builder()
+        .connect_timeout(Duration::from_secs(5))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()

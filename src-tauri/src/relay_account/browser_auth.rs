@@ -260,8 +260,9 @@ impl RelayAccount {
             .port();
         let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
         let state = new_csrf_state();
+        self.client.ensure_preferred_origin().await;
         let auth_url = build_browser_auth_url(
-            self.client.origin(),
+            self.client.effective_origin(),
             mode,
             provider.as_deref(),
             &redirect_uri,

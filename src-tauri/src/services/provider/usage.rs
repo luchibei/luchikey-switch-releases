@@ -177,7 +177,7 @@ pub async fn query_usage(
         )
     };
 
-    execute_and_format_usage_result(
+    execute_usage_with_cn_fallback(
         &script_code,
         &api_key,
         &base_url,
@@ -187,6 +187,66 @@ pub async fn query_usage(
         template_type.as_deref(),
     )
     .await
+}
+
+fn cn_fallback_base_url(base_url: &str) -> Option<String> {
+    let mut parsed = url::Url::parse(base_url.trim()).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let next_host = match parsed.host_str()? {
+        "sub2api.luchikey.com" => "sub2api.luchikey.cn",
+        "api.luchikey.com" => "api.luchikey.cn",
+        _ => return None,
+    };
+    parsed.set_host(Some(next_host)).ok()?;
+    Some(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+async fn execute_usage_with_cn_fallback(
+    script_code: &str,
+    api_key: &str,
+    base_url: &str,
+    timeout: u64,
+    access_token: Option<&str>,
+    user_id: Option<&str>,
+    template_type: Option<&str>,
+) -> Result<UsageResult, AppError> {
+    match execute_and_format_usage_result(
+        script_code,
+        api_key,
+        base_url,
+        timeout,
+        access_token,
+        user_id,
+        template_type,
+    )
+    .await
+    {
+        Ok(result) => Ok(result),
+        Err(first_err) => {
+            if let Some(cn_base_url) = cn_fallback_base_url(base_url) {
+                log::warn!(
+                    "[ProviderUsage] Primary usage query failed for {}, retrying via .cn mirror",
+                    base_url
+                );
+                if let Ok(result) = execute_and_format_usage_result(
+                    script_code,
+                    api_key,
+                    &cn_base_url,
+                    timeout,
+                    access_token,
+                    user_id,
+                    template_type,
+                )
+                .await
+                {
+                    return Ok(result);
+                }
+            }
+            Err(first_err)
+        }
+    }
 }
 
 /// Test usage script (using temporary script content, not saved)
@@ -216,7 +276,7 @@ pub async fn test_usage_script(
     // explicit values win, empty ones fall back to the provider config.
     let (api_key, base_url) = resolve_script_credentials(&app_type, provider, api_key, base_url);
 
-    execute_and_format_usage_result(
+    execute_usage_with_cn_fallback(
         script_code,
         &api_key,
         &base_url,
@@ -248,7 +308,7 @@ pub(crate) fn validate_usage_script(script: &UsageScript) -> Result<(), AppError
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_script_credentials;
+    use super::{cn_fallback_base_url, resolve_script_credentials};
     use crate::app_config::AppType;
     use crate::provider::Provider;
     use serde_json::json;
@@ -316,5 +376,20 @@ base_url = "https://other.example.com/v1"
             resolve_script_credentials(&AppType::Codex, &provider, None, None);
         assert_eq!(api_key, "openai-key");
         assert_eq!(base_url, "https://azure.example.com/v1");
+    }
+
+    #[test]
+    fn cn_fallback_base_url_maps_luchikey_com_only() {
+        assert_eq!(
+            cn_fallback_base_url("https://sub2api.luchikey.com"),
+            Some("https://sub2api.luchikey.cn".to_string())
+        );
+        assert_eq!(
+            cn_fallback_base_url("https://api.luchikey.com/v1/"),
+            Some("https://api.luchikey.cn/v1".to_string())
+        );
+        assert_eq!(cn_fallback_base_url("http://sub2api.luchikey.com"), None);
+        assert_eq!(cn_fallback_base_url("https://sub2api.luchikey.cn"), None);
+        assert_eq!(cn_fallback_base_url("https://evil.com"), None);
     }
 }

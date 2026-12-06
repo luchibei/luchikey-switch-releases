@@ -24,14 +24,15 @@ export function validateMcpResourceUrl(raw: string): string {
   if (parsed.pathname !== "/api/v1/mcp") {
     throw new Error("INVALID_MCP_RESOURCE_PATH");
   }
-  const expectedOrigin = new URL(EDITION.relayBaseUrl);
+  const expectedHost = new URL(EDITION.relayBaseUrl).host.toLowerCase();
+  const allowedHosts = new Set([
+    expectedHost,
+    expectedHost.replace(/\.com$/, ".cn"),
+  ]);
   const host = parsed.hostname.toLowerCase();
   const isLoopback = host === "127.0.0.1" || host === "localhost";
   if (parsed.protocol === "https:") {
-    if (
-      !isLoopback &&
-      parsed.host.toLowerCase() !== expectedOrigin.host.toLowerCase()
-    ) {
+    if (!isLoopback && !allowedHosts.has(parsed.host.toLowerCase())) {
       throw new Error("MCP_RESOURCE_HOST_MISMATCH");
     }
   } else if (!(parsed.protocol === "http:" && isLoopback)) {

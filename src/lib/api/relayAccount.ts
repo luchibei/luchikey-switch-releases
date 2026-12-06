@@ -59,6 +59,7 @@ export interface RelayAccountStatus {
   /** 密码已通过，正等两步验证码 */
   twoFactorPending: boolean;
   host: string;
+  activeOrigin?: string;
 }
 
 export interface RelayAgreementDocument {

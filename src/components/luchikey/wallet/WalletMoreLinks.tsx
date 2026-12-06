@@ -24,6 +24,7 @@ import {
   type KitIcon,
 } from "@/components/luchikey/kit";
 import { formatUsd } from "@/lib/luchikey/format";
+import { useRelayAccount } from "../account/RelayAccountProvider";
 import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import {
   useAffiliateEnabled,
@@ -93,6 +94,7 @@ export function WalletMoreLinks({
   onOpenPrices?: () => void;
 }) {
   const { t, i18n } = useTranslation();
+  const { status: relayStatus } = useRelayAccount();
   const queryClient = useQueryClient();
   const openConsole = useOpenRelayConsole();
   const { openOrders } = usePaymentCenter();
@@ -189,7 +191,8 @@ export function WalletMoreLinks({
       native: false,
       hint: t("luchikey.shop.hint"),
       title: t("luchikey.wallet.membershipHint"),
-      open: () => openShop(t, i18n.language),
+      open: () =>
+        openShop(t, i18n.language, relayStatus?.activeOrigin ?? relayStatus?.host),
     },
     support.enabled
       ? {

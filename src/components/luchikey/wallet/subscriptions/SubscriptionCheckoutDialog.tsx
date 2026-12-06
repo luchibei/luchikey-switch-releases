@@ -261,6 +261,7 @@ export function SubscriptionCheckoutDialog({
         paymentType: effectiveMethod,
         renewalMode: mode,
         idempotencyKey: attempt.key,
+        relayBaseUrl: status?.activeOrigin ?? status?.host,
       });
       attemptRef.current = null;
       if (!isSameSessionTarget(queryClient, target)) {

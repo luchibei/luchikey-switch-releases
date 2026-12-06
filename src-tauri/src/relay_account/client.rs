@@ -194,6 +194,50 @@ impl GatewayClient {
         &self.origin
     }
 
+    /// 返回当前未激活的备用网关 origin 与其对应的 `use_fallback` 目标值。
+    pub fn alternate_origin(&self) -> Option<(&str, bool)> {
+        let currently_fallback = self.use_fallback.load(Ordering::Relaxed);
+        self.fallback_origin.as_deref().map(|fb| {
+            if currently_fallback {
+                (self.origin.as_str(), false)
+            } else {
+                (fb, true)
+            }
+        })
+    }
+
+    pub fn set_fallback_active(&self, active: bool) {
+        if self.fallback_origin.is_some() {
+            self.use_fallback.store(active, Ordering::Relaxed);
+        }
+    }
+
+    /// 冷启动或打开系统浏览器登录前预探测：若当前仍在主域，主域 2.5s 内传输失败而备用域可达，
+    /// 则提前切至 `.cn` 备用域避免用户直接撞上 SNI RST。
+    pub async fn ensure_preferred_origin(&self) {
+        if self.use_fallback.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(fb) = self.fallback_origin.as_deref() else {
+            return;
+        };
+        let probe = ApiRequest::get("/settings/public").with_timeout(Duration::from_millis(2500));
+        if let Err((_, true, _)) = self
+            .send_once::<serde_json::Value>(&self.origin, &probe, None)
+            .await
+        {
+            match self
+                .send_once::<serde_json::Value>(fb, &probe, None)
+                .await
+            {
+                Ok(_) | Err((_, false, _)) => {
+                    self.use_fallback.store(true, Ordering::Relaxed);
+                }
+                Err((_, true, _)) => {}
+            }
+        }
+    }
+
     /// 网关站点 origin（主域）
     pub fn origin(&self) -> &str {
         &self.origin
@@ -243,6 +287,26 @@ impl GatewayClient {
                                 Err((_alt_err, true, _)) => {
                                     return Err(err);
                                 }
+                            }
+                        }
+                        // 非幂等写请求发生超时（非 connect 错误）时严禁重放，先 2s 只读探主域确认并非偶发慢请求，
+                        // 主域也传输失败且备用域可达时再翻转粘性域供后续请求使用
+                        let primary_probe = ApiRequest::get("/settings/public")
+                            .with_timeout(Duration::from_secs(2));
+                        if let Err((_, true, _)) = self
+                            .send_once::<serde_json::Value>(primary_target, &primary_probe, None)
+                            .await
+                        {
+                            let alt_probe = ApiRequest::get("/settings/public")
+                                .with_timeout(Duration::from_secs(3));
+                            match self
+                                .send_once::<serde_json::Value>(alt_origin, &alt_probe, None)
+                                .await
+                            {
+                                Ok(_) | Err((_, false, _)) => {
+                                    self.use_fallback.store(alt_is_fallback, Ordering::Relaxed);
+                                }
+                                Err((_, true, _)) => {}
                             }
                         }
                     }
@@ -794,5 +858,54 @@ mod tests {
             &ApiRequest::post("/k", json!({})),
             true
         ));
+
+        // 3) 黑洞超时场景：无幂等键 POST 超时不重放写请求，但只读探路后应翻转粘性域至备用域
+        let blackhole = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bh_port = blackhole.local_addr().unwrap().port();
+        let _bh_handle = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = blackhole.accept() {
+                held.push(stream);
+            }
+        });
+
+        let fb2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fb2_port = fb2.local_addr().unwrap().port();
+        let post_replayed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let post_replayed_c = post_replayed.clone();
+        let fb2_handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = fb2.accept() {
+                let mut buf = [0u8; 512];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req_head = String::from_utf8_lossy(&buf[..n]);
+                if req_head.starts_with("POST ") {
+                    post_replayed_c.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                let body = r#"{"code":0,"message":"ok","data":{}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let bh_client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{bh_port}"),
+            &format!("http://127.0.0.1:{fb2_port}"),
+        )
+        .unwrap();
+        let timeout_err = bh_client
+            .send::<serde_json::Value>(
+                &ApiRequest::post("/auth/refresh", json!({})).with_timeout(Duration::from_millis(200)),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(timeout_err.kind, RelayErrorKind::Timeout);
+        assert!(!post_replayed.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(bh_client.effective_origin(), format!("http://127.0.0.1:{fb2_port}"));
+        let _ = fb2_handle.join();
     }
 }

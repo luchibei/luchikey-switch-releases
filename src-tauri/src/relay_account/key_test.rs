@@ -119,9 +119,12 @@ fn elapsed_ms(started: Instant) -> u64 {
 }
 
 impl GatewayClient {
-    /// 拿一把 Key 要一次模型列表，回状态码和（解压后的）回应体
-    async fn fetch_models(&self, key: &str) -> Result<(StatusCode, Vec<u8>), RelayError> {
-        let url = format!("{}{MODELS_PATH}", self.origin());
+    async fn fetch_models_once(
+        &self,
+        origin: &str,
+        key: &str,
+    ) -> Result<(StatusCode, Vec<u8>), RelayError> {
+        let url = format!("{origin}{MODELS_PATH}");
         let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
             RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e)
         })?;
@@ -144,6 +147,27 @@ impl GatewayClient {
         let raw = read_limited(response, MAX_PROBE_BYTES).await?;
         let body = decompress_if_needed(encoding.as_deref(), raw, MAX_PROBE_BYTES)?;
         Ok((status, body))
+    }
+
+    /// 拿一把 Key 要一次模型列表，回状态码和（解压后的）回应体；传输失败时自动回退备用域重试
+    async fn fetch_models(&self, key: &str) -> Result<(StatusCode, Vec<u8>), RelayError> {
+        let primary = self.effective_origin().to_string();
+        match self.fetch_models_once(&primary, key).await {
+            Ok(res) => Ok(res),
+            Err(err)
+                if matches!(err.kind, RelayErrorKind::Network | RelayErrorKind::Timeout) =>
+            {
+                if let Some((alt_origin, alt_is_fallback)) = self.alternate_origin() {
+                    let alt = alt_origin.to_string();
+                    if let Ok(res) = self.fetch_models_once(&alt, key).await {
+                        self.set_fallback_active(alt_is_fallback);
+                        return Ok(res);
+                    }
+                }
+                Err(err)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// 用一把 Key 探一次网关。Key 不通、网络不通都是 `ok: false` 的结果，不是错误。

@@ -41,7 +41,12 @@ impl StudioTarget {
     }
 
     fn origin_for_host(self, relay_origin: &str) -> String {
-        crate::edition::studio_url_for_host(matches!(self, Self::Image), Some(relay_origin))
+        match self {
+            Self::Console => relay_origin.trim_end_matches('/').to_string(),
+            Self::Image | Self::Chat => {
+                crate::edition::studio_url_for_host(matches!(self, Self::Image), Some(relay_origin))
+            }
+        }
     }
 
     fn fallback_url(self, relay_origin: &str) -> String {
@@ -286,7 +291,7 @@ impl RelayAccount {
         if !still_same_session {
             return None;
         }
-        build_console_sso_url(StudioTarget::Console.origin(), &code, next_path).ok()
+        build_console_sso_url(self.client.effective_origin(), &code, next_path).ok()
     }
 
     async fn mint_handoff_code(&self, target: StudioTarget) -> Result<(String, u64), RelayError> {

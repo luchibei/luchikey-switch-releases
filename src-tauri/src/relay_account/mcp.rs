@@ -279,6 +279,29 @@ fn is_valid_client_id(client_id: &str) -> bool {
     })
 }
 
+fn is_luchikey_gateway_origin(url: &Url, expected_gateway_origin: &str) -> bool {
+    let Ok(expected) = Url::parse(expected_gateway_origin) else {
+        return false;
+    };
+    if same_origin(url, &expected) {
+        return true;
+    }
+    if url.scheme() != "https" || expected.scheme() != "https" {
+        return false;
+    }
+    let expected_is_luchikey = crate::edition::HOME_URLS
+        .iter()
+        .filter_map(|origin| Url::parse(origin).ok())
+        .any(|home| same_origin(&expected, &home));
+    if !expected_is_luchikey {
+        return false;
+    }
+    crate::edition::HOME_URLS
+        .iter()
+        .filter_map(|origin| Url::parse(origin).ok())
+        .any(|home| same_origin(url, &home))
+}
+
 fn unwrap_authorize_url(link: &str, expected_gateway_origin: &str) -> Result<Url, RelayError> {
     let trimmed = link.trim();
     if trimmed.is_empty()
@@ -290,7 +313,7 @@ fn unwrap_authorize_url(link: &str, expected_gateway_origin: &str) -> Result<Url
             "invalid mcp authorize link",
         ));
     }
-    let gateway_url = Url::parse(expected_gateway_origin)
+    let _gateway_url = Url::parse(expected_gateway_origin)
         .map_err(|_| RelayError::new(RelayErrorKind::Local, "invalid gateway origin"))?;
     let parsed = Url::parse(trimmed)
         .map_err(|_| link_invalid("MCP_LINK_INVALID", "invalid mcp authorize link"))?;
@@ -313,7 +336,7 @@ fn unwrap_authorize_url(link: &str, expected_gateway_origin: &str) -> Result<Url
         ));
     }
 
-    if !same_origin(&parsed, &gateway_url) {
+    if !is_luchikey_gateway_origin(&parsed, expected_gateway_origin) {
         return Err(link_invalid(
             "MCP_LINK_INVALID",
             "authorize link origin mismatch",
@@ -334,10 +357,10 @@ fn unwrap_authorize_url(link: &str, expected_gateway_origin: &str) -> Result<Url
             let target = redirect_param
                 .filter(|r| r.starts_with("/oauth/mcp/authorize?"))
                 .ok_or_else(|| link_invalid("MCP_LINK_INVALID", "missing authorize redirect"))?;
-            let joined = gateway_url
+            let joined = parsed
                 .join(&target)
                 .map_err(|_| link_invalid("MCP_LINK_INVALID", "invalid authorize redirect"))?;
-            if !same_origin(&joined, &gateway_url) || joined.path() != "/oauth/mcp/authorize" {
+            if !same_origin(&joined, &parsed) || joined.path() != "/oauth/mcp/authorize" {
                 return Err(link_invalid(
                     "MCP_LINK_INVALID",
                     "invalid authorize redirect",
@@ -364,7 +387,7 @@ pub(crate) fn parse_mcp_authorize_link(
     session_id: u64,
 ) -> Result<FrozenMcpAuthorize, RelayError> {
     let url = unwrap_authorize_url(link, expected_gateway_origin)?;
-    let gateway_url = Url::parse(expected_gateway_origin)
+    let _gateway_url = Url::parse(expected_gateway_origin)
         .map_err(|_| RelayError::new(RelayErrorKind::Local, "invalid gateway origin"))?;
 
     let mut params: HashMap<String, String> = HashMap::new();
@@ -445,7 +468,7 @@ pub(crate) fn parse_mcp_authorize_link(
     let resource = req_param("resource", MAX_RESOURCE_CHARS)?;
     let parsed_resource =
         Url::parse(&resource).map_err(|_| link_invalid("MCP_LINK_INVALID", "invalid resource"))?;
-    if !same_origin(&parsed_resource, &gateway_url)
+    if !is_luchikey_gateway_origin(&parsed_resource, expected_gateway_origin)
         || parsed_resource.path() != "/api/v1/mcp"
         || parsed_resource.query().is_some()
         || parsed_resource.fragment().is_some()
@@ -617,22 +640,48 @@ fn find_orphan_grant_id(
         .map(|g| g.id.clone())
 }
 
+fn mcp_resources_equivalent(config_resource: &str, auth_resource: &str) -> bool {
+    let a = config_resource.trim();
+    let b = auth_resource.trim();
+    if a == b {
+        return true;
+    }
+    let (Ok(ua), Ok(ub)) = (Url::parse(a), Url::parse(b)) else {
+        return false;
+    };
+    let valid_shape = |u: &Url| {
+        u.scheme() == "https"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+            && u.path() == "/api/v1/mcp"
+            && crate::edition::HOME_URLS
+                .iter()
+                .filter_map(|origin| Url::parse(origin).ok())
+                .any(|home| same_origin(u, &home))
+    };
+    valid_shape(&ua) && valid_shape(&ub)
+}
+
 impl RelayAccount {
     /// 打开并预校验粘贴的 MCP OAuth 授权链接。
     pub async fn mcp_consent_open(&self, link: &str) -> Result<McpConsentPreview, RelayError> {
         let (session_id, email) = self.require_active_session_identity().await?;
-        let auth = parse_mcp_authorize_link(link, self.client.origin(), session_id)?;
+        let mut auth = parse_mcp_authorize_link(link, self.client.origin(), session_id)?;
 
         // 校验资源与服务端实际下发一致（绑定同一个 session_id，切号立即终止）
         let config: GatewayMcpConfig = self
             .authed_for_session(session_id, ApiRequest::get("/user/mcp/config"))
             .await?;
-        if config.resource.trim() != auth.resource {
+        let canonical_resource = config.resource.trim().to_string();
+        if !mcp_resources_equivalent(&canonical_resource, &auth.resource) {
             return Err(link_invalid(
                 "MCP_LINK_INVALID",
                 "mcp resource does not match server config",
             ));
         }
+        auth.resource = canonical_resource;
 
         let preview_req = ApiRequest::get("/user/mcp/authorize")
             .with_query("response_type", &auth.response_type)
@@ -1143,6 +1192,36 @@ mod unit_tests {
         assert!(wide_login.as_str().len() > 2400);
         let parsed_wide = parse_mcp_authorize_link(wide_login.as_str(), ORIGIN, 1).unwrap();
         assert_eq!(parsed_wide.state.len(), 2000);
+
+        // .cn 授权链接与 resource 在主域期望为 .com 时也应被接受，但任意第三方域必须拒绝
+        let cn_origin = "https://sub2api.luchikey.cn";
+        let cn_url = build_authorize_url(
+            cn_origin,
+            "http://127.0.0.1:54321/callback",
+            "https://sub2api.luchikey.cn/api/v1/mcp",
+            "mcp",
+            "cn-state-1",
+        );
+        let parsed_cn = parse_mcp_authorize_link(&cn_url, ORIGIN, 1).unwrap();
+        assert_eq!(parsed_cn.resource, "https://sub2api.luchikey.cn/api/v1/mcp");
+
+        let evil_url = build_authorize_url(
+            "https://evil.example.com",
+            "http://127.0.0.1:54321/callback",
+            "https://evil.example.com/api/v1/mcp",
+            "mcp",
+            "evil-state",
+        );
+        assert!(parse_mcp_authorize_link(&evil_url, ORIGIN, 1).is_err());
+
+        assert!(mcp_resources_equivalent(
+            "https://sub2api.luchikey.com/api/v1/mcp",
+            "https://sub2api.luchikey.cn/api/v1/mcp"
+        ));
+        assert!(!mcp_resources_equivalent(
+            "https://sub2api.luchikey.com/api/v1/mcp",
+            "https://evil.example.com/api/v1/mcp"
+        ));
         drop(huge_login);
 
         // 非法段数/空段/非法字符仍被拒绝
