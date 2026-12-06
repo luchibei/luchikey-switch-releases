@@ -122,6 +122,15 @@ export const relayQueryKeys = {
   mcpToolVersions: ["luchikey-relay", "mcp-tool-versions"] as const,
 };
 
+/** 不携带用户令牌的公开查询（`Access::Public`）：其 401 不代表当前登录会话失效 */
+export function isPublicRelayQueryKey(queryKey: readonly unknown[]): boolean {
+  const [scope, name, sub] = queryKey;
+  if (scope !== relayQueryKeys.all[0]) return false;
+  if (name === "public-settings" || name === "agreement") return true;
+  if (name === "pricing" && sub === "plaza") return true;
+  return false;
+}
+
 /** 断网、5xx 这类暂时的错误重试一次；限流不重试（越试越久） */
 export function retryTransient(failureCount: number, error: unknown): boolean {
   if (isRelayError(error) && error.kind === "rateLimited") return false;

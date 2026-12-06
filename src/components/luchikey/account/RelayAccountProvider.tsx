@@ -34,7 +34,11 @@ import { clearRedeemFocusIntent } from "../wallet/redeemIntent";
 import { clearLotteryIntent } from "../lottery/lotteryIntent";
 import { clearPelicanIntent } from "../pelican/pelicanIntent";
 import { lotteryQueryKeys } from "../lottery/lotteryQueries";
-import { relayQueryKeys, useRelayStatus } from "./queries";
+import {
+  isPublicRelayQueryKey,
+  relayQueryKeys,
+  useRelayStatus,
+} from "./queries";
 import { clearPendingProfileWrites } from "./accountQueries";
 
 /**
@@ -261,7 +265,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       }
       const err = event.query.state.error;
       if (!err) return;
-      if (name !== "status") {
+      if (name !== "status" && !isPublicRelayQueryKey(event.query.queryKey)) {
         reportError(err);
       }
       if (
