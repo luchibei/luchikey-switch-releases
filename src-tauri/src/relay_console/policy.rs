@@ -10,8 +10,15 @@ use tauri::Url;
 
 use crate::edition;
 
-/// 中转站控制台的地址（和前端 `EDITION.consoleUrl` 一致）。
+/// 中转站控制台的默认地址（和前端 `EDITION.consoleUrl` 一致）。
 pub const CONSOLE_ORIGIN: &str = edition::HOME_URL;
+
+/// 是否是受信任的中转站控制台 origin（主域 `.com` 或国内直连备用 `.cn`）。
+fn is_allowed_console_origin(origin: &url::Origin) -> bool {
+    edition::HOME_URLS.iter().any(|candidate| {
+        Url::parse(candidate).is_ok_and(|console| *origin == console.origin())
+    })
+}
 
 /// 控制台里一个页面路径最长多少（防止把整段奇怪的内容当路径塞进来）。
 const MAX_PATH_LEN: usize = 512;
@@ -32,9 +39,9 @@ pub enum NavigationAction {
     Block,
 }
 
-/// 是不是控制台本身（同源：https、默认端口、控制台的主机名）。
+/// 是不是控制台本身（同源：https、默认端口、主域或 `.cn` 备用主机名）。
 fn is_console_page(url: &Url) -> bool {
-    Url::parse(CONSOLE_ORIGIN).is_ok_and(|console| url.origin() == console.origin())
+    is_allowed_console_origin(&url.origin())
 }
 
 /// 控制台当前顶层页面是否仍位于本控制台站点源站。
@@ -74,9 +81,7 @@ pub fn classify(url: &Url) -> NavigationAction {
         "about" if url.as_str() == "about:blank" => NavigationAction::Stay,
         // 控制台页面自己生成的 blob（导出文件之类）：blob 地址的来源就是生成它的页面
         "blob" => match url.origin() {
-            origin @ url::Origin::Tuple(..)
-                if Url::parse(CONSOLE_ORIGIN).is_ok_and(|console| console.origin() == origin) =>
-            {
+            origin @ url::Origin::Tuple(..) if is_allowed_console_origin(&origin) => {
                 NavigationAction::Stay
             }
             _ => NavigationAction::Block,
@@ -125,10 +130,12 @@ pub fn classify_new_window(url: &Url) -> NavigationAction {
     }
 }
 
-/// 控制台里某个页面的完整地址。`path` 是站内路径（如 `/keys`，可带查询参数），不给或为空时
-/// 打开首页。拒绝任何能把地址带出中转站的写法。
-pub fn console_url(path: Option<&str>) -> Result<Url, String> {
-    let base = Url::parse(CONSOLE_ORIGIN).map_err(|e| format!("invalid console origin: {e}"))?;
+/// 控制台里某个页面的完整地址。`path` 是站内路径（如 `/keys`），可指定 `.com` 或 `.cn` origin。
+pub fn console_url_for_origin(origin: &str, path: Option<&str>) -> Result<Url, String> {
+    let base = Url::parse(origin).map_err(|e| format!("invalid console origin: {e}"))?;
+    if !is_allowed_console_origin(&base.origin()) || base.scheme() != "https" {
+        return Err(format!("untrusted console origin: {origin}"));
+    }
     let path = path.unwrap_or_default();
     if path.trim().is_empty() {
         return Ok(base);
@@ -147,6 +154,13 @@ pub fn console_url(path: Option<&str>) -> Result<Url, String> {
         return Err(invalid());
     }
     Ok(url)
+}
+
+/// 控制台里某个页面的完整地址。`path` 是站内路径（如 `/keys`，可带查询参数），不给或为空时
+/// 打开首页。拒绝任何能把地址带出中转站的写法。
+#[allow(dead_code)]
+pub fn console_url(path: Option<&str>) -> Result<Url, String> {
+    console_url_for_origin(CONSOLE_ORIGIN, path)
 }
 
 #[cfg(test)]
@@ -383,5 +397,36 @@ mod tests {
         }
         let long = format!("/{}", "a".repeat(MAX_PATH_LEN));
         assert!(console_url(Some(&long)).is_err());
+    }
+
+    #[test]
+    fn allows_cn_mirror_console_origin_and_blobs() {
+        assert_eq!(
+            classify(&Url::parse("https://sub2api.luchikey.cn/keys").unwrap()),
+            NavigationAction::Stay
+        );
+        assert_eq!(
+            classify(&Url::parse("blob:https://sub2api.luchikey.cn/abc-123").unwrap()),
+            NavigationAction::Stay
+        );
+        assert_eq!(
+            classify_new_window(&Url::parse("https://sub2api.luchikey.cn/api-docs").unwrap()),
+            NavigationAction::External
+        );
+        assert_eq!(
+            classify(&Url::parse("https://sub2api.luchikey.cn.evil.example/").unwrap()),
+            NavigationAction::External
+        );
+        assert_eq!(
+            classify(&Url::parse("http://sub2api.luchikey.cn/keys").unwrap()),
+            NavigationAction::External
+        );
+        assert_eq!(
+            console_url_for_origin("https://sub2api.luchikey.cn", Some("/keys"))
+                .unwrap()
+                .as_str(),
+            "https://sub2api.luchikey.cn/keys"
+        );
+        assert!(console_url_for_origin("https://evil.example", Some("/keys")).is_err());
     }
 }

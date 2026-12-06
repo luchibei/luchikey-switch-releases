@@ -121,6 +121,11 @@ impl RelayAccount {
         Ok(Self::new(client, store))
     }
 
+    /// 当前实际通信使用的网关 origin（主域 `.com` 或已自动回退的 `.cn`）。
+    pub fn effective_origin(&self) -> &str {
+        self.client.effective_origin()
+    }
+
     fn new(client: GatewayClient, store: SessionStore) -> Self {
         Self {
             client,

@@ -14,6 +14,10 @@ pub const ACCEPTED_DEEPLINK_SCHEMES: &[&str] = &[DEEPLINK_SCHEME, "ccswitch"];
 
 /// 中转站官网（托盘菜单、关于页的入口）。
 pub const HOME_URL: &str = "https://sub2api.luchikey.com";
+/// 国内免代理直连备用官网。
+pub const HOME_CN_URL: &str = "https://sub2api.luchikey.cn";
+/// 允许作为控制台/账号通信目标的所有官方域名（主域优先）。
+pub const HOME_URLS: &[&str] = &[HOME_URL, HOME_CN_URL];
 
 /// 在线生图 / 对话工作室地址（一键带登录进入用，见 `relay_account::studio`）。
 pub const IMAGE_STUDIO_URL: &str = "https://image.luchikey.com";

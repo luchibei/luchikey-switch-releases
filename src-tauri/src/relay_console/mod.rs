@@ -433,7 +433,11 @@ fn schedule_delayed_sweep(base_dir: PathBuf) {
 
 /// 打开控制台窗口；已经开着就切过去。`path` 是站内路径（如 `/keys`），给了就跳到那一页。
 pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<(), String> {
-    let target = policy::console_url(path)?;
+    let origin = app
+        .try_state::<crate::commands::RelayAccountState>()
+        .and_then(|state| state.0.as_ref().ok().map(|acc| acc.effective_origin().to_string()))
+        .unwrap_or_else(|| policy::CONSOLE_ORIGIN.to_string());
+    let target = policy::console_url_for_origin(&origin, path)?;
     let navigate_existing = path.is_some_and(|value| !value.trim().is_empty());
     open_with_url(app, target, navigate_existing, title)
 }
@@ -471,7 +475,11 @@ pub fn open_with_url(
             if let Some(next_title) = title.map(str::trim).filter(|value| !value.is_empty()) {
                 let _ = window.set_title(next_title);
             }
-            if navigate_existing {
+            let origin_changed = window
+                .url()
+                .ok()
+                .is_some_and(|current| current.origin() != target.origin());
+            if navigate_existing || origin_changed {
                 window
                     .navigate(target)
                     .map_err(|e| format!("打开控制台页面失败: {e}"))?;

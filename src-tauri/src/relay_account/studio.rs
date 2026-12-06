@@ -40,10 +40,15 @@ impl StudioTarget {
         }
     }
 
-    fn fallback_url(self) -> String {
-        Url::parse(self.origin())
+    fn origin_for_host(self, relay_origin: &str) -> String {
+        crate::edition::studio_url_for_host(matches!(self, Self::Image), Some(relay_origin))
+    }
+
+    fn fallback_url(self, relay_origin: &str) -> String {
+        let origin = self.origin_for_host(relay_origin);
+        Url::parse(&origin)
             .map(|url| url.to_string())
-            .unwrap_or_else(|_| format!("{}/", self.origin().trim_end_matches('/')))
+            .unwrap_or_else(|_| format!("{}/", origin.trim_end_matches('/')))
     }
 }
 
@@ -102,8 +107,13 @@ fn check_handoff_code(code: &str) -> HandoffCodeCheck {
     HandoffCodeCheck::Valid
 }
 
-fn build_handoff_url(target: StudioTarget, code: &str) -> Result<String, RelayError> {
-    let mut url = Url::parse(target.origin())
+fn build_handoff_url(
+    target: StudioTarget,
+    code: &str,
+    relay_origin: &str,
+) -> Result<String, RelayError> {
+    let origin = target.origin_for_host(relay_origin);
+    let mut url = Url::parse(&origin)
         .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad studio origin: {e}")))?;
     url.query_pairs_mut().append_pair("handoff", code);
     Ok(url.to_string())
@@ -196,9 +206,9 @@ impl RelayAccount {
         F: FnMut(&str) -> Fut,
         Fut: std::future::Future<Output = Result<(), String>>,
     {
-        let open_failed = |err: String| {
+        let open_failed = |err: String, relay_origin: &str| {
             // 只记录裸站点地址，绝不带一次性换票码
-            let bare = target.fallback_url();
+            let bare = target.fallback_url(relay_origin);
             log::warn!(
                 "failed to open studio at {bare}: {}",
                 crate::error_for_log(&err)
@@ -211,6 +221,7 @@ impl RelayAccount {
         };
         match self.mint_handoff_code(target).await {
             Ok((code, session_id)) => {
+                let active_origin = self.client.effective_origin().to_string();
                 // 发码和真正调系统浏览器之间若发生切号或退出，不再用旧账号的一次性链接打开工作台
                 let still_same_session = {
                     let state = self.state.lock().await;
@@ -225,12 +236,12 @@ impl RelayAccount {
                         "signed in to another account meanwhile",
                     ));
                 }
-                let handoff_url = build_handoff_url(target, &code)?;
+                let handoff_url = build_handoff_url(target, &code, &active_origin)?;
                 let opened = open_url(&handoff_url).await;
                 drop(handoff_url);
                 drop(code);
                 if let Err(err) = opened {
-                    return Err(open_failed(err));
+                    return Err(open_failed(err, &active_origin));
                 }
                 Ok(StudioOpenOutcome {
                     outcome: StudioOpenKind::SignedIn,
@@ -238,9 +249,10 @@ impl RelayAccount {
                 })
             }
             Err(error) if can_fallback_plain(error.kind) => {
-                let fallback_url = target.fallback_url();
+                let active_origin = self.client.effective_origin();
+                let fallback_url = target.fallback_url(active_origin);
                 if let Err(err) = open_url(&fallback_url).await {
-                    return Err(open_failed(err));
+                    return Err(open_failed(err, active_origin));
                 }
                 Ok(StudioOpenOutcome {
                     outcome: StudioOpenKind::Plain,
@@ -335,15 +347,20 @@ mod unit_tests {
 
     #[test]
     fn builds_handoff_url_using_url_query_builder() {
-        let img = build_handoff_url(StudioTarget::Image, "handoff_token_012345").unwrap();
+        let img = build_handoff_url(StudioTarget::Image, "handoff_token_012345", crate::edition::HOME_URL).unwrap();
         assert_eq!(
             img,
             "https://image.luchikey.com/?handoff=handoff_token_012345"
         );
-        let chat = build_handoff_url(StudioTarget::Chat, "handoff_token_012345").unwrap();
+        let chat = build_handoff_url(StudioTarget::Chat, "handoff_token_012345", crate::edition::HOME_URL).unwrap();
         assert_eq!(
             chat,
             "https://chat.luchikey.com/?handoff=handoff_token_012345"
+        );
+        let img_cn = build_handoff_url(StudioTarget::Image, "handoff_token_012345", crate::edition::HOME_CN_URL).unwrap();
+        assert_eq!(
+            img_cn,
+            "https://image.luchikey.cn/?handoff=handoff_token_012345"
         );
     }
 

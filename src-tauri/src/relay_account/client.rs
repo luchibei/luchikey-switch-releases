@@ -5,6 +5,8 @@
 //! 限流回 `{error: "rate limit exceeded", message}` 加 `Retry-After` 头。
 
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::{header, Method, StatusCode};
@@ -119,16 +121,18 @@ pub(crate) fn normalize_idempotency_key(raw: &str) -> Option<String> {
 }
 
 /// 指向一个网关（正式是 [`crate::edition::HOME_URL`]，测试是本机的模拟网关）。
+/// 当主域（`.com`）发生传输层连接失败时，按幂等/握手安全策略自动回退至国内直连备用域（`.cn`），
+/// 同时保持 `host` 恒为主域主机名，避免系统凭据库条目分裂。
 #[derive(Debug, Clone)]
 pub(crate) struct GatewayClient {
     origin: String,
-    api_base: String,
+    fallback_origin: Option<String>,
+    use_fallback: Arc<AtomicBool>,
     host: String,
 }
 
 impl GatewayClient {
-    /// `origin` 只能是 `https://主机[:端口]`；本机地址（测试）可以用 http。
-    pub fn new(origin: &str) -> Result<Self, RelayError> {
+    fn validate_origin(origin: &str) -> Result<(String, String), RelayError> {
         let url = url::Url::parse(origin)
             .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad gateway url: {e}")))?;
         let host = url
@@ -149,22 +153,63 @@ impl GatewayClient {
                 "gateway url must be a plain https origin",
             ));
         }
-        let origin = url.origin().ascii_serialization();
+        Ok((url.origin().ascii_serialization(), host))
+    }
+
+    /// `origin` 只能是 `https://主机[:端口]`；本机地址（测试）可以用 http。
+    pub fn new(origin: &str) -> Result<Self, RelayError> {
+        let (normalized, host) = Self::validate_origin(origin)?;
+        let fallback_origin = if normalized == crate::edition::HOME_URL {
+            Some(crate::edition::HOME_CN_URL.to_string())
+        } else {
+            None
+        };
         Ok(Self {
-            api_base: format!("{origin}{API_PREFIX}"),
-            origin,
+            origin: normalized,
+            fallback_origin,
+            use_fallback: Arc::new(AtomicBool::new(false)),
             host,
         })
     }
 
-    /// 网关站点 origin（例如 `https://sub2api.luchikey.com`）
+    #[cfg(test)]
+    pub(crate) fn new_with_fallback(primary: &str, fallback: &str) -> Result<Self, RelayError> {
+        let (normalized, host) = Self::validate_origin(primary)?;
+        let (normalized_fb, _) = Self::validate_origin(fallback)?;
+        Ok(Self {
+            origin: normalized,
+            fallback_origin: Some(normalized_fb),
+            use_fallback: Arc::new(AtomicBool::new(false)),
+            host,
+        })
+    }
+
+    /// 当前激活的网关站点 origin（主域或已自动回退的 `.cn` 备用域）。
+    pub fn effective_origin(&self) -> &str {
+        if self.use_fallback.load(Ordering::Relaxed) {
+            if let Some(fb) = &self.fallback_origin {
+                return fb;
+            }
+        }
+        &self.origin
+    }
+
+    /// 网关站点 origin（主域）
     pub fn origin(&self) -> &str {
         &self.origin
     }
 
-    /// 网关主机名（凭据名、索引文件里用）
+    /// 网关主机名（凭据名、索引文件里用，恒为主域）
     pub fn host(&self) -> &str {
         &self.host
+    }
+
+    fn can_fallback_retry(request: &ApiRequest, is_connect_err: bool) -> bool {
+        if matches!(request.method, Method::GET | Method::HEAD) || request.idempotency_key.is_some()
+        {
+            return true;
+        }
+        is_connect_err
     }
 
     /// 发请求，成功时把信封里的 `data` 解析成 `T`。
@@ -173,9 +218,53 @@ impl GatewayClient {
         request: &ApiRequest,
         bearer: Option<&str>,
     ) -> Result<T, RelayError> {
-        let url = format!("{}{}", self.api_base, request.path);
+        let currently_fallback = self.use_fallback.load(Ordering::Relaxed);
+        let (primary_target, alt_target) = match &self.fallback_origin {
+            Some(fb) if currently_fallback => (fb.as_str(), Some((self.origin.as_str(), false))),
+            Some(fb) => (self.origin.as_str(), Some((fb.as_str(), true))),
+            None => (self.origin.as_str(), None),
+        };
+        match self.send_once(primary_target, request, bearer).await {
+            Ok(data) => Ok(data),
+            Err((err, is_transport, is_connect_err)) => {
+                if is_transport {
+                    if let Some((alt_origin, alt_is_fallback)) = alt_target {
+                        if Self::can_fallback_retry(request, is_connect_err) {
+                            match self.send_once(alt_origin, request, bearer).await {
+                                Ok(data) => {
+                                    self.use_fallback.store(alt_is_fallback, Ordering::Relaxed);
+                                    return Ok(data);
+                                }
+                                Err((alt_err, false, _)) => {
+                                    // 收到合法 HTTP 状态码说明备用链路已通，记住粘性路由
+                                    self.use_fallback.store(alt_is_fallback, Ordering::Relaxed);
+                                    return Err(alt_err);
+                                }
+                                Err((_alt_err, true, _)) => {
+                                    return Err(err);
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn send_once<T: DeserializeOwned>(
+        &self,
+        origin: &str,
+        request: &ApiRequest,
+        bearer: Option<&str>,
+    ) -> Result<T, (RelayError, bool, bool)> {
+        let url = format!("{origin}{API_PREFIX}{}", request.path);
         let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
-            RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e)
+            (
+                RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e),
+                false,
+                false,
+            )
         })?;
         let timeout = request.timeout_override.unwrap_or_else(|| {
             if request.max_body_bytes.is_some() {
@@ -200,14 +289,24 @@ impl GatewayClient {
                 );
                 let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
                     .map_err(|e| {
-                        RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e)
+                        (
+                            RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e),
+                            false,
+                            false,
+                        )
                     })?;
                 build_gateway_request(&direct, &url, request, bearer, timeout)
                     .send()
                     .await
-                    .map_err(transport_error)?
+                    .map_err(|e| {
+                        let is_connect = e.is_connect();
+                        (transport_error(e), true, is_connect)
+                    })?
             }
-            Err(err) => return Err(transport_error(err)),
+            Err(err) => {
+                let is_connect = err.is_connect();
+                return Err((transport_error(err), true, is_connect));
+            }
         };
         let status = response.status();
         let retry_after = parse_retry_after(response.headers());
@@ -217,9 +316,12 @@ impl GatewayClient {
             .and_then(|v| v.to_str().ok())
             .map(|s| s.trim().to_ascii_lowercase());
         let limit = request.max_body_bytes.unwrap_or(MAX_BODY_BYTES);
-        let raw_body = read_limited(response, limit).await?;
-        let body = decompress_if_needed(content_encoding.as_deref(), raw_body, limit)?;
-        decode(status, retry_after, &body)
+        let raw_body = read_limited(response, limit)
+            .await
+            .map_err(|e| (e, false, false))?;
+        let body = decompress_if_needed(content_encoding.as_deref(), raw_body, limit)
+            .map_err(|e| (e, false, false))?;
+        decode(status, retry_after, &body).map_err(|e| (e, false, false))
     }
 }
 
@@ -432,7 +534,7 @@ mod tests {
     #[test]
     fn origin_must_be_https_or_loopback() {
         let client = GatewayClient::new("https://sub2api.luchikey.com").unwrap();
-        assert_eq!(client.api_base, "https://sub2api.luchikey.com/api/v1");
+        assert_eq!(format!("{}{API_PREFIX}", client.origin()), "https://sub2api.luchikey.com/api/v1");
         assert_eq!(client.host(), "sub2api.luchikey.com");
         assert!(GatewayClient::new(crate::edition::HOME_URL).is_ok());
         assert!(GatewayClient::new("http://127.0.0.1:8080").is_ok());
@@ -614,5 +716,70 @@ mod tests {
         assert!(gz_huge_bytes.len() < 512);
         let err = decompress_if_needed(Some("gzip"), gz_huge_bytes, 512).unwrap_err();
         assert_eq!(err.kind, RelayErrorKind::UnexpectedResponse);
+    }
+
+    #[tokio::test]
+    async fn sticky_fallback_on_connect_error_and_safe_retry_invariants() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        // 1) 主端口直接关闭（模拟连接拒绝/SNI RST），备用端口返回 200 OK
+        let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+
+        let fb = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fb_port = fb.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = fb.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf);
+                    let body = r#"{"code":0,"message":"ok","data":{"ping":"pong"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_port}"),
+            &format!("http://127.0.0.1:{fb_port}"),
+        )
+        .unwrap();
+        assert_eq!(client.host(), "127.0.0.1");
+        assert_eq!(client.effective_origin(), client.origin());
+
+        let res: serde_json::Value = client.send(&ApiRequest::get("/ping"), None).await.unwrap();
+        assert_eq!(res["ping"], "pong");
+        // 已记住粘性备用域
+        assert_eq!(client.effective_origin(), format!("http://127.0.0.1:{fb_port}"));
+
+        // 即使无 idempotency_key 的 POST 在主域连接拒绝时也可安全回退（已切粘性直连备用域）
+        let res2: serde_json::Value = client
+            .send(&ApiRequest::post("/ping", json!({})), None)
+            .await
+            .unwrap();
+        assert_eq!(res2["ping"], "pong");
+        let _ = handle.join();
+
+        // 2) 安全重试策略断言：HTTP 响应与无幂等键超时 POST 不得跨域名重放
+        assert!(GatewayClient::can_fallback_retry(&ApiRequest::get("/k"), false));
+        assert!(GatewayClient::can_fallback_retry(
+            &ApiRequest::post("/k", json!({})).with_idempotency_key("idem-1"),
+            false
+        ));
+        assert!(!GatewayClient::can_fallback_retry(
+            &ApiRequest::post("/k", json!({})),
+            false
+        ));
+        assert!(GatewayClient::can_fallback_retry(
+            &ApiRequest::post("/k", json!({})),
+            true
+        ));
     }
 }
