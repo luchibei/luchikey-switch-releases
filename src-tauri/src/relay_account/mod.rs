@@ -127,6 +127,11 @@ impl RelayAccount {
         self.client.effective_origin()
     }
 
+    /// 冷启动或无缓存通信前预探最优镜像域。
+    pub async fn ensure_preferred_origin(&self) {
+        self.client.ensure_preferred_origin().await;
+    }
+
     fn new(client: GatewayClient, store: SessionStore) -> Self {
         Self {
             client,

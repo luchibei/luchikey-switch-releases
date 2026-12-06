@@ -93,24 +93,37 @@ export function mapEditionUrlForHost(
   url: string,
   relayHostOrUrl?: string | null,
 ): string {
-  if (resolveLuchiKeyDomain(relayHostOrUrl) !== "luchikey.cn") {
-    return url;
-  }
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase();
-    if (host === "luchikey.com" || host.endsWith(".luchikey.com")) {
-      parsed.hostname = `${host.slice(0, -".com".length)}.cn`;
-      const mapped = parsed.toString();
-      if (!url.endsWith("/") && mapped.endsWith("/")) {
-        return mapped.slice(0, -1);
-      }
-      return mapped;
+    const isPayMirror =
+      host === "pay.luchikey.com" || host === "pay.luchikey.cn";
+    const domain = resolveLuchiKeyDomain(relayHostOrUrl);
+    if (isPayMirror && parsed.protocol === "http:") {
+      parsed.protocol = "https:";
     }
+    if (
+      domain === "luchikey.cn" &&
+      (host === "luchikey.com" || host.endsWith(".luchikey.com"))
+    ) {
+      parsed.hostname = `${host.slice(0, -".com".length)}.cn`;
+    } else if (
+      domain === "luchikey.com" &&
+      isPayMirror &&
+      host === "pay.luchikey.cn"
+    ) {
+      parsed.hostname = "pay.luchikey.com";
+    } else if (!isPayMirror || parsed.protocol !== "https:") {
+      return url;
+    }
+    const mapped = parsed.toString();
+    if (!url.endsWith("/") && mapped.endsWith("/")) {
+      return mapped.slice(0, -1);
+    }
+    return mapped;
   } catch {
     return url;
   }
-  return url;
 }
 
 /** 按当前网关 host/URL 返回对应的站点入口集合（默认 `.com`）。 */

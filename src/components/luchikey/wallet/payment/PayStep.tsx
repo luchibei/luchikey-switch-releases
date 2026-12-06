@@ -103,14 +103,18 @@ export function PayStep({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const queryClient = useQueryClient();
-  const { reportError, watchRecharge, stopRechargeWatch } = useRelayAccount();
+  const { status: relayStatus, reportError, watchRecharge, stopRechargeWatch } =
+    useRelayAccount();
   const watch = useOrderWatch(
     order.orderId,
     order.outTradeNo,
     order.paymentType,
   );
   const remaining = useRemaining(order.expiresAt);
-  const payUrl = safePaymentUrl(order.payUrl);
+  const payUrl = safePaymentUrl(
+    order.payUrl,
+    relayStatus?.activeOrigin ?? relayStatus?.host,
+  );
   const kind = payKind(order, payUrl);
   const [cancelling, setCancelling] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);

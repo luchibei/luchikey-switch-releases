@@ -18,6 +18,7 @@ import {
   isPresetVisibleInEdition,
   isRelayApp,
   isRelayPreset,
+  mapEditionUrlForHost,
 } from "@/config/edition";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import { providerPresets } from "@/config/claudeProviderPresets";
@@ -444,5 +445,26 @@ describe("edition branding and surface guards", () => {
     expect(
       isRelayPreset({ websiteUrl: "https://sub2api.luchikey.cn.evil.test" }),
     ).toBe(false);
+  });
+
+  it("upgrades http pay.luchikey.com and maps to pay.luchikey.cn on .cn mirror", () => {
+    expect(
+      mapEditionUrlForHost(
+        "http://pay.luchikey.com/pay/checkout-counter/123?x=1",
+        "https://sub2api.luchikey.cn",
+      ),
+    ).toBe("https://pay.luchikey.cn/pay/checkout-counter/123?x=1");
+    expect(
+      mapEditionUrlForHost(
+        "http://pay.luchikey.com/pay/checkout-counter/123",
+        "https://sub2api.luchikey.com",
+      ),
+    ).toBe("https://pay.luchikey.com/pay/checkout-counter/123");
+    expect(
+      mapEditionUrlForHost(
+        "https://pay.luchikey.cn/pay/checkout-counter/123",
+        "https://sub2api.luchikey.com",
+      ),
+    ).toBe("https://pay.luchikey.com/pay/checkout-counter/123");
   });
 });

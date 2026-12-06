@@ -87,17 +87,21 @@ fn resolve_download_url(active_origin: Option<&str>) -> String {
     crate::edition::map_url_for_host(crate::edition::DOWNLOAD_URL, active_origin)
 }
 
-fn resolve_download_url_for_app(handle: &AppHandle) -> String {
-    let active_origin = handle
+async fn resolve_download_url_for_app(handle: &AppHandle) -> String {
+    let account = handle
         .try_state::<super::RelayAccountState>()
-        .and_then(|state| state.0.as_ref().ok().map(|acc| acc.effective_origin().to_string()));
-    resolve_download_url(active_origin.as_deref())
+        .and_then(|state| state.0.as_ref().ok().cloned());
+    if let Some(acc) = account {
+        acc.ensure_preferred_origin().await;
+        return resolve_download_url(Some(acc.effective_origin()));
+    }
+    resolve_download_url(None)
 }
 
 #[tauri::command]
 pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
     // LuchiKey 版：新版本从自己的入口获取，不去上游的 Releases 页，并跟随当前活跃镜像域。
-    let url = resolve_download_url_for_app(&handle);
+    let url = resolve_download_url_for_app(&handle).await;
     crate::host_open::open_url(&handle, &url)
         .map_err(|e| format!("打开更新页面失败: {e}"))?;
 
@@ -113,7 +117,7 @@ pub async fn open_portable_update_download(
 ) -> Result<bool, String> {
     // LuchiKey 版：上游 Releases 里的便携包是 CC Switch，这里统一打开自己的下载入口。
     let _ = version;
-    let url = resolve_download_url_for_app(&handle);
+    let url = resolve_download_url_for_app(&handle).await;
     crate::host_open::open_url(&handle, &url)
         .map_err(|e| format!("打开更新页面失败: {e}"))?;
 
