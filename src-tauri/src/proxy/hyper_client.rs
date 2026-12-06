@@ -544,7 +544,8 @@ async fn send_raw_request(
     let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
 
     // Build raw HTTP request head only; stream body separately to avoid a 2x copy.
-    let raw_head = build_raw_request_head(method, path_and_query, headers, original_cases, body.len());
+    let raw_head =
+        build_raw_request_head(method, path_and_query, headers, original_cases, body.len());
 
     // Write the bytes over an idle connection to the same target when the pool has a
     // usable one, otherwise over a connection established here — direct, or through an
@@ -588,7 +589,8 @@ async fn send_raw_request(
                 &UpstreamPool::global(),
                 &direct_key,
                 RawRequest {
-                    bytes: &raw,
+                    bytes: &raw_head,
+                    body,
                     connection_close: upstream_pool::connection_forbids_reuse(headers),
                 },
                 method,
@@ -1042,7 +1044,8 @@ fn build_raw_request(
     original_cases: &OriginalHeaderCases,
     body: &[u8],
 ) -> Vec<u8> {
-    let mut raw = build_raw_request_head(method, path_and_query, headers, original_cases, body.len());
+    let mut raw =
+        build_raw_request_head(method, path_and_query, headers, original_cases, body.len());
     raw.extend_from_slice(body);
     raw
 }
@@ -2165,10 +2168,10 @@ mod tests {
         let url = server.url();
         let key = pool_key_for(&server);
         let pool = UpstreamPool::global();
-        const N: usize = 8;
-        let in_flight = Arc::new(tokio::sync::Barrier::new(N));
+        let n = UpstreamPool::per_key_cap() + 2;
+        let in_flight = Arc::new(tokio::sync::Barrier::new(n));
 
-        let tasks = (0..N)
+        let tasks = (0..n)
             .map(|_| {
                 let url = url.clone();
                 let in_flight = in_flight.clone();
@@ -2176,7 +2179,7 @@ mod tests {
                     let response = send_raw(&url, None).await.expect("request failed");
                     assert_eq!(response.status(), http::StatusCode::OK);
                     // No task can drain its body and release a connection until
-                    // all N requests have reached the upstream.
+                    // all n requests have reached the upstream.
                     in_flight.wait().await;
                     let echoed = response.bytes_with_limit(1 << 20).await.expect("body read");
                     assert_eq!(echoed.as_ref(), standard_raw_request_bytes().as_slice());
@@ -2192,7 +2195,7 @@ mod tests {
 
         assert_eq!(
             server.accepted(),
-            N,
+            n,
             "concurrent requests must each get their own connection"
         );
         wait_for("the pool to keep only the per-key cap", || {

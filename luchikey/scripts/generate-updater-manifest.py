@@ -22,6 +22,11 @@ ALLOWED_RELEASE_SUFFIXES = (
     ".dmg",
     ".app.tar.gz",
     ".app.tar.gz.sig",
+    ".deb",
+    ".rpm",
+    ".appimage",
+    ".appimage.sig",
+    ".tar.gz",
 )
 
 
@@ -59,11 +64,162 @@ def copy_unique_file(src: pathlib.Path, dst_dir: pathlib.Path, seen: dict[str, p
     shutil.copy2(src, dst)
 
 
+def classify_artifact(
+    *,
+    version: str,
+    path: pathlib.Path,
+    ver_dir: pathlib.Path,
+    platforms: dict[str, dict[str, str]],
+) -> dict[str, object] | None:
+    name = path.name
+    lower = name.lower()
+    if lower.endswith(".sig"):
+        return None
+    sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    size = path.stat().st_size
+    sig_name = f"{name}.sig"
+    has_sig = (ver_dir / sig_name).is_file()
+
+    if lower.endswith("-setup.exe"):
+        return {
+            "id": "windows-x64-nsis",
+            "os": "windows",
+            "arch": "x64",
+            "format": "nsis",
+            "label": "Windows 安装版 (NSIS)",
+            "filename": name,
+            "size": size,
+            "sha256": sha256,
+            "recommended": True,
+            "updaterPlatform": "windows-x86_64-nsis" if "windows-x86_64-nsis" in platforms else None,
+            "signatureFilename": sig_name if has_sig else None,
+        }
+    if lower.endswith("-portable.zip"):
+        return {
+            "id": "windows-x64-portable",
+            "os": "windows",
+            "arch": "x64",
+            "format": "portable-zip",
+            "label": "Windows 绿色便携版 (.zip)",
+            "filename": name,
+            "size": size,
+            "sha256": sha256,
+            "recommended": False,
+            "updaterPlatform": None,
+            "signatureFilename": None,
+        }
+    if lower.endswith(".msi"):
+        return {
+            "id": "windows-x64-msi",
+            "os": "windows",
+            "arch": "x64",
+            "format": "msi",
+            "label": "Windows MSI 安装包",
+            "filename": name,
+            "size": size,
+            "sha256": sha256,
+            "recommended": False,
+            "updaterPlatform": "windows-x86_64-msi" if "windows-x86_64-msi" in platforms else None,
+            "signatureFilename": sig_name if has_sig else None,
+        }
+    if lower.endswith(".dmg"):
+        arch = "aarch64" if "aarch64" in lower or "arm64" in lower else "x64"
+        arch_label = "Apple Silicon" if arch == "aarch64" else "Intel"
+        return {
+            "id": f"macos-{arch}-dmg",
+            "os": "macos",
+            "arch": arch,
+            "format": "dmg",
+            "label": f"macOS {arch_label} (.dmg)",
+            "filename": name,
+            "size": size,
+            "sha256": sha256,
+            "recommended": arch == "aarch64",
+            "updaterPlatform": None,
+            "signatureFilename": None,
+        }
+    if lower.endswith(".app.tar.gz"):
+        arch = "aarch64" if "aarch64" in lower or "arm64" in lower else "x64"
+        plat_key = f"darwin-{'aarch64' if arch == 'aarch64' else 'x86_64'}"
+        arch_label = "Apple Silicon" if arch == "aarch64" else "Intel"
+        return {
+            "id": f"macos-{arch}-app",
+            "os": "macos",
+            "arch": arch,
+            "format": "app-tar-gz",
+            "label": f"macOS {arch_label} (.app.tar.gz)",
+            "filename": name,
+            "size": size,
+            "sha256": sha256,
+            "recommended": False,
+            "updaterPlatform": plat_key if plat_key in platforms else None,
+            "signatureFilename": sig_name if has_sig else None,
+        }
+    if lower.endswith(".deb"):
+        return {
+            "id": "linux-x64-deb",
+            "os": "linux",
+            "arch": "x64",
+            "format": "deb",
+            "label": "Linux Debian / Ubuntu (.deb)",
+            "filename": name,
+            "size": size,
+            "sha256": sha256,
+            "recommended": True,
+            "updaterPlatform": None,
+            "signatureFilename": None,
+        }
+    if lower.endswith(".appimage"):
+        return {
+            "id": "linux-x64-appimage",
+            "os": "linux",
+            "arch": "x64",
+            "format": "appimage",
+            "label": "Linux 通用包 (.AppImage)",
+            "filename": name,
+            "size": size,
+            "sha256": sha256,
+            "recommended": False,
+            "updaterPlatform": "linux-x86_64-appimage" if "linux-x86_64-appimage" in platforms else None,
+            "signatureFilename": sig_name if has_sig else None,
+        }
+    if lower.endswith(".rpm"):
+        return {
+            "id": "linux-x64-rpm",
+            "os": "linux",
+            "arch": "x64",
+            "format": "rpm",
+            "label": "Linux Fedora / RHEL (.rpm)",
+            "filename": name,
+            "size": size,
+            "sha256": sha256,
+            "recommended": False,
+            "updaterPlatform": None,
+            "signatureFilename": None,
+        }
+    if lower.endswith(".tar.gz"):
+        return {
+            "id": "linux-x64-tar",
+            "os": "linux",
+            "arch": "x64",
+            "format": "tar-gz",
+            "label": "Linux 通用便携包 (.tar.gz)",
+            "filename": name,
+            "size": size,
+            "sha256": sha256,
+            "recommended": False,
+            "updaterPlatform": None,
+            "signatureFilename": None,
+        }
+    return None
+
+
 def build_bundle(
     *,
     version: str,
     win_dir: pathlib.Path | None,
     mac_dir: pathlib.Path | None,
+    linux_dir: pathlib.Path | None = None,
     out_root: pathlib.Path,
     default_windows: str = "nsis",
     notes: str | None = None,
@@ -83,6 +239,11 @@ def build_bundle(
 
     if mac_dir is not None and mac_dir.is_dir():
         for item in sorted(mac_dir.rglob("*")):
+            if is_release_artifact(item):
+                copy_unique_file(item, ver_dir, seen_files)
+
+    if linux_dir is not None and linux_dir.is_dir():
+        for item in sorted(linux_dir.rglob("*")):
             if is_release_artifact(item):
                 copy_unique_file(item, ver_dir, seen_files)
 
@@ -116,6 +277,15 @@ def build_bundle(
                 "url": f"{base_url}/{tar_name}",
             }
 
+    appimage_name = f"LuchiKey-Switch_{version}_amd64.AppImage"
+    if (ver_dir / appimage_name).is_file() and (ver_dir / f"{appimage_name}.sig").is_file():
+        appimage_entry = {
+            "signature": read_signature(ver_dir, appimage_name),
+            "url": f"{base_url}/{appimage_name}",
+        }
+        platforms["linux-x86_64-appimage"] = appimage_entry
+        platforms["linux-x86_64"] = dict(appimage_entry)
+
     for required in required_platforms or ["windows-x86_64"]:
         if required not in platforms:
             raise SystemExit(f"Required platform entry missing in latest.json: {required}")
@@ -134,6 +304,24 @@ def build_bundle(
     latest_path = out_root / "latest.json"
     latest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+    artifacts: list[dict[str, object]] = []
+    for item in sorted(ver_dir.iterdir()):
+        if item.is_file() and item.name not in ("SHA256SUMS.txt", "downloads.json"):
+            entry = classify_artifact(version=version, path=item, ver_dir=ver_dir, platforms=platforms)
+            if entry is not None:
+                artifacts.append(entry)
+
+    downloads_manifest = {
+        "version": version,
+        "pub_date": resolved_pub_date,
+        "notes": resolved_notes,
+        "artifacts": artifacts,
+    }
+    (ver_dir / "downloads.json").write_text(
+        json.dumps(downloads_manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
     sums = []
     for item in sorted(ver_dir.iterdir()):
         if item.is_file() and item.name != "SHA256SUMS.txt":
@@ -147,6 +335,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", required=True)
     parser.add_argument("--win-dir", type=pathlib.Path, default=None)
     parser.add_argument("--mac-dir", type=pathlib.Path, default=None)
+    parser.add_argument("--linux-dir", type=pathlib.Path, default=None)
     parser.add_argument("--out-dir", required=True, type=pathlib.Path)
     parser.add_argument(
         "--default-windows",
@@ -178,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
         version=args.version,
         win_dir=args.win_dir,
         mac_dir=args.mac_dir,
+        linux_dir=args.linux_dir,
         out_root=args.out_dir,
         default_windows=args.default_windows,
         notes=notes_text,

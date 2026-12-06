@@ -228,6 +228,88 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
         )
         self.assertIn("com.apple.quarantine", html_with_dmg)
 
+    def test_build_bundle_and_render_with_linux_and_downloads_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            win_dir = root / "win"
+            linux_dir = root / "linux"
+            out_dir = root / "out"
+            win_dir.mkdir()
+            linux_dir.mkdir()
+
+            ver = "1.0.15"
+            exe = win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe"
+            exe.write_bytes(b"setup-binary")
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{exe.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-portable.zip").write_bytes(b"portable-zip")
+
+            deb = linux_dir / f"LuchiKey-Switch_{ver}_amd64.deb"
+            deb.write_bytes(b"deb-bytes")
+            tar_gz = linux_dir / f"LuchiKey-Switch_{ver}_linux-x64.tar.gz"
+            tar_gz.write_bytes(b"linux-tar-bytes")
+            appimage = linux_dir / f"LuchiKey-Switch_{ver}_amd64.AppImage"
+            appimage.write_bytes(b"appimage-bytes")
+            (linux_dir / f"LuchiKey-Switch_{ver}_amd64.AppImage.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{appimage.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+
+            manifest_mod.build_bundle(
+                version=ver,
+                win_dir=win_dir,
+                mac_dir=None,
+                linux_dir=linux_dir,
+                out_root=out_dir,
+                default_windows="nsis",
+                notes="Linux + Windows",
+                pub_date="2026-12-06T12:00:00Z",
+                required_platforms=["windows-x86_64", "linux-x86_64"],
+            )
+
+            ver_dir = out_dir / f"v{ver}"
+            manifest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
+            self.assertIn("linux-x86_64", manifest["platforms"])
+            self.assertIn("linux-x86_64-appimage", manifest["platforms"])
+
+            dl = json.loads((ver_dir / "downloads.json").read_text(encoding="utf-8"))
+            self.assertEqual(dl["version"], ver)
+            ids = {item["id"] for item in dl["artifacts"]}
+            self.assertEqual(
+                ids,
+                {
+                    "windows-x64-nsis",
+                    "windows-x64-portable",
+                    "linux-x64-deb",
+                    "linux-x64-appimage",
+                    "linux-x64-tar",
+                },
+            )
+            sums_text = (ver_dir / "SHA256SUMS.txt").read_text(encoding="utf-8")
+            self.assertIn("downloads.json", sums_text)
+            self.assertIn(deb.name, sums_text)
+            self.assertIn(tar_gz.name, sums_text)
+
+            html_out = out_dir / "index.html"
+            rc = render_mod.main(
+                [
+                    "--manifest",
+                    str(out_dir / "latest.json"),
+                    "--version-dir",
+                    str(ver_dir),
+                    "--out",
+                    str(html_out),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            rendered = html_out.read_text(encoding="utf-8")
+            self.assertIn("Windows 10 / 11 (x64) · Linux (x64)", rendered)
+            self.assertIn(deb.name, rendered)
+            self.assertIn(tar_gz.name, rendered)
+            self.assertIn(f"sha256sum ./{deb.name}", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

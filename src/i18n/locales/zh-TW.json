@@ -49,7 +49,8 @@
     "collapse": "收合",
     "more": "更多",
     "retry": "重試",
-    "required": "必填"
+    "required": "必填",
+    "copied": "已複製"
   },
   "firstRunNotice": {
     "title": "歡迎使用 CC Switch",
@@ -313,7 +314,8 @@
     "formSubtitleStack": "{{app}}（聚合模式）",
     "editCurrentNoticeFile": "這是正在使用的供應商。儲存後會立即寫進",
     "editCurrentNoticeFileEnd": "，下一次請求生效。",
-    "editCurrentNotice": "這是正在使用的供應商。儲存後立即生效，下一次請求就用新的設定。"
+    "editCurrentNotice": "這是正在使用的供應商。儲存後立即生效，下一次請求就用新的設定。",
+    "loadFailed": "讀取供應商列表失敗"
   },
   "claudeCode": {
     "needsRouting": "需要路由"
@@ -4795,7 +4797,8 @@
     "windows": {
       "title": "各檔額度",
       "showAll": "查看各檔額度"
-    }
+    },
+    "viewErrorDetail": "查看錯誤詳情"
   },
   "appMatrix": {
     "clearSearch": "清除搜尋",

@@ -347,17 +347,32 @@ mod unit_tests {
 
     #[test]
     fn builds_handoff_url_using_url_query_builder() {
-        let img = build_handoff_url(StudioTarget::Image, "handoff_token_012345", crate::edition::HOME_URL).unwrap();
+        let img = build_handoff_url(
+            StudioTarget::Image,
+            "handoff_token_012345",
+            crate::edition::HOME_URL,
+        )
+        .unwrap();
         assert_eq!(
             img,
             "https://image.luchikey.com/?handoff=handoff_token_012345"
         );
-        let chat = build_handoff_url(StudioTarget::Chat, "handoff_token_012345", crate::edition::HOME_URL).unwrap();
+        let chat = build_handoff_url(
+            StudioTarget::Chat,
+            "handoff_token_012345",
+            crate::edition::HOME_URL,
+        )
+        .unwrap();
         assert_eq!(
             chat,
             "https://chat.luchikey.com/?handoff=handoff_token_012345"
         );
-        let img_cn = build_handoff_url(StudioTarget::Image, "handoff_token_012345", crate::edition::HOME_CN_URL).unwrap();
+        let img_cn = build_handoff_url(
+            StudioTarget::Image,
+            "handoff_token_012345",
+            crate::edition::HOME_CN_URL,
+        )
+        .unwrap();
         assert_eq!(
             img_cn,
             "https://image.luchikey.cn/?handoff=handoff_token_012345"

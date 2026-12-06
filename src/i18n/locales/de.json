@@ -49,7 +49,8 @@
     "collapse": "Einklappen",
     "more": "Mehr",
     "retry": "Erneut versuchen",
-    "required": "erforderlich"
+    "required": "erforderlich",
+    "copied": "Copied"
   },
   "firstRunNotice": {
     "title": "Willkommen bei CC Switch",
@@ -313,7 +314,8 @@
     "formSubtitleStack": "{{app}} (Aggregationsmodus)",
     "editCurrentNoticeFile": "Dies ist der verwendete Anbieter. Beim Speichern wird er sofort geschrieben nach",
     "editCurrentNoticeFileEnd": "; die nächste Anfrage verwendet ihn.",
-    "editCurrentNotice": "Dies ist der verwendete Anbieter. Das Speichern wirkt sofort; die nächste Anfrage verwendet die neuen Einstellungen."
+    "editCurrentNotice": "Dies ist der verwendete Anbieter. Das Speichern wirkt sofort; die nächste Anfrage verwendet die neuen Einstellungen.",
+    "loadFailed": "Failed to load providers"
   },
   "claudeCode": {
     "needsRouting": "Routing erforderlich"
@@ -4795,7 +4797,8 @@
     "windows": {
       "title": "Alle Limits",
       "showAll": "Alle Limits anzeigen"
-    }
+    },
+    "viewErrorDetail": "View error details"
   },
   "appMatrix": {
     "clearSearch": "Suche löschen",

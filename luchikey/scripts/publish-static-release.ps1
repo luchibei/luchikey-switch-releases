@@ -254,6 +254,29 @@ echo "PUBLISH_ROLLBACK_REMOTE_OK version=${VERSION}"
       if ($LASTEXITCODE -ne 0) { throw "verify-minisign.py (manifest/$platName) failed with exit $LASTEXITCODE" }
     }
 
+    if (-not $DryRun -and -not $AllowOverwritePublishedVersion) {
+      $liveLatestRaw = & curl.exe -fsSL --max-time 15 "${baseTrimmed}/latest.json" 2>$null
+      if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($liveLatestRaw)) {
+        $liveLatest = $liveLatestRaw | ConvertFrom-Json
+        $prevVer = [string]$liveLatest.version
+        if (-not [string]::IsNullOrWhiteSpace($prevVer) -and $prevVer -ne $Version) {
+          $prevSumsRaw = & curl.exe -fsSL --max-time 15 "${baseTrimmed}/v${prevVer}/SHA256SUMS.txt" 2>$null
+          if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($prevSumsRaw)) {
+            $prevSetupSha = $null
+            foreach ($sLine in ($prevSumsRaw -split "`r?`n")) {
+              if ($sLine -match '^([0-9a-fA-F]{64})\s+\*?.*-setup\.exe$') {
+                $prevSetupSha = $matches[1].ToLowerInvariant()
+                break
+              }
+            }
+            if ($prevSetupSha -and $localHashes.ContainsKey($setupName) -and $prevSetupSha -eq $localHashes[$setupName]) {
+              throw "Refusing to publish v${Version}: setup.exe SHA-256 ($prevSetupSha) is identical to published v${prevVer}!"
+            }
+          }
+        }
+      }
+    }
+
     $stageVerDir = Join-Path $stageDir ("v" + $Version)
     Copy-Item -LiteralPath $versionDir -Destination $stageVerDir -Recurse -Force
     $stageManifestPath = Join-Path $stageDir "latest.json"
@@ -294,7 +317,9 @@ echo "PUBLISH_ROLLBACK_REMOTE_OK version=${VERSION}"
 
     $allowOverwriteFlag = if ($AllowOverwritePublishedVersion) { "1" } else { "0" }
     Write-Host "[publish] Creating release tarball..."
-    & tar.exe -C $stageDir -czf $tarPath .
+    $winTar = Join-Path $env:SystemRoot "System32\tar.exe"
+    $tarExe = if (Test-Path -LiteralPath $winTar -PathType Leaf) { $winTar } else { "tar.exe" }
+    & $tarExe -C $stageDir -czf $tarPath .
     if ($LASTEXITCODE -ne 0) { throw "tar.exe failed with exit $LASTEXITCODE" }
 
     $remoteTar = "/tmp/luchikey-switch-publish-${Version}-${workId}.tgz"
@@ -487,7 +512,7 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
     if (-not $dlCache.ContainsKey($leaf)) {
       $dst = Join-Path $verifyTmp $leaf
       Write-Host "[publish] Downloading public platform artifact '$leaf' ($platName) for verification..."
-      & curl.exe -fsSL --max-time 180 $platUrl -o $dst
+      & curl.exe -fsSL --max-time 600 $platUrl -o $dst
       if ($LASTEXITCODE -ne 0) { throw "Failed to download $platUrl" }
       if ($localHashes.ContainsKey($leaf)) {
         $actual = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -516,11 +541,30 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
     throw "Public portable ZIP SHA-256 mismatch: expected=$($localHashes[$portableName]) actual=$downloadedPortableHash"
   }
 
-  foreach ($leaf in ($localHashes.Keys | Where-Object { $_ -like '*.dmg' } | Sort-Object)) {
-    $dmgUrl = "${baseTrimmed}/v${Version}/${leaf}"
-    $dmgHeaders = Invoke-CurlHead $dmgUrl
-    if ($dmgHeaders -notmatch '(?im)^cache-control:.*immutable') {
-      throw "Expected immutable Cache-Control on $dmgUrl`n$dmgHeaders"
+  foreach ($leaf in ($localHashes.Keys | Where-Object { $_ -like '*.dmg' -or $_ -like '*.deb' -or $_ -like '*.rpm' -or $_ -like '*.AppImage' -or $_ -like '*linux*.tar.gz' } | Sort-Object)) {
+    $pkgUrl = "${baseTrimmed}/v${Version}/${leaf}"
+    $pkgHeaders = Invoke-CurlHead $pkgUrl
+    if ($pkgHeaders -notmatch '(?im)^cache-control:.*immutable') {
+      throw "Expected immutable Cache-Control on $pkgUrl`n$pkgHeaders"
+    }
+  }
+
+  if ($localHashes.ContainsKey('downloads.json')) {
+    $dlJsonUrl = "${baseTrimmed}/v${Version}/downloads.json"
+    $dlJsonPath = Join-Path $verifyTmp "public-downloads.json"
+    $dlJsonHeaders = Invoke-CurlHead $dlJsonUrl
+    if ($dlJsonHeaders -notmatch '(?im)^cache-control:.*immutable') {
+      throw "Expected immutable Cache-Control on $dlJsonUrl`n$dlJsonHeaders"
+    }
+    & curl.exe -fsSL --max-time 30 $dlJsonUrl -o $dlJsonPath
+    if ($LASTEXITCODE -ne 0) { throw "Failed to download $dlJsonUrl" }
+    $dlJsonActual = (Get-FileHash -LiteralPath $dlJsonPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($dlJsonActual -ne $localHashes['downloads.json']) {
+      throw "Public downloads.json SHA-256 mismatch: expected=$($localHashes['downloads.json']) actual=$dlJsonActual"
+    }
+    $dlMeta = Get-Content -LiteralPath $dlJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($dlMeta.version -ne $Version) {
+      throw "Public downloads.json version mismatch: expected '$Version', got '$($dlMeta.version)'"
     }
   }
 

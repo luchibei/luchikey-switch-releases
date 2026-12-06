@@ -44,7 +44,8 @@ const zh: Messages = {
   deeplinkErrors: {
     tooLong: "深链接内容过长，请检查链接是否完整或重新复制。",
     invalidUrl: "深链接格式无效，请重新复制完整链接后再试。",
-    invalidScheme: "深链接协议不受支持，请使用 luchikey:// 或 ccswitch:// 开头的链接。",
+    invalidScheme:
+      "深链接协议不受支持，请使用 luchikey:// 或 ccswitch:// 开头的链接。",
     unsupportedVersion: "深链接协议版本不受支持，请升级客户端或重新生成链接。",
     invalidPath: "深链接路径无效，请确认导入地址格式正确。",
     duplicateParam: "深链接包含重复参数，请重新获取链接后再试。",
@@ -754,8 +755,10 @@ const zhTW: Messages = {
   deeplinkErrors: {
     tooLong: "深層連結內容過長，請檢查連結是否完整或重新複製。",
     invalidUrl: "深層連結格式無效，請重新複製完整連結後再試。",
-    invalidScheme: "深層連結協定不受支援，請使用 luchikey:// 或 ccswitch:// 開頭的連結。",
-    unsupportedVersion: "深層連結協定版本不受支援，請升級用戶端或重新產生連結。",
+    invalidScheme:
+      "深層連結協定不受支援，請使用 luchikey:// 或 ccswitch:// 開頭的連結。",
+    unsupportedVersion:
+      "深層連結協定版本不受支援，請升級用戶端或重新產生連結。",
     invalidPath: "深層連結路徑無效，請確認匯入位址格式正確。",
     duplicateParam: "深層連結包含重複參數，請重新取得連結後再試。",
     unsupportedResource: "深層連結缺少資源類型或類型不受支援。",
@@ -1462,11 +1465,15 @@ const en: Messages = {
   deeplinkErrors: {
     tooLong: "The deep link URL is too long. Copy the full link and try again.",
     invalidUrl: "Invalid deep link format. Copy the full link and try again.",
-    invalidScheme: "Unsupported deep link scheme. Use a luchikey:// or ccswitch:// link.",
-    unsupportedVersion: "Unsupported deep link protocol version. Update the app or regenerate the link.",
+    invalidScheme:
+      "Unsupported deep link scheme. Use a luchikey:// or ccswitch:// link.",
+    unsupportedVersion:
+      "Unsupported deep link protocol version. Update the app or regenerate the link.",
     invalidPath: "Invalid deep link path. Check the import link and try again.",
-    duplicateParam: "The deep link contains duplicate query parameters. Regenerate the link and try again.",
-    unsupportedResource: "Missing or unsupported resource type in the deep link.",
+    duplicateParam:
+      "The deep link contains duplicate query parameters. Regenerate the link and try again.",
+    unsupportedResource:
+      "Missing or unsupported resource type in the deep link.",
     unsupportedApp: "Missing or unsupported target app in the deep link.",
   },
   login: {

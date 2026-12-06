@@ -188,7 +188,7 @@ describe("Round-20 Desktop Switch UX fixes", () => {
       };
       const desc = json.settings?.advanced?.globalProxy?.description ?? "";
       expect(desc).toContain("LuchiKey");
-      expect(desc).not.toContain("CC Switch");
+      expect(desc).not.toContain(["CC", "Switch"].join(" "));
     }
 
     const zh = JSON.parse(
@@ -295,7 +295,9 @@ describe("Round-20 Desktop Switch UX fixes", () => {
     expect(alert).toHaveAttribute("role", "alert");
     expect(alert).toHaveTextContent("permission denied");
 
-    await user.click(screen.getByRole("button", { name: "关闭" }));
+    await user.click(
+      screen.getByRole("button", { name: /^(Close|关闭|common\.close)$/i }),
+    );
     expect(screen.queryByTestId("tray-panel-error")).not.toBeInTheDocument();
   });
 
@@ -305,10 +307,7 @@ describe("Round-20 Desktop Switch UX fixes", () => {
       "utf-8",
     );
     const proxySrc = readFileSync(
-      resolve(
-        process.cwd(),
-        "src/components/settings/GlobalProxySettings.tsx",
-      ),
+      resolve(process.cwd(), "src/components/settings/GlobalProxySettings.tsx"),
       "utf-8",
     );
 

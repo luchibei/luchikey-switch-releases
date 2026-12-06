@@ -49,7 +49,8 @@
     "collapse": "Daralt",
     "more": "Diğer",
     "retry": "Yeniden dene",
-    "required": "gerekli"
+    "required": "gerekli",
+    "copied": "Copied"
   },
   "firstRunNotice": {
     "title": "CC Switch’e hoş geldiniz",
@@ -313,7 +314,8 @@
     "formSubtitleStack": "{{app}} (Birleştirme modu)",
     "editCurrentNoticeFile": "Bu, kullanımda olan sağlayıcıdır. Kaydetme şunu yazar:",
     "editCurrentNoticeFileEnd": "hemen; sonraki istek bunu kullanır.",
-    "editCurrentNotice": "Bu, kullanımda olan sağlayıcıdır. Kaydetme hemen etkili olur; sonraki istek yeni ayarları kullanır."
+    "editCurrentNotice": "Bu, kullanımda olan sağlayıcıdır. Kaydetme hemen etkili olur; sonraki istek yeni ayarları kullanır.",
+    "loadFailed": "Failed to load providers"
   },
   "claudeCode": {
     "needsRouting": "Yönlendirme Gerekiyor"
@@ -4724,7 +4726,8 @@
     "windows": {
       "title": "Tüm sınırlar",
       "showAll": "Tüm sınırları göster"
-    }
+    },
+    "viewErrorDetail": "View error details"
   },
   "appMatrix": {
     "clearSearch": "Aramayı temizle",

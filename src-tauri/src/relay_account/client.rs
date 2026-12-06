@@ -290,7 +290,11 @@ impl GatewayClient {
                 let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
                     .map_err(|e| {
                         (
-                            RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e),
+                            RelayError::with_reason(
+                                RelayErrorKind::Local,
+                                "HTTP_CLIENT_INIT_FAILED",
+                                e,
+                            ),
                             false,
                             false,
                         )
@@ -534,7 +538,10 @@ mod tests {
     #[test]
     fn origin_must_be_https_or_loopback() {
         let client = GatewayClient::new("https://sub2api.luchikey.com").unwrap();
-        assert_eq!(format!("{}{API_PREFIX}", client.origin()), "https://sub2api.luchikey.com/api/v1");
+        assert_eq!(
+            format!("{}{API_PREFIX}", client.origin()),
+            "https://sub2api.luchikey.com/api/v1"
+        );
         assert_eq!(client.host(), "sub2api.luchikey.com");
         assert!(GatewayClient::new(crate::edition::HOME_URL).is_ok());
         assert!(GatewayClient::new("http://127.0.0.1:8080").is_ok());
@@ -757,7 +764,10 @@ mod tests {
         let res: serde_json::Value = client.send(&ApiRequest::get("/ping"), None).await.unwrap();
         assert_eq!(res["ping"], "pong");
         // 已记住粘性备用域
-        assert_eq!(client.effective_origin(), format!("http://127.0.0.1:{fb_port}"));
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{fb_port}")
+        );
 
         // 即使无 idempotency_key 的 POST 在主域连接拒绝时也可安全回退（已切粘性直连备用域）
         let res2: serde_json::Value = client
@@ -768,7 +778,10 @@ mod tests {
         let _ = handle.join();
 
         // 2) 安全重试策略断言：HTTP 响应与无幂等键超时 POST 不得跨域名重放
-        assert!(GatewayClient::can_fallback_retry(&ApiRequest::get("/k"), false));
+        assert!(GatewayClient::can_fallback_retry(
+            &ApiRequest::get("/k"),
+            false
+        ));
         assert!(GatewayClient::can_fallback_retry(
             &ApiRequest::post("/k", json!({})).with_idempotency_key("idem-1"),
             false

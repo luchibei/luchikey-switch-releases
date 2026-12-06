@@ -15,9 +15,9 @@ pub const CONSOLE_ORIGIN: &str = edition::HOME_URL;
 
 /// 是否是受信任的中转站控制台 origin（主域 `.com` 或国内直连备用 `.cn`）。
 fn is_allowed_console_origin(origin: &url::Origin) -> bool {
-    edition::HOME_URLS.iter().any(|candidate| {
-        Url::parse(candidate).is_ok_and(|console| *origin == console.origin())
-    })
+    edition::HOME_URLS
+        .iter()
+        .any(|candidate| Url::parse(candidate).is_ok_and(|console| *origin == console.origin()))
 }
 
 /// 控制台里一个页面路径最长多少（防止把整段奇怪的内容当路径塞进来）。

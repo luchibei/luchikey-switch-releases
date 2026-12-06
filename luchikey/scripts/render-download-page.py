@@ -98,6 +98,44 @@ def resolve_mac_hash_entries(
     return entries
 
 
+def resolve_linux_downloads(
+    version: str,
+    version_dir: pathlib.Path,
+) -> list[tuple[str, str]]:
+    """Return list of (label, relative_href) for available Linux builds."""
+    candidates = [
+        ("Linux Debian/Ubuntu · .deb", f"LuchiKey-Switch_{version}_amd64.deb"),
+        ("Linux 通用 · .AppImage", f"LuchiKey-Switch_{version}_amd64.AppImage"),
+        ("Linux Fedora/RHEL · .rpm", f"LuchiKey-Switch_{version}_x86_64.rpm"),
+        ("Linux 便携包 · .tar.gz", f"LuchiKey-Switch_{version}_linux-x64.tar.gz"),
+    ]
+    links: list[tuple[str, str]] = []
+    for label, filename in candidates:
+        if (version_dir / filename).is_file():
+            links.append((label, f"./v{version}/{filename}"))
+    return links
+
+
+def resolve_linux_hash_entries(
+    version: str,
+    version_dir: pathlib.Path,
+    sums: dict[str, str],
+) -> list[tuple[str, str, str]]:
+    """Return list of (title, filename, sha256) for Linux packages present with checksums."""
+    candidates = [
+        ("Linux .deb", f"LuchiKey-Switch_{version}_amd64.deb"),
+        ("Linux .AppImage", f"LuchiKey-Switch_{version}_amd64.AppImage"),
+        ("Linux .rpm", f"LuchiKey-Switch_{version}_x86_64.rpm"),
+        ("Linux .tar.gz", f"LuchiKey-Switch_{version}_linux-x64.tar.gz"),
+    ]
+    entries: list[tuple[str, str, str]] = []
+    for title, filename in candidates:
+        digest = sums.get(filename)
+        if (version_dir / filename).is_file() and digest:
+            entries.append((title, filename, digest))
+    return entries
+
+
 def build_html(
     *,
     version: str,
@@ -111,6 +149,8 @@ def build_html(
     notes: list[str],
     mac_downloads: list[tuple[str, str]],
     mac_hash_entries: list[tuple[str, str, str]] | None = None,
+    linux_downloads: list[tuple[str, str]] | None = None,
+    linux_hash_entries: list[tuple[str, str, str]] | None = None,
     logo_src: str,
     base_url: str,
 ) -> str:
@@ -154,7 +194,57 @@ def build_html(
         mac_links_html = "随后续多平台构建发布，当前 Windows x64 已可下载"
         mac_cta_block = ""
 
-    os_spec_text = "Windows 10 / 11 (x64) · macOS 12+" if mac_downloads else "Windows 10 / 11 (x64)"
+    os_parts = ["Windows 10 / 11 (x64)"]
+    if mac_downloads:
+        os_parts.append("macOS 12+")
+    linux_downloads = linux_downloads or []
+    if linux_downloads:
+        os_parts.append("Linux (x64)")
+    os_spec_text = " · ".join(os_parts)
+
+    if linux_downloads:
+        linux_links_html = " · ".join(
+            f'<a href="{html.escape(href)}">{html.escape(label)}</a>'
+            for label, href in linux_downloads
+        )
+        linux_cta_html = "".join(
+            f'<a class="mac-pill" href="{html.escape(href)}">{html.escape(label)}</a>'
+            for label, href in linux_downloads
+        )
+        linux_cta_block = f"""
+          <div class="mac-row" aria-label="Linux 安装包">
+            <span class="mac-label">Linux：</span>
+            {linux_cta_html}
+          </div>"""
+        linux_spec_row = f"""
+            <div class="spec-row">
+              <dt>Linux</dt>
+              <dd>{linux_links_html}</dd>
+            </div>"""
+    else:
+        linux_cta_block = ""
+        linux_spec_row = ""
+
+    linux_hash_entries = linux_hash_entries or []
+    linux_hash_items_html = "".join(
+        f"""
+          <div class="hash-item">
+            <div class="hash-meta">
+              <div class="hash-file">{html.escape(pkg_name)}</div>
+              <code class="hash-code">{html.escape(pkg_sha)}</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy="{html.escape(pkg_sha)}" data-label="{html.escape(pkg_title)} SHA-256 摘要">复制摘要</button>
+          </div>"""
+        for pkg_title, pkg_name, pkg_sha in linux_hash_entries
+    )
+    linux_cmd_boxes_html = "".join(
+        f"""
+          <div class="cmd-box">
+            <code>{html.escape(f'sha256sum ./{pkg_name}')}</code>
+            <button type="button" class="copy-btn" data-copy="{html.escape(f'sha256sum ./{pkg_name}')}" data-label="{html.escape(pkg_title)} sha256sum 校验命令">复制 Linux 校验命令</button>
+          </div>"""
+        for pkg_title, pkg_name, _ in linux_hash_entries
+    )
     has_mac_dmg = any(href.lower().endswith(".dmg") for _, href in mac_downloads)
     mac_gatekeeper_html = (
         '\n            <div style="margin-top:6px;">若在未公证 macOS 环境下载 .dmg 后提示“无法验证开发者”或“已损坏”，请先核对下方 SHA-256 摘要，随后可在“系统设置 → 隐私与安全性”放行，或在终端执行 <code>xattr -dr com.apple.quarantine "/Applications/LuchiKey Switch.app"</code>。</div>'
@@ -908,7 +998,7 @@ def build_html(
               </span>
               <span class="btn-badge">免安装 ZIP</span>
             </a>
-          </div>{mac_cta_block}
+          </div>{mac_cta_block}{linux_cta_block}
 
           <ul class="mode-notes">
             <li><strong>安装版 (.exe)</strong>：支持应用内检测新版本、Ed25519 验签（含版本防降级绑定）与一键静默覆盖升级，不丢失现有配置与登录状态。</li>
@@ -938,7 +1028,7 @@ def build_html(
             <div class="spec-row">
               <dt>macOS</dt>
               <dd>{mac_links_html}</dd>
-            </div>
+            </div>{linux_spec_row}
           </dl>
 
           <div class="notes-box">
@@ -979,7 +1069,7 @@ def build_html(
               <code class="hash-code">{portable_sha_esc}</code>
             </div>
             <button type="button" class="copy-btn" data-copy="{portable_sha_esc}" data-label="便携版 SHA-256 摘要">复制摘要</button>
-          </div>{mac_hash_items_html}
+          </div>{mac_hash_items_html}{linux_hash_items_html}
         </div>
 
         <div class="cmd-list">
@@ -990,7 +1080,7 @@ def build_html(
           <div class="cmd-box">
             <code>{ps_portable_cmd}</code>
             <button type="button" class="copy-btn" data-copy="{ps_portable_cmd}" data-label="便携版 PowerShell 校验命令">复制便携版校验命令</button>
-          </div>{mac_cmd_boxes_html}
+          </div>{mac_cmd_boxes_html}{linux_cmd_boxes_html}
         </div>
       </section>
     </section>
@@ -1196,6 +1286,8 @@ def main(argv: list[str] | None = None) -> int:
         notes=normalize_notes(raw_notes, version),
         mac_downloads=resolve_mac_downloads(version, args.version_dir, platforms),
         mac_hash_entries=resolve_mac_hash_entries(version, args.version_dir, sums),
+        linux_downloads=resolve_linux_downloads(version, args.version_dir),
+        linux_hash_entries=resolve_linux_hash_entries(version, args.version_dir, sums),
         logo_src=logo_src,
         base_url=args.base_url,
     )

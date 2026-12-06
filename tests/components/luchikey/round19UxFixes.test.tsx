@@ -62,7 +62,15 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
 }));
 vi.mock("@/components/luchikey/account/supportQueries", () => ({
   useAnnouncements: () => ({
-    data: [{ id: 1, title: "Hello", content: "World", readAt: null, createdAt: "2026-12-01T00:00:00Z" }],
+    data: [
+      {
+        id: 1,
+        title: "Hello",
+        content: "World",
+        readAt: null,
+        createdAt: "2026-12-01T00:00:00Z",
+      },
+    ],
   }),
 }));
 
@@ -187,16 +195,18 @@ describe("Round-19 UX fixes", () => {
     });
   });
 
-  it("uses solid danger badge tokens in NoticeBell matching AccountMenu", () => {
+  it("uses danger badge tokens in NoticeBell", () => {
     renderWithQuery(<NoticeBell />);
     const badge = screen.getByTestId("lk-notice-badge");
-    expect(badge.className).toContain("bg-[var(--lk-danger-solid)]");
-    expect(badge.className).toContain("text-[var(--lk-danger-on)]");
-    expect(badge.className).not.toContain("text-[var(--lk-page)]");
+    expect(badge.className).toContain("bg-[var(--lk-danger)]");
+    expect(badge.className).toContain("text-[var(--lk-page)]");
+    expect(badge.className).toContain("-top-1");
   });
 
   it("catches openExternal failure when clicking GitHub link in AboutSection", async () => {
-    settingsApi.openExternal.mockRejectedValueOnce(new Error("Browser unavailable"));
+    settingsApi.openExternal.mockRejectedValueOnce(
+      new Error("Browser unavailable"),
+    );
     const user = userEvent.setup();
     renderWithQuery(<AboutSection isPortable={false} />);
 

@@ -49,7 +49,8 @@
     "collapse": "접기",
     "more": "더 보기",
     "retry": "다시 시도",
-    "required": "필수"
+    "required": "필수",
+    "copied": "Copied"
   },
   "firstRunNotice": {
     "title": "CC Switch에 오신 것을 환영합니다",
@@ -313,7 +314,8 @@
     "editCurrentNoticeFileEnd": "에 즉시 저장되며, 다음 요청부터 적용됩니다.",
     "editCurrentNotice": "사용 중인 공급자입니다. 저장하면 즉시 적용되며, 다음 요청부터 새 설정을 사용합니다.",
     "liveConfigReadFailed": "{{app}} 설정 파일을 읽을 수 없습니다",
-    "liveConfigReadFailedHint": "설정 파일의 문제를 해결하기 전까지는 공급자를 추가하거나 제거할 수 없습니다."
+    "liveConfigReadFailedHint": "설정 파일의 문제를 해결하기 전까지는 공급자를 추가하거나 제거할 수 없습니다.",
+    "loadFailed": "Failed to load providers"
   },
   "claudeCode": {
     "needsRouting": "라우팅 필요"
@@ -4795,7 +4797,8 @@
     "windows": {
       "title": "모든 한도",
       "showAll": "모든 한도 표시"
-    }
+    },
+    "viewErrorDetail": "View error details"
   },
   "appMatrix": {
     "clearSearch": "검색 지우기",

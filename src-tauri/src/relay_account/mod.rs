@@ -57,10 +57,8 @@ pub struct RelayAccount {
 }
 
 /// 生产模式安全放行的官方双域网关白名单。
-const OFFICIAL_GATEWAY_ORIGINS: [&str; 2] = [
-    crate::edition::HOME_URL,
-    "https://sub2api.luchikey.cn",
-];
+const OFFICIAL_GATEWAY_ORIGINS: [&str; 2] =
+    [crate::edition::HOME_URL, "https://sub2api.luchikey.cn"];
 
 fn normalize_official_gateway_origin(raw: &str) -> Option<&'static str> {
     let trimmed = raw.trim();
@@ -78,7 +76,10 @@ fn normalize_official_gateway_origin(raw: &str) -> Option<&'static str> {
     {
         return None;
     }
-    let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    let host = parsed
+        .host_str()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     OFFICIAL_GATEWAY_ORIGINS.into_iter().find(|official| {
         url::Url::parse(official)
             .ok()
@@ -187,7 +188,11 @@ mod origin_tests {
             "https://sub2api.luchikey.cn.evil.example",
             "https://evil.example",
         ] {
-            assert_eq!(gateway_origin(false, Some(rejected)), HOME_URL, "{rejected}");
+            assert_eq!(
+                gateway_origin(false, Some(rejected)),
+                HOME_URL,
+                "{rejected}"
+            );
         }
     }
 }

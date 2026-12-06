@@ -435,7 +435,13 @@ fn schedule_delayed_sweep(base_dir: PathBuf) {
 pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<(), String> {
     let origin = app
         .try_state::<crate::commands::RelayAccountState>()
-        .and_then(|state| state.0.as_ref().ok().map(|acc| acc.effective_origin().to_string()))
+        .and_then(|state| {
+            state
+                .0
+                .as_ref()
+                .ok()
+                .map(|acc| acc.effective_origin().to_string())
+        })
         .unwrap_or_else(|| policy::CONSOLE_ORIGIN.to_string());
     let target = policy::console_url_for_origin(&origin, path)?;
     let navigate_existing = path.is_some_and(|value| !value.trim().is_empty());

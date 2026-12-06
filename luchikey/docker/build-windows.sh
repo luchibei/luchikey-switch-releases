@@ -23,12 +23,24 @@ export LUCHIKEY_WORK_VOLUME="${LUCHIKEY_WORK_VOLUME:-luchikey-switch-winbuild-wo
 exec bash "$script_dir/run.sh" '
 target=x86_64-pc-windows-gnu
 release="$CARGO_TARGET_DIR/$target/release"
+version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+
+# Clean stale NSIS installers before building so old versions can never be picked.
+rm -f "$release"/bundle/nsis/*-setup.exe "$release"/bundle/nsis/*-setup.exe.sig
 
 pnpm install --frozen-lockfile
 pnpm tauri build --target "$target" --bundles nsis
 
-version=$(node -p "require('./src-tauri/tauri.conf.json').version")
-setup_src=$(ls "$release"/bundle/nsis/*-setup.exe | head -1)
+setup_src="$release/bundle/nsis/LuchiKey Switch_${version}_x64-setup.exe"
+if [ ! -f "$setup_src" ]; then
+  mapfile -t setup_matches < <(find "$release/bundle/nsis" -maxdepth 1 -type f -name "*_${version}_x64-setup.exe")
+  if [ "${#setup_matches[@]}" -ne 1 ]; then
+    echo "Expected exactly 1 NSIS setup matching *_${version}_x64-setup.exe, found ${#setup_matches[@]}" >&2
+    ls -la "$release/bundle/nsis" >&2 || true
+    exit 1
+  fi
+  setup_src="${setup_matches[0]}"
+fi
 setup_name="LuchiKey-Switch_${version}_x64-setup.exe"
 portable_zip="LuchiKey-Switch_${version}_x64-portable.zip"
 
@@ -46,7 +58,7 @@ cat > /out/portable/portable.ini <<'EOF'
 portable=true
 EOF
 
-# The GNU build needs WebView2Loader.dll next to the exe: make sure the installer carries it.
+# The GNU build needs WebView2Loader.dll next to the exe: make sure the installer carries it and a non-empty binary.
 installer="/out/$setup_name"
 7z l "$installer" > /tmp/installer-contents.txt
 if ! grep -q "WebView2Loader.dll" /tmp/installer-contents.txt; then
@@ -54,7 +66,20 @@ if ! grep -q "WebView2Loader.dll" /tmp/installer-contents.txt; then
   cat /tmp/installer-contents.txt >&2
   exit 1
 fi
+if ! grep -q "luchikey-switch.exe" /tmp/installer-contents.txt; then
+  echo "installer does not contain luchikey-switch.exe" >&2
+  cat /tmp/installer-contents.txt >&2
+  exit 1
+fi
 grep -E "luchikey-switch.exe|WebView2Loader.dll" /tmp/installer-contents.txt
+
+if [ -n "${PREV_SETUP_SHA256:-}" ]; then
+  actual_setup_sha=$(sha256sum "$installer" | awk "{print \$1}")
+  if [ "$actual_setup_sha" = "$PREV_SETUP_SHA256" ]; then
+    echo "New setup.exe SHA-256 matches PREV_SETUP_SHA256 ($PREV_SETUP_SHA256); refusing stale bundle!" >&2
+    exit 1
+  fi
+fi
 
 (cd /out/portable && rm -f "/out/$portable_zip" && 7z a -tzip -mx=9 "/out/$portable_zip" luchikey-switch.exe portable.ini $([ -f WebView2Loader.dll ] && echo WebView2Loader.dll))
 

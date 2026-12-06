@@ -13,10 +13,7 @@ import {
   paymentApi,
 } from "./relayPayment";
 import { parseResetLink } from "./relayAuthPublic";
-import {
-  getEditionUrlsForHost,
-  mapEditionUrlForHost,
-} from "@/config/edition";
+import { getEditionUrlsForHost, mapEditionUrlForHost } from "@/config/edition";
 import { usageApi } from "./relayUsage";
 
 beforeEach(() => invoke.mockReset());

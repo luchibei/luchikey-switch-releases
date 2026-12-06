@@ -338,7 +338,9 @@ fn classify_transport_error(
         let proxy = masked_proxy.unwrap_or_default();
         return (
             format!("代理连接失败（{proxy}），请检查代理软件状态或关闭系统代理"),
-            format!("Proxy connection failed ({proxy}); check your proxy app or disable system proxy"),
+            format!(
+                "Proxy connection failed ({proxy}); check your proxy app or disable system proxy"
+            ),
         );
     }
     if lower.contains("certificate")
@@ -350,7 +352,8 @@ fn classify_transport_error(
     {
         return (
             "TLS 证书校验失败，请检查系统时间或安全软件".to_string(),
-            "TLS certificate verification failed; check system clock or security software".to_string(),
+            "TLS certificate verification failed; check system clock or security software"
+                .to_string(),
         );
     }
     if lower.contains("dns")
@@ -386,7 +389,10 @@ fn classify_transport_error(
         .split(" | ")
         .filter(|segment| {
             let s = segment.trim();
-            !s.is_empty() && !s.to_ascii_lowercase().starts_with("error sending request for url")
+            !s.is_empty()
+                && !s
+                    .to_ascii_lowercase()
+                    .starts_with("error sending request for url")
         })
         .last()
         .unwrap_or("transport error")
@@ -397,10 +403,18 @@ fn classify_transport_error(
     )
 }
 
-fn format_usage_request_error(err: &reqwest::Error, active_proxy: Option<&str>) -> (String, String) {
+fn format_usage_request_error(
+    err: &reqwest::Error,
+    active_proxy: Option<&str>,
+) -> (String, String) {
     let masked = active_proxy.map(crate::proxy::http_client::mask_url);
     let chain = collect_error_source_chain(err);
-    classify_transport_error(err.is_timeout(), err.is_connect(), &chain, masked.as_deref())
+    classify_transport_error(
+        err.is_timeout(),
+        err.is_connect(),
+        &chain,
+        masked.as_deref(),
+    )
 }
 
 async fn send_http_request_with_context(
@@ -440,8 +454,8 @@ async fn send_http_request_with_context(
                 log::warn!(
                     "[UsageScript] Loopback system proxy ({masked}) failed to connect, falling back to direct connection"
                 );
-                let direct_client = crate::proxy::http_client::fresh_no_redirect_direct()
-                    .map_err(|e| {
+                let direct_client =
+                    crate::proxy::http_client::fresh_no_redirect_direct().map_err(|e| {
                         AppError::localized(
                             "usage_script.http_client_failed",
                             format!("创建 HTTP 客户端失败: {e}"),
@@ -462,16 +476,16 @@ async fn send_http_request_with_context(
                         )
                     })?
             } else if is_idempotent && !first_err.is_timeout() {
-                let fresh_client =
-                    crate::proxy::http_client::fresh_no_redirect_for_url(&config.url).map_err(
-                        |e| {
-                            AppError::localized(
-                                "usage_script.http_client_failed",
-                                format!("创建 HTTP 客户端失败: {e}"),
-                                format!("Failed to build HTTP client: {e}"),
-                            )
-                        },
-                    )?;
+                let fresh_client = crate::proxy::http_client::fresh_no_redirect_for_url(
+                    &config.url,
+                )
+                .map_err(|e| {
+                    AppError::localized(
+                        "usage_script.http_client_failed",
+                        format!("创建 HTTP 客户端失败: {e}"),
+                        format!("Failed to build HTTP client: {e}"),
+                    )
+                })?;
                 send_once(&fresh_client, &method, config, request_timeout)
                     .await
                     .map_err(|retry_err| {
@@ -1410,8 +1424,12 @@ mod tests {
             let (zh, en) = classify_transport_error(is_timeout, is_connect, chain, proxy);
             assert!(zh.contains(want_zh), "zh={zh} missing {want_zh}");
             assert!(en.contains(want_en), "en={en} missing {want_en}");
-            assert!(!zh.to_ascii_lowercase().contains("error sending request for url"));
-            assert!(!en.to_ascii_lowercase().contains("error sending request for url"));
+            assert!(!zh
+                .to_ascii_lowercase()
+                .contains("error sending request for url"));
+            assert!(!en
+                .to_ascii_lowercase()
+                .contains("error sending request for url"));
         }
     }
 
@@ -1463,15 +1481,13 @@ mod tests {
             headers: HashMap::new(),
             body: Some("{}".to_string()),
         };
-        let post_res = send_http_request_with_context(
-            &post_cfg,
-            5,
-            None,
-            Some(dead_proxy),
-            dead_proxy_client,
-        )
-        .await;
-        assert!(post_res.is_err(), "POST must not auto-retry via direct fallback");
+        let post_res =
+            send_http_request_with_context(&post_cfg, 5, None, Some(dead_proxy), dead_proxy_client)
+                .await;
+        assert!(
+            post_res.is_err(),
+            "POST must not auto-retry via direct fallback"
+        );
 
         server.abort();
     }

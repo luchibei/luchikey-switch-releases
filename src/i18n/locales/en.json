@@ -49,7 +49,8 @@
     "collapse": "Collapse",
     "more": "More",
     "retry": "Retry",
-    "required": "required"
+    "required": "required",
+    "copied": "Copied"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -313,7 +314,8 @@
     "formSubtitleStack": "{{app}} (Aggregation mode)",
     "editCurrentNoticeFile": "This is the provider in use. Saving writes it to",
     "editCurrentNoticeFileEnd": " right away; the next request uses it.",
-    "editCurrentNotice": "This is the provider in use. Saving takes effect right away; the next request uses the new settings."
+    "editCurrentNotice": "This is the provider in use. Saving takes effect right away; the next request uses the new settings.",
+    "loadFailed": "Failed to load providers"
   },
   "claudeCode": {
     "needsRouting": "Needs Routing"
@@ -4795,7 +4797,8 @@
     "windows": {
       "title": "All limits",
       "showAll": "Show all limits"
-    }
+    },
+    "viewErrorDetail": "View error details"
   },
   "appMatrix": {
     "clearSearch": "Clear search",

@@ -123,10 +123,6 @@ export function getEditionUrlsForHost(relayHostOrUrl?: string | null) {
       relayHostOrUrl,
     ),
     chatStudioUrl: mapEditionUrlForHost(EDITION.chatStudioUrl, relayHostOrUrl),
-    pelicanShowcaseUrl: mapEditionUrlForHost(
-      EDITION.pelicanShowcaseUrl,
-      relayHostOrUrl,
-    ),
     shopUrl: mapEditionUrlForHost(EDITION.shopUrl, relayHostOrUrl),
     downloadUrl: mapEditionUrlForHost(EDITION.downloadUrl, relayHostOrUrl),
     docsUrl: mapEditionUrlForHost(EDITION.docsUrl, relayHostOrUrl),

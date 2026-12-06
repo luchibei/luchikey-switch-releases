@@ -613,7 +613,12 @@ export function ProviderList({
         })}
         actions={
           onRetry ? (
-            <Button type="button" variant="outline" size="compact" onClick={onRetry}>
+            <Button
+              type="button"
+              variant="outline"
+              size="compact"
+              onClick={onRetry}
+            >
               {t("common.retry", { defaultValue: "重试" })}
             </Button>
           ) : undefined

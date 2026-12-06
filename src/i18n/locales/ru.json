@@ -49,7 +49,8 @@
     "collapse": "Свернуть",
     "more": "Ещё",
     "retry": "Повторить",
-    "required": "обязательно"
+    "required": "обязательно",
+    "copied": "Copied"
   },
   "firstRunNotice": {
     "title": "Добро пожаловать в CC Switch",
@@ -313,7 +314,8 @@
     "formSubtitleStack": "{{app}} (режим агрегации)",
     "editCurrentNoticeFile": "Это используемый провайдер. При сохранении изменения записываются в",
     "editCurrentNoticeFileEnd": " сразу; следующий запрос уже использует их.",
-    "editCurrentNotice": "Это используемый провайдер. Сохранение вступает в силу сразу: следующий запрос использует новые настройки."
+    "editCurrentNotice": "Это используемый провайдер. Сохранение вступает в силу сразу: следующий запрос использует новые настройки.",
+    "loadFailed": "Failed to load providers"
   },
   "claudeCode": {
     "needsRouting": "Требуется маршрутизация"
@@ -4793,7 +4795,8 @@
     "windows": {
       "title": "Все лимиты",
       "showAll": "Показать все лимиты"
-    }
+    },
+    "viewErrorDetail": "View error details"
   },
   "appMatrix": {
     "clearSearch": "Очистить поиск",

@@ -49,7 +49,8 @@
     "collapse": "折りたたむ",
     "more": "その他",
     "retry": "再試行",
-    "required": "必須"
+    "required": "必須",
+    "copied": "Copied"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",
@@ -313,7 +314,8 @@
     "formSubtitleStack": "{{app}}（集約モード）",
     "editCurrentNoticeFile": "使用中のプロバイダーです。保存するとすぐに",
     "editCurrentNoticeFileEnd": " に書き込まれ、次のリクエストから反映されます。",
-    "editCurrentNotice": "使用中のプロバイダーです。保存するとすぐに反映され、次のリクエストから新しい設定が使われます。"
+    "editCurrentNotice": "使用中のプロバイダーです。保存するとすぐに反映され、次のリクエストから新しい設定が使われます。",
+    "loadFailed": "Failed to load providers"
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要"
@@ -4795,7 +4797,8 @@
     "windows": {
       "title": "各枠の残量",
       "showAll": "各枠の残量を表示"
-    }
+    },
+    "viewErrorDetail": "View error details"
   },
   "appMatrix": {
     "clearSearch": "検索をクリア",

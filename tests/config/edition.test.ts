@@ -428,12 +428,21 @@ describe("edition branding and surface guards", () => {
     expect(codexRelayBaseUrl("https://sub2api.luchikey.cn/antigravity")).toBe(
       "https://sub2api.luchikey.cn/v1",
     );
-    const toml = buildRelayCodexConfig("gpt-6.1-sol", "https://sub2api.luchikey.cn/antigravity");
+    const toml = buildRelayCodexConfig(
+      "gpt-6.1-sol",
+      "https://sub2api.luchikey.cn/antigravity",
+    );
     const parsed = parseToml(toml) as {
       model_providers: { custom: { base_url: string } };
     };
-    expect(parsed.model_providers.custom.base_url).toBe("https://sub2api.luchikey.cn/v1");
-    expect(isRelayPreset({ websiteUrl: "https://sub2api.luchikey.cn" })).toBe(true);
-    expect(isRelayPreset({ websiteUrl: "https://sub2api.luchikey.cn.evil.test" })).toBe(false);
+    expect(parsed.model_providers.custom.base_url).toBe(
+      "https://sub2api.luchikey.cn/v1",
+    );
+    expect(isRelayPreset({ websiteUrl: "https://sub2api.luchikey.cn" })).toBe(
+      true,
+    );
+    expect(
+      isRelayPreset({ websiteUrl: "https://sub2api.luchikey.cn.evil.test" }),
+    ).toBe(false);
   });
 });

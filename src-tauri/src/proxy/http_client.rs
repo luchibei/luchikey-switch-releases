@@ -265,6 +265,7 @@ pub fn refresh_if_system_proxy_changed() -> bool {
         client: Some(client),
         generation: state.generation.wrapping_add(1),
         no_redirect: None,
+        no_redirect_system_proxy: None,
         https_only: None,
     };
     let previous = std::mem::replace(&mut *state, next);
@@ -1276,22 +1277,14 @@ mod tests {
         }
         let _ = apply_proxy(None);
         let _ = no_redirect_for_url("https://sub2api.luchikey.com/v1/usage").unwrap();
-        let snap1 = PROXY_STATE
-            .read()
-            .unwrap()
-            .no_redirect_system_proxy
-            .clone();
+        let snap1 = PROXY_STATE.read().unwrap().no_redirect_system_proxy.clone();
         assert_eq!(snap1.as_deref(), Some("http://127.0.0.1:19991"));
 
         unsafe {
             std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:19992");
         }
         let _ = no_redirect_for_url("https://sub2api.luchikey.com/v1/usage").unwrap();
-        let snap2 = PROXY_STATE
-            .read()
-            .unwrap()
-            .no_redirect_system_proxy
-            .clone();
+        let snap2 = PROXY_STATE.read().unwrap().no_redirect_system_proxy.clone();
         assert_eq!(snap2.as_deref(), Some("http://127.0.0.1:19992"));
 
         unsafe {

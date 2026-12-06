@@ -40,8 +40,6 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 
 export type RelayMode = "relay" | "official" | "other" | "none";
 
-const RELAY_ORIGIN = new URL(EDITION.relayBaseUrl).origin;
-
 function originOf(url: unknown): string | null {
   if (typeof url !== "string" || !url.trim()) return null;
   try {

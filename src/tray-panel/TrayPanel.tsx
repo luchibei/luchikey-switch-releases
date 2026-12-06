@@ -1486,7 +1486,7 @@ export function TrayPanel() {
                     <button
                       type="button"
                       onClick={() => setPanelError(null)}
-                      aria-label="关闭"
+                      aria-label={t("common.close")}
                       className={cn(
                         "shrink-0 rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10",
                         FOCUS_RING,
