@@ -1,7 +1,11 @@
 import { useTranslation } from "react-i18next";
 import type { CouponQuote } from "@/lib/api/relayCoupons";
 import { formatUsd } from "@/lib/luchikey/format";
-import { formatPayAmount, type TopUpQuote } from "@/lib/luchikey/payment";
+import {
+  formatPayAmount,
+  formatRate,
+  type TopUpQuote,
+} from "@/lib/luchikey/payment";
 import { cn } from "@/lib/utils";
 
 interface QuoteRow {
@@ -15,15 +19,18 @@ interface QuoteRow {
 export function QuotePanel({
   quote,
   locale,
+  multiplier,
 }: {
   quote: TopUpQuote;
   locale: string;
+  multiplier?: number;
 }) {
   const { t } = useTranslation();
   const money = (value: number) =>
     formatPayAmount(value, quote.currency, locale);
   const range = (low: number, high: number) =>
     low === high ? money(low) : `${money(low)} – ${money(high)}`;
+  const hasFeeRange = quote.feeRate.min !== quote.feeRate.max;
   const rows: QuoteRow[] = [
     ...(quote.discount > 0
       ? [
@@ -38,14 +45,23 @@ export function QuotePanel({
       ? [
           {
             id: "fee",
-            label: t("luchikey.pay.fee"),
+            label: hasFeeRange
+              ? t("luchikey.pay.feeWithRange", {
+                  min: formatRate(quote.feeRate.min),
+                  max: formatRate(quote.feeRate.max),
+                })
+              : t("luchikey.pay.feeWithRate", {
+                  rate: formatRate(quote.feeRate.max),
+                }),
             value: range(quote.fee.min, quote.fee.max),
           },
         ]
       : []),
     {
       id: "total",
-      label: t("luchikey.pay.total"),
+      label: hasFeeRange
+        ? t("luchikey.pay.estimatedTotal")
+        : t("luchikey.pay.total"),
       value: range(quote.total.min, quote.total.max),
       strong: true,
     },
@@ -65,7 +81,25 @@ export function QuotePanel({
       strong: true,
     },
   ];
-  return <QuoteRows rows={rows} />;
+  const showRate = multiplier !== undefined && multiplier > 0;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <QuoteRows rows={rows} />
+      {showRate && (
+        <p className="lk-num m-0 px-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+          {t("luchikey.pay.rateLine", {
+            currency: quote.currency,
+            usd: String(Math.round(multiplier * 10_000) / 10_000),
+          })}
+        </p>
+      )}
+      {hasFeeRange && (
+        <p className="m-0 px-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+          {t("luchikey.pay.feeRangeHint")}
+        </p>
+      )}
+    </div>
+  );
 }
 
 /** 用券时的明细：全部按网关的试算（减免、手续费、实付、阶梯赠送、券加赠、到账） */

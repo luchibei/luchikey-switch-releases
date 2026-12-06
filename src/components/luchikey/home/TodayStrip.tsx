@@ -15,10 +15,12 @@ import {
   type BadgeTone,
 } from "@/components/luchikey/kit";
 import type { RelayApiKey, RelayDashboardStats } from "@/lib/api/relayAccount";
-import { formatCount, formatUsd } from "@/lib/luchikey/format";
+import { formatCount } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayDashboard, useRelayKeys } from "../account/queries";
+import { formatSpend, standardDiffers } from "./homeFormat";
 
 const QUOTA_EXHAUSTED = "quota_exhausted";
 const SKELETON_ITEMS = ["cost", "requests", "keys"] as const;
@@ -29,8 +31,9 @@ interface GlanceItem {
   value: string;
   icon: LucideIcon;
   tone: BadgeTone;
-  /** 数值后面的橙色小字（如「1 张已用完」） */
+  /** 数值后面的橙色小字（如「1 张已用完」）或灰色小字（标准价） */
   hint?: string;
+  hintTone?: "exhausted" | "muted";
 }
 
 function glanceItems(
@@ -42,13 +45,20 @@ function glanceItems(
   const exhausted = (keys ?? []).filter(
     (key) => key.status === QUOTA_EXHAUSTED,
   ).length;
+  const showStandard = standardDiffers(data.todayActualCost, data.todayCost);
   return [
     {
       id: "todayCost",
       label: t("luchikey.home.todayCost"),
-      value: formatUsd(data.todayActualCost, locale),
+      value: formatSpend(data.todayActualCost, locale),
       icon: Receipt,
       tone: "green",
+      hint: showStandard
+        ? t("luchikey.dashboard.standardCost", {
+            amount: formatSpend(data.todayCost!, locale),
+          })
+        : undefined,
+      hintTone: showStandard ? "muted" : undefined,
     },
     {
       id: "todayRequests",
@@ -177,6 +187,7 @@ export function TodayStrip({ onShowOverview }: TodayStripProps) {
 }
 
 function GlanceCell({ item }: { item: GlanceItem }) {
+  const mutedHint = item.hintTone === "muted";
   return (
     <li
       data-testid={`lk-home-today-${item.id}`}
@@ -190,12 +201,23 @@ function GlanceCell({ item }: { item: GlanceItem }) {
         <span className="flex min-w-0 items-baseline gap-1.5">
           <span
             title={item.value}
-            className="lk-num truncate text-[17px] font-extrabold leading-[22px] tracking-[-0.01em] text-[var(--lk-ink-1)]"
+            className={cn(
+              "lk-num text-[17px] font-extrabold leading-[22px] tracking-[-0.01em] text-[var(--lk-ink-1)]",
+              mutedHint ? "shrink-0" : "truncate",
+            )}
           >
             {item.value}
           </span>
           {item.hint && (
-            <span className="shrink-0 text-[11.5px] font-semibold leading-4 text-[var(--lk-status-exhausted-fg)]">
+            <span
+              title={mutedHint ? item.hint : undefined}
+              className={cn(
+                "text-[11.5px] font-semibold leading-4",
+                mutedHint
+                  ? "min-w-0 truncate text-[var(--lk-ink-3)]"
+                  : "shrink-0 text-[var(--lk-status-exhausted-fg)]",
+              )}
+            >
               {item.hint}
             </span>
           )}

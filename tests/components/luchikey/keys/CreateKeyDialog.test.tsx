@@ -377,4 +377,168 @@ describe("CreateKeyDialog UX", () => {
     resolveCreate();
     await waitFor(() => expect(relayAccountApi.createKey).toHaveBeenCalled());
   });
+
+  it("selects the recommended group from a scenario and says which", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Claude Code" }),
+    );
+    expect(within(dialog).getByRole("status")).toHaveTextContent(
+      /已选：Claude 标准/,
+    );
+    expect(within(dialog).getByTestId("lk-group-option-13")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    // 手动改选分组后，场景按钮取消选中
+    await user.click(within(dialog).getByTestId("lk-group-option-11"));
+    expect(
+      within(dialog).getByRole("button", { name: "Claude Code" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("warns when no group can generate images", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+
+    await user.click(within(dialog).getByRole("button", { name: "生图" }));
+    expect(within(dialog).getByRole("status")).toHaveTextContent(
+      "现在没有能生图的分组",
+    );
+  });
+
+  it("sends a custom key only when 自己指定 Key is checked", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.createKey.mockResolvedValue({
+      id: 101,
+      key: "sk_custom_1234567890",
+      name: "自定义",
+      groupId: 11,
+      groupIds: null,
+      status: "active",
+      quota: 0,
+      quotaUsed: 0,
+      expiresAt: null,
+      rateLimit5h: 0,
+      usage5h: 0,
+      reset5hAt: null,
+      rateLimit1d: 0,
+      usage1d: 0,
+      rateLimit7d: 0,
+      usage7d: 0,
+      group: GROUPS[0],
+    });
+    renderDialog();
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+
+    await user.click(within(dialog).getByTestId("lk-group-option-11"));
+    await user.click(within(dialog).getByRole("button", { name: /更多选项/ }));
+    await user.click(within(dialog).getByLabelText("自己指定 Key"));
+    await user.type(
+      within(dialog).getByPlaceholderText(/至少 16 位/),
+      "sk_custom_1234567890",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "创建" }));
+
+    await waitFor(() =>
+      expect(relayAccountApi.createKey).toHaveBeenCalledWith(
+        expect.objectContaining({
+          customKey: "sk_custom_1234567890",
+        }),
+      ),
+    );
+  });
+
+  it("explains API_KEY_EXISTS and keeps the form", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.createKey.mockRejectedValue({
+      kind: "conflict",
+      reason: "API_KEY_EXISTS",
+      message: "exists",
+    });
+    renderDialog();
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+
+    await user.click(within(dialog).getByTestId("lk-group-option-11"));
+    await user.click(within(dialog).getByRole("button", { name: /更多选项/ }));
+    await user.click(within(dialog).getByLabelText("自己指定 Key"));
+    const input = within(dialog).getByPlaceholderText(/至少 16 位/);
+    await user.type(input, "sk_custom_1234567890");
+    await user.click(within(dialog).getByRole("button", { name: "创建" }));
+
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(/被占用/),
+    );
+    expect(input).toHaveFocus();
+  });
+
+  it("creates a key with concurrency, 5h/1d/7d limits and IP rules", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.createKey.mockResolvedValue({
+      id: 102,
+      key: "sk-limits-102",
+      name: "带限额",
+      groupId: 11,
+      groupIds: null,
+      status: "active",
+      quota: 0,
+      quotaUsed: 0,
+      expiresAt: null,
+      rateLimit5h: 1.5,
+      usage5h: 0,
+      reset5hAt: null,
+      rateLimit1d: 5,
+      usage1d: 0,
+      rateLimit7d: 20,
+      usage7d: 0,
+      group: GROUPS[0],
+    });
+    renderDialog();
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+
+    await user.click(within(dialog).getByTestId("lk-group-option-11"));
+    await user.click(within(dialog).getByRole("button", { name: /更多选项/ }));
+    await user.type(within(dialog).getByLabelText("并发上限"), "4");
+    await user.type(within(dialog).getByLabelText("5 小时花费上限"), "1.5");
+    await user.type(within(dialog).getByLabelText("1 天花费上限"), "5");
+    await user.type(within(dialog).getByLabelText("7 天花费上限"), "20");
+    await user.type(
+      within(dialog).getByLabelText(/只允许这些 IP/),
+      "203.0.113.8\n10.0.0.0/24",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "创建" }));
+
+    await waitFor(() =>
+      expect(relayAccountApi.createKey).toHaveBeenCalledWith(
+        expect.objectContaining({
+          concurrencyLimit: 4,
+          rateLimit5h: 1.5,
+          rateLimit1d: 5,
+          rateLimit7d: 20,
+          ipWhitelist: ["203.0.113.8", "10.0.0.0/24"],
+        }),
+      ),
+    );
+  });
+
+  it("points at a bad IP line before sending", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+
+    await user.click(within(dialog).getByTestId("lk-group-option-11"));
+    await user.click(within(dialog).getByRole("button", { name: /更多选项/ }));
+    const whitelist = within(dialog).getByLabelText(/只允许这些 IP/);
+    await user.type(whitelist, "not-an-ip");
+    await user.click(within(dialog).getByRole("button", { name: "创建" }));
+
+    expect(whitelist).toHaveAttribute("aria-invalid", "true");
+    expect(relayAccountApi.createKey).not.toHaveBeenCalled();
+    await waitFor(() => expect(whitelist).toHaveFocus());
+  });
 });

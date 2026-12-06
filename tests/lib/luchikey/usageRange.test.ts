@@ -57,11 +57,18 @@ describe("usage ranges", () => {
       31,
     );
     expect(spanDays({ startDate: "bad", endDate: "2026-11-24" })).toBe(0);
+    expect(spanFor("24h", new Date(2026, 11, 4, 0, 30))).toEqual({
+      startDate: "2026-12-03",
+      endDate: "2026-12-04",
+    });
     expect(
       granularityFor({ startDate: "2026-11-24", endDate: "2026-11-24" }),
     ).toBe("hour");
     expect(
       granularityFor({ startDate: "2026-11-23", endDate: "2026-11-24" }),
+    ).toBe("hour");
+    expect(
+      granularityFor({ startDate: "2026-11-22", endDate: "2026-11-24" }),
     ).toBe("day");
   });
 

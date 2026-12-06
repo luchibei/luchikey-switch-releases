@@ -11,6 +11,7 @@ import { settingsApi } from "@/lib/api/settings";
 import type { GlobalPage } from "@/lib/navigation";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import { requestAccountSection } from "../accountPage/accountSections";
 import { CheckinDialog } from "../checkin/CheckinDialog";
 import { requestCreateKey } from "../keys/createKeyIntent";
 import { NoticeCenterDialog } from "../notices/NoticeCenterDialog";
@@ -20,6 +21,7 @@ import { useSupportCenter } from "../support/SupportCenter";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { AffiliateDialog } from "../wallet/AffiliateDialog";
 import { requestCouponsView } from "../wallet/coupons/couponsIntent";
+import { openShop as openShopExternal } from "../wallet/openShop";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
 import type { HubAction, HubFeature } from "./hubTypes";
@@ -54,7 +56,7 @@ function useCloseOnOwnerChange(close: () => void) {
  * （充值、订单、工单、联系客服）。
  */
 export function useHubRunner(onNavigate: HubNavigate): HubRunner {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { signedIn, openLogin } = useRelayAccount();
   const payment = usePaymentCenter();
   const support = useSupportCenter();
@@ -66,8 +68,14 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
   const owner = useCloseOnOwnerChange(closeDialog);
 
   const openShop = useCallback(() => {
-    settingsApi.openExternal(EDITION.shopUrl).catch(() => {
-      toast.error(t("luchikey.shop.openFailed", { url: EDITION.shopUrl }));
+    openShopExternal(t, i18n.language);
+  }, [t, i18n.language]);
+
+  const openVideoTutorial = useCallback(() => {
+    settingsApi.openExternal(EDITION.videoTutorialUrl).catch(() => {
+      toast.error(
+        t("luchikey.hub.videoOpenFailed", { url: EDITION.videoTutorialUrl }),
+      );
     });
   }, [t]);
 
@@ -110,12 +118,23 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
         return;
       }
       const { target } = feature;
-      if (target.type === "page") onNavigate(target.page);
-      else if (target.type === "action") runAction(target.action);
+      if (target.type === "page") {
+        if (target.section) requestAccountSection(target.section);
+        onNavigate(target.page);
+      } else if (target.type === "action") runAction(target.action);
       else if (target.type === "console") void openConsole(target.page);
+      else if (target.url === "videoTutorial") openVideoTutorial();
       else openShop();
     },
-    [signedIn, openLogin, onNavigate, runAction, openConsole, openShop],
+    [
+      signedIn,
+      openLogin,
+      onNavigate,
+      runAction,
+      openConsole,
+      openVideoTutorial,
+      openShop,
+    ],
   );
 
   const setOpen = (name: Exclude<HubDialog, null>) => (open: boolean) =>

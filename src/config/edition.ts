@@ -28,6 +28,7 @@ export const EDITION = {
   purchaseUrl: `${RELAY_ORIGIN}/purchase`,
   docsUrl: `${RELAY_ORIGIN}/api-docs`,
   tutorialUrl: `${RELAY_ORIGIN}/tutorial`,
+  videoTutorialUrl: `${RELAY_ORIGIN}/assets/video-tutorial-8c8ad48c17a4.mp4`,
   /** 生图工作台与对话工作台地址（带一次性 ?handoff= 跳转） */
   imageStudioUrl: "https://image.luchikey.com/",
   chatStudioUrl: "https://chat.luchikey.com/",
@@ -72,7 +73,7 @@ export const RELAY_CONSOLE_PAGES = {
   checkin: "/checkin",
   membershipRecharge: "/membership-recharge",
   subscriptions: "/subscriptions",
-  channelStatus: "/channel-status",
+  channelStatus: "/monitor",
   pelicanShowcase: "/pelican-showcase",
   mcpSettings: "/settings/mcp",
   affiliate: "/affiliate",
@@ -176,6 +177,7 @@ const tomlString = (value: string) => JSON.stringify(value);
  */
 export function buildRelayCodexConfig(
   model: string = RELAY_DEFAULT_MODELS.codex,
+  baseUrl: string = EDITION.relayCodexBaseUrl,
 ): string {
   const contextWindow = CODEX_CONTEXT_WINDOWS[model];
   const lines = [
@@ -186,7 +188,7 @@ export function buildRelayCodexConfig(
     ``,
     `[model_providers.custom]`,
     `name = ${tomlString(EDITION.relayName)}`,
-    `base_url = ${tomlString(EDITION.relayCodexBaseUrl)}`,
+    `base_url = ${tomlString(baseUrl)}`,
     `wire_api = "responses"`,
     `requires_openai_auth = true`,
     `http_headers = { "x-openai-actor-authorization" = "local-image-extension" }`,

@@ -118,12 +118,14 @@ function AmountStep({
     retry: false,
   });
   const configMode: BonusMode = config.data?.bonusMode ?? "bonus";
+  const timeoutMinutes = config.data?.orderTimeoutMinutes ?? 30;
 
   if (checkout.data) {
     return (
       <AmountForm
         info={checkout.data}
         configMode={configMode}
+        timeoutMinutes={timeoutMinutes}
         initialCoupon={initialCoupon}
         onCreated={onCreated}
         onClose={onClose}

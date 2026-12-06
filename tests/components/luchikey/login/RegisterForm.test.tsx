@@ -210,9 +210,7 @@ describe("RegisterForm", () => {
     );
     expect(await screen.findByText("邀请码有效")).toBeInTheDocument();
     // 推荐人的邀请码和站点的邀请码不同时出现（和网页版一样）
-    expect(
-      screen.queryByRole("button", { name: "有推荐人的邀请码？" }),
-    ).toBeNull();
+    expect(screen.queryByLabelText("推荐人的邀请码（可选）")).toBeNull();
 
     await submit(user);
     await waitFor(() =>
@@ -348,11 +346,9 @@ describe("RegisterForm", () => {
     await renderReady({ affiliateEnabled: true });
     await fillBasics(user);
 
-    await user.click(
-      screen.getByRole("button", { name: "有推荐人的邀请码？" }),
-    );
     const aff = screen.getByLabelText("推荐人的邀请码（可选）");
-    expect(aff).toHaveFocus();
+    expect(aff).not.toHaveFocus();
+    await user.click(aff);
     await user.paste("https://sub2api.luchikey.com/register?aff=FRIEND42");
     expect(aff).toHaveValue("FRIEND42");
 
@@ -362,6 +358,33 @@ describe("RegisterForm", () => {
         expect.objectContaining({ affCode: "FRIEND42" }),
       ),
     );
+  });
+
+  it("fills and validates promo code from invite link without overwriting existing input", async () => {
+    const user = userEvent.setup();
+    authApi.validatePromo.mockResolvedValue({ valid: true, bonusAmount: 2 });
+    await renderReady({ affiliateEnabled: true, promoCodeEnabled: true });
+
+    const aff = screen.getByLabelText("推荐人的邀请码（可选）");
+    await user.click(aff);
+    await user.paste(
+      "https://sub2api.luchikey.com/register?aff=FRIEND42&promo=WELCOME",
+    );
+    expect(screen.getByLabelText("优惠码（可选）")).toHaveValue("WELCOME");
+    await waitFor(() =>
+      expect(authApi.validatePromo).toHaveBeenCalledWith("WELCOME"),
+    );
+  });
+
+  it("blocks invalid referrer code format before submitting", async () => {
+    const user = userEvent.setup();
+    await renderReady({ affiliateEnabled: true });
+    await fillBasics(user);
+
+    await user.type(screen.getByLabelText("推荐人的邀请码（可选）"), "AB!");
+    await submit(user);
+    expect(await screen.findByText(/这不像推荐人的邀请码/)).toBeInTheDocument();
+    expect(relayAccountApi.register).not.toHaveBeenCalled();
   });
 
   it("lists the allowed email suffixes and checks them before sending", async () => {

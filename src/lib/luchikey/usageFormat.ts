@@ -22,14 +22,34 @@ export function formatTokens(value: number, locale?: string): string {
   return `${scaled}${unit.suffix}`;
 }
 
-/** 毫秒：1 秒以内写 ms，再长写秒（两位小数） */
+/** 毫秒：1 秒以内写 ms，1 分钟以内写 s，1 小时以内写 Xm Ys，否则 Xh Ym */
 export function formatDuration(ms: number | null, locale?: string): string {
-  if (ms === null || !Number.isFinite(ms)) return "—";
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return "—";
   if (ms < 1000) return `${Math.round(ms)} ms`;
-  return `${new Intl.NumberFormat(locale, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(ms / 1000)} s`;
+  if (ms < 60_000) {
+    return `${new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(ms / 1000)} s`;
+  }
+  if (ms < 3_600_000) {
+    const totalSeconds = Math.round(ms / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes}m ${seconds}s`;
+  }
+  const totalMinutes = Math.round(ms / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${hours}h ${minutes}m`;
+}
+
+/** 每百万 tokens 单价；tokens <= 0 或非有限数时返回 null */
+export function pricePerMillion(cost: number, tokens: number): number | null {
+  if (!Number.isFinite(cost) || !Number.isFinite(tokens) || tokens <= 0) {
+    return null;
+  }
+  return (cost / tokens) * 1_000_000;
 }
 
 /** 美元，小数位固定（用量的花费常常不到一分钱） */

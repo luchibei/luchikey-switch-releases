@@ -5,9 +5,11 @@ import {
   fillDays,
   formatMetric,
   metricValue,
+  sortShares,
   spokenBucketLabel,
   topShares,
   trendBuckets,
+  trendRows,
 } from "@/lib/luchikey/usageChart";
 
 const item = (
@@ -204,5 +206,62 @@ describe("usage charts", () => {
         (bucket) => point(bucket, 0),
       ),
     ).toEqual([point("2026-11-25 03:00", 4), point("2026-11-25 09:00", 1)]);
+  });
+
+  it("sorts shares and computes trendRows with cacheRate", () => {
+    const shares = [
+      {
+        name: "b",
+        requests: 2,
+        totalTokens: 200,
+        standardCost: 0.2,
+        actualCost: 0.1,
+      },
+      {
+        name: "a",
+        requests: 5,
+        totalTokens: 100,
+        standardCost: 0.5,
+        actualCost: 0.3,
+      },
+    ];
+    expect(sortShares(shares, "requests", "asc").map((s) => s.name)).toEqual([
+      "b",
+      "a",
+    ]);
+    expect(sortShares(shares, "standard", "desc").map((s) => s.name)).toEqual([
+      "a",
+      "b",
+    ]);
+
+    const rows = trendRows(
+      [
+        {
+          bucket: "2026-12-01",
+          requests: 1,
+          inputTokens: 600,
+          outputTokens: 200,
+          cacheCreationTokens: 100,
+          cacheReadTokens: 300,
+          totalTokens: 1200,
+          standardCost: 0.05,
+          actualCost: 0.03,
+        },
+        {
+          bucket: "2026-12-02",
+          requests: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheCreationTokens: 0,
+          cacheReadTokens: 0,
+          totalTokens: 0,
+          standardCost: 0,
+          actualCost: 0,
+        },
+      ],
+      "day",
+    );
+    expect(rows[0]?.cacheRate).toBeCloseTo(0.3);
+    expect(rows[1]?.cacheRate).toBeNull();
   });
 });

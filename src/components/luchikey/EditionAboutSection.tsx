@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Compass,
   Download,
+  FileText,
   Github,
   Globe,
   Info,
@@ -31,6 +32,7 @@ import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useOptionalRelayAccount } from "./account/RelayAccountProvider";
 import { useGatewaySettings } from "./account/queries";
+import { AgreementDocumentsDialog } from "./login/AgreementDocumentsDialog";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
 
 interface EditionAboutSectionProps {
@@ -483,6 +485,7 @@ export function EditionAboutSection({
           <Compass className="h-3.5 w-3.5" />
           {t("luchikey.aboutExtra.tutorial")}
         </Button>
+        <LegalDocumentsButton />
         {selfUpdateActive && (
           <Button
             type="button"
@@ -528,5 +531,24 @@ export function EditionAboutSection({
         </Button>
       </div>
     </div>
+  );
+}
+
+function LegalDocumentsButton() {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="neutral"
+        size="compact"
+        onClick={() => setOpen(true)}
+      >
+        <FileText className="h-3.5 w-3.5" />
+        {t("luchikey.auth.legal.entry")}
+      </Button>
+      <AgreementDocumentsDialog open={open} onOpenChange={setOpen} />
+    </>
   );
 }

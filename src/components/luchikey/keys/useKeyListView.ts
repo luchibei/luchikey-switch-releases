@@ -24,6 +24,7 @@ export function useKeyListView(
   keys: readonly RelayApiKey[],
   groups: readonly RelayGroup[],
   usageById: ReadonlyMap<number, RelayKeyUsage>,
+  isInUse?: (key: RelayApiKey) => boolean,
 ) {
   const [prefs, updatePrefs] = useKeyListPrefs();
   const [query, setQuery] = useState("");
@@ -35,17 +36,18 @@ export function useKeyListView(
   );
 
   const counts = useMemo(() => keyStatusCounts(keys, Date.now()), [keys]);
-  const visible = useMemo(
-    () =>
-      showToolbar
-        ? sortKeys(
-            filterKeys(keys, filter, groups, Date.now()),
-            prefs.sort,
-            usageById,
-          )
-        : [...keys],
-    [showToolbar, keys, filter, groups, prefs.sort, usageById],
-  );
+  const visible = useMemo(() => {
+    if (showToolbar) {
+      return sortKeys(
+        filterKeys(keys, filter, groups, Date.now()),
+        prefs.sort,
+        usageById,
+        isInUse,
+      );
+    }
+    if (!isInUse) return [...keys];
+    return [...keys.filter(isInUse), ...keys.filter((key) => !isInUse(key))];
+  }, [showToolbar, keys, filter, groups, prefs.sort, usageById, isInUse]);
 
   const clearFilters = useCallback(() => {
     setQuery("");

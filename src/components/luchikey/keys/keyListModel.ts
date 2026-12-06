@@ -20,12 +20,14 @@ export const KEY_STATUS_FILTERS = [
 ] as const;
 export type KeyStatusFilter = (typeof KEY_STATUS_FILTERS)[number];
 
-/** 排序：最近创建 / 最近使用 / 名称 / 今日花费 */
+/** 排序：最近创建 / 最近使用 / 名称 / 今日花费 / 到期时间 / 状态 */
 export const KEY_SORT_ORDERS = [
   "created",
   "lastUsed",
   "name",
   "todayCost",
+  "expiry",
+  "status",
 ] as const;
 export type KeySortOrder = (typeof KEY_SORT_ORDERS)[number];
 
@@ -127,16 +129,33 @@ function compareDesc(a: number | null, b: number | null): number {
   return b - a;
 }
 
+/** 小的在前，没有的排最后 */
+function compareAsc(a: number | null, b: number | null): number {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return a - b;
+}
+
+const STATUS_RANK: Record<string, number> = {
+  quota_exhausted: 0,
+  expired: 1,
+  active: 2,
+  inactive: 3,
+};
+
 const nameCollator = new Intl.Collator(["zh-Hans-CN", "en"], {
   numeric: true,
   sensitivity: "base",
 });
 
-/** 排序（返回新数组，不动原来的）；分不出先后时新建的在前（ID 大的在前） */
+/** 排序（返回新数组，不动原来的）；分不出先后时新建的在前（ID 大的在前）；isPinned 命中者置顶且保持各自相对顺序 */
 export function sortKeys(
   keys: readonly RelayApiKey[],
   order: KeySortOrder,
   usageById: ReadonlyMap<number, RelayKeyUsage>,
+  isPinned?: (key: RelayApiKey) => boolean,
+  now = Date.now(),
 ): RelayApiKey[] {
   const byCreated = (a: RelayApiKey, b: RelayApiKey) =>
     compareDesc(timeOf(a.createdAt), timeOf(b.createdAt)) || b.id - a.id;
@@ -156,9 +175,23 @@ export function sortKeys(
             usageById.get(b.id)?.todayActualCost ?? null,
           ) || byCreated(a, b)
         );
+      case "expiry":
+        return (
+          compareAsc(timeOf(a.expiresAt), timeOf(b.expiresAt)) ||
+          byCreated(a, b)
+        );
+      case "status": {
+        const ra = STATUS_RANK[effectiveKeyStatus(a, now)] ?? 4;
+        const rb = STATUS_RANK[effectiveKeyStatus(b, now)] ?? 4;
+        return ra - rb || byCreated(a, b);
+      }
       default:
         return byCreated(a, b);
     }
   };
-  return [...keys].sort(compare);
+  const sorted = [...keys].sort(compare);
+  if (!isPinned) return sorted;
+  const pinned = sorted.filter(isPinned);
+  const rest = sorted.filter((key) => !isPinned(key));
+  return [...pinned, ...rest];
 }

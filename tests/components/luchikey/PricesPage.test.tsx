@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "i18next";
 import { relayQueryKeys } from "@/components/luchikey/account/queries";
@@ -10,9 +11,10 @@ beforeAll(() => {
 });
 import { PricesPage } from "@/components/luchikey/prices/PricesPage";
 
-const { mockInvoke, accountState } = vi.hoisted(() => ({
+const { mockInvoke, accountState, contactOpen } = vi.hoisted(() => ({
   mockInvoke: vi.fn(),
   accountState: { signedIn: true },
+  contactOpen: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -27,9 +29,19 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   }),
 }));
 
+vi.mock("@/components/luchikey/support/contact/ContactCenter", () => ({
+  useContactSupport: () => ({
+    open: contactOpen,
+    channels: [],
+    loading: false,
+  }),
+}));
+
 describe("PricesPage", () => {
   beforeEach(() => {
+    window.localStorage.clear();
     accountState.signedIn = true;
+    contactOpen.mockReset();
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(
       async (cmd: string, args?: { endpoint?: string }) => {
@@ -589,6 +601,205 @@ describe("PricesPage", () => {
       expect(
         screen.getByRole("button", { name: "联系客服" }),
       ).toBeInTheDocument();
+    });
+
+    it("opens contact dialog instead of navigating to lkAccount when no groups", async () => {
+      serveNoGroups({ payment_enabled: false });
+      const onNavigate = vi.fn();
+      await renderSettled(onNavigate);
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "联系客服" }));
+      expect(contactOpen).toHaveBeenCalledWith({
+        topic: "没有可用的分组",
+      });
+      expect(onNavigate).not.toHaveBeenCalledWith("lkAccount");
+    });
+  });
+
+  describe("Batch 2 prices parity", () => {
+    it("renders markdown description when signed out and when signed in with public plaza", async () => {
+      accountState.signedIn = false;
+      mockInvoke.mockImplementation(
+        async (cmd: string, args?: { endpoint?: string }) => {
+          if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+            return {
+              model_plaza_enabled: true,
+              model_plaza_require_auth: false,
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "pricing.plaza") {
+            return {
+              description: "## 计价说明\n按量计费",
+              usd_to_cny_rate: 7.2,
+              groups: [],
+            };
+          }
+          return null;
+        },
+      );
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <PricesPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+      expect(
+        await screen.findByRole("heading", { name: "计价说明" }),
+      ).toBeInTheDocument();
+    });
+
+    it("shows ContactSupportLink on load error and skips plaza description when require_auth=true", async () => {
+      mockInvoke.mockImplementation(
+        async (cmd: string, args?: { endpoint?: string }) => {
+          if (cmd === "relay_account_status") {
+            return {
+              signedIn: true,
+              remembered: true,
+              twoFactorPending: false,
+              host: "sub2api.luchikey.com",
+              user: { id: 1, email: "u@e.com", username: "" },
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+            return {
+              model_plaza_enabled: true,
+              model_plaza_require_auth: true,
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "pricing.list") {
+            throw {
+              kind: "forbidden",
+              reason: "BACKEND_MODE_ADMIN_ONLY",
+              message: "admin only",
+            };
+          }
+          return null;
+        },
+      );
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <PricesPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+      await screen.findByText("站点当前只开放 API 调用，价格详情请联系客服");
+      const supportBtn = await screen.findByRole("button", {
+        name: "联系客服",
+      });
+      fireEvent.click(supportBtn);
+      expect(contactOpen).toHaveBeenCalledWith(
+        expect.objectContaining({
+          topic: "模型价格没加载出来",
+          detail: undefined,
+        }),
+      );
+      expect(
+        mockInvoke.mock.calls.some(
+          ([cmd, args]) =>
+            cmd === "relay_call" &&
+            (args as { endpoint?: string })?.endpoint === "pricing.plaza",
+        ),
+      ).toBe(false);
+    });
+
+    it("supports group, rate, image-only filters, expanded search, allow_image_generation badge, and reset", async () => {
+      mockInvoke.mockImplementation(
+        async (cmd: string, args?: { endpoint?: string }) => {
+          if (cmd === "relay_account_status") {
+            return {
+              signedIn: true,
+              remembered: true,
+              twoFactorPending: false,
+              host: "sub2api.luchikey.com",
+              user: { id: 1, email: "u@e.com", username: "" },
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+            return { model_plaza_enabled: false };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "pricing.list") {
+            return {
+              description: "",
+              usd_to_cny_rate: 7.2,
+              groups: [
+                {
+                  id: 1,
+                  name: "Claude 组",
+                  description: "主力通道",
+                  platform: "anthropic",
+                  rate_multiplier: 1,
+                  allow_image_generation: false,
+                  models: [
+                    {
+                      name: "claude-sonnet-4",
+                      platform: "anthropic",
+                      pricing: {
+                        billing_mode: "token",
+                        input_price: 0.000003,
+                        output_price: 0.000015,
+                      },
+                    },
+                  ],
+                },
+                {
+                  id: 2,
+                  name: "生图组",
+                  description: "画图专用",
+                  platform: "openai",
+                  rate_multiplier: 0.5,
+                  allow_image_generation: true,
+                  models: [
+                    {
+                      name: "gpt-image-1",
+                      platform: "openai",
+                      pricing: {
+                        billing_mode: "image",
+                        intervals: [
+                          {
+                            min_tokens: 0,
+                            tier_label: "1K",
+                            per_request_price: 0.134,
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ],
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "groups.rates") {
+            return [];
+          }
+          return null;
+        },
+      );
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <PricesPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      await screen.findByText("Claude 组");
+      expect(screen.getByText("支持生图")).toBeInTheDocument();
+      expect(
+        screen.getByText(/价格仅供参考，实际扣费以用量记录为准/),
+      ).toBeInTheDocument();
+
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "仅看生图" }));
+      expect(screen.queryByText("claude-sonnet-4")).toBeNull();
+      expect(screen.getByText("gpt-image-1")).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "重置筛选" }));
+      expect(screen.getByText("claude-sonnet-4")).toBeInTheDocument();
     });
   });
 });

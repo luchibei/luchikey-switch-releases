@@ -34,6 +34,7 @@ describe("RELAY_CONSOLE_PAGES", () => {
     expect(RELAY_CONSOLE_PAGES.keys).toBe("/keys");
     expect(RELAY_CONSOLE_PAGES.purchase).toBe("/purchase");
     expect(RELAY_CONSOLE_PAGES.mcpSettings).toBe("/settings/mcp");
+    expect(RELAY_CONSOLE_PAGES.channelStatus).toBe("/monitor");
   });
 });
 

@@ -1,5 +1,6 @@
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import type { KeyDetail, KeyUpdate } from "@/lib/api/relayKeyEdit";
+import { fromLocalInput, toLocalInput } from "./expiryModel";
 
 /**
  * 「编辑 Key」表单：输入框里都是文字，保存时换成网关要的值，只发改了的字段。
@@ -16,10 +17,9 @@ export interface KeyFormValues {
   extraGroupIds: readonly number[];
   active: boolean;
   quota: string;
-  resetQuota: boolean;
   neverExpires: boolean;
-  /** 本机日期 `YYYY-MM-DD`；当天 23:59:59 到期 */
-  expiryDate: string;
+  /** 本机日期时间 `YYYY-MM-DDTHH:mm` */
+  expiryAt: string;
   /** 一行一个 IP 或网段 */
   ipWhitelist: string;
   ipBlacklist: string;
@@ -27,7 +27,6 @@ export interface KeyFormValues {
   rateLimit5h: string;
   rateLimit1d: string;
   rateLimit7d: string;
-  resetRateLimitUsage: boolean;
 }
 
 export type KeyFormProblem =
@@ -44,29 +43,6 @@ const MAX_IP_ENTRIES = 100;
 const MAX_IP_LENGTH = 64;
 /** IPv4 / IPv6，可以带网段（/24） */
 const IP_PATTERN = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/;
-
-const pad = (value: number) => String(value).padStart(2, "0");
-
-/** RFC 3339 → 本机日期；认不出时空串 */
-export function localDate(value: string | null): string {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-/** 本机日期 → 那天 23:59:59（本机时间）的 RFC 3339；不是真实日期时 null */
-export function endOfLocalDay(day: string): string | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
-  if (!match) return null;
-  const [year, month, date] = match.slice(1).map(Number);
-  const end = new Date(year, month - 1, date, 23, 59, 59);
-  const sameDay =
-    end.getFullYear() === year &&
-    end.getMonth() === month - 1 &&
-    end.getDate() === date;
-  return sameDay ? end.toISOString() : null;
-}
 
 const limitText = (value: number) => (value > 0 ? String(value) : "");
 
@@ -90,30 +66,49 @@ export function formValuesFromKey(
   detail: KeyDetail | null,
 ): KeyFormValues {
   const groups = currentGroups(key, detail);
+  const expiryAt = toLocalInput(key.expiresAt);
   return {
     name: key.name,
     groupId: groups.groupId === null ? "" : String(groups.groupId),
     extraGroupIds: groups.groupIds.filter((id) => id !== groups.groupId),
     active: key.status === "active",
     quota: limitText(key.quota),
-    resetQuota: false,
-    neverExpires: !key.expiresAt,
-    expiryDate: localDate(key.expiresAt),
+    neverExpires: !expiryAt,
+    expiryAt,
     ipWhitelist: (detail?.ipWhitelist ?? []).join("\n"),
     ipBlacklist: (detail?.ipBlacklist ?? []).join("\n"),
     concurrencyLimit: limitText(detail?.concurrencyLimit ?? 0),
     rateLimit5h: limitText(key.rateLimit5h),
     rateLimit1d: limitText(key.rateLimit1d),
     rateLimit7d: limitText(key.rateLimit7d),
-    resetRateLimitUsage: false,
   };
+}
+
+/** 任一时段限额已用 ≥80% 时返回 true（编辑框自动展开「更多设置」） */
+export function hasAnyWindowAtWarn(
+  key: Pick<
+    RelayApiKey,
+    | "rateLimit5h"
+    | "usage5h"
+    | "rateLimit1d"
+    | "usage1d"
+    | "rateLimit7d"
+    | "usage7d"
+  >,
+): boolean {
+  const pairs: ReadonlyArray<readonly [number, number]> = [
+    [key.usage5h, key.rateLimit5h],
+    [key.usage1d, key.rateLimit1d],
+    [key.usage7d, key.rateLimit7d],
+  ];
+  return pairs.some(([used, limit]) => limit > 0 && (used / limit) * 100 >= 80);
 }
 
 const STRICT_INT_RE = /^\d+$/;
 const STRICT_DECIMAL_RE = /^\d+(?:\.\d+)?$/;
 
 /** 留空 = 0（不限）；不是合法的非负数字（拒绝 0x/1e/+/- 等写法）时 null */
-function limitValue(raw: string, integer = false): number | null {
+export function limitValue(raw: string, integer = false): number | null {
   const text = raw.trim();
   if (!text) return 0;
   if (!(integer ? STRICT_INT_RE : STRICT_DECIMAL_RE).test(text)) return null;
@@ -124,7 +119,7 @@ function limitValue(raw: string, integer = false): number | null {
 }
 
 /** 一行一个；去掉空行和重复；有一行不像 IP 时 null */
-function ipList(raw: string): string[] | null {
+export function ipList(raw: string): string[] | null {
   const entries = [
     ...new Set(
       raw
@@ -171,6 +166,7 @@ type Diff = { update: KeyUpdate } | { problem: KeyFormProblem };
 export function keyUpdateFromForm(
   initial: KeyFormValues,
   values: KeyFormValues,
+  now = Date.now(),
 ): Diff {
   const name = values.name.trim();
   if (!name) return { problem: "needName" };
@@ -179,8 +175,11 @@ export function keyUpdateFromForm(
   if (quota === null) return { problem: "badQuota" };
   const expiresAt = values.neverExpires
     ? null
-    : endOfLocalDay(values.expiryDate);
-  if (!values.neverExpires && expiresAt === null) {
+    : fromLocalInput(values.expiryAt);
+  if (
+    !values.neverExpires &&
+    (expiresAt === null || Date.parse(expiresAt) <= now)
+  ) {
     return { problem: "badExpiry" };
   }
   const concurrency = limitValue(values.concurrencyLimit, true);
@@ -205,7 +204,7 @@ export function keyUpdateFromForm(
   };
   const expiryChanged =
     values.neverExpires !== initial.neverExpires ||
-    (!values.neverExpires && values.expiryDate !== initial.expiryDate);
+    (!values.neverExpires && values.expiryAt !== initial.expiryAt);
   const groupId = Number(values.groupId);
   const groupIds = [
     ...new Set([
@@ -223,7 +222,6 @@ export function keyUpdateFromForm(
       status: values.active ? "active" : "inactive",
     }),
     ...(quota !== before.quota && { quota }),
-    ...(values.resetQuota && { resetQuota: true }),
     ...(expiryChanged && { expiresAt }),
     ...(!sameList(whitelist, before.whitelist) && { ipWhitelist: whitelist }),
     ...(!sameList(blacklist, before.blacklist) && { ipBlacklist: blacklist }),
@@ -233,7 +231,6 @@ export function keyUpdateFromForm(
     ...(rate5h !== before.rate5h && { rateLimit5h: rate5h }),
     ...(rate1d !== before.rate1d && { rateLimit1d: rate1d }),
     ...(rate7d !== before.rate7d && { rateLimit7d: rate7d }),
-    ...(values.resetRateLimitUsage && { resetRateLimitUsage: true }),
   };
   return { update };
 }

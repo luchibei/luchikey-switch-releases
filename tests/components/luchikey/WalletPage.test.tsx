@@ -283,7 +283,9 @@ describe("WalletPage", () => {
     await user.click(screen.getByRole("button", { name: "兑换" }));
 
     await waitFor(() =>
-      expect(toast.success).toHaveBeenCalledWith("兑换成功，余额增加 $10.00"),
+      expect(toast.success).toHaveBeenCalledWith(
+        "兑换成功，余额增加 $10.00，现在可用 $138.50",
+      ),
     );
     expect(relayAccountApi.redeem).toHaveBeenCalledWith("SMOKE-10");
     await waitFor(() => expect(card).toHaveTextContent("$138.50"));

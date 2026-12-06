@@ -5,6 +5,8 @@ import { House, RefreshCw } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { RELAY_APPS, type RelayAppId } from "@/config/edition";
 import { settingsApi } from "@/lib/api/settings";
+import { focusRangeInUsage } from "@/lib/luchikey/usageFilters";
+import type { PresetRange } from "@/lib/luchikey/usageRange";
 import type { GlobalPage } from "@/lib/navigation";
 import type { VisibleApps } from "@/types";
 import { RelaySetupDialog } from "../RelaySetupDialog";
@@ -36,6 +38,7 @@ import {
 import { HomeSection } from "./HomeSection";
 import { LowBalanceBanner } from "./LowBalanceBanner";
 import { NewUserChecklist } from "./NewUserChecklist";
+import { RecentUsage } from "./RecentUsage";
 import { TodayStrip } from "./TodayStrip";
 import { ToolCard } from "./ToolCard";
 import { USAGE_HEADING_ID, UsageOverview } from "./UsageOverview";
@@ -132,11 +135,24 @@ export function HomePage({
     void groupsQuery.refetch();
     void groupRatesQuery.refetch();
     void toolVersionsQuery.refetch();
+    void queryClient.refetchQueries({
+      queryKey: relayQueryKeys.homeRecentUsageAll,
+      type: "active",
+    });
+    void queryClient.refetchQueries({
+      queryKey: relayQueryKeys.platformQuotas,
+      type: "active",
+    });
     if (statusQuery.monitorEnabled) void statusQuery.refetch();
     if (settings.data?.subscriptionEnabled) void subscriptionsQuery.refetch();
     // 支付开关（余额提醒、订阅提醒给不给「充值」「续费」）：网关重新打开支付后马上回来；
     // 和钱包页一样连结账信息一起重新读
     refreshPaymentSwitches(queryClient);
+  };
+
+  const openUsage = (range: PresetRange) => {
+    focusRangeInUsage(range);
+    onNavigate("usage");
   };
 
   return (
@@ -245,7 +261,10 @@ export function HomePage({
           <HomeStudioSection />
 
           {signedIn && (
-            <UsageOverview onOpenDetails={() => onNavigate("usage")} />
+            <>
+              <UsageOverview onOpenDetails={() => openUsage("7d")} />
+              <RecentUsage onOpenAll={() => openUsage("7d")} />
+            </>
           )}
         </div>
       </div>

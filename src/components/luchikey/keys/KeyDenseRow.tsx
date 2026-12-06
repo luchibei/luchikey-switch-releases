@@ -1,10 +1,16 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
+import { RotateCcw, ShieldCheck } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { PillButton, StatusPill, ToolGlyph } from "@/components/luchikey/kit";
+import { Checkbox } from "@/components/ui/checkbox";
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
-import { maskKey } from "@/lib/luchikey/keyTools";
+import { keyGroups, maskKey } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
+import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
+import { groupCapabilities } from "./groupCapabilities";
+import { GroupQuickChange } from "./GroupQuickChange";
+import { ipShieldLabel } from "./keyDetailsModel";
 import type { KeyRowProps } from "./KeyRow";
 import { KeyRiskBadge } from "./keyRiskBadge";
 import {
@@ -37,6 +43,8 @@ export function KeyDenseRow(props: KeyRowProps) {
     onTest,
     onDismissTest,
     onRecover,
+    onResetUsage,
+    selection,
   } = props;
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -44,6 +52,22 @@ export function KeyDenseRow(props: KeyRowProps) {
   const view = keyRowView(t, apiKey, groups, Date.now());
   const tone = keyCardTone(apiKey, groups);
   const groupText = keyGroupText(t, apiKey, groups, groupRates);
+  const primaryGroup = keyGroups(apiKey, groups)[0] ?? apiKey.group;
+  const capLabels = groupCapabilities(t, primaryGroup).map((c) => c.label);
+  const groupTitle =
+    capLabels.length > 0
+      ? `${groupText} (${capLabels.join(" · ")})`
+      : groupText;
+  const shield = ipShieldLabel(
+    t,
+    apiKey.ipWhitelist?.length ?? 0,
+    apiKey.ipBlacklist?.length ?? 0,
+  );
+  const monthCostTitle = usage
+    ? t("luchikey.keyTools.details.monthCost", {
+        amount: formatUsd(usage.totalActualCost, locale),
+      })
+    : undefined;
   const lastUsed = apiKey.lastUsedAt
     ? t("luchikey.keyTools.lastUsed", {
         time: formatDateTime(apiKey.lastUsedAt, locale),
@@ -60,6 +84,15 @@ export function KeyDenseRow(props: KeyRowProps) {
         className="lk-row flex flex-col gap-2 py-2.5 pe-3 ps-3 [--lk-radius-card:18px]"
       >
         <div className="flex items-center gap-3">
+          {selection && (
+            <Checkbox
+              aria-label={t("luchikey.keyTools.bulk.selectOne", {
+                name: apiKey.name,
+              })}
+              checked={selection.checked}
+              onCheckedChange={() => selection.onToggle()}
+            />
+          )}
           {tone === "default" ? (
             <span
               aria-hidden="true"
@@ -78,6 +111,19 @@ export function KeyDenseRow(props: KeyRowProps) {
               >
                 {apiKey.name}
               </h2>
+              {shield && (
+                <span
+                  role="img"
+                  aria-label={shield}
+                  title={shield}
+                  className="inline-flex shrink-0 items-center text-[var(--lk-ink-2)]"
+                >
+                  <ShieldCheck
+                    aria-hidden="true"
+                    className="h-[15px] w-[15px]"
+                  />
+                </span>
+              )}
               <StatusPill
                 size="sm"
                 tone={keyStatusPillTone(view.effectiveStatus)}
@@ -99,18 +145,31 @@ export function KeyDenseRow(props: KeyRowProps) {
             <p className="m-0 flex min-w-0 gap-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
               <span className="shrink-0 font-mono">{maskKey(apiKey.key)}</span>
               {compact && (
-                <span className="min-w-0 truncate" title={groupText}>
+                <span className="min-w-0 truncate" title={groupTitle}>
                   · {groupText}
                 </span>
               )}
             </p>
           </div>
           {!compact && (
-            <p className="m-0 min-w-0 flex-[1_1_140px] truncate text-[12.5px] text-[var(--lk-ink-2)]">
-              {groupText}
-            </p>
+            <div className="min-w-0 flex-[1_1_140px] text-[12.5px] text-[var(--lk-ink-2)]">
+              <GroupQuickChange
+                apiKey={apiKey}
+                groups={groups}
+                groupRates={groupRates}
+                inUseBy={inUseBy}
+                disabled={isStudioManagedKey(apiKey) || applying !== null}
+                onOpenMultiEdit={() => onRecover?.("group")}
+                title={groupTitle}
+              >
+                {groupText}
+              </GroupQuickChange>
+            </div>
           )}
-          <div className="flex w-[118px] shrink-0 flex-col items-end text-[12px] leading-4">
+          <div
+            title={monthCostTitle}
+            className="flex w-[118px] shrink-0 flex-col items-end text-[12px] leading-4"
+          >
             <span className="lk-num font-semibold text-[var(--lk-ink-1)]">
               {usage
                 ? t("luchikey.keys.todayCost", {
@@ -133,6 +192,19 @@ export function KeyDenseRow(props: KeyRowProps) {
               {t(`luchikey.keyTools.recover.${view.recover}`)}
             </PillButton>
           )}
+          {view.effectiveStatus === "quota_exhausted" &&
+            view.canResetQuota &&
+            onResetUsage && (
+              <PillButton
+                variant="soft"
+                size="sm"
+                icon={RotateCcw}
+                className="h-[28px] shrink-0 px-2.5 text-[12px]"
+                onClick={() => onResetUsage("quota")}
+              >
+                {t("luchikey.keyTools.reset.buttonQuota")}
+              </PillButton>
+            )}
           <KeyRowActions
             apiKeyValue={apiKey.key}
             options={view.options}
@@ -140,6 +212,7 @@ export function KeyDenseRow(props: KeyRowProps) {
             applyLocked={applyLocked}
             onUseFor={onUseFor}
             menu={menu}
+            showEditButton={false}
           />
         </div>
         {onTest && (

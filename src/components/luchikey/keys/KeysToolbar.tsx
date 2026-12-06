@@ -1,11 +1,13 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { LayoutList, Rows3, Search, X } from "lucide-react";
+import { LayoutList, ListChecks, Rows3, Search, X } from "lucide-react";
 import {
   ChipGroup,
   FIELD_CLASS,
+  PillButton,
   SegmentedSwitch,
 } from "@/components/luchikey/kit";
+import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 import {
   KEY_SORT_ORDERS,
@@ -30,6 +32,11 @@ interface KeysToolbarProps {
   total: number;
   shown: number;
   filtering: boolean;
+  selecting?: boolean;
+  onToggleSelect?: () => void;
+  visibleRegularCount?: number;
+  selectedVisibleCount?: number;
+  onToggleSelectAll?: () => void;
 }
 
 /** Key 多时列表上面的一条：搜索、按状态筛选（带个数）、排序、列表样式，和「共 N 张」 */
@@ -59,7 +66,39 @@ export function KeysToolbar(props: KeysToolbarProps) {
             ]}
           />
         )}
+        {props.onToggleSelect && (
+          <PillButton
+            type="button"
+            variant={props.selecting ? "primary" : "soft"}
+            size="sm"
+            icon={ListChecks}
+            aria-pressed={props.selecting}
+            onClick={props.onToggleSelect}
+          >
+            {t("luchikey.keyTools.bulk.toggle")}
+          </PillButton>
+        )}
       </div>
+      {props.selecting && props.onToggleSelectAll && (
+        <div className="flex items-center gap-2 pt-0.5">
+          <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-semibold text-[var(--lk-ink-2)]">
+            <Checkbox
+              checked={
+                (props.visibleRegularCount ?? 0) > 0 &&
+                props.selectedVisibleCount === props.visibleRegularCount
+                  ? true
+                  : (props.selectedVisibleCount ?? 0) > 0
+                    ? "indeterminate"
+                    : false
+              }
+              onCheckedChange={() => props.onToggleSelectAll?.()}
+            />
+            {t("luchikey.keyTools.bulk.selectAll", {
+              n: props.visibleRegularCount ?? 0,
+            })}
+          </label>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <StatusChips
           status={props.status}

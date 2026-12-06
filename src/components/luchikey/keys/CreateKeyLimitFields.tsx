@@ -13,8 +13,15 @@ const STRICT_DECIMAL_RE = /^\d+(?:\.\d+)?$/;
 /** 新建 Key 时只属于某个输入框的出错（显示在框下面） */
 export interface CreateKeyFieldErrors {
   name?: string;
+  customKey?: string;
   quota?: string;
   expiry?: string;
+  concurrencyLimit?: string;
+  rateLimit5h?: string;
+  rateLimit1d?: string;
+  rateLimit7d?: string;
+  ipWhitelist?: string;
+  ipBlacklist?: string;
 }
 
 /** 空 = 不限（null）；不是非负的十进制数 = "bad" */
@@ -60,62 +67,37 @@ export function invalidProps(inputId: string, error: string | undefined) {
   };
 }
 
-/** 「更多选项」里的额度上限和有效期（天）：两列，出错时说明紧贴在框下面 */
-export function CreateKeyLimitFields({
-  ids,
+/** 「更多选项」里的额度上限输入框 */
+export function CreateKeyQuotaField({
+  id,
   quota,
-  expiry,
-  errors,
+  error,
   onQuotaChange,
-  onExpiryChange,
 }: {
-  ids: { quota: string; expiry: string };
+  id: string;
   quota: string;
-  expiry: string;
-  errors: CreateKeyFieldErrors;
+  error?: string;
   onQuotaChange: (value: string) => void;
-  onExpiryChange: (value: string) => void;
 }) {
   const { t } = useTranslation();
   return (
-    <div className="grid grid-cols-2 gap-3">
-      <div className="flex min-w-0 flex-col gap-1.5">
-        <Label htmlFor={ids.quota} className={FIELD_LABEL_CLASS}>
-          {t("luchikey.keys.createQuota")}
-        </Label>
-        <Input
-          id={ids.quota}
-          inputMode="decimal"
-          className={FIELD_CLASS}
-          placeholder={t("luchikey.keys.createQuotaPlaceholder")}
-          value={quota}
-          onChange={(event) => onQuotaChange(event.target.value)}
-          {...invalidProps(ids.quota, errors.quota)}
-        />
-        {errors.quota && (
-          <FieldError id={fieldErrorId(ids.quota)}>{errors.quota}</FieldError>
-        )}
-        <p className="m-0 text-badge font-normal leading-4 text-[var(--lk-ink-3)]">
-          {t("luchikey.keys.createQuota1to1Hint")}
-        </p>
-      </div>
-      <div className="flex min-w-0 flex-col gap-1.5">
-        <Label htmlFor={ids.expiry} className={FIELD_LABEL_CLASS}>
-          {t("luchikey.keys.createExpiry")}
-        </Label>
-        <Input
-          id={ids.expiry}
-          inputMode="numeric"
-          className={FIELD_CLASS}
-          placeholder={t("luchikey.keys.createExpiryPlaceholder")}
-          value={expiry}
-          onChange={(event) => onExpiryChange(event.target.value)}
-          {...invalidProps(ids.expiry, errors.expiry)}
-        />
-        {errors.expiry && (
-          <FieldError id={fieldErrorId(ids.expiry)}>{errors.expiry}</FieldError>
-        )}
-      </div>
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <Label htmlFor={id} className={FIELD_LABEL_CLASS}>
+        {t("luchikey.keys.createQuota")}
+      </Label>
+      <Input
+        id={id}
+        inputMode="decimal"
+        className={FIELD_CLASS}
+        placeholder={t("luchikey.keys.createQuotaPlaceholder")}
+        value={quota}
+        onChange={(event) => onQuotaChange(event.target.value)}
+        {...invalidProps(id, error)}
+      />
+      {error && <FieldError id={fieldErrorId(id)}>{error}</FieldError>}
+      <p className="m-0 text-badge font-normal leading-4 text-[var(--lk-ink-3)]">
+        {t("luchikey.keys.createQuota1to1Hint")}
+      </p>
     </div>
   );
 }

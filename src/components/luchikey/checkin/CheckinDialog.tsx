@@ -24,11 +24,18 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../account/accountQueries";
-import { relayQueryKeys, useCheckinStatus } from "../account/queries";
+import {
+  relayQueryKeys,
+  useCheckinStatus,
+  useRelayDashboard,
+} from "../account/queries";
 import { CheckinInactivityNotice } from "./CheckinInactivityNotice";
+import { CheckinMilestones } from "./CheckinMilestones";
+import { CheckinMonthDetails } from "./CheckinMonthDetails";
+import { CheckinWeek } from "./CheckinWeek";
+import { formatBeijingExpiry } from "./checkinBoard";
 import { DEFAULT_INACTIVITY_LIMIT, isInactivityResetError } from "./inactivity";
 import {
-  CHECKIN_MILESTONES,
   landingIndex,
   restingRotation,
   rewardRange,
@@ -123,6 +130,7 @@ function CheckinBody({
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const query = useCheckinStatus();
+  const dashboard = useRelayDashboard();
   const status = query.data;
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
@@ -312,7 +320,14 @@ function CheckinBody({
   const done = Boolean(status.today) && !spinning;
   const activeWheel = wheelDuringSpin ?? status.wheel;
   const range = rewardRange(activeWheel);
-  const remaining = Math.max(0, status.nextMilestoneDays - status.totalDays);
+  const tempBalance =
+    typeof status.temporaryBalance === "number" &&
+    dashboard.dataUpdatedAt <= query.dataUpdatedAt + 11_000
+      ? status.temporaryBalance
+      : dashboard.data?.activeTemporaryBalance;
+  const expiry = status.temporaryExpiresAt
+    ? formatBeijingExpiry(status.temporaryExpiresAt, locale)
+    : null;
 
   return (
     <>
@@ -358,25 +373,43 @@ function CheckinBody({
               </p>
             )}
           </div>
-          {status.temporaryExpiresAt && (
-            <p className="m-0 mt-1 text-center text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
-              {t("luchikey.checkin.expiresAt", {
-                date: formatExpiry(status.temporaryExpiresAt, locale),
-              })}
-              <br />
-              {t("luchikey.checkin.usageHint")}
-            </p>
+          {(tempBalance !== undefined || expiry) && (
+            <div className="mt-2 w-full">
+              <div className="lk-panel flex items-start justify-between gap-3 px-3.5 py-2.5">
+                {tempBalance !== undefined && (
+                  <div className="flex flex-col">
+                    <span className="text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                      {t("luchikey.checkinBoard.currentTemp")}
+                    </span>
+                    <span className="lk-num mt-0.5 text-[15px] font-extrabold leading-5 text-[var(--lk-ink-1)]">
+                      {formatUsd(tempBalance, locale)}
+                    </span>
+                  </div>
+                )}
+                {expiry && (
+                  <div className="ms-auto flex flex-col items-end text-end">
+                    <span className="text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                      {t("luchikey.checkinBoard.validUntil")}
+                    </span>
+                    <span className="lk-num mt-0.5 text-[13px] font-bold leading-4 text-[var(--lk-ink-1)]">
+                      {expiry.formatted}
+                    </span>
+                    {expiry.isBeijing && (
+                      <span className="mt-0.5 text-[10.5px] leading-3 text-[var(--lk-ink-3)]">
+                        {t("luchikey.checkinBoard.beijingTime")}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+              <p className="m-0 mt-1.5 text-center text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+                {t("luchikey.checkin.usageHint")}
+              </p>
+            </div>
           )}
-          <Milestones totalDays={status.totalDays} locale={locale} />
-          <p className="m-0 mt-2 text-center text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
-            {t("luchikey.checkin.progress", { days: status.totalDays })}
-            {remaining > 0 &&
-              ` · ${t("luchikey.checkin.nextMilestone", { days: remaining })}`}
-          </p>
-          <p className="m-0 mt-0.5 text-center text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-            {t("luchikey.checkin.monthlyReset")}
-          </p>
-          <WeekRecords status={status} locale={locale} />
+          <CheckinMilestones status={status} locale={locale} />
+          <CheckinWeek status={status} locale={locale} />
+          <CheckinMonthDetails status={status} locale={locale} />
         </div>
       </div>
       <DialogActions>
@@ -399,17 +432,6 @@ function CheckinBody({
       </DialogActions>
     </>
   );
-}
-
-function formatExpiry(value: string, locale: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(locale, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
 }
 
 /** 轮盘：粉彩的扇形、每格写奖励和概率，正上方一个藏青的指针，中间一个礼物 */
@@ -489,93 +511,5 @@ function Wheel({
         <Gift className="lk-icon h-6 w-6" />
       </span>
     </div>
-  );
-}
-
-/** 本月累计 7 / 15 / 26 天的额外奖励：领过的写「已领取」，没到的写进度 */
-function Milestones({
-  totalDays,
-  locale,
-}: {
-  totalDays: number;
-  locale: string;
-}) {
-  const { t } = useTranslation();
-  return (
-    <ul
-      aria-label={t("luchikey.checkin.milestonesTitle")}
-      className="lk-panel m-0 mt-4 grid w-full list-none grid-cols-3 gap-1.5 p-1.5"
-    >
-      {CHECKIN_MILESTONES.map((milestone) => {
-        const reached = totalDays >= milestone.days;
-        return (
-          <li
-            key={milestone.days}
-            className="rounded-[14px] bg-[var(--lk-page)] px-2 py-2 text-center"
-          >
-            <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-              {t("luchikey.checkin.days", { days: milestone.days })}
-            </p>
-            <p className="lk-num m-0 mt-0.5 text-[16px] font-extrabold leading-5 text-[var(--lk-ink-1)]">
-              {formatUsd(milestone.reward, locale)}
-            </p>
-            <p
-              className={cn(
-                "lk-num m-0 mt-0.5 text-[11.5px] font-semibold leading-4",
-                reached
-                  ? "text-[var(--lk-status-ok-fg)]"
-                  : "text-[var(--lk-ink-3)]",
-              )}
-            >
-              {reached
-                ? t("luchikey.checkin.claimed")
-                : t("luchikey.checkin.milestoneProgress", {
-                    done: Math.min(totalDays, milestone.days),
-                    days: milestone.days,
-                  })}
-            </p>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-/** 本周的签到记录：日期、拿到多少 */
-function WeekRecords({
-  status,
-  locale,
-}: {
-  status: CheckinStatus;
-  locale: string;
-}) {
-  const { t } = useTranslation();
-  return (
-    <section className="mt-4 w-full">
-      <h3 className="m-0 text-[13px] font-extrabold leading-5 text-[var(--lk-ink-1)]">
-        {t("luchikey.checkin.weekHistory")}
-      </h3>
-      {status.weekRecords.length > 0 ? (
-        <ul className="m-0 mt-1.5 flex list-none flex-wrap gap-1.5 p-0">
-          {status.weekRecords.map((record) => (
-            <li
-              key={record.id}
-              className="flex items-center gap-1.5 rounded-full bg-[var(--lk-fill)] px-2.5 py-1 text-[12px] leading-4"
-            >
-              <span className="lk-num text-[var(--lk-ink-3)]">
-                {record.signedDate.slice(5).replace("-", "/")}
-              </span>
-              <span className="lk-num font-bold text-[var(--lk-status-ok-fg)]">
-                +{formatUsd(record.totalReward, locale)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="m-0 mt-1 text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
-          {t("luchikey.checkin.emptyHistory")}
-        </p>
-      )}
-    </section>
   );
 }

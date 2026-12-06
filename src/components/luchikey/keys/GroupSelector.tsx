@@ -11,6 +11,7 @@ import { formatMultiplier } from "@/lib/luchikey/modelPrice";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { cn } from "@/lib/utils";
 import { formatGroupRateLabel } from "./groupLabel";
+import { GroupCapabilityTags } from "./GroupCapabilityTags";
 
 /** 分组数量达到该阈值时展示搜索过滤框。 */
 const SEARCH_THRESHOLD = 6;
@@ -25,7 +26,7 @@ interface GroupSelectorProps {
   listMaxHeightClass?: string;
 }
 
-function groupEffectiveRate(
+export function groupEffectiveRate(
   group: Pick<RelayGroup, "id" | "rateMultiplier">,
   groupRates?: RelayGroupRates,
 ): number {
@@ -334,6 +335,7 @@ export function GroupSelector({
                         {t("luchikey.keys.groupApiOnly")}
                       </span>
                     )}
+                    <GroupCapabilityTags group={group} />
                   </div>
 
                   {group.description.trim() && (

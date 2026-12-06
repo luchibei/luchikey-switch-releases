@@ -25,6 +25,17 @@ export function useModelPlaza(enabled = false) {
   });
 }
 
+export function usePricingDescription(enabled = false) {
+  return useQuery({
+    queryKey: relayQueryKeys.pricingPlaza,
+    queryFn: () => pricingApi.plaza(),
+    enabled,
+    select: (d) => d.description.trim(),
+    staleTime: PRICING_STALE_MS,
+    retry: false,
+  });
+}
+
 export function useGroupRates(enabled = true) {
   const signedIn = useRelaySignedIn();
   return useQuery({

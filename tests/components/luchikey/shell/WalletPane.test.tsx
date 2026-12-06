@@ -104,7 +104,7 @@ const STATS: RelayDashboardStats = {
   balance: 128.5,
   availableBalance: 128.5,
   activeTemporaryBalance: 3.5,
-  temporaryBalanceExpiresAt: "2026-11-30T12:00:00Z",
+  temporaryBalanceExpiresAt: "2099-11-30T12:00:00Z",
   totalApiKeys: 3,
   activeApiKeys: 3,
   todayRequests: 0,
@@ -541,19 +541,19 @@ describe("WalletPane extensions", () => {
     const { onSelectPage } = renderPane();
     const extensions = screen.getByRole("button", { name: "扩展" });
     expect(extensions).toHaveAccessibleDescription(
-      "nav.skills · MCP · nav.prompts · nav.sessions · nav.plugins",
+      "nav.skills · MCP 服务器 · nav.prompts · nav.sessions · nav.plugins",
     );
 
     await user.click(extensions);
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
       "nav.skills",
-      "MCP",
+      "MCP 服务器",
       "nav.prompts",
       "nav.sessions",
       "nav.plugins",
     ]);
-    await user.click(screen.getByRole("menuitem", { name: "MCP" }));
+    await user.click(screen.getByRole("menuitem", { name: "MCP 服务器" }));
     expect(onSelectPage).toHaveBeenLastCalledWith("mcp");
   });
 
@@ -567,9 +567,9 @@ describe("WalletPane extensions", () => {
     expect(
       await screen.findByRole("menuitem", { name: "nav.skills" }),
     ).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("menuitem", { name: "MCP" })).not.toHaveAttribute(
-      "aria-current",
-    );
+    expect(
+      screen.getByRole("menuitem", { name: "MCP 服务器" }),
+    ).not.toHaveAttribute("aria-current");
   });
 });
 
@@ -611,7 +611,9 @@ describe("WalletPane as an icon rail (narrow window)", () => {
     expect(onSelectApp).toHaveBeenLastCalledWith("codex");
 
     await user.click(screen.getByRole("button", { name: "扩展" }));
-    await user.click(await screen.findByRole("menuitem", { name: "MCP" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "MCP 服务器" }),
+    );
     expect(onSelectPage).toHaveBeenLastCalledWith("mcp");
   });
 

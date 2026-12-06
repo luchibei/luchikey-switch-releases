@@ -18,6 +18,7 @@ import {
   relayErrorMessage,
 } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
+import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
@@ -67,14 +68,21 @@ export function ThresholdField(props: ThresholdFieldProps) {
 
 function PercentageThreshold({ percent }: { percent: number }) {
   const { t } = useTranslation();
+  const formatted = Number(percent.toFixed(2));
   return (
     <div className="flex flex-col gap-1">
       <p className="lk-num m-0 text-[14px] font-bold leading-5 text-[var(--lk-ink-1)]">
         {t("luchikey.notify.threshold.percentage", {
-          n: Number(percent.toFixed(2)),
+          n: formatted,
         })}
       </p>
       <RowNote>{t("luchikey.notify.threshold.percentageHint")}</RowNote>
+      <ContactSupportLink
+        className="self-start"
+        topic={t("luchikey.contact.topics.notifyPercentage")}
+        detail={t("luchikey.notify.threshold.percentage", { n: formatted })}
+        label={t("luchikey.notify.threshold.askSupport")}
+      />
     </div>
   );
 }

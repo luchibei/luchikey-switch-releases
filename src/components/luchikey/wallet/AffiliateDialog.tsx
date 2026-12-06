@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDownToLine, RotateCw, Users } from "lucide-react";
@@ -72,6 +72,9 @@ function AffiliateBody({ onClose }: { onClose: () => void }) {
   const { t, i18n } = useTranslation();
   const affiliate = useAffiliate();
   const available = affiliate.data?.available ?? 0;
+  const frozen = affiliate.data?.frozen ?? 0;
+  const emptyNoteId = useId();
+  const showEmptyNote = Boolean(affiliate.data) && available <= 0;
   const { transferring, transfer } = useAffiliateTransfer();
   // 确认框里的金额在打开时记下：转完缓存里变成 0，关闭的动画里也不会跳成 $0.00
   const [confirm, setConfirm] = useState({ open: false, amount: 0 });
@@ -94,6 +97,18 @@ function AffiliateBody({ onClose }: { onClose: () => void }) {
     <>
       <AffiliateContent affiliate={affiliate} />
       <DialogActions>
+        {showEmptyNote && (
+          <p
+            id={emptyNoteId}
+            className="me-auto min-w-0 basis-full self-center text-[12px] leading-[17px] text-[var(--lk-ink-3)] sm:basis-auto"
+          >
+            {frozen > 0
+              ? t("luchikey.affiliate.quotaEmptyFrozen", {
+                  amount: formatUsd(frozen, i18n.language),
+                })
+              : t("luchikey.affiliate.quotaEmpty")}
+          </p>
+        )}
         {affiliate.isError && (
           <PillButton
             variant="outline"
@@ -111,6 +126,7 @@ function AffiliateBody({ onClose }: { onClose: () => void }) {
           icon={ArrowDownToLine}
           loading={transferring}
           disabled={available <= 0}
+          aria-describedby={showEmptyNote ? emptyNoteId : undefined}
           onClick={() => setConfirm({ open: true, amount: available })}
         >
           {t("luchikey.affiliate.transfer")}

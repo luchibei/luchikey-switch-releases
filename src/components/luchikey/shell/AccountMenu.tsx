@@ -98,6 +98,10 @@ export function AccountMenu({
   );
 }
 
+function ticketBadgeText(count: number): string {
+  return count > 99 ? "99+" : String(count);
+}
+
 function AccountPill({
   email,
   userId,
@@ -115,7 +119,11 @@ function AccountPill({
   const [failedAvatar, setFailedAvatar] = useState<string | null>(null);
   const avatarUrl = useCachedAvatarUrl();
   const showAvatar = avatarUrl !== null && avatarUrl !== failedAvatar;
-  const accountLabel = t("luchikey.nav.signedInAs", { email });
+  const signedInLabel = t("luchikey.nav.signedInAs", { email });
+  const accountLabel =
+    ticketUnread > 0
+      ? t("luchikey.shell.accountWithTickets", { email, n: ticketUnread })
+      : signedInLabel;
 
   const handleSignOut = async () => {
     setPending(true);
@@ -142,22 +150,33 @@ function AccountPill({
               "min-w-0 max-w-full shrink gap-2 pe-2.5 ps-1",
             )}
           >
-            {showAvatar ? (
-              <img
-                src={avatarUrl}
-                alt=""
-                draggable={false}
-                onError={() => setFailedAvatar(avatarUrl)}
-                className="h-7 w-7 shrink-0 rounded-full object-cover"
-              />
-            ) : (
-              <span
-                aria-hidden="true"
-                className="lk-avatar flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-extrabold"
-              >
-                {initialOf(email)}
-              </span>
-            )}
+            <span className="relative inline-flex shrink-0">
+              {showAvatar ? (
+                <img
+                  src={avatarUrl}
+                  alt=""
+                  draggable={false}
+                  onError={() => setFailedAvatar(avatarUrl)}
+                  className="h-7 w-7 shrink-0 rounded-full object-cover"
+                />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="lk-avatar flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-extrabold"
+                >
+                  {initialOf(email)}
+                </span>
+              )}
+              {ticketUnread > 0 && (
+                <span
+                  aria-hidden="true"
+                  data-testid="lk-account-ticket-badge"
+                  className="lk-num pointer-events-none absolute -end-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full border-2 border-[color:var(--lk-raised)] bg-[var(--lk-danger)] px-[3px] text-[10px] font-extrabold leading-none text-[var(--lk-page)]"
+                >
+                  {ticketBadgeText(ticketUnread)}
+                </span>
+              )}
+            </span>
             <span
               title={email}
               className="min-w-0 max-w-[clamp(96px,22vw,220px)] truncate font-semibold"
@@ -172,10 +191,10 @@ function AccountPill({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[240px]">
           <DropdownMenuLabel
-            title={accountLabel}
+            title={signedInLabel}
             className="truncate font-normal text-fg-2"
           >
-            {accountLabel}
+            {signedInLabel}
           </DropdownMenuLabel>
           {userId !== undefined && <UserIdItem userId={userId} />}
           <DropdownMenuSeparator />
@@ -202,7 +221,7 @@ function AccountPill({
                   })}
                   className="lk-num ms-3 rounded-full bg-[var(--lk-danger-bg)] px-1.5 text-[11px] font-bold leading-[18px] text-[var(--lk-danger-fg)]"
                 >
-                  {ticketUnread > 99 ? "99+" : ticketUnread}
+                  {ticketBadgeText(ticketUnread)}
                 </span>
               )}
             </DropdownMenuItem>

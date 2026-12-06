@@ -3,7 +3,9 @@ import {
   amountPresets,
   amountProblem,
   currencyDigits,
+  feeRange,
   formatPayAmount,
+  formatRate,
   hasAmountPrecision,
   isCardMethod,
   matchTier,
@@ -192,8 +194,16 @@ describe("helpers", () => {
   });
 
   it("keeps presets inside the allowed range", () => {
-    expect(amountPresets(0, 0)).toEqual([10, 20, 50, 100, 200, 500]);
-    expect(amountPresets(50, 300)).toEqual([50, 100, 200]);
+    expect(amountPresets(0, 0)).toEqual([
+      10, 20, 50, 100, 200, 500, 1000, 2000, 5000,
+    ]);
+    expect(amountPresets(50, 1000)).toEqual([50, 100, 200, 500, 1000]);
+  });
+
+  it("formats fee rates and falls back to globalFeeRate when method fee is 0", () => {
+    expect(formatRate(0.6000000001)).toBe("0.6");
+    expect(formatRate(2)).toBe("2");
+    expect(feeRange({ ...alipay, feeRate: 0 }, 1)).toEqual({ min: 1, max: 1 });
   });
 
   it("groups order statuses", () => {

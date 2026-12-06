@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus, Sparkles } from "lucide-react";
 import { PillButton, StatusPill } from "@/components/luchikey/kit";
 import type {
   PricingCurrency,
@@ -10,12 +10,40 @@ import type {
 } from "@/lib/api/relayPricing";
 import {
   formatMultiplier,
-  isValidPeakWindow,
   resolveBaseRate,
   resolvePeakMultiplier,
 } from "@/lib/luchikey/modelPrice";
+import {
+  billingSectionOf,
+  groupPeakWindow,
+  modelHasPrice,
+  type BillingSection,
+} from "@/lib/luchikey/priceTiers";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { PriceModelRow } from "./PriceModelRow";
+
+const SECTION_ORDER: readonly BillingSection[] = [
+  "token",
+  "per_request",
+  "image",
+  "video",
+  "other",
+];
+
+function sectionLabelKey(section: BillingSection): string {
+  switch (section) {
+    case "token":
+      return "luchikey.pricing.billingMode.token";
+    case "per_request":
+      return "luchikey.pricing.billingMode.perRequest";
+    case "image":
+      return "luchikey.pricing.billingMode.image";
+    case "video":
+      return "luchikey.pricing.billingMode.video";
+    default:
+      return "luchikey.pricing.otherBillingMode";
+  }
+}
 
 interface PriceGroupCardProps {
   group: PricingGroup;
@@ -69,10 +97,28 @@ export function PriceGroupCard({
   const showcaseOnly = isSubscription && !bindable;
 
   const peak = resolvePeakMultiplier(group, serverTimezone, serverUtcOffset);
-  const peakValid =
-    isSubscription &&
-    group.peakRateEnabled &&
-    isValidPeakWindow(group.peakStart, group.peakEnd);
+  const peakValid = groupPeakWindow(group) !== null;
+  const showLongContextDisabled =
+    group.longContextPricingEnabled === false &&
+    models.some((m) => (m.officialPricing?.intervals.length ?? 0) > 1);
+
+  const sections = useMemo(() => {
+    const buckets = new Map<BillingSection, PricingModel[]>();
+    for (const sec of SECTION_ORDER) buckets.set(sec, []);
+    for (const m of models) {
+      buckets.get(billingSectionOf(m))?.push(m);
+    }
+    return SECTION_ORDER.map((section) => {
+      const list = buckets.get(section) ?? [];
+      if (list.length === 0) return null;
+      const priced = list.filter(modelHasPrice);
+      const unpriced = list.filter((m) => !modelHasPrice(m));
+      return { section, models: [...priced, ...unpriced] };
+    }).filter(
+      (entry): entry is { section: BillingSection; models: PricingModel[] } =>
+        Boolean(entry),
+    );
+  }, [models]);
 
   return (
     <section
@@ -133,6 +179,15 @@ export function PriceGroupCard({
                 {t("luchikey.pricing.exclusiveTag")}
               </StatusPill>
             )}
+            {group.allowImageGeneration && (
+              <StatusPill
+                tone="info"
+                icon={Sparkles}
+                className="bg-[var(--lk-badge-purple-bg)] text-[var(--lk-badge-purple-fg)]"
+              >
+                {t("luchikey.pricing.imageSupportedTag")}
+              </StatusPill>
+            )}
             {peakValid && (
               <StatusPill tone={peak.active ? "warn" : "off"}>
                 {peak.active ? t("luchikey.pricing.peakActiveNow") : ""}
@@ -158,6 +213,11 @@ export function PriceGroupCard({
               })}
             </p>
           )}
+          {showLongContextDisabled && (
+            <p className="mt-1 text-[11.5px] text-[var(--lk-ink-3)]">
+              {t("luchikey.pricing.longContextDisabledNote")}
+            </p>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -179,19 +239,31 @@ export function PriceGroupCard({
 
       {isOpen && (
         <div className="mt-3 flex flex-col gap-2">
-          {models.map((model) => (
-            <PriceModelRow
-              key={`${group.id}-${model.platform}-${model.name}`}
-              group={group}
-              model={model}
-              usdToCnyRate={usdToCnyRate}
-              currencyMeta={currencyMeta}
-              groupRates={groupRates}
-              serverTimezone={serverTimezone}
-              serverUtcOffset={serverUtcOffset}
-              copiedModel={copiedModel}
-              onCopyModel={onCopyModel}
-            />
+          {sections.map(({ section, models: sectionModels }) => (
+            <div key={section} className="flex flex-col gap-2">
+              {sections.length >= 2 && (
+                <div className="px-1 pt-1 text-[11.5px] font-semibold text-[var(--lk-ink-3)]">
+                  {t("luchikey.pricing.sectionTitle", {
+                    label: t(sectionLabelKey(section)),
+                    n: sectionModels.length,
+                  })}
+                </div>
+              )}
+              {sectionModels.map((model) => (
+                <PriceModelRow
+                  key={`${group.id}-${model.platform}-${model.name}`}
+                  group={group}
+                  model={model}
+                  usdToCnyRate={usdToCnyRate}
+                  currencyMeta={currencyMeta}
+                  groupRates={groupRates}
+                  serverTimezone={serverTimezone}
+                  serverUtcOffset={serverUtcOffset}
+                  copiedModel={copiedModel}
+                  onCopyModel={onCopyModel}
+                />
+              ))}
+            </div>
           ))}
         </div>
       )}

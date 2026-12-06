@@ -7,8 +7,17 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { Profile } from "@/lib/api/relayProfile";
 import { formatDate } from "@/lib/luchikey/format";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
-import { PROFILE, gatewayError, profileWith } from "./accountBasicsFixtures";
+import {
+  PROFILE,
+  SIGNED_IN,
+  gatewayError,
+  profileWith,
+} from "./accountBasicsFixtures";
 
+const relayAccountApi = vi.hoisted(() => ({
+  status: vi.fn(),
+  dashboard: vi.fn(),
+}));
 const profileApi = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn() }));
 const prepareAvatar = vi.hoisted(() => vi.fn());
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
@@ -18,6 +27,10 @@ const toast = vi.hoisted(() => ({
   info: vi.fn(),
 }));
 
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
+  relayAccountApi,
+}));
 vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
   profileApi,
@@ -58,6 +71,7 @@ function CachedProfile() {
 
 function renderProfile(profile: Profile = PROFILE) {
   const client = createTestQueryClient();
+  client.setQueryData(relayQueryKeys.status, SIGNED_IN);
   client.setQueryData(relayQueryKeys.profile, profile);
   render(
     <QueryClientProvider client={client}>
@@ -88,6 +102,12 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  relayAccountApi.status.mockReset().mockResolvedValue(SIGNED_IN);
+  relayAccountApi.dashboard.mockReset().mockResolvedValue({
+    availableBalance: 12.5,
+    balance: 12.5,
+    activeTemporaryBalance: 0,
+  });
   profileApi.get.mockReset().mockResolvedValue(PROFILE);
   profileApi.update.mockReset();
   prepareAvatar.mockReset().mockResolvedValue(NEW_AVATAR);
@@ -115,8 +135,9 @@ describe("ProfileSection: who you are", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("user@example.com")).toBeInTheDocument();
     expect(
-      screen.getByText(`注册于 ${formatDate("2026-03-14T08:00:00Z", "zh")}`),
+      screen.getByText(formatDate("2026-03-14T08:00:00Z", "zh")),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/^注册于/)).not.toBeInTheDocument();
     expect(screen.getByText("管理员")).toBeInTheDocument();
     const linked = screen.getByRole("list", { name: "已绑定的第三方登录" });
     expect(
@@ -357,5 +378,39 @@ describe("ProfileSection: username", () => {
     expect(input).toHaveValue("新名字");
     expect(account.reportError).toHaveBeenCalledWith(failure);
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("shows concurrency, unlimited concurrency, and disabled status badge in ProfileStats", () => {
+    const client = createTestQueryClient();
+    client.setQueryData(relayQueryKeys.dashboard, {
+      availableBalance: 128.5,
+      balance: 125,
+      activeTemporaryBalance: 3.5,
+    });
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <ProfileSection
+          profile={profileWith({
+            concurrency: 5,
+            status: "disabled",
+            createdAt: "2026-03-14T08:00:00Z",
+          })}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("$128.50")).toBeInTheDocument();
+    expect(screen.getByText("含签到赠送 $3.50")).toBeInTheDocument();
+    expect(screen.getByText("5")).toBeInTheDocument();
+    expect(screen.getByText("账号已停用")).toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <ProfileSection
+          profile={profileWith({ concurrency: 0, status: "active" })}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("不限")).toBeInTheDocument();
+    expect(screen.queryByText("账号已停用")).not.toBeInTheDocument();
   });
 });

@@ -1,0 +1,57 @@
+import { useTranslation } from "react-i18next";
+import { Languages } from "lucide-react";
+import { IconCircleButton } from "@/components/luchikey/kit";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { HoverTip } from "@/components/ui/hover-tip";
+import { LANGUAGES, type Language } from "@/i18n/languages";
+import { useQuickLanguage } from "./useQuickLanguage";
+
+/** 标题条语言切换菜单（8 种语言，均显示本族名） */
+export function LanguageMenu({ className }: { className?: string }) {
+  const { t } = useTranslation();
+  const { language, changing, change } = useQuickLanguage();
+  const currentEntry =
+    LANGUAGES.find((item) => item.id === language) ?? LANGUAGES[0];
+  const label = t("luchikey.nav.languageCurrent", {
+    name: t(currentEntry.labelKey),
+  });
+
+  return (
+    <DropdownMenu>
+      <HoverTip content={label} disableHoverableContent>
+        <DropdownMenuTrigger asChild>
+          <IconCircleButton
+            aria-label={label}
+            title=""
+            icon={Languages}
+            variant="white"
+            className={className}
+          />
+        </DropdownMenuTrigger>
+      </HoverTip>
+      <DropdownMenuContent align="end">
+        <DropdownMenuRadioGroup
+          value={language}
+          onValueChange={(value) => void change(value as Language)}
+        >
+          {LANGUAGES.map((item) => (
+            <DropdownMenuRadioItem
+              key={item.id}
+              value={item.id}
+              lang={item.locale}
+              disabled={changing}
+            >
+              {t(item.labelKey)}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

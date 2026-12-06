@@ -5,6 +5,7 @@
 
 export const USAGE_RANGES = [
   "today",
+  "24h",
   "yesterday",
   "7d",
   "14d",
@@ -57,6 +58,11 @@ export function spanFor(range: PresetRange, now: Date): DateSpan {
   switch (range) {
     case "today":
       return { startDate: localDay(today), endDate: localDay(today) };
+    case "24h":
+      return {
+        startDate: localDay(new Date(now.getTime() - DAY_MS)),
+        endDate: localDay(now),
+      };
     case "yesterday": {
       const yesterday = shiftDays(today, -1);
       return { startDate: localDay(yesterday), endDate: localDay(yesterday) };
@@ -113,9 +119,9 @@ export function spanProblem(span: DateSpan, now: Date): SpanProblem | null {
   return null;
 }
 
-/** 一天以内按小时看趋势，再长按天（和网页控制台一样） */
+/** 两天以内（含今天、昨天、近 24 小时）按小时看趋势，再长按天（和网页控制台一样） */
 export function granularityFor(span: DateSpan): "hour" | "day" {
-  return spanDays(span) <= 1 ? "hour" : "day";
+  return spanDays(span) <= 2 ? "hour" : "day";
 }
 
 /** 本机的 IANA 时区；取不到时 UTC */

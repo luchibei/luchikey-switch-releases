@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { LifeBuoy, Undo2 } from "lucide-react";
+import { LifeBuoy, RefreshCw, Undo2 } from "lucide-react";
 import { PillButton, StatusPill } from "@/components/luchikey/kit";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { RelayAccountStatus } from "@/lib/api/relayAccount";
@@ -31,12 +31,15 @@ import type { OrderTicketKind } from "../../support/ticketDraft";
 import { couponKeys } from "../coupons/couponQueries";
 import { MethodBadge } from "./MethodBadge";
 import { OrderFacts } from "./OrderFacts";
+import { refreshAfterOrderPaid } from "./orderRefresh";
 import {
   orderStatusLabel,
   orderStatusTone,
   resumeFromServer,
 } from "./orderStatus";
 import { methodLabel, paymentErrorText } from "./paymentText";
+import { useCryptoResume } from "./useCryptoResume";
+import { canVerifyOrder, useVerifyOrder } from "./useVerifyOrder";
 
 /** 各类订单开哪种工单（付了还在入账的另算，见 orderTicketKind）；没列出的不显示按钮 */
 const TICKET_PHASES: Partial<Record<OrderPhase, OrderTicketKind>> = {
@@ -85,11 +88,15 @@ export function OrderRow(props: OrderRowProps) {
   const reviewing = order.reviewRequired;
   const expiredCrypto =
     !reviewing && phase === "expired" && isCryptoMethod(order.paymentType);
-  const stored =
+  const localStored =
     !reviewing && (phase === "pending" || expiredCrypto)
       ? (recallPayment(order.id, Date.now(), currentUserId) ??
         resumeFromServer(order))
       : null;
+  const cryptoResume = useCryptoResume(order, localStored !== null);
+  const stored = localStored ?? cryptoResume.resolved;
+  const canVerify = canVerifyOrder(order);
+  const verify = useVerifyOrder(order);
   const ticketKind = orderTicketKind(order);
   const cancel = useCancelOrder(order, props.onCancellingChange);
   const [confirming, setConfirming] = useState(false);
@@ -118,11 +125,36 @@ export function OrderRow(props: OrderRowProps) {
       </div>
       <StatusPill tone={orderStatusTone(order)}>{statusText}</StatusPill>
       <div className="flex flex-wrap items-center gap-1.5">
-        {stored && (
-          <PillButton size="sm" variant="soft" onClick={() => onResume(stored)}>
+        {(stored || cryptoResume.loading) && (
+          <PillButton
+            size="sm"
+            variant="soft"
+            loading={cryptoResume.loading}
+            disabled={cryptoResume.loading || !stored}
+            onClick={() => stored && onResume(stored)}
+          >
             {expiredCrypto
               ? t("luchikey.orders.submitHashResume")
               : t("luchikey.orders.resume")}
+          </PillButton>
+        )}
+        {canVerify && (
+          <PillButton
+            size="sm"
+            variant="soft"
+            icon={RefreshCw}
+            loading={verify.verifying}
+            disabled={verify.verifying || verify.cooldownSec > 0}
+            title={
+              verify.cooldownSec > 0
+                ? t("luchikey.orders.verifyCooldown", {
+                    seconds: verify.cooldownSec,
+                  })
+                : undefined
+            }
+            onClick={() => void verify.run()}
+          >
+            {t("luchikey.orders.verify")}
           </PillButton>
         )}
         {phase === "pending" && (
@@ -165,6 +197,38 @@ export function OrderRow(props: OrderRowProps) {
           />
         )}
       </div>
+      {cryptoResume.unavailable && (
+        <p className="m-0 basis-full ps-[52px] text-[12px] text-[var(--lk-ink-3)]">
+          {t("luchikey.orders.checkoutGone")}
+        </p>
+      )}
+      {verify.inlineMessage && (
+        <div
+          role="status"
+          className="flex basis-full flex-wrap items-center gap-2 ps-[52px] text-[12.5px] text-[var(--lk-ink-2)]"
+        >
+          <span>{verify.inlineMessage}</span>
+          {verify.showSupport &&
+            (onTicket ? (
+              <PillButton
+                size="sm"
+                variant="link"
+                icon={LifeBuoy}
+                onClick={() => onTicket("problem")}
+              >
+                {t("luchikey.orders.problemTicket")}
+              </PillButton>
+            ) : (
+              <ContactSupportLink
+                topic={t("luchikey.coupons.contactTopic")}
+                detail={t("luchikey.coupons.orders.contactDetail", {
+                  no: order.outTradeNo,
+                  status: statusText,
+                })}
+              />
+            ))}
+        </div>
+      )}
       <OrderFacts order={order} />
       <ConfirmDialog
         isOpen={confirming}
@@ -206,20 +270,6 @@ function useCancelOrder(
     };
   }, [onCancellingChange]);
 
-  const refreshAfterPaid = () => {
-    // 其实已经付了：余额变了；入账时网关生成一张兑换码当场兑换掉，兑换记录里也多一条
-    const keys = [
-      relayQueryKeys.dashboard,
-      relayQueryKeys.redeemHistory,
-      ...(order.orderType === "subscription"
-        ? [relayQueryKeys.subscriptions, relayQueryKeys.platformQuotas]
-        : []),
-    ];
-    keys.forEach(
-      (queryKey) => void queryClient.invalidateQueries({ queryKey }),
-    );
-  };
-
   const run = async () => {
     if (cancellingRef.current) return;
     cancellingRef.current = true;
@@ -243,7 +293,7 @@ function useCancelOrder(
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.paymentOrder(order.id),
       });
-      if (result.alreadyPaid) refreshAfterPaid();
+      if (result.alreadyPaid) refreshAfterOrderPaid(queryClient, order);
     } catch (error) {
       if (!isSameSessionTarget(queryClient, target)) return;
       toast.error(

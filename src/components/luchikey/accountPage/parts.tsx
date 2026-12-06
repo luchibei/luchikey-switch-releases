@@ -31,7 +31,7 @@ export function AccountSection({
           <h2
             id={id}
             tabIndex={-1}
-            className="m-0 rounded-[6px] text-[16px] font-extrabold leading-[22px] text-[var(--lk-ink-1)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
+            className="m-0 scroll-mt-3 rounded-[6px] text-[16px] font-extrabold leading-[22px] text-[var(--lk-ink-1)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
           >
             {title}
           </h2>

@@ -64,7 +64,10 @@ export interface ResetLink {
   token: string;
 }
 
-function allowedHost(url: URL, relayHost: string | undefined): boolean {
+export function isSiteLinkHost(
+  url: URL,
+  relayHost: string | undefined,
+): boolean {
   const host = url.hostname.toLowerCase();
   const siteHost = host === SITE_DOMAIN || host.endsWith(`.${SITE_DOMAIN}`);
   const isRelay = relayHost !== undefined && host === relayHost.toLowerCase();
@@ -89,7 +92,7 @@ export function parseResetLink(
   } catch {
     return null;
   }
-  if (!allowedHost(url, relayHost)) return null;
+  if (!isSiteLinkHost(url, relayHost)) return null;
   if (!url.pathname.replace(/\/+$/, "").endsWith(RESET_PATH)) return null;
   const email = (url.searchParams.get("email") ?? "").trim();
   const token = (url.searchParams.get("token") ?? "").trim();

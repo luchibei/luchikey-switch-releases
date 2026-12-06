@@ -6,6 +6,7 @@ import type { PricingGroup, PricingModel } from "@/lib/api/relayPricing";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { copyText } from "@/lib/clipboard";
 import type { GlobalPage } from "@/lib/navigation";
+import { resolveBaseRate } from "@/lib/luchikey/modelPrice";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -14,13 +15,25 @@ import {
   useGroupRates,
   useModelPlaza,
   useModelPricing,
+  usePricingDescription,
 } from "../account/pricingQueries";
 import { requestCreateKey } from "../keys/createKeyIntent";
+import { useContactSupport } from "../support/contact/ContactCenter";
+import { ContactSupportLink } from "../support/contact/ContactSupportLink";
 import { useTopUpState } from "../wallet/payment/useTopUpState";
 import { ByModelList } from "./ByModelList";
-import { PriceFilters, type PriceViewMode } from "./PriceFilters";
+import { PriceDescription } from "./PriceDescription";
+import { PriceFilters } from "./PriceFilters";
 import { PriceGroupCard } from "./PriceGroupCard";
 import { subscribePriceViewRequest, takePriceViewPayload } from "./priceIntent";
+import { usePricePrefs } from "./pricePrefs";
+import {
+  buildGroupOptions,
+  buildRateOptions,
+  buildSearchText,
+  isImageModel,
+  rateKey,
+} from "./priceSearch";
 
 interface PricesPageProps {
   onNavigate: (page: GlobalPage) => void;
@@ -43,16 +56,22 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     Boolean(publicSettings?.modelPlazaEnabled) &&
     !publicSettings?.modelPlazaRequireAuth;
 
+  const contact = useContactSupport();
+  const canFetchDescription =
+    signedIn &&
+    Boolean(publicSettings?.modelPlazaEnabled) &&
+    !publicSettings?.modelPlazaRequireAuth;
   const pricingQuery = useModelPricing(signedIn);
   const plazaQuery = useModelPlaza(canShowPublicPlaza);
+  const descriptionQuery = usePricingDescription(canFetchDescription);
   const groupsQuery = useRelayGroups();
   const groupRatesQuery = useGroupRates(signedIn);
 
   const activeQuery = signedIn ? pricingQuery : plazaQuery;
   const pricingData = activeQuery.data;
 
-  const [mode, setMode] = useState<PriceViewMode>("byGroup");
-  const [platform, setPlatform] = useState("all");
+  const [prefs, setPrefs] = usePricePrefs();
+  const { mode, platform, groupId, rate, imageOnly } = prefs;
   const [search, setSearch] = useState("");
   const [keyScope, setKeyScope] = useState<{
     groupIds: number[];
@@ -65,11 +84,11 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     const prevOwner = lastOwnerRef.current;
     lastOwnerRef.current = currentOwner;
     const switchedAccount = prevOwner !== null && prevOwner !== currentOwner;
-    if (signedIn && !switchedAccount) return;
+    if (!switchedAccount) return;
     setKeyScope(null);
-    setPlatform("all");
     setSearch("");
-  }, [signedIn, currentOwner]);
+    setPrefs({ platform: "all", groupId: "all", rate: "all" });
+  }, [currentOwner, setPrefs]);
 
   useEffect(() => {
     const applyIntent = () => {
@@ -77,7 +96,12 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
       if (!payload) return;
       if (payload.groupIds && payload.groupIds.length > 0) {
         setKeyScope({ groupIds: payload.groupIds, keyName: payload.keyName });
-        setMode("byGroup");
+        setPrefs({
+          mode: "byGroup",
+          groupId: "all",
+          rate: "all",
+          imageOnly: false,
+        });
       }
       if (payload.search !== undefined) {
         setSearch(payload.search);
@@ -85,7 +109,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     };
     applyIntent();
     return subscribePriceViewRequest(applyIntent);
-  }, []);
+  }, [setPrefs]);
 
   useEffect(
     () => () => {
@@ -147,6 +171,57 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     return allGroups.filter((g) => wanted.has(g.id));
   }, [allGroups, keyScope]);
 
+  const groupOptions = useMemo(
+    () =>
+      buildGroupOptions(
+        scopedGroups,
+        activePlatform,
+        rate,
+        groupRatesQuery.data,
+        t,
+      ),
+    [scopedGroups, activePlatform, rate, groupRatesQuery.data, t],
+  );
+
+  const activeGroupId =
+    groupId !== "all" && groupOptions.some((o) => o.id === groupId)
+      ? groupId
+      : "all";
+
+  const rateOptions = useMemo(
+    () =>
+      buildRateOptions(
+        scopedGroups,
+        activePlatform,
+        activeGroupId,
+        groupRatesQuery.data,
+      ),
+    [scopedGroups, activePlatform, activeGroupId, groupRatesQuery.data],
+  );
+
+  const activeRate =
+    rate !== "all" && rateOptions.some((o) => o.value === rate) ? rate : "all";
+
+  const hasImageModels = useMemo(
+    () => scopedGroups.some((g) => g.models.some(isImageModel)),
+    [scopedGroups],
+  );
+
+  const facetGroups = useMemo(
+    () =>
+      scopedGroups.filter((g) => {
+        if (activeGroupId !== "all" && g.id !== activeGroupId) return false;
+        if (
+          activeRate !== "all" &&
+          rateKey(resolveBaseRate(g, groupRatesQuery.data)) !== activeRate
+        ) {
+          return false;
+        }
+        return true;
+      }),
+    [scopedGroups, activeGroupId, activeRate, groupRatesQuery.data],
+  );
+
   const queryLower = search.trim().toLowerCase();
   const modelMatches = useCallback(
     (group: PricingGroup, model: PricingModel) => {
@@ -162,23 +237,29 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
           return false;
         }
       }
-      if (queryLower && !model.name.toLowerCase().includes(queryLower)) {
+      if (imageOnly && !isImageModel(model)) {
+        return false;
+      }
+      if (
+        queryLower &&
+        !buildSearchText(group, model, t).includes(queryLower)
+      ) {
         return false;
       }
       return true;
     },
-    [activePlatform, queryLower],
+    [activePlatform, imageOnly, queryLower, t],
   );
 
   const visibleGroupBlocks = useMemo(
     () =>
-      scopedGroups
+      facetGroups
         .map((group) => ({
           group,
           models: group.models.filter((m) => modelMatches(group, m)),
         }))
         .filter((item) => item.models.length > 0),
-    [scopedGroups, modelMatches],
+    [facetGroups, modelMatches],
   );
 
   const keyScopeDisplay = useMemo(() => {
@@ -189,8 +270,21 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     return { keyName: keyScope.keyName, groupsText: names };
   }, [keyScope, allGroups]);
 
+  const hasActiveFilters =
+    activePlatform !== "all" ||
+    activeGroupId !== "all" ||
+    activeRate !== "all" ||
+    imageOnly ||
+    Boolean(queryLower) ||
+    Boolean(keyScope);
+
   const resetFilters = () => {
-    setPlatform("all");
+    setPrefs({
+      platform: "all",
+      groupId: "all",
+      rate: "all",
+      imageOnly: false,
+    });
     setSearch("");
     setKeyScope(null);
   };
@@ -271,14 +365,24 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
                   error: relayErrorMessage(t, activeQuery.error),
                 })}
           </p>
-          <PillButton
-            size="sm"
-            variant="outline"
-            loading={activeQuery.isFetching}
-            onClick={() => void activeQuery.refetch()}
-          >
-            {t("luchikey.pricing.refresh")}
-          </PillButton>
+          <div className="flex flex-wrap items-center gap-2">
+            <PillButton
+              size="sm"
+              variant="outline"
+              loading={activeQuery.isFetching}
+              onClick={() => void activeQuery.refetch()}
+            >
+              {t("luchikey.pricing.refresh")}
+            </PillButton>
+            <ContactSupportLink
+              topic={t("luchikey.contact.topics.pricesFailed")}
+              detail={
+                backendOnly
+                  ? undefined
+                  : relayErrorMessage(t, activeQuery.error)
+              }
+            />
+          </div>
         </div>
       );
     }
@@ -298,7 +402,10 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             <PillButton
               size="sm"
               variant="outline"
-              onClick={() => onNavigate("lkAccount")}
+              aria-haspopup="dialog"
+              onClick={() =>
+                contact.open({ topic: t("luchikey.contact.topics.noGroups") })
+              }
             >
               {t("luchikey.pricing.contactSupport")}
             </PillButton>
@@ -336,7 +443,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     if (mode === "byModel") {
       return (
         <ByModelList
-          groups={scopedGroups}
+          groups={facetGroups}
           filterFn={modelMatches}
           usdToCnyRate={pricingData?.usdToCnyRate ?? 0}
           currencyMeta={pricingData?.currency ?? null}
@@ -363,8 +470,15 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             bindableGroupIds={signedIn ? bindableGroupIds : undefined}
             serverTimezone={publicSettings?.serverTimezone}
             serverUtcOffset={publicSettings?.serverUtcOffset}
-            defaultExpanded={idx < 2 || Boolean(queryLower || keyScope)}
-            forceExpanded={Boolean(queryLower || keyScope)}
+            defaultExpanded={
+              idx < 2 ||
+              Boolean(
+                queryLower || keyScope || activeGroupId !== "all" || imageOnly,
+              )
+            }
+            forceExpanded={Boolean(
+              queryLower || keyScope || activeGroupId !== "all" || imageOnly,
+            )}
             copiedModel={copiedModel}
             onCopyModel={(name) => void handleCopyModel(name)}
             onCreateKeyForGroup={
@@ -412,6 +526,9 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
               if (signedIn) {
                 void groupRatesQuery.refetch();
                 void groupsQuery.refetch();
+                if (canFetchDescription) {
+                  void descriptionQuery.refetch();
+                }
               }
             }}
           >
@@ -437,6 +554,14 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             </div>
           )}
 
+          <PriceDescription
+            text={
+              signedIn
+                ? (descriptionQuery.data ?? "")
+                : (plazaQuery.data?.description ?? "")
+            }
+          />
+
           {activeQuery.isError && pricingData && (
             <div className="rounded-2xl bg-[var(--lk-status-warn-bg)] px-4 py-2 text-[12.5px] text-[var(--lk-status-warn-fg)]">
               {t("luchikey.pricing.staleBanner")}
@@ -447,10 +572,21 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             <>
               <PriceFilters
                 mode={mode}
-                onModeChange={setMode}
+                onModeChange={(next) => setPrefs({ mode: next })}
                 platforms={platforms}
                 platform={activePlatform}
-                onPlatformChange={setPlatform}
+                onPlatformChange={(next) => setPrefs({ platform: next })}
+                groupOptions={groupOptions}
+                groupId={activeGroupId}
+                onGroupIdChange={(next) => setPrefs({ groupId: next })}
+                rateOptions={rateOptions}
+                rate={activeRate}
+                onRateChange={(next) => setPrefs({ rate: next })}
+                hasImageModels={hasImageModels}
+                imageOnly={imageOnly}
+                onImageOnlyChange={(next) => setPrefs({ imageOnly: next })}
+                hasActiveFilters={hasActiveFilters}
+                onResetFilters={resetFilters}
                 search={search}
                 onSearchChange={setSearch}
                 keyScope={keyScopeDisplay}

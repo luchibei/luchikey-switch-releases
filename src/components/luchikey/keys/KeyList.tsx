@@ -19,9 +19,11 @@ import { cn } from "@/lib/utils";
 import { useOpenStudio } from "../studio/useOpenStudio";
 import type { EditKeyFocusField } from "./EditKeyDialog";
 import { KeyDenseRow } from "./KeyDenseRow";
+import type { KeyQueuePolicy } from "./keyDetailsModel";
 import { KeyRow } from "./KeyRow";
 import type { KeyTestState } from "./keyTestModel";
 import type { ApplyingKey } from "./useApplyKeyTo";
+import type { ResetUsageKind } from "./useResetKeyUsage";
 import { toolsUsingKey, type ToolKeyState } from "./useToolKeys";
 
 interface KeyListProps {
@@ -30,6 +32,9 @@ interface KeyListProps {
   groupRates?: RelayGroupRates;
   usageById: ReadonlyMap<number, RelayKeyUsage>;
   concurrencyById?: ReadonlyMap<number, KeyConcurrencyItem>;
+  queuePolicy?: KeyQueuePolicy;
+  queuePolicyLoading?: boolean;
+  queuePolicyError?: boolean;
   toolKeys: Record<RelayAppId, ToolKeyState>;
   /** 正在给哪把 Key 配置哪个工具 */
   applying: ApplyingKey | null;
@@ -60,6 +65,10 @@ interface KeyListProps {
   onUseElsewhere?: (key: RelayApiKey) => void;
   /** 一键补救：打开编辑并聚焦额度 / 到期日 */
   onRecover?: (key: RelayApiKey, field: EditKeyFocusField) => void;
+  onResetUsage?: (key: RelayApiKey, kind: ResetUsageKind) => void;
+  selecting?: boolean;
+  selectedIds?: ReadonlySet<number>;
+  onToggleSelect?: (key: RelayApiKey) => void;
 }
 
 /**
@@ -72,6 +81,9 @@ export function KeyList({
   groupRates,
   usageById,
   concurrencyById,
+  queuePolicy,
+  queuePolicyLoading,
+  queuePolicyError,
   toolKeys,
   applying,
   compact,
@@ -93,6 +105,10 @@ export function KeyList({
   onDismissTest,
   onUseElsewhere,
   onRecover,
+  onResetUsage,
+  selecting = false,
+  selectedIds,
+  onToggleSelect,
 }: KeyListProps) {
   const { t } = useTranslation();
   const [managedExpanded, setManagedExpanded] = useState(false);
@@ -100,7 +116,7 @@ export function KeyList({
   const { regular, managed } = splitStudioManagedKeys(keys);
 
   const Row = dense ? KeyDenseRow : KeyRow;
-  const renderRow = (key: RelayApiKey) => (
+  const renderRow = (key: RelayApiKey, allowSelect: boolean) => (
     <Row
       key={key.id}
       apiKey={key}
@@ -108,6 +124,9 @@ export function KeyList({
       groupRates={groupRates}
       usage={usageById.get(key.id)}
       concurrency={concurrencyById?.get(key.id)}
+      queuePolicy={queuePolicy}
+      queuePolicyLoading={queuePolicyLoading}
+      queuePolicyError={queuePolicyError}
       inUseBy={toolsUsingKey(toolKeys, key.key)}
       applying={applying?.id === key.id ? applying.app : null}
       applyLocked={applying !== null && applying.id !== key.id}
@@ -125,6 +144,17 @@ export function KeyList({
       onDismissTest={onDismissTest ? () => onDismissTest(key) : undefined}
       onUseElsewhere={onUseElsewhere ? () => onUseElsewhere(key) : undefined}
       onRecover={onRecover ? (field) => onRecover(key, field) : undefined}
+      onResetUsage={
+        onResetUsage ? (kind) => onResetUsage(key, kind) : undefined
+      }
+      selection={
+        allowSelect && selecting && onToggleSelect
+          ? {
+              checked: selectedIds?.has(key.id) ?? false,
+              onToggle: () => onToggleSelect(key),
+            }
+          : undefined
+      }
     />
   );
   const gapClass = dense ? "gap-2" : "gap-3";
@@ -139,7 +169,7 @@ export function KeyList({
     <>
       {regular.length > 0 && (
         <div className={cn("flex flex-col", gapClass)}>
-          {regular.map(renderRow)}
+          {regular.map((key) => renderRow(key, true))}
         </div>
       )}
       {managed.length > 0 && (
@@ -179,10 +209,11 @@ export function KeyList({
           </div>
           <p className="m-0 mt-1 ps-[22px] text-[12px] text-[var(--lk-ink-3)]">
             {t("luchikey.studio.managedGroupHint")}
+            {selecting ? ` · ${t("luchikey.keyTools.bulk.managedNote")}` : ""}
           </p>
           {showManaged && (
             <div className={cn("mt-3 flex flex-col", gapClass)}>
-              {managed.map(renderRow)}
+              {managed.map((key) => renderRow(key, false))}
             </div>
           )}
         </div>

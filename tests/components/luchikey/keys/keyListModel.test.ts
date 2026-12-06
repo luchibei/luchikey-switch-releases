@@ -212,6 +212,38 @@ describe("sortKeys", () => {
     sortKeys(KEYS, "name", usage);
     expect(ids(KEYS)).toEqual(before);
   });
+
+  it("puts the soonest expiry first and never-expiring keys last", () => {
+    const dated = [
+      { ...KEYS[0], id: 10, expiresAt: null },
+      { ...KEYS[0], id: 11, expiresAt: "2026-12-01T00:00:00Z" },
+      { ...KEYS[0], id: 12, expiresAt: "2026-06-01T00:00:00Z" },
+    ];
+    expect(ids(sortKeys(dated, "expiry", usage))).toEqual([12, 11, 10]);
+  });
+
+  it("orders by status: used up, expired, active, disabled", () => {
+    const byStatus = [
+      { ...KEYS[0], id: 20, status: "inactive", expiresAt: null },
+      { ...KEYS[0], id: 21, status: "active", expiresAt: null },
+      {
+        ...KEYS[0],
+        id: 22,
+        status: "active",
+        expiresAt: "2020-01-01T00:00:00Z",
+      },
+      { ...KEYS[0], id: 23, status: "quota_exhausted", expiresAt: null },
+    ];
+    expect(ids(sortKeys(byStatus, "status", usage, undefined, NOW))).toEqual([
+      23, 22, 21, 20,
+    ]);
+  });
+
+  it("pins keys in use by a tool on top whatever the order, keeping the rest stable", () => {
+    expect(
+      ids(sortKeys(KEYS, "created", usage, (k) => k.id === 1 || k.id === 4)),
+    ).toEqual([1, 4, 5, 2, 3]);
+  });
 });
 
 describe("list preferences", () => {

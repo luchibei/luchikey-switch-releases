@@ -9,12 +9,15 @@ import {
   FIELD_LABEL_CLASS,
   FieldError,
   NARROW_DIALOG_CLASS,
+  PasswordInput,
   PillButton,
 } from "@/components/luchikey/kit";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
+  isRelayError,
   relayAccountApi,
   type RelayApiKey,
   type RelayGroup,
@@ -30,16 +33,24 @@ import {
 } from "../account/accountQueries";
 import { ApplyKeyStep } from "./ApplyKeyStep";
 import {
-  CreateKeyLimitFields,
+  CreateKeyQuotaField,
   fieldErrorId,
-  fieldErrorsFor,
   invalidProps,
-  isValidExpiryDays,
   parseOptionalNumber,
   type CreateKeyFieldErrors,
 } from "./CreateKeyLimitFields";
+import { CUSTOM_KEY_MAX, validateCustomKey } from "./customKeyRule";
+import { ipList, limitValue } from "./editKeyForm";
+import {
+  CreateExpiryField,
+  resolveCreateExpiry,
+  type CreateExpiryMode,
+} from "./ExpiryField";
 import { ExtraGroupsPicker, unavailableGroupIds } from "./ExtraGroupsPicker";
 import { GroupSelector } from "./GroupSelector";
+import type { KeyScenario } from "./groupScenarios";
+import { KeyLimitInputs } from "./KeyLimitInputs";
+import { ScenarioPicker } from "./ScenarioPicker";
 import { formatGroupRateLabel } from "./groupLabel";
 
 const MAX_NAME_LENGTH = 100;
@@ -53,6 +64,7 @@ interface CreateKeyDialogProps {
   initialGroupId?: number | null;
   /** 建好之后（刷新列表） */
   onCreated: () => void;
+  onUseElsewhere?: (apiKey: RelayApiKey) => void;
 }
 
 /** 新建 Key → 问「用于哪些工具」→ 写配置并切到中转站。 */
@@ -64,6 +76,7 @@ export function CreateKeyDialog({
   groupRates,
   initialGroupId,
   onCreated,
+  onUseElsewhere,
 }: CreateKeyDialogProps) {
   const { t } = useTranslation();
   const [created, setCreated] = useState<RelayApiKey | null>(null);
@@ -98,6 +111,14 @@ export function CreateKeyDialog({
             apiKey={created}
             groups={groups}
             onApplyingChange={setApplying}
+            onUseElsewhere={
+              onUseElsewhere
+                ? (key) => {
+                    onOpenChange(false);
+                    onUseElsewhere(key);
+                  }
+                : undefined
+            }
             onDone={() => onOpenChange(false)}
           />
         ) : (
@@ -150,11 +171,21 @@ function FormStep({
   }, []);
   const ids = {
     name: useId(),
+    customKey: useId(),
+    customKeyToggle: useId(),
     quota: useId(),
     expiry: useId(),
+    concurrencyLimit: useId(),
+    rateLimit5h: useId(),
+    rateLimit1d: useId(),
+    rateLimit7d: useId(),
+    ipWhitelist: useId(),
+    ipBlacklist: useId(),
     morePanel: useId(),
   };
   const [name, setName] = useState("");
+  const [useCustomKey, setUseCustomKey] = useState(false);
+  const [customKey, setCustomKey] = useState("");
   const [groupId, setGroupId] = useState<string>(() => {
     if (initialGroupId && groups.some((group) => group.id === initialGroupId)) {
       return String(initialGroupId);
@@ -164,7 +195,17 @@ function FormStep({
   // 「同时使用其他分组」（可选）
   const [extraGroupIds, setExtraGroupIds] = useState<number[]>([]);
   const [quota, setQuota] = useState("");
-  const [expiry, setExpiry] = useState("");
+  const [expiryMode, setExpiryMode] = useState<CreateExpiryMode>("never");
+  const [customExpiryAt, setCustomExpiryAt] = useState("");
+  const [concurrencyLimit, setConcurrencyLimit] = useState("");
+  const [rateLimit5h, setRateLimit5h] = useState("");
+  const [rateLimit1d, setRateLimit1d] = useState("");
+  const [rateLimit7d, setRateLimit7d] = useState("");
+  const [ipWhitelist, setIpWhitelist] = useState("");
+  const [ipBlacklist, setIpBlacklist] = useState("");
+  const [activeScenario, setActiveScenario] = useState<KeyScenario | null>(
+    null,
+  );
   const [moreOpen, setMoreOpen] = useState(false);
   // 整张表单的出错（没选分组、其他分组停用了、创建失败）：显示在按钮正上方
   const [error, setError] = useState<string | null>(null);
@@ -223,53 +264,158 @@ function FormStep({
     if (quota.trim()) {
       badges.push(t("luchikey.keys.quotaSetBadge"));
     }
-    const parsedDays = parseOptionalNumber(expiry);
+    const resolvedExpiry = resolveCreateExpiry(expiryMode, customExpiryAt, t);
+    if (resolvedExpiry.days !== null) {
+      badges.push(
+        t("luchikey.keys.expirySetBadge", { days: resolvedExpiry.days }),
+      );
+    }
+    if (useCustomKey) {
+      badges.push(t("luchikey.keyTools.customKey.badge"));
+    }
     if (
-      parsedDays !== null &&
-      parsedDays !== "bad" &&
-      isValidExpiryDays(parsedDays)
+      concurrencyLimit.trim() ||
+      rateLimit5h.trim() ||
+      rateLimit1d.trim() ||
+      rateLimit7d.trim()
     ) {
-      badges.push(t("luchikey.keys.expirySetBadge", { days: parsedDays }));
+      badges.push(t("luchikey.keyTools.createLimits.limitsBadge"));
+    }
+    if (ipWhitelist.trim() || ipBlacklist.trim()) {
+      badges.push(t("luchikey.keyTools.createLimits.ipBadge"));
     }
     return badges;
-  }, [extraGroupIds.length, quota, expiry, t]);
+  }, [
+    extraGroupIds.length,
+    quota,
+    expiryMode,
+    customExpiryAt,
+    useCustomKey,
+    concurrencyLimit,
+    rateLimit5h,
+    rateLimit1d,
+    rateLimit7d,
+    ipWhitelist,
+    ipBlacklist,
+    t,
+  ]);
 
   // 同一份表单（内容没改）再点一次用同一个幂等键：上次其实建成了、只是回应超时，也不会建两把
   const requestId = useMemo(
     () => crypto.randomUUID(),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 表单内容变了才换新键
-    [name, groupId, extraGroupIds, quota, expiry],
+    [
+      name,
+      groupId,
+      extraGroupIds,
+      quota,
+      expiryMode,
+      customExpiryAt,
+      useCustomKey,
+      customKey,
+      concurrencyLimit,
+      rateLimit5h,
+      rateLimit1d,
+      rateLimit7d,
+      ipWhitelist,
+      ipBlacklist,
+    ],
   );
 
   const submit = async () => {
     if (submitting || inFlightRef.current) return;
     if (!groupId) return setError(t("luchikey.keys.needGroup"));
     const effectiveName = name.trim() || selectedGroup?.name.trim() || "";
-    const nextFieldErrors = fieldErrorsFor(t, {
-      name: effectiveName,
-      quota,
-      expiry,
-    });
+    const nextFieldErrors: CreateKeyFieldErrors = {};
+    if (!effectiveName) nextFieldErrors.name = t("luchikey.keys.needName");
+    const quotaParsed = parseOptionalNumber(quota);
+    if (quotaParsed === "bad" || (quotaParsed !== null && quotaParsed < 0)) {
+      nextFieldErrors.quota = t("luchikey.keys.badQuota");
+    }
+    const expiryResolved = resolveCreateExpiry(expiryMode, customExpiryAt, t);
+    if (expiryResolved.error) {
+      nextFieldErrors.expiry = expiryResolved.error;
+    }
+    if (useCustomKey) {
+      const problem = validateCustomKey(customKey);
+      if (problem) {
+        nextFieldErrors.customKey = t(`luchikey.keyTools.customKey.${problem}`);
+      }
+    }
+    const concurrency = limitValue(concurrencyLimit, true);
+    if (concurrency === null) {
+      nextFieldErrors.concurrencyLimit = t("luchikey.keyEdit.badConcurrency");
+    }
+    const rate5h = limitValue(rateLimit5h);
+    if (rate5h === null) {
+      nextFieldErrors.rateLimit5h = t("luchikey.keyEdit.badRateLimit");
+    }
+    const rate1d = limitValue(rateLimit1d);
+    if (rate1d === null) {
+      nextFieldErrors.rateLimit1d = t("luchikey.keyEdit.badRateLimit");
+    }
+    const rate7d = limitValue(rateLimit7d);
+    if (rate7d === null) {
+      nextFieldErrors.rateLimit7d = t("luchikey.keyEdit.badRateLimit");
+    }
+    const whitelist = ipList(ipWhitelist);
+    if (whitelist === null) {
+      nextFieldErrors.ipWhitelist = t("luchikey.keyEdit.badIp");
+    }
+    const blacklist = ipList(ipBlacklist);
+    if (blacklist === null) {
+      nextFieldErrors.ipBlacklist = t("luchikey.keyEdit.badIp");
+    }
     setFieldErrors(nextFieldErrors);
-    // 额度、有效期在「更多选项」里：出错时展开，免得错误藏在收起的面板里
-    if (nextFieldErrors.quota || nextFieldErrors.expiry) setMoreOpen(true);
+    // 额度、有效期、自定义 Key、限额与 IP 在「更多选项」里：出错时展开，免得错误藏在收起的面板里
+    if (
+      nextFieldErrors.customKey ||
+      nextFieldErrors.quota ||
+      nextFieldErrors.expiry ||
+      nextFieldErrors.concurrencyLimit ||
+      nextFieldErrors.rateLimit5h ||
+      nextFieldErrors.rateLimit1d ||
+      nextFieldErrors.rateLimit7d ||
+      nextFieldErrors.ipWhitelist ||
+      nextFieldErrors.ipBlacklist
+    ) {
+      setMoreOpen(true);
+    }
     // 勾着的其他分组在这期间停用了（分组列表刷新过）：先去掉并自动展开面板让用户可移除
     if (unavailableGroupIds(extraGroupIds, groups).length > 0) {
       setMoreOpen(true);
       return setError(t("luchikey.extraGroups.unavailableHint"));
     }
-    const firstInvalid = (["name", "quota", "expiry"] as const).find(
-      (field) => nextFieldErrors[field],
-    );
+    const firstInvalid = (
+      [
+        "name",
+        "customKey",
+        "quota",
+        "expiry",
+        "concurrencyLimit",
+        "rateLimit5h",
+        "rateLimit1d",
+        "rateLimit7d",
+        "ipWhitelist",
+        "ipBlacklist",
+      ] as const
+    ).find((field) => nextFieldErrors[field]);
     if (firstInvalid) {
       setError(null);
       setFocusTarget(ids[firstInvalid]);
       return;
     }
-    const quotaValue = parseOptionalNumber(quota);
-    const expiryValue = parseOptionalNumber(expiry);
-    // 上面已经按同样的规则校验过，走不到这里；只为把类型收窄成数字
-    if (quotaValue === "bad" || expiryValue === "bad") return;
+    if (
+      quotaParsed === "bad" ||
+      concurrency === null ||
+      rate5h === null ||
+      rate1d === null ||
+      rate7d === null ||
+      whitelist === null ||
+      blacklist === null
+    ) {
+      return;
+    }
     setError(null);
     inFlightRef.current = true;
     setSubmitting(true);
@@ -281,9 +427,16 @@ function FormStep({
         name: effectiveName,
         groupId: primary,
         groupIds: extras.length > 0 ? [primary, ...extras] : null,
-        quota: quotaValue,
-        expiresInDays: expiryValue,
+        quota: quotaParsed,
+        expiresInDays: expiryResolved.days,
         requestId,
+        ...(useCustomKey && { customKey }),
+        ...(concurrency > 0 && { concurrencyLimit: concurrency }),
+        ...(rate5h > 0 && { rateLimit5h: rate5h }),
+        ...(rate1d > 0 && { rateLimit1d: rate1d }),
+        ...(rate7d > 0 && { rateLimit7d: rate7d }),
+        ...(whitelist.length > 0 && { ipWhitelist: whitelist }),
+        ...(blacklist.length > 0 && { ipBlacklist: blacklist }),
       });
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
@@ -296,6 +449,10 @@ function FormStep({
       setError(
         t("luchikey.keys.createFailed", { error: relayErrorMessage(t, err) }),
       );
+      if (isRelayError(err) && err.reason === "API_KEY_EXISTS") {
+        setMoreOpen(true);
+        setFocusTarget(ids.customKey);
+      }
       reportError(err);
     } finally {
       inFlightRef.current = false;
@@ -325,6 +482,23 @@ function FormStep({
             <Label className={FIELD_LABEL_CLASS}>
               {t("luchikey.keys.createGroup")}
             </Label>
+            <ScenarioPicker
+              groups={groups}
+              groupRates={groupRates}
+              activeScenario={activeScenario}
+              disabled={submitting}
+              onSelect={(scenario, picked) => {
+                setActiveScenario(scenario);
+                if (picked) {
+                  const value = String(picked.id);
+                  setGroupId(value);
+                  setExtraGroupIds((current) =>
+                    current.filter((id) => String(id) !== value),
+                  );
+                  setError(null);
+                }
+              }}
+            />
             <GroupSelector
               groups={groups}
               value={groupId}
@@ -334,6 +508,7 @@ function FormStep({
               listMaxHeightClass="max-h-none"
               onChange={(value) => {
                 setGroupId(value);
+                setActiveScenario(null);
                 // 选成主分组的那个不再算「其他分组」
                 setExtraGroupIds((current) =>
                   current.filter((id) => String(id) !== value),
@@ -428,6 +603,50 @@ function FormStep({
                 id={ids.morePanel}
                 className="flex flex-col gap-3.5 px-3 pb-3 pt-2"
               >
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor={ids.customKeyToggle}
+                    className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-[var(--lk-ink-1)]"
+                  >
+                    <Checkbox
+                      id={ids.customKeyToggle}
+                      checked={useCustomKey}
+                      onCheckedChange={(checked) => {
+                        setUseCustomKey(checked === true);
+                        clearFieldError("customKey");
+                      }}
+                    />
+                    {t("luchikey.keyTools.customKey.toggle")}
+                  </label>
+                  {useCustomKey && (
+                    <div className="flex flex-col gap-1.5 ps-6">
+                      <PasswordInput
+                        id={ids.customKey}
+                        maxLength={CUSTOM_KEY_MAX}
+                        autoComplete="off"
+                        spellCheck={false}
+                        className={cn(FIELD_CLASS, "font-mono")}
+                        placeholder={t(
+                          "luchikey.keyTools.customKey.placeholder",
+                        )}
+                        value={customKey}
+                        onValueChange={(value) => {
+                          setCustomKey(value);
+                          clearFieldError("customKey");
+                        }}
+                        {...invalidProps(ids.customKey, fieldErrors.customKey)}
+                      />
+                      {fieldErrors.customKey && (
+                        <FieldError id={fieldErrorId(ids.customKey)}>
+                          {fieldErrors.customKey}
+                        </FieldError>
+                      )}
+                      <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                        {t("luchikey.keyTools.customKey.hint")}
+                      </p>
+                    </div>
+                  )}
+                </div>
                 {groupId && (groups.length > 1 || extraGroupIds.length > 0) && (
                   <ExtraGroupsPicker
                     primaryId={Number(groupId)}
@@ -438,20 +657,64 @@ function FormStep({
                     disabled={submitting}
                   />
                 )}
-                <CreateKeyLimitFields
-                  ids={ids}
+                <CreateKeyQuotaField
+                  id={ids.quota}
                   quota={quota}
-                  expiry={expiry}
-                  errors={fieldErrors}
+                  error={fieldErrors.quota}
                   onQuotaChange={(value) => {
                     setQuota(value);
                     clearFieldError("quota");
                   }}
-                  onExpiryChange={(value) => {
-                    setExpiry(value);
+                />
+                <CreateExpiryField
+                  id={ids.expiry}
+                  mode={expiryMode}
+                  customAt={customExpiryAt}
+                  error={fieldErrors.expiry}
+                  disabled={submitting}
+                  onModeChange={(mode) => {
+                    setExpiryMode(mode);
+                    clearFieldError("expiry");
+                  }}
+                  onCustomAtChange={(value) => {
+                    setCustomExpiryAt(value);
                     clearFieldError("expiry");
                   }}
                 />
+                <div className="flex flex-col gap-2 border-t border-[var(--lk-line)] pt-2.5">
+                  <span className="text-[12px] font-bold leading-4 text-[var(--lk-ink-2)]">
+                    {t("luchikey.keyTools.createLimits.sectionTitle")}
+                  </span>
+                  <KeyLimitInputs
+                    ids={ids}
+                    values={{
+                      concurrencyLimit,
+                      rateLimit5h,
+                      rateLimit1d,
+                      rateLimit7d,
+                      ipWhitelist,
+                      ipBlacklist,
+                    }}
+                    errors={fieldErrors}
+                    disabled={submitting}
+                    onChange={(field, value) => {
+                      clearFieldError(field);
+                      if (field === "concurrencyLimit") {
+                        setConcurrencyLimit(value);
+                      } else if (field === "rateLimit5h") {
+                        setRateLimit5h(value);
+                      } else if (field === "rateLimit1d") {
+                        setRateLimit1d(value);
+                      } else if (field === "rateLimit7d") {
+                        setRateLimit7d(value);
+                      } else if (field === "ipWhitelist") {
+                        setIpWhitelist(value);
+                      } else {
+                        setIpBlacklist(value);
+                      }
+                    }}
+                  />
+                </div>
               </div>
             )}
           </div>

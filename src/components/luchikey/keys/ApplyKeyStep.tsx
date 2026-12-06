@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Activity, Check, Copy, PlugZap } from "lucide-react";
+import { Activity, Check, Copy, PlugZap, Share2 } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
   DialogActions,
@@ -18,6 +18,7 @@ import { formatAppList } from "@/lib/luchikey/relay";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useApplyRelayKey } from "../useRelayActions";
 import { KeyTestResultLine } from "./KeyTestResultLine";
+import { RevealKeyRow } from "./RevealKeyRow";
 import { useKeyTests } from "./useKeyTests";
 
 const TOOL_MARK_SIZE = 32;
@@ -26,16 +27,19 @@ interface ApplyKeyStepProps {
   apiKey: RelayApiKey;
   groups: RelayGroup[];
   onApplyingChange?: (busy: boolean) => void;
+  onUseElsewhere?: (apiKey: RelayApiKey) => void;
   onDone: () => void;
 }
 
 /**
- * 新建对话框的第二步：先能复制这把 Key、测一下连接；再问「用于哪些工具」，选好后写配置并切到中转站。
+ * 新建对话框的第二步：展示打码 Key（可看原文、复制）、测试连接、在其他软件中使用；
+ * 若分组支持本机工具，则询问「用于哪些工具」，选好后写配置并切到中转站。
  */
 export function ApplyKeyStep({
   apiKey,
   groups,
   onApplyingChange,
+  onUseElsewhere,
   onDone,
 }: ApplyKeyStepProps) {
   const { t, i18n } = useTranslation();
@@ -43,6 +47,7 @@ export function ApplyKeyStep({
   const tools = supportedTools(apiKey, groups);
   const [selected, setSelected] = useState<RelayAppId[]>(tools);
   const [applying, setApplying] = useState(false);
+  const [revealed, setRevealed] = useState(false);
   const inFlightRef = useRef(false);
 
   useEffect(() => {
@@ -95,58 +100,108 @@ export function ApplyKeyStep({
         description={
           tools.length > 0
             ? t("luchikey.keys.applyHint")
-            : t("luchikey.keys.applyNone")
+            : t("luchikey.keyTools.applyStep.noToolsHint")
         }
       />
-      <NewKeyQuickActions apiKey={apiKey} />
-      {tools.length > 0 && (
-        <div className="flex max-h-[min(50vh,420px)] flex-col gap-2 overflow-y-auto px-7 py-3">
-          {tools.map((app) => (
-            <label
-              key={app}
-              data-app={app}
-              className="lk-tool-tile flex cursor-pointer items-center gap-3 py-2 pe-4 ps-3.5"
-            >
-              <Checkbox
-                checked={selected.includes(app)}
-                disabled={applying}
-                onCheckedChange={(checked) => toggle(app, checked)}
-              />
-              <ToolMark app={app} size={TOOL_MARK_SIZE} />
-              <span className="min-w-0 truncate text-[14px] font-bold text-[var(--lk-ink-1)]">
-                {APP_DISPLAY_NAME[app]}
-              </span>
-            </label>
-          ))}
+      <div className="flex max-h-[min(70vh,560px)] flex-col gap-3 overflow-y-auto px-7 py-2">
+        <div className="flex flex-col gap-1.5">
+          <RevealKeyRow
+            label={t("luchikey.keyTools.applyStep.keyLabel")}
+            apiKey={apiKey.key}
+            revealed={revealed}
+            onToggleReveal={() => setRevealed((value) => !value)}
+            copyLabel={t("luchikey.keyTools.elsewhere.copyNamed", {
+              name: t("luchikey.keyTools.applyStep.keyLabel"),
+            })}
+            testId="lk-apply-step-key"
+            truncate
+          />
+          <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+            {t("luchikey.keyTools.elsewhere.maskedHint")}
+          </p>
         </div>
-      )}
-      <DialogActions>
-        <PillButton variant="muted" onClick={onDone} disabled={applying}>
-          {t("luchikey.keys.applySkip")}
-        </PillButton>
+        <NewKeyQuickActions
+          apiKey={apiKey}
+          applying={applying}
+          onUseElsewhere={
+            tools.length > 0 && onUseElsewhere
+              ? () => onUseElsewhere(apiKey)
+              : undefined
+          }
+        />
         {tools.length > 0 && (
-          <PillButton
-            loading={applying}
-            disabled={selected.length === 0}
-            onClick={() => void apply()}
-          >
-            {t("luchikey.keys.applySubmit")}
-          </PillButton>
+          <div className="flex flex-col gap-2 pt-1">
+            {tools.map((app) => (
+              <label
+                key={app}
+                data-app={app}
+                className="lk-tool-tile flex cursor-pointer items-center gap-3 py-2 pe-4 ps-3.5"
+              >
+                <Checkbox
+                  checked={selected.includes(app)}
+                  disabled={applying}
+                  onCheckedChange={(checked) => toggle(app, checked)}
+                />
+                <ToolMark app={app} size={TOOL_MARK_SIZE} />
+                <span className="min-w-0 truncate text-[14px] font-bold text-[var(--lk-ink-1)]">
+                  {APP_DISPLAY_NAME[app]}
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
+      </div>
+      <DialogActions>
+        {tools.length > 0 ? (
+          <>
+            <PillButton variant="muted" onClick={onDone} disabled={applying}>
+              {t("luchikey.keys.applySkip")}
+            </PillButton>
+            <PillButton
+              loading={applying}
+              disabled={selected.length === 0}
+              onClick={() => void apply()}
+            >
+              {t("luchikey.keys.applySubmit")}
+            </PillButton>
+          </>
+        ) : (
+          <>
+            <PillButton variant="muted" onClick={onDone} disabled={applying}>
+              {t("luchikey.keyTools.applyStep.done")}
+            </PillButton>
+            {onUseElsewhere && (
+              <PillButton
+                disabled={applying}
+                onClick={() => onUseElsewhere(apiKey)}
+              >
+                {t("luchikey.keyTools.applyStep.useElsewhere")}
+              </PillButton>
+            )}
+          </>
         )}
       </DialogActions>
     </>
   );
 }
 
-/** 刚建好的 Key：「复制 Key」「测试连接」，测试结果就地显示 */
-function NewKeyQuickActions({ apiKey }: { apiKey: RelayApiKey }) {
+/** 刚建好的 Key：「复制 Key」「测试连接」「在其他软件中使用」，测试结果就地显示 */
+function NewKeyQuickActions({
+  apiKey,
+  applying,
+  onUseElsewhere,
+}: {
+  apiKey: RelayApiKey;
+  applying: boolean;
+  onUseElsewhere?: () => void;
+}) {
   const { t } = useTranslation();
   const { copied, copy } = useCopyFeedback();
   const tests = useKeyTests();
   const state = tests.stateOf(apiKey.id);
   const test = () => void tests.run(apiKey.id);
   return (
-    <div className="flex flex-col gap-2 px-7 pt-1">
+    <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <PillButton
           variant="outline"
@@ -174,6 +229,17 @@ function NewKeyQuickActions({ apiKey }: { apiKey: RelayApiKey }) {
         >
           {t("luchikey.keyTools.test.button")}
         </PillButton>
+        {onUseElsewhere && (
+          <PillButton
+            variant="outline"
+            size="sm"
+            icon={Share2}
+            disabled={applying}
+            onClick={onUseElsewhere}
+          >
+            {t("luchikey.keyTools.applyStep.useElsewhere")}
+          </PillButton>
+        )}
       </div>
       <KeyTestResultLine apiKey={apiKey} state={state} onRetry={test} />
     </div>

@@ -4,6 +4,7 @@ import type {
   BonusTier,
   PayMethodLimits,
 } from "@/lib/luchikey/payment";
+import { parseHelpImage, type HelpImage } from "@/lib/luchikey/helpImage";
 import { safePaymentUrl } from "@/lib/luchikey/safeUrl";
 import {
   bool,
@@ -138,9 +139,11 @@ const CheckoutSchema = z
     recharge_fee_rate: num(),
     recharge_bonus_tiers: list(TierSchema),
     recharge_bonus_notice: optionalStr(),
+    recharge_bonus_mode: optionalStr(),
     campaign_bonus_active: bool(),
     campaign_bonus_rate: num(),
     help_text: optionalStr(),
+    help_image_url: optionalStr(),
     plans: list(PlanSchema),
     subscription_usd_to_cny_rate: num(0),
   })
@@ -155,6 +158,11 @@ const CheckoutSchema = z
     multiplier: info.balance_recharge_multiplier,
     globalFeeRate: info.recharge_fee_rate,
     bonusTiers: info.recharge_bonus_tiers,
+    bonusMode: (info.recharge_bonus_mode?.trim()
+      ? info.recharge_bonus_mode.trim().toLowerCase() === "discount"
+        ? "discount"
+        : "bonus"
+      : null) as BonusMode | null,
     bonusNotice: info.campaign_bonus_active ? info.recharge_bonus_notice : null,
     /** 充值返现活动（网关确认这个账号有资格）：按比例统一赠送，没给比例时 10%（和网页控制台一样） */
     campaign: info.campaign_bonus_active
@@ -163,13 +171,20 @@ const CheckoutSchema = z
         }
       : null,
     helpText: info.help_text,
+    helpImage: parseHelpImage(info.help_image_url),
     plans: info.plans,
     subscriptionUsdToCnyRate: Math.max(0, info.subscription_usd_to_cny_rate),
   }));
 
-export type CheckoutInfo = z.output<typeof CheckoutSchema>;
+export type CheckoutInfo = Omit<
+  z.output<typeof CheckoutSchema>,
+  "bonusMode" | "helpImage"
+> & {
+  bonusMode?: BonusMode | null;
+  helpImage?: HelpImage | null;
+};
 
-/** `checkout-info` 不带优惠模式，要从 `config` 取（网页控制台漏了这一步，总按赠送模式预览） */
+/** `checkout-info` 没给优惠模式时，从 `config` 取兜底 */
 const ConfigSchema = z
   .object({
     recharge_bonus_mode: optionalStr(),

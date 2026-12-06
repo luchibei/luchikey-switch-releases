@@ -16,16 +16,18 @@ import { formatCount, formatDateTime } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import {
   formatCost,
-  formatDuration,
-  formatTokens,
   modelChain,
   netCost,
   refundBadge,
 } from "@/lib/luchikey/usageFormat";
+import { contentRejected } from "@/lib/luchikey/usageImage";
 import { cn } from "@/lib/utils";
 import { UsageLogDetail } from "./UsageLogDetail";
-import { formatCacheRate } from "./usageExportCsv";
-import { formatTps, outputTps } from "./usageRowMetrics";
+import {
+  rowSpeedLine,
+  rowSubtitleModel,
+  rowTokensLine,
+} from "./usageRowFormat";
 import { uniqueById } from "./usageText";
 import { useUsageDisplaySettings } from "./useUsageDisplaySettings";
 
@@ -42,7 +44,8 @@ export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const [open, setOpen] = useState<number | null>(null);
-  const { showCacheRate } = useUsageDisplaySettings();
+  const { showCacheRate, showUpstreamResponseModel, showLongContextBadge } =
+    useUsageDisplaySettings();
   const pages = logs.data?.pages ?? [];
   // 分页按偏移量：翻页之间有新记录时同一条会出现两次，按 id 去掉
   const items = uniqueById(pages.flatMap((page) => page.items));
@@ -102,6 +105,8 @@ export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
             key={log.id}
             log={log}
             showCacheRate={showCacheRate}
+            showUpstreamResponseModel={showUpstreamResponseModel}
+            showLongContextBadge={showLongContextBadge}
             expanded={open === log.id}
             onToggle={() =>
               setOpen((current) => (current === log.id ? null : log.id))
@@ -141,38 +146,18 @@ export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
   );
 }
 
-/** 首字（或总耗时）· 输出速度 · 缓存命中率（站点允许给用户看时） */
-function speedLine(
-  log: UsageLog,
-  showCacheRate: boolean,
-  t: (key: string, options?: Record<string, unknown>) => string,
-  locale: string,
-): string {
-  const tps = outputTps(log);
-  const cache = showCacheRate ? formatCacheRate(log) : "";
-  return [
-    log.firstTokenMs !== null
-      ? t("luchikey.usage.records.firstToken", {
-          value: formatDuration(log.firstTokenMs, locale),
-        })
-      : formatDuration(log.durationMs, locale),
-    tps !== null
-      ? t("luchikey.usage.records.tps", { value: formatTps(tps) })
-      : null,
-    cache ? t("luchikey.usage.records.cacheRate", { value: cache }) : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-
 function UsageLogRow({
   log,
   showCacheRate,
+  showUpstreamResponseModel,
+  showLongContextBadge,
   expanded,
   onToggle,
 }: {
   log: UsageLog;
   showCacheRate: boolean;
+  showUpstreamResponseModel: boolean;
+  showLongContextBadge: boolean;
   expanded: boolean;
   onToggle: () => void;
 }) {
@@ -180,9 +165,11 @@ function UsageLogRow({
   const locale = i18n.language;
   const detailId = useId();
   const models = modelChain(log.model);
+  const subtitle = rowSubtitleModel(log, showUpstreamResponseModel, t);
   const refund = refundBadge(log);
-  const images = log.imageCount > 0;
-  const speed = speedLine(log, showCacheRate, t, locale);
+  const tokensInfo = rowTokensLine(log, t, locale);
+  const speed = rowSpeedLine(log, showCacheRate, t, locale);
+  const rejected = contentRejected(log);
 
   return (
     <li className="lk-row flex flex-col gap-2 px-3 py-2">
@@ -200,6 +187,14 @@ function UsageLogRow({
           >
             {models.join(" → ") || "—"}
           </span>
+          {subtitle && (
+            <span
+              title={subtitle.title}
+              className="truncate text-[11.5px] leading-4 text-[var(--lk-ink-3)]"
+            >
+              {subtitle.text}
+            </span>
+          )}
           <span className="truncate text-[12px] leading-4 text-[var(--lk-ink-3)]">
             {[
               formatDateTime(log.createdAt, locale),
@@ -208,13 +203,8 @@ function UsageLogRow({
           </span>
         </span>
         <span className="lk-num col-start-1 row-start-2 flex min-w-0 flex-col text-[12px] leading-4 text-[var(--lk-ink-2)] md:col-auto md:row-auto">
-          <span className="truncate">
-            {images
-              ? t("luchikey.usage.records.images", { count: log.imageCount })
-              : t("luchikey.usage.records.tokensInOut", {
-                  input: formatTokens(log.inputTokens, locale),
-                  output: formatTokens(log.outputTokens, locale),
-                })}
+          <span title={tokensInfo.title} className="truncate">
+            {tokensInfo.text}
           </span>
           <span title={speed} className="truncate text-[var(--lk-ink-3)]">
             {speed}
@@ -234,7 +224,7 @@ function UsageLogRow({
               {t(`luchikey.usage.refund.${refund}`)}
             </StatusPill>
           )}
-          {log.longContext && (
+          {log.longContext && showLongContextBadge && (
             <StatusPill tone="info" size="sm">
               {t("luchikey.usage.records.longContext")}
             </StatusPill>
@@ -242,6 +232,24 @@ function UsageLogRow({
           {log.billingType === 1 && (
             <StatusPill tone="cyan" size="sm">
               {t("luchikey.usage.records.subscription")}
+            </StatusPill>
+          )}
+          {log.nativeCompaction && (
+            <StatusPill
+              tone="off"
+              size="sm"
+              title={t("luchikey.usageDetail.compactionTitle")}
+            >
+              {t("luchikey.usageDetail.compaction")}
+            </StatusPill>
+          )}
+          {rejected && (
+            <StatusPill
+              tone="warn"
+              size="sm"
+              title={t("luchikey.usageDetail.image.sources.content_rejected")}
+            >
+              {t("luchikey.usageDetail.image.rejected")}
             </StatusPill>
           )}
         </span>

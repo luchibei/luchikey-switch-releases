@@ -205,7 +205,7 @@ async function openDialog() {
 
 async function enterAmount(dialog: HTMLElement, value: string) {
   const user = userEvent.setup();
-  const input = within(dialog).getByPlaceholderText("或者输入金额");
+  const input = within(dialog).getByPlaceholderText("¥10 – ¥5,000");
   await user.clear(input);
   await user.type(input, value);
 }
@@ -377,8 +377,8 @@ describe("top-up with a coupon", () => {
     );
     // 出错的地方能直接联系客服
     expect(
-      within(dialog).getByRole("button", { name: "联系客服" }),
-    ).toBeInTheDocument();
+      within(dialog).getAllByRole("button", { name: "联系客服" }).length,
+    ).toBeGreaterThanOrEqual(1);
 
     await user.click(pay);
     await waitFor(() =>

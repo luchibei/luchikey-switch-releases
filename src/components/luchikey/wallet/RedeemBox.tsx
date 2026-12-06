@@ -7,8 +7,10 @@ import { Input } from "@/components/ui/input";
 import { PillButton, RoundBadge } from "@/components/luchikey/kit";
 import {
   relayAccountApi,
+  type RelayDashboardStats,
   type RelayRedeemResult,
 } from "@/lib/api/relayAccount";
+import type { Profile } from "@/lib/api/relayProfile";
 import { toast } from "@/lib/toast";
 import { formatUsd } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -26,11 +28,17 @@ import {
   subscribeRedeemFocusRequest,
   takeRedeemFocusRequest,
 } from "./redeemIntent";
+import { extractRedeemCode } from "./redeemCode";
+import { RedeemPasteButton } from "./RedeemPasteButton";
+import { clearShopVisit, takeShopReturn } from "./shopReturn";
+import { ShopReturnHint } from "./ShopReturnHint";
 
 /** 兑换码最多多少个字符 */
 const REDEEM_CODE_MAX_LENGTH = 128;
 /** 兑换余额后「去抽奖」那一行显示多久 */
 const LOTTERY_LINE_MS = 30_000;
+/** 兑换成功后最多等刷新余额 / 并发多久 */
+const REDEEM_REFRESH_WAIT_MS = 2_500;
 
 /**
  * 兑换码输入框：白色胶囊，放在灰色面板上；悬停描一圈深一点的线，聚焦和出错时的描边、光晕
@@ -81,6 +89,32 @@ function useLotteryLine() {
   ] as const;
 }
 
+function redeemedWithFreshData(
+  t: TFunction,
+  result: RelayRedeemResult,
+  locale: string,
+  dashboard: RelayDashboardStats | undefined,
+  profile: Profile | undefined,
+): string {
+  if (result.type === "balance" && dashboard) {
+    return t("luchikey.wallet.redeemedBalanceNow", {
+      amount: formatUsd(result.value, locale),
+      balance: formatUsd(dashboard.availableBalance, locale),
+    });
+  }
+  if (
+    result.type === "concurrency" &&
+    profile &&
+    typeof profile.concurrency === "number"
+  ) {
+    return t("luchikey.wallet.redeemedConcurrencyNow", {
+      value: result.value,
+      total: profile.concurrency,
+    });
+  }
+  return redeemedMessage(t, result, locale);
+}
+
 /**
  * 原生兑换码（POST /redeem）：成功后弹提示、清空输入、刷新余额；失败的原因写在框下面
  * （登录失效时交给 reportError，界面回到未登录）。兑换余额也算抽奖赠送：之后显示「去抽奖」。
@@ -88,10 +122,15 @@ function useLotteryLine() {
 export function RedeemBox() {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const { signedIn, status, reportError } = useRelayAccount();
+  const ownerId = signedIn ? (status?.user?.id ?? null) : null;
   const errorId = useId();
   const [code, setCode] = useState("");
   const [pending, setPending] = useState(false);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
+  const [shopReturned, setShopReturned] = useState(() =>
+    takeShopReturn(Date.now()),
+  );
   // 失败的原因和当时兑换的码的末 4 位（联系客服时带上；整码不外传）
   const [failure, setFailure] = useState<{
     message: string;
@@ -100,13 +139,32 @@ export function RedeemBox() {
   const error = failure?.message ?? null;
   const [lotteryLine, showLotteryLine, hideLotteryLine] = useLotteryLine();
   const inputRef = useRef<HTMLInputElement>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const prevOwnerRef = useRef(ownerId);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  useEffect(() => {
+    if (prevOwnerRef.current !== ownerId) {
+      prevOwnerRef.current = ownerId;
+      clearShopVisit();
+      setShopReturned(false);
+    }
+  }, [ownerId]);
+
+  useEffect(() => {
+    const checkReturn = () => {
+      if (takeShopReturn(Date.now())) setShopReturned(true);
+    };
+    checkReturn();
+    window.addEventListener("focus", checkReturn);
+    return () => window.removeEventListener("focus", checkReturn);
   }, []);
 
   // 钱包栏的「兑换码」快捷操作：进钱包页时（或已经在钱包页上）把光标放进输入框
@@ -118,6 +176,14 @@ export function RedeemBox() {
     return subscribeRedeemFocusRequest(focusIfRequested);
   }, []);
 
+  const applyPastedCode = (nextCode: string) => {
+    setCode(nextCode);
+    setPasteNotice(null);
+    if (failure) setFailure(null);
+    hideLotteryLine();
+    submitRef.current?.focus();
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = code.trim();
@@ -125,15 +191,22 @@ export function RedeemBox() {
     inFlightRef.current = true;
     setPending(true);
     setFailure(null);
+    setPasteNotice(null);
     const target = captureProfileTarget(queryClient);
     try {
       const result = await relayAccountApi.redeem(trimmed);
       if (!isSameSessionTarget(queryClient, target)) return;
-      toast.success(redeemedMessage(t, result, i18n.language));
-      if (mountedRef.current) setCode("");
-      // 兑换记录里多了这一条；订阅兑换也刷新我的订阅
+      clearShopVisit();
+      if (mountedRef.current) {
+        setCode("");
+        setShopReturned(false);
+      }
+      // 兑换记录里多了这一条；所有类型都让 profile 失效（含并发数）
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.redeemHistory,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.profile,
       });
       if (result.type === "balance" && result.value > 0) {
         // 兑换的余额也计入抽奖赠送：次数、奖池一起刷新
@@ -154,9 +227,41 @@ export function RedeemBox() {
           queryKey: relayQueryKeys.platformQuotas,
         });
       }
-      await queryClient.invalidateQueries({
-        queryKey: relayQueryKeys.dashboard,
+      let timedOut = false;
+      const refreshPromise = Promise.all([
+        queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard }),
+        ...(result.type === "concurrency"
+          ? [
+              queryClient.invalidateQueries({
+                queryKey: relayQueryKeys.profile,
+              }),
+            ]
+          : []),
+      ]).catch(() => {
+        timedOut = true;
       });
+      await Promise.race([
+        refreshPromise,
+        new Promise<void>((resolve) => {
+          window.setTimeout(() => {
+            timedOut = true;
+            resolve();
+          }, REDEEM_REFRESH_WAIT_MS);
+        }),
+      ]);
+      if (!isSameSessionTarget(queryClient, target)) return;
+      const message = timedOut
+        ? redeemedMessage(t, result, i18n.language)
+        : redeemedWithFreshData(
+            t,
+            result,
+            i18n.language,
+            queryClient.getQueryData<RelayDashboardStats>(
+              relayQueryKeys.dashboard,
+            ),
+            queryClient.getQueryData<Profile>(relayQueryKeys.profile),
+          );
+      toast.success(message);
     } catch (err) {
       if (!isSameSessionTarget(queryClient, target)) return;
       if (mountedRef.current) {
@@ -179,7 +284,22 @@ export function RedeemBox() {
         <RoundBadge tone="amber" size={28} icon={Gift} />
         {t("luchikey.wallet.redeemTitle")}
       </h2>
-      <form className="flex flex-wrap gap-2" onSubmit={submit}>
+      {shopReturned && (
+        <ShopReturnHint
+          disabled={pending}
+          onPasteCode={applyPastedCode}
+          onDenied={() => {
+            setPasteNotice(t("luchikey.wallet.pasteDenied"));
+            inputRef.current?.focus();
+          }}
+          onNotCode={() => setPasteNotice(t("luchikey.wallet.pasteNotCode"))}
+          onDismiss={() => {
+            clearShopVisit();
+            setShopReturned(false);
+          }}
+        />
+      )}
+      <form className="flex flex-wrap items-center gap-2" onSubmit={submit}>
         <Input
           ref={inputRef}
           aria-label={t("luchikey.wallet.redeemTitle")}
@@ -191,14 +311,33 @@ export function RedeemBox() {
           placeholder={t("luchikey.wallet.redeemPlaceholder")}
           value={code}
           maxLength={REDEEM_CODE_MAX_LENGTH}
+          onPaste={(event) => {
+            const raw = event.clipboardData?.getData("text") ?? "";
+            if (!/^https?:\/\//i.test(raw.trim())) return;
+            const extracted = extractRedeemCode(raw);
+            if (!extracted) return;
+            event.preventDefault();
+            applyPastedCode(extracted);
+          }}
           onChange={(event) => {
             setCode(event.target.value);
+            setPasteNotice(null);
             // 改了兑换码，上一次的错（红框和那句原因）就不再说的是这个码
             if (failure) setFailure(null);
             hideLotteryLine();
           }}
         />
+        <RedeemPasteButton
+          disabled={pending}
+          onPasteCode={applyPastedCode}
+          onDenied={() => {
+            setPasteNotice(t("luchikey.wallet.pasteDenied"));
+            inputRef.current?.focus();
+          }}
+          onNotCode={() => setPasteNotice(t("luchikey.wallet.pasteNotCode"))}
+        />
         <PillButton
+          ref={submitRef}
           type="submit"
           size="lg"
           loading={pending}
@@ -209,6 +348,17 @@ export function RedeemBox() {
             : t("luchikey.wallet.redeemSubmit")}
         </PillButton>
       </form>
+      {pasteNotice && (
+        <p
+          role="status"
+          className="m-0 px-1 text-[12px] leading-4 text-[var(--lk-ink-2)]"
+        >
+          {pasteNotice}
+        </p>
+      )}
+      <p className="m-0 px-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+        {t("luchikey.wallet.redeemHint")}
+      </p>
       {failure && (
         <div className="flex flex-wrap items-start gap-x-3 gap-y-1 px-1">
           <p

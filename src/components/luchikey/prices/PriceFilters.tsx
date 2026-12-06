@@ -1,9 +1,26 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Copy, Search, X } from "lucide-react";
-import { ChipGroup, SegmentedSwitch } from "@/components/luchikey/kit";
+import { Check, Copy, Search, Sparkles, X } from "lucide-react";
+import {
+  ChipGroup,
+  FIELD_CLASS,
+  PillButton,
+  SegmentedSwitch,
+} from "@/components/luchikey/kit";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { formatPlatformName } from "@/lib/luchikey/relay";
+import { cn } from "@/lib/utils";
+import type { GroupOption, RateOption } from "./priceSearch";
+
+const SELECT_CONTENT_CLASS = "rounded-2xl p-1 shadow-v7-lg";
+const SELECT_ITEM_CLASS = "rounded-xl py-2";
 
 export type PriceViewMode = "byGroup" | "byModel";
 
@@ -13,6 +30,17 @@ interface PriceFiltersProps {
   platforms: readonly string[];
   platform: string;
   onPlatformChange: (platform: string) => void;
+  groupOptions: readonly GroupOption[];
+  groupId: number | "all";
+  onGroupIdChange: (groupId: number | "all") => void;
+  rateOptions: readonly RateOption[];
+  rate: string;
+  onRateChange: (rate: string) => void;
+  hasImageModels: boolean;
+  imageOnly: boolean;
+  onImageOnlyChange: (next: boolean) => void;
+  hasActiveFilters: boolean;
+  onResetFilters: () => void;
   search: string;
   onSearchChange: (value: string) => void;
   keyScope?: {
@@ -28,6 +56,17 @@ export function PriceFilters({
   platforms,
   platform,
   onPlatformChange,
+  groupOptions,
+  groupId,
+  onGroupIdChange,
+  rateOptions,
+  rate,
+  onRateChange,
+  hasImageModels,
+  imageOnly,
+  onImageOnlyChange,
+  hasActiveFilters,
+  onResetFilters,
   search,
   onSearchChange,
   keyScope,
@@ -108,6 +147,92 @@ export function PriceFilters({
               </button>
             )}
           </span>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Select
+          value={groupId === "all" ? "all" : String(groupId)}
+          onValueChange={(v) =>
+            onGroupIdChange(v === "all" ? "all" : Number(v))
+          }
+        >
+          <SelectTrigger
+            aria-label={t("luchikey.pricing.groupFilterLabel")}
+            className={cn(
+              FIELD_CLASS,
+              "h-9 w-[220px] rounded-full text-[12.5px]",
+            )}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className={SELECT_CONTENT_CLASS}>
+            <SelectItem value="all" className={SELECT_ITEM_CLASS}>
+              {t("luchikey.pricing.allGroups")}
+            </SelectItem>
+            {groupOptions.map((opt) => (
+              <SelectItem
+                key={opt.id}
+                value={String(opt.id)}
+                disabled={opt.disabled}
+                className={SELECT_ITEM_CLASS}
+              >
+                {opt.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        {rateOptions.length >= 2 && (
+          <Select value={rate} onValueChange={onRateChange}>
+            <SelectTrigger
+              aria-label={t("luchikey.pricing.rateFilterLabel")}
+              className={cn(
+                FIELD_CLASS,
+                "h-9 w-[132px] rounded-full text-[12.5px]",
+              )}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className={SELECT_CONTENT_CLASS}>
+              <SelectItem value="all" className={SELECT_ITEM_CLASS}>
+                {t("luchikey.pricing.allRates")}
+              </SelectItem>
+              {rateOptions.map((opt) => (
+                <SelectItem
+                  key={opt.value}
+                  value={opt.value}
+                  disabled={opt.disabled}
+                  className={SELECT_ITEM_CLASS}
+                >
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+
+        {hasImageModels && (
+          <button
+            type="button"
+            aria-pressed={imageOnly}
+            onClick={() => onImageOnlyChange(!imageOnly)}
+            className={cn(
+              "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium motion-safe:transition-colors",
+              imageOnly
+                ? "bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
+                : "border border-[color:var(--lk-line)] bg-[var(--lk-page)] text-[var(--lk-ink-2)] hover:bg-[var(--lk-fill)]",
+            )}
+          >
+            <Sparkles aria-hidden="true" className="h-3.5 w-3.5" />
+            {t("luchikey.pricing.imageOnly")}
+          </button>
+        )}
+
+        {hasActiveFilters && (
+          <PillButton variant="link" size="sm" onClick={onResetFilters}>
+            {t("luchikey.pricing.resetFilters")}
+          </PillButton>
         )}
       </div>
     </div>

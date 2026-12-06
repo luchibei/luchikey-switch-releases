@@ -13,6 +13,7 @@ import {
   type ModelChoices,
   type UsageFilters,
 } from "@/lib/luchikey/usageFilters";
+import { DEFAULT_USAGE_SORT, type UsageSort } from "@/lib/api/relayUsage";
 import { granularityFor, localTimezone } from "@/lib/luchikey/usageRange";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
@@ -51,6 +52,10 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   const currentOwner = signedIn ? (status?.user?.id ?? null) : null;
   const lastOwnerRef = useRef<number | null>(currentOwner);
   const [filters, setFilters] = useState<UsageFilters>(readUsageFilters);
+  const [logSort, setLogSort] = useState<UsageSort>(DEFAULT_USAGE_SORT);
+  const [granularityChoice, setGranularityChoice] = useState<
+    "auto" | "hour" | "day"
+  >("auto");
   const timezone = useMemo(localTimezone, []);
   const keys = useRelayKeys();
   const groups = useRelayGroups();
@@ -98,12 +103,25 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
 
   const now = new Date();
   const span = filterSpan(effective, now);
+  const spanKey = span ? `${span.startDate}..${span.endDate}` : "";
+  const prevSpanKeyRef = useRef(spanKey);
+  useEffect(() => {
+    if (prevSpanKeyRef.current !== spanKey) {
+      prevSpanKeyRef.current = spanKey;
+      setGranularityChoice("auto");
+    }
+  }, [spanKey]);
   const query =
     keysKnown && span ? usageQueryFor(effective, now, timezone) : null;
-  const granularity = span ? granularityFor(span) : "day";
+  const granularity =
+    granularityChoice === "auto"
+      ? span
+        ? granularityFor(span)
+        : "day"
+      : granularityChoice;
   const stats = useUsageStats(query);
   const snapshot = useUsageSnapshot(query, granularity);
-  const logs = useUsageLogs(query);
+  const logs = useUsageLogs(query, logSort);
 
   // 模型下拉框的候选：按某个模型筛时网关只回这一个模型，沿用没按模型筛时的完整列表。
   // 只认属于这次查询的数据（换筛选时先留着的旧数据不算）
@@ -115,6 +133,7 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
     if (!signedIn || switchedAccount) {
       setModelChoices(null);
       setFilters(readUsageFilters());
+      setLogSort(DEFAULT_USAGE_SORT);
     }
   }, [signedIn, currentOwner]);
   const freshModels = snapshot.isPlaceholderData
@@ -148,6 +167,9 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
     });
     void queryClient.invalidateQueries({
       queryKey: [...relayQueryKeys.accountUsage, "snapshot"],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: [...relayQueryKeys.accountUsage, "traffic"],
     });
   };
   const fetching = stats.isFetching || snapshot.isFetching || logs.isFetching;
@@ -210,15 +232,22 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
                     <UsageTrend
                       query={snapshot}
                       granularity={granularity}
+                      onGranularityChange={setGranularityChoice}
                       span={span}
                     />
-                    <UsageBreakdown snapshot={snapshot} stats={stats} />
+                    <UsageBreakdown
+                      snapshot={snapshot}
+                      stats={stats}
+                      filterKey={`${spanKey}:${effective.apiKeyId ?? ""}:${effective.groupId ?? ""}:${effective.model ?? ""}`}
+                    />
                   </div>
                   <UsageRecords
                     key={currentOwner ?? "guest"}
                     query={query}
                     logs={logs}
                     span={span}
+                    sort={logSort}
+                    onSortChange={setLogSort}
                   />
                 </>
               ) : (

@@ -10,10 +10,13 @@ export const ExportBusyContext = createContext<(busy: boolean) => void>(
   () => {},
 );
 import {
+  DEFAULT_USAGE_SORT,
+  USAGE_PAGE_SIZE,
   usageApi,
   type ErrorQuery,
   type UsageGranularity,
   type UsageQuery,
+  type UsageSort,
 } from "@/lib/api/relayUsage";
 import {
   relayQueryKeys,
@@ -60,11 +63,17 @@ export function useUsageSnapshot(
   });
 }
 
-export function useUsageLogs(query: UsageQuery | null) {
+export function useUsageLogs(
+  query: UsageQuery | null,
+  sort: UsageSort = DEFAULT_USAGE_SORT,
+) {
   const signedIn = useRelaySignedIn();
   return useInfiniteQuery({
-    queryKey: relayQueryKeys.usageLogs(query ?? {}),
-    queryFn: ({ pageParam }) => usageApi.list(query as UsageQuery, pageParam),
+    queryKey: relayQueryKeys.usageLogs(
+      query ? { ...query, sortBy: sort.by, sortOrder: sort.order } : {},
+    ),
+    queryFn: ({ pageParam }) =>
+      usageApi.list(query as UsageQuery, pageParam, USAGE_PAGE_SIZE, sort),
     initialPageParam: 1,
     getNextPageParam: (last) =>
       last.page < last.pages ? last.page + 1 : undefined,
@@ -86,6 +95,49 @@ export function useUsageErrors(query: ErrorQuery | null, enabled: boolean) {
     enabled: enabled && signedIn && query !== null,
     staleTime: USAGE_STALE_MS,
     refetchOnWindowFocus: false,
+    retry: retryTransient,
+  });
+}
+
+/** 错误请求总条数（只按时间段与 Key，供「错误请求」分段显示数量） */
+export function useUsageErrorCount(base: UsageQuery | null) {
+  const signedIn = useRelaySignedIn();
+  const errorsVisible = useErrorRequestsVisible();
+  return useQuery({
+    queryKey: [
+      ...relayQueryKeys.accountUsage,
+      "errors",
+      "count",
+      base
+        ? {
+            startDate: base.startDate,
+            endDate: base.endDate,
+            timezone: base.timezone,
+            apiKeyId: base.apiKeyId,
+          }
+        : null,
+    ] as const,
+    queryFn: async () => {
+      const b = base as UsageQuery;
+      const result = await usageApi.errors(
+        {
+          startDate: b.startDate,
+          endDate: b.endDate,
+          timezone: b.timezone,
+          apiKeyId: b.apiKeyId,
+          model: null,
+          category: null,
+          statusCode: null,
+        },
+        1,
+        1,
+      );
+      return result.total;
+    },
+    enabled: errorsVisible && signedIn && base !== null,
+    staleTime: USAGE_STALE_MS,
+    refetchOnWindowFocus: false,
+    placeholderData: signedIn && base !== null ? keepPreviousData : undefined,
     retry: retryTransient,
   });
 }

@@ -102,28 +102,14 @@ export function emailProblem(
   return emailSuffixAllowed(email, suffixes) ? null : "suffix";
 }
 
-/**
- * 推荐人的邀请码也可以整条粘贴邀请链接（`…/register?aff=XXXX`）：取出里面的码。
- * 链接里没有码时原样留着，让用户看见自己贴了什么（提交前再拦）。
- */
-export function affCodeFrom(text: string): string {
-  const value = text.trim();
-  if (!/^https?:\/\//i.test(value)) return text;
-  try {
-    const params = new URL(value).searchParams;
-    const code = (params.get("aff") ?? params.get("aff_code") ?? "").trim();
-    return code || text;
-  } catch {
-    return text;
-  }
-}
+import { parseInviteLink } from "./inviteLink";
 
-/** 选填的码能不能交给后端：不长于 64 个字、不是链接、没有空白 */
-export function extraCodeShaped(code: string): boolean {
-  const value = code.trim();
-  return (
-    charCount(value) <= EXTRA_CODE_MAX_CHARS &&
-    !/\s/.test(value) &&
-    !value.includes("/")
-  );
+/**
+ * 推荐人的邀请码也可以整条粘贴邀请链接（`…/register?aff=XXXX`）：只从本站链接取出里面的码。
+ * 链接里没有码或非本站链接时原样留着，让用户看见自己贴了什么（提交前再拦）。
+ */
+export function affCodeFrom(text: string, relayHost?: string): string {
+  const parsed = parseInviteLink(text, relayHost);
+  if (parsed?.kind === "ok") return parsed.aff;
+  return text;
 }

@@ -2,7 +2,13 @@ import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { FIELD_LABEL_CLASS } from "@/components/luchikey/kit";
 import type { PayMethod } from "@/lib/api/relayPayment";
-import { isCardMethod } from "@/lib/luchikey/payment";
+import type { MethodIssue } from "@/lib/luchikey/methodFit";
+import {
+  feeRange,
+  formatPayAmount,
+  formatRate,
+  isCardMethod,
+} from "@/lib/luchikey/payment";
 import { cn } from "@/lib/utils";
 import { MethodBadge } from "./MethodBadge";
 import { methodLabel } from "./paymentText";
@@ -15,12 +21,16 @@ export function MethodPicker({
   names,
   methods,
   method,
+  globalFeeRate = 0,
+  issues,
   disabled,
   onChange,
 }: {
   names: readonly string[];
   methods: ReadonlyMap<string, PayMethod>;
   method: string | null;
+  globalFeeRate?: number;
+  issues?: ReadonlyMap<string, MethodIssue | null>;
   disabled: boolean;
   onChange: (method: string) => void;
 }) {
@@ -37,7 +47,7 @@ export function MethodPicker({
         className="grid grid-cols-2 gap-2"
         onKeyDown={(event) => {
           if (disabled) return;
-          const next = arrowTarget(event.key, names, method, methods);
+          const next = arrowTarget(event.key, names, method, methods, issues);
           if (next === null) return;
           event.preventDefault();
           onChange(next);
@@ -55,6 +65,8 @@ export function MethodPicker({
             key={name}
             name={name}
             limits={methods.get(name)}
+            globalFeeRate={globalFeeRate}
+            issue={issues?.get(name) ?? null}
             checked={name === method}
             // 方向键在组里移动；Tab 只停在选中的一项（都没选时停在第一项）
             focusable={method === null ? index === 0 : name === method}
@@ -70,6 +82,8 @@ export function MethodPicker({
 function MethodOption({
   name,
   limits,
+  globalFeeRate,
+  issue,
   checked,
   focusable,
   disabled,
@@ -77,14 +91,39 @@ function MethodOption({
 }: {
   name: string;
   limits: PayMethod | undefined;
+  globalFeeRate: number;
+  issue: MethodIssue | null;
   checked: boolean;
   focusable: boolean;
   disabled: boolean;
   onChange: (method: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
   const unavailable = limits?.available === false;
-  const feeRate = limits ? (limits.feeRateMax ?? limits.feeRate) : 0;
+  const overLimit = issue?.kind === "tooLow" || issue?.kind === "tooHigh";
+  const blocked = unavailable || overLimit;
+  const range = limits ? feeRange(limits, globalFeeRate) : { min: 0, max: 0 };
+  const subtitle = unavailable
+    ? t("luchikey.pay.unavailable")
+    : issue?.kind === "tooLow"
+      ? t("luchikey.pay.methodMin", {
+          min: formatPayAmount(issue.min, limits?.currency, locale),
+        })
+      : issue?.kind === "tooHigh"
+        ? t("luchikey.pay.methodMax", {
+            max: formatPayAmount(issue.max, limits?.currency, locale),
+          })
+        : isCardMethod(name)
+          ? t("luchikey.pay.cardInBrowser")
+          : range.max <= 0
+            ? t("luchikey.pay.noFee")
+            : range.min === range.max
+              ? t("luchikey.pay.feeRate", { rate: formatRate(range.max) })
+              : t("luchikey.pay.feeRateRange", {
+                  min: formatRate(range.min),
+                  max: formatRate(range.max),
+                });
   return (
     <button
       type="button"
@@ -92,10 +131,10 @@ function MethodOption({
       data-method={name}
       disabled={disabled}
       aria-checked={checked}
-      aria-disabled={unavailable || disabled || undefined}
+      aria-disabled={blocked || disabled || undefined}
       tabIndex={focusable ? 0 : -1}
       onClick={() => {
-        if (unavailable || disabled) return;
+        if (blocked || disabled) return;
         onChange(name);
       }}
       // lk-choice：Windows 对比度主题里补边框，选中的一项换高亮色（kit.css）
@@ -103,16 +142,17 @@ function MethodOption({
         "lk-choice flex min-w-0 items-center gap-2.5 rounded-[16px] px-3 py-2.5 text-start motion-safe:transition-colors",
         checked
           ? "bg-[var(--lk-selected)] shadow-[inset_0_0_0_1.5px_var(--lk-link)]"
-          : unavailable
+          : blocked
             ? "bg-transparent shadow-[inset_0_0_0_1px_var(--lk-line)]"
             : "bg-[var(--lk-fill)] hover:bg-[var(--lk-fill-hover)]",
-        unavailable && "cursor-not-allowed",
+        blocked && "cursor-not-allowed",
+        overLimit && !checked && "opacity-55",
       )}
     >
       <span
         className={cn(
           "inline-flex shrink-0",
-          unavailable && "opacity-50 grayscale",
+          blocked && !checked && "opacity-50 grayscale",
         )}
       >
         <MethodBadge method={name} />
@@ -121,19 +161,22 @@ function MethodOption({
         <span
           className={cn(
             "truncate text-[13.5px] font-bold leading-5",
-            unavailable ? "text-[var(--lk-ink-2)]" : "text-[var(--lk-ink-1)]",
+            blocked && !checked
+              ? "text-[var(--lk-ink-2)]"
+              : "text-[var(--lk-ink-1)]",
           )}
         >
           {methodLabel(t, name, limits?.displayName)}
         </span>
-        <span className="truncate text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-          {unavailable
-            ? t("luchikey.pay.unavailable")
-            : isCardMethod(name)
-              ? t("luchikey.pay.cardInBrowser")
-              : feeRate > 0
-                ? t("luchikey.pay.feeRate", { rate: feeRate })
-                : t("luchikey.pay.noFee")}
+        <span
+          className={cn(
+            "truncate text-[11.5px] leading-4",
+            overLimit && checked
+              ? "font-medium text-[var(--lk-danger-fg)]"
+              : "text-[var(--lk-ink-3)]",
+          )}
+        >
+          {subtitle}
         </span>
       </span>
     </button>
@@ -146,8 +189,11 @@ function arrowTarget(
   names: readonly string[],
   current: string | null,
   methods: ReadonlyMap<string, PayMethod>,
+  issues?: ReadonlyMap<string, MethodIssue | null>,
 ): string | null {
-  const usable = names.filter((name) => methods.get(name)?.available !== false);
+  const usable = names.filter(
+    (name) => methods.get(name)?.available !== false && !issues?.get(name),
+  );
   if (usable.length === 0) return null;
   const at = current ? usable.indexOf(current) : -1;
   switch (key) {

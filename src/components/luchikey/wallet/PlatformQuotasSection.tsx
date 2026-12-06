@@ -1,33 +1,24 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Shield } from "lucide-react";
-import { QuotaBar } from "@/components/luchikey/kit";
-import { formatUsd } from "@/lib/luchikey/format";
+import {
+  hasConfiguredQuota,
+  hasResetCountdown,
+} from "@/lib/luchikey/platformQuota";
 import { formatPlatformName } from "@/lib/luchikey/relay";
-import { formatResetCountdown } from "@/lib/luchikey/subscription";
 import { usePlatformQuotas } from "../account/subscriptionQueries";
+import { PlatformQuotaBars } from "./PlatformQuotaBars";
 
 export function PlatformQuotasSection() {
-  const { t, i18n } = useTranslation();
-  const locale = i18n.language;
+  const { t } = useTranslation();
   const query = usePlatformQuotas();
   const quotas = query.data ?? [];
-  // 仅当后端为当前账号返回了至少 1 条实际限额（limit > 0）时显示，不打扰无限额用户
-  const configured = quotas.filter(
-    (item) =>
-      item.dailyLimitUsd > 0 ||
-      item.weeklyLimitUsd > 0 ||
-      item.monthlyLimitUsd > 0,
-  );
-  const hasResetCountdown = configured.some(
-    (item) =>
-      (item.dailyLimitUsd > 0 && Boolean(item.dailyWindowResetsAt)) ||
-      (item.weeklyLimitUsd > 0 && Boolean(item.weeklyWindowResetsAt)) ||
-      (item.monthlyLimitUsd > 0 && Boolean(item.monthlyWindowResetsAt)),
-  );
+  // 任一档限额不为 null（含 limit <= 0 表示禁用）即显示
+  const configured = quotas.filter(hasConfiguredQuota);
+  const needsCountdown = hasResetCountdown(configured);
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (!hasResetCountdown) return;
+    if (!needsCountdown) return;
     let timer: number | null = null;
     const tick = () => {
       if (document.hidden) return;
@@ -50,7 +41,7 @@ export function PlatformQuotasSection() {
       if (timer !== null) window.clearInterval(timer);
       document.removeEventListener("visibilitychange", syncVisibility);
     };
-  }, [hasResetCountdown]);
+  }, [needsCountdown]);
 
   if (configured.length === 0) return null;
 
@@ -72,84 +63,17 @@ export function PlatformQuotasSection() {
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
-        {configured.map((item) => {
-          const bars = [
-            {
-              key: "daily",
-              label: t("luchikey.subscriptions.windowDaily"),
-              used: item.dailyUsageUsd,
-              limit: item.dailyLimitUsd,
-              resetsAt: item.dailyWindowResetsAt,
-            },
-            {
-              key: "weekly",
-              label: t("luchikey.subscriptions.windowWeekly"),
-              used: item.weeklyUsageUsd,
-              limit: item.weeklyLimitUsd,
-              resetsAt: item.weeklyWindowResetsAt,
-            },
-            {
-              key: "monthly",
-              label: t("luchikey.subscriptions.windowMonthly"),
-              used: item.monthlyUsageUsd,
-              limit: item.monthlyLimitUsd,
-              resetsAt: item.monthlyWindowResetsAt,
-            },
-          ].filter((b) => b.limit > 0);
-
-          return (
-            <div
-              key={item.platform}
-              className="lk-row flex flex-col gap-2.5 rounded-[20px] p-4"
-            >
-              <div className="text-[13.5px] font-bold text-[var(--lk-ink-1)]">
-                {formatPlatformName(item.platform, t)}
-              </div>
-              {bars.map((bar) => {
-                const resetMs = bar.resetsAt
-                  ? Date.parse(bar.resetsAt)
-                  : Number.NaN;
-                const expiredWindow =
-                  Number.isFinite(resetMs) && nowMs >= resetMs;
-                const effectiveUsed = expiredWindow ? 0 : bar.used;
-                const percent = Math.max(
-                  0,
-                  Math.min(100, (effectiveUsed / bar.limit) * 100),
-                );
-                const tone =
-                  percent >= 100
-                    ? "exhausted"
-                    : percent >= 80
-                      ? "warn"
-                      : "normal";
-                const remMs =
-                  Number.isFinite(resetMs) && !expiredWindow
-                    ? Math.max(0, resetMs - nowMs)
-                    : null;
-                const resetText =
-                  remMs !== null
-                    ? remMs < 60_000
-                      ? t("luchikey.subscriptions.resettingSoon")
-                      : t("luchikey.subscriptions.resetsIn", {
-                          time: formatResetCountdown(remMs, t),
-                        })
-                    : null;
-                const hint = resetText
-                  ? `${Math.round(percent)}% · ${resetText}`
-                  : `${Math.round(percent)}%`;
-                return (
-                  <QuotaBar
-                    key={bar.key}
-                    percent={percent}
-                    tone={tone}
-                    label={`${bar.label} ${formatUsd(effectiveUsed, locale)} / ${formatUsd(bar.limit, locale)}`}
-                    hint={hint}
-                  />
-                );
-              })}
+        {configured.map((item) => (
+          <div
+            key={item.platform}
+            className="lk-row flex flex-col gap-2.5 rounded-[20px] p-4"
+          >
+            <div className="text-[13.5px] font-bold text-[var(--lk-ink-1)]">
+              {formatPlatformName(item.platform, t)}
             </div>
-          );
-        })}
+            <PlatformQuotaBars quota={item} nowMs={nowMs} />
+          </div>
+        ))}
       </div>
     </section>
   );

@@ -106,6 +106,18 @@ vi.mock("@/components/luchikey/account/queries", () => ({
       ? { docUrl: publicSettingsState.docUrl }
       : undefined,
   }),
+  useLoginAgreement: () => ({
+    data: {
+      enabled: true,
+      mode: "checkbox",
+      revision: "v1",
+      updatedAt: "2026-03-31",
+      documents: [{ id: "terms", title: "服务条款", contentMd: "## 条款" }],
+    },
+    isPending: false,
+    isError: false,
+    refetch: vi.fn(),
+  }),
 }));
 
 import {

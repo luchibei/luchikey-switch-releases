@@ -26,6 +26,7 @@ export function useUsageDisplaySettings() {
   return {
     showCacheRate: query.data?.showCacheRate ?? false,
     showUpstreamResponseModel: query.data?.showUpstreamResponseModel ?? false,
+    showLongContextBadge: query.data?.showLongContextBadge ?? true,
     /** 设置还在读：导出时等一下再拼表头 */
     isPending: query.isPending,
     refetch: query.refetch,
@@ -35,6 +36,7 @@ export function useUsageDisplaySettings() {
 const HIDDEN: UsageDisplaySettings = {
   showCacheRate: false,
   showUpstreamResponseModel: false,
+  showLongContextBadge: true,
 };
 
 /** 导出前取一次（有缓存直接用）；取不到时按都不显示，不挡导出 */

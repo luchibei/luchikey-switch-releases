@@ -7,12 +7,13 @@ import {
   DialogHeading,
   PillButton,
 } from "@/components/luchikey/kit";
-import type { CreatedOrder } from "@/lib/api/relayPayment";
+import type { CreatedOrder, PaymentOrder } from "@/lib/api/relayPayment";
 import { formatUsd } from "@/lib/luchikey/format";
 import { formatPayAmount } from "@/lib/luchikey/payment";
 import { relayQueryKeys } from "../../account/queries";
 import { LotteryAfterCredit } from "../../lottery/LotteryAfterCredit";
 import { lotteryQueryKeys } from "../../lottery/lotteryQueries";
+import { PaidFacts } from "./PaidFacts";
 
 /**
  * 加到余额里了：刷新会员卡上的余额和兑换记录（入账时网关生成一张兑换码当场兑换掉，
@@ -42,6 +43,7 @@ export function useCreditedRefresh(credited: boolean, isSubscription: boolean) {
 
 interface PaidPanelProps {
   order: CreatedOrder;
+  latest?: PaymentOrder | null;
   /** 已经加到余额里（付了还在入账时 false） */
   credited: boolean;
   onClose: () => void;
@@ -51,6 +53,7 @@ interface PaidPanelProps {
 /** 付款成功：入账中 / 到账了；余额充值到账后还有「去抽奖」（抽奖开着、有奖池时） */
 export function PaidPanel({
   order,
+  latest,
   credited,
   onClose,
   onOpenOrders,
@@ -78,10 +81,11 @@ export function PaidPanel({
               )
         }
       />
-      <div className="flex flex-col items-center gap-2 px-7 py-3">
+      <div className="flex flex-col items-center gap-3 px-7 py-3">
         <p className="lk-num m-0 text-center text-[32px] font-extrabold leading-10 text-[var(--lk-status-ok-fg)]">
           {isSubscription ? payAmount : `+${formatUsd(order.amount, locale)}`}
         </p>
+        <PaidFacts order={order} latest={latest} credited={credited} />
         {credited && !isSubscription && (
           <LotteryAfterCredit variant="recharge" onBeforeOpen={onClose} />
         )}

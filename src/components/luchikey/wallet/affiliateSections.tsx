@@ -23,11 +23,15 @@ import {
 } from "@/lib/api/relayAffiliate";
 import { qrApi } from "@/lib/api/relayQr";
 import { copyText } from "@/lib/clipboard";
-import { formatCount, formatDate, formatUsd } from "@/lib/luchikey/format";
+import { formatCount, formatUsd } from "@/lib/luchikey/format";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys } from "../account/queries";
-import { affiliateShareText, formatRate } from "./affiliateText";
+import {
+  affiliateShareText,
+  formatJoinedAt,
+  formatRate,
+} from "./affiliateText";
 import { QrCode } from "./payment/QrCode";
 
 /** 邀请链接二维码的边长（CSS 像素） */
@@ -310,7 +314,7 @@ function InviteeRow({
     invitee.email ? invitee.username : "",
     invitee.joinedAt
       ? t("luchikey.affiliate.joinedOn", {
-          date: formatDate(invitee.joinedAt, locale),
+          date: formatJoinedAt(invitee.joinedAt, locale),
         })
       : "",
   ]

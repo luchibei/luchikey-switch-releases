@@ -1,13 +1,18 @@
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Copy, ExternalLink, QrCode } from "lucide-react";
+import { Check, Copy, ExternalLink, Mail, QrCode } from "lucide-react";
 import {
   PillButton,
   RoundBadge,
   useCopyFeedback,
 } from "@/components/luchikey/kit";
 import type { ContactChannel } from "@/lib/api/relayUsage";
-import { channelLook, safeHttpsUrl } from "./contactChannels";
+import {
+  channelHref,
+  channelLook,
+  isMailtoHref,
+  safeHttpsUrl,
+} from "./contactChannels";
 import { channelName } from "./contactText";
 
 /**
@@ -26,7 +31,8 @@ export function ContactChannelRow({
   const [showQr, setShowQr] = useState(false);
   const qrId = useId();
   const look = channelLook(channel.type);
-  const url = safeHttpsUrl(channel.url);
+  const href = channelHref(channel);
+  const isEmail = href ? isMailtoHref(href) : false;
   const qrUrl = safeHttpsUrl(channel.qrUrl);
   const name = channelName(t, channel);
   return (
@@ -65,15 +71,24 @@ export function ContactChannelRow({
               {t("luchikey.contact.copy")}
             </PillButton>
           )}
-          {url && (
+          {href && (
             <PillButton
               size="sm"
               variant="muted"
-              icon={ExternalLink}
-              aria-label={t("luchikey.contact.openLink", { name })}
-              onClick={() => onOpenUrl(url)}
+              icon={isEmail ? Mail : ExternalLink}
+              aria-label={t(
+                isEmail
+                  ? "luchikey.contact.sendEmailTo"
+                  : "luchikey.contact.openLink",
+                { name },
+              )}
+              onClick={() => onOpenUrl(href)}
             >
-              {t("luchikey.contact.open")}
+              {t(
+                isEmail
+                  ? "luchikey.contact.sendEmail"
+                  : "luchikey.contact.open",
+              )}
             </PillButton>
           )}
           {qrUrl && (

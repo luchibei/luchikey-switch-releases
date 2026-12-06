@@ -175,6 +175,7 @@ const GroupPricingSchema = z
     video_rate_independent: bool(),
     video_rate_multiplier: num(1),
     long_context_pricing_enabled: bool(true),
+    allow_image_generation: bool(),
     models: list(ModelPricingRowSchema),
   })
   .transform((g) => ({
@@ -195,6 +196,7 @@ const GroupPricingSchema = z
     videoRateIndependent: g.video_rate_independent,
     videoRateMultiplier: g.video_rate_multiplier,
     longContextPricingEnabled: g.long_context_pricing_enabled,
+    allowImageGeneration: g.allow_image_generation,
     models: g.models,
   }));
 

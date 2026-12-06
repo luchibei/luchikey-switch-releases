@@ -48,8 +48,7 @@ function extensionLabel(t: TFunction, page: ExtensionPage): string {
     case "skills":
       return t("nav.skills");
     case "mcp":
-      // 协议名，各语言都这么写
-      return "MCP";
+      return t("luchikey.hub.f.mcp.label");
     case "prompts":
       return t("nav.prompts");
     case "sessions":

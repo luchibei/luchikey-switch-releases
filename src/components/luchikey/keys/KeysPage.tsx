@@ -5,13 +5,15 @@ import { RotateCw, WifiOff } from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import type { RelayApiKey } from "@/lib/api/relayAccount";
+import { relayAccountApi, type RelayApiKey } from "@/lib/api/relayAccount";
 import { keyConcurrencyApi } from "@/lib/api/relayKeyConcurrency";
+import { keyEditApi } from "@/lib/api/relayKeyEdit";
 import { keyGroups } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { focusKeyInUsage } from "@/lib/luchikey/usageFilters";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
+import { toast } from "@/lib/toast";
 import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
@@ -29,12 +31,19 @@ import {
   takeCreateKeyPayload,
 } from "./createKeyIntent";
 import { DeleteKeyDialog } from "./DeleteKeyDialog";
+import { BulkEditKeysDialog } from "./BulkEditKeysDialog";
+import { runBulk } from "./bulkKeyActions";
 import { EditKeyDialog, type EditKeyFocusField } from "./EditKeyDialog";
+import { KeyBulkBar } from "./KeyBulkBar";
 import { KeyList } from "./KeyList";
+import { effectiveKeyStatus } from "./keyListModel";
 import { KeysToolbar } from "./KeysToolbar";
 import { UseElsewhereDialog } from "./UseElsewhereDialog";
+import { ResetKeyUsageDialog } from "./ResetKeyUsageDialog";
 import { useKeyListView } from "./useKeyListView";
+import { useKeySelection } from "./useKeySelection";
 import { useKeyTests } from "./useKeyTests";
+import type { ResetUsageTarget } from "./useResetKeyUsage";
 import { KeyRiskNotices } from "./KeyRiskNotices";
 import { useOpenKeyRisks } from "./keyRiskQuery";
 import { KeyUsageDialog } from "./KeyUsageDialog";
@@ -62,7 +71,8 @@ interface KeysPageProps {
 export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
-  const { loading, signedIn, status, openLogin } = useRelayAccount();
+  const { loading, signedIn, status, openLogin, reportError } =
+    useRelayAccount();
   const userId = status?.user?.id ?? null;
   const currentOwner = signedIn ? userId : null;
   const lastOwnerRef = useRef<number | null>(currentOwner);
@@ -93,6 +103,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   const [createInitialGroupId, setCreateInitialGroupId] = useState<
     number | null
   >(null);
+  const [resetting, setResetting] = useState<ResetUsageTarget | null>(null);
   const [deleting, setDeleting] = useState<RelayApiKey | null>(null);
   const [editing, setEditing] = useState<RelayApiKey | null>(null);
   // 从「调整额度」「续期」打开编辑时直接聚焦的那一项
@@ -148,7 +159,141 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     () => new Map((usageQuery.data ?? []).map((item) => [item.apiKeyId, item])),
     [usageQuery.data],
   );
-  const listView = useKeyListView(keys, groups, usageById);
+  const listView = useKeyListView(
+    keys,
+    groups,
+    usageById,
+    (key) => toolsUsingKey(toolKeys, key.key).length > 0,
+  );
+  const regularVisibleIds = useMemo(
+    () =>
+      listView.visible
+        .filter((key) => !isStudioManagedKey(key))
+        .map((key) => key.id),
+    [listView.visible],
+  );
+  const selection = useKeySelection(keyIds);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkConfirm, setBulkConfirm] = useState<"disable" | "delete" | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!selection.selecting) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") selection.exitSelectMode();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selection]);
+
+  const selectedKeys = useMemo(
+    () =>
+      keys.filter(
+        (key) => !isStudioManagedKey(key) && selection.selectedIds.has(key.id),
+      ),
+    [keys, selection.selectedIds],
+  );
+  const selectedInUseApps = useMemo(() => {
+    const apps = new Set<string>();
+    for (const key of selectedKeys) {
+      for (const app of toolsUsingKey(toolKeys, key.key)) {
+        apps.add(APP_DISPLAY_NAME[app]);
+      }
+    }
+    return [...apps];
+  }, [selectedKeys, toolKeys]);
+
+  const runBulkStatus = async (
+    items: readonly RelayApiKey[],
+    nextStatus: "active" | "inactive",
+  ) => {
+    if (bulkBusy || items.length === 0) return;
+    setBulkBusy(true);
+    const result = await runBulk(
+      items,
+      (key) => keyEditApi.update(key.id, { status: nextStatus }),
+      reportError,
+    );
+    setBulkBusy(false);
+    void refreshAll();
+    if (result.failed.length === 0 && result.skipped.length === 0) {
+      toast.success(
+        t("luchikey.keyTools.bulk.actionDone", {
+          count: result.succeeded.length,
+        }),
+      );
+      selection.exitSelectMode();
+    } else {
+      toast.error(
+        t("luchikey.keyTools.bulk.partialDone", {
+          success: result.succeeded.length,
+          failed: result.failed.length + result.skipped.length,
+        }),
+      );
+      selection.retainOnly([
+        ...result.failed.map((f) => f.item.id),
+        ...result.skipped.map((k) => k.id),
+      ]);
+    }
+  };
+
+  const handleBulkEnable = () => {
+    const now = Date.now();
+    const skipped = selectedKeys.filter((key) => {
+      const eff = effectiveKeyStatus(key, now);
+      return eff === "quota_exhausted" || eff === "expired";
+    });
+    const eligible = selectedKeys.filter((key) => !skipped.includes(key));
+    if (skipped.length > 0) {
+      toast.info(
+        t("luchikey.keyTools.bulk.enableSkipped", { n: skipped.length }),
+      );
+    }
+    if (eligible.length === 0) return;
+    void runBulkStatus(eligible, "active");
+  };
+
+  const handleBulkDisable = () => {
+    if (selectedInUseApps.length > 0) {
+      setBulkConfirm("disable");
+      return;
+    }
+    void runBulkStatus(selectedKeys, "inactive");
+  };
+
+  const runBulkDelete = async () => {
+    if (bulkBusy || selectedKeys.length === 0) return;
+    setBulkBusy(true);
+    const result = await runBulk(
+      selectedKeys,
+      (key) => relayAccountApi.deleteKey(key.id),
+      reportError,
+    );
+    setBulkBusy(false);
+    setBulkConfirm(null);
+    void refreshAll();
+    if (result.failed.length === 0 && result.skipped.length === 0) {
+      toast.success(
+        t("luchikey.keyTools.bulk.actionDone", {
+          count: result.succeeded.length,
+        }),
+      );
+      selection.exitSelectMode();
+    } else {
+      toast.error(
+        t("luchikey.keyTools.bulk.partialDone", {
+          success: result.succeeded.length,
+          failed: result.failed.length + result.skipped.length,
+        }),
+      );
+      selection.retainOnly([
+        ...result.failed.map((f) => f.item.id),
+        ...result.skipped.map((k) => k.id),
+      ]);
+    }
+  };
   const openEdit = (
     key: RelayApiKey,
     focus: EditKeyFocusField | null = null,
@@ -280,6 +425,16 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
             total={keys.length}
             shown={listView.visible.length}
             filtering={listView.filtering}
+            selecting={selection.selecting}
+            onToggleSelect={selection.toggleSelectMode}
+            visibleRegularCount={regularVisibleIds.length}
+            selectedVisibleCount={
+              regularVisibleIds.filter((id) => selection.selectedIds.has(id))
+                .length
+            }
+            onToggleSelectAll={() =>
+              selection.toggleAllVisible(regularVisibleIds)
+            }
           />
         )}
         <KeyList
@@ -288,6 +443,9 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           groupRates={groupRates}
           usageById={usageById}
           concurrencyById={concurrencyById}
+          queuePolicy={concurrencyQuery.data?.queuePolicy}
+          queuePolicyLoading={concurrencyQuery.isPending}
+          queuePolicyError={concurrencyQuery.isError}
           toolKeys={toolKeys}
           applying={applying}
           compact={compact}
@@ -320,7 +478,22 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           onDismissTest={(key) => keyTests.dismiss(key.id)}
           onUseElsewhere={setElsewhere}
           onRecover={openEdit}
+          onResetUsage={(apiKey, kind) => setResetting({ apiKey, kind })}
+          selecting={selection.selecting}
+          selectedIds={selection.selectedIds}
+          onToggleSelect={(key) => selection.toggleId(key.id)}
         />
+        {selection.selecting && selectedKeys.length > 0 && (
+          <KeyBulkBar
+            count={selectedKeys.length}
+            busy={bulkBusy}
+            onEnable={handleBulkEnable}
+            onDisable={handleBulkDisable}
+            onBulkEdit={() => setBulkEditOpen(true)}
+            onDelete={() => setBulkConfirm("delete")}
+            onCancel={selection.exitSelectMode}
+          />
+        )}
       </div>
     );
   };
@@ -376,6 +549,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           groupRates={groupRates}
           initialGroupId={createInitialGroupId}
           onCreated={() => void refreshAll()}
+          onUseElsewhere={(key) => setElsewhere(key)}
         />
       )}
 
@@ -385,6 +559,9 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         groupsLoading={groupsQuery.isPending && !groupsQuery.data}
         groupRates={groupRates}
         inUseBy={editing ? toolsUsingKey(toolKeys, editing.key) : []}
+        queuePolicy={concurrencyQuery.data?.queuePolicy}
+        queuePolicyLoading={concurrencyQuery.isPending}
+        queuePolicyError={concurrencyQuery.isError}
         focusField={editFocus}
         onClose={() => setEditing(null)}
         onSaved={() => void refreshAll()}
@@ -443,6 +620,63 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         inUseBy={deleting ? toolsUsingKey(toolKeys, deleting.key) : []}
         onClose={() => setDeleting(null)}
         onDeleted={() => void refreshAll()}
+      />
+
+      <ResetKeyUsageDialog
+        target={resetting}
+        onClose={() => setResetting(null)}
+      />
+
+      <BulkEditKeysDialog
+        keys={selectedKeys}
+        open={bulkEditOpen}
+        groups={groups}
+        groupRates={groupRates}
+        onClose={() => setBulkEditOpen(false)}
+        onSuccess={() => {
+          setBulkEditOpen(false);
+          selection.exitSelectMode();
+        }}
+      />
+
+      <ConfirmDialog
+        isOpen={bulkConfirm === "disable"}
+        title={t("luchikey.keyTools.bulk.disableTitle", {
+          count: selectedKeys.length,
+        })}
+        message={t("luchikey.keyTools.bulk.disableMessage", {
+          apps: formatAppList(selectedInUseApps, i18n.language),
+        })}
+        confirmText={t("luchikey.keyTools.bulk.disable")}
+        variant="destructive"
+        pending={bulkBusy}
+        onConfirm={() => {
+          setBulkConfirm(null);
+          void runBulkStatus(selectedKeys, "inactive");
+        }}
+        onCancel={() => setBulkConfirm(null)}
+      />
+
+      <ConfirmDialog
+        isOpen={bulkConfirm === "delete"}
+        title={t("luchikey.keyTools.bulk.deleteTitle", {
+          count: selectedKeys.length,
+        })}
+        message={
+          selectedInUseApps.length > 0
+            ? `${t("luchikey.keyTools.bulk.deleteMessage")} ${t(
+                "luchikey.keyTools.bulk.deleteInUse",
+                { apps: formatAppList(selectedInUseApps, i18n.language) },
+              )}`
+            : t("luchikey.keyTools.bulk.deleteMessage")
+        }
+        confirmText={t("luchikey.keyTools.bulk.deleteConfirm", {
+          count: selectedKeys.length,
+        })}
+        variant="destructive"
+        pending={bulkBusy}
+        onConfirm={() => void runBulkDelete()}
+        onCancel={() => setBulkConfirm(null)}
       />
     </>
   );

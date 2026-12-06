@@ -1,17 +1,24 @@
 import { z } from "zod";
-import { list, num, optionalStr, relayCall, str } from "./relayGateway";
+import {
+  list,
+  num,
+  optionalNum,
+  optionalStr,
+  relayCall,
+  str,
+} from "./relayGateway";
 
 const PlatformQuotaItemSchema = z
   .object({
     platform: str(),
     daily_usage_usd: num(),
-    daily_limit_usd: num(),
+    daily_limit_usd: optionalNum(),
     daily_window_resets_at: optionalStr(),
     weekly_usage_usd: num(),
-    weekly_limit_usd: num(),
+    weekly_limit_usd: optionalNum(),
     weekly_window_resets_at: optionalStr(),
     monthly_usage_usd: num(),
-    monthly_limit_usd: num(),
+    monthly_limit_usd: optionalNum(),
     monthly_window_resets_at: optionalStr(),
   })
   .transform((q) => ({

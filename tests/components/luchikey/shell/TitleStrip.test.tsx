@@ -277,4 +277,18 @@ describe("TitleStrip", () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it("shows the quick language menu button and lists English", async () => {
+    const user = userEvent.setup();
+    render(<TitleStrip inSettings={false} onOpenSettings={vi.fn()} />);
+    const langBtn = screen.getByRole("button", {
+      name: /界面语言：/,
+    });
+    await user.click(langBtn);
+    expect(
+      await screen.findByRole("menuitemradio", {
+        name: /English|settings\.languageOptionEnglish/,
+      }),
+    ).toBeInTheDocument();
+  });
 });

@@ -217,7 +217,7 @@ function renderDialog(
 async function enterAmount(dialog: HTMLElement, value: string) {
   const user = userEvent.setup();
   // 没带券打开时先等充值信息加载完，金额框才出来
-  const input = await within(dialog).findByPlaceholderText("或者输入金额");
+  const input = await within(dialog).findByPlaceholderText("¥10 – ¥5,000");
   await user.clear(input);
   await user.type(input, value);
 }
@@ -272,7 +272,7 @@ afterEach(() => {
 });
 
 const amountBox = (dialog: HTMLElement) =>
-  within(dialog).getByPlaceholderText("或者输入金额");
+  within(dialog).getByPlaceholderText("¥10 – ¥5,000");
 
 describe("top-up opened from a coupon card", () => {
   it("picks the coupon, fills its minimum and orders with it", async () => {

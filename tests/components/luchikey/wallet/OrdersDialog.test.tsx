@@ -113,6 +113,9 @@ function renderDialog(
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = vi.fn();
+  }
 });
 
 beforeEach(() => {
@@ -386,4 +389,113 @@ describe("OrdersDialog top-up", () => {
       expect(paymentApi.myOrders).toHaveBeenCalled();
     },
   );
+});
+
+describe("OrdersDialog more filters, refresh, and refund facts", () => {
+  it("supports more status filter, persists it, resets invalid saved filter, and clears empty filtered list", async () => {
+    localStorage.setItem("luchikey-orders-filter", "BOGUS");
+    paymentApi.myOrders.mockResolvedValue({
+      items: ORDERS,
+      total: ORDERS.length,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+    });
+    const client = createTestQueryClient();
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <OrdersDialog
+          open
+          onOpenChange={vi.fn()}
+          onResume={vi.fn()}
+          onTopUp={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("充值 $1.00");
+    expect(paymentApi.myOrders).toHaveBeenCalledWith({
+      page: 1,
+      pageSize: 20,
+      status: undefined,
+    });
+
+    const user = userEvent.setup();
+    paymentApi.myOrders.mockResolvedValueOnce(NO_ORDERS);
+    const trigger = screen.getByRole("combobox", { name: "更多状态" });
+    await user.click(trigger);
+    await user.click(await screen.findByRole("option", { name: "已退款" }));
+
+    await waitFor(() =>
+      expect(paymentApi.myOrders).toHaveBeenCalledWith({
+        page: 1,
+        pageSize: 20,
+        status: "REFUNDED",
+      }),
+    );
+    expect(trigger).toHaveTextContent("已退款");
+    expect(await screen.findByText("没有「已退款」的订单")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "看全部" }));
+    await waitFor(() =>
+      expect(screen.getByText("充值 $1.00")).toBeInTheDocument(),
+    );
+
+    localStorage.setItem("luchikey-orders-filter", "REFUNDED");
+    unmount();
+    renderDialog();
+    await waitFor(() =>
+      expect(paymentApi.myOrders).toHaveBeenLastCalledWith({
+        page: 1,
+        pageSize: 20,
+        status: "REFUNDED",
+      }),
+    );
+  });
+
+  it("refreshes orders manually and keeps existing rows if refresh fails", async () => {
+    paymentApi.myOrders.mockResolvedValueOnce({
+      items: [order(10, "COMPLETED")],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+    });
+    renderDialog();
+    await screen.findByText("充值 $10.00");
+
+    paymentApi.myOrders.mockRejectedValueOnce({
+      kind: "forbidden",
+      message: "denied",
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/订单没加载出来/)).toBeInTheDocument(),
+    );
+    expect(screen.getByText("充值 $10.00")).toBeInTheDocument();
+  });
+
+  it("shows order facts and reason placeholder in RefundDialog", async () => {
+    paymentApi.myOrders.mockResolvedValue({
+      items: [order(10, "COMPLETED", { payAmount: 100, bonusAmount: 1 })],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+    });
+    paymentApi.refundProviders.mockResolvedValue(["alipay-1"]);
+    renderDialog();
+    await screen.findByText("充值 $10.00");
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "申请退款" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "申请退款" });
+    expect(within(dialog).getByText("LK20261124000010")).toBeInTheDocument();
+    expect(within(dialog).getByText("¥100.00 · 支付宝")).toBeInTheDocument();
+    expect(
+      within(dialog).getByPlaceholderText("请写一下为什么要退款"),
+    ).toBeInTheDocument();
+  });
 });

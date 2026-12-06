@@ -68,12 +68,12 @@ const envelope = (items: unknown[], page: number, pages: number) => ({
   items,
   total: items.length * pages,
   page,
-  page_size: 1000,
+  page_size: 100,
   pages,
 });
 
 const fetchFromGateway = (page: number) =>
-  usageApi.list(QUERY, page, 1000, "asc");
+  usageApi.list(QUERY, page, 100, { by: "created_at", order: "asc" });
 
 const ALL: ExportColumns = { cacheRate: true, upstreamModel: true };
 const NONE: ExportColumns = { cacheRate: false, upstreamModel: false };
@@ -162,7 +162,7 @@ describe("buildUsageExport", () => {
       args: {
         query: expect.objectContaining({
           page: "1",
-          page_size: "1000",
+          page_size: "100",
           sort_order: "asc",
         }),
       },

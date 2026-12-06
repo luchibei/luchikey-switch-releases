@@ -17,10 +17,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  DEFAULT_ERROR_SORT,
   ERROR_CATEGORIES,
   ERROR_STATUS_CODES,
+  ERROR_STATUS_STREAM_FAILURE,
   type ErrorCategory,
   type ErrorQuery,
+  type ErrorSort,
+  type ErrorSortField,
   type UsageQuery,
 } from "@/lib/api/relayUsage";
 import { formatCount, formatDateTime } from "@/lib/luchikey/format";
@@ -28,7 +32,12 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
 import { ErrorDetailDialog } from "./ErrorDetailDialog";
 import { useUsageErrors } from "./useAccountUsage";
-import { statusTone, uniqueById } from "./usageText";
+import {
+  errorRequestType,
+  statusTone,
+  transportMessage,
+  uniqueById,
+} from "./usageText";
 
 const ALL = "all";
 const SELECT_CONTENT_CLASS = "rounded-2xl p-1 shadow-v7-lg";
@@ -36,6 +45,43 @@ const SELECT_ITEM_CLASS = "rounded-xl py-2";
 /** 模型名停顿多久再查（打字时不每个字查一次） */
 const MODEL_DEBOUNCE_MS = 400;
 const MAX_MODEL_CHARS = 200;
+
+const ERROR_SORT_OPTIONS: ReadonlyArray<{
+  value: string;
+  sort: ErrorSort;
+  labelKey: string;
+}> = [
+  {
+    value: "created_at:desc",
+    sort: { by: "created_at", order: "desc" },
+    labelKey: "luchikey.usageErrors.sort.newest",
+  },
+  {
+    value: "created_at:asc",
+    sort: { by: "created_at", order: "asc" },
+    labelKey: "luchikey.usageErrors.sort.oldest",
+  },
+  {
+    value: "status_code:desc",
+    sort: { by: "status_code", order: "desc" },
+    labelKey: "luchikey.usageErrors.sort.statusDesc",
+  },
+  {
+    value: "status_code:asc",
+    sort: { by: "status_code", order: "asc" },
+    labelKey: "luchikey.usageErrors.sort.statusAsc",
+  },
+  {
+    value: "model:asc",
+    sort: { by: "model", order: "asc" },
+    labelKey: "luchikey.usageErrors.sort.modelAsc",
+  },
+  {
+    value: "model:desc",
+    sort: { by: "model", order: "desc" },
+    labelKey: "luchikey.usageErrors.sort.modelDesc",
+  },
+];
 
 /**
  * 错误请求：时间段和 Key 跟着上面的筛选；这里再按类别、状态码、模型（模糊）筛。
@@ -47,10 +93,12 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
   const categoryLabelId = useId();
   const statusLabelId = useId();
   const modelId = useId();
+  const sortLabelId = useId();
   const [category, setCategory] = useState<ErrorCategory | null>(null);
   const [statusCode, setStatusCode] = useState<number | null>(null);
   const [modelText, setModelText] = useState("");
   const [model, setModel] = useState<string | null>(null);
+  const [sort, setSort] = useState<ErrorSort>(DEFAULT_ERROR_SORT);
   const [openId, setOpenId] = useState<number | null>(null);
 
   useEffect(() => {
@@ -70,6 +118,7 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
         model,
         category,
         statusCode,
+        sort,
       }
     : null;
   const errors = useUsageErrors(query, true);
@@ -133,6 +182,12 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
               <SelectItem value={ALL} className={SELECT_ITEM_CLASS}>
                 {t("luchikey.usage.errors.anyStatus")}
               </SelectItem>
+              <SelectItem
+                value={String(ERROR_STATUS_STREAM_FAILURE)}
+                className={SELECT_ITEM_CLASS}
+              >
+                {t("luchikey.usageErrors.status200")}
+              </SelectItem>
               {ERROR_STATUS_CODES.map((code) => (
                 <SelectItem
                   key={code}
@@ -157,6 +212,39 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
             onChange={(event) => setModelText(event.target.value)}
             className={cn(FIELD_CLASS, "w-[220px]")}
           />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span id={sortLabelId} className={FIELD_LABEL_CLASS}>
+            {t("luchikey.usageErrors.sort.label")}
+          </span>
+          <Select
+            value={`${sort.by}:${sort.order}`}
+            onValueChange={(value) => {
+              const [by, order] = value.split(":") as [
+                ErrorSortField,
+                "asc" | "desc",
+              ];
+              setSort({ by, order });
+            }}
+          >
+            <SelectTrigger
+              aria-labelledby={sortLabelId}
+              className={cn(FIELD_CLASS, "w-[170px]")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className={SELECT_CONTENT_CLASS}>
+              {ERROR_SORT_OPTIONS.map((option) => (
+                <SelectItem
+                  key={option.value}
+                  value={option.value}
+                  className={SELECT_ITEM_CLASS}
+                >
+                  {t(option.labelKey)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       </div>
 
@@ -200,47 +288,64 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
             })}
           </p>
           <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
-            {items.map((error) => (
-              <li key={error.id}>
-                <button
-                  type="button"
-                  onClick={() => setOpenId(error.id)}
-                  className="lk-row flex w-full min-w-0 items-start gap-3 px-3 py-2 text-start"
-                >
-                  <StatusPill tone={statusTone(error.statusCode)} size="sm">
-                    {error.statusCode}
-                  </StatusPill>
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-[13px] font-bold leading-5 text-[var(--lk-ink-1)]">
-                      {[
-                        error.model || "—",
-                        t(
-                          `luchikey.usage.errors.categories.${error.category}`,
-                          {
-                            defaultValue: error.category,
-                          },
-                        ),
-                      ].join(" · ")}
+            {items.map((error) => {
+              const reqType = errorRequestType(error.requestType, error.stream);
+              const metaLine = [
+                reqType ? t(`luchikey.usage.requestType.${reqType}`) : null,
+                error.endpoint,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return (
+                <li key={error.id}>
+                  <button
+                    type="button"
+                    onClick={() => setOpenId(error.id)}
+                    className="lk-row flex w-full min-w-0 items-start gap-3 px-3 py-2 text-start"
+                  >
+                    <StatusPill tone={statusTone(error.statusCode)} size="sm">
+                      {error.statusCode}
+                    </StatusPill>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-[13px] font-bold leading-5 text-[var(--lk-ink-1)]">
+                        {[
+                          error.model || "—",
+                          t(
+                            `luchikey.usage.errors.categories.${error.category}`,
+                            {
+                              defaultValue: error.category,
+                            },
+                          ),
+                        ].join(" · ")}
+                      </span>
+                      {metaLine && (
+                        <span
+                          title={metaLine}
+                          className="truncate text-[11.5px] leading-4 text-[var(--lk-ink-3)]"
+                        >
+                          {metaLine}
+                        </span>
+                      )}
+                      <span className="line-clamp-2 text-[12px] leading-4 text-[var(--lk-ink-2)]">
+                        {transportMessage(t, error)}
+                      </span>
+                      <span className="truncate text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                        {[
+                          formatDateTime(error.createdAt, locale),
+                          error.keyName && error.keyDeleted
+                            ? t("luchikey.usage.errors.keyDeleted", {
+                                name: error.keyName,
+                              })
+                            : error.keyName,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
                     </span>
-                    <span className="line-clamp-2 text-[12px] leading-4 text-[var(--lk-ink-2)]">
-                      {error.message}
-                    </span>
-                    <span className="truncate text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-                      {[
-                        formatDateTime(error.createdAt, locale),
-                        error.keyName && error.keyDeleted
-                          ? t("luchikey.usage.errors.keyDeleted", {
-                              name: error.keyName,
-                            })
-                          : error.keyName,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                  </span>
-                </button>
-              </li>
-            ))}
+                  </button>
+                </li>
+              );
+            })}
           </ul>
           {errors.hasNextPage && (
             <PillButton

@@ -1,12 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { focusManager, useQuery } from "@tanstack/react-query";
-import { ChevronDown, Info } from "lucide-react";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+import { Info } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -28,6 +23,7 @@ import { CaptchaImage } from "./CaptchaImage";
 import { InlineNote } from "./FieldNotes";
 import { ForgotNudge } from "./ForgotNudge";
 import { FormAlert } from "./FormAlert";
+import { OAuthAccountHint } from "./OAuthAccountHint";
 import { TwoFactorStep } from "./TwoFactorStep";
 
 /** 验证码到期前这么久就自动换一张 */
@@ -90,6 +86,7 @@ export function LoginForm({
   const [wrongPasswords, setWrongPasswords] = useState(0);
   const [twoFactorEmail, setTwoFactorEmail] = useState<string | null>(null);
   const [forgotAsked, setForgotAsked] = useState(false);
+  const [agreementAttention, setAgreementAttention] = useState(0);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const emailInputRef = useRef<HTMLInputElement>(null);
@@ -217,6 +214,7 @@ export function LoginForm({
         message: t("luchikey.login.agreementNeeded"),
         kind: "agreement",
       });
+      setAgreementAttention((n) => n + 1);
       return;
     }
     inFlightRef.current = true;
@@ -398,6 +396,7 @@ export function LoginForm({
       <AgreementGateField
         gate={agreement}
         disabled={submitting}
+        attention={agreementAttention}
         onAgreed={() =>
           setErrorState((prev) => (prev?.kind === "agreement" ? null : prev))
         }
@@ -442,26 +441,11 @@ export function LoginForm({
           : t("luchikey.login.submit")}
       </PillButton>
 
-      <Collapsible>
-        <CollapsibleTrigger asChild>
-          <PillButton
-            type="button"
-            variant="link"
-            size="sm"
-            className="group/oauth -ms-2 h-auto gap-1 px-2 py-0.5 text-[12px] font-medium text-[var(--lk-ink-3)] hover:text-[var(--lk-ink-1)]"
-          >
-            {t("luchikey.login.oauthToggle")}
-            <ChevronDown
-              aria-hidden="true"
-              className="h-3.5 w-3.5 motion-safe:transition-transform group-data-[state=open]/oauth:rotate-180"
-            />
-          </PillButton>
-        </CollapsibleTrigger>
-        <CollapsibleContent className="mt-1.5 flex flex-col gap-1 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
-          <p>{t("luchikey.login.oauthEmailPassword")}</p>
-          <p>{t("luchikey.login.oauthBindFirst")}</p>
-        </CollapsibleContent>
-      </Collapsible>
+      <OAuthAccountHint
+        onForgot={askForgot}
+        forgotClosed={forgotClosed}
+        disabled={submitting}
+      />
     </form>
   );
 }

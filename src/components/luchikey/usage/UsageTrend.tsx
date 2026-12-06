@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
 import {
-  BarChart,
   ChipGroup,
   FormErrorAlert,
   PillButton,
@@ -12,16 +11,17 @@ import type { UsageSnapshot } from "@/lib/api/relayUsage";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import {
   USAGE_METRICS,
-  bucketLabel,
   fillBuckets,
-  formatAxis,
   formatMetric,
   metricValue,
   spokenBucketLabel,
   trendBuckets,
+  trendRows,
   type UsageMetric,
 } from "@/lib/luchikey/usageChart";
-import type { DateSpan } from "@/lib/luchikey/usageRange";
+import { spanDays, type DateSpan } from "@/lib/luchikey/usageRange";
+import { cn } from "@/lib/utils";
+import { AccountTrendChart, type TrendChartPoint } from "./AccountTrendChart";
 
 /** 读屏那一句最多念几个点 */
 const MAX_SPOKEN_POINTS = 62;
@@ -48,10 +48,12 @@ const emptyPoint = (bucket: string): TrendPoint => ({
 export function UsageTrend({
   query,
   granularity,
+  onGranularityChange,
   span,
 }: {
   query: UseQueryResult<UsageSnapshot, unknown>;
   granularity: "hour" | "day";
+  onGranularityChange: (next: "hour" | "day") => void;
   /** 查的时间段（补空档用） */
   span: DateSpan;
 }) {
@@ -64,9 +66,10 @@ export function UsageTrend({
   if (trend && !query.isPlaceholderData) {
     shownGranularityRef.current = granularity;
   }
-  const subtitleGranularity = query.isPlaceholderData
+  const activeGranularity = query.isPlaceholderData
     ? shownGranularityRef.current
     : granularity;
+  const hourDisabled = spanDays(span) > 7;
   // 换筛选时先留着的旧数据属于上一个时间段：不按新时间段补（不然新旧两段混在一张图里）
   const buckets =
     !trend || query.isPlaceholderData
@@ -77,21 +80,27 @@ export function UsageTrend({
           trend.map((point) => point.bucket),
         );
   const filled = trend ? fillBuckets(trend, buckets, emptyPoint) : [];
-  // 横轴写短的「11/28」，详情行和读屏写完整的「11月28日」
-  const points = filled.map((point) => ({
-    key: point.bucket,
-    label: bucketLabel(point.bucket, granularity),
-    detailLabel: spokenBucketLabel(point.bucket, granularity, locale),
-    value: metricValue(point, metric),
-  }));
-  const hasValue = points.some((point) => point.value > 0);
-  const every = Math.ceil(points.length / MAX_SPOKEN_POINTS) || 1;
-  const spoken = points
+  const rows: TrendChartPoint[] = trendRows(filled, activeGranularity).map(
+    (row) => ({
+      ...row,
+      detailLabel: spokenBucketLabel(row.key, activeGranularity, locale),
+      cacheRatePercent:
+        row.cacheRate !== null ? Math.round(row.cacheRate * 1000) / 10 : null,
+    }),
+  );
+  const hasValue = filled.some((point) => metricValue(point, metric) > 0);
+  const every = Math.ceil(rows.length / MAX_SPOKEN_POINTS) || 1;
+  const spoken = rows
     .filter((_, index) => index % every === 0)
-    .map(
-      (point) =>
-        `${point.detailLabel} ${formatMetric(point.value, metric, locale)}`,
-    )
+    .map((row) => {
+      const val =
+        metric === "cost"
+          ? row.actualCost
+          : metric === "tokens"
+            ? row.totalTokens
+            : row.requests;
+      return `${row.detailLabel} ${formatMetric(val, metric, locale)}`;
+    })
     .join(t("luchikey.home.weekListSeparator"));
 
   return (
@@ -101,17 +110,50 @@ export function UsageTrend({
       className="lk-panel flex min-w-0 flex-col gap-3 px-[18px] pb-3 pt-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2
-          id={titleId}
-          className="m-0 text-[14px] font-extrabold leading-5 text-[var(--lk-ink-1)]"
-        >
-          {t("luchikey.usage.trend.title")}
-          <span className="ms-2 text-[12px] font-semibold text-[var(--lk-ink-3)]">
-            {subtitleGranularity === "hour"
-              ? t("luchikey.usage.trend.byHour")
-              : t("luchikey.usage.trend.byDay")}
-          </span>
-        </h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2
+            id={titleId}
+            className="m-0 text-[14px] font-extrabold leading-5 text-[var(--lk-ink-1)]"
+          >
+            {t("luchikey.usage.trend.title")}
+          </h2>
+          <div
+            role="group"
+            aria-label={t("luchikey.usageCharts.granularityLabel")}
+            className="flex items-center gap-1"
+          >
+            {(["hour", "day"] as const).map((g) => {
+              const selected = activeGranularity === g;
+              const disabled = g === "hour" && hourDisabled;
+              return (
+                <button
+                  key={g}
+                  type="button"
+                  aria-pressed={selected}
+                  aria-disabled={disabled || undefined}
+                  title={
+                    disabled ? t("luchikey.usageCharts.hourTooLong") : undefined
+                  }
+                  onClick={() => {
+                    if (!disabled && !selected) onGranularityChange(g);
+                  }}
+                  className={cn(
+                    "lk-choice inline-flex h-7 shrink-0 select-none items-center justify-center whitespace-nowrap rounded-full px-2.5 text-caption",
+                    selected
+                      ? "bg-[var(--lk-navy)] font-bold text-[var(--lk-navy-fg)]"
+                      : "bg-[var(--lk-fill)] font-semibold text-[var(--lk-ink-2)] hover:bg-[var(--lk-fill-hover)] hover:text-[var(--lk-ink-1)]",
+                    disabled &&
+                      "cursor-not-allowed opacity-50 hover:bg-[var(--lk-fill)]",
+                  )}
+                >
+                  {g === "hour"
+                    ? t("luchikey.usage.trend.byHour")
+                    : t("luchikey.usage.trend.byDay")}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <ChipGroup
           ariaLabel={t("luchikey.usage.trend.metricLabel")}
           value={metric}
@@ -142,11 +184,9 @@ export function UsageTrend({
       )}
       {trend ? (
         hasValue ? (
-          <BarChart
-            points={points}
-            formatValue={(value) => formatMetric(value, metric, locale)}
-            formatTick={(value) => formatAxis(value, metric, locale)}
-            integer={metric !== "cost"}
+          <AccountTrendChart
+            rows={rows}
+            metric={metric}
             ariaLabel={t("luchikey.usage.trend.summary", {
               metric: t(`luchikey.usage.metric.${metric}`),
               points: spoken,

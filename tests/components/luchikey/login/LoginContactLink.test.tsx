@@ -85,6 +85,7 @@ describe("contact support from the sign-in screens", () => {
       <ForgotPasswordForm
         initialEmail="user@example.com"
         onEmailChange={vi.fn()}
+        onSignIn={vi.fn()}
         onReset={vi.fn()}
         onOpenWeb={vi.fn()}
       />,

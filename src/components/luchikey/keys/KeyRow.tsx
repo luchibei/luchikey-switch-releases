@@ -1,8 +1,9 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, RotateCcw, ShieldCheck } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { KeyCardFace, PillButton, StatusPill } from "@/components/luchikey/kit";
+import { Checkbox } from "@/components/ui/checkbox";
 import type {
   RelayApiKey,
   RelayGroup,
@@ -14,7 +15,11 @@ import type { RelayAppId } from "@/config/edition";
 import { formatUsd } from "@/lib/luchikey/format";
 import { maskKey } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
+import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
 import { cn } from "@/lib/utils";
+import { GroupQuickChange } from "./GroupQuickChange";
+import { KeyDetails } from "./KeyDetails";
+import { ipShieldLabel, type KeyQueuePolicy } from "./keyDetailsModel";
 import { KeyFacts } from "./KeyFacts";
 import { KeyLimit } from "./KeyLimit";
 import { KeyRiskBadge } from "./keyRiskBadge";
@@ -27,6 +32,7 @@ import {
 } from "./KeyRowActions";
 import {
   keyCardTone,
+  keyExpiryFullText,
   keyExpiryText,
   keyGroupText,
   keyStatusPillTone,
@@ -34,6 +40,7 @@ import {
 import { keyRowView, RECOVER_ICON } from "./keyRowView";
 import { KeyTestResultLine } from "./KeyTestResultLine";
 import { KEY_TEST_IDLE, type KeyTestState } from "./keyTestModel";
+import type { ResetUsageKind } from "./useResetKeyUsage";
 
 /** 卡面宽度：照效果图 196；列表窄（窗口 1100 宽以下）时 168。高度按比例 */
 const FACE_WIDTH = 196;
@@ -51,6 +58,9 @@ export interface KeyRowProps {
   groupRates?: RelayGroupRates;
   usage: RelayKeyUsage | undefined;
   concurrency?: KeyConcurrencyItem;
+  queuePolicy?: KeyQueuePolicy;
+  queuePolicyLoading?: boolean;
+  queuePolicyError?: boolean;
   /** 正在用这把 Key 的工具 */
   inUseBy: RelayAppId[];
   /** 正在给哪个工具配置（这一行的「用于…」显示转圈） */
@@ -80,6 +90,9 @@ export interface KeyRowProps {
   onUseElsewhere?: () => void;
   /** 一键补救（额度用完 → 调整额度，已过期 → 续期）：打开编辑并聚焦那一项 */
   onRecover?: (field: EditKeyFocusField) => void;
+  onResetUsage?: (kind: ResetUsageKind) => void;
+  /** 多选模式 */
+  selection?: { checked: boolean; onToggle: () => void };
 }
 
 /**
@@ -94,6 +107,9 @@ export function KeyRow(props: KeyRowProps) {
     groupRates,
     usage,
     concurrency,
+    queuePolicy,
+    queuePolicyLoading,
+    queuePolicyError,
     inUseBy,
     applying,
     applyLocked = false,
@@ -104,6 +120,8 @@ export function KeyRow(props: KeyRowProps) {
     onTest,
     onDismissTest,
     onRecover,
+    onResetUsage,
+    selection,
   } = props;
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -112,9 +130,25 @@ export function KeyRow(props: KeyRowProps) {
   const primaryGroup = groups.find((g) => g.id === apiKey.groupId);
   const subType = (primaryGroup ?? apiKey.group)?.subscriptionType;
   const isSubscriptionGroup = Boolean(subType && subType !== "standard");
-  const { effectiveStatus, effectiveStatusText, usable, options, recover } =
-    keyRowView(t, apiKey, groups, Date.now());
+  const {
+    effectiveStatus,
+    effectiveStatusText,
+    usable,
+    options,
+    recover,
+    canResetQuota,
+  } = keyRowView(t, apiKey, groups, Date.now());
   const menu = keyMenuActions(props);
+
+  const shield = ipShieldLabel(
+    t,
+    apiKey.ipWhitelist?.length ?? 0,
+    apiKey.ipBlacklist?.length ?? 0,
+  );
+  const concurrencyLimit = apiKey.concurrencyLimit ?? 0;
+  const maxWaiting = queuePolicy?.maxWaiting ?? 0;
+  const currentConcurrency = concurrency?.currentConcurrency ?? 0;
+  const currentWaiting = concurrency?.currentWaiting ?? 0;
 
   return (
     <KeyRowContextMenu titleId={titleId} menu={menu}>
@@ -127,11 +161,28 @@ export function KeyRow(props: KeyRowProps) {
           compact ? "gap-x-4" : "gap-x-[22px]",
         )}
       >
+        {selection && (
+          <Checkbox
+            aria-label={t("luchikey.keyTools.bulk.selectOne", {
+              name: apiKey.name,
+            })}
+            checked={selection.checked}
+            onCheckedChange={() => selection.onToggle()}
+          />
+        )}
         <KeyCardFace
           tone={keyCardTone(apiKey, groups)}
           name={apiKey.name}
           maskedKey={maskKey(apiKey.key)}
           expiry={keyExpiryText(t, apiKey.expiresAt, locale)}
+          expiryTone={
+            keyExpiryFullText(t, apiKey.expiresAt).expired ? "danger" : "normal"
+          }
+          ariaLabel={[
+            apiKey.name,
+            maskKey(apiKey.key),
+            keyExpiryFullText(t, apiKey.expiresAt).text,
+          ].join(" · ")}
           width={compact ? FACE_WIDTH_COMPACT : FACE_WIDTH}
         />
         <div className="min-w-0 flex-[1_1_280px]">
@@ -145,6 +196,19 @@ export function KeyRow(props: KeyRowProps) {
                 >
                   {apiKey.name}
                 </h2>
+                {shield && (
+                  <span
+                    role="img"
+                    aria-label={shield}
+                    title={shield}
+                    className="inline-flex shrink-0 items-center text-[var(--lk-ink-2)]"
+                  >
+                    <ShieldCheck
+                      aria-hidden="true"
+                      className="h-[15px] w-[15px]"
+                    />
+                  </span>
+                )}
                 <StatusPill
                   tone={keyStatusPillTone(effectiveStatus)}
                   icon={
@@ -171,28 +235,62 @@ export function KeyRow(props: KeyRowProps) {
                     {t(`luchikey.keyTools.recover.${recover}`)}
                   </PillButton>
                 )}
+                {effectiveStatus === "quota_exhausted" &&
+                  canResetQuota &&
+                  onResetUsage && (
+                    <PillButton
+                      variant="soft"
+                      size="sm"
+                      icon={RotateCcw}
+                      className="h-[26px] px-2.5 text-[12px]"
+                      onClick={() => onResetUsage("quota")}
+                    >
+                      {t("luchikey.keyTools.reset.buttonQuota")}
+                    </PillButton>
+                  )}
               </div>
               {(inUseBy.length > 0 ||
                 riskCount > 0 ||
                 acknowledgedRiskCount > 0 ||
-                (concurrency?.currentConcurrency ?? 0) > 0 ||
-                (concurrency?.currentWaiting ?? 0) > 0) && (
+                currentConcurrency > 0 ||
+                currentWaiting > 0) && (
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-                  {concurrency && concurrency.currentConcurrency > 0 && (
-                    <StatusPill tone="info">
+                  {currentConcurrency > 0 && (
+                    <StatusPill
+                      tone={
+                        concurrencyLimit > 0 &&
+                        currentConcurrency >= concurrencyLimit
+                          ? "warn"
+                          : "info"
+                      }
+                    >
                       <span className="lk-num">
-                        {t("luchikey.keyConcurrency.active", {
-                          n: concurrency.currentConcurrency,
-                        })}
+                        {concurrencyLimit > 0
+                          ? t("luchikey.keyConcurrency.activeOf", {
+                              n: currentConcurrency,
+                              limit: concurrencyLimit,
+                            })
+                          : t("luchikey.keyConcurrency.active", {
+                              n: currentConcurrency,
+                            })}
                       </span>
                     </StatusPill>
                   )}
-                  {concurrency && concurrency.currentWaiting > 0 && (
+                  {currentWaiting > 0 && (
                     <StatusPill tone="warn">
                       <span className="lk-num">
-                        {t("luchikey.keyConcurrency.waiting", {
-                          n: concurrency.currentWaiting,
-                        })}
+                        {maxWaiting > 0
+                          ? `${t("luchikey.keyConcurrency.waitingOf", {
+                              n: currentWaiting,
+                              max: maxWaiting,
+                            })}${
+                              currentWaiting >= maxWaiting
+                                ? ` · ${t("luchikey.keyConcurrency.queueFull")}`
+                                : ""
+                            }`
+                          : t("luchikey.keyConcurrency.waiting", {
+                              n: currentWaiting,
+                            })}
                       </span>
                     </StatusPill>
                   )}
@@ -221,6 +319,19 @@ export function KeyRow(props: KeyRowProps) {
           </div>
           <KeyFacts
             groupText={keyGroupText(t, apiKey, groups, groupRates)}
+            groupNode={
+              <GroupQuickChange
+                apiKey={apiKey}
+                groups={groups}
+                groupRates={groupRates}
+                inUseBy={inUseBy}
+                disabled={isStudioManagedKey(apiKey) || applying !== null}
+                onOpenMultiEdit={() => onRecover?.("group")}
+              >
+                {keyGroupText(t, apiKey, groups, groupRates)}
+              </GroupQuickChange>
+            }
+            primaryGroup={primaryGroup ?? apiKey.group}
             usable={usable}
             todayText={
               usage
@@ -229,8 +340,22 @@ export function KeyRow(props: KeyRowProps) {
                   })
                 : undefined
             }
+            monthText={
+              usage
+                ? t("luchikey.keyTools.details.monthCost", {
+                    amount: formatUsd(usage.totalActualCost, locale),
+                  })
+                : undefined
+            }
           />
-          <KeyLimit apiKey={apiKey} />
+          <KeyDetails
+            apiKey={apiKey}
+            primaryGroup={primaryGroup ?? apiKey.group}
+            queuePolicy={queuePolicy}
+            queuePolicyLoading={queuePolicyLoading}
+            queuePolicyError={queuePolicyError}
+          />
+          <KeyLimit apiKey={apiKey} onResetUsage={onResetUsage} />
           {onTest && (
             <KeyTestResultLine
               className="mt-3"

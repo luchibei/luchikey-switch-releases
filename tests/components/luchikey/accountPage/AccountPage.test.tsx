@@ -7,9 +7,13 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 import { PROFILE, SIGNED_IN, SIGNED_OUT } from "./accountBasicsFixtures";
 
-const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
+const relayAccountApi = vi.hoisted(() => ({
+  status: vi.fn(),
+  dashboard: vi.fn(),
+}));
 const profileApi = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn() }));
 const securityRecordsApi = vi.hoisted(() => ({ summary: vi.fn() }));
+const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const actions = vi.hoisted(() => ({
   openLogin: vi.fn(),
   reportError: vi.fn(),
@@ -36,6 +40,10 @@ vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
 vi.mock("@/lib/api/relaySecurityRecords", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relaySecurityRecords")>()),
   securityRecordsApi,
+}));
+vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
+  usageApi,
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account.current,
@@ -104,6 +112,12 @@ beforeAll(() => {
 
 beforeEach(() => {
   relayAccountApi.status.mockReset();
+  relayAccountApi.dashboard.mockReset().mockResolvedValue({
+    availableBalance: 10,
+    balance: 10,
+    activeTemporaryBalance: 0,
+  });
+  usageApi.publicSettings.mockReset().mockResolvedValue({ mcpEnabled: false });
   profileApi.get.mockReset().mockResolvedValue(PROFILE);
   profileApi.update.mockReset();
   securityRecordsApi.summary.mockReset().mockResolvedValue({

@@ -239,6 +239,10 @@ describe("KeysPage toolbar", () => {
     // 按拼音：办公室（bàn）、备用（bèi）、电脑 5…8（数字按大小）、额度、过期；中文排在英文前面
     expect(rowIds()).toEqual([1, 2, 5, 6, 7, 8, 3, 4, 9]);
 
+    await user.selectOptions(screen.getByLabelText("排序"), "expiry");
+    // 已过期的 #4 排最前
+    expect(rowIds()[0]).toBe(4);
+
     const view = screen.getByRole("group", { name: "列表样式" });
     await user.click(within(view).getByRole("button", { name: "紧凑" }));
     expect(screen.getByTestId("lk-key-1")).toHaveAttribute(
@@ -312,7 +316,7 @@ describe("KeysPage key actions", () => {
     );
     const key = within(dialog).getByTestId("lk-key-elsewhere-key");
     expect(key).toHaveTextContent("sk-tes…abcd");
-    const snippet = within(dialog).getByTestId("lk-key-snippet");
+    const snippet = within(dialog).getAllByTestId("lk-key-snippet")[0];
     expect(snippet).toHaveTextContent("ANTHROPIC_BASE_URL");
     expect(snippet).not.toHaveTextContent(KEYS[0].key);
 
@@ -322,7 +326,9 @@ describe("KeysPage key actions", () => {
     expect(key).toHaveTextContent(KEYS[0].key);
     expect(snippet).toHaveTextContent(KEYS[0].key);
 
-    await user.click(within(dialog).getByRole("button", { name: "复制代码" }));
+    await user.click(
+      within(dialog).getAllByRole("button", { name: "复制代码" })[0],
+    );
     await waitFor(() =>
       expect(copySecret).toHaveBeenCalledWith(
         expect.stringContaining(`"${KEYS[0].key}"`),
@@ -351,7 +357,7 @@ describe("KeysPage key actions", () => {
     ).toBeNull();
     await user.click(within(row).getByRole("button", { name: "续期" }));
     const dialog = await screen.findByTestId("lk-edit-key-dialog");
-    const expiry = await within(dialog).findByLabelText("到期日");
+    const expiry = await within(dialog).findByLabelText("到期时间");
     await waitFor(() => expect(expiry).toHaveFocus());
     expect(keyEditApi.detail).toHaveBeenCalledWith(4);
   });

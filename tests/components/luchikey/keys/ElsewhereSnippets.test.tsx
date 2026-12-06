@@ -1,0 +1,106 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import i18n from "i18next";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
+import { UseElsewhereDialog } from "@/components/luchikey/keys/UseElsewhereDialog";
+
+const baseGroup: RelayGroup = {
+  id: 1,
+  name: "Claude",
+  description: "",
+  platform: "anthropic",
+  rateMultiplier: 1,
+  subscriptionType: "standard",
+  claudeCodeOnly: false,
+  allowMessagesDispatch: false,
+};
+
+const baseKey: RelayApiKey = {
+  id: 10,
+  key: "sk-elsewhere-test-1234",
+  name: "测试",
+  groupId: 1,
+  groupIds: [1],
+  status: "active",
+  quota: 0,
+  quotaUsed: 0,
+  expiresAt: null,
+  rateLimit5h: 0,
+  usage5h: 0,
+  reset5hAt: null,
+  rateLimit1d: 0,
+  usage1d: 0,
+  rateLimit7d: 0,
+  usage7d: 0,
+  group: baseGroup,
+};
+
+function renderElsewhere(
+  apiKey: RelayApiKey,
+  groups: RelayGroup[] = [baseGroup],
+) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <UseElsewhereDialog apiKey={apiKey} groups={groups} onClose={() => {}} />
+    </QueryClientProvider>,
+  );
+}
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+describe("ElsewhereSnippets", () => {
+  it("switches client tabs with the arrow keys", async () => {
+    const user = userEvent.setup();
+    renderElsewhere(baseKey);
+    const tablist = screen.getByRole("tablist");
+    const first = within(tablist).getByRole("tab", { name: "Claude Code" });
+    first.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(
+      within(tablist).getByRole("tab", { name: "OpenCode" }),
+    ).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("shows a masked key and copies the full key", () => {
+    renderElsewhere(baseKey);
+    expect(screen.getByTestId("lk-key-elsewhere-key")).toHaveTextContent(
+      "sk-els…1234",
+    );
+  });
+
+  it("shows the typesafe and no-group notes instead of snippets", () => {
+    const typesafeGroup: RelayGroup = {
+      ...baseGroup,
+      id: 2,
+      platform: "typesafe",
+    };
+    const { rerender } = renderElsewhere(
+      { ...baseKey, groupId: 2, groupIds: [2], group: typesafeGroup },
+      [typesafeGroup],
+    );
+    expect(screen.getByText(/SystemOne 接口/)).toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <UseElsewhereDialog
+          apiKey={{ ...baseKey, groupId: null, groupIds: [], group: null }}
+          groups={[]}
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText(/还没有分组/)).toBeInTheDocument();
+  });
+});

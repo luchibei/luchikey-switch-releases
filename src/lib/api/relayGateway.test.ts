@@ -443,7 +443,39 @@ describe("usage calls", () => {
       contactChannels: [],
       contactServiceHours: "",
       apiBaseUrl: "",
+      githubOAuthEnabled: false,
+      googleOAuthEnabled: false,
+      otherOAuthProviders: [],
+      oidcProviderName: "OIDC",
     });
+  });
+
+  it("parses OAuth switches, excludes them in backend mode, and normalizes OIDC provider name", async () => {
+    invoke.mockResolvedValueOnce({
+      github_oauth_enabled: true,
+      google_oauth_enabled: true,
+      wechat_oauth_mp_enabled: true,
+      oidc_oauth_enabled: true,
+      oidc_oauth_provider_name: "  Corp   SSO ",
+    });
+    const enabled = await usageApi.publicSettings();
+    expect(enabled.githubOAuthEnabled).toBe(true);
+    expect(enabled.googleOAuthEnabled).toBe(true);
+    expect(enabled.otherOAuthProviders).toEqual(["wechat", "oidc"]);
+    expect(enabled.oidcProviderName).toBe("Corp SSO");
+
+    invoke.mockResolvedValueOnce({
+      backend_mode_enabled: true,
+      github_oauth_enabled: true,
+      google_oauth_enabled: true,
+      linuxdo_oauth_enabled: true,
+      oidc_oauth_provider_name: "A".repeat(40),
+    });
+    const backend = await usageApi.publicSettings();
+    expect(backend.githubOAuthEnabled).toBe(false);
+    expect(backend.googleOAuthEnabled).toBe(false);
+    expect(backend.otherOAuthProviders).toEqual([]);
+    expect(backend.oidcProviderName).toBe("A".repeat(32));
   });
 
   it("reads contact channels leniently, hides disabled or empty ones and puts the primary first", async () => {

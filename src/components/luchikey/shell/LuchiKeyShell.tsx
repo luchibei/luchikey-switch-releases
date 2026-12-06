@@ -1,12 +1,13 @@
 import { useLayoutEffect, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { LogIn, TriangleAlert, WifiOff, X } from "lucide-react";
+import { Headset, LogIn, TriangleAlert, WifiOff, X } from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
 import { ChromePlacementContext } from "@/components/shell/AppPageHeader";
 import type { SettingsSection } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { CommandPalette } from "../hub/CommandPalette";
 import { useCommandPalette } from "../hub/useCommandPalette";
+import { useContactSupport } from "../support/contact/ContactCenter";
 import { ShellRailContext, useCollapsedWallet, useNarrowWindow } from "./rail";
 import { SettingsPane } from "./SettingsPane";
 import { SHELL_FLAG_VALUE, SHELL_ROOT_PROPS } from "./shellRoot";
@@ -72,6 +73,7 @@ export function LuchiKeyShell({
   const rail = narrow || collapsed;
   const inSettings = pane.view === "settings";
   const palette = useCommandPalette();
+  const contact = useContactSupport();
   usePageScrollEdge();
 
   return (
@@ -154,6 +156,19 @@ export function LuchiKeyShell({
                       onClick={gatewayBanner.onRetry}
                     >
                       {t("luchikey.home.retry")}
+                    </PillButton>
+                    <PillButton
+                      size="sm"
+                      variant="outline"
+                      icon={Headset}
+                      onClick={() =>
+                        contact.open({
+                          topic: t("luchikey.contact.topics.gatewayOffline"),
+                          detail: gatewayBanner.error,
+                        })
+                      }
+                    >
+                      {t("luchikey.contact.link")}
                     </PillButton>
                     <button
                       type="button"

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -14,6 +15,13 @@ import { useProfile, useSecuritySummary } from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import { AccountJumpBar } from "./AccountJumpBar";
+import {
+  scrollToAccountSection,
+  subscribeAccountSectionIntent,
+  takeAccountSectionIntent,
+  type AccountSectionId,
+} from "./accountSections";
 import { BalanceNotifySection } from "./BalanceNotifySection";
 import { ContactSupportCard } from "./ContactSupportCard";
 import { LoginEmailRow } from "./LoginEmailRow";
@@ -44,13 +52,28 @@ export function AccountPage() {
       ? staleText(t, profile, i18n.language)
       : undefined;
 
+  const [pendingSection, setPendingSection] = useState<AccountSectionId | null>(
+    () => takeAccountSectionIntent(),
+  );
+
+  useEffect(() => {
+    return subscribeAccountSectionIntent(() => {
+      const next = takeAccountSectionIntent();
+      if (next) setPendingSection(next);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!signedIn || !profile.data || !pendingSection) return;
+    const id = window.requestAnimationFrame(() => {
+      scrollToAccountSection(pendingSection);
+      setPendingSection(null);
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [signedIn, profile.data, pendingSection]);
+
   const jumpToSecurityRecords = () => {
-    const section = document.getElementById("lk-account-security-records");
-    if (!section) return;
-    section.scrollIntoView?.({ block: "start" });
-    const target =
-      section.querySelector<HTMLElement>("h2[tabindex]") ?? section;
-    target.focus();
+    scrollToAccountSection("records");
   };
 
   // 刷新：资料、两步验证状态、通行密钥、MCP、公开设置一起（在网页上改过也能看到）
@@ -159,6 +182,7 @@ export function AccountPage() {
           )}
           {signedIn && profile.data && (
             <>
+              <AccountJumpBar />
               {!securitySummary.isError && securitySummary.data?.restricted && (
                 <div
                   role="alert"

@@ -16,7 +16,10 @@ import type { CheckinStatus } from "@/lib/api/relayCheckin";
 import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 
-const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
+const relayAccountApi = vi.hoisted(() => ({
+  status: vi.fn(),
+  dashboard: vi.fn(),
+}));
 const checkinApi = vi.hoisted(() => ({ status: vi.fn(), checkIn: vi.fn() }));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
 const toast = vi.hoisted(() => ({
@@ -97,6 +100,17 @@ beforeEach(() => {
     twoFactorPending: false,
     host: "sub2api.luchikey.com",
     user: { id: 1, email: "user@example.com", username: "" },
+  });
+  relayAccountApi.dashboard.mockReset().mockResolvedValue({
+    balance: 100,
+    availableBalance: 100,
+    activeTemporaryBalance: 0,
+    temporaryBalanceExpiresAt: null,
+    totalApiKeys: 1,
+    activeApiKeys: 1,
+    todayRequests: 0,
+    todayActualCost: 0,
+    totalActualCost: 0,
   });
   checkinApi.status.mockReset().mockResolvedValue(NOT_YET);
   checkinApi.checkIn.mockReset().mockResolvedValue(DONE);
@@ -203,4 +217,46 @@ describe("CheckinDialog", () => {
       within(dialog).queryByRole("button", { name: "重试" }),
     ).not.toBeInTheDocument();
   }, 10_000);
+
+  it("shows claimed badge and next badge after inactivity reset", async () => {
+    checkinApi.status.mockResolvedValue({
+      ...NOT_YET,
+      totalDays: 3,
+      claimedMilestones: [7],
+      nextMilestoneDays: 15,
+    });
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "每日签到" });
+    expect(await within(dialog).findByText("已领取")).toBeInTheDocument();
+    expect(within(dialog).getByText("下一档")).toBeInTheDocument();
+    expect(within(dialog).getByText("已签 3/15 天")).toBeInTheDocument();
+  });
+
+  it("shows current temporary balance from result and Beijing expiry time, and expands month details", async () => {
+    const user = userEvent.setup();
+    checkinApi.checkIn.mockResolvedValue({
+      ...DONE,
+      currentDate: "2026-11-24",
+      monthDates: ["2026-11-24"],
+      temporaryBalance: 7.85,
+      temporaryExpiresAt: "2026-11-30T16:00:00Z",
+    });
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "每日签到" });
+    await user.click(
+      await within(dialog).findByRole("button", { name: "立即签到" }),
+    );
+    expect(await within(dialog).findByText("当前临时余额")).toBeInTheDocument();
+    expect(within(dialog).getByText("$7.85")).toBeInTheDocument();
+    expect(within(dialog).getByText("12/01 00:00")).toBeInTheDocument();
+    expect(within(dialog).getByText("北京时间")).toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "本月签到日历和记录" }),
+    );
+    expect(await within(dialog).findByText("已签到")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("含 7 天里程碑 +$2.00"),
+    ).toBeInTheDocument();
+  });
 });

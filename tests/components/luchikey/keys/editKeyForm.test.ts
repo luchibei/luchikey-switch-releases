@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import {
-  endOfLocalDay,
   formValuesFromKey,
   keyUpdateFromForm,
-  localDate,
 } from "@/components/luchikey/keys/editKeyForm";
+import {
+  fromLocalInput,
+  toLocalInput,
+} from "@/components/luchikey/keys/expiryModel";
 import { keyUpdateBody } from "@/lib/api/relayKeyEdit";
 
 const key: RelayApiKey = {
@@ -60,7 +62,6 @@ describe("editKeyForm", () => {
       name: "  办公室  ",
       active: false,
       quota: "",
-      resetQuota: true,
       ipWhitelist: "203.0.113.8\n\n10.0.0.0/24\n203.0.113.8",
       rateLimit1d: "12.5",
     });
@@ -69,7 +70,6 @@ describe("editKeyForm", () => {
         name: "办公室",
         status: "inactive",
         quota: 0,
-        resetQuota: true,
         ipWhitelist: ["203.0.113.8", "10.0.0.0/24"],
         rateLimit1d: 12.5,
       },
@@ -79,7 +79,6 @@ describe("editKeyForm", () => {
         name: "办公室",
         status: "inactive",
         quota: 0,
-        reset_quota: true,
         ip_whitelist: ["203.0.113.8", "10.0.0.0/24"],
         rate_limit_1d: 12.5,
       });
@@ -144,18 +143,29 @@ describe("editKeyForm", () => {
   });
 
   it("sets and clears the expiry date", () => {
-    const set = keyUpdateFromForm(initial, {
-      ...initial,
-      neverExpires: false,
-      expiryDate: "2026-12-31",
+    const now = Date.parse("2026-01-01T00:00:00Z");
+    const set = keyUpdateFromForm(
+      initial,
+      {
+        ...initial,
+        neverExpires: false,
+        expiryAt: "2026-12-31T23:59",
+      },
+      now,
+    );
+    expect(set).toEqual({
+      update: { expiresAt: fromLocalInput("2026-12-31T23:59") },
     });
-    expect(set).toEqual({ update: { expiresAt: endOfLocalDay("2026-12-31") } });
 
     const dated = formValuesFromKey(
-      { ...key, expiresAt: "2026-12-31T15:59:59Z" },
+      { ...key, expiresAt: "2026-12-31T15:59:00Z" },
       detail,
     );
-    const cleared = keyUpdateFromForm(dated, { ...dated, neverExpires: true });
+    const cleared = keyUpdateFromForm(
+      dated,
+      { ...dated, neverExpires: true },
+      now,
+    );
     expect(cleared).toEqual({ update: { expiresAt: null } });
     if ("update" in cleared) {
       // 网关：空字符串表示清掉到期时间
@@ -194,17 +204,17 @@ describe("editKeyForm", () => {
       keyUpdateFromForm(initial, {
         ...initial,
         neverExpires: false,
-        expiryDate: "2026-02-30",
+        expiryAt: "2026-02-30T12:00",
       }),
     ).toEqual({ problem: "badExpiry" });
   });
 
   it("converts dates in the local time zone", () => {
-    const end = endOfLocalDay("2026-12-31");
-    expect(end).not.toBeNull();
-    expect(localDate(end)).toBe("2026-12-31");
-    expect(localDate("garbage")).toBe("");
-    expect(endOfLocalDay("31/12/2026")).toBeNull();
+    const iso = fromLocalInput("2026-12-31T18:30");
+    expect(iso).not.toBeNull();
+    expect(toLocalInput(iso)).toBe("2026-12-31T18:30");
+    expect(toLocalInput("garbage")).toBe("");
+    expect(fromLocalInput("31/12/2026")).toBeNull();
   });
 
   it("never sends tier fields, even for a key that stored a tier", () => {

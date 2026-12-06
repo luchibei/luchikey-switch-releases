@@ -56,10 +56,47 @@ export function docsUrlOf(raw: string | null | undefined): string {
   return safeHttpsUrl(raw) ?? EDITION.docsUrl;
 }
 
-/** 渠道有没有用户能用上的东西：能复制的号码，或者能打开的 https 链接、二维码 */
+/** 渠道自带的 https 链接优先；Telegram 用户名/链接转 t.me；合法邮箱转 mailto */
+const TELEGRAM_HANDLE = /^[A-Za-z][A-Za-z0-9_]{4,31}$/;
+const TELEGRAM_LINK =
+  /^https?:\/\/(?:t\.me|telegram\.me)\/([A-Za-z][A-Za-z0-9_]{4,31})\/?(?:[?#].*)?$/i;
+const EMAIL_RE =
+  /^[^\s@?&#%,;:/\\<>'"]+@[^\s@?&#%,;:/\\<>'"]+\.[^\s@?&#%,;:/\\<>'"]+$/;
+
+function validEmail(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128) return null;
+  return EMAIL_RE.test(trimmed) ? trimmed : null;
+}
+
+export function isMailtoHref(href: string): boolean {
+  if (!href.startsWith("mailto:")) return false;
+  return validEmail(href.slice("mailto:".length)) !== null;
+}
+
+export function channelHref(channel: ContactChannel): string | null {
+  const direct = safeHttpsUrl(channel.url);
+  if (direct) return direct;
+  const raw = channel.value?.trim() ?? "";
+  if (!raw) return null;
+  if (channel.type === "telegram") {
+    const linkMatch = TELEGRAM_LINK.exec(raw);
+    if (linkMatch) return `https://t.me/${linkMatch[1]}`;
+    const handle = raw.startsWith("@") ? raw.slice(1) : raw;
+    if (TELEGRAM_HANDLE.test(handle)) return `https://t.me/${handle}`;
+    return null;
+  }
+  if (channel.type === "email") {
+    const email = validEmail(raw);
+    return email ? `mailto:${email}` : null;
+  }
+  return null;
+}
+
+/** 渠道有没有用户能用上的东西：能复制的号码，或者能打开的链接、二维码 */
 function isUsable(channel: ContactChannel): boolean {
   return Boolean(
-    channel.value || safeHttpsUrl(channel.url) || safeHttpsUrl(channel.qrUrl),
+    channel.value || channelHref(channel) || safeHttpsUrl(channel.qrUrl),
   );
 }
 
@@ -94,9 +131,9 @@ export function channelsText(
   hoursLine?: string,
 ): string {
   const lines = channels.flatMap((channel) => {
-    const url = safeHttpsUrl(channel.url);
+    const href = channelHref(channel);
     const head = headOf(channel);
-    return url ? [head, `  ${url}`] : [head];
+    return href && !isMailtoHref(href) ? [head, `  ${href}`] : [head];
   });
   return [...lines, ...(hoursLine ? [hoursLine] : [])].join("\n");
 }

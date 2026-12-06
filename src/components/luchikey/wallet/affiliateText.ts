@@ -23,3 +23,17 @@ export function affiliateShareText(
 ): string {
   return t("luchikey.affiliate.shareText", { link, rate });
 }
+
+/** 邀请好友的注册时间：显示到分钟（本机时区）；解析不了时原样返回 */
+export function formatJoinedAt(value: string, locale?: string): string {
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return value;
+  return new Intl.DateTimeFormat(locale, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(ms);
+}

@@ -3,8 +3,10 @@ import { useTranslation } from "react-i18next";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { ToolGlyph } from "@/components/luchikey/kit";
 import type { RelayAppId } from "@/config/edition";
+import type { RelayGroup } from "@/lib/api/relayAccount";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { cn } from "@/lib/utils";
+import { GroupCapabilityTags } from "./GroupCapabilityTags";
 
 /** 花费还没取到时的占位 */
 const EMPTY_VALUE = "—";
@@ -13,17 +15,29 @@ const TOOL_GLYPH_SIZE = 14;
 interface KeyFactsProps {
   /** 「Claude 标准 · 1 倍」 */
   groupText: string;
+  /** 可选：就地换分组的按钮/弹窗（不传则纯文本） */
+  groupNode?: ReactNode;
+  primaryGroup?: RelayGroup | null;
   /** 这把 Key 能用于的工具 */
   usable: readonly RelayAppId[];
   /** 「今日 $1.50」；花费还没取到时不给 */
   todayText?: string;
+  /** 「近 30 天 $12.34」；花费还没取到时不给 */
+  monthText?: string;
 }
 
 /**
  * Key 行里的三栏：分组 / 可用于 / 花费。按比例分宽（分组最宽、花费最窄，照效果图
  * 1.2 : 1 : 0.7），放不下时换行，不会撑破窄窗口里的白纸。
  */
-export function KeyFacts({ groupText, usable, todayText }: KeyFactsProps) {
+export function KeyFacts({
+  groupText,
+  groupNode,
+  primaryGroup,
+  usable,
+  todayText,
+  monthText,
+}: KeyFactsProps) {
   const { t, i18n } = useTranslation();
   const toolsText =
     usable.length > 0
@@ -41,7 +55,10 @@ export function KeyFacts({ groupText, usable, todayText }: KeyFactsProps) {
         className="flex-[1.15_1_128px]"
         wrap
       >
-        {groupText}
+        {groupNode ?? <span>{groupText}</span>}
+        {primaryGroup && (
+          <GroupCapabilityTags group={primaryGroup} max={2} className="mt-1" />
+        )}
       </Fact>
       <Fact
         label={t("luchikey.keys.tools")}
@@ -73,7 +90,12 @@ export function KeyFacts({ groupText, usable, todayText }: KeyFactsProps) {
         className="flex-[0.65_1_80px]"
         valueClassName="lk-num"
       >
-        {todayText ?? EMPTY_VALUE}
+        <span>{todayText ?? EMPTY_VALUE}</span>
+        {monthText && (
+          <span className="mt-0.5 block text-[12px] font-normal text-[var(--lk-ink-3)]">
+            {monthText}
+          </span>
+        )}
       </Fact>
     </dl>
   );

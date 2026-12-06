@@ -31,7 +31,11 @@ const keyIn = (...ids: number[]) => ({
   group: null,
 });
 const BASE = "https://api.example.test";
-const ENDPOINTS = { anthropic: BASE, openai: `${BASE}/v1` };
+const ENDPOINTS = {
+  anthropic: BASE,
+  openai: `${BASE}/v1`,
+  gemini: `${BASE}/v1beta`,
+};
 const KEY = "sk-test-not-a-real-key-0001";
 
 describe("relayApiBase", () => {
@@ -59,8 +63,16 @@ describe("keyEndpoints", () => {
     expect(keyEndpoints(BASE, keyIn(3), GROUPS)).toEqual({
       anthropic: `${BASE}/antigravity`,
       openai: `${BASE}/antigravity/v1`,
+      gemini: `${BASE}/antigravity/v1beta`,
     });
     expect(keyEndpoints(BASE, keyIn(3, 1), GROUPS)).toEqual(ENDPOINTS);
+  });
+
+  it("gives gemini/antigravity keys a /v1beta address", () => {
+    expect(keyEndpoints(BASE, keyIn(4), GROUPS).gemini).toBe(`${BASE}/v1beta`);
+    expect(keyEndpoints(BASE, keyIn(3), GROUPS).gemini).toBe(
+      `${BASE}/antigravity/v1beta`,
+    );
   });
 });
 
@@ -93,9 +105,12 @@ describe("buildSnippet", () => {
     );
   });
 
-  it("writes OpenAI variables with /v1", () => {
+  it("writes OpenAI variables with /v1 and set NAME=value for CMD", () => {
     expect(buildSnippet("codex", ENDPOINTS, KEY, "bash")).toBe(
       `export OPENAI_BASE_URL="${BASE}/v1"\nexport OPENAI_API_KEY="${KEY}"`,
+    );
+    expect(buildSnippet("codex", ENDPOINTS, KEY, "cmd")).toBe(
+      `set OPENAI_BASE_URL=${BASE}/v1\nset OPENAI_API_KEY=${KEY}`,
     );
   });
 

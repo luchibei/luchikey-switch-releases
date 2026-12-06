@@ -103,6 +103,9 @@ describe("UseElsewhereDialog Cherry Studio import", () => {
 
     renderDialog(baseKey);
     const dialog = await screen.findByTestId("lk-key-elsewhere-dialog");
+    await user.click(
+      within(dialog).getByRole("tab", { name: "Cherry Studio" }),
+    );
     const banner = within(dialog).getByTestId("lk-cherry-import-banner");
 
     await user.click(
@@ -127,6 +130,9 @@ describe("UseElsewhereDialog Cherry Studio import", () => {
 
     renderDialog({ ...baseKey, groupIds: [1, 2] });
     const dialog = await screen.findByTestId("lk-key-elsewhere-dialog");
+    await user.click(
+      within(dialog).getByRole("tab", { name: "Cherry Studio" }),
+    );
     await user.click(
       within(dialog).getByRole("button", { name: "一键导入 Cherry Studio" }),
     );

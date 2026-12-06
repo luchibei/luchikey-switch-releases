@@ -23,6 +23,8 @@ export interface NavPillProps {
   hint?: string;
   /** 行尾的小蓝点（有新东西，如新版本）：意思写在 hint 里，悬停也能看到 */
   dot?: boolean;
+  /** 小点色调：ok（默认绿）或 danger（红，用于工单未读） */
+  dotTone?: "ok" | "danger";
   /** 行尾待抽奖次数（显示礼物图标与次数） */
   draws?: number;
   /** 当前处于此入口的子页（高亮相邻父级，aria-current="true"） */
@@ -45,6 +47,7 @@ export function NavPill({
   count,
   hint,
   dot = false,
+  dotTone,
   draws,
   parentOfCurrent = false,
   shortcut,
@@ -52,7 +55,14 @@ export function NavPill({
   const hintId = useId();
   const rail = useShellRail();
   // 当前页是藏青胶囊：蓝点放上去不到 3:1，改用胶囊上文字的颜色（和名字一样醒目）
-  const dotFill = current ? "bg-[var(--lk-navy-fg)]" : "bg-[var(--lk-new-dot)]";
+  const dotFill =
+    dotTone === "danger"
+      ? "bg-[var(--lk-danger)]"
+      : dotTone === "ok"
+        ? "bg-success"
+        : current
+          ? "bg-[var(--lk-navy-fg)]"
+          : "bg-[var(--lk-new-dot)]";
   const hintText = hint && (
     <span id={hintId} className="sr-only">
       {hint}
@@ -63,6 +73,10 @@ export function NavPill({
   const railTip = shortcut
     ? `${baseTip} · ${shortcutLabel(shortcut)}`
     : baseTip;
+  const fullTip =
+    [hint, shortcut ? shortcutLabel(shortcut) : undefined]
+      .filter(Boolean)
+      .join(" · ") || undefined;
   const ariaCurrent = current ? (parentOfCurrent ? "true" : "page") : undefined;
   const keyShortcut = shortcut ? ariaShortcut(shortcut) : undefined;
 
@@ -119,7 +133,7 @@ export function NavPill({
     );
   }
 
-  return (
+  const fullButton = (
     <button
       type="button"
       data-lk-pane-nav=""
@@ -128,7 +142,11 @@ export function NavPill({
       aria-current={ariaCurrent}
       aria-keyshortcuts={keyShortcut}
       aria-describedby={hint ? hintId : undefined}
-      title={dot && !(draws !== undefined && draws > 0) ? hint : undefined}
+      title={
+        !fullTip && dot && !(draws !== undefined && draws > 0)
+          ? hint
+          : undefined
+      }
       className={cn(
         "flex h-[var(--lk-pane-nav-h,40px)] w-full shrink-0 items-center gap-3 rounded-full pe-3.5 ps-1.5 text-start text-[14px] leading-5",
         "motion-safe:transition-[background-color,color,box-shadow] motion-safe:duration-150",
@@ -165,5 +183,13 @@ export function NavPill({
       )}
       {hintText}
     </button>
+  );
+
+  return fullTip ? (
+    <HoverTip content={fullTip} side="right" disableHoverableContent>
+      {fullButton}
+    </HoverTip>
+  ) : (
+    fullButton
   );
 }

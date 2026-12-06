@@ -5,7 +5,7 @@ import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { AffiliateDetail } from "@/lib/api/relayAffiliate";
-import { formatDate } from "@/lib/luchikey/format";
+import { formatJoinedAt } from "@/components/luchikey/wallet/affiliateText";
 import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 
@@ -369,7 +369,7 @@ describe("AffiliateDialog", () => {
 
     const alice = within(dialog).getByText("a***@g***.com").closest("li");
     expect(alice).toHaveTextContent("alice");
-    expect(alice).toHaveTextContent(`${formatDate(JOINED, "zh")} 注册`);
+    expect(alice).toHaveTextContent(`${formatJoinedAt(JOINED, "zh")} 注册`);
     expect(alice).toHaveTextContent("返利 $1.20");
     const bob = within(dialog).getByText("b***@q***.com").closest("li");
     expect(bob).toHaveTextContent("返利 $0.00");

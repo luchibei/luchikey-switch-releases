@@ -5,6 +5,7 @@ import {
   Activity,
   ChevronRight,
   CircleAlert,
+  Clock,
   CloudOff,
   Coins,
   Gift,
@@ -20,12 +21,17 @@ import {
   type StatHintTone,
 } from "@/components/luchikey/kit";
 import type { RelayDashboardStats } from "@/lib/api/relayAccount";
-import { formatCount, formatUsd } from "@/lib/luchikey/format";
+import { formatCount } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { formatUtcOffset, serverOffsetMinutes } from "@/lib/luchikey/serverDay";
+import { formatTokens } from "@/lib/luchikey/usageFormat";
 import { cn } from "@/lib/utils";
 import { bonusText } from "../account/bonusText";
-import { useRelayDashboard } from "../account/queries";
+import { usePublicSettings, useRelayDashboard } from "../account/queries";
+import { useBonusClock } from "../account/useBonusClock";
+import { formatSpend, standardDiffers } from "./homeFormat";
 import { HomeSection } from "./HomeSection";
+import { PlatformBreakdown } from "./PlatformBreakdown";
 import { SpendChart } from "./SpendChart";
 
 /** 「用量概览」标题的 id（首页的今日概况条要滚到这里） */
@@ -61,11 +67,42 @@ interface StatGroup {
  * 四格：今日 Token、累计 Token 一组，累计花费、累计请求一组。今日花费、今日请求、可用 Key 在
  * 第一屏的今日概况条（TodayStrip）里，这里不重复。老网关不给 Token 和累计请求时是 0。
  */
+function tokenSplitHint(
+  t: TFunction,
+  locale: string,
+  input?: number,
+  output?: number,
+  cacheCreate?: number,
+  cacheRead?: number,
+): string | undefined {
+  if (
+    input === undefined &&
+    output === undefined &&
+    cacheCreate === undefined &&
+    cacheRead === undefined
+  ) {
+    return undefined;
+  }
+  const i = input ?? 0;
+  const o = output ?? 0;
+  const c = (cacheCreate ?? 0) + (cacheRead ?? 0);
+  if (i + o + c <= 0) return undefined;
+  return t("luchikey.dashboard.tokenSplit", {
+    input: formatTokens(i, locale),
+    output: formatTokens(o, locale),
+    cache: formatTokens(c, locale),
+  });
+}
+
 function statGroups(
   t: TFunction,
   data: RelayDashboardStats,
   locale: string,
 ): StatGroup[] {
+  const showTotalStandard = standardDiffers(
+    data.totalActualCost,
+    data.totalCost,
+  );
   return [
     {
       id: "tokens",
@@ -76,6 +113,14 @@ function statGroups(
           value: formatCount(data.todayTokens ?? 0, locale),
           icon: Hash,
           tone: "purple",
+          hint: tokenSplitHint(
+            t,
+            locale,
+            data.todayInputTokens,
+            data.todayOutputTokens,
+            data.todayCacheCreationTokens,
+            data.todayCacheReadTokens,
+          ),
         },
         {
           id: "totalTokens",
@@ -83,6 +128,14 @@ function statGroups(
           value: formatCount(data.totalTokens ?? 0, locale),
           icon: Layers,
           tone: "blue",
+          hint: tokenSplitHint(
+            t,
+            locale,
+            data.totalInputTokens,
+            data.totalOutputTokens,
+            data.totalCacheCreationTokens,
+            data.totalCacheReadTokens,
+          ),
         },
       ],
     },
@@ -92,9 +145,14 @@ function statGroups(
         {
           id: "totalCost",
           label: t("luchikey.home.totalCost"),
-          value: formatUsd(data.totalActualCost, locale),
+          value: formatSpend(data.totalActualCost, locale),
           icon: Coins,
           tone: "cyan",
+          hint: showTotalStandard
+            ? t("luchikey.dashboard.standardCost", {
+                amount: formatSpend(data.totalCost!, locale),
+              })
+            : undefined,
         },
         {
           id: "totalRequests",
@@ -155,6 +213,7 @@ export function UsageOverview({ onOpenDetails }: UsageOverviewProps) {
         )}
         <SpendChart />
       </div>
+      {data && <PlatformBreakdown stats={data} />}
       {data && (
         <UsageNotes
           data={data}
@@ -202,17 +261,30 @@ interface UsageNotesProps {
   staleSince: number | null;
 }
 
-/** 四格和图下面的小字：数据不是最新、余额里有签到赠送 */
+/** 四格和图下面的小字：数据不是最新、余额里有签到赠送、服务器时区口径 */
 function UsageNotes({ data, locale, staleSince }: UsageNotesProps) {
   const { t } = useTranslation();
-  const bonus = bonusText(t, data, locale, "hint");
+  const bonusNowMs = useBonusClock(data);
+  const bonus = bonusText(t, data, locale, "hint", bonusNowMs);
+  const publicSettings = usePublicSettings().data;
+  const serverOffset = serverOffsetMinutes(
+    publicSettings?.serverTimezone,
+    publicSettings?.serverUtcOffset,
+  );
+  const localOffset = -new Date().getTimezoneOffset();
+  const serverDayNote =
+    serverOffset !== null && serverOffset !== localOffset
+      ? t("luchikey.dashboard.serverDayNote", {
+          offset: formatUtcOffset(serverOffset),
+        })
+      : null;
   const stale =
     staleSince === null
       ? null
       : t("luchikey.home.staleData", {
           time: new Date(staleSince).toLocaleTimeString(locale),
         });
-  if (!stale && !bonus) return null;
+  if (!stale && !bonus && !serverDayNote) return null;
   return (
     <div className="mt-2.5 flex flex-col gap-1 px-1">
       {stale && (
@@ -226,6 +298,11 @@ function UsageNotes({ data, locale, staleSince }: UsageNotesProps) {
       {bonus && (
         <UsageNote icon={Gift} iconClassName="text-[var(--lk-badge-amber-fg)]">
           {bonus}
+        </UsageNote>
+      )}
+      {serverDayNote && (
+        <UsageNote icon={Clock} iconClassName="text-[var(--lk-ink-3)]">
+          {serverDayNote}
         </UsageNote>
       )}
     </div>

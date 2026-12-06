@@ -55,7 +55,11 @@ const relayHelpers = vi.hoisted(() => ({
 // 首页的余额提醒会取一次账号资料（用户自己设的提醒金额）
 const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
 // 网关公开设置：余额提醒给不给「去充值」看里面的支付开关
-const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
+const usageApi = vi.hoisted(() => ({
+  publicSettings: vi.fn(),
+  list: vi.fn(),
+}));
+const platformQuotasApi = vi.hoisted(() => ({ list: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -81,6 +85,10 @@ vi.mock("@/lib/api/settings", async (importOriginal) => ({
 vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
   usageApi,
+}));
+vi.mock("@/lib/api/relayPlatformQuotas", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayPlatformQuotas")>()),
+  platformQuotasApi,
 }));
 vi.mock("@/lib/api/providers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/providers")>()),
@@ -125,7 +133,7 @@ const stats: RelayDashboardStats = {
   balance: 128.5,
   availableBalance: 128.5,
   activeTemporaryBalance: 3.5,
-  temporaryBalanceExpiresAt: "2026-11-30T12:00:00Z",
+  temporaryBalanceExpiresAt: "2099-11-30T12:00:00Z",
   totalApiKeys: 2,
   activeApiKeys: 1,
   todayRequests: 1284,
@@ -304,6 +312,10 @@ beforeEach(() => {
   );
   pricingApi.groupRates.mockReset().mockResolvedValue({});
   usageApi.publicSettings.mockReset().mockResolvedValue(gatewaySettings());
+  usageApi.list
+    .mockReset()
+    .mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 5, pages: 0 });
+  platformQuotasApi.list.mockReset().mockResolvedValue([]);
   profileApi.get.mockReset().mockResolvedValue({
     id: 1,
     email: "smoke@example.com",
@@ -397,6 +409,10 @@ describe("HomePage", () => {
     expect(screen.getByText("1 / 2")).toBeInTheDocument();
     expect(await screen.findByText("1 张已用完")).toBeInTheDocument();
     expect(screen.getByText(/余额含签到赠送 \$3\.50/)).toBeInTheDocument();
+    expect(screen.getByText(/永久余额 \$128\.50/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "最近使用" }),
+    ).toBeInTheDocument();
     // 余额和常用操作在左边的钱包栏，首页不重复
     expect(screen.queryByText("$128.50")).not.toBeInTheDocument();
     expect(screen.queryByText("常用操作")).not.toBeInTheDocument();
@@ -601,6 +617,7 @@ describe("HomePage", () => {
     const dashboardCalls = relayAccountApi.dashboard.mock.calls.length;
     const trendCalls = relayAccountApi.usageTrend.mock.calls.length;
     const keysCalls = relayAccountApi.keys.mock.calls.length;
+    const recentCalls = usageApi.list.mock.calls.length;
 
     await user.click(refresh);
     await waitFor(() => {
@@ -609,6 +626,7 @@ describe("HomePage", () => {
       );
       expect(relayAccountApi.usageTrend).toHaveBeenCalledTimes(trendCalls + 1);
       expect(relayAccountApi.keys).toHaveBeenCalledTimes(keysCalls + 1);
+      expect(usageApi.list).toHaveBeenCalledTimes(recentCalls + 1);
     });
   });
 
@@ -620,6 +638,9 @@ describe("HomePage", () => {
     );
     expect(onNavigate).toHaveBeenCalledWith("usage");
     expect(relayConsoleApi.open).not.toHaveBeenCalled();
+    expect(
+      JSON.parse(localStorage.getItem("luchikey-usage-filters") ?? "{}").range,
+    ).toBe("7d");
   });
 
   it("offers a retry when the usage does not load", async () => {

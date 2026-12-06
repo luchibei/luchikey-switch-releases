@@ -299,7 +299,7 @@ describe("TopUpDialog", () => {
     // 第一个能在应用里付的方式默认选上（挂载后才选上：等它选上）
     const alipay = await within(dialog).findByRole("radio", { name: /支付宝/ });
     await waitFor(() => expect(alipay).toHaveAttribute("aria-checked", "true"));
-    await user.click(within(dialog).getByRole("button", { name: "¥50" }));
+    await user.click(within(dialog).getByRole("button", { name: /^¥50[，,]/ }));
     // 50 × 0.14 = $7.00；1% 手续费
     expect(within(dialog).getByText("¥50.50")).toBeInTheDocument();
     expect(within(dialog).getByText("$7.00")).toBeInTheDocument();
@@ -342,7 +342,7 @@ describe("TopUpDialog", () => {
     renderDialog(null, client);
     const dialog = await screen.findByTestId("lk-topup-dialog");
     await user.click(
-      await within(dialog).findByRole("button", { name: "¥50" }),
+      await within(dialog).findByRole("button", { name: /^¥50[，,]/ }),
     );
     await user.click(
       within(dialog).getByRole("button", { name: "去付 ¥50.50" }),
@@ -365,7 +365,7 @@ describe("TopUpDialog", () => {
     renderDialog();
     const dialog = await screen.findByTestId("lk-topup-dialog");
     await user.click(
-      await within(dialog).findByRole("button", { name: "¥50" }),
+      await within(dialog).findByRole("button", { name: /^¥50[，,]/ }),
     );
     await user.click(
       within(dialog).getByRole("button", { name: "去付 ¥50.50" }),
@@ -434,7 +434,7 @@ describe("TopUpDialog", () => {
     const user = userEvent.setup();
     renderDialog();
     const dialog = await screen.findByTestId("lk-topup-dialog");
-    const amount = await within(dialog).findByPlaceholderText("或者输入金额");
+    const amount = await within(dialog).findByPlaceholderText("¥10 – ¥5,000");
     await user.clear(amount);
     await user.type(amount, "20");
     // 不管金额多少都送 7%（不是 7.000000000000001%）：20 × 0.14 = $2.80，送 $0.20
@@ -451,7 +451,7 @@ describe("TopUpDialog", () => {
     const user = userEvent.setup();
     renderDialog();
     const dialog = await screen.findByTestId("lk-topup-dialog");
-    const amount = await within(dialog).findByPlaceholderText("或者输入金额");
+    const amount = await within(dialog).findByPlaceholderText("¥10 – ¥5,000");
 
     await user.clear(amount);
     await user.type(amount, "100");
@@ -519,7 +519,7 @@ describe("TopUpDialog", () => {
     const { onOpenOrders } = renderDialog();
     const dialog = await screen.findByTestId("lk-topup-dialog");
     await user.click(
-      await within(dialog).findByRole("button", { name: "¥20" }),
+      await within(dialog).findByRole("button", { name: /^¥20[，,]/ }),
     );
     await user.click(
       within(dialog).getByRole("button", { name: "去付 ¥20.20" }),
@@ -552,7 +552,7 @@ describe("TopUpDialog", () => {
       "在线支付暂时关闭了，可以改用兑换码",
     );
 
-    await user.click(within(dialog).getByRole("button", { name: "¥50" }));
+    await user.click(within(dialog).getByRole("button", { name: /^¥50[，,]/ }));
     const pay = within(dialog).getByRole("button", { name: "去付 ¥50.50" });
     expect(pay).toBeDisabled();
     // 在金额框里按回车也下不了单
@@ -602,7 +602,7 @@ describe("TopUpDialog", () => {
       renderDialog();
       const dialog = await screen.findByTestId("lk-topup-dialog");
       await user.click(
-        await within(dialog).findByRole("button", { name: "¥50" }),
+        await within(dialog).findByRole("button", { name: /^¥50[，,]/ }),
       );
       // 打开对话框时各读了一次
       expect(usageApi.publicSettings).toHaveBeenCalledTimes(1);
@@ -643,7 +643,7 @@ describe("TopUpDialog", () => {
       renderDialog();
       const dialog = await screen.findByTestId("lk-topup-dialog");
       await user.click(
-        await within(dialog).findByRole("button", { name: "¥50" }),
+        await within(dialog).findByRole("button", { name: /^¥50[，,]/ }),
       );
       await user.click(
         within(dialog).getByRole("button", { name: "去付 ¥50.50" }),
@@ -652,14 +652,14 @@ describe("TopUpDialog", () => {
         expect(usageApi.publicSettings).toHaveBeenCalledTimes(2),
       );
 
-      // 只剩顶上那一条：下面的「没下成单」和「联系客服」不再重复同一件事
+      // 只剩顶上那一条：下面的「没下成单」和「联系客服」不再重复同一件事（仅保留底部开票/售后入口）
       await waitFor(() =>
         expect(within(dialog).getByRole("alert").textContent).toBe(text),
       );
       expect(within(dialog).queryByText(/没下成单/)).not.toBeInTheDocument();
       expect(
-        within(dialog).queryByRole("button", { name: "联系客服" }),
-      ).not.toBeInTheDocument();
+        within(dialog).getAllByRole("button", { name: "联系客服" }),
+      ).toHaveLength(1);
       expect(
         within(dialog).getByRole("button", { name: "去付 ¥50.50" }),
       ).toBeDisabled();
@@ -689,7 +689,7 @@ describe("TopUpDialog", () => {
       renderDialog(null, client);
       const dialog = await screen.findByTestId("lk-topup-dialog");
       await user.click(
-        await within(dialog).findByRole("button", { name: "¥50" }),
+        await within(dialog).findByRole("button", { name: /^¥50[，,]/ }),
       );
       await user.click(
         within(dialog).getByRole("button", { name: "去付 ¥50.50" }),
@@ -702,14 +702,14 @@ describe("TopUpDialog", () => {
         within(dialog).getByRole("button", { name: "去付 ¥50.50" }),
       ).toBeDisabled();
 
-      // 之后又读到开了：被开关拒的那条原因过时了，不再和能点的付款按钮一起出现
+      // 之后又读到开了：被开关拒的那条原因过时了，不再和能点的付款按钮一起出现（仅保留底部开票/售后入口）
       await rereadSettings(client);
       expect(usageApi.publicSettings).toHaveBeenCalledTimes(3);
       expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
       expect(within(dialog).queryByText(/没下成单/)).not.toBeInTheDocument();
       expect(
-        within(dialog).queryByRole("button", { name: "联系客服" }),
-      ).not.toBeInTheDocument();
+        within(dialog).getAllByRole("button", { name: "联系客服" }),
+      ).toHaveLength(1);
       expect(
         within(dialog).getByRole("button", { name: "去付 ¥50.50" }),
       ).toBeEnabled();
@@ -723,7 +723,7 @@ describe("TopUpDialog", () => {
     renderDialog(null, client);
     const dialog = await screen.findByTestId("lk-topup-dialog");
     await user.click(
-      await within(dialog).findByRole("button", { name: "¥50" }),
+      await within(dialog).findByRole("button", { name: /^¥50[，,]/ }),
     );
     await user.click(
       within(dialog).getByRole("button", { name: "去付 ¥50.50" }),
@@ -749,8 +749,8 @@ describe("TopUpDialog", () => {
       within(dialog).getByRole("button", { name: "去「我的订单」看看" }),
     ).toBeInTheDocument();
     expect(
-      within(dialog).getByRole("button", { name: "联系客服" }),
-    ).toBeInTheDocument();
+      within(dialog).getAllByRole("button", { name: "联系客服" }),
+    ).toHaveLength(2);
   });
 
   it("reads the switches again even when the dialog closed before the gateway refused the order", async () => {
@@ -766,7 +766,7 @@ describe("TopUpDialog", () => {
     const { unmount } = renderDialog(null, client);
     const dialog = await screen.findByTestId("lk-topup-dialog");
     await user.click(
-      await within(dialog).findByRole("button", { name: "¥50" }),
+      await within(dialog).findByRole("button", { name: /^¥50[，,]/ }),
     );
     await user.click(
       within(dialog).getByRole("button", { name: "去付 ¥50.50" }),
@@ -839,7 +839,7 @@ describe("TopUpDialog", () => {
     const user = userEvent.setup();
     renderDialog();
     const dialog = await screen.findByTestId("lk-topup-dialog");
-    const amount = await within(dialog).findByPlaceholderText("或者输入金额");
+    const amount = await within(dialog).findByPlaceholderText("¥10 – ¥5,000");
     await user.clear(amount);
     await user.type(amount, "100");
     await user.click(
@@ -996,7 +996,7 @@ describe("TopUpDialog", () => {
         within(dialog).getByRole("button", { name: "重新充值" }),
       );
       expect(
-        await within(dialog).findByPlaceholderText("或者输入金额"),
+        await within(dialog).findByPlaceholderText("¥10 – ¥5,000"),
       ).toBeInTheDocument();
     },
   );
@@ -1111,7 +1111,7 @@ describe("TopUpDialog", () => {
     );
     const dialog = await screen.findByTestId("lk-topup-dialog");
     await user.click(
-      await within(dialog).findByRole("button", { name: "¥50" }),
+      await within(dialog).findByRole("button", { name: /^¥50[，,]/ }),
     );
     const submitBtn = within(dialog).getByRole("button", {
       name: "去付 ¥50.50",
@@ -1124,7 +1124,7 @@ describe("TopUpDialog", () => {
     expect(
       within(dialog).getByRole("button", { name: "common.cancel" }),
     ).toBeDisabled();
-    expect(within(dialog).getByPlaceholderText("或者输入金额")).toBeDisabled();
+    expect(within(dialog).getByPlaceholderText("¥10 – ¥5,000")).toBeDisabled();
 
     // 提交进行中提交事件和关闭都被拦截
     fireEvent.submit(submitBtn.closest("form")!);

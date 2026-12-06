@@ -1,11 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ExternalLink, Eye, EyeOff, Share2 } from "lucide-react";
+import { ExternalLink, Share2 } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
-  IconCircleButton,
   PillButton,
+  SegmentedSwitch,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { EDITION } from "@/config/edition";
@@ -14,13 +14,16 @@ import {
   openCherryStudioImport,
 } from "@/lib/api/cherryImport";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
-import { keyGroups, maskKey } from "@/lib/luchikey/keyTools";
+import { maskKey } from "@/lib/luchikey/keyTools";
+import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { usePublicSettings } from "../account/queries";
 import { CopyValueButton } from "./CopyValueButton";
 import { ElsewhereSnippets } from "./ElsewhereSnippets";
-import { defaultSnippet, keyEndpoints, relayApiBase } from "./keySnippets";
+import { keyPlatformEntries } from "./keySnippetClients";
+import { keyEndpointsForPlatform, relayApiBase } from "./keySnippets";
+import { RevealKeyRow } from "./RevealKeyRow";
 
 interface UseElsewhereDialogProps {
   /** 要在其他软件里用的 Key；null 时对话框关着 */
@@ -30,14 +33,14 @@ interface UseElsewhereDialogProps {
 }
 
 /**
- * 「在其他软件中使用」：Base URL（OpenAI 兼容的带 /v1，Anthropic 的不带）、这把 Key（默认打码，
- * 可以显示完整的）和几种常用写法。复制出去的总是完整的 Key，走不进剪贴板历史的复制。
+ * 「在其他软件中使用」：多平台切换、Base URL、打码 Key 与各客户端配置片段。
  */
 export function UseElsewhereDialog({
   apiKey,
   groups,
   onClose,
 }: UseElsewhereDialogProps) {
+  const headingRef = useRef<HTMLDivElement>(null);
   return (
     <Dialog
       open={apiKey !== null}
@@ -46,14 +49,19 @@ export function UseElsewhereDialog({
       }}
     >
       <DialogContent
-        className="max-w-[580px]"
+        className="max-w-[640px]"
         data-testid="lk-key-elsewhere-dialog"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          headingRef.current?.focus();
+        }}
       >
         {apiKey && (
           <ElsewhereBody
             key={apiKey.id}
             apiKey={apiKey}
             groups={groups}
+            headingRef={headingRef}
             onClose={onClose}
           />
         )}
@@ -65,32 +73,43 @@ export function UseElsewhereDialog({
 function ElsewhereBody({
   apiKey,
   groups,
+  headingRef,
   onClose,
 }: {
   apiKey: RelayApiKey;
   groups: readonly RelayGroup[];
+  headingRef: React.RefObject<HTMLDivElement>;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
   const settings = usePublicSettings();
   const [revealed, setRevealed] = useState(false);
   const [importingCherry, setImportingCherry] = useState(false);
+
+  const platformEntries = keyPlatformEntries(apiKey, groups);
+  const [selectedPlatform, setSelectedPlatform] = useState<string>(
+    () => platformEntries[0]?.platform ?? "",
+  );
+  const activeEntry =
+    platformEntries.find((entry) => entry.platform === selectedPlatform) ??
+    platformEntries[0] ??
+    null;
+  const activePlatform =
+    activeEntry?.platform ?? apiKey.group?.platform.trim().toLowerCase() ?? "";
+  const activeGroup = activeEntry?.group ?? apiKey.group;
   const baseRoot = relayApiBase(settings.data?.apiBaseUrl);
-  const endpoints = keyEndpoints(baseRoot, apiKey, groups);
-  const resolvedGroups = keyGroups(apiKey, groups);
-  const primaryGroup = resolvedGroups[0] ?? apiKey.group;
-  const platformCount = new Set(
-    resolvedGroups
-      .map((group) => group.platform.trim().toLowerCase())
-      .filter(Boolean),
-  ).size;
+  const endpoints = keyEndpointsForPlatform(baseRoot, activePlatform);
+  const showGeminiBase =
+    activePlatform === "gemini" || activePlatform === "antigravity";
+
   const cherryInput = cherryImportInput({
-    platform: primaryGroup?.platform,
+    platform: activePlatform,
     baseRoot,
     apiKey: apiKey.key,
     siteName: EDITION.relayName,
-    multiPlatform: platformCount > 1,
+    multiPlatform: platformEntries.length > 1,
   });
+
   const handleCherryImport = async () => {
     if (!cherryInput || importingCherry) return;
     setImportingCherry(true);
@@ -107,39 +126,54 @@ function ElsewhereBody({
       setImportingCherry(false);
     }
   };
-  const shownKey = revealed ? apiKey.key : maskKey(apiKey.key);
+
   const label = (name: string) =>
     t("luchikey.keyTools.elsewhere.copyNamed", { name });
 
+  const cherryBanner = cherryInput ? (
+    <div
+      data-testid="lk-cherry-import-banner"
+      className="flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] bg-[var(--lk-badge-purple-bg)] px-3.5 py-2.5 text-[12.5px] leading-[18px] text-[var(--lk-badge-purple-fg)]"
+    >
+      <span className="min-w-[180px] flex-1">
+        {t("luchikey.keyTools.elsewhere.cherryHint")}
+      </span>
+      <PillButton
+        variant="white"
+        size="sm"
+        icon={ExternalLink}
+        disabled={importingCherry}
+        onClick={() => void handleCherryImport()}
+      >
+        {t("luchikey.keyTools.elsewhere.cherryImport")}
+      </PillButton>
+    </div>
+  ) : null;
+
   return (
     <>
-      <DialogHeading
-        icon={Share2}
-        tone="blue"
-        title={t("luchikey.keyTools.elsewhere.title")}
-        description={t("luchikey.keyTools.elsewhere.description", {
-          name: apiKey.name,
-        })}
-      />
-      <div className="flex max-h-[min(62vh,520px)] flex-col gap-4 overflow-y-auto px-7 py-3">
-        {cherryInput && (
-          <div
-            data-testid="lk-cherry-import-banner"
-            className="flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] bg-[var(--lk-badge-purple-bg)] px-3.5 py-2.5 text-[12.5px] leading-[18px] text-[var(--lk-badge-purple-fg)]"
-          >
-            <span className="min-w-[180px] flex-1">
-              {t("luchikey.keyTools.elsewhere.cherryHint")}
-            </span>
-            <PillButton
-              variant="white"
-              size="sm"
-              icon={ExternalLink}
-              disabled={importingCherry}
-              onClick={() => void handleCherryImport()}
-            >
-              {t("luchikey.keyTools.elsewhere.cherryImport")}
-            </PillButton>
-          </div>
+      <div ref={headingRef} tabIndex={-1} className="outline-none">
+        <DialogHeading
+          icon={Share2}
+          tone="blue"
+          title={t("luchikey.keyTools.elsewhere.title")}
+          description={t("luchikey.keyTools.elsewhere.description", {
+            name: apiKey.name,
+          })}
+        />
+      </div>
+      <div className="flex max-h-[min(72vh,640px)] flex-col gap-4 overflow-y-auto px-7 py-3">
+        {platformEntries.length > 1 && (
+          <SegmentedSwitch
+            ariaLabel={t("luchikey.keyTools.elsewhere.platform")}
+            value={activePlatform}
+            onChange={setSelectedPlatform}
+            options={platformEntries.map((entry) => ({
+              value: entry.platform,
+              label: formatPlatformName(entry.platform, t),
+            }))}
+            className="self-start"
+          />
         )}
         <div className="flex flex-col gap-2">
           <ValueRow
@@ -162,38 +196,34 @@ function ElsewhereBody({
               />
             }
           />
-          <ValueRow
-            term={t("luchikey.keyTools.elsewhere.key")}
-            value={shownKey}
-            testId="lk-key-elsewhere-key"
-            action={
-              <>
-                <IconCircleButton
-                  aria-label={t(
-                    revealed
-                      ? "luchikey.keyTools.elsewhere.hide"
-                      : "luchikey.keyTools.elsewhere.reveal",
-                  )}
-                  aria-pressed={revealed}
-                  size={32}
-                  variant="white"
-                  icon={revealed ? EyeOff : Eye}
-                  onClick={() => setRevealed((value) => !value)}
-                />
+          {showGeminiBase && (
+            <ValueRow
+              term={t("luchikey.keyTools.elsewhere.geminiBase")}
+              value={endpoints.gemini}
+              action={
                 <CopyValueButton
-                  value={apiKey.key}
-                  secret
-                  label={label(t("luchikey.keyTools.elsewhere.key"))}
+                  value={endpoints.gemini}
+                  label={label(t("luchikey.keyTools.elsewhere.geminiBase"))}
                 />
-              </>
-            }
+              }
+            />
+          )}
+          <RevealKeyRow
+            label={t("luchikey.keyTools.elsewhere.key")}
+            apiKey={apiKey.key}
+            revealed={revealed}
+            onToggleReveal={() => setRevealed((value) => !value)}
+            copyLabel={label(t("luchikey.keyTools.elsewhere.key"))}
+            testId="lk-key-elsewhere-key"
           />
         </div>
         <ElsewhereSnippets
+          group={activeGroup}
+          platform={activePlatform}
           endpoints={endpoints}
           fullKey={apiKey.key}
-          shownKey={shownKey}
-          initialSnippet={defaultSnippet(apiKey, groups)}
+          shownKey={revealed ? apiKey.key : maskKey(apiKey.key)}
+          cherryBanner={cherryBanner}
         />
         <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
           {t("luchikey.keyTools.elsewhere.maskedHint")}

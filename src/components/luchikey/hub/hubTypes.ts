@@ -1,6 +1,7 @@
 import type { BadgeTone, KitIcon } from "@/components/luchikey/kit";
 import type { RelayConsolePage } from "@/config/edition";
 import type { GlobalPage } from "@/lib/navigation";
+import type { AccountSectionId } from "../accountPage/accountSections";
 
 /** 全部功能页上的分组（按这个顺序排） */
 export const HUB_GROUPS = [
@@ -44,11 +45,11 @@ export type HubAction =
   | "imageStudio"
   | "chatStudio";
 
-/** 外部地址：会员代充商店（另一个系统，在系统浏览器里打开） */
-export type HubExternal = "shop";
+/** 外部地址：会员代充商店、视频教程 */
+export type HubExternal = "shop" | "videoTutorial";
 
 export type HubTarget =
-  | { type: "page"; page: GlobalPage | "settings" }
+  | { type: "page"; page: GlobalPage | "settings"; section?: AccountSectionId }
   | { type: "action"; action: HubAction }
   | { type: "console"; page: RelayConsolePage }
   | { type: "external"; url: HubExternal };

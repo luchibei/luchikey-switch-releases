@@ -43,6 +43,7 @@ function makeGroup(overrides: Partial<PricingGroup> = {}): PricingGroup {
     videoRateIndependent: false,
     videoRateMultiplier: 1,
     longContextPricingEnabled: true,
+    allowImageGeneration: false,
     models: [],
     ...overrides,
   };
@@ -367,5 +368,102 @@ describe("modelPrice schemas and calculations", () => {
     );
     expect(resolved.cacheWrite1hPerMillion).toBeCloseTo(8);
     expect(resolved.cacheWrite12hPerMillion).toBeCloseTo(9);
+  });
+
+  it("falls back 1h cache write to interval cacheWritePrice and supports OfficialPricing", () => {
+    const resolved = resolveIntervalPrices(
+      {
+        inputPrice: 0.000003,
+        outputPrice: 0.000015,
+        cacheWritePrice: 0.00000375,
+        cacheWrite1hPrice: 0.000006,
+        cacheWrite12hPrice: null,
+        cacheReadPrice: 0.0000003,
+      },
+      {
+        minTokens: 0,
+        maxTokens: 200_000,
+        tierLabel: "",
+        inputPrice: 0.000003,
+        outputPrice: 0.000015,
+        cacheWritePrice: 0.000004,
+        cacheWrite1hPrice: null,
+        cacheWrite12hPrice: null,
+        cacheReadPrice: null,
+        inputMultiplier: null,
+        outputMultiplier: null,
+        cacheWriteMultiplier: null,
+        cacheReadMultiplier: null,
+        perRequestPrice: null,
+      },
+      1,
+    );
+    expect(resolved.cacheWrite1hPerMillion).toBeCloseTo(4);
+    expect(resolved.cacheWrite12hPerMillion).toBeNull();
+  });
+
+  it("computes primaryComparisonCost for image models from tiers then imageOutputPrice", () => {
+    const tiered = makeModel({
+      name: "img-tiered",
+      pricing: {
+        ...makeModel().pricing!,
+        billingMode: "image",
+        inputPrice: null,
+        outputPrice: null,
+        perRequestPrice: 0.5,
+        intervals: [
+          {
+            minTokens: 0,
+            maxTokens: null,
+            tierLabel: "1K",
+            inputPrice: null,
+            outputPrice: null,
+            cacheWritePrice: null,
+            cacheWrite1hPrice: null,
+            cacheWrite12hPrice: null,
+            cacheReadPrice: null,
+            inputMultiplier: null,
+            outputMultiplier: null,
+            cacheWriteMultiplier: null,
+            cacheReadMultiplier: null,
+            perRequestPrice: 0.2,
+          },
+          {
+            minTokens: 0,
+            maxTokens: null,
+            tierLabel: "2K",
+            inputPrice: null,
+            outputPrice: null,
+            cacheWritePrice: null,
+            cacheWrite1hPrice: null,
+            cacheWrite12hPrice: null,
+            cacheReadPrice: null,
+            inputMultiplier: null,
+            outputMultiplier: null,
+            cacheWriteMultiplier: null,
+            cacheReadMultiplier: null,
+            perRequestPrice: 0.4,
+          },
+        ],
+      },
+    });
+    const group = makeGroup({
+      imageRateIndependent: true,
+      imageRateMultiplier: 0.5,
+    });
+    expect(primaryComparisonCost(group, tiered)).toBeCloseTo(0.1);
+
+    const tokenImg = makeModel({
+      name: "img-token",
+      pricing: {
+        ...makeModel().pricing!,
+        billingMode: "image",
+        inputPrice: null,
+        outputPrice: null,
+        imageOutputPrice: 0.00004,
+        perRequestPrice: null,
+      },
+    });
+    expect(primaryComparisonCost(group, tokenImg)).toBeCloseTo(20);
   });
 });

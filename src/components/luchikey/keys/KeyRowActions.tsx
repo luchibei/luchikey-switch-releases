@@ -12,6 +12,7 @@ import {
   Activity,
   Power,
   PowerOff,
+  RotateCcw,
   Share2,
   Trash2,
   type LucideIcon,
@@ -35,6 +36,7 @@ import type { RelayAppId } from "@/config/edition";
 import { cn } from "@/lib/utils";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import type { KeyRowProps } from "./KeyRow";
+import { canResetQuota, canResetRateUsage } from "./keyRowModel";
 
 /** 卡包风格的下拉菜单：大圆角、弹层阴影 */
 const MENU_CLASS = "rounded-2xl p-1.5 shadow-v7-lg";
@@ -73,6 +75,8 @@ export interface KeyMenuActions {
   testing: boolean;
   /** 在其他软件中使用（Base URL、代码片段） */
   onUseElsewhere?: () => void;
+  onResetQuota?: () => void;
+  onResetRateUsage?: () => void;
 }
 
 /** 从 Key 行的参数里取出「⋯」菜单要的那组操作（Key 卡和紧凑行共用） */
@@ -90,6 +94,14 @@ export function keyMenuActions(props: KeyRowProps): KeyMenuActions {
     onTest: props.onTest,
     testing: props.testState?.phase === "running",
     onUseElsewhere: props.onUseElsewhere,
+    onResetQuota:
+      props.onResetUsage && canResetQuota(props.apiKey)
+        ? () => props.onResetUsage?.("quota")
+        : undefined,
+    onResetRateUsage:
+      props.onResetUsage && canResetRateUsage(props.apiKey)
+        ? () => props.onResetUsage?.("rate")
+        : undefined,
   };
 }
 
@@ -104,9 +116,11 @@ interface KeyRowActionsProps {
   onUseFor: (app: RelayAppId) => void;
   /** 「⋯」里的操作（编辑 / 用量 / 启用或停用 / 删除……） */
   menu: KeyMenuActions;
+  /** 是否在「⋯」前面显示圆形编辑按钮（卡片视图用，紧凑行放不下） */
+  showEditButton?: boolean;
 }
 
-/** Key 行右上角：「用于…」、复制、更多操作（编辑 / 启用或停用 / 删除）。 */
+/** Key 行右上角：「用于…」、复制、编辑（卡片视图）、更多操作（编辑 / 启用或停用 / 删除）。 */
 export function KeyRowActions({
   apiKeyValue,
   options,
@@ -114,7 +128,9 @@ export function KeyRowActions({
   applyLocked,
   onUseFor,
   menu,
+  showEditButton = true,
 }: KeyRowActionsProps) {
+  const { t } = useTranslation();
   return (
     <div className="ms-auto flex shrink-0 items-center gap-1.5">
       <UseForMenu
@@ -124,6 +140,14 @@ export function KeyRowActions({
         onUseFor={onUseFor}
       />
       <CopyKeyButton value={apiKeyValue} />
+      {showEditButton && (
+        <IconCircleButton
+          aria-label={t("luchikey.keyTools.groupQuick.edit")}
+          title={t("luchikey.keyTools.groupQuick.edit")}
+          icon={Pencil}
+          onClick={menu.onEdit}
+        />
+      )}
       <MoreActionsMenu menu={menu} />
     </div>
   );
@@ -278,6 +302,28 @@ function keyMenuItems(t: TFunction, menu: KeyMenuActions): KeyMenuItem[] {
       label: t("luchikey.keyEdit.menuEdit"),
       onSelect: menu.onEdit,
     },
+    ...(menu.onResetQuota
+      ? [
+          {
+            id: "reset-quota",
+            group: 1 as const,
+            icon: RotateCcw,
+            label: t("luchikey.keyTools.reset.menuQuota"),
+            onSelect: menu.onResetQuota,
+          },
+        ]
+      : []),
+    ...(menu.onResetRateUsage
+      ? [
+          {
+            id: "reset-rate",
+            group: 1 as const,
+            icon: RotateCcw,
+            label: t("luchikey.keyTools.reset.menuRate"),
+            onSelect: menu.onResetRateUsage,
+          },
+        ]
+      : []),
     {
       id: "usage",
       group: 1,

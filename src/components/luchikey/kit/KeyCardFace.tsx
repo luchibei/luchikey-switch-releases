@@ -19,8 +19,10 @@ export interface KeyCardFaceProps {
   name: string;
   /** 打码后的 Key（卡号位置，等宽字），如 `maskKey(key)` */
   maskedKey: string;
-  /** 右下角的小字，如「长期有效」「2026/12/31 到期」 */
+  /** 右下角的小字，如「长期有效」「12/31 23:59 到期」 */
   expiry?: string;
+  /** 到期文字色调：已过期传 danger，右下角标红胶囊 */
+  expiryTone?: "normal" | "danger";
   /** 宽度（px），默认 196，最小 150；高度按比例 */
   width?: number;
   /** 读屏名字；不给时是「名字 · 打码 Key · 有效期」 */
@@ -37,6 +39,7 @@ export function KeyCardFace({
   name,
   maskedKey,
   expiry,
+  expiryTone = "normal",
   width = FACE_WIDTH,
   ariaLabel,
   className,
@@ -94,7 +97,14 @@ export function KeyCardFace({
       <span className="relative mt-1.5 flex min-w-0 items-center justify-between gap-2 text-[11.5px] leading-[15px]">
         <span className="min-w-0 truncate font-bold">{name}</span>
         {expiry && (
-          <span className="lk-keyface-ink shrink-0 font-semibold">
+          <span
+            className={cn(
+              "shrink-0 font-semibold",
+              expiryTone === "danger"
+                ? "rounded-full bg-[var(--lk-danger)] px-1.5 py-0.5 text-[10.5px] leading-none text-white"
+                : "lk-keyface-ink",
+            )}
+          >
             {expiry}
           </span>
         )}

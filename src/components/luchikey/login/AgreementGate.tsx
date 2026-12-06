@@ -46,10 +46,12 @@ export type AgreementGate = ReturnType<typeof useAgreementGate>;
 export function AgreementGateField({
   gate,
   disabled,
+  attention,
   onAgreed,
 }: {
   gate: AgreementGate;
   disabled: boolean;
+  attention?: number;
   /** 勾上了：表单可以清掉「请先勾选」的提示 */
   onAgreed: () => void;
 }) {
@@ -64,6 +66,7 @@ export function AgreementGateField({
       agreement={query.data}
       checked={gate.agreed}
       disabled={disabled}
+      attention={attention}
       onCheckedChange={(value) => {
         gate.setAgreed(value);
         if (value) onAgreed();

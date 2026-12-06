@@ -24,9 +24,15 @@ import { useSupportCenter } from "../SupportCenter";
 import { ContactChannelRow } from "./ContactChannelRow";
 import { ContactProblemBox } from "./ContactProblemBox";
 import { LegacyContactCard } from "./LegacyContactCard";
-import { docsUrlOf, safeHttpsUrl, usableChannels } from "./contactChannels";
+import {
+  docsUrlOf,
+  isMailtoHref,
+  safeHttpsUrl,
+  usableChannels,
+} from "./contactChannels";
 import { allChannelsText, ticketPrefillFrom } from "./contactText";
 import type { ContactContext } from "./contactTypes";
+import { openChannelLink } from "./openChannelLink";
 
 /**
  * 联系客服：站长配置的渠道（推荐的在前；复制号码、打开链接、看二维码、复制全部）、服务时间；
@@ -53,7 +59,7 @@ export function ContactSupportDialog({
   const docsUrl = docsUrlOf(settings?.docUrl);
   const canTicket = signedIn && support.enabled && !context?.fromTickets;
 
-  // 只打开 https（渠道链接在行里已经筛过；这里再挡一次，帮助文档也走这里）
+  // 帮助文档只打开 https；渠道链接放行 https 与 mailto
   const openUrl = (raw: string) => {
     const url = safeHttpsUrl(raw);
     if (!url) {
@@ -62,6 +68,26 @@ export function ContactSupportDialog({
     }
     void settingsApi.openExternal(url).catch(() => {
       toast.error(t("luchikey.contact.openFailed", { url }));
+    });
+  };
+
+  const openChannel = (raw: string) => {
+    const https = safeHttpsUrl(raw);
+    const mailto = !https && isMailtoHref(raw);
+    if (!https && !mailto) {
+      toast.error(t("luchikey.contact.unsafeUrl"));
+      return;
+    }
+    void openChannelLink(https ?? raw).catch(() => {
+      if (mailto) {
+        toast.error(
+          t("luchikey.contact.mailFailed", {
+            address: raw.slice("mailto:".length),
+          }),
+        );
+      } else {
+        toast.error(t("luchikey.contact.openFailed", { url: raw }));
+      }
     });
   };
 
@@ -92,7 +118,7 @@ export function ContactSupportDialog({
             <ChannelList
               channels={channels}
               hours={hours}
-              onOpenUrl={openUrl}
+              onOpenUrl={openChannel}
             />
           ) : legacy ? (
             <LegacyContactCard contact={legacy} />

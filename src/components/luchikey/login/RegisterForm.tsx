@@ -30,7 +30,8 @@ import { CheckedCodeField } from "./CheckedCodeField";
 import { FieldNote, describedBy, type FieldNoteContent } from "./FieldNotes";
 import { FormAlert } from "./FormAlert";
 import { NewPasswordFields } from "./NewPasswordFields";
-import { ReferralField } from "./ReferralField";
+import { ReferralField, type InviteParams } from "./ReferralField";
+import { WebRegisterHint } from "./WebRegisterHint";
 import { emailProblem, normalizeSuffixes } from "./authRules";
 import { emailMessage, suffixListText } from "./authMessages";
 import {
@@ -88,6 +89,9 @@ export type RegisterSettings = Pick<
   emailDomainQuotaEnabled?: boolean;
   /** 邀请码和推荐人的邀请码可以一起用（网页版这时两个都给填） */
   lotteryAffiliateCompatEnabled?: boolean;
+  /** 网页 GitHub / Google 注册开关 */
+  githubOAuthEnabled?: boolean;
+  googleOAuthEnabled?: boolean;
 };
 
 interface RegisterFormProps {
@@ -152,6 +156,10 @@ export function RegisterForm({
   const [emailExists, setEmailExists] = useState(false);
   const [codeSentTo, setCodeSentTo] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [agreementAttention, setAgreementAttention] = useState(0);
+  const [promoFromLinkNotice, setPromoFromLinkNotice] = useState<string | null>(
+    null,
+  );
   const inFlight = useRef(false);
   const mountedRef = useRef(true);
   const emailRef = useRef(draft.email);
@@ -299,6 +307,7 @@ export function RegisterForm({
         message: t("luchikey.login.agreementNeeded"),
         agreement: true,
       });
+      setAgreementAttention((n) => n + 1);
       return;
     }
     inFlight.current = true;
@@ -476,6 +485,22 @@ export function RegisterForm({
           ref={refs.aff}
           value={draft.aff}
           onValueChange={(value) => update("aff", value)}
+          onInvite={(invite: InviteParams) => {
+            if (
+              invite.promo &&
+              settings.promoCodeEnabled &&
+              !draft.promo.trim()
+            ) {
+              update("promo", invite.promo);
+              promo.start(invite.promo);
+              setPromoFromLinkNotice(
+                t("luchikey.auth.register.promoFromLink", {
+                  code: invite.promo,
+                }),
+              );
+            }
+          }}
+          promoNotice={promoFromLinkNotice}
           error={errors.aff}
           disabled={submitting}
         />
@@ -484,6 +509,7 @@ export function RegisterForm({
       <AgreementGateField
         gate={gate}
         disabled={submitting}
+        attention={agreementAttention}
         onAgreed={() =>
           setFormError((current) => (current?.agreement ? null : current))
         }
@@ -516,6 +542,15 @@ export function RegisterForm({
           ? t("luchikey.auth.register.submitting")
           : t("luchikey.auth.register.submit")}
       </PillButton>
+
+      <WebRegisterHint
+        githubOAuthEnabled={settings.githubOAuthEnabled}
+        googleOAuthEnabled={settings.googleOAuthEnabled}
+        affCode={draft.aff}
+        promoCode={draft.promo}
+        promoEnabled={settings.promoCodeEnabled}
+        disabled={submitting}
+      />
     </form>
   );
 }

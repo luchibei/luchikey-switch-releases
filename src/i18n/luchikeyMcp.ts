@@ -79,7 +79,10 @@ const zh: Messages = {
   },
   keyConcurrency: {
     active: "并发 {{n}}",
+    activeOf: "并发 {{n}}/{{limit}}",
     waiting: "排队 {{n}}",
+    waitingOf: "排队 {{n}}/{{max}}",
+    queueFull: "队列已满",
   },
   aboutExtra: {
     tutorial: "使用教程",
@@ -165,7 +168,10 @@ const zhTW: Messages = {
   },
   keyConcurrency: {
     active: "並行 {{n}}",
+    activeOf: "並行 {{n}}/{{limit}}",
     waiting: "排隊 {{n}}",
+    waitingOf: "排隊 {{n}}/{{max}}",
+    queueFull: "佇列已滿",
   },
   aboutExtra: {
     tutorial: "使用教學",
@@ -260,7 +266,10 @@ const en: Messages = {
   },
   keyConcurrency: {
     active: "{{n}} active",
+    activeOf: "{{n}}/{{limit}} active",
     waiting: "{{n}} queued",
+    waitingOf: "{{n}}/{{max}} queued",
+    queueFull: "Queue full",
   },
   aboutExtra: {
     tutorial: "Tutorial",

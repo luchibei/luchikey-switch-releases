@@ -15,8 +15,11 @@ import { bonusText } from "../account/bonusText";
 import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayDashboard, useRelayKeys } from "../account/queries";
+import { useBonusClock } from "../account/useBonusClock";
+import { useFrozenBalance } from "../account/useFrozenBalance";
 import { useLowBalance, type LowBalanceAlert } from "../home/useLowBalance";
 import { useShellRail } from "./rail";
+import { cardSubline } from "./walletCardText";
 
 /** 余额还没取到（或取不到）时卡上的占位 */
 const NO_BALANCE = "—";
@@ -120,6 +123,9 @@ export function WalletCard({ onOpenWallet }: WalletCardProps) {
   const keys = useRelayKeys();
   const rail = useShellRail();
   const cardAlert = cardAlertOf(useLowBalance(), t);
+  const stats = dashboard.data;
+  const bonusNowMs = useBonusClock(stats);
+  const frozen = useFrozenBalance();
 
   if (!signedIn && rail) {
     return (
@@ -147,12 +153,17 @@ export function WalletCard({ onOpenWallet }: WalletCardProps) {
   }
 
   const locale = i18n.language;
-  const stats = dashboard.data;
   const balance = stats
     ? formatUsd(stats.availableBalance, locale)
     : NO_BALANCE;
   const stale = staleText(t, dashboard, locale);
-  const baseLabel = t("luchikey.nav.walletCard", { balance });
+  const hasFrozen = frozen !== null && frozen >= 0.000001;
+  const baseLabel = hasFrozen
+    ? t("luchikey.shell.walletCardFrozen", {
+        balance,
+        frozen: formatUsd(frozen, locale),
+      })
+    : t("luchikey.nav.walletCard", { balance });
   // 按钮的名字盖过卡上的字：余额不足要写进名字里才读得到
   const label = cardAlert ? `${baseLabel} ${cardAlert.label}` : baseLabel;
   if (rail) {
@@ -171,7 +182,15 @@ export function WalletCard({ onOpenWallet }: WalletCardProps) {
       variant="pane"
       signedIn
       balance={balance}
-      bonus={stats ? bonusText(t, stats, locale) : undefined}
+      bonus={
+        stats
+          ? cardSubline(t, {
+              frozen,
+              bonusLine: bonusText(t, stats, locale, "card", bonusNowMs),
+              locale,
+            })
+          : undefined
+      }
       account={maskEmail(status?.user?.email ?? "")}
       peekKeys={peekTonesOf(keys.data)}
       // 连不上时显示的是上次的余额：卡上有「断网」图标，读屏读出是什么时候的数据

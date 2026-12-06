@@ -42,6 +42,8 @@ const zh: Messages = {
     transferred: "已转入余额 {{amount}}",
     transferFailed: "转入失败：{{error}}",
     quotaEmpty: "现在没有可转入的额度",
+    quotaEmptyFrozen:
+      "现在没有可转入的额度；冻结中的 {{amount}} 冻结期过后可以转",
     howTitle: "怎么得到返利",
     how1: "把邀请码或邀请链接发给朋友，朋友用它注册 LuchiKey 账号。",
     how2: "朋友每次充值后，你能得到充值金额 {{rate}} 的返利。",
@@ -120,6 +122,8 @@ const zhTW: Messages = {
     transferred: "已轉入餘額 {{amount}}",
     transferFailed: "轉入失敗：{{error}}",
     quotaEmpty: "現在沒有可轉入的額度",
+    quotaEmptyFrozen:
+      "現在沒有可轉入的額度；凍結中的 {{amount}} 凍結期過後可以轉",
     howTitle: "怎麼拿到返利",
     how1: "把邀請碼或邀請連結傳給朋友，朋友用它註冊 LuchiKey 帳號。",
     how2: "朋友每次儲值後，你能拿到儲值金額 {{rate}} 的返利。",
@@ -197,6 +201,8 @@ const en: Messages = {
     transferred: "Moved {{amount}} to your balance",
     transferFailed: "Could not move it: {{error}}",
     quotaEmpty: "Nothing to move right now",
+    quotaEmptyFrozen:
+      "Nothing to move yet; {{amount}} on hold becomes available after the hold period",
     howTitle: "How it works",
     how1: "Send your invite code or link to a friend, who signs up for LuchiKey with it.",
     how2: "Each time they top up, you get a rebate of {{rate}} of the amount.",

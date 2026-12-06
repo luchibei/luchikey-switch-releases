@@ -78,7 +78,11 @@ describe("CreateKeyDialog errors", () => {
     const more = within(dialog).getByRole("button", { name: /更多选项/ });
     await user.click(more);
     await user.type(within(dialog).getByLabelText(/额度上限/), "abc");
-    await user.type(within(dialog).getByLabelText(/有效期（天）/), "0");
+    await user.click(within(dialog).getByRole("button", { name: "自定义" }));
+    await user.type(
+      within(dialog).getByLabelText("有效期"),
+      "2020-01-01T00:00",
+    );
     // 收起面板再提交：出错的框不能藏在收起的面板里
     await user.click(more);
     expect(within(dialog).queryByLabelText(/额度上限/)).toBeNull();
@@ -86,13 +90,11 @@ describe("CreateKeyDialog errors", () => {
     await user.click(within(dialog).getByRole("button", { name: "创建" }));
 
     const quota = await within(dialog).findByLabelText(/额度上限/);
-    const expiry = within(dialog).getByLabelText(/有效期（天）/);
+    const expiry = within(dialog).getByLabelText("有效期");
     expect(quota).toHaveAttribute("aria-invalid", "true");
     expect(quota).toHaveAccessibleDescription("额度要填 0 或正数");
     expect(expiry).toHaveAttribute("aria-invalid", "true");
-    expect(expiry).toHaveAccessibleDescription(
-      "有效期要填 1 到 3650 之间的整数",
-    );
+    expect(expiry).toHaveAccessibleDescription("到期时间要晚于现在");
     await waitFor(() => expect(quota).toHaveFocus());
     expect(relayAccountApi.createKey).not.toHaveBeenCalled();
     // 只属于某个框的出错不进整张表单的提示
@@ -105,8 +107,7 @@ describe("CreateKeyDialog errors", () => {
     expect(quota).not.toHaveAccessibleDescription();
     expect(expiry).toHaveAttribute("aria-invalid", "true");
 
-    await user.clear(expiry);
-    await user.type(expiry, "30");
+    await user.click(within(dialog).getByRole("button", { name: "30 天" }));
     // 一直不回：只看提交出去的值，不进入建好以后的下一步
     relayAccountApi.createKey.mockReturnValue(new Promise(() => {}));
     await user.click(within(dialog).getByRole("button", { name: "创建" }));

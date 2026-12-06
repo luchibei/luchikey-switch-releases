@@ -12,10 +12,12 @@ import {
   formatMultiplier,
   formatSiteCnyAmount,
   primaryComparisonCost,
-  resolveBaseRate,
+  resolveEffectiveRates,
 } from "@/lib/luchikey/modelPrice";
+import { billingRateFor, resolveMediaTiers } from "@/lib/luchikey/priceTiers";
 import { CopyModelButton } from "./PriceFilters";
 import { PriceModelRow } from "./PriceModelRow";
+import { buildPrimaryLines } from "./priceLines";
 
 interface ModelOption {
   group: PricingGroup;
@@ -108,60 +110,38 @@ export function ByModelList({
       {rows.map(({ key, name, options }) => {
         const best = options[0];
         const rest = options.slice(1);
-        const bestRate = resolveBaseRate(best.group, groupRates);
         const bp = best.model.pricing;
-        const bestEffectiveRate =
-          bp?.billingMode === "image" && best.group.imageRateIndependent
-            ? Math.max(0, best.group.imageRateMultiplier)
-            : bp?.billingMode === "video" && best.group.videoRateIndependent
-              ? Math.max(0, best.group.videoRateMultiplier)
-              : bestRate;
+        const bestRates = resolveEffectiveRates(best.group, best.model, {
+          groupRates,
+          serverTimezone,
+          serverUtcOffset,
+        });
+        const bestEffectiveRate = billingRateFor(
+          bestRates,
+          bp?.billingMode ?? "token",
+        );
         const expanded = Boolean(expandedKeys[key]);
         const fmt = (amount: number) => formatSiteCnyAmount(amount);
 
         let quickPrice = t("luchikey.pricing.noPrice");
-        if (bp?.billingMode === "per_request" && bp.perRequestPrice !== null) {
-          quickPrice = t("luchikey.pricing.perRequestPrice", {
-            price: fmt(bp.perRequestPrice * bestEffectiveRate),
+        const mediaTiers = resolveMediaTiers(bp, bestEffectiveRate);
+        if (mediaTiers.length > 0 && bp) {
+          const cheapest = mediaTiers.reduce((a, b) =>
+            b.price < a.price ? b : a,
+          );
+          const tierKey =
+            bp.billingMode === "image"
+              ? "luchikey.pricing.imageTierPrice"
+              : bp.billingMode === "video"
+                ? "luchikey.pricing.videoTierPrice"
+                : "luchikey.pricing.requestTierPrice";
+          quickPrice = t(tierKey, {
+            label: cheapest.label,
+            price: fmt(cheapest.price),
           });
-        } else if (bp?.billingMode === "image") {
-          if (bp.imageOutputPrice !== null) {
-            quickPrice = t("luchikey.pricing.imageOutPrice", {
-              price: fmt(bp.imageOutputPrice * bestEffectiveRate),
-            });
-          } else if (bp.imageInputPrice !== null) {
-            quickPrice = t("luchikey.pricing.imageInPrice", {
-              price: fmt(bp.imageInputPrice * bestEffectiveRate),
-            });
-          } else if (bp.perRequestPrice !== null) {
-            quickPrice = t("luchikey.pricing.perRequestPrice", {
-              price: fmt(bp.perRequestPrice * bestEffectiveRate),
-            });
-          }
-        } else if (bp?.billingMode === "video") {
-          if (bp.perRequestPrice !== null) {
-            quickPrice = t("luchikey.pricing.videoPrice", {
-              price: fmt(bp.perRequestPrice * bestEffectiveRate),
-            });
-          } else if (bp.outputPrice !== null) {
-            quickPrice = t("luchikey.pricing.videoPerM", {
-              price: fmt(bp.outputPrice * 1e6 * bestEffectiveRate),
-            });
-          } else if (bp.inputPrice !== null) {
-            quickPrice = t("luchikey.pricing.videoPerM", {
-              price: fmt(bp.inputPrice * 1e6 * bestEffectiveRate),
-            });
-          }
-        } else if (bp?.billingMode === "token") {
-          if (bp.inputPrice !== null) {
-            quickPrice = t("luchikey.pricing.inputPerM", {
-              price: fmt(bp.inputPrice * 1e6 * bestEffectiveRate),
-            });
-          } else if (bp.outputPrice !== null) {
-            quickPrice = t("luchikey.pricing.outputPerM", {
-              price: fmt(bp.outputPrice * 1e6 * bestEffectiveRate),
-            });
-          }
+        } else if (bp) {
+          quickPrice = buildPrimaryLines(best.group, best.model, bestRates, t)
+            .lines[0];
         } else if (Number.isFinite(best.cost)) {
           quickPrice = fmt(best.cost);
         }

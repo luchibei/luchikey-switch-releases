@@ -5,15 +5,30 @@
 type Messages = { [key: string]: string | Messages };
 
 const zh: Messages = {
-  shell: {},
+  shell: {
+    accountWithTickets: "已登录：{{email}}，{{n}} 张工单有新回复",
+    cardFrozen: "冻结中 {{amount}}，任务结束后结算",
+    walletCardFrozen:
+      "会员卡，可用余额 {{balance}}，另有 {{frozen}} 冻结中，打开钱包",
+  },
 };
 
 const zhTW: Messages = {
-  shell: {},
+  shell: {
+    accountWithTickets: "已登入：{{email}}，{{n}} 張工單有新回覆",
+    cardFrozen: "凍結中 {{amount}}，任務結束後結算",
+    walletCardFrozen:
+      "會員卡，可用餘額 {{balance}}，另有 {{frozen}} 凍結中，開啟錢包",
+  },
 };
 
 const en: Messages = {
-  shell: {},
+  shell: {
+    accountWithTickets: "Signed in: {{email}}. Tickets with new replies: {{n}}",
+    cardFrozen: "{{amount}} on hold until tasks finish",
+    walletCardFrozen:
+      "Member card, available balance {{balance}}, {{frozen}} on hold. Open wallet",
+  },
 };
 
 export const SHELL_MESSAGES = { zh, "zh-TW": zhTW, en } as const;

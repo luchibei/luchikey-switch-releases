@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Pencil, RotateCw, TriangleAlert } from "lucide-react";
+import { Pencil, RotateCcw, RotateCw, TriangleAlert } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
   DialogActions,
@@ -11,22 +11,19 @@ import {
   FormErrorAlert,
   PillButton,
   SegmentedSwitch,
+  StatusPill,
 } from "@/components/luchikey/kit";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { keyEditApi } from "@/lib/api/relayKeyEdit";
 import type { RelayAppId } from "@/config/edition";
-import { formatUsd } from "@/lib/luchikey/format";
 import { relayBaseUrlFor, supportedTools } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
-import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
@@ -36,12 +33,22 @@ import { relayQueryKeys, retryTransient } from "../account/queries";
 import {
   formValuesFromKey,
   groupsChanged,
+  hasAnyWindowAtWarn,
   keyUpdateFromForm,
   MAX_KEY_NAME_LENGTH,
   type KeyFormValues,
 } from "./editKeyForm";
+import { EditKeyMoreSettings } from "./EditKeyMoreSettings";
+import { EditKeyRecoverNotice } from "./EditKeyRecoverNotice";
 import { ExtraGroupsPicker, unavailableGroupIds } from "./ExtraGroupsPicker";
+import { EditExpiryField } from "./ExpiryField";
 import { GroupSelector } from "./GroupSelector";
+import type { KeyQueuePolicy } from "./keyDetailsModel";
+import { effectiveKeyStatus } from "./keyListModel";
+import { canResetQuota, keyStatusPillTone, keyStatusText } from "./keyRowModel";
+import { LimitUsageLine } from "./LimitUsageLine";
+import { ResetKeyUsageDialog } from "./ResetKeyUsageDialog";
+import type { ResetUsageTarget } from "./useResetKeyUsage";
 
 interface EditKeyDialogProps {
   /** 要改的 Key；null 时对话框关着 */
@@ -56,10 +63,13 @@ interface EditKeyDialogProps {
   onSaved: () => void;
   /** 打开后焦点放在哪个输入框上（Key 卡上的「调整额度」「续期」） */
   focusField?: EditKeyFocusField | null;
+  queuePolicy?: KeyQueuePolicy;
+  queuePolicyLoading?: boolean;
+  queuePolicyError?: boolean;
 }
 
 /** 打开编辑对话框时直接聚焦的输入框 */
-export type EditKeyFocusField = "quota" | "expiry";
+export type EditKeyFocusField = "quota" | "expiry" | "group";
 
 /**
  * 编辑 Key（原生，不再去网页控制台）：名字、分组、启停、额度、到期日；「更多设置」里是 IP 名单、
@@ -74,6 +84,9 @@ export function EditKeyDialog({
   onClose,
   onSaved,
   focusField = null,
+  queuePolicy,
+  queuePolicyLoading,
+  queuePolicyError,
 }: EditKeyDialogProps) {
   const [saving, setSaving] = useState(false);
 
@@ -97,6 +110,9 @@ export function EditKeyDialog({
             onSavingChange={setSaving}
             onSaved={onSaved}
             focusField={focusField}
+            queuePolicy={queuePolicy}
+            queuePolicyLoading={queuePolicyLoading}
+            queuePolicyError={queuePolicyError}
           />
         )}
       </DialogContent>
@@ -114,6 +130,9 @@ function EditKeyBody({
   onSavingChange,
   onSaved,
   focusField,
+  queuePolicy,
+  queuePolicyLoading,
+  queuePolicyError,
 }: Omit<EditKeyDialogProps, "apiKey"> & {
   apiKey: RelayApiKey;
   onSavingChange?: (busy: boolean) => void;
@@ -190,6 +209,9 @@ function EditKeyBody({
         onSavingChange={onSavingChange}
         onSaved={onSaved}
         focusField={focusField}
+        queuePolicy={queuePolicy}
+        queuePolicyLoading={queuePolicyLoading}
+        queuePolicyError={queuePolicyError}
       />
     </>
   );
@@ -206,6 +228,9 @@ function EditKeyForm({
   onSavingChange,
   onSaved,
   focusField,
+  queuePolicy,
+  queuePolicyLoading,
+  queuePolicyError,
 }: Omit<EditKeyDialogProps, "apiKey"> & {
   apiKey: RelayApiKey;
   initial: KeyFormValues;
@@ -227,17 +252,21 @@ function EditKeyForm({
     name: useId(),
     quota: useId(),
     expiry: useId(),
-    resetQuota: useId(),
     never: useId(),
   };
-  // 从「调整额度」「续期」打开：表单出来时把焦点放到那个输入框上（只在打开时做一次）
-  const focusId = focusField ? ids[focusField] : null;
+  const groupSectionRef = useRef<HTMLDivElement>(null);
+  // 从「调整额度」「续期」「更换多分组」打开：表单出来时把焦点/滚动放到对应区域
+  const focusId =
+    focusField === "quota" || focusField === "expiry" ? ids[focusField] : null;
   useEffect(() => {
+    if (focusField === "group") {
+      groupSectionRef.current?.scrollIntoView({ block: "nearest" });
+      return;
+    }
     if (!focusId) return;
     const input = document.getElementById(focusId);
     if (input instanceof HTMLInputElement && !input.disabled) {
       input.focus();
-      // 日期框没有可选中的文字
       if (input.type !== "date") input.select();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在表单出来时聚焦一次
@@ -245,9 +274,15 @@ function EditKeyForm({
   // 打开时的样子是比较的基准（父组件每次渲染都会重新算一份 initial）
   const [baseline] = useState(initial);
   const [values, setValues] = useState(initial);
-  const [moreOpen, setMoreOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(() => hasAnyWindowAtWarn(apiKey));
+  const [resetTarget, setResetTarget] = useState<ResetUsageTarget | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const effectiveStatus = effectiveKeyStatus(apiKey, Date.now());
+  const recoverStatus =
+    effectiveStatus === "quota_exhausted" || effectiveStatus === "expired"
+      ? effectiveStatus
+      : null;
   useEffect(() => {
     onSavingChange?.(saving);
     return () => onSavingChange?.(false);
@@ -296,6 +331,9 @@ function EditKeyForm({
       setError(t(`luchikey.keyEdit.${diff.problem}`));
       return;
     }
+    if (recoverStatus) {
+      delete diff.update.status;
+    }
     if (Object.keys(diff.update).length === 0) {
       onClose();
       return;
@@ -335,6 +373,7 @@ function EditKeyForm({
       }}
     >
       <div className="flex max-h-[min(68vh,560px)] flex-col gap-4 overflow-y-auto px-7 py-3">
+        {recoverStatus && <EditKeyRecoverNotice status={recoverStatus} />}
         <fieldset
           disabled={saving}
           role="presentation"
@@ -349,34 +388,36 @@ function EditKeyForm({
               onChange={(event) => set("name", event.target.value)}
             />
           </Field>
-          <Field label={t("luchikey.keyEdit.group")}>
-            <GroupSelector
-              groups={groups}
-              value={values.groupId}
-              groupRates={groupRates}
-              loading={groupsLoading}
-              disabled={saving}
-              listMaxHeightClass="max-h-none"
-              onChange={(value) => {
-                // 选了原来的一个其他分组当主分组：它不再算「其他分组」
-                setValues((current) => ({
-                  ...current,
-                  groupId: value,
-                  extraGroupIds: current.extraGroupIds.filter(
-                    (id) => String(id) !== value,
-                  ),
-                }));
-                setError(null);
-              }}
-            />
-            {primaryStale && (
-              <p className="m-0 text-[12px] leading-4 text-[var(--lk-status-warn-fg)]">
-                {t("luchikey.extraGroups.primaryUnavailable", {
-                  id: values.groupId,
-                })}
-              </p>
-            )}
-          </Field>
+          <div ref={groupSectionRef}>
+            <Field label={t("luchikey.keyEdit.group")}>
+              <GroupSelector
+                groups={groups}
+                value={values.groupId}
+                groupRates={groupRates}
+                loading={groupsLoading}
+                disabled={saving}
+                listMaxHeightClass="max-h-none"
+                onChange={(value) => {
+                  // 选了原来的一个其他分组当主分组：它不再算「其他分组」
+                  setValues((current) => ({
+                    ...current,
+                    groupId: value,
+                    extraGroupIds: current.extraGroupIds.filter(
+                      (id) => String(id) !== value,
+                    ),
+                  }));
+                  setError(null);
+                }}
+              />
+              {primaryStale && (
+                <p className="m-0 text-[12px] leading-4 text-[var(--lk-status-warn-fg)]">
+                  {t("luchikey.extraGroups.primaryUnavailable", {
+                    id: values.groupId,
+                  })}
+                </p>
+              )}
+            </Field>
+          </div>
           <ExtraGroupsPicker
             primaryId={values.groupId ? Number(values.groupId) : null}
             value={values.extraGroupIds}
@@ -386,22 +427,36 @@ function EditKeyForm({
             disabled={saving}
           />
           <Field label={t("luchikey.keyEdit.status")}>
-            <SegmentedSwitch
-              ariaLabel={t("luchikey.keyEdit.status")}
-              value={values.active ? "active" : "inactive"}
-              disabled={saving}
-              options={[
-                { value: "active", label: t("luchikey.keyEdit.statusActive") },
-                {
-                  value: "inactive",
-                  label: t("luchikey.keyEdit.statusInactive"),
-                },
-              ]}
-              onChange={(value) => set("active", value === "active")}
-              className="self-start"
-            />
+            {recoverStatus ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusPill tone={keyStatusPillTone(recoverStatus)}>
+                  {keyStatusText(t, recoverStatus)}
+                </StatusPill>
+                <span className="text-[12px] text-[var(--lk-ink-3)]">
+                  {t("luchikey.keyTools.recoverNotice.statusAutoRecover")}
+                </span>
+              </div>
+            ) : (
+              <SegmentedSwitch
+                ariaLabel={t("luchikey.keyEdit.status")}
+                value={values.active ? "active" : "inactive"}
+                disabled={saving}
+                options={[
+                  {
+                    value: "active",
+                    label: t("luchikey.keyEdit.statusActive"),
+                  },
+                  {
+                    value: "inactive",
+                    label: t("luchikey.keyEdit.statusInactive"),
+                  },
+                ]}
+                onChange={(value) => set("active", value === "active")}
+                className="self-start"
+              />
+            )}
           </Field>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field id={ids.quota} label={t("luchikey.keyEdit.quota")}>
               <Input
                 id={ids.quota}
@@ -411,39 +466,50 @@ function EditKeyForm({
                 value={values.quota}
                 onChange={(event) => set("quota", event.target.value)}
               />
-              <CheckRow
-                id={ids.resetQuota}
-                checked={values.resetQuota}
-                onChange={(checked) => set("resetQuota", checked)}
-              >
-                {t("luchikey.keyEdit.resetQuota", {
-                  amount: formatUsd(apiKey.quotaUsed, locale),
-                })}
-              </CheckRow>
+              {apiKey.quota > 0 && (
+                <LimitUsageLine
+                  kind="quota"
+                  used={apiKey.quotaUsed}
+                  limit={apiKey.quota}
+                  status={apiKey.status}
+                  precise
+                />
+              )}
+              {canResetQuota(apiKey) && (
+                <div className="flex">
+                  <PillButton
+                    type="button"
+                    variant="soft"
+                    size="sm"
+                    icon={RotateCcw}
+                    onClick={() => setResetTarget({ apiKey, kind: "quota" })}
+                  >
+                    {t("luchikey.keyTools.reset.buttonClear")}
+                  </PillButton>
+                </div>
+              )}
             </Field>
-            <Field id={ids.expiry} label={t("luchikey.keyEdit.expiry")}>
-              <Input
-                id={ids.expiry}
-                type="date"
-                className={FIELD_CLASS}
-                disabled={saving || values.neverExpires}
-                value={values.expiryDate}
-                onChange={(event) => set("expiryDate", event.target.value)}
-              />
-              <CheckRow
-                id={ids.never}
-                checked={values.neverExpires}
-                onChange={(checked) => set("neverExpires", checked)}
-              >
-                {t("luchikey.keyEdit.neverExpires")}
-              </CheckRow>
-            </Field>
+            <EditExpiryField
+              id={ids.expiry}
+              neverId={ids.never}
+              expiryAt={values.expiryAt}
+              neverExpires={values.neverExpires}
+              currentExpiresAt={apiKey.expiresAt}
+              disabled={saving}
+              onExpiryAtChange={(value) => set("expiryAt", value)}
+              onNeverExpiresChange={(checked) => set("neverExpires", checked)}
+            />
           </div>
-          <MoreSettings
+          <EditKeyMoreSettings
+            apiKey={apiKey}
             open={moreOpen}
             onToggle={() => setMoreOpen((open) => !open)}
             values={values}
             set={set}
+            onResetRateUsage={() => setResetTarget({ apiKey, kind: "rate" })}
+            queuePolicy={queuePolicy}
+            queuePolicyLoading={queuePolicyLoading}
+            queuePolicyError={queuePolicyError}
           />
         </fieldset>
         {warning && (
@@ -465,6 +531,10 @@ function EditKeyForm({
           {saving ? t("luchikey.keyEdit.saving") : t("luchikey.keyEdit.save")}
         </PillButton>
       </DialogActions>
+      <ResetKeyUsageDialog
+        target={resetTarget}
+        onClose={() => setResetTarget(null)}
+      />
     </form>
   );
 }
@@ -513,126 +583,6 @@ function changeWarning(
     : null;
 }
 
-/** 「更多设置」：IP 名单、并发、三个时段的花费上限（默认收着） */
-function MoreSettings({
-  open,
-  onToggle,
-  values,
-  set,
-}: {
-  open: boolean;
-  onToggle: () => void;
-  values: KeyFormValues;
-  set: <K extends keyof KeyFormValues>(
-    field: K,
-    value: KeyFormValues[K],
-  ) => void;
-}) {
-  const { t } = useTranslation();
-  const panelId = useId();
-  const ids = {
-    whitelist: useId(),
-    blacklist: useId(),
-    concurrency: useId(),
-    rate5h: useId(),
-    rate1d: useId(),
-    rate7d: useId(),
-    resetRate: useId(),
-  };
-  const limitInput = (
-    id: string,
-    field: "concurrencyLimit" | "rateLimit5h" | "rateLimit1d" | "rateLimit7d",
-    label: string,
-  ) => (
-    <Field id={id} label={label}>
-      <Input
-        id={id}
-        inputMode={field === "concurrencyLimit" ? "numeric" : "decimal"}
-        className={FIELD_CLASS}
-        placeholder={t("luchikey.keyEdit.unlimited")}
-        value={values[field]}
-        onChange={(event) => set(field, event.target.value)}
-      />
-    </Field>
-  );
-  return (
-    <div className="lk-panel p-1.5">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={panelId}
-        onClick={onToggle}
-        className="flex w-full items-center justify-between rounded-[16px] px-3 py-2 text-start text-[13.5px] font-bold text-[var(--lk-ink-1)] hover:bg-[var(--lk-fill)]"
-      >
-        {t("luchikey.keyEdit.more")}
-        <ChevronDown
-          aria-hidden="true"
-          className={cn(
-            "lk-icon h-4 w-4 text-[var(--lk-ink-icon)] motion-safe:transition-transform",
-            open && "rotate-180",
-          )}
-        />
-      </button>
-      {open && (
-        <div
-          id={panelId}
-          className="flex flex-col gap-3 rounded-[16px] bg-[var(--lk-page)] p-3"
-        >
-          <Field id={ids.whitelist} label={t("luchikey.keyEdit.ipWhitelist")}>
-            <Textarea
-              id={ids.whitelist}
-              rows={3}
-              className="rounded-[14px] font-mono text-[12.5px]"
-              placeholder={t("luchikey.keyEdit.ipPlaceholder")}
-              value={values.ipWhitelist}
-              onChange={(event) => set("ipWhitelist", event.target.value)}
-            />
-          </Field>
-          <Field id={ids.blacklist} label={t("luchikey.keyEdit.ipBlacklist")}>
-            <Textarea
-              id={ids.blacklist}
-              rows={2}
-              className="rounded-[14px] font-mono text-[12.5px]"
-              placeholder={t("luchikey.keyEdit.ipPlaceholder")}
-              value={values.ipBlacklist}
-              onChange={(event) => set("ipBlacklist", event.target.value)}
-            />
-          </Field>
-          <div className="grid grid-cols-2 gap-3">
-            {limitInput(
-              ids.concurrency,
-              "concurrencyLimit",
-              t("luchikey.keyEdit.concurrency"),
-            )}
-            {limitInput(
-              ids.rate5h,
-              "rateLimit5h",
-              t("luchikey.keyEdit.rate5h"),
-            )}
-            {limitInput(
-              ids.rate1d,
-              "rateLimit1d",
-              t("luchikey.keyEdit.rate1d"),
-            )}
-            {limitInput(
-              ids.rate7d,
-              "rateLimit7d",
-              t("luchikey.keyEdit.rate7d"),
-            )}
-          </div>
-          <CheckRow
-            id={ids.resetRate}
-            checked={values.resetRateLimitUsage}
-            onChange={(checked) => set("resetRateLimitUsage", checked)}
-          >
-            {t("luchikey.keyEdit.resetRateLimit")}
-          </CheckRow>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function Field({
   id,
   label,
@@ -648,34 +598,6 @@ function Field({
         {label}
       </Label>
       {children}
-    </div>
-  );
-}
-
-function CheckRow({
-  id,
-  checked,
-  onChange,
-  children,
-}: {
-  id: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      <Checkbox
-        id={id}
-        checked={checked}
-        onCheckedChange={(state) => onChange(state === true)}
-      />
-      <Label
-        htmlFor={id}
-        className="text-[12.5px] font-medium leading-[18px] text-[var(--lk-ink-2)]"
-      >
-        {children}
-      </Label>
     </div>
   );
 }

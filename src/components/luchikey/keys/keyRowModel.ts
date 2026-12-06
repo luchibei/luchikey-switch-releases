@@ -12,20 +12,21 @@ import {
 } from "@/components/luchikey/kit";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
-import { formatDate } from "@/lib/luchikey/format";
+import { formatDateTime } from "@/lib/luchikey/format";
 import {
   isKnownKeyStatus,
   keyGroups,
   type ToolSupport,
 } from "@/lib/luchikey/keyTools";
+import { formatExpiryDisplay } from "./expiryModel";
 import { formatGroupRateLabel } from "./groupLabel";
 
 /** 分组之间、分组名和倍率之间的分隔 */
 const GROUP_SEPARATOR = " / ";
 const PART_SEPARATOR = " · ";
 
-/** 用到这一档就提醒（和改版前的额度条一样是 90%），到 100% 算用完 */
-const WARN_PERCENT = 90;
+/** 用到这一档就提醒（80% 起提醒，到 100% 算用完） */
+const WARN_PERCENT = 80;
 const FULL_PERCENT = 100;
 
 type KeyGroupFields = Pick<RelayApiKey, "groupId" | "groupIds" | "group">;
@@ -38,8 +39,10 @@ type KeyLimitFields = Pick<
   | "reset5hAt"
   | "rateLimit1d"
   | "usage1d"
+  | "reset1dAt"
   | "rateLimit7d"
   | "usage7d"
+  | "reset7dAt"
 >;
 
 /** 状态药丸的语气：额度用完单独一档（橙）、停用是灰，过期和认不出的状态按提醒（琥珀） */
@@ -92,15 +95,36 @@ export function keyGroupText(
     .join(GROUP_SEPARATOR);
 }
 
-/** 卡面右下角的小字：到期日，或「长期有效」 */
+/** 卡面右下角的小字：精确到分钟的到期时间 / 已过期，或「长期有效」 */
 export function keyExpiryText(
   t: TFunction,
   expiresAt: string | null,
-  locale: string,
+  _locale: string,
+  now = Date.now(),
 ): string {
-  return expiresAt
-    ? t("luchikey.keys.expiresOn", { date: formatDate(expiresAt, locale) })
-    : t("luchikey.keys.neverExpires");
+  const display = expiresAt ? formatExpiryDisplay(expiresAt, now) : null;
+  if (!display) return t("luchikey.keys.neverExpires");
+  return display.expired
+    ? t("luchikey.keyTools.expiry.expiredShort", { datetime: display.short })
+    : t("luchikey.keys.expiresOn", { date: display.short });
+}
+
+/** 读屏与悬停用的完整到期时间（YYYY/MM/DD HH:mm） */
+export function keyExpiryFullText(
+  t: TFunction,
+  expiresAt: string | null,
+  now = Date.now(),
+): { text: string; expired: boolean } {
+  const display = expiresAt ? formatExpiryDisplay(expiresAt, now) : null;
+  if (!display) {
+    return { text: t("luchikey.keys.neverExpires"), expired: false };
+  }
+  return {
+    text: display.expired
+      ? t("luchikey.keyTools.expiry.expiredShort", { datetime: display.full })
+      : t("luchikey.keys.expiresOn", { date: display.full }),
+    expired: display.expired,
+  };
 }
 
 /**
@@ -147,7 +171,7 @@ export interface KeyLimitView {
 }
 
 /** 这把 Key 设了的各项限额，窗口从短到长：5 小时、每天、7 天、总额度 */
-function limitEntries(key: KeyLimitFields): KeyLimitView[] {
+export function keyLimitEntries(key: KeyLimitFields): KeyLimitView[] {
   const entries: ReadonlyArray<Omit<KeyLimitView, "percent">> = [
     {
       kind: "fiveHour",
@@ -155,12 +179,17 @@ function limitEntries(key: KeyLimitFields): KeyLimitView[] {
       limit: key.rateLimit5h,
       resetAt: key.reset5hAt,
     },
-    { kind: "daily", used: key.usage1d, limit: key.rateLimit1d, resetAt: null },
+    {
+      kind: "daily",
+      used: key.usage1d,
+      limit: key.rateLimit1d,
+      resetAt: key.reset1dAt ?? null,
+    },
     {
       kind: "weekly",
       used: key.usage7d,
       limit: key.rateLimit7d,
-      resetAt: null,
+      resetAt: key.reset7dAt ?? null,
     },
     { kind: "quota", used: key.quotaUsed, limit: key.quota, resetAt: null },
   ];
@@ -177,7 +206,7 @@ function limitEntries(key: KeyLimitFields): KeyLimitView[] {
  * （它先重置，用户最先碰到）。没设任何限额时返回 null。
  */
 export function keyLimitView(key: KeyLimitFields): KeyLimitView | null {
-  return limitEntries(key).reduce<KeyLimitView | null>(
+  return keyLimitEntries(key).reduce<KeyLimitView | null>(
     (best, entry) =>
       best === null || entry.percent > best.percent ? entry : best,
     null,
@@ -202,10 +231,79 @@ export function quotaBarPercent(percent: number): number {
   return shown === 0 ? percent : shown;
 }
 
-/** 网关说额度用完、或者用到 100% 是 exhausted；90% 起是 warn（传 `shownPercent` 的结果） */
+/** 网关说额度用完、或者用到 100% 是 exhausted；80% 起是 warn（传 `shownPercent` 的结果） */
 export function keyLimitLevel(percent: number, status: string): KeyLimitLevel {
   if (status === "quota_exhausted" || percent >= FULL_PERCENT) {
     return "exhausted";
   }
   return percent >= WARN_PERCENT ? "warn" : "normal";
+}
+
+/** 单项限额的语气：总额度看 status === "quota_exhausted" 或 100%；时段只看百分比 */
+export function limitEntryLevel(
+  entry: Pick<KeyLimitView, "kind" | "percent">,
+  status: string,
+): KeyLimitLevel {
+  const shown = shownPercent(entry.percent);
+  if (entry.kind === "quota") {
+    return keyLimitLevel(shown, status);
+  }
+  if (shown >= FULL_PERCENT) return "exhausted";
+  return shown >= WARN_PERCENT ? "warn" : "normal";
+}
+
+export function canResetQuota(
+  key: Pick<RelayApiKey, "quota" | "quotaUsed">,
+): boolean {
+  return key.quota > 0 && key.quotaUsed > 0;
+}
+
+export function canResetRateUsage(
+  key: Pick<
+    RelayApiKey,
+    | "rateLimit5h"
+    | "rateLimit1d"
+    | "rateLimit7d"
+    | "usage5h"
+    | "usage1d"
+    | "usage7d"
+  >,
+): boolean {
+  return (
+    (key.rateLimit5h > 0 || key.rateLimit1d > 0 || key.rateLimit7d > 0) &&
+    key.usage5h + key.usage1d + key.usage7d > 0
+  );
+}
+
+/** 重置时间已过或不到 60 秒写「即将重置」，否则写「{{time}} 重置」 */
+export function resetText(
+  t: TFunction,
+  resetAt: string | null,
+  now: number,
+  locale: string,
+): string | null {
+  if (!resetAt) return null;
+  const target = Date.parse(resetAt);
+  if (Number.isNaN(target)) return null;
+  if (target - now < 60_000) {
+    return t("luchikey.keyTools.limits.resetSoon");
+  }
+  return t("luchikey.keys.resetAt", {
+    time: formatDateTime(resetAt, locale),
+  });
+}
+
+/** 4 位小数美元（编辑框已用额度明细用） */
+export function formatUsdPrecise(amount: number, locale: string): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: 4,
+      maximumFractionDigits: 4,
+    }).format(safe);
+  } catch {
+    return `$${safe.toFixed(4)}`;
+  }
 }

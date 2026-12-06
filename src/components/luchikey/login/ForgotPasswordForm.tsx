@@ -23,6 +23,8 @@ const RESEND_WAIT_SECONDS = 30;
 interface ForgotPasswordFormProps {
   initialEmail: string;
   onEmailChange: (email: string) => void;
+  /** 改好新密码后去登录（带回邮箱，光标在密码框） */
+  onSignIn: (email: string) => void;
   /** 去粘贴邮件里的重设链接 */
   onReset: () => void;
   /** 在网页控制台的找回密码页办 */
@@ -37,6 +39,7 @@ interface ForgotPasswordFormProps {
 export function ForgotPasswordForm({
   initialEmail,
   onEmailChange,
+  onSignIn,
   onReset,
   onOpenWeb,
   onBusyChange,
@@ -152,6 +155,8 @@ export function ForgotPasswordForm({
         {sentTo && (
           <InlineNote icon={MailCheck}>
             {t("luchikey.auth.forgot.sent", { email: sentTo })}
+            <br />
+            {t("luchikey.auth.forgot.sentNext")}
           </InlineNote>
         )}
       </div>
@@ -166,16 +171,16 @@ export function ForgotPasswordForm({
         </FormAlert>
       )}
 
-      {/* 发出去以后下一步是去粘贴链接：它变成主按钮，重发退到描边按钮 */}
+      {/* 发出去以后引导直接在邮件里改密码，主按钮改为「改好了，去登录」 */}
       {sentTo && (
         <PillButton
           ref={resetRef}
           size="lg"
           fullWidth
           disabled={sending}
-          onClick={onReset}
+          onClick={() => onSignIn(sentTo)}
         >
-          {t("luchikey.auth.forgot.gotEmail")}
+          {t("luchikey.auth.forgot.backToSignIn")}
         </PillButton>
       )}
       <PillButton
@@ -190,17 +195,17 @@ export function ForgotPasswordForm({
       </PillButton>
 
       <div className="flex flex-col items-start">
-        {!sentTo && (
-          <PillButton
-            variant="link"
-            size="sm"
-            className="-ms-3"
-            disabled={sending}
-            onClick={onReset}
-          >
-            {t("luchikey.auth.forgot.haveEmail")}
-          </PillButton>
-        )}
+        <PillButton
+          variant="link"
+          size="sm"
+          className="-ms-3"
+          disabled={sending}
+          onClick={onReset}
+        >
+          {sentTo
+            ? t("luchikey.auth.forgot.pasteInstead")
+            : t("luchikey.auth.forgot.haveEmail")}
+        </PillButton>
         <PillButton
           variant="link"
           size="sm"

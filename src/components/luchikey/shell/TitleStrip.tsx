@@ -37,6 +37,7 @@ import { NoticeBell } from "../notices/NoticeBell";
 import { TitleStatusDot } from "../status/HomeStatusRow";
 import { StudioMenu } from "../studio/StudioMenu";
 import { AccountMenu } from "./AccountMenu";
+import { LanguageMenu } from "./LanguageMenu";
 
 /** 左边留白；macOS 左上角是红绿灯（约 70px），标志往右让开 */
 const START_PADDING = 16;
@@ -176,6 +177,7 @@ export function TitleStrip({
         {onOpenSearch && <SearchButton onOpenSearch={onOpenSearch} />}
         {/* 公告：未读的显示数字，点开看全部公告 */}
         <NoticeBell />
+        <LanguageMenu className="hidden min-[1000px]:inline-flex" />
         {themeCtx && (
           <DropdownMenu>
             <HoverTip content={appearanceLabel} disableHoverableContent>

@@ -1,9 +1,9 @@
 import { useTranslation } from "react-i18next";
 import { StatusPill } from "@/components/luchikey/kit";
 import type { Profile } from "@/lib/api/relayProfile";
-import { formatDate } from "@/lib/luchikey/format";
 import { AccountSection } from "./parts";
 import { AvatarEditor } from "./profile/AvatarEditor";
+import { ProfileStats } from "./profile/ProfileStats";
 import { UsernameField } from "./profile/UsernameField";
 
 type ThirdParty = keyof Profile["thirdParty"];
@@ -33,14 +33,15 @@ export function ProfileSection({ profile }: { profile: Profile }) {
           <IdentitySummary profile={profile} />
         </AvatarEditor>
         <UsernameField username={profile.username} />
+        <ProfileStats profile={profile} />
       </div>
     </AccountSection>
   );
 }
 
-/** 头像旁边：登录邮箱和管理员标记，注册时间，第三方登录 */
+/** 头像旁边：登录邮箱、管理员/停用标记，第三方登录 */
 function IdentitySummary({ profile }: { profile: Profile }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const linked = THIRD_PARTY_ORDER.filter(
     (provider) => profile.thirdParty[provider],
   );
@@ -56,14 +57,12 @@ function IdentitySummary({ profile }: { profile: Profile }) {
             {t("luchikey.profile.admin")}
           </StatusPill>
         )}
+        {profile.status && profile.status !== "active" && (
+          <StatusPill tone="exhausted" size="sm" dot={false}>
+            {t("luchikey.profile.statusDisabled")}
+          </StatusPill>
+        )}
       </div>
-      {profile.createdAt && (
-        <span className="text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
-          {t("luchikey.profile.createdAt", {
-            date: formatDate(profile.createdAt, i18n.language),
-          })}
-        </span>
-      )}
       {linked.length > 0 && (
         <ul
           aria-label={t("luchikey.profile.thirdParty")}

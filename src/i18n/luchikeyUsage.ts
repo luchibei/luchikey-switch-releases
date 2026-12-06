@@ -4,6 +4,12 @@
  * （`tests/i18n/brand.test.ts` 检查）。
  */
 
+import { USAGE_ERRORS_MESSAGES } from "./luchikeyUsageErrors";
+import { USAGE_DETAIL_MESSAGES } from "./luchikeyUsageDetail";
+import { USAGE_CHARTS_MESSAGES } from "./luchikeyUsageCharts";
+import { USAGE_API_MESSAGES } from "./luchikeyUsageApi";
+import { USAGE_TRAFFIC_MESSAGES } from "./luchikeyUsageTraffic";
+
 type Messages = { [key: string]: string | Messages };
 
 const zh: Messages = {
@@ -20,6 +26,8 @@ const zh: Messages = {
     range: {
       label: "时间段",
       today: "今天",
+      "24h": "近 24 小时",
+      title24h: "从昨天 0 点到现在（网关按日期查询）",
       yesterday: "昨天",
       "7d": "近 7 天",
       "14d": "近 14 天",
@@ -51,6 +59,10 @@ const zh: Messages = {
       anyBillingMode: "全部计费方式",
       nativeCompaction: "只看 Codex 原生压缩",
       reset: "清空筛选",
+      searchKey: "搜索 Key",
+      searchModel: "搜索模型",
+      searchGroup: "搜索分组",
+      noMatch: "没有匹配的结果",
     },
     requestType: {
       sync: "同步",
@@ -69,7 +81,8 @@ const zh: Messages = {
     stats: {
       requests: "请求",
       tokens: "Tokens",
-      tokensDetail: "输入 {{input}} · 输出 {{output}} · 缓存 {{cache}}",
+      tokensDetail:
+        "输入 {{input}} · 输出 {{output}} · 读缓存 {{read}} · 写缓存 {{write}}",
       cost: "花费",
       standardCost: "标准价 {{amount}}",
       duration: "平均耗时",
@@ -151,7 +164,6 @@ const zh: Messages = {
       client: "客户端",
       ip: "IP",
       userAgent: "User-Agent",
-      ttlOverridden: "缓存时长被改写",
     },
     refund: {
       refunded: "已退款",
@@ -179,6 +191,7 @@ const zh: Messages = {
         transport_error: "连接中断",
         internal: "内部错误",
         cyber: "安全拦截",
+        other: "其他",
       },
       detailTitle: "错误详情",
       detailFailed: "详情没加载出来：{{error}}",
@@ -186,7 +199,7 @@ const zh: Messages = {
       platform: "平台",
       message: "错误信息",
       body: "返回内容",
-      hintTitle: "可能的原因",
+      hintTitle: "排查建议",
       hint: {
         "400":
           "上游不接受这次请求的参数（比如当前模型不支持 thinking），检查客户端设置。",
@@ -275,6 +288,8 @@ const zhTW: Messages = {
     range: {
       label: "時間段",
       today: "今天",
+      "24h": "近 24 小時",
+      title24h: "從昨天 0 點到現在（閘道依日期查詢）",
       yesterday: "昨天",
       "7d": "近 7 天",
       "14d": "近 14 天",
@@ -306,6 +321,10 @@ const zhTW: Messages = {
       anyBillingMode: "全部計費方式",
       nativeCompaction: "只看 Codex 原生壓縮",
       reset: "清空篩選",
+      searchKey: "搜尋 Key",
+      searchModel: "搜尋模型",
+      searchGroup: "搜尋分組",
+      noMatch: "沒有符合的結果",
     },
     requestType: {
       sync: "同步",
@@ -324,7 +343,8 @@ const zhTW: Messages = {
     stats: {
       requests: "請求",
       tokens: "Tokens",
-      tokensDetail: "輸入 {{input}} · 輸出 {{output}} · 快取 {{cache}}",
+      tokensDetail:
+        "輸入 {{input}} · 輸出 {{output}} · 讀快取 {{read}} · 寫快取 {{write}}",
       cost: "花費",
       standardCost: "標準價 {{amount}}",
       duration: "平均耗時",
@@ -406,7 +426,6 @@ const zhTW: Messages = {
       client: "用戶端",
       ip: "IP",
       userAgent: "User-Agent",
-      ttlOverridden: "快取時長被改寫",
     },
     refund: {
       refunded: "已退款",
@@ -434,6 +453,7 @@ const zhTW: Messages = {
         transport_error: "連線中斷",
         internal: "內部錯誤",
         cyber: "安全攔截",
+        other: "其他",
       },
       detailTitle: "錯誤詳情",
       detailFailed: "詳情沒有載入：{{error}}",
@@ -441,7 +461,7 @@ const zhTW: Messages = {
       platform: "平台",
       message: "錯誤訊息",
       body: "回傳內容",
-      hintTitle: "可能的原因",
+      hintTitle: "排查建議",
       hint: {
         "400":
           "上游不接受這次請求的參數（例如目前模型不支援 thinking），請檢查用戶端設定。",
@@ -529,6 +549,8 @@ const en: Messages = {
     range: {
       label: "Period",
       today: "Today",
+      "24h": "Last 24 hours",
+      title24h: "From yesterday 00:00 until now (the gateway queries by date)",
       yesterday: "Yesterday",
       "7d": "Last 7 days",
       "14d": "Last 14 days",
@@ -560,6 +582,10 @@ const en: Messages = {
       anyBillingMode: "Any billing",
       nativeCompaction: "Only Codex native compaction",
       reset: "Clear filters",
+      searchKey: "Search keys",
+      searchModel: "Search models",
+      searchGroup: "Search groups",
+      noMatch: "No matches",
     },
     requestType: {
       sync: "Sync",
@@ -578,7 +604,8 @@ const en: Messages = {
     stats: {
       requests: "Requests",
       tokens: "Tokens",
-      tokensDetail: "In {{input}} · Out {{output}} · Cache {{cache}}",
+      tokensDetail:
+        "Input {{input}} · Output {{output}} · Cache read {{read}} · Cache write {{write}}",
       cost: "Spent",
       standardCost: "List price {{amount}}",
       duration: "Average time",
@@ -660,7 +687,6 @@ const en: Messages = {
       client: "Client",
       ip: "IP",
       userAgent: "User-Agent",
-      ttlOverridden: "Cache lifetime overridden",
     },
     refund: {
       refunded: "Refunded",
@@ -688,6 +714,7 @@ const en: Messages = {
         transport_error: "Connection dropped",
         internal: "Internal error",
         cyber: "Blocked for safety",
+        other: "Other",
       },
       detailTitle: "Error details",
       detailFailed: "The details did not load: {{error}}",
@@ -695,7 +722,7 @@ const en: Messages = {
       platform: "Platform",
       message: "Message",
       body: "Response",
-      hintTitle: "Likely cause",
+      hintTitle: "Troubleshooting",
       hint: {
         "400":
           "The upstream refused the request's parameters (for example thinking on a model without it); check the client settings.",
@@ -779,4 +806,29 @@ const en: Messages = {
   },
 };
 
-export const USAGE_MESSAGES = { zh, "zh-TW": zhTW, en } as const;
+export const USAGE_MESSAGES = {
+  zh: {
+    ...zh,
+    ...USAGE_ERRORS_MESSAGES.zh,
+    ...USAGE_DETAIL_MESSAGES.zh,
+    ...USAGE_CHARTS_MESSAGES.zh,
+    ...USAGE_API_MESSAGES.zh,
+    ...USAGE_TRAFFIC_MESSAGES.zh,
+  },
+  "zh-TW": {
+    ...zhTW,
+    ...USAGE_ERRORS_MESSAGES["zh-TW"],
+    ...USAGE_DETAIL_MESSAGES["zh-TW"],
+    ...USAGE_CHARTS_MESSAGES["zh-TW"],
+    ...USAGE_API_MESSAGES["zh-TW"],
+    ...USAGE_TRAFFIC_MESSAGES["zh-TW"],
+  },
+  en: {
+    ...en,
+    ...USAGE_ERRORS_MESSAGES.en,
+    ...USAGE_DETAIL_MESSAGES.en,
+    ...USAGE_CHARTS_MESSAGES.en,
+    ...USAGE_API_MESSAGES.en,
+    ...USAGE_TRAFFIC_MESSAGES.en,
+  },
+} as const;

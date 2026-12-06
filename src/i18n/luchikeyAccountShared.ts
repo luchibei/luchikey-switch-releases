@@ -12,6 +12,15 @@ const zh: Messages = {
   accountPage: {
     title: "账号与安全",
     subtitle: "资料、密码、登录邮箱、两步验证和余额提醒，都在这里改",
+    jumpLabel: "本页目录",
+    jump: {
+      profile: "个人资料",
+      security: "登录与安全",
+      mcp: "MCP 授权",
+      notify: "余额提醒",
+      records: "安全记录",
+      sessions: "退出所有设备",
+    },
     loading: "正在读取账号资料…",
     loadFailed: "没读到账号资料：{{reason}}",
     retry: "重试",
@@ -72,6 +81,15 @@ const zhTW: Messages = {
   accountPage: {
     title: "帳號與安全",
     subtitle: "資料、密碼、登入信箱、兩步驟驗證和餘額提醒，都在這裡改",
+    jumpLabel: "本頁目錄",
+    jump: {
+      profile: "個人資料",
+      security: "登入與安全",
+      mcp: "MCP 授權",
+      notify: "餘額提醒",
+      records: "安全紀錄",
+      sessions: "登出所有裝置",
+    },
     loading: "正在讀取帳號資料…",
     loadFailed: "沒讀到帳號資料：{{reason}}",
     retry: "重試",
@@ -132,6 +150,15 @@ const en: Messages = {
   accountPage: {
     title: "Account & security",
     subtitle: "Your profile, sign-in, two-step verification and alerts",
+    jumpLabel: "On this page",
+    jump: {
+      profile: "Profile",
+      security: "Sign-in & security",
+      mcp: "MCP access",
+      notify: "Balance alerts",
+      records: "Security records",
+      sessions: "Sign out everywhere",
+    },
     loading: "Loading your account…",
     loadFailed: "Could not load your account: {{reason}}",
     retry: "Retry",

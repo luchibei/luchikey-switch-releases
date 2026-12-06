@@ -351,7 +351,7 @@ describe("KeysPage", () => {
     expect(toast.success).toHaveBeenCalledWith("已删除 Key「我的电脑」");
   });
 
-  it("shows the fullest limit: amber from 90%, orange once it is used up", async () => {
+  it("shows the fullest limit: amber from 80%, orange once it is used up", async () => {
     relayAccountApi.keys.mockResolvedValue([
       // 4.6 / 5 按浮点算是 91.999…%，要写成 92%
       apiKey({ usage5h: 4.6 }),

@@ -40,6 +40,8 @@ describe("usage filters", () => {
   });
 
   it("remembers filters and survives broken storage", () => {
+    saveUsageFilters({ ...DEFAULT_USAGE_FILTERS, range: "24h" });
+    expect(readUsageFilters().range).toBe("24h");
     saveUsageFilters({ ...DEFAULT_USAGE_FILTERS, range: "30d", apiKeyId: 5 });
     expect(readUsageFilters()).toMatchObject({ range: "30d", apiKeyId: 5 });
     localStorage.setItem("luchikey-usage-filters", "{not json");

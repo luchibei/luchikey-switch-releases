@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { CircleDollarSign, ListOrdered } from "lucide-react";
 import {
-  ChipGroup,
   DialogActions,
   DialogHeading,
   FormErrorAlert,
@@ -23,27 +22,18 @@ import {
   retryTransient,
   useRelaySignedIn,
 } from "../../account/queries";
+import {
+  OrderFilterBar,
+  readOrderFilter,
+  saveOrderFilter,
+  type OrderFilter,
+} from "./OrderFilterBar";
 import { OrderRow } from "./OrderRow";
 import { RefundDialog } from "./RefundDialog";
 import { useOrderTicketOpener } from "./useOrderTicketOpener";
 import { useTopUpState } from "./useTopUpState";
 
 const PAGE_SIZE = 20;
-/** 状态筛选：全部、待支付、已完成（选择记在本机） */
-const FILTERS = ["", "PENDING", "COMPLETED"] as const;
-type OrderFilter = (typeof FILTERS)[number];
-const FILTER_KEY = "luchikey-orders-filter";
-
-function readFilter(): OrderFilter {
-  try {
-    const saved = localStorage.getItem(FILTER_KEY) ?? "";
-    return (FILTERS as readonly string[]).includes(saved)
-      ? (saved as OrderFilter)
-      : "";
-  } catch {
-    return "";
-  }
-}
 
 interface OrdersDialogProps {
   open: boolean;
@@ -127,7 +117,7 @@ function OrdersBody({
   onCancellingChange: (busy: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const [filter, setFilter] = useState<OrderFilter>(readFilter);
+  const [filter, setFilter] = useState<OrderFilter>(readOrderFilter);
   const [refunding, setRefunding] = useState<PaymentOrder | null>(null);
   const signedIn = useRelaySignedIn();
   const orders = useInfiniteQuery({
@@ -166,25 +156,20 @@ function OrdersBody({
   }, [orders.data?.pages]);
   const choose = (next: OrderFilter) => {
     setFilter(next);
-    try {
-      localStorage.setItem(FILTER_KEY, next);
-    } catch {
-      // 记不住只是下次回到「全部」
-    }
+    saveOrderFilter(next);
   };
+  const refreshing = orders.isFetching && !orders.isFetchingNextPage;
 
   return (
     <div className="flex max-h-[min(60vh,520px)] flex-col gap-3 overflow-y-auto px-7 py-2">
-      {/* 「全部」在筛选里是空串：胶囊上用 all 当值（React 的 key 不能是空串） */}
-      <ChipGroup
-        ariaLabel={t("luchikey.orders.filter")}
-        size="md"
-        value={filter || "all"}
-        onChange={(next) => choose(next === "all" ? "" : next)}
-        options={FILTERS.map((value) => ({
-          value: value || ("all" as const),
-          label: t(`luchikey.orders.filters.${value || "all"}`),
-        }))}
+      <OrderFilterBar
+        filter={filter}
+        onFilterChange={choose}
+        refreshing={refreshing}
+        onRefresh={() => {
+          void orders.refetch();
+          void refundable.refetch();
+        }}
       />
       {orders.isError && items.length === 0 ? (
         <LoadError
@@ -204,11 +189,11 @@ function OrdersBody({
       ) : items.length === 0 ? (
         <div className="flex flex-col items-center gap-2 py-6 text-center">
           <p className="m-0 text-[13px] text-[var(--lk-ink-3)]">
-            {t(
-              filter
-                ? `luchikey.orders.emptyFiltered.${filter}`
-                : "luchikey.orders.empty",
-            )}
+            {filter
+              ? t("luchikey.orders.emptyFiltered", {
+                  status: t(`luchikey.coupons.orders.status.${filter}`),
+                })
+              : t("luchikey.orders.empty")}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2">
             {!balanceDisabled && (
@@ -222,7 +207,7 @@ function OrdersBody({
             )}
             {filter && (
               <PillButton variant="link" onClick={() => choose("")}>
-                {t("luchikey.orders.filters.all")}
+                {t("luchikey.orders.showAll")}
               </PillButton>
             )}
           </div>

@@ -23,11 +23,7 @@ import {
   type BadgeTone,
   type KitIcon,
 } from "@/components/luchikey/kit";
-import { EDITION } from "@/config/edition";
-import type { AffiliateDetail } from "@/lib/api/relayAffiliate";
-import { settingsApi } from "@/lib/api/settings";
 import { formatUsd } from "@/lib/luchikey/format";
-import { toast } from "@/lib/toast";
 import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import {
   useAffiliateEnabled,
@@ -35,10 +31,12 @@ import {
 } from "../account/supportQueries";
 import { useSupportCenter } from "../support/SupportCenter";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
+import type { AffiliateDetail } from "@/lib/api/relayAffiliate";
 import { AffiliateDialog } from "./AffiliateDialog";
 import { useCouponList } from "./coupons/couponQueries";
 import { requestCouponsView } from "./coupons/couponsIntent";
 import { useReturnFocus } from "./coupons/useReturnFocus";
+import { openShop } from "./openShop";
 import { usePaymentCenter } from "./payment/PaymentCenter";
 import { useTopUpState } from "./payment/useTopUpState";
 
@@ -128,13 +126,6 @@ export function WalletMoreLinks({
   const [affiliateOpen, setAffiliateOpen] = useState(false);
   const affiliateButton = useReturnFocus(affiliateOpen);
 
-  // 商店是另一个系统，在系统浏览器里打开；打不开时把地址告诉用户
-  const openShop = () => {
-    void settingsApi.openExternal(EDITION.shopUrl).catch(() => {
-      toast.error(t("luchikey.shop.openFailed", { url: EDITION.shopUrl }));
-    });
-  };
-
   const candidates: ReadonlyArray<MoreLink | null> = [
     {
       id: "orders",
@@ -198,7 +189,7 @@ export function WalletMoreLinks({
       native: false,
       hint: t("luchikey.shop.hint"),
       title: t("luchikey.wallet.membershipHint"),
-      open: openShop,
+      open: () => openShop(t, i18n.language),
     },
     support.enabled
       ? {

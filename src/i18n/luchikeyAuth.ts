@@ -67,11 +67,20 @@ const zh: Messages = {
       promoAlreadyUsed: "你已经用过这个优惠码",
       promoInvalid: "优惠码无效",
       promoBlocking: "优惠码无效：请改一下，或者清空后再注册",
-      affToggle: "有推荐人的邀请码？",
       affCompatHint: "站点开了「同时享受」：邀请码和推荐人的邀请码可以一起填",
       affCode: "推荐人的邀请码（可选）",
       affPlaceholder: "朋友发给你的码，或者整条邀请链接",
       affInvalid: "这不像推荐人的邀请码，请填朋友发给你的码或整条邀请链接",
+      affFromLink: "已从邀请链接里取出推荐人的邀请码 {{code}}",
+      affLinkNoCode: "这条链接里没有推荐人的邀请码，请向朋友要邀请链接或邀请码",
+      affForeignLink: "这不是 LuchiKey 的邀请链接",
+      promoFromLink: "链接里还带了优惠码 {{code}}，已填到「优惠码」里",
+      lotteryInvite:
+        "这是抽奖邀请链接：在应用里注册也能绑定推荐人，但抽奖邀请要在控制台窗口里注册才能领。",
+      lotteryInviteOpen: "在控制台窗口注册",
+      oauthWeb:
+        "想用 {{providers}} 注册？可以在控制台窗口里注册（网页会让你设一个密码），注册后回到这里用那个邮箱和密码登录。",
+      oauthWebOpen: "在控制台窗口注册",
       submit: "注册并登录",
       submitting: "正在注册…",
       signIn: "去登录",
@@ -81,9 +90,45 @@ const zh: Messages = {
       send: "发送重设邮件",
       sending: "正在发送…",
       sent: "如果 {{email}} 注册过账号，重设密码的邮件已经发出。邮件里的链接 30 分钟内有效，只有最新的一封能用；没看到请翻翻垃圾邮件。",
+      sentNext:
+        "直接点邮件里的链接，在打开的网页上设好新密码，再回到这里用新密码登录。",
+      backToSignIn: "改好了，去登录",
+      pasteInstead: "链接点不开？把它粘贴到应用里重设",
       haveEmail: "已经收到重设邮件了？",
-      gotEmail: "我收到邮件了，去重设",
       openWeb: "在网页控制台里找回密码",
+    },
+    oauth: {
+      fallback:
+        "用 GitHub、Google 等第三方账号注册的，在应用里也是用邮箱和密码登录；忘了密码可以点「忘记密码」。",
+      summary: "用 {{providers}} 注册的账号，在应用里也是用邮箱和密码登录。",
+      howToSignIn: "怎么登录？",
+      collapse: "收起",
+      stepEmail: "邮箱：你 {{providers}} 账号的邮箱。",
+      stepPassword:
+        "密码：在网页上用 {{providers}} 注册时设的那个（网页注册时必须设密码）。",
+      resetPassword: "忘了密码，重设一下",
+      forgotClosed:
+        "站点没开放找回密码：可以在控制台窗口里登录后，到「个人设置」改密码。",
+      consoleSignIn: "在控制台窗口里用 {{providers}} 登录",
+      consoleNote:
+        "控制台窗口里登录不会让应用也登录：登录后可以在「个人设置」里改密码，再回到这里用邮箱和新密码登录。",
+      others:
+        "用 {{providers}} 注册的：先在控制台窗口的「个人设置」里绑定登录邮箱并设好密码，再回来登录。",
+      openProfile: "打开个人设置",
+      wechat: "微信",
+      dingtalk: "钉钉",
+    },
+    legal: {
+      entry: "用户协议与隐私",
+      title: "用户协议与隐私",
+      subtitle: "注册、登录时同意的协议全文",
+      empty: "站点目前没有要求同意的协议。",
+      back: "返回协议列表",
+    },
+    explore: {
+      title: "先了解一下",
+      prices: "看看模型和价格",
+      tutorial: "使用教程",
     },
     reset: {
       link: "粘贴邮件里的重设链接",
@@ -162,11 +207,20 @@ const zhTW: Messages = {
       promoAlreadyUsed: "你已經用過這個優惠碼",
       promoInvalid: "優惠碼無效",
       promoBlocking: "優惠碼無效：請改一下，或者清空後再註冊",
-      affToggle: "有推薦人的邀請碼？",
       affCompatHint: "網站開了「同時享受」：邀請碼和推薦人的邀請碼可以一起填",
       affCode: "推薦人的邀請碼（選填）",
       affPlaceholder: "朋友傳給你的碼，或者整條邀請連結",
       affInvalid: "這不像推薦人的邀請碼，請填朋友傳給你的碼或整條邀請連結",
+      affFromLink: "已從邀請連結裡取出推薦人的邀請碼 {{code}}",
+      affLinkNoCode: "這條連結裡沒有推薦人的邀請碼，請向朋友要邀請連結或邀請碼",
+      affForeignLink: "這不是 LuchiKey 的邀請連結",
+      promoFromLink: "連結裡還帶了優惠碼 {{code}}，已填到「優惠碼」裡",
+      lotteryInvite:
+        "這是抽獎邀請連結：在應用程式裡註冊也能綁定推薦人，但抽獎邀請要在控制台視窗裡註冊才能領。",
+      lotteryInviteOpen: "在控制台視窗註冊",
+      oauthWeb:
+        "想用 {{providers}} 註冊？可以在控制台視窗裡註冊（網頁會讓你設一個密碼），註冊後回到這裡用那個信箱和密碼登入。",
+      oauthWebOpen: "在控制台視窗註冊",
       submit: "註冊並登入",
       submitting: "正在註冊…",
       signIn: "去登入",
@@ -176,9 +230,46 @@ const zhTW: Messages = {
       send: "寄送重設郵件",
       sending: "正在寄送…",
       sent: "如果 {{email}} 註冊過帳號，重設密碼的郵件已經寄出。郵件裡的連結 30 分鐘內有效，只有最新的一封能用；沒看到請翻翻垃圾郵件。",
+      sentNext:
+        "直接點郵件裡的連結，在開啟的網頁上設好新密碼，再回到這裡用新密碼登入。",
+      backToSignIn: "改好了，去登入",
+      pasteInstead: "連結點不開？把它貼到應用程式裡重設",
       haveEmail: "已經收到重設郵件了？",
-      gotEmail: "我收到郵件了，去重設",
       openWeb: "在網頁控制台裡找回密碼",
+    },
+    oauth: {
+      fallback:
+        "用 GitHub、Google 等第三方帳號註冊的，在應用程式裡也是用信箱和密碼登入；忘了密碼可以點「忘記密碼」。",
+      summary:
+        "用 {{providers}} 註冊的帳號，在應用程式裡也是用信箱和密碼登入。",
+      howToSignIn: "怎麼登入？",
+      collapse: "收合",
+      stepEmail: "信箱：你 {{providers}} 帳號的信箱。",
+      stepPassword:
+        "密碼：在網頁上用 {{providers}} 註冊時設的那個（網頁註冊時必須設密碼）。",
+      resetPassword: "忘了密碼，重設一下",
+      forgotClosed:
+        "網站沒開放找回密碼：可以在控制台視窗裡登入後，到「個人設定」改密碼。",
+      consoleSignIn: "在控制台視窗裡用 {{providers}} 登入",
+      consoleNote:
+        "控制台視窗裡登入不會讓應用程式也登入：登入後可以在「個人設定」裡改密碼，再回到這裡用信箱和新密碼登入。",
+      others:
+        "用 {{providers}} 註冊的：先在控制台視窗的「個人設定」裡綁定登入信箱並設好密碼，再回來登入。",
+      openProfile: "開啟個人設定",
+      wechat: "微信",
+      dingtalk: "釘釘",
+    },
+    legal: {
+      entry: "使用者協議與隱私",
+      title: "使用者協議與隱私",
+      subtitle: "註冊、登入時同意的協議全文",
+      empty: "網站目前沒有要求同意的協議。",
+      back: "返回協議清單",
+    },
+    explore: {
+      title: "先了解一下",
+      prices: "看看模型和價格",
+      tutorial: "使用教學",
     },
     reset: {
       link: "貼上郵件裡的重設連結",
@@ -264,13 +355,24 @@ const en: Messages = {
       promoInvalid: "The promo code is invalid",
       promoBlocking:
         "The promo code is invalid. Change it or clear it before signing up",
-      affToggle: "Have a referrer's invite code?",
       affCompatHint:
         "This site lets you use an invitation code and a referrer's invite code together",
       affCode: "Referrer's invite code (optional)",
       affPlaceholder: "The code a friend sent you, or the whole invite link",
       affInvalid:
         "This does not look like a referrer's invite code. Enter the code or invite link a friend sent you",
+      affFromLink: "Picked up referrer code {{code}} from the invite link",
+      affLinkNoCode:
+        "No referrer code in that link. Ask your friend for the invite code or link",
+      affForeignLink: "This is not a LuchiKey invite link",
+      promoFromLink:
+        "Found promo code {{code}} in the link and filled it into Promo code",
+      lotteryInvite:
+        "This is a lucky-draw invite link: signing up here binds the referrer, but claiming the draw invite requires signing up in the console window.",
+      lotteryInviteOpen: "Sign up in console window",
+      oauthWeb:
+        "Want to sign up with {{providers}}? Sign up in the console window (the site asks you to set a password), then return here to sign in with that email and password.",
+      oauthWebOpen: "Sign up in console window",
       submit: "Sign up and sign in",
       submitting: "Signing up…",
       signIn: "Sign in instead",
@@ -280,9 +382,46 @@ const en: Messages = {
       send: "Send reset email",
       sending: "Sending…",
       sent: "If {{email}} has an account, a reset email is on its way. The link is valid for 30 minutes and only the newest email works. Check your spam folder if you do not see it.",
+      sentNext:
+        "Click the link in the email to set a new password on the webpage, then come back here to sign in.",
+      backToSignIn: "Done, sign in",
+      pasteInstead: "Link won't open? Paste it here to reset",
       haveEmail: "Already have a reset email?",
-      gotEmail: "I got the email, reset now",
       openWeb: "Reset it in the web console",
+    },
+    oauth: {
+      fallback:
+        "Signed up with GitHub, Google or another account? Sign in here with that email and password, or use Forgot password.",
+      summary:
+        "Accounts created with {{providers}} also sign in here with email and password.",
+      howToSignIn: "How to sign in?",
+      collapse: "Hide",
+      stepEmail: "Email: the email address of your {{providers}} account.",
+      stepPassword:
+        "Password: the password you set when signing up with {{providers}} on the web.",
+      resetPassword: "Forgot password, reset it",
+      forgotClosed:
+        "Password reset is closed on this site: sign in via the console window and change it under Profile.",
+      consoleSignIn: "Sign in with {{providers}} in console window",
+      consoleNote:
+        "Signing in inside the console window does not sign in the app: set or change a password under Profile there, then sign in here.",
+      others:
+        "Signed up with {{providers}}? Bind a sign-in email and set a password under Profile in the console window first.",
+      openProfile: "Open Profile",
+      wechat: "WeChat",
+      dingtalk: "DingTalk",
+    },
+    legal: {
+      entry: "Terms & Privacy",
+      title: "Terms & Privacy",
+      subtitle: "Full text of the agreements accepted at sign-up and sign-in",
+      empty: "This site has no agreements required right now.",
+      back: "Back to agreements",
+    },
+    explore: {
+      title: "Take a look first",
+      prices: "Models & prices",
+      tutorial: "Tutorial",
     },
     reset: {
       link: "Paste the reset link from the email",

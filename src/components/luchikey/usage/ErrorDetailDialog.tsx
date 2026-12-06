@@ -16,7 +16,13 @@ import { toast } from "@/lib/toast";
 import { useSupportCenter } from "../support/SupportCenter";
 import { draftFromFailedRequest } from "../support/ticketDraft";
 import { useErrorDetail } from "./useAccountUsage";
-import { errorHintKey, statusTone } from "./usageText";
+import {
+  errorDiagnosisKey,
+  errorRequestType,
+  isKnownResetReason,
+  statusTone,
+  transportMessage,
+} from "./usageText";
 
 /** 错误请求的详情：状态码、类别、可能的原因、错误信息、返回内容、请求 ID */
 export function ErrorDetailDialog({
@@ -32,7 +38,10 @@ export function ErrorDetailDialog({
   // 提交工单：关掉详情，直接进应用里的「提交工单」，模型、状态码、请求 ID 等都预先填好
   const openTicket = () => {
     if (!detail.data) return;
-    const draft = draftFromFailedRequest(t, detail.data);
+    const draft = draftFromFailedRequest(t, {
+      ...detail.data,
+      message: transportMessage(t, detail.data),
+    });
     onClose();
     support.openTickets(draft);
   };
@@ -105,7 +114,10 @@ export function ErrorDetailDialog({
 function DetailBody({ detail }: { detail: ErrorRequestDetail }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const hint = errorHintKey(detail.statusCode);
+  const isTransport = detail.category === "transport_error";
+  const diagnosisKey = errorDiagnosisKey(detail);
+  const reqType = errorRequestType(detail.requestType, detail.stream);
+  const displayMessage = transportMessage(t, detail);
   const copyRequestId = async () => {
     if (!detail.requestId) return;
     try {
@@ -116,6 +128,10 @@ function DetailBody({ detail }: { detail: ErrorRequestDetail }) {
     }
   };
   const fields: Array<[string, string | null]> = [
+    [
+      t("luchikey.usageErrors.requestType"),
+      reqType ? t(`luchikey.usage.requestType.${reqType}`) : null,
+    ],
     [t("luchikey.usage.detail.endpoint"), detail.endpoint],
     [t("luchikey.usage.errors.platform"), detail.platform],
     [t("luchikey.usage.detail.group"), detail.groupName],
@@ -125,34 +141,51 @@ function DetailBody({ detail }: { detail: ErrorRequestDetail }) {
         ? String(detail.upstreamStatusCode)
         : null,
     ],
+    [
+      t("luchikey.usageErrors.resetReason"),
+      isTransport && isKnownResetReason(detail.resetReason)
+        ? detail.resetReason.trim()
+        : null,
+    ],
     [t("luchikey.usage.detail.ip"), detail.clientIp],
+    [t("luchikey.usage.detail.userAgent"), detail.userAgent],
   ];
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2">
-        <StatusPill tone={statusTone(detail.statusCode)}>
-          {detail.statusCode}
-        </StatusPill>
-        <span className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]">
-          {t(`luchikey.usage.errors.categories.${detail.category}`, {
-            defaultValue: detail.category,
-          })}
-        </span>
-        <span className="text-[12px] text-[var(--lk-ink-3)]">
-          {formatDateTime(detail.createdAt, locale)}
-        </span>
-      </div>
-      {hint && (
-        <div className="rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3 py-2">
-          <p className="m-0 text-[12px] font-extrabold text-[var(--lk-status-warn-fg)]">
-            {t("luchikey.usage.errors.hintTitle")}
-          </p>
-          <p className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-status-warn-fg)]">
-            {t(`luchikey.usage.errors.hint.${hint}`)}
-          </p>
+      <div className="flex flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          {isTransport && (
+            <span className="text-[12px] text-[var(--lk-ink-3)]">
+              {t("luchikey.usageErrors.clientHttpStatus")}
+            </span>
+          )}
+          <StatusPill tone={statusTone(detail.statusCode)}>
+            {detail.statusCode}
+          </StatusPill>
+          <span className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]">
+            {t(`luchikey.usage.errors.categories.${detail.category}`, {
+              defaultValue: detail.category,
+            })}
+          </span>
+          <span className="text-[12px] text-[var(--lk-ink-3)]">
+            {formatDateTime(detail.createdAt, locale)}
+          </span>
         </div>
-      )}
+        {isTransport && detail.statusCode >= 200 && detail.statusCode < 300 && (
+          <p className="m-0 text-[12px] text-[var(--lk-status-warn-fg)]">
+            {t("luchikey.usageErrors.streamFailedAfterHeaders")}
+          </p>
+        )}
+      </div>
+      <div className="rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3 py-2">
+        <p className="m-0 text-[12px] font-extrabold text-[var(--lk-status-warn-fg)]">
+          {t("luchikey.usage.errors.hintTitle")}
+        </p>
+        <p className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-status-warn-fg)]">
+          {t(diagnosisKey)}
+        </p>
+      </div>
       <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5">
         {fields
           .filter(([, value]) => value)
@@ -188,13 +221,15 @@ function DetailBody({ detail }: { detail: ErrorRequestDetail }) {
           {t("luchikey.usage.errors.message")}
         </h3>
         <p className="m-0 whitespace-pre-wrap break-words text-[12.5px] leading-[18px] text-[var(--lk-ink-1)]">
-          {detail.message || "—"}
+          {displayMessage || "—"}
         </p>
       </section>
       {detail.errorBody && (
         <section className="flex flex-col gap-1">
           <h3 className="m-0 text-[12px] font-extrabold text-[var(--lk-ink-3)]">
-            {t("luchikey.usage.errors.body")}
+            {isTransport
+              ? t("luchikey.usageErrors.gatewayErrorBody")
+              : t("luchikey.usage.errors.body")}
           </h3>
           <pre className="m-0 max-h-[220px] overflow-auto whitespace-pre-wrap break-all rounded-[12px] bg-[var(--lk-fill)] px-3 py-2 font-mono text-[11.5px] leading-4 text-[var(--lk-ink-2)]">
             {detail.errorBody}

@@ -4,6 +4,7 @@ import {
   Activity,
   CircleDollarSign,
   DatabaseZap,
+  Gauge,
   Hash,
   RotateCw,
   Timer,
@@ -23,6 +24,7 @@ import {
   formatPercent,
   formatTokens,
 } from "@/lib/luchikey/usageFormat";
+import { useRelayDashboard } from "../account/queries";
 
 const TILE_GRID_STYLE = {
   gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 170px), 1fr))",
@@ -39,6 +41,10 @@ export function UsageStatTiles({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const stats = query.data;
+  const dashboard = useRelayDashboard();
+  const rpm = dashboard.data?.rpm;
+  const tpm = dashboard.data?.tpm;
+  const showRate = rpm !== undefined || tpm !== undefined;
 
   if (!stats) {
     if (query.isError) {
@@ -72,7 +78,6 @@ export function UsageStatTiles({
     );
   }
 
-  const cache = stats.cacheCreationTokens + stats.cacheReadTokens;
   const showStandard =
     stats.standardCost > 0 &&
     Math.abs(stats.standardCost - stats.actualCost) >= 0.00005;
@@ -116,7 +121,8 @@ export function UsageStatTiles({
           hint={t("luchikey.usage.stats.tokensDetail", {
             input: formatTokens(stats.inputTokens, locale),
             output: formatTokens(stats.outputTokens, locale),
-            cache: formatTokens(cache, locale),
+            read: formatTokens(stats.cacheReadTokens, locale),
+            write: formatTokens(stats.cacheCreationTokens, locale),
           })}
         />
         <StatTile
@@ -151,6 +157,19 @@ export function UsageStatTiles({
           label={t("luchikey.usage.stats.cacheRate")}
           value={formatPercent(cacheHitRate(stats), locale)}
         />
+        {showRate && (
+          <StatTile
+            icon={Gauge}
+            tone="slate"
+            label={t("luchikey.dashboard.loadLabel")}
+            value={t("luchikey.dashboard.loadValue", {
+              rpm: formatCount(rpm ?? 0, locale),
+            })}
+            hint={t("luchikey.dashboard.loadHint", {
+              tpm: formatTokens(tpm ?? 0, locale),
+            })}
+          />
+        )}
       </div>
     </div>
   );

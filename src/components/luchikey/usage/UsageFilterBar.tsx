@@ -1,12 +1,12 @@
 import { useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronUp, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, X } from "lucide-react";
 import {
-  ChipGroup,
   FIELD_CLASS,
   FIELD_LABEL_CLASS,
   PillButton,
 } from "@/components/luchikey/kit";
+import { SearchableSelect } from "./SearchableSelect";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import {
@@ -95,77 +95,78 @@ export function UsageFilterBar({
 
   return (
     <section className="flex flex-col gap-3">
-      <ChipGroup<UsageRange>
-        ariaLabel={t("luchikey.usage.range.label")}
-        size="md"
-        value={filters.range}
-        onChange={chooseRange}
-        options={USAGE_RANGES.map((range) => ({
-          value: range,
-          label: t(`luchikey.usage.range.${range}`),
-        }))}
-      />
+      <div
+        role="group"
+        aria-label={t("luchikey.usage.range.label")}
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        {USAGE_RANGES.map((range) => {
+          const selected = filters.range === range;
+          return (
+            <button
+              key={range}
+              type="button"
+              aria-pressed={selected}
+              title={
+                range === "24h" ? t("luchikey.usage.range.title24h") : undefined
+              }
+              onClick={() => {
+                if (!selected) chooseRange(range);
+              }}
+              className={cn(
+                "lk-choice inline-flex h-8 shrink-0 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-caption motion-safe:transition-[background-color,color,box-shadow] motion-safe:duration-150",
+                selected
+                  ? "bg-[var(--lk-navy)] font-bold text-[var(--lk-navy-fg)]"
+                  : "bg-[var(--lk-fill)] font-semibold text-[var(--lk-ink-2)] hover:bg-[var(--lk-fill-hover)] hover:text-[var(--lk-ink-1)]",
+              )}
+            >
+              {selected && (
+                <Check
+                  aria-hidden="true"
+                  strokeWidth={2.5}
+                  className="h-3 w-3 shrink-0"
+                />
+              )}
+              <span>{t(`luchikey.usage.range.${range}`)}</span>
+            </button>
+          );
+        })}
+      </div>
       {filters.range === "custom" && filters.custom && (
         <CustomRange filters={filters} now={now} onChange={onChange} />
       )}
       <div className="flex flex-wrap items-end gap-3">
         <FilterField label={t("luchikey.usage.filter.key")}>
-          <Select
-            value={filters.apiKeyId === null ? ALL : String(filters.apiKeyId)}
-            onValueChange={(value) =>
-              set({ apiKeyId: value === ALL ? null : Number(value) })
+          <SearchableSelect
+            value={filters.apiKeyId === null ? null : String(filters.apiKeyId)}
+            onChange={(value) =>
+              set({ apiKeyId: value === null ? null : Number(value) })
             }
-          >
-            <SelectTrigger
-              aria-label={t("luchikey.usage.filter.key")}
-              className={cn(FIELD_CLASS, "w-[200px]")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent className={SELECT_CONTENT_CLASS}>
-              <SelectItem value={ALL} className={SELECT_ITEM_CLASS}>
-                {t("luchikey.usage.filter.allKeys")}
-              </SelectItem>
-              {keys.map((key) => (
-                <SelectItem
-                  key={key.id}
-                  value={String(key.id)}
-                  className={SELECT_ITEM_CLASS}
-                >
-                  {key.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            options={keys.map((key) => ({
+              value: String(key.id),
+              label: key.name,
+            }))}
+            allLabel={t("luchikey.usage.filter.allKeys")}
+            searchPlaceholder={t("luchikey.usage.filter.searchKey")}
+            emptyLabel={t("luchikey.usage.filter.noMatch")}
+            ariaLabel={t("luchikey.usage.filter.key")}
+            className="w-[200px]"
+          />
         </FilterField>
         <FilterField label={t("luchikey.usage.filter.model")}>
-          <Select
-            value={filters.model ?? ALL}
-            onValueChange={(value) =>
-              set({ model: value === ALL ? null : value })
-            }
-          >
-            <SelectTrigger
-              aria-label={t("luchikey.usage.filter.model")}
-              className={cn(FIELD_CLASS, "w-[220px]")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent className={SELECT_CONTENT_CLASS}>
-              <SelectItem value={ALL} className={SELECT_ITEM_CLASS}>
-                {t("luchikey.usage.filter.allModels")}
-              </SelectItem>
-              {modelOptions.map((model) => (
-                <SelectItem
-                  key={model}
-                  value={model}
-                  className={SELECT_ITEM_CLASS}
-                >
-                  {model}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <SearchableSelect
+            value={filters.model}
+            onChange={(value) => set({ model: value })}
+            options={modelOptions.map((model) => ({
+              value: model,
+              label: model,
+            }))}
+            allLabel={t("luchikey.usage.filter.allModels")}
+            searchPlaceholder={t("luchikey.usage.filter.searchModel")}
+            emptyLabel={t("luchikey.usage.filter.noMatch")}
+            ariaLabel={t("luchikey.usage.filter.model")}
+            className="w-[220px]"
+          />
         </FilterField>
         <PillButton
           variant="muted"
@@ -200,33 +201,22 @@ export function UsageFilterBar({
           className="lk-panel flex flex-wrap items-end gap-3 px-4 py-3"
         >
           <FilterField label={t("luchikey.usage.filter.group")}>
-            <Select
-              value={filters.groupId === null ? ALL : String(filters.groupId)}
-              onValueChange={(value) =>
-                set({ groupId: value === ALL ? null : Number(value) })
+            <SearchableSelect
+              value={filters.groupId === null ? null : String(filters.groupId)}
+              onChange={(value) =>
+                set({ groupId: value === null ? null : Number(value) })
               }
-            >
-              <SelectTrigger
-                aria-label={t("luchikey.usage.filter.group")}
-                className={cn(FIELD_CLASS, "w-[200px]")}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent className={SELECT_CONTENT_CLASS}>
-                <SelectItem value={ALL} className={SELECT_ITEM_CLASS}>
-                  {t("luchikey.usage.filter.allGroups")}
-                </SelectItem>
-                {groups.map((group) => (
-                  <SelectItem
-                    key={group.id}
-                    value={String(group.id)}
-                    className={SELECT_ITEM_CLASS}
-                  >
-                    {group.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              options={groups.map((group) => ({
+                value: String(group.id),
+                label: group.name,
+                badge: group.platform || undefined,
+              }))}
+              allLabel={t("luchikey.usage.filter.allGroups")}
+              searchPlaceholder={t("luchikey.usage.filter.searchGroup")}
+              emptyLabel={t("luchikey.usage.filter.noMatch")}
+              ariaLabel={t("luchikey.usage.filter.group")}
+              className="w-[200px]"
+            />
           </FilterField>
           <FilterField label={t("luchikey.usage.filter.requestType")}>
             <Select

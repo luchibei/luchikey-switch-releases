@@ -156,6 +156,7 @@ describe("ContactSupportDialog", () => {
         "  https://example.com/join",
         "邮箱：help@example.com",
         "电报客服：@lk_help",
+        "  https://t.me/lk_help",
         "服务时间：每天 9:00-21:00",
       ].join("\n"),
     );
@@ -175,10 +176,13 @@ describe("ContactSupportDialog", () => {
     expect(settingsApi.openExternal).toHaveBeenCalledWith(
       "https://example.com/join",
     );
-    // javascript: 链接、data: 二维码的渠道没有打开、二维码按钮
-    expect(
-      within(dialog).queryByRole("button", { name: "打开电报客服" }),
-    ).toBeNull();
+    // Telegram @handle 转成 https://t.me/lk_help 打开；data: 二维码仍然拦截
+    await user.click(
+      within(dialog).getByRole("button", { name: "打开电报客服" }),
+    );
+    expect(settingsApi.openExternal).toHaveBeenCalledWith(
+      "https://t.me/lk_help",
+    );
     expect(
       within(dialog).queryByRole("button", { name: "显示电报客服二维码" }),
     ).toBeNull();

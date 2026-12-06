@@ -36,6 +36,7 @@ import { ForgotPasswordForm } from "@/components/luchikey/login/ForgotPasswordFo
 function renderForm(initialEmail = "user@example.com") {
   const handlers = {
     onEmailChange: vi.fn(),
+    onSignIn: vi.fn(),
     onReset: vi.fn(),
     onOpenWeb: vi.fn(),
   };
@@ -92,12 +93,20 @@ describe("ForgotPasswordForm", () => {
       "如果 user@example.com 注册过账号，重设密码的邮件已经发出",
     );
     expect(note).toHaveTextContent("30 分钟内有效，只有最新的一封能用");
+    expect(note).toHaveTextContent(
+      "直接点邮件里的链接，在打开的网页上设好新密码",
+    );
 
-    // 下一步变成主按钮，焦点也到了那里；重发要等 30 秒
-    const next = screen.getByRole("button", { name: "我收到邮件了，去重设" });
+    // 主按钮变成「改好了，去登录」，焦点也到了那里；重发要等 30 秒
+    const next = screen.getByRole("button", { name: "改好了，去登录" });
     await waitFor(() => expect(next).toHaveFocus());
     expect(screen.getByRole("button", { name: "30 秒后重发" })).toBeDisabled();
     await user.click(next);
+    expect(handlers.onSignIn).toHaveBeenCalledWith("user@example.com");
+
+    await user.click(
+      screen.getByRole("button", { name: "链接点不开？把它粘贴到应用里重设" }),
+    );
     expect(handlers.onReset).toHaveBeenCalledTimes(1);
   });
 

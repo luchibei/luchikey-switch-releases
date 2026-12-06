@@ -7,6 +7,7 @@ import type {
   PricingModel,
   RelayGroupRates,
 } from "@/lib/api/relayPricing";
+import { billingRateFor, resolveMediaTiers } from "./priceTiers";
 
 /** 用户该分组的生效基础倍率：个人覆盖优先（含 0 免费），未设置时用分组默认倍率 */
 export function resolveBaseRate(
@@ -275,9 +276,19 @@ export function resolveEffectiveRates(
   };
 }
 
+export type TokenPriceBase = Pick<
+  ModelPricingDetails,
+  | "inputPrice"
+  | "outputPrice"
+  | "cacheWritePrice"
+  | "cacheWrite1hPrice"
+  | "cacheWrite12hPrice"
+  | "cacheReadPrice"
+> & { perRequestPrice?: number | null };
+
 /** 从阶梯配置中解析按当前有效倍率换算后的价格 */
 export function resolveIntervalPrices(
-  base: ModelPricingDetails,
+  base: TokenPriceBase,
   interval: PricingInterval,
   rate: number,
 ): {
@@ -298,12 +309,35 @@ export function resolveIntervalPrices(
     if (basePrice !== null) return basePrice * (mult ?? 1) * 1e6 * rate;
     return null;
   };
+  const basePerRequest = base.perRequestPrice ?? null;
   const perRequest =
     interval.perRequestPrice !== null
       ? interval.perRequestPrice * rate
-      : base.perRequestPrice !== null
-        ? base.perRequestPrice * rate
+      : basePerRequest !== null
+        ? basePerRequest * rate
         : null;
+  const cacheWrite1hPerMillion =
+    interval.cacheWrite1hPrice !== null
+      ? interval.cacheWrite1hPrice * 1e6 * rate
+      : interval.cacheWritePrice !== null
+        ? interval.cacheWritePrice * 1e6 * rate
+        : base.cacheWrite1hPrice !== null
+          ? base.cacheWrite1hPrice *
+            (interval.cacheWriteMultiplier ?? 1) *
+            1e6 *
+            rate
+          : null;
+  const cacheWrite12hPerMillion =
+    interval.cacheWrite12hPrice !== null
+      ? interval.cacheWrite12hPrice * 1e6 * rate
+      : base.cacheWrite12hPrice === null
+        ? null
+        : interval.cacheWritePrice !== null
+          ? interval.cacheWritePrice * 1e6 * rate
+          : base.cacheWrite12hPrice *
+            (interval.cacheWriteMultiplier ?? 1) *
+            1e6 *
+            rate;
   return {
     inputPerMillion: resolveToken(
       interval.inputPrice,
@@ -320,16 +354,8 @@ export function resolveIntervalPrices(
       base.cacheWritePrice,
       interval.cacheWriteMultiplier,
     ),
-    cacheWrite1hPerMillion: resolveToken(
-      interval.cacheWrite1hPrice,
-      base.cacheWrite1hPrice,
-      interval.cacheWriteMultiplier,
-    ),
-    cacheWrite12hPerMillion: resolveToken(
-      interval.cacheWrite12hPrice,
-      base.cacheWrite12hPrice,
-      interval.cacheWriteMultiplier,
-    ),
+    cacheWrite1hPerMillion,
+    cacheWrite12hPerMillion,
     cacheReadPerMillion: resolveToken(
       interval.cacheReadPrice,
       base.cacheReadPrice,
@@ -427,6 +453,24 @@ export function primaryComparisonCost(
   const pricing = model.pricing;
   if (!pricing) return Number.POSITIVE_INFINITY;
   const rate = resolveBaseRate(group, groupRates);
+  const imgRate = group.imageRateIndependent
+    ? Math.max(0, group.imageRateMultiplier)
+    : rate;
+  const vidRate = group.videoRateIndependent
+    ? Math.max(0, group.videoRateMultiplier)
+    : rate;
+  const effectiveRate = billingRateFor(
+    {
+      standardRate: rate,
+      imageRate: imgRate,
+      videoRate: vidRate,
+    },
+    pricing.billingMode,
+  );
+  const mediaTiers = resolveMediaTiers(pricing, effectiveRate);
+  if (mediaTiers.length > 0) {
+    return Math.min(...mediaTiers.map((tier) => tier.price));
+  }
   if (
     pricing.billingMode === "per_request" &&
     pricing.perRequestPrice !== null
@@ -434,19 +478,14 @@ export function primaryComparisonCost(
     return pricing.perRequestPrice * rate;
   }
   if (pricing.billingMode === "image") {
-    const base =
-      pricing.imageOutputPrice ??
-      pricing.imageInputPrice ??
-      pricing.perRequestPrice;
-    const imgRate = group.imageRateIndependent
-      ? Math.max(0, group.imageRateMultiplier)
-      : rate;
-    return base !== null ? base * imgRate : Number.POSITIVE_INFINITY;
+    if (pricing.perRequestPrice !== null) {
+      return pricing.perRequestPrice * imgRate;
+    }
+    const tok =
+      pricing.inputPrice ?? pricing.outputPrice ?? pricing.imageOutputPrice;
+    return tok !== null ? tok * 1e6 * imgRate : Number.POSITIVE_INFINITY;
   }
   if (pricing.billingMode === "video") {
-    const vidRate = group.videoRateIndependent
-      ? Math.max(0, group.videoRateMultiplier)
-      : rate;
     if (pricing.perRequestPrice !== null) {
       return pricing.perRequestPrice * vidRate;
     }

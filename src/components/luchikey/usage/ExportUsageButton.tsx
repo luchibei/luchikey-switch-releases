@@ -78,7 +78,10 @@ export function ExportUsageButton({
           if (!isSameSessionTarget(queryClient, target)) {
             throw new ExportCancelled();
           }
-          return usageApi.list(query, page, USAGE_EXPORT_PAGE_SIZE, "asc");
+          return usageApi.list(query, page, USAGE_EXPORT_PAGE_SIZE, {
+            by: "created_at",
+            order: "asc",
+          });
         },
         {
           columns: {

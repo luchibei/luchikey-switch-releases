@@ -122,4 +122,39 @@ describe("ApplyKeyStep quick actions", () => {
     );
     expect(result).toHaveTextContent("不检查余额和额度");
   });
+
+  it("shows the new key masked and reveals it on request", async () => {
+    const user = userEvent.setup();
+    renderStep();
+    const keyEl = screen.getByTestId("lk-apply-step-key");
+    expect(keyEl).not.toHaveTextContent(created.key);
+    await user.click(screen.getByRole("button", { name: "显示完整 Key" }));
+    expect(keyEl).toHaveTextContent(created.key);
+  });
+
+  it("offers 在其他软件中使用 and makes it the main action when no tool fits", async () => {
+    const user = userEvent.setup();
+    const onUseElsewhere = vi.fn();
+    const apiOnlyGroup: RelayGroup = { ...group, id: 9, platform: "grok" };
+    render(
+      <Dialog open>
+        <DialogContent>
+          <ApplyKeyStep
+            apiKey={{ ...created, groupId: 9, group: apiOnlyGroup }}
+            groups={[apiOnlyGroup]}
+            onUseElsewhere={onUseElsewhere}
+            onDone={vi.fn()}
+          />
+        </DialogContent>
+      </Dialog>,
+    );
+    expect(
+      screen.getByText(/不能用于 Claude Code、Codex、Gemini CLI/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "完成" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "在其他软件中使用" }));
+    expect(onUseElsewhere).toHaveBeenCalledWith(
+      expect.objectContaining({ id: created.id }),
+    );
+  });
 });

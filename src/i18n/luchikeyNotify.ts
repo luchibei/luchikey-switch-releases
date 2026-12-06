@@ -41,7 +41,8 @@ const zh: Messages = {
       errorTooLarge: "最多 {{amount}}",
       errorDecimals: "最多两位小数",
       percentage: "按累计充值的 {{n}}%",
-      percentageHint: "这个比例是管理员设的，本应用里改不了；要改请联系客服",
+      percentageHint: "这个比例是管理员设的，本应用里改不了",
+      askSupport: "想改比例？联系客服",
     },
     emails: {
       title: "收提醒的邮箱",
@@ -152,8 +153,8 @@ const zhTW: Messages = {
       errorTooLarge: "最多 {{amount}}",
       errorDecimals: "最多兩位小數",
       percentage: "按累計儲值的 {{n}}%",
-      percentageHint:
-        "這個比例是管理員設的，本應用程式裡改不了；要改請聯絡客服",
+      percentageHint: "這個比例是管理員設的，本應用程式裡改不了",
+      askSupport: "想改比例？聯絡客服",
     },
     emails: {
       title: "收提醒的信箱",
@@ -268,7 +269,8 @@ const en: Messages = {
       errorDecimals: "Use at most two decimal places",
       percentage: "{{n}}% of your total top-ups",
       percentageHint:
-        "An administrator set this percentage and it cannot be changed in this app. Contact support to change it",
+        "An administrator set this percentage and it cannot be changed in this app.",
+      askSupport: "Want to change it? Contact support",
     },
     emails: {
       title: "Alert recipients",

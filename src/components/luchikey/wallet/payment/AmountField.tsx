@@ -1,21 +1,28 @@
 import { useId, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { CircleAlert } from "lucide-react";
-import { ChipGroup, FIELD_LABEL_CLASS } from "@/components/luchikey/kit";
+import { FIELD_LABEL_CLASS } from "@/components/luchikey/kit";
 import {
   amountPresets,
   currencyDigits,
   formatPayAmount,
+  normalizeTiers,
+  quoteRechargeBonus,
+  type BonusMode,
+  type BonusTier,
 } from "@/lib/luchikey/payment";
+import { AmountPresetButton } from "./AmountPresetButton";
 
-/** 充值金额：几个快捷金额加一个输入框（只收数字，小数位按币种）；下面是限额说明、报错与返现活动说明 */
+/** 充值金额：全部快捷金额（三列网格，含优惠角标与到账/实付）加一个输入框；下面是限额说明与报错 */
 export function AmountField({
   currency,
   globalMin,
   globalMax,
   min,
   max,
-  bonusNotice,
+  tiers,
+  mode,
+  multiplier,
   value,
   problem,
   disabled,
@@ -27,7 +34,9 @@ export function AmountField({
   globalMax: number;
   min: number;
   max: number;
-  bonusNotice: string | null;
+  tiers: readonly BonusTier[];
+  mode: BonusMode;
+  multiplier: number;
   value: string;
   problem: string | null;
   disabled: boolean;
@@ -43,6 +52,25 @@ export function AmountField({
   const digits = currencyDigits(currency);
   const pattern =
     digits === 0 ? /^\d*$/ : new RegExp(`^\\d*(\\.\\d{0,${digits}})?$`);
+  const hasTiers = normalizeTiers(tiers).length > 0;
+
+  const formatShort = (v: number) =>
+    formatPayAmount(v, currency, locale).replace(/\.0+$/, "");
+
+  const rangeMin = min > 0 ? min : globalMin;
+  const rangeMax = max > 0 ? max : globalMax;
+  const placeholder =
+    rangeMin > 0 && rangeMax > 0
+      ? t("luchikey.pay.amountPlaceholderRange", {
+          min: formatShort(rangeMin),
+          max: formatShort(rangeMax),
+        })
+      : rangeMin > 0
+        ? t("luchikey.pay.amountAtLeast", { min: formatShort(rangeMin) })
+        : rangeMax > 0
+          ? t("luchikey.pay.amountAtMost", { max: formatShort(rangeMax) })
+          : t("luchikey.pay.amountPlaceholder");
+
   const hint =
     min > 0 && max > 0
       ? t("luchikey.pay.amountRange", {
@@ -62,25 +90,38 @@ export function AmountField({
     [hint ? hintId : null, problem ? errorId : null]
       .filter(Boolean)
       .join(" ") || undefined;
+
   return (
     <div className="flex flex-col gap-2">
       <label htmlFor={amountId} className={FIELD_LABEL_CLASS}>
         {t("luchikey.pay.amount", { currency })}
       </label>
-      {/* 描边款：选中的金额不和同一张卡上藏青的「去付款」长得一样 */}
-      <ChipGroup
-        ariaLabel={t("luchikey.pay.amount", { currency })}
-        size="lg"
-        tone="outline"
-        disabled={disabled}
-        chipClassName="lk-num min-w-[64px]"
-        value={value}
-        onChange={onChange}
-        options={presets.map((preset) => ({
-          value: String(preset),
-          label: formatPayAmount(preset, currency, locale).replace(/\.0+$/, ""),
-        }))}
-      />
+      <div
+        role="group"
+        aria-label={t("luchikey.pay.amount", { currency })}
+        className="grid grid-cols-3 gap-2"
+      >
+        {presets.map((preset) => {
+          const presetValue = String(preset);
+          const quote = quoteRechargeBonus(tiers, preset, {
+            multiplier,
+            mode,
+            digits,
+          });
+          return (
+            <AmountPresetButton
+              key={preset}
+              label={formatShort(preset)}
+              selected={value === presetValue}
+              disabled={disabled}
+              hasTiers={hasTiers}
+              currency={currency}
+              quote={quote}
+              onSelect={() => onChange(presetValue)}
+            />
+          );
+        })}
+      </div>
       <input
         ref={inputRef}
         id={amountId}
@@ -90,7 +131,7 @@ export function AmountField({
         disabled={disabled}
         aria-invalid={problem ? true : undefined}
         aria-describedby={describedBy}
-        placeholder={t("luchikey.pay.amountPlaceholder")}
+        placeholder={placeholder}
         value={value}
         onChange={(event) => {
           const next = event.target.value
@@ -119,11 +160,6 @@ export function AmountField({
         >
           <CircleAlert aria-hidden="true" className="mt-px h-4 w-4 shrink-0" />
           <span>{problem}</span>
-        </p>
-      )}
-      {bonusNotice && (
-        <p className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-status-ok-fg)]">
-          {bonusNotice}
         </p>
       )}
     </div>

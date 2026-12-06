@@ -18,7 +18,11 @@ import {
 import { paymentApi, type CreatedOrder } from "@/lib/api/relayPayment";
 import { settingsApi } from "@/lib/api/settings";
 import { formatUsd } from "@/lib/luchikey/format";
-import { formatPayAmount, type OrderPhase } from "@/lib/luchikey/payment";
+import {
+  formatPayAmount,
+  isCryptoMethod,
+  type OrderPhase,
+} from "@/lib/luchikey/payment";
 import { forgetPayment } from "@/lib/luchikey/paymentStore";
 import { safePaymentUrl } from "@/lib/luchikey/safeUrl";
 import { stopSubscriptionWatch } from "@/lib/luchikey/subscriptionWatch";
@@ -269,6 +273,7 @@ export function PayStep({
     return (
       <PaidPanel
         order={order}
+        latest={watch.order}
         credited={credited}
         onClose={onClose}
         onOpenOrders={onOpenOrders}
@@ -346,6 +351,10 @@ export function PayStep({
   }
 
   const timedOut = remaining === 0;
+  const isCryptoCheckout =
+    kind === "browser" &&
+    isCryptoMethod(order.paymentType) &&
+    !order.cryptoAddress;
 
   return (
     <>
@@ -353,7 +362,12 @@ export function PayStep({
         icon={Clock}
         tone="blue"
         title={t("luchikey.pay.waitingTitle", { method })}
-        description={t(`luchikey.pay.waitingHint.${kind}`, { method })}
+        description={t(
+          isCryptoCheckout
+            ? "luchikey.pay.waitingHint.cryptoCheckout"
+            : `luchikey.pay.waitingHint.${kind}`,
+          { method },
+        )}
       />
       {/* 窗口矮时只滚这一块（USDT 有地址二维码和哈希输入，最高）：标题和底下的按钮一直看得见 */}
       <div className="min-h-0 flex-auto overflow-y-auto">
@@ -396,23 +410,34 @@ export function PayStep({
                 />
               )}
               {kind === "browser" && payUrl && (
-                <PillButton
-                  variant="outline"
-                  icon={ExternalLink}
-                  onClick={() =>
-                    void settingsApi
-                      .openExternal(payUrl)
-                      .catch((error: unknown) => {
-                        console.error(
-                          "[PayStep] Failed to open payment URL",
-                          error,
-                        );
-                        toast.error(paymentErrorText(t, error));
-                      })
-                  }
-                >
-                  {t("luchikey.pay.reopen")}
-                </PillButton>
+                <>
+                  {isCryptoCheckout && (
+                    <p className="m-0 w-full rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3.5 py-2.5 text-[12.5px] leading-5 text-[var(--lk-status-warn-fg)]">
+                      {t("luchikey.pay.cryptoCheckoutWarning")}
+                    </p>
+                  )}
+                  <PillButton
+                    variant="outline"
+                    icon={ExternalLink}
+                    onClick={() =>
+                      void settingsApi
+                        .openExternal(payUrl)
+                        .catch((error: unknown) => {
+                          console.error(
+                            "[PayStep] Failed to open payment URL",
+                            error,
+                          );
+                          toast.error(paymentErrorText(t, error));
+                        })
+                    }
+                  >
+                    {t(
+                      isCryptoCheckout
+                        ? "luchikey.pay.openCheckout"
+                        : "luchikey.pay.reopen",
+                    )}
+                  </PillButton>
+                </>
               )}
               {kind === "none" && (
                 <FormErrorAlert>

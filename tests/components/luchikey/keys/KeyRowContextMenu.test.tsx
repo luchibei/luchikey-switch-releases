@@ -10,6 +10,11 @@ import {
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
+  useRelayAccount: () => ({ reportError: vi.fn() }),
+}));
+
 import { KeyDenseRow } from "@/components/luchikey/keys/KeyDenseRow";
 import { KeyRow, type KeyRowProps } from "@/components/luchikey/keys/KeyRow";
 import { EDITION_MESSAGES } from "@/i18n/brand";

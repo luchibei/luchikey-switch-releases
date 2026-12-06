@@ -11,6 +11,13 @@ import {
   str,
   type Page,
 } from "./relayGateway";
+import { UsageLogSchema, type UsageLog } from "./relayUsageLog";
+
+export type {
+  CustomerCostDetails,
+  UsageExportLog,
+  UsageLog,
+} from "./relayUsageLog";
 
 /**
  * 账户用量（网页控制台「使用记录」那一页，原生做）：明细、统计、趋势和分布、错误请求、
@@ -72,143 +79,16 @@ function filterQuery(query: UsageQuery): Record<string, string> {
   };
 }
 
-// ── 一条用量记录 ──────────────────────────────────────────────────────────────
-
-const NamedSchema = z
-  .object({ id: num(), name: str() })
-  .nullish()
-  .transform((value) => value ?? null);
-
-const BaseUsageLogSchema = z
-  .object({
-    id: num(),
-    request_id: str(),
-    api_key_id: optionalNum(),
-    api_key: NamedSchema,
-    group_id: optionalNum(),
-    group: NamedSchema,
-    model: str(),
-    reasoning_effort: optionalStr(),
-    service_tier: optionalStr(),
-    inbound_endpoint: optionalStr(),
-    request_type: optionalStr(),
-    stream: bool(),
-    native_compaction_v2: bool(),
-    billing_mode: optionalStr(),
-    billing_type: num(),
-    input_tokens: num(),
-    output_tokens: num(),
-    cache_creation_tokens: num(),
-    cache_read_tokens: num(),
-    cache_creation_5m_tokens: num(),
-    cache_creation_1h_tokens: num(),
-    cache_creation_30m_tokens: num(),
-    cache_creation_12h_tokens: num(),
-    cache_ttl_overridden: bool(),
-    image_count: num(),
-    image_size: optionalStr(),
-    image_input_tokens: num(),
-    image_output_tokens: num(),
-    input_cost: num(),
-    output_cost: num(),
-    cache_creation_cost: num(),
-    cache_read_cost: num(),
-    image_input_cost: num(),
-    image_output_cost: num(),
-    total_cost: num(),
-    actual_cost: num(),
-    net_actual_cost: optionalNum(),
-    refunded_amount: optionalNum(),
-    refund_status: optionalStr(),
-    rate_multiplier: num(1),
-    long_context_billing_applied: bool(),
-    duration_ms: optionalNum(),
-    first_token_ms: optionalNum(),
-    ip_address: optionalStr(),
-    user_agent: optionalStr(),
-    created_at: str(),
-  })
-  .transform((log) => ({
-    id: log.id,
-    requestId: log.request_id,
-    apiKeyId: log.api_key_id,
-    apiKeyName: log.api_key?.name || null,
-    groupId: log.group_id,
-    groupName: log.group?.name || null,
-    model: log.model,
-    reasoningEffort: log.reasoning_effort,
-    serviceTier: log.service_tier,
-    endpoint: log.inbound_endpoint,
-    requestType: log.request_type,
-    stream: log.stream,
-    nativeCompaction: log.native_compaction_v2,
-    billingMode: log.billing_mode,
-    /** 0 = 余额，1 = 订阅 */
-    billingType: log.billing_type,
-    inputTokens: log.input_tokens,
-    outputTokens: log.output_tokens,
-    cacheCreationTokens: log.cache_creation_tokens,
-    cacheReadTokens: log.cache_read_tokens,
-    cacheCreation: {
-      m5: log.cache_creation_5m_tokens,
-      h1: log.cache_creation_1h_tokens,
-      m30: log.cache_creation_30m_tokens,
-      h12: log.cache_creation_12h_tokens,
-    },
-    cacheTtlOverridden: log.cache_ttl_overridden,
-    imageCount: log.image_count,
-    imageSize: log.image_size,
-    imageInputTokens: log.image_input_tokens,
-    imageOutputTokens: log.image_output_tokens,
-    inputCost: log.input_cost,
-    outputCost: log.output_cost,
-    cacheCreationCost: log.cache_creation_cost,
-    cacheReadCost: log.cache_read_cost,
-    imageInputCost: log.image_input_cost,
-    imageOutputCost: log.image_output_cost,
-    /** 按标准价算的（打折前） */
-    totalCost: log.total_cost,
-    /** 实际扣的（退款前） */
-    actualCost: log.actual_cost,
-    netActualCost: log.net_actual_cost,
-    refundedAmount: log.refunded_amount,
-    refundStatus: log.refund_status,
-    rateMultiplier: log.rate_multiplier,
-    longContext: log.long_context_billing_applied,
-    durationMs: log.duration_ms,
-    firstTokenMs: log.first_token_ms,
-    ipAddress: log.ip_address,
-    userAgent: log.user_agent,
-    createdAt: log.created_at,
-  }));
-
 /**
- * 一条明细。upstreamResponseModel 是上游实际回应的模型：网关只在站点开了
- * usage_show_upstream_response_model_to_users 时才给用户这一项（导出 CSV 用）。
- */
-export type UsageLog = z.output<typeof BaseUsageLogSchema> & {
-  upstreamResponseModel?: string | null;
-};
-
-const UsageLogSchema: z.ZodType<UsageLog> = BaseUsageLogSchema.and(
-  z.object({ upstream_response_model: optionalStr() }),
-).transform(({ upstream_response_model, ...log }) => ({
-  ...log,
-  upstreamResponseModel: upstream_response_model?.trim() || null,
-}));
-
-/** 导出 CSV 用的明细（同 UsageLog） */
-export type UsageExportLog = UsageLog;
-
-/**
- * 公开设置里和用量明细显示有关的三个开关（和网页控制台的判断一样）：缓存命中率总开关默认开，
- * 给普通用户看要另开；上游回应模型默认不给用户看。只在用量页自己读，不放进通用的公开设置。
+ * 公开设置里和用量明细显示有关的开关（和网页控制台的判断一样）：缓存命中率总开关默认开，
+ * 给普通用户看要另开；上游回应模型默认不给用户看；长上下文徽标默认显示。只在用量页自己读，不放进通用的公开设置。
  */
 const UsageDisplaySettingsSchema = z
   .object({
     usage_show_cache_rate: bool(true),
     usage_show_cache_rate_to_users: bool(),
     usage_show_upstream_response_model_to_users: bool(),
+    usage_show_long_context_badge: bool(true),
   })
   .transform((settings) => ({
     /** 用户能看到每条记录的缓存命中率 */
@@ -217,6 +97,8 @@ const UsageDisplaySettingsSchema = z
     /** 用户能看到上游实际回应的模型 */
     showUpstreamResponseModel:
       settings.usage_show_upstream_response_model_to_users,
+    /** 用户能看到长上下文徽标 */
+    showLongContextBadge: settings.usage_show_long_context_badge,
   }));
 
 export type UsageDisplaySettings = z.output<typeof UsageDisplaySettingsSchema>;
@@ -239,6 +121,7 @@ const StatsSchema = z
         endpoint: str(),
         requests: num(),
         total_tokens: num(),
+        cost: num(),
         actual_cost: num(),
       }),
     ),
@@ -257,6 +140,7 @@ const StatsSchema = z
       name: endpoint.endpoint,
       requests: endpoint.requests,
       totalTokens: endpoint.total_tokens,
+      standardCost: endpoint.cost,
       actualCost: endpoint.actual_cost,
     })),
   }));
@@ -322,11 +206,12 @@ const GroupShareSchema = z
     actualCost: group.actual_cost,
   }));
 
-/** 模型、分组、入口的一行：请求数、tokens、实际花费 */
+/** 模型、分组、入口的一行：请求数、tokens、标准价、实际花费 */
 export interface UsageShare {
   name: string;
   requests: number;
   totalTokens: number;
+  standardCost: number;
   actualCost: number;
 }
 
@@ -365,6 +250,9 @@ export const ERROR_STATUS_CODES = [
   400, 401, 403, 404, 408, 413, 429, 499, 500, 502, 503, 504, 529,
 ] as const;
 
+/** 响应头已发送后流失败时，客户端实际收到的 HTTP 状态码 */
+export const ERROR_STATUS_STREAM_FAILURE = 200;
+
 const ErrorFields = {
   id: num(),
   created_at: str(),
@@ -379,6 +267,8 @@ const ErrorFields = {
   group_name: optionalStr(),
   client_ip: optionalStr(),
   user_agent: optionalStr(),
+  request_type: optionalNum(),
+  stream: bool(),
 };
 
 const toError = (error: {
@@ -395,6 +285,8 @@ const toError = (error: {
   group_name: string | null;
   client_ip: string | null;
   user_agent: string | null;
+  request_type: number | null;
+  stream: boolean;
 }) => ({
   id: error.id,
   createdAt: error.created_at,
@@ -409,6 +301,8 @@ const toError = (error: {
   groupName: error.group_name,
   clientIp: error.client_ip,
   userAgent: error.user_agent,
+  requestType: error.request_type,
+  stream: error.stream,
 });
 
 const ErrorRequestSchema = z.object(ErrorFields).transform(toError);
@@ -421,15 +315,29 @@ const ErrorDetailSchema = z
     request_id: optionalStr(),
     upstream_status_code: optionalNum(),
     error_body: str(),
+    reset_reason: optionalStr(),
   })
   .transform((detail) => ({
     ...toError(detail),
     requestId: detail.request_id,
     upstreamStatusCode: detail.upstream_status_code,
     errorBody: detail.error_body,
+    resetReason: detail.reset_reason,
   }));
 
 export type ErrorRequestDetail = z.output<typeof ErrorDetailSchema>;
+
+export type ErrorSortField = "created_at" | "model" | "status_code";
+
+export interface ErrorSort {
+  by: ErrorSortField;
+  order: "asc" | "desc";
+}
+
+export const DEFAULT_ERROR_SORT: ErrorSort = {
+  by: "created_at",
+  order: "desc",
+};
 
 export interface ErrorQuery {
   startDate: string;
@@ -440,6 +348,7 @@ export interface ErrorQuery {
   model: string | null;
   category: ErrorCategory | null;
   statusCode: number | null;
+  sort?: ErrorSort;
 }
 
 // ── 单把 Key 的按天用量 ──────────────────────────────────────────────────────
@@ -577,6 +486,15 @@ const PublicSettingsSchema = z
     contact_channels: ContactChannelListSchema,
     contact_service_hours: str(),
     api_base_url: str(),
+    github_oauth_enabled: bool(),
+    google_oauth_enabled: bool(),
+    linuxdo_oauth_enabled: bool(),
+    wechat_oauth_enabled: bool(),
+    wechat_oauth_open_enabled: bool(),
+    wechat_oauth_mp_enabled: bool(),
+    dingtalk_oauth_enabled: bool(),
+    oidc_oauth_enabled: bool(),
+    oidc_oauth_provider_name: str(),
   })
   .transform((settings) => ({
     errorRequestsVisible: settings.allow_user_view_error_requests,
@@ -654,32 +572,69 @@ const PublicSettingsSchema = z
     contactServiceHours: settings.contact_service_hours.trim(),
     /** 站点给用户看的 API 地址（「在其他软件里使用」用；空时用应用内置的网关地址） */
     apiBaseUrl: settings.api_base_url.trim(),
+    /** GitHub / Google / 其他第三方登录开关（仅 API 后端模式关闭时有效） */
+    githubOAuthEnabled:
+      settings.github_oauth_enabled && !settings.backend_mode_enabled,
+    googleOAuthEnabled:
+      settings.google_oauth_enabled && !settings.backend_mode_enabled,
+    otherOAuthProviders: (() => {
+      if (settings.backend_mode_enabled) return [];
+      const list: Array<"linuxdo" | "wechat" | "dingtalk" | "oidc"> = [];
+      if (settings.linuxdo_oauth_enabled) list.push("linuxdo");
+      if (
+        settings.wechat_oauth_enabled ||
+        settings.wechat_oauth_open_enabled ||
+        settings.wechat_oauth_mp_enabled
+      ) {
+        list.push("wechat");
+      }
+      if (settings.dingtalk_oauth_enabled) list.push("dingtalk");
+      if (settings.oidc_oauth_enabled) list.push("oidc");
+      return list;
+    })(),
+    oidcProviderName:
+      settings.oidc_oauth_provider_name
+        .trim()
+        .replace(/\s+/g, " ")
+        .slice(0, 32) || "OIDC",
   }));
 
 export type GatewaySettings = z.output<typeof PublicSettingsSchema>;
 
-/** 明细每页多少条（网关上限 1000；导出时用最大的） */
+/** 明细每页多少条（网关上限 100；导出时用最大的） */
 export const USAGE_PAGE_SIZE = 50;
-export const USAGE_EXPORT_PAGE_SIZE = 1000;
+export const USAGE_EXPORT_PAGE_SIZE = 100;
 /** 错误请求每页最多 100 条 */
 export const ERROR_PAGE_SIZE = 50;
 /** 单把 Key 看多少天（网关 1–90） */
 export const KEY_DAILY_DAYS = 30;
+
+export type UsageSortField = "created_at" | "model";
+
+export interface UsageSort {
+  by: UsageSortField;
+  order: "asc" | "desc";
+}
+
+export const DEFAULT_USAGE_SORT: UsageSort = {
+  by: "created_at",
+  order: "desc",
+};
 
 export const usageApi = {
   list: (
     query: UsageQuery,
     pageNumber: number,
     pageSize = USAGE_PAGE_SIZE,
-    order: "asc" | "desc" = "desc",
+    sort: UsageSort = DEFAULT_USAGE_SORT,
   ): Promise<Page<UsageLog>> =>
     relayCall("usage.list", page(UsageLogSchema), {
       query: {
         ...filterQuery(query),
         page: String(pageNumber),
         page_size: String(pageSize),
-        sort_by: "created_at",
-        sort_order: order,
+        sort_by: sort.by,
+        sort_order: sort.order,
       },
     }),
 
@@ -704,8 +659,10 @@ export const usageApi = {
   errors: (
     query: ErrorQuery,
     pageNumber: number,
-  ): Promise<Page<ErrorRequest>> =>
-    relayCall("usage.errors", page(ErrorRequestSchema), {
+    pageSize = ERROR_PAGE_SIZE,
+  ): Promise<Page<ErrorRequest>> => {
+    const sort = query.sort ?? DEFAULT_ERROR_SORT;
+    return relayCall("usage.errors", page(ErrorRequestSchema), {
       query: {
         start_date: query.startDate,
         end_date: query.endDate,
@@ -717,11 +674,12 @@ export const usageApi = {
           status_code: String(query.statusCode),
         }),
         page: String(pageNumber),
-        page_size: String(ERROR_PAGE_SIZE),
-        sort_by: "created_at",
-        sort_order: "desc",
+        page_size: String(pageSize),
+        sort_by: sort.by,
+        sort_order: sort.order,
       },
-    }),
+    });
+  },
 
   errorDetail: (id: number): Promise<ErrorRequestDetail> =>
     relayCall("usage.errorDetail", ErrorDetailSchema, {

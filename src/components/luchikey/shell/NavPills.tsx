@@ -12,6 +12,7 @@ import type { BadgeTone, KitIcon } from "@/components/luchikey/kit";
 import type { GlobalPage, View } from "@/lib/navigation";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayKeys } from "../account/queries";
+import { useTicketSummary } from "../account/supportQueries";
 import { useLotteryDrawsAvailable } from "../lottery/lotteryBadge";
 import { NavPill } from "./NavPill";
 
@@ -23,6 +24,7 @@ type ClientPage =
   | "lkPrices"
   | "lkAll";
 
+/** 这里的顺序必须与 App.tsx 的 shellHotkeyPages 保持一致（Ctrl/⌘+1..6） */
 const PAGES: readonly {
   page: ClientPage;
   labelKey: string;
@@ -84,15 +86,22 @@ function isCurrentPage(view: View, page: ClientPage): boolean {
   return view === page || (page === "lkHome" && view === "luchikeyAccount");
 }
 
-/** 胶囊的补充说明：Key 的把数，或还有几次抽奖机会 */
+/** 胶囊的补充说明：Key 的把数，或工单未读与抽奖机会 */
 function pillHint(
   t: TFunction,
   count: number | undefined,
   draws: number,
+  ticketUnread: number,
 ): string | undefined {
   if (count !== undefined) return t("luchikey.nav.keysCount", { n: count });
-  if (draws > 0) return t("luchikey.hub.drawsAvailable", { n: draws });
-  return undefined;
+  const parts: string[] = [];
+  if (ticketUnread > 0) {
+    parts.push(t("luchikey.nav.ticketsUnread", { n: ticketUnread }));
+  }
+  if (draws > 0) {
+    parts.push(t("luchikey.hub.drawsAvailable", { n: draws }));
+  }
+  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 interface NavPillsProps {
@@ -111,12 +120,15 @@ export function NavPills({ view, onSelectPage }: NavPillsProps) {
   const keyCount = signedIn ? keys.data?.length : undefined;
   const draws = useLotteryDrawsAvailable();
   const drawsDot = signedIn && draws > 0;
+  const ticketUnread = useTicketSummary().data?.unreadCount ?? 0;
+  const ticketDot = signedIn && ticketUnread > 0;
 
   return (
     <div className="mt-[var(--lk-pane-gap-nav)] flex shrink-0 flex-col gap-0.5">
       {PAGES.map(({ page, labelKey, icon, tone }, index) => {
         const count = page === "lkKeys" ? keyCount : undefined;
         const showDraws = page === "lkAll" && drawsDot;
+        const showTicketDot = page === "lkAll" && ticketDot;
         const here = isCurrentPage(view, page);
         const parent =
           !here && page === "lkAll" && HUB_CHILD_VIEWS.includes(view);
@@ -130,8 +142,15 @@ export function NavPills({ view, onSelectPage }: NavPillsProps) {
             parentOfCurrent={parent}
             shortcut={String(index + 1)}
             count={count}
+            dot={showTicketDot}
+            dotTone={showTicketDot ? "danger" : undefined}
             draws={showDraws ? draws : undefined}
-            hint={pillHint(t, count, showDraws ? draws : 0)}
+            hint={pillHint(
+              t,
+              count,
+              showDraws ? draws : 0,
+              showTicketDot ? ticketUnread : 0,
+            )}
             onClick={() => onSelectPage(page)}
           />
         );

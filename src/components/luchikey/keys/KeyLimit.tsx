@@ -1,17 +1,23 @@
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Clock, Infinity as InfinityIcon, TriangleAlert } from "lucide-react";
 import { QuotaBar } from "@/components/luchikey/kit";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
-import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
+import { formatUsd } from "@/lib/luchikey/format";
 import { cn } from "@/lib/utils";
+import { KeyLimitList } from "./KeyLimitList";
 import {
-  keyLimitLevel,
+  canResetRateUsage,
+  keyLimitEntries,
   keyLimitView,
+  limitEntryLevel,
   quotaBarPercent,
+  resetText as formatResetText,
   shownPercent,
   type KeyLimitKind,
   type KeyLimitLevel,
 } from "./keyRowModel";
+import type { ResetUsageKind } from "./useResetKeyUsage";
 
 const LABEL_KEYS: Record<KeyLimitKind, string> = {
   fiveHour: "luchikey.keys.limit5hLabel",
@@ -31,11 +37,21 @@ const HINT_CLASS: Record<KeyLimitLevel, string> = {
 
 /**
  * Key 行最下面的额度：「5 小时额度 $3.20 / $5.00 … 已用 64% · 11/23 06:20 重置」加一条 12px 的
- * 额度条。显示用得最满的那一项；用完是橙色，90% 起是琥珀色；没设限额时只写「不限额」。
+ * 额度条。显示用得最满的那一项；用完是橙色，80% 起是琥珀色；没设限额时只写「不限额」。
+ * 设了 ≥2 项限额时提供「全部限额（N）」展开。
  */
-export function KeyLimit({ apiKey }: { apiKey: RelayApiKey }) {
+export function KeyLimit({
+  apiKey,
+  onResetUsage,
+}: {
+  apiKey: RelayApiKey;
+  onResetUsage?: (kind: ResetUsageKind) => void;
+}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
+  const [expanded, setExpanded] = useState(false);
+  const listId = useId();
+  const entries = keyLimitEntries(apiKey);
   const view = keyLimitView(apiKey);
 
   if (!view) {
@@ -50,16 +66,17 @@ export function KeyLimit({ apiKey }: { apiKey: RelayApiKey }) {
     );
   }
 
-  // 语气按写出来的整数算：写着「已用 90%」就是提醒色，和文字对得上
+  // 语气按写出来的整数算：写着「已用 80%」就是提醒色，和文字对得上
   const percent = shownPercent(view.percent);
-  const level = keyLimitLevel(percent, apiKey.status);
+  const level = limitEntryLevel(view, apiKey.status);
   const label = t(LABEL_KEYS[view.kind]);
   const usedText = t("luchikey.kit.quotaUsed", { percent });
-  const resetText = view.resetAt
-    ? t("luchikey.keys.resetAt", {
-        time: formatDateTime(view.resetAt, locale),
-      })
-    : null;
+  const resetText = formatResetText(t, view.resetAt, Date.now(), locale);
+  const showInlineWindowReset =
+    Boolean(onResetUsage) &&
+    view.kind !== "quota" &&
+    percent >= 100 &&
+    canResetRateUsage(apiKey);
 
   return (
     <div className="mt-3">
@@ -76,28 +93,50 @@ export function KeyLimit({ apiKey }: { apiKey: RelayApiKey }) {
             {formatUsd(view.limit, locale)}
           </span>
         </span>
-        <span
-          className={cn(
-            "lk-num flex shrink-0 items-center gap-[5px] whitespace-nowrap",
-            HINT_CLASS[level],
-          )}
-        >
-          {level === "warn" && (
-            <TriangleAlert
-              aria-hidden="true"
-              className="lk-icon h-[13px] w-[13px] shrink-0"
-            />
-          )}
-          {usedText}
-          {resetText && (
-            <>
-              <span aria-hidden="true">·</span>
-              <Clock
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span
+            className={cn(
+              "lk-num flex shrink-0 items-center gap-[5px] whitespace-nowrap",
+              HINT_CLASS[level],
+            )}
+          >
+            {level === "warn" && (
+              <TriangleAlert
                 aria-hidden="true"
                 className="lk-icon h-[13px] w-[13px] shrink-0"
               />
-              {resetText}
-            </>
+            )}
+            {usedText}
+            {resetText && (
+              <>
+                <span aria-hidden="true">·</span>
+                <Clock
+                  aria-hidden="true"
+                  className="lk-icon h-[13px] w-[13px] shrink-0"
+                />
+                {resetText}
+              </>
+            )}
+          </span>
+          {showInlineWindowReset && (
+            <button
+              type="button"
+              onClick={() => onResetUsage?.("rate")}
+              className="text-[12px] font-semibold text-[var(--lk-link)] underline-offset-2 hover:underline"
+            >
+              {t("luchikey.keyTools.limits.resetWindowShort")}
+            </button>
+          )}
+          {entries.length >= 2 && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-controls={listId}
+              onClick={() => setExpanded((value) => !value)}
+              className="text-[12px] font-semibold text-[var(--lk-link)] underline-offset-2 hover:underline"
+            >
+              {t("luchikey.keyTools.limits.all", { count: entries.length })}
+            </button>
           )}
         </span>
       </div>
@@ -108,6 +147,9 @@ export function KeyLimit({ apiKey }: { apiKey: RelayApiKey }) {
         ariaLabel={`${label} ${usedText}`}
         data-level={level}
       />
+      {expanded && entries.length >= 2 && (
+        <KeyLimitList id={listId} apiKey={apiKey} onResetUsage={onResetUsage} />
+      )}
     </div>
   );
 }

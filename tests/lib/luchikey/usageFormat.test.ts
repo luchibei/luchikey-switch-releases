@@ -7,6 +7,7 @@ import {
   formatTokens,
   modelChain,
   netCost,
+  pricePerMillion,
   refundBadge,
 } from "@/lib/luchikey/usageFormat";
 
@@ -31,6 +32,11 @@ describe("usage formatting", () => {
     expect(formatDuration(null)).toBe("—");
     expect(formatDuration(850.4, "en")).toBe("850 ms");
     expect(formatDuration(1234, "en")).toBe("1.23 s");
+    expect(formatDuration(60_000, "en")).toBe("1m 0s");
+    expect(formatDuration(125_000, "en")).toBe("2m 5s");
+    expect(formatDuration(3_725_000, "en")).toBe("1h 2m");
+    expect(pricePerMillion(0.0036, 1200)).toBeCloseTo(3);
+    expect(pricePerMillion(0.0036, 0)).toBeNull();
     expect(formatCost(0.0012, 6, "en")).toBe("$0.001200");
     expect(formatPercent(0.4567, "en")).toBe("45.7%");
     expect(formatPercent(null)).toBe("—");

@@ -30,6 +30,7 @@ const relayAccountApi = vi.hoisted(() => ({
   status: vi.fn(),
   keys: vi.fn(),
   groups: vi.fn(),
+  dashboard: vi.fn(),
 }));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
 const toast = vi.hoisted(() => ({
@@ -65,8 +66,10 @@ const log = (id: number, model: string): UsageLog => ({
   groupId: 3,
   groupName: "Claude 标准",
   model,
+  responseModel: null,
   reasoningEffort: null,
   serviceTier: null,
+  billingTier: null,
   endpoint: "/v1/messages",
   requestType: "stream",
   stream: true,
@@ -81,6 +84,10 @@ const log = (id: number, model: string): UsageLog => ({
   cacheTtlOverridden: false,
   imageCount: 0,
   imageSize: null,
+  imageInputSize: null,
+  imageOutputSize: null,
+  imageSizeSource: null,
+  imageSizeBreakdown: null,
   imageInputTokens: 0,
   imageOutputTokens: 0,
   inputCost: 0.0036,
@@ -96,8 +103,11 @@ const log = (id: number, model: string): UsageLog => ({
   refundStatus: null,
   rateMultiplier: 1,
   longContext: false,
+  customerCostDetails: null,
   durationMs: 2100,
   firstTokenMs: 640,
+  firstFrameMs: null,
+  queueTiming: null,
   ipAddress: "203.0.113.8",
   userAgent: "claude-cli/2.0",
   createdAt: "2026-11-24T07:30:00Z",
@@ -129,6 +139,10 @@ beforeEach(() => {
   });
   relayAccountApi.keys.mockReset().mockResolvedValue([]);
   relayAccountApi.groups.mockReset().mockResolvedValue([]);
+  relayAccountApi.dashboard.mockReset().mockResolvedValue({
+    rpm: 12,
+    tpm: 34567,
+  });
   usageApi.stats.mockReset().mockResolvedValue({
     requests: 1284,
     inputTokens: 2_000_000,
@@ -326,12 +340,10 @@ describe("AccountUsagePage", () => {
     expect(content.startsWith("\uFEFFTime,API Key Name,")).toBe(true);
     expect(content).toContain("claude-sonnet-4-5");
     // 导出用最大的一页、从旧到新取（途中新来的记录排在后面，不会重复）
-    expect(usageApi.list).toHaveBeenCalledWith(
-      expect.anything(),
-      1,
-      1000,
-      "asc",
-    );
+    expect(usageApi.list).toHaveBeenCalledWith(expect.anything(), 1, 100, {
+      by: "created_at",
+      order: "asc",
+    });
     expect(toast.success).toHaveBeenCalledWith("已导出 2 条到 C:/x/usage.csv");
   });
 
@@ -380,13 +392,15 @@ describe("AccountUsagePage", () => {
     });
     const user = userEvent.setup();
     renderPage();
-    await user.click(await screen.findByRole("button", { name: "错误请求" }));
+    await user.click(await screen.findByRole("button", { name: /^错误请求/ }));
     expect(await screen.findByText("Too many requests")).toBeInTheDocument();
     expect(screen.getByText(/旧 Key（已删除）/)).toBeInTheDocument();
     await user.click(screen.getByText("Too many requests"));
     const dialog = await screen.findByRole("dialog", { name: "错误详情" });
     expect(
-      await within(dialog).findByText(/请求太频繁或上游限流/),
+      await within(dialog).findByText(
+        /触发了每分钟请求速率（RPM）或账号并发上限/,
+      ),
     ).toBeInTheDocument();
     expect(within(dialog).getByText("req-77")).toBeInTheDocument();
     expect(
@@ -411,38 +425,58 @@ describe("AccountUsagePage", () => {
       clientIp: null,
       userAgent: null,
     });
-    usageApi.errors
-      .mockResolvedValueOnce({
-        items: [item(1)],
-        total: 2,
-        page: 1,
-        pageSize: 1,
-        pages: 2,
-      })
-      .mockRejectedValue(new Error("network down"));
+    let listCalls = 0;
+    usageApi.errors.mockImplementation(async (_q, _page, pageSize) => {
+      if (pageSize === 1) {
+        return { items: [], total: 2, page: 1, pageSize: 1, pages: 2 };
+      }
+      listCalls += 1;
+      if (listCalls === 1) {
+        return {
+          items: [item(1)],
+          total: 2,
+          page: 1,
+          pageSize: 1,
+          pages: 2,
+        };
+      }
+      throw new Error("network down");
+    });
     const user = userEvent.setup();
     renderPage();
-    await user.click(await screen.findByRole("button", { name: "错误请求" }));
-    expect(await screen.findByText("upstream reset 1")).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: /^错误请求/ }));
+    expect(
+      await screen.findByText(/上游连接被对端重置（HTTP\/2）/),
+    ).toBeInTheDocument();
     // 新加的类别有中文名
     expect(screen.getByText(/gpt-5 · 连接中断/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "加载更多" }));
     expect(await screen.findByText(/错误请求没加载出来/)).toBeInTheDocument();
     // 已经显示的那条还在
-    expect(screen.getByText("upstream reset 1")).toBeInTheDocument();
+    expect(
+      screen.getByText(/上游连接被对端重置（HTTP\/2）/),
+    ).toBeInTheDocument();
   });
 
   it("does not claim there were no failed requests when a refetch failed", async () => {
     usageApi.publicSettings.mockResolvedValue({ errorRequestsVisible: true });
-    usageApi.errors
-      .mockResolvedValueOnce({
-        items: [],
-        total: 0,
-        page: 1,
-        pageSize: 50,
-        pages: 0,
-      })
-      .mockRejectedValue(new Error("network down"));
+    let listCalls = 0;
+    usageApi.errors.mockImplementation(async (_q, _page, pageSize) => {
+      if (pageSize === 1) {
+        return { items: [], total: 0, page: 1, pageSize: 1, pages: 0 };
+      }
+      listCalls += 1;
+      if (listCalls === 1) {
+        return {
+          items: [],
+          total: 0,
+          page: 1,
+          pageSize: 50,
+          pages: 0,
+        };
+      }
+      throw new Error("network down");
+    });
     const user = userEvent.setup();
     const client = renderPage();
     await user.click(await screen.findByRole("button", { name: "错误请求" }));

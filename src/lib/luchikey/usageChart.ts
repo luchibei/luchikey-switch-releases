@@ -1,6 +1,7 @@
+import type { UsageShare, UsageSnapshot } from "@/lib/api/relayUsage";
 import { formatCount } from "./format";
 import { formatTick } from "./spendWeek";
-import { formatCost, formatTokens } from "./usageFormat";
+import { cacheHitRate, formatCost, formatTokens } from "./usageFormat";
 import { MAX_SPAN_DAYS, type DateSpan } from "./usageRange";
 
 /** 图和分布看哪一项 */
@@ -212,6 +213,88 @@ export function fillBuckets<T extends { bucket: string }>(
   const byBucket = new Map(points.map((point) => [point.bucket, point]));
   const all = [...new Set([...buckets, ...byBucket.keys()])].sort();
   return all.map((bucket) => byBucket.get(bucket) ?? empty(bucket));
+}
+
+export type BreakdownSortKey =
+  | "name"
+  | "requests"
+  | "tokens"
+  | "actual"
+  | "standard";
+
+export function sortShares(
+  items: readonly UsageShare[],
+  key: BreakdownSortKey,
+  order: "asc" | "desc",
+): UsageShare[] {
+  const dir = order === "asc" ? 1 : -1;
+  return [...items].sort((a, b) => {
+    let cmp = 0;
+    switch (key) {
+      case "name":
+        cmp = a.name.localeCompare(b.name);
+        break;
+      case "requests":
+        cmp = a.requests - b.requests;
+        break;
+      case "tokens":
+        cmp = a.totalTokens - b.totalTokens;
+        break;
+      case "actual":
+        cmp = a.actualCost - b.actualCost;
+        break;
+      case "standard":
+        cmp = a.standardCost - b.standardCost;
+        break;
+    }
+    return cmp * dir;
+  });
+}
+
+export interface TrendRow {
+  key: string;
+  label: string;
+  input: number;
+  output: number;
+  cacheWrite: number;
+  cacheRead: number;
+  totalTokens: number;
+  /** 0..1 的缓存命中率；分母为 0 时 null */
+  cacheRate: number | null;
+  actualCost: number;
+  standardCost: number;
+  requests: number;
+}
+
+type TrendPoint = UsageSnapshot["trend"][number];
+
+export function trendRows(
+  filled: readonly TrendPoint[],
+  granularity: "hour" | "day",
+): TrendRow[] {
+  return filled.map((point) => ({
+    key: point.bucket,
+    label: bucketLabel(point.bucket, granularity),
+    input: point.inputTokens,
+    output: point.outputTokens,
+    cacheWrite: point.cacheCreationTokens,
+    cacheRead: point.cacheReadTokens,
+    totalTokens:
+      point.totalTokens > 0
+        ? point.totalTokens
+        : point.inputTokens +
+          point.outputTokens +
+          point.cacheCreationTokens +
+          point.cacheReadTokens,
+    cacheRate: cacheHitRate({
+      inputTokens: point.inputTokens,
+      cacheCreationTokens: point.cacheCreationTokens,
+      cacheReadTokens: point.cacheReadTokens,
+    }),
+    actualCost: point.actualCost,
+    standardCost: point.standardCost,
+    requests: point.requests,
+  }));
 }
 
 /** 纵轴刻度：要短（$5、$0.25、2.5M、40），不像悬停提示那样补齐小数 */

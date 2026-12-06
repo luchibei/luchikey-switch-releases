@@ -3,12 +3,8 @@ import type { RelayRegisterInput } from "@/lib/api/relayAccount";
 import { authApi } from "@/lib/api/relayAuthPublic";
 import { formatUsd } from "@/lib/luchikey/format";
 import type { FieldNoteContent } from "./FieldNotes";
-import {
-  affCodeFrom,
-  emailProblem,
-  extraCodeShaped,
-  passwordProblem,
-} from "./authRules";
+import { affCodeFrom, emailProblem, passwordProblem } from "./authRules";
+import { affCodeShaped } from "./inviteLink";
 import { confirmMessage, emailMessage, passwordMessage } from "./authMessages";
 import type { CodeCheck, CodeCheckResult } from "./useCodeCheck";
 
@@ -101,7 +97,7 @@ export function registerProblems(
       ? t("luchikey.auth.register.promoBlocking")
       : undefined,
     aff:
-      aff && !extraCodeShaped(aff)
+      aff && !affCodeShaped(aff)
         ? t("luchikey.auth.register.affInvalid")
         : undefined,
   };

@@ -11,6 +11,7 @@ import {
   spanFor,
   spanProblem,
   type DateSpan,
+  type PresetRange,
   type UsageRange,
 } from "./usageRange";
 
@@ -120,6 +121,14 @@ export function focusKeyInUsage(apiKeyId: number): void {
     range: current.range,
     custom: current.custom,
     apiKeyId,
+  });
+}
+
+/** 从首页跳去用量页时切到指定预设时间段，其余筛选清空 */
+export function focusRangeInUsage(range: PresetRange): void {
+  saveUsageFilters({
+    ...DEFAULT_USAGE_FILTERS,
+    range,
   });
 }
 

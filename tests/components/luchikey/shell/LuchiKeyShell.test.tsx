@@ -73,6 +73,10 @@ vi.mock("@/hooks/useSidebarStatus", () => ({
     authNeedsAttention: false,
   }),
 }));
+const contactOpen = vi.hoisted(() => vi.fn());
+vi.mock("@/components/luchikey/support/contact/ContactCenter", () => ({
+  useContactSupport: () => ({ open: contactOpen, hasChannels: true }),
+}));
 vi.mock("@/contexts/UpdateContext", () => ({
   useUpdate: () => ({ hasUpdate: false, updateInfo: null }),
 }));
@@ -379,9 +383,14 @@ describe("LuchiKeyShell", () => {
       within(banner).getByRole("button", { name: "检查代理设置" }),
     );
     await user.click(within(banner).getByRole("button", { name: "重试" }));
+    await user.click(within(banner).getByRole("button", { name: "联系客服" }));
     await user.click(within(banner).getByRole("button", { name: "关闭提示" }));
     expect(onOpenProxy).toHaveBeenCalledTimes(1);
     expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(contactOpen).toHaveBeenCalledWith({
+      topic: "连不上 LuchiKey",
+      detail: "连接超时",
+    });
     expect(onDismiss).toHaveBeenCalledTimes(1);
 
     rerender(

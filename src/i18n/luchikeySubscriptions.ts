@@ -46,7 +46,10 @@ const zh: Messages = {
     billingTypeBalance: "钱包余额",
     billingTypeSubscription: "订阅套餐",
     platformQuotasTitle: "平台可用额度限制",
-    platformQuotasHint: "部分平台按自然周期统计最高消费上限",
+    platformQuotasHint:
+      "日、周额度按服务器时间的自然日、自然周统计，月额度从开始使用起算 30 天",
+    platformQuotaDisabled: "已禁用",
+    platformQuotaDisabledHint: "额度为 0，这个平台的请求会被拒绝",
     homeNoticeExpiring:
       "订阅「{{group}}」将在 {{n}} 天后到期，续费可保留剩余周期。",
     homeNoticeExpiringToday: "订阅「{{group}}」今日到期，续费可保留剩余周期。",
@@ -121,7 +124,10 @@ const zhTW: Messages = {
     billingTypeBalance: "錢包餘額",
     billingTypeSubscription: "訂閱方案",
     platformQuotasTitle: "平台可用額度限制",
-    platformQuotasHint: "部分平台依自然週期統計最高消費上限",
+    platformQuotasHint:
+      "日、週額度依伺服器時間的自然日、自然週統計，月額度從開始使用起算 30 天",
+    platformQuotaDisabled: "已停用",
+    platformQuotaDisabledHint: "額度為 0，這個平台的請求會被拒絕",
     homeNoticeExpiring:
       "訂閱「{{group}}」將於 {{n}} 天後到期，續費可保留剩餘週期。",
     homeNoticeExpiringToday: "訂閱「{{group}}」今日到期，續費可保留剩餘週期。",
@@ -198,7 +204,10 @@ const en: Messages = {
     billingTypeSubscription: "Subscription",
     platformQuotasTitle: "Platform Quota Caps",
     platformQuotasHint:
-      "Platform-level maximum spending caps across billing cycles",
+      "Daily and weekly caps follow the server's calendar day and week; the monthly cap runs 30 days from first use",
+    platformQuotaDisabled: "Disabled",
+    platformQuotaDisabledHint:
+      "The cap is 0, so requests to this platform are rejected",
     homeNoticeExpiring: "Subscription “{{group}}” expires in {{n}} days.",
     homeNoticeExpiringToday: "Subscription “{{group}}” expires today.",
     homeNoticeExpiringRedeem:

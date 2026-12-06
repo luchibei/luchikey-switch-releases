@@ -3,9 +3,13 @@ import { CalendarClock, Gauge } from "lucide-react";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayAppId } from "@/config/edition";
 import { keyToolSupport } from "@/lib/luchikey/keyTools";
-import type { EditKeyFocusField } from "./EditKeyDialog";
 import { effectiveKeyStatus } from "./keyListModel";
-import { keyStatusText, toolBlockedReason } from "./keyRowModel";
+import {
+  canResetQuota,
+  canResetRateUsage,
+  keyStatusText,
+  toolBlockedReason,
+} from "./keyRowModel";
 import type { UseForOption } from "./KeyRowActions";
 
 /** Key 卡、紧凑行共用的显示数据：实际状态（到期了按已过期算）、能用于哪些工具、「用于…」菜单 */
@@ -17,7 +21,9 @@ export interface KeyRowView {
   usable: RelayAppId[];
   options: UseForOption[];
   /** 一键补救：额度用完 → 调整额度，已过期 → 续期；别的状态没有 */
-  recover: EditKeyFocusField | null;
+  recover: "quota" | "expiry" | null;
+  canResetQuota: boolean;
+  canResetRateUsage: boolean;
 }
 
 export function keyRowView(
@@ -46,11 +52,13 @@ export function keyRowView(
       ),
     })),
     recover: keyRecoverField(effectiveStatus),
+    canResetQuota: canResetQuota(apiKey),
+    canResetRateUsage: canResetRateUsage(apiKey),
   };
 }
 
 /** 哪种状态给哪个一键补救 */
-export function keyRecoverField(status: string): EditKeyFocusField | null {
+export function keyRecoverField(status: string): "quota" | "expiry" | null {
   if (status === "quota_exhausted") return "quota";
   if (status === "expired") return "expiry";
   return null;

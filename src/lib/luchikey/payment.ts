@@ -37,8 +37,6 @@ const THREE_FRACTION = new Set([
 const AMOUNT_EPSILON = 1e-9;
 /** 充值页的金额快捷选项（和网页控制台一样） */
 const AMOUNT_PRESETS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000] as const;
-/** 快捷选项最多显示几个 */
-const MAX_PRESETS = 6;
 
 export type BonusMode = "bonus" | "discount";
 
@@ -311,13 +309,19 @@ export function amountProblem(
   return null;
 }
 
+/** 费率百分比格式化：去掉浮点误差与末尾的 0 */
+export function formatRate(rate: number): string {
+  if (!Number.isFinite(rate) || rate <= 0) return "0";
+  return String(Math.round(rate * 100) / 100);
+}
+
 /** 快捷金额：落在所有付款方式的总范围里的那几个 */
 export function amountPresets(globalMin: number, globalMax: number): number[] {
   return AMOUNT_PRESETS.filter(
     (amount) =>
       (globalMin <= 0 || amount >= globalMin) &&
       (globalMax <= 0 || amount <= globalMax),
-  ).slice(0, MAX_PRESETS);
+  );
 }
 
 /** 付款方式的显示顺序（和网页控制台一样）；没列出的排最后 */

@@ -176,6 +176,7 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
           <ForgotPasswordForm
             initialEmail={email}
             onEmailChange={setEmail}
+            onSignIn={(address) => showView({ name: "login" }, address)}
             onReset={() => showView({ name: "reset" })}
             onOpenWeb={() => void openConsole("forgotPassword")}
             onBusyChange={setFormBusy}
@@ -226,7 +227,7 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
           （上 8、左右下 16），白纸的上、右、下边和登录后主界面的白纸对齐 */}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="flex min-h-full items-stretch gap-3 pb-4 pe-4 ps-4 pt-2">
-          <LoginBrandPanel />
+          <LoginBrandPanel disabled={formBusy} />
           <section
             aria-labelledby={titleId}
             className="lk-shadow-sheet flex min-w-0 flex-[1_1_460px] flex-col rounded-[var(--lk-radius-sheet)] bg-[var(--lk-page)]"

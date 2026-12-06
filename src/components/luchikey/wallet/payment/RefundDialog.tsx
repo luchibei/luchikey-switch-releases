@@ -11,14 +11,15 @@ import {
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { paymentApi, type PaymentOrder } from "@/lib/api/relayPayment";
-import { formatUsd } from "@/lib/luchikey/format";
+import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
+import { formatPayAmount } from "@/lib/luchikey/payment";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../../account/accountQueries";
-import { paymentErrorText } from "./paymentText";
+import { methodLabel, paymentErrorText } from "./paymentText";
 
 const MAX_REASON_LENGTH = 500;
 
@@ -103,6 +104,46 @@ export function RefundDialog({
           }
         />
         <div className="flex flex-col gap-2 px-7 py-3">
+          {order && (
+            <div className="lk-panel rounded-[14px] px-3.5 py-2.5">
+              <dl className="m-0 grid grid-cols-[1fr_auto] items-baseline gap-x-4 gap-y-1.5 text-[12.5px]">
+                <dt className="text-[var(--lk-ink-3)]">
+                  {t("luchikey.orders.refundFacts.orderNo")}
+                </dt>
+                <dd className="lk-num m-0 font-semibold text-[var(--lk-ink-1)]">
+                  {order.outTradeNo}
+                </dd>
+                <dt className="text-[var(--lk-ink-3)]">
+                  {t("luchikey.orders.refundFacts.paid")}
+                </dt>
+                <dd className="lk-num m-0 font-semibold text-[var(--lk-ink-1)]">
+                  {`${formatPayAmount(order.payAmount, order.currency, i18n.language)} · ${methodLabel(t, order.paymentType)}`}
+                </dd>
+                <dt className="text-[var(--lk-ink-3)]">
+                  {t("luchikey.orders.refundFacts.credited")}
+                </dt>
+                <dd className="lk-num m-0 font-semibold text-[var(--lk-ink-1)]">
+                  {formatUsd(order.amount, i18n.language)}
+                  {order.bonusAmount > 0 && (
+                    <span className="text-[var(--lk-ink-3)]">
+                      {" "}
+                      （
+                      {t("luchikey.pay.paidFacts.bonusIncluded", {
+                        amount: formatUsd(order.bonusAmount, i18n.language),
+                      })}
+                      ）
+                    </span>
+                  )}
+                </dd>
+                <dt className="text-[var(--lk-ink-3)]">
+                  {t("luchikey.orders.refundFacts.createdAt")}
+                </dt>
+                <dd className="lk-num m-0 font-semibold text-[var(--lk-ink-1)]">
+                  {formatDateTime(order.createdAt, i18n.language)}
+                </dd>
+              </dl>
+            </div>
+          )}
           <label
             htmlFor={reasonId}
             className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
@@ -114,6 +155,7 @@ export function RefundDialog({
             rows={3}
             maxLength={MAX_REASON_LENGTH}
             disabled={sending}
+            placeholder={t("luchikey.orders.refundReasonPlaceholder")}
             className="rounded-[14px]"
             value={reason}
             onChange={(event) => {

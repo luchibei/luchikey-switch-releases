@@ -195,14 +195,19 @@ export function replayPendingProfilePatches(
   });
 }
 
-export function useProfile() {
+export function useProfile(options?: { pollWhileFrozen?: boolean }) {
   const signedIn = useRelaySignedIn();
+  const pollWhileFrozen = options?.pollWhileFrozen === true;
   return useQuery({
     queryKey: relayQueryKeys.profile,
     queryFn: () => profileApi.get(),
     enabled: signedIn,
     staleTime: PROFILE_STALE_MS,
     retry: retryTransient,
+    refetchInterval: pollWhileFrozen
+      ? (query) => ((query.state.data?.frozenBalance ?? 0) > 0 ? 30_000 : false)
+      : undefined,
+    refetchIntervalInBackground: pollWhileFrozen ? false : undefined,
   });
 }
 

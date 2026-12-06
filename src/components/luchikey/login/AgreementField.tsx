@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, RefreshCw } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -6,16 +6,17 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { PillButton } from "@/components/luchikey/kit";
+import { DialogActions, PillButton } from "@/components/luchikey/kit";
 import { cn } from "@/lib/utils";
 import type {
   RelayAgreementDocument,
   RelayLoginAgreement,
 } from "@/lib/api/relayAccount";
+import { AgreementDocumentBody } from "./AgreementDocumentBody";
+import { localizeAgreementTitle } from "./agreementTitle";
 
 /** 同意过哪一版协议（和网页版一样按 revision 记；协议更新后要重新勾选） */
 const AGREEMENT_STORAGE_KEY = "luchikey-login-agreement";
@@ -41,20 +42,59 @@ interface AgreementFieldProps {
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
   disabled?: boolean;
+  attention?: number;
 }
 
-/** 「我已阅读并同意《服务条款》、《隐私政策》……」：点标题看全文（纯文本，不渲染 HTML）。 */
+/** 「我已阅读并同意《服务条款》、《隐私政策》……」：点标题看全文（NoticeMarkdown 安全渲染）。 */
 export function AgreementField({
   agreement,
   checked,
   onCheckedChange,
   disabled = false,
+  attention = 0,
 }: AgreementFieldProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
   const [reading, setReading] = useState<RelayAgreementDocument | null>(null);
+  const [flagged, setFlagged] = useState(false);
+  const lastAttentionRef = useRef(attention);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const checkboxRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (checked) {
+      setFlagged(false);
+      lastAttentionRef.current = attention;
+      return;
+    }
+    if (attention > lastAttentionRef.current) {
+      lastAttentionRef.current = attention;
+      setFlagged(true);
+      const reduce =
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ??
+        false;
+      rowRef.current?.scrollIntoView?.({
+        block: "center",
+        behavior: reduce ? "auto" : "smooth",
+      });
+      checkboxRef.current?.focus({ preventScroll: true });
+    }
+  }, [attention, checked]);
+
+  const readingTitle = reading
+    ? localizeAgreementTitle(reading, locale)
+    : undefined;
 
   return (
-    <div className="flex items-start gap-2.5 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
+    <div
+      ref={rowRef}
+      data-attention={flagged ? "true" : undefined}
+      className={cn(
+        "-mx-2 flex items-start gap-2.5 rounded-[12px] px-2 py-1 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]",
+        flagged &&
+          "bg-[var(--lk-status-warn-bg)] ring-2 ring-[var(--lk-status-warn-dot)]",
+      )}
+    >
       {/* 勾选框只有 16px：垫一块透明的 36px 标签在它下面，点周围也能勾上 */}
       <span className="relative flex shrink-0">
         <label
@@ -66,10 +106,12 @@ export function AgreementField({
           )}
         />
         <Checkbox
+          ref={checkboxRef}
           id="lk-login-agreement"
           className="relative mt-px"
           checked={checked}
           disabled={disabled}
+          aria-invalid={flagged ? true : undefined}
           onCheckedChange={(value) => onCheckedChange(value === true)}
         />
       </span>
@@ -91,7 +133,9 @@ export function AgreementField({
               className="rounded-[6px] font-semibold text-[var(--lk-link)] hover:text-[var(--lk-link-hover)] hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline"
               onClick={() => setReading(doc)}
             >
-              {t("luchikey.login.agreementTitle", { title: doc.title })}
+              {t("luchikey.login.agreementTitle", {
+                title: localizeAgreementTitle(doc, locale),
+              })}
             </button>
           </Fragment>
         ))}
@@ -104,7 +148,7 @@ export function AgreementField({
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle className="text-[18px] font-extrabold leading-6 text-[var(--lk-ink-1)]">
-              {reading?.title}
+              {readingTitle}
             </DialogTitle>
             {agreement.updatedAt && (
               <DialogDescription className="text-[12.5px] text-[var(--lk-ink-3)]">
@@ -114,10 +158,13 @@ export function AgreementField({
               </DialogDescription>
             )}
           </DialogHeader>
-          <div className="max-h-[55vh] overflow-y-auto whitespace-pre-wrap break-words px-6 py-2 text-[13.5px] leading-[22px] text-[var(--lk-ink-2)]">
-            {reading?.contentMd}
-          </div>
-          <DialogFooter>
+          {reading && (
+            <AgreementDocumentBody
+              document={reading}
+              title={readingTitle ?? reading.title}
+            />
+          )}
+          <DialogActions>
             <PillButton variant="outline" onClick={() => setReading(null)}>
               {t("luchikey.login.agreementClose")}
             </PillButton>
@@ -130,7 +177,7 @@ export function AgreementField({
             >
               {t("luchikey.login.agreementAccept")}
             </PillButton>
-          </DialogFooter>
+          </DialogActions>
         </DialogContent>
       </Dialog>
     </div>

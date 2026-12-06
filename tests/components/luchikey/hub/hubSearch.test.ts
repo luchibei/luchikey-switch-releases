@@ -66,6 +66,7 @@ describe("hub feature registry", () => {
       "qqbot",
       "batchImage",
       "tutorial",
+      "videoTutorial",
       "tutorialClaudeCode",
       "tutorialCodex",
       "tutorialCodexImage",

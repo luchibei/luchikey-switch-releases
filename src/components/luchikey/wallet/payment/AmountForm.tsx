@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { ExternalLink, ListOrdered } from "lucide-react";
+import { ExternalLink, Info, ListOrdered } from "lucide-react";
 import {
   DialogActions,
   FormErrorAlert,
@@ -17,6 +17,7 @@ import {
   amountProblem,
   currencyDigits,
   formatPayAmount,
+  hasAmountPrecision,
   isCardMethod,
   orderMethods,
   quoteTopUp,
@@ -24,11 +25,18 @@ import {
   type BonusTier,
   type TopUpQuote,
 } from "@/lib/luchikey/payment";
+import {
+  methodIssue,
+  payableRange,
+  type MethodIssue,
+} from "@/lib/luchikey/methodFit";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import { LotteryRechargeHint } from "../../lottery/LotteryRechargeHint";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
+import { useSupportCenter } from "../../support/SupportCenter";
 import { useOpenRelayConsole } from "../../useOpenRelayConsole";
 import { AmountField } from "./AmountField";
+import { BonusNoticeCard } from "./BonusNoticeCard";
 import { CouponPicker } from "./CouponPicker";
 import {
   cardOnlyCurrencies,
@@ -37,21 +45,28 @@ import {
 } from "./couponPreselect";
 import { readLastChoice } from "./lastChoice";
 import { MethodPicker } from "./MethodPicker";
+import { NoMethodsPanel } from "./NoMethodsPanel";
 import { methodsByName } from "./paymentText";
 import {
   useOnPaymentReopen,
   useRefreshOnPaymentSwitch,
 } from "./paymentSwitches";
+import { PendingTopUpBanner } from "./PendingTopUpBanner";
 import { CouponQuotePanel, QuotePanel } from "./QuotePanel";
 import { TopUpHeading } from "./TopUpHeading";
+import { TopUpHelp } from "./TopUpHelp";
+import { useAutoSwitchMethod } from "./useAutoSwitchMethod";
+import { usePendingTopUp } from "./usePendingTopUp";
 import { useTopUpCoupon } from "./useTopUpCoupon";
 import { useTopUpState } from "./useTopUpState";
 import { useTopUpSubmit } from "./useTopUpSubmit";
 
 interface AmountFormProps {
   info: CheckoutInfo;
-  /** 优惠模式（config 里取；取不到按赠送） */
+  /** 优惠模式（config 里取兜底；优先用 checkout-info 的 bonusMode） */
   configMode: BonusMode;
+  /** 未完成订单过期兜底时长（分钟） */
+  timeoutMinutes?: number;
   onCreated: (order: CreatedOrder) => void;
   onClose: () => void;
   onCreatingChange: (creating: boolean) => void;
@@ -152,22 +167,29 @@ export function AmountForm(props: AmountFormProps) {
   const locale = i18n.language;
   const { watchRecharge } = useRelayAccount();
   const openConsole = useOpenRelayConsole();
+  const support = useSupportCenter();
   const methods = useMemo(() => methodsByName(info), [info]);
   const names = useMemo(() => orderMethods([...methods.keys()]), [methods]);
   const initial = useInitialChoice(initialCoupon, names, methods);
   const [amountText, setAmountText] = useState(initial.amount);
   const [amountTouched, setAmountTouched] = useState(false);
+  const [pendingDismissed, setPendingDismissed] = useState(false);
   const amountInputRef = useRef<HTMLInputElement>(null);
   const [method, setMethod] = useDefaultMethod(names, methods, initial.method);
   const order = useTopUpSubmit(props);
   const { creating } = order;
   const topUp = useTopUpState();
+  const pendingTopUp = usePendingTopUp(props.timeoutMinutes ?? 30);
   // 结账信息说关了余额直充，或公开设置说关了在线支付 / 余额直充：都不让付，说明为什么
   const closed = info.balanceDisabled || topUp !== "available";
   const closedText =
     topUp === "paymentOff"
       ? t("luchikey.pay.paymentDisabled")
       : t("luchikey.pay.balanceDisabled");
+
+  const bonusMode: BonusMode = info.bonusMode ?? props.configMode;
+  const effectiveMode: BonusMode = info.campaign ? "bonus" : bonusMode;
+  const tiers = useMemo(() => bonusTiers(info), [info]);
 
   const selected = method ? methods.get(method) : undefined;
   const currency = selected?.currency ?? "CNY";
@@ -180,9 +202,9 @@ export function AmountForm(props: AmountFormProps) {
       ? quoteTopUp({
           amount,
           method: selected,
-          tiers: bonusTiers(info),
+          tiers,
           multiplier: info.multiplier,
-          mode: info.campaign ? "bonus" : props.configMode,
+          mode: effectiveMode,
           globalFeeRate: info.globalFeeRate,
         })
       : null;
@@ -197,6 +219,79 @@ export function AmountForm(props: AmountFormProps) {
     currency,
     initialCoupon,
   });
+
+  const fitCtx = useMemo(
+    () => ({
+      tiers,
+      multiplier: info.multiplier,
+      mode: effectiveMode,
+      globalFeeRate: info.globalFeeRate,
+    }),
+    [tiers, info.multiplier, effectiveMode, info.globalFeeRate],
+  );
+  const issues = useMemo(() => {
+    const map = new Map<string, MethodIssue | null>();
+    for (const name of names) {
+      const m = methods.get(name);
+      if (m)
+        map.set(name, methodIssue(validAmount ? amount : 0, m, fitCtx, name));
+    }
+    return map;
+  }, [names, methods, validAmount, amount, fitCtx]);
+
+  const { switched, markManualPick } = useAutoSwitchMethod({
+    names,
+    methods,
+    method,
+    amountText,
+    amount,
+    validAmount,
+    issues,
+    ctx: fitCtx,
+    disabled: creating || closed || coupon.activeId !== null,
+    onSwitch: (next) => {
+      setMethod(next);
+      order.setError(null);
+    },
+  });
+
+  const noMethods = names.length === 0;
+  const allUnavailable =
+    names.length > 0 &&
+    names.every((name) => methods.get(name)?.available === false);
+  const nonCardAvailable = names.filter(
+    (name) => !isCardMethod(name) && methods.get(name)?.available !== false,
+  );
+  const hasPrecisionIssue =
+    Boolean(selected) && validAmount && !hasAmountPrecision(amount, currency);
+  const allOverLimit =
+    validAmount &&
+    !hasPrecisionIssue &&
+    nonCardAvailable.length > 0 &&
+    nonCardAvailable.every((name) => {
+      const issue = issues.get(name);
+      return issue?.kind === "tooLow" || issue?.kind === "tooHigh";
+    });
+  const allOverLimitText = useMemo(() => {
+    if (!allOverLimit) return null;
+    const range = payableRange(names, methods);
+    const fmt = (v: number) =>
+      formatPayAmount(v, currency, locale).replace(/\.0+$/, "");
+    const rangeText =
+      range.min > 0 && range.max > 0
+        ? t("luchikey.pay.amountPlaceholderRange", {
+            min: fmt(range.min),
+            max: fmt(range.max),
+          })
+        : range.min > 0
+          ? t("luchikey.pay.amountAtLeast", { min: fmt(range.min) })
+          : range.max > 0
+            ? t("luchikey.pay.amountAtMost", { max: fmt(range.max) })
+            : "";
+    return rangeText
+      ? t("luchikey.pay.noMethodForAmount", { range: rangeText })
+      : null;
+  }, [allOverLimit, names, methods, currency, locale, t]);
   const cardOnly = useMemo(
     () => cardOnlyCurrencies(names, methods),
     [names, methods],
@@ -229,7 +324,7 @@ export function AmountForm(props: AmountFormProps) {
       void openConsole("purchase");
       return;
     }
-    if (!validAmount || problem) {
+    if (!validAmount || problem || allOverLimit) {
       setAmountTouched(true);
       amountInputRef.current?.focus();
       return;
@@ -291,65 +386,116 @@ export function AmountForm(props: AmountFormProps) {
       <TopUpHeading />
       <div className="flex max-h-[min(62vh,540px)] flex-col gap-4 overflow-y-auto px-7 py-3">
         {closed ? <FormErrorAlert>{closedText}</FormErrorAlert> : null}
-        <MethodPicker
-          names={names}
-          methods={methods}
-          method={method}
-          disabled={creating}
-          onChange={(next) => {
-            setMethod(next);
-            order.setError(null);
-          }}
-        />
-        {!card && (
-          <AmountField
-            currency={currency}
-            globalMin={info.globalMin}
-            globalMax={info.globalMax}
-            min={selected?.singleMin ?? 0}
-            max={selected?.singleMax ?? 0}
-            bonusNotice={info.bonusNotice}
-            value={amountText}
-            problem={
-              problem ??
-              (amountTouched && !validAmount
-                ? t("luchikey.pay.needAmount")
-                : null)
-            }
-            disabled={creating}
-            inputRef={amountInputRef}
-            onChange={(next) => {
-              setAmountText(next);
-              setAmountTouched(false);
-              order.setError(null);
-            }}
+        {pendingTopUp && !pendingDismissed && (
+          <PendingTopUpBanner
+            match={pendingTopUp}
+            onResume={() => props.onCreated(pendingTopUp.latest.resume)}
+            onDismiss={() => setPendingDismissed(true)}
+            onOpenOrders={onOpenOrders}
           />
         )}
-        {!card && !closed && (
-          <CouponPicker
-            coupons={coupon.coupons}
-            loading={coupon.loading}
-            loadFailed={coupon.loadFailed}
-            goneName={coupon.goneName}
-            tierBonus={info.campaign !== null || info.bonusTiers.length > 0}
-            cardOnlyCurrencies={cardOnly}
-            onReload={coupon.reload}
-            selectedId={coupon.selectedId}
-            onChange={(id) => {
-              coupon.select(id);
-              order.setError(null);
-            }}
-            amount={validAmount ? amount : null}
-            currency={currency}
-            disabled={creating}
-            quote={coupon.quoteState}
-          />
+        {!closed && info.bonusNotice?.trim() && (
+          <BonusNoticeCard notice={info.bonusNotice.trim()} />
         )}
-        {!card && coupon.quote && (
-          <CouponQuotePanel quote={coupon.quote} locale={locale} />
-        )}
-        {!card && coupon.activeId === null && quote && !problem && (
-          <QuotePanel quote={quote} locale={locale} />
+        {noMethods && !closed ? (
+          <NoMethodsPanel />
+        ) : (
+          <>
+            <MethodPicker
+              names={names}
+              methods={methods}
+              method={method}
+              globalFeeRate={info.globalFeeRate}
+              issues={issues}
+              disabled={creating}
+              onChange={(next) => {
+                markManualPick();
+                setMethod(next);
+                order.setError(null);
+              }}
+            />
+            {switched && (
+              <p
+                role="status"
+                className="m-0 flex items-start gap-1.5 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]"
+              >
+                <Info
+                  aria-hidden="true"
+                  className="lk-icon mt-px h-4 w-4 shrink-0 text-[var(--lk-ink-3)]"
+                />
+                <span>{t("luchikey.pay.switchedMethod", switched)}</span>
+              </p>
+            )}
+            {allUnavailable && !closed && (
+              <div className="flex flex-col gap-1.5">
+                <FormErrorAlert>
+                  {t("luchikey.pay.allUnavailable")}
+                </FormErrorAlert>
+                <ContactSupportLink
+                  className="self-start"
+                  topic={t("luchikey.pay.noMethodsTopic")}
+                />
+              </div>
+            )}
+            {!card && (
+              <AmountField
+                currency={currency}
+                globalMin={info.globalMin}
+                globalMax={info.globalMax}
+                min={selected?.singleMin ?? 0}
+                max={selected?.singleMax ?? 0}
+                tiers={tiers}
+                mode={effectiveMode}
+                multiplier={info.multiplier}
+                value={amountText}
+                problem={
+                  allOverLimit
+                    ? null
+                    : (problem ??
+                      (amountTouched && !validAmount
+                        ? t("luchikey.pay.needAmount")
+                        : null))
+                }
+                disabled={creating}
+                inputRef={amountInputRef}
+                onChange={(next) => {
+                  setAmountText(next);
+                  setAmountTouched(false);
+                  order.setError(null);
+                }}
+              />
+            )}
+            {!card && !closed && (
+              <CouponPicker
+                coupons={coupon.coupons}
+                loading={coupon.loading}
+                loadFailed={coupon.loadFailed}
+                goneName={coupon.goneName}
+                tierBonus={info.campaign !== null || info.bonusTiers.length > 0}
+                cardOnlyCurrencies={cardOnly}
+                onReload={coupon.reload}
+                selectedId={coupon.selectedId}
+                onChange={(id) => {
+                  coupon.select(id);
+                  order.setError(null);
+                }}
+                amount={validAmount ? amount : null}
+                currency={currency}
+                disabled={creating}
+                quote={coupon.quoteState}
+              />
+            )}
+            {!card && coupon.quote && (
+              <CouponQuotePanel quote={coupon.quote} locale={locale} />
+            )}
+            {!card && coupon.activeId === null && quote && !problem && (
+              <QuotePanel
+                quote={quote}
+                locale={locale}
+                multiplier={info.multiplier}
+              />
+            )}
+          </>
         )}
         {/* 充值赠送抽奖（抽奖开着、有参与赠送的奖池时）；「查看奖池」先关掉这个对话框 */}
         {!closed && (
@@ -364,15 +510,34 @@ export function AmountForm(props: AmountFormProps) {
             {t("luchikey.pay.cardHint")}
           </p>
         )}
+        <TopUpHelp helpText={info.helpText} helpImage={info.helpImage} />
         {/* 关着时顶上已经说了原因：下单被拒的那条（还带「联系客服」）不再重复 */}
         {!closed && (
           <FormProblems
-            problem={null}
+            problem={allOverLimitText}
             error={order.error}
             pendingLimit={order.pendingLimit}
             onOpenOrders={onOpenOrders}
           />
         )}
+        <div className="flex flex-wrap items-center justify-center gap-1 pt-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+          <span>{t("luchikey.pay.invoiceHint")}</span>
+          {support.enabled ? (
+            <PillButton
+              variant="link"
+              size="sm"
+              className="h-auto p-0 text-[12px]"
+              onClick={onOpenOrders}
+            >
+              {t("luchikey.pay.invoiceLink")}
+            </PillButton>
+          ) : (
+            <ContactSupportLink
+              className="text-[12px]"
+              topic={t("luchikey.orders.invoiceTicket")}
+            />
+          )}
+        </div>
       </div>
       <DialogActions>
         <PillButton variant="muted" disabled={creating} onClick={onClose}>
@@ -385,6 +550,8 @@ export function AmountForm(props: AmountFormProps) {
           disabled={
             creating ||
             closed ||
+            noMethods ||
+            allOverLimit ||
             !method ||
             selected?.available === false ||
             (!card && couponBlocks)

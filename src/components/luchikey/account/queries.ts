@@ -13,6 +13,9 @@ export const relayQueryKeys = {
   status: ["luchikey-relay", "status"] as const,
   agreement: ["luchikey-relay", "agreement"] as const,
   dashboard: ["luchikey-relay", "dashboard"] as const,
+  homeRecentUsageAll: ["luchikey-relay", "home-recent-usage"] as const,
+  homeRecentUsage: (query: object) =>
+    ["luchikey-relay", "home-recent-usage", query] as const,
   usageTrend: ["luchikey-relay", "usage-trend"] as const,
   checkin: ["luchikey-relay", "checkin"] as const,
   keyDetail: (id: number) => ["luchikey-relay", "key-detail", id] as const,

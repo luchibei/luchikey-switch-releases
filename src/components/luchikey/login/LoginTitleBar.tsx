@@ -1,12 +1,25 @@
-import { useContext, type CSSProperties } from "react";
+import { useContext, useEffect, useState, type CSSProperties } from "react";
+import { useTranslation } from "react-i18next";
+import { Monitor, Moon, Sun } from "lucide-react";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
+import { IconCircleButton } from "@/components/luchikey/kit";
 import {
   STRIP_CONTROLS_ATTR,
   TITLE_STRIP,
   WindowControlsContext,
 } from "@/components/shell/AppPageHeader";
+import { useOptionalTheme } from "@/components/theme-provider";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { HoverTip } from "@/components/ui/hover-tip";
 import { EDITION } from "@/config/edition";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
+import { LanguageMenu } from "../shell/LanguageMenu";
 
 /**
  * 左边留白；macOS 左上角是红绿灯（约 70px），标志往右让开。和外壳的标题条（shell/TitleStrip）
@@ -29,18 +42,46 @@ const NO_DRAG_STYLE: CSSProperties = isMac()
  * Linux 44×36）。整条可以拖动窗口；标志不接收指针事件，按在上面也是在拖窗口。
  */
 export function LoginTitleBar() {
+  const { t } = useTranslation();
   const windowControls = useContext(WindowControlsContext);
+  const themeCtx = useOptionalTheme();
+  const [systemDark, setSystemDark] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    setSystemDark(media.matches);
+    const onChange = (event?: MediaQueryListEvent) => {
+      setSystemDark(event?.matches ?? media.matches);
+    };
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", onChange);
+      return () => media.removeEventListener("change", onChange);
+    }
+    media.addListener?.(onChange);
+    return () => media.removeListener?.(onChange);
+  }, []);
+
   // 自绘窗口按钮时没有系统标题栏，这一条必须能拖（Linux 也强制带上，同 AppPageHeader）
   const dragAttr = windowControls
     ? { "data-tauri-drag-region": true }
     : DRAG_REGION_ATTR;
   const startPadding =
     isMac() && !windowControls ? MAC_TRAFFIC_LIGHTS_PADDING : START_PADDING;
+  const resolvedDark =
+    themeCtx != null &&
+    (themeCtx.theme === "dark" || (themeCtx.theme === "system" && systemDark));
+  const appearanceLabel = t("luchikey.nav.appearance");
+  const appearanceIcon =
+    themeCtx?.theme === "system" ? Monitor : resolvedDark ? Moon : Sun;
 
   return (
     <header
       {...dragAttr}
-      className="lk-on-window flex shrink-0 items-center justify-between gap-4"
+      className="lk-on-window flex shrink-0 items-center gap-2"
       style={{
         height: TITLE_STRIP.height,
         paddingInlineStart: startPadding,
@@ -50,7 +91,7 @@ export function LoginTitleBar() {
         ...(DRAG_REGION_STYLE as CSSProperties),
       }}
     >
-      <span className="pointer-events-none flex min-w-0 items-center gap-2.5">
+      <span className="pointer-events-none me-auto flex min-w-0 items-center gap-2.5">
         <img
           src={luchikeyLogo}
           alt=""
@@ -61,6 +102,50 @@ export function LoginTitleBar() {
           {EDITION.appName}
         </span>
       </span>
+      <div
+        className="flex min-w-0 shrink-0 items-center gap-1"
+        style={NO_DRAG_STYLE}
+      >
+        <LanguageMenu />
+        {themeCtx && (
+          <DropdownMenu>
+            <HoverTip content={appearanceLabel} disableHoverableContent>
+              <DropdownMenuTrigger asChild>
+                <IconCircleButton
+                  aria-label={appearanceLabel}
+                  title=""
+                  icon={appearanceIcon}
+                  variant="white"
+                />
+              </DropdownMenuTrigger>
+            </HoverTip>
+            <DropdownMenuContent align="end">
+              <DropdownMenuRadioGroup
+                value={themeCtx.theme}
+                onValueChange={(v) =>
+                  themeCtx.setTheme(v as "system" | "light" | "dark")
+                }
+              >
+                <DropdownMenuRadioItem value="system">
+                  {t("settings.themeSystem")}
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="light">
+                  {t("settings.themeLight")}
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="dark">
+                  {t("settings.themeDark")}
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        {windowControls && (
+          <span
+            aria-hidden
+            className="ms-2 h-5 w-px bg-[var(--lk-line-strong)]"
+          />
+        )}
+      </div>
       {windowControls && (
         <div
           {...STRIP_CONTROLS_ATTR}
