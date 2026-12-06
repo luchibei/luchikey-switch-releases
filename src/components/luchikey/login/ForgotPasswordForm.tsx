@@ -8,10 +8,14 @@ import {
   FIELD_LABEL_CLASS,
   PillButton,
 } from "@/components/luchikey/kit";
-import { isRelayError } from "@/lib/api/relayAccount";
+import { isRelayError, type RelayAccountStatus } from "@/lib/api/relayAccount";
 import { authApi } from "@/lib/api/relayAuthPublic";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useCooldown } from "../account/useCooldown";
+import {
+  BrowserAuthSection,
+  type BrowserAuthSettings,
+} from "./BrowserAuthSection";
 import { FieldNote, InlineNote } from "./FieldNotes";
 import { FormAlert } from "./FormAlert";
 import { emailProblem } from "./authRules";
@@ -29,6 +33,10 @@ interface ForgotPasswordFormProps {
   onReset: () => void;
   /** 在网页控制台的找回密码页办 */
   onOpenWeb: () => void;
+  /** 站点公开设置（用于判断是否展示外部人机验证浏览器通道） */
+  settings?: BrowserAuthSettings | null;
+  /** 通过浏览器人机验证完成登录后回传会话 */
+  onSignedIn?: (status: RelayAccountStatus) => void;
   onBusyChange?: (busy: boolean) => void;
 }
 
@@ -42,6 +50,8 @@ export function ForgotPasswordForm({
   onSignIn,
   onReset,
   onOpenWeb,
+  settings,
+  onSignedIn,
   onBusyChange,
 }: ForgotPasswordFormProps) {
   const { t } = useTranslation();
@@ -193,6 +203,14 @@ export function ForgotPasswordForm({
       >
         <span className="lk-num">{sendLabel}</span>
       </PillButton>
+
+      <BrowserAuthSection
+        context="forgot"
+        settings={settings}
+        onSignedIn={onSignedIn}
+        disabled={sending}
+        onBusyChange={onBusyChange}
+      />
 
       <div className="flex flex-col items-start">
         <PillButton

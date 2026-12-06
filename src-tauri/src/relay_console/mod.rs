@@ -434,6 +434,17 @@ fn schedule_delayed_sweep(base_dir: PathBuf) {
 /// 打开控制台窗口；已经开着就切过去。`path` 是站内路径（如 `/keys`），给了就跳到那一页。
 pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<(), String> {
     let target = policy::console_url(path)?;
+    let navigate_existing = path.is_some_and(|value| !value.trim().is_empty());
+    open_with_url(app, target, navigate_existing, title)
+}
+
+/// 使用已构造好的同源目标 URL（如免密 SSO 链接）打开控制台窗口。
+pub fn open_with_url(
+    app: &AppHandle,
+    target: Url,
+    navigate_existing: bool,
+    title: Option<&str>,
+) -> Result<(), String> {
     let desired_proxy = crate::proxy::http_client::get_current_proxy_url()
         .as_deref()
         .and_then(normalize_webview_proxy_url);
@@ -460,7 +471,7 @@ pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<
             if let Some(next_title) = title.map(str::trim).filter(|value| !value.is_empty()) {
                 let _ = window.set_title(next_title);
             }
-            if path.is_some_and(|value| !value.trim().is_empty()) {
+            if navigate_existing {
                 window
                     .navigate(target)
                     .map_err(|e| format!("打开控制台页面失败: {e}"))?;

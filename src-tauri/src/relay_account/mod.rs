@@ -29,7 +29,6 @@ use tokio::sync::Mutex;
 
 pub use auth::{LoginInput, LoginOutcome, LogoutOutcome};
 pub(crate) use browser_auth::deliver_browser_auth_deeplink;
-#[allow(unused_imports)]
 pub use browser_auth::{cancel_browser_auth, BrowserAuthMode};
 pub use endpoints::CallArgs;
 pub use error::{RelayError, RelayErrorKind};

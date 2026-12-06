@@ -59,6 +59,11 @@ const zh: Messages = {
       legacyDuration: "总耗时（旧口径）",
       legacyHint:
         "旧口径从转发上游起计时，不含网关排队，数字可能比服务端实测小。",
+      waterfallTitle: "耗时拆解",
+      stageQueue: "网关排队",
+      stageUpstream: "上游等待",
+      stageTtft: "首字响应",
+      stageStream: "流式生成",
     },
     image: {
       title: "图片",
@@ -173,6 +178,11 @@ const zhTW: Messages = {
       legacyDuration: "總耗時（舊口徑）",
       legacyHint:
         "舊口徑從轉發上游起計時，不含閘道排隊，數字可能比伺服器實測小。",
+      waterfallTitle: "耗時拆解",
+      stageQueue: "閘道排隊",
+      stageUpstream: "上游等待",
+      stageTtft: "首字回應",
+      stageStream: "串流生成",
     },
     image: {
       title: "圖片",
@@ -288,6 +298,11 @@ const en: Messages = {
       legacyDuration: "Total (legacy)",
       legacyHint:
         "Legacy timing starts at upstream forward without gateway queuing and may be smaller than server-measured timing.",
+      waterfallTitle: "Timing breakdown",
+      stageQueue: "Gateway queue",
+      stageUpstream: "Upstream wait",
+      stageTtft: "Time to first token",
+      stageStream: "Streaming",
     },
     image: {
       title: "Image",

@@ -101,6 +101,8 @@ describe("profileApi", () => {
     });
     expect(read.emailBound).toBe(false);
     expect(read.thirdParty).toEqual({
+      google: false,
+      github: false,
       linuxdo: false,
       oidc: false,
       wechat: true,

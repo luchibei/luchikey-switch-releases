@@ -22,6 +22,7 @@ import {
   type RelayApiKey,
   type RelayGroup,
 } from "@/lib/api/relayAccount";
+import { keyEditApi } from "@/lib/api/relayKeyEdit";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { toast } from "@/lib/toast";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -31,6 +32,7 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../account/accountQueries";
+import { AllowedModelsPicker } from "./AllowedModelsPicker";
 import { ApplyKeyStep } from "./ApplyKeyStep";
 import {
   CreateKeyQuotaField,
@@ -194,6 +196,7 @@ function FormStep({
   });
   // 「同时使用其他分组」（可选）
   const [extraGroupIds, setExtraGroupIds] = useState<number[]>([]);
+  const [allowedModels, setAllowedModels] = useState<string[]>([]);
   const [quota, setQuota] = useState("");
   const [expiryMode, setExpiryMode] = useState<CreateExpiryMode>("never");
   const [customExpiryAt, setCustomExpiryAt] = useState("");
@@ -438,10 +441,26 @@ function FormStep({
         ...(whitelist.length > 0 && { ipWhitelist: whitelist }),
         ...(blacklist.length > 0 && { ipBlacklist: blacklist }),
       });
+      let createdKey = key;
+      if (allowedModels.length > 0) {
+        try {
+          await keyEditApi.update(key.id, { allowedModels });
+          createdKey = {
+            ...key,
+            allowedModels,
+          } as RelayApiKey;
+        } catch (modelErr) {
+          toast.error(
+            t("luchikey.keyTools.allowedModels.applyAfterCreateFailed", {
+              error: relayErrorMessage(t, modelErr),
+            }),
+          );
+        }
+      }
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
       }
-      onCreated(key);
+      onCreated(createdKey);
     } catch (err) {
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
@@ -654,6 +673,14 @@ function FormStep({
                     onChange={setExtraGroupIds}
                     groups={groups}
                     groupRates={groupRates}
+                    disabled={submitting}
+                  />
+                )}
+                {groupId && (
+                  <AllowedModelsPicker
+                    groupIds={[Number(groupId), ...extraGroupIds]}
+                    value={allowedModels}
+                    onChange={setAllowedModels}
                     disabled={submitting}
                   />
                 )}

@@ -88,6 +88,14 @@ describe("openRelayConsole", () => {
 
     await expect(openRelayConsolePath("/usage", "x")).resolves.toBe("app");
     expect(relayConsoleApi.open).toHaveBeenCalledWith("/usage", "x");
+
+    await expect(
+      openRelayConsolePath("/keys?tab=active", "LuchiKey 控制台"),
+    ).resolves.toBe("app");
+    expect(relayConsoleApi.open).toHaveBeenCalledWith(
+      "/keys?tab=active",
+      "LuchiKey 控制台",
+    );
   });
 });
 

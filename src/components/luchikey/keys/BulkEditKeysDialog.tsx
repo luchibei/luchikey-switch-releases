@@ -30,6 +30,7 @@ import {
   type BulkEditFormValues,
 } from "./bulkEditForm";
 import { formatBulkFailureLines, runBulk } from "./bulkKeyActions";
+import { AllowedModelsPicker } from "./AllowedModelsPicker";
 import { ExtraGroupsPicker } from "./ExtraGroupsPicker";
 import { GroupSelector } from "./GroupSelector";
 
@@ -356,6 +357,28 @@ function BulkEditBody({
               />
               {t("luchikey.keyEdit.neverExpires")}
             </label>
+          </BulkSection>
+
+          <BulkSection
+            checked={Boolean(values.applyAllowedModels)}
+            onCheckedChange={(checked) => set("applyAllowedModels", checked)}
+            label={t("luchikey.keyTools.allowedModels.label")}
+          >
+            <AllowedModelsPicker
+              groupIds={
+                values.applyGroup && values.groupId
+                  ? [
+                      Number(values.groupId),
+                      ...(values.applyExtraGroups ? values.extraGroupIds : []),
+                    ]
+                  : targets
+                      .flatMap((item) => item.groupIds ?? [item.groupId])
+                      .filter((id): id is number => typeof id === "number")
+              }
+              value={values.allowedModels ?? []}
+              onChange={(next) => set("allowedModels", next)}
+              disabled={busy}
+            />
           </BulkSection>
 
           <BulkSection

@@ -13,10 +13,10 @@ use crate::relay_account::types::{
     RedeemResult, RelayApiKey, RelayGroup, UsageTrend,
 };
 use crate::relay_account::{
-    AccountStatus, BindEmailInput, CallArgs, ChangePasswordInput, LoginInput, LoginOutcome,
-    LogoutOutcome, McpConsentDecideInput, McpConsentOutcome, McpConsentPreview, RegisterInput,
-    RelayAccount, RelayError, ResetPasswordInput, SignedOutOutcome, StudioOpenOutcome,
-    StudioTarget,
+    AccountStatus, BindEmailInput, BrowserAuthMode, CallArgs, ChangePasswordInput, LoginInput,
+    LoginOutcome, LogoutOutcome, McpConsentDecideInput, McpConsentOutcome, McpConsentPreview,
+    RegisterInput, RelayAccount, RelayError, ResetPasswordInput, SignedOutOutcome,
+    StudioOpenOutcome, StudioTarget,
 };
 
 pub struct RelayAccountState(pub Result<Arc<RelayAccount>, RelayError>);
@@ -73,6 +73,27 @@ pub async fn relay_auth_logout(
     state: State<'_, RelayAccountState>,
 ) -> Result<LogoutOutcome, RelayError> {
     Ok(state.account()?.logout().await)
+}
+
+/// 通过系统浏览器完成 OAuth / Passkey / 外部人机验证登录，回调换取令牌并写入凭据库
+#[tauri::command]
+pub async fn relay_browser_auth_start(
+    app: tauri::AppHandle,
+    state: State<'_, RelayAccountState>,
+    mode: BrowserAuthMode,
+    provider: Option<String>,
+) -> Result<AccountStatus, RelayError> {
+    state
+        .account()?
+        .login_via_browser(&app, mode, provider.as_deref())
+        .await
+}
+
+/// 取消当前等待中的浏览器登录流程
+#[tauri::command]
+pub fn relay_browser_auth_cancel() -> Result<(), RelayError> {
+    let _ = crate::relay_account::cancel_browser_auth();
+    Ok(())
 }
 
 #[tauri::command]

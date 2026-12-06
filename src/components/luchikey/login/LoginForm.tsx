@@ -19,6 +19,7 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys } from "../account/queries";
 import { AgreementGateField, useAgreementGate } from "./AgreementGate";
+import { BrowserAuthSection } from "./BrowserAuthSection";
 import { CaptchaImage } from "./CaptchaImage";
 import { InlineNote } from "./FieldNotes";
 import { ForgotNudge } from "./ForgotNudge";
@@ -440,6 +441,13 @@ export function LoginForm({
           ? t("luchikey.login.submitting")
           : t("luchikey.login.submit")}
       </PillButton>
+
+      <BrowserAuthSection
+        context="login"
+        onSignedIn={onSignedIn}
+        disabled={submitting}
+        onBusyChange={onBusyChange}
+      />
 
       <OAuthAccountHint
         onForgot={askForgot}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, RotateCw } from "lucide-react";
+import { ChevronDown, ChevronRight, History, RotateCw } from "lucide-react";
 import { PillButton, StatusPill, StatusStrip } from "@/components/luchikey/kit";
 import type { V1ListData } from "@/lib/api/relayStatus";
 import { formatPlatformName } from "@/lib/luchikey/relay";
@@ -9,6 +9,7 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { relayQueryKeys } from "../account/queries";
 import { useV1MonitorDetail } from "../account/statusQueries";
 import { TONE_FOR_HEALTH, formatLatency, formatRatio } from "./statusFormat";
+import { V1DegradationDialog } from "./V1DegradationDialog";
 import { buildV1Cells, v1HealthReasonText } from "./v1Format";
 
 /** V1 的可用率窗口（和网页控制台一样：7 / 15 / 30 天） */
@@ -88,6 +89,7 @@ export function V1MonitorRow({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState(false);
+  const [degradationOpen, setDegradationOpen] = useState(false);
   const [rowRef, near] = useNearRow();
   const wantDetail = expanded || (window !== "7d" && near);
   const hasCached =
@@ -230,6 +232,14 @@ export function V1MonitorRow({
               })}
             </span>
           )}
+          <PillButton
+            size="sm"
+            variant="ghost"
+            icon={History}
+            onClick={() => setDegradationOpen(true)}
+          >
+            {t("luchikey.status.degradation.open")}
+          </PillButton>
           {onReportIssue &&
             (item.health === "down" || item.health === "degraded") && (
               <PillButton
@@ -251,6 +261,12 @@ export function V1MonitorRow({
       />
 
       {expanded && <V1ModelDetail query={detailQuery} />}
+      <V1DegradationDialog
+        item={item}
+        open={degradationOpen}
+        locale={locale}
+        onOpenChange={setDegradationOpen}
+      />
     </section>
   );
 }

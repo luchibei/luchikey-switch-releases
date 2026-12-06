@@ -5,6 +5,7 @@ import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { PillButton, StatusPill, ToolGlyph } from "@/components/luchikey/kit";
 import { Checkbox } from "@/components/ui/checkbox";
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
+import { keyAllowedModels } from "@/lib/api/relayKeyEdit";
 import { keyGroups, maskKey } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
@@ -62,6 +63,9 @@ export function KeyDenseRow(props: KeyRowProps) {
     t,
     apiKey.ipWhitelist?.length ?? 0,
     apiKey.ipBlacklist?.length ?? 0,
+  );
+  const allowedModels = keyAllowedModels(
+    apiKey as typeof apiKey & { allowedModels?: readonly string[] | null },
   );
   const monthCostTitle = usage
     ? t("luchikey.keyTools.details.monthCost", {
@@ -131,6 +135,21 @@ export function KeyDenseRow(props: KeyRowProps) {
                 {view.effectiveStatusText}
               </StatusPill>
               <KeyRiskBadge keyId={apiKey.id} count={riskCount} />
+              {allowedModels.length > 0 && (
+                <StatusPill
+                  size="sm"
+                  tone="info"
+                  title={allowedModels.join(", ")}
+                >
+                  {allowedModels.length === 1
+                    ? t("luchikey.keyTools.allowedModels.badgeSingle", {
+                        model: allowedModels[0],
+                      })
+                    : t("luchikey.keyTools.allowedModels.badge", {
+                        count: allowedModels.length,
+                      })}
+                </StatusPill>
+              )}
               {inUseBy.length > 0 && (
                 <StatusPill size="sm" tone="cyan">
                   {t("luchikey.keys.inUse", {

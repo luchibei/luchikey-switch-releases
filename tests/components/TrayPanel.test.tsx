@@ -1165,4 +1165,33 @@ describe("TrayPanel compact quota presentation", () => {
     expect(bars[0].style.width).toBe("9%");
     expect(bars[3].style.width).toBe("100%");
   });
+
+  it("renders LuchiKey balance and quick navigation links and invokes tray action", async () => {
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    vi.mocked(trayPanelApi.state).mockResolvedValue({
+      ...state,
+      luchikey: {
+        signedIn: true,
+        accountLabel: "user@example.com",
+        balance: 42.5,
+        quickLinks: [
+          { id: "nav:page:lkHome", text: "首页" },
+          { id: "nav:page:lkKeys", text: "API Key" },
+          { id: "nav:page:lkWallet", text: "充值" },
+          { id: "nav:page:lkStatus", text: "服务状态" },
+        ],
+      },
+    });
+
+    renderPanel();
+
+    expect(await screen.findByTestId("tray-luchikey-card")).toBeVisible();
+    expect(screen.getByText("user@example.com")).toBeVisible();
+    expect(screen.getByTestId("tray-luchikey-balance")).toHaveTextContent(
+      "$42.50",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "充值" }));
+    expect(trayPanelApi.action).toHaveBeenCalledWith("nav:page:lkWallet");
+  });
 });

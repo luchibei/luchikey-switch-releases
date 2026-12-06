@@ -289,6 +289,24 @@ const zh: Messages = {
       enabled:
         "超过上限的请求最多排队 {{max}} 个，等 {{seconds}} 秒还没轮到就返回可重试的错误",
     },
+    allowedModels: {
+      label: "限制可用模型",
+      hint: "不勾选表示不限制，可调用所选分组下的全部模型。",
+      unrestricted: "不限模型",
+      selectedCount: "已选 {{count}} 个",
+      clear: "清空",
+      searchPlaceholder: "搜索模型 ID…",
+      pickGroupFirst: "请先选择分组，再筛选可用模型。",
+      loading: "正在加载分组可用模型…",
+      unavailable: "当前网关暂未返回分组模型列表。",
+      empty: "没有匹配的模型。",
+      remove: "移除模型 {{model}}",
+      badge: "限 {{count}} 个模型",
+      badgeSingle: "仅限 {{model}}",
+      factLabel: "模型白名单",
+      applyAfterCreateFailed:
+        "Key 已创建，但模型白名单未生效（{{error}}），可在编辑中重新设置。",
+    },
     bulk: {
       toggle: "多选",
       selectAll: "全选当前列表（{{n}}）",
@@ -611,6 +629,24 @@ const zhTW: Messages = {
       disabled: "超過上限的請求直接回傳可重試的錯誤（沒開排隊）",
       enabled:
         "超過上限的請求最多排隊 {{max}} 個，等 {{seconds}} 秒還沒輪到就回傳可重試的錯誤",
+    },
+    allowedModels: {
+      label: "限制可用模型",
+      hint: "不勾選表示不限制，可呼叫所選分組下的全部模型。",
+      unrestricted: "不限模型",
+      selectedCount: "已選 {{count}} 個",
+      clear: "清空",
+      searchPlaceholder: "搜尋模型 ID…",
+      pickGroupFirst: "請先選擇分組，再篩選可用模型。",
+      loading: "正在載入分組可用模型…",
+      unavailable: "目前閘道暫未回傳分組模型清單。",
+      empty: "沒有相符的模型。",
+      remove: "移除模型 {{model}}",
+      badge: "限 {{count}} 個模型",
+      badgeSingle: "僅限 {{model}}",
+      factLabel: "模型白名單",
+      applyAfterCreateFailed:
+        "Key 已建立，但模型白名單未生效（{{error}}），可在編輯中重新設定。",
     },
     bulk: {
       toggle: "多選",
@@ -943,6 +979,24 @@ const en: Messages = {
       disabled: "Requests over the limit return a retryable error (no queue)",
       enabled:
         "Up to {{max}} requests queue for {{seconds}}s before returning a retryable error",
+    },
+    allowedModels: {
+      label: "Allowed models",
+      hint: "Leave empty to allow all models in the selected group.",
+      unrestricted: "All models",
+      selectedCount: "{{count}} selected",
+      clear: "Clear",
+      searchPlaceholder: "Search model IDs…",
+      pickGroupFirst: "Select a group first to load available models.",
+      loading: "Loading group models…",
+      unavailable: "Model list is unavailable on this gateway.",
+      empty: "No matching models.",
+      remove: "Remove model {{model}}",
+      badge: "{{count}} models only",
+      badgeSingle: "Only {{model}}",
+      factLabel: "Allowed models",
+      applyAfterCreateFailed:
+        "Key created, but allowed models could not be saved ({{error}}). Update it in Edit.",
     },
     bulk: {
       toggle: "Select",

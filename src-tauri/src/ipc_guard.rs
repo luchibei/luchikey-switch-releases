@@ -386,6 +386,8 @@ mod tests {
         );
         for blocked in [
             "relay_call",
+            "relay_browser_auth_start",
+            "relay_browser_auth_cancel",
             "export_config_to_file",
             "export_diagnostic_bundle",
             "copy_secret_to_clipboard",

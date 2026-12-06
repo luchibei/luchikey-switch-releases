@@ -10,11 +10,20 @@ import { createTestQueryClient } from "../../../utils/testQueryClient";
 const relayAccountApi = vi.hoisted(() => ({
   createKey: vi.fn(),
 }));
+const keyEditApi = vi.hoisted(() => ({
+  detail: vi.fn(),
+  update: vi.fn(),
+  groupModels: vi.fn(async () => []),
+}));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
 
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
+}));
+vi.mock("@/lib/api/relayKeyEdit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayKeyEdit")>()),
+  keyEditApi,
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,

@@ -118,6 +118,20 @@ const zh: Messages = {
       wechat: "微信",
       dingtalk: "钉钉",
     },
+    browserAuth: {
+      divider: "或使用以下方式",
+      continueWith: "使用 {{provider}} 登录",
+      passkey: "使用通行密钥登录",
+      captchaLogin: "在浏览器中完成安全验证并登录",
+      captchaRegister: "在浏览器中完成安全验证并注册",
+      captchaForgot: "在浏览器中完成安全验证",
+      waitingTitle: "正在浏览器中完成验证…",
+      waitingHint:
+        "请在已打开的系统浏览器中完成「{{method}}」验证，完成后将自动回到应用。",
+      reopen: "重新打开",
+      cancel: "取消",
+      timeout: "浏览器验证已超时，请重试。",
+    },
     legal: {
       entry: "用户协议与隐私",
       title: "用户协议与隐私",
@@ -258,6 +272,20 @@ const zhTW: Messages = {
       openProfile: "開啟個人設定",
       wechat: "微信",
       dingtalk: "釘釘",
+    },
+    browserAuth: {
+      divider: "或使用以下方式",
+      continueWith: "使用 {{provider}} 登入",
+      passkey: "使用通行金鑰登入",
+      captchaLogin: "在瀏覽器中完成安全驗證並登入",
+      captchaRegister: "在瀏覽器中完成安全驗證並註冊",
+      captchaForgot: "在瀏覽器中完成安全驗證",
+      waitingTitle: "正在瀏覽器中完成驗證…",
+      waitingHint:
+        "請在已開啟的系統瀏覽器中完成「{{method}}」驗證，完成後將自動回到應用程式。",
+      reopen: "重新開啟",
+      cancel: "取消",
+      timeout: "瀏覽器驗證已逾時，請重試。",
     },
     legal: {
       entry: "使用者協議與隱私",
@@ -410,6 +438,20 @@ const en: Messages = {
       openProfile: "Open Profile",
       wechat: "WeChat",
       dingtalk: "DingTalk",
+    },
+    browserAuth: {
+      divider: "Or continue with",
+      continueWith: "Continue with {{provider}}",
+      passkey: "Sign in with Passkey",
+      captchaLogin: "Verify & sign in via browser",
+      captchaRegister: "Verify & sign up via browser",
+      captchaForgot: "Complete security check in browser",
+      waitingTitle: "Waiting for browser verification…",
+      waitingHint:
+        "Finish {{method}} in your system browser to return to the app automatically.",
+      reopen: "Reopen",
+      cancel: "Cancel",
+      timeout: "Browser verification timed out. Please try again.",
     },
     legal: {
       entry: "Terms & Privacy",

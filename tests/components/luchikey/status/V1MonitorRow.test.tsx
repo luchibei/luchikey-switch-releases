@@ -154,4 +154,72 @@ describe("V1 monitor row", () => {
     await user.click(retry);
     await waitFor(() => expect(screen.getByText(/99\.5%/)).toBeInTheDocument());
   });
+
+  it("opens degradation check history dialog and handles records and 404 fallback", async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockReset();
+    mockInvoke.mockResolvedValueOnce({
+      items: [item({ id: 92, degradation_check_enabled: true })],
+    });
+    const data = await statusApi.v1List();
+
+    const signedInStatus = {
+      signedIn: true,
+      remembered: true,
+      twoFactorPending: false,
+      host: "sub2api.luchikey.com",
+      user: { id: 1, email: "a@b.com", username: "a", role: "user" },
+    };
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    client.setQueryData(relayQueryKeys.status, signedInStatus);
+    mockInvoke.mockResolvedValueOnce({
+      items: [
+        {
+          id: 1,
+          model: "claude-sonnet-4-5",
+          status: "degraded",
+          reason: "slow_response",
+          latency_ms: 3400,
+          checked_at: "2026-12-05T10:00:00Z",
+          message: "TTFT 3.4s",
+        },
+      ],
+      total: 1,
+    });
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <V1MonitorRow item={data.items[0]} locale={i18n.language} window="7d" />
+      </QueryClientProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "降级历史" }));
+    expect(
+      await screen.findByText(/Claude V1 · 降级检查历史/),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("TTFT 3.4s")).toBeInTheDocument();
+    expect(screen.getByText(/耗时 3\.4 s/)).toBeInTheDocument();
+    unmount();
+
+    const client404 = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    client404.setQueryData(relayQueryKeys.status, signedInStatus);
+    mockInvoke.mockRejectedValueOnce({
+      kind: "notFound",
+      status: 404,
+      message: "not found",
+    });
+    render(
+      <QueryClientProvider client={client404}>
+        <V1MonitorRow item={data.items[0]} locale={i18n.language} window="7d" />
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "降级历史" }));
+    expect(
+      await screen.findByText("当前网关暂不支持查看降级检查历史。"),
+    ).toBeInTheDocument();
+  });
 });

@@ -853,5 +853,77 @@ describe("PricesPage", () => {
 
       expect(await screen.findByText("受保护广场说明")).toBeInTheDocument();
     });
+
+    it("switches to Available Channels tab and displays channels or legacy fallback", async () => {
+      mockInvoke.mockImplementation(
+        async (cmd: string, args?: { endpoint?: string }) => {
+          if (cmd === "relay_account_status") {
+            return {
+              signedIn: true,
+              remembered: true,
+              twoFactorPending: false,
+              host: "sub2api.luchikey.com",
+              user: { id: 1, email: "user@example.com", username: "" },
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+            return { model_plaza_enabled: true };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "pricing.list") {
+            return {
+              description: "",
+              usd_to_cny_rate: 7.2,
+              usd_to_cny_rate_defaulted: false,
+              currency: { wallet_currency: "USD", wallet_unit_value: 1 },
+              groups: [],
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "channels.available") {
+            return [
+              {
+                id: 11,
+                name: "OpenAI 专线",
+                platform: "openai",
+                status: "active",
+                description: "低延迟直连",
+                group_ids: [1],
+                group_names: ["Codex 标准"],
+                models: ["gpt-6.2-sol", "gpt-5"],
+                rate_multiplier: 0.8,
+              },
+            ];
+          }
+          if (cmd === "relay_call" && args?.endpoint === "groups.rates") {
+            return {};
+          }
+          if (cmd === "relay_groups_list") {
+            return [];
+          }
+          return null;
+        },
+      );
+
+      const user = userEvent.setup();
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <PricesPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      const channelsTab = await screen.findByRole("button", {
+        name: "可用渠道",
+      });
+      await user.click(channelsTab);
+
+      expect(
+        await screen.findByTestId("lk-available-channels-view"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("OpenAI 专线")).toBeInTheDocument();
+      expect(screen.getByText("Codex 标准")).toBeInTheDocument();
+      expect(screen.getByText("gpt-6.2-sol")).toBeInTheDocument();
+    });
   });
 });

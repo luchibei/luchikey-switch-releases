@@ -1,5 +1,14 @@
 import { z } from "zod";
-import { bool, num, optionalNum, optionalStr, str } from "./relayGateway";
+import {
+  bool,
+  list,
+  num,
+  optionalNum,
+  optionalStr,
+  relayCall,
+  str,
+  type RelayEndpoint,
+} from "./relayGateway";
 
 const NamedSchema = z
   .object({ id: num(), name: str() })
@@ -203,3 +212,53 @@ export const UsageLogSchema: z.ZodType<UsageLog> = BaseUsageLogSchema.and(
 
 /** 导出 CSV 用的明细（同 UsageLog） */
 export type UsageExportLog = UsageLog;
+
+const UsageTimingStageSchema = z
+  .object({
+    name: str(),
+    label: optionalStr(),
+    start_ms: optionalNum(),
+    duration_ms: optionalNum(),
+  })
+  .transform((stage) => ({
+    name: stage.name,
+    label: stage.label ?? null,
+    startMs: stage.start_ms ?? null,
+    durationMs: stage.duration_ms ?? null,
+  }));
+
+const UsageTimingSchema = z
+  .object({
+    total_ms: optionalNum(),
+    duration_ms: optionalNum(),
+    ttft_ms: optionalNum(),
+    first_token_ms: optionalNum(),
+    queue_ms: optionalNum(),
+    queue_wait_ms: optionalNum(),
+    upstream_wait_ms: optionalNum(),
+    upstream_first_byte_ms: optionalNum(),
+    stream_ms: optionalNum(),
+    streaming_ms: optionalNum(),
+    attempts: optionalNum(),
+    stages: list(UsageTimingStageSchema),
+  })
+  .transform((timing) => ({
+    totalMs: timing.total_ms ?? timing.duration_ms ?? null,
+    ttftMs: timing.ttft_ms ?? timing.first_token_ms ?? null,
+    queueMs: timing.queue_ms ?? timing.queue_wait_ms ?? null,
+    upstreamWaitMs:
+      timing.upstream_wait_ms ?? timing.upstream_first_byte_ms ?? null,
+    streamMs: timing.stream_ms ?? timing.streaming_ms ?? null,
+    attempts: timing.attempts ?? null,
+    stages: timing.stages,
+  }));
+
+export type UsageTiming = z.output<typeof UsageTimingSchema>;
+
+export const usageLogApi = {
+  /** 单条用量明细的耗时拆解瀑布（`GET /api/v1/usage/:id/timing`） */
+  timing: (id: number): Promise<UsageTiming> =>
+    relayCall("usage.timing" as RelayEndpoint, UsageTimingSchema, {
+      path: { id: String(id) },
+    }),
+};

@@ -33,6 +33,7 @@ import { ProfileSection } from "./ProfileSection";
 import { QqBotSection } from "./QqBotSection";
 import { SecurityRecordsSection } from "./SecurityRecordsSection";
 import { SessionsSection } from "./SessionsSection";
+import { ThirdPartyBindingsRow } from "./ThirdPartyBindingsRow";
 import { TwoFactorRow } from "./TwoFactorRow";
 
 /**
@@ -215,6 +216,7 @@ export function AccountPage() {
                 <LoginEmailRow profile={profile.data} />
                 <TwoFactorRow />
                 <PasskeysRow profile={profile.data} />
+                <ThirdPartyBindingsRow profile={profile.data} />
               </AccountSection>
               <McpSection />
               <BalanceNotifySection profile={profile.data} />

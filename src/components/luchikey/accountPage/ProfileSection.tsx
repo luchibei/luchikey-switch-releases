@@ -10,6 +10,8 @@ type ThirdParty = keyof Profile["thirdParty"];
 
 /** 第三方登录的徽标顺序（和网页控制台一样） */
 const THIRD_PARTY_ORDER: readonly ThirdParty[] = [
+  "google",
+  "github",
   "linuxdo",
   "oidc",
   "wechat",

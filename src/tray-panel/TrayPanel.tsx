@@ -14,6 +14,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import i18n from "i18next";
 import { useTranslation } from "react-i18next";
 import {
+  Activity,
   AlertTriangle,
   Check,
   ChevronLeft,
@@ -21,11 +22,14 @@ import {
   Download,
   ExternalLink,
   Feather,
+  Home,
+  KeyRound,
   Loader2,
   Plus,
   Power,
   Search,
   Settings,
+  Wallet,
 } from "lucide-react";
 import { AppGlyph } from "@/components/shell/AppGlyph";
 import { AppTooltipProvider } from "@/components/ui/hover-tip";
@@ -45,6 +49,7 @@ import {
   trayPanelApi,
   type CardRect,
   type PanelApp,
+  type PanelLuchikey,
   type PanelPlacement,
   type PanelQuota,
   type PanelRow,
@@ -1501,6 +1506,12 @@ export function TrayPanel() {
                     {state.feedback}
                   </div>
                 )}
+                {state?.luchikey && (
+                  <LuchikeyTrayCard
+                    luchikey={state.luchikey}
+                    onAction={action}
+                  />
+                )}
                 {(() => {
                   const now = new Date();
                   const mainHasReset = apps.some((entry) =>
@@ -1626,5 +1637,77 @@ export function TrayPanel() {
         )}
       </div>
     </AppTooltipProvider>
+  );
+}
+
+function quickLinkIcon(id: string) {
+  if (id.endsWith(":lkKeys")) return KeyRound;
+  if (id.endsWith(":lkWallet")) return Wallet;
+  if (id.endsWith(":lkStatus")) return Activity;
+  return Home;
+}
+
+/** 托盘面板顶部的 LuchiKey 账号余额与快捷导航卡（遵循 Apple HIG 紧凑层级） */
+function LuchikeyTrayCard({
+  luchikey,
+  onAction,
+}: {
+  luchikey: PanelLuchikey;
+  onAction: (id: string) => void;
+}) {
+  const balanceText =
+    luchikey.signedIn && luchikey.balance !== null
+      ? `$${luchikey.balance.toFixed(2)}`
+      : null;
+
+  return (
+    <div
+      data-testid="tray-luchikey-card"
+      className="mx-1 mb-1 rounded-xl bg-black/[0.035] p-2 dark:bg-white/[0.055]"
+    >
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <img
+            src={luchikeyLogo}
+            alt=""
+            draggable={false}
+            className="h-4 w-4 shrink-0 rounded-[4px]"
+          />
+          <span className="truncate text-[12px] font-semibold text-foreground">
+            {luchikey.accountLabel || "LuchiKey"}
+          </span>
+        </div>
+        {balanceText && (
+          <span
+            data-testid="tray-luchikey-balance"
+            className="shrink-0 text-[12px] font-bold tabular-nums text-emerald-600 dark:text-emerald-400"
+          >
+            {balanceText}
+          </span>
+        )}
+      </div>
+      {luchikey.quickLinks.length > 0 && (
+        <div className="mt-1.5 grid grid-cols-2 gap-1">
+          {luchikey.quickLinks.map((link) => {
+            const Icon = quickLinkIcon(link.id);
+            return (
+              <button
+                key={link.id}
+                type="button"
+                data-other-item
+                onClick={() => onAction(link.id)}
+                className={cn(
+                  "flex items-center gap-1.5 rounded-lg bg-white/75 px-2 py-1 text-left text-[11.5px] font-medium text-foreground/90 shadow-[0_0.5px_1px_rgba(0,0,0,0.06)] transition-colors hover:bg-white dark:bg-white/[0.08] dark:hover:bg-white/[0.14]",
+                  FOCUS_RING,
+                )}
+              >
+                <Icon className="h-3 w-3 shrink-0 text-muted-foreground" />
+                <span className="truncate">{link.text}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

@@ -46,10 +46,31 @@ const zh: Messages = {
     memberSince: "注册时间",
     thirdParty: "已绑定的第三方登录",
     providers: {
+      google: "Google",
+      github: "GitHub",
       linuxdo: "LinuxDo",
       oidc: "OIDC",
       wechat: "微信",
       dingtalk: "钉钉",
+    },
+    bindings: {
+      title: "第三方账号绑定",
+      hint: "绑定后可直接用第三方账号登录网页控制台与桌面端",
+      bound: "已绑定",
+      unbound: "未绑定",
+      bind: "绑定",
+      unbind: "解绑",
+      bindOpened:
+        "已在浏览器中打开 {{provider}} 授权页，完成后返回应用即可自动刷新",
+      bindFailed: "发起 {{provider}} 绑定失败：{{reason}}",
+      bindInvalidUrl: "网关未返回有效的授权链接",
+      unbindTitle: "解绑 {{provider}}？",
+      unbindMessage: "解绑后将无法再使用该 {{provider}} 账号登录，确定继续吗？",
+      unbindConfirm: "确认解绑",
+      unbindSuccess: "已解绑 {{provider}}",
+      unbindFailed: "解绑 {{provider}} 失败：{{reason}}",
+      lastMethodNote:
+        "当前账号未绑定登录邮箱，请先绑定邮箱后再解绑唯一的第三方账号。",
     },
   },
   password: {
@@ -183,10 +204,31 @@ const zhTW: Messages = {
     memberSince: "註冊時間",
     thirdParty: "已綁定的第三方登入",
     providers: {
+      google: "Google",
+      github: "GitHub",
       linuxdo: "LinuxDo",
       oidc: "OIDC",
       wechat: "微信",
       dingtalk: "釘釘",
+    },
+    bindings: {
+      title: "第三方帳號綁定",
+      hint: "綁定後可直接用第三方帳號登入網頁控制台與桌面端",
+      bound: "已綁定",
+      unbound: "未綁定",
+      bind: "綁定",
+      unbind: "解綁",
+      bindOpened:
+        "已在瀏覽器中開啟 {{provider}} 授權頁，完成後返回應用程式即可自動重新整理",
+      bindFailed: "發起 {{provider}} 綁定失敗：{{reason}}",
+      bindInvalidUrl: "閘道未傳回有效的授權連結",
+      unbindTitle: "解綁 {{provider}}？",
+      unbindMessage: "解綁後將無法再使用該 {{provider}} 帳號登入，確定繼續嗎？",
+      unbindConfirm: "確認解綁",
+      unbindSuccess: "已解綁 {{provider}}",
+      unbindFailed: "解綁 {{provider}} 失敗：{{reason}}",
+      lastMethodNote:
+        "目前帳號未綁定登入信箱，請先綁定信箱後再解綁唯一的第三方帳號。",
     },
   },
   password: {
@@ -322,10 +364,32 @@ const en: Messages = {
     memberSince: "Member since",
     thirdParty: "Linked sign-in methods",
     providers: {
+      google: "Google",
+      github: "GitHub",
       linuxdo: "LinuxDo",
       oidc: "OIDC",
       wechat: "WeChat",
       dingtalk: "DingTalk",
+    },
+    bindings: {
+      title: "Third-party bindings",
+      hint: "Link third-party accounts to sign in to the web console and desktop app",
+      bound: "Linked",
+      unbound: "Not linked",
+      bind: "Link",
+      unbind: "Unlink",
+      bindOpened:
+        "Opened {{provider}} authorization in your browser; return to refresh",
+      bindFailed: "Failed to link {{provider}}: {{reason}}",
+      bindInvalidUrl: "Gateway did not return a valid authorization URL",
+      unbindTitle: "Unlink {{provider}}?",
+      unbindMessage:
+        "You will no longer be able to sign in with this {{provider}} account. Continue?",
+      unbindConfirm: "Unlink",
+      unbindSuccess: "Unlinked {{provider}}",
+      unbindFailed: "Failed to unlink {{provider}}: {{reason}}",
+      lastMethodNote:
+        "Bind a sign-in email before unlinking your only third-party sign-in method.",
     },
   },
   password: {

@@ -10,6 +10,7 @@ import type {
   RelayKeyUsage,
 } from "@/lib/api/relayAccount";
 import type { KeyConcurrencyItem } from "@/lib/api/relayKeyConcurrency";
+import { keyAllowedModels } from "@/lib/api/relayKeyEdit";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import type { RelayAppId } from "@/config/edition";
 import { formatUsd } from "@/lib/luchikey/format";
@@ -145,6 +146,9 @@ export function KeyRow(props: KeyRowProps) {
     apiKey.ipWhitelist?.length ?? 0,
     apiKey.ipBlacklist?.length ?? 0,
   );
+  const allowedModels = keyAllowedModels(
+    apiKey as typeof apiKey & { allowedModels?: readonly string[] | null },
+  );
   const concurrencyLimit = apiKey.concurrencyLimit ?? 0;
   const maxWaiting = queuePolicy?.maxWaiting ?? 0;
   const currentConcurrency = concurrency?.currentConcurrency ?? 0;
@@ -253,8 +257,20 @@ export function KeyRow(props: KeyRowProps) {
                 riskCount > 0 ||
                 acknowledgedRiskCount > 0 ||
                 currentConcurrency > 0 ||
-                currentWaiting > 0) && (
+                currentWaiting > 0 ||
+                allowedModels.length > 0) && (
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  {allowedModels.length > 0 && (
+                    <StatusPill tone="info" title={allowedModels.join(", ")}>
+                      {allowedModels.length === 1
+                        ? t("luchikey.keyTools.allowedModels.badgeSingle", {
+                            model: allowedModels[0],
+                          })
+                        : t("luchikey.keyTools.allowedModels.badge", {
+                            count: allowedModels.length,
+                          })}
+                    </StatusPill>
+                  )}
                   {currentConcurrency > 0 && (
                     <StatusPill
                       tone={
@@ -333,6 +349,7 @@ export function KeyRow(props: KeyRowProps) {
             }
             primaryGroup={primaryGroup ?? apiKey.group}
             usable={usable}
+            allowedModels={allowedModels}
             todayText={
               usage
                 ? t("luchikey.keys.todayCost", {

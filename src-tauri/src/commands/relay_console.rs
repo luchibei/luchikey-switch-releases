@@ -2,18 +2,27 @@
 //!
 //! 两个命令都是 async 的：在后台线程上建窗口，Windows 上不会卡住界面线程。
 
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
+
+use crate::commands::RelayAccountState;
 
 /// 打开中转站控制台窗口（已经开着就切过去）。`path` 是站内路径，如 `/keys`；`title` 是
-/// 当前语言的窗口标题。
+/// 当前语言的窗口标题。已登录时优先通过 `StudioTarget::Console` 一次性换票免密进入，
+/// 网关不支持或申请失败时静默降级为原控制台地址。
 #[tauri::command]
 pub async fn open_relay_console(
     app: AppHandle,
+    relay_state: State<'_, RelayAccountState>,
     path: Option<String>,
     title: Option<String>,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::relay_console::open(&app, path.as_deref(), title.as_deref())
+    let sso_url = match relay_state.0.as_ref() {
+        Ok(account) => account.console_handoff_url(path.as_deref()).await,
+        Err(_) => None,
+    };
+    tauri::async_runtime::spawn_blocking(move || match sso_url {
+        Some(target) => crate::relay_console::open_with_url(&app, target, true, title.as_deref()),
+        None => crate::relay_console::open(&app, path.as_deref(), title.as_deref()),
     })
     .await
     .map_err(|e| format!("打开控制台任务失败: {e}"))?

@@ -1,5 +1,9 @@
 import type { RelayApiKey } from "@/lib/api/relayAccount";
-import type { KeyDetail, KeyUpdate } from "@/lib/api/relayKeyEdit";
+import {
+  keyAllowedModels,
+  type KeyDetail,
+  type KeyUpdate,
+} from "@/lib/api/relayKeyEdit";
 import { fromLocalInput, toLocalInput } from "./expiryModel";
 
 /**
@@ -27,6 +31,8 @@ export interface KeyFormValues {
   rateLimit5h: string;
   rateLimit1d: string;
   rateLimit7d: string;
+  /** 允许调用的模型白名单；空列表表示不限制 */
+  allowedModels?: readonly string[];
 }
 
 export type KeyFormProblem =
@@ -152,6 +158,7 @@ export function formValuesFromKey(
     rateLimit5h: limitText(key.rateLimit5h),
     rateLimit1d: limitText(key.rateLimit1d),
     rateLimit7d: limitText(key.rateLimit7d),
+    allowedModels: detail?.allowedModels ?? keyAllowedModels(key),
   };
 }
 
@@ -211,11 +218,15 @@ const sameList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((item, index) => item === b[index]);
 
 /** 两组分组是不是同一些（不看顺序） */
-const sameSet = (a: readonly number[], b: readonly number[]) => {
+const sameSet = <T>(a: readonly T[], b: readonly T[]) => {
   const left = new Set(a);
   const right = new Set(b);
-  return left.size === right.size && [...left].every((id) => right.has(id));
+  return left.size === right.size && [...left].every((item) => right.has(item));
 };
+
+const normalizeModels = (models: readonly string[] | undefined): string[] => [
+  ...new Set((models ?? []).map((item) => item.trim()).filter(Boolean)),
+];
 
 /** 分组变了没有：主分组换了，或其余分组不是原来那些（不看顺序） */
 export function groupsChanged(
@@ -285,6 +296,9 @@ export function keyUpdateFromForm(
   ];
   const changed = groupsChanged(initial, values);
 
+  const beforeModels = normalizeModels(initial.allowedModels);
+  const nextModels = normalizeModels(values.allowedModels);
+
   const update: KeyUpdate = {
     ...(name !== initial.name.trim() && { name }),
     // 和网页控制台一样：主分组排第一（网关要求），其余分组跟在后面
@@ -302,6 +316,7 @@ export function keyUpdateFromForm(
     ...(rate5h !== before.rate5h && { rateLimit5h: rate5h }),
     ...(rate1d !== before.rate1d && { rateLimit1d: rate1d }),
     ...(rate7d !== before.rate7d && { rateLimit7d: rate7d }),
+    ...(!sameSet(nextModels, beforeModels) && { allowedModels: nextModels }),
   };
   return { update };
 }

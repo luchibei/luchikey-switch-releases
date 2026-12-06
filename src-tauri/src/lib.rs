@@ -1883,6 +1883,8 @@ pub fn run() {
             commands::relay_auth_login,
             commands::relay_auth_login_2fa,
             commands::relay_auth_logout,
+            commands::relay_browser_auth_start,
+            commands::relay_browser_auth_cancel,
             commands::relay_dashboard,
             commands::relay_usage_trend,
             commands::relay_call,

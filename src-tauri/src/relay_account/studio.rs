@@ -109,6 +109,37 @@ fn build_handoff_url(target: StudioTarget, code: &str) -> Result<String, RelayEr
     Ok(url.to_string())
 }
 
+/// 严格校验控制台站内相对跳转路径（防开放重定向）：必须以单个 `/` 开头，不含 `//`、`\` 或控制字符。
+pub(crate) fn sanitize_console_next_path(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty()
+        || !trimmed.starts_with('/')
+        || trimmed.starts_with("//")
+        || trimmed.contains('\\')
+        || trimmed.chars().any(char::is_control)
+        || trimmed.len() > 512
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn build_console_sso_url(origin: &str, code: &str, next: Option<&str>) -> Result<Url, RelayError> {
+    let base = Url::parse(origin)
+        .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad console origin: {e}")))?;
+    let mut url = base.join("/desktop-auth/console").map_err(|e| {
+        RelayError::new(RelayErrorKind::Local, format!("bad console sso path: {e}"))
+    })?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("code", code);
+        if let Some(next_path) = sanitize_console_next_path(next) {
+            pairs.append_pair("next", &next_path);
+        }
+    }
+    Ok(url)
+}
+
 fn can_fallback_plain(kind: RelayErrorKind) -> bool {
     matches!(
         kind,
@@ -220,6 +251,32 @@ impl RelayAccount {
         }
     }
 
+    /// 申请控制台一次性免密登录链接（`${HOME_URL}/desktop-auth/console?code=...&next=...`）。
+    /// 未登录或网关尚不支持 `console` target 时返回 `None`，由调用方静默降级为原控制台地址。
+    pub async fn console_handoff_url(&self, next_path: Option<&str>) -> Option<Url> {
+        let (code, session_id) = match self.mint_handoff_code(StudioTarget::Console).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                log::debug!(
+                    "console SSO handoff unavailable, falling back to plain console URL: {}",
+                    crate::error_for_log(&err.to_string())
+                );
+                return None;
+            }
+        };
+        let still_same_session = {
+            let state = self.state.lock().await;
+            state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.id() == session_id)
+        };
+        if !still_same_session {
+            return None;
+        }
+        build_console_sso_url(StudioTarget::Console.origin(), &code, next_path).ok()
+    }
+
     async fn mint_handoff_code(&self, target: StudioTarget) -> Result<(String, u64), RelayError> {
         for attempt in 0..2 {
             let request =
@@ -299,5 +356,41 @@ mod unit_tests {
         let printed = format!("{handoff:?}");
         assert!(!printed.contains("secret-handoff-code-value"));
         assert!(printed.contains("[redacted]"));
+    }
+
+    #[test]
+    fn console_sso_url_validates_next_path_and_blocks_open_redirect() {
+        assert_eq!(
+            sanitize_console_next_path(Some(" /keys?tab=active ")).as_deref(),
+            Some("/keys?tab=active")
+        );
+        for bad in [
+            "",
+            "   ",
+            "keys",
+            "//evil.example/keys",
+            "https://evil.example/keys",
+            "/keys\\evil",
+            "/keys\r\nSet-Cookie: a=b",
+        ] {
+            assert_eq!(sanitize_console_next_path(Some(bad)), None, "{bad:?}");
+        }
+
+        let sso = build_console_sso_url(
+            StudioTarget::Console.origin(),
+            "handoff_token_012345",
+            Some("/keys"),
+        )
+        .unwrap();
+        assert_eq!(sso.path(), "/desktop-auth/console");
+        let params: std::collections::HashMap<String, String> = sso
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert_eq!(
+            params.get("code").map(String::as_str),
+            Some("handoff_token_012345")
+        );
+        assert_eq!(params.get("next").map(String::as_str), Some("/keys"));
     }
 }

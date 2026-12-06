@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RefreshCw, Tags } from "lucide-react";
-import { PillButton, SheetHeader } from "@/components/luchikey/kit";
+import {
+  PillButton,
+  SegmentedSwitch,
+  SheetHeader,
+} from "@/components/luchikey/kit";
 import type { PricingGroup, PricingModel } from "@/lib/api/relayPricing";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { copyText } from "@/lib/clipboard";
@@ -21,6 +25,7 @@ import { requestCreateKey } from "../keys/createKeyIntent";
 import { useContactSupport } from "../support/contact/ContactCenter";
 import { ContactSupportLink } from "../support/contact/ContactSupportLink";
 import { useTopUpState } from "../wallet/payment/useTopUpState";
+import { AvailableChannelsView } from "./AvailableChannelsView";
 import { ByModelList } from "./ByModelList";
 import { PriceDescription } from "./PriceDescription";
 import { PriceFilters } from "./PriceFilters";
@@ -72,6 +77,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
 
   const [prefs, setPrefs] = usePricePrefs();
   const { mode, platform, groupId, rate, imageOnly } = prefs;
+  const [section, setSection] = useState<"pricing" | "channels">("pricing");
   const [search, setSearch] = useState("");
   const [keyScope, setKeyScope] = useState<{
     groupIds: number[];
@@ -542,64 +548,94 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
         className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         <div className="flex flex-col gap-4 pb-8 pe-[22px] ps-[30px] pt-[18px]">
-          {canShowPublicPlaza && (
-            <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--lk-notice-bg)] px-4 py-2.5 text-[12.5px] text-[var(--lk-ink-2)]">
-              <div className="flex items-center gap-2">
-                <Tags className="h-4 w-4 shrink-0 text-[var(--lk-link)]" />
-                <span>{t("luchikey.pricing.plazaNotice")}</span>
-              </div>
-              <PillButton size="sm" onClick={() => openLogin()}>
-                {t("luchikey.pricing.goSignInButton")}
-              </PillButton>
+          {signedIn && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <SegmentedSwitch<"pricing" | "channels">
+                ariaLabel={t("luchikey.pricing.sectionLabel")}
+                value={section}
+                onChange={setSection}
+                options={[
+                  {
+                    value: "pricing",
+                    label: t("luchikey.pricing.sectionPricing"),
+                  },
+                  {
+                    value: "channels",
+                    label: t("luchikey.pricing.sectionChannels"),
+                  },
+                ]}
+              />
             </div>
           )}
 
-          <PriceDescription
-            text={
-              signedIn
-                ? descriptionQuery.data || pricingQuery.data?.description || ""
-                : (plazaQuery.data?.description ?? "")
-            }
-          />
-
-          {activeQuery.isError && pricingData && (
-            <div className="rounded-2xl bg-[var(--lk-status-warn-bg)] px-4 py-2 text-[12.5px] text-[var(--lk-status-warn-fg)]">
-              {t("luchikey.pricing.staleBanner")}
-            </div>
-          )}
-
-          {(signedIn || canShowPublicPlaza) && pricingData && (
+          {signedIn && section === "channels" ? (
+            <AvailableChannelsView signedIn={signedIn} />
+          ) : (
             <>
-              <PriceFilters
-                mode={mode}
-                onModeChange={(next) => setPrefs({ mode: next })}
-                platforms={platforms}
-                platform={activePlatform}
-                onPlatformChange={(next) => setPrefs({ platform: next })}
-                groupOptions={groupOptions}
-                groupId={activeGroupId}
-                onGroupIdChange={(next) => setPrefs({ groupId: next })}
-                rateOptions={rateOptions}
-                rate={activeRate}
-                onRateChange={(next) => setPrefs({ rate: next })}
-                hasImageModels={hasImageModels}
-                imageOnly={imageOnly}
-                onImageOnlyChange={(next) => setPrefs({ imageOnly: next })}
-                hasActiveFilters={hasActiveFilters}
-                onResetFilters={resetFilters}
-                search={search}
-                onSearchChange={setSearch}
-                keyScope={keyScopeDisplay}
-                onClearKeyScope={keyScope ? () => setKeyScope(null) : undefined}
+              {canShowPublicPlaza && (
+                <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--lk-notice-bg)] px-4 py-2.5 text-[12.5px] text-[var(--lk-ink-2)]">
+                  <div className="flex items-center gap-2">
+                    <Tags className="h-4 w-4 shrink-0 text-[var(--lk-link)]" />
+                    <span>{t("luchikey.pricing.plazaNotice")}</span>
+                  </div>
+                  <PillButton size="sm" onClick={() => openLogin()}>
+                    {t("luchikey.pricing.goSignInButton")}
+                  </PillButton>
+                </div>
+              )}
+
+              <PriceDescription
+                text={
+                  signedIn
+                    ? descriptionQuery.data ||
+                      pricingQuery.data?.description ||
+                      ""
+                    : (plazaQuery.data?.description ?? "")
+                }
               />
 
-              <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
-                {t("luchikey.pricing.parityNote")}
-              </p>
+              {activeQuery.isError && pricingData && (
+                <div className="rounded-2xl bg-[var(--lk-status-warn-bg)] px-4 py-2 text-[12.5px] text-[var(--lk-status-warn-fg)]">
+                  {t("luchikey.pricing.staleBanner")}
+                </div>
+              )}
+
+              {(signedIn || canShowPublicPlaza) && pricingData && (
+                <>
+                  <PriceFilters
+                    mode={mode}
+                    onModeChange={(next) => setPrefs({ mode: next })}
+                    platforms={platforms}
+                    platform={activePlatform}
+                    onPlatformChange={(next) => setPrefs({ platform: next })}
+                    groupOptions={groupOptions}
+                    groupId={activeGroupId}
+                    onGroupIdChange={(next) => setPrefs({ groupId: next })}
+                    rateOptions={rateOptions}
+                    rate={activeRate}
+                    onRateChange={(next) => setPrefs({ rate: next })}
+                    hasImageModels={hasImageModels}
+                    imageOnly={imageOnly}
+                    onImageOnlyChange={(next) => setPrefs({ imageOnly: next })}
+                    hasActiveFilters={hasActiveFilters}
+                    onResetFilters={resetFilters}
+                    search={search}
+                    onSearchChange={setSearch}
+                    keyScope={keyScopeDisplay}
+                    onClearKeyScope={
+                      keyScope ? () => setKeyScope(null) : undefined
+                    }
+                  />
+
+                  <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
+                    {t("luchikey.pricing.parityNote")}
+                  </p>
+                </>
+              )}
+
+              {renderState()}
             </>
           )}
-
-          {renderState()}
         </div>
       </div>
     </>

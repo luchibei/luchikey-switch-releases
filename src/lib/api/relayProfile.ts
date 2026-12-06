@@ -53,6 +53,8 @@ const ProfileSchema = z
     total_recharged: num(),
     // 老网关没有这个字段：当作有邮箱（能改密码）
     email_bound: bool(true),
+    google_bound: bool(),
+    github_bound: bool(),
     linuxdo_bound: bool(),
     oidc_bound: bool(),
     wechat_bound: bool(),
@@ -88,6 +90,8 @@ const ProfileSchema = z
     emailBound: profile.email_bound,
     /** 绑定了的第三方登录 */
     thirdParty: {
+      google: profile.google_bound,
+      github: profile.github_bound,
       linuxdo: profile.linuxdo_bound,
       oidc: profile.oidc_bound,
       wechat: profile.wechat_bound,
@@ -101,9 +105,38 @@ type ParsedProfile = z.output<typeof ProfileSchema>;
  * 解析出来的资料一定带 `frozenBalance`（缺了是 0）；类型上把它标成可选，
  * 手写的资料（测试夹具、乐观更新）可以不写它，读的地方按 `?? 0` 处理。
  */
-export type Profile = Omit<ParsedProfile, "frozenBalance"> & {
+export type Profile = Omit<ParsedProfile, "frozenBalance" | "thirdParty"> & {
   frozenBalance?: number;
+  thirdParty: {
+    google?: boolean;
+    github?: boolean;
+    linuxdo: boolean;
+    oidc: boolean;
+    wechat: boolean;
+    dingtalk: boolean;
+  };
 };
+
+export type ThirdPartyProvider =
+  | "google"
+  | "github"
+  | "oidc"
+  | "linuxdo"
+  | "wechat"
+  | "dingtalk";
+
+const IdentityBindStartSchema = z
+  .object({
+    auth_url: optionalStr(),
+    authorize_url: optionalStr(),
+    url: optionalStr(),
+    redirect_url: optionalStr(),
+  })
+  .transform((d) => ({
+    authUrl: d.auth_url ?? d.authorize_url ?? d.url ?? d.redirect_url ?? "",
+  }));
+
+export type IdentityBindStartResult = z.output<typeof IdentityBindStartSchema>;
 
 /** 改资料：只发给了的字段 */
 export interface ProfileUpdate {
@@ -173,6 +206,21 @@ export const emailBindingApi = {
     relayCall("emailBinding.sendCode", z.unknown(), { body: { email } }).then(
       () => undefined,
     ),
+};
+
+/** 第三方账号绑定：发起 OAuth 绑定链接与解绑 */
+export const identityBindingApi = {
+  start: (provider: ThirdPartyProvider): Promise<IdentityBindStartResult> =>
+    relayCall(
+      "account.startIdentityBinding" as RelayEndpoint,
+      IdentityBindStartSchema,
+      { body: { provider } },
+    ),
+
+  unbind: (provider: ThirdPartyProvider): Promise<void> =>
+    relayCall("account.unbindIdentity" as RelayEndpoint, z.unknown(), {
+      path: { provider },
+    }).then(() => undefined),
 };
 
 /** 同一类验证码多久能再发一次（网关的冷却） */

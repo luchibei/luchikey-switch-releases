@@ -36,6 +36,9 @@ const trafficApi = vi.hoisted(() => ({
   report: vi.fn(),
   keys: vi.fn(),
 }));
+const usageLogApi = vi.hoisted(() => ({
+  timing: vi.fn(),
+}));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
@@ -55,6 +58,10 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
 vi.mock("@/lib/api/relayTraffic", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayTraffic")>()),
   trafficApi,
+}));
+vi.mock("@/lib/api/relayUsageLog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayUsageLog")>()),
+  usageLogApi,
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -242,6 +249,15 @@ beforeEach(() => {
     recordedSince: null,
   });
   trafficApi.keys.mockReset().mockResolvedValue([]);
+  usageLogApi.timing.mockReset().mockResolvedValue({
+    totalMs: null,
+    ttftMs: null,
+    queueMs: null,
+    upstreamWaitMs: null,
+    streamMs: null,
+    attempts: null,
+    stages: [],
+  });
   account.reportError.mockReset();
   toast.success.mockReset();
   toast.error.mockReset();

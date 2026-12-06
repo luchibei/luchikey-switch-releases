@@ -7,6 +7,7 @@ import {
   optionalStr,
   relayCall,
   str,
+  type RelayEndpoint,
 } from "./relayGateway";
 import { statusV2Api } from "./relayStatusV2";
 
@@ -324,10 +325,59 @@ const V1DetailSchema = z
     models: d.models,
   }));
 
+const V1DegradationCheckItemSchema = z
+  .object({
+    id: optionalNum(),
+    model: optionalStr(),
+    status: str("unknown"),
+    reason: optionalStr(),
+    trigger_reason: optionalStr(),
+    health_reason: optionalStr(),
+    latency_ms: optionalNum(),
+    ttft_ms: optionalNum(),
+    checked_at: optionalStr(),
+    created_at: optionalStr(),
+    message: optionalStr(),
+    summary: optionalStr(),
+    detail: optionalStr(),
+  })
+  .transform((c) => ({
+    id: c.id,
+    model: c.model,
+    status: c.status.trim().toLowerCase(),
+    health: normalizeV1Health(c.status),
+    reason: c.reason ?? c.trigger_reason ?? c.health_reason ?? null,
+    latencyMs: c.latency_ms ?? c.ttft_ms ?? null,
+    checkedAt: c.checked_at ?? c.created_at ?? null,
+    message: c.message ?? c.summary ?? c.detail ?? null,
+  }));
+
+const V1DegradationChecksSchema = z
+  .union([
+    z
+      .object({
+        items: list(V1DegradationCheckItemSchema),
+        checks: list(V1DegradationCheckItemSchema),
+        total: optionalNum(),
+      })
+      .transform((d) => {
+        const items = d.items.length > 0 ? d.items : d.checks;
+        return { items, total: d.total ?? items.length };
+      }),
+    list(V1DegradationCheckItemSchema).transform((items) => ({
+      items,
+      total: items.length,
+    })),
+  ])
+  .transform((d) => d);
+
 export type V3StatusData = z.output<typeof V3StatusSchema>;
 export type V3IncidentsData = z.output<typeof V3IncidentsSchema>;
 export type V1ListData = z.output<typeof V1ListSchema>;
 export type V1DetailData = z.output<typeof V1DetailSchema>;
+export type V1DegradationChecksData = z.output<
+  typeof V1DegradationChecksSchema
+>;
 
 export const statusApi = {
   ...statusV2Api,
@@ -344,4 +394,10 @@ export const statusApi = {
   v1List: (): Promise<V1ListData> => relayCall("monitor.v1List", V1ListSchema),
   v1Detail: (id: number): Promise<V1DetailData> =>
     relayCall("monitor.v1Detail", V1DetailSchema, { path: { id: String(id) } }),
+  v1DegradationChecks: (id: number): Promise<V1DegradationChecksData> =>
+    relayCall(
+      "monitor.v1DegradationChecks" as RelayEndpoint,
+      V1DegradationChecksSchema,
+      { path: { id: String(id) } },
+    ),
 };

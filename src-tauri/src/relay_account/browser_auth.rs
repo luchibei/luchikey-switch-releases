@@ -26,11 +26,21 @@ const CALLBACK_PATH: &str = "/auth/callback";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub enum BrowserAuthMode {
+    #[serde(rename = "oauth")]
     OAuth,
     Passkey,
     Captcha,
+}
+
+impl BrowserAuthMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OAuth => "oauth",
+            Self::Passkey => "passkey",
+            Self::Captcha => "captcha",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -96,21 +106,44 @@ fn parse_http_callback_request(raw: &str) -> Option<BrowserAuthCallback> {
     parse_callback_query(query)
 }
 
+fn normalize_provider(provider: Option<&str>) -> Result<Option<String>, RelayError> {
+    let Some(raw) = provider.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let valid = raw.len() <= 32
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if valid {
+        Ok(Some(raw.to_ascii_lowercase()))
+    } else {
+        Err(RelayError::invalid_input("invalid oauth provider"))
+    }
+}
+
 fn build_browser_auth_url(
     origin: &str,
-    auth_path: &str,
+    mode: BrowserAuthMode,
+    provider: Option<&str>,
     redirect_uri: &str,
     state: &str,
 ) -> Result<String, RelayError> {
     let base = Url::parse(origin)
         .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad gateway origin: {e}")))?;
     let mut url = base
-        .join(auth_path)
+        .join("/desktop-auth")
         .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad auth path: {e}")))?;
-    url.query_pairs_mut()
-        .append_pair("redirect_uri", redirect_uri)
-        .append_pair("state", state)
-        .append_pair("target", "desktop");
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("mode", mode.as_str());
+        if let Some(provider) = provider {
+            pairs.append_pair("provider", provider);
+        }
+        pairs
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("state", state)
+            .append_pair("target", "desktop");
+    }
     Ok(url.to_string())
 }
 
@@ -128,7 +161,6 @@ fn html_response(status_line: &str, title: &str, body_text: &str) -> Vec<u8> {
 }
 
 /// 取消当前正在等待的浏览器认证回调（若有）。
-#[allow(dead_code)]
 pub fn cancel_browser_auth() -> bool {
     let guard = ACTIVE_AUTH
         .lock()
@@ -186,13 +218,13 @@ pub(crate) fn deliver_browser_auth_deeplink(url_str: &str) -> bool {
 impl RelayAccount {
     /// 启动浏览器认证流程（默认 5 分钟超时），等待回环 HTTP 或 `luchikey://auth/callback` 回调，
     /// 再用 `POST /auth/studio-handoff/exchange { code, target: "desktop" }` 换取令牌并持久化会话。
-    #[allow(dead_code)]
     pub async fn login_via_browser(
         &self,
         app: &tauri::AppHandle,
-        auth_path: &str,
+        mode: BrowserAuthMode,
+        provider: Option<&str>,
     ) -> Result<AccountStatus, RelayError> {
-        self.login_via_browser_with(auth_path, BROWSER_AUTH_TIMEOUT, |url| {
+        self.login_via_browser_with(mode, provider, BROWSER_AUTH_TIMEOUT, |url| {
             let app = app.clone();
             let url = url.to_string();
             async move {
@@ -204,10 +236,10 @@ impl RelayAccount {
         .await
     }
 
-    #[allow(dead_code)]
     pub(crate) async fn login_via_browser_with<F, Fut>(
         &self,
-        auth_path: &str,
+        mode: BrowserAuthMode,
+        provider: Option<&str>,
         timeout: Duration,
         open_url: F,
     ) -> Result<AccountStatus, RelayError>
@@ -215,6 +247,7 @@ impl RelayAccount {
         F: FnOnce(&str) -> Fut,
         Fut: std::future::Future<Output = Result<(), String>>,
     {
+        let provider = normalize_provider(provider)?;
         let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| {
             RelayError::new(
                 RelayErrorKind::Local,
@@ -227,8 +260,13 @@ impl RelayAccount {
             .port();
         let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
         let state = new_csrf_state();
-        let auth_url =
-            build_browser_auth_url(self.client.origin(), auth_path, &redirect_uri, &state)?;
+        let auth_url = build_browser_auth_url(
+            self.client.origin(),
+            mode,
+            provider.as_deref(),
+            &redirect_uri,
+            &state,
+        )?;
 
         let flow_id = NEXT_FLOW_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
@@ -427,14 +465,21 @@ mod tests {
         let account = test_account(&origin);
 
         let status = account
-            .login_via_browser_with("/auth/oauth/github", Duration::from_secs(5), |auth_url| {
-                let parsed = Url::parse(auth_url).unwrap();
-                let params: std::collections::HashMap<String, String> = parsed
-                    .query_pairs()
-                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                    .collect();
-                let redirect_uri = params.get("redirect_uri").unwrap().clone();
-                let state = params.get("state").unwrap().clone();
+            .login_via_browser_with(
+                BrowserAuthMode::OAuth,
+                Some("github"),
+                Duration::from_secs(5),
+                |auth_url| {
+                    let parsed = Url::parse(auth_url).unwrap();
+                    assert_eq!(parsed.path(), "/desktop-auth");
+                    let params: std::collections::HashMap<String, String> = parsed
+                        .query_pairs()
+                        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                        .collect();
+                    assert_eq!(params.get("mode").map(String::as_str), Some("oauth"));
+                    assert_eq!(params.get("provider").map(String::as_str), Some("github"));
+                    let redirect_uri = params.get("redirect_uri").unwrap().clone();
+                    let state = params.get("state").unwrap().clone();
                 async move {
                     tokio::spawn(async move {
                         let cb_url = Url::parse(&redirect_uri).unwrap();
@@ -481,37 +526,47 @@ mod tests {
         let account = test_account(&origin);
 
         let status = account
-            .login_via_browser_with("/auth/passkey", Duration::from_secs(5), |auth_url| {
-                let parsed = Url::parse(auth_url).unwrap();
-                let state = parsed
-                    .query_pairs()
-                    .find(|(k, _)| k == "state")
-                    .unwrap()
-                    .1
-                    .into_owned();
-                async move {
-                    tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                        let dl = format!(
-                            "luchikey://auth/callback?code=handoff_code_1234567890&state={state}"
-                        );
-                        assert!(deliver_browser_auth_deeplink(&dl));
-                    });
-                    Ok(())
-                }
-            })
+            .login_via_browser_with(
+                BrowserAuthMode::Passkey,
+                None,
+                Duration::from_secs(5),
+                |auth_url| {
+                    let parsed = Url::parse(auth_url).unwrap();
+                    let state = parsed
+                        .query_pairs()
+                        .find(|(k, _)| k == "state")
+                        .unwrap()
+                        .1
+                        .into_owned();
+                    async move {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            let dl = format!(
+                                "luchikey://auth/callback?code=handoff_code_1234567890&state={state}"
+                            );
+                            assert!(deliver_browser_auth_deeplink(&dl));
+                        });
+                        Ok(())
+                    }
+                },
+            )
             .await
             .expect("deeplink callback should complete browser auth");
         assert!(status.signed_in);
 
         let cancelled = account
-            .login_via_browser_with("/auth/passkey", Duration::from_secs(5), |_| async {
-                tokio::spawn(async {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                    assert!(cancel_browser_auth());
-                });
-                Ok(())
-            })
+            .login_via_browser_with(
+                BrowserAuthMode::Captcha,
+                None,
+                Duration::from_secs(5),
+                |_| async {
+                    tokio::spawn(async {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        assert!(cancel_browser_auth());
+                    });
+                    Ok(())
+                },
+            )
             .await
             .unwrap_err();
         assert_eq!(cancelled.reason.as_deref(), Some("BROWSER_AUTH_CANCELLED"));

@@ -7,6 +7,7 @@ import {
   optionalStr,
   relayCall,
   str,
+  type RelayEndpoint,
 } from "./relayGateway";
 
 const IntervalSchema = z
@@ -265,6 +266,46 @@ export type PricingCurrency = NonNullable<z.output<typeof CurrencySchema>>;
 export type RelayModelPricing = z.output<typeof ModelPricingSchema>;
 export type RelayGroupRates = z.output<typeof GroupRatesSchema>;
 
+const AvailableChannelSchema = z
+  .object({
+    id: num(),
+    name: str(),
+    platform: str(),
+    status: str("active"),
+    description: str(),
+    group_ids: list(num()),
+    group_names: list(str()),
+    models: list(str()),
+    rate_multiplier: optionalNum(),
+    priority: optionalNum(),
+  })
+  .transform((ch) => ({
+    id: ch.id,
+    name: ch.name,
+    platform: ch.platform,
+    status: ch.status,
+    description: ch.description,
+    groupIds: ch.group_ids,
+    groupNames: ch.group_names,
+    models: ch.models,
+    rateMultiplier: ch.rate_multiplier ?? null,
+    priority: ch.priority ?? null,
+  }));
+
+export type AvailableChannel = z.output<typeof AvailableChannelSchema>;
+
+const AvailableChannelsSchema = z
+  .union([
+    z.array(AvailableChannelSchema),
+    z
+      .object({
+        items: list(AvailableChannelSchema),
+        channels: list(AvailableChannelSchema),
+      })
+      .transform((obj) => (obj.channels.length > 0 ? obj.channels : obj.items)),
+  ])
+  .transform((items) => items);
+
 export const pricingApi = {
   list: (): Promise<RelayModelPricing> =>
     relayCall("pricing.list", ModelPricingSchema),
@@ -272,4 +313,6 @@ export const pricingApi = {
     relayCall("pricing.plaza", ModelPricingSchema),
   groupRates: (): Promise<RelayGroupRates> =>
     relayCall("groups.rates", GroupRatesSchema),
+  availableChannels: (): Promise<AvailableChannel[]> =>
+    relayCall("channels.available" as RelayEndpoint, AvailableChannelsSchema),
 };

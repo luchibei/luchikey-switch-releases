@@ -26,6 +26,8 @@ export interface BulkEditFormValues {
   ipWhitelist: string;
   applyIpBlacklist: boolean;
   ipBlacklist: string;
+  applyAllowedModels?: boolean;
+  allowedModels?: readonly string[];
 }
 
 export const INITIAL_BULK_EDIT_VALUES: BulkEditFormValues = {
@@ -52,6 +54,8 @@ export const INITIAL_BULK_EDIT_VALUES: BulkEditFormValues = {
   ipWhitelist: "",
   applyIpBlacklist: false,
   ipBlacklist: "",
+  applyAllowedModels: false,
+  allowedModels: [],
 };
 
 export type BulkEditProblem =
@@ -147,6 +151,15 @@ export function bulkUpdateFromForm(
     const list = ipList(values.ipBlacklist);
     if (list === null) return { problem: "badIp" };
     update.ipBlacklist = list;
+    hasAny = true;
+  }
+
+  if (values.applyAllowedModels) {
+    update.allowedModels = [
+      ...new Set(
+        (values.allowedModels ?? []).map((item) => item.trim()).filter(Boolean),
+      ),
+    ];
     hasAny = true;
   }
 

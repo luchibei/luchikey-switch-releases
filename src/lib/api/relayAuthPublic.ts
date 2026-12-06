@@ -1,4 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
 import { z } from "zod";
+import type { RelayAccountStatus } from "./relayAccount";
 import { bool, num, optionalStr, relayCall, str } from "./relayGateway";
 
 /**
@@ -30,6 +32,22 @@ const PromoSchema = z
     bonusAmount: value.bonus_amount,
     errorCode: value.error_code,
   }));
+
+export type BrowserAuthMode = "oauth" | "passkey" | "captcha";
+
+/** 浏览器回调登录（OAuth / Passkey / 外部人机验证）：后端启动一次性回环监听并打开系统浏览器 */
+export const browserAuthApi = {
+  start: (
+    mode: BrowserAuthMode,
+    provider?: string | null,
+  ): Promise<RelayAccountStatus> =>
+    invoke("relay_browser_auth_start", {
+      mode,
+      provider: provider ?? null,
+    }),
+
+  cancel: (): Promise<void> => invoke("relay_browser_auth_cancel"),
+};
 
 export const authApi = {
   /** 给注册用的邮箱发 6 位验证码（15 分钟有效；同一个邮箱 60 秒内只能发一次） */

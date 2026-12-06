@@ -81,6 +81,7 @@ pub struct TrayTexts {
     pub luchikey_signed_in: &'static str,
     pub luchikey_signed_in_balance: &'static str,
     pub luchikey_signed_out: &'static str,
+    pub luchikey_home: &'static str,
     pub luchikey_topup: &'static str,
     pub luchikey_keys: &'static str,
     pub luchikey_status: &'static str,
@@ -214,6 +215,7 @@ impl TrayTexts {
                 luchikey_signed_in: "LuchiKey · {account}",
                 luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
                 luchikey_signed_out: "LuchiKey · Not signed in",
+                luchikey_home: "Open Home",
                 luchikey_topup: "Open Top-up",
                 luchikey_keys: "Open API Keys",
                 luchikey_status: "Open Service Status",
@@ -285,6 +287,7 @@ impl TrayTexts {
                 luchikey_signed_in: "LuchiKey · {account}",
                 luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
                 luchikey_signed_out: "LuchiKey · 로그인되지 않음",
+                luchikey_home: "홈 열기",
                 luchikey_topup: "충전 열기",
                 luchikey_keys: "API Key 열기",
                 luchikey_status: "서비스 상태 열기",
@@ -354,6 +357,7 @@ impl TrayTexts {
                 luchikey_signed_in: "LuchiKey · {account}",
                 luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
                 luchikey_signed_out: "LuchiKey · Nicht angemeldet",
+                luchikey_home: "Startseite öffnen",
                 luchikey_topup: "Aufladen öffnen",
                 luchikey_keys: "API-Schlüssel öffnen",
                 luchikey_status: "Dienststatus öffnen",
@@ -425,6 +429,7 @@ impl TrayTexts {
                 luchikey_signed_in: "LuchiKey · {account}",
                 luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
                 luchikey_signed_out: "LuchiKey · Не выполнен вход",
+                luchikey_home: "Открыть главную",
                 luchikey_topup: "Открыть пополнение",
                 luchikey_keys: "Открыть API-ключи",
                 luchikey_status: "Открыть статус сервиса",
@@ -494,6 +499,7 @@ impl TrayTexts {
                 luchikey_signed_in: "LuchiKey · {account}",
                 luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
                 luchikey_signed_out: "LuchiKey · Oturum açılmadı",
+                luchikey_home: "Ana Sayfa'yı aç",
                 luchikey_topup: "Bakiye Yükle'yi aç",
                 luchikey_keys: "API Anahtarları'nı aç",
                 luchikey_status: "Hizmet Durumu'nu aç",
@@ -564,6 +570,7 @@ impl TrayTexts {
                 luchikey_signed_in: "LuchiKey · {account}",
                 luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
                 luchikey_signed_out: "LuchiKey · 未ログイン",
+                luchikey_home: "ホームを開く",
                 luchikey_topup: "チャージを開く",
                 luchikey_keys: "API Key を開く",
                 luchikey_status: "サービス状態を開く",
@@ -635,6 +642,7 @@ impl TrayTexts {
                 luchikey_signed_in: "LuchiKey · {account}",
                 luchikey_signed_in_balance: "LuchiKey · {account}（¥{balance}）",
                 luchikey_signed_out: "LuchiKey · 未登入",
+                luchikey_home: "開啟首頁",
                 luchikey_topup: "開啟儲值",
                 luchikey_keys: "開啟 API Key",
                 luchikey_status: "開啟服務狀態",
@@ -704,6 +712,7 @@ impl TrayTexts {
                 luchikey_signed_in: "LuchiKey · {account}",
                 luchikey_signed_in_balance: "LuchiKey · {account}（¥{balance}）",
                 luchikey_signed_out: "LuchiKey · 未登录",
+                luchikey_home: "打开首页",
                 luchikey_topup: "打开充值",
                 luchikey_keys: "打开 API Key",
                 luchikey_status: "打开服务状态",
@@ -2751,10 +2760,21 @@ pub struct PanelModel {
     pub update: Option<PanelLink>,
     pub problems: Vec<PanelLink>,
     pub feedback: Option<String>,
+    /// LuchiKey 登录状态、可用余额与快捷导航入口。
+    pub luchikey: PanelLuchikey,
     pub apps: Vec<PanelApp>,
     pub lightweight: bool,
     /// 有应用在用路由服务时「退出」的后果，写在退出按钮的提示里。
     pub quit_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelLuchikey {
+    pub signed_in: bool,
+    pub account_label: Option<String>,
+    pub balance: Option<f64>,
+    pub quick_links: Vec<PanelLink>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3053,6 +3073,29 @@ pub(crate) fn collect_panel_model(app_state: &AppState) -> Result<PanelModel, Ap
             .feedback
             .as_ref()
             .map(|feedback| feedback_text(&texts, feedback)),
+        luchikey: PanelLuchikey {
+            signed_in: status.luchikey.signed_in,
+            account_label: status.luchikey.account_label.clone(),
+            balance: status.luchikey.balance,
+            quick_links: vec![
+                PanelLink {
+                    id: "nav:page:lkHome".to_string(),
+                    text: texts.luchikey_home.to_string(),
+                },
+                PanelLink {
+                    id: "nav:page:lkKeys".to_string(),
+                    text: texts.luchikey_keys.to_string(),
+                },
+                PanelLink {
+                    id: "nav:page:lkWallet".to_string(),
+                    text: texts.luchikey_topup.to_string(),
+                },
+                PanelLink {
+                    id: "nav:page:lkStatus".to_string(),
+                    text: texts.luchikey_status.to_string(),
+                },
+            ],
+        },
         apps,
         lightweight: crate::lightweight::is_lightweight_mode(),
         quit_hint: status

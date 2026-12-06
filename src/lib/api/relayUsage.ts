@@ -10,6 +10,7 @@ import {
   relayCall,
   str,
   type Page,
+  type RelayEndpoint,
 } from "./relayGateway";
 import { UsageLogSchema, type UsageLog } from "./relayUsageLog";
 
@@ -228,6 +229,22 @@ const SnapshotSchema = z
   }));
 
 export type UsageSnapshot = z.output<typeof SnapshotSchema>;
+
+const DashboardModelsSchema = z.union([
+  z
+    .object({
+      models: list(ModelShareSchema),
+      items: list(ModelShareSchema),
+    })
+    .transform((d) => (d.models.length > 0 ? d.models : d.items)),
+  list(ModelShareSchema),
+]);
+
+export interface DashboardModelsParams {
+  startDate?: string;
+  endDate?: string;
+  timezone?: string;
+}
 
 // ── 错误请求 ─────────────────────────────────────────────────────────────────
 
@@ -640,6 +657,19 @@ export const usageApi = {
 
   stats: (query: UsageQuery): Promise<UsageStats> =>
     relayCall("usage.stats", StatsSchema, { query: filterQuery(query) }),
+
+  /** 首页 / 概览的模型消耗分布 */
+  dashboardModels: (params?: DashboardModelsParams): Promise<UsageShare[]> => {
+    const query: Record<string, string> = {};
+    if (params?.startDate) query.start_date = params.startDate;
+    if (params?.endDate) query.end_date = params.endDate;
+    if (params?.timezone) query.timezone = params.timezone;
+    return relayCall(
+      "usage.dashboardModels" as RelayEndpoint,
+      DashboardModelsSchema,
+      Object.keys(query).length > 0 ? { query } : undefined,
+    );
+  },
 
   /** 趋势 + 模型分布 + 分组分布，一次请求（省限流额度） */
   snapshot: (

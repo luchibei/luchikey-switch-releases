@@ -38,6 +38,7 @@ import {
 } from "@/lib/luchikey/usageTier";
 import { toast } from "@/lib/toast";
 import { requestTypeOf } from "./usageText";
+import { UsageTimingWaterfall } from "./UsageTimingWaterfall";
 import { useUsageDisplaySettings } from "./useUsageDisplaySettings";
 
 /** 单项花费写几位小数（和网页控制台的详情一样） */
@@ -489,6 +490,7 @@ export function UsageLogDetail({ log, id }: { log: UsageLog; id: string }) {
               : t("luchikey.usageDetail.timing.legacyHint")
           }
         />
+        <UsageTimingWaterfall logId={log.id} fallbackTotalMs={durMs} />
         <Line label={t("luchikey.usage.detail.ip")} value={log.ipAddress} />
         {log.userAgent && (
           <div className="flex min-w-0 flex-col gap-0.5">

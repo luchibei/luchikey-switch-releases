@@ -239,6 +239,33 @@ describe("editKeyForm", () => {
       expect(keyUpdateBody(renamed.update)).toEqual({ name: "新名称" });
     }
   });
+
+  it("diffs and serializes allowedModels only when changed", () => {
+    const withModels = formValuesFromKey(key, {
+      ...detail,
+      allowedModels: ["gpt-6.2-sol", "claude-sonnet-4-6"],
+    });
+    expect(withModels.allowedModels).toEqual([
+      "gpt-6.2-sol",
+      "claude-sonnet-4-6",
+    ]);
+    // 顺序变化不算修改
+    expect(
+      keyUpdateFromForm(withModels, {
+        ...withModels,
+        allowedModels: ["claude-sonnet-4-6", "gpt-6.2-sol"],
+      }),
+    ).toEqual({ update: {} });
+    // 清空表示不限制，发送空数组
+    const cleared = keyUpdateFromForm(withModels, {
+      ...withModels,
+      allowedModels: [],
+    });
+    expect(cleared).toEqual({ update: { allowedModels: [] } });
+    if ("update" in cleared) {
+      expect(keyUpdateBody(cleared.update)).toEqual({ allowed_models: [] });
+    }
+  });
 });
 
 describe("isValidIpOrCidr & ipList (aligned with key_rules.rs)", () => {

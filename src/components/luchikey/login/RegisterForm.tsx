@@ -26,6 +26,7 @@ import { authApi } from "@/lib/api/relayAuthPublic";
 import type { GatewaySettings } from "@/lib/api/relayUsage";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { AgreementGateField, useAgreementGate } from "./AgreementGate";
+import { BrowserAuthSection } from "./BrowserAuthSection";
 import { CheckedCodeField } from "./CheckedCodeField";
 import { FieldNote, describedBy, type FieldNoteContent } from "./FieldNotes";
 import { FormAlert } from "./FormAlert";
@@ -542,6 +543,14 @@ export function RegisterForm({
           ? t("luchikey.auth.register.submitting")
           : t("luchikey.auth.register.submit")}
       </PillButton>
+
+      <BrowserAuthSection
+        context="register"
+        settings={settings}
+        onSignedIn={onRegistered}
+        disabled={submitting}
+        onBusyChange={onBusyChange}
+      />
 
       <WebRegisterHint
         githubOAuthEnabled={settings.githubOAuthEnabled}

@@ -144,6 +144,10 @@ export function HomePage({
       queryKey: relayQueryKeys.platformQuotas,
       type: "active",
     });
+    void queryClient.refetchQueries({
+      queryKey: ["luchikey-relay", "dashboard-models"],
+      type: "active",
+    });
     if (statusQuery.monitorEnabled) void statusQuery.refetch();
     if (settings.data?.subscriptionEnabled) void subscriptionsQuery.refetch();
     // 支付开关（余额提醒、订阅提醒给不给「充值」「续费」）：网关重新打开支付后马上回来；

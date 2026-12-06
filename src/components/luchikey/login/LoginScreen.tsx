@@ -179,6 +179,8 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
             onSignIn={(address) => showView({ name: "login" }, address)}
             onReset={() => showView({ name: "reset" })}
             onOpenWeb={() => void openConsole("forgotPassword")}
+            settings={settings}
+            onSignedIn={(status) => handleSignedIn(status, "login")}
             onBusyChange={setFormBusy}
           />
         );

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { list, num, relayCall } from "./relayGateway";
+import { list, num, relayCall, type RelayEndpoint } from "./relayGateway";
 
 /**
  * 改一把 Key（网关 `PUT /api/v1/keys/:id`）。只发改了的字段：没给的字段网关不动。
@@ -27,6 +27,8 @@ export interface KeyUpdate {
   rateLimit7d?: number;
   /** 把三个限速窗口的用量清零 */
   resetRateLimitUsage?: boolean;
+  /** 允许调用的模型白名单；空数组表示不限制 */
+  allowedModels?: string[];
   // 按 Key 的 OpenAI 默认档位（openai_default_service_tier / fast_mode）网关已退役，不再发
 }
 
@@ -51,6 +53,7 @@ export function keyUpdateBody(update: KeyUpdate): Record<string, unknown> {
     ["rate_limit_1d", update.rateLimit1d],
     ["rate_limit_7d", update.rateLimit7d],
     ["reset_rate_limit_usage", update.resetRateLimitUsage],
+    ["allowed_models", update.allowedModels],
   ];
   return Object.fromEntries(fields.filter(([, value]) => value !== undefined));
 }
@@ -69,6 +72,7 @@ const DetailSchema = z
   .object({
     ip_whitelist: list(z.string()),
     ip_blacklist: list(z.string()),
+    allowed_models: z.array(z.string()).nullish(),
     concurrency_limit: num(),
     group_id: z.number().int().positive().nullish(),
     group_ids: z.array(z.number().int().positive()).nullish(),
@@ -82,6 +86,7 @@ const DetailSchema = z
     return {
       ipWhitelist: key.ip_whitelist,
       ipBlacklist: key.ip_blacklist,
+      ...(key.allowed_models != null && { allowedModels: key.allowed_models }),
       /** 0 = 不限 */
       concurrencyLimit: key.concurrency_limit,
       ...(rawTier !== undefined && {
@@ -99,6 +104,42 @@ export type KeyDetail = z.output<typeof DetailSchema>;
 /** 改完以后列表整页重取（Key 列表的格式由 `relayAccountApi.keys` 定），这里只要请求成功 */
 const UpdatedSchema = z.unknown();
 
+const GroupModelItemSchema = z.union([
+  z.string(),
+  z
+    .object({ id: z.string().optional(), name: z.string().optional() })
+    .transform((item) => item.id ?? item.name ?? ""),
+]);
+
+const GroupModelsSchema = z
+  .union([
+    z.array(GroupModelItemSchema),
+    z
+      .object({
+        models: z.array(GroupModelItemSchema).optional(),
+        items: z.array(GroupModelItemSchema).optional(),
+      })
+      .transform((obj) => obj.models ?? obj.items ?? []),
+  ])
+  .transform((items) => [
+    ...new Set(items.map((item) => item.trim()).filter(Boolean)),
+  ]);
+
+/** 从 Key 列表对象中安全读取模型白名单（兼容新旧后端返回） */
+export function keyAllowedModels(key: unknown): string[] {
+  if (!key || typeof key !== "object") return [];
+  const raw = (key as { allowedModels?: unknown }).allowedModels;
+  if (!Array.isArray(raw)) return [];
+  return [
+    ...new Set(
+      raw
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
 export const keyEditApi = {
   detail: (id: number): Promise<KeyDetail> =>
     relayCall("keys.get", DetailSchema, { path: { id: String(id) } }),
@@ -109,4 +150,9 @@ export const keyEditApi = {
       body: keyUpdateBody(update),
     });
   },
+
+  groupModels: (groupId: number): Promise<string[]> =>
+    relayCall("groups.models" as RelayEndpoint, GroupModelsSchema, {
+      path: { id: String(groupId) },
+    }),
 };

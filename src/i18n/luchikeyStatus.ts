@@ -143,6 +143,18 @@ const zh: Messages = {
         xhigh: "超高推理",
       },
     },
+    degradation: {
+      open: "降级历史",
+      title: "{{name}} · 降级检查历史",
+      subtitle: "最近自动探测与降级判定记录",
+      loading: "正在读取降级检查历史…",
+      empty: "暂无降级检查记录。",
+      unsupported: "当前网关暂不支持查看降级检查历史。",
+      loadFailed: "降级检查历史读取失败：{{error}}",
+      reasonLabel: "触发原因",
+      latencyLabel: "耗时",
+      close: "关闭",
+    },
   },
 };
 
@@ -285,6 +297,18 @@ const zhTW: Messages = {
         high: "高推理",
         xhigh: "超高推理",
       },
+    },
+    degradation: {
+      open: "降級歷史",
+      title: "{{name}} · 降級檢查歷史",
+      subtitle: "最近自動探測與降級判定記錄",
+      loading: "正在讀取降級檢查歷史…",
+      empty: "暫無降級檢查記錄。",
+      unsupported: "目前閘道暫不支援檢視降級檢查歷史。",
+      loadFailed: "降級檢查歷史讀取失敗：{{error}}",
+      reasonLabel: "觸發原因",
+      latencyLabel: "耗時",
+      close: "關閉",
     },
   },
 };
@@ -432,6 +456,19 @@ const en: Messages = {
         high: "high reasoning",
         xhigh: "extra-high reasoning",
       },
+    },
+    degradation: {
+      open: "Degradation history",
+      title: "{{name}} · Degradation checks",
+      subtitle: "Recent automated probe and degradation checks",
+      loading: "Loading degradation checks…",
+      empty: "No degradation checks recorded yet.",
+      unsupported:
+        "This gateway does not support degradation check history yet.",
+      loadFailed: "Failed to load degradation checks: {{error}}",
+      reasonLabel: "Reason",
+      latencyLabel: "Latency",
+      close: "Close",
     },
   },
 };

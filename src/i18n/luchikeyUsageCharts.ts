@@ -39,6 +39,14 @@ const zh: Messages = {
       cacheRate: "缓存命中率 {{value}}",
     },
     tableCaption: "趋势数据",
+    models: {
+      title: "模型消耗分布",
+      rangeLabel: "模型分布时间范围",
+      range7d: "近 7 天",
+      range30d: "近 30 天",
+      requests: "{{count}} 次请求",
+      share: "{{percent}}%",
+    },
   },
 };
 
@@ -76,6 +84,14 @@ const zhTW: Messages = {
       cacheRate: "快取命中率 {{value}}",
     },
     tableCaption: "趨勢資料",
+    models: {
+      title: "模型消耗分佈",
+      rangeLabel: "模型分佈時間範圍",
+      range7d: "近 7 天",
+      range30d: "近 30 天",
+      requests: "{{count}} 次請求",
+      share: "{{percent}}%",
+    },
   },
 };
 
@@ -113,6 +129,14 @@ const en: Messages = {
       cacheRate: "Cache hit rate {{value}}",
     },
     tableCaption: "Trend data",
+    models: {
+      title: "Model usage breakdown",
+      rangeLabel: "Model breakdown range",
+      range7d: "7 days",
+      range30d: "30 days",
+      requests: "{{count}} reqs",
+      share: "{{percent}}%",
+    },
   },
 };
 

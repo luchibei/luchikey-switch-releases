@@ -24,6 +24,8 @@ interface KeyFactsProps {
   todayText?: string;
   /** 「近 30 天 $12.34」；花费还没取到时不给 */
   monthText?: string;
+  /** 模型白名单（空时不展示） */
+  allowedModels?: readonly string[];
 }
 
 /**
@@ -37,6 +39,7 @@ export function KeyFacts({
   usable,
   todayText,
   monthText,
+  allowedModels = [],
 }: KeyFactsProps) {
   const { t, i18n } = useTranslation();
   const toolsText =
@@ -58,6 +61,16 @@ export function KeyFacts({
         {groupNode ?? <span>{groupText}</span>}
         {primaryGroup && (
           <GroupCapabilityTags group={primaryGroup} max={2} className="mt-1" />
+        )}
+        {allowedModels.length > 0 && (
+          <span
+            title={allowedModels.join(", ")}
+            className="mt-1 block truncate font-mono text-[11.5px] font-medium text-[var(--lk-ink-3)]"
+          >
+            {t("luchikey.keyTools.allowedModels.factLabel")}:{" "}
+            {allowedModels.slice(0, 2).join(", ")}
+            {allowedModels.length > 2 ? ` +${allowedModels.length - 2}` : ""}
+          </span>
         )}
       </Fact>
       <Fact

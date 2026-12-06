@@ -84,12 +84,21 @@ export interface PanelApp {
   rows: PanelRow[];
 }
 
+/** 托盘面板顶部的 LuchiKey 账号与余额摘要（后端 `tray::PanelLuchikey`） */
+export interface PanelLuchikey {
+  signedIn: boolean;
+  accountLabel: string | null;
+  balance: number | null;
+  quickLinks: PanelLink[];
+}
+
 /** 托盘面板的数据（后端 `tray::PanelModel`）。 */
 export interface TrayPanelState {
   /** 自动更新已下好新版本：点了重启安装 */
   update?: PanelLink | null;
   problems: PanelLink[];
   feedback: string | null;
+  luchikey?: PanelLuchikey | null;
   apps: PanelApp[];
   lightweight: boolean;
   quitHint: string | null;

@@ -38,6 +38,7 @@ import {
   MAX_KEY_NAME_LENGTH,
   type KeyFormValues,
 } from "./editKeyForm";
+import { AllowedModelsPicker } from "./AllowedModelsPicker";
 import { EditKeyMoreSettings } from "./EditKeyMoreSettings";
 import { EditKeyRecoverNotice } from "./EditKeyRecoverNotice";
 import { ExtraGroupsPicker, unavailableGroupIds } from "./ExtraGroupsPicker";
@@ -424,6 +425,16 @@ function EditKeyForm({
             onChange={(next) => set("extraGroupIds", next)}
             groups={groups}
             groupRates={groupRates}
+            disabled={saving}
+          />
+          <AllowedModelsPicker
+            groupIds={
+              values.groupId
+                ? [Number(values.groupId), ...values.extraGroupIds]
+                : [...values.extraGroupIds]
+            }
+            value={values.allowedModels ?? []}
+            onChange={(next) => set("allowedModels", next)}
             disabled={saving}
           />
           <Field label={t("luchikey.keyEdit.status")}>

@@ -31,6 +31,7 @@ import { usePublicSettings, useRelayDashboard } from "../account/queries";
 import { useBonusClock } from "../account/useBonusClock";
 import { formatSpend, standardDiffers } from "./homeFormat";
 import { HomeSection } from "./HomeSection";
+import { ModelDistribution } from "./ModelDistribution";
 import { PlatformBreakdown } from "./PlatformBreakdown";
 import { SpendChart } from "./SpendChart";
 
@@ -214,6 +215,7 @@ export function UsageOverview({ onOpenDetails }: UsageOverviewProps) {
         <SpendChart />
       </div>
       {data && <PlatformBreakdown stats={data} />}
+      {data && <ModelDistribution />}
       {data && (
         <UsageNotes
           data={data}
