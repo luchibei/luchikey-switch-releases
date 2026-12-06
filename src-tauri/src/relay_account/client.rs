@@ -279,6 +279,37 @@ impl GatewayClient {
         &self.origin
     }
 
+    /// 冷启动或打开系统浏览器登录/下载前预探测：若当前仍在主域，主域 2.5s 内传输失败而备用域可达，
+    /// 则提前切至 `.cn` 备用域避免用户直接撞上 SNI RST。
+    pub async fn ensure_preferred_origin(&self) {
+        if self.use_fallback_flag.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(fb) = self.fallback_origin.as_deref() else {
+            return;
+        };
+        let _probe_lock = self.fallback_probe_lock.lock().await;
+        if self.use_fallback_flag.load(Ordering::Acquire) {
+            return;
+        }
+        let expected_epoch = self.routing.lock().unwrap_or_else(|p| p.into_inner()).epoch;
+        let probe = ApiRequest::get("/settings/public").with_timeout(Duration::from_millis(2500));
+        if let Err(err) = self
+            .send_once::<serde_json::Value>(&self.origin, &probe, None)
+            .await
+        {
+            if err.is_transport {
+                match self.send_once::<serde_json::Value>(fb, &probe, None).await {
+                    Ok(_) => self.commit_sticky_route(expected_epoch, true),
+                    Err(fb_err) if !fb_err.is_transport => {
+                        self.commit_sticky_route(expected_epoch, true);
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
     /// 网关站点 origin（主域）
     #[cfg(test)]
     pub fn origin(&self) -> &str {

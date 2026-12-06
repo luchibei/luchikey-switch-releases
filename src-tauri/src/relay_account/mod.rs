@@ -127,6 +127,11 @@ impl RelayAccount {
         self.client.effective_origin()
     }
 
+    /// 冷启动或无缓存通信前预探最优镜像域。
+    pub async fn ensure_preferred_origin(&self) {
+        self.client.ensure_preferred_origin().await;
+    }
+
     /// 系统唤醒等场景重置粘性回退路由，使下次请求重新探测主域。
     #[cfg(target_os = "windows")]
     pub fn reset_fallback(&self) {

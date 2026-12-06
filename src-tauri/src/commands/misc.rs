@@ -70,20 +70,43 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
     .map_err(|e| format!("剪贴板任务执行失败: {e}"))?
 }
 
+fn resolve_download_url(active_origin: Option<&str>) -> String {
+    crate::edition::map_url_for_host(crate::edition::DOWNLOAD_URL, active_origin)
+}
+
+async fn resolve_download_url_for_app(handle: &AppHandle) -> String {
+    let account = handle
+        .try_state::<crate::commands::RelayAccountState>()
+        .and_then(|state| state.0.as_ref().ok().cloned());
+    if let Some(acc) = account {
+        acc.ensure_preferred_origin().await;
+        return resolve_download_url(Some(acc.effective_origin()));
+    }
+    resolve_download_url(None)
+}
+
+#[tauri::command]
+pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
+    // LuchiKey 版：新版本从自己的入口获取，不去上游的 Releases 页，并跟随当前活跃镜像域。
+    let url = resolve_download_url_for_app(&handle).await;
+    tokio::task::spawn_blocking(move || crate::host_open::open_url(&handle, &url))
+        .await
+        .map_err(|e| format!("打开更新页面失败: {e}"))?
+        .map_err(|e| format!("打开更新页面失败: {e}"))?;
+
+    Ok(true)
+}
+
 /// 便携版更新：直接下载对应架构的新版压缩包（解压覆盖即可，数据在 ~/.cc-switch 不受影响）。
 /// 不做原地替换自身 exe：那样很容易被杀毒软件当成病毒拦截。
 #[tauri::command]
 pub async fn open_portable_update_download(
     handle: AppHandle,
-    state: tauri::State<'_, crate::commands::RelayAccountState>,
     version: String,
 ) -> Result<bool, String> {
     // LuchiKey 版：上游 Releases 里的便携包是 CC Switch，这里统一打开自己的下载入口。
     let _ = version;
-    let url = crate::edition::map_url_for_host(
-        crate::edition::DOWNLOAD_URL,
-        state.effective_origin_opt().as_deref(),
-    );
+    let url = resolve_download_url_for_app(&handle).await;
     tokio::task::spawn_blocking(move || crate::host_open::open_url(&handle, &url))
         .await
         .map_err(|e| format!("打开更新页面失败: {e}"))?
@@ -1693,5 +1716,22 @@ mod tests {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
+    #[test]
+    fn resolve_download_url_maps_cn_and_falls_back_to_com() {
+        assert_eq!(resolve_download_url(None), crate::edition::DOWNLOAD_URL);
+        assert_eq!(
+            resolve_download_url(Some("https://sub2api.luchikey.com")),
+            "https://static.luchikey.com/luchikey-switch/"
+        );
+        assert_eq!(
+            resolve_download_url(Some("https://sub2api.luchikey.cn/v1")),
+            "https://static.luchikey.cn/luchikey-switch/"
+        );
+        assert_eq!(
+            resolve_download_url(Some("SUB2API.LUCHIKEY.CN")),
+            "https://static.luchikey.cn/luchikey-switch/"
+        );
     }
 }

@@ -640,22 +640,48 @@ fn find_orphan_grant_id(
         .map(|g| g.id.clone())
 }
 
+fn mcp_resources_equivalent(config_resource: &str, auth_resource: &str) -> bool {
+    let a = config_resource.trim();
+    let b = auth_resource.trim();
+    if a == b {
+        return true;
+    }
+    let (Ok(ua), Ok(ub)) = (Url::parse(a), Url::parse(b)) else {
+        return false;
+    };
+    let valid_shape = |u: &Url| {
+        u.scheme() == "https"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+            && u.path() == "/api/v1/mcp"
+            && crate::edition::HOME_URLS
+                .iter()
+                .filter_map(|origin| Url::parse(origin).ok())
+                .any(|home| same_origin(u, &home))
+    };
+    valid_shape(&ua) && valid_shape(&ub)
+}
+
 impl RelayAccount {
     /// 打开并预校验粘贴的 MCP OAuth 授权链接。
     pub async fn mcp_consent_open(&self, link: &str) -> Result<McpConsentPreview, RelayError> {
         let (session_id, email) = self.require_active_session_identity().await?;
-        let auth = parse_mcp_authorize_link(link, self.client.effective_origin(), session_id)?;
+        let mut auth = parse_mcp_authorize_link(link, self.client.effective_origin(), session_id)?;
 
         // 校验资源与服务端实际下发一致（绑定同一个 session_id，切号立即终止）
         let config: GatewayMcpConfig = self
             .authed_for_session(session_id, ApiRequest::get("/user/mcp/config"))
             .await?;
-        if config.resource.trim() != auth.resource {
+        let canonical_resource = config.resource.trim().to_string();
+        if !mcp_resources_equivalent(&canonical_resource, &auth.resource) {
             return Err(link_invalid(
                 "MCP_LINK_INVALID",
                 "mcp resource does not match server config",
             ));
         }
+        auth.resource = canonical_resource;
 
         let preview_req = ApiRequest::get("/user/mcp/authorize")
             .with_query("response_type", &auth.response_type)
@@ -1166,6 +1192,36 @@ mod unit_tests {
         assert!(wide_login.as_str().len() > 2400);
         let parsed_wide = parse_mcp_authorize_link(wide_login.as_str(), ORIGIN, 1).unwrap();
         assert_eq!(parsed_wide.state.len(), 2000);
+
+        // .cn 授权链接与 resource 在主域期望为 .com 时也应被接受，但任意第三方域必须拒绝
+        let cn_origin = "https://sub2api.luchikey.cn";
+        let cn_url = build_authorize_url(
+            cn_origin,
+            "http://127.0.0.1:54321/callback",
+            "https://sub2api.luchikey.cn/api/v1/mcp",
+            "mcp",
+            "cn-state-1",
+        );
+        let parsed_cn = parse_mcp_authorize_link(&cn_url, ORIGIN, 1).unwrap();
+        assert_eq!(parsed_cn.resource, "https://sub2api.luchikey.cn/api/v1/mcp");
+
+        let evil_url = build_authorize_url(
+            "https://evil.example.com",
+            "http://127.0.0.1:54321/callback",
+            "https://evil.example.com/api/v1/mcp",
+            "mcp",
+            "evil-state",
+        );
+        assert!(parse_mcp_authorize_link(&evil_url, ORIGIN, 1).is_err());
+
+        assert!(mcp_resources_equivalent(
+            "https://sub2api.luchikey.com/api/v1/mcp",
+            "https://sub2api.luchikey.cn/api/v1/mcp"
+        ));
+        assert!(!mcp_resources_equivalent(
+            "https://sub2api.luchikey.com/api/v1/mcp",
+            "https://evil.example.com/api/v1/mcp"
+        ));
         drop(huge_login);
 
         // 非法段数/空段/非法字符仍被拒绝

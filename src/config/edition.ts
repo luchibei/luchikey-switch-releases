@@ -88,33 +88,38 @@ export function resolveLuchiKeyDomain(
   return "luchikey.com";
 }
 
-/** 将站点 URL 按当前网关域名双向映射到同主域（`.cn` <-> `.com`）；未传或空串时原样返回。 */
+/** 将站点 URL 按当前网关域名双向映射到同主域（`.cn` <-> `.com`）；`pay.luchikey.*` 强制升级为 `https:`。 */
 export function mapEditionUrlForHost(
   url: string,
   relayHostOrUrl?: string | null,
 ): string {
-  if (!relayHostOrUrl?.trim()) {
-    return url;
-  }
-  const targetDomain = resolveLuchiKeyDomain(relayHostOrUrl);
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase();
-    const fromSuffix =
-      targetDomain === "luchikey.cn" ? "luchikey.com" : "luchikey.cn";
-    const toSuffix = targetDomain;
-    if (host === fromSuffix || host.endsWith(`.${fromSuffix}`)) {
-      parsed.hostname = `${host.slice(0, -fromSuffix.length)}${toSuffix}`;
-      const mapped = parsed.toString();
-      if (!url.endsWith("/") && mapped.endsWith("/")) {
-        return mapped.slice(0, -1);
-      }
-      return mapped;
+    const isPayMirror =
+      host === "pay.luchikey.com" || host === "pay.luchikey.cn";
+    if (isPayMirror && parsed.protocol === "http:") {
+      parsed.protocol = "https:";
     }
+    const hasRelayHost = Boolean(relayHostOrUrl?.trim());
+    if (hasRelayHost) {
+      const targetDomain = resolveLuchiKeyDomain(relayHostOrUrl);
+      const fromSuffix =
+        targetDomain === "luchikey.cn" ? "luchikey.com" : "luchikey.cn";
+      if (host === fromSuffix || host.endsWith(`.${fromSuffix}`)) {
+        parsed.hostname = `${host.slice(0, -fromSuffix.length)}${targetDomain}`;
+      }
+    } else if (!isPayMirror || parsed.protocol !== "https:") {
+      return url;
+    }
+    const mapped = parsed.toString();
+    if (!url.endsWith("/") && mapped.endsWith("/")) {
+      return mapped.slice(0, -1);
+    }
+    return mapped;
   } catch {
     return url;
   }
-  return url;
 }
 
 /**

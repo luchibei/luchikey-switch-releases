@@ -1796,6 +1796,7 @@ pub fn run() {
             commands::download_app_update,
             commands::check_app_update_available,
             commands::check_app_update_details,
+            commands::check_for_updates,
             commands::open_portable_update_download,
             commands::is_portable_mode,
             commands::is_auto_install_supported,

@@ -240,7 +240,11 @@ def build_html(
             {mac_cta_html}
           </div>"""
     else:
-        mac_links_html = "随后续多平台构建发布，当前 Windows x64 已可下载"
+        mac_links_html = (
+            "随后续多平台构建发布，当前 Windows x64 与 Linux x64 已可下载"
+            if linux_downloads
+            else "随后续多平台构建发布，当前 Windows x64 已可下载"
+        )
         mac_cta_block = ""
 
     os_parts = ["Windows 10 / 11 (x64)"]
@@ -497,9 +501,10 @@ def build_html(
     .nav-pill {{
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 6px;
-      height: 34px;
-      padding: 0 14px;
+      min-height: 44px;
+      padding: 0 16px;
       border-radius: 999px;
       border: 1px solid var(--lk-line-strong);
       background: var(--lk-page);
@@ -705,7 +710,9 @@ def build_html(
     .mac-pill {{
       display: inline-flex;
       align-items: center;
-      padding: 4px 11px;
+      justify-content: center;
+      min-height: 44px;
+      padding: 8px 14px;
       border-radius: 999px;
       border: 1px solid var(--lk-line-strong);
       background: var(--lk-panel-2);
@@ -882,8 +889,12 @@ def build_html(
 
     .copy-btn {{
       flex-shrink: 0;
-      height: 32px;
-      padding: 0 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      min-width: 44px;
+      padding: 0 14px;
       border-radius: 999px;
       border: 1px solid var(--lk-line-strong);
       background: var(--lk-page);
@@ -997,6 +1008,7 @@ def build_html(
       <nav class="top-links" aria-label="常用入口">
         <a class="nav-pill" href="https://sub2api.luchikey.com" target="_blank" rel="noopener noreferrer">控制台首页</a>
         <a class="nav-pill" href="https://sub2api.luchikey.com/api-docs" target="_blank" rel="noopener noreferrer">接口文档</a>
+        <a class="nav-pill" id="lk-mirror-link" hidden style="display:none"></a>
       </nav>
     </header>
 
@@ -1265,6 +1277,33 @@ def build_html(
           if (banner) banner.hidden = false;
         }})
         .catch(function () {{}});
+      (function () {{
+        var mirrorEl = document.getElementById("lk-mirror-link");
+        if (!mirrorEl) return;
+        var host = String((window.location && window.location.hostname) || "").toLowerCase();
+        var comHost = ["static", "luchikey", "com"].join(".");
+        var cnHost = ["static", "luchikey", "cn"].join(".");
+        var targetHost = "";
+        var label = "";
+        if (host === comHost) {{
+          targetHost = cnHost;
+          label = "国内线路 (.cn)";
+        }} else if (host === cnHost) {{
+          targetHost = comHost;
+          label = "国际主站 (.com)";
+        }} else {{
+          return;
+        }}
+        var path = String((window.location && window.location.pathname) || "/");
+        var search = String((window.location && window.location.search) || "");
+        var hash = String((window.location && window.location.hash) || "");
+        mirrorEl.href = "https://" + targetHost + path + search + hash;
+        mirrorEl.rel = "noopener";
+        mirrorEl.textContent = label;
+        mirrorEl.title = targetHost;
+        mirrorEl.hidden = false;
+        mirrorEl.removeAttribute("style");
+      }})();
     }})();
   </script>
 </body>

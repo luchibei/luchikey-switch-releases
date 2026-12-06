@@ -26,6 +26,7 @@ export function safePaymentUrl(
   consoleOrigin?: string | null,
 ): string | null {
   const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return null;
   if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
     const base =
       safeHttpsUrl(consoleOrigin) ??
@@ -35,6 +36,16 @@ export function safePaymentUrl(
     } catch {
       return null;
     }
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (host === "pay.luchikey.com" || host === "pay.luchikey.cn") {
+      if (parsed.username || parsed.password) return null;
+      return safeHttpsUrl(mapEditionUrlForHost(trimmed, consoleOrigin));
+    }
+  } catch {
+    return null;
   }
   return safeHttpsUrl(trimmed);
 }

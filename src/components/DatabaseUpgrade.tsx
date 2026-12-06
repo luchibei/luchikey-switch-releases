@@ -151,6 +151,12 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
     });
   }, []);
 
+  const openDownloadPage = useCallback(() => {
+    void invoke("check_for_updates").catch(() => {
+      openExternalSafe(downloadUrl);
+    });
+  }, [downloadUrl, openExternalSafe]);
+
   const openConfigDirSafe = useCallback(() => {
     void invoke("open_app_config_folder").catch((error: unknown) => {
       console.error("[DatabaseUpgrade] open_app_config_folder failed", error);
@@ -356,7 +362,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
               <Button
                 variant="solid"
                 className="gap-2"
-                onClick={() => openExternalSafe(downloadUrl)}
+                onClick={openDownloadPage}
               >
                 <ExternalLink className="h-4 w-4" />
                 {t("dbUpgrade.openDownloadPage", "前往下载最新版")}
@@ -382,7 +388,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
               <Button
                 variant="outline"
                 className="gap-2"
-                onClick={() => openExternalSafe(downloadUrl)}
+                onClick={openDownloadPage}
               >
                 <ExternalLink className="h-4 w-4" />
                 {phase === "upgradable"
@@ -400,6 +406,24 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
               <FolderOpen className="h-4 w-4" />
               {t("dbUpgrade.openConfigDir", "打开配置目录")}
             </Button>
+
+            {(phase === "manualUpgrade" ||
+              phase === "incompatible" ||
+              phase === "error" ||
+              (phase === "upgradable" && availableVersion === null)) && (
+              <Button
+                variant="ghost"
+                className="gap-1.5 text-fg-2"
+                onClick={() =>
+                  openExternalSafe(
+                    mapEditionUrlForHost(RELEASES_URL, "sub2api.luchikey.cn"),
+                  )
+                }
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                {t("dbUpgrade.openCnMirror", "国内线路 (.cn)")}
+              </Button>
+            )}
 
             <Button
               variant="ghost"

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getVersion } from "@tauri-apps/api/app";
+import { invoke } from "@tauri-apps/api/core";
 import {
   BookOpen,
   CheckCircle2,
@@ -374,7 +375,9 @@ export function EditionAboutSection({
             type="button"
             variant="neutral"
             size="regular"
-            onClick={() => open(downloadUrl)}
+            onClick={() =>
+              void invoke("check_for_updates").catch(() => open(downloadUrl))
+            }
           >
             <Download className="h-3.5 w-3.5" />
             {t("luchikey.about.getNewVersion")}
@@ -531,7 +534,9 @@ export function EditionAboutSection({
             type="button"
             variant="neutral"
             size="compact"
-            onClick={() => open(downloadUrl)}
+            onClick={() =>
+              void invoke("check_for_updates").catch(() => open(downloadUrl))
+            }
           >
             <Download className="h-3.5 w-3.5" />
             {t("luchikey.about.getNewVersion")}
