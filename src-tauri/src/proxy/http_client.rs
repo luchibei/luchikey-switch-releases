@@ -16,6 +16,7 @@ struct ProxyHttpState {
     client: Option<Client>,
     generation: u64,
     no_redirect: Option<Client>,
+    no_redirect_system_proxy: Option<String>,
     https_only: Option<Client>,
 }
 
@@ -74,6 +75,7 @@ static PROXY_STATE: RwLock<ProxyHttpState> = RwLock::new(ProxyHttpState {
     client: None,
     generation: 0,
     no_redirect: None,
+    no_redirect_system_proxy: None,
     https_only: None,
 });
 
@@ -209,6 +211,7 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
         client: Some(client),
         generation: state.generation.wrapping_add(1),
         no_redirect: None,
+        no_redirect_system_proxy: None,
         https_only: None,
     };
     let previous = std::mem::replace(&mut *state, next);
@@ -683,17 +686,64 @@ fn get_or_init_secondary(slot: SecondarySlot) -> Result<Client, String> {
     }
 }
 
+fn build_no_redirect_direct_client() -> Result<Client, String> {
+    base_builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))
+}
+
 fn direct_no_redirect_client() -> Result<Client, String> {
     if let Some(client) = DIRECT_NO_REDIRECT_CLIENT.get() {
         return Ok(client.clone());
     }
-    let client = base_builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+    let client = build_no_redirect_direct_client()?;
     let _ = DIRECT_NO_REDIRECT_CLIENT.set(client.clone());
     Ok(DIRECT_NO_REDIRECT_CLIENT.get().cloned().unwrap_or(client))
+}
+
+fn effective_system_proxy_for_cache(url: &str) -> Option<String> {
+    system_proxy_url_for(url).filter(|proxy| !proxy_points_to_loopback(proxy))
+}
+
+/// 每次新建、不复用连接池的不跟随重定向直连客户端（用于死回环系统代理回退）。
+pub(crate) fn fresh_no_redirect_direct() -> Result<Client, String> {
+    base_builder()
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))
+}
+
+/// 每次新建、不复用连接池的不跟随重定向客户端，按当前最新代理配置构建（用于清理半开/死连接）。
+pub(crate) fn fresh_no_redirect_for_url(url: &str) -> Result<Client, String> {
+    if is_loopback_url(url) {
+        return fresh_no_redirect_direct();
+    }
+    let builder = base_builder()
+        .pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(explicit) = get_current_proxy_url() {
+        return build_client_from(builder, Some(&explicit));
+    }
+    match effective_system_proxy_for_cache(url) {
+        Some(sys_proxy) => build_client_from(builder, Some(&sys_proxy)),
+        None => {
+            #[cfg(windows)]
+            {
+                builder
+                    .no_proxy()
+                    .build()
+                    .map_err(|e| format!("Failed to build HTTP client: {e}"))
+            }
+            #[cfg(not(windows))]
+            {
+                build_client_from(builder, None)
+            }
+        }
+    }
 }
 
 /// 不跟随重定向的客户端，代理设置与全局客户端一致。带自定义凭据请求头（如 `x-dsh-auth-token`）
@@ -736,12 +786,61 @@ pub(crate) fn build_for_url(builder: reqwest::ClientBuilder, url: &str) -> Resul
     build_client_from(builder, get_current_proxy_url().as_deref())
 }
 
-/// 不跟随重定向、按目标地址选代理的客户端：本机地址直连，其余同 [`no_redirect`]。
+/// 不跟随重定向、按目标地址选代理的客户端：本机地址直连，其余跟随显式代理或实时系统代理快照。
 pub fn no_redirect_for_url(url: &str) -> Result<Client, String> {
     if is_loopback_url(url) {
-        direct_no_redirect_client()
-    } else {
-        no_redirect()
+        return direct_no_redirect_client();
+    }
+    loop {
+        let (generation, explicit_proxy, live_sys) = {
+            let state = PROXY_STATE
+                .read()
+                .map_err(|_| "Failed to read HTTP client state: lock poisoned".to_string())?;
+            if let Some(ref explicit) = state.proxy_url {
+                if let Some(client) = state.no_redirect.as_ref() {
+                    return Ok(client.clone());
+                }
+                (state.generation, Some(explicit.clone()), None)
+            } else {
+                let live_sys = effective_system_proxy_for_cache(url);
+                if let Some(client) = state.no_redirect.as_ref() {
+                    if state.no_redirect_system_proxy == live_sys {
+                        return Ok(client.clone());
+                    }
+                }
+                (state.generation, None, live_sys)
+            }
+        };
+
+        let client = if let Some(ref explicit) = explicit_proxy {
+            build_no_redirect_client(Some(explicit))?
+        } else {
+            match live_sys.as_deref() {
+                Some(sys_proxy) => build_no_redirect_client(Some(sys_proxy))?,
+                None => {
+                    #[cfg(windows)]
+                    {
+                        build_no_redirect_direct_client()?
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        build_no_redirect_client(None)?
+                    }
+                }
+            }
+        };
+
+        let mut state = PROXY_STATE
+            .write()
+            .map_err(|_| "Failed to update HTTP client state: lock poisoned".to_string())?;
+        if state.generation != generation {
+            continue;
+        }
+        state.no_redirect = Some(client.clone());
+        if explicit_proxy.is_none() {
+            state.no_redirect_system_proxy = live_sys;
+        }
+        return Ok(client);
     }
 }
 
@@ -1106,6 +1205,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn test_no_redirect_for_url_reuses_keep_alive_connection() {
         use std::sync::{
             atomic::{AtomicUsize, Ordering},
@@ -1158,6 +1258,61 @@ mod tests {
             accepts.load(Ordering::SeqCst) <= 2,
             "cached no_redirect_for_url client should reuse keep-alive TCP connection"
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn test_no_redirect_for_url_rebuilds_when_env_proxy_changes() {
+        let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let prev_https = std::env::var("HTTPS_PROXY").ok();
+        let prev_lower = std::env::var("https_proxy").ok();
+        let prev_all = std::env::var("ALL_PROXY").ok();
+        let prev_all_lower = std::env::var("all_proxy").ok();
+        unsafe {
+            std::env::remove_var("https_proxy");
+            std::env::remove_var("ALL_PROXY");
+            std::env::remove_var("all_proxy");
+            std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:19991");
+        }
+        let _ = apply_proxy(None);
+        let _ = no_redirect_for_url("https://sub2api.luchikey.com/v1/usage").unwrap();
+        let snap1 = PROXY_STATE
+            .read()
+            .unwrap()
+            .no_redirect_system_proxy
+            .clone();
+        assert_eq!(snap1.as_deref(), Some("http://127.0.0.1:19991"));
+
+        unsafe {
+            std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:19992");
+        }
+        let _ = no_redirect_for_url("https://sub2api.luchikey.com/v1/usage").unwrap();
+        let snap2 = PROXY_STATE
+            .read()
+            .unwrap()
+            .no_redirect_system_proxy
+            .clone();
+        assert_eq!(snap2.as_deref(), Some("http://127.0.0.1:19992"));
+
+        unsafe {
+            match prev_https {
+                Some(v) => std::env::set_var("HTTPS_PROXY", v),
+                None => std::env::remove_var("HTTPS_PROXY"),
+            }
+            match prev_lower {
+                Some(v) => std::env::set_var("https_proxy", v),
+                None => std::env::remove_var("https_proxy"),
+            }
+            match prev_all {
+                Some(v) => std::env::set_var("ALL_PROXY", v),
+                None => std::env::remove_var("ALL_PROXY"),
+            }
+            match prev_all_lower {
+                Some(v) => std::env::set_var("all_proxy", v),
+                None => std::env::remove_var("all_proxy"),
+            }
+        }
+        let _ = apply_proxy(None);
     }
 
     #[test]

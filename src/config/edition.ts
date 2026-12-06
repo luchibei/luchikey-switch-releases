@@ -234,7 +234,7 @@ function relayUsageScript(): UsageScript {
     enabled: true,
     language: "javascript",
     code: RELAY_USAGE_SCRIPT,
-    timeout: 10,
+    timeout: 15,
     autoQueryInterval: 30,
   };
 }

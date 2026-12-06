@@ -277,35 +277,139 @@ async fn read_response_text_limited(
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// 发送 HTTP 请求
-async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<String, AppError> {
-    // 禁止用量脚本访问 CC Switch 自身的本地代理监听端口，防止回打消耗其他供应商额度
-    for (listen_address, listen_port) in crate::proxy::http_client::active_proxy_listeners() {
-        crate::proxy::upstream_guard::reject_self_forwarding(
-            &config.url,
-            &listen_address,
-            listen_port,
-        )
+fn build_usage_request(
+    client: &reqwest::Client,
+    method: &reqwest::Method,
+    config: &RequestConfig,
+    request_timeout: std::time::Duration,
+) -> reqwest::RequestBuilder {
+    let mut req = client
+        .request(method.clone(), &config.url)
+        .timeout(request_timeout);
+    for (k, v) in &config.headers {
+        req = req.header(k, v);
+    }
+    if let Some(body) = &config.body {
+        req = req.body(body.clone());
+    }
+    req
+}
+
+async fn send_once(
+    client: &reqwest::Client,
+    method: &reqwest::Method,
+    config: &RequestConfig,
+    request_timeout: std::time::Duration,
+) -> Result<reqwest::Response, reqwest::Error> {
+    build_usage_request(client, method, config, request_timeout)
+        .send()
         .await
-        .map_err(|_| {
-            AppError::localized(
-                "usage_script.self_forwarding_blocked",
-                "请求地址不能指向 LuchiKey 自身代理端口",
-                "Request URL cannot target LuchiKey's own proxy listener",
-            )
-        })?;
+}
+
+fn collect_error_source_chain(err: &dyn std::error::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    let mut depth = 0usize;
+    while let Some(src) = cur {
+        if depth >= 8 {
+            break;
+        }
+        parts.push(src.to_string());
+        cur = src.source();
+        depth += 1;
+    }
+    parts.join(" | ")
+}
+
+fn classify_transport_error(
+    is_timeout: bool,
+    is_connect: bool,
+    source_chain: &str,
+    masked_proxy: Option<&str>,
+) -> (String, String) {
+    let lower = source_chain.to_ascii_lowercase();
+    if is_timeout || lower.contains("timed out") || lower.contains("deadline has elapsed") {
+        return (
+            "请求超时，请检查网络或代理".to_string(),
+            "Request timed out; check your network or proxy".to_string(),
+        );
+    }
+    if is_connect && masked_proxy.is_some() {
+        let proxy = masked_proxy.unwrap_or_default();
+        return (
+            format!("代理连接失败（{proxy}），请检查代理软件状态或关闭系统代理"),
+            format!("Proxy connection failed ({proxy}); check your proxy app or disable system proxy"),
+        );
+    }
+    if lower.contains("certificate")
+        || lower.contains("invalidpeer")
+        || lower.contains("unknownissuer")
+        || lower.contains("tls")
+        || lower.contains("ssl")
+        || lower.contains("handshake")
+    {
+        return (
+            "TLS 证书校验失败，请检查系统时间或安全软件".to_string(),
+            "TLS certificate verification failed; check system clock or security software".to_string(),
+        );
+    }
+    if lower.contains("dns")
+        || lower.contains("failed to lookup address")
+        || lower.contains("no such host")
+        || lower.contains("resolve")
+        || lower.contains("name or service not known")
+    {
+        return (
+            "域名解析失败，请检查 DNS 或网络".to_string(),
+            "DNS resolution failed; check DNS or network settings".to_string(),
+        );
+    }
+    if lower.contains("reset")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+        || lower.contains("connection closed")
+        || lower.contains("aborted")
+    {
+        return (
+            "连接被重置，请检查代理或重试".to_string(),
+            "Connection was reset; check your proxy or retry".to_string(),
+        );
+    }
+    if is_connect || lower.contains("connection refused") || lower.contains("actively refused") {
+        return (
+            "无法连接服务器，请检查网络或代理".to_string(),
+            "Unable to connect to server; check your network or proxy".to_string(),
+        );
     }
 
-    // 使用不跟随重定向的客户端（本机地址直连，其余继承全局代理配置）：
-    // 1. 防止 301/302/307/308 重定向绕过 validate_request_url 的同源与 HTTPS 限制（SSRF）；
-    // 2. 防止跨主机或降级重定向泄露自定义认证头（如 x-api-key）与 POST 请求体。
-    let client = crate::proxy::http_client::no_redirect_for_url(&config.url).map_err(|e| {
-        AppError::localized(
-            "usage_script.http_client_failed",
-            format!("创建 HTTP 客户端失败: {e}"),
-            format!("Failed to build HTTP client: {e}"),
-        )
-    })?;
+    let root = source_chain
+        .split(" | ")
+        .filter(|segment| {
+            let s = segment.trim();
+            !s.is_empty() && !s.to_ascii_lowercase().starts_with("error sending request for url")
+        })
+        .last()
+        .unwrap_or("transport error")
+        .trim();
+    (
+        format!("请求失败: {root}"),
+        format!("Request failed: {root}"),
+    )
+}
+
+fn format_usage_request_error(err: &reqwest::Error, active_proxy: Option<&str>) -> (String, String) {
+    let masked = active_proxy.map(crate::proxy::http_client::mask_url);
+    let chain = collect_error_source_chain(err);
+    classify_transport_error(err.is_timeout(), err.is_connect(), &chain, masked.as_deref())
+}
+
+async fn send_http_request_with_context(
+    config: &RequestConfig,
+    timeout_secs: u64,
+    explicit_proxy: Option<String>,
+    active_proxy: Option<String>,
+    primary_client: reqwest::Client,
+) -> Result<String, AppError> {
     // 约束超时范围，防止异常配置导致长时间阻塞（最小 2 秒，最大 30 秒）
     let request_timeout = std::time::Duration::from_secs(timeout_secs.clamp(2, 30));
 
@@ -318,28 +422,69 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
         )
     })?;
 
-    let mut req = client
-        .request(method.clone(), &config.url)
-        .timeout(request_timeout);
-
-    // 添加请求头
-    for (k, v) in &config.headers {
-        req = req.header(k, v);
-    }
-
-    // 添加请求体
-    if let Some(body) = &config.body {
-        req = req.body(body.clone());
-    }
-
-    // 发送请求
-    let resp = req.send().await.map_err(|e| {
-        AppError::localized(
-            "usage_script.request_failed",
-            format!("请求失败: {e}"),
-            format!("Request failed: {e}"),
-        )
-    })?;
+    let is_idempotent = matches!(method, reqwest::Method::GET | reqwest::Method::HEAD);
+    let resp = match send_once(&primary_client, &method, config, request_timeout).await {
+        Ok(r) => r,
+        Err(first_err) => {
+            if is_idempotent
+                && explicit_proxy.is_none()
+                && first_err.is_connect()
+                && active_proxy
+                    .as_deref()
+                    .is_some_and(crate::proxy::http_client::is_loopback_url)
+            {
+                let masked = active_proxy
+                    .as_deref()
+                    .map(crate::proxy::http_client::mask_url)
+                    .unwrap_or_default();
+                log::warn!(
+                    "[UsageScript] Loopback system proxy ({masked}) failed to connect, falling back to direct connection"
+                );
+                let direct_client = crate::proxy::http_client::fresh_no_redirect_direct()
+                    .map_err(|e| {
+                        AppError::localized(
+                            "usage_script.http_client_failed",
+                            format!("创建 HTTP 客户端失败: {e}"),
+                            format!("Failed to build HTTP client: {e}"),
+                        )
+                    })?;
+                send_once(&direct_client, &method, config, request_timeout)
+                    .await
+                    .map_err(|direct_err| {
+                        let (_, direct_en) = format_usage_request_error(&direct_err, None);
+                        let (direct_zh, _) = format_usage_request_error(&direct_err, None);
+                        AppError::localized(
+                            "usage_script.request_failed",
+                            format!("代理连接失败（{masked}），直连也失败: {direct_zh}"),
+                            format!(
+                                "Proxy connection failed ({masked}) and direct fallback failed: {direct_en}"
+                            ),
+                        )
+                    })?
+            } else if is_idempotent && !first_err.is_timeout() {
+                let fresh_client =
+                    crate::proxy::http_client::fresh_no_redirect_for_url(&config.url).map_err(
+                        |e| {
+                            AppError::localized(
+                                "usage_script.http_client_failed",
+                                format!("创建 HTTP 客户端失败: {e}"),
+                                format!("Failed to build HTTP client: {e}"),
+                            )
+                        },
+                    )?;
+                send_once(&fresh_client, &method, config, request_timeout)
+                    .await
+                    .map_err(|retry_err| {
+                        let (zh, en) =
+                            format_usage_request_error(&retry_err, active_proxy.as_deref());
+                        AppError::localized("usage_script.request_failed", zh, en)
+                    })?
+            } else {
+                let (zh, en) = format_usage_request_error(&first_err, active_proxy.as_deref());
+                return Err(AppError::localized("usage_script.request_failed", zh, en));
+            }
+        }
+    };
 
     let status = resp.status();
     let text = read_response_text_limited(resp, MAX_USAGE_RESPONSE_BYTES).await?;
@@ -362,6 +507,43 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
     }
 
     Ok(text)
+}
+
+/// 发送 HTTP 请求
+async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<String, AppError> {
+    // 禁止用量脚本访问 CC Switch 自身的本地代理监听端口，防止回打消耗其他供应商额度
+    for (listen_address, listen_port) in crate::proxy::http_client::active_proxy_listeners() {
+        crate::proxy::upstream_guard::reject_self_forwarding(
+            &config.url,
+            &listen_address,
+            listen_port,
+        )
+        .await
+        .map_err(|_| {
+            AppError::localized(
+                "usage_script.self_forwarding_blocked",
+                "请求地址不能指向 LuchiKey 自身代理端口",
+                "Request URL cannot target LuchiKey's own proxy listener",
+            )
+        })?;
+    }
+
+    // 使用不跟随重定向的客户端（本机地址直连，其余继承显式/实时系统代理配置）：
+    // 1. 防止 301/302/307/308 重定向绕过 validate_request_url 的同源与 HTTPS 限制（SSRF）；
+    // 2. 防止跨主机或降级重定向泄露自定义认证头（如 x-api-key）与 POST 请求体。
+    let explicit_proxy = crate::proxy::http_client::get_current_proxy_url();
+    let active_proxy = explicit_proxy
+        .clone()
+        .or_else(|| crate::proxy::http_client::effective_proxy_url_for(&config.url));
+    let client = crate::proxy::http_client::no_redirect_for_url(&config.url).map_err(|e| {
+        AppError::localized(
+            "usage_script.http_client_failed",
+            format!("创建 HTTP 客户端失败: {e}"),
+            format!("Failed to build HTTP client: {e}"),
+        )
+    })?;
+
+    send_http_request_with_context(config, timeout_secs, explicit_proxy, active_proxy, client).await
 }
 
 /// 验证脚本返回值（支持单对象或数组）
@@ -1210,5 +1392,87 @@ mod tests {
             0,
             "active proxy listener must never receive usage_script requests"
         );
+    }
+
+    #[test]
+    fn classify_transport_error_covers_all_classes_without_leaking_url_or_creds() {
+        let cases = [
+            (true, false, "error sending request for url (https://sub2api.luchikey.com/v1/usage) | operation timed out", None, "超时", "timed out"),
+            (false, true, "error sending request for url (https://sub2api.luchikey.com/v1/usage) | connection refused", Some("http://127.0.0.1:7890"), "代理连接失败（http://127.0.0.1:7890）", "Proxy connection failed (http://127.0.0.1:7890)"),
+            (false, false, "error sending request for url (https://sub2api.luchikey.com/v1/usage) | invalid peer certificate: UnknownIssuer", None, "TLS 证书校验失败", "TLS certificate verification failed"),
+            (false, false, "error sending request for url (https://sub2api.luchikey.com/v1/usage) | failed to lookup address information", None, "域名解析失败", "DNS resolution failed"),
+            (false, false, "error sending request for url (https://sub2api.luchikey.com/v1/usage) | connection reset by peer", None, "连接被重置", "Connection was reset"),
+            (false, true, "error sending request for url (https://sub2api.luchikey.com/v1/usage) | tcp connect error", None, "无法连接服务器", "Unable to connect to server"),
+            (false, false, "error sending request for url (https://sub2api.luchikey.com/v1/usage) | custom io failure", None, "custom io failure", "custom io failure"),
+        ];
+
+        for (is_timeout, is_connect, chain, proxy, want_zh, want_en) in cases {
+            let (zh, en) = classify_transport_error(is_timeout, is_connect, chain, proxy);
+            assert!(zh.contains(want_zh), "zh={zh} missing {want_zh}");
+            assert!(en.contains(want_en), "en={en} missing {want_en}");
+            assert!(!zh.to_ascii_lowercase().contains("error sending request for url"));
+            assert!(!en.to_ascii_lowercase().contains("error sending request for url"));
+        }
+    }
+
+    #[tokio::test]
+    async fn send_http_request_with_dead_loopback_proxy_falls_back_for_get_only() {
+        // Bind a closed local port to simulate a stale/dead local system proxy.
+        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+        let dead_proxy = format!("http://127.0.0.1:{dead_port}");
+
+        // Bind a live target server that returns 200 OK.
+        let srv_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let srv_addr = srv_listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/v1/usage",
+            axum::routing::get(|| async { r#"{"remaining":42}"# })
+                .post(|| async { r#"{"remaining":42}"# }),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(srv_listener, app).await;
+        });
+
+        let dead_proxy_client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(&dead_proxy).unwrap())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        let get_cfg = RequestConfig {
+            url: format!("http://{srv_addr}/v1/usage"),
+            method: "GET".to_string(),
+            headers: HashMap::new(),
+            body: None,
+        };
+        let get_res = send_http_request_with_context(
+            &get_cfg,
+            5,
+            None,
+            Some(dead_proxy.clone()),
+            dead_proxy_client.clone(),
+        )
+        .await;
+        assert_eq!(get_res.unwrap(), r#"{"remaining":42}"#);
+
+        let post_cfg = RequestConfig {
+            url: format!("http://{srv_addr}/v1/usage"),
+            method: "POST".to_string(),
+            headers: HashMap::new(),
+            body: Some("{}".to_string()),
+        };
+        let post_res = send_http_request_with_context(
+            &post_cfg,
+            5,
+            None,
+            Some(dead_proxy),
+            dead_proxy_client,
+        )
+        .await;
+        assert!(post_res.is_err(), "POST must not auto-retry via direct fallback");
+
+        server.abort();
     }
 }

@@ -168,7 +168,7 @@ pub async fn query_usage(
 
         (
             usage_script.code.clone(),
-            usage_script.timeout.unwrap_or(10),
+            usage_script.timeout.unwrap_or(15),
             api_key,
             base_url,
             usage_script.access_token.clone(),
