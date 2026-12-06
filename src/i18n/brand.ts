@@ -332,6 +332,9 @@ const zh: Messages = {
       allToRelay: "三个工具全部切到中转站",
       allToOfficial: "三个工具全部切到官方账号",
       sessionsHint: "切换不动本地会话，切过去可以接着聊",
+      codexImageOn: "直接生图：已开",
+      codexImageOff: "直接生图：未开",
+      codexImageTutorial: "Codex 生图插件教程",
     },
     setup: {
       title: "配置 LuchiKey 中转站",
@@ -344,6 +347,9 @@ const zh: Messages = {
       getKey: "去控制台获取 Key",
       appsLabel: "用于这些工具",
       activate: "保存后立即切到中转站",
+      codexImage: "允许 Codex 直接生图",
+      codexImageTextOnlyWarn:
+        "当前 Key 所在分组仅支持文本，开启后 Codex 会露出可能被拒绝的生图工具。",
       detecting: "正在识别这把 Key 能用于哪些工具…",
       detected: "这把 Key 可用于：{{apps}}",
       detectedNone: "没识别出这把 Key 支持哪个工具，请手动勾选。",
@@ -579,6 +585,9 @@ const zhTW: Messages = {
       allToRelay: "三個工具全部切到中轉站",
       allToOfficial: "三個工具全部切到官方帳號",
       sessionsHint: "切換不動本機對話，切過去可以接著聊",
+      codexImageOn: "直接生圖：已開",
+      codexImageOff: "直接生圖：未開",
+      codexImageTutorial: "Codex 生圖外掛教學",
     },
     setup: {
       title: "設定 LuchiKey 中轉站",
@@ -591,6 +600,9 @@ const zhTW: Messages = {
       getKey: "去控制台取得 Key",
       appsLabel: "用於這些工具",
       activate: "儲存後立即切到中轉站",
+      codexImage: "允許 Codex 直接生圖",
+      codexImageTextOnlyWarn:
+        "目前 Key 所屬分組僅支援文字，開啟後 Codex 會露出可能被拒絕的生圖工具。",
       detecting: "正在識別這把 Key 能用於哪些工具…",
       detected: "這把 Key 可用於：{{apps}}",
       detectedNone: "沒識別出這把 Key 支援哪個工具，請手動勾選。",
@@ -839,6 +851,9 @@ const en: Messages = {
       allToOfficial: "Switch all three tools to official accounts",
       sessionsHint:
         "Local sessions are untouched; keep chatting after a switch",
+      codexImageOn: "Image gen: on",
+      codexImageOff: "Image gen: off",
+      codexImageTutorial: "Codex image plugin guide",
     },
     setup: {
       title: "Set up the LuchiKey relay",
@@ -851,6 +866,9 @@ const en: Messages = {
       getKey: "Get a key in the console",
       appsLabel: "Use with",
       activate: "Switch to the relay after saving",
+      codexImage: "Allow Codex direct image generation",
+      codexImageTextOnlyWarn:
+        "This key's group is text-only; enabling it makes Codex expose an image tool the group will reject.",
       detecting: "Checking which tools this key works with…",
       detected: "This key works with: {{apps}}",
       detectedNone:

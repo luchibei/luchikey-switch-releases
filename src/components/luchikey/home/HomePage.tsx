@@ -123,6 +123,7 @@ export function HomePage({
   const [quickSetup, setQuickSetup] = useState<{
     appId: RelayAppId;
     currentKey?: string;
+    preferImageKey?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -246,14 +247,19 @@ export function HomePage({
                   key={appId}
                   appId={appId}
                   accountKeys={signedIn ? keysQuery.data : undefined}
+                  accountGroups={signedIn ? groupsQuery.data : undefined}
                   statusOverview={signedIn ? statusQuery.data : undefined}
                   cliInstalled={cliInstalledByApp.get(appId)}
                   onInstallCli={() => onNavigate("apps")}
                   onOpenStatus={() => onNavigate("lkStatus")}
                   onOpenToolPage={visibleApps[appId] ? onOpenApp : undefined}
-                  onSetUp={(app, currentKey) =>
+                  onSetUp={(app, currentKey, options) =>
                     signedIn
-                      ? setQuickSetup({ appId: app, currentKey })
+                      ? setQuickSetup({
+                          appId: app,
+                          currentKey,
+                          preferImageKey: options?.preferImageKey,
+                        })
                       : setSetupApp(app)
                   }
                   onFixKey={() => onNavigate("lkKeys")}
@@ -290,6 +296,7 @@ export function HomePage({
         <HomeQuickSetupDialog
           appId={quickSetup?.appId ?? null}
           currentKey={quickSetup?.currentKey}
+          preferImageKey={quickSetup?.preferImageKey}
           keys={keysQuery.data ?? []}
           groups={groupsQuery.data ?? []}
           groupRates={groupRatesQuery.data}

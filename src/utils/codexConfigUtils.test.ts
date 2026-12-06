@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { parse as parseToml } from "smol-toml";
 import {
+  CODEX_IMAGE_EXTENSION_HEADER,
+  CODEX_IMAGE_EXTENSION_VALUE,
   codexApiFormatFromWireApi,
   isCodexAnthropicWireApi,
   extractCodexBaseUrl,
   extractCodexExperimentalBearerToken,
   extractCodexModelName,
+  isCodexImageExtensionEnabled,
   isCodexRemoteCompactionEnabled,
   setCodexBaseUrl,
+  setCodexImageExtension,
   setCodexModelName,
   setCodexRemoteCompaction,
 } from "./codexConfigUtils";
@@ -290,5 +295,164 @@ base_url = "https://old.example/v1"
     // Skill path and enabled flag must be preserved.
     expect(skillsBlock).toContain('path = "/synthetic/example/SKILL.md"');
     expect(skillsBlock).toContain("enabled = false");
+  });
+});
+
+describe("Codex image extension marker helpers", () => {
+  it("handles absent, single-line inline, multi-line inline, standard subtable, and dotted forms", () => {
+    const bare = [
+      'model_provider = "custom"',
+      'model = "gpt-6.2-sol"',
+      "",
+      "[model_providers.custom]",
+      'name = "LuchiKey"',
+      'base_url = "https://sub2api.luchikey.com/v1"',
+      'wire_api = "responses"',
+    ].join("\n");
+    expect(isCodexImageExtensionEnabled(bare)).toBe(false);
+    const bareOn = setCodexImageExtension(bare, true);
+    expect(isCodexImageExtensionEnabled(bareOn)).toBe(true);
+    expect(
+      (parseToml(bareOn) as any).model_providers.custom.http_headers[
+        CODEX_IMAGE_EXTENSION_HEADER
+      ],
+    ).toBe(CODEX_IMAGE_EXTENSION_VALUE);
+    const bareOff = setCodexImageExtension(bareOn, false);
+    expect(isCodexImageExtensionEnabled(bareOff)).toBe(false);
+    expect(
+      (parseToml(bareOff) as any).model_providers.custom.http_headers,
+    ).toBeUndefined();
+
+    // 多行 inline table 且含 '}' 字符值
+    const multilineInline = [
+      'model_provider = "sub2api"',
+      "",
+      "[model_providers.sub2api]",
+      'name = "LuchiKey"',
+      'base_url = "https://sub2api.luchikey.com/v1"',
+      "http_headers = {",
+      '  "X-Custom" = "a}b",',
+      '  "X-OpenAI-Actor-Authorization" = "local-image-extension"',
+      "}",
+    ].join("\n");
+    expect(isCodexImageExtensionEnabled(multilineInline)).toBe(true);
+    const multilineOff = setCodexImageExtension(multilineInline, false);
+    expect(isCodexImageExtensionEnabled(multilineOff)).toBe(false);
+    expect(
+      (parseToml(multilineOff) as any).model_providers.sub2api.http_headers,
+    ).toEqual({
+      "X-Custom": "a}b",
+    });
+
+    // 标准子表 [model_providers.<id>.http_headers]
+    const subtable = [
+      'model_provider = "OpenAI"',
+      "",
+      "[model_providers.OpenAI]",
+      'name = "LuchiKey"',
+      'base_url = "https://sub2api.luchikey.com/v1"',
+      "",
+      "[model_providers.OpenAI.http_headers]",
+      '"X-Other" = "keep"',
+    ].join("\n");
+    const subOn = setCodexImageExtension(subtable, true);
+    expect(isCodexImageExtensionEnabled(subOn)).toBe(true);
+    expect(
+      (parseToml(subOn) as any).model_providers.OpenAI.http_headers,
+    ).toEqual({
+      "X-Other": "keep",
+      [CODEX_IMAGE_EXTENSION_HEADER]: CODEX_IMAGE_EXTENSION_VALUE,
+    });
+    const subOff = setCodexImageExtension(subOn, false);
+    expect(isCodexImageExtensionEnabled(subOff)).toBe(false);
+    expect(
+      (parseToml(subOff) as any).model_providers.OpenAI.http_headers,
+    ).toEqual({
+      "X-Other": "keep",
+    });
+
+    // 点分键形态
+    const dotted = [
+      'model_provider = "custom"',
+      "",
+      "[model_providers.custom]",
+      'base_url = "https://sub2api.luchikey.com/v1"',
+      'http_headers."x-openai-actor-authorization" = "local-image-extension"',
+    ].join("\n");
+    expect(isCodexImageExtensionEnabled(dotted)).toBe(true);
+    const dottedOff = setCodexImageExtension(dotted, false);
+    expect(isCodexImageExtensionEnabled(dottedOff)).toBe(false);
+    expect(dottedOff).not.toContain(CODEX_IMAGE_EXTENSION_HEADER);
+
+    // 官方/空配置不做无意义改动
+    expect(setCodexImageExtension("", true)).toBe("");
+    const official =
+      'model_provider = "openai"\n[model_providers.openai]\nname = "OpenAI"\n';
+    expect(setCodexImageExtension(official, true)).toBe(official);
+  });
+
+  it("property: preserves valid TOML, idempotency, and unrelated headers/sections across combinations", () => {
+    const providerIds = ["custom", "sub2api", "OpenAI", "my-relay"];
+    const headerSets: Array<Array<[string, string]>> = [
+      [],
+      [["X-Trace", "abc-123"]],
+      [
+        ["X-Brace", "val{1}2"],
+        ["X-Quote", 'say "hi" \\ ok'],
+      ],
+    ];
+    for (const id of providerIds) {
+      for (const extraHeaders of headerSets) {
+        const inlineLine =
+          extraHeaders.length > 0
+            ? `http_headers = { ${extraHeaders
+                .map(([k, v]) => `${JSON.stringify(k)} = ${JSON.stringify(v)}`)
+                .join(", ")} }\n`
+            : "";
+        const doc = [
+          `model_provider = ${JSON.stringify(id)}`,
+          'model = "gpt-6.2-sol"',
+          "",
+          `[model_providers.${id}]`,
+          'name = "LuchiKey"',
+          'base_url = "https://sub2api.luchikey.com/v1"',
+          'experimental_bearer_token = "sk-prop"',
+          inlineLine.trimEnd(),
+          "",
+          "[mcp_servers.echo]",
+          'command = "echo"',
+        ]
+          .filter((l, i, arr) => !(l === "" && arr[i - 1] === ""))
+          .join("\n");
+
+        const on = setCodexImageExtension(doc, true);
+        expect(isCodexImageExtensionEnabled(on)).toBe(true);
+        expect(setCodexImageExtension(on, true)).toBe(on);
+        const parsedOn = parseToml(on) as Record<string, any>;
+        expect(parsedOn.model_providers[id].base_url).toBe(
+          "https://sub2api.luchikey.com/v1",
+        );
+        expect(parsedOn.model_providers[id].experimental_bearer_token).toBe(
+          "sk-prop",
+        );
+        expect(parsedOn.mcp_servers.echo.command).toBe("echo");
+        for (const [k, v] of extraHeaders) {
+          expect(parsedOn.model_providers[id].http_headers[k]).toBe(v);
+        }
+
+        const off = setCodexImageExtension(on, false);
+        expect(isCodexImageExtensionEnabled(off)).toBe(false);
+        expect(setCodexImageExtension(off, false)).toBe(off);
+        const parsedOff = parseToml(off) as Record<string, any>;
+        expect(parsedOff.mcp_servers.echo.command).toBe("echo");
+        if (extraHeaders.length === 0) {
+          expect(parsedOff.model_providers[id].http_headers).toBeUndefined();
+        } else {
+          for (const [k, v] of extraHeaders) {
+            expect(parsedOff.model_providers[id].http_headers[k]).toBe(v);
+          }
+        }
+      }
+    }
   });
 });

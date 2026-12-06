@@ -1575,3 +1575,375 @@ export const removeCodexTopLevelField = (
   }
   return finalizeTomlText(lines);
 };
+
+// ========== Codex image generation actor header ==========
+
+export const CODEX_IMAGE_EXTENSION_HEADER = "x-openai-actor-authorization";
+export const CODEX_IMAGE_EXTENSION_VALUE = "local-image-extension";
+export const CODEX_IMAGE_EXTENSION_HEADERS_LINE =
+  'http_headers = { "x-openai-actor-authorization" = "local-image-extension" }';
+
+const TOML_HTTP_HEADERS_INLINE_START = /^\s*http_headers\s*=\s*\{/;
+const TOML_HTTP_HEADERS_DOTTED_LINE =
+  /^(\s*)http_headers\s*\.\s*(?:"((?:\\.|[^"\\\r\n])*)"|'([^'\r\n]*)'|([A-Za-z0-9_-]+))\s*=\s*(?:"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*')\s*(#.*)?$/;
+const TOML_SUBTABLE_HEADER_LINE =
+  /^(\s*)(?:"((?:\\.|[^"\\\r\n])*)"|'([^'\r\n]*)'|([A-Za-z0-9_-]+))\s*=\s*(?:"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*')\s*(#.*)?$/;
+
+const hasImageExtensionInRecord = (headers: unknown): boolean => {
+  if (!isPlainObject(headers)) return false;
+  return Object.entries(headers).some(
+    ([key, value]) =>
+      key.toLowerCase() === CODEX_IMAGE_EXTENSION_HEADER &&
+      typeof value === "string" &&
+      value.trim() === CODEX_IMAGE_EXTENSION_VALUE,
+  );
+};
+
+const unescapeTomlKeySegment = (
+  basic?: string,
+  literal?: string,
+  bare?: string,
+): string => {
+  if (basic !== undefined) return unescapeTomlBasicString(basic);
+  return literal ?? bare ?? "";
+};
+
+const findInlineTableEndLine = (
+  lines: string[],
+  startIndex: number,
+  endIndex: number,
+): number => {
+  let depth = 0;
+  let seenOpen = false;
+  let multilineDelim: '"""' | "'''" | undefined;
+  for (let i = startIndex; i < endIndex; i += 1) {
+    const line = lines[i];
+    let idx = 0;
+    while (idx < line.length) {
+      if (multilineDelim) {
+        if (multilineDelim === '"""' && line[idx] === "\\") {
+          idx += 2;
+          continue;
+        }
+        if (line.startsWith(multilineDelim, idx)) {
+          const quote = multilineDelim[0];
+          let end = idx + 3;
+          while (end < idx + 5 && line[end] === quote) end += 1;
+          multilineDelim = undefined;
+          idx = end;
+          continue;
+        }
+        idx += 1;
+        continue;
+      }
+      const ch = line[idx];
+      if (ch === "#") break;
+      if (line.startsWith('"""', idx) || line.startsWith("'''", idx)) {
+        multilineDelim = line.startsWith('"""', idx) ? '"""' : "'''";
+        idx += 3;
+        continue;
+      }
+      if (ch === '"') {
+        idx += 1;
+        while (idx < line.length && line[idx] !== '"') {
+          idx += line[idx] === "\\" ? 2 : 1;
+        }
+        idx += 1;
+        continue;
+      }
+      if (ch === "'") {
+        const end = line.indexOf("'", idx + 1);
+        idx = end === -1 ? line.length : end + 1;
+        continue;
+      }
+      if (ch === "{") {
+        depth += 1;
+        seenOpen = true;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (seenOpen && depth === 0) return i;
+      }
+      idx += 1;
+    }
+  }
+  return -1;
+};
+
+const formatHttpHeadersInline = (
+  entries: ReadonlyArray<[string, string]>,
+  indent = "",
+): string => {
+  const formatted = entries.map(([key, value]) => {
+    const renderedKey =
+      key === CODEX_IMAGE_EXTENSION_HEADER || !TOML_BARE_KEY_PATTERN.test(key)
+        ? tomlBasicString(key)
+        : key;
+    return `${renderedKey} = ${tomlBasicString(value)}`;
+  });
+  return `${indent}http_headers = { ${formatted.join(", ")} }`;
+};
+
+/**
+ * 检查活跃自定义 Codex provider 是否配置了原生生图扩展标记头。
+ */
+export const isCodexImageExtensionEnabled = (
+  configText: string | undefined | null,
+): boolean => {
+  const raw = typeof configText === "string" ? configText : "";
+  const text = normalizeTomlText(raw);
+  if (!text) return false;
+  try {
+    const parsed = parseToml(text) as Record<string, any>;
+    const providerId =
+      typeof parsed.model_provider === "string"
+        ? parsed.model_provider.trim()
+        : "";
+    if (!providerId || !isCustomCodexModelProviderId(providerId)) {
+      return false;
+    }
+    return hasImageExtensionInRecord(
+      parsed.model_providers?.[providerId]?.http_headers,
+    );
+  } catch {
+    // 编辑器输入中 TOML 暂不合法时回退到行扫描
+  }
+  const providerId = getCodexModelProviderName(text);
+  if (!providerId || !isCustomCodexModelProviderId(providerId)) return false;
+  const lines = text.split("\n");
+  const stringLines = getTomlMultilineStringLines(lines);
+  const sectionName = tomlTableName("model_providers", providerId);
+  const range = getTomlSectionRange(lines, sectionName);
+  if (range) {
+    for (let i = range.bodyStartIndex; i < range.bodyEndIndex; i += 1) {
+      if (stringLines[i]) continue;
+      if (TOML_HTTP_HEADERS_INLINE_START.test(lines[i])) {
+        const endLine = findInlineTableEndLine(lines, i, range.bodyEndIndex);
+        if (endLine !== -1) {
+          try {
+            const parsed = parseToml(lines.slice(i, endLine + 1).join("\n"));
+            if (hasImageExtensionInRecord(parsed.http_headers)) return true;
+          } catch {
+            // ignore
+          }
+        }
+      }
+      const dotted = lines[i].match(TOML_HTTP_HEADERS_DOTTED_LINE);
+      if (dotted) {
+        const key = unescapeTomlKeySegment(dotted[2], dotted[3], dotted[4]);
+        if (key.toLowerCase() === CODEX_IMAGE_EXTENSION_HEADER) {
+          try {
+            const parsed = parseToml(lines[i]);
+            if (hasImageExtensionInRecord(parsed.http_headers)) return true;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  }
+  const subName = tomlTableName("model_providers", providerId, "http_headers");
+  const subRange = getTomlSectionRange(lines, subName);
+  if (subRange) {
+    for (let i = subRange.bodyStartIndex; i < subRange.bodyEndIndex; i += 1) {
+      if (stringLines[i]) continue;
+      const m = lines[i].match(TOML_SUBTABLE_HEADER_LINE);
+      if (!m) continue;
+      const key = unescapeTomlKeySegment(m[2], m[3], m[4]);
+      if (key.toLowerCase() === CODEX_IMAGE_EXTENSION_HEADER) {
+        try {
+          const parsed = parseToml(lines[i]);
+          if (hasImageExtensionInRecord(parsed)) return true;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  return false;
+};
+
+/**
+ * 在活跃自定义 Codex provider 的路由表中开启或关闭原生生图扩展标记头，
+ * 无损保留同一 provider 下的其余自定义请求头、注释与其余配置表。
+ */
+export const setCodexImageExtension = (
+  configText: string,
+  enabled: boolean,
+): string => {
+  const normalizedText = normalizeTomlText(
+    typeof configText === "string" ? configText : "",
+  );
+  if (!normalizedText) return configText;
+  const providerId = getCodexModelProviderName(normalizedText);
+  if (!providerId || !isCustomCodexModelProviderId(providerId)) {
+    return configText;
+  }
+
+  const lines = normalizedText.split("\n");
+  const stringLines = getTomlMultilineStringLines(lines);
+  const providerSection = tomlTableName("model_providers", providerId);
+  const providerRange = getTomlSectionRange(lines, providerSection);
+  const headersSection = tomlTableName(
+    "model_providers",
+    providerId,
+    "http_headers",
+  );
+  const headersSubRange = getTomlSectionRange(lines, headersSection);
+
+  const inlineStarts: number[] = [];
+  const dottedIndices: number[] = [];
+  if (providerRange) {
+    for (
+      let i = providerRange.bodyStartIndex;
+      i < providerRange.bodyEndIndex;
+      i += 1
+    ) {
+      if (stringLines[i]) continue;
+      if (TOML_HTTP_HEADERS_INLINE_START.test(lines[i])) {
+        inlineStarts.push(i);
+      } else if (TOML_HTTP_HEADERS_DOTTED_LINE.test(lines[i])) {
+        dottedIndices.push(i);
+      }
+    }
+  }
+
+  // 混合多种 http_headers 写法属于异常配置，保守原样返回
+  const modesCount =
+    (inlineStarts.length > 0 ? 1 : 0) +
+    (dottedIndices.length > 0 ? 1 : 0) +
+    (headersSubRange ? 1 : 0);
+  if (modesCount > 1 || inlineStarts.length > 1) {
+    return configText;
+  }
+
+  // 形态 A：标准子表 [model_providers.<id>.http_headers]
+  if (headersSubRange) {
+    const matchIndices: number[] = [];
+    for (
+      let i = headersSubRange.bodyStartIndex;
+      i < headersSubRange.bodyEndIndex;
+      i += 1
+    ) {
+      if (stringLines[i]) continue;
+      const m = lines[i].match(TOML_SUBTABLE_HEADER_LINE);
+      if (!m) continue;
+      const key = unescapeTomlKeySegment(m[2], m[3], m[4]);
+      if (key.toLowerCase() === CODEX_IMAGE_EXTENSION_HEADER) {
+        matchIndices.push(i);
+      }
+    }
+    const targetAssignment = `${tomlBasicString(CODEX_IMAGE_EXTENSION_HEADER)} = ${tomlBasicString(CODEX_IMAGE_EXTENSION_VALUE)}`;
+    if (enabled) {
+      if (matchIndices.length > 0) {
+        const first = matchIndices[0];
+        const indent = lines[first].match(/^(\s*)/)?.[1] ?? "";
+        lines[first] = `${indent}${targetAssignment}`;
+        for (let k = matchIndices.length - 1; k >= 1; k -= 1) {
+          lines.splice(matchIndices[k], 1);
+        }
+      } else {
+        const insertIndex = getTomlSectionInsertIndex(lines, headersSubRange);
+        lines.splice(insertIndex, 0, targetAssignment);
+      }
+      return finalizeTomlText(lines);
+    }
+    if (matchIndices.length === 0) return configText;
+    for (let k = matchIndices.length - 1; k >= 0; k -= 1) {
+      lines.splice(matchIndices[k], 1);
+    }
+    const updatedSubRange = getTomlSectionRange(lines, headersSection);
+    if (updatedSubRange) {
+      const hasBodyContent = lines
+        .slice(updatedSubRange.bodyStartIndex, updatedSubRange.bodyEndIndex)
+        .some((line) => line.trim() !== "");
+      if (!hasBodyContent) {
+        lines.splice(
+          updatedSubRange.headerLineIndex,
+          updatedSubRange.bodyEndIndex - updatedSubRange.headerLineIndex,
+        );
+      }
+    }
+    return finalizeTomlText(lines);
+  }
+
+  // 形态 B：点分键 http_headers."x-openai-actor-authorization" = ...
+  if (dottedIndices.length > 0) {
+    const matchIndices = dottedIndices.filter((idx) => {
+      const m = lines[idx].match(TOML_HTTP_HEADERS_DOTTED_LINE);
+      if (!m) return false;
+      return (
+        unescapeTomlKeySegment(m[2], m[3], m[4]).toLowerCase() ===
+        CODEX_IMAGE_EXTENSION_HEADER
+      );
+    });
+    if (enabled) {
+      const targetLine = `http_headers.${tomlBasicString(CODEX_IMAGE_EXTENSION_HEADER)} = ${tomlBasicString(CODEX_IMAGE_EXTENSION_VALUE)}`;
+      if (matchIndices.length > 0) {
+        const first = matchIndices[0];
+        const indent = lines[first].match(/^(\s*)/)?.[1] ?? "";
+        lines[first] = `${indent}${targetLine}`;
+        for (let k = matchIndices.length - 1; k >= 1; k -= 1) {
+          lines.splice(matchIndices[k], 1);
+        }
+      } else if (providerRange) {
+        lines.splice(
+          getTomlSectionInsertIndex(lines, providerRange),
+          0,
+          targetLine,
+        );
+      }
+      return finalizeTomlText(lines);
+    }
+    if (matchIndices.length === 0) return configText;
+    for (let k = matchIndices.length - 1; k >= 0; k -= 1) {
+      lines.splice(matchIndices[k], 1);
+    }
+    return finalizeTomlText(lines);
+  }
+
+  // 形态 C：inline table http_headers = { ... }
+  if (inlineStarts.length === 1 && providerRange) {
+    const startLine = inlineStarts[0];
+    const endLine = findInlineTableEndLine(
+      lines,
+      startLine,
+      providerRange.bodyEndIndex,
+    );
+    if (endLine === -1) return configText;
+    const blockText = lines.slice(startLine, endLine + 1).join("\n");
+    let parsedHeaders: unknown;
+    try {
+      parsedHeaders = (parseToml(blockText) as Record<string, any>)
+        .http_headers;
+    } catch {
+      return configText;
+    }
+    if (!isPlainObject(parsedHeaders)) return configText;
+    const entries: Array<[string, string]> = [];
+    for (const [key, value] of Object.entries(parsedHeaders)) {
+      if (typeof value !== "string") return configText;
+      if (key.toLowerCase() === CODEX_IMAGE_EXTENSION_HEADER) continue;
+      entries.push([key, value]);
+    }
+    if (enabled) {
+      entries.push([CODEX_IMAGE_EXTENSION_HEADER, CODEX_IMAGE_EXTENSION_VALUE]);
+    }
+    const indent = lines[startLine].match(/^(\s*)/)?.[1] ?? "";
+    if (entries.length === 0) {
+      lines.splice(startLine, endLine - startLine + 1);
+    } else {
+      lines.splice(
+        startLine,
+        endLine - startLine + 1,
+        formatHttpHeadersInline(entries, indent),
+      );
+    }
+    return finalizeTomlText(lines);
+  }
+
+  // 形态 D：无 http_headers
+  if (!enabled || !providerRange) return configText;
+  const insertIndex = getTomlSectionInsertIndex(lines, providerRange);
+  lines.splice(insertIndex, 0, CODEX_IMAGE_EXTENSION_HEADERS_LINE);
+  return finalizeTomlText(lines);
+};

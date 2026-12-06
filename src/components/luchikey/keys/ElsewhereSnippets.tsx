@@ -4,6 +4,7 @@ import { ExternalLink } from "lucide-react";
 import { PillButton, SegmentedSwitch } from "@/components/luchikey/kit";
 import { EDITION } from "@/config/edition";
 import { settingsApi } from "@/lib/api/settings";
+import { groupAllowsImageGeneration } from "@/lib/luchikey/keyTools";
 import type { RelayGroup } from "@/lib/api/relayAccount";
 import { cn } from "@/lib/utils";
 import { CopyValueButton } from "./CopyValueButton";
@@ -29,6 +30,8 @@ interface ElsewhereSnippetsProps {
   fullKey: string;
   /** 显示的 Key（打码的或完整的） */
   shownKey: string;
+  /** 是否允许 Codex 原生生图（不传时按 group.allowImageGeneration 推算） */
+  allowImageGeneration?: boolean;
   /** Cherry Studio 页签顶部的一键导入横幅 */
   cherryBanner?: ReactNode;
 }
@@ -39,6 +42,7 @@ export function ElsewhereSnippets({
   endpoints,
   fullKey,
   shownKey,
+  allowImageGeneration,
   cherryBanner,
 }: ElsewhereSnippetsProps) {
   const { t } = useTranslation();
@@ -88,6 +92,8 @@ export function ElsewhereSnippets({
   const activeClient = tabs.includes(client)
     ? client
     : defaultClientForPlatform(platform, tabs);
+  const resolvedAllowImage =
+    allowImageGeneration ?? groupAllowsImageGeneration(group);
   const blocks = buildClientBlocks(
     activeClient,
     platform,
@@ -95,6 +101,7 @@ export function ElsewhereSnippets({
     shownKey,
     fullKey,
     shell,
+    { allowImageGeneration: resolvedAllowImage },
   );
   const usesShell = blocks.some((block) => block.usesShell);
 

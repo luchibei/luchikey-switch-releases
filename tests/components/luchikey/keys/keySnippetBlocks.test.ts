@@ -60,7 +60,7 @@ describe("keySnippetClients and keySnippetBlocks", () => {
     }
   });
 
-  it("writes Codex config.toml with the gateway /v1 address plus auth.json", () => {
+  it("writes Codex config.toml with bearer auth, model catalog, and conditional image extension", () => {
     const blocks = buildClientBlocks(
       "codex",
       "openai",
@@ -70,7 +70,31 @@ describe("keySnippetClients and keySnippetBlocks", () => {
       "bash",
     );
     expect(blocks[0].code).toContain(`base_url = "${BASE}/v1"`);
+    expect(blocks[0].code).toContain(`model_catalog_url = "${BASE}/v1/models"`);
+    expect(blocks[0].code).toContain("requires_openai_auth = false");
+    expect(blocks[0].code).toContain(`experimental_bearer_token = "${KEY}"`);
+    expect(blocks[0].code).toContain("local-image-extension");
+    expect(blocks[0].code).toContain("image_generation = true");
     expect(blocks[1].code).toContain(`"OPENAI_API_KEY": "${KEY}"`);
+
+    const textOnly = buildClientBlocks(
+      "codex",
+      "openai",
+      ENDPOINTS,
+      "sk-mas…0001",
+      KEY,
+      "bash",
+      { allowImageGeneration: false },
+    );
+    expect(textOnly[0].code).toContain(
+      'experimental_bearer_token = "sk-mas…0001"',
+    );
+    expect(textOnly[0].copyCode).toContain(
+      `experimental_bearer_token = "${KEY}"`,
+    );
+    expect(textOnly[0].code).not.toContain("local-image-extension");
+    expect(textOnly[0].code).not.toContain("image_generation = true");
+    expect(textOnly[0].code).toContain("api_key_model_discovery = true");
   });
 
   it("writes Cursor/Cline/Cherry fields with the platform's recommended models", () => {

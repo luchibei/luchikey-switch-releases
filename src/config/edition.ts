@@ -8,6 +8,7 @@
  */
 import type { AppId } from "@/lib/api/types";
 import type { Provider, UsageScript } from "@/types";
+import { CODEX_IMAGE_EXTENSION_HEADERS_LINE } from "@/utils/codexConfigUtils";
 
 const RELAY_ORIGIN = "https://sub2api.luchikey.com";
 
@@ -178,6 +179,7 @@ const tomlString = (value: string) => JSON.stringify(value);
 export function buildRelayCodexConfig(
   model: string = RELAY_DEFAULT_MODELS.codex,
   baseUrl: string = EDITION.relayCodexBaseUrl,
+  options: { allowImageGeneration?: boolean } = {},
 ): string {
   const contextWindow = CODEX_CONTEXT_WINDOWS[model];
   const lines = [
@@ -191,7 +193,9 @@ export function buildRelayCodexConfig(
     `base_url = ${tomlString(baseUrl)}`,
     `wire_api = "responses"`,
     `requires_openai_auth = true`,
-    `http_headers = { "x-openai-actor-authorization" = "local-image-extension" }`,
+    ...(options.allowImageGeneration !== false
+      ? [CODEX_IMAGE_EXTENSION_HEADERS_LINE]
+      : []),
   ];
   return lines.join("\n");
 }
@@ -210,6 +214,7 @@ export function buildRelaySettingsConfig(
   apiKey: string,
   models: RelayModelChoice = {},
   baseUrl: string = EDITION.relayBaseUrl,
+  options: { codexAllowImageGeneration?: boolean } = {},
 ): Record<string, unknown> {
   switch (appId) {
     case "claude":
@@ -222,7 +227,9 @@ export function buildRelaySettingsConfig(
     case "codex":
       return {
         auth: { OPENAI_API_KEY: apiKey },
-        config: buildRelayCodexConfig(models.codex),
+        config: buildRelayCodexConfig(models.codex, EDITION.relayCodexBaseUrl, {
+          allowImageGeneration: options.codexAllowImageGeneration,
+        }),
       };
     case "gemini":
       return {
@@ -242,11 +249,18 @@ export function buildRelayProvider(
   models: RelayModelChoice = {},
   now: number = Date.now(),
   baseUrl?: string,
+  options?: { codexAllowImageGeneration?: boolean },
 ): Provider {
   return {
     id: RELAY_PROVIDER_IDS[appId],
     name: EDITION.relayName,
-    settingsConfig: buildRelaySettingsConfig(appId, apiKey, models, baseUrl),
+    settingsConfig: buildRelaySettingsConfig(
+      appId,
+      apiKey,
+      models,
+      baseUrl,
+      options,
+    ),
     websiteUrl: EDITION.consoleUrl,
     category: "third_party",
     createdAt: now,

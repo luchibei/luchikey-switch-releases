@@ -25,6 +25,8 @@ import {
 } from "@/lib/api/relayAccount";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import {
+  codexAllowsImageGeneration,
+  groupAllowsImageGeneration,
   groupTools,
   maskKey,
   relayBaseUrlFor,
@@ -57,6 +59,7 @@ export interface HomeQuickSetupDialogProps {
   groupRates?: RelayGroupRates;
   loading: boolean;
   loadError: unknown;
+  preferImageKey?: boolean;
   onRetry: () => void;
   onOpenKeysPage: () => void;
   onOpenChange: (open: boolean) => void;
@@ -108,6 +111,7 @@ function QuickSetupBody({
   groupRates,
   loading,
   loadError,
+  preferImageKey = false,
   onRetry,
   onOpenKeysPage,
   onOpenChange,
@@ -127,24 +131,41 @@ function QuickSetupBody({
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
 
-  const compatibleKeys = useMemo(
-    () =>
-      keys.filter(
-        (key) =>
-          !isStudioManagedKey(key) &&
-          key.status === "active" &&
-          !isKeyExpiredByTime(key) &&
-          supportedTools(key, groups).includes(appId),
-      ),
-    [keys, groups, appId],
-  );
-  const compatibleGroups = useMemo(
-    () => groups.filter((group) => groupTools(group).includes(appId)),
-    [groups, appId],
-  );
+  const compatibleKeys = useMemo(() => {
+    const filtered = keys.filter(
+      (key) =>
+        !isStudioManagedKey(key) &&
+        key.status === "active" &&
+        !isKeyExpiredByTime(key) &&
+        supportedTools(key, groups).includes(appId),
+    );
+    if (appId !== "codex" || !preferImageKey) return filtered;
+    return [...filtered].sort((a, b) => {
+      const aImg = codexAllowsImageGeneration(a, groups) === true ? 0 : 1;
+      const bImg = codexAllowsImageGeneration(b, groups) === true ? 0 : 1;
+      return aImg - bImg;
+    });
+  }, [keys, groups, appId, preferImageKey]);
+  const compatibleGroups = useMemo(() => {
+    const filtered = groups.filter((group) =>
+      groupTools(group).includes(appId),
+    );
+    if (appId !== "codex" || !preferImageKey) return filtered;
+    return [...filtered].sort((a, b) => {
+      const aImg = a.allowImageGeneration ? 0 : 1;
+      const bImg = b.allowImageGeneration ? 0 : 1;
+      return aImg - bImg;
+    });
+  }, [groups, appId, preferImageKey]);
 
   const [tab, setTab] = useState<SetupTab>("pick");
   const [selectedKeyId, setSelectedKeyId] = useState<number | null>(() => {
+    if (appId === "codex" && preferImageKey) {
+      const firstImage = compatibleKeys.find(
+        (k) => codexAllowsImageGeneration(k, groups) === true,
+      );
+      if (firstImage) return firstImage.id;
+    }
     const matched = currentKey
       ? compatibleKeys.find((k) => k.key === currentKey)
       : undefined;
@@ -213,6 +234,10 @@ function QuickSetupBody({
         apiKey: selectedKey.key,
         apps: [appId],
         baseUrl: relayBaseUrlFor(selectedKey, groups),
+        codexAllowImageGeneration:
+          appId === "codex"
+            ? codexAllowsImageGeneration(selectedKey, groups)
+            : undefined,
       });
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
@@ -286,10 +311,18 @@ function QuickSetupBody({
         toast.success(t("luchikey.keys.created", { name: created.name }));
       }
 
+      const chosenGroup = compatibleGroups.find(
+        (g) => String(g.id) === selectedGroupId,
+      );
       const results = await applyKey({
         apiKey: created.key,
         apps: [appId],
         baseUrl: relayBaseUrlFor(created, groups),
+        codexAllowImageGeneration:
+          appId === "codex"
+            ? (codexAllowsImageGeneration(created, groups) ??
+              groupAllowsImageGeneration(chosenGroup))
+            : undefined,
       });
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
@@ -419,6 +452,10 @@ function QuickSetupBody({
                     const checked = selectedKey?.id === key.id;
                     const inUse =
                       currentKey !== undefined && key.key === currentKey;
+                    const keyCodexImage =
+                      appId === "codex"
+                        ? codexAllowsImageGeneration(key, groups)
+                        : undefined;
                     return (
                       <button
                         key={key.id}
@@ -459,6 +496,16 @@ function QuickSetupBody({
                             {inUse && (
                               <StatusPill tone="cyan" size="sm">
                                 {t("luchikey.tools.quickSetupInUse")}
+                              </StatusPill>
+                            )}
+                            {keyCodexImage === true && (
+                              <StatusPill tone="ok" size="sm">
+                                {t("luchikey.tools.codexImageBadge")}
+                              </StatusPill>
+                            )}
+                            {keyCodexImage === false && (
+                              <StatusPill tone="off" size="sm">
+                                {t("luchikey.tools.codexImageTextOnlyBadge")}
                               </StatusPill>
                             )}
                           </span>

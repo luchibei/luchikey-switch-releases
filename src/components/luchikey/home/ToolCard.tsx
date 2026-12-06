@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Settings, SlidersHorizontal } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
@@ -9,10 +9,12 @@ import {
   ToolMark,
   type SegmentedOption,
 } from "@/components/luchikey/kit";
-import type { RelayApiKey } from "@/lib/api/relayAccount";
+import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
+import { codexAllowsImageGeneration } from "@/lib/luchikey/keyTools";
 import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
 import type { ChannelStatusOverview } from "../account/statusQueries";
 import type { RelayAppId } from "@/config/edition";
+import { useToggleCodexImageGeneration } from "../useRelayActions";
 import { ToolCardDetails, ToolStatusLine } from "./ToolCardDetails";
 import {
   useToolRelayState,
@@ -27,6 +29,8 @@ interface ToolCardProps {
   appId: RelayAppId;
   /** 登录了才有：用来认出工具正在用的是账号里的哪把 Key */
   accountKeys: RelayApiKey[] | undefined;
+  /** 登录了才有：用来判断 Codex 所用分组是否支持生图 */
+  accountGroups?: readonly RelayGroup[];
   /** 当前服务状态总览（用于识别此工具所用分组是否波动或异常） */
   statusOverview?: ChannelStatusOverview;
   /** 本机是否检测到该 CLI 工具（undefined 表示未知/加载中） */
@@ -36,7 +40,11 @@ interface ToolCardProps {
   /** 不给时不显示「高级设置」 */
   onOpenToolPage?: (appId: RelayAppId) => void;
   /** 「配置中转站」：还没配置时是藏青主按钮，配置过了是换 Key 的次按钮 */
-  onSetUp: (appId: RelayAppId, currentKey?: string) => void;
+  onSetUp: (
+    appId: RelayAppId,
+    currentKey?: string,
+    options?: { preferImageKey?: boolean },
+  ) => void;
   /** 正在用的 Key 有问题时的「去处理」 */
   onFixKey: () => void;
 }
@@ -48,6 +56,7 @@ interface ToolCardProps {
 export function ToolCard({
   appId,
   accountKeys,
+  accountGroups,
   statusOverview,
   cliInstalled,
   onInstallCli,
@@ -62,10 +71,41 @@ export function ToolCard({
   const handleSetUpTarget = (id: RelayAppId) =>
     onSetUp(id, state.configuredKey);
   const { busy, switchTo } = useToolSwitch(appId, state, handleSetUpTarget);
+  const toggleCodexImage = useToggleCodexImageGeneration();
+  const [togglingImage, setTogglingImage] = useState(false);
+  const togglingImageRef = useRef(false);
   const { isLoading, mode } = state;
   const name = APP_DISPLAY_NAME[appId];
   // 读完配置才知道配没配：读的时候先画成次按钮，免得藏青色一闪而过
   const needsSetUp = !isLoading && !state.configured;
+  const codexGroupImageSupport =
+    appId === "codex" && state.accountKey && accountGroups
+      ? codexAllowsImageGeneration(state.accountKey, accountGroups)
+      : undefined;
+  const hasImageAlternative =
+    appId === "codex" &&
+    accountGroups !== undefined &&
+    (accountKeys?.some(
+      (k) =>
+        k.status === "active" &&
+        codexAllowsImageGeneration(k, accountGroups) === true,
+    ) ||
+      accountGroups.some(
+        (g) =>
+          g.platform.trim().toLowerCase() === "openai" &&
+          g.allowImageGeneration === true,
+      ));
+  const handleToggleCodexImage = async (enabled: boolean) => {
+    if (togglingImageRef.current || togglingImage) return;
+    togglingImageRef.current = true;
+    setTogglingImage(true);
+    try {
+      await toggleCodexImage(enabled);
+    } finally {
+      togglingImageRef.current = false;
+      setTogglingImage(false);
+    }
+  };
   const groupHealth = (() => {
     if (mode !== "relay" || !state.accountKey || !statusOverview) {
       return undefined;
@@ -144,11 +184,20 @@ export function ToolCard({
       <ToolStatusLine mode={mode} loading={isLoading} />
 
       <ToolCardDetails
+        appId={appId}
         mode={mode}
         configuredKey={state.configuredKey}
         accountKey={state.accountKey}
         keyNotYours={state.keyNotYours}
         model={state.model}
+        codexImageEnabled={state.codexImageEnabled}
+        codexGroupImageSupport={codexGroupImageSupport}
+        hasImageAlternative={hasImageAlternative}
+        togglingCodexImage={togglingImage}
+        onToggleCodexImage={(enabled) => void handleToggleCodexImage(enabled)}
+        onSwitchToImageKey={() =>
+          onSetUp(appId, state.configuredKey, { preferImageKey: true })
+        }
         groupHealth={groupHealth}
         cliInstalled={cliInstalled}
         onInstallCli={onInstallCli}

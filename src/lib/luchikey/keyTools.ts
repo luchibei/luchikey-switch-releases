@@ -102,6 +102,38 @@ export function supportedTools(
     .map((support) => support.app);
 }
 
+export function groupAllowsImageGeneration(
+  group: Pick<RelayGroup, "allowImageGeneration"> | null | undefined,
+): boolean | undefined {
+  return typeof group?.allowImageGeneration === "boolean"
+    ? group.allowImageGeneration
+    : undefined;
+}
+
+/**
+ * 判断这把 Key 用于 Codex 时是否允许原生生图扩展：
+ * 与网页端 UseKeyModal 一致，优先看绑定的 OpenAI 分组，任一分组允许即允许；
+ * 全部明确为 false 才禁止；若分组未知或缺少该字段返回 undefined（保留兼容默认）。
+ */
+export function codexAllowsImageGeneration(
+  key: Pick<RelayApiKey, "groupId" | "groupIds" | "group">,
+  groups: readonly RelayGroup[],
+): boolean | undefined {
+  const resolved = keyGroups(key, groups);
+  if (resolved.length === 0) return undefined;
+  const matching = resolved.filter(
+    (group) => group.platform.trim().toLowerCase() === "openai",
+  );
+  const target = matching.length > 0 ? matching : resolved;
+  if (target.some((group) => group.allowImageGeneration === true)) {
+    return true;
+  }
+  if (target.some((group) => group.allowImageGeneration === undefined)) {
+    return undefined;
+  }
+  return false;
+}
+
 /**
  * 工具配置里写的请求地址：Antigravity 分组的 Key 要走 `/antigravity`，其余走根地址
  * （明确给出根地址，好把以前写进去的 `/antigravity` 改回来）。

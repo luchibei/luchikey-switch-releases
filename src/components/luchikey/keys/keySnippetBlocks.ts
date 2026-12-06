@@ -1,4 +1,9 @@
-import { RELAY_DEFAULT_MODELS, buildRelayCodexConfig } from "@/config/edition";
+import {
+  EDITION,
+  RELAY_DEFAULT_MODELS,
+  codexContextWindow,
+} from "@/config/edition";
+import { CODEX_IMAGE_EXTENSION_HEADERS_LINE } from "@/utils/codexConfigUtils";
 import {
   cleanCmdValue,
   cleanEnvValue,
@@ -129,6 +134,7 @@ export function buildClientBlocks(
   shownKey: string,
   fullKey: string,
   shell: SnippetShell,
+  options: { allowImageGeneration?: boolean } = {},
 ): SnippetBlock[] {
   const norm = platform.trim().toLowerCase() || "openai";
   const model = PRIMARY_MODEL[norm] ?? RELAY_DEFAULT_MODELS.codex;
@@ -174,10 +180,32 @@ export function buildClientBlocks(
     }
 
     case "codex": {
-      const toml = buildRelayCodexConfig(
-        RELAY_DEFAULT_MODELS.codex,
-        endpoints.openai,
-      );
+      const model = RELAY_DEFAULT_MODELS.codex;
+      const contextWindow = codexContextWindow(model);
+      const baseUrl = endpoints.openai.replace(/\/+$/, "");
+      const allowImage = options.allowImageGeneration !== false;
+      const tomlFor = (k: string) =>
+        [
+          `model_provider = "OpenAI"`,
+          `model = ${JSON.stringify(model)}`,
+          `review_model = ${JSON.stringify(model)}`,
+          `web_search = "live"`,
+          ...(contextWindow ? [`model_context_window = ${contextWindow}`] : []),
+          ``,
+          `[model_providers.OpenAI]`,
+          `name = ${JSON.stringify(EDITION.relayName)}`,
+          `base_url = ${JSON.stringify(baseUrl)}`,
+          `model_catalog_url = ${JSON.stringify(`${baseUrl}/models`)}`,
+          `wire_api = "responses"`,
+          `requires_openai_auth = false`,
+          `experimental_bearer_token = ${JSON.stringify(cleanEnvValue(k))}`,
+          ...(allowImage ? [CODEX_IMAGE_EXTENSION_HEADERS_LINE] : []),
+          ``,
+          `[features]`,
+          `api_key_model_discovery = true`,
+          ...(allowImage ? [`image_generation = true`] : []),
+          `goals = true`,
+        ].join("\n");
       const authFor = (k: string) =>
         JSON.stringify({ OPENAI_API_KEY: cleanEnvValue(k) }, null, 2);
       const tempEnvFor = (k: string) =>
@@ -190,12 +218,12 @@ export function buildClientBlocks(
           id: "codex-toml",
           title: "config.toml",
           filePath: codexPath(shell, "config.toml"),
-          code: toml,
-          copyCode: toml,
+          code: tomlFor(shownKey),
+          copyCode: tomlFor(fullKey),
         },
         {
           id: "codex-auth",
-          title: "auth.json",
+          title: "auth.json（旧版兼容）",
           filePath: codexPath(shell, "auth.json"),
           code: authFor(shownKey),
           copyCode: authFor(fullKey),

@@ -11,8 +11,10 @@ import type { ProviderEditorInactiveField } from "@/lib/api/providers";
 import { InactiveFieldsPanel } from "./InactiveFieldsPanel";
 import {
   extractCodexTopLevelInt,
+  isCodexImageExtensionEnabled,
   isCodexRemoteCompactionEnabled,
   removeCodexTopLevelField,
+  setCodexImageExtension,
   setCodexRemoteCompaction,
   setCodexTopLevelInt,
 } from "@/utils/codexConfigUtils";
@@ -159,6 +161,10 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
     () => isCodexRemoteCompactionEnabled(localValue),
     [localValue],
   );
+  const imageExtensionEnabled = useMemo(
+    () => isCodexImageExtensionEnabled(localValue),
+    [localValue],
+  );
 
   const handleRemoteCompactionToggle = useCallback(
     (checked: boolean) => {
@@ -171,6 +177,15 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
       );
     },
     [handleLocalChange, providerName],
+  );
+
+  const handleImageExtensionToggle = useCallback(
+    (checked: boolean) => {
+      handleLocalChange(
+        setCodexImageExtension(localValueRef.current || "", checked),
+      );
+    },
+    [handleLocalChange],
   );
 
   // Parse toggle states from TOML text
@@ -253,18 +268,39 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
 
         <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
           {showRemoteCompaction && (
-            <label
-              className="inline-flex cursor-pointer items-center gap-2 text-sm text-fg-2"
-              title={t("codexConfig.remoteCompactionHint")}
-            >
-              <input
-                type="checkbox"
-                checked={remoteCompactionEnabled}
-                onChange={(e) => handleRemoteCompactionToggle(e.target.checked)}
-                className="ui-checkbox"
-              />
-              {t("codexConfig.enableRemoteCompaction")}
-            </label>
+            <>
+              <label
+                className="inline-flex cursor-pointer items-center gap-2 text-sm text-fg-2"
+                title={t("luchikey.tools.codexImageEditorHint", {
+                  defaultValue:
+                    "Adds the x-openai-actor-authorization marker header and enables [features].image_generation for Codex 0.164+.",
+                })}
+              >
+                <input
+                  type="checkbox"
+                  checked={imageExtensionEnabled}
+                  onChange={(e) => handleImageExtensionToggle(e.target.checked)}
+                  className="ui-checkbox"
+                />
+                {t("luchikey.tools.codexImageEditorLabel", {
+                  defaultValue: "Enable native image generation",
+                })}
+              </label>
+              <label
+                className="inline-flex cursor-pointer items-center gap-2 text-sm text-fg-2"
+                title={t("codexConfig.remoteCompactionHint")}
+              >
+                <input
+                  type="checkbox"
+                  checked={remoteCompactionEnabled}
+                  onChange={(e) =>
+                    handleRemoteCompactionToggle(e.target.checked)
+                  }
+                  className="ui-checkbox"
+                />
+                {t("codexConfig.enableRemoteCompaction")}
+              </label>
+            </>
           )}
         </div>
       </div>

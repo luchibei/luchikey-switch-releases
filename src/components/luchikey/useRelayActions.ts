@@ -14,10 +14,14 @@ import {
   applyRelayKey,
   checkRelayKey,
   formatAppList,
+  setCodexRelayImageEnabled,
   switchRelayMode,
   type RelayAppResult,
 } from "@/lib/luchikey/relay";
-import { relayBaseUrlFor } from "@/lib/luchikey/keyTools";
+import {
+  codexAllowsImageGeneration,
+  relayBaseUrlFor,
+} from "@/lib/luchikey/keyTools";
 import { codexHistorySplitToastExtras } from "@/utils/codexHistorySplitHint";
 import { routeSwitchNotification } from "@/utils/routeSwitchNotification";
 import { relayQueryKeys } from "./account/queries";
@@ -146,19 +150,23 @@ export function useRelaySwitch() {
   );
 }
 
+export interface AccountKeyContext {
+  baseUrl?: string;
+  codexAllowImageGeneration?: boolean;
+}
+
 /**
- * 粘贴进来的 Key 如果就是当前账号里的某一把，按它的分组给出请求地址（Antigravity 分组走
- * `/antigravity`，其余回到根地址）；没登录、或不是当前账号的 Key，返回 undefined（保留卡片
- * 原来的地址）。
+ * 粘贴进来的 Key 如果就是当前账号里的某一把，按它的分组给出请求地址与 Codex 生图能力；
+ * 没登录、或不是当前账号的 Key，返回空对象（保留卡片原设置）。
  */
-export function useAccountKeyBaseUrl() {
+export function useAccountKeyContext() {
   const queryClient = useQueryClient();
   return useCallback(
-    async (apiKey: string): Promise<string | undefined> => {
+    async (apiKey: string): Promise<AccountKeyContext> => {
       const status = queryClient.getQueryData<RelayAccountStatus>(
         relayQueryKeys.status,
       );
-      if (!status?.signedIn) return undefined;
+      if (!status?.signedIn) return {};
       try {
         const [keys, groups] = await Promise.all([
           queryClient.fetchQuery({
@@ -173,16 +181,63 @@ export function useAccountKeyBaseUrl() {
           }),
         ]);
         const match = keys.find((key) => key.key === apiKey.trim());
-        return match ? relayBaseUrlFor(match, groups) : undefined;
+        if (!match) return {};
+        return {
+          baseUrl: relayBaseUrlFor(match, groups),
+          codexAllowImageGeneration: codexAllowsImageGeneration(match, groups),
+        };
       } catch (error) {
         console.warn(
           "[luchikey] Could not look the key up in the account",
           error,
         );
-        return undefined;
+        return {};
       }
     },
     [queryClient],
+  );
+}
+
+/** 一键开启或关闭 Codex 中转站原生生图扩展并刷新工具列表与托盘菜单。 */
+export function useToggleCodexImageGeneration() {
+  const { t } = useTranslation();
+  const refresh = useRefreshTools();
+  return useCallback(
+    async (enabled: boolean): Promise<RelayAppResult> => {
+      const result = await setCodexRelayImageEnabled(enabled);
+      await refresh(["codex"]);
+      if (!result.ok) {
+        if (result.error === "relay_not_configured") {
+          toast.info(t("luchikey.switch.noRelay"));
+        } else {
+          toast.error(
+            t("luchikey.tools.codexImageToggleFailed", {
+              error: result.error ?? t("common.unknown"),
+            }),
+            { duration: 8000, closeButton: true },
+          );
+        }
+      } else if (result.unchanged) {
+        toast.info(
+          enabled
+            ? t("luchikey.tools.codexImageAlreadyOn")
+            : t("luchikey.tools.codexImageAlreadyOff"),
+        );
+      } else {
+        toast.success(
+          enabled
+            ? t("luchikey.tools.codexImageEnabledToast")
+            : t("luchikey.tools.codexImageDisabledToast"),
+          {
+            description: t("luchikey.tools.codexImageRestartHint"),
+            duration: 6000,
+            closeButton: true,
+          },
+        );
+      }
+      return result;
+    },
+    [refresh, t],
   );
 }
 
@@ -191,6 +246,8 @@ export interface ApplyAccountKeyOptions {
   apps: readonly RelayAppId[];
   /** Claude Code、Gemini CLI 的请求地址（Antigravity 分组的 Key 走 `/antigravity`） */
   baseUrl: string;
+  /** Codex 是否允许原生生图扩展 */
+  codexAllowImageGeneration?: boolean;
 }
 
 /**
@@ -205,6 +262,7 @@ export function useApplyRelayKey() {
       apiKey,
       apps,
       baseUrl,
+      codexAllowImageGeneration,
     }: ApplyAccountKeyOptions): Promise<RelayAppResult[]> => {
       if (apps.length === 0) return [];
       const check = await checkRelayKey(apiKey);
@@ -219,6 +277,7 @@ export function useApplyRelayKey() {
         models: check.status === "ok" ? check.models : undefined,
         catalog: check.status === "ok" ? check.catalog : undefined,
         baseUrl,
+        codexAllowImageGeneration,
       });
       await refresh(results.map((result) => result.appId));
 

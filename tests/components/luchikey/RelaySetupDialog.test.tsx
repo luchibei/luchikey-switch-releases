@@ -172,7 +172,9 @@ describe("RelaySetupDialog", () => {
     const { onOpenChange } = renderDialog();
 
     await user.type(screen.getByLabelText("API Key"), KEY);
-    await user.click(screen.getByRole("switch"));
+    await user.click(
+      screen.getByRole("switch", { name: "保存后立即切到中转站" }),
+    );
     await user.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
@@ -370,5 +372,33 @@ describe("RelaySetupDialog", () => {
     expect(
       providersApi.add.mock.calls.map(([provider]) => provider.id),
     ).toEqual(["luchikey-codex"]);
+  });
+
+  it("lets the user turn off Codex direct image generation in the setup dialog", async () => {
+    providersApi.getAll.mockResolvedValue({});
+    providersApi.getCurrent.mockResolvedValue("codex-official");
+    fetchModelsForConfig.mockResolvedValue([
+      { id: "gpt-6.2-sol", ownedBy: null },
+    ]);
+    const user = userEvent.setup();
+    const { onOpenChange } = renderDialog({ initialApp: "codex" });
+
+    await user.click(screen.getByLabelText("API Key"));
+    await user.paste(KEY);
+    const imgSwitch = screen.getByRole("switch", {
+      name: "允许 Codex 直接生图",
+    });
+    expect(imgSwitch).toBeChecked();
+    await user.click(imgSwitch);
+    expect(imgSwitch).not.toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "保存并切换" }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    const created = providersApi.add.mock.calls[0]?.[0] as {
+      settingsConfig: { config: string };
+    };
+    expect(created.settingsConfig.config).not.toContain(
+      "local-image-extension",
+    );
   });
 });

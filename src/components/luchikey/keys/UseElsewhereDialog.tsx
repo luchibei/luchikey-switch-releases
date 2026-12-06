@@ -14,7 +14,7 @@ import {
   openCherryStudioImport,
 } from "@/lib/api/cherryImport";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
-import { maskKey } from "@/lib/luchikey/keyTools";
+import { codexAllowsImageGeneration, maskKey } from "@/lib/luchikey/keyTools";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
@@ -99,6 +99,7 @@ function ElsewhereBody({
   const activeGroup = activeEntry?.group ?? apiKey.group;
   const baseRoot = relayApiBase(settings.data?.apiBaseUrl);
   const endpoints = keyEndpointsForPlatform(baseRoot, activePlatform);
+  const codexAllowImage = codexAllowsImageGeneration(apiKey, groups);
   const showGeminiBase =
     activePlatform === "gemini" || activePlatform === "antigravity";
 
@@ -223,6 +224,7 @@ function ElsewhereBody({
           endpoints={endpoints}
           fullKey={apiKey.key}
           shownKey={revealed ? apiKey.key : maskKey(apiKey.key)}
+          allowImageGeneration={codexAllowImage}
           cherryBanner={cherryBanner}
         />
         <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">

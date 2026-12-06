@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { EDITION } from "@/config/edition";
 import {
+  codexAllowsImageGeneration,
+  groupAllowsImageGeneration,
   groupTools,
   keyGroups,
   keyToolSupport,
@@ -152,5 +154,54 @@ describe("display helpers", () => {
       undefined,
     );
     expect(relayProviderKey("gemini", undefined)).toBe(undefined);
+  });
+
+  it("resolves Codex image generation capability from bound groups", () => {
+    const gImg = group({
+      id: 10,
+      platform: "openai",
+      allowImageGeneration: true,
+    });
+    const gText = group({
+      id: 11,
+      platform: "openai",
+      allowImageGeneration: false,
+    });
+    const gClaudeImg = group({
+      id: 12,
+      platform: "anthropic",
+      allowImageGeneration: true,
+    });
+    const gUnknown = group({ id: 13, platform: "openai" });
+
+    expect(groupAllowsImageGeneration(gImg)).toBe(true);
+    expect(groupAllowsImageGeneration(gText)).toBe(false);
+    expect(groupAllowsImageGeneration(gUnknown)).toBeUndefined();
+
+    expect(codexAllowsImageGeneration(key(), [gImg])).toBeUndefined();
+    expect(codexAllowsImageGeneration(key({ groupId: 10 }), [gImg])).toBe(true);
+    expect(codexAllowsImageGeneration(key({ groupId: 11 }), [gText])).toBe(
+      false,
+    );
+    // 多分组取并集，且优先过滤 openai 分组
+    expect(
+      codexAllowsImageGeneration(key({ groupIds: [11, 10] }), [gText, gImg]),
+    ).toBe(true);
+    expect(
+      codexAllowsImageGeneration(key({ groupIds: [11, 12] }), [
+        gText,
+        gClaudeImg,
+      ]),
+    ).toBe(false);
+    // 混合未知与禁用时保留兼容 undefined，混合允许与未知时确定 true
+    expect(
+      codexAllowsImageGeneration(key({ groupIds: [11, 13] }), [
+        gText,
+        gUnknown,
+      ]),
+    ).toBeUndefined();
+    expect(
+      codexAllowsImageGeneration(key({ groupIds: [10, 13] }), [gImg, gUnknown]),
+    ).toBe(true);
   });
 });

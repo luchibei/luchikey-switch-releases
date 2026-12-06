@@ -4,7 +4,10 @@ import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayAppId } from "@/config/edition";
 import { toast } from "@/lib/toast";
-import { relayBaseUrlFor } from "@/lib/luchikey/keyTools";
+import {
+  codexAllowsImageGeneration,
+  relayBaseUrlFor,
+} from "@/lib/luchikey/keyTools";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useApplyRelayKey } from "../useRelayActions";
 
@@ -35,6 +38,8 @@ export function useApplyKeyTo(groups: readonly RelayGroup[]) {
         apiKey: key.key,
         apps: [app],
         baseUrl: relayBaseUrlFor(key, groups),
+        codexAllowImageGeneration:
+          app === "codex" ? codexAllowsImageGeneration(key, groups) : undefined,
       });
     } catch (error) {
       toast.error(

@@ -36,9 +36,10 @@ use crate::live::engine::{digest, read_current, DeviceStore, LiveFile};
 use crate::live::patch::toml::{value_text, TomlDocPatch, TomlSteps};
 use crate::live::patch::{Guarded, LivePatch, WholeFile};
 use crate::live::project::codex::{
-    official_mirror_table, proxy_route_table, requires_openai_auth, row_catalog_pointer,
-    without_row_catalog, CodexConfigPatch, CodexProjection, KnownTable, Route, RouteAuth,
-    RouteWrite, RowInput, ROUTE_ID, WEB_SEARCH_DISABLED,
+    insert_image_extension_marker, official_mirror_table, proxy_route_table, requires_openai_auth,
+    row_catalog_pointer, table_has_image_extension_marker, without_row_catalog, CodexConfigPatch,
+    CodexProjection, KnownTable, Route, RouteAuth, RouteWrite, RowInput, ROUTE_ID,
+    WEB_SEARCH_DISABLED,
 };
 use crate::mode::contract::CONTRACT_VERSION;
 use crate::mode::operation::{AppWrite, FileChange, OperationReport};
@@ -435,6 +436,13 @@ pub(super) fn exclusive_of(
     exclusive
 }
 
+/// live 现在对应的那一家是否由插件/预设启用了 Codex 原生生图扩展。
+fn outgoing_image_generation(owner: &Owner<'_>) -> bool {
+    owner.provider().is_some_and(|provider| {
+        !is_official(provider) && project(provider).is_ok_and(|p| p.enables_image_generation())
+    })
+}
+
 /// live 现在对应的那一家带进来的独有字段：切走时值还相同就删。
 pub(crate) fn outgoing_exclusive(owner: &Owner<'_>) -> Vec<(String, TomlValue)> {
     match owner {
@@ -729,6 +737,10 @@ pub(crate) fn plan(
                             proxy_table.insert(key, value.clone());
                         }
                     }
+                    // 原生生图扩展只复制静态非凭据标记，绝不把第三方请求头/密钥带进代理路由表。
+                    if table_has_image_extension_marker(table) {
+                        insert_image_extension_marker(&mut proxy_table);
+                    }
                 }
                 (
                     RouteWrite::Custom(proxy_table),
@@ -793,6 +805,10 @@ pub(crate) fn plan(
         .filter(|provider| is_official(provider) && managed_account(provider).is_none())
         .map(row_auth);
 
+    let features_image_generation = !official
+        && projection
+            .as_ref()
+            .is_some_and(CodexProjection::enables_image_generation);
     let config = CodexConfigPatch {
         top,
         nested,
@@ -801,6 +817,8 @@ pub(crate) fn plan(
         route,
         catalog: catalog.is_some(),
         retired: facts.retired,
+        features_image_generation,
+        outgoing_features_image_generation: outgoing_image_generation(owner),
     };
     let official_login = match &auth {
         AuthGoal::Official(row_auth) => codex_login::official_login_requirement(row_auth),
@@ -1119,6 +1137,9 @@ fn contract_of(
     if without_login {
         parts["without_login"] = Value::Bool(true);
     }
+    if config.features_image_generation {
+        parts["image_gen"] = Value::Bool(true);
+    }
     let key = digest(Some(
         &serde_json::to_vec(&parts).expect("contract parts serialize"),
     ))
@@ -1294,6 +1315,7 @@ pub(crate) fn run_with_edits(
             base_url,
             unified: false,
         };
+        config.features_image_generation = false;
     }
     if let (Some(kind), RouteWrite::Custom(table)) = (planned.stamp, &mut config.route) {
         if matches!(kind, RouteAuth::Bearer | RouteAuth::EnvKey) {
@@ -1487,5 +1509,88 @@ mod tests {
             "127.0.0.1",
             0
         ));
+    }
+
+    #[test]
+    fn proxy_plan_preserves_only_static_image_marker_and_flips_contract() {
+        use super::{plan, Owner, Prepared, Target};
+        use crate::app_config::AppType;
+        use crate::database::Database;
+        use crate::live::project::codex::{
+            table_has_image_extension_marker, RouteWrite, CODEX_IMAGE_EXTENSION_HEADER,
+        };
+        use crate::provider::Provider;
+        use crate::store::AppState;
+
+        let db = std::sync::Arc::new(Database::memory().expect("memory db"));
+        let _state = AppState::new(db.clone());
+        let make_provider = |headers_toml: &str| {
+            let mut p = Provider::with_id(
+                "luchikey-codex".to_string(),
+                "LuchiKey".to_string(),
+                json!({
+                    "auth": { "OPENAI_API_KEY": "sk-relay" },
+                    "config": format!(
+                        "model_provider = \"custom\"\nmodel = \"gpt-6.2-sol\"\n\n[model_providers.custom]\nname = \"LuchiKey\"\nbase_url = \"https://sub2api.luchikey.com/v1\"\nwire_api = \"responses\"\n{headers_toml}"
+                    )
+                }),
+                None,
+            );
+            p.category = Some("third_party".to_string());
+            p
+        };
+
+        let img_provider = make_provider(
+            "http_headers = { \"x-openai-actor-authorization\" = \"local-image-extension\", \"X-Secret\" = \"sk-leak\" }\n",
+        );
+        let text_provider = make_provider("");
+        db.save_provider(&AppType::Codex, &img_provider)
+            .expect("save img");
+
+        let prepared = Prepared::default();
+        let img_plan = plan(
+            &db,
+            &Owner::None,
+            &Target::Proxy {
+                route: &img_provider,
+                base_url: "http://127.0.0.1:15721/v1",
+                stack: &[],
+            },
+            &prepared,
+        )
+        .expect("img plan");
+        assert!(img_plan.config.features_image_generation);
+        let RouteWrite::Custom(ref table) = img_plan.config.route else {
+            panic!("expected custom route table");
+        };
+        assert!(table_has_image_extension_marker(table));
+        let headers = table
+            .get("http_headers")
+            .and_then(|v| v.as_table_like())
+            .unwrap();
+        assert!(headers.get(CODEX_IMAGE_EXTENSION_HEADER).is_some());
+        assert!(
+            headers.get("X-Secret").is_none(),
+            "must not leak extra headers"
+        );
+
+        let text_plan = plan(
+            &db,
+            &Owner::Provider(&img_provider),
+            &Target::Proxy {
+                route: &text_provider,
+                base_url: "http://127.0.0.1:15721/v1",
+                stack: &[],
+            },
+            &prepared,
+        )
+        .expect("text plan");
+        assert!(!text_plan.config.features_image_generation);
+        assert!(text_plan.config.outgoing_features_image_generation);
+        let RouteWrite::Custom(ref text_table) = text_plan.config.route else {
+            panic!("expected custom route table");
+        };
+        assert!(text_table.get("http_headers").is_none());
+        assert_ne!(img_plan.contract.key, text_plan.contract.key);
     }
 }

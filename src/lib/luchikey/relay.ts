@@ -25,7 +25,9 @@ import { isOfficialAccount } from "@/utils/providerCapabilities";
 import {
   extractCodexBaseUrl,
   extractCodexModelName,
+  isCodexImageExtensionEnabled,
   removeCodexTopLevelField,
+  setCodexImageExtension,
   setCodexModelName,
   setCodexTopLevelInt,
   updateCodexExperimentalBearerToken,
@@ -195,7 +197,11 @@ export function withRelayKey(
   appId: RelayAppId,
   settingsConfig: Record<string, any>,
   apiKey: string,
-  options: { model?: string; baseUrl?: string } = {},
+  options: {
+    model?: string;
+    baseUrl?: string;
+    codexAllowImageGeneration?: boolean;
+  } = {},
 ): Record<string, any> {
   const normalizedKey = apiKey.trim();
   const settings = settingsConfig ?? {};
@@ -239,16 +245,22 @@ export function withRelayKey(
       // 地址不是中转站的：整份换成中转站的配置（保留模型）
       const base = isRelayUrl(extractCodexBaseUrl(current))
         ? current
-        : buildRelayCodexConfig(model);
+        : buildRelayCodexConfig(model, EDITION.relayCodexBaseUrl, {
+            allowImageGeneration: options.codexAllowImageGeneration,
+          });
       const withModel =
         options.model && options.model !== extractCodexModelName(base)
           ? withCodexModel(base, options.model)
           : base;
+      const withImage =
+        options.codexAllowImageGeneration !== undefined
+          ? setCodexImageExtension(withModel, options.codexAllowImageGeneration)
+          : withModel;
       return {
         ...settings,
         auth: { ...(settings.auth ?? {}), OPENAI_API_KEY: normalizedKey },
         // 链接导入的卡把 Key 也写在 config 里；有就一起换，没有不新增
-        config: updateCodexExperimentalBearerToken(withModel, normalizedKey),
+        config: updateCodexExperimentalBearerToken(withImage, normalizedKey),
       };
     }
     case "gemini": {
@@ -405,6 +417,8 @@ export interface ApplyRelayKeyOptions {
   catalog?: RelayKeyCapabilities["catalog"];
   /** Claude Code、Gemini CLI 的请求地址（见 {@link withRelayKey}） */
   baseUrl?: string;
+  /** Codex 是否允许原生生图扩展；undefined 表示保留已有设置（新建默认开启） */
+  codexAllowImageGeneration?: boolean;
 }
 
 /**
@@ -453,6 +467,7 @@ export async function applyRelayKey({
   models = {},
   catalog,
   baseUrl,
+  codexAllowImageGeneration,
 }: ApplyRelayKeyOptions): Promise<RelayAppResult[]> {
   const key = apiKey.trim();
   const results: RelayAppResult[] = [];
@@ -471,6 +486,7 @@ export async function applyRelayKey({
             settingsConfig: withRelayKey(appId, existing.settingsConfig, key, {
               model,
               baseUrl,
+              codexAllowImageGeneration,
             }),
           },
           appId,
@@ -482,7 +498,9 @@ export async function applyRelayKey({
           now,
         );
         const created: Provider = {
-          ...buildRelayProvider(appId, key, models, now, baseUrl),
+          ...buildRelayProvider(appId, key, models, now, baseUrl, {
+            codexAllowImageGeneration,
+          }),
           id: targetId,
         };
         providerName = created.name;
@@ -542,6 +560,67 @@ async function syncClaudePlugin(official: boolean): Promise<void> {
     await settingsApi.applyClaudePluginConfig({ official });
   } catch (error) {
     console.warn("[luchikey] Failed to sync the Claude plugin", error);
+  }
+}
+
+export function isCodexRelayImageEnabled(
+  provider: Pick<Provider, "settingsConfig"> | undefined,
+): boolean {
+  const config = provider?.settingsConfig?.config;
+  return typeof config === "string" && isCodexImageExtensionEnabled(config);
+}
+
+/**
+ * 一键开启或关闭 Codex 中转站卡片的原生生图扩展标记；
+ * 若当前正在使用该卡，后端 `providersApi.update` 会同步更新 `~/.codex/config.toml`。
+ */
+export async function setCodexRelayImageEnabled(
+  enabled: boolean,
+): Promise<RelayAppResult> {
+  try {
+    const providers = await providersApi.getAll("codex");
+    const current = await providersApi.getCurrent("codex");
+    const target =
+      relayModeOf("codex", providers, current) === "relay" && current
+        ? providers[current]
+        : findRelayProvider("codex", providers);
+    if (!target) {
+      return { appId: "codex", ok: false, error: "relay_not_configured" };
+    }
+    const settings = target.settingsConfig ?? {};
+    const currentConfig =
+      typeof settings.config === "string" ? settings.config : "";
+    const nextConfig =
+      currentConfig && isRelayUrl(extractCodexBaseUrl(currentConfig))
+        ? setCodexImageExtension(currentConfig, enabled)
+        : buildRelayCodexConfig(undefined, EDITION.relayCodexBaseUrl, {
+            allowImageGeneration: enabled,
+          });
+    if (nextConfig === currentConfig) {
+      return {
+        appId: "codex",
+        ok: true,
+        unchanged: true,
+        providerName: target.name,
+      };
+    }
+    await providersApi.update(
+      {
+        ...target,
+        settingsConfig: {
+          ...settings,
+          config: nextConfig,
+        },
+      },
+      "codex",
+    );
+    return { appId: "codex", ok: true, providerName: target.name };
+  } catch (error) {
+    return {
+      appId: "codex",
+      ok: false,
+      error: extractErrorMessage(error) || String(error),
+    };
   }
 }
 

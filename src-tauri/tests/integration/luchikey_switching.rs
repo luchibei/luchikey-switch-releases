@@ -243,6 +243,14 @@ fn relay_and_official_accounts_switch_back_and_forth_with_sessions_kept() {
         route["http_headers"]["x-openai-actor-authorization"].as_str(),
         Some("local-image-extension")
     );
+    assert_eq!(
+        codex
+            .get("features")
+            .and_then(|f| f.get("image_generation"))
+            .and_then(toml::Value::as_bool),
+        Some(true),
+        "live [features].image_generation enabled for image-capable relay card"
+    );
     assert!(codex.contains_key("mcp_servers"), "user MCP kept");
     assert!(codex.contains_key("projects"), "user projects kept");
     assert!(
@@ -307,6 +315,14 @@ fn relay_and_official_accounts_switch_back_and_forth_with_sessions_kept() {
         route["capabilities"]["remote_compaction"].as_str(),
         Some("unsupported")
     );
+    assert!(route.get("http_headers").is_none(), "{route:#?}");
+    assert!(
+        codex
+            .get("features")
+            .and_then(|f| f.get("image_generation"))
+            .is_none(),
+        "switching back to official clears [features].image_generation: {codex:#?}"
+    );
     let login: Value = serde_json::from_str(&read(get_codex_auth_path())).expect("auth.json");
     assert_eq!(
         login,
@@ -356,5 +372,62 @@ fn relay_and_official_accounts_switch_back_and_forth_with_sessions_kept() {
             .is_none(),
         "the relay table carries no official-only override"
     );
+    assert_eq!(
+        codex
+            .get("features")
+            .and_then(|f| f.get("image_generation"))
+            .and_then(toml::Value::as_bool),
+        Some(true),
+        "switching back to image-capable relay restores [features].image_generation"
+    );
     assert!(gemini_env().contains(&format!("GEMINI_API_KEY={RELAY_KEY}")));
+}
+
+#[test]
+fn text_only_codex_relay_card_omits_and_clears_image_generation() {
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let state = first_launch();
+    write_home(
+        ".codex/config.toml",
+        "model = \"gpt-6.2-sol\"\n\n[features]\ngoals = true\n",
+    );
+
+    let img_card = relay_card(&AppType::Codex);
+    ProviderService::add(&state, AppType::Codex, img_card.clone(), true).expect("add img card");
+    switch(&state, AppType::Codex, img_card.id.as_str());
+
+    let codex_img = codex_live();
+    assert_eq!(
+        codex_img["features"]["image_generation"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(codex_img["features"]["goals"].as_bool(), Some(true));
+
+    let text_only_config = r#"model_provider = "custom"
+model = "gpt-6.2-sol"
+model_reasoning_effort = "high"
+model_context_window = 272000
+
+[model_providers.custom]
+name = "LuchiKey"
+base_url = "https://sub2api.luchikey.com/v1"
+wire_api = "responses"
+requires_openai_auth = true"#;
+    let mut text_card = relay_card(&AppType::Codex);
+    text_card.settings_config = json!({
+        "auth": { "OPENAI_API_KEY": RELAY_KEY },
+        "config": text_only_config,
+    });
+    ProviderService::update(&state, AppType::Codex, None, text_card).expect("update to text-only");
+
+    let codex_text = codex_live();
+    let route = codex_text["model_providers"]["custom"]
+        .as_table()
+        .expect("relay route table");
+    assert!(route.get("http_headers").is_none(), "{route:#?}");
+    assert_eq!(codex_text["features"]["goals"].as_bool(), Some(true));
+    assert!(
+        codex_text["features"].get("image_generation").is_none(),
+        "text-only card clears [features].image_generation while keeping user goals: {codex_text:#?}"
+    );
 }

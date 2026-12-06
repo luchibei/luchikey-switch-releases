@@ -13,7 +13,11 @@ import { Checkbox } from "@/components/ui/checkbox";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayAppId } from "@/config/edition";
 import { toast } from "@/lib/toast";
-import { relayBaseUrlFor, supportedTools } from "@/lib/luchikey/keyTools";
+import {
+  codexAllowsImageGeneration,
+  relayBaseUrlFor,
+  supportedTools,
+} from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useApplyRelayKey } from "../useRelayActions";
@@ -45,6 +49,7 @@ export function ApplyKeyStep({
   const { t, i18n } = useTranslation();
   const applyKey = useApplyRelayKey();
   const tools = supportedTools(apiKey, groups);
+  const codexImageSupport = codexAllowsImageGeneration(apiKey, groups);
   const [selected, setSelected] = useState<RelayAppId[]>(tools);
   const [applying, setApplying] = useState(false);
   const [revealed, setRevealed] = useState(false);
@@ -72,6 +77,9 @@ export function ApplyKeyStep({
         apiKey: apiKey.key,
         apps: selected,
         baseUrl: relayBaseUrlFor(apiKey, groups),
+        codexAllowImageGeneration: selected.includes("codex")
+          ? codexImageSupport
+          : undefined,
       });
       if (results.every((result) => result.ok)) onDone();
     } catch (error) {
@@ -143,8 +151,17 @@ export function ApplyKeyStep({
                   onCheckedChange={(checked) => toggle(app, checked)}
                 />
                 <ToolMark app={app} size={TOOL_MARK_SIZE} />
-                <span className="min-w-0 truncate text-[14px] font-bold text-[var(--lk-ink-1)]">
-                  {APP_DISPLAY_NAME[app]}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[14px] font-bold text-[var(--lk-ink-1)]">
+                    {APP_DISPLAY_NAME[app]}
+                  </span>
+                  {app === "codex" && codexImageSupport !== undefined && (
+                    <span className="block truncate text-[12px] leading-4 text-[var(--lk-ink-3)]">
+                      {codexImageSupport
+                        ? t("luchikey.tools.codexImageApplySupportedHint")
+                        : t("luchikey.tools.codexImageApplyTextOnlyHint")}
+                    </span>
+                  )}
                 </span>
               </label>
             ))}

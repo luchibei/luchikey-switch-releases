@@ -40,9 +40,11 @@ import {
   findOfficialProvider,
   findRelayProvider,
   formatAppList,
+  isCodexRelayImageEnabled,
   isRelayProvider,
   providerBaseUrl,
   relayModeOf,
+  setCodexRelayImageEnabled,
   switchRelayMode,
   withRelayKey,
 } from "@/lib/luchikey/relay";
@@ -955,5 +957,55 @@ describe("applyRelayKey and switchRelayMode fixed-ID collision & live sync", () 
       "claude",
     );
     expect(providersApi.switch).not.toHaveBeenCalled();
+  });
+
+  it("toggles Codex image-extension marker on key switch and direct toggle", async () => {
+    const imgCard = buildRelayProvider("codex", "sk-img");
+    expect(isCodexRelayImageEnabled(imgCard)).toBe(true);
+
+    // 换到纯文本分组 Key 时移除标记
+    const downgraded = withRelayKey(
+      "codex",
+      imgCard.settingsConfig,
+      "sk-text",
+      {
+        codexAllowImageGeneration: false,
+      },
+    );
+    expect(downgraded.config).not.toContain("x-openai-actor-authorization");
+
+    // 换回生图分组 Key 时恢复标记，undefined 保留原状态
+    const keptText = withRelayKey("codex", downgraded, "sk-text2", {});
+    expect(keptText.config).not.toContain("x-openai-actor-authorization");
+    const upgraded = withRelayKey("codex", downgraded, "sk-img2", {
+      codexAllowImageGeneration: true,
+    });
+    expect(upgraded.config).toContain("x-openai-actor-authorization");
+
+    // setCodexRelayImageEnabled: 未配置
+    providersApi.getAll.mockResolvedValue({});
+    providersApi.getCurrent.mockResolvedValue("");
+    expect(await setCodexRelayImageEnabled(true)).toEqual({
+      appId: "codex",
+      ok: false,
+      error: "relay_not_configured",
+    });
+
+    // 已在用中转站卡：关闭 -> unchanged -> 开启
+    providersApi.getAll.mockResolvedValue({ [imgCard.id]: imgCard });
+    providersApi.getCurrent.mockResolvedValue(imgCard.id);
+    const unchanged = await setCodexRelayImageEnabled(true);
+    expect(unchanged).toMatchObject({
+      appId: "codex",
+      ok: true,
+      unchanged: true,
+    });
+
+    const disabled = await setCodexRelayImageEnabled(false);
+    expect(disabled).toMatchObject({ appId: "codex", ok: true });
+    expect(disabled.unchanged).toBeUndefined();
+    const updatedCfg = (providersApi.update.mock.calls[0]?.[0] as Provider)
+      .settingsConfig?.config as string;
+    expect(updatedCfg).not.toContain("local-image-extension");
   });
 });

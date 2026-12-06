@@ -32,6 +32,9 @@ pub use super::claude::PROXY_TOKEN_PLACEHOLDER;
 /// `web_search` 的禁用值。
 pub const WEB_SEARCH_DISABLED: &str = "disabled";
 pub const MODEL_CATALOG_JSON: &str = "model_catalog_json";
+/// Codex 0.164+ 原生生图扩展标记头（静态非凭据标记）。
+pub const CODEX_IMAGE_EXTENSION_HEADER: &str = "x-openai-actor-authorization";
+pub const CODEX_IMAGE_EXTENSION_VALUE: &str = "local-image-extension";
 
 /// Codex 内置的 provider id（大小写敏感，和上游一致：`OpenAI` 是合法的自定义 id）。
 const BUILT_IN_IDS: &[&str] = &[
@@ -206,6 +209,36 @@ impl CodexProjection {
         }
         doc.to_string()
     }
+
+    /// 该路由表是否显式声明了 Codex 原生生图扩展标记。
+    pub fn enables_image_generation(&self) -> bool {
+        matches!(&self.route, Route::Custom { table, .. } if table_has_image_extension_marker(table))
+    }
+}
+
+/// 路由表是否携带 `http_headers["x-openai-actor-authorization"] = "local-image-extension"`。
+pub fn table_has_image_extension_marker(table: &dyn TableLike) -> bool {
+    table
+        .get("http_headers")
+        .and_then(Item::as_table_like)
+        .is_some_and(|headers| {
+            headers.iter().any(|(key, item)| {
+                key.eq_ignore_ascii_case(CODEX_IMAGE_EXTENSION_HEADER)
+                    && item
+                        .as_str()
+                        .is_some_and(|value| value.trim() == CODEX_IMAGE_EXTENSION_VALUE)
+            })
+        })
+}
+
+/// 向路由表写入仅包含静态生图扩展标记的 `http_headers`（不复制任何其他 header 或凭据）。
+pub fn insert_image_extension_marker(table: &mut Table) {
+    let mut headers = InlineTable::new();
+    headers.insert(
+        CODEX_IMAGE_EXTENSION_HEADER,
+        TomlValue::from(CODEX_IMAGE_EXTENSION_VALUE),
+    );
+    table.insert("http_headers", Item::Value(TomlValue::InlineTable(headers)));
 }
 
 fn undecorated(mut value: TomlValue) -> TomlValue {
@@ -556,6 +589,10 @@ pub struct CodexConfigPatch {
     pub catalog: bool,
     /// 旧版按别的 id 写进去的表，能证明是 CC Switch 写的就删掉（里面可能有真实 Key）。
     pub retired: Vec<KnownTable>,
+    /// 目标供应商开启 Codex 原生生图扩展时，同步写入 `[features] image_generation = true`。
+    pub features_image_generation: bool,
+    /// 上一家由插件/预设带进了原生生图特性：切走且目标不启用时清理自己写过的 `image_generation = true`。
+    pub outgoing_features_image_generation: bool,
 }
 
 impl TomlDocPatch for CodexConfigPatch {
@@ -733,6 +770,21 @@ impl CodexConfigPatch {
                 root.remove(key);
             }
         }
+        if self.outgoing_features_image_generation && !self.features_image_generation {
+            let empty_after = if let Some(features) =
+                root.get_mut("features").and_then(Item::as_table_like_mut)
+            {
+                if features.get("image_generation").and_then(Item::as_bool) == Some(true) {
+                    features.remove("image_generation");
+                }
+                features.is_empty()
+            } else {
+                false
+            };
+            if empty_after {
+                root.remove("features");
+            }
+        }
 
         // 4. 选路和路由表。
         self.write_route(path, doc)?;
@@ -769,6 +821,25 @@ impl CodexConfigPatch {
                 MODEL_CATALOG_JSON,
                 &TomlValue::from(pointer),
             );
+        }
+        if self.features_image_generation {
+            let root = doc.as_table_mut();
+            if !root.contains_key("features") {
+                root.insert("features", Item::Table(Table::new()));
+            }
+            let features = root
+                .get_mut("features")
+                .and_then(Item::as_table_like_mut)
+                .ok_or_else(|| shape_error(path, &["features".to_string()]))?;
+            let already_enabled_table = features
+                .get("image_generation")
+                .and_then(Item::as_table_like)
+                .and_then(|table| table.get("enabled"))
+                .and_then(Item::as_bool)
+                == Some(true);
+            if !already_enabled_table {
+                put_value(features, "image_generation", &TomlValue::from(true));
+            }
         }
 
         check_effective_route(doc, selector)
@@ -1192,6 +1263,8 @@ mod tests {
             route,
             catalog: false,
             retired: Vec::new(),
+            features_image_generation: false,
+            outgoing_features_image_generation: false,
         };
         let mut doc = live.parse::<DocumentMut>().unwrap();
         patch
@@ -1209,6 +1282,8 @@ mod tests {
             route: RouteWrite::Default,
             catalog: true,
             retired: Vec::new(),
+            features_image_generation: false,
+            outgoing_features_image_generation: false,
         };
         let mut doc = live.parse::<DocumentMut>().unwrap();
         patch.apply_to(config_path, &mut doc).expect("apply");
@@ -1438,5 +1513,118 @@ mod tests {
                 Route::Default
             ));
         }
+    }
+
+    #[test]
+    fn image_extension_marker_detection_and_features_lifecycle() {
+        let mut inline_table = Table::new();
+        assert!(!table_has_image_extension_marker(&inline_table));
+        insert_image_extension_marker(&mut inline_table);
+        assert!(table_has_image_extension_marker(&inline_table));
+
+        // 大小写不敏感头名、标准子表形态
+        let subtable_toml = r#"
+model_provider = "custom"
+[model_providers.custom]
+name = "LuchiKey"
+base_url = "https://sub2api.luchikey.com/v1"
+experimental_bearer_token = "sk-test"
+[model_providers.custom.http_headers]
+"X-OpenAI-Actor-Authorization" = "local-image-extension"
+"#;
+        let sub_proj = project(&row(json!({}), subtable_toml)).unwrap();
+        assert!(sub_proj.enables_image_generation());
+
+        let wrong_val_toml = r#"
+model_provider = "custom"
+[model_providers.custom]
+name = "LuchiKey"
+base_url = "https://sub2api.luchikey.com/v1"
+experimental_bearer_token = "sk-test"
+http_headers = { "x-openai-actor-authorization" = "other" }
+"#;
+        assert!(!project(&row(json!({}), wrong_val_toml))
+            .unwrap()
+            .enables_image_generation());
+
+        // 写入 [features].image_generation = true 时保留其他键；切走后只清理 true 且空表移除
+        let mut relay = Table::new();
+        relay.insert("name", toml_edit::value("LuchiKey"));
+        relay.insert(
+            "base_url",
+            toml_edit::value("https://sub2api.luchikey.com/v1"),
+        );
+        insert_image_extension_marker(&mut relay);
+
+        let patch_enable = CodexConfigPatch {
+            top: Vec::new(),
+            nested: Vec::new(),
+            exclusive: Vec::new(),
+            outgoing: Vec::new(),
+            route: RouteWrite::Custom(relay.clone()),
+            catalog: false,
+            retired: Vec::new(),
+            features_image_generation: true,
+            outgoing_features_image_generation: false,
+        };
+        let mut doc_with_goals = "[features]\ngoals = true\n".parse::<DocumentMut>().unwrap();
+        patch_enable
+            .apply_to(Path::new("config.toml"), &mut doc_with_goals)
+            .unwrap();
+        assert_eq!(doc_with_goals["features"]["goals"].as_bool(), Some(true));
+        assert_eq!(
+            doc_with_goals["features"]["image_generation"].as_bool(),
+            Some(true)
+        );
+
+        let patch_disable = CodexConfigPatch {
+            top: Vec::new(),
+            nested: Vec::new(),
+            exclusive: Vec::new(),
+            outgoing: Vec::new(),
+            route: RouteWrite::Default,
+            catalog: false,
+            retired: Vec::new(),
+            features_image_generation: false,
+            outgoing_features_image_generation: true,
+        };
+        patch_disable
+            .apply_to(Path::new("config.toml"), &mut doc_with_goals)
+            .unwrap();
+        assert_eq!(doc_with_goals["features"]["goals"].as_bool(), Some(true));
+        assert!(doc_with_goals["features"].get("image_generation").is_none());
+
+        // 仅含 image_generation = true 的空 [features] 表在切走时整表移除
+        let mut doc_only_img = "[features]\nimage_generation = true\n"
+            .parse::<DocumentMut>()
+            .unwrap();
+        patch_disable
+            .apply_to(Path::new("config.toml"), &mut doc_only_img)
+            .unwrap();
+        assert!(doc_only_img.get("features").is_none());
+
+        // 用户手动设成 false 时不误删
+        let mut doc_user_false = "[features]\nimage_generation = false\n"
+            .parse::<DocumentMut>()
+            .unwrap();
+        patch_disable
+            .apply_to(Path::new("config.toml"), &mut doc_user_false)
+            .unwrap();
+        assert_eq!(
+            doc_user_false["features"]["image_generation"].as_bool(),
+            Some(false)
+        );
+
+        // 保留已有 [features.image_generation] enabled = true 表
+        let mut doc_table_enabled = "[features.image_generation]\nenabled = true\n"
+            .parse::<DocumentMut>()
+            .unwrap();
+        patch_enable
+            .apply_to(Path::new("config.toml"), &mut doc_table_enabled)
+            .unwrap();
+        assert_eq!(
+            doc_table_enabled["features"]["image_generation"]["enabled"].as_bool(),
+            Some(true)
+        );
     }
 }

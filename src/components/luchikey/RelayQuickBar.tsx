@@ -8,6 +8,7 @@ import {
   KeyRound,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -31,7 +32,9 @@ import {
   findOfficialProvider,
   findRelayProvider,
   formatAppList,
+  isCodexRelayImageEnabled,
   relayModeOf,
+  setCodexRelayImageEnabled,
   switchRelayMode,
   type RelayAppResult,
 } from "@/lib/luchikey/relay";
@@ -57,7 +60,7 @@ interface RelayQuickBarProps {
 }
 
 /** 正在进行的操作：对应的按钮转圈，其余按钮先禁用 */
-type BarAction = "relay" | "official" | "all";
+type BarAction = "relay" | "official" | "all" | "image";
 
 /** 提示停留多久（毫秒） */
 const ERROR_TOAST_MS = 8000;
@@ -111,6 +114,12 @@ export function RelayQuickBar({
   const mode = relayModeOf(appId, providers, currentProviderId);
   const relayProvider = findRelayProvider(appId, providers);
   const officialProvider = findOfficialProvider(appId, providers);
+  const activeRelayProvider =
+    mode === "relay" && currentProviderId
+      ? providers[currentProviderId]
+      : relayProvider;
+  const codexImageEnabled =
+    appId === "codex" && isCodexRelayImageEnabled(activeRelayProvider);
   const currentName = currentProviderId
     ? providers[currentProviderId]?.name
     : undefined;
@@ -270,6 +279,43 @@ export function RelayQuickBar({
       if (target === "official" && codexSwitched) showCodexOfficialHintOnce(t);
     });
 
+  const toggleCodexImage = () =>
+    run("image", async () => {
+      const next = !codexImageEnabled;
+      const result = await setCodexRelayImageEnabled(next);
+      await refresh(["codex"]);
+      if (!result.ok) {
+        if (result.error === "relay_not_configured") {
+          toast.info(t("luchikey.switch.noRelay"));
+          setSetupOpen(true);
+        } else {
+          toast.error(
+            t("luchikey.tools.codexImageToggleFailed", {
+              error: result.error ?? t("common.unknown"),
+            }),
+            { duration: ERROR_TOAST_MS, closeButton: true },
+          );
+        }
+      } else if (result.unchanged) {
+        toast.info(
+          next
+            ? t("luchikey.tools.codexImageAlreadyOn")
+            : t("luchikey.tools.codexImageAlreadyOff"),
+        );
+      } else {
+        toast.success(
+          next
+            ? t("luchikey.tools.codexImageEnabledToast")
+            : t("luchikey.tools.codexImageDisabledToast"),
+          {
+            description: t("luchikey.tools.codexImageRestartHint"),
+            duration: SUCCESS_TOAST_MS,
+            closeButton: true,
+          },
+        );
+      }
+    });
+
   return (
     <>
       <section
@@ -338,6 +384,23 @@ export function RelayQuickBar({
                 {t("luchikey.bar.changeKey")}
               </PillButton>
             )}
+            {appId === "codex" && relayProvider && (
+              <PillButton
+                data-testid="lk-bar-codex-image-toggle"
+                variant={codexImageEnabled ? "outline" : "ghost"}
+                size="lg"
+                className={cn(BAR_BUTTON, BAR_GHOST)}
+                icon={Sparkles}
+                aria-pressed={codexImageEnabled}
+                loading={pending === "image"}
+                disabled={busy}
+                onClick={() => void toggleCodexImage()}
+              >
+                {codexImageEnabled
+                  ? t("luchikey.bar.codexImageOn")
+                  : t("luchikey.bar.codexImageOff")}
+              </PillButton>
+            )}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <PillButton
@@ -359,6 +422,14 @@ export function RelayQuickBar({
                   {t("luchikey.bar.allToOfficial")}
                 </DropdownMenuItem>
                 {/* LuchiKey 版：控制台在应用自己的窗口里打开 */}
+                {appId === "codex" && (
+                  <DropdownMenuItem
+                    onSelect={() => void openConsole("tutorialCodexImage")}
+                  >
+                    {t("luchikey.bar.codexImageTutorial")}
+                    <AppWindow className="ml-auto h-3.5 w-3.5" aria-hidden />
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem
                   onSelect={() => void openConsole("dashboard")}
                 >

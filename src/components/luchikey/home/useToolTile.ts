@@ -7,6 +7,7 @@ import { useProvidersQuery } from "@/lib/query";
 import {
   currentRelayModel,
   findRelayProvider,
+  isCodexRelayImageEnabled,
   relayModeOf,
   type RelayMode,
 } from "@/lib/luchikey/relay";
@@ -38,6 +39,8 @@ interface ToolRelayState {
   keyNotYours: boolean;
   /** 中转站卡片上的模型（Claude Code 自己挑模型，没有） */
   model: string | undefined;
+  /** Codex 中转站卡片是否已启用原生生图扩展 */
+  codexImageEnabled: boolean;
 }
 
 /** 读本机的供应商配置，看这个工具和中转站的关系。accountKeys 只有登录了才有。 */
@@ -75,6 +78,8 @@ export function useToolRelayState(
     model: keySource
       ? currentRelayModel(appId, keySource.settingsConfig)
       : undefined,
+    codexImageEnabled:
+      appId === "codex" ? isCodexRelayImageEnabled(keySource) : false,
   };
 }
 

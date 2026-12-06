@@ -545,4 +545,23 @@ describe("RelayQuickBar", () => {
     ).not.toHaveAttribute("aria-busy");
     expect(screen.getByRole("button", { name: "更换 Key" })).toBeEnabled();
   });
+
+  it("toggles Codex direct image generation from the banner and links to the plugin tutorial", async () => {
+    const codexRelay = buildRelayProvider("codex", "sk-codex");
+    providersApi.getAll.mockResolvedValue({ [codexRelay.id]: codexRelay });
+    providersApi.getCurrent.mockResolvedValue(codexRelay.id);
+
+    const user = userEvent.setup();
+    renderBar({ [codexRelay.id]: codexRelay }, codexRelay.id);
+
+    const toggleBtn = screen.getByTestId("lk-bar-codex-image-toggle");
+    expect(toggleBtn).toHaveTextContent("直接生图：已开");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(toggleBtn);
+    await waitFor(() => expect(providersApi.update).toHaveBeenCalledTimes(1));
+    const updatedCfg = (providersApi.update.mock.calls[0]?.[0] as Provider)
+      .settingsConfig?.config as string;
+    expect(updatedCfg).not.toContain("local-image-extension");
+  });
 });

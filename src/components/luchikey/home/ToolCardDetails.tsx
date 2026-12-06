@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Activity } from "lucide-react";
+import { Activity, Sparkles } from "lucide-react";
 import {
   PillButton,
   StatusPill,
   type StatusTone,
 } from "@/components/luchikey/kit";
+import { Switch } from "@/components/ui/switch";
+import type { RelayAppId } from "@/config/edition";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
 import { checkRelayKey, type RelayMode } from "@/lib/luchikey/relay";
@@ -55,6 +57,7 @@ export function ToolStatusLine({ mode, loading }: ToolStatusLineProps) {
 }
 
 interface ToolCardDetailsProps {
+  appId?: RelayAppId;
   mode: RelayMode;
   /** 中转站卡片上当前配置好的完整 Key（用来测试连通性） */
   configuredKey?: string;
@@ -64,6 +67,15 @@ interface ToolCardDetailsProps {
   keyNotYours: boolean;
   /** 中转站卡片上的模型（Claude Code 自己挑模型，没有） */
   model: string | undefined;
+  /** Codex 中转站卡片是否开启了原生生图 */
+  codexImageEnabled?: boolean;
+  /** 账号下该 Key 绑定分组的生图权限：undefined 表示未知 */
+  codexGroupImageSupport?: boolean;
+  /** 账号里是否有支持生图的替代 Key 或分组 */
+  hasImageAlternative?: boolean;
+  togglingCodexImage?: boolean;
+  onToggleCodexImage?: (enabled: boolean) => void;
+  onSwitchToImageKey?: () => void;
   /** 当前 Key 主分组在监控里的健康状态（仅异常 / 波动时提示） */
   groupHealth?: UnifiedChannelHealth;
   /** 本机是否检测到该 CLI 工具（未查出时 undefined，明确未装才 false） */
@@ -86,11 +98,18 @@ function problemTone(status: string): StatusTone {
 
 /** 工具色块里状态行下面的几行小字：用的哪把 Key、模型、Key 有问题时的提示、连通性测试与 CLI 安装状态。 */
 export function ToolCardDetails({
+  appId,
   mode,
   configuredKey,
   accountKey,
   keyNotYours,
   model,
+  codexImageEnabled = false,
+  codexGroupImageSupport,
+  hasImageAlternative = false,
+  togglingCodexImage = false,
+  onToggleCodexImage,
+  onSwitchToImageKey,
   groupHealth,
   cliInstalled,
   onInstallCli,
@@ -165,6 +184,8 @@ export function ToolCardDetails({
       ? groupHealth
       : null;
   const missingCli = cliInstalled === false;
+  const showCodexImageRow =
+    appId === "codex" && mode === "relay" && Boolean(onToggleCodexImage);
 
   if (
     !keyInUse &&
@@ -172,7 +193,8 @@ export function ToolCardDetails({
     !modelInUse &&
     !groupIssue &&
     !canTestConnection &&
-    !missingCli
+    !missingCli &&
+    !showCodexImageRow
   ) {
     return null;
   }
@@ -274,6 +296,65 @@ export function ToolCardDetails({
             >
               {t("luchikey.tools.installCli")}
             </PillButton>
+          )}
+        </div>
+      )}
+      {showCodexImageRow && (
+        <div className="mt-1.5 flex min-h-[28px] min-w-0 items-center justify-between gap-2">
+          {codexGroupImageSupport === false ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5">
+              <StatusPill
+                tone={codexImageEnabled ? "warn" : "off"}
+                size="sm"
+                className="max-w-full"
+              >
+                {t("luchikey.tools.codexImageTextOnlyGroup")}
+              </StatusPill>
+              {codexImageEnabled ? (
+                <PillButton
+                  variant="link"
+                  disabled={togglingCodexImage}
+                  className="-my-1.5 px-2 text-[12px] leading-none"
+                  onClick={() => onToggleCodexImage?.(false)}
+                >
+                  {t("luchikey.tools.codexImageDisableAction")}
+                </PillButton>
+              ) : (
+                hasImageAlternative &&
+                onSwitchToImageKey && (
+                  <PillButton
+                    variant="link"
+                    className="-my-1.5 px-2 text-[12px] leading-none"
+                    onClick={onSwitchToImageKey}
+                  >
+                    {t("luchikey.tools.codexImageSwitchKeyAction")}
+                  </PillButton>
+                )
+              )}
+            </div>
+          ) : (
+            <>
+              <span className="flex min-w-0 items-center gap-1 text-[12.5px] font-medium leading-[18px] text-[var(--lk-ink-2)]">
+                <Sparkles
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--lk-ink-3)]"
+                />
+                <span className="truncate">
+                  {t("luchikey.tools.codexImageLabel")}
+                </span>
+              </span>
+              <Switch
+                data-testid="lk-codex-image-switch"
+                checked={codexImageEnabled}
+                disabled={togglingCodexImage}
+                aria-label={t("luchikey.tools.codexImageSwitchAria", {
+                  state: codexImageEnabled
+                    ? t("luchikey.tools.codexImageStateOn")
+                    : t("luchikey.tools.codexImageStateOff"),
+                })}
+                onCheckedChange={(checked) => onToggleCodexImage?.(checked)}
+              />
+            </>
           )}
         </div>
       )}

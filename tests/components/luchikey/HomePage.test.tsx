@@ -7,7 +7,13 @@ import {
   it,
   vi,
 } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -19,6 +25,7 @@ import type {
   RelayAccountStatus,
   RelayApiKey,
   RelayDashboardStats,
+  RelayGroup,
   RelayUsageTrend,
 } from "@/lib/api/relayAccount";
 import type { GatewaySettings } from "@/lib/api/relayUsage";
@@ -37,6 +44,7 @@ const pricingApi = vi.hoisted(() => ({
 const providersApi = vi.hoisted(() => ({
   getAll: vi.fn(),
   getCurrent: vi.fn(),
+  update: vi.fn(),
   updateTrayMenu: vi.fn(),
 }));
 const relayConsoleApi = vi.hoisted(() => ({
@@ -339,6 +347,7 @@ beforeEach(() => {
   providersApi.getCurrent
     .mockReset()
     .mockImplementation(async (app: string) => currentByApp[app] ?? "");
+  providersApi.update.mockReset().mockResolvedValue(true);
   providersApi.updateTrayMenu.mockReset().mockResolvedValue(true);
   relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
   relayHelpers.switchRelayMode
@@ -904,5 +913,163 @@ describe("HomePage", () => {
     );
     expect(onNavigate).toHaveBeenCalledWith("lkKeys");
     expect(takeCreateKeyRequest()).toBe(true);
+  });
+
+  it("supports one-click Codex direct image toggle and text-only group guard on HomePage", async () => {
+    const user = userEvent.setup();
+    const codexCard = buildRelayProvider("codex", "sk-codex-img");
+    const prevCodex = providersByApp.codex;
+    const prevCurrent = currentByApp.codex;
+    providersByApp.codex = record(codexCard, codexOfficial);
+    currentByApp.codex = codexCard.id;
+    try {
+      const imgGroup: RelayGroup = {
+        id: 21,
+        name: "Codex 生图",
+        description: "",
+        platform: "openai",
+        rateMultiplier: 1,
+        subscriptionType: "standard",
+        claudeCodeOnly: false,
+        allowMessagesDispatch: false,
+        allowImageGeneration: true,
+      };
+      const textGroup: RelayGroup = {
+        id: 22,
+        name: "Codex 纯文本",
+        description: "",
+        platform: "openai",
+        rateMultiplier: 1,
+        subscriptionType: "standard",
+        claudeCodeOnly: false,
+        allowMessagesDispatch: false,
+        allowImageGeneration: false,
+      };
+      relayAccountApi.groups.mockResolvedValue([imgGroup, textGroup]);
+      relayAccountApi.keys.mockResolvedValue([
+        {
+          id: 1,
+          key: "sk-codex-img",
+          name: "img-key",
+          groupId: 21,
+          groupIds: [21],
+          status: "active",
+          quota: 0,
+          quotaUsed: 0,
+          expiresAt: null,
+          rateLimit5h: 0,
+          usage5h: 0,
+          reset5hAt: null,
+          rateLimit1d: 0,
+          usage1d: 0,
+          rateLimit7d: 0,
+          usage7d: 0,
+          group: imgGroup,
+        },
+      ]);
+
+      renderHome();
+      const codexTile = await screen.findByTestId("lk-tool-card-codex");
+      const imgSwitch = await within(codexTile).findByTestId(
+        "lk-codex-image-switch",
+      );
+      expect(imgSwitch).toHaveAttribute("aria-checked", "true");
+      await user.click(imgSwitch);
+      await waitFor(() => expect(providersApi.update).toHaveBeenCalledTimes(1));
+      expect(
+        (
+          (providersApi.update.mock.calls[0]?.[0] as Provider)
+            .settingsConfig as {
+            config: string;
+          }
+        ).config,
+      ).not.toContain("local-image-extension");
+    } finally {
+      providersByApp.codex = prevCodex;
+      currentByApp.codex = prevCurrent;
+    }
+  });
+
+  it("shows text-only guard and one-click disable/switch-key actions on HomePage", async () => {
+    const user = userEvent.setup();
+    const textCard = buildRelayProvider("codex", "sk-codex-text");
+    const prevCodex = providersByApp.codex;
+    const prevCurrent = currentByApp.codex;
+    providersByApp.codex = record(textCard, codexOfficial);
+    currentByApp.codex = textCard.id;
+    try {
+      const imgGroup: RelayGroup = {
+        id: 21,
+        name: "Codex 生图",
+        description: "",
+        platform: "openai",
+        rateMultiplier: 1,
+        subscriptionType: "standard",
+        claudeCodeOnly: false,
+        allowMessagesDispatch: false,
+        allowImageGeneration: true,
+      };
+      const textGroup: RelayGroup = {
+        id: 22,
+        name: "Codex 纯文本",
+        description: "",
+        platform: "openai",
+        rateMultiplier: 1,
+        subscriptionType: "standard",
+        claudeCodeOnly: false,
+        allowMessagesDispatch: false,
+        allowImageGeneration: false,
+      };
+      relayAccountApi.groups.mockResolvedValue([imgGroup, textGroup]);
+      relayAccountApi.keys.mockResolvedValue([
+        {
+          id: 2,
+          key: "sk-codex-text",
+          name: "text-key",
+          groupId: 22,
+          groupIds: [22],
+          status: "active",
+          quota: 0,
+          quotaUsed: 0,
+          expiresAt: null,
+          rateLimit5h: 0,
+          usage5h: 0,
+          reset5hAt: null,
+          rateLimit1d: 0,
+          usage1d: 0,
+          rateLimit7d: 0,
+          usage7d: 0,
+          group: textGroup,
+        },
+      ]);
+
+      renderHome();
+      const textTile = await screen.findByTestId("lk-tool-card-codex");
+      expect(
+        await within(textTile).findByText("仅文本分组"),
+      ).toBeInTheDocument();
+      await user.click(
+        within(textTile).getByRole("button", { name: "关闭生图" }),
+      );
+      await waitFor(() => expect(providersApi.update).toHaveBeenCalledTimes(1));
+      cleanup();
+
+      providersByApp.codex = record(
+        buildRelayProvider("codex", "sk-codex-text", {}, 1234, undefined, {
+          codexAllowImageGeneration: false,
+        }),
+        codexOfficial,
+      );
+      renderHome();
+      const refreshedTile = await screen.findByTestId("lk-tool-card-codex");
+      expect(
+        await within(refreshedTile).findByRole("button", {
+          name: "换生图 Key",
+        }),
+      ).toBeInTheDocument();
+    } finally {
+      providersByApp.codex = prevCodex;
+      currentByApp.codex = prevCurrent;
+    }
   });
 });

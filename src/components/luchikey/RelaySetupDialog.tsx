@@ -36,7 +36,7 @@ import {
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
 import {
   notifySwitchResultExtras,
-  useAccountKeyBaseUrl,
+  useAccountKeyContext,
 } from "./useRelayActions";
 
 /** 输入停下来这么久之后再去识别 Key，免得边粘贴边发请求 */
@@ -71,21 +71,27 @@ export function RelaySetupDialog({
   const { t, i18n } = useTranslation();
   const openConsole = useOpenRelayConsole();
   const queryClient = useQueryClient();
-  const accountKeyBaseUrl = useAccountKeyBaseUrl();
+  const accountKeyContext = useAccountKeyContext();
   const keyInputId = useId();
+  const codexImageId = useId();
   const activateId = useId();
 
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [selected, setSelected] = useState<readonly RelayAppId[]>([initialApp]);
   const [activate, setActivate] = useState(true);
+  const [codexImageEnabled, setCodexImageEnabled] = useState(true);
+  const [accountCodexImageSupport, setAccountCodexImageSupport] = useState<
+    boolean | undefined
+  >(undefined);
   const [check, setCheck] = useState<CheckState>({ status: "idle" });
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   // 只认最后一次输入对应的识别结果
   const latestKey = useRef("");
-  // 用户手动改过工具勾选后，不再被自动识别结果覆盖
+  // 用户手动改过工具勾选或生图开关后，不再被自动识别结果覆盖
   const manualSelectionRef = useRef(false);
+  const manualCodexImageRef = useRef(false);
   const savingRef = useRef(false);
 
   // 每次打开都从头开始：不把上次粘贴的 Key 留在界面上
@@ -95,11 +101,14 @@ export function RelaySetupDialog({
     setShowKey(false);
     setSelected([initialApp]);
     setActivate(true);
+    setCodexImageEnabled(true);
+    setAccountCodexImageSupport(undefined);
     setCheck({ status: "idle" });
     setSaving(false);
     setFormError(null);
     latestKey.current = "";
     manualSelectionRef.current = false;
+    manualCodexImageRef.current = false;
     savingRef.current = false;
   }, [open, initialApp]);
 
@@ -123,10 +132,22 @@ export function RelaySetupDialog({
         ) {
           setSelected(result.apps);
         }
+        if (result.status === "ok") {
+          void accountKeyContext(trimmedKey).then((ctx) => {
+            if (latestKey.current !== trimmedKey) return;
+            setAccountCodexImageSupport(ctx.codexAllowImageGeneration);
+            if (
+              !manualCodexImageRef.current &&
+              ctx.codexAllowImageGeneration !== undefined
+            ) {
+              setCodexImageEnabled(ctx.codexAllowImageGeneration);
+            }
+          });
+        }
       });
     }, CHECK_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [open, trimmedKey]);
+  }, [open, trimmedKey, accountKeyContext]);
 
   const toggleApp = (app: RelayAppId, checked: boolean) => {
     manualSelectionRef.current = true;
@@ -178,6 +199,13 @@ export function RelaySetupDialog({
         setFormError(t("luchikey.setup.invalidKey"));
         return;
       }
+      const keyContext = await accountKeyContext(trimmedKey);
+      const resolvedCodexImage = apps.includes("codex")
+        ? !manualCodexImageRef.current &&
+          keyContext.codexAllowImageGeneration !== undefined
+          ? keyContext.codexAllowImageGeneration
+          : codexImageEnabled
+        : undefined;
       const results = await applyRelayKey({
         apiKey: trimmedKey,
         apps,
@@ -185,7 +213,8 @@ export function RelaySetupDialog({
         models: verified.status === "ok" ? verified.models : undefined,
         catalog: verified.status === "ok" ? verified.catalog : undefined,
         // 是当前账号里的 Key 时按它的分组定请求地址（把以前写进去的 /antigravity 改回来）
-        baseUrl: await accountKeyBaseUrl(trimmedKey),
+        baseUrl: keyContext.baseUrl,
+        codexAllowImageGeneration: resolvedCodexImage,
       });
 
       await Promise.all(
@@ -332,6 +361,33 @@ export function RelaySetupDialog({
                 />
               ))}
             </fieldset>
+
+            {selected.includes("codex") && (
+              <div className="space-y-1">
+                <div className="flex min-h-9 items-center justify-between gap-3">
+                  <Label
+                    htmlFor={codexImageId}
+                    className="text-[13.5px] font-medium leading-5 text-[var(--lk-ink-2)]"
+                  >
+                    {t("luchikey.setup.codexImage")}
+                  </Label>
+                  <Switch
+                    id={codexImageId}
+                    checked={codexImageEnabled}
+                    disabled={saving}
+                    onCheckedChange={(checked) => {
+                      manualCodexImageRef.current = true;
+                      setCodexImageEnabled(checked);
+                    }}
+                  />
+                </div>
+                {accountCodexImageSupport === false && codexImageEnabled && (
+                  <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-status-warn-fg)]">
+                    {t("luchikey.setup.codexImageTextOnlyWarn")}
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="flex min-h-9 items-center justify-between gap-3">
               <Label

@@ -270,6 +270,39 @@ describe("relay Codex config", () => {
     expect(config.model).toBe(hostile);
     expect(config.model_provider).toBe("custom");
   });
+
+  it("omits the image-extension marker only when allowImageGeneration is explicitly false", () => {
+    const offConfig = parseToml(
+      buildRelayCodexConfig(undefined, undefined, {
+        allowImageGeneration: false,
+      }),
+    ) as Record<string, any>;
+    expect(offConfig.model_providers.custom.http_headers).toBeUndefined();
+
+    const offProvider = buildRelayProvider(
+      "codex",
+      "sk-text",
+      {},
+      1234,
+      undefined,
+      {
+        codexAllowImageGeneration: false,
+      },
+    );
+    const parsedProviderCfg = parseToml(
+      (offProvider.settingsConfig as { config: string }).config,
+    ) as Record<string, any>;
+    expect(
+      parsedProviderCfg.model_providers.custom.http_headers,
+    ).toBeUndefined();
+
+    const defaultConfig = parseToml(
+      buildRelayCodexConfig(undefined, undefined, {}),
+    ) as Record<string, any>;
+    expect(defaultConfig.model_providers.custom.http_headers).toEqual({
+      "x-openai-actor-authorization": "local-image-extension",
+    });
+  });
 });
 
 describe("relay provider cards", () => {
