@@ -95,7 +95,7 @@ export function mapEditionUrlForHost(
 ): string {
   try {
     const parsed = new URL(url);
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
     const isPayMirror =
       host === "pay.luchikey.com" || host === "pay.luchikey.cn";
     if (isPayMirror && parsed.protocol === "http:") {
@@ -108,9 +108,13 @@ export function mapEditionUrlForHost(
         targetDomain === "luchikey.cn" ? "luchikey.com" : "luchikey.cn";
       if (host === fromSuffix || host.endsWith(`.${fromSuffix}`)) {
         parsed.hostname = `${host.slice(0, -fromSuffix.length)}${targetDomain}`;
+      } else if (isPayMirror) {
+        parsed.hostname = host;
       }
     } else if (!isPayMirror || parsed.protocol !== "https:") {
       return url;
+    } else {
+      parsed.hostname = host;
     }
     const mapped = parsed.toString();
     if (!url.endsWith("/") && mapped.endsWith("/")) {
@@ -336,7 +340,9 @@ export function buildRelayProvider(
       baseUrl,
       options,
     ),
-    websiteUrl: EDITION.consoleUrl,
+    websiteUrl: baseUrl
+      ? mapEditionUrlForHost(EDITION.consoleUrl, baseUrl)
+      : EDITION.consoleUrl,
     category: "third_party",
     createdAt: now,
     // 排在最前面：这个应用的主角

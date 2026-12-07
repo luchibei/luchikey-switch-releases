@@ -469,5 +469,21 @@ describe("edition branding and surface guards", () => {
         "https://sub2api.luchikey.com",
       ),
     ).toBe("https://pay.luchikey.com/pay/checkout-counter/123");
+    expect(
+      mapEditionUrlForHost(
+        "http://pay.luchikey.com./pay/1?a=1",
+        "https://sub2api.luchikey.cn",
+      ),
+    ).toBe("https://pay.luchikey.cn/pay/1?a=1");
+    expect(
+      mapEditionUrlForHost(
+        "https://pay.luchikey.cn./pay/1",
+        "https://sub2api.luchikey.cn",
+      ),
+    ).toBe("https://pay.luchikey.cn/pay/1");
+    expect(
+      buildRelayProvider("codex", "sk-test", {}, 1, "https://sub2api.luchikey.cn")
+        .websiteUrl,
+    ).toBe("https://sub2api.luchikey.cn");
   });
 });

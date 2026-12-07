@@ -125,6 +125,8 @@ pub(crate) fn normalize_idempotency_key(raw: &str) -> Option<String> {
 const FALLBACK_TTL: Duration = Duration::from_secs(300);
 /// 检测到死本地代理后，短时间内直接直连，避免主/备域重复踩 127.0.0.1 拒绝连接。
 const DEAD_PROXY_TTL: Duration = Duration::from_secs(30);
+/// 主备均传输失败时的预探测冷却窗口，避免连续点击反复卡顿 5s。
+const FAILED_PROBE_COOLDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Default)]
 struct RoutingState {
@@ -164,6 +166,7 @@ pub(crate) struct GatewayClient {
     use_fallback_flag: Arc<AtomicBool>,
     routing: Arc<Mutex<RoutingState>>,
     fallback_probe_lock: Arc<tokio::sync::Mutex<()>>,
+    last_failed_probe_at: Arc<Mutex<Option<Instant>>>,
     host: String,
 }
 
@@ -251,6 +254,7 @@ impl GatewayClient {
                 dead_proxy_until: None,
             })),
             fallback_probe_lock: Arc::new(tokio::sync::Mutex::new(())),
+            last_failed_probe_at: Arc::new(Mutex::new(None)),
             host: unified_host,
         })
     }
@@ -265,6 +269,7 @@ impl GatewayClient {
             use_fallback_flag: Arc::new(AtomicBool::new(false)),
             routing: Arc::new(Mutex::new(RoutingState::default())),
             fallback_probe_lock: Arc::new(tokio::sync::Mutex::new(())),
+            last_failed_probe_at: Arc::new(Mutex::new(None)),
             host,
         })
     }
@@ -292,6 +297,13 @@ impl GatewayClient {
         if self.use_fallback_flag.load(Ordering::Acquire) {
             return;
         }
+        if let Ok(guard) = self.last_failed_probe_at.lock() {
+            if let Some(at) = *guard {
+                if at.elapsed() < FAILED_PROBE_COOLDOWN {
+                    return;
+                }
+            }
+        }
         let expected_epoch = self.routing.lock().unwrap_or_else(|p| p.into_inner()).epoch;
         let probe = ApiRequest::get("/settings/public").with_timeout(Duration::from_millis(2500));
         if let Err(err) = self
@@ -304,7 +316,11 @@ impl GatewayClient {
                     Err(fb_err) if !fb_err.is_transport => {
                         self.commit_sticky_route(expected_epoch, true);
                     }
-                    Err(_) => {}
+                    Err(_) => {
+                        if let Ok(mut guard) = self.last_failed_probe_at.lock() {
+                            *guard = Some(Instant::now());
+                        }
+                    }
                 }
             }
         }
@@ -363,6 +379,11 @@ impl GatewayClient {
         if let Ok(mut state) = self.routing.lock() {
             if state.epoch != expected_epoch {
                 return;
+            }
+            if use_fallback {
+                if let Ok(mut guard) = self.last_failed_probe_at.lock() {
+                    *guard = None;
+                }
             }
             if state.use_fallback != use_fallback {
                 state.use_fallback = use_fallback;
@@ -1302,5 +1323,25 @@ mod tests {
         // 3) CAS epoch 防陈旧写回
         client_ttl.commit_sticky_route(0, true);
         assert_eq!(client_ttl.effective_origin(), client_ttl.origin());
+    }
+
+    #[tokio::test]
+    async fn ensure_preferred_origin_skips_reprobe_during_cooldown() {
+        let l1 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_primary = l1.local_addr().unwrap().port();
+        drop(l1);
+        let l2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_fb = l2.local_addr().unwrap().port();
+        drop(l2);
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_primary}"),
+            &format!("http://127.0.0.1:{dead_fb}"),
+        )
+        .unwrap();
+        client.ensure_preferred_origin().await;
+        assert!(client.last_failed_probe_at.lock().unwrap().is_some());
+        let recorded = *client.last_failed_probe_at.lock().unwrap();
+        client.ensure_preferred_origin().await;
+        assert_eq!(*client.last_failed_probe_at.lock().unwrap(), recorded);
     }
 }
