@@ -1141,17 +1141,17 @@ pub async fn exit_all(state: &AppState) -> Result<(), String> {
             errors.push(format!("{}: {error}", app.as_str()));
         }
     }
-    if state.proxy_service.is_running().await {
-        if let Err(error) = state.proxy_service.stop().await {
-            log::warn!("停止代理服务失败: {error}");
-        }
-    }
-    if let Err(error) = state.db.clear_all_provider_health().await {
-        log::warn!("重置健康状态失败: {error}");
-    }
     if errors.is_empty() {
+        stop_server_if_unused(state).await;
+        if let Err(error) = state.db.clear_all_provider_health().await {
+            log::warn!("重置健康状态失败: {error}");
+        }
         Ok(())
     } else {
+        log::warn!(
+            "部分工具退出代理失败，保留本地代理服务避免失联: {}",
+            errors.join("；")
+        );
         Err(errors.join("；"))
     }
 }

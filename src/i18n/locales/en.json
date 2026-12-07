@@ -2996,6 +2996,7 @@
     "retry": "Retry upgrade",
     "openReleases": "Open releases page",
     "openConfigDir": "Open config folder",
+    "openCnMirror": "China Mirror (.cn)",
     "quit": "Quit"
   },
   "errors": {

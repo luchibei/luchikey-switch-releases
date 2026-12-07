@@ -55,5 +55,11 @@ export function afterFailure(
 export function isUnsettledError(error: unknown): boolean {
   if (!isRelayError(error)) return false;
   if (error.kind === "network" || error.kind === "timeout") return true;
+  if (
+    error.kind === "server" &&
+    (error.status === 502 || error.status === 503 || error.status === 504)
+  ) {
+    return true;
+  }
   return Boolean(error.reason && SAME_REQUEST_REASONS.has(error.reason));
 }

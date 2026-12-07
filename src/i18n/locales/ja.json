@@ -2996,6 +2996,7 @@
     "retry": "更新を再試行",
     "openReleases": "リリースページを開く",
     "openConfigDir": "設定フォルダを開く",
+    "openCnMirror": "中国ミラー (.cn)",
     "quit": "終了"
   },
   "errors": {

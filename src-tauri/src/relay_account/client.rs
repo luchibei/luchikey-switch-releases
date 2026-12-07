@@ -506,7 +506,11 @@ impl GatewayClient {
                         };
 
                         if Self::can_fallback_retry(request, first_err.is_connect) {
-                            let alt_req = Self::request_for_origin(request, alt_origin);
+                            let alt_req = if first_err.is_connect {
+                                Self::request_for_origin(request, alt_origin)
+                            } else {
+                                Cow::Borrowed(first_req.as_ref())
+                            };
                             match self.send_once(alt_origin, &alt_req, bearer).await {
                                 Ok(data) => {
                                     self.commit_sticky_route(effective_epoch, alt_is_fallback);

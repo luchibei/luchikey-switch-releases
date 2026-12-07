@@ -1230,7 +1230,7 @@ function App() {
     const handleKeyDown = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key === ",") {
-        if (authCoveringRef.current) {
+        if (authCoveringRef.current || hasOpenModal()) {
           return;
         }
         event.preventDefault();

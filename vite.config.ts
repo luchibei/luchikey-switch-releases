@@ -24,6 +24,9 @@ export default defineConfig(({ command }) => ({
       },
       output: {
         manualChunks(id) {
+          if (id.endsWith("commonjsHelpers.js") || id.includes("\0commonjs")) {
+            return "vendor-commonjs";
+          }
           if (!id.includes("node_modules")) return;
           if (
             id.includes("/react/") ||

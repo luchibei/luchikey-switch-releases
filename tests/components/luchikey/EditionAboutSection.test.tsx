@@ -11,6 +11,7 @@ const settingsApi = vi.hoisted(() => ({
   openPortableUpdateDownload: vi.fn(),
   checkUpdates: vi.fn(),
 }));
+const tauriInvoke = vi.hoisted(() => vi.fn());
 const providersApi = vi.hoisted(() => ({
   updateTrayMenu: vi.fn(),
 }));
@@ -86,6 +87,9 @@ vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/app", () => ({
   getVersion: async () => versionState.value,
 }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: tauriInvoke,
+}));
 vi.mock(
   "@/components/luchikey/account/RelayAccountProvider",
   async (importOriginal) => ({
@@ -134,6 +138,7 @@ beforeEach(() => {
   relayAccountState.value = { signedIn: false };
   versionState.value = "1.0.0";
   updateState.value = undefined;
+  tauriInvoke.mockReset().mockResolvedValue(true);
   settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
   settingsApi.installUpdateAndRestart.mockReset().mockResolvedValue(true);
   settingsApi.openPortableUpdateDownload
@@ -181,16 +186,32 @@ describe("EditionAboutSection", () => {
     );
   });
 
-  it.each([
-    ["获取新版本", "https://static.luchikey.com/luchikey-switch/"],
-    ["接口文档", "https://sub2api.luchikey.com/api-docs"],
-  ])("opens %s at %s, never an upstream download", async (name, url) => {
+  it("opens 接口文档 at https://sub2api.luchikey.com/api-docs", async () => {
     const user = userEvent.setup();
     render(<EditionAboutSection isPortable={false} />);
 
-    await user.click(screen.getByRole("button", { name }));
+    await user.click(screen.getByRole("button", { name: "接口文档" }));
 
-    expect(settingsApi.openExternal).toHaveBeenCalledWith(url);
+    expect(settingsApi.openExternal).toHaveBeenCalledWith(
+      "https://sub2api.luchikey.com/api-docs",
+    );
+  });
+
+  it("invokes check_for_updates for 获取新版本 and falls back to openExternal on failure", async () => {
+    const user = userEvent.setup();
+    render(<EditionAboutSection isPortable={false} />);
+
+    await user.click(screen.getByRole("button", { name: "获取新版本" }));
+    expect(tauriInvoke).toHaveBeenCalledWith("check_for_updates");
+    expect(settingsApi.openExternal).not.toHaveBeenCalled();
+
+    tauriInvoke.mockRejectedValueOnce(new Error("unavailable"));
+    await user.click(screen.getByRole("button", { name: "获取新版本" }));
+    await waitFor(() =>
+      expect(settingsApi.openExternal).toHaveBeenCalledWith(
+        "https://static.luchikey.com/luchikey-switch/",
+      ),
+    );
   });
 
   it.each([

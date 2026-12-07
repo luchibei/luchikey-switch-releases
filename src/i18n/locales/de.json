@@ -2996,6 +2996,7 @@
     "retry": "Aktualisierung wiederholen",
     "openReleases": "Releases-Seite öffnen",
     "openConfigDir": "Konfigurationsordner öffnen",
+    "openCnMirror": "China-Spiegel (.cn)",
     "quit": "Beenden"
   },
   "errors": {

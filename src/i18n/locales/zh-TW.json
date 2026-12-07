@@ -2996,6 +2996,7 @@
     "retry": "重試升級",
     "openReleases": "開啟發佈頁",
     "openConfigDir": "開啟設定目錄",
+    "openCnMirror": "國內線路 (.cn)",
     "quit": "結束"
   },
   "errors": {

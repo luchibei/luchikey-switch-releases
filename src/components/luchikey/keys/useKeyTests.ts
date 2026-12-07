@@ -40,7 +40,9 @@ export function useKeyTests(onError?: (error: unknown) => void) {
         outcome = { phase: "done", result: await relayAccountApi.testKey(id) };
       } catch (error) {
         // Key 不通是正常的结果；走到这里是没测成（登录失效、Key 已删除……），照样显示在这一行
-        onError?.(error);
+        if (mounted.current && generation.current === started) {
+          onError?.(error);
+        }
         outcome = { phase: "error", error };
       } finally {
         // reset() 之后旧的这次不能删掉新一轮同一把 Key 的占位

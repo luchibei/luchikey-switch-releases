@@ -2925,6 +2925,7 @@
     "retry": "Yükseltmeyi yeniden dene",
     "openReleases": "Sürümler sayfasını aç",
     "openConfigDir": "Yapılandırma klasörünü aç",
+    "openCnMirror": "Çin Yansısı (.cn)",
     "quit": "Çık"
   },
   "errors": {

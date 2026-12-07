@@ -74,7 +74,7 @@ export function useOnboardingProgress(): OnboardingProgress | null {
   const hasBalance = stats.availableBalance > 0;
   const hasKey = keys.data.length > 0;
   const hasRequests = (stats.totalRequests ?? 0) > 0 || stats.todayRequests > 0;
-  const needed = !hasKey || !toolConfigured;
+  const needed = !hasKey || !toolConfigured || !hasRequests;
   const seasoned = hasKey && hasRequests;
   return {
     hasBalance,

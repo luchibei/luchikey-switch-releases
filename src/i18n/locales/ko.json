@@ -2996,6 +2996,7 @@
     "retry": "업그레이드 재시도",
     "openReleases": "릴리스 페이지 열기",
     "openConfigDir": "설정 폴더 열기",
+    "openCnMirror": "중국 미러 (.cn)",
     "quit": "종료"
   },
   "errors": {

@@ -2996,6 +2996,7 @@
     "retry": "重试升级",
     "openReleases": "打开发布页",
     "openConfigDir": "打开配置目录",
+    "openCnMirror": "国内线路 (.cn)",
     "quit": "退出"
   },
   "errors": {

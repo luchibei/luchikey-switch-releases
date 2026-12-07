@@ -9,6 +9,7 @@ import { relayConsoleUrl } from "@/lib/luchikey/console";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { usePasskeys } from "../account/accountQueries";
+import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
 import { useGatewaySettings } from "../account/queries";
 import { WarnNote } from "./notify/NoteParts";
 import { PasskeyList } from "./passkeys/PasskeyList";
@@ -98,8 +99,10 @@ function PasskeysContent({ emailBound }: { emailBound: boolean }) {
  */
 function AddOnWebButton() {
   const { t } = useTranslation();
+  const relay = useOptionalRelayAccount();
+  const origin = relay?.status?.effectiveOrigin ?? relay?.status?.host;
   const open = () => {
-    const url = relayConsoleUrl("profile");
+    const url = relayConsoleUrl("profile", origin);
     void settingsApi.openExternal(url).catch(() => {
       toast.error(t("luchikey.passkeys.openFailed", { url }));
     });
