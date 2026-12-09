@@ -56,9 +56,8 @@ pub struct RelayAccount {
     store_gate: Mutex<()>,
 }
 
-/// 生产模式安全放行的官方双域网关白名单。
-const OFFICIAL_GATEWAY_ORIGINS: [&str; 2] =
-    [crate::edition::HOME_URL, "https://sub2api.luchikey.cn"];
+/// 生产模式安全放行的官方多域网关白名单（主域 `.cc` + 备用 `.cn` / `.com`）。
+const OFFICIAL_GATEWAY_ORIGINS: &[&str] = crate::edition::HOME_URLS;
 
 fn normalize_official_gateway_origin(raw: &str) -> Option<&'static str> {
     let trimmed = raw.trim();
@@ -80,7 +79,7 @@ fn normalize_official_gateway_origin(raw: &str) -> Option<&'static str> {
         .host_str()?
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    OFFICIAL_GATEWAY_ORIGINS.into_iter().find(|official| {
+    OFFICIAL_GATEWAY_ORIGINS.iter().copied().find(|official| {
         url::Url::parse(official)
             .ok()
             .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
@@ -187,8 +186,12 @@ mod origin_tests {
             "https://sub2api.luchikey.cn"
         );
         assert_eq!(
-            gateway_origin(false, Some("https://sub2api.luchikey.com/")),
+            gateway_origin(false, Some("https://sub2api.luchi.cc/")),
             HOME_URL
+        );
+        assert_eq!(
+            gateway_origin(false, Some("https://sub2api.luchikey.com/")),
+            "https://sub2api.luchikey.com"
         );
         for rejected in [
             "http://sub2api.luchikey.cn",

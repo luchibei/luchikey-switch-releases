@@ -2193,7 +2193,7 @@ async fn studio_handoff_opens_url_retries_sk_prefix_and_falls_back_plain() {
     assert_eq!(res.fallback_kind, None);
     assert_eq!(
         opened,
-        vec!["https://image.luchikey.com/?handoff=handoff_abc0123456789xyz"]
+        vec!["https://image.luchi.cc/?handoff=handoff_abc0123456789xyz"]
     );
 
     // 2. 首次返回 sk- 开头（会被工作台误认成 API Key），自动重试 1 次
@@ -2215,7 +2215,7 @@ async fn studio_handoff_opens_url_retries_sk_prefix_and_falls_back_plain() {
     assert_eq!(res.outcome, StudioOpenKind::SignedIn);
     assert_eq!(
         opened,
-        vec!["https://chat.luchikey.com/?handoff=handoff_retried_0123456"]
+        vec!["https://chat.luchi.cc/?handoff=handoff_retried_0123456"]
     );
 
     // 3. 500 / 429 / 403 / 404 -> 打开裸地址并报告 plain + fallback_kind
@@ -2239,7 +2239,7 @@ async fn studio_handoff_opens_url_retries_sk_prefix_and_falls_back_plain() {
             .unwrap();
         assert_eq!(res.outcome, StudioOpenKind::Plain);
         assert_eq!(res.fallback_kind, Some(expected_kind));
-        assert_eq!(opened, vec!["https://image.luchikey.com/"]);
+        assert_eq!(opened, vec!["https://image.luchi.cc/"]);
     }
 
     // 4. opener 自身失败：错误信息仅含裸 URL，绝不泄漏换票码
@@ -2250,7 +2250,7 @@ async fn studio_handoff_opens_url_retries_sk_prefix_and_falls_back_plain() {
         .unwrap_err();
     assert_eq!(opener_err.kind, RelayErrorKind::Local);
     assert!(!opener_err.message.contains("handoff_abc0123456789xyz"));
-    assert!(opener_err.message.contains("https://image.luchikey.com/"));
+    assert!(opener_err.message.contains("https://image.luchi.cc/"));
 }
 
 #[tokio::test]

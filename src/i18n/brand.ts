@@ -441,7 +441,7 @@ const zh: Messages = {
       signOutFailed: "退出登录失败：{{error}}",
       openedInBrowser: "没能在应用里打开控制台，已改用浏览器打开。",
       openFailed:
-        "打不开控制台，请稍后重试，或在浏览器里访问 sub2api.luchikey.com。",
+        "打不开控制台，请稍后重试，或在浏览器里访问 sub2api.luchi.cc。",
     },
   },
 };
@@ -707,7 +707,7 @@ const zhTW: Messages = {
       signOutFailed: "登出失敗：{{error}}",
       openedInBrowser: "沒能在應用程式裡開啟控制台，已改用瀏覽器開啟。",
       openFailed:
-        "無法開啟控制台，請稍後重試，或在瀏覽器裡造訪 sub2api.luchikey.com。",
+        "無法開啟控制台，請稍後重試，或在瀏覽器裡造訪 sub2api.luchi.cc。",
     },
   },
 };
@@ -991,7 +991,7 @@ const en: Messages = {
       openedInBrowser:
         "Could not open the console in the app, so it opened in your browser.",
       openFailed:
-        "Could not open the console. Try again later, or visit sub2api.luchikey.com in your browser.",
+        "Could not open the console. Try again later, or visit sub2api.luchi.cc in your browser.",
     },
   },
 };

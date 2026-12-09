@@ -125,7 +125,7 @@ describe("RelaySetupDialog", () => {
       await screen.findByText("这把 Key 可用于：Claude Code、Codex"),
     ).toBeInTheDocument();
     expect(fetchModelsForConfig).toHaveBeenLastCalledWith(
-      "https://sub2api.luchikey.com",
+      "https://sub2api.luchi.cc",
       KEY,
     );
     expect(checkbox("Claude Code").checked).toBe(true);

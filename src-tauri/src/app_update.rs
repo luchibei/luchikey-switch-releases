@@ -593,7 +593,11 @@ async fn run_download_with_progress(app: &AppHandle, update: &Update) -> Result<
 
 fn alternate_mirror_download_url(url: &url::Url) -> Option<url::Url> {
     let host = url.host_str()?.to_ascii_lowercase();
-    let target_relay = if host == "luchikey.com" || host.ends_with(".luchikey.com") {
+    let target_relay = if host == "luchi.cc"
+        || host.ends_with(".luchi.cc")
+        || host == "luchikey.com"
+        || host.ends_with(".luchikey.com")
+    {
         crate::edition::HOME_CN_URL
     } else if host == "luchikey.cn" || host.ends_with(".luchikey.cn") {
         crate::edition::HOME_URL
@@ -826,5 +830,38 @@ mod tests {
         assert_eq!(next_poll_delay(5), Duration::from_secs(240 * 60));
         assert_eq!(next_poll_delay(6), CHECK_INTERVAL);
         assert_eq!(next_poll_delay(10), CHECK_INTERVAL);
+    }
+
+    #[test]
+    fn alternate_mirror_download_url_falls_back_across_cc_cn_com() {
+        let cc = url::Url::parse("https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe")
+            .unwrap();
+        assert_eq!(
+            alternate_mirror_download_url(&cc)
+                .as_ref()
+                .map(url::Url::as_str),
+            Some("https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe")
+        );
+
+        let cn = url::Url::parse("https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe")
+            .unwrap();
+        assert_eq!(
+            alternate_mirror_download_url(&cn)
+                .as_ref()
+                .map(url::Url::as_str),
+            Some("https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe")
+        );
+
+        let com = url::Url::parse("https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe")
+            .unwrap();
+        assert_eq!(
+            alternate_mirror_download_url(&com)
+                .as_ref()
+                .map(url::Url::as_str),
+            Some("https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe")
+        );
+
+        let external = url::Url::parse("https://evil.example/setup.exe").unwrap();
+        assert_eq!(alternate_mirror_download_url(&external), None);
     }
 }

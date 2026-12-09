@@ -188,7 +188,7 @@ describe("checkRelayKey", () => {
       chatModelCount: 1,
     });
     expect(fetchModelsForConfig).toHaveBeenCalledWith(
-      "https://sub2api.luchikey.com",
+      "https://sub2api.luchi.cc",
       "sk-good",
     );
   });
@@ -239,7 +239,7 @@ describe("withRelayKey", () => {
       withRelayKey("claude", { env: { ANTHROPIC_API_KEY: "sk-old" } }, "sk-new")
         .env,
     ).toEqual({
-      ANTHROPIC_BASE_URL: "https://sub2api.luchikey.com",
+      ANTHROPIC_BASE_URL: "https://sub2api.luchi.cc",
       ANTHROPIC_API_KEY: "sk-new",
     });
   });
@@ -298,13 +298,13 @@ describe("recognising cards", () => {
 
   it("reads the endpoint from each tool's own place", () => {
     expect(providerBaseUrl("claude", relay)).toBe(
-      "https://sub2api.luchikey.com",
+      "https://sub2api.luchi.cc",
     );
     expect(providerBaseUrl("codex", buildRelayProvider("codex", "k"))).toBe(
-      "https://sub2api.luchikey.com/v1",
+      "https://sub2api.luchi.cc/v1",
     );
     expect(providerBaseUrl("gemini", buildRelayProvider("gemini", "k"))).toBe(
-      "https://sub2api.luchikey.com",
+      "https://sub2api.luchi.cc",
     );
     expect(providerBaseUrl("codex", codexOfficial)).toBeUndefined();
   });
@@ -691,7 +691,7 @@ describe("review fixes", () => {
       { env: { ANTHROPIC_BASE_URL: "https://other.example.com" } },
       "sk-new",
     );
-    expect(claude.env.ANTHROPIC_BASE_URL).toBe("https://sub2api.luchikey.com");
+    expect(claude.env.ANTHROPIC_BASE_URL).toBe("https://sub2api.luchi.cc");
 
     const codex = withRelayKey(
       "codex",
@@ -703,7 +703,7 @@ describe("review fixes", () => {
       "sk-new",
     );
     expect(providerBaseUrl("codex", { settingsConfig: codex })).toBe(
-      "https://sub2api.luchikey.com/v1",
+      "https://sub2api.luchi.cc/v1",
     );
     expect(currentRelayModel("codex", codex)).toBe("gpt-7");
 
@@ -713,7 +713,7 @@ describe("review fixes", () => {
       "sk-new",
     );
     expect(gemini.env.GOOGLE_GEMINI_BASE_URL).toBe(
-      "https://sub2api.luchikey.com",
+      "https://sub2api.luchi.cc",
     );
   });
 

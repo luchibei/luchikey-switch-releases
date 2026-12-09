@@ -109,7 +109,8 @@ const PROXY_TEST_TIMEOUT_SECS: u64 = 10;
 
 /// 代理探测目标：优先包含中转站域名，再附公共端点，全部并发发起、首个成功即返回。
 const PROXY_TEST_TARGETS: &[&str] = &[
-    "https://sub2api.luchikey.com",
+    "https://sub2api.luchi.cc",
+    "https://sub2api.luchikey.cn",
     "https://api.anthropic.com",
     "https://httpbin.org/get",
     "https://www.google.com",
@@ -461,6 +462,6 @@ mod tests {
             classify_proxy_error_text("something completely unknown"),
             "all_failed"
         );
-        assert!(PROXY_TEST_TARGETS.contains(&"https://sub2api.luchikey.com"));
+        assert!(PROXY_TEST_TARGETS.contains(&"https://sub2api.luchi.cc"));
     }
 }

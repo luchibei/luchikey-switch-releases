@@ -49,7 +49,7 @@ vi.mock("@/lib/toast", () => ({ toast }));
 
 import { PasskeysRow } from "@/components/luchikey/accountPage/PasskeysRow";
 
-const PROFILE_URL = "https://sub2api.luchikey.com/profile";
+const PROFILE_URL = "https://sub2api.luchi.cc/profile";
 
 const MAC: Passkey = {
   id: 7,

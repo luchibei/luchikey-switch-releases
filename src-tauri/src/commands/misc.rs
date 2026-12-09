@@ -1719,8 +1719,12 @@ mod tests {
     }
 
     #[test]
-    fn resolve_download_url_maps_cn_and_falls_back_to_com() {
+    fn resolve_download_url_maps_mirrors_and_falls_back_to_cc() {
         assert_eq!(resolve_download_url(None), crate::edition::DOWNLOAD_URL);
+        assert_eq!(
+            resolve_download_url(Some("https://sub2api.luchi.cc")),
+            "https://static.luchi.cc/luchikey-switch/"
+        );
         assert_eq!(
             resolve_download_url(Some("https://sub2api.luchikey.com")),
             "https://static.luchikey.com/luchikey-switch/"

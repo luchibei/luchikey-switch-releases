@@ -37,7 +37,7 @@ vi.mock("@/lib/toast", () => ({ toast }));
 
 import { AffiliateDialog } from "@/components/luchikey/wallet/AffiliateDialog";
 
-const LINK = "https://sub2api.luchikey.com/register?aff=ABCDEFGHJKLM";
+const LINK = "https://sub2api.luchi.cc/register?aff=ABCDEFGHJKLM";
 const JOINED = "2026-11-20T12:00:00Z";
 
 const DETAIL: AffiliateDetail = {

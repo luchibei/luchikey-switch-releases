@@ -74,7 +74,7 @@ export const authApi = {
 const RESET_TOKEN = /^[0-9a-f]{64}$/;
 const RESET_PATH = "/reset-password";
 /** 站点自己的双域名（重设邮件里的链接指向网页控制台，兼容 `.com` 与 `.cn`） */
-const SITE_DOMAINS = ["luchikey.com", "luchikey.cn"] as const;
+const SITE_DOMAINS = ["luchi.cc", "luchikey.com", "luchikey.cn"] as const;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 export interface ResetLink {

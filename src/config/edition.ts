@@ -10,11 +10,16 @@ import type { AppId } from "@/lib/api/types";
 import type { Provider, UsageScript } from "@/types";
 import { CODEX_IMAGE_EXTENSION_HEADERS_LINE } from "@/utils/codexConfigUtils";
 
-const RELAY_ORIGIN = "https://sub2api.luchikey.com";
+const RELAY_ORIGIN = "https://sub2api.luchi.cc";
 const RELAY_CN_ORIGIN = "https://sub2api.luchikey.cn";
+const RELAY_FALLBACK_ORIGIN = "https://sub2api.luchikey.com";
 
-/** 控制台与 API 可用域名列表：优先主域名，主域异常时自动回退至国内直连备用域名。 */
-export const RELAY_ORIGINS: readonly string[] = [RELAY_ORIGIN, RELAY_CN_ORIGIN];
+/** 控制台与 API 可用域名列表：优先主域名（luchi.cc），异常时自动回退至备用域名。 */
+export const RELAY_ORIGINS: readonly string[] = [
+  RELAY_ORIGIN,
+  RELAY_CN_ORIGIN,
+  RELAY_FALLBACK_ORIGIN,
+];
 
 export const EDITION = {
   /** 应用显示名（安装包、开始菜单的名字是 tauri.conf.json 的 productName，另算） */
@@ -35,14 +40,14 @@ export const EDITION = {
   tutorialUrl: `${RELAY_ORIGIN}/tutorial`,
   videoTutorialUrl: `${RELAY_ORIGIN}/assets/video-tutorial-8c8ad48c17a4.mp4`,
   /** 生图工作台与对话工作台地址（带一次性 ?handoff= 跳转） */
-  imageStudioUrl: "https://image.luchikey.com/",
-  chatStudioUrl: "https://chat.luchikey.com/",
+  imageStudioUrl: "https://image.luchi.cc/",
+  chatStudioUrl: "https://chat.luchi.cc/",
   /** 邀请链接：注册页 + `?aff=邀请码`（网关只给邀请码，链接照控制台的写法拼） */
   registerUrl: `${RELAY_ORIGIN}/register`,
   /** 会员代充的商店（另一个系统；控制台里也是写死的这个地址） */
-  shopUrl: "https://shop.luchikey.com/",
+  shopUrl: "https://shop.luchi.cc/",
   /** 新版本的获取入口（客户端独立静态下载页；和后端 `DOWNLOAD_URL` 一致） */
-  downloadUrl: "https://static.luchikey.com/luchikey-switch/",
+  downloadUrl: "https://static.luchi.cc/luchikey-switch/",
   /** 应用数据目录（展示用） */
   dataDir: "~/.luchikey-switch",
   /**
@@ -63,20 +68,26 @@ export const EDITION = {
   upstreamVersion: "4.0.47",
 } as const;
 
-export type LuchiKeyDomain = "luchikey.com" | "luchikey.cn";
+export type LuchiKeyDomain = "luchi.cc" | "luchikey.cn" | "luchikey.com";
 
-/** 根据当前网关 host/URL 判定所属主域；`*.luchikey.cn` 映射至 `luchikey.cn`，其余默认 `luchikey.com`。 */
+const OFFICIAL_SITE_DOMAINS: readonly LuchiKeyDomain[] = [
+  "luchi.cc",
+  "luchikey.cn",
+  "luchikey.com",
+];
+
+/** 根据当前网关 host/URL 判定所属主域；支持 `luchi.cc` / `luchikey.cn` / `luchikey.com`，其余默认 `luchi.cc`。 */
 export function resolveLuchiKeyDomain(
   relayHostOrUrl?: string | null,
 ): LuchiKeyDomain {
   const raw = relayHostOrUrl?.trim();
-  if (!raw) return "luchikey.com";
+  if (!raw) return "luchi.cc";
   let host = raw.toLowerCase();
   if (host.includes("://")) {
     try {
       host = new URL(host).hostname.toLowerCase();
     } catch {
-      return "luchikey.com";
+      return "luchi.cc";
     }
   } else {
     host = host.replace(/\/.*$/, "").replace(/:\d+$/, "");
@@ -85,10 +96,13 @@ export function resolveLuchiKeyDomain(
   if (host === "luchikey.cn" || host.endsWith(".luchikey.cn")) {
     return "luchikey.cn";
   }
-  return "luchikey.com";
+  if (host === "luchikey.com" || host.endsWith(".luchikey.com")) {
+    return "luchikey.com";
+  }
+  return "luchi.cc";
 }
 
-/** 将站点 URL 按当前网关域名双向映射到同主域（`.cn` <-> `.com`）；`pay.luchikey.*` 强制升级为 `https:`。 */
+/** 将站点 URL 按当前网关域名映射到同主域（`luchi.cc` / `luchikey.cn` / `luchikey.com`）；`pay.*` 强制升级为 `https:`。 */
 export function mapEditionUrlForHost(
   url: string,
   relayHostOrUrl?: string | null,
@@ -97,17 +111,20 @@ export function mapEditionUrlForHost(
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
     const isPayMirror =
-      host === "pay.luchikey.com" || host === "pay.luchikey.cn";
+      host === "pay.luchi.cc" ||
+      host === "pay.luchikey.com" ||
+      host === "pay.luchikey.cn";
     if (isPayMirror && parsed.protocol === "http:") {
       parsed.protocol = "https:";
     }
     const hasRelayHost = Boolean(relayHostOrUrl?.trim());
     if (hasRelayHost) {
       const targetDomain = resolveLuchiKeyDomain(relayHostOrUrl);
-      const fromSuffix =
-        targetDomain === "luchikey.cn" ? "luchikey.com" : "luchikey.cn";
-      if (host === fromSuffix || host.endsWith(`.${fromSuffix}`)) {
-        parsed.hostname = `${host.slice(0, -fromSuffix.length)}${targetDomain}`;
+      const sourceDomain = OFFICIAL_SITE_DOMAINS.find(
+        (d) => host === d || host.endsWith(`.${d}`),
+      );
+      if (sourceDomain && sourceDomain !== targetDomain) {
+        parsed.hostname = `${host.slice(0, -sourceDomain.length)}${targetDomain}`;
       } else if (isPayMirror) {
         parsed.hostname = host;
       }

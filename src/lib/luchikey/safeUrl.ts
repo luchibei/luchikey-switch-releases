@@ -40,7 +40,11 @@ export function safePaymentUrl(
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
-    if (host === "pay.luchikey.com" || host === "pay.luchikey.cn") {
+    if (
+      host === "pay.luchi.cc" ||
+      host === "pay.luchikey.com" ||
+      host === "pay.luchikey.cn"
+    ) {
       if (parsed.username || parsed.password) return null;
       return safeHttpsUrl(mapEditionUrlForHost(trimmed, consoleOrigin));
     }

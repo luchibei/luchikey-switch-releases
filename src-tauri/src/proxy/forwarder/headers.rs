@@ -208,7 +208,9 @@ pub(super) fn should_preserve_exact_header_case(
 }
 
 const DISABLE_STREAM_GZIP_ENV: &str = "LUCHIKEY_DISABLE_STREAM_GZIP";
-const STREAM_GZIP_HOSTS: [&str; 4] = [
+const STREAM_GZIP_HOSTS: [&str; 6] = [
+    "sub2api.luchi.cc",
+    "api.luchi.cc",
     "sub2api.luchikey.com",
     "api.luchikey.com",
     "sub2api.luchikey.cn",

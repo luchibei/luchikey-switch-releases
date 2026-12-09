@@ -30,6 +30,8 @@ export function parseHelpImage(
   if (!url) return null;
   const host = new URL(url).hostname.toLowerCase();
   if (
+    host === "luchi.cc" ||
+    host.endsWith(".luchi.cc") ||
     host === "luchikey.com" ||
     host.endsWith(".luchikey.com") ||
     host === "luchikey.cn" ||

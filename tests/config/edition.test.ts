@@ -48,7 +48,7 @@ describe("edition constants", () => {
     expect(EDITION.deepLinkScheme).toBe("luchikey");
     expect(EDITION.selfUpdateEnabled).toBe(true);
     expect(EDITION.downloadUrl).toBe(
-      "https://static.luchikey.com/luchikey-switch/",
+      "https://static.luchi.cc/luchikey-switch/",
     );
   });
 
@@ -86,7 +86,7 @@ describe("relay presets", () => {
     const claude = providerPresets[providerPresets.length - 1];
     expect(claude.settingsConfig).toEqual({
       env: {
-        ANTHROPIC_BASE_URL: "https://sub2api.luchikey.com",
+        ANTHROPIC_BASE_URL: "https://sub2api.luchi.cc",
         ANTHROPIC_AUTH_TOKEN: "",
       },
     });
@@ -98,7 +98,7 @@ describe("relay presets", () => {
     const gemini = geminiProviderPresets[geminiProviderPresets.length - 1];
     expect(gemini.settingsConfig).toEqual({
       env: {
-        GOOGLE_GEMINI_BASE_URL: "https://sub2api.luchikey.com",
+        GOOGLE_GEMINI_BASE_URL: "https://sub2api.luchi.cc",
         GEMINI_MODEL: RELAY_DEFAULT_MODELS.gemini,
       },
     });
@@ -120,7 +120,7 @@ describe("preset filter", () => {
     expect(
       isPresetVisibleInEdition({
         name: "LuchiKey",
-        websiteUrl: "https://sub2api.luchikey.com",
+        websiteUrl: "https://sub2api.luchi.cc",
         category: "third_party",
       }),
     ).toBe(true);
@@ -239,7 +239,7 @@ describe("relay Codex config", () => {
     expect(config.model_context_window).toBe(272000);
     expect(config.model_providers.custom).toEqual({
       name: "LuchiKey",
-      base_url: "https://sub2api.luchikey.com/v1",
+      base_url: "https://sub2api.luchi.cc/v1",
       wire_api: "responses",
       requires_openai_auth: true,
       http_headers: {
@@ -311,7 +311,7 @@ describe("relay provider cards", () => {
   it("builds each tool's settings in the shape upstream's importer writes", () => {
     expect(buildRelaySettingsConfig("claude", "sk-a")).toEqual({
       env: {
-        ANTHROPIC_BASE_URL: "https://sub2api.luchikey.com",
+        ANTHROPIC_BASE_URL: "https://sub2api.luchi.cc",
         ANTHROPIC_AUTH_TOKEN: "sk-a",
       },
     });
@@ -323,7 +323,7 @@ describe("relay provider cards", () => {
       buildRelaySettingsConfig("gemini", "sk-c", { gemini: "gemini-4-argon" }),
     ).toEqual({
       env: {
-        GOOGLE_GEMINI_BASE_URL: "https://sub2api.luchikey.com",
+        GOOGLE_GEMINI_BASE_URL: "https://sub2api.luchi.cc",
         GEMINI_API_KEY: "sk-c",
         GEMINI_MODEL: "gemini-4-argon",
       },
@@ -335,7 +335,7 @@ describe("relay provider cards", () => {
     expect(provider).toMatchObject({
       id: "luchikey-codex",
       name: "LuchiKey",
-      websiteUrl: "https://sub2api.luchikey.com",
+      websiteUrl: "https://sub2api.luchi.cc",
       category: "third_party",
       createdAt: 1234,
       sortIndex: 0,
@@ -367,21 +367,21 @@ describe("relay balance script", () => {
   };
 
   it.each([
-    "https://sub2api.luchikey.com",
-    "https://sub2api.luchikey.com/",
-    "https://sub2api.luchikey.com/v1",
-    "https://sub2api.luchikey.com/v1/",
+    "https://sub2api.luchi.cc",
+    "https://sub2api.luchi.cc/",
+    "https://sub2api.luchi.cc/v1",
+    "https://sub2api.luchi.cc/v1/",
   ])("queries /v1/usage once for base URL %s", (baseUrl) => {
     const script = evaluate(baseUrl, "sk-test");
     expect(script.request).toEqual({
-      url: "https://sub2api.luchikey.com/v1/usage",
+      url: "https://sub2api.luchi.cc/v1/usage",
       method: "GET",
       headers: { Authorization: "Bearer sk-test" },
     });
   });
 
   it("reads the wallet balance the relay returns", () => {
-    const { extractor } = evaluate("https://sub2api.luchikey.com", "sk-test");
+    const { extractor } = evaluate("https://sub2api.luchi.cc", "sk-test");
     expect(
       extractor({ isValid: true, remaining: 12.5, unit: "USD", balance: 12.5 }),
     ).toEqual({ isValid: true, remaining: 12.5, unit: "USD" });
@@ -425,7 +425,7 @@ describe("edition branding and surface guards", () => {
   });
 
   it("supports .cn fallback baseUrl in codexRelayBaseUrl, buildRelayCodexConfig, and isRelayPreset", () => {
-    expect(codexRelayBaseUrl()).toBe("https://sub2api.luchikey.com/v1");
+    expect(codexRelayBaseUrl()).toBe("https://sub2api.luchi.cc/v1");
     expect(codexRelayBaseUrl("https://sub2api.luchikey.cn/antigravity")).toBe(
       "https://sub2api.luchikey.cn/v1",
     );
@@ -447,7 +447,7 @@ describe("edition branding and surface guards", () => {
     ).toBe(false);
   });
 
-  it("upgrades http pay.luchikey.com and maps between .com and .cn mirrors", () => {
+  it("upgrades http pay.* and maps across luchi.cc, .cn and .com mirrors", () => {
     expect(
       mapEditionUrlForHost(
         "http://pay.luchikey.com/pay/checkout-counter/123?x=1",
@@ -456,13 +456,28 @@ describe("edition branding and surface guards", () => {
     ).toBe("https://pay.luchikey.cn/pay/checkout-counter/123?x=1");
     expect(
       mapEditionUrlForHost(
-        "http://pay.luchikey.com/pay/checkout-counter/123",
-        "https://sub2api.luchikey.com",
+        "http://pay.luchi.cc/pay/checkout-counter/123?x=1",
+        "https://sub2api.luchikey.cn",
       ),
-    ).toBe("https://pay.luchikey.com/pay/checkout-counter/123");
+    ).toBe("https://pay.luchikey.cn/pay/checkout-counter/123?x=1");
+    expect(
+      mapEditionUrlForHost(
+        "http://pay.luchikey.com/pay/checkout-counter/123",
+        "https://sub2api.luchi.cc",
+      ),
+    ).toBe("https://pay.luchi.cc/pay/checkout-counter/123");
+    expect(
+      mapEditionUrlForHost("http://pay.luchi.cc/pay/checkout-counter/123"),
+    ).toBe("https://pay.luchi.cc/pay/checkout-counter/123");
     expect(
       mapEditionUrlForHost("http://pay.luchikey.com/pay/checkout-counter/123"),
     ).toBe("https://pay.luchikey.com/pay/checkout-counter/123");
+    expect(
+      mapEditionUrlForHost(
+        "https://pay.luchikey.cn/pay/checkout-counter/123",
+        "https://sub2api.luchi.cc",
+      ),
+    ).toBe("https://pay.luchi.cc/pay/checkout-counter/123");
     expect(
       mapEditionUrlForHost(
         "https://pay.luchikey.cn/pay/checkout-counter/123",

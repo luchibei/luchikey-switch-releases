@@ -1254,7 +1254,7 @@ mod tests {
             GatewayClient::request_for_origin(mapped.as_ref(), crate::edition::HOME_URL);
         assert_eq!(
             mapped_back.body.as_ref().unwrap()["return_url"],
-            "https://sub2api.luchikey.com/orders?id=1#pay"
+            "https://sub2api.luchi.cc/orders?id=1#pay"
         );
     }
 

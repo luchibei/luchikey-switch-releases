@@ -13,7 +13,9 @@ const MAX_COMPRESS_INPUT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONCURRENT_ASYNC_COMPRESSIONS: usize = 8;
 static COMPRESS_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_ASYNC_COMPRESSIONS);
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
-const ALLOWED_HOSTS: [&str; 4] = [
+const ALLOWED_HOSTS: [&str; 6] = [
+    "sub2api.luchi.cc",
+    "api.luchi.cc",
     "sub2api.luchikey.com",
     "api.luchikey.com",
     "sub2api.luchikey.cn",

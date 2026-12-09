@@ -48,7 +48,7 @@ import {
   pelicanApiUrls,
 } from "@/components/luchikey/pelican/pelicanApiExamples";
 
-const MANIFEST = "https://sub2api.luchikey.com/api/v1/public/pelican-showcase";
+const MANIFEST = "https://sub2api.luchi.cc/api/v1/public/pelican-showcase";
 
 function renderPage() {
   const onNavigate = vi.fn();
@@ -98,6 +98,7 @@ describe("pelicanApiExamples", () => {
       expect(command).toMatch(/^curl --compressed /);
       expect(command).toContain('-H "Authorization: Bearer YOUR_API_KEY"');
       expect(command).toContain(MANIFEST);
+      expect(command).not.toContain("static.luchi.cc");
       expect(command).not.toContain("static.luchikey.com");
     }
     expect(examples[1].command).toContain(`${MANIFEST}/items/RESULT_ID"`);

@@ -174,6 +174,8 @@ mod tests {
     #[test]
     fn console_pages_stay_in_the_window() {
         for value in [
+            "https://sub2api.luchi.cc",
+            "https://sub2api.luchi.cc/keys?page=2",
             "https://sub2api.luchikey.com",
             "https://sub2api.luchikey.com/keys?page=2",
             "https://SUB2API.LUCHIKEY.COM/dashboard",
@@ -187,6 +189,10 @@ mod tests {
     fn other_luchikey_sites_open_in_the_browser() {
         // 控制台窗口没有地址栏和返回按钮：商店、图片站、充值站在浏览器里开，窗口只放控制台
         for value in [
+            "https://luchi.cc/recharge",
+            "https://image.luchi.cc/?handoff=abc",
+            "https://shop.luchi.cc/",
+            "https://static.luchi.cc/releases/x/app.js",
             "https://luchikey.com/recharge",
             "https://image.luchikey.com/?handoff=abc",
             "https://shop.luchikey.com/",
@@ -360,11 +366,11 @@ mod tests {
     fn console_url_defaults_to_the_home_page() {
         assert_eq!(
             console_url(None).unwrap().as_str(),
-            "https://sub2api.luchikey.com/"
+            "https://sub2api.luchi.cc/"
         );
         assert_eq!(
             console_url(Some("  ")).unwrap().as_str(),
-            "https://sub2api.luchikey.com/"
+            "https://sub2api.luchi.cc/"
         );
     }
 
@@ -372,11 +378,11 @@ mod tests {
     fn console_url_accepts_site_paths() {
         assert_eq!(
             console_url(Some("/keys")).unwrap().as_str(),
-            "https://sub2api.luchikey.com/keys"
+            "https://sub2api.luchi.cc/keys"
         );
         assert_eq!(
             console_url(Some("/usage?range=7d")).unwrap().as_str(),
-            "https://sub2api.luchikey.com/usage?range=7d"
+            "https://sub2api.luchi.cc/usage?range=7d"
         );
     }
 

@@ -13,20 +13,22 @@ pub const DEEPLINK_SCHEME: &str = "luchikey";
 pub const ACCEPTED_DEEPLINK_SCHEMES: &[&str] = &[DEEPLINK_SCHEME, "ccswitch"];
 
 /// 中转站官网（托盘菜单、关于页的入口）。
-pub const HOME_URL: &str = "https://sub2api.luchikey.com";
+pub const HOME_URL: &str = "https://sub2api.luchi.cc";
 /// 国内免代理直连备用官网。
 pub const HOME_CN_URL: &str = "https://sub2api.luchikey.cn";
+/// 海外/兜底备用官网。
+pub const HOME_FALLBACK_URL: &str = "https://sub2api.luchikey.com";
 /// 允许作为控制台/账号通信目标的所有官方域名（主域优先）。
-pub const HOME_URLS: &[&str] = &[HOME_URL, HOME_CN_URL];
+pub const HOME_URLS: &[&str] = &[HOME_URL, HOME_CN_URL, HOME_FALLBACK_URL];
 
 /// 在线生图 / 对话工作室地址（一键带登录进入用，见 `relay_account::studio`）。
-pub const IMAGE_STUDIO_URL: &str = "https://image.luchikey.com";
-pub const CHAT_STUDIO_URL: &str = "https://chat.luchikey.com";
+pub const IMAGE_STUDIO_URL: &str = "https://image.luchi.cc";
+pub const CHAT_STUDIO_URL: &str = "https://chat.luchi.cc";
 
 /// 新版本的获取入口（应用无法自更新或便携版手动升级时的静态下载页，与前端 `EDITION.downloadUrl` 一致）。
-pub const DOWNLOAD_URL: &str = "https://static.luchikey.com/luchikey-switch/";
+pub const DOWNLOAD_URL: &str = "https://static.luchi.cc/luchikey-switch/";
 
-/// 应用内自动更新。已指向 LuchiKey 自建静态更新源 `https://static.luchikey.com/luchikey-switch/latest.json`
+/// 应用内自动更新。已指向 LuchiKey 自建静态更新源 `https://static.luchikey.com/luchikey-switch/latest.json` (优先 `static.luchi.cc`)
 /// 并配置专属 Ed25519 公钥，因此启用应用内检查与更新安装，不走上游发布通道。
 pub const SELF_UPDATE_ENABLED: bool = true;
 
@@ -64,18 +66,17 @@ pub fn is_accepted_deeplink_scheme(scheme: &str) -> bool {
         .any(|accepted| accepted.eq_ignore_ascii_case(scheme))
 }
 
-/// 根据当前网关主机名/URL 判定是否应映射到 `.cn` 镜像域。
-pub fn is_cn_relay_host(relay_host_or_url: Option<&str>) -> bool {
-    let Some(raw) = relay_host_or_url.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
+const OFFICIAL_SITE_DOMAINS: &[&str] = &["luchi.cc", "luchikey.cn", "luchikey.com"];
+
+fn resolve_luchikey_domain(relay_host_or_url: Option<&str>) -> Option<&'static str> {
+    let raw = relay_host_or_url.map(str::trim).filter(|s| !s.is_empty())?;
     let host = if raw.contains("://") {
         match url::Url::parse(raw) {
             Ok(parsed) => match parsed.host_str() {
                 Some(h) => h.to_ascii_lowercase(),
-                None => return false,
+                None => return Some("luchi.cc"),
             },
-            Err(_) => return false,
+            Err(_) => return Some("luchi.cc"),
         }
     } else {
         raw.split('/')
@@ -87,39 +88,46 @@ pub fn is_cn_relay_host(relay_host_or_url: Option<&str>) -> bool {
             .to_ascii_lowercase()
     };
     let normalized = host.trim_end_matches('.');
-    normalized == "luchikey.cn" || normalized.ends_with(".luchikey.cn")
+    if normalized == "luchikey.cn" || normalized.ends_with(".luchikey.cn") {
+        Some("luchikey.cn")
+    } else if normalized == "luchikey.com" || normalized.ends_with(".luchikey.com") {
+        Some("luchikey.com")
+    } else {
+        Some("luchi.cc")
+    }
 }
 
-/// 将官方站点 URL 按当前网关域名在 `.com` 与 `.cn` 之间双向映射（`None` 或空串原样返回）。
+/// 根据当前网关主机名/URL 判定是否应映射到 `.cn` 镜像域。
+pub fn is_cn_relay_host(relay_host_or_url: Option<&str>) -> bool {
+    resolve_luchikey_domain(relay_host_or_url) == Some("luchikey.cn")
+}
+
+/// 将官方站点 URL 按当前网关域名映射到同主域（`luchi.cc` / `luchikey.cn` / `luchikey.com`；`None` 或空串原样返回）。
 pub fn map_url_for_host(url: &str, relay_host_or_url: Option<&str>) -> String {
-    let Some(raw) = relay_host_or_url.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(target_domain) = resolve_luchikey_domain(relay_host_or_url) else {
         return url.to_string();
     };
-    let to_cn = is_cn_relay_host(Some(raw));
     let Ok(mut parsed) = url::Url::parse(url) else {
         return url.to_string();
     };
     let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
         return url.to_string();
     };
-    let target_host = if to_cn {
-        if host == "luchikey.com" || host.ends_with(".luchikey.com") {
-            Some(format!("{}.cn", host.trim_end_matches(".com")))
-        } else {
-            None
-        }
-    } else if host == "luchikey.cn" || host.ends_with(".luchikey.cn") {
-        Some(format!("{}.com", host.trim_end_matches(".cn")))
-    } else {
-        None
-    };
-    if let Some(target_host) = target_host {
-        if parsed.set_host(Some(&target_host)).is_ok() {
-            let mapped = parsed.to_string();
-            if !url.ends_with('/') && mapped.ends_with('/') {
-                return mapped.trim_end_matches('/').to_string();
+    let source_domain = OFFICIAL_SITE_DOMAINS
+        .iter()
+        .copied()
+        .find(|d| host == *d || host.ends_with(&format!(".{d}")));
+    if let Some(source_domain) = source_domain {
+        if source_domain != target_domain {
+            let prefix = host.strip_suffix(source_domain).unwrap_or("");
+            let target_host = format!("{prefix}{target_domain}");
+            if parsed.set_host(Some(&target_host)).is_ok() {
+                let mapped = parsed.to_string();
+                if !url.ends_with('/') && mapped.ends_with('/') {
+                    return mapped.trim_end_matches('/').to_string();
+                }
+                return mapped;
             }
-            return mapped;
         }
     }
     url.to_string()
@@ -212,7 +220,7 @@ mod tests {
     #[test]
     fn self_update_points_to_luchikey_static_endpoint_with_configured_pubkey() {
         const { assert!(SELF_UPDATE_ENABLED) };
-        assert_eq!(DOWNLOAD_URL, "https://static.luchikey.com/luchikey-switch/");
+        assert_eq!(DOWNLOAD_URL, "https://static.luchi.cc/luchikey-switch/");
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
             .expect("valid tauri.conf.json");
         assert_eq!(
@@ -234,7 +242,7 @@ mod tests {
             endpoints
                 .iter()
                 .any(|v| v.as_str()
-                    == Some("https://static.luchikey.com/luchikey-switch/latest.json"))
+                    == Some("https://static.luchi.cc/luchikey-switch/latest.json"))
         );
     }
 
@@ -244,19 +252,27 @@ mod tests {
         assert_eq!(map_url_for_host(HOME_CN_URL, None), HOME_CN_URL);
         assert_eq!(map_url_for_host(HOME_CN_URL, Some("   ")), HOME_CN_URL);
         assert_eq!(
-            map_url_for_host(HOME_URL, Some("sub2api.luchikey.com")),
+            map_url_for_host(HOME_URL, Some("sub2api.luchi.cc")),
             HOME_URL
         );
         assert_eq!(
-            map_url_for_host(HOME_CN_URL, Some("sub2api.luchikey.com")),
+            map_url_for_host(HOME_CN_URL, Some("sub2api.luchi.cc")),
             HOME_URL
+        );
+        assert_eq!(
+            map_url_for_host(HOME_URL, Some("sub2api.luchikey.com")),
+            HOME_FALLBACK_URL
+        );
+        assert_eq!(
+            map_url_for_host(HOME_CN_URL, Some("sub2api.luchikey.com")),
+            HOME_FALLBACK_URL
         );
         assert_eq!(
             map_url_for_host(
                 "https://sub2api.luchikey.cn/orders/1?tab=pay#top",
-                Some("https://sub2api.luchikey.com")
+                Some("https://sub2api.luchi.cc")
             ),
-            "https://sub2api.luchikey.com/orders/1?tab=pay#top"
+            "https://sub2api.luchi.cc/orders/1?tab=pay#top"
         );
         assert_eq!(
             map_url_for_host(HOME_URL, Some("sub2api.luchikey.cn")),
@@ -269,7 +285,7 @@ mod tests {
         assert_eq!(
             map_url_for_host(
                 "https://static.luchikey.cn/luchikey-switch/",
-                Some("https://sub2api.luchikey.com")
+                Some("https://sub2api.luchi.cc")
             ),
             DOWNLOAD_URL
         );
