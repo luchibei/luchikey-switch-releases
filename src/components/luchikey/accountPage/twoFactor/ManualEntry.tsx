@@ -15,12 +15,13 @@ export function ManualEntry({
   secret: string;
 }) {
   const { t } = useTranslation();
-  const { copied, copy } = useCopyFeedback();
+  const { copied, protection, copy } = useCopyFeedback();
 
   const copySecret = () => {
     void copy(secret, {
       secret: true,
       successMessage: t("luchikey.twoFactor.setup.secretCopied"),
+      fallbackMessage: t("luchikey.twoFactor.setup.secretCopiedFallback"),
       // 原因里可能带着剪贴板的系统报错，不往界面上放；用户可以手动选中复制
       errorMessage: t("luchikey.twoFactor.copyFailed"),
     });
@@ -63,6 +64,15 @@ export function ManualEntry({
           {t("luchikey.twoFactor.setup.typeValue")}
         </dd>
       </dl>
+      {protection === "fallback" && (
+        <p
+          role="status"
+          data-testid="lk-totp-secret-copy-fallback"
+          className="m-0 rounded-[12px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[12px] leading-[17px] text-[var(--lk-status-warn-fg)]"
+        >
+          {t("luchikey.twoFactor.setup.secretCopiedFallback")}
+        </p>
+      )}
     </div>
   );
 }

@@ -20,6 +20,8 @@ interface DeleteKeyDialogProps {
   apiKey: RelayApiKey | null;
   /** 正在用这把 Key 的工具：有的话多一句提醒（删了它们的请求会失败） */
   inUseBy: readonly RelayAppId[];
+  /** 本地配置尚未读完或读取失败的工具：提示可能也在使用 */
+  unknownApps?: readonly RelayAppId[];
   onClose: () => void;
   /** 删掉之后（刷新列表） */
   onDeleted: () => void;
@@ -29,6 +31,7 @@ interface DeleteKeyDialogProps {
 export function DeleteKeyDialog({
   apiKey,
   inUseBy,
+  unknownApps = [],
   onClose,
   onDeleted,
 }: DeleteKeyDialogProps) {
@@ -81,6 +84,16 @@ export function DeleteKeyDialog({
       t("luchikey.keys.deleteInUse", {
         apps: formatAppList(
           inUseBy.map((app) => APP_DISPLAY_NAME[app]),
+          i18n.language,
+        ),
+      }),
+    );
+  }
+  if (unknownApps.length > 0) {
+    parts.push(
+      t("luchikey.keyTools.bulk.deleteSingleUnknown", {
+        apps: formatAppList(
+          unknownApps.map((app) => APP_DISPLAY_NAME[app]),
           i18n.language,
         ),
       }),

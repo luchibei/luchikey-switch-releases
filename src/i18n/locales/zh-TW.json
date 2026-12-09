@@ -1632,6 +1632,7 @@
     "noResumeAgyDesktop": "請在 Antigravity 桌面應用程式中繼續此工作階段",
     "launchedIn": "已在 {{terminal}} 中執行繼續指令",
     "launchFailed": "無法開啟 {{terminal}}：{{error}}。繼續指令已複製，可以貼到任意終端機執行。",
+    "launchAndCopyFailed": "無法開啟 {{terminal}}：{{error}}。自動複製繼續指令也失敗了，請手動複製：{{command}}",
     "onlyChat": "只看對話",
     "questions": "提問",
     "questionsMenu": "跳到提問",

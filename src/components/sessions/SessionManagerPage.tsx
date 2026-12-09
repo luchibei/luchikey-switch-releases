@@ -475,20 +475,31 @@ export function SessionManagerPage({
         }),
       );
     } catch (error) {
+      let copied = false;
       try {
         await copyToClipboard(command);
+        copied = true;
       } catch {
-        // 复制失败时错误信息里照样给出原因
+        copied = false;
       }
+      const launchError =
+        extractErrorMessage(error) ||
+        t("common.unknown", { defaultValue: "未知" });
       toast.error(
-        t("sessionManager.launchFailed", {
-          defaultValue:
-            "无法打开 {{terminal}}：{{error}}。恢复命令已复制，可以粘贴到任意终端运行。",
-          terminal: terminalName,
-          error:
-            extractErrorMessage(error) ||
-            t("common.unknown", { defaultValue: "未知" }),
-        }),
+        copied
+          ? t("sessionManager.launchFailed", {
+              defaultValue:
+                "无法打开 {{terminal}}：{{error}}。恢复命令已复制，可以粘贴到任意终端运行。",
+              terminal: terminalName,
+              error: launchError,
+            })
+          : t("sessionManager.launchAndCopyFailed", {
+              defaultValue:
+                "无法打开 {{terminal}}：{{error}}。自动复制恢复命令也失败了，请手动复制：{{command}}",
+              terminal: terminalName,
+              error: launchError,
+              command,
+            }),
         onOpenTerminalSettings
           ? {
               action: {

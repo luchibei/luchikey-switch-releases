@@ -47,7 +47,7 @@ export function RecoveryCodesStep({
   const [generatedAt] = useState(() => new Date());
   const listRef = useRef<HTMLUListElement>(null);
   const saveInFlightRef = useRef(false);
-  const { copied, copy } = useCopyFeedback();
+  const { copied, protection, copy } = useCopyFeedback();
   const empty = codes.length === 0;
 
   // 换到这一步时焦点放到码上：读屏先念出这一组码
@@ -59,6 +59,7 @@ export function RecoveryCodesStep({
     void copy(codes.join("\n"), {
       secret: true,
       successMessage: t("luchikey.twoFactor.codes.copied"),
+      fallbackMessage: t("luchikey.twoFactor.codes.copiedFallback"),
       errorMessage: t("luchikey.twoFactor.copyFailed"),
     });
   };
@@ -131,6 +132,11 @@ export function RecoveryCodesStep({
                   {t("luchikey.twoFactor.codes.saveTxt")}
                 </PillButton>
               </div>
+              {protection === "fallback" && (
+                <StepNotice live>
+                  {t("luchikey.twoFactor.codes.copiedFallback")}
+                </StepNotice>
+              )}
               <label
                 htmlFor={confirmId}
                 className="flex cursor-pointer items-start gap-2.5 text-[13px] font-semibold leading-[19px] text-[var(--lk-ink-1)]"

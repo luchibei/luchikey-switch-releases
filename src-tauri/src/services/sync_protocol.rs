@@ -34,6 +34,7 @@ pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 pub(crate) const REMOTE_DB_SQL: &str = "db.sql";
 pub(crate) const REMOTE_SKILLS_ZIP: &str = "skills.zip";
 pub(crate) const REMOTE_MANIFEST: &str = "manifest.json";
+pub(crate) const REMOTE_SNAPSHOTS_DIR: &str = "snapshots";
 pub(crate) const MAX_DEVICE_NAME_LEN: usize = 64;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_SYNC_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
@@ -355,9 +356,15 @@ pub(crate) struct SyncManifest {
 pub(crate) struct ArtifactMeta {
     pub sha256: String,
     pub size: u64,
+    /// 版本化快照的相对路径（如 `snapshots/<version>/db.sql`）；旧版无版本备份无此字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 pub(crate) struct LocalSnapshot {
+    pub version_id: String,
+    pub db_remote_path: String,
+    pub skills_remote_path: String,
     pub db_sql: Vec<u8>,
     pub skills_zip: Vec<u8>,
     pub manifest_bytes: Vec<u8>,
@@ -406,6 +413,10 @@ pub(crate) fn build_local_snapshot(
     zip_skills_ssot(&skills_zip_path)?;
     let skills_zip = fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))?;
 
+    // 上传前采用与恢复相同的 512 MiB 单文件大小上限，避免上传成功却无法恢复
+    validate_artifact_size_limit(REMOTE_DB_SQL, db_sql.len() as u64)?;
+    validate_artifact_size_limit(REMOTE_SKILLS_ZIP, skills_zip.len() as u64)?;
+
     // Build artifact map and compute hashes
     let mut artifacts = BTreeMap::new();
     artifacts.insert(
@@ -413,6 +424,7 @@ pub(crate) fn build_local_snapshot(
         ArtifactMeta {
             sha256: sha256_hex(&db_sql),
             size: db_sql.len() as u64,
+            path: None,
         },
     );
     artifacts.insert(
@@ -420,8 +432,20 @@ pub(crate) fn build_local_snapshot(
         ArtifactMeta {
             sha256: sha256_hex(&skills_zip),
             size: skills_zip.len() as u64,
+            path: None,
         },
     );
+
+    let snapshot_id = compute_snapshot_id(&artifacts);
+    let version_id = new_snapshot_version_id(&snapshot_id);
+    let db_remote_path = format!("{REMOTE_SNAPSHOTS_DIR}/{version_id}/{REMOTE_DB_SQL}");
+    let skills_remote_path = format!("{REMOTE_SNAPSHOTS_DIR}/{version_id}/{REMOTE_SKILLS_ZIP}");
+    if let Some(meta) = artifacts.get_mut(REMOTE_DB_SQL) {
+        meta.path = Some(db_remote_path.clone());
+    }
+    if let Some(meta) = artifacts.get_mut(REMOTE_SKILLS_ZIP) {
+        meta.path = Some(skills_remote_path.clone());
+    }
 
     let encryption_key = encryption_key.trim();
     let encryption = if encryption_key.is_empty() {
@@ -437,7 +461,6 @@ pub(crate) fn build_local_snapshot(
         })
     };
 
-    let snapshot_id = compute_snapshot_id(&artifacts);
     let manifest = SyncManifest {
         format: PROTOCOL_FORMAT.to_string(),
         version: PROTOCOL_VERSION,
@@ -453,11 +476,54 @@ pub(crate) fn build_local_snapshot(
     let manifest_hash = sha256_hex(&manifest_bytes);
 
     Ok(LocalSnapshot {
+        version_id,
+        db_remote_path,
+        skills_remote_path,
         db_sql,
         skills_zip,
         manifest_bytes,
         manifest_hash,
     })
+}
+
+fn new_snapshot_version_id(snapshot_id: &str) -> String {
+    let prefix = snapshot_id.get(..12).unwrap_or(snapshot_id);
+    let nonce = uuid::Uuid::new_v4().simple();
+    format!("{prefix}-{nonce}")
+}
+
+/// 解析 artifact 在远端的相对路径：
+/// - 新版版本化快照携带 `meta.path`（例如 `snapshots/<version>/db.sql`），并做严格防穿越校验；
+/// - 旧版无版本备份不含 `path`，回退到固定文件名 `artifact_name` 保持向后兼容。
+pub(crate) fn resolve_artifact_remote_path<'a>(
+    artifact_name: &'a str,
+    meta: &'a ArtifactMeta,
+) -> Result<&'a str, AppError> {
+    let Some(rel) = meta.path.as_deref() else {
+        return Ok(artifact_name);
+    };
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.ends_with('/')
+        || rel.contains('\\')
+        || rel.chars().any(char::is_control)
+    {
+        return Err(localized(
+            "sync.artifact_invalid_path",
+            format!("manifest 中 artifact {artifact_name} 的远端路径无效"),
+            format!("Manifest contains an invalid remote path for artifact {artifact_name}"),
+        ));
+    }
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(localized(
+                "sync.artifact_invalid_path",
+                format!("manifest 中 artifact {artifact_name} 的远端路径无效"),
+                format!("Manifest contains an invalid remote path for artifact {artifact_name}"),
+            ));
+        }
+    }
+    Ok(rel)
 }
 
 /// Preflight conflict check before background auto-sync overwrites remote state.
@@ -571,9 +637,9 @@ pub(crate) fn validate_artifact_size_limit(artifact_name: &str, size: u64) -> Re
         let max_mb = MAX_SYNC_ARTIFACT_BYTES / 1024 / 1024;
         return Err(localized(
             "sync.artifact_too_large",
-            format!("artifact {artifact_name} 超过下载上限（{} MB）", max_mb),
+            format!("artifact {artifact_name} 超过同步大小上限（{} MB）", max_mb),
             format!(
-                "Artifact {artifact_name} exceeds download limit ({} MB)",
+                "Artifact {artifact_name} exceeds sync size limit ({} MB)",
                 max_mb
             ),
         ));
@@ -795,6 +861,7 @@ mod tests {
         ArtifactMeta {
             sha256: sha256.to_string(),
             size,
+            path: None,
         }
     }
 
@@ -1032,6 +1099,7 @@ mod tests {
         let meta = ArtifactMeta {
             sha256: "0000000000000000000000000000000000000000000000000000000000000000".to_string(),
             size: 5,
+            path: None,
         };
         let bytes = b"hello";
         let err = verify_artifact(bytes, "test.bin", &meta)
@@ -1048,8 +1116,55 @@ mod tests {
         let meta = ArtifactMeta {
             sha256: sha256_hex(data),
             size: data.len() as u64,
+            path: None,
         };
         assert!(verify_artifact(data, "test.bin", &meta).is_ok());
+    }
+
+    #[test]
+    fn resolve_artifact_remote_path_handles_legacy_versioned_and_rejects_traversal() {
+        let legacy = artifact("abc", 10);
+        assert_eq!(
+            resolve_artifact_remote_path(REMOTE_DB_SQL, &legacy).unwrap(),
+            REMOTE_DB_SQL
+        );
+
+        let versioned = ArtifactMeta {
+            sha256: "abc".to_string(),
+            size: 10,
+            path: Some("snapshots/abc123-nonce/db.sql".to_string()),
+        };
+        assert_eq!(
+            resolve_artifact_remote_path(REMOTE_DB_SQL, &versioned).unwrap(),
+            "snapshots/abc123-nonce/db.sql"
+        );
+
+        for bad in [
+            "",
+            "/snapshots/a/db.sql",
+            "snapshots/a/db.sql/",
+            "snapshots/../db.sql",
+            "snapshots/./db.sql",
+            "snapshots//db.sql",
+            "snapshots\\a\\db.sql",
+            "snapshots/a\nb/db.sql",
+        ] {
+            let meta = ArtifactMeta {
+                sha256: "abc".to_string(),
+                size: 10,
+                path: Some(bad.to_string()),
+            };
+            assert!(
+                resolve_artifact_remote_path(REMOTE_DB_SQL, &meta).is_err(),
+                "path `{bad}` must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_artifact_size_limit_enforces_512_mib_cap() {
+        assert!(validate_artifact_size_limit(REMOTE_DB_SQL, MAX_SYNC_ARTIFACT_BYTES).is_ok());
+        assert!(validate_artifact_size_limit(REMOTE_DB_SQL, MAX_SYNC_ARTIFACT_BYTES + 1).is_err());
     }
 
     #[test]

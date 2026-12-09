@@ -233,9 +233,21 @@ pub async fn update_global_proxy_config(
     state: tauri::State<'_, AppState>,
     config: GlobalProxyConfig,
 ) -> Result<(), String> {
+    apply_global_proxy_config(state.inner(), config).await
+}
+
+pub(crate) async fn apply_global_proxy_config(
+    state: &AppState,
+    config: GlobalProxyConfig,
+) -> Result<(), String> {
     let restarted = state.proxy_service.update_global_config(&config).await?;
     if restarted {
-        resync_proxy_clients(state.inner()).await?;
+        resync_proxy_clients(state).await?;
+    } else {
+        let pending = state.proxy_service.pending_resync_apps().await;
+        if !pending.is_empty() {
+            crate::mode::controller::resync_routes_for_apps(state, Some(&pending)).await?;
+        }
     }
     Ok(())
 }
@@ -370,4 +382,103 @@ pub async fn get_provider_health(
     let app = require_mode_app(&app_type)?;
     let db = &state.db;
     Ok(db.get_provider_health(&provider_id, &app).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::Database;
+    use crate::provider::Provider;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// 端口切换后若某 CLI 配置回写失败，记录该 CLI 为待回写；修复文件后原值再保存必须触发重试并修复，
+    /// 成功后清空待回写标记，不留脏状态。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn apply_global_proxy_config_retries_failed_cli_on_same_value_resave() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().unwrap());
+        let provider = Provider::with_id(
+            "claude-p1".into(),
+            "Claude P1".into(),
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://api.example.com",
+                    "ANTHROPIC_AUTH_TOKEN": "sk-test-token"
+                }
+            }),
+            None,
+        );
+        db.save_provider(&AppType::Claude, &provider).unwrap();
+        db.set_current_provider(&AppType::Claude, "claude-p1")
+            .unwrap();
+
+        let mut global = db.get_global_proxy_config().await.unwrap();
+        global.listen_address = "127.0.0.1".to_string();
+        global.listen_port = 0;
+        db.update_global_proxy_config(global).await.unwrap();
+
+        let state = AppState::new(db.clone());
+        crate::mode::controller::enter_with_route(
+            &state,
+            &AppType::Claude,
+            false,
+            Some("claude-p1"),
+        )
+        .await
+        .expect("enter proxy mode for claude");
+        let old_port = state.proxy_service.get_status().await.unwrap().port;
+        assert_ne!(old_port, 0);
+
+        // 破坏 Claude settings.json（写入非法 JSON）模拟配置文件损坏/无法回写
+        let claude_path = crate::config::get_claude_settings_path();
+        let valid_backup = std::fs::read(&claude_path).expect("read claude live settings");
+        std::fs::write(&claude_path, b"{not valid json").expect("corrupt claude settings");
+
+        // 切换到一个全新端口（通过临时绑定 0 获取空闲端口后释放）
+        let probe_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let new_port = probe_listener.local_addr().unwrap().port();
+        drop(probe_listener);
+
+        let mut next = db.get_global_proxy_config().await.unwrap();
+        next.listen_port = new_port;
+
+        let err = apply_global_proxy_config(&state, next.clone())
+            .await
+            .expect_err("resync must report claude writeback failure");
+        assert!(err.contains("claude"), "error should mention claude: {err}");
+        assert_eq!(
+            state.proxy_service.pending_resync_apps().await,
+            vec![AppType::Claude],
+            "failed CLI must be tracked in pending_resync_apps"
+        );
+
+        // 修复 Claude 配置文件（恢复有效 JSON，仍指向旧端口）
+        std::fs::write(&claude_path, &valid_backup).expect("restore valid claude settings");
+
+        // 原值（new_port）再保存一次：虽然代理不再重启，但必须重试 pending CLI 并修复到 new_port
+        apply_global_proxy_config(&state, next)
+            .await
+            .expect("same-value resave must retry and repair pending CLI");
+        assert!(
+            state.proxy_service.pending_resync_apps().await.is_empty(),
+            "pending_resync_apps must be cleared after retry succeeds"
+        );
+
+        let updated: serde_json::Value =
+            crate::config::read_json_file(&claude_path).expect("read repaired claude settings");
+        let actual_url = updated["env"]["ANTHROPIC_BASE_URL"]
+            .as_str()
+            .unwrap_or_default();
+        assert_eq!(
+            actual_url,
+            format!("http://127.0.0.1:{new_port}"),
+            "claude live config must point to the new proxy port"
+        );
+
+        let _ = crate::mode::controller::exit_all(&state).await;
+    }
 }

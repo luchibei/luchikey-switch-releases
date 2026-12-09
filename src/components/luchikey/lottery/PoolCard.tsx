@@ -22,6 +22,10 @@ export interface PoolCardProps {
   busy: boolean;
   failure: DrawFailure | null;
   onDraw: (count: DrawCount) => void;
+  onQueryPending: () => void;
+  onContinueRemaining: () => void;
+  onViewConfirmed: () => void;
+  onDiscardPending: () => void;
   /** 「去充值」；网关关了充值时不传，卡片上就不放 */
   onTopUp?: () => void;
   /** 从别处跳过来定位到这个奖池：短暂高亮一圈 */
@@ -104,6 +108,10 @@ export function PoolCard(props: PoolCardProps) {
         busy={props.busy}
         failure={props.failure}
         onDraw={props.onDraw}
+        onQueryPending={props.onQueryPending}
+        onContinueRemaining={props.onContinueRemaining}
+        onViewConfirmed={props.onViewConfirmed}
+        onDiscardPending={props.onDiscardPending}
         onTopUp={canTopUp ? props.onTopUp : undefined}
       />
       {pool.debt > 0 && (

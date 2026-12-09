@@ -8,27 +8,13 @@ import {
 } from "@/components/luchikey/kit";
 import { usageApi, type UsageShare } from "@/lib/api/relayUsage";
 import { formatCount } from "@/lib/luchikey/format";
+import { localTimezone, spanFor } from "@/lib/luchikey/usageRange";
 import { useRelaySignedIn } from "../account/queries";
 import { formatSpend } from "./homeFormat";
+import { useRollingDayKey } from "./useRecentUsage";
 
 type ModelRange = "7d" | "30d";
 const TOP_LIMIT = 5;
-
-function isoDateOffset(daysAgo: number): string {
-  const date = new Date(Date.now() - daysAgo * 86_400_000);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function localTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-}
 
 function sortModels(models: readonly UsageShare[]): UsageShare[] {
   return [...models].sort((a, b) => {
@@ -47,18 +33,25 @@ export function ModelDistribution() {
   const signedIn = useRelaySignedIn();
   const [range, setRange] = useState<ModelRange>("7d");
   const [expanded, setExpanded] = useState(false);
+  const dayKey = useRollingDayKey();
 
   const params = useMemo(() => {
-    const days = range === "30d" ? 29 : 6;
+    void dayKey;
     return {
-      startDate: isoDateOffset(days),
-      endDate: isoDateOffset(0),
+      ...spanFor(range, new Date()),
       timezone: localTimezone(),
     };
-  }, [range]);
+  }, [range, dayKey]);
 
   const query = useQuery({
-    queryKey: ["luchikey-relay", "dashboard-models", range],
+    queryKey: [
+      "luchikey-relay",
+      "dashboard-models",
+      range,
+      params.startDate,
+      params.endDate,
+      params.timezone,
+    ],
     queryFn: () =>
       typeof usageApi.dashboardModels === "function"
         ? usageApi.dashboardModels(params)

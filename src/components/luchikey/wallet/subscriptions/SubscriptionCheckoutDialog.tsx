@@ -29,7 +29,12 @@ import {
   quotePaymentFee,
   roundAmount,
 } from "@/lib/luchikey/payment";
-import { rememberPayment } from "@/lib/luchikey/paymentStore";
+import {
+  clearOrderAttempt,
+  readOrderAttempt,
+  rememberPayment,
+  saveOrderAttempt,
+} from "@/lib/luchikey/paymentStore";
 import { canRenewSubscription } from "@/lib/luchikey/subscription";
 import { scheduleSubscriptionWatch } from "@/lib/luchikey/subscriptionWatch";
 import { useOpenRelayConsole } from "../../useOpenRelayConsole";
@@ -243,18 +248,28 @@ export function SubscriptionCheckoutDialog({
     const target = captureProfileTarget(queryClient);
     const mode = hasExistingSub ? renewalMode : "extend";
     // 套餐、价格、方式、续费方式任何一个变了就是另一次下单，换新键
-    const attempt = nextAttempt(
-      attemptRef.current,
-      [
-        "sub",
-        effectivePlan.id,
-        effectivePlan.price,
-        effectiveMethod,
-        mode,
-      ].join("|"),
-      newIdempotencyKey,
-    );
+    const userId = status?.user?.id;
+    const fingerprint = [
+      "sub",
+      effectivePlan.id,
+      effectivePlan.price,
+      effectiveMethod,
+      mode,
+    ].join("|");
+    const previous =
+      attemptRef.current ??
+      (userId !== undefined ? readOrderAttempt(userId, "subscription") : null);
+    const attempt = nextAttempt(previous, fingerprint, newIdempotencyKey);
     attemptRef.current = attempt;
+    if (userId !== undefined) {
+      saveOrderAttempt({
+        userId,
+        scope: "subscription",
+        fingerprint: attempt.fingerprint,
+        key: attempt.key,
+        retryable: true,
+      });
+    }
     try {
       const order = await paymentApi.createSubscription({
         planId: effectivePlan.id,
@@ -265,10 +280,11 @@ export function SubscriptionCheckoutDialog({
         relayBaseUrl: status?.effectiveOrigin ?? status?.host,
       });
       attemptRef.current = null;
+      if (userId !== undefined) clearOrderAttempt(userId, "subscription");
       if (!isSameSessionTarget(queryClient, target)) {
         return;
       }
-      rememberPayment(order, Date.now(), status?.user?.id);
+      rememberPayment(order, Date.now(), userId);
       scheduleSubscriptionWatch(queryClient);
       if (!mountedRef.current) {
         return;
@@ -276,7 +292,21 @@ export function SubscriptionCheckoutDialog({
       onOpenChange(false);
       onOrderCreated(order);
     } catch (err) {
-      attemptRef.current = afterFailure(attempt, err);
+      const next = afterFailure(attempt, err);
+      attemptRef.current = next;
+      if (userId !== undefined) {
+        if (next.retryable) {
+          saveOrderAttempt({
+            userId,
+            scope: "subscription",
+            fingerprint: next.fingerprint,
+            key: next.key,
+            retryable: true,
+          });
+        } else {
+          clearOrderAttempt(userId, "subscription");
+        }
+      }
       if (!isSameSessionTarget(queryClient, target)) return;
       // 网关说在线支付关了（订阅单也会被拒）：刷新开关，各处「续费」「开通订阅」跟着收起
       refreshIfPaymentSwitched(queryClient, err);

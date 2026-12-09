@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, SearchX, Sparkles } from "lucide-react";
 import {
@@ -24,7 +24,9 @@ import { KeyRow } from "./KeyRow";
 import type { KeyTestState } from "./keyTestModel";
 import type { ApplyingKey } from "./useApplyKeyTo";
 import type { ResetUsageKind } from "./useResetKeyUsage";
-import { toolsUsingKey, type ToolKeyState } from "./useToolKeys";
+import { buildToolKeysIndex, type ToolKeyState } from "./useToolKeys";
+
+const EMPTY_APPS: RelayAppId[] = [];
 
 interface KeyListProps {
   keys: readonly RelayApiKey[];
@@ -52,6 +54,8 @@ interface KeyListProps {
   togglingId: number | null;
   /** 每把 Key 有几条没知晓的风险提醒（Key 卡上显示「风险」） */
   riskCounts?: ReadonlyMap<number, number>;
+  /** 每把 Key 有几条已知晓但未解除的风险提醒（Key 卡上显示灰色「风险」） */
+  acknowledgedRiskCounts?: ReadonlyMap<number, number>;
   /** 紧凑列表（一行一把） */
   dense?: boolean;
   /** 正在搜索 / 筛选：工作台托管的 Key 直接展开；一把都没有时显示「清除筛选」 */
@@ -97,6 +101,7 @@ export function KeyList({
   onToggleStatus,
   togglingId,
   riskCounts,
+  acknowledgedRiskCounts,
   dense = false,
   filtering = false,
   onClearFilters,
@@ -113,7 +118,16 @@ export function KeyList({
   const { t } = useTranslation();
   const [managedExpanded, setManagedExpanded] = useState(false);
   const { open: openStudio, isOpening } = useOpenStudio();
-  const { regular, managed } = splitStudioManagedKeys(keys);
+  const { regular, managed } = useMemo(
+    () => splitStudioManagedKeys(keys),
+    [keys],
+  );
+  const groupsById = useMemo(
+    () => new Map(groups.map((group) => [group.id, group])),
+    [groups],
+  );
+  const inUseByKey = useMemo(() => buildToolKeysIndex(toolKeys), [toolKeys]);
+  const renderNow = Date.now();
 
   const Row = dense ? KeyDenseRow : KeyRow;
   const renderRow = (key: RelayApiKey, allowSelect: boolean) => (
@@ -121,13 +135,14 @@ export function KeyList({
       key={key.id}
       apiKey={key}
       groups={groups}
+      groupsById={groupsById}
       groupRates={groupRates}
       usage={usageById.get(key.id)}
       concurrency={concurrencyById?.get(key.id)}
       queuePolicy={queuePolicy}
       queuePolicyLoading={queuePolicyLoading}
       queuePolicyError={queuePolicyError}
-      inUseBy={toolsUsingKey(toolKeys, key.key)}
+      inUseBy={inUseByKey.get(key.key.trim()) ?? EMPTY_APPS}
       applying={applying?.id === key.id ? applying.app : null}
       applyLocked={applying !== null && applying.id !== key.id}
       compact={compact}
@@ -139,6 +154,12 @@ export function KeyList({
       onToggleStatus={() => onToggleStatus(key)}
       toggling={togglingId === key.id}
       riskCount={riskCounts?.get(key.id) ?? 0}
+      acknowledgedRiskCount={
+        acknowledgedRiskCounts
+          ? (acknowledgedRiskCounts.get(key.id) ?? 0)
+          : undefined
+      }
+      now={renderNow}
       testState={testStateOf?.(key.id)}
       onTest={onTest ? () => onTest(key) : undefined}
       onDismissTest={onDismissTest ? () => onDismissTest(key) : undefined}

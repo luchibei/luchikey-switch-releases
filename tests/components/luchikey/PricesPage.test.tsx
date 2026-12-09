@@ -925,5 +925,115 @@ describe("PricesPage", () => {
       expect(screen.getByText("Codex 标准")).toBeInTheDocument();
       expect(screen.getByText("gpt-6.2-sol")).toBeInTheDocument();
     });
+
+    it("ranks ByModelList cheapest group by active timePricing effective rate rather than base rate", async () => {
+      mockInvoke.mockImplementation(
+        async (cmd: string, args?: { endpoint?: string }) => {
+          if (cmd === "relay_account_status") {
+            return {
+              signedIn: true,
+              remembered: true,
+              twoFactorPending: false,
+              host: "sub2api.luchikey.com",
+              user: { id: 1, email: "user@example.com", username: "" },
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+            return {
+              model_plaza_enabled: true,
+              server_timezone: "UTC",
+              server_utc_offset: "+00:00",
+            };
+          }
+          if (
+            cmd === "relay_call" &&
+            (args?.endpoint === "pricing.list" ||
+              args?.endpoint === "pricing.plaza")
+          ) {
+            return {
+              description: "",
+              usd_to_cny_rate: 7.2,
+              usd_to_cny_rate_defaulted: false,
+              currency: null,
+              groups: [
+                {
+                  id: 1,
+                  name: "低基础价分时翻倍",
+                  description: "",
+                  platform: "anthropic",
+                  subscription_type: "standard",
+                  rate_multiplier: 0.8,
+                  models: [
+                    {
+                      name: "claude-sonnet-4",
+                      platform: "anthropic",
+                      pricing: {
+                        billing_mode: "token",
+                        input_price: 0.000003,
+                        output_price: 0.000015,
+                      },
+                      time_pricing: {
+                        timezone: "UTC",
+                        weekdays_only: false,
+                        periods: [
+                          {
+                            start_time: "00:00",
+                            end_time: "00:00",
+                            multiplier: 2,
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+                {
+                  id: 2,
+                  name: "恒定平价组",
+                  description: "",
+                  platform: "anthropic",
+                  subscription_type: "standard",
+                  rate_multiplier: 1,
+                  models: [
+                    {
+                      name: "claude-sonnet-4",
+                      platform: "anthropic",
+                      pricing: {
+                        billing_mode: "token",
+                        input_price: 0.000003,
+                        output_price: 0.000015,
+                      },
+                    },
+                  ],
+                },
+              ],
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "groups.rates") {
+            return {};
+          }
+          if (cmd === "relay_groups_list") {
+            return [];
+          }
+          return null;
+        },
+      );
+
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <PricesPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      await screen.findByText("低基础价分时翻倍");
+      fireEvent.click(screen.getByRole("button", { name: /按模型|By model/ }));
+
+      expect(
+        await screen.findByText(/最划算：恒定平价组（1×）/),
+      ).toBeInTheDocument();
+      expect(screen.getByText(/输入 ¥3\.00/)).toBeInTheDocument();
+    });
   });
 });

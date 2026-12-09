@@ -90,6 +90,7 @@ export function TicketCreateView({
   const titleRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const submittingRef = useRef(false);
+  const submittedRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -139,8 +140,16 @@ export function TicketCreateView({
   };
 
   const submit = async () => {
-    // 概况还没取到（不知道要不要选分类）、到了上限、正在提交：不发
-    if (submittingRef.current || sending || atLimit || summaryMissing) return;
+    // 概况还没取到（不知道要不要选分类）、到了上限、正在提交或已提交成功：不发
+    if (
+      submittingRef.current ||
+      submittedRef.current ||
+      sending ||
+      atLimit ||
+      summaryMissing
+    ) {
+      return;
+    }
     if (hasProblems(problems)) {
       setShowProblems(true);
       focusProblem(problems);
@@ -157,6 +166,7 @@ export function TicketCreateView({
         body: draft.body.trim(),
       });
       if (!isSameSessionTarget(queryClient, target)) return;
+      submittedRef.current = true;
       toast.success(t("luchikey.tickets.create.submitted"));
       void queryClient.invalidateQueries({ queryKey: relayQueryKeys.tickets });
       // 对话直接用提交的回应打开，不用等再取一次
@@ -278,12 +288,12 @@ export function TicketCreateView({
           {t("luchikey.tickets.close")}
         </PillButton>
         {!disabled && (
-          <PillButton
-            icon={Send}
-            loading={sending}
-            disabled={atLimit || summaryMissing}
-            onClick={() => void submit()}
-          >
+            <PillButton
+              icon={Send}
+              loading={sending}
+              disabled={sending || atLimit || summaryMissing}
+              onClick={() => void submit()}
+            >
             {t("luchikey.tickets.create.submit")}
           </PillButton>
         )}

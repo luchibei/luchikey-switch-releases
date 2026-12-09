@@ -23,6 +23,16 @@ const zh: Messages = {
     signedOut: "登录后查看账户的用量",
     signIn: "登录",
     pickRange: "日期不对，改好上面的日期再看",
+    filterDeps: {
+      keysAndGroupsFailed:
+        "API Key 列表和分组列表没加载出来，暂时无法按已选条件查询：{{error}}",
+      keysFailed:
+        "API Key 列表没加载出来，暂时无法按已选 Key 查询：{{error}}",
+      groupsFailed:
+        "分组列表没加载出来，暂时无法按已选分组查询：{{error}}",
+      retry: "重试",
+      clearBlocked: "清除筛选",
+    },
     range: {
       label: "时间段",
       today: "今天",
@@ -286,6 +296,16 @@ const zhTW: Messages = {
     signedOut: "登入後查看帳戶的用量",
     signIn: "登入",
     pickRange: "日期不對，改好上面的日期再看",
+    filterDeps: {
+      keysAndGroupsFailed:
+        "API Key 清單與分組清單沒載入出來，暫時無法依已選條件查詢：{{error}}",
+      keysFailed:
+        "API Key 清單沒載入出來，暫時無法依已選 Key 查詢：{{error}}",
+      groupsFailed:
+        "分組清單沒載入出來，暫時無法依已選分組查詢：{{error}}",
+      retry: "重試",
+      clearBlocked: "清除篩選",
+    },
     range: {
       label: "時間段",
       today: "今天",
@@ -548,6 +568,16 @@ const en: Messages = {
     signedOut: "Sign in to see your account usage",
     signIn: "Sign in",
     pickRange: "Fix the dates above to see this period",
+    filterDeps: {
+      keysAndGroupsFailed:
+        "API key and group lists failed to load, so filtered usage cannot be queried yet: {{error}}",
+      keysFailed:
+        "API key list failed to load, so usage filtered by key cannot be queried yet: {{error}}",
+      groupsFailed:
+        "Group list failed to load, so usage filtered by group cannot be queried yet: {{error}}",
+      retry: "Retry",
+      clearBlocked: "Clear filters",
+    },
     range: {
       label: "Period",
       today: "Today",

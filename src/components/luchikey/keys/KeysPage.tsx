@@ -61,7 +61,11 @@ import {
 } from "./KeysPageStates";
 import { useApplyKeyTo } from "./useApplyKeyTo";
 import { useCompactRows } from "./useCompactRows";
-import { toolsUsingKey, useToolKeys } from "./useToolKeys";
+import {
+  toolsUsingKey,
+  unreadyToolApps,
+  useToolKeys,
+} from "./useToolKeys";
 import { useToggleKeyStatus } from "./useToggleKeyStatus";
 
 interface KeysPageProps {
@@ -98,6 +102,11 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     retry: retryTransient,
   });
   const toolKeys = useToolKeys();
+  const unreadyApps = useMemo(() => unreadyToolApps(toolKeys), [toolKeys]);
+  const unreadyAppNames = useMemo(
+    () => unreadyApps.map((app) => APP_DISPLAY_NAME[app]),
+    [unreadyApps],
+  );
   // 风险提醒：页面顶上的提醒卡自己取同一份；这里要每把 Key 有几条（Key 卡上的「风险」），
   // 页头「刷新」时也一起重取
   const keyRisks = useOpenKeyRisks();
@@ -287,7 +296,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   };
 
   const handleBulkDisable = () => {
-    if (selectedInUseApps.length > 0) {
+    if (selectedInUseApps.length > 0 || unreadyApps.length > 0) {
       setBulkConfirm("disable");
       return;
     }
@@ -328,7 +337,9 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     const disablingKey = key.status === "active";
     if (
       disablingKey &&
-      (toolsUsingKey(toolKeys, key.key).length > 0 || isStudioManagedKey(key))
+      (toolsUsingKey(toolKeys, key.key).length > 0 ||
+        unreadyApps.length > 0 ||
+        isStudioManagedKey(key))
     ) {
       setDisabling(key);
       return;
@@ -476,6 +487,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           onToggleStatus={toggleStatus}
           togglingId={togglingId}
           riskCounts={keyRisks.countsByKey}
+          acknowledgedRiskCounts={keyRisks.acknowledgedCountsByKey}
           dense={listView.dense}
           filtering={listView.filtering}
           onClearFilters={listView.clearFilters}
@@ -623,18 +635,28 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       <ConfirmDialog
         isOpen={disabling !== null}
         title={t("luchikey.keyEdit.confirmDisableTitle")}
-        message={
-          disabling && isStudioManagedKey(disabling)
-            ? t("luchikey.studio.managedDisableWarn")
-            : t("luchikey.keyEdit.confirmDisableMessage", {
-                apps: formatAppList(
-                  (disabling ? toolsUsingKey(toolKeys, disabling.key) : []).map(
-                    (app) => APP_DISPLAY_NAME[app],
-                  ),
-                  i18n.language,
-                ),
-              })
-        }
+        message={(() => {
+          if (!disabling) return "";
+          if (isStudioManagedKey(disabling)) {
+            return t("luchikey.studio.managedDisableWarn");
+          }
+          const inUseApps = toolsUsingKey(toolKeys, disabling.key).map(
+            (app) => APP_DISPLAY_NAME[app],
+          );
+          if (inUseApps.length > 0) {
+            const base = t("luchikey.keyEdit.confirmDisableMessage", {
+              apps: formatAppList(inUseApps, i18n.language),
+            });
+            return unreadyAppNames.length > 0
+              ? `${base} ${t("luchikey.keyTools.bulk.disableSingleUnknownExtra", {
+                  apps: formatAppList(unreadyAppNames, i18n.language),
+                })}`
+              : base;
+          }
+          return t("luchikey.keyTools.bulk.disableSingleUnknown", {
+            apps: formatAppList(unreadyAppNames, i18n.language),
+          });
+        })()}
         confirmText={t("luchikey.keyEdit.menuDisable")}
         variant="destructive"
         pending={disabling !== null && togglingId === disabling.id}
@@ -650,6 +672,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       <DeleteKeyDialog
         apiKey={deleting}
         inUseBy={deleting ? toolsUsingKey(toolKeys, deleting.key) : []}
+        unknownApps={unreadyApps}
         onClose={() => setDeleting(null)}
         onDeleted={() => void refreshAll()}
       />
@@ -676,9 +699,21 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         title={t("luchikey.keyTools.bulk.disableTitle", {
           count: selectedKeys.length,
         })}
-        message={t("luchikey.keyTools.bulk.disableMessage", {
-          apps: formatAppList(selectedInUseApps, i18n.language),
-        })}
+        message={
+          selectedInUseApps.length > 0
+            ? unreadyAppNames.length > 0
+              ? `${t("luchikey.keyTools.bulk.disableMessage", {
+                  apps: formatAppList(selectedInUseApps, i18n.language),
+                })} ${t("luchikey.keyTools.bulk.disableSingleUnknownExtra", {
+                  apps: formatAppList(unreadyAppNames, i18n.language),
+                })}`
+              : t("luchikey.keyTools.bulk.disableMessage", {
+                  apps: formatAppList(selectedInUseApps, i18n.language),
+                })
+            : t("luchikey.keyTools.bulk.disableUnknownMessage", {
+                apps: formatAppList(unreadyAppNames, i18n.language),
+              })
+        }
         confirmText={t("luchikey.keyTools.bulk.disable")}
         variant="destructive"
         pending={bulkBusy}
@@ -694,14 +729,23 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         title={t("luchikey.keyTools.bulk.deleteTitle", {
           count: selectedKeys.length,
         })}
-        message={
-          selectedInUseApps.length > 0
-            ? `${t("luchikey.keyTools.bulk.deleteMessage")} ${t(
-                "luchikey.keyTools.bulk.deleteInUse",
-                { apps: formatAppList(selectedInUseApps, i18n.language) },
-              )}`
-            : t("luchikey.keyTools.bulk.deleteMessage")
-        }
+        message={[
+          t("luchikey.keyTools.bulk.deleteMessage"),
+          ...(selectedInUseApps.length > 0
+            ? [
+                t("luchikey.keyTools.bulk.deleteInUse", {
+                  apps: formatAppList(selectedInUseApps, i18n.language),
+                }),
+              ]
+            : []),
+          ...(unreadyAppNames.length > 0
+            ? [
+                t("luchikey.keyTools.bulk.deleteUnknown", {
+                  apps: formatAppList(unreadyAppNames, i18n.language),
+                }),
+              ]
+            : []),
+        ].join(" ")}
         confirmText={t("luchikey.keyTools.bulk.deleteConfirm", {
           count: selectedKeys.length,
         })}

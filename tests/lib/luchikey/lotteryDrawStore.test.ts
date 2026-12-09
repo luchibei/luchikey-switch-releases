@@ -36,10 +36,20 @@ describe("lotteryDrawStore", () => {
     expect(savePendingDraw(42, 3, [K1, K2, K3])).toBe(true);
     expect(readPendingDraw(42, 3)).toEqual([K1, K2, K3]);
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
-    expect(stored[0]).toMatchObject({ v: 1, userId: 42, poolId: 3 });
+    expect(stored[0]).toMatchObject({ v: 2, userId: 42, poolId: 3 });
+    expect(stored[0].items).toEqual([
+      { key: K1, state: "unsent" },
+      { key: K2, state: "unsent" },
+      { key: K3, state: "unsent" },
+    ]);
     dropPendingDraw(42, 3);
     expect(readPendingDraw(42, 3)).toBeNull();
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it("migrates legacy v1 entries conservatively as sent", () => {
+    writeRaw([{ v: 1, userId: 42, poolId: 3, keys: [K1, K2, K3], savedAt: Date.now() }]);
+    expect(readPendingDraw(42, 3)).toEqual([K1, K2, K3]);
   });
 
   it("keeps one entry per user and pool, and accounts cannot see each other", () => {
@@ -74,7 +84,7 @@ describe("lotteryDrawStore", () => {
       { ...base, poolId: 5, keys: ["AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"] },
       { ...base, poolId: 0, keys: [K1] },
       { ...base, userId: 1.5, poolId: 6, keys: [K1] },
-      { ...base, v: 2, poolId: 7, keys: [K1] },
+      { ...base, v: 99, poolId: 7, keys: [K1] },
       { ...base, poolId: 8, keys: [K1, K2, K3] },
     ]);
     for (const poolId of [1, 2, 3, 4, 5, 6, 7]) {

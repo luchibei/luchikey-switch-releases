@@ -35,6 +35,19 @@ use std::sync::{
 use tokio::sync::{watch, Notify, RwLock};
 use tokio::task::JoinHandle;
 
+/// 端口切换双监听优雅排空的默认最大等待时间，避免截断长回答流
+pub const DEFAULT_GRACEFUL_DRAIN_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(1800);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShutdownMode {
+    Running,
+    /// 常规停止（3 秒优雅关闭窗口，避免退出时长时间阻塞）
+    Stop,
+    /// 双监听切换时的优雅排空：立即释放旧监听端口，同时允许已有连接自然完成
+    Drain(std::time::Duration),
+}
+
 struct ActiveConnGuard {
     active: Arc<AtomicUsize>,
     notify: Arc<Notify>,
@@ -75,7 +88,7 @@ pub struct ProxyState {
 pub struct ProxyServer {
     config: ProxyConfig,
     state: ProxyState,
-    shutdown_tx: Arc<RwLock<Option<watch::Sender<bool>>>>,
+    shutdown_tx: Arc<RwLock<Option<watch::Sender<ShutdownMode>>>>,
     /// 服务器任务句柄，用于等待服务器实际关闭
     server_handle: Arc<RwLock<Option<JoinHandle<()>>>>,
 }
@@ -130,7 +143,7 @@ impl ProxyServer {
         let addr = listen_socket_addr(&self.config.listen_address, self.config.listen_port)?;
 
         // 创建关闭通道（watch 支持同时通知 accept loop 与活动/peek 中的连接）
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (shutdown_tx, shutdown_rx) = watch::channel(ShutdownMode::Running);
 
         // 构建路由
         let app = self.build_router();
@@ -170,7 +183,7 @@ impl ProxyServer {
         // 开启 preserve_header_case 以捕获客户端请求头的原始大小写
         let state = self.state.clone();
         let handle = tokio::spawn(async move {
-            let _active_listener_guard = active_listener_guard;
+            let mut active_listener_guard = Some(active_listener_guard);
             let mut shutdown_rx = shutdown_rx;
             let active_conns = Arc::new(AtomicUsize::new(0));
             let conn_drained = Arc::new(Notify::new());
@@ -196,7 +209,7 @@ impl ProxyServer {
                         };
                         tokio::spawn(async move {
                             let _conn_guard = conn_guard;
-                            if *conn_shutdown.borrow() {
+                            if *conn_shutdown.borrow() != ShutdownMode::Running {
                                 return;
                             }
                             let conn_addrs = browser_guard::ConnectionAddrs {
@@ -268,8 +281,14 @@ impl ProxyServer {
                                 }
                                 _ = conn_shutdown.changed() => {
                                     conn.as_mut().graceful_shutdown();
+                                    let conn_drain_timeout = match *conn_shutdown.borrow() {
+                                        ShutdownMode::Drain(max_drain) => max_drain,
+                                        ShutdownMode::Stop | ShutdownMode::Running => {
+                                            std::time::Duration::from_secs(3)
+                                        }
+                                    };
                                     let _ = tokio::time::timeout(
-                                        std::time::Duration::from_secs(3),
+                                        conn_drain_timeout,
                                         &mut conn,
                                     )
                                     .await;
@@ -283,9 +302,21 @@ impl ProxyServer {
                 }
             }
 
+            // 停止 accept 后立即释放监听端口与活跃监听登记，允许旧端口立即被重新绑定，
+            // 同时已接受的 TcpStream 继续在下方优雅排空窗口内自然完成。
+            drop(listener);
+            active_listener_guard.take();
+
             // 等待已接受连接完成优雅关闭窗口，避免在途流被提前截断
-            let drain_deadline =
-                tokio::time::Instant::now() + std::time::Duration::from_millis(3500);
+            let drain_wait = match *shutdown_rx.borrow() {
+                ShutdownMode::Drain(max_drain) => {
+                    max_drain.saturating_add(std::time::Duration::from_millis(500))
+                }
+                ShutdownMode::Stop | ShutdownMode::Running => {
+                    std::time::Duration::from_millis(3500)
+                }
+            };
+            let drain_deadline = tokio::time::Instant::now() + drain_wait;
             while active_conns.load(Ordering::Acquire) > 0 {
                 let notified = conn_drained.notified();
                 tokio::pin!(notified);
@@ -319,7 +350,7 @@ impl ProxyServer {
     pub async fn stop(&self) -> Result<(), ProxyError> {
         // 1. 发送关闭信号
         if let Some(tx) = self.shutdown_tx.write().await.take() {
-            let _ = tx.send(true);
+            let _ = tx.send(ShutdownMode::Stop);
         } else {
             return Err(ProxyError::NotRunning);
         }
@@ -346,6 +377,16 @@ impl ProxyServer {
         } else {
             Ok(())
         }
+    }
+
+    /// 切换端口/地址时的优雅排空：停止接受新连接并释放监听端口，允许在途连接在 `max_drain` 内自然完成。
+    pub async fn begin_graceful_drain(
+        &self,
+        max_drain: std::time::Duration,
+    ) -> Option<JoinHandle<()>> {
+        let tx = self.shutdown_tx.write().await.take()?;
+        let _ = tx.send(ShutdownMode::Drain(max_drain));
+        self.server_handle.write().await.take()
     }
 
     pub async fn get_status(&self) -> ProxyStatus {

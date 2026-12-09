@@ -33,12 +33,19 @@ const zh: Messages = {
     draw: "抽奖",
     drawing: "抽奖中…",
     retryDraw: "查询上次抽奖结果",
+    viewConfirmed: "查看已完成结果 ({{count}})",
+    continueRemaining: "继续剩余 {{count}} 次",
+    discardRemaining: "放弃剩余",
     topUp: "去充值",
     drawFailed: "抽奖没有成功：{{error}}",
     retryHint:
       "{{error}} 结果还没确认，点「查询上次抽奖结果」继续，不会多扣次数。",
     pendingHint:
       "上次抽奖还有结果没确认，点「查询上次抽奖结果」继续，不会多扣次数。",
+    pendingHintSplit:
+      "有 {{sent}} 次已发出但未确认，点「查询上次抽奖结果」只核对这 {{sent}} 次；剩余 {{unsent}} 次不会自动消耗。",
+    remainingHint:
+      "已确认 {{confirmed}} 次，还有 {{remaining}} 次尚未发起。可继续剩余次数或放弃。",
     rule: {
       single: "每笔到账满 {{amount}}，赠送\u00A01\u00A0次",
       cumulative: "累计到账每满 {{amount}}，赠送\u00A01\u00A0次",
@@ -126,6 +133,8 @@ const zh: Messages = {
     drawMany: "抽奖 {{count}} 次",
     drawingProgress: "抽奖中 {{done}}/{{total}}…",
     batchPartial: "本轮已确认 {{done}} / {{total}} 个结果，已发奖品保留。",
+    batchPartialRemaining:
+      "本轮已确认 {{done}} / {{total}} 个结果，剩余 {{remaining}} 次尚未抽取。",
     batchSummary_one: "已确认 {{count}} 项奖品",
     batchSummary_other: "已确认 {{count}} 项奖品",
     batchSummary: "已确认 {{count}} 项奖品",
@@ -219,12 +228,19 @@ const zhTW: Messages = {
     draw: "抽獎",
     drawing: "抽獎中…",
     retryDraw: "查詢上次抽獎結果",
+    viewConfirmed: "查看已完成結果 ({{count}})",
+    continueRemaining: "繼續剩餘 {{count}} 次",
+    discardRemaining: "放棄剩餘",
     topUp: "去儲值",
     drawFailed: "抽獎沒有成功：{{error}}",
     retryHint:
       "{{error}} 結果還沒確認，點「查詢上次抽獎結果」繼續，不會多扣次數。",
     pendingHint:
       "上次抽獎還有結果沒確認，點「查詢上次抽獎結果」繼續，不會多扣次數。",
+    pendingHintSplit:
+      "有 {{sent}} 次已發出但未確認，點「查詢上次抽獎結果」只核對這 {{sent}} 次；剩餘 {{unsent}} 次不會自動消耗。",
+    remainingHint:
+      "已確認 {{confirmed}} 次，還有 {{remaining}} 次尚未發起。可繼續剩餘次數或放棄。",
     rule: {
       single: "每筆到帳滿 {{amount}}，贈送\u00A01\u00A0次",
       cumulative: "累計到帳每滿 {{amount}}，贈送\u00A01\u00A0次",
@@ -312,6 +328,8 @@ const zhTW: Messages = {
     drawMany: "抽獎 {{count}} 次",
     drawingProgress: "抽獎中 {{done}}/{{total}}…",
     batchPartial: "本輪已確認 {{done}} / {{total}} 個結果，已發獎品保留。",
+    batchPartialRemaining:
+      "本輪已確認 {{done}} / {{total}} 個結果，剩餘 {{remaining}} 次尚未抽取。",
     batchSummary_one: "已確認 {{count}} 項獎品",
     batchSummary_other: "已確認 {{count}} 項獎品",
     batchSummary: "已確認 {{count}} 項獎品",
@@ -409,12 +427,19 @@ const en: Messages = {
     draw: "Draw",
     drawing: "Drawing…",
     retryDraw: "Check last draw",
+    viewConfirmed: "View confirmed ({{count}})",
+    continueRemaining: "Continue remaining ({{count}})",
+    discardRemaining: "Discard remaining",
     topUp: "Top up",
     drawFailed: "The draw did not go through: {{error}}",
     retryHint:
       "{{error}} The result is not confirmed yet. Use Check last draw to continue; it will not use another draw.",
     pendingHint:
       "Your last draw has unconfirmed results. Use Check last draw to continue; it will not use another draw.",
+    pendingHintSplit:
+      "{{sent}} sent draw(s) are unconfirmed. Check last draw only checks those {{sent}} draw(s); {{unsent}} remaining draw(s) will not be used.",
+    remainingHint:
+      "{{confirmed}} confirmed, {{remaining}} not started yet. Continue remaining or discard.",
     rule: {
       single: "1\u00A0draw for each credit of {{amount}} or more",
       cumulative: "1\u00A0draw for every {{amount}} credited in total",
@@ -506,6 +531,8 @@ const en: Messages = {
     drawingProgress: "Drawing {{done}}/{{total}}…",
     batchPartial:
       "{{done}} of {{total}} results confirmed this round; prizes already credited are kept.",
+    batchPartialRemaining:
+      "{{done}} of {{total}} results confirmed this round; {{remaining}} remaining not started.",
     batchSummary_one: "{{count}} prize confirmed",
     batchSummary_other: "{{count}} prizes confirmed",
     batchSummary: "{{count}} prizes confirmed",

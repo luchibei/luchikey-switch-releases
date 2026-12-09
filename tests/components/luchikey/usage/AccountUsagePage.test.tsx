@@ -554,4 +554,46 @@ describe("AccountUsagePage", () => {
       await screen.findByText(/统计已认证 API 请求的 HTTP\/SSE 正文读写量/),
     ).toBeInTheDocument();
   });
+
+  it("shows dependency error and recovers via retry or clearing blocked filters", async () => {
+    window.localStorage.setItem(
+      "luchikey-usage-filters",
+      JSON.stringify({ range: "7d", apiKeyId: 5 }),
+    );
+    relayAccountApi.keys.mockRejectedValueOnce(new Error("keys unavailable"));
+    const user = userEvent.setup();
+    renderPage();
+
+    const alert = await screen.findByTestId("lk-usage-filter-deps-error");
+    expect(alert).toHaveTextContent("API Key 列表没加载出来");
+    expect(usageApi.stats).not.toHaveBeenCalled();
+
+    // 重试恢复：keys 列表加载成功后自动触发下游用量查询
+    relayAccountApi.keys.mockResolvedValueOnce([
+      { id: 5, name: "我的电脑", groupId: 3 },
+    ]);
+    await user.click(within(alert).getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("1,284")).toBeInTheDocument();
+
+    // 若再次保存了分组筛选且分组列表失败，可通过「清除筛选」直接恢复
+    window.localStorage.setItem(
+      "luchikey-usage-filters",
+      JSON.stringify({ range: "7d", groupId: 3 }),
+    );
+    relayAccountApi.groups.mockRejectedValueOnce(
+      new Error("groups unavailable"),
+    );
+    renderPage();
+    const groupAlert = await screen.findByTestId("lk-usage-filter-deps-error");
+    expect(groupAlert).toHaveTextContent("分组列表没加载出来");
+    await user.click(
+      within(groupAlert).getByRole("button", { name: "清除筛选" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("lk-usage-filter-deps-error"),
+      ).not.toBeInTheDocument(),
+    );
+    expect(await screen.findAllByText("1,284")).not.toHaveLength(0);
+  });
 });

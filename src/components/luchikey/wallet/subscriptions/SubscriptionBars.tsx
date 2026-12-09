@@ -47,6 +47,23 @@ export function SubscriptionBars({
   const effectiveNow = nowMs ?? fallbackNow;
   const rows = subscriptionWindowProgress(subscription, effectiveNow);
 
+  // 跨午夜/窗口重置边界时立即触发刷新，避免等满 60 秒才清零
+  const nextResetAtMs = rows.reduce<number | null>((earliest, row) => {
+    if (row.resetsAtMs === null || row.resetsAtMs <= effectiveNow) {
+      return earliest;
+    }
+    return earliest === null ? row.resetsAtMs : Math.min(earliest, row.resetsAtMs);
+  }, null);
+  useEffect(() => {
+    if (nowMs !== undefined || nextResetAtMs === null) return;
+    const delayMs = Math.max(10, nextResetAtMs - Date.now() + 20);
+    if (delayMs > 24 * 60 * 60 * 1000) return;
+    const timer = window.setTimeout(() => {
+      if (!document.hidden) setFallbackNow(Date.now());
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [nowMs, nextResetAtMs]);
+
   if (rows.length === 0) {
     return (
       <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">

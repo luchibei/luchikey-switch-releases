@@ -1632,6 +1632,7 @@
     "noResumeAgyDesktop": "Setzen Sie diese Sitzung in der Antigravity-Desktop-App fort",
     "launchedIn": "Befehl zum Fortsetzen in {{terminal}} ausgeführt",
     "launchFailed": "{{terminal}} konnte nicht geöffnet werden: {{error}}. Der Befehl zum Fortsetzen wurde kopiert; fügen Sie ihn in ein beliebiges Terminal ein.",
+    "launchAndCopyFailed": "{{terminal}} konnte nicht geöffnet werden: {{error}}. Der Befehl zum Fortsetzen konnte ebenfalls nicht kopiert werden; kopieren Sie ihn manuell: {{command}}",
     "onlyChat": "Nur Chat",
     "questions": "Prompts",
     "questionsMenu": "Zu einem Prompt springen",

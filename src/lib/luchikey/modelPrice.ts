@@ -233,15 +233,17 @@ export interface EffectiveRates {
   videoRate: number;
 }
 
+export interface EffectiveRateOptions {
+  groupRates?: RelayGroupRates;
+  serverTimezone?: string;
+  serverUtcOffset?: string;
+  now?: Date;
+}
+
 export function resolveEffectiveRates(
   group: PricingGroup,
   model: Pick<PricingModel, "pricing" | "timePricing">,
-  options?: {
-    groupRates?: RelayGroupRates;
-    serverTimezone?: string;
-    serverUtcOffset?: string;
-    now?: Date;
-  },
+  options?: EffectiveRateOptions,
 ): EffectiveRates {
   const baseRate = resolveBaseRate(group, options?.groupRates);
   const peak = resolvePeakMultiplier(
@@ -445,21 +447,37 @@ export function officialDiscountLabel(
   return rounded >= 0.1 ? rounded : null;
 }
 
-/** 判断分组下的某个模型按当前账单口径的最低基准价（用于「按模型」找最划算分组） */
+function isEffectiveRateOptions(
+  value: RelayGroupRates | EffectiveRateOptions | undefined,
+): value is EffectiveRateOptions {
+  if (!value) return false;
+  return (
+    "groupRates" in value ||
+    "serverTimezone" in value ||
+    "serverUtcOffset" in value ||
+    "now" in value
+  );
+}
+
+/** 判断分组下的某个模型按当前实际生效倍率的最低单价（含个人覆盖、高峰与分时段倍率，用于「按模型」找最划算分组） */
 export function primaryComparisonCost(
   group: PricingGroup,
   model: PricingModel,
-  groupRates?: RelayGroupRates,
+  groupRatesOrOptions?: RelayGroupRates | EffectiveRateOptions,
 ): number {
   const pricing = model.pricing;
   if (!pricing) return Number.POSITIVE_INFINITY;
-  const rate = resolveBaseRate(group, groupRates);
-  const imgRate = group.imageRateIndependent
-    ? Math.max(0, group.imageRateMultiplier)
-    : rate;
-  const vidRate = group.videoRateIndependent
-    ? Math.max(0, group.videoRateMultiplier)
-    : rate;
+  const options: EffectiveRateOptions | undefined = isEffectiveRateOptions(
+    groupRatesOrOptions,
+  )
+    ? groupRatesOrOptions
+    : groupRatesOrOptions
+      ? { groupRates: groupRatesOrOptions }
+      : undefined;
+  const rates = resolveEffectiveRates(group, model, options);
+  const rate = rates.liveTokenRate;
+  const imgRate = rates.imageRate;
+  const vidRate = rates.videoRate;
   const effectiveRate = billingRateFor(
     {
       standardRate: rate,

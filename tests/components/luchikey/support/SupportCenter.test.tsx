@@ -37,6 +37,7 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useOptionalRelayAccount: () => account,
 }));
 // 工单入口开没开要看公开设置；这里只看对话框和焦点
 vi.mock(

@@ -129,6 +129,88 @@ export interface NewTicket {
   body: string;
 }
 
+const inFlightCreate = new Map<string, Promise<TicketDetail>>();
+const inFlightReply = new Map<string, Promise<TicketDetail>>();
+const unsettledCreateAt = new Map<string, number>();
+const unsettledReplyAt = new Map<string, number>();
+const RECONCILE_WINDOW_MS = 15_000;
+
+function isUnsettledTicketError(error: unknown): boolean {
+  if (!isRelayError(error)) return false;
+  if (error.kind === "network" || error.kind === "timeout") return true;
+  return (
+    error.kind === "server" &&
+    (error.status === undefined ||
+      error.status === 500 ||
+      error.status === 502 ||
+      error.status === 503 ||
+      error.status === 504)
+  );
+}
+
+function createFingerprint(input: NewTicket): string {
+  return `${input.category}\0${input.title}\0${input.body}`;
+}
+
+function replyFingerprint(id: number, body: string): string {
+  return `${id}\0${body}`;
+}
+
+async function findExistingCreatedTicket(
+  input: NewTicket,
+  startedAt: number,
+): Promise<TicketDetail | null> {
+  try {
+    const recent = await ticketsApi.list("all", 1, TICKET_PAGE_SIZE);
+    const candidates = recent.items.filter((item) => {
+      if (item.title !== input.title || item.category !== input.category) {
+        return false;
+      }
+      const createdMs = Date.parse(item.createdAt);
+      return !Number.isFinite(createdMs) || createdMs >= startedAt - RECONCILE_WINDOW_MS;
+    });
+    for (const candidate of candidates) {
+      const detail = await ticketsApi.get(candidate.id);
+      if (
+        detail.messages.some(
+          (message) => !message.fromStaff && message.body === input.body,
+        )
+      ) {
+        return detail;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function findExistingReply(
+  id: number,
+  body: string,
+  startedAt: number,
+): Promise<TicketDetail | null> {
+  try {
+    const detail = await ticketsApi.get(id);
+    const matched = detail.messages.some((message) => {
+      if (message.fromStaff || message.body !== body) return false;
+      const createdMs = Date.parse(message.createdAt);
+      return !Number.isFinite(createdMs) || createdMs >= startedAt - RECONCILE_WINDOW_MS;
+    });
+    return matched ? detail : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 测试隔离用：清空工单提交的在途去重与未决重试状态 */
+export function clearTicketIdempotencyState(): void {
+  inFlightCreate.clear();
+  inFlightReply.clear();
+  unsettledCreateAt.clear();
+  unsettledReplyAt.clear();
+}
+
 export const ticketsApi = {
   summary: () => relayCall("tickets.summary", SummarySchema),
 
@@ -145,14 +227,46 @@ export const ticketsApi = {
       },
     }),
 
-  create: (input: NewTicket) =>
-    relayCall("tickets.create", TicketDetailSchema, {
-      body: {
-        category: input.category,
-        title: input.title,
-        body: input.body,
-      },
-    }),
+  create: (input: NewTicket): Promise<TicketDetail> => {
+    const fp = createFingerprint(input);
+    const existing = inFlightCreate.get(fp);
+    if (existing) return existing;
+
+    const run = (async (): Promise<TicketDetail> => {
+      const priorAt = unsettledCreateAt.get(fp);
+      const startedAt = priorAt ?? Date.now();
+      if (priorAt !== undefined) {
+        const recovered = await findExistingCreatedTicket(input, priorAt);
+        if (recovered) {
+          unsettledCreateAt.delete(fp);
+          return recovered;
+        }
+      }
+      try {
+        const detail = await relayCall("tickets.create", TicketDetailSchema, {
+          body: {
+            category: input.category,
+            title: input.title,
+            body: input.body,
+          },
+        });
+        unsettledCreateAt.delete(fp);
+        return detail;
+      } catch (error) {
+        if (isUnsettledTicketError(error)) {
+          unsettledCreateAt.set(fp, startedAt);
+        } else {
+          unsettledCreateAt.delete(fp);
+        }
+        throw error;
+      }
+    })().finally(() => {
+      inFlightCreate.delete(fp);
+    });
+
+    inFlightCreate.set(fp, run);
+    return run;
+  },
 
   /** 打开一张工单（顺带把「有新回复」清掉） */
   get: (id: number) =>
@@ -160,11 +274,43 @@ export const ticketsApi = {
       path: { id: String(id) },
     }),
 
-  reply: (id: number, body: string) =>
-    relayCall("tickets.reply", TicketDetailSchema, {
-      path: { id: String(id) },
-      body: { body },
-    }),
+  reply: (id: number, body: string): Promise<TicketDetail> => {
+    const fp = replyFingerprint(id, body);
+    const existing = inFlightReply.get(fp);
+    if (existing) return existing;
+
+    const run = (async (): Promise<TicketDetail> => {
+      const priorAt = unsettledReplyAt.get(fp);
+      const startedAt = priorAt ?? Date.now();
+      if (priorAt !== undefined) {
+        const recovered = await findExistingReply(id, body, priorAt);
+        if (recovered) {
+          unsettledReplyAt.delete(fp);
+          return recovered;
+        }
+      }
+      try {
+        const detail = await relayCall("tickets.reply", TicketDetailSchema, {
+          path: { id: String(id) },
+          body: { body },
+        });
+        unsettledReplyAt.delete(fp);
+        return detail;
+      } catch (error) {
+        if (isUnsettledTicketError(error)) {
+          unsettledReplyAt.set(fp, startedAt);
+        } else {
+          unsettledReplyAt.delete(fp);
+        }
+        throw error;
+      }
+    })().finally(() => {
+      inFlightReply.delete(fp);
+    });
+
+    inFlightReply.set(fp, run);
+    return run;
+  },
 
   close: (id: number) =>
     relayCall("tickets.close", TicketDetailSchema, {

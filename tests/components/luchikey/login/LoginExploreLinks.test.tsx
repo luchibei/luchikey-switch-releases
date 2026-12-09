@@ -15,6 +15,7 @@ const relayConsoleApi = vi.hoisted(() => ({ open: vi.fn() }));
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useOptionalRelayAccount: () => account,
 }));
 vi.mock("@/components/luchikey/account/queries", () => ({
   useGatewaySettings: () => ({ data: settingsState.data }),

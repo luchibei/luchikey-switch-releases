@@ -49,7 +49,7 @@ use super::state::{op, Contract, Mode, ModeState, PendingTarget, StackState};
 
 /// 有路由模式的应用（[`AppSpec::route_mode`](crate::app_config::AppSpec::route_mode)）：本地路由的
 /// 在前（含 Antigravity），Claude Desktop 在后（它经同一个路由服务转发，只是没有故障转移）。
-fn route_mode_apps() -> impl Iterator<Item = AppType> {
+pub(crate) fn route_mode_apps() -> impl Iterator<Item = AppType> {
     let apps = || AppType::all().filter(|app| app.spec().route_mode);
     apps()
         .filter(|app| app.spec().local_proxy)
@@ -1022,6 +1022,7 @@ pub async fn exit(state: &AppState, app: &AppType) -> Result<(), String> {
     if let Err(error) = state.proxy_service.clear_provider_health_for_app(app).await {
         log::warn!("清除 {} 健康状态失败: {error}", app.as_str());
     }
+    state.proxy_service.clear_pending_resync_app(app).await;
     stop_server_if_unused(state).await;
     Ok(())
 }
@@ -1825,15 +1826,39 @@ fn codex_official_login_now(
 }
 
 /// 代理换了地址之后，按新地址重写每个接上代理的应用。一个应用失败（比如配置文件解析
-/// 不了）不影响其余应用：旧地址已经没人监听，跳过的应用会一直连不上。失败的汇总报错。
+/// 不了）不影响其余应用：跳过的应用会记录在 `pending_resync_apps` 中，供原值再保存时
+/// 按 CLI 单独重试。失败的汇总报错。
 pub async fn resync_routes(state: &AppState) -> Result<(), String> {
+    resync_routes_for_apps(state, None).await
+}
+
+/// 按指定的 CLI 列表（`None` 表示全部支持路由模式的 CLI）重写代理地址，并按 CLI 维度
+/// 精确更新待回写重试状态（成功的移除，失败的保留）。
+pub async fn resync_routes_for_apps(
+    state: &AppState,
+    targets: Option<&[AppType]>,
+) -> Result<(), String> {
+    let apps: Vec<AppType> = match targets {
+        Some(list) => list.to_vec(),
+        None => route_mode_apps().collect(),
+    };
+    let mut succeeded = Vec::new();
+    let mut failed_apps = Vec::new();
     let mut failures = Vec::new();
-    for app in route_mode_apps() {
-        if let Err(error) = resync_route(state, &app).await {
-            log::warn!("按新的代理地址重写 {} 失败: {error}", app.as_str());
-            failures.push(format!("{}: {error}", app.as_str()));
+    for app in apps {
+        match resync_route(state, &app).await {
+            Ok(()) => succeeded.push(app),
+            Err(error) => {
+                log::warn!("按新的代理地址重写 {} 失败: {error}", app.as_str());
+                failures.push(format!("{}: {error}", app.as_str()));
+                failed_apps.push(app);
+            }
         }
     }
+    state
+        .proxy_service
+        .update_pending_resync_apps(&succeeded, &failed_apps)
+        .await;
     if failures.is_empty() {
         Ok(())
     } else {

@@ -6,13 +6,15 @@ use crate::app_config::AppType;
 use crate::config::{get_claude_settings_path, read_json_file};
 use crate::database::Database;
 use crate::provider::Provider;
-use crate::proxy::server::ProxyServer;
+use crate::proxy::server::{ProxyServer, DEFAULT_GRACEFUL_DRAIN_TIMEOUT};
 use crate::proxy::switch_lock::SwitchLockManager;
 use crate::proxy::types::*;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 use tauri::Emitter;
 use tokio::sync::RwLock;
+use tokio::task::JoinHandle;
 
 use crate::live::project::claude::PROXY_TOKEN_PLACEHOLDER;
 
@@ -20,6 +22,10 @@ use crate::live::project::claude::PROXY_TOKEN_PLACEHOLDER;
 pub struct ProxyService {
     db: Arc<Database>,
     server: Arc<RwLock<Option<ProxyServer>>>,
+    /// 切换监听地址/端口后进入后台优雅排空的旧服务器任务句柄
+    draining_handles: Arc<RwLock<Vec<JoinHandle<()>>>>,
+    /// 切换端口/地址后配置回写失败、尚待重试的 CLI 集合
+    pending_resync_apps: Arc<RwLock<HashSet<AppType>>>,
     /// AppHandle，用于传递给 ProxyServer 以支持故障转移时的 UI 更新
     app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
     switch_locks: SwitchLockManager,
@@ -45,6 +51,8 @@ impl ProxyService {
         Self {
             db,
             server: Arc::new(RwLock::new(None)),
+            draining_handles: Arc::new(RwLock::new(Vec::new())),
+            pending_resync_apps: Arc::new(RwLock::new(HashSet::new())),
             app_handle: Arc::new(RwLock::new(None)),
             switch_locks: SwitchLockManager::new(),
         }
@@ -223,6 +231,12 @@ impl ProxyService {
                     log::warn!("更新代理总开关失败: {e}");
                 }
             }
+
+            self.pending_resync_apps.write().await.clear();
+            self.draining_handles
+                .write()
+                .await
+                .retain(|handle| !handle.is_finished());
 
             log::info!("代理服务器已停止");
             Ok(())
@@ -495,6 +509,34 @@ impl ProxyService {
             return Ok(false);
         }
 
+        // 双监听优雅切换：先启动新监听，确保新端口立即可用且在途长流不被提前中断。
+        // 若新配置与旧配置占用同一端口但换了绑定地址，则退回先停旧监听再启新监听。
+        let same_fixed_port_addr_change = new_config.listen_port != 0
+            && new_config.listen_port == previous.listen_port
+            && new_config.listen_address != previous.listen_address;
+
+        if !same_fixed_port_addr_change {
+            match self.start_with(&new_config).await {
+                Ok(new_server) => {
+                    let old_server = server_guard.replace(new_server);
+                    drop(server_guard);
+                    if let Some(old_server) = old_server {
+                        self.retire_server_gracefully(old_server).await;
+                    }
+                    log::info!("代理配置已更新，新监听已就绪，旧监听进入后台优雅排空");
+                    return Ok(true);
+                }
+                Err(start_err) => {
+                    let error = format!("重启代理服务器失败: {start_err}");
+                    log::warn!("{error}，保留原监听并恢复原配置");
+                    if let Err(restore_err) = self.db.update_global_proxy_config(previous).await {
+                        return Err(format!("{error}；恢复原代理配置失败: {restore_err}"));
+                    }
+                    return Err(format!("{error}；已保持原配置运行"));
+                }
+            }
+        }
+
         if let Some(server) = server_guard.take() {
             server
                 .stop()
@@ -519,6 +561,45 @@ impl ProxyService {
             }
             Err(restore_error) => Err(format!("{error}；恢复原配置也失败: {restore_error}")),
         }
+    }
+
+    async fn retire_server_gracefully(&self, server: ProxyServer) {
+        if let Some(handle) = server
+            .begin_graceful_drain(DEFAULT_GRACEFUL_DRAIN_TIMEOUT)
+            .await
+        {
+            let mut handles = self.draining_handles.write().await;
+            handles.retain(|h| !h.is_finished());
+            handles.push(handle);
+        }
+    }
+
+    /// 返回按固定顺序排列、尚待重试回写配置的 CLI 列表。
+    pub(crate) async fn pending_resync_apps(&self) -> Vec<AppType> {
+        let guard = self.pending_resync_apps.read().await;
+        crate::mode::controller::route_mode_apps()
+            .filter(|app| guard.contains(app))
+            .collect()
+    }
+
+    /// 按 CLI 维度更新待回写重试集合：成功的清除，失败的记录。
+    pub(crate) async fn update_pending_resync_apps(
+        &self,
+        succeeded: &[AppType],
+        failed: &[AppType],
+    ) {
+        let mut guard = self.pending_resync_apps.write().await;
+        for app in succeeded {
+            guard.remove(app);
+        }
+        for app in failed {
+            guard.insert(app.clone());
+        }
+    }
+
+    /// 清除单个 CLI 的待回写重试标记（如退出代理或手动重连后）。
+    pub(crate) async fn clear_pending_resync_app(&self, app: &AppType) {
+        self.pending_resync_apps.write().await.remove(app);
     }
 
     /// 按 `config` 起一个新服务，动态端口回写进库。
@@ -822,5 +903,154 @@ mod tests {
         assert!(service.is_running().await);
         service.stop().await.unwrap();
         drop(blocker);
+    }
+
+    #[tokio::test]
+    async fn pending_resync_tracks_per_cli_and_clears_independently() {
+        let db = Arc::new(Database::memory().unwrap());
+        let service = ProxyService::new(db);
+
+        assert!(service.pending_resync_apps().await.is_empty());
+
+        // claude 成功、codex 与 gemini 失败
+        service
+            .update_pending_resync_apps(&[AppType::Claude], &[AppType::Codex, AppType::Gemini])
+            .await;
+        assert_eq!(
+            service.pending_resync_apps().await,
+            vec![AppType::Codex, AppType::Gemini]
+        );
+
+        // 重试时 codex 修复成功、gemini 仍失败
+        service
+            .update_pending_resync_apps(&[AppType::Codex], &[AppType::Gemini])
+            .await;
+        assert_eq!(service.pending_resync_apps().await, vec![AppType::Gemini]);
+
+        // gemini 退出代理或重试成功后清空，不残留脏状态
+        service.clear_pending_resync_app(&AppType::Gemini).await;
+        assert!(service.pending_resync_apps().await.is_empty());
+    }
+
+    /// 切换本地代理端口时采用双监听优雅排空：持续超过 3 秒的在途流必须完整收到结束事件，
+    /// 同时新端口立即可处理新请求。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn port_change_drains_long_inflight_stream_beyond_3s_while_new_port_serves() {
+        use axum::{body::Body, routing::post, Router};
+
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        // 启动本地慢流上游：立即发首块，3.6 秒后发结束块（超过旧版 3 秒硬截断窗口）
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let started_tx = Arc::new(tokio::sync::Mutex::new(Some(started_tx)));
+        let upstream_app = Router::new().route(
+            "/v1/messages",
+            post(move || {
+                let started_tx = Arc::clone(&started_tx);
+                async move {
+                    let stream = async_stream::stream! {
+                        yield Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from_static(b"data: {\"type\":\"start\"}\n\n"));
+                        if let Some(tx) = started_tx.lock().await.take() {
+                            let _ = tx.send(());
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(3600)).await;
+                        yield Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from_static(b"data: {\"type\":\"done\"}\n\n"));
+                    };
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }
+            }),
+        );
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+        let upstream_handle = tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_app).await;
+        });
+
+        let db = Arc::new(Database::memory().unwrap());
+        let provider = Provider::with_id(
+            "slow-claude".into(),
+            "Slow Claude".into(),
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{upstream_port}"),
+                    "ANTHROPIC_AUTH_TOKEN": "test-key"
+                }
+            }),
+            None,
+        );
+        db.save_provider(&AppType::Claude, &provider).unwrap();
+        db.set_current_provider(&AppType::Claude, "slow-claude")
+            .unwrap();
+
+        let mut global = db.get_global_proxy_config().await.unwrap();
+        global.listen_address = "127.0.0.1".to_string();
+        global.listen_port = 0;
+        db.update_global_proxy_config(global).await.unwrap();
+
+        let service = ProxyService::new(db.clone());
+        let old_port = service.start().await.expect("start proxy").port;
+
+        // 发起一条持续 3.6 秒的流式请求到旧端口
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let old_url = format!("http://127.0.0.1:{old_port}/v1/messages");
+        let inflight = tokio::spawn(async move {
+            let resp = client
+                .post(old_url)
+                .header("content-type", "application/json")
+                .body(r#"{"model":"claude-3-7-sonnet","stream":true,"messages":[{"role":"user","content":"hi"}]}"#)
+                .send()
+                .await
+                .expect("send streaming request");
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            resp.text().await.expect("read full stream body")
+        });
+
+        // 等上游确实开始推流后，立刻切换到新端口
+        tokio::time::timeout(std::time::Duration::from_secs(5), started_rx)
+            .await
+            .expect("upstream stream started")
+            .expect("oneshot recv");
+
+        let mut next = db.get_global_proxy_config().await.unwrap();
+        next.listen_port = 0; // 动态分配一个全新的端口
+        let restarted = service
+            .update_global_config(&next)
+            .await
+            .expect("switch to new port");
+        assert!(restarted, "端口变化必须触发切换");
+        let new_port = service.get_status().await.unwrap().port;
+        assert_ne!(new_port, old_port);
+
+        // 新端口立即可用
+        let health_client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let health_resp = health_client
+            .get(format!("http://127.0.0.1:{new_port}/health"))
+            .send()
+            .await
+            .expect("new port health");
+        assert_eq!(health_resp.status(), reqwest::StatusCode::OK);
+
+        // 旧端口上持续 3.6 秒的长流必须完整收到结束事件，不被 3 秒硬截断
+        let body = tokio::time::timeout(std::time::Duration::from_secs(10), inflight)
+            .await
+            .expect("inflight stream finished in time")
+            .expect("join inflight");
+        assert!(
+            body.contains("\"type\":\"start\""),
+            "missing start event: {body}"
+        );
+        assert!(
+            body.contains("\"type\":\"done\""),
+            "long stream was truncated before done event: {body}"
+        );
+
+        service.stop().await.unwrap();
+        upstream_handle.abort();
     }
 }

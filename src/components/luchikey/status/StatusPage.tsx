@@ -249,7 +249,7 @@ export function StatusPage() {
                       size="sm"
                       variant="outline"
                       icon={RotateCw}
-                      loading={status.isFetching}
+                      loading={status.isFetching || statusFetching}
                       onClick={refreshStatus}
                     >
                       {t("luchikey.status.retry")}
@@ -257,7 +257,7 @@ export function StatusPage() {
                   </div>
                 )}
                 <div className="lk-panel flex flex-wrap items-center justify-between gap-3 rounded-[22px] p-4">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <StatusPill tone={TONE_FOR_HEALTH[overview.overallHealth]}>
                       {overview.overallHealth === "down"
                         ? t("luchikey.status.downSummary", {
@@ -271,6 +271,11 @@ export function StatusPage() {
                             ? t("luchikey.status.allOperational")
                             : t("luchikey.status.unknownSummary")}
                     </StatusPill>
+                    {staleMsg && (
+                      <StatusPill tone="warn">
+                        {t("luchikey.status.staleBadge")}
+                      </StatusPill>
+                    )}
                   </div>
                   {/* V2 的更新时间跟着所选范围和筛选，在 V2 区的状态行里显示 */}
                   {overview.mode !== "v2" &&

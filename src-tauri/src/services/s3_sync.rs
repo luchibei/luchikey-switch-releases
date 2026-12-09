@@ -15,11 +15,11 @@ use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, decrypt_artifact_from_download,
     encrypt_artifact_for_upload, inspect_remote_encryption, localized,
-    persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
-    validate_download_against_remote_encryption, validate_manifest_compat,
-    validate_upload_against_remote_encryption, verify_artifact, ArtifactMeta, RemoteLayout,
-    SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    persist_sync_success_best_effort, resolve_artifact_remote_path, sha256_hex,
+    validate_artifact_size_limit, validate_download_against_remote_encryption,
+    validate_manifest_compat, validate_upload_against_remote_encryption, verify_artifact,
+    ArtifactMeta, RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
+    MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 #[cfg(test)]
@@ -74,11 +74,12 @@ pub async fn upload(
     let (skills_bytes, skills_mime) =
         encrypt_artifact_for_upload(snapshot.skills_zip, "application/zip", enc_key)?;
 
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    let db_key = s3_key(settings, REMOTE_DB_SQL);
+    // Upload order: write versioned artifacts first, then atomically switch manifest last.
+    // An interrupted upload leaves the previous manifest and its versioned objects intact.
+    let db_key = s3_key(settings, &snapshot.db_remote_path);
     s3::put_object(&creds, &db_key, db_bytes, db_mime).await?;
 
-    let skills_key = s3_key(settings, REMOTE_SKILLS_ZIP);
+    let skills_key = s3_key(settings, &snapshot.skills_remote_path);
     s3::put_object(&creds, &skills_key, skills_bytes, skills_mime).await?;
 
     s3::put_object(
@@ -241,7 +242,8 @@ async fn download_and_verify(
     })?;
     validate_artifact_size_limit(artifact_name, meta.size)?;
 
-    let key = s3_key(settings, artifact_name);
+    let remote_rel_path = resolve_artifact_remote_path(artifact_name, meta)?;
+    let key = s3_key(settings, remote_rel_path);
     let (bytes, _) = s3::get_object(creds, &key, MAX_SYNC_DOWNLOAD_BYTES)
         .await?
         .ok_or_else(|| {
@@ -361,5 +363,195 @@ mod tests {
         assert_eq!(creds.region, "us-west-2");
         assert_eq!(creds.bucket, "my-bucket");
         assert_eq!(creds.endpoint, "minio.local:9000");
+    }
+
+    async fn spawn_mock_s3_server(
+        store: std::sync::Arc<tokio::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+        fail_put_suffix: std::sync::Arc<tokio::sync::Mutex<Option<String>>>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{
+            body::Bytes,
+            extract::Request,
+            http::{Method, StatusCode},
+            response::IntoResponse,
+            Router,
+        };
+
+        let app = Router::new().fallback(move |req: Request| {
+            let store = std::sync::Arc::clone(&store);
+            let fail_put_suffix = std::sync::Arc::clone(&fail_put_suffix);
+            async move {
+                let method = req.method().clone();
+                let path = req.uri().path().to_string();
+                match method {
+                    Method::PUT => {
+                        if let Some(suffix) = fail_put_suffix.lock().await.as_deref() {
+                            if path.ends_with(suffix) {
+                                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                            }
+                        }
+                        let body: Bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+                            .await
+                            .unwrap_or_default();
+                        store.lock().await.insert(path, body.to_vec());
+                        (StatusCode::OK, [("etag", "\"mock-etag\"")]).into_response()
+                    }
+                    Method::GET => {
+                        if let Some(bytes) = store.lock().await.get(&path).cloned() {
+                            (StatusCode::OK, [("etag", "\"mock-etag\"")], bytes).into_response()
+                        } else {
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                    Method::HEAD => {
+                        if store.lock().await.contains_key(&path) {
+                            (StatusCode::OK, [("etag", "\"mock-etag\"")]).into_response()
+                        } else {
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                    _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+                }
+            }
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), handle)
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn versioned_upload_preserves_previous_snapshot_when_second_upload_fails_midway() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
+        let fail_put_suffix = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let (endpoint, handle) = spawn_mock_s3_server(store.clone(), fail_put_suffix.clone()).await;
+
+        let db = crate::database::Database::memory().unwrap();
+        let p1 = crate::provider::Provider::with_id(
+            "s3-p1".into(),
+            "S3 Provider One".into(),
+            serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "tok-s3-1" } }),
+            None,
+        );
+        db.save_provider(&crate::app_config::AppType::Claude, &p1)
+            .unwrap();
+
+        let mut settings = S3SyncSettings {
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "test-bucket".to_string(),
+            endpoint,
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..S3SyncSettings::default()
+        };
+
+        upload(&db, &mut settings, false)
+            .await
+            .expect("first S3 versioned upload");
+
+        let p2 = crate::provider::Provider::with_id(
+            "s3-p2".into(),
+            "S3 Provider Two".into(),
+            serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "tok-s3-2" } }),
+            None,
+        );
+        db.save_provider(&crate::app_config::AppType::Claude, &p2)
+            .unwrap();
+        *fail_put_suffix.lock().await = Some("/skills.zip".to_string());
+        assert!(
+            upload(&db, &mut settings, false).await.is_err(),
+            "second upload should fail when skills.zip PUT fails"
+        );
+        *fail_put_suffix.lock().await = None;
+
+        let restored_db = crate::database::Database::memory().unwrap();
+        download(&restored_db, &mut settings)
+            .await
+            .expect("previous versioned S3 snapshot must still be restorable");
+        let providers = restored_db
+            .get_all_providers(&crate::app_config::AppType::Claude)
+            .unwrap();
+        assert!(providers.contains_key("s3-p1"));
+        assert!(!providers.contains_key("s3-p2"));
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn download_remains_backward_compatible_with_unversioned_manifest() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
+        let fail_put_suffix = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let (endpoint, handle) = spawn_mock_s3_server(store.clone(), fail_put_suffix).await;
+
+        let src_db = crate::database::Database::memory().unwrap();
+        let p_legacy = crate::provider::Provider::with_id(
+            "s3-legacy".into(),
+            "S3 Legacy".into(),
+            serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "tok-s3-legacy" } }),
+            None,
+        );
+        src_db
+            .save_provider(&crate::app_config::AppType::Claude, &p_legacy)
+            .unwrap();
+
+        let snap = build_local_snapshot(&src_db, "").unwrap();
+        let mut legacy_manifest: SyncManifest =
+            serde_json::from_slice(&snap.manifest_bytes).unwrap();
+        for meta in legacy_manifest.artifacts.values_mut() {
+            meta.path = None;
+        }
+        let legacy_manifest_bytes = serde_json::to_vec_pretty(&legacy_manifest).unwrap();
+
+        let mut settings = S3SyncSettings {
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "test-bucket".to_string(),
+            endpoint,
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..S3SyncSettings::default()
+        };
+
+        let prefix = format!("/{}", settings.bucket);
+        {
+            let mut map = store.lock().await;
+            map.insert(
+                format!("{prefix}/{}", s3_key(&settings, REMOTE_DB_SQL)),
+                snap.db_sql,
+            );
+            map.insert(
+                format!("{prefix}/{}", s3_key(&settings, REMOTE_SKILLS_ZIP)),
+                snap.skills_zip,
+            );
+            map.insert(
+                format!("{prefix}/{}", s3_key(&settings, REMOTE_MANIFEST)),
+                legacy_manifest_bytes,
+            );
+        }
+
+        let dst_db = crate::database::Database::memory().unwrap();
+        download(&dst_db, &mut settings)
+            .await
+            .expect("legacy unversioned S3 snapshot must remain restorable");
+        let providers = dst_db
+            .get_all_providers(&crate::app_config::AppType::Claude)
+            .unwrap();
+        assert!(providers.contains_key("s3-legacy"));
+
+        handle.abort();
     }
 }

@@ -3,7 +3,9 @@ import {
   keepPreviousData,
   useInfiniteQuery,
   useQuery,
+  type UseQueryResult,
 } from "@tanstack/react-query";
+import type { UsageFilters } from "@/lib/luchikey/usageFilters";
 
 /** 正在导出 CSV 时通知外层「用量」页签阻止误切走 */
 export const ExportBusyContext = createContext<(busy: boolean) => void>(
@@ -167,4 +169,61 @@ export function useKeyDailyUsage(id: number | null, timezone: string) {
     staleTime: USAGE_STALE_MS,
     retry: retryTransient,
   });
+}
+
+export type UsageFilterDepsErrorKind = "keys" | "groups" | "both";
+
+export interface UsageFilterDependencyState {
+  ready: boolean;
+  errorKind: UsageFilterDepsErrorKind | null;
+  error: unknown;
+  isFetching: boolean;
+  retry: () => void;
+  clearBlockedFilters: (current: UsageFilters) => UsageFilters;
+}
+
+/**
+ * 解析用量筛选所依赖的 Key / 分组列表状态。
+ * 当用户已保存 Key 或分组筛选且对应列表加载失败时，避免下游查询停留在 disabled 骨架态。
+ */
+export function resolveUsageFilterDependencyState(
+  filters: Pick<UsageFilters, "apiKeyId" | "groupId">,
+  keys: Pick<
+    UseQueryResult<unknown, unknown>,
+    "isSuccess" | "isError" | "isFetching" | "error" | "refetch"
+  >,
+  groups: Pick<
+    UseQueryResult<unknown, unknown>,
+    "isSuccess" | "isError" | "isFetching" | "error" | "refetch"
+  >,
+): UsageFilterDependencyState {
+  const needsKeys = filters.apiKeyId !== null;
+  const needsGroups = filters.groupId !== null;
+  const keysFailed = needsKeys && keys.isError;
+  const groupsFailed = needsGroups && groups.isError;
+  const errorKind: UsageFilterDepsErrorKind | null =
+    keysFailed && groupsFailed
+      ? "both"
+      : keysFailed
+        ? "keys"
+        : groupsFailed
+          ? "groups"
+          : null;
+
+  return {
+    ready: (!needsKeys || keys.isSuccess) && (!needsGroups || groups.isSuccess),
+    errorKind,
+    error: keysFailed ? keys.error : groupsFailed ? groups.error : null,
+    isFetching:
+      (needsKeys && keys.isFetching) || (needsGroups && groups.isFetching),
+    retry: () => {
+      if (keysFailed) void keys.refetch();
+      if (groupsFailed) void groups.refetch();
+    },
+    clearBlockedFilters: (current) => ({
+      ...current,
+      apiKeyId: keysFailed ? null : current.apiKeyId,
+      groupId: groupsFailed ? null : current.groupId,
+    }),
+  };
 }

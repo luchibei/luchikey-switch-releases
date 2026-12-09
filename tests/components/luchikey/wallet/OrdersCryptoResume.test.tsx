@@ -47,6 +47,7 @@ vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
 vi.mock("@/lib/api/settings", () => ({ settingsApi }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useOptionalRelayAccount: () => account,
 }));
 
 import { OrdersDialog } from "@/components/luchikey/wallet/payment/OrdersDialog";

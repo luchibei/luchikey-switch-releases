@@ -1561,6 +1561,7 @@
     "noResumeAgyDesktop": "Bu oturuma Antigravity masaüstü uygulamasında devam edin",
     "launchedIn": "{{terminal}}'de devam komutunu çalıştırdı",
     "launchFailed": "{{terminal}} açılamadı: {{error}}. Devam komutu kopyalandı; herhangi bir terminale yapıştırın.",
+    "launchAndCopyFailed": "{{terminal}} açılamadı: {{error}}. Devam komutu da kopyalanamadı; lütfen elle kopyalayın: {{command}}",
     "onlyChat": "Yalnızca sohbet",
     "questions": "İstemler",
     "questionsMenu": "İsteme atla",

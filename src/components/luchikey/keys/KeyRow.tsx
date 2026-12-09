@@ -37,6 +37,7 @@ import {
   keyExpiryText,
   keyGroupText,
   keyStatusPillTone,
+  resolveKeyGroupsById,
 } from "./keyRowModel";
 import { keyRowView, RECOVER_ICON } from "./keyRowView";
 import { KeyTestResultLine } from "./KeyTestResultLine";
@@ -56,6 +57,8 @@ const ROW_RADIUS_CLASS = "[--lk-radius-card:26px]";
 export interface KeyRowProps {
   apiKey: RelayApiKey;
   groups: RelayGroup[];
+  /** 页级预构建的分组索引 Map，传入后行内分组查表 O(1) */
+  groupsById?: ReadonlyMap<number, RelayGroup>;
   groupRates?: RelayGroupRates;
   usage: RelayKeyUsage | undefined;
   concurrency?: KeyConcurrencyItem;
@@ -80,9 +83,13 @@ export interface KeyRowProps {
   toggling?: boolean;
   /**
    * 这把 Key 有几条没知晓的风险提醒（有就在名字旁边显示琥珀色的「风险」）。都知晓过、还没解除的，
-   * 「风险」自己从同一份查询里看出来，显示成灰色
+   * 「风险」优先用页级 Map 传入的 `acknowledgedRiskCount`，未传时再从同一份查询里看出来，显示成灰色
    */
   riskCount?: number;
+  /** 这把 Key 有几条已知晓但未解除的风险提醒（页级 Map 查好传入，避免每行重复订阅查询） */
+  acknowledgedRiskCount?: number;
+  /** 列表渲染统一时间戳（避免每行重复 Date.now） */
+  now?: number;
   /** 「测试连接」的状态和结果（就地显示在这把 Key 下面） */
   testState?: KeyTestState;
   onTest?: () => void;
@@ -102,9 +109,35 @@ export interface KeyRowProps {
  * 在行上右键（或焦点在行里时按 Shift+F10 / 菜单键）弹出和「⋯」同一组操作。
  */
 export function KeyRow(props: KeyRowProps) {
+  if (props.acknowledgedRiskCount !== undefined) {
+    return (
+      <KeyRowBody
+        props={props}
+        acknowledgedRiskCount={props.acknowledgedRiskCount}
+      />
+    );
+  }
+  return <KeyRowWithRiskQuery props={props} />;
+}
+
+function KeyRowWithRiskQuery({ props }: { props: KeyRowProps }) {
+  const acknowledgedRiskCount = useAcknowledgedKeyRiskCount(props.apiKey.id);
+  return (
+    <KeyRowBody props={props} acknowledgedRiskCount={acknowledgedRiskCount} />
+  );
+}
+
+function KeyRowBody({
+  props,
+  acknowledgedRiskCount,
+}: {
+  props: KeyRowProps;
+  acknowledgedRiskCount: number;
+}) {
   const {
     apiKey,
     groups,
+    groupsById,
     groupRates,
     usage,
     concurrency,
@@ -117,6 +150,7 @@ export function KeyRow(props: KeyRowProps) {
     compact,
     onUseFor,
     riskCount = 0,
+    now,
     testState = KEY_TEST_IDLE,
     onTest,
     onDismissTest,
@@ -127,10 +161,18 @@ export function KeyRow(props: KeyRowProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const titleId = useId();
-  const acknowledgedRiskCount = useAcknowledgedKeyRiskCount(apiKey.id);
-  const primaryGroup = groups.find((g) => g.id === apiKey.groupId);
+  const resolvedGroups = groupsById
+    ? resolveKeyGroupsById(apiKey, groupsById)
+    : undefined;
+  const rowGroups = resolvedGroups ?? groups;
+  const primaryGroup = groupsById
+    ? apiKey.groupId != null
+      ? groupsById.get(apiKey.groupId)
+      : undefined
+    : groups.find((g) => g.id === apiKey.groupId);
   const subType = (primaryGroup ?? apiKey.group)?.subscriptionType;
   const isSubscriptionGroup = Boolean(subType && subType !== "standard");
+  const currentNow = now ?? Date.now();
   const {
     effectiveStatus,
     effectiveStatusText,
@@ -138,7 +180,8 @@ export function KeyRow(props: KeyRowProps) {
     options,
     recover,
     canResetQuota,
-  } = keyRowView(t, apiKey, groups, Date.now());
+  } = keyRowView(t, apiKey, rowGroups, currentNow);
+  const groupText = keyGroupText(t, apiKey, rowGroups, groupRates);
   const menu = keyMenuActions(props);
 
   const shield = ipShieldLabel(
@@ -175,17 +218,19 @@ export function KeyRow(props: KeyRowProps) {
           />
         )}
         <KeyCardFace
-          tone={keyCardTone(apiKey, groups)}
+          tone={keyCardTone(apiKey, rowGroups)}
           name={apiKey.name}
           maskedKey={maskKey(apiKey.key)}
-          expiry={keyExpiryText(t, apiKey.expiresAt, locale)}
+          expiry={keyExpiryText(t, apiKey.expiresAt, locale, currentNow)}
           expiryTone={
-            keyExpiryFullText(t, apiKey.expiresAt).expired ? "danger" : "normal"
+            keyExpiryFullText(t, apiKey.expiresAt, currentNow).expired
+              ? "danger"
+              : "normal"
           }
           ariaLabel={[
             apiKey.name,
             maskKey(apiKey.key),
-            keyExpiryFullText(t, apiKey.expiresAt).text,
+            keyExpiryFullText(t, apiKey.expiresAt, currentNow).text,
           ].join(" · ")}
           width={compact ? FACE_WIDTH_COMPACT : FACE_WIDTH}
         />
@@ -310,7 +355,11 @@ export function KeyRow(props: KeyRowProps) {
                       </span>
                     </StatusPill>
                   )}
-                  <KeyRiskBadge keyId={apiKey.id} count={riskCount} />
+                  <KeyRiskBadge
+                    keyId={apiKey.id}
+                    count={riskCount}
+                    acknowledgedCount={acknowledgedRiskCount}
+                  />
                   {inUseBy.length > 0 && (
                     <StatusPill tone="cyan">
                       {t("luchikey.keys.inUse", {
@@ -334,7 +383,7 @@ export function KeyRow(props: KeyRowProps) {
             />
           </div>
           <KeyFacts
-            groupText={keyGroupText(t, apiKey, groups, groupRates)}
+            groupText={groupText}
             groupNode={
               <GroupQuickChange
                 apiKey={apiKey}
@@ -344,7 +393,7 @@ export function KeyRow(props: KeyRowProps) {
                 disabled={isStudioManagedKey(apiKey) || applying !== null}
                 onOpenMultiEdit={() => onRecover?.("group")}
               >
-                {keyGroupText(t, apiKey, groups, groupRates)}
+                {groupText}
               </GroupQuickChange>
             }
             primaryGroup={primaryGroup ?? apiKey.group}

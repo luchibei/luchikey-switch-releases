@@ -31,6 +31,7 @@ vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useOptionalRelayAccount: () => account,
 }));
 
 import { LoginNotice } from "@/components/luchikey/login/LoginNotice";

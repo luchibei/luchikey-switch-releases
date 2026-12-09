@@ -226,4 +226,29 @@ describe("RecentUsage", () => {
     });
     await waitFor(() => expect(usageApi.list).toHaveBeenCalledTimes(2));
   });
+
+  it("rolls query date window forward on window focus after midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 23, 59, 0));
+    usageApi.list.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 5,
+      pages: 0,
+    });
+
+    renderRecent();
+    await waitFor(() => expect(usageApi.list).toHaveBeenCalledTimes(1));
+    const firstQuery = usageApi.list.mock.calls[0][0];
+    expect(firstQuery.endDate).toBe("2026-12-05");
+
+    vi.setSystemTime(new Date(2026, 11, 6, 0, 1, 0));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(usageApi.list).toHaveBeenCalledTimes(2));
+    const secondQuery = usageApi.list.mock.calls[1][0];
+    expect(secondQuery.endDate).toBe("2026-12-06");
+  });
 });

@@ -18,8 +18,8 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: mockInvoke,
 }));
 
-vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
-  useRelayAccount: () => ({
+vi.mock("@/components/luchikey/account/RelayAccountProvider", () => {
+  const account = {
     signedIn: true,
     loading: false,
     status: { user: { email: "vip@example.com" } },
@@ -27,8 +27,12 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
     reportError: vi.fn(),
     watchRecharge: vi.fn(),
     stopRechargeWatch: vi.fn(),
-  }),
-}));
+  };
+  return {
+    useRelayAccount: () => account,
+    useOptionalRelayAccount: () => account,
+  };
+});
 
 describe("WalletPage subscriptions and platform quotas", () => {
   beforeEach(() => {

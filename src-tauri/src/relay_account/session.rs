@@ -167,6 +167,11 @@ enum LoadOutcome {
     TransientError,
 }
 
+enum ReadIndexError {
+    Io(std::io::Error),
+    Corrupt(serde_json::Error),
+}
+
 /// 索引文件：只记登录的是哪个账号，不含任何令牌
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -214,8 +219,14 @@ impl SessionStore {
         let index = match self.read_index() {
             Ok(Some(index)) => index,
             Ok(None) => return LoadOutcome::Empty,
-            Err(e) => {
-                log::warn!("relay account: unreadable sign-in index, forgetting it: {e}");
+            // 索引文件遭遇瞬时 I/O 错误（如暂时不可读、文件被占用等）：保留系统凭据库里的凭据与索引，
+            // 返回 TransientError 以便短退避后重试恢复，绝不误清空已保存的登录。
+            Err(ReadIndexError::Io(e)) => {
+                log::warn!("relay account: transient I/O error reading sign-in index, keeping saved credentials: {e}");
+                return LoadOutcome::TransientError;
+            }
+            Err(ReadIndexError::Corrupt(e)) => {
+                log::warn!("relay account: corrupt sign-in index, forgetting it: {e}");
                 self.forget();
                 return LoadOutcome::Empty;
             }
@@ -307,11 +318,13 @@ impl SessionStore {
         }
     }
 
-    fn read_index(&self) -> anyhow::Result<Option<SessionIndex>> {
+    fn read_index(&self) -> Result<Option<SessionIndex>, ReadIndexError> {
         match std::fs::read(self.index_path()) {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(ReadIndexError::Corrupt),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(ReadIndexError::Io(e)),
         }
     }
 
@@ -967,5 +980,112 @@ mod tests {
             };
             assert!(check_tokens(&bad).is_err());
         }
+    }
+
+    struct TrackingSecretStore {
+        token: Arc<std::sync::Mutex<Option<String>>>,
+        delete_calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl SecretStore for TrackingSecretStore {
+        fn read(&self) -> anyhow::Result<Option<String>> {
+            Ok(self.token.lock().unwrap().clone())
+        }
+
+        fn write(&self, secret: &str) -> anyhow::Result<()> {
+            *self.token.lock().unwrap() = Some(secret.to_string());
+            Ok(())
+        }
+
+        fn delete(&self) -> anyhow::Result<()> {
+            self.delete_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.token.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn transient_index_io_error_preserves_saved_credentials_and_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let index_path = dir.path().join("relay-account.json");
+        // 将 index_path 建为目录，跨平台稳定触发 std::fs::read 的瞬时 I/O 错误
+        std::fs::create_dir(&index_path).unwrap();
+
+        let token = Arc::new(std::sync::Mutex::new(Some("rt_saved_token".to_string())));
+        let delete_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = SessionStore::new(
+            Some(index_path.clone()),
+            Some(Box::new(TrackingSecretStore {
+                token: Arc::clone(&token),
+                delete_calls: Arc::clone(&delete_calls),
+            })),
+            "sub2api.luchikey.com".to_string(),
+        );
+
+        assert!(
+            matches!(store.load(), LoadOutcome::TransientError),
+            "transient index I/O error must return TransientError"
+        );
+        assert_eq!(
+            delete_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "transient index I/O error must not delete saved credentials"
+        );
+        assert_eq!(
+            token.lock().unwrap().as_deref(),
+            Some("rt_saved_token"),
+            "saved refresh token must stay intact"
+        );
+
+        // 瞬时错误恢复后，替换为有效索引文件，能够正常恢复登录
+        std::fs::remove_dir(&index_path).unwrap();
+        let user: AccountUser = serde_json::from_value(serde_json::json!({
+            "id": 42,
+            "email": "user@example.com",
+            "username": "alice",
+            "balance": 10.0,
+            "status": "active"
+        }))
+        .unwrap();
+        store
+            .write_index(&SessionIndex {
+                version: INDEX_VERSION,
+                host: "sub2api.luchikey.com".to_string(),
+                user,
+                signed_in_at: chrono::Utc::now().to_rfc3339(),
+            })
+            .unwrap();
+
+        match store.load() {
+            LoadOutcome::Loaded(session) => {
+                assert_eq!(session.refresh_token(), Some("rt_saved_token"));
+                assert!(session.remembered);
+            }
+            _ => panic!("expected session to recover once index becomes readable"),
+        }
+    }
+
+    #[test]
+    fn corrupt_index_json_forgets_saved_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let index_path = dir.path().join("relay-account.json");
+        std::fs::write(&index_path, b"{corrupt json").unwrap();
+
+        let token = Arc::new(std::sync::Mutex::new(Some("rt_saved_token".to_string())));
+        let delete_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = SessionStore::new(
+            Some(index_path.clone()),
+            Some(Box::new(TrackingSecretStore {
+                token: Arc::clone(&token),
+                delete_calls: Arc::clone(&delete_calls),
+            })),
+            "sub2api.luchikey.com".to_string(),
+        );
+
+        assert!(matches!(store.load(), LoadOutcome::Empty));
+        assert_eq!(delete_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(token.lock().unwrap().is_none());
+        assert!(!index_path.exists());
     }
 }

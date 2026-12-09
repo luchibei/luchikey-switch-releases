@@ -22,6 +22,14 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
     openLogin: vi.fn(),
     reportError: vi.fn(),
   }),
+  useOptionalRelayAccount: () => ({
+    signedIn: true,
+    status: {
+      signedIn: true,
+      host: "sub2api.luchikey.com",
+      effectiveOrigin: "https://sub2api.luchikey.com",
+    },
+  }),
 }));
 
 afterEach(() => {

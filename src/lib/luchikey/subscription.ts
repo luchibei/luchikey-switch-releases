@@ -16,6 +16,18 @@ export interface QuotaWindowProgress {
   remainingMs: number | null;
 }
 
+function parseIsoOffsetMs(iso: string): number | null {
+  const trimmed = iso.trim();
+  if (/[zZ]$/.test(trimmed)) return 0;
+  const match = trimmed.match(/([+-])(\d{2}):?(\d{2})$/);
+  if (!match) return null;
+  const sign = match[1] === "-" ? -1 : 1;
+  const hours = Number(match[2]);
+  const mins = Number(match[3]);
+  if (!Number.isFinite(hours) || !Number.isFinite(mins)) return null;
+  return sign * (hours * 60 + mins) * 60_000;
+}
+
 export function computeWindowResetMs(
   windowStartIso: string | null,
   kind: "daily" | "weekly" | "monthly",
@@ -23,6 +35,34 @@ export function computeWindowResetMs(
   if (!windowStartIso) return null;
   const startMs = Date.parse(windowStartIso);
   if (!Number.isFinite(startMs)) return null;
+  if (kind === "daily") {
+    // 日窗口与服务端保持一致：按窗口起点所在时区的次日 00:00:00 重置
+    const offsetMs = parseIsoOffsetMs(windowStartIso);
+    if (offsetMs !== null) {
+      const shifted = new Date(startMs + offsetMs);
+      return (
+        Date.UTC(
+          shifted.getUTCFullYear(),
+          shifted.getUTCMonth(),
+          shifted.getUTCDate() + 1,
+          0,
+          0,
+          0,
+          0,
+        ) - offsetMs
+      );
+    }
+    const local = new Date(startMs);
+    return new Date(
+      local.getFullYear(),
+      local.getMonth(),
+      local.getDate() + 1,
+      0,
+      0,
+      0,
+      0,
+    ).getTime();
+  }
   return startMs + WINDOW_DAYS[kind] * DAY_MS;
 }
 

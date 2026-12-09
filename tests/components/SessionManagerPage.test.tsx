@@ -33,6 +33,10 @@ vi.mock("@/lib/platform", async (importOriginal) => {
   return { ...actual, isMac: () => platform.mac };
 });
 
+vi.mock("@/lib/clipboard", () => ({
+  copyText: (text: string) => navigator.clipboard.writeText(text),
+}));
+
 // jsdom 没有布局，虚拟列表一条都不渲染；这里让它把全部条目都画出来
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
@@ -793,6 +797,33 @@ describe("SessionManagerPage", () => {
     );
     expect(toastSuccessMock).toHaveBeenCalled();
     launch.mockRestore();
+  });
+
+  it("shows copy-failed feedback instead of claiming copied when both terminal launch and fallback clipboard fail on macOS", async () => {
+    platform.mac = true;
+    setSettings({ preferredTerminal: "iterm2" });
+    const launch = vi
+      .spyOn(sessionsApi, "launchTerminal")
+      .mockRejectedValue(new Error("iTerm2 not installed"));
+    const writeText = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockRejectedValueOnce(new Error("clipboard denied"));
+    renderPage("codex");
+    await screen.findByText("Alpha Session");
+    openRow("Alpha Session");
+
+    const resume = await screen.findByRole("button", {
+      name: /中恢复$/,
+    });
+    fireEvent.click(resume);
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
+    const message = String(toastErrorMock.mock.calls[0]?.[0] ?? "");
+    expect(message).toContain("iTerm2 not installed");
+    expect(message).toContain("codex resume codex-session-1");
+    expect(message).not.toContain("恢复命令已复制");
+    launch.mockRestore();
+    writeText.mockRestore();
   });
 
   it("copies the resume command where one-click resume is unavailable", async () => {

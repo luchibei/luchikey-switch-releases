@@ -7,7 +7,12 @@ import {
   paymentApi,
   type CreatedOrder,
 } from "@/lib/api/relayPayment";
-import { rememberPayment } from "@/lib/luchikey/paymentStore";
+import {
+  clearOrderAttempt,
+  readOrderAttempt,
+  rememberPayment,
+  saveOrderAttempt,
+} from "@/lib/luchikey/paymentStore";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
@@ -81,6 +86,7 @@ export function useTopUpSubmit({
     const userId = queryClient.getQueryData<RelayAccountStatus>(
       relayQueryKeys.status,
     )?.user?.id;
+    if (userId !== undefined) clearOrderAttempt(userId, "topup");
     saveLastChoice({ amount: request.amountText, method: request.method });
     rememberPayment(order, Date.now(), userId);
     // 券被这一单占住了：券包里它不再是「可用」
@@ -92,8 +98,22 @@ export function useTopUpSubmit({
     if (mountedRef.current) onCreated(order);
   };
 
-  const fail = (attempt: OrderAttempt, err: unknown) => {
-    attemptRef.current = afterFailure(attempt, err);
+  const fail = (attempt: OrderAttempt, err: unknown, userId?: number) => {
+    const next = afterFailure(attempt, err);
+    attemptRef.current = next;
+    if (userId !== undefined) {
+      if (next.retryable) {
+        saveOrderAttempt({
+          userId,
+          scope: "topup",
+          fingerprint: next.fingerprint,
+          key: next.key,
+          retryable: true,
+        });
+      } else {
+        clearOrderAttempt(userId, "topup");
+      }
+    }
     // 支付或余额直充刚被网关关掉：对话框关了也要刷新，各处「充值」入口跟着收起
     refreshIfPaymentSwitched(queryClient, err);
     if (!mountedRef.current) return;
@@ -115,16 +135,29 @@ export function useTopUpSubmit({
     setSwitchRefused(false);
     setCreating(true);
     onCreatingChange(true);
-    const attempt = nextAttempt(
-      attemptRef.current,
-      orderFingerprint(request),
-      newIdempotencyKey,
-    );
-    attemptRef.current = attempt;
     const target = captureProfileTarget(queryClient);
     const accountStatus = queryClient.getQueryData<RelayAccountStatus>(
       relayQueryKeys.status,
     );
+    const userId = accountStatus?.user?.id;
+    const previous =
+      attemptRef.current ??
+      (userId !== undefined ? readOrderAttempt(userId, "topup") : null);
+    const attempt = nextAttempt(
+      previous,
+      orderFingerprint(request),
+      newIdempotencyKey,
+    );
+    attemptRef.current = attempt;
+    if (userId !== undefined) {
+      saveOrderAttempt({
+        userId,
+        scope: "topup",
+        fingerprint: attempt.fingerprint,
+        key: attempt.key,
+        retryable: true,
+      });
+    }
     const relayBaseUrl = accountStatus?.effectiveOrigin ?? accountStatus?.host;
     try {
       const order = await paymentApi.createTopUp({
@@ -136,7 +169,7 @@ export function useTopUpSubmit({
       });
       if (isSameSessionTarget(queryClient, target)) succeed(order, request);
     } catch (err) {
-      if (isSameSessionTarget(queryClient, target)) fail(attempt, err);
+      if (isSameSessionTarget(queryClient, target)) fail(attempt, err, userId);
     } finally {
       finish();
     }

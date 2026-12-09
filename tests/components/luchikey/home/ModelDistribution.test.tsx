@@ -1,5 +1,5 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -28,6 +28,10 @@ beforeAll(() => {
 
 beforeEach(() => {
   dashboardModels.mockReset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 function renderSignedIn() {
@@ -89,5 +93,30 @@ describe("ModelDistribution", () => {
     renderSignedIn();
     await waitFor(() => expect(dashboardModels).toHaveBeenCalledTimes(1));
     expect(screen.queryByTestId("lk-home-model-distribution")).toBeNull();
+  });
+
+  it("rolls query date window forward on focus after crossing midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 23, 59, 0));
+    dashboardModels.mockResolvedValue([
+      {
+        name: "claude-sonnet-4-5",
+        requests: 10,
+        totalTokens: 1000,
+        standardCost: 1,
+        actualCost: 1,
+      },
+    ]);
+
+    renderSignedIn();
+    await waitFor(() => expect(dashboardModels).toHaveBeenCalledTimes(1));
+    expect(dashboardModels.mock.calls[0][0].endDate).toBe("2026-12-05");
+
+    vi.setSystemTime(new Date(2026, 11, 6, 0, 2, 0));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(dashboardModels).toHaveBeenCalledTimes(2));
+    expect(dashboardModels.mock.calls[1][0].endDate).toBe("2026-12-06");
   });
 });

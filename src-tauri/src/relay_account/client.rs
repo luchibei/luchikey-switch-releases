@@ -491,18 +491,19 @@ impl GatewayClient {
 
                 if first_err.is_transport {
                     if let Some((alt_origin, alt_is_fallback)) = alt_target {
-                        let _probe_lock = self.fallback_probe_lock.lock().await;
-                        let (latest_fallback, latest_epoch) = {
+                        let compute_routing = || {
                             let state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
-                            (state.use_fallback, state.epoch)
-                        };
-                        let effective_epoch = if !probe_primary_on_ttl
-                            && latest_epoch != start_epoch
-                            && latest_fallback == alt_is_fallback
-                        {
-                            latest_epoch
-                        } else {
-                            start_epoch
+                            let latest_fallback = state.use_fallback;
+                            let latest_epoch = state.epoch;
+                            let already_switched = !probe_primary_on_ttl
+                                && latest_epoch != start_epoch
+                                && latest_fallback == alt_is_fallback;
+                            let effective_epoch = if already_switched {
+                                latest_epoch
+                            } else {
+                                start_epoch
+                            };
+                            (latest_epoch, already_switched, effective_epoch)
                         };
 
                         if Self::can_fallback_retry(request, first_err.is_connect) {
@@ -511,13 +512,21 @@ impl GatewayClient {
                             } else {
                                 Cow::Borrowed(first_req.as_ref())
                             };
+                            // 业务请求重试不持 fallback_probe_lock，避免多个首屏并发查询在备用域串行排队
                             match self.send_once(alt_origin, &alt_req, bearer).await {
                                 Ok(data) => {
-                                    self.commit_sticky_route(effective_epoch, alt_is_fallback);
+                                    let (_, already_switched, effective_epoch) = compute_routing();
+                                    if !already_switched {
+                                        self.commit_sticky_route(effective_epoch, alt_is_fallback);
+                                    }
                                     return Ok(data);
                                 }
                                 Err(alt_err) if !alt_err.is_transport => {
-                                    if alt_err.http_status.is_some_and(Self::is_sticky_http_status)
+                                    let (_, already_switched, effective_epoch) = compute_routing();
+                                    if !already_switched
+                                        && alt_err
+                                            .http_status
+                                            .is_some_and(Self::is_sticky_http_status)
                                     {
                                         self.commit_sticky_route(effective_epoch, alt_is_fallback);
                                     }
@@ -529,7 +538,9 @@ impl GatewayClient {
                             }
                         }
 
-                        // 非幂等写请求发生超时/断流时严禁重放：若尚未切换过粘性域，改为只读探路
+                        // 非幂等写请求发生超时/断流时严禁重放：仅对轻量只读探路持 fallback_probe_lock 合并探测
+                        let _probe_lock = self.fallback_probe_lock.lock().await;
+                        let (latest_epoch, _, effective_epoch) = compute_routing();
                         if latest_epoch == start_epoch || probe_primary_on_ttl {
                             let probe = ApiRequest::get("/settings/public")
                                 .with_timeout(Duration::from_secs(3));
@@ -1347,5 +1358,249 @@ mod tests {
         let recorded = *client.last_failed_probe_at.lock().unwrap();
         client.ensure_preferred_origin().await;
         assert_eq!(*client.last_failed_probe_at.lock().unwrap(), recorded);
+    }
+
+    #[tokio::test]
+    async fn concurrent_fallback_reads_fan_out_after_first_switch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+
+        let fb_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fb_port = fb_listener.local_addr().unwrap().port();
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let active_srv = Arc::clone(&active);
+        let max_srv = Arc::clone(&max_in_flight);
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = fb_listener.accept().await else {
+                    break;
+                };
+                let act = Arc::clone(&active_srv);
+                let mx = Arc::clone(&max_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let cur = act.fetch_add(1, Ordering::SeqCst) + 1;
+                    mx.fetch_max(cur, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    act.fetch_sub(1, Ordering::SeqCst);
+                    let body = r#"{"code":0,"message":"ok","data":{"ok":true}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_port}"),
+            &format!("http://127.0.0.1:{fb_port}"),
+        )
+        .unwrap();
+
+        let started = Instant::now();
+        let req1 = ApiRequest::get("/ping");
+        let req2 = ApiRequest::get("/ping");
+        let req3 = ApiRequest::get("/ping");
+        let req4 = ApiRequest::get("/ping");
+        let (r1, r2, r3, r4) = tokio::join!(
+            client.send::<serde_json::Value>(&req1, None),
+            client.send::<serde_json::Value>(&req2, None),
+            client.send::<serde_json::Value>(&req3, None),
+            client.send::<serde_json::Value>(&req4, None),
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(r1.unwrap()["ok"], true);
+        assert_eq!(r2.unwrap()["ok"], true);
+        assert_eq!(r3.unwrap()["ok"], true);
+        assert_eq!(r4.unwrap()["ok"], true);
+
+        let peak = max_in_flight.load(Ordering::SeqCst);
+        eprintln!("concurrent_fallback_reads peak={peak}, elapsed={elapsed:?}");
+        assert!(
+            peak >= 2,
+            "expected concurrent fan-out after switch, got max_in_flight={peak}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(420),
+            "expected faster than serial 480ms, got {elapsed:?}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_non_idempotent_writes_never_replay_and_probe_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let primary_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary_port = primary_listener.local_addr().unwrap().port();
+        let primary_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = primary_listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                });
+            }
+        });
+
+        let fb_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fb_port = fb_listener.local_addr().unwrap().port();
+        let probe_cnt = Arc::new(AtomicUsize::new(0));
+        let post_cnt = Arc::new(AtomicUsize::new(0));
+        let p_srv = Arc::clone(&probe_cnt);
+        let w_srv = Arc::clone(&post_cnt);
+        let fb_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = fb_listener.accept().await else {
+                    break;
+                };
+                let pc = Arc::clone(&p_srv);
+                let wc = Arc::clone(&w_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("POST ") {
+                        wc.fetch_add(1, Ordering::SeqCst);
+                    } else if req.contains("/settings/public") {
+                        pc.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let body = r#"{"code":0,"message":"ok","data":{"ok":true}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{primary_port}"),
+            &format!("http://127.0.0.1:{fb_port}"),
+        )
+        .unwrap();
+
+        let mk = || {
+            ApiRequest::post("/auth/refresh", json!({})).with_timeout(Duration::from_millis(120))
+        };
+        let w1 = mk();
+        let w2 = mk();
+        let w3 = mk();
+        let (e1, e2, e3) = tokio::join!(
+            client.send::<serde_json::Value>(&w1, None),
+            client.send::<serde_json::Value>(&w2, None),
+            client.send::<serde_json::Value>(&w3, None),
+        );
+        assert!(e1.is_err() && e2.is_err() && e3.is_err());
+        assert_eq!(
+            post_cnt.load(Ordering::SeqCst),
+            0,
+            "non-idempotent POST must never replay"
+        );
+        assert_eq!(
+            probe_cnt.load(Ordering::SeqCst),
+            1,
+            "expected single readonly probe"
+        );
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{fb_port}")
+        );
+
+        primary_srv.abort();
+        fb_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_fallback_reads_run_in_parallel_without_probe_lock_serialization() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // 不可达主域
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+
+        // 慢备用域：每个请求耗时 350ms，记录峰值并发度
+        let fb_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fb_port = fb_listener.local_addr().unwrap().port();
+        let inflight = Arc::new(AtomicUsize::new(0));
+        let max_inflight = Arc::new(AtomicUsize::new(0));
+        let inflight_srv = Arc::clone(&inflight);
+        let max_srv = Arc::clone(&max_inflight);
+        let fb_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = fb_listener.accept().await else {
+                    break;
+                };
+                let cur = Arc::clone(&inflight_srv);
+                let peak = Arc::clone(&max_srv);
+                tokio::spawn(async move {
+                    let active = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(active, Ordering::SeqCst);
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    let body = r#"{"code":0,"message":"ok","data":{"ok":true}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    cur.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_port}"),
+            &format!("http://127.0.0.1:{fb_port}"),
+        )
+        .unwrap();
+
+        let mk = |path: &str| ApiRequest::get(path).with_timeout(Duration::from_secs(3));
+        let req_a = mk("/a");
+        let req_b = mk("/b");
+        let req_c = mk("/c");
+        let started = Instant::now();
+        let (r1, r2, r3) = tokio::join!(
+            client.send::<serde_json::Value>(&req_a, None),
+            client.send::<serde_json::Value>(&req_b, None),
+            client.send::<serde_json::Value>(&req_c, None),
+        );
+        let elapsed = started.elapsed();
+        assert!(r1.is_ok() && r2.is_ok() && r3.is_ok());
+        assert!(
+            max_inflight.load(Ordering::SeqCst) >= 2,
+            "fallback reads must execute concurrently, observed max_inflight={}",
+            max_inflight.load(Ordering::SeqCst)
+        );
+        assert!(
+            elapsed < Duration::from_millis(950),
+            "3 parallel 350ms fallback reads should not serialize (elapsed={elapsed:?})"
+        );
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{fb_port}")
+        );
+
+        fb_srv.abort();
     }
 }

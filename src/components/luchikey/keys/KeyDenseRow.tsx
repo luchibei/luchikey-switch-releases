@@ -19,7 +19,12 @@ import {
   KeyRowContextMenu,
   keyMenuActions,
 } from "./KeyRowActions";
-import { keyCardTone, keyGroupText, keyStatusPillTone } from "./keyRowModel";
+import {
+  keyCardTone,
+  keyGroupText,
+  keyStatusPillTone,
+  resolveKeyGroupsById,
+} from "./keyRowModel";
 import { keyRowView, RECOVER_ICON } from "./keyRowView";
 import { KeyTestResultLine } from "./KeyTestResultLine";
 import { KEY_TEST_IDLE } from "./keyTestModel";
@@ -32,6 +37,7 @@ export function KeyDenseRow(props: KeyRowProps) {
   const {
     apiKey,
     groups,
+    groupsById,
     groupRates,
     usage,
     inUseBy,
@@ -40,6 +46,8 @@ export function KeyDenseRow(props: KeyRowProps) {
     compact,
     onUseFor,
     riskCount = 0,
+    acknowledgedRiskCount,
+    now,
     testState = KEY_TEST_IDLE,
     onTest,
     onDismissTest,
@@ -50,10 +58,13 @@ export function KeyDenseRow(props: KeyRowProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const titleId = useId();
-  const view = keyRowView(t, apiKey, groups, Date.now());
-  const tone = keyCardTone(apiKey, groups);
-  const groupText = keyGroupText(t, apiKey, groups, groupRates);
-  const primaryGroup = keyGroups(apiKey, groups)[0] ?? apiKey.group;
+  const resolvedGroups = groupsById
+    ? resolveKeyGroupsById(apiKey, groupsById)
+    : keyGroups(apiKey, groups);
+  const view = keyRowView(t, apiKey, resolvedGroups, now ?? Date.now());
+  const tone = keyCardTone(apiKey, resolvedGroups);
+  const groupText = keyGroupText(t, apiKey, resolvedGroups, groupRates);
+  const primaryGroup = resolvedGroups[0] ?? apiKey.group;
   const capLabels = groupCapabilities(t, primaryGroup).map((c) => c.label);
   const groupTitle =
     capLabels.length > 0
@@ -134,7 +145,11 @@ export function KeyDenseRow(props: KeyRowProps) {
               >
                 {view.effectiveStatusText}
               </StatusPill>
-              <KeyRiskBadge keyId={apiKey.id} count={riskCount} />
+              <KeyRiskBadge
+                keyId={apiKey.id}
+                count={riskCount}
+                acknowledgedCount={acknowledgedRiskCount}
+              />
               {allowedModels.length > 0 && (
                 <StatusPill
                   size="sm"

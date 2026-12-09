@@ -321,11 +321,21 @@ const zh: Messages = {
       disableTitle: "停用 {{count}} 张 Key？",
       disableMessage:
         "{{apps}} 正在用其中的 Key，停用后它们的请求会失败。之后随时可以再启用。",
+      disableUnknownMessage:
+        "尚未确认 {{apps}} 的本地配置（仍在加载或读取失败），停用后如果正在使用其中的 Key，请求会失败。之后随时可以再启用。",
+      disableSingleUnknown:
+        "尚未确认 {{apps}} 是否正在使用这把 Key（本地配置仍在加载或读取失败），停用后可能导致它们的请求失败。之后随时可以再启用。",
+      disableSingleUnknownExtra:
+        "另外，尚未确认 {{apps}} 是否也在使用这把 Key（本地配置仍在加载或读取失败）。",
       enableSkipped:
         "{{n}} 张额度用完或已过期的 Key 跳过了，要先在编辑里补额度或延期",
       deleteTitle: "删除 {{count}} 张 Key？",
       deleteMessage: "删除后这些 Key 立即失效，不能恢复。",
       deleteInUse: "{{apps}} 正在用其中的 Key，删除后它们的请求会失败。",
+      deleteUnknown:
+        "尚未确认 {{apps}} 是否正在使用其中的 Key（本地配置仍在加载或读取失败），删除后可能导致它们的请求失败。",
+      deleteSingleUnknown:
+        "尚未确认 {{apps}} 是否正在使用这把 Key（本地配置仍在加载或读取失败），删除后可能导致它们的请求失败。",
       deleteConfirm: "删除 {{count}} 张",
       editTitle: "批量编辑 {{count}} 张 Key",
       editHint: "勾选要改的项，没勾选的保持原样。",
@@ -662,11 +672,21 @@ const zhTW: Messages = {
       disableTitle: "停用 {{count}} 張 Key？",
       disableMessage:
         "{{apps}} 正在用其中的 Key，停用後它們的請求會失敗。之後隨時可以再啟用。",
+      disableUnknownMessage:
+        "尚未確認 {{apps}} 的本機設定（仍在載入或讀取失敗），停用後如果正在使用其中的 Key，請求會失敗。之後隨時可以再啟用。",
+      disableSingleUnknown:
+        "尚未確認 {{apps}} 是否正在使用這把 Key（本機設定仍在載入或讀取失敗），停用後可能導致它們的請求失敗。之後隨時可以再啟用。",
+      disableSingleUnknownExtra:
+        "另外，尚未確認 {{apps}} 是否也在使用這把 Key（本機設定仍在載入或讀取失敗）。",
       enableSkipped:
         "{{n}} 張額度用完或已過期的 Key 跳過了，要先在編輯裡補額度或延期",
       deleteTitle: "刪除 {{count}} 張 Key？",
       deleteMessage: "刪除後這些 Key 立即失效，無法復原。",
       deleteInUse: "{{apps}} 正在用其中的 Key，刪除後它們的請求會失敗。",
+      deleteUnknown:
+        "尚未確認 {{apps}} 是否正在使用其中的 Key（本機設定仍在載入或讀取失敗），刪除後可能導致它們的請求失敗。",
+      deleteSingleUnknown:
+        "尚未確認 {{apps}} 是否正在使用這把 Key（本機設定仍在載入或讀取失敗），刪除後可能導致它們的請求失敗。",
       deleteConfirm: "刪除 {{count}} 張",
       editTitle: "批次編輯 {{count}} 張 Key",
       editHint: "勾選要改的項，沒勾選的保持原樣。",
@@ -1012,6 +1032,12 @@ const en: Messages = {
       disableTitle: "Disable {{count}} keys?",
       disableMessage:
         "{{apps}} use some of these keys and their requests will fail once disabled. You can re-enable them anytime.",
+      disableUnknownMessage:
+        "Could not confirm local configs for {{apps}} (still loading or failed to read). Disabling may interrupt their requests if they use any of these keys. You can re-enable them anytime.",
+      disableSingleUnknown:
+        "Could not confirm whether {{apps}} use this key (local config is still loading or failed to read). Disabling it may interrupt their requests. You can re-enable it anytime.",
+      disableSingleUnknownExtra:
+        "Also, could not confirm whether {{apps}} use this key (local config is still loading or failed to read).",
       enableSkipped:
         "Skipped {{n}} used-up or expired keys; update their quota or expiry in Edit first",
       deleteTitle: "Delete {{count}} keys?",
@@ -1019,6 +1045,10 @@ const en: Messages = {
         "These keys stop working immediately. This cannot be undone.",
       deleteInUse:
         "{{apps}} use some of these keys and their requests will fail.",
+      deleteUnknown:
+        "Could not confirm whether {{apps}} use any of these keys (local config is still loading or failed to read). Deleting may interrupt their requests.",
+      deleteSingleUnknown:
+        "Could not confirm whether {{apps}} use this key (local config is still loading or failed to read). Deleting it may interrupt their requests.",
       deleteConfirm: "Delete {{count}} keys",
       editTitle: "Bulk edit {{count}} keys",
       editHint: "Check fields to update; unchecked fields stay unchanged.",

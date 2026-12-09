@@ -68,7 +68,11 @@ export function ByModelList({
         const option: ModelOption = {
           group,
           model,
-          cost: primaryComparisonCost(group, model, groupRates),
+          cost: primaryComparisonCost(group, model, {
+            groupRates,
+            serverTimezone,
+            serverUtcOffset,
+          }),
           bindable,
           showcaseOnly,
         };
@@ -95,7 +99,14 @@ export function ByModelList({
         if (aInf !== bInf) return aInf ? 1 : -1;
         return a.name.localeCompare(b.name);
       });
-  }, [groups, bindableGroupIds, filterFn, groupRates]);
+  }, [
+    groups,
+    bindableGroupIds,
+    filterFn,
+    groupRates,
+    serverTimezone,
+    serverUtcOffset,
+  ]);
 
   if (rows.length === 0) return null;
 
@@ -116,8 +127,12 @@ export function ByModelList({
           serverTimezone,
           serverUtcOffset,
         });
+        const liveRates = {
+          ...bestRates,
+          standardRate: bestRates.liveTokenRate,
+        };
         const bestEffectiveRate = billingRateFor(
-          bestRates,
+          liveRates,
           bp?.billingMode ?? "token",
         );
         const expanded = Boolean(expandedKeys[key]);
@@ -140,7 +155,7 @@ export function ByModelList({
             price: fmt(cheapest.price),
           });
         } else if (bp) {
-          quickPrice = buildPrimaryLines(best.group, best.model, bestRates, t)
+          quickPrice = buildPrimaryLines(best.group, best.model, liveRates, t)
             .lines[0];
         } else if (Number.isFinite(best.cost)) {
           quickPrice = fmt(best.cost);

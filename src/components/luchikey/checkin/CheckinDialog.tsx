@@ -80,22 +80,8 @@ export function CheckinDialog({ open, onOpenChange }: CheckinDialogProps) {
   }, [open]);
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next && spinning) return;
-        onOpenChange(next);
-      }}
-    >
-      <DialogContent
-        className={NARROW_DIALOG_CLASS}
-        onEscapeKeyDown={(event) => {
-          if (spinning) event.preventDefault();
-        }}
-        onInteractOutside={(event) => {
-          if (spinning) event.preventDefault();
-        }}
-      >
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className={NARROW_DIALOG_CLASS}>
         <DialogHeading
           icon={CalendarCheck}
           tone="purple"
@@ -106,9 +92,7 @@ export function CheckinDialog({ open, onOpenChange }: CheckinDialogProps) {
           <CheckinBody
             spinning={spinning}
             onSpinningChange={setSpinning}
-            onClose={() => {
-              if (!spinning) onOpenChange(false);
-            }}
+            onClose={() => onOpenChange(false)}
           />
         )}
       </DialogContent>
@@ -193,7 +177,16 @@ function CheckinBody({
     onSpinningChange(true);
     try {
       const next = await checkinApi.checkIn();
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+      if (!isSameSessionTarget(queryClient, target)) {
+        return;
+      }
+      if (!mountedRef.current) {
+        // 弹窗已关闭但同账号仍在应用内：静默更新缓存与余额并提示，不碰已卸载组件状态
+        queryClient.setQueryData<CheckinStatus>(relayQueryKeys.checkin, next);
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.dashboard,
+        });
+        toast.success(t("luchikey.checkin.success"));
         return;
       }
       const index = landingIndex(next.wheel, next.today?.dailyReward);
@@ -215,11 +208,21 @@ function CheckinBody({
       });
       toast.success(t("luchikey.checkin.success"));
     } catch (error) {
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+      if (!isSameSessionTarget(queryClient, target)) {
         return;
       }
       if (isSignedOutError(error)) {
         reportError(error);
+        return;
+      }
+      if (!mountedRef.current) {
+        // 弹窗已关：后台刷新一次签到与余额缓存，不在已卸载组件上写状态
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.checkin,
+        });
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.dashboard,
+        });
         return;
       }
       // 今天在别处签过了、或者回应丢了：重新取一次状态再说
@@ -269,8 +272,8 @@ function CheckinBody({
         reportError(error);
       }
     } finally {
+      inFlightRef.current = false;
       if (mountedRef.current) {
-        inFlightRef.current = false;
         setWheelDuringSpin(null);
         onSpinningChange(false);
       }
@@ -413,7 +416,7 @@ function CheckinBody({
         </div>
       </div>
       <DialogActions>
-        <PillButton variant="muted" disabled={spinning} onClick={onClose}>
+        <PillButton variant="muted" onClick={onClose}>
           {t("common.close")}
         </PillButton>
         <PillButton

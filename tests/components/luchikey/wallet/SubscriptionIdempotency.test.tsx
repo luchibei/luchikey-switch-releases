@@ -16,8 +16,8 @@ const { mockInvoke } = vi.hoisted(() => ({ mockInvoke: vi.fn() }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
 
-vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
-  useRelayAccount: () => ({
+vi.mock("@/components/luchikey/account/RelayAccountProvider", () => {
+  const account = {
     signedIn: true,
     loading: false,
     status: { user: { id: 1, email: "vip@example.com" } },
@@ -25,8 +25,12 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
     reportError: vi.fn(),
     watchRecharge: vi.fn(),
     stopRechargeWatch: vi.fn(),
-  }),
-}));
+  };
+  return {
+    useRelayAccount: () => account,
+    useOptionalRelayAccount: () => account,
+  };
+});
 
 const CHECKOUT = {
   methods: {

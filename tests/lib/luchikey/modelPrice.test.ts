@@ -495,4 +495,41 @@ describe("modelPrice schemas and calculations", () => {
     });
     expect(primaryComparisonCost(group, tokenImg)).toBeCloseTo(20);
   });
+
+  it("includes active timePricing and peak multipliers in primaryComparisonCost", () => {
+    const cheapBaseButPeakGroup = makeGroup({
+      id: 1,
+      rateMultiplier: 0.8,
+    });
+    const timePricedModel = makeModel({
+      timePricing: {
+        timezone: "Asia/Shanghai",
+        weekdaysOnly: false,
+        periods: [{ startTime: "18:00", endTime: "22:00", multiplier: 2 }],
+      },
+    });
+    const steadyGroup = makeGroup({
+      id: 2,
+      rateMultiplier: 1,
+    });
+    const steadyModel = makeModel();
+    const eveningUtc = new Date("2026-12-03T12:00:00Z"); // 20:00 Asia/Shanghai
+
+    // 0.8 * 2 = 1.6 > 1.0, so steadyGroup is actually cheaper at 20:00
+    const peakCost = primaryComparisonCost(
+      cheapBaseButPeakGroup,
+      timePricedModel,
+      {
+        serverTimezone: "Asia/Shanghai",
+        now: eveningUtc,
+      },
+    );
+    const steadyCost = primaryComparisonCost(steadyGroup, steadyModel, {
+      serverTimezone: "Asia/Shanghai",
+      now: eveningUtc,
+    });
+    expect(peakCost).toBeCloseTo(4.8); // 3 * 0.8 * 2
+    expect(steadyCost).toBeCloseTo(3.0); // 3 * 1.0
+    expect(peakCost).toBeGreaterThan(steadyCost);
+  });
 });

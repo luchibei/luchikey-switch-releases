@@ -23,6 +23,14 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
     openLogin: vi.fn(),
     reportError: vi.fn(),
   }),
+  useOptionalRelayAccount: () => ({
+    signedIn: true,
+    status: {
+      signedIn: true,
+      host: "sub2api.luchikey.com",
+      effectiveOrigin: "https://sub2api.luchikey.com",
+    },
+  }),
 }));
 
 describe("StatusPage V2 mode", () => {
@@ -549,5 +557,91 @@ describe("StatusPage V2 mode", () => {
     expect(
       await screen.findByText("站点当前未开启服务状态监控"),
     ).toBeInTheDocument();
+  });
+
+  it("shows stale warning badge and retry alert when cached overview refetch fails", async () => {
+    let failMatrix = false;
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_account_status") {
+          return {
+            signedIn: true,
+            remembered: true,
+            twoFactorPending: false,
+            host: "sub2api.luchikey.com",
+            user: { id: 1, email: "user@example.com", username: "" },
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          return {
+            channel_monitor_enabled: true,
+            channel_monitor_mode: "v2",
+            pelican_showcase_enabled: false,
+          };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "monitor.v2Matrix") {
+          if (failMatrix) {
+            throw new Error("gateway timeout");
+          }
+          return {
+            group_by: "platform_group",
+            coverage: {
+              requested_start: "2026-11-26T00:00:00Z",
+              data_through: "2026-11-26T01:30:00Z",
+              coverage_complete: true,
+              bucket_seconds: 300,
+            },
+            items: [
+              {
+                platform: "anthropic",
+                group_id: 3,
+                group_name: "Claude 标准",
+                group_rate_multiplier: 1,
+                metrics: {
+                  has_samples: true,
+                  error_rate: 0,
+                  success_rate: 1,
+                  cache_rate: 0.4,
+                  ttft: { p50_ms: 500 },
+                },
+                health: {
+                  overall: "healthy",
+                  error_rate: "healthy",
+                  ttft: "healthy",
+                  minimum_sample: 1,
+                },
+                buckets: [],
+                candy_checks: [],
+              },
+            ],
+          };
+        }
+        return null;
+      },
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <StatusPage />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("全部渠道运行正常")).toBeInTheDocument();
+
+    failMatrix = true;
+    await client.invalidateQueries({
+      queryKey: ["luchikey-relay", "channel-status"],
+    });
+
+    expect(
+      await screen.findByText("刷新失败 · 数据可能已过期"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/暂时连不上 LuchiKey/)).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: "重试" }).length,
+    ).toBeGreaterThan(0);
   });
 });

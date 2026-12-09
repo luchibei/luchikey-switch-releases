@@ -4,8 +4,10 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { lotteryApi, type LotteryDraw } from "@/lib/api/relayLottery";
 import {
   dropPendingDraw,
-  readPendingDraw,
-  savePendingDraw,
+  markPendingDrawConfirmed,
+  markPendingDrawSent,
+  readPendingDrawBatch,
+  savePendingDrawBatch,
 } from "@/lib/luchikey/lotteryDrawStore";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -77,9 +79,13 @@ function validUserId(value: unknown): number | null {
 }
 
 /**
- * 抽奖（单抽 / 3 连 / 5 连）。键在发请求之前记进本机存储（lotteryDrawStore）：结果不明时
- * 整批保留，下次「查询上次抽奖结果」原样重放（网关回原来那几次，不多扣次数），重启应用也在。
- * 全部确认后、结果显示出来以后才删。全页同一时间只跑一批。
+ * 抽奖（单抽 / 3 连 / 5 连）。整批键在发请求之前记进本机存储（lotteryDrawStore），
+ * 并逐项跟踪 `unsent` → `sent` → `confirmed`：
+ * - `draw`：发起新一批；
+ * - `queryPending`：只重放已发出未确认（`sent`）的键，绝不发送 `unsent` 键（不消耗新次数）；
+ * - `continueRemaining`：显式继续剩余 `unsent` 键；
+ * - `viewConfirmed`：纯本地查看已确认结果，不发网络请求；
+ * - `discardPending`：在无 `sent` 项时放弃未开始的 `unsent` 键。
  */
 export function useLotteryDraw() {
   const { t } = useTranslation();
@@ -104,6 +110,7 @@ export function useLotteryDraw() {
       poolId: number,
       replay: boolean,
       outcome: DrawBatchOutcome,
+      remainingUnsent = 0,
     ) => {
       const { completed, total, error, errorClass } = outcome;
       const needsRetry =
@@ -127,26 +134,37 @@ export function useLotteryDraw() {
         setFailure({ poolId, message, retryable: needsRetry, partial });
       }
       if (completed.length === 0) return;
+      const hasRemainingUnsent = errorClass === null && remainingUnsent > 0;
+      const notice = partial
+        ? t("luchikey.lottery.batchPartial", partial)
+        : hasRemainingUnsent
+          ? t("luchikey.lottery.batchPartialRemaining", {
+              done: completed.length,
+              total,
+              remaining: remainingUnsent,
+            })
+          : undefined;
       setResult({
         draws: completed,
-        notice: partial
-          ? t("luchikey.lottery.batchPartial", partial)
-          : undefined,
-        // 全部确认了：显示出来以后再删键（中途关掉应用，下次重放出同样的结果）
-        settle: errorClass === null ? { userId: owner, poolId } : null,
+        notice,
+        // 全部确认且无剩余未抽项：显示出来以后再删键
+        settle:
+          errorClass === null && !hasRemainingUnsent
+            ? { userId: owner, poolId }
+            : null,
       });
     },
     [queryClient, reportError, t],
   );
 
+  /** 发起新一批抽奖（仅当该奖池没有未结束批次时） */
   const draw = useCallback(
     async (poolId: number, count: DrawCount) => {
       if (inFlightRef.current || userId === null) return;
-      const pending = readPendingDraw(userId, poolId);
-      const keys =
-        pending ?? Array.from({ length: count }, () => crypto.randomUUID());
+      if (readPendingDrawBatch(userId, poolId) !== null) return;
+      const keys = Array.from({ length: count }, () => crypto.randomUUID());
       setFailure(null);
-      if (pending === null && !savePendingDraw(userId, poolId, keys)) {
+      if (!savePendingDrawBatch(userId, poolId, keys)) {
         const message = t("luchikey.lottery.saveKeyFailed");
         toast.error(message);
         setFailure({ poolId, message, retryable: false });
@@ -163,19 +181,203 @@ export function useLotteryDraw() {
           keys,
           draw: lotteryApi.draw,
           shouldContinue: alive,
+          onBeforeItem: (key) => markPendingDrawSent(userId, poolId, key),
+          onItemConfirmed: (key, drawn) =>
+            markPendingDrawConfirmed(userId, poolId, key, drawn),
           onProgress: (done) => {
             if (alive()) setProgress({ poolId, done, total: keys.length });
           },
         });
         // 页面关了、账号换了：键留在原账号名下，界面不动
         if (outcome.stopped || !alive()) return;
-        finish(userId, poolId, pending !== null, outcome);
+        finish(userId, poolId, false, outcome);
       } finally {
         inFlightRef.current = false;
         if (mountedRef.current) setProgress(null);
       }
     },
     [finish, queryClient, t, userId],
+  );
+
+  /** 查询上次结果：只重放 `sent` 状态的键，绝不发送 `unsent` 键 */
+  const queryPending = useCallback(
+    async (poolId: number) => {
+      if (inFlightRef.current || userId === null) return;
+      const batch = readPendingDrawBatch(userId, poolId);
+      if (!batch) return;
+      const sentKeys = batch.items
+        .filter((item) => item.state === "sent")
+        .map((item) => item.key);
+      const alreadyConfirmed = batch.items
+        .filter(
+          (item): item is typeof item & { draw: LotteryDraw } =>
+            item.state === "confirmed" && item.draw !== undefined,
+        )
+        .map((item) => item.draw);
+      const unsentCount = batch.items.filter(
+        (item) => item.state === "unsent",
+      ).length;
+      if (sentKeys.length === 0) {
+        if (alreadyConfirmed.length > 0) {
+          const allConfirmed = unsentCount === 0;
+          setResult({
+            draws: alreadyConfirmed,
+            notice: allConfirmed
+              ? undefined
+              : t("luchikey.lottery.batchPartialRemaining", {
+                  done: alreadyConfirmed.length,
+                  total: batch.items.length,
+                  remaining: unsentCount,
+                }),
+            settle: allConfirmed ? { userId, poolId } : null,
+          });
+        }
+        return;
+      }
+      setFailure(null);
+      inFlightRef.current = true;
+      const target = captureProfileTarget(queryClient);
+      const alive = () =>
+        mountedRef.current && isSameSessionTarget(queryClient, target);
+      setProgress({ poolId, done: 0, total: sentKeys.length });
+      try {
+        const outcome = await runDrawBatch({
+          poolId,
+          keys: sentKeys,
+          draw: lotteryApi.draw,
+          shouldContinue: alive,
+          onItemConfirmed: (key, drawn) =>
+            markPendingDrawConfirmed(userId, poolId, key, drawn),
+          onProgress: (done) => {
+            if (alive()) setProgress({ poolId, done, total: sentKeys.length });
+          },
+        });
+        if (outcome.stopped || !alive()) return;
+        const combined: DrawBatchOutcome = {
+          ...outcome,
+          completed: [...alreadyConfirmed, ...outcome.completed],
+          total: batch.items.length,
+        };
+        finish(userId, poolId, true, combined, unsentCount);
+      } finally {
+        inFlightRef.current = false;
+        if (mountedRef.current) setProgress(null);
+      }
+    },
+    [finish, queryClient, t, userId],
+  );
+
+  /** 显式继续执行剩余尚未发出的 `unsent` 次数（仅当没有 `sent` 项时允许） */
+  const continueRemaining = useCallback(
+    async (poolId: number) => {
+      if (inFlightRef.current || userId === null) return;
+      const batch = readPendingDrawBatch(userId, poolId);
+      if (!batch) return;
+      if (batch.items.some((item) => item.state === "sent")) return;
+      const unsentKeys = batch.items
+        .filter((item) => item.state === "unsent")
+        .map((item) => item.key);
+      if (unsentKeys.length === 0) return;
+      const alreadyConfirmed = batch.items
+        .filter(
+          (item): item is typeof item & { draw: LotteryDraw } =>
+            item.state === "confirmed" && item.draw !== undefined,
+        )
+        .map((item) => item.draw);
+      setFailure(null);
+      inFlightRef.current = true;
+      const target = captureProfileTarget(queryClient);
+      const alive = () =>
+        mountedRef.current && isSameSessionTarget(queryClient, target);
+      setProgress({
+        poolId,
+        done: alreadyConfirmed.length,
+        total: batch.items.length,
+      });
+      try {
+        const outcome = await runDrawBatch({
+          poolId,
+          keys: unsentKeys,
+          draw: lotteryApi.draw,
+          shouldContinue: alive,
+          onBeforeItem: (key) => markPendingDrawSent(userId, poolId, key),
+          onItemConfirmed: (key, drawn) =>
+            markPendingDrawConfirmed(userId, poolId, key, drawn),
+          onProgress: (done) => {
+            if (alive()) {
+              setProgress({
+                poolId,
+                done: alreadyConfirmed.length + done,
+                total: batch.items.length,
+              });
+            }
+          },
+        });
+        if (outcome.stopped || !alive()) return;
+        const combined: DrawBatchOutcome = {
+          ...outcome,
+          completed: [...alreadyConfirmed, ...outcome.completed],
+          total: batch.items.length,
+        };
+        finish(userId, poolId, false, combined);
+      } finally {
+        inFlightRef.current = false;
+        if (mountedRef.current) setProgress(null);
+      }
+    },
+    [finish, queryClient, userId],
+  );
+
+  /** 纯本地查看已确认结果，不发任何请求 */
+  const viewConfirmed = useCallback(
+    (poolId: number) => {
+      if (userId === null) return;
+      const batch = readPendingDrawBatch(userId, poolId);
+      if (!batch) return;
+      const confirmed = batch.items
+        .filter(
+          (item): item is typeof item & { draw: LotteryDraw } =>
+            item.state === "confirmed" && item.draw !== undefined,
+        )
+        .map((item) => item.draw);
+      if (confirmed.length === 0) return;
+      const unsentCount = batch.items.filter(
+        (item) => item.state === "unsent",
+      ).length;
+      const sentCount = batch.items.filter(
+        (item) => item.state === "sent",
+      ).length;
+      const allConfirmed = unsentCount === 0 && sentCount === 0;
+      setResult({
+        draws: confirmed,
+        notice: allConfirmed
+          ? undefined
+          : unsentCount > 0 && sentCount === 0
+            ? t("luchikey.lottery.batchPartialRemaining", {
+                done: confirmed.length,
+                total: batch.items.length,
+                remaining: unsentCount,
+              })
+            : t("luchikey.lottery.batchPartial", {
+                done: confirmed.length,
+                total: batch.items.length,
+              }),
+        settle: allConfirmed ? { userId, poolId } : null,
+      });
+    },
+    [t, userId],
+  );
+
+  /** 放弃尚未发出的剩余次数（有未确认 `sent` 项时不允许丢弃） */
+  const discardPending = useCallback(
+    (poolId: number) => {
+      if (inFlightRef.current || userId === null) return;
+      const batch = readPendingDrawBatch(userId, poolId);
+      if (!batch || batch.items.some((item) => item.state === "sent")) return;
+      dropPendingDraw(userId, poolId);
+      setFailure((current) => (current?.poolId === poolId ? null : current));
+    },
+    [userId],
   );
 
   /** 结果显示完了（揭晓动画播完、跳过，或关掉弹窗）：这一批的键可以删了 */
@@ -201,6 +403,10 @@ export function useLotteryDraw() {
     failure,
     result,
     draw,
+    queryPending,
+    continueRemaining,
+    viewConfirmed,
+    discardPending,
     settleResult,
     closeResult,
   };

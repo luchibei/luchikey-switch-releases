@@ -164,6 +164,10 @@ function LotteryBody({
               drawing.failure?.poolId === pool.id ? drawing.failure : null
             }
             onDraw={(count) => void drawing.draw(pool.id, count)}
+            onQueryPending={() => void drawing.queryPending(pool.id)}
+            onContinueRemaining={() => void drawing.continueRemaining(pool.id)}
+            onViewConfirmed={() => drawing.viewConfirmed(pool.id)}
+            onDiscardPending={() => drawing.discardPending(pool.id)}
             onTopUp={topUp}
             highlighted={highlighted === pool.id}
           />

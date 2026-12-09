@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChartColumn, LogIn, RefreshCw } from "lucide-react";
+import { ChartColumn, LogIn, RefreshCw, RotateCw } from "lucide-react";
 import {
+  FormErrorAlert,
   PillButton,
   SegmentedSwitch,
   SheetHeader,
@@ -19,6 +20,7 @@ import {
 } from "@/lib/luchikey/usageFilters";
 import { DEFAULT_USAGE_SORT, type UsageSort } from "@/lib/api/relayUsage";
 import { formatCount } from "@/lib/luchikey/format";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { granularityFor, localTimezone } from "@/lib/luchikey/usageRange";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
@@ -37,6 +39,7 @@ import { UsageStatTiles } from "./UsageStatTiles";
 import { UsageTrafficPanel } from "./UsageTrafficPanel";
 import { UsageTrend } from "./UsageTrend";
 import {
+  resolveUsageFilterDependencyState,
   useErrorRequestsVisible,
   useUsageErrorCount,
   useUsageLogs,
@@ -110,9 +113,7 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
     saveUsageFilters(effective);
   }, [stale, effective]);
   // 按某把 Key、某个分组筛时，先等列表成功返回（看看还在不在）再查，避免报错期间放行陈旧筛选
-  const keysKnown =
-    (filters.apiKeyId === null || keys.isSuccess) &&
-    (filters.groupId === null || groups.isSuccess);
+  const filterDeps = resolveUsageFilterDependencyState(filters, keys, groups);
 
   const now = new Date();
   const span = filterSpan(effective, now);
@@ -125,7 +126,7 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
     }
   }, [spanKey]);
   const query =
-    keysKnown && span ? usageQueryFor(effective, now, timezone) : null;
+    filterDeps.ready && span ? usageQueryFor(effective, now, timezone) : null;
   const granularity =
     granularityChoice === "auto"
       ? span
@@ -193,8 +194,14 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
     saveUsageFilters(next);
   };
 
-  // 刷新：明细和错误请求回到第一页再取（不把加载过的几十页全重取一遍，限流很紧）
+  // 刷新：明细和错误请求回到第一页再取（不把加载过的几十页全重取一遍，限流很紧）；同时刷新筛选依赖列表
   const refresh = () => {
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.keys,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.groups,
+    });
     void queryClient.resetQueries({
       queryKey: [...relayQueryKeys.accountUsage, "logs"],
     });
@@ -211,7 +218,11 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
       queryKey: [...relayQueryKeys.accountUsage, "traffic"],
     });
   };
-  const fetching = stats.isFetching || snapshot.isFetching || logs.isFetching;
+  const fetching =
+    stats.isFetching ||
+    snapshot.isFetching ||
+    logs.isFetching ||
+    filterDeps.isFetching;
 
   return (
     <>
@@ -281,6 +292,45 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
                     <p className="m-0 py-10 text-center text-[13px] text-[var(--lk-ink-3)]">
                       {t("luchikey.usage.pickRange")}
                     </p>
+                  ) : filterDeps.errorKind !== null ? (
+                    <div
+                      role="alert"
+                      data-testid="lk-usage-filter-deps-error"
+                      className="lk-panel flex flex-col items-start gap-3 px-5 py-4"
+                    >
+                      <FormErrorAlert>
+                        {t(
+                          filterDeps.errorKind === "both"
+                            ? "luchikey.usage.filterDeps.keysAndGroupsFailed"
+                            : filterDeps.errorKind === "keys"
+                              ? "luchikey.usage.filterDeps.keysFailed"
+                              : "luchikey.usage.filterDeps.groupsFailed",
+                          {
+                            error: relayErrorMessage(t, filterDeps.error),
+                          },
+                        )}
+                      </FormErrorAlert>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <PillButton
+                          size="sm"
+                          variant="outline"
+                          icon={RotateCw}
+                          loading={filterDeps.isFetching}
+                          onClick={filterDeps.retry}
+                        >
+                          {t("luchikey.usage.filterDeps.retry")}
+                        </PillButton>
+                        <PillButton
+                          size="sm"
+                          variant="muted"
+                          onClick={() =>
+                            update(filterDeps.clearBlockedFilters(effective))
+                          }
+                        >
+                          {t("luchikey.usage.filterDeps.clearBlocked")}
+                        </PillButton>
+                      </div>
+                    </div>
                   ) : currentTab === "errors" ? (
                     <ErrorRequestList base={query} />
                   ) : (

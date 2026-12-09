@@ -1,10 +1,10 @@
 import { useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { ArrowRight, Gift, RotateCw } from "lucide-react";
+import { ArrowRight, Eye, Gift, RotateCw } from "lucide-react";
 import { FormErrorAlert, PillButton } from "@/components/luchikey/kit";
 import type { LotteryPool } from "@/lib/api/relayLottery";
-import { usePendingDrawKeys } from "@/lib/luchikey/lotteryDrawStore";
+import { usePendingDrawBatch } from "@/lib/luchikey/lotteryDrawStore";
 import { DrawCountSwitch } from "./DrawCountSwitch";
 import { clampDrawCount, isDrawCount, type DrawCount } from "./drawBatch";
 import type { DrawFailure, DrawProgress } from "./useLotteryDraw";
@@ -19,6 +19,10 @@ export interface DrawRowProps {
   busy: boolean;
   failure: DrawFailure | null;
   onDraw: (count: DrawCount) => void;
+  onQueryPending: () => void;
+  onContinueRemaining: () => void;
+  onViewConfirmed: () => void;
+  onDiscardPending: () => void;
   /** 「去充值」；不该给时不传 */
   onTopUp?: () => void;
 }
@@ -33,27 +37,16 @@ function blockedReason(pool: LotteryPool): string | null {
   return null;
 }
 
-function drawLabel(
-  t: TFunction,
-  progress: DrawProgress | null,
-  pending: boolean,
-  count: DrawCount,
-): string {
-  if (progress) {
-    return progress.total > 1
-      ? t("luchikey.lottery.drawingProgress", {
-          done: progress.done,
-          total: progress.total,
-        })
-      : t("luchikey.lottery.drawing");
-  }
-  if (pending) return t("luchikey.lottery.retryDraw");
-  return count > 1
-    ? t("luchikey.lottery.drawMany", { count })
-    : t("luchikey.lottery.draw");
+function progressLabel(t: TFunction, progress: DrawProgress): string {
+  return progress.total > 1
+    ? t("luchikey.lottery.drawingProgress", {
+        done: progress.done,
+        total: progress.total,
+      })
+    : t("luchikey.lottery.drawing");
 }
 
-/** 次数选择、抽奖按钮、去充值，以及为什么抽不了 / 上次出了什么错 */
+/** 次数选择、抽奖按钮、未完成批次恢复/继续/查看、去充值，以及为什么抽不了 / 上次出了什么错 */
 export function DrawRow({
   pool,
   userId,
@@ -61,27 +54,134 @@ export function DrawRow({
   busy,
   failure,
   onDraw,
+  onQueryPending,
+  onContinueRemaining,
+  onViewConfirmed,
+  onDiscardPending,
   onTopUp,
 }: DrawRowProps) {
   const { t } = useTranslation();
-  const pendingKeys = usePendingDrawKeys(userId, pool.id);
-  const pending = pendingKeys !== null;
+  const batch = usePendingDrawBatch(userId, pool.id);
+  const pending = batch !== null;
+  const sentCount = batch
+    ? batch.items.filter((item) => item.state === "sent").length
+    : 0;
+  const unsentCount = batch
+    ? batch.items.filter((item) => item.state === "unsent").length
+    : 0;
+  const confirmedCount = batch
+    ? batch.items.filter(
+        (item) => item.state === "confirmed" && item.draw !== undefined,
+      ).length
+    : 0;
+
   const [selected, setSelected] = useState<DrawCount>(1);
   // 奖池刷新后次数不够所选的连抽：退一档（有待确认的一批时不动）
   const clamped = clampDrawCount(selected, pool.available);
   if (!pending && clamped !== selected) setSelected(clamped);
   const count: DrawCount =
-    pendingKeys && isDrawCount(pendingKeys.length)
-      ? pendingKeys.length
-      : clamped;
+    batch && isDrawCount(batch.items.length) ? batch.items.length : clamped;
   const drawing = progress !== null;
   const blocked = blockedReason(pool);
-  // 有没确认的一批时总能查询（次数可能已经扣了、奖池可能暂停了）
-  const disabled =
-    busy ||
-    drawing ||
-    userId === null ||
-    (!pending && (blocked !== null || pool.available < count));
+
+  const renderActionButtons = () => {
+    if (drawing) {
+      return (
+        <PillButton size="lg" icon={Gift} loading disabled>
+          {progressLabel(t, progress)}
+        </PillButton>
+      );
+    }
+    if (sentCount > 0) {
+      return (
+        <>
+          <PillButton
+            size="lg"
+            icon={RotateCw}
+            disabled={busy || userId === null}
+            onClick={onQueryPending}
+          >
+            {t("luchikey.lottery.retryDraw")}
+          </PillButton>
+          {confirmedCount > 0 && (
+            <PillButton
+              variant="outline"
+              icon={Eye}
+              disabled={busy}
+              onClick={onViewConfirmed}
+            >
+              {t("luchikey.lottery.viewConfirmed", { count: confirmedCount })}
+            </PillButton>
+          )}
+        </>
+      );
+    }
+    if (unsentCount > 0) {
+      return (
+        <>
+          <PillButton
+            size="lg"
+            icon={Gift}
+            disabled={
+              busy ||
+              userId === null ||
+              blocked !== null ||
+              pool.available < unsentCount
+            }
+            onClick={onContinueRemaining}
+          >
+            {t("luchikey.lottery.continueRemaining", { count: unsentCount })}
+          </PillButton>
+          {confirmedCount > 0 && (
+            <PillButton
+              variant="outline"
+              icon={Eye}
+              disabled={busy}
+              onClick={onViewConfirmed}
+            >
+              {t("luchikey.lottery.viewConfirmed", { count: confirmedCount })}
+            </PillButton>
+          )}
+          <PillButton
+            variant="muted"
+            disabled={busy}
+            onClick={onDiscardPending}
+          >
+            {t("luchikey.lottery.discardRemaining")}
+          </PillButton>
+        </>
+      );
+    }
+    if (confirmedCount > 0) {
+      return (
+        <PillButton
+          size="lg"
+          icon={Eye}
+          disabled={busy}
+          onClick={onViewConfirmed}
+        >
+          {t("luchikey.lottery.viewConfirmed", { count: confirmedCount })}
+        </PillButton>
+      );
+    }
+    return (
+      <PillButton
+        size="lg"
+        icon={Gift}
+        disabled={
+          busy ||
+          userId === null ||
+          blocked !== null ||
+          pool.available < count
+        }
+        onClick={() => onDraw(count)}
+      >
+        {count > 1
+          ? t("luchikey.lottery.drawMany", { count })
+          : t("luchikey.lottery.draw")}
+      </PillButton>
+    );
+  };
 
   return (
     <div className="flex flex-col gap-2">
@@ -92,15 +192,7 @@ export function DrawRow({
           available={pool.available}
           disabled={busy || drawing || pending || blocked !== null}
         />
-        <PillButton
-          size="lg"
-          icon={pending ? RotateCw : Gift}
-          loading={drawing}
-          disabled={disabled}
-          onClick={() => onDraw(count)}
-        >
-          {drawLabel(t, progress, pending, count)}
-        </PillButton>
+        {renderActionButtons()}
         {onTopUp && (
           <PillButton
             variant="link"
@@ -110,7 +202,7 @@ export function DrawRow({
             {t("luchikey.lottery.topUp")}
           </PillButton>
         )}
-        {blocked && !pending && !drawing && (
+        {blocked && sentCount === 0 && !drawing && (
           <span className="text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
             {t(blocked)}
           </span>
@@ -131,9 +223,22 @@ export function DrawRow({
             : failure.message}
         </FormErrorAlert>
       )}
-      {pending && !failure && !drawing && (
+      {sentCount > 0 && !failure && !drawing && (
         <p className="m-0 text-[12px] leading-4 text-[var(--lk-ink-3)]">
-          {t("luchikey.lottery.pendingHint")}
+          {unsentCount > 0
+            ? t("luchikey.lottery.pendingHintSplit", {
+                sent: sentCount,
+                unsent: unsentCount,
+              })
+            : t("luchikey.lottery.pendingHint")}
+        </p>
+      )}
+      {sentCount === 0 && unsentCount > 0 && !failure && !drawing && (
+        <p className="m-0 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+          {t("luchikey.lottery.remainingHint", {
+            confirmed: confirmedCount,
+            remaining: unsentCount,
+          })}
         </p>
       )}
     </div>

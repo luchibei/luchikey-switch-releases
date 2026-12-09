@@ -18,11 +18,12 @@ use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncS
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, decrypt_artifact_from_download,
     effective_db_compat_version, encrypt_artifact_for_upload, inspect_remote_encryption, localized,
-    persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
-    validate_download_against_remote_encryption, validate_manifest_compat,
-    validate_upload_against_remote_encryption, verify_artifact, ArtifactMeta, RemoteLayout,
-    SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    persist_sync_success_best_effort, resolve_artifact_remote_path, sha256_hex,
+    validate_artifact_size_limit, validate_download_against_remote_encryption,
+    validate_manifest_compat, validate_upload_against_remote_encryption, verify_artifact,
+    ArtifactMeta, RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
+    MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    REMOTE_SNAPSHOTS_DIR,
 };
 
 #[cfg(test)]
@@ -75,10 +76,13 @@ pub async fn upload(
         allow_plaintext_overwrite,
     )?;
 
-    let dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
-    ensure_remote_directories(&settings.base_url, &dir_segs, &auth).await?;
-
     let snapshot = build_local_snapshot(db, enc_key)?;
+
+    // Ensure both root dir and versioned snapshot subdir exist before uploading artifacts.
+    let mut version_dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
+    version_dir_segs.push(REMOTE_SNAPSHOTS_DIR.to_string());
+    version_dir_segs.push(snapshot.version_id.clone());
+    ensure_remote_directories(&settings.base_url, &version_dir_segs, &auth).await?;
 
     // Optionally encrypt artifacts before upload (content type becomes opaque
     // binary when encryption is active).
@@ -87,11 +91,16 @@ pub async fn upload(
     let (skills_bytes, skills_mime) =
         encrypt_artifact_for_upload(snapshot.skills_zip, "application/zip", enc_key)?;
 
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    let db_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_DB_SQL)?;
+    // Upload order: write versioned artifacts first, then atomically switch manifest last.
+    // An interrupted upload leaves the previous manifest and its versioned objects intact.
+    let db_url = remote_file_url(settings, RemoteLayout::Current, &snapshot.db_remote_path)?;
     put_bytes(&db_url, &auth, db_bytes, db_mime).await?;
 
-    let skills_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_SKILLS_ZIP)?;
+    let skills_url = remote_file_url(
+        settings,
+        RemoteLayout::Current,
+        &snapshot.skills_remote_path,
+    )?;
     put_bytes(&skills_url, &auth, skills_bytes, skills_mime).await?;
 
     let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
@@ -308,7 +317,8 @@ async fn download_and_verify(
     })?;
     validate_artifact_size_limit(artifact_name, meta.size)?;
 
-    let url = remote_file_url(settings, layout, artifact_name)?;
+    let remote_rel_path = resolve_artifact_remote_path(artifact_name, meta)?;
+    let url = remote_file_url(settings, layout, remote_rel_path)?;
     let (bytes, _) = get_bytes(&url, auth, MAX_SYNC_DOWNLOAD_BYTES)
         .await?
         .ok_or_else(|| {
@@ -385,5 +395,189 @@ mod tests {
         };
         let segs = remote_dir_segments(&settings, RemoteLayout::Legacy);
         assert_eq!(segs, vec!["cc-switch-sync", "v2", "default"]);
+    }
+
+    async fn spawn_mock_webdav_server(
+        store: std::sync::Arc<tokio::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+        fail_put_suffix: std::sync::Arc<tokio::sync::Mutex<Option<String>>>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{
+            body::Bytes,
+            extract::Request,
+            http::{Method, StatusCode},
+            response::IntoResponse,
+            Router,
+        };
+
+        let app = Router::new().fallback(move |req: Request| {
+            let store = std::sync::Arc::clone(&store);
+            let fail_put_suffix = std::sync::Arc::clone(&fail_put_suffix);
+            async move {
+                let method = req.method().clone();
+                let path = req.uri().path().to_string();
+                if method.as_str() == "MKCOL" {
+                    return StatusCode::CREATED.into_response();
+                }
+                match method {
+                    Method::PUT => {
+                        if let Some(suffix) = fail_put_suffix.lock().await.as_deref() {
+                            if path.ends_with(suffix) {
+                                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                            }
+                        }
+                        let body: Bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+                            .await
+                            .unwrap_or_default();
+                        store.lock().await.insert(path, body.to_vec());
+                        StatusCode::CREATED.into_response()
+                    }
+                    Method::GET => {
+                        if let Some(bytes) = store.lock().await.get(&path).cloned() {
+                            (StatusCode::OK, bytes).into_response()
+                        } else {
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                    Method::HEAD => {
+                        if store.lock().await.contains_key(&path) {
+                            (StatusCode::OK, [("etag", "\"mock-etag\"")]).into_response()
+                        } else {
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                    _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+                }
+            }
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), handle)
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn versioned_upload_preserves_previous_snapshot_when_second_upload_fails_midway() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
+        let fail_put_suffix = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let (base_url, handle) =
+            spawn_mock_webdav_server(store.clone(), fail_put_suffix.clone()).await;
+
+        let db = crate::database::Database::memory().unwrap();
+        let p1 = crate::provider::Provider::with_id(
+            "p1".into(),
+            "Provider One".into(),
+            serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "tok-1" } }),
+            None,
+        );
+        db.save_provider(&crate::app_config::AppType::Claude, &p1)
+            .unwrap();
+
+        let mut settings = WebDavSyncSettings {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+
+        // 第一次上传完整成功
+        upload(&db, &mut settings, false)
+            .await
+            .expect("first versioned upload");
+
+        // 修改本地数据后第二次上传在写 skills.zip 时中断
+        let p2 = crate::provider::Provider::with_id(
+            "p2".into(),
+            "Provider Two".into(),
+            serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "tok-2" } }),
+            None,
+        );
+        db.save_provider(&crate::app_config::AppType::Claude, &p2)
+            .unwrap();
+        *fail_put_suffix.lock().await = Some("/skills.zip".to_string());
+        assert!(
+            upload(&db, &mut settings, false).await.is_err(),
+            "second upload should fail when skills.zip upload fails"
+        );
+        *fail_put_suffix.lock().await = None;
+
+        // 全新数据库从远端恢复，必须能完整恢复第一次上传的快照（不因第二次半途写入而损坏）
+        let restored_db = crate::database::Database::memory().unwrap();
+        download(&restored_db, &mut settings)
+            .await
+            .expect("previous versioned snapshot must still be restorable");
+        let providers = restored_db
+            .get_all_providers(&crate::app_config::AppType::Claude)
+            .unwrap();
+        assert!(providers.contains_key("p1"));
+        assert!(!providers.contains_key("p2"));
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn download_remains_backward_compatible_with_unversioned_manifest() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
+        let fail_put_suffix = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let (base_url, handle) = spawn_mock_webdav_server(store.clone(), fail_put_suffix).await;
+
+        let src_db = crate::database::Database::memory().unwrap();
+        let p_legacy = crate::provider::Provider::with_id(
+            "legacy-p".into(),
+            "Legacy Provider".into(),
+            serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "tok-legacy" } }),
+            None,
+        );
+        src_db
+            .save_provider(&crate::app_config::AppType::Claude, &p_legacy)
+            .unwrap();
+
+        let snap = build_local_snapshot(&src_db, "").unwrap();
+        let mut legacy_manifest: SyncManifest =
+            serde_json::from_slice(&snap.manifest_bytes).unwrap();
+        for meta in legacy_manifest.artifacts.values_mut() {
+            meta.path = None;
+        }
+        let legacy_manifest_bytes = serde_json::to_vec_pretty(&legacy_manifest).unwrap();
+
+        // 按旧版无版本固定路径写入远端
+        let prefix = format!("/cc-switch-sync/v{PROTOCOL_VERSION}/db-v{DB_COMPAT_VERSION}/default");
+        {
+            let mut map = store.lock().await;
+            map.insert(format!("{prefix}/{REMOTE_DB_SQL}"), snap.db_sql);
+            map.insert(format!("{prefix}/{REMOTE_SKILLS_ZIP}"), snap.skills_zip);
+            map.insert(format!("{prefix}/{REMOTE_MANIFEST}"), legacy_manifest_bytes);
+        }
+
+        let mut settings = WebDavSyncSettings {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+        let dst_db = crate::database::Database::memory().unwrap();
+        download(&dst_db, &mut settings)
+            .await
+            .expect("legacy unversioned snapshot must remain restorable");
+        let providers = dst_db
+            .get_all_providers(&crate::app_config::AppType::Claude)
+            .unwrap();
+        assert!(providers.contains_key("legacy-p"));
+
+        handle.abort();
     }
 }

@@ -1632,6 +1632,7 @@
     "noResumeAgyDesktop": "请在 Antigravity 桌面应用中继续此会话",
     "launchedIn": "已在 {{terminal}} 中运行恢复命令",
     "launchFailed": "无法打开 {{terminal}}：{{error}}。恢复命令已复制，可以粘贴到任意终端运行。",
+    "launchAndCopyFailed": "无法打开 {{terminal}}：{{error}}。自动复制恢复命令也失败了，请手动复制：{{command}}",
     "onlyChat": "只看对话",
     "questions": "提问",
     "questionsMenu": "跳到提问",

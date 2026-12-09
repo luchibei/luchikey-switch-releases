@@ -459,12 +459,25 @@ describe("App integration with MSW", () => {
     expect(
       await screen.findByTestId("add-provider-dialog"),
     ).toBeInTheDocument();
+    // 首次启动模态提示打开时，⌘, 会被 hasOpenModal() 安全拦截，避免在弹窗开启时意外跳走
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    expect(screen.queryByTestId("settings-page")).not.toBeInTheDocument();
+    expect(screen.getByTestId("add-provider-dialog")).toBeInTheDocument();
+
+    // 关闭模态提示后，⌘, 正常进入设置页并关掉供应商面板
+    fireEvent.click(
+      screen.getByRole("button", { name: "firstRunNotice.confirm" }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('[role="dialog"]')).toBeNull(),
+    );
     fireEvent.keyDown(window, { key: ",", metaKey: true });
     expect(await screen.findByTestId("settings-page")).toBeInTheDocument();
     expect(screen.queryByTestId("add-provider-dialog")).not.toBeInTheDocument();
   }, 10_000);
 
   it("asks before leaving an editor page with unsaved changes", async () => {
+    setSettings({ firstRunNoticeConfirmed: true });
     const { default: App } = await import("@/App");
     renderApp(App);
     await waitFor(() =>

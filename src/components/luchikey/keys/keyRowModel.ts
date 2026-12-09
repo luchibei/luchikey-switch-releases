@@ -66,6 +66,26 @@ export function keyStatusText(t: TFunction, status: string): string {
     : t("luchikey.keys.status.unknown", { status });
 }
 
+/** 使用预构建的分组 Map O(K) 解析 Key 所在的分组，避免每行重复建 Map */
+export function resolveKeyGroupsById(
+  key: KeyGroupFields,
+  groupsById: ReadonlyMap<number, RelayGroup>,
+): RelayGroup[] {
+  const ids =
+    key.groupIds && key.groupIds.length > 0
+      ? key.groupIds
+      : key.groupId != null
+        ? [key.groupId]
+        : [];
+  const resolved: RelayGroup[] = [];
+  for (const id of ids) {
+    const group =
+      groupsById.get(id) ?? (key.group?.id === id ? key.group : null);
+    if (group !== null) resolved.push(group);
+  }
+  return resolved;
+}
+
 /** 卡面颜色：所在分组都是同一个平台时按平台取；混合平台、没有分组时用默认的藏青 */
 export function keyCardTone(
   key: KeyGroupFields,

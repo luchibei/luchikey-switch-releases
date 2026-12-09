@@ -74,6 +74,7 @@ import {
   lotteryErrorMessage,
 } from "@/components/luchikey/lottery/lotteryText";
 import {
+  markPendingDrawSent,
   readPendingDraw,
   savePendingDraw,
 } from "@/lib/luchikey/lotteryDrawStore";
@@ -281,6 +282,7 @@ describe("drawing", () => {
 
   it("keeps a replayed key on a lost session", async () => {
     savePendingDraw(42, 3, [KEY_3]);
+    markPendingDrawSent(42, 3, KEY_3);
     const expired = { kind: "notSignedIn", message: "signed out" };
     lotteryApi.draw.mockRejectedValueOnce(expired);
     renderPage();

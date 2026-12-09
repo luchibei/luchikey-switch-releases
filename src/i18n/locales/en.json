@@ -1632,6 +1632,7 @@
     "noResumeAgyDesktop": "Continue this session in the Antigravity desktop app",
     "launchedIn": "Ran the resume command in {{terminal}}",
     "launchFailed": "Couldn’t open {{terminal}}: {{error}}. The resume command was copied; paste it into any terminal.",
+    "launchAndCopyFailed": "Couldn’t open {{terminal}}: {{error}}. Could not copy the resume command either; copy it manually: {{command}}",
     "onlyChat": "Chat only",
     "questions": "Prompts",
     "questionsMenu": "Jump to a prompt",

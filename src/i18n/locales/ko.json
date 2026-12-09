@@ -1631,6 +1631,7 @@
     "noResumeAgyDesktop": "이 세션은 Antigravity 데스크톱 앱에서 이어가세요",
     "launchedIn": "{{terminal}}에서 이어가기 명령을 실행했습니다.",
     "launchFailed": "{{terminal}}을(를) 열 수 없습니다: {{error}}. 이어가기 명령을 복사했으니 원하는 터미널에 붙여 넣어 실행하세요.",
+    "launchAndCopyFailed": "{{terminal}}을(를) 열 수 없습니다: {{error}}. 이어가기 명령 복사도 실패했습니다. 직접 복사해 실행하세요: {{command}}",
     "onlyChat": "대화만 보기",
     "questions": "질문",
     "questionsMenu": "질문으로 이동",

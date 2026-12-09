@@ -443,4 +443,80 @@ describe("KeysPage", () => {
       expect(screen.queryByTestId("lk-create-key-dialog")).toBeNull(),
     );
   });
+
+  it("requires disable confirmation when a local tool config is still loading", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.keys.mockResolvedValue([
+      apiKey({ id: 10, key: "sk-plain-0010ffff", name: "普通密钥" }),
+    ]);
+    // 模拟 Codex 本地配置一直处于加载中，Claude / Gemini 已返回空配置
+    providersApi.getAll.mockImplementation((app: string) =>
+      app === "codex" ? new Promise(() => {}) : Promise.resolve({}),
+    );
+    providersApi.getCurrent.mockImplementation((app: string) =>
+      app === "codex" ? new Promise(() => {}) : Promise.resolve(""),
+    );
+
+    renderPage();
+    const row = await screen.findByTestId("lk-key-10");
+    await user.click(within(row).getByRole("button", { name: "更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: "停用" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("停用这把 Key？");
+    expect(dialog).toHaveTextContent("Codex");
+    expect(dialog).toHaveTextContent("尚未确认");
+    expect(keyEditApi.update).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole("button", { name: "停用" }));
+    await waitFor(() =>
+      expect(keyEditApi.update).toHaveBeenCalledWith(10, {
+        status: "inactive",
+      }),
+    );
+  });
+
+  it("requires disable confirmation when reading a local tool config fails", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.keys.mockResolvedValue([
+      apiKey({ id: 11, key: "sk-plain-0011ffff", name: "备用密钥" }),
+    ]);
+    providersApi.getAll.mockImplementation((app: string) =>
+      app === "codex"
+        ? Promise.reject(new Error("permission denied"))
+        : Promise.resolve({}),
+    );
+    providersApi.getCurrent.mockResolvedValue("");
+
+    renderPage();
+    const row = await screen.findByTestId("lk-key-11");
+    await user.click(within(row).getByRole("button", { name: "更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: "停用" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("Codex");
+    expect(dialog).toHaveTextContent("尚未确认");
+    expect(keyEditApi.update).not.toHaveBeenCalled();
+  });
+
+  it("warns about unready tools in delete confirmation when reading a local tool config fails", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.keys.mockResolvedValue([
+      apiKey({ id: 12, key: "sk-plain-0012ffff", name: "待删密钥" }),
+    ]);
+    providersApi.getAll.mockImplementation((app: string) =>
+      app === "codex"
+        ? Promise.reject(new Error("permission denied"))
+        : Promise.resolve({}),
+    );
+    providersApi.getCurrent.mockResolvedValue("");
+
+    renderPage();
+    const row = await screen.findByTestId("lk-key-12");
+    await user.click(within(row).getByRole("button", { name: "更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^删除/ }));
+    const deleteDialog = await screen.findByRole("dialog");
+    expect(deleteDialog).toHaveTextContent("Codex");
+    expect(deleteDialog).toHaveTextContent("尚未确认");
+  });
 });

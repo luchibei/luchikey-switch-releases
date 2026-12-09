@@ -1632,6 +1632,7 @@
     "noResumeAgyDesktop": "このセッションは Antigravity デスクトップアプリで続けてください",
     "launchedIn": "{{terminal}} で再開コマンドを実行しました",
     "launchFailed": "{{terminal}} を開けませんでした：{{error}}。再開コマンドをコピーしたので、任意のターミナルに貼り付けて実行できます。",
+    "launchAndCopyFailed": "{{terminal}} を開けませんでした：{{error}}。再開コマンドのコピーにも失敗したため、手動でコピーしてください：{{command}}",
     "onlyChat": "会話のみ",
     "questions": "質問",
     "questionsMenu": "質問へ移動",

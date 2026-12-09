@@ -96,6 +96,7 @@ beforeEach(() => {
   toast.success.mockReset();
   toast.error.mockReset();
   toast.info.mockReset();
+  toast.warning.mockReset();
   consoleSpies = spyOnConsole();
 });
 
@@ -255,5 +256,42 @@ describe("TwoFactorSetupDialog", () => {
     expect(onClose).toHaveBeenLastCalledWith(false);
     await user.click(within(dialog).getByRole("button", { name: "取消" }));
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows fallback warning instead of promising 60s auto-clear when secret clipboard degrades", async () => {
+    const user = userEvent.setup();
+    copyText.mockResolvedValue({
+      protection: "fallback",
+      clearAfterSecs: null,
+    });
+    const { dialog, code } = await openScan(user);
+
+    await user.click(within(dialog).getByRole("button", { name: "复制密钥" }));
+    await waitFor(() => expect(copyText).toHaveBeenCalledWith(SECRET));
+    expect(toast.success).not.toHaveBeenCalledWith(expect.stringContaining("60 秒后清除"));
+    expect(toast.warning).toHaveBeenCalledWith(
+      expect.stringContaining("不会自动清除"),
+    );
+    expect(
+      within(dialog).getByTestId("lk-totp-secret-copy-fallback"),
+    ).toHaveTextContent("不会自动清除");
+
+    toast.warning.mockReset();
+    toast.success.mockReset();
+
+    await user.type(code, "123456");
+    await within(dialog).findByRole("list", { name: "恢复码" });
+
+    await user.click(within(dialog).getByRole("button", { name: "复制全部" }));
+    await waitFor(() =>
+      expect(copyText).toHaveBeenCalledWith(CODES.join("\n")),
+    );
+    expect(toast.success).not.toHaveBeenCalledWith(expect.stringContaining("60 秒后清除"));
+    expect(toast.warning).toHaveBeenCalledWith(
+      expect.stringContaining("不会自动清除"),
+    );
+    expect(
+      within(dialog).getByText(/已通过普通剪贴板复制恢复码/),
+    ).toBeInTheDocument();
   });
 });

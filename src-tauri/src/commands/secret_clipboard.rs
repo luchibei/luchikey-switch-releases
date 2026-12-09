@@ -13,7 +13,67 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use serde::Serialize;
 use sha2::{Digest, Sha256};
+
+/// 复制秘密后返回给前端的结构化保护状态，避免界面承诺实际不存在的剪贴板保护能力。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretClipboardCopyResult {
+    /// 与前端 `SecretCopyProtection` 对齐：`"protected"` 或 `"fallback"`
+    pub protection: &'static str,
+    /// 是否由原生剪贴板写入并启用了平台敏感标记（如跳过历史）
+    pub protected: bool,
+    /// 是否已设置不进入系统剪贴板历史
+    pub history_excluded: bool,
+    /// 是否已设置不进入云剪贴板同步
+    pub cloud_excluded: bool,
+    /// 是否已设置对剪贴板监视程序隐藏
+    pub monitoring_excluded: bool,
+    /// 是否已安排定时自动清除（且仅在内容未被用户覆盖时清除）
+    pub auto_clear_scheduled: bool,
+    /// 定时自动清除延迟（秒，已经过 [1, 600] 区间裁剪）
+    pub clear_after_secs: u64,
+}
+
+fn platform_protection_status(clear_after_secs: u64) -> SecretClipboardCopyResult {
+    #[cfg(windows)]
+    {
+        SecretClipboardCopyResult {
+            protection: "protected",
+            protected: true,
+            history_excluded: true,
+            cloud_excluded: true,
+            monitoring_excluded: true,
+            auto_clear_scheduled: true,
+            clear_after_secs,
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        SecretClipboardCopyResult {
+            protection: "protected",
+            protected: true,
+            history_excluded: true,
+            cloud_excluded: false,
+            monitoring_excluded: false,
+            auto_clear_scheduled: true,
+            clear_after_secs,
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        SecretClipboardCopyResult {
+            protection: "fallback",
+            protected: false,
+            history_excluded: false,
+            cloud_excluded: false,
+            monitoring_excluded: false,
+            auto_clear_scheduled: true,
+            clear_after_secs,
+        }
+    }
+}
 
 /// 秘密最多多长（密钥 32 个字符，8 个恢复码加说明也就几百字节）
 const MAX_SECRET_BYTES: usize = 4096;
@@ -152,6 +212,41 @@ fn write_secret(text: &str) -> Result<(), String> {
     }
 }
 
+/// 仅当当前剪贴板文本摘要与 `expected_digest` 完全一致时才执行清除；
+/// 一旦用户已复制了其他内容或剪贴板变为非文本，则绝不覆盖或清空。
+fn clear_if_digest_matches_with<ReadFn, ClearFn>(
+    expected_digest: [u8; 32],
+    mut read_current: ReadFn,
+    mut clear_clipboard: ClearFn,
+) -> bool
+where
+    ReadFn: FnMut() -> Option<String>,
+    ClearFn: FnMut(),
+{
+    if read_current().is_some_and(|current| secret_digest(&current) == expected_digest) {
+        clear_clipboard();
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
+fn run_scheduled_clear_with<ReadFn, ClearFn>(
+    generation: u64,
+    read_current: ReadFn,
+    clear_clipboard: ClearFn,
+) -> bool
+where
+    ReadFn: FnMut() -> Option<String>,
+    ClearFn: FnMut(),
+{
+    let Some(pending_digest) = take_pending_if_generation(generation) else {
+        return false;
+    };
+    clear_if_digest_matches_with(pending_digest, read_current, clear_clipboard)
+}
+
 /// 剪贴板里还是摘要匹配的那段秘密时清掉（用户已经复制了别的就不动）
 fn clear_if_digest_matches(expected_digest: [u8; 32]) {
     #[cfg(target_os = "linux")]
@@ -160,13 +255,14 @@ fn clear_if_digest_matches(expected_digest: [u8; 32]) {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(mut clipboard) = holder.take() {
-            if clipboard
-                .get_text()
-                .ok()
-                .is_some_and(|current| secret_digest(&current) == expected_digest)
-            {
-                let _ = clipboard.clear();
-            }
+            let current = clipboard.get_text().ok();
+            clear_if_digest_matches_with(
+                expected_digest,
+                || current.clone(),
+                || {
+                    let _ = clipboard.clear();
+                },
+            );
             return;
         }
     }
@@ -191,13 +287,14 @@ fn clear_if_digest_matches(expected_digest: [u8; 32]) {
         let Ok(mut clipboard) = arboard::Clipboard::new() else {
             return;
         };
-        if clipboard
-            .get_text()
-            .ok()
-            .is_some_and(|current| secret_digest(&current) == expected_digest)
-        {
-            let _ = clipboard.clear();
-        }
+        let current = clipboard.get_text().ok();
+        clear_if_digest_matches_with(
+            expected_digest,
+            || current.clone(),
+            || {
+                let _ = clipboard.clear();
+            },
+        );
     }
 }
 
@@ -222,11 +319,12 @@ pub fn clear_pending_secret() {
 }
 
 /// 复制一段秘密；`clear_after_secs` 秒后（默认 60，最多 600）剪贴板里还是它就清掉。
+/// 返回结构化保护状态，便于前端准确展示实际生效的剪贴板保护能力。
 #[tauri::command]
 pub async fn copy_secret_to_clipboard(
     text: String,
     clear_after_secs: Option<u64>,
-) -> Result<bool, String> {
+) -> Result<SecretClipboardCopyResult, String> {
     if text.is_empty() || text.len() > MAX_SECRET_BYTES {
         return Err("要复制的内容不合规".to_string());
     }
@@ -254,7 +352,7 @@ pub async fn copy_secret_to_clipboard(
         })
         .await;
     });
-    Ok(true)
+    Ok(platform_protection_status(delay.as_secs()))
 }
 
 #[cfg(test)]
@@ -284,5 +382,111 @@ mod tests {
         let _ = set_pending_secret(d1);
         assert_eq!(take_any_pending(), Some(d1));
         assert_eq!(take_any_pending(), None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn scheduled_clear_removes_clipboard_when_secret_unchanged() {
+        let _ = take_any_pending();
+        let clipboard = std::cell::RefCell::new(Some("totp-secret-1234".to_string()));
+        let gen = set_pending_secret(secret_digest("totp-secret-1234"));
+
+        let cleared = run_scheduled_clear_with(
+            gen,
+            || clipboard.borrow().clone(),
+            || {
+                *clipboard.borrow_mut() = None;
+            },
+        );
+        assert!(cleared, "unchanged secret must be cleared when timer fires");
+        assert_eq!(clipboard.into_inner(), None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn scheduled_clear_preserves_clipboard_when_user_overwrote_content() {
+        let _ = take_any_pending();
+        let gen = set_pending_secret(secret_digest("totp-secret-1234"));
+
+        // 定时器触发前，用户复制了新的普通文本
+        let clipboard = std::cell::RefCell::new(Some("user-new-copied-note".to_string()));
+        let mut clear_called = false;
+        let cleared = run_scheduled_clear_with(
+            gen,
+            || clipboard.borrow().clone(),
+            || {
+                clear_called = true;
+                *clipboard.borrow_mut() = None;
+            },
+        );
+        assert!(
+            !cleared && !clear_called,
+            "timer must never clear clipboard after user overwrote it"
+        );
+        assert_eq!(
+            clipboard.into_inner().as_deref(),
+            Some("user-new-copied-note")
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn scheduled_clear_skips_empty_or_non_text_clipboard() {
+        let _ = take_any_pending();
+        let gen = set_pending_secret(secret_digest("recovery-code-abcd"));
+        let mut clear_called = false;
+        let cleared = run_scheduled_clear_with(
+            gen,
+            || None,
+            || {
+                clear_called = true;
+            },
+        );
+        assert!(!cleared && !clear_called);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn older_timer_generation_never_clears_newer_secret() {
+        let _ = take_any_pending();
+        let g1 = set_pending_secret(secret_digest("secret-v1"));
+
+        let clipboard = std::cell::RefCell::new(Some("secret-v2".to_string()));
+        let g2 = set_pending_secret(secret_digest("secret-v2"));
+
+        // 旧定时器晚到：即使触发也绝不能清除较新的秘密
+        let cleared_old = run_scheduled_clear_with(
+            g1,
+            || clipboard.borrow().clone(),
+            || {
+                *clipboard.borrow_mut() = None;
+            },
+        );
+        assert!(!cleared_old);
+        assert_eq!(clipboard.borrow().as_deref(), Some("secret-v2"));
+
+        // 新定时器到期且内容未变：正常清除
+        let cleared_new = run_scheduled_clear_with(
+            g2,
+            || clipboard.borrow().clone(),
+            || {
+                *clipboard.borrow_mut() = None;
+            },
+        );
+        assert!(cleared_new);
+        assert_eq!(clipboard.into_inner(), None);
+    }
+
+    #[test]
+    fn protection_status_serializes_structured_camel_case_fields() {
+        let status = platform_protection_status(60);
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["protection"], "protected");
+        assert_eq!(json["autoClearScheduled"], true);
+        assert_eq!(json["clearAfterSecs"], 60);
+        assert!(json["protected"].is_boolean());
+        assert!(json["historyExcluded"].is_boolean());
+        assert!(json["cloudExcluded"].is_boolean());
+        assert!(json["monitoringExcluded"].is_boolean());
     }
 }

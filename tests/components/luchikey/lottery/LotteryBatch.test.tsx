@@ -176,7 +176,7 @@ describe("multi draws", () => {
     expect(within(group).getByRole("button", { name: "3 连" })).toBeEnabled();
   });
 
-  it("keeps the whole batch when the second key gets lost, then replays it", async () => {
+  it("keeps the whole batch when the second key gets lost, replays only sent key, and requires explicit continue for unsent", async () => {
     lotteryApi.draw
       .mockResolvedValueOnce(draw({ id: 1 }))
       .mockRejectedValueOnce({ kind: "network", message: "offline" });
@@ -193,11 +193,10 @@ describe("multi draws", () => {
     expect(stored()).toEqual(KEYS.slice(0, 3));
     first.unmount();
 
-    // 重新打开、次数已经是 0：照样能查，按原来的 3 个键重放
-    lotteryApi.pools.mockResolvedValue([pool({ available: 0 })]);
+    // 重新打开：点「查询上次抽奖结果」只重放已发出的第 2 个键，绝不自动消耗第 3 个未发出键
+    lotteryApi.pools.mockResolvedValue([pool({ available: 1 })]);
     lotteryApi.draw.mockReset();
     lotteryApi.draw
-      .mockResolvedValueOnce(draw({ id: 1 }))
       .mockResolvedValueOnce(draw({ id: 2 }))
       .mockResolvedValueOnce(draw({ id: 3 }));
     renderPage();
@@ -205,10 +204,26 @@ describe("multi draws", () => {
       within(await card()).getByRole("button", { name: "查询上次抽奖结果" }),
     );
     const replay = await screen.findByRole("dialog");
-    expect(lotteryApi.draw.mock.calls.map((call) => call[1])).toEqual(
-      KEYS.slice(0, 3),
+    expect(lotteryApi.draw.mock.calls.map((call) => call[1])).toEqual([
+      KEYS[1],
+    ]);
+    expect(within(replay).getByText("已确认 2 项奖品")).toBeInTheDocument();
+    expect(
+      within(replay).getByText("本轮已确认 2 / 3 个结果，剩余 1 次尚未抽取。"),
+    ).toBeInTheDocument();
+    await userEvent.click(within(replay).getByRole("button", { name: "好的" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // 显式点击「继续剩余 1 次」才发出第 3 个键并最终结清
+    await userEvent.click(
+      within(await card()).getByRole("button", { name: "继续剩余 1 次" }),
     );
-    expect(within(replay).getByText("已确认 3 项奖品")).toBeInTheDocument();
+    const finalDialog = await screen.findByRole("dialog");
+    expect(lotteryApi.draw.mock.calls.map((call) => call[1])).toEqual([
+      KEYS[1],
+      KEYS[2],
+    ]);
+    expect(within(finalDialog).getByText("已确认 3 项奖品")).toBeInTheDocument();
     await waitFor(() => expect(stored()).toBeNull());
   });
 

@@ -60,16 +60,20 @@ const zh: Messages = {
       copySecret: "复制密钥",
       secretCopied:
         "密钥已复制，请马上粘贴保存（尽量不进剪贴板历史，60 秒后清除）",
+      secretCopiedFallback:
+        "已通过普通剪贴板复制密钥（当前环境不支持受保护剪贴板，不会自动清除，且可能进入剪贴板历史；粘贴后请手动清空）",
       codeLabel: "验证器上的 6 位动态码",
       countdown: "还剩 {{time}}",
       submit: "开启",
     },
     codes: {
       warning:
-        "验证器丢了或换了手机时，可以用恢复码登录，每个只能用一次。关掉这个窗口后就再也看不到了，建议现在保存为 TXT（复制的恢复码会在 60 秒后从剪贴板清除）。",
+        "验证器丢了或换了手机时，可以用恢复码登录，每个只能用一次。关掉这个窗口后就再也看不到了，建议现在保存为 TXT（支持受保护剪贴板的系统会在 60 秒后自动清除，不支持时会提示手动清理）。",
       listLabel: "恢复码",
       copyAll: "复制全部",
       copied: "已复制，请马上粘贴保存（尽量不进剪贴板历史，60 秒后清除）",
+      copiedFallback:
+        "已通过普通剪贴板复制恢复码（当前环境不支持受保护剪贴板，不会自动清除，且可能进入剪贴板历史；粘贴保存后请手动清空）",
       saveTxt: "保存为 TXT",
       saved: "已保存到 {{path}}",
       saveFailed: "没保存成功，请换个位置再试，或点「复制全部」",
@@ -164,16 +168,20 @@ const zhTW: Messages = {
       copySecret: "複製金鑰",
       secretCopied:
         "金鑰已複製，請馬上貼上儲存（盡量不進剪貼簿歷史，60 秒後清除）",
+      secretCopiedFallback:
+        "已透過一般剪貼簿複製金鑰（目前環境不支援受保護剪貼簿，不會自動清除，且可能進入剪貼簿歷史；貼上後請手動清空）",
       codeLabel: "驗證器上的 6 位數動態碼",
       countdown: "還剩 {{time}}",
       submit: "開啟",
     },
     codes: {
       warning:
-        "驗證器遺失或換了手機時，可以用復原碼登入，每個只能用一次。關掉這個視窗後就再也看不到了，建議現在儲存為 TXT（複製的復原碼會在 60 秒後從剪貼簿清除）。",
+        "驗證器遺失或換了手機時，可以用復原碼登入，每個只能用一次。關掉這個視窗後就再也看不到了，建議現在儲存為 TXT（支援受保護剪貼簿的系統會在 60 秒後自動清除，不支援時會提示手動清理）。",
       listLabel: "復原碼",
       copyAll: "全部複製",
       copied: "已複製，請馬上貼上儲存（盡量不進剪貼簿歷史，60 秒後清除）",
+      copiedFallback:
+        "已透過一般剪貼簿複製復原碼（目前環境不支援受保護剪貼簿，不會自動清除，且可能進入剪貼簿歷史；貼上儲存後請手動清空）",
       saveTxt: "儲存為 TXT",
       saved: "已儲存到 {{path}}",
       saveFailed: "沒有儲存成功，請換個位置再試，或按「全部複製」",
@@ -273,17 +281,21 @@ const en: Messages = {
       copySecret: "Copy key",
       secretCopied:
         "Key copied. Paste and save it now (kept out of clipboard history where supported, cleared after 60 s)",
+      secretCopiedFallback:
+        "Key copied via the standard clipboard (protected clipboard is unavailable here; it will not auto-clear and may enter clipboard history—clear it manually after pasting)",
       codeLabel: "6-digit code from your authenticator",
       countdown: "{{time}} left",
       submit: "Turn on",
     },
     codes: {
       warning:
-        "If you lose your authenticator or change phones, you can sign in with a recovery code. Each code works once. You can't see them again after closing this window, so save them as TXT now (copied codes are cleared from the clipboard after 60 s).",
+        "If you lose your authenticator or change phones, you can sign in with a recovery code. Each code works once. You can't see them again after closing this window, so save them as TXT now (where protected clipboard is supported, copied codes auto-clear after 60 s; otherwise clear them manually).",
       listLabel: "Recovery codes",
       copyAll: "Copy all",
       copied:
         "Copied. Paste and save them now (kept out of clipboard history where supported, cleared after 60 s)",
+      copiedFallback:
+        "Copied via the standard clipboard (protected clipboard is unavailable here; it will not auto-clear and may enter clipboard history—clear it manually after saving)",
       saveTxt: "Save as TXT",
       saved: "Saved to {{path}}",
       saveFailed:
