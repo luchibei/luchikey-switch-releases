@@ -236,7 +236,7 @@ describe("editionTranslation", () => {
       expect(translation.providerForm.partnerPromotion.luchikey).toBeTruthy();
       // 上游的同级键还在
       expect(translation.providerForm.partnerPromotion.kimi).toBeTruthy();
-      expect(translation.firstRunNotice.confirm).toBeTruthy();
+      expect(translation.firstRunNotice.bodyOfficial).toBeTruthy();
     }
   });
 

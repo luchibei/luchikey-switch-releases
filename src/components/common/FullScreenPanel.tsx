@@ -7,7 +7,10 @@ import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { isTextEditableTarget } from "@/utils/domUtils";
+import {
+  FULL_SCREEN_PANEL_ATTRIBUTE,
+  isTextEditableTarget,
+} from "@/utils/domUtils";
 import {
   useScopedUnsavedChangesTracker,
   useUnsavedChangesFlag,
@@ -201,6 +204,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
       <AnimatePresence>
         {isOpen && (
           <motion.div
+            {...{ [FULL_SCREEN_PANEL_ATTRIBUTE]: "" }}
             initial={
               disableMotion
                 ? false

@@ -42,6 +42,19 @@ describe("disableContextMenu", () => {
     }
   });
 
+  it("keeps the native menu on selectable content areas", () => {
+    stop = disableContextMenu();
+    mount(`
+      <div class="selectable"><p id="msg">message</p></div>
+      <pre id="pre">log line</pre>
+      <p><code id="inline">inline_code</code></p>
+    `);
+
+    for (const id of ["msg", "pre", "inline"]) {
+      expect(nativeMenuShown(document.getElementById(id)!)).toBe(true);
+    }
+  });
+
   it("keeps the native menu while text is selected", () => {
     stop = disableContextMenu();
     mount(`<p id="text">只读文字</p>`);

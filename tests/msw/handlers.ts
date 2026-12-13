@@ -44,6 +44,9 @@ const withJson = async <T>(request: Request): Promise<T> => {
 const success = <T>(payload: T) => HttpResponse.json(payload as any);
 
 export const handlers = [
+  http.post("http://tauri.local/get_qoder_auth_status", () =>
+    HttpResponse.json({ installed: true, loggedIn: false }),
+  ),
   http.post(`${TAURI_ENDPOINT}/fetch_models_dev`, () =>
     success(JSON.stringify({})),
   ),
@@ -542,6 +545,7 @@ export const handlers = [
       });
     },
   ),
+  http.post(`${TAURI_ENDPOINT}/open_prompt_folder`, () => success(true)),
   http.post(`${TAURI_ENDPOINT}/get_claude_desktop_status`, () =>
     success({
       supported: true,
@@ -553,6 +557,10 @@ export const handlers = [
       gatewayTokenConfigured: false,
     }),
   ),
+  http.post(`${TAURI_ENDPOINT}/get_agy_admin_gateway_path`, () =>
+    success(null),
+  ),
+
   http.post(`${TAURI_ENDPOINT}/get_agy_desktop_status`, () =>
     success({
       supported: true,
@@ -647,6 +655,7 @@ export const handlers = [
       signedIn: false,
       expired: false,
       issuer: null,
+      grantFingerprint: null,
       profile: null,
       wallets: [],
       bonusWallets: [],
@@ -657,6 +666,8 @@ export const handlers = [
   ),
   http.post(`${TAURI_ENDPOINT}/workbuddy_account_live_state`, () =>
     success({
+      edition: "cn",
+      installed: true,
       running: false,
       signedIn: false,
       recognized: false,
@@ -681,4 +692,16 @@ export const handlers = [
       domain: null,
     }),
   ),
+  // 原生剪贴板命令：在 jsdom 测试里透传给被 spy 的 navigator.clipboard.writeText（若存在）
+  http.post(`${TAURI_ENDPOINT}/copy_text_to_clipboard`, async ({ request }) => {
+    const body = (await request.json()) as { text?: string };
+    if (
+      typeof body?.text === "string" &&
+      typeof navigator !== "undefined" &&
+      navigator.clipboard?.writeText
+    ) {
+      await navigator.clipboard.writeText(body.text);
+    }
+    return success(null);
+  }),
 ];

@@ -134,9 +134,13 @@ pub fn open_path(app: &AppHandle, path: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// 在文件管理器中显示文件或目录。AppImage 下改由清洁环境的宿主 `xdg-open` 打开所在目录，
-/// 避免挂载点里的 `LD_LIBRARY_PATH` / `PATH` 污染宿主的 file manager / D-Bus 调用。
-pub fn reveal_item_in_dir(path: &Path) -> Result<(), String> {
+/// 在文件管理器中显示一个已存在的文件或目录。
+///
+/// 文件：打开所在目录并选中它。目录：Windows / Linux 直接进入目录本身
+/// （#10290；`reveal_item_in_dir` 对目录会停在上一级），macOS 仍在 Finder
+/// 里选中它——`.app` 等包本身也是目录，交给 `open` 会直接启动应用。
+/// AppImage 下改由清洁环境的宿主 `xdg-open` 打开所在目录，避免污染宿主 D-Bus。
+pub fn reveal_path(app: &AppHandle, path: &Path) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if let Some(root) = appimage::mount_root() {
         let dir = if path.is_dir() {
@@ -146,6 +150,13 @@ pub fn reveal_item_in_dir(path: &Path) -> Result<(), String> {
         };
         return appimage::open_with_host_launcher(dir.as_os_str(), &root);
     }
+    #[cfg(not(target_os = "macos"))]
+    if path.is_dir() {
+        // canonicalize 在 Windows 上给的是 `\\?\C:\...`，还原成普通路径再交给资源管理器
+        return open_path(app, dunce::simplified(path));
+    }
+    #[cfg(target_os = "macos")]
+    let _ = app;
 
     tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
 }

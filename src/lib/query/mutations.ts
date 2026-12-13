@@ -17,15 +17,19 @@ import { openclawKeys } from "@/hooks/useOpenClaw";
 import { invalidateHermesProviderCaches } from "@/hooks/useHermes";
 import { invalidateZcodeProviderCaches } from "@/hooks/useZcode";
 import { proxyKeys } from "@/lib/query/proxy";
+import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { usageKeys } from "@/lib/query/usage";
 import { sessionKeys } from "@/lib/query/sessions";
 import { invalidatePiProviderCaches } from "@/lib/query/pi";
 import {
   invalidateAgyLoginCaches,
+  invalidateClaudeOfficialLoginCaches,
   invalidateGrokCliLoginCaches,
 } from "@/lib/query/subscription";
 import { GROKBUILD_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
 import { appHas } from "@/config/appSpecs";
+import { qoderEdition } from "@/config/qoder";
+import { workbuddyEdition } from "@/config/workbuddy";
 
 export const useAddProviderMutation = (appId: AppId) => {
   const queryClient = useQueryClient();
@@ -190,11 +194,23 @@ export const useAddProviderMutation = (appId: AppId) => {
         }),
       );
     },
-    onSettled: async () => {
+    onSettled: async (_data, _error, variables) => {
       if (appHas(appId, "piFamily")) {
         await invalidatePiProviderCaches(queryClient, appId);
       } else if (appId === "agy") {
         await invalidateAgyLoginCaches(queryClient);
+      } else if (
+        appId === "claude" &&
+        (variables.category === "official" ||
+          variables.meta?.authBinding?.authProvider === "claude_official")
+      ) {
+        await invalidateClaudeOfficialLoginCaches(queryClient);
+      } else if (
+        appId === "grokbuild" &&
+        (variables.category === "official" ||
+          variables.ensureGrokBuildOfficialSeed)
+      ) {
+        await invalidateGrokCliLoginCaches(queryClient);
       }
     },
   });
@@ -265,20 +281,27 @@ export const useUpdateProviderMutation = (appId: AppId) => {
         }),
       );
     },
-    onSettled: async () => {
+    onSettled: async (_data, _error, variables) => {
       if (appHas(appId, "piFamily")) {
         await invalidatePiProviderCaches(queryClient, appId);
       } else if (appId === "agy") {
         await invalidateAgyLoginCaches(queryClient);
-      } else if (appId === "kimi") {
-        // 默认模型可能在 Kimi Code 里改过：失败时也重读，页面上的「默认」才跟得上
+      } else if (appId === "kimi" || appId === "qoder") {
+        // 默认模型可能在 Kimi Code / Qoder 里改过：失败时也重读，页面上的「默认」才跟得上
         await queryClient.invalidateQueries({
-          queryKey: ["providers", "kimi"],
+          queryKey: ["providers", appId],
         });
       } else if (appId === "grokbuild") {
         // 保存当前绑号的 Grok 官方卡会把原 CLI 登录收进授权中心再写入绑定的号；
         // 写入失败前也可能已经收过：成功失败都重读
         await invalidateGrokCliLoginCaches(queryClient);
+      } else if (
+        appId === "claude" &&
+        (variables.provider.category === "official" ||
+          variables.provider.meta?.authBinding?.authProvider ===
+            "claude_official")
+      ) {
+        await invalidateClaudeOfficialLoginCaches(queryClient);
       }
     },
   });
@@ -360,10 +383,10 @@ export const useDeleteProviderMutation = (appId: AppId) => {
     onSettled: async () => {
       if (appHas(appId, "piFamily")) {
         await invalidatePiProviderCaches(queryClient, appId);
-      } else if (appId === "kimi") {
-        // 默认模型可能在 Kimi Code 里改过：失败时也重读，页面上的「默认」才跟得上
+      } else if (appId === "kimi" || appId === "qoder") {
+        // 默认模型可能在 Kimi Code / Qoder 里改过：失败时也重读，页面上的「默认」才跟得上
         await queryClient.invalidateQueries({
-          queryKey: ["providers", "kimi"],
+          queryKey: ["providers", appId],
         });
       }
     },
@@ -381,15 +404,13 @@ export const useSwitchProviderMutation = (appId: AppId) => {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
       if (appId === "claude") {
-        // 切到绑了账号的官方卡时，后端可能把原来的默认登录收成了新账号：授权中心要重读
-        await queryClient.invalidateQueries({
-          queryKey: ["managed-auth-status", "claude_official"],
-        });
+        // 切到绑了账号的官方卡时，后端可能把原来的默认登录收成了新账号：授权中心和套餐缓存要重读
+        await invalidateClaudeOfficialLoginCaches(queryClient);
       }
       if (appId === "claude-desktop") {
         await queryClient.invalidateQueries({ queryKey: proxyKeys.status });
         await queryClient.invalidateQueries({
-          queryKey: ["claudeDesktopStatus"],
+          queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
         });
       }
 
@@ -457,6 +478,10 @@ export const useSwitchProviderMutation = (appId: AppId) => {
     onSettled: async () => {
       if (appHas(appId, "piFamily")) {
         await invalidatePiProviderCaches(queryClient, appId);
+      }
+      if (appId === "agy") {
+        // 切卡可能切换 Antigravity 网关或绑定账号；只等快速的登录状态，额度后台异步刷新，不阻塞切卡
+        await invalidateAgyLoginCaches(queryClient, { awaitQuota: false });
       }
       if (appId === "grokbuild") {
         // 切到绑号的 Grok 官方卡时，后端可能把原 CLI 登录收成了新账号；
@@ -527,16 +552,38 @@ export const useDeleteSessionMutation = () => {
 
 export const useSaveSettingsMutation = () => {
   const queryClient = useQueryClient();
+  const { i18n } = useTranslation();
 
   return useMutation({
     mutationFn: async (settings: Settings) => {
+      // 保存前的版本要在保存前从缓存里取：没选版本时改界面语言也会换版本
+      const previous = queryClient.getQueryData<Settings>(["settings"]);
       await settingsApi.save(settings);
+      return {
+        qoderEditionChanged:
+          qoderEdition(previous, i18n.language) !==
+          qoderEdition(settings, i18n.language),
+        workbuddyEditionChanged:
+          workbuddyEdition(previous, i18n.language) !==
+          workbuddyEdition(settings, i18n.language),
+      };
     },
-    onSuccess: async () => {
+    onSuccess: async ({ qoderEditionChanged, workbuddyEditionChanged }) => {
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
       await queryClient.invalidateQueries({
         queryKey: ["opencode", "runtime-models"],
       });
+      // 供应商列表的键不带版本：换了版本不重读，就还显示上一个版本的「已添加 / 默认」
+      if (qoderEditionChanged) {
+        await queryClient.invalidateQueries({
+          queryKey: ["providers", "qoder"],
+        });
+      }
+      if (workbuddyEditionChanged) {
+        await queryClient.invalidateQueries({
+          queryKey: ["providers", "workbuddy"],
+        });
+      }
     },
   });
 };

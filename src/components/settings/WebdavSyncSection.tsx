@@ -267,6 +267,9 @@ export function WebdavSyncSection({
 }: WebdavSyncSectionProps) {
   const { t } = useTranslation();
   const baseId = useId();
+  const syncTypeLabelId = useId();
+  const webdavPresetLabelId = useId();
+  const s3PresetLabelId = useId();
   const queryClient = useQueryClient();
   const [actionState, setActionState] = useState<ActionState>("idle");
   const [dirty, setDirty] = useState(false);
@@ -1243,18 +1246,21 @@ export function WebdavSyncSection({
 
       {/* ─── Sync type selector ───────────────────────────── */}
       <div className="flex items-center gap-4">
-        <label
-          htmlFor={`${baseId}-sync-type`}
+        <span
+          id={syncTypeLabelId}
           className="w-40 text-xs font-medium text-fg-1 shrink-0"
         >
           {t("settings.syncType.label")}
-        </label>
+        </span>
         <Select
           value={syncType}
           onValueChange={handleSyncTypeChange}
           disabled={isLoading || isS3Loading}
         >
-          <SelectTrigger id={`${baseId}-sync-type`} className="text-xs flex-1">
+          <SelectTrigger
+            aria-labelledby={syncTypeLabelId}
+            className="text-xs flex-1"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -1273,19 +1279,19 @@ export function WebdavSyncSection({
           <div className="space-y-3">
             {/* Service preset selector */}
             <div className="flex items-center gap-4">
-              <label
-                htmlFor={`${baseId}-webdav-preset`}
+              <span
+                id={webdavPresetLabelId}
                 className="w-40 text-xs font-medium text-fg-1 shrink-0"
               >
                 {t("settings.webdavSync.presets.label")}
-              </label>
+              </span>
               <Select
                 value={presetId}
                 onValueChange={handlePresetChange}
                 disabled={isLoading}
               >
                 <SelectTrigger
-                  id={`${baseId}-webdav-preset`}
+                  aria-labelledby={webdavPresetLabelId}
                   className="text-xs flex-1"
                 >
                   <SelectValue />
@@ -1476,7 +1482,7 @@ export function WebdavSyncSection({
             </p>
           )}
           {showAutoSyncError && (
-            <div className="rounded-lg border border-transparent bg-danger-soft px-3 py-2 text-xs text-danger-text">
+            <div className="selectable rounded-lg border border-transparent bg-danger-soft px-3 py-2 text-xs text-danger-text">
               <p className="font-medium">
                 {t("settings.webdavSync.autoSyncLastErrorTitle")}
               </p>
@@ -1590,19 +1596,19 @@ export function WebdavSyncSection({
           <div className="space-y-3">
             {/* S3 preset selector */}
             <div className="flex items-center gap-4">
-              <label
-                htmlFor={`${baseId}-s3-preset`}
+              <span
+                id={s3PresetLabelId}
                 className="w-40 text-xs font-medium text-fg-1 shrink-0"
               >
                 {t("settings.s3Sync.presets.label")}
-              </label>
+              </span>
               <Select
                 value={s3Preset}
                 onValueChange={handleS3PresetChange}
                 disabled={isS3Loading}
               >
                 <SelectTrigger
-                  id={`${baseId}-s3-preset`}
+                  aria-labelledby={s3PresetLabelId}
                   className="text-xs flex-1"
                 >
                   <SelectValue />
@@ -1882,7 +1888,7 @@ export function WebdavSyncSection({
             </p>
           )}
           {s3ShowAutoSyncError && (
-            <div className="rounded-lg border border-transparent bg-danger-soft px-3 py-2 text-xs text-danger-text">
+            <div className="selectable rounded-lg border border-transparent bg-danger-soft px-3 py-2 text-xs text-danger-text">
               <p className="font-medium">
                 {t("settings.s3Sync.autoSyncLastErrorTitle")}
               </p>

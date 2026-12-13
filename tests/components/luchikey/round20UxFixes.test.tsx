@@ -128,6 +128,7 @@ vi.mock("@/components/luchikey/account/queries", async (importOriginal) => {
 });
 vi.mock("@/tray-panel/api", () => ({
   CHANGED_EVENT: "tray-panel:changed",
+  GLASS_EVENT: "tray-panel:glass",
   HIDE_EVENT: "tray-panel:hide",
   SHOW_EVENT: "tray-panel:show",
   trayPanelApi,

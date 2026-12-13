@@ -198,31 +198,29 @@ describe("shellUxParity", () => {
     expect(screen.getByText(/\.deb|\.tar\.gz/)).toBeInTheDocument();
   });
 
-  it("FirstRunNoticeDialog offers session-dismiss escape hatch when settings save fails", async () => {
+  it("FirstRunNoticeDialog dismisses immediately even when settings save fails", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
     const user = userEvent.setup();
     settingsApiMock.get.mockResolvedValue({
       firstRunNoticeConfirmed: false,
+      onboardingTourSeen: undefined,
     });
     settingsApiMock.save.mockRejectedValueOnce(new Error("EACCES: read-only"));
 
     renderWithQuery(<FirstRunNoticeDialog />);
 
-    const confirmBtn = await screen.findByRole("button", {
-      name: /我知道了|知道了|OK|Confirm|firstRunNotice\.confirm/i,
+    const skipBtn = await screen.findByRole("button", {
+      name: /跳过|Skip|tutorial\.skip/i,
     });
-    await user.click(confirmBtn);
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("EACCES");
-    const dismissBtn = screen.getByRole("button", {
-      name: /本次先关闭|Close for now/i,
-    });
-    await user.click(dismissBtn);
+    await user.click(skipBtn);
 
     await waitFor(() => {
-      expect(
-        screen.queryByRole("button", { name: /本次先关闭|Close for now/i }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
+    expect(settingsApiMock.save).toHaveBeenCalledTimes(1);
+    consoleError.mockRestore();
   });
 
   it("TrayPanel shows retry button instead of infinite spinner on cold load failure without raw i18n keys", async () => {
