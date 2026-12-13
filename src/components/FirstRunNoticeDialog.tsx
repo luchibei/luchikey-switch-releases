@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
 import { useSettingsQuery } from "@/lib/query";
 import { settingsApi } from "@/lib/api";
 import { markSeen } from "@/lib/version";
@@ -47,13 +48,21 @@ export function FirstRunNoticeDialog() {
     setSaveError(null);
     try {
       const { webdavSync: _, ...rest } = settings;
-      // 新装用户看的就是新界面、新版本，「界面改版了」弹窗和更新摘要一并记成已看过
+      // 新装用户看的就是新界面、新版本，「界面改版了」弹窗和更新摘要一并记成已看过；
+      // LuchiKey 版同时记下待自动开启 Codex 本地路由（并把老用户一次性邀请记成已处理，
+      // 等新装用户配好/激活 LuchiKey Codex 中转站时自动进入本地路由，绝不闪现升级邀请弹窗）。
       const version = await getVersion().catch(() => undefined);
       await settingsApi.save({
         ...rest,
         firstRunNoticeConfirmed: true,
         newLayoutNoticeConfirmed: true,
         whatsNewSeenVersion: markSeen(settings.whatsNewSeenVersion, version),
+        ...(LUCHIKEY_SHELL_ENABLED
+          ? {
+              codexAutoLocalRoutingPending: true,
+              localRoutingNoticeConfirmed: true,
+            }
+          : {}),
       });
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
     } catch (error) {

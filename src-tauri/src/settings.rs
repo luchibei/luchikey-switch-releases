@@ -747,6 +747,12 @@ pub struct AppSettings {
     /// User has confirmed the one-time "new layout" dialog shown to upgrading users
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_layout_notice_confirmed: Option<bool>,
+    /// User has answered the one-time "enable local routing" offer (request-upload compression).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_routing_notice_confirmed: Option<bool>,
+    /// Fresh-install marker: auto-enable Codex local routing once Codex activates a LuchiKey relay provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_auto_local_routing_pending: Option<bool>,
     /// Highest app version whose "what's new" summary the user has seen on this device
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whats_new_seen_version: Option<String>,
@@ -937,6 +943,8 @@ impl Default for AppSettings {
             failover_confirmed: None,
             first_run_notice_confirmed: None,
             new_layout_notice_confirmed: None,
+            local_routing_notice_confirmed: None,
+            codex_auto_local_routing_pending: None,
             whats_new_seen_version: None,
             common_config_confirmed: None,
             language: None,
@@ -2312,5 +2320,31 @@ mod tests {
         let mut bad_scheme = base;
         bad_scheme.endpoint = "ftp://minio.local:9000".into();
         assert!(bad_scheme.validate().is_err());
+    }
+
+    #[test]
+    fn local_routing_notice_flags_omit_none_and_roundtrip_camel_case() {
+        let default_json = serde_json::to_value(AppSettings::default()).expect("serialize default");
+        assert!(default_json.get("localRoutingNoticeConfirmed").is_none());
+        assert!(default_json.get("codexAutoLocalRoutingPending").is_none());
+
+        let configured = AppSettings {
+            local_routing_notice_confirmed: Some(true),
+            codex_auto_local_routing_pending: Some(true),
+            ..AppSettings::default()
+        };
+        let encoded = serde_json::to_value(&configured).expect("serialize configured");
+        assert_eq!(
+            encoded["localRoutingNoticeConfirmed"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            encoded["codexAutoLocalRoutingPending"],
+            serde_json::json!(true)
+        );
+
+        let decoded: AppSettings = serde_json::from_value(encoded).expect("deserialize configured");
+        assert_eq!(decoded.local_routing_notice_confirmed, Some(true));
+        assert_eq!(decoded.codex_auto_local_routing_pending, Some(true));
     }
 }

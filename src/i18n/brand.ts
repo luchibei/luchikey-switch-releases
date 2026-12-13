@@ -443,6 +443,16 @@ const zh: Messages = {
       openFailed:
         "打不开控制台，请稍后重试，或在浏览器里访问 sub2api.luchi.cc。",
     },
+    localRoutingNotice: {
+      title: "开启 Codex 本地路由加速上传？",
+      body: "长对话时，Codex 默认不会压缩发往中转站的大请求。开启本地路由后，本应用会在本机先把大请求 gzip 压缩再上传，可减少约 70%–90% 的上传体积，明显缩短长上下文等待时间。\n\n供应商、模型和账号都不变；退出本应用时会自动写回直连，下次启动再接上。之后随时可以在 Codex 页面的「直连 / 路由」页签里切换。",
+      later: "暂不开启",
+      enable: "开启本地路由",
+      enabled: "已为 Codex 开启本地路由",
+      autoEnabled: "已为 Codex 自动开启本地路由（大请求压缩上传）",
+      restartHint: "重启 Codex 后生效；退出本应用时会自动写回直连。",
+      failed: "开启本地路由失败：{{detail}}",
+    },
   },
 };
 
@@ -708,6 +718,16 @@ const zhTW: Messages = {
       openedInBrowser: "沒能在應用程式裡開啟控制台，已改用瀏覽器開啟。",
       openFailed:
         "無法開啟控制台，請稍後重試，或在瀏覽器裡造訪 sub2api.luchi.cc。",
+    },
+    localRoutingNotice: {
+      title: "開啟 Codex 本地路由加速上傳？",
+      body: "長對話時，Codex 預設不會壓縮發往中轉站的大請求。開啟本地路由後，本應用程式會在本機先把大請求 gzip 壓縮再上傳，可減少約 70%–90% 的上傳體積，明顯縮短長上下文等待時間。\n\n供應商、模型和帳號都不變；退出本應用程式時會自動寫回直連，下次啟動再接上。之後隨時可以在 Codex 頁面的「直連 / 路由」頁籤裡切換。",
+      later: "暫不開啟",
+      enable: "開啟本地路由",
+      enabled: "已為 Codex 開啟本地路由",
+      autoEnabled: "已為 Codex 自動開啟本地路由（大請求壓縮上傳）",
+      restartHint: "重新啟動 Codex 後生效；退出本應用程式時會自動寫回直連。",
+      failed: "開啟本地路由失敗：{{detail}}",
     },
   },
 };
@@ -992,6 +1012,18 @@ const en: Messages = {
         "Could not open the console in the app, so it opened in your browser.",
       openFailed:
         "Could not open the console. Try again later, or visit sub2api.luchi.cc in your browser.",
+    },
+    localRoutingNotice: {
+      title: "Enable Codex local routing for faster uploads?",
+      body: "During long conversations, Codex does not compress large requests sent to the relay. With local routing enabled, this app gzip-compresses large requests on your computer before uploading—cutting upload size by roughly 70%–90% and speeding up long-context turns.\n\nYour provider, model and account stay unchanged. When this app exits, Codex automatically reverts to Direct mode and reconnects on next launch. You can switch between Direct and Route anytime on the Codex page.",
+      later: "Not now",
+      enable: "Enable local routing",
+      enabled: "Local routing enabled for Codex",
+      autoEnabled:
+        "Local routing enabled automatically for Codex (compressed uploads)",
+      restartHint:
+        "Restart Codex to apply. Exiting this app automatically restores Direct mode.",
+      failed: "Failed to enable local routing: {{detail}}",
     },
   },
 };
