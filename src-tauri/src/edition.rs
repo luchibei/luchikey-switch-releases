@@ -68,7 +68,7 @@ pub fn is_accepted_deeplink_scheme(scheme: &str) -> bool {
 
 const OFFICIAL_SITE_DOMAINS: &[&str] = &["luchi.cc", "luchikey.cn", "luchikey.com"];
 
-fn resolve_luchikey_domain(relay_host_or_url: Option<&str>) -> Option<&'static str> {
+pub(crate) fn resolve_luchikey_domain(relay_host_or_url: Option<&str>) -> Option<&'static str> {
     let raw = relay_host_or_url.map(str::trim).filter(|s| !s.is_empty())?;
     let host = if raw.contains("://") {
         match url::Url::parse(raw) {

@@ -8,6 +8,7 @@ import {
   OFFICIAL_PROVIDER_IDS,
   RELAY_APPS,
   RELAY_DEFAULT_MODELS,
+  RELAY_ORIGINS,
   RELAY_PROVIDER_IDS,
   RELAY_USAGE_SCRIPT,
   buildRelayCodexConfig,
@@ -102,6 +103,12 @@ describe("relay presets", () => {
         GEMINI_MODEL: RELAY_DEFAULT_MODELS.gemini,
       },
     });
+
+    expect(claude.endpointCandidates).toEqual([...RELAY_ORIGINS]);
+    expect(codex.endpointCandidates).toEqual(
+      RELAY_ORIGINS.map((origin) => `${origin}/v1`),
+    );
+    expect(gemini.endpointCandidates).toEqual([...RELAY_ORIGINS]);
   });
 });
 
@@ -497,8 +504,13 @@ describe("edition branding and surface guards", () => {
       ),
     ).toBe("https://pay.luchikey.cn/pay/1");
     expect(
-      buildRelayProvider("codex", "sk-test", {}, 1, "https://sub2api.luchikey.cn")
-        .websiteUrl,
+      buildRelayProvider(
+        "codex",
+        "sk-test",
+        {},
+        1,
+        "https://sub2api.luchikey.cn",
+      ).websiteUrl,
     ).toBe("https://sub2api.luchikey.cn");
   });
 });

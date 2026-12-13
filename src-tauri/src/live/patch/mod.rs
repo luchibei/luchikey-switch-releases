@@ -248,6 +248,34 @@ pub(crate) fn decode_utf8<'a>(path: &Path, bytes: &'a [u8]) -> Result<&'a str, L
     })
 }
 
+/// 本地代理接管时注入的回环免代理列表，避免宿主机 HTTP(S)_PROXY 劫持本机回环流量。
+pub const LOOPBACK_NO_PROXY_ENTRIES: &[&str] = &["localhost", "127.0.0.1", "::1"];
+pub const LOOPBACK_NO_PROXY: &str = "localhost,127.0.0.1,::1";
+
+/// 将回环免代理项合并进既有的 `NO_PROXY` / `no_proxy` 值：保留用户原有条目与顺序，
+/// 大小写不敏感去重，并在末尾补齐缺失的回环地址。
+pub fn merge_loopback_no_proxy(existing: Option<&str>) -> String {
+    let mut merged: Vec<String> = Vec::new();
+    let mut push_unique = |raw: &str| {
+        let item = raw.trim();
+        if item.is_empty() {
+            return;
+        }
+        if !merged.iter().any(|seen| seen.eq_ignore_ascii_case(item)) {
+            merged.push(item.to_string());
+        }
+    };
+    if let Some(raw) = existing {
+        for part in raw.split(',') {
+            push_unique(part);
+        }
+    }
+    for loopback in LOOPBACK_NO_PROXY_ENTRIES {
+        push_unique(loopback);
+    }
+    merged.join(",")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +286,23 @@ mod tests {
         assert_eq!(line_column(text, 0), (1, 1));
         assert_eq!(line_column(text, 4), (2, 2));
         assert_eq!(line_column(text, text.len()), (3, 2));
+    }
+
+    #[test]
+    fn merge_loopback_no_proxy_preserves_user_entries_and_deduplicates() {
+        assert_eq!(merge_loopback_no_proxy(None), LOOPBACK_NO_PROXY);
+        assert_eq!(merge_loopback_no_proxy(Some("   ")), LOOPBACK_NO_PROXY);
+        assert_eq!(
+            merge_loopback_no_proxy(Some("corp.internal, .local")),
+            "corp.internal,.local,localhost,127.0.0.1,::1"
+        );
+        assert_eq!(
+            merge_loopback_no_proxy(Some("127.0.0.1,corp.internal,LOCALHOST")),
+            "127.0.0.1,corp.internal,LOCALHOST,::1"
+        );
+        assert_eq!(
+            merge_loopback_no_proxy(Some(LOOPBACK_NO_PROXY)),
+            LOOPBACK_NO_PROXY
+        );
     }
 }

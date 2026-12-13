@@ -5,7 +5,12 @@
  */
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { keyAllowedModels } from "@/lib/api/relayKeyEdit";
-import { EDITION, RELAY_APPS, type RelayAppId } from "@/config/edition";
+import {
+  EDITION,
+  RELAY_APPS,
+  mapEditionUrlForHost,
+  type RelayAppId,
+} from "@/config/edition";
 import { extractCodexExperimentalBearerToken } from "@/utils/codexConfigUtils";
 
 export type UnsupportedReason =
@@ -194,14 +199,18 @@ export function codexAllowsImageGeneration(
 export function relayBaseUrlFor(
   key: Pick<RelayApiKey, "groupId" | "groupIds" | "group">,
   groups: readonly RelayGroup[],
+  preferredOrigin?: string | null,
 ): string {
   const resolved = keyGroups(key, groups);
   const antigravity =
     resolved.length > 0 &&
     resolved.every((group) => group.platform === "antigravity");
-  return antigravity
+  const base = antigravity
     ? `${EDITION.relayBaseUrl}/antigravity`
     : EDITION.relayBaseUrl;
+  return preferredOrigin?.trim()
+    ? mapEditionUrlForHost(base, preferredOrigin)
+    : base;
 }
 
 /** 打码显示：前 6 位 + … + 后 4 位；太短的只留前 3 位。 */

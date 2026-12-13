@@ -130,6 +130,7 @@ const PROXY_TEST_TIMEOUT_SECS: u64 = 10;
 const PROXY_TEST_TARGETS: &[&str] = &[
     "https://sub2api.luchi.cc",
     "https://sub2api.luchikey.cn",
+    "https://sub2api.luchikey.com",
     "https://api.anthropic.com",
     "https://httpbin.org/get",
     "https://www.google.com",
@@ -484,6 +485,8 @@ mod tests {
             "all_failed"
         );
         assert!(PROXY_TEST_TARGETS.contains(&"https://sub2api.luchi.cc"));
+        assert!(PROXY_TEST_TARGETS.contains(&"https://sub2api.luchikey.cn"));
+        assert!(PROXY_TEST_TARGETS.contains(&"https://sub2api.luchikey.com"));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::{decode_utf8, KeyPath, LivePatch, LiveWriteError};
+use super::{decode_utf8, merge_loopback_no_proxy, KeyPath, LivePatch, LiveWriteError};
 
 /// 按当前值判断要不要删的谓词（[`JsonPatch::remove_when`]）。
 pub type ValuePredicate = fn(&Value) -> bool;
@@ -34,6 +34,8 @@ pub struct JsonPatch {
     pub remove: Vec<KeyPath>,
     /// 目标值：已存在就原位改值，不存在就追加到父对象末尾（父对象缺失时一并创建）。
     pub set: Vec<(KeyPath, Value)>,
+    /// 以合并方式补齐回环免代理（`NO_PROXY` / `no_proxy`）：保留文件里已有的用户条目并补齐 `localhost,127.0.0.1,::1`。
+    pub merge_no_proxy: Vec<KeyPath>,
     /// 缺失时才写入。
     pub seed: Vec<(KeyPath, Value)>,
     /// 当前值等于其中之一才删除（独有字段切走、残留清理）。`set` 里有同一路径时跳过。
@@ -52,7 +54,12 @@ pub struct JsonPatch {
 
 impl JsonPatch {
     pub fn apply_to(&self, path: &Path, doc: &mut Value) -> Result<(), LiveWriteError> {
-        let targets: HashSet<&KeyPath> = self.set.iter().map(|(key_path, _)| key_path).collect();
+        let targets: HashSet<&KeyPath> = self
+            .set
+            .iter()
+            .map(|(key_path, _)| key_path)
+            .chain(self.merge_no_proxy.iter())
+            .collect();
 
         for scope in &self.clear {
             let Some(map) = object_at_mut(path, doc, &scope.parent.0)? else {
@@ -85,6 +92,37 @@ impl JsonPatch {
                 Some(slot) => *slot = value.clone(),
                 None => {
                     map.insert(key.clone(), value.clone());
+                }
+            }
+        }
+
+        for key_path in &self.merge_no_proxy {
+            let (parent, key) = split(key_path);
+            let map = ensure_object_mut(path, doc, parent)?;
+            let sibling_key = if key == "NO_PROXY" {
+                Some("no_proxy")
+            } else if key == "no_proxy" {
+                Some("NO_PROXY")
+            } else {
+                None
+            };
+            let existing = map
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    sibling_key
+                        .and_then(|sib| map.get(sib))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
+            let merged = merge_loopback_no_proxy(existing);
+            match map.get_mut(key) {
+                Some(slot) => *slot = Value::String(merged),
+                None => {
+                    map.insert(key.clone(), Value::String(merged));
                 }
             }
         }
@@ -573,5 +611,24 @@ mod tests {
             LiveWriteError::Shape { key_path, .. } => assert_eq!(key_path, KeyPath::new(&["env"])),
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn merge_no_proxy_preserves_existing_user_entries_and_appends_loopback() {
+        let env = KeyPath::new(&["env"]);
+        let patch = JsonPatch {
+            merge_no_proxy: vec![env.child("NO_PROXY"), env.child("no_proxy")],
+            ..JsonPatch::default()
+        };
+        let pre = r#"{"env":{"NO_PROXY":"corp.internal,.svc.local"}}"#;
+        let out: Value = serde_json::from_str(&apply(&patch, pre)).unwrap();
+        assert_eq!(
+            out["env"]["NO_PROXY"],
+            json!("corp.internal,.svc.local,localhost,127.0.0.1,::1")
+        );
+        assert_eq!(
+            out["env"]["no_proxy"],
+            json!("corp.internal,.svc.local,localhost,127.0.0.1,::1")
+        );
     }
 }

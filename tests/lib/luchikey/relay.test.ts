@@ -44,6 +44,7 @@ import {
   isRelayProvider,
   providerBaseUrl,
   relayModeOf,
+  resetPreferredRelayOriginForTests,
   resolveEffectiveRelayBaseUrl,
   setCodexRelayImageEnabled,
   switchRelayMode,
@@ -209,6 +210,55 @@ describe("checkRelayKey", () => {
       message: "connection timed out",
     });
   });
+
+  it("prioritizes preferredOrigin and reports fallback origin across all three domains", async () => {
+    resetPreferredRelayOriginForTests();
+    fetchModelsForConfig
+      .mockRejectedValueOnce(new Error("cn timeout"))
+      .mockResolvedValueOnce([{ id: "gpt-6.2-sol", ownedBy: "openai" }]);
+    await expect(
+      checkRelayKey("sk-pref", "https://sub2api.luchikey.cn"),
+    ).resolves.toEqual({
+      status: "ok",
+      relayOrigin: "https://sub2api.luchi.cc",
+      apps: ["codex"],
+      models: { codex: "gpt-6.2-sol" },
+      catalog: { codex: ["gpt-6.2-sol"], gemini: [] },
+      chatModelCount: 1,
+    });
+    expect(fetchModelsForConfig).toHaveBeenNthCalledWith(
+      1,
+      "https://sub2api.luchikey.cn",
+      "sk-pref",
+    );
+    expect(fetchModelsForConfig).toHaveBeenNthCalledWith(
+      2,
+      "https://sub2api.luchi.cc",
+      "sk-pref",
+    );
+
+    fetchModelsForConfig.mockReset();
+    resetPreferredRelayOriginForTests();
+    fetchModelsForConfig
+      .mockRejectedValueOnce(new Error("cc failed"))
+      .mockRejectedValueOnce(new Error("cn failed"))
+      .mockResolvedValueOnce([
+        { id: "claude-sonnet-4-6", ownedBy: "anthropic" },
+      ]);
+    await expect(checkRelayKey("sk-com")).resolves.toEqual({
+      status: "ok",
+      relayOrigin: "https://sub2api.luchikey.com",
+      apps: ["claude"],
+      models: {},
+      catalog: { codex: [], gemini: [] },
+      chatModelCount: 1,
+    });
+    expect(fetchModelsForConfig).toHaveBeenNthCalledWith(
+      3,
+      "https://sub2api.luchikey.com",
+      "sk-com",
+    );
+  });
 });
 
 describe("withRelayKey", () => {
@@ -297,9 +347,7 @@ describe("recognising cards", () => {
   };
 
   it("reads the endpoint from each tool's own place", () => {
-    expect(providerBaseUrl("claude", relay)).toBe(
-      "https://sub2api.luchi.cc",
-    );
+    expect(providerBaseUrl("claude", relay)).toBe("https://sub2api.luchi.cc");
     expect(providerBaseUrl("codex", buildRelayProvider("codex", "k"))).toBe(
       "https://sub2api.luchi.cc/v1",
     );
@@ -712,9 +760,7 @@ describe("review fixes", () => {
       { env: { GOOGLE_GEMINI_BASE_URL: "https://other.example.com" } },
       "sk-new",
     );
-    expect(gemini.env.GOOGLE_GEMINI_BASE_URL).toBe(
-      "https://sub2api.luchi.cc",
-    );
+    expect(gemini.env.GOOGLE_GEMINI_BASE_URL).toBe("https://sub2api.luchi.cc");
   });
 
   it("switches a re-keyed card to a model the new key can use", async () => {

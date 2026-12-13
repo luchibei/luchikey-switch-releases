@@ -9,8 +9,11 @@ use serde_json::{json, Map, Value};
 
 use crate::live::floor;
 use crate::live::patch::json::{ClearScope, JsonPatch};
-use crate::live::patch::{KeyPath, LiveWriteError};
+use crate::live::patch::{KeyPath, LiveWriteError, LOOPBACK_NO_PROXY};
 use crate::live::residue;
+
+/// 代理接管时注入（合并）的免代理环境变量名。
+const PROXY_NO_PROXY_ENV_KEYS: &[&str] = &["NO_PROXY", "no_proxy"];
 
 /// 旧 Bedrock API Key 预设把 Key 写在顶层 `apiKey`，Claude Code 读的是这个变量。
 const BEDROCK_BEARER_ENV: &str = "AWS_BEARER_TOKEN_BEDROCK";
@@ -96,6 +99,19 @@ pub fn direct_patch(prev: Option<&ClaudeProjection>, target: &ClaudeProjection) 
         .iter()
         .map(|(key, values)| (env.child(key), residue::residue_values(values)));
 
+    let mut set = Vec::new();
+    let mut merge_no_proxy = Vec::new();
+    for (key_path, value) in target.set_entries() {
+        if key_path.0.len() == 2
+            && key_path.0[0] == "env"
+            && PROXY_NO_PROXY_ENV_KEYS.contains(&key_path.0[1].as_str())
+        {
+            merge_no_proxy.push(key_path);
+        } else {
+            set.push((key_path, value));
+        }
+    }
+
     JsonPatch {
         clear: vec![
             ClearScope {
@@ -107,9 +123,22 @@ pub fn direct_patch(prev: Option<&ClaudeProjection>, target: &ClaudeProjection) 
                 is_floor: floor::claude_floor_env,
             },
         ],
-        set: target.set_entries(),
+        set,
+        merge_no_proxy,
         remove_if: outgoing.chain(residue).collect(),
         ..JsonPatch::default()
+    }
+}
+
+/// 退出代理接管回到直连时：若 `env.NO_PROXY` / `env.no_proxy` 仍是接管默认写入的纯回环列表，
+/// 则顺手清理恢复原样；若合并过或包含用户自定义免代理域则原样保留。
+pub fn strip_proxy_loopback_no_proxy(patch: &mut JsonPatch) {
+    let env = KeyPath::new(&["env"]);
+    for key in PROXY_NO_PROXY_ENV_KEYS {
+        patch.remove_if.push((
+            env.child(key),
+            vec![Value::String(LOOPBACK_NO_PROXY.to_string())],
+        ));
     }
 }
 
@@ -219,7 +248,12 @@ pub fn tombstone_keys(patch: &JsonPatch, live: &Value) -> Vec<String> {
         return Vec::new();
     };
     let env = KeyPath::new(&["env"]);
-    let set: std::collections::HashSet<&KeyPath> = patch.set.iter().map(|(path, _)| path).collect();
+    let set: std::collections::HashSet<&KeyPath> = patch
+        .set
+        .iter()
+        .map(|(path, _)| path)
+        .chain(patch.merge_no_proxy.iter())
+        .collect();
     before
         .iter()
         .filter(|(key, value)| {
@@ -411,6 +445,12 @@ pub fn proxy_projection(
             };
             env.insert(key.to_string(), placeholder);
         }
+    }
+    for key in PROXY_NO_PROXY_ENV_KEYS {
+        env.insert(
+            (*key).to_string(),
+            Value::String(LOOPBACK_NO_PROXY.to_string()),
+        );
     }
     ClaudeProjection {
         top: Map::new(),
@@ -1450,5 +1490,74 @@ mod tests {
         for key in CLAUDE_HOT_UNSET_EXCLUSIVE_ENV {
             assert!(floor::claude_exclusive_env(key), "{key}");
         }
+    }
+
+    #[test]
+    fn proxy_takeover_merges_loopback_no_proxy_and_exit_preserves_user_entries() {
+        let route = ClaudeProjection::of(&json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://a.example",
+                "ANTHROPIC_AUTH_TOKEN": "sk-a",
+                "ANTHROPIC_MODEL": "claude-sonnet-4-6"
+            }
+        }));
+        let proxy = proxy_projection(
+            &route,
+            "A",
+            "http://127.0.0.1:15721",
+            ProxyAuth::AuthToken,
+            None,
+        );
+        assert_eq!(proxy.env["NO_PROXY"], json!(LOOPBACK_NO_PROXY));
+        assert_eq!(proxy.env["no_proxy"], json!(LOOPBACK_NO_PROXY));
+
+        // 1) 原配置无 NO_PROXY：接管写入默认回环列表，退出代理后自动清理
+        let mut plain_doc = json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://a.example",
+                "ANTHROPIC_AUTH_TOKEN": "sk-a"
+            }
+        });
+        direct_patch(Some(&route), &proxy)
+            .apply_to(Path::new("settings.json"), &mut plain_doc)
+            .unwrap();
+        assert_eq!(plain_doc["env"]["NO_PROXY"], json!(LOOPBACK_NO_PROXY));
+        assert_eq!(plain_doc["env"]["no_proxy"], json!(LOOPBACK_NO_PROXY));
+
+        let mut exit_patch = direct_patch(None, &route);
+        strip_proxy_loopback_no_proxy(&mut exit_patch);
+        exit_patch
+            .apply_to(Path::new("settings.json"), &mut plain_doc)
+            .unwrap();
+        assert!(plain_doc["env"].get("NO_PROXY").is_none());
+        assert!(plain_doc["env"].get("no_proxy").is_none());
+
+        // 2) 原配置已有自定义 NO_PROXY：接管时合并保留，退出代理后不得丢失用户条目
+        let mut custom_doc = json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://a.example",
+                "ANTHROPIC_AUTH_TOKEN": "sk-a",
+                "NO_PROXY": "corp.internal"
+            }
+        });
+        direct_patch(Some(&route), &proxy)
+            .apply_to(Path::new("settings.json"), &mut custom_doc)
+            .unwrap();
+        assert_eq!(
+            custom_doc["env"]["NO_PROXY"],
+            json!("corp.internal,localhost,127.0.0.1,::1")
+        );
+        assert_eq!(
+            custom_doc["env"]["no_proxy"],
+            json!("corp.internal,localhost,127.0.0.1,::1")
+        );
+
+        exit_patch
+            .apply_to(Path::new("settings.json"), &mut custom_doc)
+            .unwrap();
+        assert_eq!(
+            custom_doc["env"]["NO_PROXY"],
+            json!("corp.internal,localhost,127.0.0.1,::1")
+        );
     }
 }

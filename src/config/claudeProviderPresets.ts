@@ -3,7 +3,7 @@
  */
 import { ProviderCategory } from "../types";
 import type { PresetFamilyFields } from "./presetFamilies";
-import { EDITION } from "./edition";
+import { EDITION, RELAY_ORIGINS } from "./edition";
 
 export interface TemplateValueConfig {
   label: string;
@@ -3306,7 +3306,7 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_AUTH_TOKEN: "",
       },
     },
-    endpointCandidates: [EDITION.relayBaseUrl],
+    endpointCandidates: [...RELAY_ORIGINS],
     category: "third_party",
     isPartner: true,
     partnerPromotionKey: "luchikey",

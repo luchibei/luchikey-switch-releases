@@ -430,22 +430,30 @@ export function resetPreferredRelayOriginForTests(): void {
   preferredRelayOrigin = null;
 }
 
-/** 用这把 Key 向中转站要模型列表（主域失败时自动回退国内备用域；会话内粘性记住可用域），据此判断 Key 是否有效、能给哪些工具用。 */
-export async function checkRelayKey(apiKey: string): Promise<RelayKeyCheck> {
+/** 用这把 Key 向中转站要模型列表（优先账号当前有效域，主域失败时自动沿 `.cc -> .cn -> .com` 环形回退；会话内粘性记住可用域），据此判断 Key 是否有效、能给哪些工具用。 */
+export async function checkRelayKey(
+  apiKey: string,
+  preferredOrigin?: string | null,
+): Promise<RelayKeyCheck> {
   let lastErrorMessage = "";
-  const origins = preferredRelayOrigin
-    ? [
-        preferredRelayOrigin,
-        ...RELAY_ORIGINS.filter((origin) => origin !== preferredRelayOrigin),
-      ]
+  const normalizedPreferred = (() => {
+    const origin = originOf(preferredOrigin);
+    return origin && RELAY_ORIGIN_SET.has(origin) ? origin : null;
+  })();
+  const firstOrigin = normalizedPreferred ?? preferredRelayOrigin;
+  const origins = firstOrigin
+    ? [firstOrigin, ...RELAY_ORIGINS.filter((origin) => origin !== firstOrigin)]
     : RELAY_ORIGINS;
   for (const origin of origins) {
     try {
       const models = await fetchModelsForConfig(origin, apiKey);
       preferredRelayOrigin = origin;
+      const includeOrigin =
+        origin !== EDITION.relayBaseUrl ||
+        (normalizedPreferred !== null && origin !== normalizedPreferred);
       return {
         status: "ok",
-        ...(origin !== EDITION.relayBaseUrl ? { relayOrigin: origin } : {}),
+        ...(includeOrigin ? { relayOrigin: origin } : {}),
         ...classifyRelayModels(models.map((model) => model.id)),
       };
     } catch (error) {

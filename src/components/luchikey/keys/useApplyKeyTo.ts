@@ -1,7 +1,12 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
-import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
+import type {
+  RelayAccountStatus,
+  RelayApiKey,
+  RelayGroup,
+} from "@/lib/api/relayAccount";
 import type { RelayAppId } from "@/config/edition";
 import { toast } from "@/lib/toast";
 import {
@@ -9,7 +14,7 @@ import {
   relayBaseUrlFor,
 } from "@/lib/luchikey/keyTools";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { usePublicSettings } from "../account/queries";
+import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import { useApplyRelayKey } from "../useRelayActions";
 
 /** 正在给哪把 Key 配置哪个工具（那一行的「用于…」转圈） */
@@ -26,6 +31,7 @@ export interface ApplyingKey {
  */
 export function useApplyKeyTo(groups: readonly RelayGroup[]) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const applyKey = useApplyRelayKey();
   const publicSettings = usePublicSettings().data;
   const [applying, setApplying] = useState<ApplyingKey | null>(null);
@@ -36,10 +42,13 @@ export function useApplyKeyTo(groups: readonly RelayGroup[]) {
     running.current = true;
     setApplying({ id: key.id, app });
     try {
+      const accountOrigin = queryClient.getQueryData<RelayAccountStatus>(
+        relayQueryKeys.status,
+      )?.effectiveOrigin;
       await applyKey({
         apiKey: key.key,
         apps: [app],
-        baseUrl: relayBaseUrlFor(key, groups),
+        baseUrl: relayBaseUrlFor(key, groups, accountOrigin),
         codexAllowImageGeneration:
           app === "codex"
             ? codexAllowsImageGeneration(

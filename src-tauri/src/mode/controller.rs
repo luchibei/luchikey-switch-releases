@@ -607,6 +607,9 @@ fn write_direct(
                 live_now.claude_exclusive_owner().as_ref(),
                 projection.as_ref().unwrap_or(&empty),
             );
+            if attached {
+                crate::live::project::claude::strip_proxy_loopback_no_proxy(&mut patch);
+            }
             crate::services::provider::claude_official::strip_from_patch(&mut patch);
             // 退出路由（不是退出 CC Switch 时的分离）回到直连的官方卡：和切换一样把它绑的
             // 账号换进 Claude Code 的登录（路由期间可能改过这张卡绑的号）
@@ -658,6 +661,7 @@ fn write_direct(
                     gemini_direct::projection,
                     GeminiProjection::empty,
                 )
+                .strip_proxy_loopback_no_proxy()
             });
             gemini_direct::run(&state.db, op_name, projection.as_ref(), pending_target)
                 .map_err(err)?;

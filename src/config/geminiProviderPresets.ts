@@ -1,7 +1,7 @@
 import type { ProviderCategory } from "@/types";
 import type { AgyPresetModel } from "./agyPresetModels";
 import type { PresetFamilyFields } from "./presetFamilies";
-import { EDITION, RELAY_DEFAULT_MODELS } from "./edition";
+import { EDITION, RELAY_DEFAULT_MODELS, RELAY_ORIGINS } from "./edition";
 
 /**
  * Gemini 预设供应商的视觉主题配置
@@ -1324,7 +1324,7 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     category: "third_party",
     isPartner: true,
     partnerPromotionKey: "luchikey",
-    endpointCandidates: [EDITION.relayBaseUrl],
+    endpointCandidates: [...RELAY_ORIGINS],
     icon: "luchikey",
   },
 ];

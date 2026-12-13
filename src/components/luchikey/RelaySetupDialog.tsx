@@ -26,6 +26,7 @@ import {
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { RELAY_APPS, type RelayAppId } from "@/config/edition";
+import type { RelayAccountStatus } from "@/lib/api/relayAccount";
 import type { ProvidersQueryData } from "@/lib/query/queries";
 import {
   applyRelayKey,
@@ -36,6 +37,7 @@ import {
   resolveEffectiveRelayBaseUrl,
   type RelayKeyCheck,
 } from "@/lib/luchikey/relay";
+import { relayQueryKeys } from "./account/queries";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
 import {
   notifySwitchResultExtras,
@@ -136,8 +138,11 @@ export function RelaySetupDialog({
       return;
     }
     setCheck({ status: "checking" });
+    const accountOrigin = queryClient.getQueryData<RelayAccountStatus>(
+      relayQueryKeys.status,
+    )?.effectiveOrigin;
     const timer = setTimeout(() => {
-      void checkRelayKey(trimmedKey).then((result) => {
+      void checkRelayKey(trimmedKey, accountOrigin).then((result) => {
         if (latestKey.current !== trimmedKey) return;
         setCheck(result);
         if (
@@ -162,7 +167,7 @@ export function RelaySetupDialog({
       });
     }, CHECK_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [open, trimmedKey, accountKeyContext]);
+  }, [open, trimmedKey, accountKeyContext, queryClient]);
 
   const toggleApp = (app: RelayAppId, checked: boolean) => {
     manualSelectionRef.current = true;
@@ -192,10 +197,13 @@ export function RelaySetupDialog({
     try {
       // 识别还没出结果（刚粘贴就点了保存）：等这一次识别，不拿默认模型去建卡；
       // 若用户没手动改过勾选且识别出能用的工具，按识别结果来
+      const accountOrigin = queryClient.getQueryData<RelayAccountStatus>(
+        relayQueryKeys.status,
+      )?.effectiveOrigin;
       let verified: CheckState = check;
       let apps = selected;
       if (verified.status === "idle" || verified.status === "checking") {
-        verified = await checkRelayKey(trimmedKey);
+        verified = await checkRelayKey(trimmedKey, accountOrigin);
         if (
           !manualSelectionRef.current &&
           verified.status === "ok" &&
@@ -226,14 +234,16 @@ export function RelaySetupDialog({
             : codexImageEnabled
         : undefined;
       const verifiedOrigin =
-        verified.status === "ok" ? verified.relayOrigin : undefined;
+        verified.status === "ok"
+          ? (verified.relayOrigin ?? accountOrigin)
+          : accountOrigin;
       const results = await applyRelayKey({
         apiKey: trimmedKey,
         apps,
         activate,
         models: verified.status === "ok" ? verified.models : undefined,
         catalog: verified.status === "ok" ? verified.catalog : undefined,
-        // 是当前账号里的 Key 时按它的分组定请求地址；回退 .cn 验证成功时同步切到 .cn
+        // 是当前账号里的 Key 时按它的分组定请求地址；回退/账号有效域同步切到对应可用域
         baseUrl: resolveEffectiveRelayBaseUrl(
           keyContext.baseUrl,
           verifiedOrigin,

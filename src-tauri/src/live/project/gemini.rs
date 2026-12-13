@@ -13,7 +13,10 @@ use serde_json::{json, Value};
 use crate::live::floor;
 use crate::live::patch::dotenv::DotenvPatch;
 use crate::live::patch::json::JsonPatch;
-use crate::live::patch::KeyPath;
+use crate::live::patch::{KeyPath, LOOPBACK_NO_PROXY};
+
+/// 代理接管时注入（合并）的免代理环境变量名。
+const PROXY_NO_PROXY_ENV_KEYS: &[&str] = &["NO_PROXY", "no_proxy"];
 
 /// Google 登录（官方卡）。
 pub const SELECTED_TYPE_OAUTH: &str = "oauth-personal";
@@ -36,6 +39,8 @@ pub struct GeminiProjection {
     pub selected_type: Option<&'static str>,
     /// `model.name`（Gemini CLI 的 `/model` 写在这里）。行里没有就从 live 删掉。
     pub model_name: Option<Value>,
+    /// 退出代理回到直连时，若 `.env` 里的 `NO_PROXY`/`no_proxy` 仍是纯默认回环列表则自动清理。
+    strip_proxy_no_proxy: bool,
 }
 
 impl GeminiProjection {
@@ -64,6 +69,7 @@ impl GeminiProjection {
                 SELECTED_TYPE_API_KEY
             }),
             model_name,
+            strip_proxy_no_proxy: false,
         }
     }
 
@@ -73,10 +79,18 @@ impl GeminiProjection {
             env: Vec::new(),
             selected_type: None,
             model_name: None,
+            strip_proxy_no_proxy: false,
         }
     }
 
-    /// 代理契约：本地代理地址、占位 Key 和 API Key 认证，加上路由供应商的模型名。
+    /// 退出代理模式写回直连配置时，附带清理接管默认写入的纯回环 `NO_PROXY`/`no_proxy`。
+    pub fn strip_proxy_loopback_no_proxy(mut self) -> Self {
+        self.strip_proxy_no_proxy = true;
+        self
+    }
+
+    /// 代理契约：本地代理地址、占位 Key 和 API Key 认证，加上路由供应商的模型名，
+    /// 同时补齐回环免代理（`NO_PROXY`/`no_proxy`），避免宿主机代理环境变量劫持本地回环流量。
     ///
     /// 路由的其他关键字段（Vertex 选择器、项目、Key 的传法、自定义头）不写：客户端只和
     /// 本地代理说话，上游由代理按路由供应商连接。模型名跟着路由走：换一家模型名不同的
@@ -90,17 +104,40 @@ impl GeminiProjection {
             .collect();
         env.push((BASE_URL_ENV.to_string(), proxy_base_url.to_string()));
         env.push((API_KEY_ENV.to_string(), placeholder.to_string()));
+        for key in PROXY_NO_PROXY_ENV_KEYS {
+            env.push(((*key).to_string(), LOOPBACK_NO_PROXY.to_string()));
+        }
         Self {
             env,
             selected_type: Some(SELECTED_TYPE_API_KEY),
             model_name: route.model_name.clone(),
+            strip_proxy_no_proxy: false,
         }
     }
 
     pub fn env_patch(&self) -> DotenvPatch {
+        let mut set = Vec::new();
+        let mut merge_no_proxy = Vec::new();
+        for (key, value) in &self.env {
+            if PROXY_NO_PROXY_ENV_KEYS.contains(&key.as_str()) {
+                merge_no_proxy.push(key.clone());
+            } else {
+                set.push((key.clone(), value.clone()));
+            }
+        }
+        let remove_if = if self.strip_proxy_no_proxy {
+            PROXY_NO_PROXY_ENV_KEYS
+                .iter()
+                .map(|key| ((*key).to_string(), vec![LOOPBACK_NO_PROXY.to_string()]))
+                .collect()
+        } else {
+            Vec::new()
+        };
         DotenvPatch {
             clear: Some(floor::gemini_floor_env),
-            set: self.env.clone(),
+            set,
+            merge_no_proxy,
+            remove_if,
             ..DotenvPatch::default()
         }
     }
@@ -235,8 +272,44 @@ mod tests {
                 ("GEMINI_MODEL".into(), "m".into()),
                 (BASE_URL_ENV.into(), "http://127.0.0.1:15721".into()),
                 (API_KEY_ENV.into(), "PROXY_MANAGED".into()),
+                ("NO_PROXY".into(), LOOPBACK_NO_PROXY.into()),
+                ("no_proxy".into(), LOOPBACK_NO_PROXY.into()),
             ]
         );
         assert_eq!(contract.selected_type, Some(SELECTED_TYPE_API_KEY));
+    }
+
+    #[test]
+    fn proxy_env_patch_merges_existing_no_proxy_and_cleans_default_on_exit() {
+        let route = GeminiProjection::of(
+            &json!({"env": {
+                "GOOGLE_GEMINI_BASE_URL": "https://b.example",
+                "GEMINI_API_KEY": "real",
+            }}),
+            false,
+        );
+        let contract =
+            GeminiProjection::proxy_contract(&route, "http://127.0.0.1:15721", "PROXY_MANAGED");
+
+        let pre_custom = "NO_PROXY=corp.internal\nGEMINI_API_KEY=real\nGOOGLE_GEMINI_BASE_URL=https://b.example\n";
+        let after_enter = apply_env(&contract, pre_custom);
+        assert_eq!(
+            after_enter,
+            "NO_PROXY=corp.internal,localhost,127.0.0.1,::1\nGEMINI_API_KEY=PROXY_MANAGED\nGOOGLE_GEMINI_BASE_URL=http://127.0.0.1:15721\nno_proxy=corp.internal,localhost,127.0.0.1,::1\n"
+        );
+        // 退出代理保留合并过的自定义 NO_PROXY
+        let after_exit_custom =
+            apply_env(&route.clone().strip_proxy_loopback_no_proxy(), &after_enter);
+        assert!(after_exit_custom.contains("NO_PROXY=corp.internal,localhost,127.0.0.1,::1"));
+
+        // 原无 NO_PROXY：进入写入默认回环，退出自动清理
+        let pre_plain = "GEMINI_API_KEY=real\nGOOGLE_GEMINI_BASE_URL=https://b.example\n";
+        let after_enter_plain = apply_env(&contract, pre_plain);
+        assert!(after_enter_plain.contains("NO_PROXY=localhost,127.0.0.1,::1\n"));
+        assert!(after_enter_plain.contains("no_proxy=localhost,127.0.0.1,::1\n"));
+        let after_exit_plain =
+            apply_env(&route.strip_proxy_loopback_no_proxy(), &after_enter_plain);
+        assert!(!after_exit_plain.contains("NO_PROXY"));
+        assert!(!after_exit_plain.contains("no_proxy"));
     }
 }

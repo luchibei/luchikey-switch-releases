@@ -131,6 +131,20 @@ describe("relayBaseUrlFor", () => {
     expect(relayBaseUrlFor(key({ groupIds: [1, 2] }), groups)).toBe(
       EDITION.relayBaseUrl,
     );
+    expect(
+      relayBaseUrlFor(
+        key({ groupId: 1 }),
+        groups,
+        "https://sub2api.luchikey.cn",
+      ),
+    ).toBe("https://sub2api.luchikey.cn/antigravity");
+    expect(
+      relayBaseUrlFor(
+        key({ groupId: 2 }),
+        groups,
+        "https://sub2api.luchikey.com",
+      ),
+    ).toBe("https://sub2api.luchikey.com");
   });
 });
 

@@ -10,7 +10,7 @@ import type {
 } from "../types";
 import type { PresetTheme } from "./claudeProviderPresets";
 import type { PresetFamilyFields } from "./presetFamilies";
-import { EDITION, buildRelayCodexConfig } from "./edition";
+import { EDITION, RELAY_ORIGINS, buildRelayCodexConfig } from "./edition";
 
 // MiMo 官方 Codex 目录的系统提示词。
 // https://mimo.mi.com/docs/tokenplan/integration/codex-configuration
@@ -5198,7 +5198,7 @@ requires_openai_auth = true`,
     apiKeyUrl: EDITION.apiKeysUrl,
     auth: generateThirdPartyAuth(""),
     config: buildRelayCodexConfig(),
-    endpointCandidates: [EDITION.relayCodexBaseUrl],
+    endpointCandidates: RELAY_ORIGINS.map((origin) => `${origin}/v1`),
     category: "third_party",
     isPartner: true,
     partnerPromotionKey: "luchikey",

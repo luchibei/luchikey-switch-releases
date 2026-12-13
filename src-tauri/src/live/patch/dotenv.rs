@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::{decode_utf8, LivePatch, LiveWriteError};
+use super::{decode_utf8, merge_loopback_no_proxy, LivePatch, LiveWriteError};
 
 #[derive(Clone, Default)]
 pub struct DotenvPatch {
@@ -13,9 +13,11 @@ pub struct DotenvPatch {
     /// 目标值：第一处原位改写（保留 `export ` 前缀），重复的其余行删掉；没有就追加。
     /// 值按原样写成 `KEY=value`，和 CC Switch 现有的写法一致。
     pub set: Vec<(String, String)>,
-    /// 当前值（去掉引号后）等于其中之一才删除。`set` 里有同名变量时跳过。
+    /// 以合并方式补齐回环免代理（`NO_PROXY` / `no_proxy`）：保留文件里已有的用户条目并补齐 `localhost,127.0.0.1,::1`。
+    pub merge_no_proxy: Vec<String>,
+    /// 当前值（去掉引号后）等于其中之一才删除。`set` / `merge_no_proxy` 里有同名变量时跳过。
     pub remove_if: Vec<(String, Vec<String>)>,
-    /// 按名删掉（所有重复的行）。`set` 里有同名变量时跳过。
+    /// 按名删掉（所有重复的行）。`set` / `merge_no_proxy` 里有同名变量时跳过。
     pub remove: Vec<String>,
 }
 
@@ -35,6 +37,16 @@ impl LivePatch for DotenvPatch {
                     line: 1,
                     column: 1,
                     message: format!("无效的环境变量键或包含换行字符: {key}"),
+                });
+            }
+        }
+        for key in &self.merge_no_proxy {
+            if !is_valid_env_key(key) {
+                return Err(LiveWriteError::Parse {
+                    path: path.to_path_buf(),
+                    line: 1,
+                    column: 1,
+                    message: format!("无效的环境变量键: {key}"),
                 });
             }
         }
@@ -62,7 +74,12 @@ impl LivePatch for DotenvPatch {
                 .collect()
         };
 
-        let targets: HashSet<&str> = self.set.iter().map(|(key, _)| key.as_str()).collect();
+        let targets: HashSet<&str> = self
+            .set
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .chain(self.merge_no_proxy.iter().map(String::as_str))
+            .collect();
 
         if let Some(is_floor) = self.clear {
             lines.retain(|line| {
@@ -93,6 +110,42 @@ impl LivePatch for DotenvPatch {
             if !seen {
                 lines.push(Line {
                     raw: format!("{key}={value}"),
+                    key: Some(key.clone()),
+                });
+            }
+        }
+
+        for key in &self.merge_no_proxy {
+            let sibling_key = if key == "NO_PROXY" {
+                Some("no_proxy")
+            } else if key == "no_proxy" {
+                Some("NO_PROXY")
+            } else {
+                None
+            };
+            let existing = last_non_empty_value(&lines, key)
+                .or_else(|| sibling_key.and_then(|sib| last_non_empty_value(&lines, sib)));
+            let merged = merge_loopback_no_proxy(existing.as_deref());
+            let mut seen = false;
+            lines.retain_mut(|line| {
+                if line.key.as_deref() != Some(key.as_str()) {
+                    return true;
+                }
+                if seen {
+                    return false;
+                }
+                seen = true;
+                let export = if line.raw.trim_start().starts_with("export ") {
+                    "export "
+                } else {
+                    ""
+                };
+                line.raw = format!("{export}{key}={merged}");
+                true
+            });
+            if !seen {
+                lines.push(Line {
+                    raw: format!("{key}={merged}"),
                     key: Some(key.clone()),
                 });
             }
@@ -187,6 +240,15 @@ fn unquote(value: &str) -> &str {
     value
 }
 
+fn last_non_empty_value(lines: &[Line], target_key: &str) -> Option<String> {
+    lines
+        .iter()
+        .rev()
+        .find(|line| line.key.as_deref() == Some(target_key))
+        .map(|line| unquote(value_of(&line.raw)).trim().to_string())
+        .filter(|val| !val.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +339,18 @@ mod tests {
             ..DotenvPatch::default()
         };
         assert!(bad_key.apply(Path::new(".env"), None).is_err());
+    }
+
+    #[test]
+    fn merge_no_proxy_preserves_existing_entries_and_export_prefix() {
+        let patch = DotenvPatch {
+            merge_no_proxy: vec!["NO_PROXY".into(), "no_proxy".into()],
+            ..DotenvPatch::default()
+        };
+        let pre = "export NO_PROXY=\"corp.internal,127.0.0.1\"\nDEBUG=1\n";
+        assert_eq!(
+            apply(&patch, Some(pre)),
+            "export NO_PROXY=corp.internal,127.0.0.1,localhost,::1\nDEBUG=1\nno_proxy=corp.internal,127.0.0.1,localhost,::1\n"
+        );
     }
 }

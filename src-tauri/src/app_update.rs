@@ -448,8 +448,29 @@ fn download_page_url(app: &AppHandle) -> String {
     crate::edition::map_url_for_host(crate::edition::DOWNLOAD_URL, origin.as_deref())
 }
 
+fn prioritize_updater_endpoints(
+    mut urls: Vec<url::Url>,
+    effective_origin: Option<&str>,
+) -> Vec<url::Url> {
+    if let Some(target_domain) = crate::edition::resolve_luchikey_domain(effective_origin) {
+        let suffix = format!(".{target_domain}");
+        urls.sort_by_key(|u| {
+            let matches = u
+                .host_str()
+                .map(str::to_ascii_lowercase)
+                .is_some_and(|h| h == target_domain || h.ends_with(&suffix));
+            if matches {
+                0u8
+            } else {
+                1u8
+            }
+        });
+    }
+    urls
+}
+
 fn updater_endpoints_for_app(app: &AppHandle, effective_origin: Option<&str>) -> Vec<url::Url> {
-    let mut urls: Vec<url::Url> = app
+    let urls: Vec<url::Url> = app
         .config()
         .plugins
         .0
@@ -463,19 +484,7 @@ fn updater_endpoints_for_app(app: &AppHandle, effective_origin: Option<&str>) ->
                 .collect()
         })
         .unwrap_or_default();
-    if crate::edition::is_cn_relay_host(effective_origin) {
-        urls.sort_by_key(|u| {
-            let is_cn = u
-                .host_str()
-                .is_some_and(|h| h == "luchikey.cn" || h.ends_with(".luchikey.cn"));
-            if is_cn {
-                0u8
-            } else {
-                1u8
-            }
-        });
-    }
-    urls
+    prioritize_updater_endpoints(urls, effective_origin)
 }
 
 fn build_updater_with_proxy(
@@ -591,24 +600,32 @@ async fn run_download_with_progress(app: &AppHandle, update: &Update) -> Result<
     .map_err(|e| format!("下载更新失败: {e}"))
 }
 
-fn alternate_mirror_download_url(url: &url::Url) -> Option<url::Url> {
-    let host = url.host_str()?.to_ascii_lowercase();
-    let target_relay = if host == "luchi.cc"
-        || host.ends_with(".luchi.cc")
-        || host == "luchikey.com"
-        || host.ends_with(".luchikey.com")
-    {
-        crate::edition::HOME_CN_URL
-    } else if host == "luchikey.cn" || host.ends_with(".luchikey.cn") {
-        crate::edition::HOME_URL
-    } else {
-        return None;
+fn fallback_mirror_download_urls(url: &url::Url) -> Vec<url::Url> {
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+        return Vec::new();
     };
-    let mapped = crate::edition::map_url_for_host(url.as_str(), Some(target_relay));
-    url::Url::parse(&mapped).ok().filter(|u| u != url)
+    let targets: &[&str] = if host == "luchi.cc" || host.ends_with(".luchi.cc") {
+        &[
+            crate::edition::HOME_CN_URL,
+            crate::edition::HOME_FALLBACK_URL,
+        ]
+    } else if host == "luchikey.cn" || host.ends_with(".luchikey.cn") {
+        &[crate::edition::HOME_URL, crate::edition::HOME_FALLBACK_URL]
+    } else if host == "luchikey.com" || host.ends_with(".luchikey.com") {
+        &[crate::edition::HOME_URL, crate::edition::HOME_CN_URL]
+    } else {
+        return Vec::new();
+    };
+    targets
+        .iter()
+        .filter_map(|target_relay| {
+            let mapped = crate::edition::map_url_for_host(url.as_str(), Some(target_relay));
+            url::Url::parse(&mapped).ok().filter(|u| u != url)
+        })
+        .collect()
 }
 
-/// 下载更新安装包（带 600 秒超时保护、`.cn`/`.com` 镜像回退与节流进度事件），并在插件完成 Ed25519 验签后返回。
+/// 下载更新安装包（带 600 秒超时保护、`.cc`/`.cn`/`.com` 三域镜像环形回退与节流进度事件），并在插件完成 Ed25519 验签后返回。
 pub async fn download_update_bytes(
     app: &AppHandle,
     mut update: Update,
@@ -617,29 +634,38 @@ pub async fn download_update_bytes(
     // 覆盖 builder 的 12s 检查超时，避免慢速下载 15~20 MB 安装包在中途超时。
     update.timeout = Some(UPDATE_DOWNLOAD_TIMEOUT);
 
-    if crate::edition::is_cn_relay_host(effective_relay_origin(app).as_deref()) {
-        let mapped = crate::edition::map_url_for_host(
-            update.download_url.as_str(),
-            Some(crate::edition::HOME_CN_URL),
-        );
-        if let Ok(cn_url) = url::Url::parse(&mapped) {
-            update.download_url = cn_url;
+    if let Some(origin) = effective_relay_origin(app) {
+        let mapped = crate::edition::map_url_for_host(update.download_url.as_str(), Some(&origin));
+        if let Ok(mapped_url) = url::Url::parse(&mapped) {
+            update.download_url = mapped_url;
         }
     }
 
+    let initial_url = update.download_url.clone();
     let bytes = match run_download_with_progress(app, &update).await {
         Ok(bytes) => bytes,
-        Err(first_err) => {
-            if let Some(alt_url) = alternate_mirror_download_url(&update.download_url) {
+        Err(mut last_err) => {
+            let mut downloaded = None;
+            for alt_url in fallback_mirror_download_urls(&initial_url) {
                 log::warn!(
-                    "下载更新 {} 失败（{first_err}），尝试切换镜像 {}",
+                    "下载更新 {} 失败（{last_err}），尝试切换镜像 {}",
                     crate::url_for_log(update.download_url.as_str()),
                     crate::url_for_log(alt_url.as_str())
                 );
                 update.download_url = alt_url;
-                run_download_with_progress(app, &update).await?
-            } else {
-                return Err(first_err);
+                match run_download_with_progress(app, &update).await {
+                    Ok(bytes) => {
+                        downloaded = Some(bytes);
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = err;
+                    }
+                }
+            }
+            match downloaded {
+                Some(bytes) => bytes,
+                None => return Err(last_err),
             }
         }
     };
@@ -833,35 +859,100 @@ mod tests {
     }
 
     #[test]
-    fn alternate_mirror_download_url_falls_back_across_cc_cn_com() {
-        let cc = url::Url::parse("https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe")
-            .unwrap();
+    fn fallback_mirror_download_urls_cover_all_three_domains() {
+        let cc =
+            url::Url::parse("https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe").unwrap();
+        let cc_fallbacks: Vec<String> = fallback_mirror_download_urls(&cc)
+            .into_iter()
+            .map(String::from)
+            .collect();
         assert_eq!(
-            alternate_mirror_download_url(&cc)
-                .as_ref()
-                .map(url::Url::as_str),
-            Some("https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe")
+            cc_fallbacks,
+            vec![
+                "https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe",
+                "https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe",
+            ]
         );
 
         let cn = url::Url::parse("https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe")
             .unwrap();
+        let cn_fallbacks: Vec<String> = fallback_mirror_download_urls(&cn)
+            .into_iter()
+            .map(String::from)
+            .collect();
         assert_eq!(
-            alternate_mirror_download_url(&cn)
-                .as_ref()
-                .map(url::Url::as_str),
-            Some("https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe")
+            cn_fallbacks,
+            vec![
+                "https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe",
+                "https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe",
+            ]
         );
 
         let com = url::Url::parse("https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe")
             .unwrap();
+        let com_fallbacks: Vec<String> = fallback_mirror_download_urls(&com)
+            .into_iter()
+            .map(String::from)
+            .collect();
         assert_eq!(
-            alternate_mirror_download_url(&com)
-                .as_ref()
-                .map(url::Url::as_str),
-            Some("https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe")
+            com_fallbacks,
+            vec![
+                "https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe",
+                "https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe",
+            ]
         );
 
         let external = url::Url::parse("https://evil.example/setup.exe").unwrap();
-        assert_eq!(alternate_mirror_download_url(&external), None);
+        assert!(fallback_mirror_download_urls(&external).is_empty());
+    }
+
+    #[test]
+    fn prioritize_updater_endpoints_places_active_domain_first() {
+        let endpoints = vec![
+            url::Url::parse("https://static.luchi.cc/luchikey-switch/latest.json").unwrap(),
+            url::Url::parse("https://static.luchikey.cn/luchikey-switch/latest.json").unwrap(),
+            url::Url::parse("https://static.luchikey.com/luchikey-switch/latest.json").unwrap(),
+        ];
+
+        let for_cn: Vec<String> =
+            prioritize_updater_endpoints(endpoints.clone(), Some("https://sub2api.luchikey.cn"))
+                .into_iter()
+                .map(String::from)
+                .collect();
+        assert_eq!(
+            for_cn,
+            vec![
+                "https://static.luchikey.cn/luchikey-switch/latest.json",
+                "https://static.luchi.cc/luchikey-switch/latest.json",
+                "https://static.luchikey.com/luchikey-switch/latest.json",
+            ]
+        );
+
+        let for_com: Vec<String> =
+            prioritize_updater_endpoints(endpoints.clone(), Some("https://sub2api.luchikey.com"))
+                .into_iter()
+                .map(String::from)
+                .collect();
+        assert_eq!(
+            for_com,
+            vec![
+                "https://static.luchikey.com/luchikey-switch/latest.json",
+                "https://static.luchi.cc/luchikey-switch/latest.json",
+                "https://static.luchikey.cn/luchikey-switch/latest.json",
+            ]
+        );
+
+        let for_none: Vec<String> = prioritize_updater_endpoints(endpoints, None)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            for_none,
+            vec![
+                "https://static.luchi.cc/luchikey-switch/latest.json",
+                "https://static.luchikey.cn/luchikey-switch/latest.json",
+                "https://static.luchikey.com/luchikey-switch/latest.json",
+            ]
+        );
     }
 }

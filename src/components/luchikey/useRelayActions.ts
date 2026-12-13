@@ -220,7 +220,7 @@ export function useAccountKeyContext() {
             : undefined,
         );
         return {
-          baseUrl: relayBaseUrlFor(match, groups),
+          baseUrl: relayBaseUrlFor(match, groups, status.effectiveOrigin),
           codexAllowImageGeneration: imageInfo.allowed,
           codexImageFallbackVia: imageInfo.viaFallback,
           codexImageFallbackGroupName: imageInfo.fallbackGroupName,
@@ -318,6 +318,7 @@ export interface ApplyAccountKeyOptions {
  */
 export function useApplyRelayKey() {
   const { t, i18n } = useTranslation();
+  const queryClient = useQueryClient();
   const refresh = useRefreshTools();
   return useCallback(
     async ({
@@ -327,22 +328,26 @@ export function useApplyRelayKey() {
       codexAllowImageGeneration,
     }: ApplyAccountKeyOptions): Promise<RelayAppResult[]> => {
       if (apps.length === 0) return [];
-      const check = await checkRelayKey(apiKey);
+      const accountOrigin = queryClient.getQueryData<RelayAccountStatus>(
+        relayQueryKeys.status,
+      )?.effectiveOrigin;
+      const check = await checkRelayKey(apiKey, accountOrigin);
       if (check.status === "invalid") {
         toast.error(t("luchikey.setup.invalidKey"));
         return apps.map((appId) => ({ appId, ok: false, error: "invalid" }));
       }
+      const effectiveOrigin =
+        check.status === "ok"
+          ? (check.relayOrigin ?? accountOrigin)
+          : accountOrigin;
       const results = await applyRelayKey({
         apiKey,
         apps,
         activate: true,
         models: check.status === "ok" ? check.models : undefined,
         catalog: check.status === "ok" ? check.catalog : undefined,
-        baseUrl: resolveEffectiveRelayBaseUrl(
-          baseUrl,
-          check.status === "ok" ? check.relayOrigin : undefined,
-        ),
-        relayOrigin: check.status === "ok" ? check.relayOrigin : undefined,
+        baseUrl: resolveEffectiveRelayBaseUrl(baseUrl, effectiveOrigin),
+        relayOrigin: effectiveOrigin,
         codexAllowImageGeneration,
       });
       await refresh(
@@ -386,6 +391,6 @@ export function useApplyRelayKey() {
       }
       return results;
     },
-    [refresh, t, i18n.language],
+    [queryClient, refresh, t, i18n.language],
   );
 }

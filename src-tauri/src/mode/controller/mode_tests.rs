@@ -938,13 +938,89 @@ async fn gemini_proxy_contract_keeps_the_other_env_lines() {
     assert_eq!(
         fs::read_to_string(&env_path).unwrap(),
         format!(
-            "# my notes\nGEMINI_SANDBOX=true\nGEMINI_API_KEY=PROXY_MANAGED\nGOOGLE_GEMINI_BASE_URL={proxy_url}\n"
+            "# my notes\nGEMINI_SANDBOX=true\nGEMINI_API_KEY=PROXY_MANAGED\nGOOGLE_GEMINI_BASE_URL={proxy_url}\nNO_PROXY=localhost,127.0.0.1,::1\nno_proxy=localhost,127.0.0.1,::1\n"
         )
     );
     exit(&state, &AppType::Gemini).await.expect("exit");
     let text = fs::read_to_string(&env_path).unwrap();
     assert!(text.contains("GEMINI_API_KEY=real-key"), "{text}");
     assert!(!text.contains("PROXY_MANAGED"), "{text}");
+    assert!(!text.contains("NO_PROXY"), "{text}");
+    assert!(!text.contains("no_proxy"), "{text}");
+}
+
+#[tokio::test]
+#[serial]
+async fn proxy_takeover_merges_user_no_proxy_for_claude_and_gemini() {
+    let _home = Home::new();
+    seed_settings(
+        r#"{"env":{"ANTHROPIC_BASE_URL":"https://a.example","ANTHROPIC_AUTH_TOKEN":"sk-a","NO_PROXY":"corp.internal"}}"#,
+    );
+    let state = state_with(
+        AppType::Claude,
+        &[claude("a", "https://a.example", json!({}))],
+        "a",
+    )
+    .await;
+    enter(&state, &AppType::Claude, false)
+        .await
+        .expect("enter claude");
+    let live = settings();
+    assert_eq!(
+        live["env"]["NO_PROXY"],
+        "corp.internal,localhost,127.0.0.1,::1"
+    );
+    assert_eq!(
+        live["env"]["no_proxy"],
+        "corp.internal,localhost,127.0.0.1,::1"
+    );
+    exit(&state, &AppType::Claude).await.expect("exit claude");
+    let after_exit = settings();
+    assert_eq!(
+        after_exit["env"]["NO_PROXY"],
+        "corp.internal,localhost,127.0.0.1,::1"
+    );
+
+    let env_path = crate::gemini_config::get_gemini_env_path();
+    fs::create_dir_all(env_path.parent().unwrap()).unwrap();
+    fs::write(
+        &env_path,
+        "NO_PROXY=corp.internal\nGEMINI_API_KEY=real-key\nGOOGLE_GEMINI_BASE_URL=https://g.example\n",
+    )
+    .unwrap();
+    let row = Provider::with_id(
+        "g".to_string(),
+        "G".to_string(),
+        json!({ "env": {
+            "GEMINI_API_KEY": "real-key",
+            "GOOGLE_GEMINI_BASE_URL": "https://g.example"
+        }}),
+        None,
+    );
+    state.db.save_provider(&AppType::Gemini, &row).unwrap();
+    state
+        .db
+        .set_current_provider(&AppType::Gemini, "g")
+        .unwrap();
+    crate::settings::set_current_provider(&AppType::Gemini, Some("g")).unwrap();
+    enter(&state, &AppType::Gemini, false)
+        .await
+        .expect("enter gemini");
+    let text = fs::read_to_string(&env_path).unwrap();
+    assert!(
+        text.contains("NO_PROXY=corp.internal,localhost,127.0.0.1,::1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("no_proxy=corp.internal,localhost,127.0.0.1,::1"),
+        "{text}"
+    );
+    exit(&state, &AppType::Gemini).await.expect("exit gemini");
+    let after_gemini = fs::read_to_string(&env_path).unwrap();
+    assert!(
+        after_gemini.contains("NO_PROXY=corp.internal,localhost,127.0.0.1,::1"),
+        "{after_gemini}"
+    );
 }
 
 /// 代理换了端口：一个应用重写失败（配置文件解析不了），其余接上代理的应用照样按新
@@ -2943,7 +3019,13 @@ async fn gemini_proxy_contract_follows_the_route_model_and_skips_same_contract_r
         "{env}"
     );
     assert!(env.contains("GEMINI_MODEL=m-a"), "{env}");
-    assert_eq!(gemini_user_lines(&env), gemini_user_lines(GEMINI_USER_ENV));
+    assert!(env.contains("NO_PROXY=localhost,127.0.0.1,::1"), "{env}");
+    assert!(env.contains("no_proxy=localhost,127.0.0.1,::1"), "{env}");
+    let user_lines: Vec<String> = gemini_user_lines(&env)
+        .into_iter()
+        .filter(|line| !line.starts_with("NO_PROXY=") && !line.starts_with("no_proxy="))
+        .collect();
+    assert_eq!(user_lines, gemini_user_lines(GEMINI_USER_ENV));
 
     // b 的模型名和 a 一样：契约相同，客户端文件不读也不写。
     let before = fs::read(gemini_env_path()).unwrap();
