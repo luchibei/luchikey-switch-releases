@@ -1706,7 +1706,7 @@ base_url = "http://localhost:11434/v1"
     );
     assert!(
         !providers.contains_key("cc-switch"),
-        "CC Switch's own legacy reroute table: {text}"
+        "LuchiKey's own legacy reroute table: {text}"
     );
     assert!(
         !providers.contains_key("deepseek"),
