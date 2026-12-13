@@ -103,10 +103,13 @@ const officialCodexProvider: Provider = {
   settingsConfig: {},
 };
 
-const directMode = (directProviderId: string | null): AppModeView => ({
+const directMode = (
+  directProviderId: string | null,
+  routeProviderId: string | null = null,
+): AppModeView => ({
   mode: "direct",
   attached: false,
-  routeProviderId: null,
+  routeProviderId,
   directProviderId,
 });
 
@@ -136,7 +139,9 @@ describe("LocalRoutingNotice", () => {
       codexAutoLocalRoutingPending: true,
     };
     settingsApiMock.get.mockResolvedValue(freshSettings);
-    proxyApiMock.getAppMode.mockResolvedValue(directMode("luchikey-codex"));
+    proxyApiMock.getAppMode.mockResolvedValue(
+      directMode("luchikey-codex", "stale-other-codex"),
+    );
     providersApiMock.getAll.mockResolvedValue({
       "luchikey-codex": relayCodexProvider,
     });
@@ -149,6 +154,7 @@ describe("LocalRoutingNotice", () => {
         "codex",
         true,
         false,
+        "luchikey-codex",
       );
     });
     await waitFor(() => {
@@ -175,9 +181,13 @@ describe("LocalRoutingNotice", () => {
       firstRunNoticeConfirmed: true,
     };
     settingsApiMock.get.mockResolvedValue(upgradeSettings);
-    proxyApiMock.getAppMode.mockResolvedValue(directMode("luchikey-codex"));
+    // 即使历史上曾对其他 Codex 供应商开启并退出过路由，开启时仍必须显式路由到当前直连的 LuchiKey 中转站
+    proxyApiMock.getAppMode.mockResolvedValue(
+      directMode("luchikey-codex", "codex-official"),
+    );
     providersApiMock.getAll.mockResolvedValue({
       "luchikey-codex": relayCodexProvider,
+      "codex-official": officialCodexProvider,
     });
     providersApiMock.getCurrent.mockResolvedValue("luchikey-codex");
 
@@ -195,6 +205,7 @@ describe("LocalRoutingNotice", () => {
         "codex",
         true,
         false,
+        "luchikey-codex",
       );
     });
     await waitFor(() => {

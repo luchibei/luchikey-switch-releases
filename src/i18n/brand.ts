@@ -1015,7 +1015,7 @@ const en: Messages = {
     },
     localRoutingNotice: {
       title: "Enable Codex local routing for faster uploads?",
-      body: "During long conversations, Codex does not compress large requests sent to the relay. With local routing enabled, this app gzip-compresses large requests on your computer before uploading—cutting upload size by roughly 70%–90% and speeding up long-context turns.\n\nYour provider, model and account stay unchanged. When this app exits, Codex automatically reverts to Direct mode and reconnects on next launch. You can switch between Direct and Route anytime on the Codex page.",
+      body: "During long conversations, Codex does not compress large requests sent to the relay. With local routing enabled, this app gzip-compresses large requests on your computer before uploading—cutting upload size by roughly 70%–90% and speeding up long-context turns.\n\nYour provider, model and account stay unchanged. When this app exits, Codex automatically reverts to Direct mode and reconnects on next launch. You can switch between Direct and Routing anytime on the Codex page.",
       later: "Not now",
       enable: "Enable local routing",
       enabled: "Local routing enabled for Codex",

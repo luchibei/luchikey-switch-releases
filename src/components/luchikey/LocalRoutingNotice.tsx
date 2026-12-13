@@ -69,6 +69,7 @@ export function LocalRoutingNotice() {
     return isCodexCompressionEligibleProvider(activeProvider);
   })();
 
+  const directProviderId = mode?.directProviderId ?? null;
   const offer = decideLocalRoutingOffer(settings, mode, isCodexRelayActive);
   const [closed, setClosed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -101,12 +102,19 @@ export function LocalRoutingNotice() {
 
   // 全新安装用户首次启用 LuchiKey Codex：静默自动接入本地路由（最多尝试一次）
   useEffect(() => {
-    if (offer !== "auto" || autoTriggeredRef.current) return;
+    if (offer !== "auto" || !directProviderId || autoTriggeredRef.current) {
+      return;
+    }
     autoTriggeredRef.current = true;
     markedRef.current = true;
     void (async () => {
       try {
-        await proxyApi.setProxyTakeoverForApp("codex", true, false);
+        await proxyApi.setProxyTakeoverForApp(
+          "codex",
+          true,
+          false,
+          directProviderId,
+        );
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: proxyKeys.status }),
           queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus }),
@@ -137,7 +145,7 @@ export function LocalRoutingNotice() {
         }
       }
     })();
-  }, [mountedRef, offer, persistSettled, queryClient]);
+  }, [directProviderId, mountedRef, offer, persistSettled, queryClient]);
 
   const isOpen = !closed && offer === "ask";
 
@@ -160,17 +168,24 @@ export function LocalRoutingNotice() {
   };
 
   const handleEnable = async () => {
-    if (busy) return;
+    if (busy || !directProviderId) return;
     setBusy(true);
     try {
-      await proxyApi.setProxyTakeoverForApp("codex", true, false);
+      await proxyApi.setProxyTakeoverForApp(
+        "codex",
+        true,
+        false,
+        directProviderId,
+      );
     } catch (error) {
       // 没开成就不记已处理：用户可以稍后在 Codex 页面的「路由」页签再试
       const detail =
         extractErrorMessage(error) ||
-        t("common.unknown", { defaultValue: "未知错误" });
-      toast.error(t("luchikey.localRoutingNotice.failed", { detail }));
+        tRef.current("common.unknown", { defaultValue: "未知错误" });
       if (mountedRef.current) {
+        toast.error(
+          tRef.current("luchikey.localRoutingNotice.failed", { detail }),
+        );
         setClosed(true);
         setBusy(false);
       }
@@ -188,11 +203,13 @@ export function LocalRoutingNotice() {
         queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus }),
         queryClient.invalidateQueries({ queryKey: ["providers", "codex"] }),
       ]);
-      toast.success(tRef.current("luchikey.localRoutingNotice.enabled"), {
-        description: tRef.current("luchikey.localRoutingNotice.restartHint"),
-        duration: 6000,
-        closeButton: true,
-      });
+      if (mountedRef.current) {
+        toast.success(tRef.current("luchikey.localRoutingNotice.enabled"), {
+          description: tRef.current("luchikey.localRoutingNotice.restartHint"),
+          duration: 6000,
+          closeButton: true,
+        });
+      }
       await persistSettled();
     } catch (error) {
       console.error("Failed to persist localRoutingNoticeConfirmed:", error);
