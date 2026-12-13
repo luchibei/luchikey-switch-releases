@@ -766,18 +766,24 @@ pub fn get_current_proxy_url() -> Option<String> {
         .and_then(|state| state.proxy_url.clone())
 }
 
+pub(crate) const POOL_MAX_IDLE_PER_HOST: usize = 32;
+pub(crate) const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+pub(crate) const TCP_KEEPALIVE: Duration = Duration::from_secs(15);
+pub(crate) const HTTP2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
+pub(crate) const HTTP2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// 两种客户端共用的参数
 fn base_builder() -> reqwest::ClientBuilder {
     Client::builder()
         .timeout(Duration::from_secs(600))
         .connect_timeout(Duration::from_secs(30))
         .tcp_nodelay(true)
-        .pool_max_idle_per_host(16)
-        .pool_idle_timeout(Some(Duration::from_secs(90)))
-        .tcp_keepalive(Duration::from_secs(60))
+        .pool_max_idle_per_host(POOL_MAX_IDLE_PER_HOST)
+        .pool_idle_timeout(Some(POOL_IDLE_TIMEOUT))
+        .tcp_keepalive(TCP_KEEPALIVE)
         .http2_adaptive_window(true)
-        .http2_keep_alive_interval(Some(Duration::from_secs(30)))
-        .http2_keep_alive_timeout(Duration::from_secs(15))
+        .http2_keep_alive_interval(Some(HTTP2_KEEP_ALIVE_INTERVAL))
+        .http2_keep_alive_timeout(HTTP2_KEEP_ALIVE_TIMEOUT)
         .http2_keep_alive_while_idle(true)
         // 禁用 reqwest 自动解压：防止 reqwest 覆盖客户端原始 accept-encoding header。
         // 响应解压由 response_processor 根据 content-encoding 手动处理。
@@ -1770,7 +1776,69 @@ mod tests {
 
     #[test]
     fn base_builder_builds_with_h2_keepalive_and_pool_tuning() {
+        assert!(POOL_MAX_IDLE_PER_HOST >= 16);
+        assert!(POOL_IDLE_TIMEOUT >= Duration::from_secs(90));
+        assert_eq!(TCP_KEEPALIVE, Duration::from_secs(15));
+        assert!(HTTP2_KEEP_ALIVE_INTERVAL <= Duration::from_secs(30));
         assert!(base_builder().no_proxy().build().is_ok());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn test_forwarder_no_redirect_for_url_reuses_persistent_tcp_connection() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = accepts.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                accepts_srv.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    while let Ok(n) = stream.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        let resp =
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok";
+                        if stream.write_all(resp).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let url = format!("http://{addr}/v1/responses");
+        for _ in 0..10 {
+            let body = forwarder_no_redirect_for_url(&url)
+                .unwrap()
+                .post(&url)
+                .body("{}")
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), b"ok");
+        }
+        server.abort();
+
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "forwarder_no_redirect_for_url must reuse a single persistent TCP connection across sequential requests"
+        );
     }
 
     /// 客户端在构建时读一次系统代理：之后代理退出，已构建的客户端还往代理端口连，新建的才直连

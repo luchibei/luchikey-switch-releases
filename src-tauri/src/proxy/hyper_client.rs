@@ -75,7 +75,7 @@ fn global_hyper_client() -> &'static HyperClient {
         let mut http = hyper_util::client::legacy::connect::HttpConnector::new();
         http.enforce_http(false);
         http.set_nodelay(true);
-        http.set_keepalive(Some(std::time::Duration::from_secs(60)));
+        http.set_keepalive(Some(super::http_client::TCP_KEEPALIVE));
         http.set_connect_timeout(Some(std::time::Duration::from_secs(15)));
 
         // 和 raw TLS 路径用同一套根证书：只信 webpki 时，企业代理 / 杀软注入的、只装在
@@ -90,6 +90,8 @@ fn global_hyper_client() -> &'static HyperClient {
             .wrap_connector(http);
 
         Client::builder(TokioExecutor::new())
+            .pool_idle_timeout(super::http_client::POOL_IDLE_TIMEOUT)
+            .pool_max_idle_per_host(super::http_client::POOL_MAX_IDLE_PER_HOST)
             .http1_preserve_header_case(true)
             .http1_title_case_headers(true)
             .build(connector)
@@ -354,11 +356,12 @@ pub async fn send_request(
     method: http::Method,
     headers: http::HeaderMap,
     original_extensions: http::Extensions,
-    body: Vec<u8>,
+    body: impl Into<Bytes>,
     timeout: std::time::Duration,
     proxy_url: Option<&str>,
 ) -> Result<ProxyResponse, ProxyError> {
     let started = tokio::time::Instant::now();
+    let body: Bytes = body.into();
 
     // Extract our own OriginalHeaderCases if available
     let original_cases = original_extensions.get::<OriginalHeaderCases>().cloned();
@@ -407,7 +410,7 @@ pub async fn send_request(
     let mut req = http::Request::builder()
         .method(method)
         .uri(&uri)
-        .body(http_body_util::Full::new(Bytes::from(body)))
+        .body(http_body_util::Full::new(body))
         .map_err(|e| ProxyError::ForwardFailed(format!("Failed to build request: {e}")))?;
 
     *req.headers_mut() = headers;
@@ -724,7 +727,7 @@ async fn connect_tcp_with_keepalive(
     let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
     connector.enforce_http(false);
     connector.set_nodelay(true);
-    connector.set_keepalive(Some(std::time::Duration::from_secs(60)));
+    connector.set_keepalive(Some(super::http_client::TCP_KEEPALIVE));
     connector.set_connect_timeout(Some(std::time::Duration::from_secs(15)));
     std::future::poll_fn(|cx| connector.poll_ready(cx))
         .await

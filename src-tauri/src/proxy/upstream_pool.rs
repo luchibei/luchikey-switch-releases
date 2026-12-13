@@ -78,9 +78,9 @@ pub(crate) struct PoolConfig {
 impl Default for PoolConfig {
     fn default() -> Self {
         Self {
-            max_idle_per_key: 16,
-            max_idle_total: 64,
-            idle_ttl: Duration::from_secs(55),
+            max_idle_per_key: super::http_client::POOL_MAX_IDLE_PER_HOST,
+            max_idle_total: 128,
+            idle_ttl: super::http_client::POOL_IDLE_TIMEOUT,
         }
     }
 }

@@ -208,14 +208,62 @@ pub(super) fn should_preserve_exact_header_case(
 }
 
 const DISABLE_STREAM_GZIP_ENV: &str = "LUCHIKEY_DISABLE_STREAM_GZIP";
-const STREAM_GZIP_HOSTS: [&str; 6] = [
-    "sub2api.luchi.cc",
-    "api.luchi.cc",
-    "sub2api.luchikey.com",
-    "api.luchikey.com",
-    "sub2api.luchikey.cn",
-    "api.luchikey.cn",
+
+/// RFC 9110 §7.6.1 hop-by-hop request headers that MUST NOT cross the proxy boundary.
+/// In particular, forwarding a local client's `Connection: close` destroys upstream
+/// keep-alive / HTTP/2 pooling and forces cold TCP+TLS handshakes on every request.
+const HOP_BY_HOP_REQUEST_HEADERS: &[&str] = &[
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
 ];
+
+fn is_protected_from_connection_nomination(name: &str) -> bool {
+    matches!(
+        name,
+        "host"
+            | "authorization"
+            | "x-api-key"
+            | "x-goog-api-key"
+            | "content-type"
+            | "content-length"
+            | "content-encoding"
+            | "accept"
+            | "accept-encoding"
+    )
+}
+
+fn connection_listed_request_headers(headers: &http::HeaderMap) -> Vec<http::HeaderName> {
+    headers
+        .get_all(http::header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| http::HeaderName::from_bytes(name.as_bytes()).ok())
+        .filter(|name| !is_protected_from_connection_nomination(name.as_str()))
+        .collect()
+}
+
+/// Strips hop-by-hop request headers (`Connection`, `Keep-Alive`, `Proxy-Connection`, etc.)
+/// and any non-essential extension headers nominated via `Connection: ...`.
+pub(super) fn strip_hop_by_hop_request_headers(headers: &mut http::HeaderMap) {
+    let listed = connection_listed_request_headers(headers);
+    for name in HOP_BY_HOP_REQUEST_HEADERS {
+        headers.remove(*name);
+    }
+    for name in listed {
+        headers.remove(name);
+    }
+}
 
 fn normalized_host_name(authority_or_host: &str) -> String {
     let trimmed = authority_or_host.trim().trim_end_matches('.');
@@ -320,7 +368,7 @@ pub(super) fn should_request_streaming_gzip_with_disabled(
         return false;
     };
     let host = normalized_host_name(raw_host);
-    STREAM_GZIP_HOSTS.contains(&host.as_str())
+    crate::proxy::request_compression::is_luchikey_gateway_host(&host)
 }
 
 #[cfg(test)]
@@ -537,6 +585,7 @@ impl OutboundHeaderPlan<'_> {
     /// client's copy in place, and the ones the client did not send are appended.
     pub(super) fn build(self, headers: &http::HeaderMap) -> http::HeaderMap {
         let mut ordered_headers = http::HeaderMap::new();
+        let connection_listed = connection_listed_request_headers(headers);
         let mut saw_auth = false;
         let mut saw_accept_encoding = false;
         let mut saw_accept = false;
@@ -561,37 +610,38 @@ impl OutboundHeaderPlan<'_> {
                 continue;
             }
 
-            // --- 连接 / 追踪 / CDN 类 — 无条件跳过 ---
-            if matches!(
-                key_str,
-                "content-length"
-                    | "transfer-encoding"
-                    | "x-forwarded-host"
-                    | "x-forwarded-port"
-                    | "x-forwarded-proto"
-                    | "forwarded"
-                    | "cf-connecting-ip"
-                    | "cf-ipcountry"
-                    | "cf-ray"
-                    | "cf-visitor"
-                    | "true-client-ip"
-                    | "fastly-client-ip"
-                    | "x-azure-clientip"
-                    | "x-azure-fdid"
-                    | "x-azure-ref"
-                    | "akamai-origin-hop"
-                    | "x-akamai-config-log-detail"
-                    | "x-request-id"
-                    | "x-correlation-id"
-                    | "x-trace-id"
-                    | "x-amzn-trace-id"
-                    | "x-b3-traceid"
-                    | "x-b3-spanid"
-                    | "x-b3-parentspanid"
-                    | "x-b3-sampled"
-                    | "traceparent"
-                    | "tracestate"
-            ) {
+            // --- 连接 / hop-by-hop / 追踪 / CDN 类 — 无条件跳过 ---
+            if HOP_BY_HOP_REQUEST_HEADERS.contains(&key_str)
+                || matches!(
+                    key_str,
+                    "content-length"
+                        | "x-forwarded-host"
+                        | "x-forwarded-port"
+                        | "x-forwarded-proto"
+                        | "forwarded"
+                        | "cf-connecting-ip"
+                        | "cf-ipcountry"
+                        | "cf-ray"
+                        | "cf-visitor"
+                        | "true-client-ip"
+                        | "fastly-client-ip"
+                        | "x-azure-clientip"
+                        | "x-azure-fdid"
+                        | "x-azure-ref"
+                        | "akamai-origin-hop"
+                        | "x-akamai-config-log-detail"
+                        | "x-request-id"
+                        | "x-correlation-id"
+                        | "x-trace-id"
+                        | "x-amzn-trace-id"
+                        | "x-b3-traceid"
+                        | "x-b3-spanid"
+                        | "x-b3-parentspanid"
+                        | "x-b3-sampled"
+                        | "traceparent"
+                        | "tracestate"
+                )
+            {
                 continue;
             }
 
@@ -716,6 +766,11 @@ impl OutboundHeaderPlan<'_> {
                     .iter()
                     .any(|h| key_str.eq_ignore_ascii_case(h))
             {
+                continue;
+            }
+
+            // --- Connection 头点名的扩展逐跳头 — 跳过 ---
+            if connection_listed.contains(key) {
                 continue;
             }
 
@@ -845,5 +900,99 @@ mod tests {
             http::HeaderValue::from_static("br, gzip;q=0"),
         );
         assert!(client_explicitly_requests_identity(&h));
+    }
+
+    #[test]
+    fn outbound_header_plan_strips_connection_close_and_hop_by_hop_headers() {
+        let mut incoming = http::HeaderMap::new();
+        incoming.insert(
+            http::header::HOST,
+            http::HeaderValue::from_static("127.0.0.1:15721"),
+        );
+        incoming.insert(
+            http::header::CONNECTION,
+            http::HeaderValue::from_static("close, x-local-hop, host, authorization"),
+        );
+        incoming.insert("keep-alive", http::HeaderValue::from_static("timeout=5"));
+        incoming.insert("proxy-connection", http::HeaderValue::from_static("close"));
+        incoming.insert(
+            "proxy-authorization",
+            http::HeaderValue::from_static("Basic c2VjcmV0"),
+        );
+        incoming.insert("te", http::HeaderValue::from_static("trailers"));
+        incoming.insert("upgrade", http::HeaderValue::from_static("h2c"));
+        incoming.insert("x-local-hop", http::HeaderValue::from_static("drop-me"));
+        incoming.insert("x-end-to-end", http::HeaderValue::from_static("keep-me"));
+        incoming.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+
+        let auth = vec![(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer sk-upstream"),
+        )];
+        let out = OutboundHeaderPlan {
+            upstream_host: Some("sub2api.luchi.cc".to_string()),
+            auth_headers: &auth,
+            codex_official_auth_passthrough: false,
+            codex_impersonate_claude_code: false,
+            codex_responses_to_anthropic: false,
+            codex_unmanaged_upstream: true,
+            force_identity_encoding: false,
+            request_streaming_gzip: false,
+            is_copilot: false,
+            custom_user_agent: None,
+            opencode_fallback_user_agent: None,
+            anthropic_beta_value: None,
+            should_send_anthropic_headers: false,
+            codex_oauth_session_headers: Vec::new(),
+            copilot_auto_session_token: None,
+        }
+        .build(&incoming);
+
+        assert!(out.get(http::header::CONNECTION).is_none());
+        assert!(out.get("keep-alive").is_none());
+        assert!(out.get("proxy-connection").is_none());
+        assert!(out.get("proxy-authorization").is_none());
+        assert!(out.get("te").is_none());
+        assert!(out.get("upgrade").is_none());
+        assert!(out.get("x-local-hop").is_none());
+        assert_eq!(out.get("x-end-to-end").unwrap(), "keep-me");
+        assert_eq!(out.get(http::header::HOST).unwrap(), "sub2api.luchi.cc");
+        assert_eq!(
+            out.get(http::header::AUTHORIZATION).unwrap(),
+            "Bearer sk-upstream"
+        );
+    }
+
+    #[test]
+    fn strip_hop_by_hop_request_headers_preserves_essential_headers() {
+        let mut h = http::HeaderMap::new();
+        h.insert(
+            http::header::CONNECTION,
+            http::HeaderValue::from_static("close, x-drop, content-type, authorization"),
+        );
+        h.insert("x-drop", http::HeaderValue::from_static("1"));
+        h.insert("keep-alive", http::HeaderValue::from_static("timeout=10"));
+        h.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        h.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer tok"),
+        );
+
+        strip_hop_by_hop_request_headers(&mut h);
+
+        assert!(h.get(http::header::CONNECTION).is_none());
+        assert!(h.get("x-drop").is_none());
+        assert!(h.get("keep-alive").is_none());
+        assert_eq!(
+            h.get(http::header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        assert_eq!(h.get(http::header::AUTHORIZATION).unwrap(), "Bearer tok");
     }
 }

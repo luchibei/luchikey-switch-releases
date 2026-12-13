@@ -207,7 +207,7 @@ fn test_provider_with_type(provider_type: Option<&str>) -> Provider {
     }
 }
 
-fn test_forwarder(
+pub(super) fn test_forwarder(
     non_streaming_timeout: Duration,
     streaming_first_byte_timeout: Duration,
 ) -> RequestForwarder {
