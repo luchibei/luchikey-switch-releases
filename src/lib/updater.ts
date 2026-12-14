@@ -1,3 +1,4 @@
+import i18n from "i18next";
 import { getVersion } from "@tauri-apps/api/app";
 import { EDITION } from "@/config/edition";
 import { settingsApi } from "./api/settings";
@@ -67,7 +68,43 @@ export async function getCurrentVersion(): Promise<string> {
   }
 }
 
-const DEFAULT_CHECK_TIMEOUT_MS = 30_000;
+/**
+ * Rust `app_update.rs` 的 3 域检查总超时为 41s（失效代理回退直连最多 82s）。
+ * 前端兜底超时须高于 82s，避免腰斩后端多源轮转与代理回退。
+ */
+export const DEFAULT_CHECK_TIMEOUT_MS = 95_000;
+
+export class UpdateCheckTimeoutError extends Error {
+  readonly code = "UPDATE_CHECK_TIMEOUT" as const;
+  readonly timeoutMs: number;
+
+  constructor(timeoutMs: number, message: string) {
+    super(message);
+    this.name = "UpdateCheckTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+function formatUpdateCheckTimeoutMessage(timeoutMs: number): string {
+  const seconds = Math.max(1, Math.round(timeoutMs / 1000));
+  const lang = (i18n.resolvedLanguage ?? i18n.language ?? "").toLowerCase();
+  const defaultValue = lang.startsWith("en")
+    ? `Update check timed out after ${seconds}s. Check your network or proxy settings, or open the download page.`
+    : lang.startsWith("zh-tw") || lang.startsWith("zh-hk")
+      ? `檢查更新逾時（${seconds} 秒），請檢查網路或代理設定，或直接前往下載頁取得新版本。`
+      : `检查更新超时（${seconds} 秒），请检查网络或代理设置，或直接前往下载页获取新版本。`;
+
+  if (i18n.isInitialized) {
+    const translated = i18n.t("settings.checkUpdateTimeout", {
+      seconds,
+      defaultValue,
+    });
+    if (translated && translated !== "settings.checkUpdateTimeout") {
+      return translated;
+    }
+  }
+  return defaultValue;
+}
 
 export async function checkForUpdate(
   opts: CheckOptions = {},
@@ -92,7 +129,12 @@ export async function checkForUpdate(
         checkPromise,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            reject(new Error(`Update check timed out after ${timeoutMs}ms`));
+            reject(
+              new UpdateCheckTimeoutError(
+                timeoutMs,
+                formatUpdateCheckTimeoutMessage(timeoutMs),
+              ),
+            );
           }, timeoutMs);
         }),
       ]).finally(() => {

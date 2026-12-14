@@ -65,6 +65,8 @@ use opencode::*;
 pub use request_body::ForwardBody;
 use request_body::*;
 use response_check::*;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) use send::reset_luchikey_domain_health;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;

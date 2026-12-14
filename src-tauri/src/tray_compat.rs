@@ -132,6 +132,7 @@ unsafe extern "system" fn subclass_proc(
                     if let Some(state) = app.try_state::<crate::commands::RelayAccountState>() {
                         state.reset_fallback();
                     }
+                    crate::proxy::forwarder::reset_luchikey_domain_health();
                     if let Some(window) = app.get_webview_window("main") {
                         let _ = window.emit("luchikey://system-resumed", ());
                     } else {

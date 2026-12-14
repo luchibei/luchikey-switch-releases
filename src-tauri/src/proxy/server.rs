@@ -560,6 +560,10 @@ impl ProxyServer {
             // openai 走 `/v1/...`，供应商和 Gemini CLI 各管各的。
             .route("/agy/v1beta/*path", any(handlers::handle_agy))
             .route("/agy/v1/*path", any(handlers::handle_agy))
+            // 按请求路径协议（Anthropic / OpenAI / Gemini）格式化本地 ProxyError 并附 503 Retry-After
+            .layer(middleware::from_fn(
+                super::error::format_protocol_proxy_error,
+            ))
             // 提高默认请求体大小限制（避免 413 Payload Too Large）
             .layer(DefaultBodyLimit::max(handlers::MAX_REQUEST_BODY_BYTES))
             // 拒绝网页发来的请求（最外层，读请求体之前）：见 browser_guard
@@ -731,6 +735,23 @@ mod tests {
                 .await
                 .expect("websocket handshake");
             assert_eq!(response.status(), StatusCode::UPGRADE_REQUIRED, "{path}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::UPGRADE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("HTTP/1.1"),
+                "{path} should advertise HTTP/1.1 upgrade target"
+            );
+            let body: Value = response.json().await.expect("426 JSON body");
+            assert_eq!(body["error"]["type"], "invalid_request_error", "{path}");
+            assert_eq!(body["error"]["code"], "websocket_not_supported", "{path}");
+            assert_eq!(body["error"]["fallback_transport"], "http", "{path}");
+            let message = body["error"]["message"].as_str().unwrap_or("");
+            assert!(
+                message.contains("HTTP/SSE") && message.contains("WebSocket"),
+                "expected actionable bilingual message for {path}: {message}"
+            );
         }
         proxy.stop().await.expect("stop test proxy");
     }

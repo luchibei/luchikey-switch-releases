@@ -554,6 +554,14 @@ describe("EditionAboutSection", () => {
     expect(
       screen.getByText("settings.checkUpdateFailed: offline timeout"),
     ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", {
+        name: /前往下载页|settings\.openDownloadPage/,
+      }),
+    );
+    expect(settingsApi.openExternal).toHaveBeenCalledWith(
+      "https://static.luchi.cc/luchikey-switch/",
+    );
     await user.click(screen.getByRole("button", { name: "common.retry" }));
     expect(checkUpdate).toHaveBeenCalledTimes(1);
 

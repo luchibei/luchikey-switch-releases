@@ -1212,20 +1212,32 @@ pub async fn handle_chat_completions(
     .await
 }
 
-/// Responses 的 WebSocket 握手（GET 升级请求）：本地代理只讲 HTTP/SSE，回 426。Codex 内置
-/// 的 openai 默认先连 WebSocket，握手拿到 426 就在本会话里改走 HTTP，其它失败要把重试
-/// 用完才回退。
-pub async fn handle_responses_websocket() -> (StatusCode, Json<Value>) {
+/// Responses 的 WebSocket 握手（GET 升级请求）：本地代理当前只讲 HTTP/SSE，回 426。
+/// Codex 内置的 openai 默认先连 WebSocket，握手拿到 426 就在本会话里改走 HTTP，其它失败
+/// 要把重试用完才回退。
+///
+/// 暂不在本地代理内做 WS v2 透传的原因：
+/// 1) 依赖与监听链：`Cargo.toml` 中 `axum` 未开 `ws` 且未引入 `tokio-tungstenite`，`server.rs`
+///    的 `hyper` HTTP/1.1 监听循环也未启用 `with_upgrades()`；
+/// 2) 架构耦合：`GET /v1/responses` 握手阶段无 JSON 请求体与 `model`，而本地代理的 Stack
+///    选路、Chat/Anthropic 协议转换、模型映射、隐私过滤、熔断故障转移、额度保护与用量记账均
+///    按单轮请求体驱动，盲透传 WS 帧会绕过上述状态机；
+/// 3) 上游代理链：HTTP CONNECT / SOCKS5 + 系统代理热刷新 + 系统根证书尚未有统一 WS 拨号层。
+pub async fn handle_responses_websocket() -> axum::response::Response {
     (
         StatusCode::UPGRADE_REQUIRED,
+        [(axum::http::header::UPGRADE, "HTTP/1.1")],
         Json(json!({
             "error": {
                 "type": "invalid_request_error",
                 "code": "websocket_not_supported",
-                "message": "LuchiKey local routing does not support Responses over WebSocket; use HTTP",
+                "param": Value::Null,
+                "fallback_transport": "http",
+                "message": "LuchiKey 本地路由当前不支持 /v1/responses WebSocket，请自动回退至 HTTP/SSE 或切换直连模式。(LuchiKey local routing does not support Responses over WebSocket; fall back to HTTP/SSE or use direct mode.)",
             }
         })),
     )
+        .into_response()
 }
 
 /// 处理 /v1/responses 请求（OpenAI Responses API - Codex CLI 透传）
@@ -2572,17 +2584,20 @@ fn build_codex_proxy_error_response(
         ProxyError::Internal(format!("Failed to serialize proxy error: {e}"))
     })?;
 
-    axum::response::Response::builder()
-        .status(status)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            axum::http::HeaderValue::from_static("application/json"),
-        )
-        .body(axum::body::Body::from(body))
-        .map_err(|e| {
-            log::error!("[Codex] 构建代理错误响应失败: {e}");
-            ProxyError::Internal(format!("Failed to build proxy error response: {e}"))
-        })
+    let mut builder = axum::response::Response::builder().status(status).header(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    if status == axum::http::StatusCode::SERVICE_UNAVAILABLE {
+        builder = builder.header(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static(super::error::DEFAULT_503_RETRY_AFTER_SECS),
+        );
+    }
+    builder.body(axum::body::Body::from(body)).map_err(|e| {
+        log::error!("[Codex] 构建代理错误响应失败: {e}");
+        ProxyError::Internal(format!("Failed to build proxy error response: {e}"))
+    })
 }
 
 /// Codex recognizes context-budget failures in `response.failed` SSE events.
@@ -2631,9 +2646,14 @@ fn codex_proxy_error_json(
 ) -> Value {
     let (mut body, upstream_status) = match error {
         ProxyError::UpstreamError { status, body } => {
-            let parsed_body = body
-                .as_deref()
-                .map(|body| serde_json::from_str::<Value>(body).unwrap_or_else(|_| json!(body)));
+            let parsed_body = body.as_deref().map(|raw| {
+                serde_json::from_str::<Value>(raw)
+                    .ok()
+                    .filter(|v| v.is_object())
+                    .unwrap_or_else(|| {
+                        json!(super::error::sanitize_upstream_error_body(*status, raw))
+                    })
+            });
             (
                 transform_codex_chat::chat_error_to_response_error(parsed_body.as_ref()),
                 Some(*status),

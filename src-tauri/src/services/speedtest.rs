@@ -12,7 +12,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 8;
 const MAX_TIMEOUT_SECS: u64 = 30;
 const MIN_TIMEOUT_SECS: u64 = 2;
 const MAX_CONCURRENT_ENDPOINTS: usize = 8;
-const MAX_WARMUP_DRAIN_BYTES: usize = 64 * 1024;
+const MAX_PROBE_DRAIN_BYTES: usize = 256 * 1024;
 
 /// 端点测速结果
 #[derive(Debug, Clone, Serialize)]
@@ -146,36 +146,67 @@ impl SpeedtestService {
                     }
                 };
 
-                // 先进行一次热身请求（排空 <= 64 KiB 响应体以复用连接），失败则短路，不再盲等第二次超时。
-                match client
-                    .get(parsed_url.clone())
+                // 先发轻量 HEAD 热身（零响应体，不会因 >64 KiB HTML 截断破坏 HTTP/1.1 keep-alive）；
+                // 失败则短路，若服务端不支持 HEAD（405/501）则在已热身的连接上安全回退 GET。
+                let use_get_fallback = match client
+                    .head(parsed_url.clone())
                     .timeout(request_timeout)
                     .send()
                     .await
                 {
-                    Ok(mut warmup_resp) => {
-                        let mut drained = 0usize;
-                        while let Ok(Some(chunk)) = warmup_resp.chunk().await {
-                            drained = drained.saturating_add(chunk.len());
-                            if drained >= MAX_WARMUP_DRAIN_BYTES {
-                                break;
-                            }
+                    Ok(warmup_resp) => {
+                        let status = warmup_resp.status();
+                        drop(warmup_resp);
+                        let fallback = matches!(
+                            status,
+                            reqwest::StatusCode::METHOD_NOT_ALLOWED
+                                | reqwest::StatusCode::NOT_IMPLEMENTED
+                        );
+                        if !fallback && status.as_u16() >= 500 {
+                            return (
+                                idx,
+                                Self::latency_from_server_status(trimmed, status.as_u16()),
+                            );
                         }
+                        fallback
                     }
                     Err(err) => {
                         return (idx, Self::latency_from_error(trimmed, err));
                     }
-                }
+                };
 
-                // 第二次请求开始计时，并将其作为结果返回。
+                // 第二次请求在复用长连接上计时，对 >= 500 显式标异常。
                 let start = Instant::now();
-                let latency = match client.get(parsed_url).timeout(request_timeout).send().await {
-                    Ok(resp) => EndpointLatency {
-                        url: trimmed,
-                        latency: Some(start.elapsed().as_millis()),
-                        status: Some(resp.status().as_u16()),
-                        error: None,
-                    },
+                let probe_req = if use_get_fallback {
+                    client.get(parsed_url)
+                } else {
+                    client.head(parsed_url)
+                };
+                let latency = match probe_req.timeout(request_timeout).send().await {
+                    Ok(mut resp) => {
+                        let elapsed = start.elapsed().as_millis();
+                        let status_code = resp.status().as_u16();
+                        if use_get_fallback {
+                            // 排空小体积回退响应体，保证底层 HTTP/1.1 keep-alive 连接可洁净归还池中
+                            let mut drained = 0usize;
+                            while let Ok(Some(chunk)) = resp.chunk().await {
+                                drained = drained.saturating_add(chunk.len());
+                                if drained >= MAX_PROBE_DRAIN_BYTES {
+                                    break;
+                                }
+                            }
+                        }
+                        if status_code >= 500 {
+                            Self::latency_from_server_status(trimmed, status_code)
+                        } else {
+                            EndpointLatency {
+                                url: trimmed,
+                                latency: Some(elapsed),
+                                status: Some(status_code),
+                                error: None,
+                            }
+                        }
+                    }
                     Err(err) => Self::latency_from_error(trimmed, err),
                 };
 
@@ -190,14 +221,44 @@ impl SpeedtestService {
         Ok(results.into_iter().flatten().collect::<Vec<_>>())
     }
 
+    fn server_error_message(status_code: u16) -> String {
+        match status_code {
+            500 => "服务端内部错误 (HTTP 500)".to_string(),
+            502 => "上游网关错误 (HTTP 502)".to_string(),
+            503 => "服务暂不可用 (HTTP 503)".to_string(),
+            504 => "网关响应超时 (HTTP 504)".to_string(),
+            code => format!("服务端异常 (HTTP {code})"),
+        }
+    }
+
+    fn latency_from_server_status(url: String, status_code: u16) -> EndpointLatency {
+        EndpointLatency {
+            url,
+            latency: None,
+            status: Some(status_code),
+            error: Some(Self::server_error_message(status_code)),
+        }
+    }
+
     fn latency_from_error(url: String, err: reqwest::Error) -> EndpointLatency {
+        use crate::proxy::error::{classify_reqwest_error, NetworkErrorKind};
+
         let status = err.status().map(|s| s.as_u16());
-        let error_message = if err.is_timeout() {
-            "请求超时".to_string()
-        } else if err.is_connect() {
-            "连接失败".to_string()
-        } else {
-            err.to_string()
+        let error_message = match classify_reqwest_error(&err) {
+            NetworkErrorKind::Timeout => "请求超时".to_string(),
+            NetworkErrorKind::Dns => "域名解析失败".to_string(),
+            NetworkErrorKind::Tls => "TLS 握手或证书校验失败".to_string(),
+            NetworkErrorKind::Refused => "连接被拒绝".to_string(),
+            NetworkErrorKind::Blocked => "连接被本机防火墙或安全软件拦截".to_string(),
+            NetworkErrorKind::Other => {
+                if err.is_connect() {
+                    "连接失败".to_string()
+                } else if err.is_decode() || err.is_body() {
+                    "读取响应失败".to_string()
+                } else {
+                    "网络请求失败".to_string()
+                }
+            }
         };
 
         EndpointLatency {
@@ -373,6 +434,206 @@ mod tests {
             hits.load(Ordering::SeqCst),
             1,
             "warmup failure must skip second request"
+        );
+    }
+
+    async fn spawn_speedtest_mock(
+        head_status: u16,
+        get_status: u16,
+        get_body_len: usize,
+    ) -> (
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let methods = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let accepts_srv = Arc::clone(&accepts);
+        let methods_srv = Arc::clone(&methods);
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                accepts_srv.fetch_add(1, Ordering::SeqCst);
+                let methods_conn = Arc::clone(&methods_srv);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    loop {
+                        let header_end = loop {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                            let Ok(n) = socket.read(&mut tmp).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                        };
+                        let head_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                        buf.drain(..header_end);
+                        let method = head_str
+                            .lines()
+                            .next()
+                            .and_then(|line| line.split_whitespace().next())
+                            .unwrap_or("")
+                            .to_string();
+                        methods_conn.lock().unwrap().push(method.clone());
+
+                        let (status, send_body) = if method == "HEAD" {
+                            (head_status, false)
+                        } else {
+                            (get_status, true)
+                        };
+                        let reason = reqwest::StatusCode::from_u16(status)
+                            .ok()
+                            .and_then(|s| s.canonical_reason())
+                            .unwrap_or("Status");
+                        let header = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: text/html\r\nContent-Length: {get_body_len}\r\nConnection: keep-alive\r\n\r\n"
+                        );
+                        if socket.write_all(header.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        if send_body && get_body_len > 0 {
+                            let body = vec![b'x'; get_body_len];
+                            if socket.write_all(&body).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        (format!("http://{addr}/"), accepts, methods, handle)
+    }
+
+    #[tokio::test]
+    async fn test_endpoints_head_reuses_keep_alive_even_when_get_body_exceeds_64kib() {
+        use std::sync::atomic::Ordering;
+
+        let (url, accepts, methods, srv) = spawn_speedtest_mock(200, 200, 128 * 1024).await;
+        let result = SpeedtestService::test_endpoints(vec![url], Some(5))
+            .await
+            .unwrap();
+        srv.abort();
+
+        assert_eq!(result.len(), 1);
+        assert!(result[0].latency.is_some());
+        assert_eq!(result[0].status, Some(200));
+        assert_eq!(result[0].error, None);
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "HEAD warmup + timed HEAD must reuse 1 HTTP/1.1 keep-alive connection"
+        );
+        assert_eq!(
+            *methods.lock().unwrap(),
+            vec!["HEAD".to_string(), "HEAD".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_endpoints_falls_back_to_get_on_head_405_and_reuses_keep_alive() {
+        use std::sync::atomic::Ordering;
+
+        let (url, accepts, methods, srv) = spawn_speedtest_mock(405, 200, 256).await;
+        let result = SpeedtestService::test_endpoints(vec![url], Some(5))
+            .await
+            .unwrap();
+        srv.abort();
+
+        assert_eq!(result.len(), 1);
+        assert!(result[0].latency.is_some());
+        assert_eq!(result[0].status, Some(200));
+        assert_eq!(result[0].error, None);
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "HEAD 405 warmup + GET fallback must reuse 1 HTTP/1.1 keep-alive connection"
+        );
+        assert_eq!(
+            *methods.lock().unwrap(),
+            vec!["HEAD".to_string(), "GET".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_endpoints_marks_5xx_as_unhealthy_with_localized_error() {
+        for (head_status, get_status, expected_code) in [
+            (500u16, 500u16, 500u16),
+            (502, 502, 502),
+            (503, 503, 503),
+            (504, 504, 504),
+            (405, 502, 502),
+        ] {
+            let (url, _accepts, _methods, srv) =
+                spawn_speedtest_mock(head_status, get_status, 64).await;
+            let result = SpeedtestService::test_endpoints(vec![url], Some(5))
+                .await
+                .unwrap();
+            srv.abort();
+
+            assert_eq!(result.len(), 1);
+            assert_eq!(
+                result[0].latency, None,
+                "HTTP {expected_code} must NOT report healthy latency"
+            );
+            assert_eq!(result[0].status, Some(expected_code));
+            let err = result[0].error.as_deref().unwrap_or("");
+            assert!(
+                err.contains(&format!("HTTP {expected_code}")),
+                "expected localized HTTP {expected_code} error, got: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_endpoints_localizes_non_timeout_non_connect_reqwest_errors() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                // 返回非法 HTTP 字节以触发非超时、非连接阶段的 reqwest 解析错误
+                let _ = socket.write_all(b"NOT_A_VALID_HTTP_RESPONSE\r\n\r\n").await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let result = SpeedtestService::test_endpoints(
+            vec![format!("http://{addr}/?key=secret-token")],
+            Some(5),
+        )
+        .await
+        .unwrap();
+        srv.abort();
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].latency, None);
+        let err = result[0].error.as_deref().unwrap_or("");
+        assert!(!err.is_empty());
+        assert!(
+            !err.contains("error sending request")
+                && !err.contains("invalid HTTP")
+                && !err.contains("secret-token"),
+            "must localize reqwest error without leaking raw English or URL: {err}"
+        );
+        assert!(
+            err.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "expected localized Chinese error message, got: {err}"
         );
     }
 }

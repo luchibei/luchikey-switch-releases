@@ -237,6 +237,9 @@ const zh: Messages = {
     manualUpdateHintLinux:
       "当前 Linux 安装包不支持应用内自动更新，请点击上方按钮前往下载页获取最新 .deb 或 .tar.gz 安装包手动升级。",
     goToDownloadVersion: "前往下载 v{{version}}",
+    openDownloadPage: "前往下载页",
+    checkUpdateTimeout:
+      "检查更新超时（{{seconds}} 秒），请检查网络或代理设置，或直接前往下载页获取新版本。",
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
@@ -513,6 +516,9 @@ const zhTW: Messages = {
     manualUpdateHintLinux:
       "目前 Linux 安裝套件不支援應用內自動更新，請點擊上方按鈕前往下載頁取得最新 .deb 或 .tar.gz 安裝套件手動升級。",
     goToDownloadVersion: "前往下載 v{{version}}",
+    openDownloadPage: "前往下載頁",
+    checkUpdateTimeout:
+      "檢查更新逾時（{{seconds}} 秒），請檢查網路或代理設定，或直接前往下載頁取得新版本。",
     backupStorage: {
       items: {
         codexRelayHistoryMigration: {
@@ -757,6 +763,9 @@ const enNewTrayPanel: Messages = {
 const enNewSettings: Messages = {
   selectDirFailed: "Failed to select directory",
   directoryPath: "Directory path",
+  openDownloadPage: "Open download page",
+  checkUpdateTimeout:
+    "Update check timed out after {{seconds}}s. Check your network or proxy settings, or open the download page.",
   globalProxy: {
     showPassword: "Show password",
     hidePassword: "Hide password",

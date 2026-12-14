@@ -138,11 +138,17 @@ export function EditionAboutSection({
     };
   }, []);
 
-  const open = (url: string) =>
-    void settingsApi.openExternal(url).catch((error: unknown) => {
-      console.error("[EditionAboutSection] Failed to open external URL", error);
-      toast.error(extractErrorMessage(error) || String(error));
-    });
+  const open = useCallback(
+    (url: string) =>
+      void settingsApi.openExternal(url).catch((error: unknown) => {
+        console.error(
+          "[EditionAboutSection] Failed to open external URL",
+          error,
+        );
+        toast.error(extractErrorMessage(error) || String(error));
+      }),
+    [],
+  );
   // 控制台在应用自己的窗口里打开；下载页、文档、开源项目仍用浏览器
   const openConsole = useOpenRelayConsole();
   // 控制台窗口里的网页登录是单独的一份：公用电脑上用完、或想换账号时清掉
@@ -238,6 +244,10 @@ export function EditionAboutSection({
       toast.error(t("settings.checkUpdateFailed"), {
         description: extractErrorMessage(error) || undefined,
         closeButton: true,
+        action: {
+          label: t("settings.openDownloadPage"),
+          onClick: () => open(downloadUrl),
+        },
       });
     }
   }, [
@@ -246,9 +256,11 @@ export function EditionAboutSection({
     checkUpdate,
     clearDownloadProgress,
     clearUpdate,
+    downloadUrl,
     hasUpdate,
     isInstalling,
     isPortable,
+    open,
     refreshAutoUpdate,
     resetDismiss,
     setIsInstalling,
@@ -269,9 +281,13 @@ export function EditionAboutSection({
       toast.error(t("settings.checkUpdateFailed"), {
         description: extractErrorMessage(error) || undefined,
         closeButton: true,
+        action: {
+          label: t("settings.openDownloadPage"),
+          onClick: () => open(downloadUrl),
+        },
       });
     }
-  }, [checkUpdate, clearUpdate, t]);
+  }, [checkUpdate, clearUpdate, downloadUrl, open, t]);
 
   return (
     <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-surface">
@@ -451,15 +467,26 @@ export function EditionAboutSection({
           <span className="min-w-0 flex-1 break-words text-danger-text">
             {`${t("settings.checkUpdateFailed")}: ${updateError}`}
           </span>
-          <Button
-            type="button"
-            variant="quiet"
-            size="compact"
-            onClick={() => void handleCheckUpdate()}
-          >
-            <RefreshCw className="h-3 w-3" />
-            {t("common.retry")}
-          </Button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="quiet"
+              size="compact"
+              onClick={() => open(downloadUrl)}
+            >
+              <Download className="h-3 w-3" />
+              {t("settings.openDownloadPage")}
+            </Button>
+            <Button
+              type="button"
+              variant="quiet"
+              size="compact"
+              onClick={() => void handleCheckUpdate()}
+            >
+              <RefreshCw className="h-3 w-3" />
+              {t("common.retry")}
+            </Button>
+          </div>
         </div>
       )}
 

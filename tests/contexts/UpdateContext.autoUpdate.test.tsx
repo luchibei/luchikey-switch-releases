@@ -187,6 +187,8 @@ describe("UpdateProvider auto update", () => {
     await waitFor(() => expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1), {
       timeout: 3000,
     });
+    // Must not truncate Rust's 41s/82s 3-domain check with a hardcoded 30s timeout
+    expect(mocks.checkForUpdate).toHaveBeenCalledWith();
   });
 
   it("tracks download progress events, clears state on withdrawn ready(null), and supports clearUpdate", async () => {
