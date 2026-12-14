@@ -415,6 +415,19 @@ pub(super) fn project(provider: &Provider) -> Result<CodexProjection, AppError> 
     })
 }
 
+/// Catalog capabilities follow the upstream protocol. A Chat adapter still
+/// receives Responses from Codex. Never change that client-facing route.
+pub(super) fn catalog_input(provider: &Provider, projection: &CodexProjection) -> String {
+    if !crate::proxy::providers::should_convert_codex_responses_to_chat(provider, "/v1/responses") {
+        return projection.catalog_input_text();
+    }
+    let mut upstream = projection.clone();
+    if let Route::Custom { table, .. } = &mut upstream.route {
+        table.insert("wire_api", toml_edit::value("chat"));
+    }
+    upstream.catalog_input_text()
+}
+
 /// 这个供应商的独有字段，含 `web_search`（需要时为 `"disabled"`）。
 pub(super) fn exclusive_of(
     provider: &Provider,
@@ -810,7 +823,7 @@ pub(crate) fn plan(
         (None, Some(provider), Some(projection)) => {
             plan_codex_model_catalog(
                 &provider.settings_config,
-                &projection.catalog_input_text(),
+                &catalog_input(provider, projection),
                 crate::proxy::providers::resolve_codex_catalog_tool_profile(provider),
             )?
             .catalog
@@ -963,7 +976,7 @@ pub(crate) fn stack_subagent_choices(
         let Ok(projection) = project(&member.provider) else {
             continue;
         };
-        let config_text = projection.catalog_input_text();
+        let config_text = catalog_input(&member.provider, &projection);
         let row = CodexCatalogRow {
             settings: &member.provider.settings_config,
             config_text: &config_text,
@@ -1075,7 +1088,7 @@ fn stack_catalog(
         );
         return Ok(None);
     }
-    let route_text = projection.catalog_input_text();
+    let route_text = catalog_input(route, projection);
     let route_row = if is_official(route) {
         // 写了目录之后 Codex 只认文件里的模型：拿不到官方行时不能写出只有 Stack 模型的目录。
         match prepared.native.as_ref().and_then(NativeRows::rows) {
@@ -1105,7 +1118,7 @@ fn stack_catalog(
         .filter_map(|member| match project(&member.provider) {
             Ok(projection) => Some((
                 member,
-                projection.catalog_input_text(),
+                catalog_input(&member.provider, &projection),
                 crate::proxy::providers::resolve_codex_catalog_tool_profile(&member.provider),
             )),
             Err(error) => {
@@ -1266,6 +1279,55 @@ fn guarded(pre: Option<&[u8]>, then: WholeFile) -> Guarded {
         expected_pre: digest(pre),
         then,
     }
+}
+
+/// 直连启动通常不重写客户端。仅补齐旧版生成的 LuchiKey 目录，外部文件和登录不参与。
+pub(crate) fn upgrade_persistent_catalog(
+    db: &Database,
+    provider: &Provider,
+) -> Result<(), AppError> {
+    use crate::codex_config::{
+        get_codex_config_dir, persistent_catalog_upgrade, resolve_cc_switch_catalog_path,
+    };
+    if is_official(provider) || provider.settings_config.get("modelCatalog").is_none() {
+        return Ok(());
+    }
+    let live = read_config_text();
+    let path = get_codex_model_catalog_path();
+    let Some(pointer) = resolve_cc_switch_catalog_path(&live, &get_codex_config_dir()) else {
+        return Ok(());
+    };
+    if !path.is_file() || path.is_symlink() || path.canonicalize().ok().as_ref() != Some(&pointer) {
+        return Ok(());
+    }
+    let projection = project(provider)?;
+    if row_catalog_pointer(&projection.top).is_some() {
+        return Ok(());
+    }
+    let before = crate::codex_config::read_codex_model_catalog_text(&path)?;
+    let Some(after) = persistent_catalog_upgrade(
+        &provider.settings_config,
+        &catalog_input(provider, &projection),
+        &live,
+        crate::proxy::providers::resolve_codex_catalog_tool_profile(provider),
+        before.as_bytes(),
+    )?
+    else {
+        return Ok(());
+    };
+    let write = AppWrite::begin(db, app())?;
+    if read_config_text() == live {
+        let patch = guarded(Some(before.as_bytes()), WholeFile::Write(after));
+        write.run(
+            op::CATALOG,
+            &[FileChange {
+                file: LiveFile::shared(path),
+                patch: &patch,
+            }],
+            PendingTarget::default(),
+        )?;
+    }
+    Ok(())
 }
 
 /// 执行一次 Codex 写入：拿写锁，决定 `auth.json` 的去向，和 `config.toml`、模型目录、
@@ -1508,6 +1570,34 @@ pub(crate) fn preflight(db: &Database, provider: &Provider) -> Result<(), AppErr
 mod tests {
     use super::{is_proxy_base_url, official_subagent_choices, stack_subagent_nested, Provider};
     use serde_json::json;
+
+    #[test]
+    fn persistent_excludes_explicit_chat_without_changing_client_route() {
+        let mut provider = Provider::with_id(
+            "relay".into(),
+            "Relay".into(),
+            json!({
+                "config": "model_provider = 'custom'\n[model_providers.custom]\nbase_url = 'https://sub2api.luchi.cc/v1'\nwire_api = 'responses'\nname = 'relay'",
+                "auth": {"OPENAI_API_KEY": "test"}
+            }),
+            None,
+        );
+        let projection = super::project(&provider).unwrap();
+        let client = projection.catalog_input_text();
+        assert_eq!(super::catalog_input(&provider, &projection), client);
+        provider.meta = Some(crate::provider::ProviderMeta {
+            api_format: Some("openai_chat".into()),
+            ..Default::default()
+        });
+        let upstream: toml::Value = super::catalog_input(&provider, &projection)
+            .parse()
+            .unwrap();
+        assert_eq!(
+            crate::codex_config::active_provider_str(&upstream, "wire_api"),
+            Some("chat")
+        );
+        assert_eq!(projection.catalog_input_text(), client);
+    }
 
     #[test]
     fn official_subagent_choices_only_offer_published_usable_native_models() {

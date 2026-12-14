@@ -2062,6 +2062,18 @@ async fn startup_app(state: &AppState, app: &AppType) -> Result<(), String> {
                 contract: None,
             },
         )?;
+    } else if *app == AppType::Codex {
+        let db = state.db.clone();
+        let result = codex_direct::off_runtime(move || {
+            if let Some(provider) = current::direct_provider(&db, &AppType::Codex)? {
+                codex_direct::upgrade_persistent_catalog(&db, &provider)?;
+            }
+            Ok::<_, AppError>(())
+        })
+        .await;
+        if !matches!(result, Ok(Ok(()))) {
+            log::warn!("已跳过 Codex 持续模式目录升级，可重新应用供应商配置");
+        }
     }
     Ok(())
 }

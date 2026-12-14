@@ -1428,6 +1428,60 @@ fn codex_supported_reasoning_levels(levels: &[String]) -> Value {
     json!(entries)
 }
 
+const ASTRA_63: &str = "gpt-6.3-astra";
+
+fn is_luchikey_responses(config: &str, profile: CodexCatalogToolProfile) -> bool {
+    let Ok(doc) = config.parse::<toml::Value>() else {
+        return false;
+    };
+    // Legacy deep links without apiFormat use the classic (ProxyChat) tool
+    // template even when they explicitly route to the native Responses API.
+    match (profile, active_provider_str(&doc, "wire_api")) {
+        (CodexCatalogToolProfile::NativeResponses, None | Some("responses"))
+        | (CodexCatalogToolProfile::ProxyChat, Some("responses")) => {}
+        _ => return false,
+    }
+    let Some(url) = active_provider_str(&doc, "base_url").and_then(|s| url::Url::parse(s).ok())
+    else {
+        return false;
+    };
+    // Keep aligned with CODEX_COMPRESSION_HOSTS in localRoutingOffer.ts.
+    url.scheme() == "https"
+        && matches!(
+            url.host_str(),
+            Some(
+                "sub2api.luchi.cc"
+                    | "api.luchi.cc"
+                    | "sub2api.luchikey.com"
+                    | "api.luchikey.com"
+                    | "sub2api.luchikey.cn"
+                    | "api.luchikey.cn"
+            )
+        )
+}
+
+// Persistent is a Codex mode, not an ordinary effort or a default candidate.
+// Old cards couldn't express it. Recognize their two complete level sets,
+// but don't widen deliberately restricted subsets.
+fn wants_persistent(spec: &CodexCatalogModelSpec) -> bool {
+    spec.model == ASTRA_63
+        && spec.reasoning_levels.as_deref().is_some_and(|levels| {
+            levels.iter().any(|level| level == "persistent")
+                || matches!(
+                    codex_canonical_efforts(levels).as_slice(),
+                    ["low", "medium", "high", "xhigh", "max", "ultra"]
+                        | ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+                )
+        })
+}
+
+fn persistent_mode(official: &Value) -> Option<&Value> {
+    official["supported_reasoning_levels"]
+        .as_array()?
+        .iter()
+        .find(|row| row["effort"] == "persistent")
+}
+
 /// Apply a per-model reasoning-level override onto a catalog entry. Returns
 /// true when the override was applied (so callers can skip further work).
 /// `template_default` is the base entry's `default_reasoning_level` (from the
@@ -3214,11 +3268,22 @@ fn codex_catalog_from_specs_for_row(
                         spec.display_name.as_deref(),
                     );
                     if let Some(obj) = entry.as_object_mut() {
-                        apply_codex_reasoning_level_override(
+                        let applied = apply_codex_reasoning_level_override(
                             obj,
                             found.get("default_reasoning_level").and_then(Value::as_str),
                             spec,
                         );
+                        if applied
+                            && wants_persistent(spec)
+                            && found["slug"] == ASTRA_63
+                            && is_luchikey_responses(config_text, profile)
+                        {
+                            if let (Some(mode), Some(levels)) = (persistent_mode(found),
+                                obj.get_mut("supported_reasoning_levels").and_then(Value::as_array_mut))
+                            {
+                                levels.push(mode.clone());
+                            }
+                        }
                     }
                     entry
                 }
@@ -3285,6 +3350,55 @@ pub(crate) fn codex_disables_web_search(
         }
         CodexCatalogToolProfile::ProxyChat => false,
     }
+}
+
+/// Startup only upgrades the bytes this card would have written before
+/// persistent was preserved. A different config, custom edits, and already
+/// updated catalogs are left alone. Don't start the CLI on the normal path.
+pub(crate) fn persistent_catalog_upgrade(
+    settings: &Value,
+    config: &str,
+    live: &str,
+    profile: CodexCatalogToolProfile,
+    current: &[u8],
+) -> Result<Option<Vec<u8>>, AppError> {
+    if !is_luchikey_responses(config, profile)
+        || !is_luchikey_responses(live, profile)
+        || extract_codex_base_url(config) != extract_codex_base_url(live)
+        || !codex_catalog_model_specs(settings)
+            .iter()
+            .any(wants_persistent)
+    {
+        return Ok(None);
+    }
+    let Ok(old) = serde_json::from_slice::<Value>(current) else {
+        return Ok(None);
+    };
+    if !old["models"].as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row["slug"] == ASTRA_63 && persistent_mode(row).is_none())
+    }) {
+        return Ok(None);
+    }
+    let Some(mut expected) = codex_model_catalog_from_settings(settings, config, profile)? else {
+        return Ok(None);
+    };
+    let upgraded = crate::config::sorted_json_bytes(&expected)?;
+    let Some(levels) = expected["models"]
+        .as_array_mut()
+        .and_then(|rows| rows.iter_mut().find(|row| row["slug"] == ASTRA_63))
+        .and_then(|row| row["supported_reasoning_levels"].as_array_mut())
+    else {
+        return Ok(None);
+    };
+    if !levels
+        .last()
+        .is_some_and(|level| level["effort"] == "persistent")
+    {
+        return Ok(None);
+    }
+    levels.pop();
+    Ok((crate::config::sorted_json_bytes(&expected)? == current).then_some(upgraded))
 }
 
 /// 在内存里算出模型目录，不写盘。`config_text` 是归一化后的配置（选路、路由表地址、

@@ -10,16 +10,9 @@ import type { AppId } from "@/lib/api/types";
 import type { Provider, UsageScript } from "@/types";
 import { CODEX_IMAGE_EXTENSION_HEADERS_LINE } from "@/utils/codexConfigUtils";
 
-const RELAY_ORIGIN = "https://sub2api.luchi.cc";
-const RELAY_CN_ORIGIN = "https://sub2api.luchikey.cn";
-const RELAY_FALLBACK_ORIGIN = "https://sub2api.luchikey.com";
-
-/** 控制台与 API 可用域名列表：优先主域名（luchi.cc），异常时自动回退至备用域名。 */
-export const RELAY_ORIGINS: readonly string[] = [
-  RELAY_ORIGIN,
-  RELAY_CN_ORIGIN,
-  RELAY_FALLBACK_ORIGIN,
-];
+import { RELAY_ORIGINS, relayCatalogUrl } from "./relayOrigins";
+export { RELAY_ORIGINS };
+const [RELAY_ORIGIN] = RELAY_ORIGINS;
 
 export const EDITION = {
   /** 应用显示名（安装包、开始菜单的名字是 tauri.conf.json 的 productName，另算） */
@@ -278,6 +271,8 @@ export function buildRelayCodexConfig(
   options: { allowImageGeneration?: boolean } = {},
 ): string {
   const contextWindow = CODEX_CONTEXT_WINDOWS[model];
+  const endpoint = codexRelayBaseUrl(baseUrl);
+  const catalog = relayCatalogUrl(endpoint);
   const lines = [
     `model_provider = "custom"`,
     `model = ${tomlString(model)}`,
@@ -286,7 +281,9 @@ export function buildRelayCodexConfig(
     ``,
     `[model_providers.custom]`,
     `name = ${tomlString(EDITION.relayName)}`,
-    `base_url = ${tomlString(codexRelayBaseUrl(baseUrl))}`,
+    `base_url = ${tomlString(endpoint)}`,
+    // Let Codex discover model-specific modes such as Astra's persistent mode.
+    ...(catalog ? [`model_catalog_url = ${tomlString(catalog)}`] : []),
     `wire_api = "responses"`,
     `requires_openai_auth = true`,
     ...(options.allowImageGeneration !== false

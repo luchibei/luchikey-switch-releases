@@ -1,5 +1,177 @@
 use super::*;
 
+const ASTRA: &str = "gpt-6.3-astra";
+const OLD_FULL: [&str; 8] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+
+fn astra_with_persistent() -> Value {
+    let mut row = official_gpt_row(ASTRA, "Astra prompt");
+    row["supported_reasoning_levels"] = json!([
+        {"effort": "low", "description": "fast"},
+        {"effort": "ultra", "description": "ultra"},
+        {"effort": "persistent", "description": "Keep working on long-running tasks"}
+    ]);
+    row
+}
+
+#[test]
+fn persistent_restores_legacy_luchikey_levels_without_changing_default() {
+    let astra = astra_with_persistent();
+    with_official_models(vec![astra.clone()], || {
+        for host in [
+            "sub2api.luchi.cc",
+            "sub2api.luchikey.com",
+            "sub2api.luchikey.cn",
+            "api.luchi.cc",
+            "api.luchikey.cn",
+            "api.luchikey.com",
+        ] {
+            let config = format!("model_provider = 'custom'\n[model_providers.custom]\nbase_url = 'https://{host}/v1/'");
+            let entries = catalog_for(
+                json!([{"model": ASTRA, "reasoningLevels": OLD_FULL, "defaultReasoningLevel": "ultra"}]),
+                &config,
+                CodexCatalogToolProfile::NativeResponses,
+            );
+            let levels = entries[0]["supported_reasoning_levels"].as_array().unwrap();
+            assert_eq!(levels.len(), OLD_FULL.len() + 1);
+            assert_eq!(
+                levels.last().unwrap(),
+                &astra["supported_reasoning_levels"][2]
+            );
+            assert_eq!(entries[0]["default_reasoning_level"], "ultra");
+        }
+    });
+}
+
+#[test]
+fn persistent_upgrade_is_idempotent_and_preserves_edited_catalogs() {
+    let relay = "base_url = 'https://sub2api.luchi.cc/v1'";
+    let other = "base_url = 'https://other.example/v1'";
+    let settings = json!({"modelCatalog": {"models": [
+        {"model": ASTRA, "reasoningLevels": OLD_FULL},
+        {"model": "other"}
+    ]}});
+    with_official_models(vec![astra_with_persistent()], || {
+        let render = |config, profile| {
+            let catalog = codex_model_catalog_from_settings(&settings, config, profile)
+                .unwrap()
+                .unwrap();
+            crate::config::sorted_json_bytes(&catalog).unwrap()
+        };
+        let legacy_deeplink = format!("{relay}\nwire_api = 'responses'");
+        for (config, profile) in [
+            (relay, CodexCatalogToolProfile::NativeResponses),
+            (legacy_deeplink.as_str(), CodexCatalogToolProfile::ProxyChat),
+        ] {
+            let legacy = render(other, profile);
+            let next = render(config, profile);
+            let upgrade = |live, current: &[u8]| {
+                persistent_catalog_upgrade(&settings, config, live, profile, current).unwrap()
+            };
+            assert_eq!(upgrade(config, &legacy).as_ref(), Some(&next));
+            assert!(upgrade(config, &next).is_none());
+            assert!(upgrade(other, &legacy).is_none());
+            let mut edited = legacy;
+            edited.push(b' ');
+            assert!(upgrade(config, &edited).is_none());
+            assert!(upgrade(config, b"invalid").is_none());
+        }
+    });
+}
+
+#[test]
+fn persistent_survives_reprojection_and_never_becomes_the_fallback_effort() {
+    let relay = "base_url = 'https://sub2api.luchi.cc/v1'";
+    with_official_models(vec![astra_with_persistent()], || {
+        for (levels, default) in [
+            (
+                json!(["low", "medium", "high", "xhigh", "max", "ultra"]),
+                "low",
+            ),
+            (json!(["high", "persistent", "persistent"]), "high"),
+            (json!(["ultra", "persistent"]), "ultra"),
+        ] {
+            let entries = catalog_for(
+                json!([{"model": ASTRA, "reasoningLevels": levels, "defaultReasoningLevel": "persistent"}]),
+                relay,
+                CodexCatalogToolProfile::NativeResponses,
+            );
+            let efforts = entries[0]["supported_reasoning_levels"].as_array().unwrap();
+            assert_eq!(
+                efforts
+                    .iter()
+                    .filter(|e| e["effort"] == "persistent")
+                    .count(),
+                1
+            );
+            assert_eq!(entries[0]["default_reasoning_level"], default);
+            let catalog = json!({"models": entries});
+            let restored =
+                build_simplified_catalog_from_texts(relay, &catalog.to_string()).unwrap();
+            let again = catalog_for(
+                restored["models"].clone(),
+                relay,
+                CodexCatalogToolProfile::NativeResponses,
+            );
+            assert_eq!(
+                again[0]["supported_reasoning_levels"],
+                catalog["models"][0]["supported_reasoning_levels"]
+            );
+            assert_eq!(again[0]["default_reasoning_level"], default);
+        }
+    });
+}
+
+#[test]
+fn persistent_respects_model_support_endpoint_profile_and_custom_limits() {
+    use CodexCatalogToolProfile::{NativeResponses, ProxyChat};
+    let relay = "base_url = 'https://sub2api.luchi.cc/v1'";
+    let other = "base_url = 'https://sub2api.luchi.cc.example.com/v1'";
+    with_official_models(vec![astra_with_persistent()], || {
+        for (config, model, profile, levels) in [
+            (relay, ASTRA, NativeResponses, json!(["low", "high"])),
+            (relay, ASTRA, ProxyChat, json!(OLD_FULL)),
+            (other, ASTRA, NativeResponses, json!(OLD_FULL)),
+            (
+                relay,
+                "gpt-6.3-astra-variant",
+                NativeResponses,
+                json!(OLD_FULL),
+            ),
+        ] {
+            let entries = catalog_for(
+                json!([{"model": model, "reasoningLevels": levels}]),
+                config,
+                profile,
+            );
+            assert_eq!(
+                entries[0]["supported_reasoning_levels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row["effort"].clone())
+                    .collect::<Vec<_>>(),
+                levels.as_array().unwrap().clone()
+            );
+        }
+    });
+    with_official_models(vec![official_gpt_row(ASTRA, "older CLI")], || {
+        let rows = catalog_for(
+            json!([{"model":ASTRA, "reasoningLevels":OLD_FULL}]),
+            relay,
+            NativeResponses,
+        );
+        assert_eq!(
+            rows[0]["supported_reasoning_levels"]
+                .as_array()
+                .unwrap()
+                .len(),
+            OLD_FULL.len()
+        );
+    });
+}
+
 #[test]
 fn official_gpt_reasoning_overrides_apply_to_exact_and_alias_models() {
     with_official_models(official_gpt_rows(), || {

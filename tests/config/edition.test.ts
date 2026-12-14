@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse as parseToml } from "smol-toml";
+import { setCodexBaseUrl } from "@/utils/codexConfigUtils";
 import {
   EDITION,
   OFFICIAL_PROVIDER_IDS,
@@ -247,12 +248,64 @@ describe("relay Codex config", () => {
     expect(config.model_providers.custom).toEqual({
       name: "LuchiKey",
       base_url: "https://sub2api.luchi.cc/v1",
+      model_catalog_url: "https://sub2api.luchi.cc/v1/models",
       wire_api: "responses",
       requires_openai_auth: true,
       http_headers: {
         "x-openai-actor-authorization": "local-image-extension",
       },
     });
+  });
+
+  it.each(RELAY_ORIGINS)("uses the Codex catalog for Astra on %s", (origin) => {
+    const config = parseToml(
+      buildRelayCodexConfig("gpt-6.3-astra", origin),
+    ) as Record<string, any>;
+    const provider = config.model_providers.custom;
+    expect(provider.model_catalog_url).toBe(`${origin}/v1/models`);
+    expect(config.model_catalog_json).toBeUndefined();
+    expect(config.model_reasoning_effort).toBe("high");
+  });
+
+  it("follows the active relay only and detaches its catalog on provider change", () => {
+    const other =
+      '\n[model_providers.other]\nmodel_catalog_url = "https://sub2api.luchi.cc/v1/models"';
+    const original = buildRelayCodexConfig() + other;
+    for (const url of [
+      "",
+      "https://example.org/v1",
+      ...RELAY_ORIGINS.map((origin) => `${origin}/v1`),
+    ]) {
+      const { model_providers } = parseToml(
+        setCodexBaseUrl(original, url),
+      ) as Record<string, any>;
+      expect(model_providers.custom.model_catalog_url).toBe(
+        url && !url.includes("example.org") ? `${url}/models` : undefined,
+      );
+      expect(model_providers.other.model_catalog_url).toBe(
+        "https://sub2api.luchi.cc/v1/models",
+      );
+    }
+    const manual = original.replace("/v1/models", "/v1/my-catalog");
+    expect(setCodexBaseUrl(manual, "")).toContain("/v1/my-catalog");
+    let typed = setCodexBaseUrl(original, "");
+    const destination = `${RELAY_ORIGINS[1]}/v1`;
+    for (let i = 1; i <= destination.length; i++) {
+      typed = setCodexBaseUrl(typed, destination.slice(0, i));
+    }
+    expect(typed).toContain(`model_catalog_url = "${destination}/models"`);
+    expect(setCodexBaseUrl(manual, destination)).toContain("/v1/my-catalog");
+    const quoted = setCodexBaseUrl(manual, "").replace(
+      "model_catalog_url =",
+      '"model_catalog_url" =',
+    );
+    const edited = parseToml(setCodexBaseUrl(quoted, destination)) as Record<
+      string,
+      any
+    >;
+    expect(edited.model_providers.custom.model_catalog_url).toContain(
+      "/v1/my-catalog",
+    );
   });
 
   it("never carries the key: the backend writes it into the table on switch", () => {

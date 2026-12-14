@@ -1,6 +1,7 @@
 // Codex config.toml 文本编辑工具函数
 
 import type { CodexApiFormat } from "@/types";
+import { relayCatalogUrl } from "@/config/relayOrigins";
 import { normalizeTomlText } from "@/utils/textNormalization";
 import { parse as parseToml } from "smol-toml";
 
@@ -1060,6 +1061,47 @@ export const setCodexBaseUrl = (
   const normalizedText = normalizeTomlText(configText);
   const lines = normalizedText ? normalizedText.split("\n") : [];
   const targetSectionName = getCodexProviderSectionName(normalizedText);
+  // Only move the generated catalog belonging to the active relay table.
+  // Run before collecting line indices, since detaching it removes a line.
+  const section =
+    targetSectionName && getTomlSectionRange(lines, targetSectionName);
+  if (section) {
+    const assignment = (pattern: RegExp) =>
+      findTomlAssignmentInRange(
+        lines,
+        pattern,
+        section.bodyStartIndex,
+        section.bodyEndIndex,
+        targetSectionName,
+      );
+    const oldCatalog = relayCatalogUrl(
+      assignment(TOML_BASE_URL_PATTERN)?.value ?? "",
+    );
+    const catalog = assignment(
+      /^\s*model_catalog_url\s*=\s*(?:"([^"]*)"|'([^']*)')\s*$/,
+    );
+    const next = relayCatalogUrl(trimmed.replace(/\s+/g, ""));
+    if (oldCatalog && catalog?.value === oldCatalog) {
+      if (next)
+        lines[catalog.index] = `model_catalog_url = ${tomlBasicString(next)}`;
+      else lines.splice(catalog.index, 1);
+    } else if (
+      next &&
+      !oldCatalog &&
+      assignment(/^\s*name\s*=\s*"(LuchiKey)"\s*$/) &&
+      !/^[ \t]*["']?model_catalog_(?:url|json)["']?\s*=/m.test(
+        lines.slice(section.bodyStartIndex, section.bodyEndIndex).join("\n"),
+      ) &&
+      !/^[ \t]*["']?model_catalog_json["']?\s*=/m.test(normalizedText)
+    ) {
+      // Editing a URL one keystroke at a time temporarily clears its origin.
+      lines.splice(
+        section.bodyStartIndex,
+        0,
+        `model_catalog_url = ${tomlBasicString(next)}`,
+      );
+    }
+  }
   const allAssignments = findTomlAssignments(lines, TOML_BASE_URL_PATTERN);
   const recoverableAssignments = getRecoverableBaseUrlAssignments(
     allAssignments,
