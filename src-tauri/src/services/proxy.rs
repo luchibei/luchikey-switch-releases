@@ -198,9 +198,50 @@ impl ProxyService {
 
         // 5. 保存服务器实例
         *server_guard = Some(server);
+        drop(server_guard);
+
+        // 非阻塞预热活跃 LuchiKey 上游 TLS + HTTP/2 连接池（HEAD /health，3s 超时）
+        self.spawn_luchikey_prewarm();
 
         log::info!("代理服务器已启动: {}:{}", info.address, info.port);
         Ok(info)
+    }
+
+    /// 异步预热当前激活的 LuchiKey 网关主机（仅 `https://*.{luchi.cc,luchikey.cn,luchikey.com}`
+    /// 的只读 `HEAD /health`），永不阻塞启动或触发任何计费请求。
+    fn spawn_luchikey_prewarm(&self) {
+        let db = self.db.clone();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        handle.spawn(async move {
+            let urls = db
+                .run_blocking(|db| {
+                    let mut urls = Vec::new();
+                    for app in [
+                        AppType::Codex,
+                        AppType::Claude,
+                        AppType::Gemini,
+                        AppType::Agy,
+                    ] {
+                        let Ok(Some(provider)) = crate::mode::current::provider_in_use(db, &app)
+                        else {
+                            continue;
+                        };
+                        if let Some(adapter) = crate::proxy::providers::get_adapter(&app) {
+                            if let Ok(base_url) = adapter.extract_base_url(&provider) {
+                                urls.push(base_url);
+                            }
+                        }
+                    }
+                    Ok(urls)
+                })
+                .await
+                .unwrap_or_default();
+            for url in urls {
+                crate::proxy::http_client::prewarm_luchikey_origin_url(&url);
+            }
+        });
     }
 
     async fn persist_ephemeral_listen_port_if_needed(
@@ -253,6 +294,11 @@ impl ProxyService {
             server
                 .set_active_target(app_type.as_str(), &provider.id, &provider.name)
                 .await;
+        }
+        if let Some(adapter) = crate::proxy::providers::get_adapter(app_type) {
+            if let Ok(base_url) = adapter.extract_base_url(provider) {
+                crate::proxy::http_client::prewarm_luchikey_origin_url(&base_url);
+            }
         }
     }
 
