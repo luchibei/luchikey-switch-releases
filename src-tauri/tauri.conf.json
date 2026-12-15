@@ -112,7 +112,8 @@
     "deep-link": {
       "desktop": {
         "schemes": [
-          "luchikey"
+          "luchikey",
+          "ccswitch"
         ]
       }
     },

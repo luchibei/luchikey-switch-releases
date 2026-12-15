@@ -347,7 +347,46 @@ fn window_handles_own_close(label: &str) -> bool {
     label == tray_panel::PANEL_LABEL || label == relay_console::CONSOLE_LABEL
 }
 
-/// 统一处理 ccswitch:// 深链接 URL
+/// 仅允许 `luchikey://v1/mcp-authorize`（禁止 `ccswitch://` 等其他协议触发 LuchiKey MCP 授权）
+fn is_mcp_authorize_deeplink(url_str: &str) -> bool {
+    url::Url::parse(url_str).is_ok_and(|parsed| {
+        parsed.scheme() == crate::edition::DEEPLINK_SCHEME
+            && parsed.host_str() == Some("v1")
+            && parsed.path().trim_end_matches('/') == "/mcp-authorize"
+    })
+}
+
+/// Linux `.desktop` 深链接处理器自愈判定：仅当 `Exec=` 指向当前可执行文件且 `MimeType=`
+/// 已登记 [`crate::edition::ACCEPTED_DEEPLINK_SCHEMES`] 的全部 `x-scheme-handler/<scheme>` 时
+/// 才跳过重新注册；老版本升级缺少新协议（如 `x-scheme-handler/ccswitch`）时返回 `true`。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_desktop_entry_needs_registration(content: &str, expected_exec: &str) -> bool {
+    let has_matching_exec = content.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix("Exec=")
+            .is_some_and(|cmd| cmd.contains(expected_exec))
+    });
+    if !has_matching_exec {
+        return true;
+    }
+
+    !crate::edition::ACCEPTED_DEEPLINK_SCHEMES
+        .iter()
+        .all(|scheme| {
+            let expected_mime = format!("x-scheme-handler/{scheme}");
+            content.lines().any(|line| {
+                line.trim_start()
+                    .strip_prefix("MimeType=")
+                    .is_some_and(|mimes| {
+                        mimes
+                            .split(';')
+                            .any(|entry| entry.trim().eq_ignore_ascii_case(&expected_mime))
+                    })
+            })
+        })
+}
+
+/// 统一处理 luchikey:// 与 ccswitch:// 深链接 URL
 ///
 /// - 解析 URL，把结果（或错误）暂存为待处理深链接，再发 `deeplink-pending` 通知前端来读
 ///   （前端可能还没挂载，见 `deeplink::PendingDeepLink`）
@@ -379,24 +418,19 @@ fn handle_deeplink_url(
     }
 
     // LuchiKey MCP OAuth 授权确认深链接：不进通用 /import 解析，转交专用内存队列与弹窗
-    if let Ok(parsed) = url::Url::parse(url_str) {
-        if parsed.scheme() == crate::edition::DEEPLINK_SCHEME
-            && parsed.host_str() == Some("v1")
-            && parsed.path().trim_end_matches('/') == "/mcp-authorize"
-        {
-            if let Err(e) = crate::relay_account::set_pending_mcp_authorize_link(url_str) {
-                log::warn!("✗ Ignored invalid MCP authorize deep link: {e}");
-            } else if let Err(e) = app.emit("luchikey-mcp-authorize-link", ()) {
-                log::error!("✗ Failed to emit luchikey-mcp-authorize-link event: {e}");
-            }
-            if focus_main_window {
-                if let Some(window) = app.get_webview_window("main") {
-                    tray::reveal_main_window(&window, "deeplink");
-                    log::info!("✓ Window shown and focused");
-                }
-            }
-            return true;
+    if is_mcp_authorize_deeplink(url_str) {
+        if let Err(e) = crate::relay_account::set_pending_mcp_authorize_link(url_str) {
+            log::warn!("✗ Ignored invalid MCP authorize deep link: {e}");
+        } else if let Err(e) = app.emit("luchikey-mcp-authorize-link", ()) {
+            log::error!("✗ Failed to emit luchikey-mcp-authorize-link event: {e}");
         }
+        if focus_main_window {
+            if let Some(window) = app.get_webview_window("main") {
+                tray::reveal_main_window(&window, "deeplink");
+                log::info!("✓ Window shown and focused");
+            }
+        }
+        return true;
     }
 
     let pending = match crate::deeplink::parse_deeplink_url(url_str) {
@@ -1316,14 +1350,14 @@ pub fn run() {
             // 注册 deep-link URL 处理器（使用正确的 DeepLinkExt API）
             log::info!("=== Registering deep-link URL handler ===");
 
-            // Linux 和 Windows 调试模式需要显式注册
-            #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
+            // Linux、Windows 调试模式与便携版需要显式注册（Windows 安装版由 NSIS/MSI 在安装时写入注册表）
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             {
                 #[cfg(target_os = "linux")]
                 {
                     // Use Tauri's path API to get correct path (includes app identifier)
                     // tauri-plugin-deep-link writes to: ~/.local/share/com.luchikey.switch/applications/<binary>-handler.desktop
-                    // Only register if .desktop file doesn't exist to avoid overwriting user customizations
+                    // Only register if .desktop file doesn't exist, Exec= changed, or any expected scheme is missing
                     // The plugin names the file after the running binary (`<binary>-handler.desktop`),
                     // so derive it instead of hardcoding upstream's binary name.
                     let handler_file = std::env::current_exe()
@@ -1344,11 +1378,7 @@ pub fn run() {
                                 (std::fs::read_to_string(&path), expected_exec)
                             {
                                 let exe_str = exe.to_string_lossy();
-                                !content.lines().any(|line| {
-                                    line.trim_start()
-                                        .strip_prefix("Exec=")
-                                        .is_some_and(|cmd| cmd.contains(exe_str.as_ref()))
-                                })
+                                linux_desktop_entry_needs_registration(&content, exe_str.as_ref())
                             } else {
                                 false
                             }
@@ -1369,10 +1399,15 @@ pub fn run() {
 
                 #[cfg(target_os = "windows")]
                 {
-                    if let Err(e) = app.deep_link().register_all() {
-                        log::warn!("✗ Failed to register deep link schemes: {}", e);
-                    } else {
-                        log::info!("✓ Deep link schemes registered (Windows)");
+                    let should_register_windows = cfg!(debug_assertions)
+                        || (crate::app_update::is_portable()
+                            && std::env::var_os("CC_SWITCH_TEST_HOME").is_none());
+                    if should_register_windows {
+                        if let Err(e) = app.deep_link().register_all() {
+                            log::warn!("✗ Failed to register deep link schemes: {}", e);
+                        } else {
+                            log::info!("✓ Deep link schemes registered (Windows)");
+                        }
                     }
                 }
             }
@@ -1422,8 +1457,9 @@ pub fn run() {
                 Ok(None) => {}
                 Err(e) => log::warn!("读取启动时的深链接失败: {e}"),
             }
-            // LuchiKey 版：插件只认 tauri.conf.json 里注册的协议（luchikey://）。上游格式的
-            // ccswitch:// 链接经命令行启动时它不报，从启动参数里补取一次。
+            // LuchiKey 版：`tauri.conf.json` 已同时注册 `luchikey://` 与 `ccswitch://`，但
+            // `tauri-plugin-deep-link` 的 `get_current()` 仅处理单参数启动；若启动命令行附带额外
+            // 参数，这里从启动参数里兜底补取一次。
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             if !startup_deeplink {
                 for arg in std::env::args().skip(1) {
@@ -3124,6 +3160,85 @@ mod tests {
             classify_exit_request(Some(1)),
             ExitRequestAction::CleanupAndExit
         );
+    }
+
+    #[test]
+    fn linux_desktop_entry_check_requires_exec_and_all_accepted_schemes() {
+        use super::linux_desktop_entry_needs_registration;
+
+        let exe = "/usr/bin/luchikey-switch";
+
+        // v1.0.35 升级场景：Exec= 匹配，但缺少 x-scheme-handler/ccswitch -> 必须重新注册
+        let missing_ccswitch = "\
+[Desktop Entry]
+Type=Application
+Name=LuchiKey
+Exec=\"/usr/bin/luchikey-switch\" %u
+MimeType=x-scheme-handler/luchikey;
+";
+        assert!(linux_desktop_entry_needs_registration(
+            missing_ccswitch,
+            exe
+        ));
+
+        // 两个协议都已登记且 Exec= 匹配 -> 跳过重新注册
+        let both_present = "\
+[Desktop Entry]
+Type=Application
+Name=LuchiKey
+Exec=\"/usr/bin/luchikey-switch\" %u
+MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch;
+";
+        assert!(!linux_desktop_entry_needs_registration(both_present, exe));
+
+        // 顺序相反（tauri-plugin-deep-link 追加新协议会插在前面）同样视为已登记
+        let reverse_order = "\
+[Desktop Entry]
+Exec=\"/usr/bin/luchikey-switch\" %u
+MimeType=x-scheme-handler/ccswitch;x-scheme-handler/luchikey;
+";
+        assert!(!linux_desktop_entry_needs_registration(reverse_order, exe));
+
+        // 协议齐全但 Exec= 指向旧路径 -> 必须重新注册
+        let stale_exec = "\
+[Desktop Entry]
+Exec=\"/opt/old/luchikey-switch\" %u
+MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch;
+";
+        assert!(linux_desktop_entry_needs_registration(stale_exec, exe));
+
+        // 注释行或前缀碰撞不算已登记
+        let prefix_and_comment = "\
+[Desktop Entry]
+Exec=\"/usr/bin/luchikey-switch\" %u
+# MimeType=x-scheme-handler/ccswitch;
+MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch-other;
+";
+        assert!(linux_desktop_entry_needs_registration(
+            prefix_and_comment,
+            exe
+        ));
+    }
+
+    #[test]
+    fn mcp_authorize_deeplink_gate_accepts_only_luchikey_scheme() {
+        use super::is_mcp_authorize_deeplink;
+
+        assert!(is_mcp_authorize_deeplink(
+            "luchikey://v1/mcp-authorize?session=abc"
+        ));
+        assert!(is_mcp_authorize_deeplink(
+            "luchikey://v1/mcp-authorize/?session=abc"
+        ));
+        assert!(!is_mcp_authorize_deeplink(
+            "ccswitch://v1/mcp-authorize?session=abc"
+        ));
+        assert!(!is_mcp_authorize_deeplink(
+            "CCSWITCH://v1/mcp-authorize?session=abc"
+        ));
+        assert!(!is_mcp_authorize_deeplink(
+            "luchikey://v1/import?resource=provider"
+        ));
     }
 
     #[cfg(target_os = "macos")]

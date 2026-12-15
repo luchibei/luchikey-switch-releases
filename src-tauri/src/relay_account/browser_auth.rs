@@ -612,4 +612,58 @@ mod tests {
             .unwrap_err();
         assert_eq!(cancelled.reason.as_deref(), Some("BROWSER_AUTH_CANCELLED"));
     }
+
+    #[tokio::test]
+    async fn browser_auth_rejects_ccswitch_scheme_deeplink_even_when_flow_active() {
+        let _guard = TEST_FLOW_LOCK.lock().await;
+        let origin = spawn_mock_exchange_server().await;
+        let account = test_account(&origin);
+
+        let status = account
+            .login_via_browser_with(
+                BrowserAuthMode::OAuth,
+                None,
+                Duration::from_secs(5),
+                |auth_url| {
+                    let parsed = Url::parse(auth_url).unwrap();
+                    let state = parsed
+                        .query_pairs()
+                        .find(|(k, _)| k == "state")
+                        .unwrap()
+                        .1
+                        .into_owned();
+                    async move {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            // Foreign / upstream ccswitch:// scheme must NEVER be accepted for browser auth
+                            for bad in [
+                                format!(
+                                    "ccswitch://auth/callback?code=handoff_code_1234567890&state={state}"
+                                ),
+                                format!(
+                                    "CCSWITCH://auth/callback?code=handoff_code_1234567890&state={state}"
+                                ),
+                                format!(
+                                    "ccswitch://v1/auth/callback?code=handoff_code_1234567890&state={state}"
+                                ),
+                            ] {
+                                assert!(
+                                    !deliver_browser_auth_deeplink(&bad),
+                                    "ccswitch auth callback must be rejected: {bad}"
+                                );
+                            }
+                            // Active flow remains intact and accepts only luchikey://
+                            let good = format!(
+                                "luchikey://auth/callback?code=handoff_code_1234567890&state={state}"
+                            );
+                            assert!(deliver_browser_auth_deeplink(&good));
+                        });
+                        Ok(())
+                    }
+                },
+            )
+            .await
+            .expect("luchikey deeplink should still complete after ccswitch attempts were rejected");
+        assert!(status.signed_in);
+    }
 }

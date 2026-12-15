@@ -8,8 +8,10 @@
 /// 中转站控制台的「导入」按钮只需要换协议名。
 pub const DEEPLINK_SCHEME: &str = "luchikey";
 
-/// 能解析的协议名。系统里只注册 [`DEEPLINK_SCHEME`]（见 `tauri.conf.json`），所以不会抢走
-/// 上游应用的 `ccswitch://` 关联；经命令行或剪贴板送进来的上游格式链接照样能导入。
+/// 能解析并在系统里注册的深链接协议名（与 `tauri.conf.json` 的 `plugins.deep-link.desktop.schemes`
+/// 保持一致，[`DEEPLINK_SCHEME`] 排第一）。同时注册 `ccswitch://` 以便第三方中转站的
+/// 「导入到 CC Switch」按钮直接唤起本应用；浏览器认证回调与 MCP OAuth 授权仍严格限定仅
+/// 接受 [`DEEPLINK_SCHEME`]。
 pub const ACCEPTED_DEEPLINK_SCHEMES: &[&str] = &[DEEPLINK_SCHEME, "ccswitch"];
 
 /// 中转站官网（托盘菜单、关于页的入口）。
@@ -215,6 +217,35 @@ mod tests {
             crate::deeplink::parse_deeplink_url("evil://v1/import?resource=provider&app=codex")
                 .expect_err("foreign scheme must be refused");
         assert!(error.to_string().contains("expected 'luchikey'"), "{error}");
+    }
+
+    #[test]
+    fn tauri_conf_registers_all_accepted_deeplink_schemes_in_order() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("valid tauri.conf.json");
+        let schemes: Vec<&str> = conf
+            .pointer("/plugins/deep-link/desktop/schemes")
+            .and_then(serde_json::Value::as_array)
+            .expect("deep-link desktop schemes array")
+            .iter()
+            .map(|v| v.as_str().expect("scheme string"))
+            .collect();
+        assert_eq!(schemes, vec!["luchikey", "ccswitch"]);
+        assert_eq!(schemes.as_slice(), ACCEPTED_DEEPLINK_SCHEMES);
+    }
+
+    #[test]
+    fn ccswitch_scheme_cannot_trigger_luchikey_browser_auth_or_mcp_authorize() {
+        assert!(!crate::relay_account::deliver_browser_auth_deeplink(
+            "ccswitch://auth/callback?code=handoff_code_1234567890&state=test-state"
+        ));
+        assert!(!crate::relay_account::deliver_browser_auth_deeplink(
+            "ccswitch://v1/auth/callback?code=handoff_code_1234567890&state=test-state"
+        ));
+        assert!(crate::relay_account::set_pending_mcp_authorize_link(
+            "ccswitch://v1/mcp-authorize?session=abc"
+        )
+        .is_err());
     }
 
     #[test]
