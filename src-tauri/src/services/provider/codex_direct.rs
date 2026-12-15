@@ -702,7 +702,9 @@ pub(crate) fn plan(
         }
         (
             Target::Proxy {
-                route, base_url, ..
+                route,
+                base_url,
+                stack,
             },
             Some(projection),
         ) => {
@@ -728,6 +730,14 @@ pub(crate) fn plan(
                 // compaction preference. Preserve the existing UI's OpenAI-name
                 // toggle and Codex's explicit override (including "unsupported").
                 let mut proxy_table = proxy_route_table(ROUTE_ID, base_url, false);
+                // 仅当目标路由支持原生 Responses WebSocket 且未发布 Stack 模型时启用
+                // `supports_websockets = true`；Chat/Anthropic 转换或非 WS 上游保持关闭，
+                // 避免 Codex 首轮徒增一次 426 回退握手。
+                if stack.is_empty()
+                    && crate::proxy::ws::provider_supports_native_responses_ws(route)
+                {
+                    proxy_table.insert("supports_websockets", toml_edit::value(true));
+                }
                 // 写完后盘上有登录时，改成和官方路由一样的写法（见 `Planned::openai_route`）。
                 // 行里写了内置 openai 表达不了的客户端设置时仍写 custom 表，统一会话历史开着时
                 // 本来就全在 custom 组。
@@ -1182,7 +1192,7 @@ fn contract_of(
             unified: true,
         } => (
             ROUTE_ID,
-            table_text(&official_mirror_table(Some(base_url), false)),
+            table_text(&official_mirror_table(Some(base_url), true)),
         ),
         // 不写选路，改道写在顶层（地址已经在 `url` 里）。
         RouteWrite::OfficialProxy { unified: false, .. } => ("", "openai_base_url".to_string()),
@@ -1777,5 +1787,131 @@ mod tests {
         };
         assert!(text_table.get("http_headers").is_none());
         assert_ne!(img_plan.contract.key, text_plan.contract.key);
+    }
+
+    #[test]
+    fn proxy_plan_enables_supports_websockets_only_for_native_ws_routes_without_stack() {
+        use super::{plan, Owner, Prepared, Target};
+        use crate::app_config::AppType;
+        use crate::database::Database;
+        use crate::live::project::codex::RouteWrite;
+        use crate::mode::stack::Member;
+        use crate::provider::{Provider, ProviderMeta};
+        use crate::store::AppState;
+
+        let db = std::sync::Arc::new(Database::memory().expect("memory db"));
+        let _state = AppState::new(db.clone());
+        let prepared = Prepared::default();
+
+        let make = |id: &str, url: &str, extra: &str, api_format: Option<&str>| {
+            let mut p = Provider::with_id(
+                id.to_string(),
+                id.to_string(),
+                json!({
+                    "auth": { "OPENAI_API_KEY": "sk-test" },
+                    "config": format!(
+                        "model_provider = \"custom\"\nmodel = \"gpt-5.4\"\n\n[model_providers.custom]\nname = \"Relay\"\nbase_url = \"{url}\"\nwire_api = \"responses\"\n{extra}"
+                    )
+                }),
+                None,
+            );
+            p.category = Some("third_party".to_string());
+            if let Some(fmt) = api_format {
+                p.meta = Some(ProviderMeta {
+                    api_format: Some(fmt.to_string()),
+                    ..Default::default()
+                });
+            }
+            p
+        };
+
+        // 1. LuchiKey gateway -> supports_websockets = true
+        let lk = make("lk", "https://sub2api.luchi.cc/v1", "", None);
+        db.save_provider(&AppType::Codex, &lk).unwrap();
+        let lk_plan = plan(
+            &db,
+            &Owner::None,
+            &Target::Proxy {
+                route: &lk,
+                base_url: "http://127.0.0.1:15721/v1",
+                stack: &[],
+            },
+            &prepared,
+        )
+        .unwrap();
+        let RouteWrite::Custom(ref lk_table) = lk_plan.config.route else {
+            panic!("expected custom route table");
+        };
+        assert_eq!(
+            lk_table
+                .get("supports_websockets")
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        // 2. Chat transform on LuchiKey -> supports_websockets NOT enabled
+        let lk_chat = make(
+            "lk-chat",
+            "https://sub2api.luchi.cc/v1",
+            "",
+            Some("openai_chat"),
+        );
+        let chat_plan = plan(
+            &db,
+            &Owner::None,
+            &Target::Proxy {
+                route: &lk_chat,
+                base_url: "http://127.0.0.1:15721/v1",
+                stack: &[],
+            },
+            &prepared,
+        )
+        .unwrap();
+        let RouteWrite::Custom(ref chat_table) = chat_plan.config.route else {
+            panic!("expected custom route table");
+        };
+        assert!(chat_table.get("supports_websockets").is_none());
+
+        // 3. Unknown non-WS third party -> supports_websockets NOT enabled
+        let moonshot = make("moonshot", "https://api.moonshot.cn/v1", "", None);
+        let moon_plan = plan(
+            &db,
+            &Owner::None,
+            &Target::Proxy {
+                route: &moonshot,
+                base_url: "http://127.0.0.1:15721/v1",
+                stack: &[],
+            },
+            &prepared,
+        )
+        .unwrap();
+        let RouteWrite::Custom(ref moon_table) = moon_plan.config.route else {
+            panic!("expected custom route table");
+        };
+        assert!(moon_table.get("supports_websockets").is_none());
+
+        // 4. LuchiKey with active Stack member -> supports_websockets NOT enabled (Stack routes per-turn over HTTP)
+        let stack_member = Member {
+            key: "moon".to_string(),
+            provider: moonshot,
+            route: false,
+            model_ids: vec!["ccs-moon/kimi".to_string()],
+            unpublished: None,
+        };
+        let stack_plan = plan(
+            &db,
+            &Owner::None,
+            &Target::Proxy {
+                route: &lk,
+                base_url: "http://127.0.0.1:15721/v1",
+                stack: &[stack_member],
+            },
+            &prepared,
+        )
+        .unwrap();
+        let RouteWrite::Custom(ref stack_table) = stack_plan.config.route else {
+            panic!("expected custom route table");
+        };
+        assert!(stack_table.get("supports_websockets").is_none());
     }
 }

@@ -151,7 +151,12 @@ fn build(provider: &Provider, live_text: &str) -> Result<CodexTerminalLaunch, Ap
                 table.insert("wire_api", toml_edit::value("responses"));
             }
             if !table.contains_key("supports_websockets") {
-                table.insert("supports_websockets", toml_edit::value(false));
+                table.insert(
+                    "supports_websockets",
+                    toml_edit::value(crate::proxy::ws::provider_supports_native_responses_ws(
+                        provider,
+                    )),
+                );
             }
             if let Some(base) = base {
                 uncovered_keys(
@@ -674,5 +679,50 @@ default_subagent_model = "other-mini"
         assert_eq!(toml_string("it's"), "\"it's\"");
         assert_eq!(toml_key("api-version"), "api-version");
         assert_eq!(toml_key("X.Y"), "'X.Y'");
+    }
+
+    #[test]
+    fn terminal_launch_enables_websockets_for_luchikey_and_keeps_false_for_non_ws_cards() {
+        let luchikey = r#"model = "gpt-5.4"
+model_provider = "custom"
+
+[model_providers.custom]
+name = "LuchiKey"
+base_url = "https://sub2api.luchi.cc/v1"
+wire_api = "responses"
+"#;
+        let lk_launch = build(&provider(luchikey, "sk-lk"), "").unwrap();
+        let lk_table = lk_launch
+            .overrides
+            .iter()
+            .find(|o| o.starts_with("model_providers.custom="))
+            .expect("luchikey route table");
+        assert!(
+            lk_table.contains("supports_websockets=true"),
+            "expected supports_websockets=true for LuchiKey terminal launch: {lk_table}"
+        );
+
+        let kimi_launch = build(&provider(KIMI, "sk-kimi"), "").unwrap();
+        let kimi_table = kimi_launch
+            .overrides
+            .iter()
+            .find(|o| o.starts_with("model_providers.custom="))
+            .expect("kimi route table");
+        assert!(
+            kimi_table.contains("supports_websockets=false"),
+            "expected supports_websockets=false for non-WS terminal launch: {kimi_table}"
+        );
+
+        let explicit_off = format!("{luchikey}supports_websockets = false\n");
+        let off_launch = build(&provider(&explicit_off, "sk-lk"), "").unwrap();
+        let off_table = off_launch
+            .overrides
+            .iter()
+            .find(|o| o.starts_with("model_providers.custom="))
+            .expect("opt-out route table");
+        assert!(
+            off_table.contains("supports_websockets=false"),
+            "explicit supports_websockets = false must be preserved: {off_table}"
+        );
     }
 }
