@@ -20,7 +20,7 @@
     <string>tr</string>
   </array>
 
-  <!-- 注册 luchikey:// 自定义 URL 协议，用于深链接导入 -->
+  <!-- 注册 luchikey:// 与 ccswitch:// 自定义 URL 协议，用于深链接导入 -->
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
@@ -29,6 +29,7 @@
       <key>CFBundleURLSchemes</key>
       <array>
         <string>luchikey</string>
+        <string>ccswitch</string>
       </array>
     </dict>
   </array>

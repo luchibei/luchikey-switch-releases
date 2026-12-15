@@ -70,7 +70,7 @@ Icon=luchikey-switch
 Terminal=false
 Type=Application
 Categories=Development;Utility;
-MimeType=x-scheme-handler/luchikey;
+MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch;
 DESKTOP_EOF
 
 cat > "$pkg_dir/install.sh" <<'INSTALL_EOF'
@@ -96,6 +96,7 @@ sed "s|^Exec=.*|Exec=${escaped_bin_dir}/luchikey-switch %u|" "$HERE/luchikey-swi
 chmod 0644 "$APP_DIR/luchikey-switch.desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APP_DIR" || true
 command -v xdg-mime >/dev/null 2>&1 && xdg-mime default luchikey-switch.desktop x-scheme-handler/luchikey || true
+command -v xdg-mime >/dev/null 2>&1 && xdg-mime default luchikey-switch.desktop x-scheme-handler/ccswitch || true
 echo "Installed LuchiKey Switch to ${BIN_DIR}/luchikey-switch"
 INSTALL_EOF
 chmod 0755 "$pkg_dir/install.sh"
@@ -104,7 +105,7 @@ cat > "$pkg_dir/README.txt" <<README_EOF
 LuchiKey Switch v${VERSION} (Linux x64 Portable)
 
 Quick start:
-  ./install.sh              Install binary & luchikey:// protocol handler into ~/.local
+  ./install.sh              Install binary & luchikey:// / ccswitch:// protocol handlers into ~/.local
   ./install.sh --uninstall  Remove installed files from ~/.local
   ./luchikey-switch         Run directly (requires WebKitGTK 4.1 / GTK 3 / OpenSSL 3)
 

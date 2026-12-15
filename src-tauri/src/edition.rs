@@ -235,6 +235,52 @@ mod tests {
     }
 
     #[test]
+    fn macos_info_plist_registers_same_deeplink_schemes_as_tauri_conf() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("valid tauri.conf.json");
+        let conf_schemes: Vec<&str> = conf
+            .pointer("/plugins/deep-link/desktop/schemes")
+            .and_then(serde_json::Value::as_array)
+            .expect("deep-link desktop schemes array")
+            .iter()
+            .map(|v| v.as_str().expect("scheme string"))
+            .collect();
+
+        let plist = include_str!("../Info.plist");
+        let url_types_idx = plist
+            .find("<key>CFBundleURLTypes</key>")
+            .expect("Info.plist must declare CFBundleURLTypes");
+        let after_url_types = &plist[url_types_idx..];
+        let schemes_key_idx = after_url_types
+            .find("<key>CFBundleURLSchemes</key>")
+            .expect("CFBundleURLTypes must declare CFBundleURLSchemes");
+        let after_schemes_key = &after_url_types[schemes_key_idx..];
+        let array_start = after_schemes_key
+            .find("<array>")
+            .expect("CFBundleURLSchemes must have an <array>")
+            + "<array>".len();
+        let array_end = after_schemes_key[array_start..]
+            .find("</array>")
+            .expect("CFBundleURLSchemes <array> must be closed");
+        let array_body = &after_schemes_key[array_start..array_start + array_end];
+
+        let mut plist_schemes = Vec::new();
+        let mut rest = array_body;
+        while let Some(open) = rest.find("<string>") {
+            let content_start = open + "<string>".len();
+            let close = rest[content_start..]
+                .find("</string>")
+                .expect("unclosed <string> in CFBundleURLSchemes");
+            plist_schemes.push(rest[content_start..content_start + close].trim());
+            rest = &rest[content_start + close + "</string>".len()..];
+        }
+
+        assert_eq!(plist_schemes, vec!["luchikey", "ccswitch"]);
+        assert_eq!(plist_schemes, conf_schemes);
+        assert_eq!(plist_schemes.as_slice(), ACCEPTED_DEEPLINK_SCHEMES);
+    }
+
+    #[test]
     fn ccswitch_scheme_cannot_trigger_luchikey_browser_auth_or_mcp_authorize() {
         assert!(!crate::relay_account::deliver_browser_auth_deeplink(
             "ccswitch://auth/callback?code=handoff_code_1234567890&state=test-state"
