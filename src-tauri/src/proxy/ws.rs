@@ -2424,10 +2424,28 @@ fn tungstenite_to_axum_msg(msg: TsMessage) -> Option<AxumMessage> {
     }
 }
 
+const WS_UPSTREAM_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
+const WS_KEEPALIVE_PING_PAYLOAD: &[u8] = b"lk-ka";
+
 async fn relay_websocket(
     client_ws: WebSocket,
     upstream_ws: WebSocketStream<WsStream>,
     ctx: WsRelayContext,
+) {
+    relay_websocket_with_keepalive(
+        client_ws,
+        upstream_ws,
+        ctx,
+        WS_UPSTREAM_KEEPALIVE_INTERVAL,
+    )
+    .await;
+}
+
+async fn relay_websocket_with_keepalive(
+    client_ws: WebSocket,
+    upstream_ws: WebSocketStream<WsStream>,
+    ctx: WsRelayContext,
+    keepalive_interval: Duration,
 ) {
     let provider_name = ctx.provider_name.clone();
     let tracker = Arc::new(Mutex::new(WsTurnTracker::new(&ctx)));
@@ -2438,31 +2456,54 @@ async fn relay_websocket(
 
     let tracker_c2u = Arc::clone(&tracker);
     let mut c2u = tokio::spawn(async move {
-        while let Some(item) = client_rx.next().await {
-            let msg = match item {
-                Ok(msg) => msg,
-                Err(err) => {
-                    log::debug!("[Codex WS] Client read ended: {err}");
-                    break;
+        let mut keepalive = tokio::time::interval_at(
+            tokio::time::Instant::now() + keepalive_interval,
+            keepalive_interval,
+        );
+        keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        loop {
+            tokio::select! {
+                maybe_item = client_rx.next() => {
+                    let Some(item) = maybe_item else {
+                        break;
+                    };
+                    let msg = match item {
+                        Ok(msg) => msg,
+                        Err(err) => {
+                            log::debug!("[Codex WS] Client read ended: {err}");
+                            break;
+                        }
+                    };
+                    let is_close = matches!(msg, AxumMessage::Close(_));
+                    if let AxumMessage::Text(ref text) = msg {
+                        let prev = tracker_c2u
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .on_client_text(text);
+                        if let Some(collector) = prev {
+                            collector.finish().await;
+                        }
+                    }
+                    if let Err(err) = upstream_tx.send(axum_to_tungstenite_msg(msg)).await {
+                        log::debug!("[Codex WS] Upstream write ended: {err}");
+                        break;
+                    }
+                    keepalive.reset();
+                    if is_close {
+                        let _ = upstream_tx.flush().await;
+                        break;
+                    }
                 }
-            };
-            let is_close = matches!(msg, AxumMessage::Close(_));
-            if let AxumMessage::Text(ref text) = msg {
-                let prev = tracker_c2u
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .on_client_text(text);
-                if let Some(collector) = prev {
-                    collector.finish().await;
+                _ = keepalive.tick() => {
+                    if let Err(err) = upstream_tx
+                        .send(TsMessage::Ping(WS_KEEPALIVE_PING_PAYLOAD.to_vec()))
+                        .await
+                    {
+                        log::debug!("[Codex WS] Upstream keepalive ping failed: {err}");
+                        break;
+                    }
                 }
-            }
-            if let Err(err) = upstream_tx.send(axum_to_tungstenite_msg(msg)).await {
-                log::debug!("[Codex WS] Upstream write ended: {err}");
-                break;
-            }
-            if is_close {
-                let _ = upstream_tx.flush().await;
-                break;
             }
         }
         let _ = upstream_tx.close().await;
@@ -2478,6 +2519,10 @@ async fn relay_websocket(
                     break;
                 }
             };
+            if matches!(&msg, TsMessage::Pong(data) if data.as_slice() == WS_KEEPALIVE_PING_PAYLOAD)
+            {
+                continue;
+            }
             let is_close = matches!(msg, TsMessage::Close(_));
             let observe_action = if let TsMessage::Text(ref text) = msg {
                 tracker_u2c
@@ -3877,5 +3922,124 @@ mod tests {
             Some("Bearer sk-luchikey-secret")
         );
         proxy_hdr.stop().await.expect("stop header override proxy");
+    }
+
+    #[tokio::test]
+    async fn ws_keepalive_sends_upstream_ping_when_idle_and_swallows_synthetic_pong() {
+        let ping_count = Arc::new(AtomicUsize::new(0));
+        let ping_count_srv = Arc::clone(&ping_count);
+        let upstream_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+
+        let upstream_task = tokio::spawn(async move {
+            let (stream, _) = upstream_listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(msg)) = ws.next().await {
+                match msg {
+                    TsMessage::Ping(data) if data.as_slice() == WS_KEEPALIVE_PING_PAYLOAD => {
+                        ping_count_srv.fetch_add(1, Ordering::SeqCst);
+                        let _ = ws.send(TsMessage::Pong(data)).await;
+                        let _ = ws
+                            .send(TsMessage::Text(r#"{"type":"response.created"}"#.into()))
+                            .await;
+                    }
+                    TsMessage::Text(text) => {
+                        let _ = ws.send(TsMessage::Text(text)).await;
+                    }
+                    TsMessage::Close(_) => break,
+                    _ => {}
+                }
+            }
+        });
+
+        let relay_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let relay_port = relay_listener.local_addr().unwrap().port();
+        let db = Arc::new(Database::memory().expect("memory db"));
+
+        let app = Router::new().route(
+            "/v1/responses",
+            get(move |ws: WebSocketUpgrade| {
+                let db = Arc::clone(&db);
+                async move {
+                    ws.on_upgrade(move |client_ws| async move {
+                        let tcp = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, upstream_port))
+                            .await
+                            .unwrap();
+                        let (upstream_ws, _) = tokio_tungstenite::client_async(
+                            format!("ws://127.0.0.1:{upstream_port}/v1/responses"),
+                            WsStream::Plain(WsTransport::Tcp(tcp)),
+                        )
+                        .await
+                        .unwrap();
+                        let state = ProxyState::for_test(db);
+                        let connection_guard =
+                            ActiveConnectionGuard::acquire(state.status.clone()).await;
+                        let ctx = WsRelayContext {
+                            state,
+                            provider_id: "ws-ka".to_string(),
+                            provider_name: "ws-ka".to_string(),
+                            billing_multiplier: rust_decimal::Decimal::ONE,
+                            session_id: "sess-ka".to_string(),
+                            default_model: "gpt-6.3-astra".to_string(),
+                            connection_guard,
+                        };
+                        relay_websocket_with_keepalive(
+                            client_ws,
+                            upstream_ws,
+                            ctx,
+                            Duration::from_millis(40),
+                        )
+                        .await;
+                    })
+                }
+            }),
+        );
+        let relay_task = tokio::spawn(async move {
+            let _ = axum::serve(relay_listener, app).await;
+        });
+
+        let (mut client_ws, resp) =
+            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{relay_port}/v1/responses"))
+                .await
+                .expect("connect to test relay");
+        assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+
+        // Wait idle past keepalive interval: upstream must receive synthetic Ping,
+        // and synthetic Pong must NOT leak to client before the real text event.
+        let first_from_relay = tokio::time::timeout(Duration::from_secs(2), client_ws.next())
+            .await
+            .expect("timed out waiting for upstream text after keepalive")
+            .expect("stream ended")
+            .expect("ws frame ok");
+        assert!(
+            ping_count.load(Ordering::SeqCst) >= 1,
+            "expected upstream to receive at least one keepalive ping"
+        );
+        assert_eq!(
+            first_from_relay,
+            TsMessage::Text(r#"{"type":"response.created"}"#.into()),
+            "synthetic keepalive Pong must be swallowed and not forwarded to Codex client"
+        );
+
+        // Normal client text frame still relays cleanly after keepalive.
+        client_ws
+            .send(TsMessage::Text(r#"{"type":"ping-test"}"#.into()))
+            .await
+            .unwrap();
+        let echoed = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let frame = client_ws.next().await.unwrap().unwrap();
+                if matches!(frame, TsMessage::Text(ref t) if t.contains("ping-test")) {
+                    break frame;
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for echoed client text");
+        assert_eq!(echoed, TsMessage::Text(r#"{"type":"ping-test"}"#.into()));
+
+        let _ = client_ws.close(None).await;
+        relay_task.abort();
+        upstream_task.abort();
     }
 }
