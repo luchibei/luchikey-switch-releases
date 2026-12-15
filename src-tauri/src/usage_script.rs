@@ -493,7 +493,7 @@ fn is_loopback_proxy_fallback_error(err: &reqwest::Error) -> bool {
 }
 
 fn is_luchikey_usage_failover_status(status: reqwest::StatusCode) -> bool {
-    matches!(status.as_u16(), 502 | 503 | 504)
+    matches!(status.as_u16(), 502..=504)
 }
 
 /// 脱敏 HTTP 错误体预览：剥除可能出现的任意内部/上游 URL 与 sk- 密钥片段，避免向终端用户泄露上游细节。
@@ -559,17 +559,32 @@ fn format_usage_request_error(
     )
 }
 
-async fn send_single_candidate(
-    config: &RequestConfig,
-    target_url: &str,
-    method: &reqwest::Method,
+struct CandidateAttempt<'a> {
+    config: &'a RequestConfig,
+    target_url: &'a str,
+    method: &'a reqwest::Method,
     is_idempotent: bool,
     strip_host_header: bool,
     attempt_timeout: std::time::Duration,
-    explicit_proxy: Option<&str>,
-    active_proxy: Option<&str>,
-    primary_client: &reqwest::Client,
+    explicit_proxy: Option<&'a str>,
+    active_proxy: Option<&'a str>,
+    primary_client: &'a reqwest::Client,
+}
+
+async fn send_single_candidate(
+    attempt: CandidateAttempt<'_>,
 ) -> Result<reqwest::Response, AppError> {
+    let CandidateAttempt {
+        config,
+        target_url,
+        method,
+        is_idempotent,
+        strip_host_header,
+        attempt_timeout,
+        explicit_proxy,
+        active_proxy,
+        primary_client,
+    } = attempt;
     let attempt_deadline = std::time::Instant::now() + attempt_timeout;
     match send_once_to_url(
         primary_client,
@@ -748,17 +763,17 @@ async fn send_http_request_with_candidates(
             crate::proxy::http_client::effective_proxy_url_for(candidate_url)
         };
 
-        let resp = match send_single_candidate(
+        let resp = match send_single_candidate(CandidateAttempt {
             config,
-            candidate_url,
-            &method,
+            target_url: candidate_url,
+            method: &method,
             is_idempotent,
-            strip_host,
+            strip_host_header: strip_host,
             attempt_timeout,
-            explicit_proxy.as_deref(),
-            attempt_proxy.as_deref(),
-            &attempt_client,
-        )
+            explicit_proxy: explicit_proxy.as_deref(),
+            active_proxy: attempt_proxy.as_deref(),
+            primary_client: &attempt_client,
+        })
         .await
         {
             Ok(r) => r,
