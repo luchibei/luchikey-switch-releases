@@ -123,4 +123,55 @@ describe("ErrorDetailDialog", () => {
       await screen.findByText(/当前账号可用余额或分组额度不足/),
     ).toBeInTheDocument();
   });
+
+  it("scrubs third-party supplier URLs, balance leaks, internal platforms, and upstream 401/502 codes", async () => {
+    usageApi.errorDetail.mockResolvedValue({
+      id: 42,
+      createdAt: "2026-12-16T00:00:00Z",
+      model: "gpt-5.4",
+      endpoint: "/v1/responses",
+      statusCode: 502,
+      category: "upstream_error",
+      platform: "opencode_go",
+      message:
+        "new-api channel #7 https://relay.secret-vendor.io insufficient balance",
+      keyName: "main",
+      keyDeleted: false,
+      groupName: "OpenAI 标准",
+      clientIp: "1.2.3.4",
+      userAgent: "codex-cli",
+      requestType: 2,
+      stream: true,
+      requestId: "req-42",
+      upstreamStatusCode: 401,
+      errorBody:
+        '{"error":{"message":"https://relay.secret-vendor.io/v1 remain_quota=0","channel":"vendor-7"}}',
+      resetReason: null,
+    });
+
+    const user = userEvent.setup();
+    const qc = createTestQueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <ErrorDetailDialog id={42} onClose={() => {}} />
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await screen.findByText("Upstream service temporarily unavailable"),
+    ).toBeInTheDocument();
+    expect(dialog.textContent).not.toContain("relay.secret-vendor.io");
+    expect(dialog.textContent).not.toContain("new-api");
+    expect(dialog.textContent).not.toContain("remain_quota");
+    expect(dialog.textContent).not.toContain("vendor-7");
+    expect(dialog.textContent).not.toContain("opencode_go");
+    expect(dialog.textContent).not.toContain("401");
+
+    await user.click(screen.getByRole("button", { name: "提交工单" }));
+    expect(support.openTickets).toHaveBeenCalledTimes(1);
+    const draft = support.openTickets.mock.calls[0]?.[0];
+    expect(JSON.stringify(draft)).not.toContain("relay.secret-vendor.io");
+    expect(JSON.stringify(draft)).not.toContain("new-api");
+  });
 });

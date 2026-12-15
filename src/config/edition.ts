@@ -433,3 +433,70 @@ export function filterEditionPresetEntries<T extends { preset: unknown }>(
     isPresetVisibleInEdition(entry.preset as PresetLike),
   );
 }
+
+/** 过滤跨应用统一供应商预设（在 LuchiKey 版本中隐藏第三方中转如 NewAPI）。 */
+export function filterEditionUniversalPresets<T extends { websiteUrl?: string }>(
+  presets: readonly T[],
+  enabled: boolean = FILTER_PRESETS_BY_DEFAULT,
+): T[] {
+  if (!enabled) return [...presets];
+  return presets.filter((preset) =>
+    isRelayPreset({ websiteUrl: preset.websiteUrl }),
+  );
+}
+
+/** LuchiKey 版本图标选择器中隐藏的竞品/第三方中转图标名称（保留 LuchiKey 与官方模型品牌图标）。 */
+const HIDDEN_THIRD_PARTY_RELAY_ICONS = new Set<string>([
+  "sub2api",
+  "newapi",
+  "packycode",
+  "88api",
+  "cubence",
+  "ccsub",
+  "subrouter",
+  "sssaicode",
+  "everyapi",
+  "openrouter",
+  "aihubmix",
+  "dmxapi",
+  "zenmux",
+  "ppio",
+  "jiekou",
+  "jiekouai",
+  "shengsuanyun",
+  "fastaitoken",
+  "apione",
+  "apinebula",
+  "tokenplus",
+  "sudocode",
+  "claudecn",
+  "fennoai",
+  "teamorouter",
+  "patewayai",
+  "openmodel",
+  "ospreyai",
+  "runapi",
+  "stringai",
+  "xycai",
+  "modelflare",
+  "buytoken",
+  "alltokens",
+  "9527code",
+  "aicodewith",
+  "fluxa",
+  "soleapi",
+  "rightcode",
+  "rc",
+  "aicodemirror",
+  "crazyrouter",
+  "catcoder",
+]);
+
+export function isIconVisibleInEdition(
+  iconName: string,
+  enabled: boolean = LUCHIKEY_SHELL_ENABLED,
+): boolean {
+  if (!enabled) return true;
+  const normalized = iconName.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  return !HIDDEN_THIRD_PARTY_RELAY_ICONS.has(normalized);
+}

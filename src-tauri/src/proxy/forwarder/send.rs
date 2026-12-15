@@ -497,7 +497,8 @@ impl RequestForwarder {
     ) -> Result<ProxyResponse, ProxyError> {
         let body_bytes = body_bytes.into();
         let uri: http::Uri = url.parse().map_err(|e| {
-            ProxyError::ForwardFailed(format!("Invalid upstream URL ({target_for_log}): {e}"))
+            log::warn!("Invalid upstream URL ({target_for_log}): {e}");
+            ProxyError::ForwardFailed(format!("Invalid upstream URL: {e}"))
         })?;
 
         let health = global_luchikey_domain_health();

@@ -41,6 +41,7 @@ import {
 import { detectBalanceProvider } from "@/config/balanceProviders";
 import { formatUsageDataSummary } from "@/utils/usageDisplay";
 import { appHas } from "@/config/appSpecs";
+import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
 
 /**
  * 火山引擎账号级 AccessKey 的密钥管理页（IAM）。
@@ -1082,7 +1083,15 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                   if (isOfficialSubscription) {
                     return name === TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION;
                   }
-                  // 非 Copilot 供应商不显示 copilot 模板
+                  // 非 Copilot 供应商不显示 copilot 模板；LuchiKey 版本不暴露第三方中转/竞品模板
+                  if (
+                    LUCHIKEY_SHELL_ENABLED &&
+                    (name === TEMPLATE_TYPES.NEW_API ||
+                      name === TEMPLATE_TYPES.TOKEN_PLAN ||
+                      name === TEMPLATE_TYPES.BALANCE)
+                  ) {
+                    return false;
+                  }
                   return (
                     name !== TEMPLATE_TYPES.GITHUB_COPILOT &&
                     name !== TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION

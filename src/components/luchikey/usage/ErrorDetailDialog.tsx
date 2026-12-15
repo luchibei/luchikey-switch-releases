@@ -38,9 +38,15 @@ export function ErrorDetailDialog({
   // 提交工单：关掉详情，直接进应用里的「提交工单」，模型、状态码、请求 ID 等都预先填好
   const openTicket = () => {
     if (!detail.data) return;
+    const isTransport = detail.data.category === "transport_error";
     const draft = draftFromFailedRequest(t, {
       ...detail.data,
-      message: transportMessage(t, detail.data),
+      message: isTransport
+        ? transportMessage(t, detail.data)
+        : sanitizeClientVisibleErrorText(
+            transportMessage(t, detail.data),
+            detail.data.category,
+          ),
     });
     onClose();
     support.openTickets(draft);
@@ -111,13 +117,96 @@ export function ErrorDetailDialog({
   );
 }
 
+const INTERNAL_UPSTREAM_PLATFORMS = new Set([
+  "antigravity",
+  "opencode_go",
+  "typesafe",
+  "command_code",
+  "cline",
+  "ollama_cloud",
+  "vertex",
+  "bedrock",
+  "gateway",
+]);
+
+const SUPPLIER_EXPLICIT_LEAK_RE =
+  /(?:no\s+available\s+(?:accounts?|channels?|providers?)|remain_quota|user_quota|预扣费额度失败|账户欠费|账号欠费|无可用账号|无可用渠道|分组无可用渠道|上游渠道|智能路由|固定商家|个人池|new-api|one-api|openrouter|aihubmix|packycode|dmxapi|zenmux|cubence|88api|typesafe|commandcode|antigravity|prism adapter|excel bps|basispoints|https?:\/\/(?!(?:platform\.openai\.com|developers\.openai\.com|cookbook\.openai\.com|help\.openai\.com|docs\.anthropic\.com|docs\.claude\.com|ai\.google\.dev|docs\.x\.ai|api-docs\.deepseek\.com)(?:\/|$|\s)))/i;
+
+const UPSTREAM_BALANCE_LEAK_RE =
+  /(?:insufficient\s+(?:account\s+|user\s+|organization\s+|team\s+)?(?:balance|quota|credit)|余额不足|额度已用尽)/i;
+
+const FALLBACK_UPSTREAM_MSG = "Upstream service temporarily unavailable";
+
+function looksLikeSupplierLeak(
+  text: string,
+  category: string | null | undefined,
+): boolean {
+  if (SUPPLIER_EXPLICIT_LEAK_RE.test(text)) return true;
+  if (category !== "auth" && UPSTREAM_BALANCE_LEAK_RE.test(text)) return true;
+  return false;
+}
+
+function sanitizeClientVisibleErrorText(
+  raw: string | null | undefined,
+  category?: string | null,
+): string {
+  const text = (raw ?? "").trim();
+  if (!text) return "";
+  return looksLikeSupplierLeak(text, category) ? FALLBACK_UPSTREAM_MSG : text;
+}
+
+function sanitizeClientVisibleErrorBody(
+  raw: string | null | undefined,
+  category?: string | null,
+): string {
+  const text = (raw ?? "").trim();
+  if (!text) return "";
+  if (looksLikeSupplierLeak(text, category)) {
+    return JSON.stringify(
+      {
+        error: {
+          type: "upstream_error",
+          message: FALLBACK_UPSTREAM_MSG,
+        },
+      },
+      null,
+      2,
+    );
+  }
+  return text;
+}
+
+function sanitizeClientVisiblePlatform(platform: string | null | undefined): string | null {
+  const p = (platform ?? "").trim();
+  if (!p) return null;
+  if (INTERNAL_UPSTREAM_PLATFORMS.has(p.toLowerCase())) return null;
+  return p;
+}
+
 function DetailBody({ detail }: { detail: ErrorRequestDetail }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const isTransport = detail.category === "transport_error";
   const diagnosisKey = errorDiagnosisKey(detail);
   const reqType = errorRequestType(detail.requestType, detail.stream);
-  const displayMessage = transportMessage(t, detail);
+  const displayMessage = isTransport
+    ? transportMessage(t, detail)
+    : sanitizeClientVisibleErrorText(
+        transportMessage(t, detail),
+        detail.category,
+      );
+  const safeErrorBody = sanitizeClientVisibleErrorBody(
+    detail.errorBody,
+    detail.category,
+  );
+  const safeUpstreamStatus =
+    detail.upstreamStatusCode !== null &&
+    detail.upstreamStatusCode !== 401 &&
+    detail.upstreamStatusCode !== 402 &&
+    detail.upstreamStatusCode !== 403 &&
+    detail.upstreamStatusCode < 500
+      ? String(detail.upstreamStatusCode)
+      : null;
   const copyRequestId = async () => {
     if (!detail.requestId) return;
     try {
@@ -133,14 +222,12 @@ function DetailBody({ detail }: { detail: ErrorRequestDetail }) {
       reqType ? t(`luchikey.usage.requestType.${reqType}`) : null,
     ],
     [t("luchikey.usage.detail.endpoint"), detail.endpoint],
-    [t("luchikey.usage.errors.platform"), detail.platform],
-    [t("luchikey.usage.detail.group"), detail.groupName],
     [
-      t("luchikey.usage.errors.upstreamStatus"),
-      detail.upstreamStatusCode !== null
-        ? String(detail.upstreamStatusCode)
-        : null,
+      t("luchikey.usage.errors.platform"),
+      sanitizeClientVisiblePlatform(detail.platform),
     ],
+    [t("luchikey.usage.detail.group"), detail.groupName],
+    [t("luchikey.usage.errors.upstreamStatus"), safeUpstreamStatus],
     [
       t("luchikey.usageErrors.resetReason"),
       isTransport && isKnownResetReason(detail.resetReason)
@@ -224,7 +311,7 @@ function DetailBody({ detail }: { detail: ErrorRequestDetail }) {
           {displayMessage || "—"}
         </p>
       </section>
-      {detail.errorBody && (
+      {safeErrorBody && (
         <section className="flex flex-col gap-1">
           <h3 className="m-0 text-[12px] font-extrabold text-[var(--lk-ink-3)]">
             {isTransport
@@ -232,7 +319,7 @@ function DetailBody({ detail }: { detail: ErrorRequestDetail }) {
               : t("luchikey.usage.errors.body")}
           </h3>
           <pre className="m-0 max-h-[220px] overflow-auto whitespace-pre-wrap break-all rounded-[12px] bg-[var(--lk-fill)] px-3 py-2 font-mono text-[11.5px] leading-4 text-[var(--lk-ink-2)]">
-            {detail.errorBody}
+            {safeErrorBody}
           </pre>
         </section>
       )}

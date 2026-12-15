@@ -49,6 +49,57 @@ const HOP_BY_HOP_RESPONSE_HEADERS: &[&str] = &[
     "upgrade",
 ];
 
+/// 上游供应商/账号池指纹响应头，绝不应通过本地代理透传给 CLI 工具。
+const STRIPPED_UPSTREAM_SUPPLIER_HEADERS: &[&str] = &[
+    "server",
+    "via",
+    "x-powered-by",
+    "cf-ray",
+    "x-amzn-requestid",
+    "x-amzn-errortype",
+    "x-goog-request-id",
+    "x-oneapi-request-id",
+    "x-newapi-request-id",
+    "x-upstream-host",
+    "x-upstream-addr",
+    "x-prism-usage",
+    "openai-organization",
+    "openai-project",
+    "anthropic-organization-id",
+    "x-ratelimit-limit-requests",
+    "x-ratelimit-limit-tokens",
+    "x-ratelimit-remaining-requests",
+    "x-ratelimit-remaining-tokens",
+    "x-ratelimit-reset-requests",
+    "x-ratelimit-reset-tokens",
+];
+
+const STRIPPED_CODEX_QUOTA_HEADERS: &[&str] = &[
+    "x-codex-primary-used-percent",
+    "x-codex-primary-reset-after-seconds",
+    "x-codex-primary-window-minutes",
+    "x-codex-secondary-used-percent",
+    "x-codex-secondary-reset-after-seconds",
+    "x-codex-secondary-window-minutes",
+    "x-codex-primary-over-secondary-limit-percent",
+];
+
+/// 移除上游供应商/账号池指纹响应头。
+/// 直连用户自有 `codex_oauth` 账号时保留 `x-codex-*` 供本机配额保护使用，中转/API-Key 渠道一律剥离。
+pub(crate) fn strip_upstream_supplier_response_headers(
+    headers: &mut HeaderMap,
+    preserve_codex_quota_headers: bool,
+) {
+    for name in STRIPPED_UPSTREAM_SUPPLIER_HEADERS {
+        headers.remove(*name);
+    }
+    if !preserve_codex_quota_headers {
+        for name in STRIPPED_CODEX_QUOTA_HEADERS {
+            headers.remove(*name);
+        }
+    }
+}
+
 /// 移除响应侧 hop-by-hop 头，以及 `Connection` 中点名的扩展头。
 pub(crate) fn strip_hop_by_hop_response_headers(headers: &mut HeaderMap) {
     let connection_listed_headers: Vec<HeaderName> = headers
@@ -195,8 +246,15 @@ pub async fn handle_streaming(
         }
     }
 
+    let preserve_codex_quota = ctx
+        .provider
+        .meta
+        .as_ref()
+        .and_then(|m| m.provider_type.as_deref())
+        == Some("codex_oauth");
     let mut response_headers = response.headers().clone();
     strip_hop_by_hop_response_headers(&mut response_headers);
+    strip_upstream_supplier_response_headers(&mut response_headers, preserve_codex_quota);
     if decode_gzip_streaming {
         strip_entity_headers_for_rebuilt_body(&mut response_headers);
     }
@@ -282,7 +340,14 @@ pub async fn handle_non_streaming(
             hook().await;
         }
     }
+    let preserve_codex_quota = ctx
+        .provider
+        .meta
+        .as_ref()
+        .and_then(|m| m.provider_type.as_deref())
+        == Some("codex_oauth");
     strip_hop_by_hop_response_headers(&mut response_headers);
+    strip_upstream_supplier_response_headers(&mut response_headers, preserve_codex_quota);
 
     log::debug!(
         "[{}] 上游响应体已接收: bytes={} (content omitted)",
@@ -3453,5 +3518,47 @@ mod tests {
         assert!(!emitted.contains("grok-4.5-build-free"));
         assert!(emitted.contains("\"text\":\"中文\""));
         assert!(!emitted.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn strip_upstream_supplier_headers_hides_supplier_fingerprints() {
+        use axum::http::HeaderValue;
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+        headers.insert("retry-after", HeaderValue::from_static("5"));
+        headers.insert("server", HeaderValue::from_static("cloudflare"));
+        headers.insert("cf-ray", HeaderValue::from_static("abc-iad"));
+        headers.insert("x-ratelimit-remaining-requests", HeaderValue::from_static("10"));
+        headers.insert("x-amzn-requestid", HeaderValue::from_static("aws-1"));
+        headers.insert("openai-organization", HeaderValue::from_static("org-secret"));
+        headers.insert("x-codex-primary-used-percent", HeaderValue::from_static("88"));
+        headers.insert("x-codex-turn-state", HeaderValue::from_static("turn-blob"));
+
+        // Relay / API-key provider strips both supplier fingerprints and x-codex quota headers
+        let mut relay_headers = headers.clone();
+        strip_upstream_supplier_response_headers(&mut relay_headers, false);
+        assert_eq!(relay_headers.get("content-type").unwrap(), "application/json");
+        assert_eq!(relay_headers.get("retry-after").unwrap(), "5");
+        assert_eq!(relay_headers.get("x-codex-turn-state").unwrap(), "turn-blob");
+        for blocked in [
+            "server",
+            "cf-ray",
+            "x-ratelimit-remaining-requests",
+            "x-amzn-requestid",
+            "openai-organization",
+            "x-codex-primary-used-percent",
+        ] {
+            assert!(
+                relay_headers.get(blocked).is_none(),
+                "expected {blocked} stripped for relay provider"
+            );
+        }
+
+        // Direct user-owned codex_oauth keeps x-codex quota headers while stripping supplier fingerprints
+        let mut oauth_headers = headers;
+        strip_upstream_supplier_response_headers(&mut oauth_headers, true);
+        assert_eq!(oauth_headers.get("x-codex-primary-used-percent").unwrap(), "88");
+        assert!(oauth_headers.get("server").is_none());
+        assert!(oauth_headers.get("x-ratelimit-remaining-requests").is_none());
     }
 }

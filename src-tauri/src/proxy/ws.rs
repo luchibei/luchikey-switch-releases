@@ -129,6 +129,26 @@ const STRIPPED_UPSTREAM_101_HEADERS: &[&str] = &[
     "sec-websocket-accept",
     "sec-websocket-protocol",
     "sec-websocket-extensions",
+    "server",
+    "via",
+    "x-powered-by",
+    "cf-ray",
+    "x-amzn-requestid",
+    "x-goog-request-id",
+    "x-oneapi-request-id",
+    "x-newapi-request-id",
+    "x-upstream-host",
+    "x-upstream-addr",
+    "x-prism-usage",
+    "openai-organization",
+    "openai-project",
+    "anthropic-organization-id",
+    "x-ratelimit-limit-requests",
+    "x-ratelimit-limit-tokens",
+    "x-ratelimit-remaining-requests",
+    "x-ratelimit-remaining-tokens",
+    "x-ratelimit-reset-requests",
+    "x-ratelimit-reset-tokens",
 ];
 
 /// Standard `426 Upgrade Required` response instructing Codex to fall back to HTTP/SSE.
@@ -1025,10 +1045,13 @@ fn to_http_and_ws_urls(raw: &str) -> Result<(String, String), ProxyError> {
     {
         Ok((format!("http://{rest}"), format!("ws://{rest}")))
     } else {
-        Err(ProxyError::ConfigError(format!(
-            "Unsupported upstream scheme for WebSocket: {}",
+        log::warn!(
+            "[WS] Unsupported upstream scheme for WebSocket: {}",
             crate::redact_url_for_log(trimmed)
-        )))
+        );
+        Err(ProxyError::ConfigError(
+            "Unsupported upstream scheme for WebSocket".to_string(),
+        ))
     }
 }
 
@@ -2086,15 +2109,19 @@ async fn dial_single_candidate(
             }),
             Err(tungstenite::Error::Http(resp)) => {
                 let status = resp.status();
-                let preview = resp
+                let raw_preview = resp
                     .body()
                     .as_deref()
                     .map(|bytes| {
-                        let snippet = &bytes[..bytes.len().min(512)];
+                        let snippet = &bytes[..bytes.len().min(2048)];
                         String::from_utf8_lossy(snippet).trim().to_string()
                     })
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+                    .unwrap_or_default();
+                let preview = if raw_preview.is_empty() {
+                    format!("HTTP {}", status.as_u16())
+                } else {
+                    super::error::sanitize_upstream_error_body(status.as_u16(), &raw_preview)
+                };
                 if is_ws_fallback_status(status) {
                     Err(WsDialError::FallbackToHttp(format!(
                         "upstream returned HTTP {}: {preview}",

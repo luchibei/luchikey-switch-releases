@@ -9,6 +9,7 @@ import type { ZCodeProviderPreset } from "@/config/zcodeProviderPresets";
 import type { ClaudeDesktopProviderPreset } from "@/config/claudeDesktopProviderPresets";
 import { extractBaseUrlForUsageDetection } from "@/config/codingPlanProviders";
 import { extractCodexBaseUrl } from "@/utils/codexConfigUtils";
+import { filterEditionPresetEntries } from "@/config/edition";
 
 type PresetEntry = {
   id: string;
@@ -92,21 +93,26 @@ export function useApiKeyLink({
     );
   }, [category]);
 
+  const visiblePresetEntries = useMemo(
+    () => filterEditionPresetEntries(presetEntries),
+    [presetEntries],
+  );
+
   // 获取当前预设条目
   const currentPresetEntry = useMemo(() => {
     if (selectedPresetId && selectedPresetId !== "custom") {
-      return presetEntries.find((item) => item.id === selectedPresetId);
+      return visiblePresetEntries.find((item) => item.id === selectedPresetId);
     }
     return undefined;
-  }, [selectedPresetId, presetEntries]);
+  }, [selectedPresetId, visiblePresetEntries]);
 
   // 没选预设（编辑已有供应商）：供应商不记来源预设，按请求地址反查。
-  // 同一地址的几个预设链接或推广语不一致（如同一家的不同版本）时不猜，退回官网链接。
+  // 仅在版本允许展示的预设范围内反查，防止编辑/导入第三方卡片时泄露上游返佣链接与推广语。
   const matchedPreset = useMemo(() => {
     if (currentPresetEntry) return undefined;
     const target = normalizeBaseUrl(formBaseUrl);
     if (!target) return undefined;
-    const matches = presetEntries
+    const matches = visiblePresetEntries
       .map((entry) => entry.preset)
       .filter(
         (preset) => normalizeBaseUrl(presetBaseUrl(appId, preset)) === target,
@@ -119,7 +125,7 @@ export function useApiKeyLink({
         preset.partnerPromotionKey === first.partnerPromotionKey,
     );
     return consistent ? first : undefined;
-  }, [appId, currentPresetEntry, formBaseUrl, presetEntries]);
+  }, [appId, currentPresetEntry, formBaseUrl, visiblePresetEntries]);
 
   const linkPreset = currentPresetEntry?.preset ?? matchedPreset;
 

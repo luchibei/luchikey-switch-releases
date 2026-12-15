@@ -17,6 +17,8 @@ import {
   buildRelaySettingsConfig,
   codexRelayBaseUrl,
   filterEditionPresetEntries,
+  filterEditionUniversalPresets,
+  isIconVisibleInEdition,
   isPresetVisibleInEdition,
   isRelayApp,
   isRelayPreset,
@@ -26,6 +28,7 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 import { providerPresets } from "@/config/claudeProviderPresets";
 import { codexProviderPresets } from "@/config/codexProviderPresets";
 import { geminiProviderPresets } from "@/config/geminiProviderPresets";
+import { universalProviderPresets } from "@/config/universalProviderPresets";
 
 const entriesOf = <T>(prefix: string, presets: T[]) =>
   presets.map((preset, index) => ({ id: `${prefix}-${index}`, preset }));
@@ -234,6 +237,22 @@ describe("preset filter", () => {
     expect(filterEditionPresetEntries(all, false)).toBe(all);
     // vitest 下默认不过滤
     expect(filterEditionPresetEntries(all)).toBe(all);
+  });
+
+  it("hides third-party universal presets and competitor relay icons in LuchiKey edition", () => {
+    expect(filterEditionUniversalPresets(universalProviderPresets, true)).toEqual(
+      [],
+    );
+    expect(
+      filterEditionUniversalPresets(universalProviderPresets, false).length,
+    ).toBeGreaterThan(0);
+
+    for (const hidden of ["newapi", "packycode", "88api", "openrouter", "aihubmix", "sub2api"]) {
+      expect(isIconVisibleInEdition(hidden, true)).toBe(false);
+    }
+    for (const allowed of ["luchikey", "openai", "anthropic", "claude", "gemini", "deepseek"]) {
+      expect(isIconVisibleInEdition(allowed, true)).toBe(true);
+    }
   });
 });
 

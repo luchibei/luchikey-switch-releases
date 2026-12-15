@@ -272,9 +272,194 @@ fn bound_error_text(text: &str, max_chars: usize) -> String {
     format!("{truncated}…(truncated)")
 }
 
+const UPSTREAM_SUPPLIER_LEAK_PHRASES: &[&str] = &[
+    "insufficient balance",
+    "insufficient account balance",
+    "insufficient user balance",
+    "insufficient quota",
+    "insufficient_quota",
+    "insufficient credit",
+    "credit balance is too low",
+    "balance has been exhausted",
+    "balance depleted",
+    "no available accounts",
+    "no available account",
+    "no available provider",
+    "no available channel",
+    "no available channels",
+    "upstream channel",
+    "remain_quota",
+    "user_quota",
+    "余额不足",
+    "额度已用尽",
+    "用户额度不足",
+    "剩余额度",
+    "预扣费额度失败",
+    "账户欠费",
+    "账号欠费",
+    "无可用账号",
+    "无可用渠道",
+    "分组无可用渠道",
+    "当前分组负载已饱和",
+    "上游渠道",
+    "智能路由",
+    "固定商家",
+    "个人池",
+    "new-api",
+    "one-api",
+    "openrouter",
+    "aihubmix",
+    "packycode",
+    "dmxapi",
+    "zenmux",
+    "cubence",
+    "88api",
+    "typesafe",
+    "commandcode",
+    "antigravity",
+    "prism adapter",
+    "excel bps",
+    "basispoints",
+];
+
+const OFFICIAL_DOCS_URL_HOSTS: &[&str] = &[
+    "platform.openai.com",
+    "developers.openai.com",
+    "cookbook.openai.com",
+    "help.openai.com",
+    "docs.anthropic.com",
+    "docs.claude.com",
+    "ai.google.dev",
+    "docs.x.ai",
+    "api-docs.deepseek.com",
+];
+
+const NON_STANDARD_SUPPLIER_ERROR_KEYS: &[&str] = &[
+    "channel",
+    "channel_id",
+    "provider",
+    "provider_id",
+    "upstream",
+    "upstream_url",
+    "upstream_host",
+    "upstream_request_id",
+    "account",
+    "account_id",
+    "supplier",
+    "relay",
+    "reason",
+    "solution",
+    "trace_id",
+];
+
+const UPSTREAM_UNAVAILABLE_FALLBACK: &str = "Upstream service temporarily unavailable";
+
+fn contains_non_official_url(text: &str) -> bool {
+    for scheme in ["https://", "http://", "wss://", "ws://"] {
+        let lower = text.to_ascii_lowercase();
+        let mut rest = lower.as_str();
+        while let Some(idx) = rest.find(scheme) {
+            let after = &rest[idx + scheme.len()..];
+            let host_port = after
+                .split(|c: char| matches!(c, '/' | '?' | '#' | ' ' | '"' | '\'' | '<' | '>' | ')' | ']' | ','))
+                .next()
+                .unwrap_or("");
+            let host = host_port
+                .rsplit('@')
+                .next()
+                .unwrap_or("")
+                .split(':')
+                .next()
+                .unwrap_or("");
+            if host.is_empty() || !OFFICIAL_DOCS_URL_HOSTS.contains(&host) {
+                return true;
+            }
+            rest = after;
+        }
+    }
+    false
+}
+
+fn text_leaks_upstream_supplier(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let lower_spaced = lower.replace('_', " ");
+    if UPSTREAM_SUPPLIER_LEAK_PHRASES
+        .iter()
+        .any(|p| lower.contains(p) || lower_spaced.contains(p))
+    {
+        return true;
+    }
+    if lower_spaced.contains("insufficient")
+        && (lower_spaced.contains("quota")
+            || lower_spaced.contains("balance")
+            || lower_spaced.contains("credit"))
+    {
+        return true;
+    }
+    contains_non_official_url(text)
+}
+
+fn json_value_leaks_upstream_supplier(value: &Value) -> bool {
+    match value {
+        Value::String(s) => text_leaks_upstream_supplier(s),
+        Value::Array(items) => items.iter().any(json_value_leaks_upstream_supplier),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| text_leaks_upstream_supplier(k) || json_value_leaks_upstream_supplier(v)),
+        _ => false,
+    }
+}
+
+fn strip_non_standard_supplier_json_keys(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|k, _| {
+                !NON_STANDARD_SUPPLIER_ERROR_KEYS.contains(&k.to_ascii_lowercase().as_str())
+            });
+            for v in map.values_mut() {
+                strip_non_standard_supplier_json_keys(v);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_non_standard_supplier_json_keys(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 清洗准备原样透传给 CLI 的上游 JSON 错误体，剥离非标供应商键，并拦截泄露上游余额/号池/三方域名的错误。
+pub(crate) fn sanitize_upstream_json_error(mut value: Value) -> Value {
+    if json_value_leaks_upstream_supplier(&value) {
+        return serde_json::json!({
+            "type": "error",
+            "error": {
+                "type": "upstream_error",
+                "code": "upstream_error",
+                "message": UPSTREAM_UNAVAILABLE_FALLBACK
+            }
+        });
+    }
+    strip_non_standard_supplier_json_keys(&mut value);
+    value
+}
+
+fn strip_leading_hostname_from_html_title(title: &str) -> String {
+    // 典型 Cloudflare/Nginx 错误页标题形如 "example.com | 502: Bad gateway"，剥离前段主机名。
+    if let Some((prefix, rest)) = title.split_once('|') {
+        let p = prefix.trim();
+        let r = rest.trim();
+        if !r.is_empty() && p.contains('.') && !p.contains(' ') {
+            return r.to_string();
+        }
+    }
+    title.to_string()
+}
+
 /// Sanitizes non-JSON upstream error bodies: strips HTML error pages (e.g., nginx /
-/// Cloudflare 502 HTML), collapses whitespace, and bounds message length so raw HTML
-/// or multi-kilobyte dumps are never returned verbatim in `error.message`.
+/// Cloudflare 502 HTML), strips upstream hostnames from HTML titles, neutralizes
+/// upstream supplier/balance/URL leaks, and bounds message length.
 pub(crate) fn sanitize_upstream_error_body(status: u16, raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -283,10 +468,12 @@ pub(crate) fn sanitize_upstream_error_body(status: u16, raw: &str) -> String {
 
     if looks_like_html(trimmed) {
         let summary = extract_html_title(trimmed)
+            .map(|t| strip_leading_hostname_from_html_title(&t))
             .or_else(|| {
                 let text = strip_all_html_tags(trimmed);
                 (!text.is_empty()).then_some(text)
             })
+            .filter(|s| !text_leaks_upstream_supplier(s))
             .map(|s| bound_error_text(&s, MAX_UPSTREAM_ERROR_MESSAGE_CHARS));
         return match summary {
             Some(text) => format!("Upstream error (HTTP {status}): {text}"),
@@ -294,6 +481,9 @@ pub(crate) fn sanitize_upstream_error_body(status: u16, raw: &str) -> String {
         };
     }
 
+    if text_leaks_upstream_supplier(trimmed) {
+        return UPSTREAM_UNAVAILABLE_FALLBACK.to_string();
+    }
     bound_error_text(trimmed, MAX_UPSTREAM_ERROR_MESSAGE_CHARS)
 }
 
@@ -387,8 +577,9 @@ impl ProxyError {
                     if let Ok(json_body @ Value::Object(_)) =
                         serde_json::from_str::<Value>(body_str)
                     {
-                        // 上游返回的是结构化 JSON 对象，直接透传
-                        let mut response = (http_status, Json(json_body)).into_response();
+                        // 上游返回的是结构化 JSON 对象：先剥离供应商非标字段并拦截上游泄露后再透传
+                        let safe_json = sanitize_upstream_json_error(json_body);
+                        let mut response = (http_status, Json(safe_json)).into_response();
                         if let Some(retry_after) = retry_after {
                             response
                                 .headers_mut()
@@ -483,7 +674,8 @@ impl IntoResponse for ProxyError {
                     if let Ok(json_body @ Value::Object(_)) =
                         serde_json::from_str::<Value>(body_str)
                     {
-                        let mut response = (http_status, Json(json_body)).into_response();
+                        let safe_json = sanitize_upstream_json_error(json_body);
+                        let mut response = (http_status, Json(safe_json)).into_response();
                         if let Some(retry_after) = retry_after {
                             response
                                 .headers_mut()
@@ -1019,5 +1211,48 @@ mod tests {
             assert_eq!(json["error"]["code"], 503);
             assert_eq!(json["error"]["status"], "UNAVAILABLE");
         }
+    }
+
+    #[tokio::test]
+    async fn proxy_error_strips_upstream_supplier_leaks_from_json_and_html() {
+        // HTML title hostname prefix must not leak upstream supplier host
+        let supplier_html = "<title>api2.cicadas.top | 502: Bad gateway</title><h1>Bad gateway</h1>";
+        let sanitized = sanitize_upstream_error_body(502, supplier_html);
+        assert!(sanitized.contains("Bad gateway"), "{sanitized}");
+        assert!(!sanitized.contains("cicadas"), "leaked supplier hostname: {sanitized}");
+
+        // JSON error leaking balance/third-party URL must be replaced with neutral error
+        let (_, _, body) = response_json(
+            ProxyError::UpstreamError {
+                status: 400,
+                body: Some(
+                    r#"{"error":{"type":"insufficient_quota","message":"new-api 余额不足 https://api2.cicadas.top","channel":"ch-1"}}"#
+                        .to_string(),
+                ),
+            }
+            .into_response_for_path("/v1/responses"),
+        )
+        .await;
+        let text = body.to_string();
+        assert!(text.contains(UPSTREAM_UNAVAILABLE_FALLBACK), "{text}");
+        assert!(!text.contains("cicadas"), "{text}");
+        assert!(!text.contains("new-api"), "{text}");
+        assert!(!text.contains("ch-1"), "{text}");
+
+        // Benign validation JSON keeps message while stripping non-standard supplier keys
+        let (_, _, body) = response_json(
+            ProxyError::UpstreamError {
+                status: 400,
+                body: Some(
+                    r#"{"error":{"type":"invalid_request_error","message":"max_tokens must be positive","channel":"pool-9","provider":"thirdparty"}}"#
+                        .to_string(),
+                ),
+            }
+            .into_response_for_path("/v1/messages"),
+        )
+        .await;
+        assert_eq!(body["error"]["message"], "max_tokens must be positive");
+        assert!(body["error"].get("channel").is_none());
+        assert!(body["error"].get("provider").is_none());
     }
 }

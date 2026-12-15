@@ -11,6 +11,7 @@ import { ProviderIcon } from "./ProviderIcon";
 import { ProviderIconBox } from "./ProviderIconBox";
 import { iconList } from "@/icons/extracted";
 import { searchIcons, getIconMetadata } from "@/icons/extracted/metadata";
+import { isIconVisibleInEdition } from "@/config/edition";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import type { CustomIconEntry } from "@/lib/api/customIcons";
@@ -152,10 +153,10 @@ export const IconPicker: React.FC<IconPickerProps> = ({
 
   const query = searchQuery.trim().toLowerCase();
 
-  // 过滤图标列表
+  // 过滤图标列表（LuchiKey 版本隐藏第三方竞品中转图标）
   const filteredIcons = useMemo(() => {
-    if (!query) return iconList;
-    return searchIcons(query);
+    const base = query ? searchIcons(query) : iconList;
+    return base.filter((icon) => isIconVisibleInEdition(icon));
   }, [query]);
 
   const filteredLibrary = useMemo(

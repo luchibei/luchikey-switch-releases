@@ -28,7 +28,10 @@ import {
   universalProviderPresets,
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
-import { filterEditionPresetEntries } from "@/config/edition";
+import {
+  filterEditionPresetEntries,
+  filterEditionUniversalPresets,
+} from "@/config/edition";
 import { cn } from "@/lib/utils";
 import { usePresetStep } from "./presetStep";
 import { officialAuthTargetForPreset } from "./shared";
@@ -617,14 +620,18 @@ function PresetPicker({
     () => getVisiblePresetRows(entries, { query, t }),
     [entries, query, t],
   );
+  const visibleUniversalPresets = useMemo(
+    () => filterEditionUniversalPresets(universalProviderPresets),
+    [],
+  );
   const matchingUniversal = useMemo(
     () =>
       onUniversalPresetSelect
-        ? universalProviderPresets.filter((preset) =>
+        ? visibleUniversalPresets.filter((preset) =>
             preset.name.toLowerCase().includes(query.trim().toLowerCase()),
           )
         : [],
-    [onUniversalPresetSelect, query],
+    [onUniversalPresetSelect, query, visibleUniversalPresets],
   );
 
   const countFor = (key: PickerCategory) => {
@@ -732,7 +739,9 @@ function PresetPicker({
               onClick={() => setCategory(key)}
             />
           ))}
-          {onUniversalPresetSelect && (
+          {onUniversalPresetSelect &&
+            (visibleUniversalPresets.length > 0 ||
+              Boolean(onManageUniversalProviders)) && (
             <>
               <div className="my-2 border-t border-border" />
               <div className="px-2 pb-1 text-badge text-fg-3">

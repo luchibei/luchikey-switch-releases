@@ -16,6 +16,7 @@ import {
   createUniversalProviderFromPreset,
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
+import { filterEditionUniversalPresets } from "@/config/edition";
 import { deepClone } from "@/utils/deepClone";
 
 interface UniversalProviderFormModalProps {
@@ -367,7 +368,7 @@ requires_openai_auth = true`;
               })}
             </Label>
             <div className="flex flex-wrap gap-2">
-              {universalProviderPresets.map((preset) => (
+              {filterEditionUniversalPresets(universalProviderPresets).map((preset) => (
                 <button
                   key={preset.providerType}
                   type="button"
