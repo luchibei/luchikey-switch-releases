@@ -30,6 +30,11 @@ impl ForwardBody {
         self.first.as_ref().expect("initial body has not been sent")
     }
 
+    /// Borrow the already-read client wire bytes when non-empty.
+    pub(super) fn raw_bytes(&self) -> Option<&Bytes> {
+        (!self.bytes.is_empty()).then_some(&self.bytes)
+    }
+
     pub(super) fn replay(&self) -> Result<Value, ProxyError> {
         #[cfg(test)]
         self.replay_count
@@ -266,6 +271,227 @@ pub(super) fn merge_json_override_inner(
     }
 }
 
-pub(super) fn prepare_upstream_request_body(request_body: Value) -> Value {
-    canonicalize_value(filter_private_params_with_whitelist(request_body, &[]))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrivateParamScope {
+    Normal,
+    SchemaNameMap,
+    UserData,
+}
+
+fn matches_schema_name_map(key: &str) -> bool {
+    matches!(
+        key,
+        "properties" | "patternProperties" | "definitions" | "$defs"
+    )
+}
+
+fn is_tool_argument_key(key: &str, is_tool_use: bool, has_name: bool) -> bool {
+    match key {
+        "input" => is_tool_use,
+        "args" | "arguments" => has_name,
+        _ => false,
+    }
+}
+
+fn has_private_params_in_scope(value: &Value, scope: PrivateParamScope) -> bool {
+    if scope == PrivateParamScope::UserData {
+        return false;
+    }
+    match value {
+        Value::Object(map) => {
+            let is_tool_use = map
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.ends_with("tool_use"));
+            let has_name = map.contains_key("name");
+            for (key, val) in map {
+                if key.starts_with('_') && scope != PrivateParamScope::SchemaNameMap {
+                    return true;
+                }
+                let child_scope = if matches_schema_name_map(key) {
+                    PrivateParamScope::SchemaNameMap
+                } else if is_tool_argument_key(key, is_tool_use, has_name) {
+                    PrivateParamScope::UserData
+                } else {
+                    PrivateParamScope::Normal
+                };
+                if has_private_params_in_scope(val, child_scope) {
+                    return true;
+                }
+            }
+            false
+        }
+        Value::Array(items) => items
+            .iter()
+            .any(|item| has_private_params_in_scope(item, scope)),
+        _ => false,
+    }
+}
+
+/// Zero-allocation read-only check mirroring `body_filter::filter_private_params_with_whitelist(_, &[])`.
+pub(super) fn has_private_params(value: &Value) -> bool {
+    has_private_params_in_scope(value, PrivateParamScope::Normal)
+}
+
+fn is_fully_sorted(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            (map.len() <= 1 || map.keys().is_sorted()) && map.values().all(is_fully_sorted)
+        }
+        Value::Array(items) => items.iter().all(is_fully_sorted),
+        _ => true,
+    }
+}
+
+pub(super) fn prepare_upstream_request_body(mut request_body: Value) -> Value {
+    if has_private_params(&request_body) {
+        request_body = filter_private_params_with_whitelist(request_body, &[]);
+    }
+    if !is_fully_sorted(&request_body) {
+        request_body = canonicalize_value(request_body);
+    }
+    request_body
+}
+
+/// Prepare the request body for outbound forwarding, returning `Some(raw_bytes)`
+/// when a native passthrough request received zero semantic edits and contains
+/// no `_`-prefixed private parameters (allowing zero-copy wire reuse without
+/// full-tree sorting or re-serialization).
+pub(super) fn prepare_upstream_request_body_or_passthrough(
+    request_body: Value,
+    unmodified_raw_bytes: Option<&Bytes>,
+) -> (Value, Option<Bytes>) {
+    if let Some(raw_bytes) = unmodified_raw_bytes {
+        if !raw_bytes.is_empty() && !has_private_params(&request_body) {
+            return (request_body, Some(raw_bytes.clone()));
+        }
+    }
+    (prepare_upstream_request_body(request_body), None)
+}
+
+/// Encode the finalized request body into `UpstreamBody`, reusing zero-copy
+/// `passthrough_bytes` whenever available and skipping body encoding on GET/HEAD.
+pub(super) fn encode_upstream_request_body(
+    body: &Value,
+    passthrough_bytes: Option<Bytes>,
+    skip_body_for_method: bool,
+) -> Result<send::UpstreamBody, ProxyError> {
+    if skip_body_for_method {
+        return Ok(send::UpstreamBody::Owned(Vec::new()));
+    }
+    if let Some(raw_bytes) = passthrough_bytes {
+        return Ok(send::UpstreamBody::Shared(raw_bytes));
+    }
+    serde_json::to_vec(body)
+        .map(send::UpstreamBody::Owned)
+        .map_err(|e| ProxyError::Internal(format!("Failed to serialize request body: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unmodified_passthrough_reuses_raw_bytes_without_sorting_or_reserializing() {
+        // Deliberately unsorted keys + whitespace so any sort/re-serialization would change bytes.
+        let raw_text =
+            r#"{ "z_model": "gpt-5.4", "a_input": [ { "role": "user", "content": "hi" } ] }"#;
+        let raw_bytes = Bytes::from_static(raw_text.as_bytes());
+        let raw_ptr = raw_bytes.as_ptr();
+        let parsed: Value = serde_json::from_slice(&raw_bytes).unwrap();
+
+        let (final_val, passthrough) =
+            prepare_upstream_request_body_or_passthrough(parsed, Some(&raw_bytes));
+        let wire = encode_upstream_request_body(&final_val, passthrough, false).unwrap();
+        match wire {
+            send::UpstreamBody::Shared(shared) => {
+                assert_eq!(shared.as_ptr(), raw_ptr, "must zero-copy share raw_bytes");
+                assert_eq!(shared.as_ref(), raw_text.as_bytes());
+            }
+            send::UpstreamBody::Owned(_) => panic!("expected zero-copy Shared body"),
+        }
+        assert_eq!(final_val["z_model"], "gpt-5.4");
+    }
+
+    #[test]
+    fn passthrough_with_private_param_still_strips_and_canonicalizes() {
+        let raw_text = r#"{"z":1,"_secret":"drop","a":2,"tools":[{"name":"t","parameters":{"properties":{"_id":{"type":"string"}}}}]}"#;
+        let raw_bytes = Bytes::from_static(raw_text.as_bytes());
+        let parsed: Value = serde_json::from_slice(&raw_bytes).unwrap();
+
+        let (final_val, passthrough) =
+            prepare_upstream_request_body_or_passthrough(parsed, Some(&raw_bytes));
+        assert!(passthrough.is_none());
+        let wire = encode_upstream_request_body(&final_val, passthrough, false).unwrap();
+        assert!(final_val.get("_secret").is_none());
+        assert!(final_val["tools"][0]["parameters"]["properties"]
+            .get("_id")
+            .is_some());
+        match wire {
+            send::UpstreamBody::Owned(bytes) => {
+                let s = String::from_utf8(bytes).unwrap();
+                assert!(!s.contains("_secret"));
+                assert!(s.contains("\"_id\""));
+                // Canonical sorted order preserved when fallback path runs.
+                assert!(s.starts_with(r#"{"a":2,"tools":"#));
+            }
+            send::UpstreamBody::Shared(_) => {
+                panic!("private param must force filtering and re-serialization")
+            }
+        }
+    }
+
+    #[test]
+    fn has_private_params_exempts_schema_property_maps_and_tool_arguments() {
+        let exempt = json!({
+            "tools": [{
+                "name": "lookup",
+                "input_schema": {
+                    "properties": { "_id": { "type": "string" } }
+                }
+            }],
+            "messages": [{
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "name": "mcp__find",
+                    "input": { "_id": "abc", "__typename": "Row" }
+                }]
+            }],
+            "contents": [{ "parts": [{ "functionCall": { "name": "f", "args": { "_id": "g" } } }] }]
+        });
+        assert!(!has_private_params(&exempt));
+
+        let non_exempt = json!({
+            "tools": [{
+                "name": "lookup",
+                "input_schema": {
+                    "properties": { "_id": { "type": "string", "_private_note": "drop" } }
+                }
+            }]
+        });
+        assert!(has_private_params(&non_exempt));
+    }
+
+    #[test]
+    fn modified_body_canonicalizes_and_get_head_skips_wire_body() {
+        let parsed = json!({"z": 1, "a": 2});
+        let (prepared, passthrough) =
+            prepare_upstream_request_body_or_passthrough(parsed.clone(), None);
+        let wire = encode_upstream_request_body(&prepared, passthrough, false).unwrap();
+        match wire {
+            send::UpstreamBody::Owned(bytes) => {
+                assert_eq!(bytes, br#"{"a":2,"z":1}"#);
+            }
+            send::UpstreamBody::Shared(_) => panic!("modified body must serialize"),
+        }
+
+        let raw = Bytes::from_static(br#"{"z":1,"a":2}"#);
+        let (prepared_get, passthrough_get) =
+            prepare_upstream_request_body_or_passthrough(parsed, Some(&raw));
+        let empty_wire =
+            encode_upstream_request_body(&prepared_get, passthrough_get, true).unwrap();
+        assert_eq!(empty_wire.len(), 0);
+    }
 }

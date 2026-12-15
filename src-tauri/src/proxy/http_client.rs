@@ -7,11 +7,139 @@ use reqwest::Client;
 use std::collections::HashMap;
 use std::env;
 use std::net::IpAddr;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 const SYSTEM_PROXY_SNAPSHOT_TTL: Duration = Duration::from_secs(5);
 const NO_REDIRECT_BY_PROXY_MAX_ENTRIES: usize = 8;
+const PREWARM_TIMEOUT: Duration = Duration::from_secs(3);
+const PREWARM_COOLDOWN: Duration = Duration::from_secs(15);
+const PREWARM_MAX_ORIGINS: usize = 16;
+
+struct PrewarmState {
+    origins: HashMap<String, Option<Instant>>,
+}
+
+static PREWARM_STATE: OnceLock<Mutex<PrewarmState>> = OnceLock::new();
+
+fn prewarm_state() -> &'static Mutex<PrewarmState> {
+    PREWARM_STATE.get_or_init(|| {
+        Mutex::new(PrewarmState {
+            origins: HashMap::new(),
+        })
+    })
+}
+
+fn reset_prewarm_cooldowns() {
+    if let Ok(mut guard) = prewarm_state().lock() {
+        for ts in guard.origins.values_mut() {
+            *ts = None;
+        }
+    }
+}
+
+/// Normalize a LuchiKey gateway base URL into a read-only `https://<host>/health`
+/// pre-warming endpoint. Returns `None` for non-HTTPS or non-LuchiKey hosts.
+pub(crate) fn luchikey_prewarm_health_url(base_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(base_url.trim()).ok()?;
+    if !parsed.scheme().eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if !super::request_compression::is_luchikey_gateway_host(host) {
+        return None;
+    }
+    let normalized_host = host.trim_end_matches('.').to_ascii_lowercase();
+    match parsed.port() {
+        Some(port) if port != 443 => Some(format!("https://{normalized_host}:{port}/health")),
+        _ => Some(format!("https://{normalized_host}/health")),
+    }
+}
+
+/// Fire-and-forget TLS + HTTP/2 connection pre-warming for an active LuchiKey
+/// upstream origin using `HEAD /health` on the forwarder's pooled client.
+/// Never blocks the caller and never hits paid inference endpoints.
+pub(crate) fn prewarm_luchikey_origin_url(base_url: &str) -> bool {
+    let Some(health_url) = luchikey_prewarm_health_url(base_url) else {
+        return false;
+    };
+    prewarm_health_url(&health_url, false)
+}
+
+fn prewarm_health_url(health_url: &str, force: bool) -> bool {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return false;
+    };
+    let now = Instant::now();
+    {
+        let mut guard = prewarm_state()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !force {
+            if let Some(Some(last)) = guard.origins.get(health_url) {
+                if now.saturating_duration_since(*last) < PREWARM_COOLDOWN {
+                    return false;
+                }
+            }
+        }
+        if !guard.origins.contains_key(health_url) && guard.origins.len() >= PREWARM_MAX_ORIGINS {
+            if let Some(oldest_key) = guard
+                .origins
+                .iter()
+                .min_by_key(|(_, ts)| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                guard.origins.remove(&oldest_key);
+            }
+        }
+        guard.origins.insert(health_url.to_string(), Some(now));
+    }
+
+    let target = health_url.to_string();
+    handle.spawn(async move {
+        let Ok(client) = forwarder_no_redirect_for_url(&target) else {
+            return;
+        };
+        match client.head(&target).timeout(PREWARM_TIMEOUT).send().await {
+            Ok(resp) => {
+                log::debug!(
+                    "[HttpClient] Pre-warmed upstream connection: {} (HTTP {}, {:?})",
+                    mask_url(&target),
+                    resp.status().as_u16(),
+                    resp.version()
+                );
+            }
+            Err(err) => {
+                log::debug!(
+                    "[HttpClient] Pre-warm skipped for {}: {}",
+                    mask_url(&target),
+                    err
+                );
+            }
+        }
+    });
+    true
+}
+
+fn reprewarm_remembered_luchikey_origins() {
+    let origins: Vec<String> = {
+        let Ok(mut guard) = prewarm_state().lock() else {
+            return;
+        };
+        for ts in guard.origins.values_mut() {
+            *ts = None;
+        }
+        guard
+            .origins
+            .keys()
+            .filter(|url| luchikey_prewarm_health_url(url).is_some())
+            .cloned()
+            .collect()
+    };
+    for health_url in origins {
+        prewarm_health_url(&health_url, true);
+    }
+}
 
 /// 全局代理 URL、主客户端和辅助客户端缓存共享同一把锁。
 struct ProxyHttpState {
@@ -251,6 +379,7 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     drop(previous);
 
     super::hyper_client::clear_raw_pool();
+    reset_prewarm_cooldowns();
 
     log::info!(
         "[GlobalProxy] Applied: {}",
@@ -307,6 +436,7 @@ pub fn refresh_if_system_proxy_changed() -> bool {
     drop(state);
     drop(previous);
     super::hyper_client::clear_raw_pool();
+    reset_prewarm_cooldowns();
     log::info!("[GlobalProxy] System proxy changed, rebuilt HTTP client");
     true
 }
@@ -325,6 +455,7 @@ pub fn refresh_system_proxy() {
     if !refresh_if_system_proxy_changed() {
         let _ = apply_proxy(None);
     }
+    reprewarm_remembered_luchikey_origins();
 }
 
 /// 转发器专用的不跟随重定向客户端，与主全局客户端共享代理快照代际（防止跨主机 302 泄漏 API Key，
@@ -769,6 +900,8 @@ pub fn get_current_proxy_url() -> Option<String> {
 pub(crate) const POOL_MAX_IDLE_PER_HOST: usize = 32;
 pub(crate) const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const TCP_KEEPALIVE: Duration = Duration::from_secs(15);
+pub(crate) const HTTP2_INITIAL_STREAM_WINDOW_SIZE: u32 = 2 * 1024 * 1024;
+pub(crate) const HTTP2_INITIAL_CONNECTION_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
 pub(crate) const HTTP2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
 pub(crate) const HTTP2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -784,7 +917,11 @@ fn base_builder() -> reqwest::ClientBuilder {
         .pool_max_idle_per_host(POOL_MAX_IDLE_PER_HOST)
         .pool_idle_timeout(Some(POOL_IDLE_TIMEOUT))
         .tcp_keepalive(TCP_KEEPALIVE)
-        .http2_adaptive_window(true)
+        // 显式放大 HTTP/2 初始流/连接流控窗口（2 MiB / 4 MiB），避免冷连接在 220ms
+        // 跨洋 RTT 下受默认 64 KiB 窗口制约；不可同时启用 http2_adaptive_window(true)，
+        // 因为 hyper 在 adaptive_window(true) 时会把初始窗口强制覆盖回 65,535 字节。
+        .http2_initial_stream_window_size(Some(HTTP2_INITIAL_STREAM_WINDOW_SIZE))
+        .http2_initial_connection_window_size(Some(HTTP2_INITIAL_CONNECTION_WINDOW_SIZE))
         .http2_keep_alive_interval(Some(HTTP2_KEEP_ALIVE_INTERVAL))
         .http2_keep_alive_timeout(HTTP2_KEEP_ALIVE_TIMEOUT)
         .http2_keep_alive_while_idle(true)
@@ -1782,8 +1919,209 @@ mod tests {
         assert!(POOL_MAX_IDLE_PER_HOST >= 16);
         assert!(POOL_IDLE_TIMEOUT >= Duration::from_secs(90));
         assert_eq!(TCP_KEEPALIVE, Duration::from_secs(15));
+        assert_eq!(HTTP2_INITIAL_STREAM_WINDOW_SIZE, 2 * 1024 * 1024);
+        assert_eq!(HTTP2_INITIAL_CONNECTION_WINDOW_SIZE, 4 * 1024 * 1024);
         assert!(HTTP2_KEEP_ALIVE_INTERVAL <= Duration::from_secs(30));
         assert!(base_builder().no_proxy().build().is_ok());
+    }
+
+    /// 线缆级回归防线：验证 base_builder() 在 HTTP/2 建连 preface 中实际发出
+    /// SETTINGS_INITIAL_WINDOW_SIZE = 2 MiB 与连接级 WINDOW_UPDATE (总窗口 4 MiB)，
+    /// 确保未被 http2_adaptive_window(true) 静默重置回 65,535 字节。
+    #[tokio::test]
+    async fn base_builder_advertises_2mib_stream_and_4mib_connection_h2_windows_on_wire() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local tcp listener");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+            let (mut stream, _) = listener.accept().await.expect("accept client");
+            let mut buf = Vec::with_capacity(512);
+            let mut chunk = [0u8; 256];
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            let mut initial_stream_window: Option<u32> = None;
+            let mut conn_window_increment: Option<u32> = None;
+
+            while tokio::time::Instant::now() < deadline {
+                if let Ok(Ok(n)) =
+                    tokio::time::timeout(Duration::from_millis(200), stream.read(&mut chunk)).await
+                {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                if buf.len() >= H2_PREFACE.len() && buf.starts_with(H2_PREFACE) {
+                    let mut p = H2_PREFACE.len();
+                    while p + 9 <= buf.len() {
+                        let frame_len = ((buf[p] as usize) << 16)
+                            | ((buf[p + 1] as usize) << 8)
+                            | (buf[p + 2] as usize);
+                        let frame_type = buf[p + 3];
+                        let stream_id = u32::from_be_bytes([
+                            buf[p + 5] & 0x7f,
+                            buf[p + 6],
+                            buf[p + 7],
+                            buf[p + 8],
+                        ]);
+                        if p + 9 + frame_len > buf.len() {
+                            break;
+                        }
+                        let payload = &buf[p + 9..p + 9 + frame_len];
+                        if frame_type == 0x04 && stream_id == 0 {
+                            // SETTINGS frame: 6-byte (u16 id, u32 value) pairs
+                            for entry in payload.chunks_exact(6) {
+                                let id = u16::from_be_bytes([entry[0], entry[1]]);
+                                let val =
+                                    u32::from_be_bytes([entry[2], entry[3], entry[4], entry[5]]);
+                                if id == 0x04 {
+                                    initial_stream_window = Some(val);
+                                }
+                            }
+                        } else if frame_type == 0x08 && stream_id == 0 && payload.len() == 4 {
+                            conn_window_increment = Some(
+                                u32::from_be_bytes([
+                                    payload[0], payload[1], payload[2], payload[3],
+                                ]) & 0x7fff_ffff,
+                            );
+                        }
+                        p += 9 + frame_len;
+                    }
+                    if initial_stream_window.is_some() && conn_window_increment.is_some() {
+                        break;
+                    }
+                }
+            }
+            (initial_stream_window, conn_window_increment)
+        });
+
+        let client = base_builder()
+            .no_proxy()
+            .http2_prior_knowledge()
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("build h2 prior-knowledge client");
+        let req_task = tokio::spawn(async move {
+            let _ = client.get(format!("http://{addr}/h2-window")).send().await;
+        });
+
+        let (stream_win, conn_inc) = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("timed out waiting for H2 preface frames")
+            .expect("server task panicked");
+        req_task.abort();
+
+        assert_eq!(
+            stream_win,
+            Some(HTTP2_INITIAL_STREAM_WINDOW_SIZE),
+            "H2 SETTINGS_INITIAL_WINDOW_SIZE must be 2 MiB on the wire"
+        );
+        assert_eq!(
+            conn_inc,
+            Some(HTTP2_INITIAL_CONNECTION_WINDOW_SIZE - 65_535),
+            "H2 connection WINDOW_UPDATE must expand initial connection window to 4 MiB"
+        );
+    }
+
+    #[test]
+    fn luchikey_prewarm_health_url_filters_hosts_and_normalizes_origin() {
+        assert_eq!(
+            luchikey_prewarm_health_url("https://sub2api.luchi.cc/v1/responses").as_deref(),
+            Some("https://sub2api.luchi.cc/health")
+        );
+        assert_eq!(
+            luchikey_prewarm_health_url("https://API.LUCHIKEY.COM.:443/v1").as_deref(),
+            Some("https://api.luchikey.com/health")
+        );
+        assert_eq!(
+            luchikey_prewarm_health_url("https://sub2api.luchikey.cn:8443/v1").as_deref(),
+            Some("https://sub2api.luchikey.cn:8443/health")
+        );
+        for rejected in [
+            "http://sub2api.luchi.cc/v1",
+            "https://luchi.cc/v1",
+            "https://api.openai.com/v1",
+            "https://api.anthropic.com/v1",
+            "http://127.0.0.1:8080/v1",
+            "not-a-url",
+        ] {
+            assert_eq!(
+                luchikey_prewarm_health_url(rejected),
+                None,
+                "must not pre-warm {rejected}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn prewarm_health_url_sends_head_and_deduplicates_within_cooldown() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let head_hits = Arc::new(AtomicUsize::new(0));
+        let head_hits_srv = head_hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits = head_hits_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    while let Ok(n) = stream.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if buf[..n].starts_with(b"HEAD /health ") {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n";
+                        if stream.write_all(resp).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let health_url = format!("http://{addr}/health");
+        assert!(prewarm_health_url(&health_url, false));
+        // Second call within cooldown is deduplicated.
+        assert!(!prewarm_health_url(&health_url, false));
+
+        for _ in 0..40 {
+            if head_hits.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(head_hits.load(Ordering::SeqCst), 1);
+
+        // Forced pre-warm (e.g. after OS resume) bypasses cooldown and sends another HEAD.
+        assert!(prewarm_health_url(&health_url, true));
+        for _ in 0..40 {
+            if head_hits.load(Ordering::SeqCst) >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(head_hits.load(Ordering::SeqCst), 2);
+
+        server.abort();
+        if let Ok(mut guard) = prewarm_state().lock() {
+            guard.origins.remove(&health_url);
+        }
     }
 
     #[tokio::test]
@@ -2043,7 +2381,10 @@ mod tests {
             .build()
             .expect("build rustls client");
         let req_task = tokio::spawn(async move {
-            let _ = client.get(format!("https://{addr}/alpn-probe")).send().await;
+            let _ = client
+                .get(format!("https://{addr}/alpn-probe"))
+                .send()
+                .await;
         });
 
         let client_hello = tokio::time::timeout(Duration::from_secs(5), server)

@@ -3,6 +3,7 @@
 //! 提供请求生命周期的上下文管理，封装通用初始化逻辑
 
 use crate::app_config::AppType;
+use crate::database::Database;
 use crate::mode::stack::StackTarget;
 use crate::provider::Provider;
 use crate::proxy::{
@@ -16,7 +17,131 @@ use crate::proxy::{
     ProxyError,
 };
 use axum::http::HeaderMap;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Instant;
+
+const RECTIFIER_CONFIG_KEY: &str = "rectifier_config";
+const OPTIMIZER_CONFIG_KEY: &str = "optimizer_config";
+const COPILOT_OPTIMIZER_CONFIG_KEY: &str = "copilot_optimizer_config";
+const PRIVACY_FILTER_CONFIG_KEY: &str = "privacy_filter_config";
+const MAX_PARSED_SETTINGS_CACHE_ENTRIES: usize = 16;
+
+#[derive(Clone)]
+struct ProxySettingsBundle {
+    rectifier_config: RectifierConfig,
+    optimizer_config: OptimizerConfig,
+    copilot_optimizer_config: CopilotOptimizerConfig,
+    privacy_filter_config: PrivacyFilterConfig,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct RawSettingsSnapshot {
+    rectifier: Option<String>,
+    optimizer: Option<String>,
+    copilot_optimizer: Option<String>,
+    privacy_filter: Option<String>,
+}
+
+struct CachedParsedSettings {
+    raw: RawSettingsSnapshot,
+    parsed: ProxySettingsBundle,
+}
+
+static PARSED_SETTINGS_CACHE: OnceLock<RwLock<HashMap<usize, CachedParsedSettings>>> =
+    OnceLock::new();
+
+#[cfg(test)]
+static SETTINGS_PARSE_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn parsed_settings_cache() -> &'static RwLock<HashMap<usize, CachedParsedSettings>> {
+    PARSED_SETTINGS_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn parse_setting_or_default<T: serde::de::DeserializeOwned + Default>(raw: Option<&str>) -> T {
+    match raw {
+        Some(json) => serde_json::from_str(json).unwrap_or_default(),
+        None => T::default(),
+    }
+}
+
+fn parse_settings_snapshot(raw: &RawSettingsSnapshot) -> ProxySettingsBundle {
+    #[cfg(test)]
+    SETTINGS_PARSE_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ProxySettingsBundle {
+        rectifier_config: parse_setting_or_default(raw.rectifier.as_deref()),
+        optimizer_config: parse_setting_or_default(raw.optimizer.as_deref()),
+        copilot_optimizer_config: parse_setting_or_default(raw.copilot_optimizer.as_deref()),
+        privacy_filter_config: parse_setting_or_default(raw.privacy_filter.as_deref()),
+    }
+}
+
+fn settings_snapshot_still_warm(db: &Database, raw: &RawSettingsSnapshot) -> bool {
+    let settings = &db.read_cache.settings;
+    settings.get(RECTIFIER_CONFIG_KEY).as_ref() == Some(&raw.rectifier)
+        && settings.get(OPTIMIZER_CONFIG_KEY).as_ref() == Some(&raw.optimizer)
+        && settings.get(COPILOT_OPTIMIZER_CONFIG_KEY).as_ref() == Some(&raw.copilot_optimizer)
+        && settings.get(PRIVACY_FILTER_CONFIG_KEY).as_ref() == Some(&raw.privacy_filter)
+}
+
+fn store_parsed_settings(db: &Database, raw: RawSettingsSnapshot, parsed: &ProxySettingsBundle) {
+    if !settings_snapshot_still_warm(db, &raw) {
+        return;
+    }
+    let db_key = Arc::as_ptr(&db.read_cache) as usize;
+    if let Ok(mut cache) = parsed_settings_cache().write() {
+        if !cache.contains_key(&db_key) && cache.len() >= MAX_PARSED_SETTINGS_CACHE_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(
+            db_key,
+            CachedParsedSettings {
+                raw,
+                parsed: parsed.clone(),
+            },
+        );
+    }
+}
+
+/// Fast lock-free-of-SQLite lookup of parsed proxy settings backed by
+/// `Database::read_cache.settings` (which SQLite's update/rollback/authorizer
+/// hooks and backup restore invalidate immediately on every write to `settings`).
+fn try_load_cached_settings_bundle(db: &Database) -> Option<ProxySettingsBundle> {
+    let settings = &db.read_cache.settings;
+    let raw = RawSettingsSnapshot {
+        rectifier: settings.get(RECTIFIER_CONFIG_KEY)?,
+        optimizer: settings.get(OPTIMIZER_CONFIG_KEY)?,
+        copilot_optimizer: settings.get(COPILOT_OPTIMIZER_CONFIG_KEY)?,
+        privacy_filter: settings.get(PRIVACY_FILTER_CONFIG_KEY)?,
+    };
+    let db_key = Arc::as_ptr(&db.read_cache) as usize;
+    if let Ok(cache) = parsed_settings_cache().read() {
+        if let Some(entry) = cache.get(&db_key) {
+            if entry.raw == raw {
+                return Some(entry.parsed.clone());
+            }
+        }
+    }
+    let parsed = parse_settings_snapshot(&raw);
+    store_parsed_settings(db, raw, &parsed);
+    Some(parsed)
+}
+
+/// Cold/invalidated fallback run on the blocking pool: reads the 4 config keys
+/// through `Database::get_setting` (warming `read_cache.settings`) and caches
+/// the parsed structs only if no concurrent write invalidated the table.
+fn load_settings_bundle_blocking(db: &Database) -> ProxySettingsBundle {
+    let raw = RawSettingsSnapshot {
+        rectifier: db.get_setting(RECTIFIER_CONFIG_KEY).ok().flatten(),
+        optimizer: db.get_setting(OPTIMIZER_CONFIG_KEY).ok().flatten(),
+        copilot_optimizer: db.get_setting(COPILOT_OPTIMIZER_CONFIG_KEY).ok().flatten(),
+        privacy_filter: db.get_setting(PRIVACY_FILTER_CONFIG_KEY).ok().flatten(),
+    };
+    let parsed = parse_settings_snapshot(&raw);
+    store_parsed_settings(db, raw, &parsed);
+    parsed
+}
 
 /// 流式超时配置
 #[derive(Debug, Clone, Copy)]
@@ -121,33 +246,41 @@ impl RequestContext {
         let app = app_type.clone();
         let needs_route = stack.is_none();
         let check_stack = needs_route && app_config.auto_failover_enabled;
-        let (
+        let cached_settings = try_load_cached_settings_bundle(&state.db);
+        let (settings, (current_provider, queue), stack_mode) = if !needs_route {
+            match cached_settings {
+                Some(bundle) => (bundle, (None, Vec::new()), false),
+                None => state
+                    .db
+                    .run_blocking(move |db| {
+                        Ok((load_settings_bundle_blocking(db), (None, Vec::new()), false))
+                    })
+                    .await
+                    .map_err(|e| ProxyError::DatabaseError(e.to_string()))?,
+            }
+        } else {
+            state
+                .db
+                .run_blocking(move |db| {
+                    let stack_mode = check_stack && crate::mode::stack::stack_mode_now(&app);
+                    let providers = crate::mode::current::routing_providers(
+                        db,
+                        &app,
+                        check_stack && !stack_mode,
+                    )?;
+                    let settings =
+                        cached_settings.unwrap_or_else(|| load_settings_bundle_blocking(db));
+                    Ok((settings, providers, stack_mode))
+                })
+                .await
+                .map_err(|e| ProxyError::DatabaseError(e.to_string()))?
+        };
+        let ProxySettingsBundle {
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
             privacy_filter_config,
-            (current_provider, queue),
-            stack_mode,
-        ) = state
-            .db
-            .run_blocking(move |db| {
-                let stack_mode = check_stack && crate::mode::stack::stack_mode_now(&app);
-                let providers = if needs_route {
-                    crate::mode::current::routing_providers(db, &app, check_stack && !stack_mode)?
-                } else {
-                    (None, Vec::new())
-                };
-                Ok((
-                    db.get_rectifier_config().unwrap_or_default(),
-                    db.get_optimizer_config().unwrap_or_default(),
-                    db.get_copilot_optimizer_config().unwrap_or_default(),
-                    db.get_privacy_filter_config().unwrap_or_default(),
-                    providers,
-                    stack_mode,
-                ))
-            })
-            .await
-            .map_err(|e| ProxyError::DatabaseError(e.to_string()))?;
+        } = settings;
 
         // 提取 Session ID
         let session_result = extract_session_id(headers, body, app_type_str);
@@ -456,5 +589,87 @@ mod tests {
     fn extract_model_trailing_models_segment() {
         // `/v1beta/models` (list endpoint) has no following segment → None.
         assert_eq!(extract_gemini_model_from_path("/v1beta/models"), None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn parsed_settings_cache_avoids_sqlite_and_reparsing_and_invalidates_on_every_write() {
+        use super::*;
+        use std::sync::atomic::Ordering;
+
+        let db = Database::memory().expect("in-memory db");
+        assert!(
+            try_load_cached_settings_bundle(&db).is_none(),
+            "cold settings cache must miss"
+        );
+
+        // Cold blocking load warms both read_cache.settings and PARSED_SETTINGS_CACHE.
+        let initial = load_settings_bundle_blocking(&db);
+        assert!(initial.rectifier_config.enabled);
+        assert!(!initial.optimizer_config.enabled);
+        assert!(!initial.privacy_filter_config.enabled);
+
+        // Subsequent warm reads must neither acquire SQLite mutex nor re-parse JSON.
+        let parses_before = SETTINGS_PARSE_COUNT.load(Ordering::Relaxed);
+        let conn_guard = db.conn.lock().expect("hold sqlite mutex");
+        let warm = try_load_cached_settings_bundle(&db)
+            .expect("warm settings bundle must hit without acquiring sqlite mutex");
+        drop(conn_guard);
+        assert_eq!(
+            SETTINGS_PARSE_COUNT.load(Ordering::Relaxed),
+            parses_before,
+            "warm settings hit must skip serde_json::from_str"
+        );
+        assert_eq!(
+            warm.rectifier_config.enabled,
+            initial.rectifier_config.enabled
+        );
+
+        // Write path 1: set_rectifier_config immediately invalidates via SQLite update hook.
+        let mut rect = RectifierConfig::default();
+        rect.enabled = false;
+        db.set_rectifier_config(&rect).unwrap();
+        assert!(
+            try_load_cached_settings_bundle(&db).is_none(),
+            "set_rectifier_config must immediately invalidate cache"
+        );
+        let after_rect = load_settings_bundle_blocking(&db);
+        assert!(!after_rect.rectifier_config.enabled);
+
+        // Write path 2: set_optimizer_config immediately invalidates.
+        let mut opt = OptimizerConfig::default();
+        opt.enabled = true;
+        db.set_optimizer_config(&opt).unwrap();
+        assert!(try_load_cached_settings_bundle(&db).is_none());
+        let after_opt = load_settings_bundle_blocking(&db);
+        assert!(after_opt.optimizer_config.enabled);
+
+        // Write path 3: set_privacy_filter_config immediately invalidates.
+        db.set_privacy_filter_config(&PrivacyFilterConfig {
+            enabled: true,
+            filter_tool_results: true,
+        })
+        .unwrap();
+        assert!(try_load_cached_settings_bundle(&db).is_none());
+        let after_priv = load_settings_bundle_blocking(&db);
+        assert!(after_priv.privacy_filter_config.enabled);
+        assert!(after_priv.privacy_filter_config.filter_tool_results);
+
+        // Write path 4: raw DELETE FROM settings immediately invalidates.
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM settings", [])
+            .unwrap();
+        assert!(try_load_cached_settings_bundle(&db).is_none());
+        let after_del = load_settings_bundle_blocking(&db);
+        assert!(after_del.rectifier_config.enabled);
+        assert!(!after_del.optimizer_config.enabled);
+        assert!(!after_del.privacy_filter_config.enabled);
+
+        // Write path 5: read_cache.invalidate_all() (backup restore) immediately invalidates.
+        assert!(try_load_cached_settings_bundle(&db).is_some());
+        db.read_cache.invalidate_all();
+        assert!(try_load_cached_settings_bundle(&db).is_none());
     }
 }

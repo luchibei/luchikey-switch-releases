@@ -2,10 +2,149 @@
 //! the header-case-preserving hyper path.
 
 use super::*;
-use crate::proxy::request_compression::{is_luchikey_gateway_host, LUCHIKEY_DOMAIN_SUFFIXES};
+use crate::proxy::request_compression::{
+    is_host_in_gzip_cooldown, is_luchikey_gateway_host, LUCHIKEY_DOMAIN_SUFFIXES,
+    MIN_COMPRESS_BYTES,
+};
+use flate2::{write::GzEncoder, Compression};
 use std::collections::HashMap;
+use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
+
+const ASYNC_SHARED_COMPRESS_THRESHOLD_BYTES: usize = 1024 * 1024;
+const MAX_SHARED_COMPRESS_INPUT_BYTES: usize = 32 * 1024 * 1024;
+const SHARED_DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
+static SHARED_COMPRESS_SEMAPHORE: Semaphore = Semaphore::const_new(8);
+
+/// Request body passed from the forwarder to the transport layer.
+///
+/// `Shared(Bytes)` preserves zero-copy client wire bytes from unmodified native
+/// passthrough; `Owned(Vec<u8>)` carries a freshly serialized or modified body.
+#[derive(Debug, Clone)]
+pub(super) enum UpstreamBody {
+    Owned(Vec<u8>),
+    Shared(bytes::Bytes),
+}
+
+impl UpstreamBody {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Owned(v) => v.len(),
+            Self::Shared(b) => b.len(),
+        }
+    }
+}
+
+impl From<Vec<u8>> for UpstreamBody {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Owned(bytes)
+    }
+}
+
+impl From<bytes::Bytes> for UpstreamBody {
+    fn from(bytes: bytes::Bytes) -> Self {
+        Self::Shared(bytes)
+    }
+}
+
+fn is_shared_gzip_disabled_by_env() -> bool {
+    match std::env::var(SHARED_DISABLE_GZIP_ENV)
+        .ok()
+        .as_deref()
+        .map(str::trim)
+    {
+        Some("1") => true,
+        Some(v) if v.eq_ignore_ascii_case("true") => true,
+        _ => false,
+    }
+}
+
+fn is_json_media_type(headers: &http::HeaderMap) -> bool {
+    let Some(ct) = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let media_type = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    media_type == "application/json" || media_type.ends_with("+json")
+}
+
+fn gzip_compress_slice(body: &[u8]) -> Option<Vec<u8>> {
+    let init_cap = (body.len() / 4).clamp(4096, 1024 * 1024);
+    let mut encoder = GzEncoder::new(Vec::with_capacity(init_cap), Compression::fast());
+    encoder.write_all(body).ok()?;
+    let compressed = encoder.finish().ok()?;
+    (compressed.len() < body.len()).then_some(compressed)
+}
+
+/// Compress a shared `Bytes` request body without cloning it into a `Vec<u8>`,
+/// mirroring `request_compression::maybe_compress_request_body_for_host_async`.
+async fn maybe_compress_shared_body_for_host_async(
+    uri: &http::Uri,
+    policy_host: Option<&str>,
+    method: &http::Method,
+    headers: &mut http::HeaderMap,
+    plain: &bytes::Bytes,
+) -> Result<(bytes::Bytes, bool), ProxyError> {
+    if is_shared_gzip_disabled_by_env()
+        || !matches!(
+            *method,
+            http::Method::POST | http::Method::PUT | http::Method::PATCH
+        )
+        || !(MIN_COMPRESS_BYTES..=MAX_SHARED_COMPRESS_INPUT_BYTES).contains(&plain.len())
+        || headers.contains_key(http::header::CONTENT_ENCODING)
+        || headers.contains_key(http::header::TRANSFER_ENCODING)
+        || !policy_host.is_some_and(is_luchikey_gateway_host)
+        || !is_json_media_type(headers)
+        || policy_host.is_some_and(is_host_in_gzip_cooldown)
+    {
+        return Ok((plain.clone(), false));
+    }
+
+    let compressed = if plain.len() < ASYNC_SHARED_COMPRESS_THRESHOLD_BYTES {
+        gzip_compress_slice(plain)
+    } else {
+        let _permit = SHARED_COMPRESS_SEMAPHORE.acquire().await.map_err(|e| {
+            ProxyError::ForwardFailed(format!("Request compression semaphore closed: {e}"))
+        })?;
+        let raw = plain.clone();
+        tokio::task::spawn_blocking(move || gzip_compress_slice(&raw))
+            .await
+            .map_err(|e| {
+                log::warn!("[RequestCompression] spawn_blocking failed: {e}");
+                ProxyError::ForwardFailed(format!("Request compression failed: {e}"))
+            })?
+    };
+
+    let Some(compressed) = compressed else {
+        return Ok((plain.clone(), false));
+    };
+    let Ok(len_header) = http::HeaderValue::from_str(&compressed.len().to_string()) else {
+        return Ok((plain.clone(), false));
+    };
+    let comp_len = compressed.len();
+    headers.insert(
+        http::header::CONTENT_ENCODING,
+        http::HeaderValue::from_static("gzip"),
+    );
+    headers.insert(http::header::CONTENT_LENGTH, len_header);
+    log::debug!(
+        "[RequestCompression] gzipped {} -> {} bytes ({:.1}%) for {}",
+        plain.len(),
+        comp_len,
+        (comp_len as f64 * 100.0) / (plain.len() as f64),
+        uri.path()
+    );
+    Ok((bytes::Bytes::from(compressed), true))
+}
 
 /// Sticky fallback TTL before a single probe checks whether the configured
 /// primary LuchiKey domain has recovered (matches `relay_account::client`).
@@ -322,7 +461,7 @@ impl RequestForwarder {
         method: &http::Method,
         headers: http::HeaderMap,
         extensions: &Extensions,
-        body_bytes: Vec<u8>,
+        body_bytes: impl Into<UpstreamBody>,
         request_is_streaming: bool,
         preserve_exact_header_case: bool,
         deadline: Option<tokio::time::Instant>,
@@ -350,12 +489,13 @@ impl RequestForwarder {
         method: &http::Method,
         headers: http::HeaderMap,
         extensions: &Extensions,
-        body_bytes: Vec<u8>,
+        body_bytes: impl Into<UpstreamBody>,
         request_is_streaming: bool,
         preserve_exact_header_case: bool,
         deadline: Option<tokio::time::Instant>,
         compression_policy_host_override: Option<&str>,
     ) -> Result<ProxyResponse, ProxyError> {
+        let body_bytes = body_bytes.into();
         let uri: http::Uri = url.parse().map_err(|e| {
             ProxyError::ForwardFailed(format!("Invalid upstream URL ({target_for_log}): {e}"))
         })?;
@@ -435,11 +575,12 @@ impl RequestForwarder {
         method: &http::Method,
         headers: http::HeaderMap,
         extensions: &Extensions,
-        body_bytes: Vec<u8>,
+        body_bytes: impl Into<UpstreamBody>,
         request_is_streaming: bool,
         preserve_exact_header_case: bool,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<ProxyResponse, ProxyError> {
+        let body_bytes = body_bytes.into();
         let (family_key, configured_idx) =
             split_luchikey_gateway_host(configured_host).expect("test host must be LuchiKey host");
         let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
@@ -480,7 +621,7 @@ impl RequestForwarder {
         method: &http::Method,
         mut base_headers: http::HeaderMap,
         extensions: &Extensions,
-        body_bytes: Vec<u8>,
+        body_bytes: UpstreamBody,
         request_is_streaming: bool,
         preserve_exact_header_case: bool,
         deadline: Option<tokio::time::Instant>,
@@ -505,6 +646,7 @@ impl RequestForwarder {
         let mut raw_body_opt = Some(body_bytes);
         let mut shared_plain_body: Option<bytes::Bytes> = None;
         let mut cached_gzip_body: Option<bytes::Bytes> = None;
+        let mut compression_permanently_skipped = false;
         let mut last_error: Option<ProxyError> = None;
 
         for (attempt_pos, candidate) in candidates.iter().enumerate() {
@@ -558,22 +700,34 @@ impl RequestForwarder {
 
             let policy_host = candidate.policy_host.as_deref();
             let (body, compressed_by_proxy) = if !multi_candidate {
-                let mut owned_body = raw_body_opt.take().unwrap_or_default();
-                // 统一在传输分叉前执行条件 Gzip 压缩，确保 Claude / Codex / Gemini / Antigravity / SOCKS5 均生效
-                let compressed =
-                    crate::proxy::request_compression::maybe_compress_request_body_for_host_async(
-                        &candidate.uri,
-                        policy_host,
-                        method,
-                        &mut headers,
-                        &mut owned_body,
-                    )
-                    .await?;
-                (bytes::Bytes::from(owned_body), compressed)
+                match raw_body_opt.take() {
+                    Some(UpstreamBody::Owned(mut owned_body)) => {
+                        // 统一在传输分叉前执行条件 Gzip 压缩，确保 Claude / Codex / Gemini / Antigravity / SOCKS5 均生效
+                        let compressed =
+                            crate::proxy::request_compression::maybe_compress_request_body_for_host_async(
+                                &candidate.uri,
+                                policy_host,
+                                method,
+                                &mut headers,
+                                &mut owned_body,
+                            )
+                            .await?;
+                        (bytes::Bytes::from(owned_body), compressed)
+                    }
+                    Some(UpstreamBody::Shared(shared)) => {
+                        shared_plain_body = Some(shared.clone());
+                        maybe_compress_shared_body_for_host_async(
+                            &candidate.uri,
+                            policy_host,
+                            method,
+                            &mut headers,
+                            &shared,
+                        )
+                        .await?
+                    }
+                    None => (bytes::Bytes::new(), false),
+                }
             } else {
-                let plain = shared_plain_body.get_or_insert_with(|| {
-                    bytes::Bytes::from(raw_body_opt.take().unwrap_or_default())
-                });
                 let host_cooling_down = policy_host
                     .is_some_and(crate::proxy::request_compression::is_host_in_gzip_cooldown);
                 if let (false, Some(gz)) = (host_cooling_down, cached_gzip_body.as_ref()) {
@@ -584,25 +738,98 @@ impl RequestForwarder {
                         );
                         headers.insert(http::header::CONTENT_LENGTH, len_header);
                         (gz.clone(), true)
-                    } else {
+                    } else if let Some(plain) = shared_plain_body.as_ref() {
                         (plain.clone(), false)
+                    } else {
+                        (gz.clone(), true)
                     }
-                } else {
-                    let mut candidate_body = plain.to_vec();
-                    let compressed =
-                        crate::proxy::request_compression::maybe_compress_request_body_for_host_async(
-                            &candidate.uri,
-                            policy_host,
-                            method,
-                            &mut headers,
-                            &mut candidate_body,
-                        )
-                        .await?;
-                    let body_bytes = bytes::Bytes::from(candidate_body);
+                } else if let Some(initial) = raw_body_opt.take() {
+                    // Attempt 0: consume `Owned(Vec<u8>)` or borrow `Shared(Bytes)` directly
+                    // without cloning the 5–10 MiB plaintext buffer.
+                    match initial {
+                        UpstreamBody::Owned(mut owned_body) => {
+                            if host_cooling_down {
+                                let plain = bytes::Bytes::from(owned_body);
+                                shared_plain_body = Some(plain.clone());
+                                (plain, false)
+                            } else {
+                                let compressed =
+                                    crate::proxy::request_compression::maybe_compress_request_body_for_host_async(
+                                        &candidate.uri,
+                                        policy_host,
+                                        method,
+                                        &mut headers,
+                                        &mut owned_body,
+                                    )
+                                    .await?;
+                                let body_bytes = bytes::Bytes::from(owned_body);
+                                if compressed {
+                                    cached_gzip_body = Some(body_bytes.clone());
+                                } else {
+                                    compression_permanently_skipped = true;
+                                    shared_plain_body = Some(body_bytes.clone());
+                                }
+                                (body_bytes, compressed)
+                            }
+                        }
+                        UpstreamBody::Shared(shared) => {
+                            shared_plain_body = Some(shared.clone());
+                            if host_cooling_down {
+                                (shared, false)
+                            } else {
+                                let (body_bytes, compressed) =
+                                    maybe_compress_shared_body_for_host_async(
+                                        &candidate.uri,
+                                        policy_host,
+                                        method,
+                                        &mut headers,
+                                        &shared,
+                                    )
+                                    .await?;
+                                if compressed {
+                                    cached_gzip_body = Some(body_bytes.clone());
+                                } else {
+                                    compression_permanently_skipped = true;
+                                }
+                                (body_bytes, compressed)
+                            }
+                        }
+                    }
+                } else if host_cooling_down || compression_permanently_skipped {
+                    if let Some(plain) = shared_plain_body.as_ref() {
+                        (plain.clone(), false)
+                    } else if let Some(gz) = cached_gzip_body.as_ref() {
+                        // Rare path: attempt 0 compressed an owned Vec, failed over, and this
+                        // mirror is in 415 cooldown -> lazily restore exact plaintext once.
+                        let mut scratch_headers = headers.clone();
+                        let restored =
+                            crate::proxy::request_compression::rollback_compressed_request_for_415(
+                                &mut scratch_headers,
+                                gz,
+                            )?;
+                        let plain = bytes::Bytes::from(restored);
+                        shared_plain_body = Some(plain.clone());
+                        (plain, false)
+                    } else {
+                        (bytes::Bytes::new(), false)
+                    }
+                } else if let Some(plain) = shared_plain_body.as_ref() {
+                    let (body_bytes, compressed) = maybe_compress_shared_body_for_host_async(
+                        &candidate.uri,
+                        policy_host,
+                        method,
+                        &mut headers,
+                        plain,
+                    )
+                    .await?;
                     if compressed {
                         cached_gzip_body = Some(body_bytes.clone());
+                    } else {
+                        compression_permanently_skipped = true;
                     }
                     (body_bytes, compressed)
+                } else {
+                    (bytes::Bytes::new(), false)
                 }
             };
 
@@ -638,10 +865,30 @@ impl RequestForwarder {
                     let now = tokio::time::Instant::now();
                     let deadline_passed = effective_deadline.is_some_and(|at| at <= now);
                     if !deadline_passed {
-                        match crate::proxy::request_compression::rollback_compressed_request_for_415(
-                            &mut headers,
-                            &body,
-                        ) {
+                        let restored_bytes = if let Some(plain) = shared_plain_body.as_ref() {
+                            http::HeaderValue::from_str(&plain.len().to_string())
+                                .map(|len_header| {
+                                    headers.remove(http::header::CONTENT_ENCODING);
+                                    headers.insert(http::header::CONTENT_LENGTH, len_header);
+                                    plain.clone()
+                                })
+                                .map_err(|e| {
+                                    ProxyError::ForwardFailed(format!(
+                                        "Invalid restored Content-Length header: {e}"
+                                    ))
+                                })
+                        } else {
+                            crate::proxy::request_compression::rollback_compressed_request_for_415(
+                                &mut headers,
+                                &body,
+                            )
+                            .map(|restored| {
+                                let restored = bytes::Bytes::from(restored);
+                                shared_plain_body = Some(restored.clone());
+                                restored
+                            })
+                        };
+                        match restored_bytes {
                             Ok(restored) => {
                                 log::warn!(
                                     "[RequestCompression] Upstream {} returned 415 for gzipped request; cooling down host and retrying uncompressed",
@@ -661,7 +908,7 @@ impl RequestForwarder {
                                     method,
                                     &headers,
                                     extensions,
-                                    bytes::Bytes::from(restored),
+                                    restored,
                                     request_is_streaming,
                                     preserve_exact_header_case,
                                     is_socks_proxy,
@@ -2090,10 +2337,12 @@ mod tests {
                             .get(http::header::AUTHORIZATION)
                             .and_then(|v| v.to_str().ok())
                             .map(str::to_string);
-                        captured_conn
-                            .lock()
-                            .unwrap()
-                            .push((version, authority, has_host_header, auth));
+                        captured_conn.lock().unwrap().push((
+                            version,
+                            authority,
+                            has_host_header,
+                            auth,
+                        ));
                         let status = if has_host_header {
                             http::StatusCode::BAD_REQUEST
                         } else {
@@ -2168,5 +2417,101 @@ mod tests {
             records[1].2,
             "negative control should confirm raw reqwest Host header reproduces duplicate :authority + host"
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn send_upstream_shared_bytes_compresses_and_handles_failover_and_cooldown_zero_copy() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        global_host_cooldown().clear();
+
+        let payload_vec = large_json_bytes(MIN_COMPRESS_BYTES + 8192);
+        let payload = bytes::Bytes::from(payload_vec.clone());
+
+        // Case 1: primary (.cc) returns 502, secondary (.cn) is already in cooldown ->
+        // attempt 0 compresses directly from Shared(Bytes), failover to cooled-down .cn
+        // reuses plain Shared(Bytes) with exact original bytes.
+        let (cc_url, cc_hits, cc_reqs, cc_srv) =
+            spawn_behavior_server(MockBehavior::Status(502, "bad gateway")).await;
+        let (cn_url, cn_hits, cn_reqs, cn_srv) =
+            spawn_behavior_server(MockBehavior::Status(200, r#"{"ok":"cn"}"#)).await;
+        let (com_url, com_hits, _, com_srv) =
+            spawn_behavior_server(MockBehavior::Status(200, r#"{"ok":"com"}"#)).await;
+
+        crate::proxy::request_compression::record_host_gzip_415_for_host("shared-zero.luchikey.cn");
+        let health = LuchiKeyDomainHealth::new();
+        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+
+        let resp = forwarder
+            .send_upstream_with_luchikey_targets(
+                "shared-zero.luchi.cc",
+                [&cc_url, &cn_url, &com_url],
+                &health,
+                &http::Method::POST,
+                headers,
+                &http::Extensions::new(),
+                payload.clone(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .expect("failover to cooled-down mirror with Shared(Bytes) must succeed");
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        let _ = resp.bytes_with_limit(64 * 1024).await.unwrap();
+        assert_eq!(cc_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(cn_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(com_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            cc_reqs.lock().unwrap()[0].content_encoding.as_deref(),
+            Some("gzip")
+        );
+        {
+            let cn_rec = cn_reqs.lock().unwrap();
+            assert_eq!(cn_rec[0].content_encoding, None);
+            assert_eq!(cn_rec[0].body, payload_vec);
+        }
+
+        // Case 2: Owned(Vec<u8>) compressed on attempt 0 (.cc -> 502), then fails over to
+        // cooled-down .cn -> lazily restores exact uncompressed payload without attempt-0 clone.
+        let health2 = LuchiKeyDomainHealth::new();
+        let mut headers2 = http::HeaderMap::new();
+        headers2.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        let resp2 = forwarder
+            .send_upstream_with_luchikey_targets(
+                "shared-zero.luchi.cc",
+                [&cc_url, &cn_url, &com_url],
+                &health2,
+                &http::Method::POST,
+                headers2,
+                &http::Extensions::new(),
+                payload_vec.clone(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .expect("owned failover to cooled-down mirror must restore plaintext");
+        assert_eq!(resp2.status(), http::StatusCode::OK);
+        let _ = resp2.bytes_with_limit(64 * 1024).await.unwrap();
+        {
+            let cn_rec2 = cn_reqs.lock().unwrap();
+            assert_eq!(cn_rec2.len(), 2);
+            assert_eq!(cn_rec2[1].content_encoding, None);
+            assert_eq!(cn_rec2[1].body, payload_vec);
+        }
+
+        cc_srv.abort();
+        cn_srv.abort();
+        com_srv.abort();
+        global_host_cooldown().clear();
     }
 }

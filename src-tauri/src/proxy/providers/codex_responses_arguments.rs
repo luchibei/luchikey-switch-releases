@@ -13,6 +13,8 @@
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt;
 
 use crate::proxy::json_canonical::canonical_json_string;
@@ -59,7 +61,12 @@ pub(crate) fn dedupe_duplicate_argument_keys(body: &mut Value) -> usize {
 /// `arguments` 含重复键时返回合并后的字符串与被合并的键数；否则返回 `None`。
 fn dedupe_arguments(arguments: &str) -> Option<(String, usize)> {
     let trimmed = arguments.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || !trimmed.as_bytes().contains(&b':') {
+        return None;
+    }
+    // Fast-path probe: detect duplicate keys without building a throwaway
+    // `serde_json::Value` tree for the 99.9%+ of tool calls with unique keys.
+    if !has_duplicate_argument_keys(trimmed) {
         return None;
     }
     let deduped = serde_json::from_str::<Deduped>(trimmed).ok()?;
@@ -70,6 +77,164 @@ fn dedupe_arguments(arguments: &str) -> Option<(String, usize)> {
         canonical_json_string(&deduped.value),
         deduped.duplicate_keys,
     ))
+}
+
+fn has_duplicate_argument_keys(trimmed: &str) -> bool {
+    serde_json::from_str::<DuplicateKeyProbe>(trimmed).is_ok_and(|probe| probe.0)
+}
+
+/// Borrows unescaped JSON keys directly from the input slice; only allocates
+/// when JSON escape decoding produces a temporary string.
+struct KeyCow<'de>(Cow<'de, str>);
+
+impl<'de> Deserialize<'de> for KeyCow<'de> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_str(KeyCowVisitor)
+    }
+}
+
+struct KeyCowVisitor;
+
+impl<'de> Visitor<'de> for KeyCowVisitor {
+    type Value = KeyCow<'de>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON object key")
+    }
+
+    fn visit_borrowed_str<E>(self, value: &'de str) -> Result<Self::Value, E> {
+        Ok(KeyCow(Cow::Borrowed(value)))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(KeyCow(Cow::Owned(value.to_owned())))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+        Ok(KeyCow(Cow::Owned(value)))
+    }
+}
+
+/// Lightweight duplicate-key detector that skips materializing any JSON values.
+struct DuplicateKeyProbe(bool);
+
+impl<'de> Deserialize<'de> for DuplicateKeyProbe {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(DuplicateKeyProbeVisitor)
+    }
+}
+
+struct DuplicateKeyProbeVisitor;
+
+impl<'de> Visitor<'de> for DuplicateKeyProbeVisitor {
+    type Value = DuplicateKeyProbe;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyProbe(false))
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyProbe(false))
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyProbe(false))
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyProbe(false))
+    }
+
+    fn visit_borrowed_str<E>(self, _: &'de str) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyProbe(false))
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyProbe(false))
+    }
+
+    fn visit_string<E>(self, _: String) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyProbe(false))
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyProbe(false))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyProbe(false))
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        DuplicateKeyProbe::deserialize(deserializer)
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut has_dup = false;
+        while let Some(item) = seq.next_element::<DuplicateKeyProbe>()? {
+            has_dup |= item.0;
+        }
+        Ok(DuplicateKeyProbe(has_dup))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        const INLINE_CAP: usize = 8;
+        let mut inline: [Option<Cow<'de, str>>; INLINE_CAP] = Default::default();
+        let mut inline_len = 0usize;
+        let mut overflow: Option<HashSet<Cow<'de, str>>> = None;
+        let mut has_dup = false;
+
+        while let Some((KeyCow(key), val)) = map.next_entry::<KeyCow<'de>, DuplicateKeyProbe>()? {
+            has_dup |= val.0;
+            if has_dup {
+                continue;
+            }
+            if let Some(set) = overflow.as_mut() {
+                if !set.insert(key) {
+                    has_dup = true;
+                }
+            } else if inline[..inline_len]
+                .iter()
+                .any(|existing| existing.as_deref() == Some(&*key))
+            {
+                has_dup = true;
+            } else if inline_len < INLINE_CAP {
+                inline[inline_len] = Some(key);
+                inline_len += 1;
+            } else {
+                let mut set = HashSet::with_capacity(INLINE_CAP * 2);
+                for slot in &mut inline {
+                    if let Some(existing) = slot.take() {
+                        set.insert(existing);
+                    }
+                }
+                if !set.insert(key) {
+                    has_dup = true;
+                }
+                overflow = Some(set);
+            }
+        }
+        Ok(DuplicateKeyProbe(has_dup))
+    }
 }
 
 /// 一边反序列化一边数重复键：`serde_json::Value` 会静默丢弃重复键，数不出来。
@@ -310,5 +475,46 @@ mod tests {
         let parsed: Value = serde_json::from_str(repaired).unwrap();
         assert_eq!(parsed["time"], Value::Null);
         assert_eq!(parsed["response_length"], "6000");
+    }
+
+    #[test]
+    fn probe_handles_escaped_duplicates_overflow_maps_and_broken_json() {
+        // Escaped key matching an unescaped key must still be detected and merged.
+        let mut body = json!({ "input": [call(r#"{"time":1,"\u0074ime":2,"ok":true}"#)] });
+        assert_eq!(dedupe_duplicate_argument_keys(&mut body), 1);
+        assert_eq!(body["input"][0]["arguments"], r#"{"ok":true,"time":2}"#);
+
+        // Objects exceeding INLINE_CAP (8 keys) without duplicates stay untouched.
+        let unique_many = r#"{ "k1": 1, "k2": 2, "k3": 3, "k4": 4, "k5": 5, "k6": 6, "k7": 7, "k8": 8, "k9": 9, "k10": 10 }"#;
+        let mut body_unique = json!({ "input": [call(unique_many)] });
+        let ptr_before = body_unique["input"][0]["arguments"]
+            .as_str()
+            .unwrap()
+            .as_ptr();
+        assert_eq!(dedupe_duplicate_argument_keys(&mut body_unique), 0);
+        assert_eq!(body_unique["input"][0]["arguments"], unique_many);
+        assert_eq!(
+            body_unique["input"][0]["arguments"]
+                .as_str()
+                .unwrap()
+                .as_ptr(),
+            ptr_before
+        );
+
+        // Objects exceeding INLINE_CAP with a duplicate at the end must still merge.
+        let dup_many =
+            r#"{"k1":1,"k2":2,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8,"k9":9,"k2":99}"#;
+        let mut body_dup = json!({ "input": [call(dup_many)] });
+        assert_eq!(dedupe_duplicate_argument_keys(&mut body_dup), 1);
+        let parsed: Value =
+            serde_json::from_str(body_dup["input"][0]["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed["k2"], 99);
+        assert_eq!(parsed["k9"], 9);
+
+        // Broken JSON even after a duplicate key must stay untouched.
+        let broken = r#"{"a":1,"a":2, broken"#;
+        let mut body_broken = json!({ "input": [call(broken)] });
+        assert_eq!(dedupe_duplicate_argument_keys(&mut body_broken), 0);
+        assert_eq!(body_broken["input"][0]["arguments"], broken);
     }
 }

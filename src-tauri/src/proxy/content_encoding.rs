@@ -8,6 +8,12 @@ use axum::http::header::HeaderMap;
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use std::io::{Read, Write};
+use tokio::sync::Semaphore;
+
+/// Payloads at or above 512 KiB offload decompression off Tokio async worker threads.
+pub(crate) const ASYNC_DECOMPRESS_THRESHOLD_BYTES: usize = 512 * 1024;
+const MAX_CONCURRENT_ASYNC_DECOMPRESSIONS: usize = 8;
+static DECOMPRESS_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_ASYNC_DECOMPRESSIONS);
 
 /// 把 content-encoding 值拆成有序 coding 列表（去掉 identity 与空值）。
 ///
@@ -132,18 +138,83 @@ fn decompress_single(
 /// RFC 9110 §8.4：codings 按**应用顺序**列出，故解压须**反向**（最后应用的先解）。
 /// 返回 `Ok(None)` 表示存在不受支持的编码、原样透传——此时调用方必须保留
 /// content-encoding 头，否则下游（诊断 / 客户端）会把压缩字节误当明文。
+///
+/// 对于 `>= 512 KiB` 的大压缩体，若当前运行在多线程 Tokio 运行时中，通过
+/// `tokio::task::block_in_place` 主动让出异步 worker，避免大体积 `zstd`/`gzip`
+/// 解压阻塞其他并发请求；异步调用方应优先使用 [`decompress_body_with_limit_async`]。
 pub(crate) fn decompress_body_with_limit(
     content_encoding: &str,
     body: &[u8],
     max_output_bytes: usize,
 ) -> Result<Option<Vec<u8>>, DecompressError> {
+    if !validate_supported_codings(content_encoding) {
+        return Ok(None);
+    }
+    if body.len() >= ASYNC_DECOMPRESS_THRESHOLD_BYTES
+        && tokio::runtime::Handle::try_current().is_ok_and(|h| {
+            matches!(
+                h.runtime_flavor(),
+                tokio::runtime::RuntimeFlavor::MultiThread
+            )
+        })
+    {
+        return tokio::task::block_in_place(|| {
+            decompress_body_with_limit_sync(content_encoding, body, max_output_bytes)
+        });
+    }
+    decompress_body_with_limit_sync(content_encoding, body, max_output_bytes)
+}
+
+/// 异步解压版本：当压缩输入 `>= 512 KiB` 时卸载到 `tokio::task::spawn_blocking`
+/// （并受信号量限流），避免大体积 `zstd`/`gzip` 解压阻塞 Tokio 异步 worker。
+pub(crate) async fn decompress_body_with_limit_async(
+    content_encoding: &str,
+    body: Bytes,
+    max_output_bytes: usize,
+) -> Result<Option<Vec<u8>>, DecompressError> {
+    if !validate_supported_codings(content_encoding) {
+        return Ok(None);
+    }
+    if body.len() < ASYNC_DECOMPRESS_THRESHOLD_BYTES {
+        return decompress_body_with_limit_sync(content_encoding, &body, max_output_bytes);
+    }
+    let _permit = DECOMPRESS_SEMAPHORE.acquire().await.map_err(|e| {
+        DecompressError::Io(std::io::Error::other(format!(
+            "decompression semaphore closed: {e}"
+        )))
+    })?;
+    let encoding = content_encoding.to_owned();
+    tokio::task::spawn_blocking(move || {
+        decompress_body_with_limit_sync(&encoding, &body, max_output_bytes)
+    })
+    .await
+    .map_err(|e| {
+        DecompressError::Io(std::io::Error::other(format!(
+            "decompression blocking task failed: {e}"
+        )))
+    })?
+}
+
+fn validate_supported_codings(content_encoding: &str) -> bool {
     let codings = split_codings(content_encoding);
     if codings.is_empty() {
-        return Ok(None);
+        return false;
     }
     // 任一 coding 不支持就整体放弃解压、保头透传，避免半解码的脏数据。
     if !codings.iter().all(|c| is_single_supported(c)) {
         log::warn!("不支持的 content-encoding: {content_encoding}，跳过解压");
+        return false;
+    }
+    true
+}
+
+fn decompress_body_with_limit_sync(
+    content_encoding: &str,
+    body: &[u8],
+    max_output_bytes: usize,
+) -> Result<Option<Vec<u8>>, DecompressError> {
+    let codings = split_codings(content_encoding);
+    if codings.is_empty() || !codings.iter().all(|c| is_single_supported(c)) {
         return Ok(None);
     }
 
@@ -564,5 +635,86 @@ mod tests {
             got_err,
             "stream decompression must abort above max_output_bytes"
         );
+    }
+
+    #[tokio::test]
+    async fn decompress_body_with_limit_async_handles_below_and_above_512kib_threshold() {
+        // Below 512 KiB (inline path): zstd + gzip roundtrip & unsupported passthrough.
+        let small = br#"{"small":true}"#;
+        let small_zstd = zstd::stream::encode_all(std::io::Cursor::new(&small[..]), 0).unwrap();
+        assert!(small_zstd.len() < ASYNC_DECOMPRESS_THRESHOLD_BYTES);
+        let out_small = decompress_body_with_limit_async("zstd", Bytes::from(small_zstd), 1024)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out_small, small);
+        assert!(
+            decompress_body_with_limit_async("snappy", Bytes::from_static(b"raw"), 1024)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Above 512 KiB compressed (spawn_blocking offload path): incompressible PRNG
+        // bytes keep compressed payload >= 512 KiB for both gzip and zstd.
+        let large = pseudo_random_bytes(ASYNC_DECOMPRESS_THRESHOLD_BYTES + 64 * 1024);
+        let large_gz = gzip_compress(&large);
+        assert!(large_gz.len() >= ASYNC_DECOMPRESS_THRESHOLD_BYTES);
+        let out_gz = decompress_body_with_limit_async(
+            "gzip",
+            Bytes::from(large_gz.clone()),
+            large.len() + 1024,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(out_gz, large);
+
+        let large_zstd = zstd::stream::encode_all(std::io::Cursor::new(&large[..]), 0).unwrap();
+        assert!(large_zstd.len() >= ASYNC_DECOMPRESS_THRESHOLD_BYTES);
+        let out_zstd =
+            decompress_body_with_limit_async("zstd", Bytes::from(large_zstd), large.len() + 1024)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(out_zstd, large);
+
+        // Limit enforcement still returns TooLarge on the spawn_blocking path.
+        let too_large =
+            decompress_body_with_limit_async("gzip", Bytes::from(large_gz), 128 * 1024).await;
+        assert!(matches!(
+            too_large,
+            Err(DecompressError::TooLarge { limit: 131072 })
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn sync_decompress_above_512kib_is_safe_on_current_thread_runtime() {
+        let large = pseudo_random_bytes(ASYNC_DECOMPRESS_THRESHOLD_BYTES + 16 * 1024);
+        let compressed = gzip_compress(&large);
+        assert!(compressed.len() >= ASYNC_DECOMPRESS_THRESHOLD_BYTES);
+        let out = decompress_body_with_limit("gzip", &compressed, large.len() + 1024)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, large);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn large_decompress_offloads_off_tokio_workers_on_multithread_runtime() {
+        let large = pseudo_random_bytes(ASYNC_DECOMPRESS_THRESHOLD_BYTES + 64 * 1024);
+        let compressed_zstd =
+            zstd::stream::encode_all(std::io::Cursor::new(&large[..]), 0).unwrap();
+        assert!(compressed_zstd.len() >= ASYNC_DECOMPRESS_THRESHOLD_BYTES);
+
+        let (async_res, sync_res) = tokio::join!(
+            decompress_body_with_limit_async(
+                "zstd",
+                Bytes::from(compressed_zstd.clone()),
+                large.len() + 1024,
+            ),
+            async { decompress_body_with_limit("zstd", &compressed_zstd, large.len() + 1024) }
+        );
+        assert_eq!(async_res.unwrap().unwrap(), large);
+        assert_eq!(sync_res.unwrap().unwrap(), large);
     }
 }

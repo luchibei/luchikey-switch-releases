@@ -45,12 +45,71 @@ pub(super) fn tool_output_positions(
         .collect()
 }
 
+fn is_tool_call(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_call" | "custom_tool_call" | "local_shell_call" | "tool_search_call"
+    )
+}
+
 fn is_tool_output(kind: &str) -> bool {
     kind == "local_shell_call_output" || super::codex_chat_history::is_call_output_item_type(kind)
 }
 
+fn is_deferrable_notice(item: &Value) -> bool {
+    matches!(message_role(item), Some("developer" | "system"))
+}
+
+/// Zero-allocation O(N) pre-scan: returns `false` only when no `developer` or
+/// `system` notice in `turn` can possibly be wedged between a tool call and its
+/// matching tool output.
+fn turn_may_need_reorder(turn: &[Value]) -> bool {
+    let mut saw_unclosed_call = false;
+    let mut saw_notice_after_call = false;
+    let mut i = 0;
+    while i < turn.len() {
+        let item = &turn[i];
+        let kind = item["type"].as_str().unwrap_or_default();
+        if is_tool_call(kind) {
+            if let Some(call_id) = call_id_of(item) {
+                // Only when no earlier call is unclosed can an adjacent matching
+                // output close this call without leaving any pending call open
+                // across a notice (safe even when a `call_id` repeats later).
+                if !saw_unclosed_call {
+                    if let Some(next) = turn.get(i + 1) {
+                        let next_kind = next["type"].as_str().unwrap_or_default();
+                        if is_tool_output(next_kind) && call_id_of(next) == Some(call_id) {
+                            i += 2;
+                            continue;
+                        }
+                    }
+                }
+                saw_unclosed_call = true;
+            }
+        } else if is_tool_output(kind) {
+            if saw_notice_after_call && call_id_of(item).is_some() {
+                return true;
+            }
+        } else if saw_unclosed_call && is_deferrable_notice(item) {
+            saw_notice_after_call = true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Move notices out of parallel tool-call batches. Returns whether the order changed.
 pub fn normalize_tool_output_grouping(body: &mut Value) -> bool {
+    let Some(input) = body.get("input").and_then(Value::as_array) else {
+        return false;
+    };
+    if !input
+        .split_inclusive(is_user_message)
+        .any(turn_may_need_reorder)
+    {
+        return false;
+    }
+
     let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
         return false;
     };
@@ -60,13 +119,19 @@ pub fn normalize_tool_output_grouping(body: &mut Value) -> bool {
     let mut changed = false;
 
     for turn in original.split_inclusive_mut(is_user_message) {
+        if !turn_may_need_reorder(turn) {
+            for slot in turn.iter_mut() {
+                result.push(slot.take());
+            }
+            continue;
+        }
         let output_positions = tool_output_positions(turn, is_tool_output);
         let mut pending = HashSet::new();
         for (index, slot) in turn.iter_mut().enumerate() {
             let item = slot.take();
             let kind = item["type"].as_str().unwrap_or_default();
             match kind {
-                "function_call" | "custom_tool_call" | "local_shell_call" | "tool_search_call" => {
+                kind if is_tool_call(kind) => {
                     if let Some(id) = call_id_of(&item) {
                         if output_positions
                             .get(id)
@@ -81,9 +146,7 @@ pub fn normalize_tool_output_grouping(body: &mut Value) -> bool {
                         pending.remove(id);
                     }
                 }
-                _ if !pending.is_empty()
-                    && matches!(message_role(&item), Some("developer" | "system")) =>
-                {
+                _ if !pending.is_empty() && is_deferrable_notice(&item) => {
                     deferred.push(item);
                     continue;
                 }
@@ -261,5 +324,147 @@ mod tests {
                 done,
             ])
         );
+    }
+
+    #[test]
+    fn fast_path_preserves_input_vec_allocation_when_no_reordering_needed() {
+        for items in [
+            vec![
+                user("look"),
+                call(0),
+                output(0),
+                notice(0),
+                call(1),
+                output(1),
+            ],
+            vec![
+                user("look"),
+                call(0),
+                call(1),
+                output(0),
+                output(1),
+                notice(0),
+            ],
+            vec![call(0), notice(0), user("stop"), call(1), output(1)],
+            vec![call(0), notice(0)],
+            vec![
+                user("look"),
+                call(0),
+                json!({"type": "reasoning", "id": "rs_1"}),
+                call(1),
+                output(0),
+                output(1),
+            ],
+        ] {
+            let mut body = json!({ "input": items });
+            let ptr_before = body["input"].as_array().unwrap().as_ptr();
+            let before = body.clone();
+            assert!(!normalize_tool_output_grouping(&mut body));
+            assert_eq!(body, before);
+            assert_eq!(
+                body["input"].as_array().unwrap().as_ptr(),
+                ptr_before,
+                "fast path must not take/reallocate the input Vec"
+            );
+        }
+    }
+
+    /// Reference copy of the original unconditional regrouping algorithm for
+    /// property equivalence testing across randomized turn shapes.
+    fn reference_normalize_tool_output_grouping(body: &mut Value) -> bool {
+        let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
+            return false;
+        };
+        let mut original = std::mem::take(input);
+        let mut result = Vec::with_capacity(original.len());
+        let mut deferred: Vec<Value> = Vec::new();
+        let mut changed = false;
+
+        for turn in original.split_inclusive_mut(is_user_message) {
+            let output_positions = tool_output_positions(turn, is_tool_output);
+            let mut pending = HashSet::new();
+            for (index, slot) in turn.iter_mut().enumerate() {
+                let item = slot.take();
+                let kind = item["type"].as_str().unwrap_or_default();
+                match kind {
+                    "function_call" | "custom_tool_call" | "local_shell_call"
+                    | "tool_search_call" => {
+                        if let Some(id) = call_id_of(&item) {
+                            if output_positions
+                                .get(id)
+                                .is_some_and(|&output| output > index)
+                            {
+                                pending.insert(id.to_owned());
+                            }
+                        }
+                    }
+                    kind if is_tool_output(kind) => {
+                        if let Some(id) = call_id_of(&item) {
+                            pending.remove(id);
+                        }
+                    }
+                    _ if !pending.is_empty()
+                        && matches!(message_role(&item), Some("developer" | "system")) =>
+                    {
+                        deferred.push(item);
+                        continue;
+                    }
+                    _ => {}
+                }
+                changed |= !deferred.is_empty();
+                result.push(item);
+                if pending.is_empty() {
+                    result.append(&mut deferred);
+                }
+            }
+        }
+        *input = result;
+        changed
+    }
+
+    #[test]
+    fn fast_path_matches_reference_algorithm_across_randomized_turns_and_duplicate_call_ids() {
+        // Explicit tricky case: repeated call_id around an interleaved notice.
+        let tricky = json!({ "input": [call(0), notice(0), call(0), output(0)] });
+        let mut actual_tricky = tricky.clone();
+        let mut expected_tricky = tricky;
+        assert_eq!(
+            normalize_tool_output_grouping(&mut actual_tricky),
+            reference_normalize_tool_output_grouping(&mut expected_tricky)
+        );
+        assert_eq!(actual_tricky, expected_tricky);
+
+        let mut seed: u64 = 0x5EED_CAFE_1234_5678;
+        let mut next_u32 = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 32) as u32
+        };
+
+        for case in 0..600 {
+            let len = (next_u32() % 14) as usize;
+            let mut items = Vec::with_capacity(len);
+            for i in 0..len {
+                let id = (next_u32() % 3) as i32;
+                let item = match next_u32() % 7 {
+                    0 => call(id),
+                    1 => output(id),
+                    2 => notice(i as i32),
+                    3 => json!({"role": "system", "content": format!("sys-{i}")}),
+                    4 => user("next"),
+                    5 => json!({"type": "reasoning", "id": format!("rs_{i}")}),
+                    _ => json!({"type": "function_call", "name": "no_id", "arguments": "{}"}),
+                };
+                items.push(item);
+            }
+            let body = json!({ "input": items });
+            let mut actual = body.clone();
+            let mut expected = body;
+            let actual_changed = normalize_tool_output_grouping(&mut actual);
+            let expected_changed = reference_normalize_tool_output_grouping(&mut expected);
+            assert_eq!(actual_changed, expected_changed, "case {case} changed flag");
+            assert_eq!(actual, expected, "case {case} output body");
+        }
     }
 }

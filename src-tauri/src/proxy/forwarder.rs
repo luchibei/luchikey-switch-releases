@@ -15,7 +15,7 @@ mod send;
 use super::hyper_client::{ProxyResponse, MAX_RESPONSE_BODY_BYTES};
 use super::{
     body_filter::filter_private_params_with_whitelist,
-    content_encoding::{decompress_body_with_limit, get_content_encoding},
+    content_encoding::get_content_encoding,
     error::*,
     failover_switch::FailoverSwitchManager,
     json_canonical::{canonicalize_value, short_value_hash},
@@ -438,9 +438,9 @@ impl RequestForwarder {
     /// 内容派生的标识（OpenCode 会话指纹、Copilot 确定性请求 ID）仍是对已过滤正文算 SHA-256。
     /// 替换结果与原文相同的命中不改写、不计数。占位符跟随界面语言（没设过语言时按系统区域，
     /// 与托盘一致）。
-    fn apply_privacy_filter(&self, app_type: &AppType, body: &mut Value, stage: &str) {
+    fn apply_privacy_filter(&self, app_type: &AppType, body: &mut Value, stage: &str) -> bool {
         if !self.privacy_filter.enabled {
-            return;
+            return false;
         }
         let language = crate::tray::tray_language();
         let placeholders = super::privacy_filter::Placeholders::for_language(&language);
@@ -457,6 +457,9 @@ impl RequestForwarder {
                 stage,
                 self.session_id
             );
+            true
+        } else {
+            false
         }
     }
 
@@ -1473,11 +1476,18 @@ impl RequestForwarder {
                     is_managed_copilot_request(attempt.app_type, attempt.provider, &url)
                 }))
         .then(|| body.clone());
+        let provider_body_may_have_mutated = self.optimizer_config.enabled
+            && is_bedrock_provider(attempt.provider)
+            && (self.optimizer_config.thinking_optimizer || self.optimizer_config.cache_injection);
+        let unmodified_raw_bytes = (!self.stack_request && !provider_body_may_have_mutated)
+            .then(|| original_body.and_then(ForwardBody::raw_bytes))
+            .flatten();
         let mut retry_auto = false;
         let result = self
             .forward_once(
                 attempt,
                 body,
+                unmodified_raw_bytes,
                 codex_upstream_format_out,
                 started,
                 &mut retry_auto,
@@ -1497,6 +1507,7 @@ impl RequestForwarder {
             self.forward_once(
                 attempt,
                 body,
+                None,
                 codex_upstream_format_out,
                 started,
                 &mut false,
@@ -1511,6 +1522,7 @@ impl RequestForwarder {
         &self,
         attempt: &Attempt<'_>,
         body: Value,
+        unmodified_raw_bytes: Option<&Bytes>,
         codex_upstream_format_out: &mut Option<CodexUpstreamFormat>,
         attempt_started: tokio::time::Instant,
         retry_auto: &mut bool,
@@ -1526,6 +1538,9 @@ impl RequestForwarder {
         } = *attempt;
         *codex_upstream_format_out = None;
         self.set_last_outbound_model(None);
+        // Tracks whether any step mutated the parsed JSON tree away from
+        // `unmodified_raw_bytes`; stays false only on untouched native passthrough.
+        let mut body_modified = unmodified_raw_bytes.is_none();
 
         // 卡片选了上游流式模式（#10139、#8884）：在任何协议转换之前改 `stream`
         // （Gemini CLI 改端点），成功响应在下方还原成客户端要的形态。
@@ -1536,6 +1551,7 @@ impl RequestForwarder {
         let stream_mode_endpoint;
         let endpoint: &str = match stream_mode {
             Some(mode) => {
+                body_modified = true;
                 stream_mode_endpoint =
                     upstream_stream_mode::rewrite_request(mode, app_type, endpoint, &mut body);
                 &stream_mode_endpoint
@@ -1641,6 +1657,7 @@ impl RequestForwarder {
         // 映射成真实上游模型名，并且未知 route 要直接报错，不能使用默认模型兜底。
         // 聚合模型的请求已经解出了上游名，不再查映射表（查不到会报错，按档位回落会发错模型）。
         let mapped_body = if matches!(app_type, AppType::ClaudeDesktop) {
+            body_modified = true;
             if self.keeps_resolved_model() {
                 crate::claude_desktop_config::normalize_upstream_request(body, provider)
             } else {
@@ -1648,14 +1665,27 @@ impl RequestForwarder {
                     .map_err(|e| ProxyError::InvalidRequest(e.to_string()))?
             }
         } else if self.keeps_resolved_model() {
+            body_modified = true;
             body
         } else {
-            let (mapped_body, _original_model, _mapped_model) =
+            let (mapped_body, _original_model, mapped_model) =
                 super::model_mapper::apply_model_mapping(body, provider);
+            if mapped_model.is_some() {
+                body_modified = true;
+            }
             // Codex 行没有档位映射，客户端发的是路由那家的模型名：故障转移换到不认这个名字的
             // 那家时，换成它自己的模型。
             if self.maps_codex_failover_model(app_type, endpoint) {
-                super::model_mapper::map_codex_failover_model(mapped_body, provider)
+                let model_before = mapped_body
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let mapped_body =
+                    super::model_mapper::map_codex_failover_model(mapped_body, provider);
+                if mapped_body.get("model").and_then(Value::as_str) != model_before.as_deref() {
+                    body_modified = true;
+                }
+                mapped_body
             } else {
                 mapped_body
             }
@@ -1664,7 +1694,7 @@ impl RequestForwarder {
         // 与 CCH 对齐：请求前不做 thinking 主动改写（仅保留兼容入口）
         let mut mapped_body = normalize_thinking_type(mapped_body);
         // 隐私过滤第一遍：必须在 Copilot 分类 / 合并和内容派生的请求 ID 之前
-        self.apply_privacy_filter(app_type, &mut mapped_body, "client");
+        body_modified |= self.apply_privacy_filter(app_type, &mut mapped_body, "client");
         let mut privacy_dirty = false;
         let is_copilot_codex_responses = matches!(app_type, AppType::Codex)
             && is_copilot
@@ -1700,7 +1730,14 @@ impl RequestForwarder {
         // Route requests to the provider's real upstream model before applying
         // the optional Responses -> Chat/Anthropic bridge.
         if matches!(app_type, AppType::GrokBuild) {
+            let model_before = mapped_body
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             super::providers::apply_codex_upstream_model(provider, &mut mapped_body);
+            if mapped_body.get("model").and_then(Value::as_str) != model_before.as_deref() {
+                body_modified = true;
+            }
         }
 
         // Classify before tool-result rewrites and before spending an Auto lookup on warmup.
@@ -1733,6 +1770,7 @@ impl RequestForwarder {
                 .await?;
             base_url.clone_from(&route.key.api_base);
             mapped_body["model"] = Value::String(route.model_id.clone());
+            body_modified = true;
             Some(route)
         } else {
             None
@@ -1741,6 +1779,7 @@ impl RequestForwarder {
         // Preserve the exact model authorized by /auto through protocol selection.
         if auto_route.is_none() {
             if is_copilot_claude_body {
+                body_modified = true;
                 mapped_body =
                     super::providers::copilot_model_map::apply_copilot_model_normalization(
                         mapped_body,
@@ -1752,8 +1791,15 @@ impl RequestForwarder {
             if is_copilot_claude_body
                 || (!is_copilot_codex_responses && !codex_responses_to_anthropic)
             {
+                let model_before = mapped_body
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 mapped_body =
                     super::model_mapper::strip_one_m_suffix_for_upstream_from_body(mapped_body);
+                if mapped_body.get("model").and_then(Value::as_str) != model_before.as_deref() {
+                    body_modified = true;
+                }
             }
         }
 
@@ -1765,6 +1811,7 @@ impl RequestForwarder {
         //   2. 再清洗孤立 tool_result（防止上游 API 报错）
         //   3. 再合并 tool_result + text（减少 premium 计费）
         let copilot_request_context = if let Some(classification) = classification {
+            body_modified = true;
             log::debug!(
                 "[Copilot] 优化器分类: initiator={}, is_warmup={}, is_compact={}, is_subagent={}",
                 classification.initiator,
@@ -1849,6 +1896,7 @@ impl RequestForwarder {
         // that the model advertises. Messages is intentionally not supported
         // on the Codex bridge. Only auto mode may fall back from Responses to Chat.
         if is_copilot_codex_responses {
+            body_modified = true;
             let api_format = CodexCopilotApiFormat::from_meta(provider.meta.as_ref());
             let transport = if let Some(route) = &auto_route {
                 route.transport.clone()
@@ -1932,14 +1980,20 @@ impl RequestForwarder {
                     && self.copilot_optimizer_config.strip_thinking
                     && super::providers::claude_api_format_needs_transform(api_format)
                 {
+                    body_modified = true;
                     mapped_body = super::copilot_optimizer::strip_thinking_blocks(mapped_body);
                 }
-                privacy_dirty |= super::providers::normalize_anthropic_messages_for_provider(
-                    &mut mapped_body,
-                    provider,
-                    api_format,
-                );
-                privacy_dirty |= self.apply_media_prevention(&mut mapped_body, provider) > 0;
+                let normalized_anthropic =
+                    super::providers::normalize_anthropic_messages_for_provider(
+                        &mut mapped_body,
+                        provider,
+                        api_format,
+                    );
+                privacy_dirty |= normalized_anthropic;
+                body_modified |= normalized_anthropic;
+                let media_replaced = self.apply_media_prevention(&mut mapped_body, provider) > 0;
+                privacy_dirty |= media_replaced;
+                body_modified |= media_replaced;
             }
         }
         let needs_transform = match resolved_claude_api_format.as_deref() {
@@ -2051,7 +2105,10 @@ impl RequestForwarder {
         let mut codex_anthropic_one_m = false;
 
         // 转换请求体（如果需要）
-        privacy_dirty |= codex_responses_to_chat || codex_responses_to_anthropic || needs_transform;
+        let transformed_body =
+            codex_responses_to_chat || codex_responses_to_anthropic || needs_transform;
+        privacy_dirty |= transformed_body;
+        body_modified |= transformed_body;
         let mut request_body = if codex_responses_to_chat {
             let mut mapped_body = mapped_body;
             let explicit_prompt_cache_key = mapped_body
@@ -2213,6 +2270,7 @@ impl RequestForwarder {
                     &mut request_body,
                 ) {
                     privacy_dirty = true;
+                    body_modified = true;
                     log::debug!(
                         "[Codex] Scrubbed third-party turn state before the official upstream (provider={})",
                         provider.id
@@ -2222,6 +2280,7 @@ impl RequestForwarder {
                 &mut request_body,
             ) {
                 privacy_dirty = true;
+                body_modified = true;
                 log::debug!(
                     "[Codex] Rewrote compaction items for a native Responses upstream (provider={})",
                     provider.id
@@ -2240,6 +2299,7 @@ impl RequestForwarder {
                     &mut request_body,
                 )
             {
+                body_modified = true;
                 log::debug!(
                     "[Codex] Reordered assistant messages inside tool-call groups (provider={})",
                     provider.id
@@ -2250,6 +2310,7 @@ impl RequestForwarder {
                     &mut request_body,
                 )
             {
+                body_modified = true;
                 log::debug!(
                     "[Codex] Regrouped tool outputs with their call batch for a native Responses upstream (provider={})",
                     provider.id
@@ -2273,6 +2334,7 @@ impl RequestForwarder {
                     );
                 if repaired > 0 {
                     privacy_dirty = true;
+                    body_modified = true;
                     log::debug!(
                         "[Codex] Merged repeated JSON keys in {repaired} replayed function_call argument object(s) (provider={})",
                         provider.id
@@ -2290,11 +2352,13 @@ impl RequestForwarder {
             && !codex_responses_to_anthropic
             && (!provider.is_github_copilot() || is_copilot_codex_responses)
         {
-            privacy_dirty |= apply_native_responses_request_compat(
+            let compat_changed = apply_native_responses_request_compat(
                 provider,
                 &mut request_body,
                 self.keeps_resolved_model(),
             )?;
+            privacy_dirty |= compat_changed;
+            body_modified |= compat_changed;
         }
 
         // Codex 以为在跟内置 openai 说话时才发的字段（ChatGPT 后端私有）：第三方与本地原生
@@ -2306,6 +2370,7 @@ impl RequestForwarder {
             codex_responses_to_anthropic,
         ) && super::providers::strip_codex_openai_only_request_fields(&mut request_body)
         {
+            body_modified = true;
             log::debug!(
                 "[Codex] Dropped OpenAI-only request fields for a third-party upstream (provider={})",
                 provider.id
@@ -2325,6 +2390,7 @@ impl RequestForwarder {
                 request_model.as_deref(),
             ) && super::providers::strip_codex_hosted_web_search(&mut request_body)
             {
+                body_modified = true;
                 log::debug!(
                     "[Codex] Dropped hosted web_search for a stacked model (provider={})",
                     provider.id
@@ -2346,6 +2412,7 @@ impl RequestForwarder {
                     &mut request_body,
                 );
             if rewritten > 0 {
+                body_modified = true;
                 log::debug!(
                     "[Codex] Moved `$ref` siblings into allOf for {rewritten} tool schema(s) (Moonshot upstream, provider={})",
                     provider.id
@@ -2354,7 +2421,9 @@ impl RequestForwarder {
         }
 
         if matches!(app_type, AppType::Codex | AppType::GrokBuild) {
-            privacy_dirty |= self.apply_media_prevention(&mut request_body, provider) > 0;
+            let media_replaced = self.apply_media_prevention(&mut request_body, provider) > 0;
+            privacy_dirty |= media_replaced;
+            body_modified |= media_replaced;
         }
 
         // 过滤私有参数（以 `_` 开头的字段），防止内部信息泄露到上游
@@ -2373,12 +2442,20 @@ impl RequestForwarder {
                 } else {
                     overrides
                 };
-                privacy_dirty |= apply_local_proxy_body_overrides(&mut filtered_body, overrides);
+                let overrides_changed =
+                    apply_local_proxy_body_overrides(&mut filtered_body, overrides);
+                privacy_dirty |= overrides_changed;
+                body_modified |= overrides_changed;
             }
         }
         // 请求体到这里定稿；之后只读不改（日志哈希、序列化）
-        let mut filtered_body = prepare_upstream_request_body(filtered_body);
+        let (mut filtered_body, passthrough_raw_bytes) =
+            prepare_upstream_request_body_or_passthrough(
+                filtered_body,
+                (!body_modified).then_some(unmodified_raw_bytes).flatten(),
+            );
         if privacy_dirty {
+            debug_assert!(passthrough_raw_bytes.is_none());
             self.apply_privacy_filter(app_type, &mut filtered_body, "upstream");
         }
         // 出站 body 定稿后刷新真值（覆盖 Codex chat 上游模型覆写、转换层模型改写）
@@ -2590,13 +2667,11 @@ impl RequestForwarder {
 
         // 序列化请求体。GET/HEAD 是 idempotent/safe 方法，按 HTTP 语义不应携带 body；
         // 强行附带 JSON body 会让某些上游（如 Google Gemini 的 models.list）拒绝请求。
-        let body_bytes = if matches!(method, &http::Method::GET | &http::Method::HEAD) {
-            Vec::new()
-        } else {
-            serde_json::to_vec(&filtered_body).map_err(|e| {
-                ProxyError::Internal(format!("Failed to serialize request body: {e}"))
-            })?
-        };
+        let body_bytes = encode_upstream_request_body(
+            &filtered_body,
+            passthrough_raw_bytes,
+            matches!(method, &http::Method::GET | &http::Method::HEAD),
+        )?;
 
         // 确保 content-type 存在
         if !ordered_headers.contains_key(http::header::CONTENT_TYPE) {
@@ -2649,11 +2724,11 @@ impl RequestForwarder {
             .and_then(|v| v.as_str())
             .unwrap_or("<none>");
         log::info!("[{tag}] >>> 请求目标: {target_for_log} (model={request_model})");
-        log::debug!(
-            "[{tag}] >>> 请求体已准备: bytes={}, hash={} (content omitted)",
-            body_bytes.len(),
-            short_value_hash(Some(&filtered_body))
-        );
+        if log::log_enabled!(log::Level::Debug) {
+            log_prepared_request_body_debug(tag, body_bytes.len(), true, || {
+                short_value_hash(Some(&filtered_body))
+            });
+        }
 
         // 序列化后释放工作副本；仅在两条互斥的恢复路径上保留 `filtered_body`：
         // - Claude→Responses 带可选采样参数时，400/422 拒参可同路由去参重试一次；
@@ -2924,5 +2999,154 @@ fn thinking_rectifiers_allowed(provider_type: Option<ProviderType>) -> bool {
     uses_anthropic_rectifiers(provider_type) || provider_type == Some(ProviderType::OpenRouter)
 }
 
+fn log_prepared_request_body_debug(
+    tag: &str,
+    byte_len: usize,
+    debug_enabled: bool,
+    compute_hash: impl FnOnce() -> String,
+) -> Option<String> {
+    if !debug_enabled {
+        return None;
+    }
+    let hash = compute_hash();
+    log::debug!("[{tag}] >>> 请求体已准备: bytes={byte_len}, hash={hash} (content omitted)");
+    Some(hash)
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hotpath_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn debug_body_hash_guard_skips_hashing_when_debug_disabled() {
+        let called = AtomicBool::new(false);
+        let omitted = log_prepared_request_body_debug("Codex", 10 * 1024 * 1024, false, || {
+            called.store(true, Ordering::SeqCst);
+            "should-not-run".to_string()
+        });
+        assert!(omitted.is_none());
+        assert!(
+            !called.load(Ordering::SeqCst),
+            "short_value_hash must not run when debug logging is disabled"
+        );
+
+        let called_enabled = AtomicBool::new(false);
+        let sample = serde_json::json!({"b": 2, "a": 1});
+        let emitted = log_prepared_request_body_debug("Codex", 128, true, || {
+            called_enabled.store(true, Ordering::SeqCst);
+            short_value_hash(Some(&sample))
+        });
+        assert!(
+            called_enabled.load(Ordering::SeqCst),
+            "hash closure must run when debug logging is enabled"
+        );
+        assert_eq!(emitted, Some(short_value_hash(Some(&sample))));
+    }
+
+    #[tokio::test]
+    async fn unmodified_codex_passthrough_preserves_client_wire_bytes_while_private_params_strip() {
+        use axum::{body::Bytes as AxumBytes, routing::post, Router};
+        use tokio::sync::Mutex;
+
+        let captured: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_srv = captured.clone();
+        let app = Router::new().route(
+            "/v1/responses",
+            post(move |body: AxumBytes| {
+                let captured_srv = captured_srv.clone();
+                async move {
+                    captured_srv.lock().await.push(body.to_vec());
+                    (
+                        http::StatusCode::OK,
+                        [(http::header::CONTENT_TYPE, "application/json")],
+                        r#"{"id":"resp_1","status":"completed","output":[]}"#,
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let provider = Provider::with_id(
+            "codex-raw".into(),
+            "Codex Raw".into(),
+            serde_json::json!({
+                "auth": { "OPENAI_API_KEY": "sk-test" },
+                "config": format!("base_url = \"http://{addr}/v1\"\nmodel = \"gpt-5.4\"\n")
+            }),
+            None,
+        );
+        let forwarder = tests::test_forwarder(
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(5),
+        );
+
+        // Request 1: unmodified native passthrough with unsorted keys & whitespace.
+        let raw1 = br#"{ "z_extra": true, "model": "gpt-5.4", "a_input": [{"type":"message","role":"user","content":"hi"}] }"#;
+        let parsed1: Value = serde_json::from_slice(raw1).unwrap();
+        let mut h1 = http::HeaderMap::new();
+        h1.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        let res1 = forwarder
+            .forward_with_retry(
+                &AppType::Codex,
+                http::Method::POST,
+                "/responses",
+                ForwardBody::from_parsed(parsed1, Bytes::from_static(raw1)),
+                h1,
+                Extensions::new(),
+                std::slice::from_ref(&provider),
+            )
+            .await
+            .map_err(|e| e.error)
+            .expect("unmodified passthrough should succeed");
+        let _ = res1.response.bytes_with_limit(4096).await.unwrap();
+
+        // Request 2: passthrough with private `_internal` param must strip and re-serialize.
+        let raw2 = br#"{"z":1,"_internal":"secret","model":"gpt-5.4","a":2}"#;
+        let parsed2: Value = serde_json::from_slice(raw2).unwrap();
+        let mut h2 = http::HeaderMap::new();
+        h2.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        let res2 = forwarder
+            .forward_with_retry(
+                &AppType::Codex,
+                http::Method::POST,
+                "/responses",
+                ForwardBody::from_parsed(parsed2, Bytes::from_static(raw2)),
+                h2,
+                Extensions::new(),
+                std::slice::from_ref(&provider),
+            )
+            .await
+            .map_err(|e| e.error)
+            .expect("private-param passthrough should succeed");
+        let _ = res2.response.bytes_with_limit(4096).await.unwrap();
+
+        server.abort();
+
+        let seen = captured.lock().await;
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            seen[0].as_slice(),
+            raw1,
+            "unmodified native passthrough must reuse exact client wire bytes"
+        );
+        assert_eq!(
+            String::from_utf8(seen[1].clone()).unwrap(),
+            r#"{"a":2,"model":"gpt-5.4","z":1}"#,
+            "private parameters must still be stripped and canonicalized"
+        );
+    }
+}

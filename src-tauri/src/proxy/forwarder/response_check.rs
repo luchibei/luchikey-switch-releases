@@ -2,6 +2,8 @@
 //! semantic failure inside an HTTP 2xx can still fail over.
 
 use super::*;
+use crate::proxy::content_encoding::decompress_body_with_limit_async;
+use std::borrow::Cow;
 
 pub(super) fn codex_anthropic_error_envelope_message(body: &[u8]) -> Option<String> {
     let value: Value = serde_json::from_slice(body).ok()?;
@@ -56,20 +58,35 @@ pub(super) enum StreamStart {
 }
 
 pub(super) fn opaque_state_stream_start(block: &str, request: &Value) -> StreamStart {
-    let mut named_event = None;
+    let mut named_event: Option<&str> = None;
     let mut data_lines = Vec::new();
     for line in block.lines() {
         if let Some(event) = crate::proxy::sse::strip_sse_field(line, "event") {
-            named_event = Some(event.trim().to_string());
+            named_event = Some(event.trim());
         } else if let Some(data) = crate::proxy::sse::strip_sse_field(line, "data") {
             data_lines.push(data);
         }
     }
-    let Ok(value) = serde_json::from_str::<Value>(&data_lines.join("\n")) else {
+    if data_lines.is_empty() {
+        return StreamStart::Pending;
+    }
+    // Fast path: explicit lifecycle events never commit or reject regardless of
+    // data payload size (e.g. large `response.created` echoes); skip JSON parsing.
+    if matches!(
+        named_event,
+        Some("response.created" | "response.in_progress" | "response.queued")
+    ) {
+        return StreamStart::Pending;
+    }
+    let data_payload: Cow<'_, str> = if data_lines.len() == 1 {
+        Cow::Borrowed(data_lines[0])
+    } else {
+        Cow::Owned(data_lines.join("\n"))
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&data_payload) else {
         return StreamStart::Pending;
     };
     let event = named_event
-        .as_deref()
         .filter(|event| !event.is_empty())
         .or_else(|| value.get("type").and_then(Value::as_str))
         .unwrap_or("");
@@ -266,14 +283,20 @@ impl RequestForwarder {
         .map_err(|_| {
             ProxyError::Timeout("响应体读取超时: 30s（读取上游 2xx 错误信封超时）".to_string())
         })??;
-        let decoded = match encoding {
+        let decoded: Cow<'_, [u8]> = match encoding {
             Some(encoding) => {
-                match decompress_body_with_limit(&encoding, &raw, MAX_RESPONSE_BODY_BYTES) {
-                    Ok(Some(decompressed)) => decompressed,
-                    _ => raw.to_vec(),
+                match decompress_body_with_limit_async(
+                    &encoding,
+                    raw.clone(),
+                    MAX_RESPONSE_BODY_BYTES,
+                )
+                .await
+                {
+                    Ok(Some(decompressed)) => Cow::Owned(decompressed),
+                    _ => Cow::Borrowed(raw.as_ref()),
                 }
             }
-            None => raw.to_vec(),
+            None => Cow::Borrowed(raw.as_ref()),
         };
 
         if let Some(message) = codex_anthropic_error_envelope_message(&decoded) {
@@ -302,14 +325,20 @@ impl RequestForwarder {
                 "响应体读取超时: 30s（读取上游 Responses 2xx 响应体超时）".to_string(),
             )
         })??;
-        let decoded = match encoding {
+        let decoded: Cow<'_, [u8]> = match encoding {
             Some(encoding) => {
-                match decompress_body_with_limit(&encoding, &raw, MAX_RESPONSE_BODY_BYTES) {
-                    Ok(Some(decompressed)) => decompressed,
-                    _ => raw.to_vec(),
+                match decompress_body_with_limit_async(
+                    &encoding,
+                    raw.clone(),
+                    MAX_RESPONSE_BODY_BYTES,
+                )
+                .await
+                {
+                    Ok(Some(decompressed)) => Cow::Owned(decompressed),
+                    _ => Cow::Borrowed(raw.as_ref()),
                 }
             }
-            None => raw.to_vec(),
+            None => Cow::Borrowed(raw.as_ref()),
         };
 
         if let Some(message) = responses_error_envelope_message(&decoded) {
@@ -417,6 +446,13 @@ impl RequestForwarder {
     /// 整个缓冲阶段只有一个截止时间（不是每读一块重新计时）：上游在输出前一直发心跳时，流
     /// 也得按时交出去。解不开密文是上游一收到请求就报的错，不用等到生成，所以最多压
     /// [`MAX_HOLD`]，首包超时更短时按首包超时。
+    ///
+    /// TTFT audit note: this hold gate MUST stay for #9476 pre-output opaque-state
+    /// retry (once HTTP 200 is handed to Axum, the forwarder can no longer strip
+    /// foreign `encrypted_content` and retry). It only buffers pre-output lifecycle
+    /// events (`response.created` / `response.in_progress` / `response.queued`) and
+    /// commits immediately on the first output/reasoning event, so first-token TTFT
+    /// is unaffected.
     pub(super) async fn hold_opaque_state_stream(
         &self,
         response: ProxyResponse,
@@ -585,18 +621,23 @@ pub(super) async fn upstream_error(
             .await
             .map_err(|_| ProxyError::Timeout("读取上游错误响应体超时: 30s".to_string()))??,
     };
-    let decoded = match encoding {
+    let decoded: Cow<'_, [u8]> = match encoding {
         Some(encoding) => {
-            match decompress_body_with_limit(&encoding, &raw, MAX_RESPONSE_BODY_BYTES) {
-                Ok(Some(decompressed)) => decompressed,
+            match decompress_body_with_limit_async(&encoding, raw.clone(), MAX_RESPONSE_BODY_BYTES)
+                .await
+            {
+                Ok(Some(decompressed)) => Cow::Owned(decompressed),
                 // 不支持的编码 / 解压失败 / 解压后超限：退回（已有上限的）
                 // 原始字节，尽量保留可读信息
-                _ => raw.to_vec(),
+                _ => Cow::Borrowed(raw.as_ref()),
             }
         }
-        None => raw.to_vec(),
+        None => Cow::Borrowed(raw.as_ref()),
     };
-    let body_text = String::from_utf8(decoded).ok();
+    let body_text = match decoded {
+        Cow::Owned(bytes) => String::from_utf8(bytes).ok(),
+        Cow::Borrowed(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
+    };
 
     Ok(ProxyError::UpstreamError {
         status: status_code,
@@ -698,4 +739,48 @@ fn is_unsupported_parameter_error(error: &OptionalParamErrorFields<'_>) -> bool 
             || message.contains("unknown parameter")
             || message.contains("parameter is not supported")
             || message.contains("parameter not supported"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn opaque_state_stream_start_fast_paths_lifecycle_and_commits_on_first_output() {
+        let req = json!({
+            "input": [{"type": "reasoning", "encrypted_content": "enc_1"}]
+        });
+        assert!(matches!(
+            opaque_state_stream_start(": keepalive", &req),
+            StreamStart::Pending
+        ));
+        // Lifecycle named events return Pending immediately without parsing large JSON.
+        assert!(matches!(
+            opaque_state_stream_start("event: response.created\ndata: {\"huge\":1}", &req),
+            StreamStart::Pending
+        ));
+        assert!(matches!(
+            opaque_state_stream_start("event: response.in_progress\ndata: {}", &req),
+            StreamStart::Pending
+        ));
+        assert!(matches!(
+            opaque_state_stream_start("event: response.queued\ndata: {}", &req),
+            StreamStart::Pending
+        ));
+        // First output event commits immediately.
+        assert!(matches!(
+            opaque_state_stream_start(
+                "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\"}",
+                &req
+            ),
+            StreamStart::Commit
+        ));
+        // Pre-output encrypted-content rejection still returns Rejected.
+        let failed = "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_encrypted_content\",\"message\":\"The encrypted content could not be verified.\"}}}";
+        assert!(matches!(
+            opaque_state_stream_start(failed, &req),
+            StreamStart::Rejected(ProxyError::UpstreamError { status: 400, .. })
+        ));
+    }
 }
