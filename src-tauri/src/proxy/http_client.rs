@@ -775,6 +775,9 @@ pub(crate) const HTTP2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(15);
 /// 两种客户端共用的参数
 fn base_builder() -> reqwest::ClientBuilder {
     Client::builder()
+        // 强制使用 rustls-tls：避免任意依赖重新激活 default-tls（Windows Schannel 无 native-tls-alpn）
+        // 导致 ClientHello 不发 ALPN 扩展、全量静默退化为 HTTP/1.1 且丢失 TLS Session 复用。
+        .use_rustls_tls()
         .timeout(Duration::from_secs(600))
         .connect_timeout(Duration::from_secs(30))
         .tcp_nodelay(true)
@@ -1934,6 +1937,126 @@ mod tests {
                 .status()
                 .as_u16(),
             200
+        );
+    }
+
+    fn parse_tls_client_hello_alpn(buf: &[u8]) -> Vec<String> {
+        // TLS Record Header: ContentType(1)=0x16, Version(2), Length(2)
+        if buf.len() < 9 || buf[0] != 0x16 {
+            return Vec::new();
+        }
+        let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+        let end = (5 + rec_len).min(buf.len());
+        // Handshake Header: HandshakeType(1)=0x01 (ClientHello), Length(3)
+        if buf[5] != 0x01 || end < 44 {
+            return Vec::new();
+        }
+        // Skip legacy_version(2) + random(32)
+        let mut p = 9 + 2 + 32;
+        if p >= end {
+            return Vec::new();
+        }
+        // Session ID
+        let session_id_len = buf[p] as usize;
+        p += 1 + session_id_len;
+        if p + 2 > end {
+            return Vec::new();
+        }
+        // Cipher Suites
+        let cipher_suites_len = u16::from_be_bytes([buf[p], buf[p + 1]]) as usize;
+        p += 2 + cipher_suites_len;
+        if p + 1 > end {
+            return Vec::new();
+        }
+        // Compression Methods
+        let comp_len = buf[p] as usize;
+        p += 1 + comp_len;
+        if p + 2 > end {
+            return Vec::new();
+        }
+        // Extensions
+        let ext_total_len = u16::from_be_bytes([buf[p], buf[p + 1]]) as usize;
+        p += 2;
+        let ext_end = (p + ext_total_len).min(end);
+        let mut alpns = Vec::new();
+        while p + 4 <= ext_end {
+            let ext_type = u16::from_be_bytes([buf[p], buf[p + 1]]);
+            let ext_len = u16::from_be_bytes([buf[p + 2], buf[p + 3]]) as usize;
+            p += 4;
+            if p + ext_len > ext_end {
+                break;
+            }
+            if ext_type == 0x0010 && ext_len >= 2 {
+                let list_len = u16::from_be_bytes([buf[p], buf[p + 1]]) as usize;
+                let list_end = (p + 2 + list_len).min(p + ext_len);
+                let mut q = p + 2;
+                while q < list_end {
+                    let proto_len = buf[q] as usize;
+                    q += 1;
+                    if q + proto_len > list_end {
+                        break;
+                    }
+                    alpns.push(String::from_utf8_lossy(&buf[q..q + proto_len]).into_owned());
+                    q += proto_len;
+                }
+            }
+            p += ext_len;
+        }
+        alpns
+    }
+
+    /// 回归防线：验证 base_builder() 在 TLS ClientHello 线缆字节中明确通告 ALPN ["h2", "http/1.1"]，
+    /// 防止 Windows 上意外回落到无 ALPN 的 native-tls/Schannel 导致全量静默退化为 HTTP/1.1。
+    #[tokio::test]
+    async fn test_base_builder_advertises_h2_alpn_in_tls_client_hello() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local tcp listener");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept client");
+            let mut buf = Vec::with_capacity(2048);
+            let mut chunk = [0u8; 2048];
+            loop {
+                let n = stream.read(&mut chunk).await.expect("read client hello");
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() >= 5 {
+                    let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+                    if buf.len() >= 5 + rec_len {
+                        break;
+                    }
+                }
+            }
+            buf
+        });
+
+        let client = base_builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("build rustls client");
+        let req_task = tokio::spawn(async move {
+            let _ = client.get(format!("https://{addr}/alpn-probe")).send().await;
+        });
+
+        let client_hello = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("timed out waiting for TLS ClientHello")
+            .expect("server task panicked");
+        req_task.abort();
+
+        let alpns = parse_tls_client_hello_alpn(&client_hello);
+        assert_eq!(
+            alpns,
+            vec!["h2".to_string(), "http/1.1".to_string()],
+            "base_builder() must advertise ALPN h2 + http/1.1 in TLS ClientHello"
         );
     }
 }
