@@ -1,12 +1,196 @@
+use flate2::read::GzDecoder;
 use rquickjs::{Context, Function, Persistent, Runtime};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
 use url::{Host, Url};
 
 use crate::error::AppError;
 
-/// 执行用量查询脚本
+#[derive(Clone)]
+enum CoalescedUsageError {
+    Localized {
+        key: &'static str,
+        zh: String,
+        en: String,
+    },
+    Message(String),
+}
+
+impl From<&AppError> for CoalescedUsageError {
+    fn from(err: &AppError) -> Self {
+        match err {
+            AppError::Localized { key, zh, en } => Self::Localized {
+                key,
+                zh: zh.clone(),
+                en: en.clone(),
+            },
+            other => Self::Message(other.to_string()),
+        }
+    }
+}
+
+impl From<CoalescedUsageError> for AppError {
+    fn from(err: CoalescedUsageError) -> Self {
+        match err {
+            CoalescedUsageError::Localized { key, zh, en } => AppError::localized(key, zh, en),
+            CoalescedUsageError::Message(msg) => AppError::Message(msg),
+        }
+    }
+}
+
+type InFlightUsageResult = Result<Value, CoalescedUsageError>;
+type InFlightUsageMap = HashMap<String, watch::Receiver<Option<InFlightUsageResult>>>;
+
+static IN_FLIGHT_USAGE_QUERIES: OnceLock<Mutex<InFlightUsageMap>> = OnceLock::new();
+
+struct InFlightUsageGuard {
+    key: String,
+    tx: Option<watch::Sender<Option<InFlightUsageResult>>>,
+}
+
+impl InFlightUsageGuard {
+    fn finish(mut self, result: &Result<Value, AppError>) {
+        if let Ok(mut map) = IN_FLIGHT_USAGE_QUERIES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+        {
+            map.remove(&self.key);
+        }
+        if let Some(tx) = self.tx.take() {
+            let payload = match result {
+                Ok(v) => Ok(v.clone()),
+                Err(e) => Err(CoalescedUsageError::from(e)),
+            };
+            let _ = tx.send(Some(payload));
+        }
+    }
+}
+
+impl Drop for InFlightUsageGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            if let Ok(mut map) = IN_FLIGHT_USAGE_QUERIES
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+            {
+                map.remove(&self.key);
+            }
+            let _ = tx.send(None);
+        }
+    }
+}
+
+fn usage_coalesce_key(
+    script_code: &str,
+    api_key: &str,
+    base_url: &str,
+    access_token: Option<&str>,
+    user_id: Option<&str>,
+    template_type: Option<&str>,
+) -> String {
+    let mut hasher = Sha256::new();
+    for part in [
+        script_code,
+        "\0",
+        api_key,
+        "\0",
+        base_url,
+        "\0",
+        access_token.unwrap_or(""),
+        "\0",
+        user_id.unwrap_or(""),
+        "\0",
+        template_type.unwrap_or(""),
+    ] {
+        hasher.update(part.as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// 执行用量查询脚本（并发完全相同的在途查询自动合并，防止多卡片同 Key 并发争抢握手/触发限流）
 pub async fn execute_usage_script(
+    script_code: &str,
+    api_key: &str,
+    base_url: &str,
+    timeout_secs: u64,
+    access_token: Option<&str>,
+    user_id: Option<&str>,
+    template_type: Option<&str>,
+) -> Result<Value, AppError> {
+    let key = usage_coalesce_key(
+        script_code,
+        api_key,
+        base_url,
+        access_token,
+        user_id,
+        template_type,
+    );
+
+    enum InFlightRole {
+        Leader(InFlightUsageGuard),
+        Follower(watch::Receiver<Option<Result<Value, CoalescedUsageError>>>),
+    }
+
+    let role = {
+        let mut map = IN_FLIGHT_USAGE_QUERIES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(rx) = map.get(&key) {
+            InFlightRole::Follower(rx.clone())
+        } else {
+            let (tx, rx) = watch::channel(None);
+            map.insert(key.clone(), rx);
+            InFlightRole::Leader(InFlightUsageGuard { key, tx: Some(tx) })
+        }
+    };
+
+    match role {
+        InFlightRole::Leader(guard) => {
+            let result = execute_usage_script_inner(
+                script_code,
+                api_key,
+                base_url,
+                timeout_secs,
+                access_token,
+                user_id,
+                template_type,
+            )
+            .await;
+            guard.finish(&result);
+            return result;
+        }
+        InFlightRole::Follower(mut rx) => loop {
+            let current = rx.borrow().clone();
+            if let Some(res) = current {
+                return res.map_err(AppError::from);
+            }
+            if rx.changed().await.is_err() {
+                break;
+            }
+        },
+    }
+
+    // 若领跑任务被取消，当前调用回退为独立执行
+    execute_usage_script_inner(
+        script_code,
+        api_key,
+        base_url,
+        timeout_secs,
+        access_token,
+        user_id,
+        template_type,
+    )
+    .await
+}
+
+async fn execute_usage_script_inner(
     script_code: &str,
     api_key: &str,
     base_url: &str,
@@ -33,6 +217,7 @@ pub async fn execute_usage_script(
     // config across HTTP, which is still driven by the Tokio executor. The worker is
     // reserved for this query (HTTP is bounded to 30s); async workers remain available.
     let base_url = base_url.to_owned();
+    let script_code_owned = script_code.to_owned();
     let executor = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let runtime = create_script_runtime()?;
@@ -100,7 +285,12 @@ pub async fn execute_usage_script(
             )
         })?;
         validate_request_url(&request.url, &base_url, is_custom_template)?;
-        let response_data = executor.block_on(send_http_request(&request, timeout_secs))?;
+        let optimized_request = RequestConfig {
+            url: maybe_append_luchikey_balance_only(&request.url, &script_code_owned),
+            ..request
+        };
+        let response_data =
+            executor.block_on(send_http_request(&optimized_request, timeout_secs))?;
 
         // Network latency does not consume the extractor's CPU time budget.
         reset_script_deadline(&runtime)?;
@@ -230,7 +420,7 @@ fn reset_script_deadline(runtime: &Runtime) -> Result<(), AppError> {
 const MAX_USAGE_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 /// 请求配置结构
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 struct RequestConfig {
     url: String,
     method: String,
@@ -240,11 +430,20 @@ struct RequestConfig {
     body: Option<String>,
 }
 
-/// 流式读取响应文本并强制执行字节数上限
+/// 流式读取响应文本并强制执行字节数上限（兼容 gzip Content-Encoding）
 async fn read_response_text_limited(
     mut resp: reqwest::Response,
     max_bytes: usize,
 ) -> Result<String, AppError> {
+    let is_gzip = resp
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|enc| {
+            enc.split(',')
+                .any(|part| matches!(part.trim().to_ascii_lowercase().as_str(), "gzip" | "x-gzip"))
+        });
+
     if resp
         .content_length()
         .is_some_and(|len| len > max_bytes as u64)
@@ -275,6 +474,26 @@ async fn read_response_text_limited(
         buf.extend_from_slice(&chunk);
     }
 
+    if is_gzip && !buf.is_empty() {
+        let mut decoder = GzDecoder::new(buf.as_slice()).take((max_bytes + 1) as u64);
+        let mut decoded = Vec::new();
+        decoder.read_to_end(&mut decoded).map_err(|e| {
+            AppError::localized(
+                "usage_script.read_response_failed",
+                format!("读取响应失败: gzip decode error: {e}"),
+                format!("Failed to read response: gzip decode error: {e}"),
+            )
+        })?;
+        if decoded.len() > max_bytes {
+            return Err(AppError::localized(
+                "usage_script.response_too_large",
+                format!("响应体过大，超过 {max_bytes} 字节上限"),
+                format!("Response body exceeds limit of {max_bytes} bytes"),
+            ));
+        }
+        return Ok(String::from_utf8_lossy(&decoded).into_owned());
+    }
+
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -283,6 +502,118 @@ const LUCHIKEY_USAGE_RELAY_HOSTS: &[&str] = &[
     "sub2api.luchikey.cn",
     "sub2api.luchikey.com",
 ];
+
+const PREFERRED_HOST_TTL: Duration = Duration::from_secs(10 * 60);
+const DEAD_LOOPBACK_PROXY_TTL: Duration = Duration::from_secs(60);
+const DEFAULT_USAGE_HEDGE_DELAY: Duration = Duration::from_millis(2500);
+const USAGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+static PREFERRED_LUCHIKEY_USAGE_HOST: RwLock<Option<(&'static str, Instant)>> = RwLock::new(None);
+static DEAD_LOOPBACK_USAGE_PROXY: RwLock<Option<(String, Instant)>> = RwLock::new(None);
+
+pub(crate) fn is_luchikey_relay_host(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    LUCHIKEY_USAGE_RELAY_HOSTS.contains(&normalized.as_str())
+}
+
+fn preferred_luchikey_usage_host() -> Option<&'static str> {
+    let guard = PREFERRED_LUCHIKEY_USAGE_HOST.read().ok()?;
+    let (host, recorded_at) = (*guard)?;
+    if recorded_at.elapsed() < PREFERRED_HOST_TTL {
+        Some(host)
+    } else {
+        None
+    }
+}
+
+fn remember_healthy_luchikey_host(url: &str) {
+    let Ok(parsed) = Url::parse(url.trim()) else {
+        return;
+    };
+    let Some(host) = parsed.host_str() else {
+        return;
+    };
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    let Some(&static_host) = LUCHIKEY_USAGE_RELAY_HOSTS
+        .iter()
+        .find(|h| **h == normalized)
+    else {
+        return;
+    };
+    if let Ok(mut guard) = PREFERRED_LUCHIKEY_USAGE_HOST.write() {
+        *guard = Some((static_host, Instant::now()));
+    }
+}
+
+fn is_loopback_proxy_marked_dead(proxy_url: &str) -> bool {
+    let Ok(guard) = DEAD_LOOPBACK_USAGE_PROXY.read() else {
+        return false;
+    };
+    if let Some((ref marked, marked_at)) = *guard {
+        if marked == proxy_url && marked_at.elapsed() < DEAD_LOOPBACK_PROXY_TTL {
+            return true;
+        }
+    }
+    false
+}
+
+fn mark_loopback_proxy_dead(proxy_url: &str) {
+    if let Ok(mut guard) = DEAD_LOOPBACK_USAGE_PROXY.write() {
+        *guard = Some((proxy_url.to_string(), Instant::now()));
+    }
+}
+
+fn clear_dead_loopback_proxy_if(proxy_url: &str) {
+    if let Ok(mut guard) = DEAD_LOOPBACK_USAGE_PROXY.write() {
+        if guard
+            .as_ref()
+            .is_some_and(|(marked, _)| marked == proxy_url)
+        {
+            *guard = None;
+        }
+    }
+}
+
+/// 当脚本查询 LuchiKey 自有 `/v1/usage` 且仅消费余额字段（未引用历史统计字段）时，
+/// 自动附加 `balance_only=1` 跳过服务端 3 条历史聚合查询，显著降低响应体积与尾延迟。
+fn maybe_append_luchikey_balance_only(url: &str, script_code: &str) -> String {
+    if !is_luchikey_relay_host(url) {
+        return url.to_string();
+    }
+    let Ok(mut parsed) = Url::parse(url) else {
+        return url.to_string();
+    };
+    let path = parsed.path().trim_end_matches('/');
+    if !path.ends_with("/v1/usage") {
+        return url.to_string();
+    }
+    if script_code.contains("daily_usage")
+        || script_code.contains("model_stats")
+        || script_code.contains(".usage")
+        || script_code.contains("?.usage")
+        || script_code.contains("[\"usage\"]")
+        || script_code.contains("['usage']")
+    {
+        return url.to_string();
+    }
+    let has_conflicting_query = parsed.query_pairs().any(|(k, _)| {
+        matches!(
+            k.as_ref(),
+            "balance_only" | "days" | "start_date" | "end_date"
+        )
+    });
+    if has_conflicting_query {
+        return url.to_string();
+    }
+    parsed.query_pairs_mut().append_pair("balance_only", "1");
+    parsed.to_string()
+}
 
 /// 对 LuchiKey 自有中转站三域（`.cc` / `.cn` / `.com`）生成环形回退候选 URL，
 /// 起点始终是用户当前配置的域名；第三方域名原样返回单元素列表，不跨站改写。
@@ -311,6 +642,32 @@ fn luchikey_usage_failover_urls(url: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// 若近期已记住一个健康的 LuchiKey 域，则将其提到首位，其余按原序保留。
+fn luchikey_usage_failover_urls_with_preferred(
+    url: &str,
+    preferred_host: Option<&str>,
+) -> Vec<String> {
+    let mut urls = luchikey_usage_failover_urls(url);
+    let Some(pref) = preferred_host else {
+        return urls;
+    };
+    if urls.len() <= 1 {
+        return urls;
+    }
+    if let Some(pos) = urls.iter().position(|candidate| {
+        Url::parse(candidate)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case(pref)))
+            .unwrap_or(false)
+    }) {
+        if pos > 0 {
+            let preferred_url = urls.remove(pos);
+            urls.insert(0, preferred_url);
+        }
+    }
+    urls
 }
 
 fn build_usage_request_for_url(
@@ -460,7 +817,7 @@ fn classify_transport_error(
 
 fn is_retryable_pooled_transport_error(err: &reqwest::Error) -> bool {
     if err.is_timeout() || err.is_connect() {
-        return false;
+        return true;
     }
     let chain = collect_error_source_chain(err).to_ascii_lowercase();
     chain.contains("connection reset")
@@ -475,6 +832,8 @@ fn is_retryable_pooled_transport_error(err: &reqwest::Error) -> bool {
         || chain.contains("http2")
         || chain.contains("stream error")
         || chain.contains("bad record mac")
+        || chain.contains("handshake")
+        || chain.contains("tls")
 }
 
 fn is_loopback_proxy_fallback_error(err: &reqwest::Error) -> bool {
@@ -490,10 +849,21 @@ fn is_loopback_proxy_fallback_error(err: &reqwest::Error) -> bool {
         || chain.contains("broken pipe")
         || chain.contains("connection aborted")
         || chain.contains("proxy")
+        || chain.contains("bad record mac")
+        || chain.contains("http2")
 }
 
 fn is_luchikey_usage_failover_status(status: reqwest::StatusCode) -> bool {
-    matches!(status.as_u16(), 502..=504)
+    matches!(status.as_u16(), 408 | 500 | 502..=504 | 520..=526)
+}
+
+fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let raw = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    raw.parse::<u64>().ok()
 }
 
 /// 脱敏 HTTP 错误体预览：剥除可能出现的任意内部/上游 URL 与 sk- 密钥片段，避免向终端用户泄露上游细节。
@@ -559,78 +929,168 @@ fn format_usage_request_error(
     )
 }
 
-struct CandidateAttempt<'a> {
-    config: &'a RequestConfig,
-    target_url: &'a str,
-    method: &'a reqwest::Method,
+struct CandidateAttempt {
+    config: RequestConfig,
+    target_url: String,
+    method: reqwest::Method,
     is_idempotent: bool,
     strip_host_header: bool,
-    attempt_timeout: std::time::Duration,
-    explicit_proxy: Option<&'a str>,
-    active_proxy: Option<&'a str>,
-    primary_client: &'a reqwest::Client,
+    used_pooled_client: bool,
+    attempt_timeout: Duration,
+    explicit_proxy: Option<String>,
+    active_proxy: Option<String>,
+    primary_client: reqwest::Client,
+    skip_proxy_for_run: Arc<AtomicBool>,
 }
 
-async fn send_single_candidate(
-    attempt: CandidateAttempt<'_>,
-) -> Result<reqwest::Response, AppError> {
+enum CandidateOutcome {
+    Success { url: String, body: String },
+    DefiniteError(AppError),
+    RetryableError(AppError),
+}
+
+fn should_fallback_dead_loopback_proxy(
+    is_idempotent: bool,
+    explicit_proxy: Option<&str>,
+    active_proxy: Option<&str>,
+    err: &reqwest::Error,
+) -> bool {
+    if !is_idempotent {
+        return false;
+    }
+    let Some(proxy) = active_proxy else {
+        return false;
+    };
+    if !crate::proxy::http_client::is_loopback_url(proxy) {
+        return false;
+    }
+    if explicit_proxy.is_none() {
+        is_loopback_proxy_fallback_error(err)
+    } else {
+        // 显式全局代理配置为本机回环且端口已拒绝连接（如关闭了 Clash/v2rayN），
+        // 对只读 GET/HEAD 额度探测允许受控回退直连，避免卡片永久探测失败。
+        crate::proxy::http_client::is_connection_refused_error(err)
+    }
+}
+
+async fn send_single_candidate(attempt: &CandidateAttempt) -> Result<reqwest::Response, AppError> {
     let CandidateAttempt {
         config,
         target_url,
         method,
         is_idempotent,
         strip_host_header,
+        used_pooled_client,
         attempt_timeout,
         explicit_proxy,
         active_proxy,
         primary_client,
+        skip_proxy_for_run,
     } = attempt;
-    let attempt_deadline = std::time::Instant::now() + attempt_timeout;
+    let attempt_timeout = *attempt_timeout;
+    let attempt_deadline = Instant::now() + attempt_timeout;
+    let connect_timeout = attempt_timeout.min(USAGE_CONNECT_TIMEOUT);
+
+    // 若本次探测或最近 60s 内已确认当前本机回环系统代理不可用，优先直连 HTTP/1.1 探测；
+    // 若直连建连也失败则清除死代理标记，继续走原客户端尝试一次避免锁死恢复中的代理。
+    let pre_bypass_proxy = *is_idempotent
+        && explicit_proxy.is_none()
+        && active_proxy
+            .as_deref()
+            .is_some_and(crate::proxy::http_client::is_loopback_url)
+        && (skip_proxy_for_run.load(Ordering::Acquire)
+            || active_proxy
+                .as_deref()
+                .is_some_and(is_loopback_proxy_marked_dead));
+
+    if pre_bypass_proxy {
+        if let Ok(direct_client) =
+            crate::proxy::http_client::fresh_usage_http1_direct(connect_timeout)
+        {
+            match send_once_to_url(
+                &direct_client,
+                method,
+                target_url,
+                config,
+                attempt_timeout,
+                *strip_host_header,
+            )
+            .await
+            {
+                Ok(r) => return Ok(r),
+                Err(direct_err) => {
+                    if direct_err.is_connect() {
+                        if let Some(proxy) = active_proxy.as_deref() {
+                            clear_dead_loopback_proxy_if(proxy);
+                        }
+                        skip_proxy_for_run.store(false, Ordering::Release);
+                    } else {
+                        let (zh, en) = format_usage_request_error(&direct_err, None);
+                        return Err(AppError::localized("usage_script.request_failed", zh, en));
+                    }
+                }
+            }
+        }
+    }
+
     match send_once_to_url(
         primary_client,
         method,
         target_url,
         config,
         attempt_timeout,
-        strip_host_header,
+        *strip_host_header,
     )
     .await
     {
         Ok(r) => Ok(r),
         Err(first_err) => {
-            let remaining = attempt_deadline.saturating_duration_since(std::time::Instant::now());
+            if explicit_proxy.is_none() {
+                // 系统代理在运行期开关时立即淘汰 5s 注册表缓存，避免后续重试继续命中旧代理。
+                crate::proxy::http_client::invalidate_system_proxy_cache();
+            }
+
+            let remaining = attempt_deadline.saturating_duration_since(Instant::now());
             let retry_timeout = remaining
-                .max(std::time::Duration::from_secs(4))
-                .min(attempt_timeout);
-            if is_idempotent
-                && explicit_proxy.is_none()
-                && is_loopback_proxy_fallback_error(&first_err)
-                && active_proxy.is_some_and(crate::proxy::http_client::is_loopback_url)
-            {
-                let masked = active_proxy
-                    .map(crate::proxy::http_client::mask_url)
-                    .unwrap_or_default();
+                .max(Duration::from_secs(6))
+                .min(attempt_timeout.max(Duration::from_secs(6)));
+            let retry_connect_timeout = retry_timeout.min(USAGE_CONNECT_TIMEOUT);
+
+            if should_fallback_dead_loopback_proxy(
+                *is_idempotent,
+                explicit_proxy.as_deref(),
+                active_proxy.as_deref(),
+                &first_err,
+            ) {
+                let proxy_raw = active_proxy.as_deref().unwrap_or_default();
+                let masked = crate::proxy::http_client::mask_url(proxy_raw);
+                mark_loopback_proxy_dead(proxy_raw);
+                skip_proxy_for_run.store(true, Ordering::Release);
                 log::warn!(
-                    "[UsageScript] Loopback system proxy ({masked}) failed, falling back to direct connection"
+                    "[UsageScript] Loopback proxy ({masked}) failed, falling back to direct HTTP/1.1"
                 );
                 let direct_client =
-                    crate::proxy::http_client::fresh_no_redirect_direct().map_err(|e| {
-                        AppError::localized(
-                            "usage_script.http_client_failed",
-                            format!("创建 HTTP 客户端失败: {e}"),
-                            format!("Failed to build HTTP client: {e}"),
-                        )
-                    })?;
+                    crate::proxy::http_client::fresh_usage_http1_direct(retry_connect_timeout)
+                        .map_err(|e| {
+                            AppError::localized(
+                                "usage_script.http_client_failed",
+                                format!("创建 HTTP 客户端失败: {e}"),
+                                format!("Failed to build HTTP client: {e}"),
+                            )
+                        })?;
                 send_once_to_url(
                     &direct_client,
                     method,
                     target_url,
                     config,
                     retry_timeout,
-                    strip_host_header,
+                    *strip_host_header,
                 )
                 .await
                 .map_err(|direct_err| {
+                    if direct_err.is_connect() {
+                        clear_dead_loopback_proxy_if(proxy_raw);
+                    }
                     let (direct_zh, direct_en) = format_usage_request_error(&direct_err, None);
                     AppError::localized(
                         "usage_script.request_failed",
@@ -640,11 +1100,21 @@ async fn send_single_candidate(
                         ),
                     )
                 })
-            } else if is_idempotent
-                && !remaining.is_zero()
-                && is_retryable_pooled_transport_error(&first_err)
-            {
-                let fresh_client = crate::proxy::http_client::fresh_no_redirect_for_url(target_url)
+            } else {
+                // 避免在无代理直连本机测试端口被拒时做无意义二次撞墙；其余池化超时/断流/H2/TLS
+                // 错误一律切全新非池化 HTTP/1.1 重试一次，根除半开 HTTP/2 池与 bad record mac。
+                let is_direct_loopback_refused = active_proxy.is_none()
+                    && crate::proxy::http_client::is_loopback_url(target_url)
+                    && crate::proxy::http_client::is_connection_refused_error(&first_err);
+                if *is_idempotent
+                    && *used_pooled_client
+                    && !is_direct_loopback_refused
+                    && is_retryable_pooled_transport_error(&first_err)
+                {
+                    let fresh_client = crate::proxy::http_client::fresh_usage_http1_for_url(
+                        target_url,
+                        retry_connect_timeout,
+                    )
                     .map_err(|e| {
                         AppError::localized(
                             "usage_script.http_client_failed",
@@ -652,25 +1122,85 @@ async fn send_single_candidate(
                             format!("Failed to build HTTP client: {e}"),
                         )
                     })?;
-                let retry_proxy = crate::proxy::http_client::effective_proxy_url_for(target_url);
-                send_once_to_url(
-                    &fresh_client,
-                    method,
-                    target_url,
-                    config,
-                    remaining,
-                    strip_host_header,
-                )
-                .await
-                .map_err(|retry_err| {
-                    let (zh, en) = format_usage_request_error(&retry_err, retry_proxy.as_deref());
-                    AppError::localized("usage_script.request_failed", zh, en)
-                })
-            } else {
-                let (zh, en) = format_usage_request_error(&first_err, active_proxy);
-                Err(AppError::localized("usage_script.request_failed", zh, en))
+                    let retry_proxy =
+                        crate::proxy::http_client::effective_proxy_url_for(target_url);
+                    send_once_to_url(
+                        &fresh_client,
+                        method,
+                        target_url,
+                        config,
+                        retry_timeout,
+                        *strip_host_header,
+                    )
+                    .await
+                    .map_err(|retry_err| {
+                        let (zh, en) =
+                            format_usage_request_error(&retry_err, retry_proxy.as_deref());
+                        AppError::localized("usage_script.request_failed", zh, en)
+                    })
+                } else {
+                    let (zh, en) = format_usage_request_error(&first_err, active_proxy.as_deref());
+                    Err(AppError::localized("usage_script.request_failed", zh, en))
+                }
             }
         }
+    }
+}
+
+async fn execute_one_candidate(
+    attempt: CandidateAttempt,
+    multi_candidate: bool,
+    total_deadline: Instant,
+) -> CandidateOutcome {
+    let mut retried_429 = false;
+    loop {
+        let resp = match send_single_candidate(&attempt).await {
+            Ok(r) => r,
+            Err(err) => return CandidateOutcome::RetryableError(err),
+        };
+
+        let status = resp.status();
+        let retry_after_secs = parse_retry_after_secs(resp.headers());
+        let text = match read_response_text_limited(resp, MAX_USAGE_RESPONSE_BYTES).await {
+            Ok(body) => body,
+            Err(err) => {
+                return if multi_candidate {
+                    CandidateOutcome::RetryableError(err)
+                } else {
+                    CandidateOutcome::DefiniteError(err)
+                };
+            }
+        };
+
+        if status.is_success() {
+            return CandidateOutcome::Success {
+                url: attempt.target_url,
+                body: text,
+            };
+        }
+
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt.is_idempotent && !retried_429
+        {
+            let wait_secs = retry_after_secs.unwrap_or(1).clamp(1, 3);
+            let remaining = total_deadline.saturating_duration_since(Instant::now());
+            if remaining > Duration::from_secs(wait_secs + 1) {
+                retried_429 = true;
+                tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+                continue;
+            }
+        }
+
+        let preview = sanitize_http_error_preview(&text);
+        let http_err = AppError::localized(
+            "usage_script.http_error",
+            format!("HTTP {status} : {preview}"),
+            format!("HTTP {status} : {preview}"),
+        );
+
+        if multi_candidate && is_luchikey_usage_failover_status(status) {
+            return CandidateOutcome::RetryableError(http_err);
+        }
+        return CandidateOutcome::DefiniteError(http_err);
     }
 }
 
@@ -684,7 +1214,7 @@ async fn send_http_request_with_context(
     let candidates = if config.method.eq_ignore_ascii_case("GET")
         || config.method.eq_ignore_ascii_case("HEAD")
     {
-        luchikey_usage_failover_urls(&config.url)
+        luchikey_usage_failover_urls_with_preferred(&config.url, preferred_luchikey_usage_host())
     } else {
         vec![config.url.clone()]
     };
@@ -707,8 +1237,29 @@ async fn send_http_request_with_candidates(
     active_proxy: Option<String>,
     primary_client: reqwest::Client,
 ) -> Result<String, AppError> {
+    send_http_request_with_candidates_and_hedge(
+        config,
+        candidates,
+        timeout_secs,
+        explicit_proxy,
+        active_proxy,
+        primary_client,
+        DEFAULT_USAGE_HEDGE_DELAY,
+    )
+    .await
+}
+
+async fn send_http_request_with_candidates_and_hedge(
+    config: &RequestConfig,
+    candidates: &[String],
+    timeout_secs: u64,
+    explicit_proxy: Option<String>,
+    active_proxy: Option<String>,
+    primary_client: reqwest::Client,
+    hedge_delay: Duration,
+) -> Result<String, AppError> {
     // 约束超时范围，防止异常配置导致长时间阻塞（最小 2 秒，最大 30 秒）
-    let base_timeout = std::time::Duration::from_secs(timeout_secs.clamp(2, 30));
+    let base_timeout = Duration::from_secs(timeout_secs.clamp(2, 30));
 
     // 严格校验 HTTP 方法，非法值不回退为 GET
     let method: reqwest::Method = config.method.parse().map_err(|_| {
@@ -728,95 +1279,167 @@ async fn send_http_request_with_candidates(
     let multi_candidate = candidate_list.len() > 1;
     let total_budget = if multi_candidate {
         base_timeout
-            .max(std::time::Duration::from_secs(18))
-            .min(std::time::Duration::from_secs(30))
+            .max(Duration::from_secs(24))
+            .min(Duration::from_secs(30))
     } else {
         base_timeout
     };
-    let total_deadline = std::time::Instant::now() + total_budget;
+    let total_deadline = Instant::now() + total_budget;
+    let skip_proxy_for_run = Arc::new(AtomicBool::new(false));
 
+    // 单候选路径直接执行，无 JoinSet 调度开销
+    if !multi_candidate {
+        let attempt = CandidateAttempt {
+            config: config.clone(),
+            target_url: candidate_list[0].clone(),
+            method,
+            is_idempotent,
+            strip_host_header: false,
+            used_pooled_client: true,
+            attempt_timeout: base_timeout,
+            explicit_proxy,
+            active_proxy,
+            primary_client,
+            skip_proxy_for_run,
+        };
+        return match execute_one_candidate(attempt, false, total_deadline).await {
+            CandidateOutcome::Success { url, body } => {
+                remember_healthy_luchikey_host(&url);
+                Ok(body)
+            }
+            CandidateOutcome::DefiniteError(err) | CandidateOutcome::RetryableError(err) => {
+                Err(err)
+            }
+        };
+    }
+
+    // 多候选路径（LuchiKey 三域）：交错对冲（Staggered Hedging）
+    // 主域在 hedge_delay（默认 2.5s）内未完成或提前出错，即并发拉起下一候选域（全新 HTTP/1.1），
+    // 任意候选返回 2xx 或确定性业务错（401/403 等）立即中止其余在途任务返回。
+    let mut join_set: tokio::task::JoinSet<CandidateOutcome> = tokio::task::JoinSet::new();
+    let mut next_idx = 0usize;
     let mut last_err: Option<AppError> = None;
-    for (idx, candidate_url) in candidate_list.iter().enumerate() {
-        let remaining = total_deadline.saturating_duration_since(std::time::Instant::now());
+
+    let spawn_next = |idx: usize, join_set: &mut tokio::task::JoinSet<CandidateOutcome>| -> bool {
+        let remaining = total_deadline.saturating_duration_since(Instant::now());
         if idx > 0 && remaining.is_zero() {
-            break;
+            return false;
         }
-        let left = (candidate_list.len() - idx) as u32;
-        let attempt_timeout = if multi_candidate {
-            let fair = remaining / left;
-            fair.max(std::time::Duration::from_secs(6))
-                .min(remaining.max(std::time::Duration::from_secs(2)))
-                .min(base_timeout)
+        let candidate_url = candidate_list[idx].clone();
+        let attempt_timeout = remaining
+            .min(base_timeout.max(Duration::from_secs(12)))
+            .max(Duration::from_secs(2));
+        let connect_timeout = attempt_timeout.min(USAGE_CONNECT_TIMEOUT);
+        let strip_host_header = candidate_url != config.url;
+        let use_direct_immediately = skip_proxy_for_run.load(Ordering::Acquire);
+        let (attempt_client, used_pooled_client) = if idx == 0 && !use_direct_immediately {
+            (primary_client.clone(), true)
+        } else if use_direct_immediately {
+            (
+                crate::proxy::http_client::fresh_usage_http1_direct(connect_timeout)
+                    .unwrap_or_else(|_| primary_client.clone()),
+                false,
+            )
         } else {
-            base_timeout
+            (
+                crate::proxy::http_client::fresh_usage_http1_for_url(
+                    &candidate_url,
+                    connect_timeout,
+                )
+                .unwrap_or_else(|_| primary_client.clone()),
+                false,
+            )
         };
-        let strip_host = idx > 0;
-        let attempt_client = if idx == 0 {
-            primary_client.clone()
-        } else {
-            crate::proxy::http_client::fresh_no_redirect_for_url(candidate_url)
-                .unwrap_or_else(|_| primary_client.clone())
-        };
-        let attempt_proxy = if idx == 0 {
+        let attempt_proxy = if use_direct_immediately {
+            None
+        } else if idx == 0 {
             active_proxy.clone()
         } else {
-            crate::proxy::http_client::effective_proxy_url_for(candidate_url)
+            crate::proxy::http_client::effective_proxy_url_for(&candidate_url)
         };
-
-        let resp = match send_single_candidate(CandidateAttempt {
-            config,
+        let attempt = CandidateAttempt {
+            config: config.clone(),
             target_url: candidate_url,
-            method: &method,
+            method: method.clone(),
             is_idempotent,
-            strip_host_header: strip_host,
+            strip_host_header,
+            used_pooled_client,
             attempt_timeout,
-            explicit_proxy: explicit_proxy.as_deref(),
-            active_proxy: attempt_proxy.as_deref(),
-            primary_client: &attempt_client,
-        })
-        .await
-        {
-            Ok(r) => r,
-            Err(err) => {
-                last_err = Some(err);
-                continue;
-            }
+            explicit_proxy: explicit_proxy.clone(),
+            active_proxy: attempt_proxy,
+            primary_client: attempt_client,
+            skip_proxy_for_run: Arc::clone(&skip_proxy_for_run),
         };
+        join_set.spawn(execute_one_candidate(attempt, true, total_deadline));
+        true
+    };
 
-        let status = resp.status();
-        let text = match read_response_text_limited(resp, MAX_USAGE_RESPONSE_BYTES).await {
-            Ok(body) => body,
-            Err(err) => {
-                if multi_candidate && idx + 1 < candidate_list.len() {
-                    last_err = Some(err);
-                    continue;
-                }
-                return Err(err);
-            }
-        };
+    if spawn_next(0, &mut join_set) {
+        next_idx = 1;
+    }
 
-        if !status.is_success() {
-            if multi_candidate
-                && idx + 1 < candidate_list.len()
-                && is_luchikey_usage_failover_status(status)
-            {
-                let preview = sanitize_http_error_preview(&text);
-                last_err = Some(AppError::localized(
-                    "usage_script.http_error",
-                    format!("HTTP {status} : {preview}"),
-                    format!("HTTP {status} : {preview}"),
-                ));
-                continue;
+    while !join_set.is_empty() || next_idx < candidate_list.len() {
+        if join_set.is_empty() && next_idx < candidate_list.len() {
+            if spawn_next(next_idx, &mut join_set) {
+                next_idx += 1;
+            } else {
+                break;
             }
-            let preview = sanitize_http_error_preview(&text);
-            return Err(AppError::localized(
-                "usage_script.http_error",
-                format!("HTTP {status} : {preview}"),
-                format!("HTTP {status} : {preview}"),
-            ));
+            continue;
         }
 
-        return Ok(text);
+        let next_result = if next_idx < candidate_list.len() {
+            let remaining = total_deadline.saturating_duration_since(Instant::now());
+            let wait_dur = hedge_delay.min(remaining);
+            tokio::select! {
+                res = join_set.join_next() => Some(res),
+                () = tokio::time::sleep(wait_dur) => None,
+            }
+        } else {
+            Some(join_set.join_next().await)
+        };
+
+        match next_result {
+            None => {
+                // 对冲计时到达：并发拉起下一候选域
+                if next_idx < candidate_list.len() {
+                    if spawn_next(next_idx, &mut join_set) {
+                        next_idx += 1;
+                    } else {
+                        next_idx = candidate_list.len();
+                    }
+                }
+            }
+            Some(Some(Ok(CandidateOutcome::Success { url, body }))) => {
+                remember_healthy_luchikey_host(&url);
+                join_set.abort_all();
+                return Ok(body);
+            }
+            Some(Some(Ok(CandidateOutcome::DefiniteError(err)))) => {
+                join_set.abort_all();
+                return Err(err);
+            }
+            Some(Some(Ok(CandidateOutcome::RetryableError(err)))) => {
+                last_err = Some(err);
+                if next_idx < candidate_list.len() {
+                    if spawn_next(next_idx, &mut join_set) {
+                        next_idx += 1;
+                    } else {
+                        next_idx = candidate_list.len();
+                    }
+                }
+            }
+            Some(Some(Err(_join_err))) => {
+                if next_idx < candidate_list.len() {
+                    if spawn_next(next_idx, &mut join_set) {
+                        next_idx += 1;
+                    } else {
+                        next_idx = candidate_list.len();
+                    }
+                }
+            }
+            Some(None) => break,
+        }
     }
 
     Err(last_err.unwrap_or_else(|| {
@@ -1737,6 +2360,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn send_http_request_with_dead_loopback_proxy_falls_back_for_get_only() {
         // Bind a closed local port to simulate a stale/dead local system proxy.
         let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1852,6 +2476,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn send_http_request_with_candidates_fails_over_on_transport_and_503_but_stops_on_403() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
@@ -1966,5 +2591,254 @@ mod tests {
         s503_srv.abort();
         ok_srv.abort();
         f403_srv.abort();
+    }
+
+    #[test]
+    fn maybe_append_luchikey_balance_only_optimizes_relay_balance_scripts_only() {
+        let balance_script = r#"({ request: { url: "{{baseUrl}}/v1/usage" }, extractor: (r) => ({ remaining: r.remaining }) })"#;
+        assert_eq!(
+            maybe_append_luchikey_balance_only("https://sub2api.luchi.cc/v1/usage", balance_script),
+            "https://sub2api.luchi.cc/v1/usage?balance_only=1"
+        );
+        assert_eq!(
+            maybe_append_luchikey_balance_only(
+                "https://sub2api.luchikey.cn/antigravity/v1/usage",
+                balance_script
+            ),
+            "https://sub2api.luchikey.cn/antigravity/v1/usage?balance_only=1"
+        );
+        // Scripts reading historical stats must keep full /v1/usage payload.
+        let stats_script =
+            r#"({ extractor: (r) => ({ used: r.usage.today.cost, d: r.daily_usage }) })"#;
+        assert_eq!(
+            maybe_append_luchikey_balance_only("https://sub2api.luchi.cc/v1/usage", stats_script),
+            "https://sub2api.luchi.cc/v1/usage"
+        );
+        // Existing query params like days=7 or third-party hosts stay untouched.
+        assert_eq!(
+            maybe_append_luchikey_balance_only(
+                "https://sub2api.luchi.cc/v1/usage?days=7",
+                balance_script
+            ),
+            "https://sub2api.luchi.cc/v1/usage?days=7"
+        );
+        assert_eq!(
+            maybe_append_luchikey_balance_only("https://api.example.com/v1/usage", balance_script),
+            "https://api.example.com/v1/usage"
+        );
+    }
+
+    #[test]
+    fn luchikey_usage_failover_urls_with_preferred_promotes_healthy_host_first() {
+        assert_eq!(
+            luchikey_usage_failover_urls_with_preferred(
+                "https://sub2api.luchi.cc/v1/usage?balance_only=1",
+                Some("sub2api.luchikey.cn")
+            ),
+            vec![
+                "https://sub2api.luchikey.cn/v1/usage?balance_only=1",
+                "https://sub2api.luchi.cc/v1/usage?balance_only=1",
+                "https://sub2api.luchikey.com/v1/usage?balance_only=1",
+            ]
+        );
+        assert!(is_luchikey_usage_failover_status(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        ));
+        assert!(is_luchikey_usage_failover_status(
+            reqwest::StatusCode::REQUEST_TIMEOUT
+        ));
+        assert!(is_luchikey_usage_failover_status(
+            reqwest::StatusCode::from_u16(522).unwrap()
+        ));
+        assert!(!is_luchikey_usage_failover_status(
+            reqwest::StatusCode::UNAUTHORIZED
+        ));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn staggered_hedging_rescues_stalled_primary_via_secondary_candidate() {
+        // Primary stalls for 5s (simulating cross-Pacific TLS hang)
+        let slow_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow_addr = slow_listener.local_addr().unwrap();
+        let slow_app = axum::Router::new().route(
+            "/v1/usage",
+            axum::routing::get(|| async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                r#"{"remaining":1}"#
+            }),
+        );
+        let slow_srv = tokio::spawn(async move {
+            let _ = axum::serve(slow_listener, slow_app).await;
+        });
+
+        // Secondary replies immediately with 200 OK
+        let fast_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fast_addr = fast_listener.local_addr().unwrap();
+        let fast_app = axum::Router::new().route(
+            "/v1/usage",
+            axum::routing::get(|| async { r#"{"remaining":123.45}"# }),
+        );
+        let fast_srv = tokio::spawn(async move {
+            let _ = axum::serve(fast_listener, fast_app).await;
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let cfg = RequestConfig {
+            url: format!("http://{slow_addr}/v1/usage"),
+            method: "GET".to_string(),
+            headers: HashMap::new(),
+            body: None,
+        };
+        let candidates = vec![
+            format!("http://{slow_addr}/v1/usage"),
+            format!("http://{fast_addr}/v1/usage"),
+        ];
+        let started = Instant::now();
+        let body = send_http_request_with_candidates_and_hedge(
+            &cfg,
+            &candidates,
+            10,
+            None,
+            None,
+            client,
+            Duration::from_millis(120),
+        )
+        .await
+        .expect("hedged secondary must rescue stalled primary");
+        assert_eq!(body, r#"{"remaining":123.45}"#);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "hedged rescue should finish well before primary 5s stall, took {:?}",
+            started.elapsed()
+        );
+
+        slow_srv.abort();
+        fast_srv.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn singleflight_coalesces_concurrent_identical_usage_queries_and_decodes_gzip() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+        use std::sync::atomic::AtomicUsize;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/v1/usage",
+            axum::routing::get(move || {
+                let h = hits_c.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+                    encoder
+                        .write_all(br#"{"remaining":88.8,"unit":"USD"}"#)
+                        .unwrap();
+                    let gz = encoder.finish().unwrap();
+                    ([(axum::http::header::CONTENT_ENCODING, "gzip")], gz)
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base_url = format!("http://{addr}");
+        let script = r#"({
+            request: { url: "{{baseUrl}}/v1/usage", method: "GET", headers: { "Authorization": "Bearer {{apiKey}}" } },
+            extractor: function(r) { return { isValid: true, remaining: r.remaining, unit: r.unit }; }
+        })"#;
+
+        let (r1, r2, r3) = tokio::join!(
+            execute_usage_script(script, "sk-coalesce", &base_url, 10, None, None, None),
+            execute_usage_script(script, "sk-coalesce", &base_url, 10, None, None, None),
+            execute_usage_script(script, "sk-coalesce", &base_url, 10, None, None, None),
+        );
+        assert_eq!(r1.unwrap()["remaining"], 88.8);
+        assert_eq!(r2.unwrap()["remaining"], 88.8);
+        assert_eq!(r3.unwrap()["remaining"], 88.8);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "3 concurrent identical usage queries must coalesce into 1 HTTP request"
+        );
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn retries_429_after_retry_after_and_falls_back_from_explicit_dead_loopback_proxy() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+        let dead_proxy = format!("http://127.0.0.1:{dead_port}");
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        let srv_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let srv_addr = srv_listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/v1/usage",
+            axum::routing::get(move || {
+                let h = hits_c.clone();
+                async move {
+                    if h.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            [(axum::http::header::RETRY_AFTER, "1")],
+                            r#"{"error":"rate_limit_exceeded"}"#.to_string(),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::RETRY_AFTER, "0")],
+                            r#"{"remaining":77.7}"#.to_string(),
+                        )
+                    }
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(srv_listener, app).await;
+        });
+
+        let dead_proxy_client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(&dead_proxy).unwrap())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let cfg = RequestConfig {
+            url: format!("http://{srv_addr}/v1/usage"),
+            method: "GET".to_string(),
+            headers: HashMap::new(),
+            body: None,
+        };
+        // Explicit dead loopback proxy falls back to direct HTTP/1.1 AND retries once on 429 -> 200
+        let body = send_http_request_with_context(
+            &cfg,
+            10,
+            Some(dead_proxy.clone()),
+            Some(dead_proxy),
+            dead_proxy_client,
+        )
+        .await
+        .expect("dead explicit loopback proxy + transient 429 must recover");
+        assert_eq!(body, r#"{"remaining":77.7}"#);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        srv.abort();
     }
 }

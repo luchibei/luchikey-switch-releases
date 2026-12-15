@@ -98,33 +98,33 @@ pub(crate) async fn execute_and_format_usage_result(
                 usage_error_for_log(&err.to_string(), api_key, access_token, user_id)
             );
 
+            let lang = settings::get_settings()
+                .language
+                .unwrap_or_else(|| "zh".to_string());
+
+            let msg = match &err {
+                AppError::Localized { zh, en, .. } => {
+                    if lang == "en" || lang == "de" || lang == "tr" || lang == "ko" || lang == "ru"
+                    {
+                        en.clone()
+                    } else {
+                        zh.clone()
+                    }
+                }
+                other => other.to_string(),
+            };
+
             // 瞬时传输失败（send 失败/超时、读体中断）以 Err 传播，让前端 invoke
-            // reject → react-query retry 并保留上次成功值；按错误 key 判定而非
-            // 文案匹配。其余脚本/配置/HTTP 业务错误折叠成 success:false 展示文案。
+            // reject → react-query retry 并保留上次成功值；同时仅返回当前语言文案，
+            // 避免 AppError::Localized::Display 拼出重复的「中文 (English)」。
             if let AppError::Localized { key, .. } = &err {
                 if matches!(
                     *key,
                     "usage_script.request_failed" | "usage_script.read_response_failed"
                 ) {
-                    return Err(err);
+                    return Err(AppError::Message(msg));
                 }
             }
-
-            let lang = settings::get_settings()
-                .language
-                .unwrap_or_else(|| "zh".to_string());
-
-            let msg = match err {
-                AppError::Localized { zh, en, .. } => {
-                    if lang == "en" || lang == "de" || lang == "tr" || lang == "ko" || lang == "ru"
-                    {
-                        en
-                    } else {
-                        zh
-                    }
-                }
-                other => other.to_string(),
-            };
 
             Ok(UsageResult {
                 success: false,
@@ -296,23 +296,27 @@ async fn execute_usage_with_cn_fallback(
     {
         Ok(result) => Ok(result),
         Err(first_err) => {
-            if let Some(cn_base_url) = cn_fallback_base_url(base_url) {
-                log::warn!(
-                    "[ProviderUsage] Primary usage query failed for {}, retrying via .cn mirror",
-                    base_url
-                );
-                if let Ok(result) = execute_and_format_usage_result(
-                    script_code,
-                    api_key,
-                    &cn_base_url,
-                    timeout,
-                    access_token,
-                    user_id,
-                    template_type,
-                )
-                .await
-                {
-                    return Ok(result);
+            // sub2api.luchi.cc / .cn / .com 已在 usage_script 内部完成三域对冲容灾，
+            // 跳过重复外层回退，避免 .com 失败时叠跑第二轮完整超时。
+            if !usage_script::is_luchikey_relay_host(base_url) {
+                if let Some(cn_base_url) = cn_fallback_base_url(base_url) {
+                    log::warn!(
+                        "[ProviderUsage] Primary usage query failed for {}, retrying via .cn mirror",
+                        base_url
+                    );
+                    if let Ok(result) = execute_and_format_usage_result(
+                        script_code,
+                        api_key,
+                        &cn_base_url,
+                        timeout,
+                        access_token,
+                        user_id,
+                        template_type,
+                    )
+                    .await
+                    {
+                        return Ok(result);
+                    }
                 }
             }
             Err(first_err)

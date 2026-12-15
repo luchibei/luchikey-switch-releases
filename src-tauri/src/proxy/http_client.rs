@@ -939,10 +939,12 @@ enum SecondarySlot {
     HttpsOnly,
 }
 
+const NO_REDIRECT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 fn build_no_redirect_client(proxy_url: Option<&str>) -> Result<Client, String> {
     build_client_from(
         base_builder()
-            .connect_timeout(Duration::from_secs(5))
+            .connect_timeout(NO_REDIRECT_CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none()),
         proxy_url,
     )
@@ -991,7 +993,7 @@ fn get_or_init_secondary(slot: SecondarySlot) -> Result<Client, String> {
 
 fn build_no_redirect_direct_client() -> Result<Client, String> {
     base_builder()
-        .connect_timeout(Duration::from_secs(5))
+        .connect_timeout(NO_REDIRECT_CONNECT_TIMEOUT)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -1011,10 +1013,11 @@ fn effective_system_proxy_for_cache(url: &str) -> Option<String> {
     system_proxy_url_for(url).filter(|proxy| !proxy_points_to_loopback(proxy))
 }
 
-/// 每次新建、不复用连接池的不跟随重定向直连客户端（用于死回环系统代理回退）。
-pub(crate) fn fresh_no_redirect_direct() -> Result<Client, String> {
+/// 每次新建、不复用连接池且强制 HTTP/1.1 的不跟随重定向直连客户端（用量探测抗 H2/TLS 抖动与死代理回退）。
+pub(crate) fn fresh_usage_http1_direct(connect_timeout: Duration) -> Result<Client, String> {
     base_builder()
-        .connect_timeout(Duration::from_secs(5))
+        .connect_timeout(connect_timeout)
+        .http1_only()
         .no_proxy()
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none())
@@ -1022,13 +1025,17 @@ pub(crate) fn fresh_no_redirect_direct() -> Result<Client, String> {
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
 }
 
-/// 每次新建、不复用连接池的不跟随重定向客户端，按当前最新代理配置构建（用于清理半开/死连接）。
-pub(crate) fn fresh_no_redirect_for_url(url: &str) -> Result<Client, String> {
+/// 每次新建、不复用连接池且强制 HTTP/1.1 的不跟随重定向客户端（按最新代理配置，用量探测重试/对冲专用）。
+pub(crate) fn fresh_usage_http1_for_url(
+    url: &str,
+    connect_timeout: Duration,
+) -> Result<Client, String> {
     if is_loopback_url(url) {
-        return fresh_no_redirect_direct();
+        return fresh_usage_http1_direct(connect_timeout);
     }
     let builder = base_builder()
-        .connect_timeout(Duration::from_secs(5))
+        .connect_timeout(connect_timeout)
+        .http1_only()
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none());
     if let Some(explicit) = get_current_proxy_url() {

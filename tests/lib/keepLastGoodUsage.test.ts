@@ -31,6 +31,28 @@ describe("isTransientUsageError", () => {
       true,
     );
     expect(isTransientUsageError(fail("读取响应失败: eof"))).toBe(true);
+    expect(
+      isTransientUsageError(fail("请求超时，请检查网络或代理")),
+    ).toBe(true);
+    expect(
+      isTransientUsageError(fail("Request timed out, please check network")),
+    ).toBe(true);
+    expect(
+      isTransientUsageError(fail("代理连接失败（127.0.0.1:7890）")),
+    ).toBe(true);
+    expect(
+      isTransientUsageError(fail("Proxy connection failed (127.0.0.1:7890)")),
+    ).toBe(true);
+    expect(isTransientUsageError(fail("连接被重置，请重试"))).toBe(true);
+    expect(
+      isTransientUsageError(fail("Connection was reset, please retry")),
+    ).toBe(true);
+    expect(isTransientUsageError(fail("无法连接服务器，请检查网络"))).toBe(true);
+    expect(isTransientUsageError(fail("Unable to connect to server"))).toBe(
+      true,
+    );
+    expect(isTransientUsageError(fail("域名解析失败，请检查 DNS"))).toBe(true);
+    expect(isTransientUsageError(fail("DNS resolution failed"))).toBe(true);
   });
 
   it("确定性失败 → 非瞬时（false），必须立即透出", () => {
@@ -50,7 +72,7 @@ describe("isTransientUsageError", () => {
     );
   });
 
-  it("HTTP 5xx / 429（限流）→ 瞬时（true）；其余 4xx → 非瞬时（false）", () => {
+  it("HTTP 5xx / 408 / 429（超时与限流）→ 瞬时（true）；其余 4xx → 非瞬时（false）", () => {
     expect(isTransientUsageError(fail("API error (HTTP 500): oops"))).toBe(
       true,
     );
@@ -60,6 +82,9 @@ describe("isTransientUsageError", () => {
     expect(
       isTransientUsageError(fail("API error (HTTP 502): bad gateway")),
     ).toBe(true);
+    expect(isTransientUsageError(fail("HTTP 408 Request Timeout : x"))).toBe(
+      true,
+    );
     // 429 是限流：稍后重试即可恢复，归瞬时——且不应清空 keep-last-good 快照
     expect(
       isTransientUsageError(fail("API error (HTTP 429): rate limited")),

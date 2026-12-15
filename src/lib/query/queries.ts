@@ -130,23 +130,33 @@ export function isTransientUsageError(result: UsageLikeResult): boolean {
   const e = result.error?.toLowerCase() ?? "";
   if (!e) return false;
 
-  // 网络类（send 失败/超时/读取响应失败）
+  // 网络类（send 失败/超时/读取响应失败及本地化传输错误）
   if (
     e.includes("network error") || // 原生路径
     e.includes("request failed") || // JS 脚本 (en)
     e.includes("请求失败") || // JS 脚本 (zh)
     e.includes("failed to read response") || // JS 脚本 (en)
-    e.includes("读取响应失败") // JS 脚本 (zh)
+    e.includes("读取响应失败") || // JS 脚本 (zh)
+    e.includes("请求超时") ||
+    e.includes("request timed out") ||
+    e.includes("代理连接失败") ||
+    e.includes("proxy connection failed") ||
+    e.includes("连接被重置") ||
+    e.includes("connection was reset") ||
+    e.includes("无法连接服务器") ||
+    e.includes("unable to connect") ||
+    e.includes("域名解析失败") ||
+    e.includes("dns resolution failed")
   ) {
     return true;
   }
 
-  // HTTP 状态码：5xx 与 429（限流）视为瞬时，其余 4xx 视为确定性。错误文案里第一处
+  // HTTP 状态码：5xx、408 与 429（限流）视为瞬时，其余 4xx 视为确定性。错误文案里第一处
   // "HTTP <code>" 即为上游状态码（原生 "API error (HTTP 500…)"、JS 脚本 "HTTP 500 …"）。
   const httpMatch = e.match(/http\s+(\d{3})/);
   if (httpMatch) {
     const status = Number(httpMatch[1]);
-    return (status >= 500 && status <= 599) || status === 429;
+    return (status >= 500 && status <= 599) || status === 429 || status === 408;
   }
 
   return false;
@@ -242,22 +252,39 @@ export const useUsageQuery = (
       ? autoQueryInterval * 60 * 1000 // 与刷新间隔保持一致
       : 5 * 60 * 1000; // 默认 5 分钟
 
+  const isTransientFailureState = (state: {
+    status: string;
+    data?: UsageResult;
+  }): boolean =>
+    state.status === "error" ||
+    (state.data != null &&
+      !state.data.success &&
+      isTransientUsageError(state.data));
+
   const query = useQuery<UsageResult>({
     queryKey: usageKeys.script(providerId, appId),
     queryFn: async () => usageApi.query(providerId, appId),
     enabled: enabled && !!providerId,
-    refetchInterval:
-      autoQueryInterval > 0
+    // 正常状态尊重用户配置的 autoQueryInterval；若当前落入瞬时错误（如开机启动时
+    // 网络/VPN 尚未就绪），窗口可见时每 45 秒温和自动重试一次直至恢复。
+    refetchInterval: (q) => {
+      if (isTransientFailureState(q.state)) {
+        return 45 * 1000;
+      }
+      return autoQueryInterval > 0
         ? Math.max(autoQueryInterval, 1) * 60 * 1000 // 最小1分钟
-        : false,
+        : false;
+    },
     refetchIntervalInBackground: false, // 窗口隐藏时不后台轮询
-    refetchOnWindowFocus: false,
+    refetchOnReconnect: true,
+    // 健康卡片切窗不打扰；处于瞬时失败态的卡片在切回窗口时自动无感重查自愈。
+    refetchOnWindowFocus: (q) => isTransientFailureState(q.state),
     // 用量查询面向跨境/第三方端点，单次网络抖动或瞬时 5xx 不应直接判失败。
     // 后端已把瞬时传输失败（网络/超时/读体中断）转成 Err → invoke reject，
     // retry 在此真正生效；reject 保留的旧 data 与 Ok(success:false) 的 5xx/429
     // 一样，只在 resolveDisplayUsage 的 keep-last-good 窗口内继续展示。
-    retry: 1,
-    retryDelay: 1500,
+    retry: 2,
+    retryDelay: (attemptIndex) => (attemptIndex === 0 ? 1500 : 4000),
     staleTime, // 使用动态计算的缓存时间
     gcTime: 10 * 60 * 1000, // 缓存保留 10 分钟（组件卸载后）
   });
