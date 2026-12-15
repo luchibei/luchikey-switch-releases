@@ -204,8 +204,30 @@ describe("withRelayKey & applyRelayKey .cn / /antigravity preservation", () => {
       'base_url = "https://sub2api.luchikey.cn/v1"',
     );
     expect(updated.config).toContain(
-      'model_catalog_url = "https://sub2api.luchikey.cn/v1/models"',
+      'model_catalog_url = "https://sub2api.luchikey.cn/v1/models?format=codex&model=gpt-5.4"',
     );
+
+    const scopedConfig = [
+      'model_provider = "custom"',
+      'model = "gpt-6.3-astra"',
+      "",
+      "[model_providers.custom]",
+      'base_url = "https://sub2api.luchikey.com/v1"',
+      'model_catalog_url = "https://sub2api.luchikey.com/v1/models?format=codex&model=gpt-6.3-astra"',
+      "supports_websockets = true",
+      'http_headers = { "x-openai-actor-authorization" = "local-image-extension" }',
+    ].join("\n");
+    const updatedScoped = withRelayKey(
+      "codex",
+      { auth: {}, config: scopedConfig },
+      "sk-new",
+      { relayOrigin: "https://sub2api.luchikey.cn" },
+    );
+    expect(updatedScoped.config).toContain(
+      'model_catalog_url = "https://sub2api.luchikey.cn/v1/models?format=codex&model=gpt-6.3-astra"',
+    );
+    expect(updatedScoped.config).toContain("supports_websockets = true");
+    expect(updatedScoped.config).toContain("local-image-extension");
   });
 
   it("preserves existing .cn origin in applyRelayKey when relayOrigin is unverified", async () => {

@@ -8,9 +8,12 @@
  */
 import type { AppId } from "@/lib/api/types";
 import type { Provider, UsageScript } from "@/types";
-import { CODEX_IMAGE_EXTENSION_HEADERS_LINE } from "@/utils/codexConfigUtils";
+import {
+  CODEX_IMAGE_EXTENSION_HEADERS_LINE,
+  buildRelayCodexCatalogUrl,
+} from "@/utils/codexConfigUtils";
 
-import { RELAY_ORIGINS, relayCatalogUrl } from "./relayOrigins";
+import { RELAY_ORIGINS } from "./relayOrigins";
 export { RELAY_ORIGINS };
 const [RELAY_ORIGIN] = RELAY_ORIGINS;
 
@@ -272,7 +275,7 @@ export function buildRelayCodexConfig(
 ): string {
   const contextWindow = CODEX_CONTEXT_WINDOWS[model];
   const endpoint = codexRelayBaseUrl(baseUrl);
-  const catalog = relayCatalogUrl(endpoint);
+  const catalog = buildRelayCodexCatalogUrl(endpoint, model);
   const lines = [
     `model_provider = "custom"`,
     `model = ${tomlString(model)}`,
