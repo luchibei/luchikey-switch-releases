@@ -93,7 +93,6 @@ export function ApiKeySection({
         showLink ? (
           <a
             href={websiteUrl}
-            target="_blank"
             rel="noopener noreferrer"
             onClick={(event) => {
               event.preventDefault();

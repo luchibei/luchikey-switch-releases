@@ -422,7 +422,6 @@ export const XaiOAuthSection: React.FC<XaiOAuthSectionProps> = ({
           <div className="text-center">
             <a
               href={deviceCode.verification_uri}
-              target="_blank"
               rel="noopener noreferrer"
               onClick={(event) => {
                 event.preventDefault();

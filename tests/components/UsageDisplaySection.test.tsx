@@ -11,8 +11,8 @@ const openExternalMock = vi.hoisted(() =>
 );
 
 vi.mock("@/lib/api", () => ({
-  usageApi: { fetchExchangeRates: fetchExchangeRatesMock },
   settingsApi: { openExternal: openExternalMock },
+  usageApi: { fetchExchangeRates: fetchExchangeRatesMock },
 }));
 
 const pickCurrency = async (
@@ -37,6 +37,7 @@ describe("UsageDisplaySection", () => {
     // 默认让取汇率的请求一直挂着：不相干的用例不需要异步保存
     fetchExchangeRatesMock.mockReset();
     fetchExchangeRatesMock.mockReturnValue(new Promise(() => {}));
+    openExternalMock.mockReset().mockResolvedValue(undefined);
   });
 
   it("offers every display currency and hides the rate while showing USD", async () => {
@@ -429,7 +430,12 @@ describe("UsageDisplaySection", () => {
     openExternalMock.mockClear();
     render(
       <UsageDisplaySection
-        value={{ currency: "CNY", rateSource: "auto" }}
+        value={{
+          currency: "CNY",
+          rateSource: "auto",
+          rateProvider: "er-api",
+          rateFetchedAt: Date.now(),
+        }}
         onChange={vi.fn()}
       />,
     );
@@ -437,6 +443,7 @@ describe("UsageDisplaySection", () => {
     const link = screen.getByRole("link", {
       name: "usage.display.rateAttribution",
     });
+    expect(link).not.toHaveAttribute("target");
     await user.click(link);
     expect(openExternalMock).toHaveBeenCalledTimes(1);
     expect(openExternalMock).toHaveBeenCalledWith(
