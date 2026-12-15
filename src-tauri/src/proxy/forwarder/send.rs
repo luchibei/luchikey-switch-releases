@@ -817,9 +817,7 @@ impl RequestForwarder {
                         });
                         request = request.timeout(remaining);
                     }
-                    for (key, value) in headers {
-                        request = request.header(key, value);
-                    }
+                    request = apply_reqwest_request_headers(request, headers);
                     let header_deadline = if request_is_streaming {
                         Some(effective_deadline.expect("streaming requests have a header deadline"))
                     } else {
@@ -893,6 +891,26 @@ impl RequestForwarder {
             },
         )
     }
+}
+
+/// Copies prepared outbound headers onto a `reqwest::RequestBuilder`, omitting `Host`.
+///
+/// `OutboundHeaderPlan` and `replace_host_header` populate `Host` for the raw HTTP/1.1
+/// `hyper_client` path. On the pooled `reqwest` path, `hyper-util` already populates
+/// `Host` automatically for HTTP/1.1 (`set_host = true`), whereas over HTTP/2 (`h2`)
+/// forwarding an explicit `Host` header makes `h2` emit BOTH `:authority` and `host` in
+/// the same HEADERS frame — which Nginx 1.26+ rejects immediately with `400 Bad Request`.
+fn apply_reqwest_request_headers(
+    mut request: reqwest::RequestBuilder,
+    headers: &http::HeaderMap,
+) -> reqwest::RequestBuilder {
+    for (key, value) in headers {
+        if key == http::header::HOST {
+            continue;
+        }
+        request = request.header(key, value);
+    }
+    request
 }
 
 /// Decide whether an upstream request should use the pooled `reqwest` client (HTTP/2
@@ -1989,5 +2007,166 @@ mod tests {
                 "SOCKS5 proxy must always use reqwest pool for {third_party:?}"
             );
         }
+    }
+
+    #[test]
+    fn apply_reqwest_request_headers_omits_host_while_preserving_other_headers() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            http::header::HOST,
+            http::HeaderValue::from_static("sub2api.luchi.cc"),
+        );
+        headers.append(
+            http::header::HOST,
+            http::HeaderValue::from_static("sub2api.luchikey.com"),
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        headers.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer sk-test"),
+        );
+        headers.append("x-multi", http::HeaderValue::from_static("a"));
+        headers.append("x-multi", http::HeaderValue::from_static("b"));
+
+        let req = apply_reqwest_request_headers(
+            client.post("https://sub2api.luchi.cc/v1/responses"),
+            &headers,
+        )
+        .build()
+        .expect("request should build");
+
+        assert!(
+            req.headers().get(http::header::HOST).is_none(),
+            "reqwest request must not carry explicit Host header (prevents HTTP/2 :authority + host duplicate 400)"
+        );
+        assert_eq!(
+            req.headers().get(http::header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        assert_eq!(
+            req.headers().get(http::header::AUTHORIZATION).unwrap(),
+            "Bearer sk-test"
+        );
+        let multi: Vec<&str> = req
+            .headers()
+            .get_all("x-multi")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(multi, vec!["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn reqwest_h2_wire_request_sends_authority_without_duplicate_host_header() {
+        use http_body_util::Full;
+        use hyper::server::conn::http2;
+        use hyper::service::service_fn;
+        use hyper_util::rt::{TokioExecutor, TokioIo};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured: Arc<Mutex<Vec<(http::Version, Option<String>, bool, Option<String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let captured_srv = captured.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let captured_conn = captured_srv.clone();
+                tokio::spawn(async move {
+                    let io = TokioIo::new(stream);
+                    let svc = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                        let version = req.version();
+                        let authority = req.uri().authority().map(|a| a.as_str().to_string());
+                        let has_host_header = req.headers().contains_key(http::header::HOST);
+                        let auth = req
+                            .headers()
+                            .get(http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        captured_conn
+                            .lock()
+                            .unwrap()
+                            .push((version, authority, has_host_header, auth));
+                        let status = if has_host_header {
+                            http::StatusCode::BAD_REQUEST
+                        } else {
+                            http::StatusCode::OK
+                        };
+                        async move {
+                            Ok::<_, std::convert::Infallible>(
+                                hyper::Response::builder()
+                                    .status(status)
+                                    .body(Full::new(bytes::Bytes::from_static(b"{}")))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                    let _ = http2::Builder::new(TokioExecutor::new())
+                        .serve_connection(io, svc)
+                        .await;
+                });
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .http2_prior_knowledge()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let url = format!("http://{addr}/v1/responses");
+
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(&addr.to_string()).unwrap(),
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        headers.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer sk-h2-wire"),
+        );
+
+        let resp = apply_reqwest_request_headers(client.post(&url), &headers)
+            .body(r#"{"model":"gpt-6.3-astra","input":"ping"}"#)
+            .send()
+            .await
+            .expect("HTTP/2 request should succeed");
+        assert_eq!(resp.status(), http::StatusCode::OK);
+
+        // Negative control: forwarding raw Host into reqwest DOES put host alongside :authority on H2.
+        let bad_resp = client
+            .post(&url)
+            .header(http::header::HOST, addr.to_string())
+            .body(r#"{}"#)
+            .send()
+            .await
+            .expect("negative control HTTP/2 request should receive response");
+        assert_eq!(bad_resp.status(), http::StatusCode::BAD_REQUEST);
+
+        server.abort();
+
+        let records = captured.lock().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0, http::Version::HTTP_2);
+        assert_eq!(records[0].1.as_deref(), Some(addr.to_string().as_str()));
+        assert!(
+            !records[0].2,
+            "apply_reqwest_request_headers must not emit regular host header alongside :authority on HTTP/2"
+        );
+        assert_eq!(records[0].3.as_deref(), Some("Bearer sk-h2-wire"));
+        assert!(
+            records[1].2,
+            "negative control should confirm raw reqwest Host header reproduces duplicate :authority + host"
+        );
     }
 }

@@ -177,8 +177,10 @@ fn header_value(name: &str, raw: &str) -> Result<reqwest::header::HeaderValue, A
 
 /// Sign an HTTP request using AWS Signature Version 4.
 ///
-/// Mutates `headers` by adding `host`, `x-amz-date`, `x-amz-content-sha256`,
-/// and the final `authorization` header.
+/// Includes `host` in the canonical signed headers, then strips `host` from `headers`
+/// after computing `authorization` so `reqwest` emits only `:authority` on HTTP/2
+/// (avoiding duplicate `:authority` + `host` 400 on Nginx/strict H2 gateways) while
+/// `hyper-util` auto-populates the matching `Host` header on HTTP/1.1.
 fn sign_request(
     method: &str,
     url: &Url,
@@ -283,6 +285,9 @@ fn sign_request(
         "authorization",
         header_value("authorization", &authorization)?,
     );
+    // Avoid sending an explicit `host` header alongside HTTP/2 `:authority` via reqwest;
+    // hyper-util still emits the matching `Host` header automatically on HTTP/1.1.
+    headers.remove(reqwest::header::HOST);
     Ok(())
 }
 
@@ -887,6 +892,10 @@ mod tests {
                 "Signature=fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"
             ),
             "signature mismatch in: {auth}"
+        );
+        assert!(
+            headers.get(reqwest::header::HOST).is_none(),
+            "host must be removed after SigV4 signing to avoid HTTP/2 duplicate :authority + host"
         );
     }
 
