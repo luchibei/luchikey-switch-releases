@@ -7,9 +7,12 @@
 //! `supports_websockets = true` without Chat/Anthropic format transforms).
 //!
 //! Key invariants:
-//! - Non-upgrade GET requests, non-WS targets, transform routes, Stack mode, and
-//!   privacy-filter-enabled routes receive a clean `426 Upgrade Required` so Codex
-//!   transparently falls back to HTTP/SSE without burning retries.
+//! - Non-upgrade GET requests, non-WS targets, transform routes, Stack mode,
+//!   privacy-filter-enabled routes, managed `codex_oauth` cards, official routes
+//!   with `codex_quota_protection` enabled, and providers with
+//!   `local_proxy_request_overrides.body` or `UpstreamStreamMode` receive a clean
+//!   `426 Upgrade Required` so Codex transparently falls back to HTTP/SSE without
+//!   bypassing account boundaries, quota protection, or per-request rewrites.
 //! - Upstream handshake happens *before* upgrading the client socket so upstream
 //!   `426` / `404` / `405` / `501` responses propagate cleanly as `426`, and
 //!   LuchiKey 3-domain failover rotates transparently on TCP/TLS/502/503/504.
@@ -146,8 +149,25 @@ pub(crate) fn upgrade_required_response() -> Response {
         .into_response()
 }
 
+fn has_managed_codex_oauth_account(provider: &Provider) -> bool {
+    provider.is_codex_oauth()
+        || provider
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.managed_account_id_for("codex_oauth"))
+            .is_some_and(|account_id| !account_id.trim().is_empty())
+}
+
+fn provider_has_local_proxy_body_override(provider: &Provider) -> bool {
+    provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.local_proxy_request_overrides.as_ref())
+        .is_some_and(|overrides| overrides.body.is_some())
+}
+
 /// Whether `provider` can speak native OpenAI Responses WebSocket (`/v1/responses` WS)
-/// through the local proxy without format conversion.
+/// through the local proxy without format conversion or per-request body rewrites.
 ///
 /// Single source of truth shared by the WS proxy handler and Codex config emission
 /// (`codex_direct`, `codex_terminal`).
@@ -156,6 +176,9 @@ pub(crate) fn provider_supports_native_responses_ws(provider: &Provider) -> bool
         || should_convert_codex_responses_to_anthropic(provider, "/v1/responses")
         || provider.is_github_copilot()
         || provider.is_xai_oauth()
+        || has_managed_codex_oauth_account(provider)
+        || provider_has_local_proxy_body_override(provider)
+        || super::upstream_stream_mode::UpstreamStreamMode::for_provider(provider).is_some()
     {
         return false;
     }
@@ -177,6 +200,51 @@ pub(crate) fn provider_supports_native_responses_ws(provider: &Provider) -> bool
         return false;
     };
     base_url_supports_native_responses_ws(&base_url)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OfficialWsPolicy {
+    without_official_login: bool,
+    quota_protection_enabled: bool,
+}
+
+#[cfg(test)]
+static TEST_QUOTA_PROTECTION_OVERRIDE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
+impl OfficialWsPolicy {
+    fn from_settings() -> Self {
+        let settings = crate::settings::get_settings();
+        let quota_protection_enabled = {
+            #[cfg(test)]
+            {
+                match TEST_QUOTA_PROTECTION_OVERRIDE.load(std::sync::atomic::Ordering::SeqCst) {
+                    1 => false,
+                    2 => true,
+                    _ => settings.codex_quota_protection.enabled,
+                }
+            }
+            #[cfg(not(test))]
+            {
+                settings.codex_quota_protection.enabled
+            }
+        };
+        Self {
+            without_official_login: settings.codex_proxy_without_official_login,
+            quota_protection_enabled,
+        }
+    }
+}
+
+fn official_ws_requires_http_fallback(
+    provider: &Provider,
+    headers: &HeaderMap,
+    policy: OfficialWsPolicy,
+) -> bool {
+    has_managed_codex_oauth_account(provider)
+        || policy.without_official_login
+        || policy.quota_protection_enabled
+        || !has_valid_official_bearer_token(headers)
 }
 
 fn base_url_supports_native_responses_ws(base_url: &str) -> bool {
@@ -597,12 +665,18 @@ pub async fn handle_responses_websocket(
     }
 
     let is_official = is_codex_official_provider(&provider);
-    if is_official {
-        if crate::settings::codex_proxy_without_official_login()
-            || !has_valid_official_bearer_token(&headers)
-        {
-            return upgrade_required_response();
-        }
+    if is_official
+        && official_ws_requires_http_fallback(
+            &provider,
+            &headers,
+            OfficialWsPolicy::from_settings(),
+        )
+    {
+        log::debug!(
+            "[Codex WS] Official route '{}' requires HTTP/SSE fallback (managed_oauth/quota_protection/auth policy)",
+            provider.name
+        );
+        return upgrade_required_response();
     }
 
     // 2. Resolve target upstream HTTP(S) + WS(S) URLs and guard against self-forwarding.
@@ -1021,7 +1095,74 @@ fn build_outbound_ws_headers(
         }
     }
 
+    apply_local_proxy_ws_header_overrides(
+        &mut out,
+        provider
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.local_proxy_request_overrides.as_ref()),
+    );
+
     Ok(out)
+}
+
+fn is_protected_ws_override_header(name: &HeaderName) -> bool {
+    let lower = name.as_str();
+    STRIPPED_INBOUND_WS_HEADERS.contains(&lower)
+        || lower.starts_with("sec-websocket-")
+        || lower.starts_with("sec-fetch-")
+        || matches!(
+            lower,
+            "host"
+                | "content-length"
+                | "transfer-encoding"
+                | "connection"
+                | "proxy-authorization"
+                | "proxy-authenticate"
+                | "te"
+                | "trailer"
+                | "upgrade"
+                | "accept-encoding"
+                | "content-type"
+                | "authorization"
+                | "x-api-key"
+                | "x-goog-api-key"
+                | "chatgpt-account-id"
+                | "session_id"
+                | "copilot-session-token"
+                | "x-client-request-id"
+                | "x-codex-window-id"
+                | "x-forwarded-host"
+                | "x-forwarded-port"
+                | "x-forwarded-proto"
+                | "forwarded"
+        )
+}
+
+fn apply_local_proxy_ws_header_overrides(
+    headers: &mut HeaderMap,
+    overrides: Option<&crate::provider::LocalProxyRequestOverrides>,
+) {
+    let Some(header_overrides) = overrides.map(|overrides| &overrides.headers) else {
+        return;
+    };
+
+    for (raw_name, raw_value) in header_overrides {
+        let header_name = raw_name.trim().to_ascii_lowercase();
+        if header_name.is_empty() {
+            continue;
+        }
+        let Ok(name) = HeaderName::from_bytes(header_name.as_bytes()) else {
+            continue;
+        };
+        if is_protected_ws_override_header(&name) {
+            continue;
+        }
+        let Ok(value) = HeaderValue::from_str(raw_value) else {
+            continue;
+        };
+        headers.insert(name, value);
+    }
 }
 
 fn collect_safe_upstream_101_headers(
@@ -2472,6 +2613,7 @@ mod tests {
         session_id: Option<String>,
         chatgpt_account_id: Option<String>,
         x_openai_actor: Option<String>,
+        x_custom_tenant: Option<String>,
         received_texts: Vec<String>,
         received_binaries: Vec<Vec<u8>>,
     }
@@ -2513,6 +2655,10 @@ mod tests {
                             .map(str::to_string);
                         guard.x_openai_actor = headers
                             .get("x-openai-actor-authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        guard.x_custom_tenant = headers
+                            .get("x-custom-tenant")
                             .and_then(|v| v.to_str().ok())
                             .map(str::to_string);
                     }
@@ -2689,6 +2835,83 @@ mod tests {
         );
         official.category = Some("official".to_string());
         assert!(provider_supports_native_responses_ws(&official));
+
+        // Managed codex_oauth cards (provider_type OR auth_binding) -> NEVER WS eligible
+        let mut oauth_typed = Provider::with_id(
+            "codex-oauth-typed".to_string(),
+            "Codex OAuth".to_string(),
+            json!({ "auth": {}, "supports_websockets": true }),
+            None,
+        );
+        oauth_typed.category = Some("official".to_string());
+        oauth_typed.meta = Some(ProviderMeta {
+            provider_type: Some("codex_oauth".to_string()),
+            ..Default::default()
+        });
+        assert!(!provider_supports_native_responses_ws(&oauth_typed));
+
+        let mut oauth_bound = Provider::with_id(
+            "codex-oauth-bound".to_string(),
+            "Codex Managed".to_string(),
+            json!({ "auth": {}, "supports_websockets": true }),
+            None,
+        );
+        oauth_bound.category = Some("official".to_string());
+        oauth_bound.meta = Some(ProviderMeta {
+            auth_binding: Some(crate::provider::AuthBinding {
+                source: crate::provider::AuthBindingSource::ManagedAccount,
+                auth_provider: Some("codex_oauth".to_string()),
+                account_id: Some("acct_managed_b".to_string()),
+            }),
+            ..Default::default()
+        });
+        assert!(!provider_supports_native_responses_ws(&oauth_bound));
+
+        // local_proxy_request_overrides.body -> NOT WS eligible; header-only override stays eligible
+        let mut body_override = make_codex_provider(
+            "lk-body-override",
+            "https://sub2api.luchi.cc/v1",
+            "supports_websockets = true\n",
+        );
+        body_override.meta = Some(ProviderMeta {
+            local_proxy_request_overrides: Some(crate::provider::LocalProxyRequestOverrides {
+                headers: HashMap::new(),
+                body: Some(json!({ "temperature": 0.2 })),
+            }),
+            ..Default::default()
+        });
+        assert!(!provider_supports_native_responses_ws(&body_override));
+
+        let mut header_only_override = make_codex_provider(
+            "lk-header-override",
+            "https://sub2api.luchi.cc/v1",
+            "supports_websockets = true\n",
+        );
+        header_only_override.meta = Some(ProviderMeta {
+            local_proxy_request_overrides: Some(crate::provider::LocalProxyRequestOverrides {
+                headers: HashMap::from([("X-Custom-Tenant".to_string(), "acme".to_string())]),
+                body: None,
+            }),
+            ..Default::default()
+        });
+        assert!(provider_supports_native_responses_ws(&header_only_override));
+
+        // UpstreamStreamMode ("stream" / "nonStream") -> NOT WS eligible
+        for mode in ["stream", "nonStream"] {
+            let mut forced_stream = make_codex_provider(
+                "lk-stream-mode",
+                "https://sub2api.luchi.cc/v1",
+                "supports_websockets = true\n",
+            );
+            forced_stream.meta = Some(ProviderMeta {
+                upstream_stream_mode: Some(mode.to_string()),
+                ..Default::default()
+            });
+            assert!(
+                !provider_supports_native_responses_ws(&forced_stream),
+                "UpstreamStreamMode={mode} must fall back to HTTP"
+            );
+        }
     }
 
     /// (a) End-to-end loopback WebSocket integration test:
@@ -3414,5 +3637,245 @@ mod tests {
         let body: Value = resp.json().await.unwrap();
         assert_eq!(body["error"]["code"], "upstream_self_forwarding");
         proxy.stop().await.expect("stop proxy");
+    }
+
+    struct QuotaProtectionOverrideGuard;
+
+    impl QuotaProtectionOverrideGuard {
+        fn force(enabled: bool) -> Self {
+            TEST_QUOTA_PROTECTION_OVERRIDE.store(if enabled { 2 } else { 1 }, Ordering::SeqCst);
+            Self
+        }
+    }
+
+    impl Drop for QuotaProtectionOverrideGuard {
+        fn drop(&mut self) {
+            TEST_QUOTA_PROTECTION_OVERRIDE.store(0, Ordering::SeqCst);
+        }
+    }
+
+    /// Managed `codex_oauth` cards and official Codex routes with `codex_quota_protection.enabled`
+    /// must fall back cleanly with `426 Upgrade Required` instead of bypassing account-boundary
+    /// validation or quota protection over raw WebSocket passthrough.
+    #[tokio::test]
+    async fn ws_managed_codex_oauth_and_official_quota_protection_return_426_fallback() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Managed codex_oauth card (auth_binding -> managed account B) must NEVER accept a WS
+        //    upgrade even when a valid bearer token (e.g. stale Account A) is sent.
+        let mut managed_oauth = Provider::with_id(
+            "codex-managed-b".to_string(),
+            "Codex Managed B".to_string(),
+            json!({ "auth": {} }),
+            None,
+        );
+        managed_oauth.category = Some("official".to_string());
+        managed_oauth.meta = Some(ProviderMeta {
+            auth_binding: Some(crate::provider::AuthBinding {
+                source: crate::provider::AuthBindingSource::ManagedAccount,
+                auth_provider: Some("codex_oauth".to_string()),
+                account_id: Some("acct_managed_b".to_string()),
+            }),
+            ..Default::default()
+        });
+        assert!(is_codex_official_provider(&managed_oauth));
+
+        let (proxy_managed, port_managed, _db1) =
+            spawn_local_proxy_with_provider(Some(managed_oauth.clone())).await;
+        let resp_managed = client
+            .get(format!("http://127.0.0.1:{port_managed}/v1/responses"))
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .header(header::AUTHORIZATION, "Bearer eyJ-stale-account-a")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_managed.status(), StatusCode::UPGRADE_REQUIRED);
+        let body_managed: Value = resp_managed.json().await.unwrap();
+        assert_eq!(body_managed["error"]["code"], "websocket_not_supported");
+        assert_eq!(body_managed["error"]["fallback_transport"], "http");
+        proxy_managed.stop().await.expect("stop managed proxy");
+
+        // 2. Non-managed official Codex card with codex_quota_protection.enabled = true must
+        //    return 426 cleanly so HTTP forwarder enforces codex_quota_protection::admit + headers.
+        let mut official = Provider::with_id(
+            "official".to_string(),
+            "OpenAI".to_string(),
+            json!({ "auth": {} }),
+            None,
+        );
+        official.category = Some("official".to_string());
+        assert!(is_codex_official_provider(&official));
+
+        let _quota_guard = QuotaProtectionOverrideGuard::force(true);
+        let (proxy_official, port_official, _db2) =
+            spawn_local_proxy_with_provider(Some(official.clone())).await;
+        let resp_official = client
+            .get(format!("http://127.0.0.1:{port_official}/v1/responses"))
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .header(header::AUTHORIZATION, "Bearer eyJ-valid-official-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_official.status(), StatusCode::UPGRADE_REQUIRED);
+        let body_official: Value = resp_official.json().await.unwrap();
+        assert_eq!(body_official["error"]["code"], "websocket_not_supported");
+        assert_eq!(body_official["error"]["fallback_transport"], "http");
+        proxy_official.stop().await.expect("stop official proxy");
+
+        // 3. Direct policy matrix check: non-managed official + quota protection OFF + valid bearer
+        //    permits WS, while any guard flips it back to HTTP fallback.
+        let mut valid_headers = HeaderMap::new();
+        valid_headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer eyJ-valid-official-token"),
+        );
+        assert!(!official_ws_requires_http_fallback(
+            &official,
+            &valid_headers,
+            OfficialWsPolicy {
+                without_official_login: false,
+                quota_protection_enabled: false,
+            }
+        ));
+        assert!(official_ws_requires_http_fallback(
+            &official,
+            &valid_headers,
+            OfficialWsPolicy {
+                without_official_login: false,
+                quota_protection_enabled: true,
+            }
+        ));
+        assert!(official_ws_requires_http_fallback(
+            &official,
+            &valid_headers,
+            OfficialWsPolicy {
+                without_official_login: true,
+                quota_protection_enabled: false,
+            }
+        ));
+        assert!(official_ws_requires_http_fallback(
+            &managed_oauth,
+            &valid_headers,
+            OfficialWsPolicy {
+                without_official_login: false,
+                quota_protection_enabled: false,
+            }
+        ));
+    }
+
+    /// Providers declaring `local_proxy_request_overrides.body` or `UpstreamStreamMode` must
+    /// return `426 Upgrade Required` instead of silently bypassing per-request rewrites, while
+    /// header-only overrides forward safe headers on WS upgrade without clobbering auth.
+    #[tokio::test]
+    async fn ws_body_override_and_upstream_stream_mode_return_426_while_header_override_forwards() {
+        let (upstream_port, captured) = spawn_mock_responses_ws_server().await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Body override -> 426 without dialing upstream
+        let mut body_override = make_codex_provider(
+            "ws-body-override",
+            &format!("http://127.0.0.1:{upstream_port}/v1"),
+            "supports_websockets = true\n",
+        );
+        body_override.meta = Some(ProviderMeta {
+            local_proxy_request_overrides: Some(crate::provider::LocalProxyRequestOverrides {
+                headers: HashMap::new(),
+                body: Some(json!({ "temperature": 0.2 })),
+            }),
+            ..Default::default()
+        });
+        let (proxy_body, port_body, _db1) =
+            spawn_local_proxy_with_provider(Some(body_override)).await;
+        let resp_body = client
+            .get(format!("http://127.0.0.1:{port_body}/v1/responses"))
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_body.status(), StatusCode::UPGRADE_REQUIRED);
+        assert!(captured.lock().unwrap().host.is_none());
+        proxy_body.stop().await.expect("stop body override proxy");
+
+        // 2. UpstreamStreamMode ("nonStream") -> 426 without dialing upstream
+        let mut stream_mode = make_codex_provider(
+            "ws-stream-mode",
+            &format!("http://127.0.0.1:{upstream_port}/v1"),
+            "supports_websockets = true\n",
+        );
+        stream_mode.meta = Some(ProviderMeta {
+            upstream_stream_mode: Some("nonStream".to_string()),
+            ..Default::default()
+        });
+        let (proxy_mode, port_mode, _db2) =
+            spawn_local_proxy_with_provider(Some(stream_mode)).await;
+        let resp_mode = client
+            .get(format!("http://127.0.0.1:{port_mode}/v1/responses"))
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_mode.status(), StatusCode::UPGRADE_REQUIRED);
+        assert!(captured.lock().unwrap().host.is_none());
+        proxy_mode.stop().await.expect("stop stream mode proxy");
+
+        // 3. Header-only override -> upgrades 101, applies safe custom header, ignores protected Authorization
+        let mut header_override = make_codex_provider(
+            "ws-header-override",
+            &format!("http://127.0.0.1:{upstream_port}/v1"),
+            "supports_websockets = true\n",
+        );
+        header_override.meta = Some(ProviderMeta {
+            local_proxy_request_overrides: Some(crate::provider::LocalProxyRequestOverrides {
+                headers: HashMap::from([
+                    ("X-Custom-Tenant".to_string(), "acme-ws".to_string()),
+                    (
+                        "Authorization".to_string(),
+                        "Bearer must-not-override".to_string(),
+                    ),
+                ]),
+                body: None,
+            }),
+            ..Default::default()
+        });
+        let (proxy_hdr, port_hdr, _db3) =
+            spawn_local_proxy_with_provider(Some(header_override)).await;
+        let ws_req = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(format!("ws://127.0.0.1:{port_hdr}/v1/responses"))
+            .header(header::HOST, format!("127.0.0.1:{port_hdr}"))
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::SEC_WEBSOCKET_VERSION, "13")
+            .header(
+                header::SEC_WEBSOCKET_KEY,
+                tungstenite::handshake::client::generate_key(),
+            )
+            .body(())
+            .unwrap();
+        let (mut ws_client, ws_resp) = tokio_tungstenite::connect_async(ws_req)
+            .await
+            .expect("header-only override should still upgrade WS");
+        assert_eq!(ws_resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+        let _ = ws_client.close(None).await;
+
+        let seen = captured.lock().unwrap().clone();
+        assert_eq!(seen.x_custom_tenant.as_deref(), Some("acme-ws"));
+        assert_eq!(
+            seen.authorization.as_deref(),
+            Some("Bearer sk-luchikey-secret")
+        );
+        proxy_hdr.stop().await.expect("stop header override proxy");
     }
 }
