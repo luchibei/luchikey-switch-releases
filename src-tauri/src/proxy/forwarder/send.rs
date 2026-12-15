@@ -780,111 +780,138 @@ impl RequestForwarder {
         deadline: Option<tokio::time::Instant>,
         send_timeout: std::time::Duration,
     ) -> Result<ProxyResponse, ProxyError> {
-        Ok(if is_socks_proxy || !preserve_exact_header_case {
-            // OpenAI / Copilot / Codex 类后端不依赖原始 header 大小写；走 reqwest
-            // 连接池，避免 raw TCP/TLS path 每次请求都重新握手。SOCKS5 也只能走 reqwest。
-            log::debug!(
-                "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, socks_proxy={is_socks_proxy})"
-            );
-            let mut client = crate::proxy::http_client::forwarder_no_redirect_for_url(url)
-                .map_err(ProxyError::ConfigError)?;
-            // 最多发送两次。未配置显式代理时客户端按「跟随系统代理」构建，而系统代理只在
-            // 构建时解析一次：系统代理在运行期退出或换端口后，全局客户端还往旧端口连、
-            // 立刻被拒。连接被拒就换一个按当前系统代理状态新建的候选客户端再试一次，重试
-            // 成功才替换全局客户端；重试也被拒说明与系统代理无关，别的上游的连接池不受影响。
-            // 重试用的是候选客户端时，记下它新建时看到的全局代际，成功后据此判断能否替换全局客户端
-            let mut candidate_generation = None;
-            let response = loop {
-                let mut request = client.request(method.clone(), url);
-                if request_is_streaming {
-                    // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
-                    // 的首包/静默期超时控制，避免长流被总时长误杀。
-                    // Only bound waiting for response headers here. Once headers arrive the
-                    // stream owns its first-chunk and idle windows; a short total reqwest
-                    // timeout would truncate otherwise healthy long completions.
-                    request = request.timeout(std::time::Duration::from_secs(24 * 60 * 60));
-                } else if deadline.is_some() || !self.non_streaming_timeout.is_zero() {
-                    // 有总截止时间时只拿剩余时间，重试不会重新获得完整的 send_timeout
-                    let remaining = effective_deadline.map_or(send_timeout, |at| {
-                        at.saturating_duration_since(tokio::time::Instant::now())
-                    });
-                    request = request.timeout(remaining);
-                }
-                for (key, value) in headers {
-                    request = request.header(key, value);
-                }
-                let header_deadline = if request_is_streaming {
-                    Some(effective_deadline.expect("streaming requests have a header deadline"))
-                } else {
-                    None
-                };
-                let send = request.body(body.clone()).send();
-                match send_awaiting_headers(send, header_deadline).await {
-                    Ok(response) => break Ok(response),
-                    Err(SendError::FirstByteTimeout) => {
-                        break Err(ProxyError::Timeout(format!(
-                            "流式响应首包超时: {}s（上游未返回响应头）",
-                            send_timeout.as_secs()
-                        )));
+        let luchikey_h2_exempt = uri.host().is_some_and(is_luchikey_gateway_host);
+        Ok(
+            if should_use_pooled_reqwest_client(
+                is_socks_proxy,
+                preserve_exact_header_case,
+                uri.host(),
+            ) {
+                // OpenAI / Copilot / Codex 类后端及自家 LuchiKey 3 域网关（Nginx + Sub2API，
+                // RFC 7540/9113 HTTP/2 header 全小写无关）均走 reqwest HTTP/2 连接池，享受
+                // H2 多路复用、http2_adaptive_window 与 idle keep-alive；SOCKS5 也只能走 reqwest。
+                log::debug!(
+                    "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, luchikey_h2_exempt={luchikey_h2_exempt}, socks_proxy={is_socks_proxy})"
+                );
+                let mut client = crate::proxy::http_client::forwarder_no_redirect_for_url(url)
+                    .map_err(ProxyError::ConfigError)?;
+                // 最多发送两次。未配置显式代理时客户端按「跟随系统代理」构建，而系统代理只在
+                // 构建时解析一次：系统代理在运行期退出或换端口后，全局客户端还往旧端口连、
+                // 立刻被拒。连接被拒就换一个按当前系统代理状态新建的候选客户端再试一次，重试
+                // 成功才替换全局客户端；重试也被拒说明与系统代理无关，别的上游的连接池不受影响。
+                // 重试用的是候选客户端时，记下它新建时看到的全局代际，成功后据此判断能否替换全局客户端
+                let mut candidate_generation = None;
+                let response = loop {
+                    let mut request = client.request(method.clone(), url);
+                    if request_is_streaming {
+                        // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
+                        // 的首包/静默期超时控制，避免长流被总时长误杀。
+                        // Only bound waiting for response headers here. Once headers arrive the
+                        // stream owns its first-chunk and idle windows; a short total reqwest
+                        // timeout would truncate otherwise healthy long completions.
+                        request = request.timeout(std::time::Duration::from_secs(24 * 60 * 60));
+                    } else if deadline.is_some() || !self.non_streaming_timeout.is_zero() {
+                        // 有总截止时间时只拿剩余时间，重试不会重新获得完整的 send_timeout
+                        let remaining = effective_deadline.map_or(send_timeout, |at| {
+                            at.saturating_duration_since(tokio::time::Instant::now())
+                        });
+                        request = request.timeout(remaining);
                     }
-                    Err(SendError::Transport(error)) => {
-                        // 截止时间已过就不再重试，保留原始连接错误
-                        let deadline_passed =
-                            effective_deadline.is_some_and(|at| at <= tokio::time::Instant::now());
-                        let candidate = if candidate_generation.is_none()
-                            && !deadline_passed
-                            && is_stale_system_proxy_refusal(&error, url)
-                        {
-                            crate::proxy::http_client::invalidate_system_proxy_cache();
-                            crate::proxy::http_client::system_proxy_no_redirect_candidate()
-                        } else {
-                            None
-                        };
-                        match candidate {
-                            Some((fresh, seen_generation)) => {
-                                log::warn!(
+                    for (key, value) in headers {
+                        request = request.header(key, value);
+                    }
+                    let header_deadline = if request_is_streaming {
+                        Some(effective_deadline.expect("streaming requests have a header deadline"))
+                    } else {
+                        None
+                    };
+                    let send = request.body(body.clone()).send();
+                    match send_awaiting_headers(send, header_deadline).await {
+                        Ok(response) => break Ok(response),
+                        Err(SendError::FirstByteTimeout) => {
+                            break Err(ProxyError::Timeout(format!(
+                                "流式响应首包超时: {}s（上游未返回响应头）",
+                                send_timeout.as_secs()
+                            )));
+                        }
+                        Err(SendError::Transport(error)) => {
+                            // 截止时间已过就不再重试，保留原始连接错误
+                            let deadline_passed = effective_deadline
+                                .is_some_and(|at| at <= tokio::time::Instant::now());
+                            let candidate = if candidate_generation.is_none()
+                                && !deadline_passed
+                                && is_stale_system_proxy_refusal(&error, url)
+                            {
+                                crate::proxy::http_client::invalidate_system_proxy_cache();
+                                crate::proxy::http_client::system_proxy_no_redirect_candidate()
+                            } else {
+                                None
+                            };
+                            match candidate {
+                                Some((fresh, seen_generation)) => {
+                                    log::warn!(
                                     "[Forwarder] System proxy connection refused for {target_for_log}, retrying with refreshed system-proxy client"
                                 );
-                                client = fresh;
-                                candidate_generation = Some(seen_generation);
+                                    client = fresh;
+                                    candidate_generation = Some(seen_generation);
+                                }
+                                None => break Err(map_reqwest_send_error(error)),
                             }
-                            None => break Err(map_reqwest_send_error(error)),
                         }
                     }
+                };
+                let response = response?;
+                if let Some(seen_generation) = candidate_generation {
+                    crate::proxy::http_client::adopt_system_proxy_no_redirect_candidate(
+                        client,
+                        seen_generation,
+                    );
                 }
-            };
-            let response = response?;
-            if let Some(seen_generation) = candidate_generation {
-                crate::proxy::http_client::adopt_system_proxy_no_redirect_candidate(
-                    client,
-                    seen_generation,
-                );
-            }
-            ProxyResponse::Reqwest(response)
-        } else {
-            // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
-            // 如果有 HTTP 代理，hyper_client 会用 CONNECT 隧道穿过代理
-            let send = crate::proxy::hyper_client::send_request(
-                uri.clone(),
-                target_for_log,
-                method.clone(),
-                headers.clone(),
-                extensions.clone(),
-                body,
-                send_timeout,
-                effective_proxy_url,
-            );
-            if let Some(deadline) = effective_deadline {
-                tokio::time::timeout_at(deadline, send)
-                    .await
-                    .map_err(|_| {
-                        ProxyError::Timeout("Upstream response header deadline elapsed".into())
-                    })??
+                ProxyResponse::Reqwest(response)
             } else {
-                send.await?
-            }
-        })
+                // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
+                // 如果有 HTTP 代理，hyper_client 会用 CONNECT 隧道穿过代理
+                let send = crate::proxy::hyper_client::send_request(
+                    uri.clone(),
+                    target_for_log,
+                    method.clone(),
+                    headers.clone(),
+                    extensions.clone(),
+                    body,
+                    send_timeout,
+                    effective_proxy_url,
+                );
+                if let Some(deadline) = effective_deadline {
+                    tokio::time::timeout_at(deadline, send)
+                        .await
+                        .map_err(|_| {
+                            ProxyError::Timeout("Upstream response header deadline elapsed".into())
+                        })??
+                } else {
+                    send.await?
+                }
+            },
+        )
     }
+}
+
+/// Decide whether an upstream request should use the pooled `reqwest` client (HTTP/2
+/// multiplexing + adaptive window + keep-alive) rather than the HTTP/1.1 raw header-case
+/// preserving `hyper_client` path.
+///
+/// LuchiKey's own 3-domain gateways (`*.luchikey.com`, `*.luchikey.cn`, `*.luchi.cc`)
+/// terminate on Nginx + Sub2API and are strictly header-case-insensitive (and RFC 7540/9113
+/// mandates lowercase headers on HTTP/2), so exempting them lets Claude/Anthropic traffic
+/// reuse HTTP/2 streams instead of falling back to HTTP/1.1 per-request connections.
+/// Third-party upstreams keep exact HTTP/1.1 header casing unchanged.
+pub(super) fn should_use_pooled_reqwest_client(
+    is_socks_proxy: bool,
+    preserve_exact_header_case: bool,
+    target_host: Option<&str>,
+) -> bool {
+    is_socks_proxy
+        || !preserve_exact_header_case
+        || target_host.is_some_and(is_luchikey_gateway_host)
 }
 
 /// pooled reqwest 路径一次发送没拿到响应头
@@ -1918,5 +1945,49 @@ mod tests {
         cn_srv.abort();
         com_srv.abort();
         global_host_cooldown().clear();
+    }
+
+    #[test]
+    fn luchikey_three_domains_exempt_exact_header_case_for_reqwest_h2_pool() {
+        for host in [
+            "sub2api.luchikey.com",
+            "api.luchikey.com",
+            "sub2api.luchikey.cn",
+            "api.luchikey.cn",
+            "sub2api.luchi.cc",
+            "api.luchi.cc",
+            "SUB2API.LUCHI.CC.",
+        ] {
+            assert!(
+                should_use_pooled_reqwest_client(false, true, Some(host)),
+                "LuchiKey gateway host {host} must bypass HTTP/1.1 header-case path and use reqwest H2 pool"
+            );
+        }
+
+        // Third-party upstreams, spoofed domains, apex domains, IP literals, and missing hosts
+        // MUST preserve exact HTTP/1.1 header casing when requested without SOCKS5.
+        for third_party in [
+            Some("api.anthropic.com"),
+            Some("api.openai.com"),
+            Some("sub2api.luchikey.com.evil.com"),
+            Some("evil-luchi.cc"),
+            Some("luchikey.com"),
+            Some("luchi.cc"),
+            Some("127.0.0.1"),
+            None,
+        ] {
+            assert!(
+                !should_use_pooled_reqwest_client(false, true, third_party),
+                "third-party host {third_party:?} must stay on HTTP/1.1 exact header-case path"
+            );
+            assert!(
+                should_use_pooled_reqwest_client(false, false, third_party),
+                "preserve_exact_header_case=false must use reqwest pool for {third_party:?}"
+            );
+            assert!(
+                should_use_pooled_reqwest_client(true, true, third_party),
+                "SOCKS5 proxy must always use reqwest pool for {third_party:?}"
+            );
+        }
     }
 }
