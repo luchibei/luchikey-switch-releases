@@ -251,6 +251,7 @@ describe("relay Codex config", () => {
       model_catalog_url:
         "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.2-sol",
       wire_api: "responses",
+      supports_websockets: true,
       requires_openai_auth: true,
       http_headers: {
         "x-openai-actor-authorization": "local-image-extension",
@@ -413,6 +414,7 @@ describe("relay Codex config", () => {
     const defaultConfig = parseToml(
       buildRelayCodexConfig(undefined, undefined, {}),
     ) as Record<string, any>;
+    expect(defaultConfig.model_providers.custom.supports_websockets).toBe(true);
     expect(defaultConfig.model_providers.custom.http_headers).toEqual({
       "x-openai-actor-authorization": "local-image-extension",
     });

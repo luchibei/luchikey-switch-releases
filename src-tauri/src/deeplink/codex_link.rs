@@ -210,6 +210,18 @@ impl CodexLinkConfig {
         if let Some(catalog) = non_empty_str(table.get("model_catalog_url")) {
             check_catalog_origin(&catalog, endpoint)?;
         }
+        // LuchiKey 官方网关全站支持 Codex Responses WebSocket；深链接未显式声明
+        // `supports_websockets` 时自动补齐 `true`（显式 `false` 与第三方中转保持原样）。
+        if !table.contains_key("supports_websockets")
+            && non_empty_str(table.get("wire_api"))
+                .is_none_or(|api| api.eq_ignore_ascii_case("responses"))
+            && Url::parse(endpoint)
+                .ok()
+                .and_then(|url| url.host_str().map(crate::proxy::request_compression::is_luchikey_gateway_host))
+                .unwrap_or(false)
+        {
+            table.insert("supports_websockets", toml_edit::value(true));
+        }
 
         let mut providers = Table::new();
         providers.set_implicit(true);

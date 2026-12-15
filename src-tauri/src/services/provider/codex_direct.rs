@@ -674,21 +674,37 @@ pub(crate) fn plan(
                     id,
                     table,
                     auth: kind,
-                } if id == ROUTE_ID => (RouteWrite::Custom(table.clone()), Some(*kind), auth),
+                } if id == ROUTE_ID => {
+                    let mut direct_table = table.clone();
+                    if !direct_table.contains_key("supports_websockets")
+                        && crate::proxy::ws::provider_supports_native_responses_ws(provider)
+                    {
+                        direct_table.insert("supports_websockets", toml_edit::value(true));
+                    }
+                    (RouteWrite::Custom(direct_table), Some(*kind), auth)
+                }
                 // 用户自己起的 id：选路和表都用它，旧会话和新会话留在同一组。
                 Route::Custom {
                     id,
                     table,
                     auth: kind,
-                } => (
-                    RouteWrite::Own {
-                        id: id.clone(),
-                        table: table.clone(),
-                        dormant_base_url: configured_proxy_base_url(db),
-                    },
-                    Some(*kind),
-                    auth,
-                ),
+                } => {
+                    let mut direct_table = table.clone();
+                    if !direct_table.contains_key("supports_websockets")
+                        && crate::proxy::ws::provider_supports_native_responses_ws(provider)
+                    {
+                        direct_table.insert("supports_websockets", toml_edit::value(true));
+                    }
+                    (
+                        RouteWrite::Own {
+                            id: id.clone(),
+                            table: direct_table,
+                            dormant_base_url: configured_proxy_base_url(db),
+                        },
+                        Some(*kind),
+                        auth,
+                    )
+                }
                 Route::BuiltIn { id, table } => (
                     RouteWrite::BuiltIn {
                         id: id.clone(),
@@ -1913,5 +1929,44 @@ mod tests {
             panic!("expected custom route table");
         };
         assert!(stack_table.get("supports_websockets").is_none());
+
+        // 5. Direct mode also enables supports_websockets = true for LuchiKey when omitted,
+        //    preserves explicit supports_websockets = false, and leaves third parties untouched.
+        let direct_lk_plan = plan(&db, &Owner::None, &Target::Direct(Some(&lk)), &prepared).unwrap();
+        let RouteWrite::Custom(ref direct_lk_table) = direct_lk_plan.config.route else {
+            panic!("expected custom direct route table");
+        };
+        assert_eq!(
+            direct_lk_table
+                .get("supports_websockets")
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        let lk_off = make(
+            "lk-off",
+            "https://sub2api.luchi.cc/v1",
+            "supports_websockets = false\n",
+            None,
+        );
+        let direct_off_plan =
+            plan(&db, &Owner::None, &Target::Direct(Some(&lk_off)), &prepared).unwrap();
+        let RouteWrite::Custom(ref direct_off_table) = direct_off_plan.config.route else {
+            panic!("expected custom direct route table");
+        };
+        assert_eq!(
+            direct_off_table
+                .get("supports_websockets")
+                .and_then(|v| v.as_bool()),
+            Some(false)
+        );
+
+        let third_direct = make("moon-direct", "https://api.moonshot.cn/v1", "", None);
+        let direct_third_plan =
+            plan(&db, &Owner::None, &Target::Direct(Some(&third_direct)), &prepared).unwrap();
+        let RouteWrite::Custom(ref direct_third_table) = direct_third_plan.config.route else {
+            panic!("expected custom direct route table");
+        };
+        assert!(direct_third_table.get("supports_websockets").is_none());
     }
 }

@@ -920,6 +920,53 @@ fn codex_link_config_whitelist_override_and_projection() {
 }
 
 #[test]
+fn codex_link_defaults_supports_websockets_for_luchikey_endpoints_only() {
+    // 1. LuchiKey gateway without explicit supports_websockets -> defaults to true
+    let lk_omitted = import_codex_with_config(
+        json!({
+            "config": "[model_providers.sub2api]\nbase_url = \"https://sub2api.luchi.cc/v1\"\nwire_api = \"responses\"\n"
+        }),
+        Some("https://sub2api.luchi.cc/v1"),
+        Some("gpt-6.3-astra"),
+    )
+    .unwrap();
+    let lk_doc = row_config(&lk_omitted);
+    assert_eq!(
+        lk_doc["model_providers"]["custom"]["supports_websockets"].as_bool(),
+        Some(true)
+    );
+
+    // 2. LuchiKey gateway with explicit supports_websockets = false -> preserved
+    let lk_explicit_false = import_codex_with_config(
+        json!({
+            "config": "[model_providers.sub2api]\nbase_url = \"https://sub2api.luchikey.com/v1\"\nwire_api = \"responses\"\nsupports_websockets = false\n"
+        }),
+        Some("https://sub2api.luchikey.com/v1"),
+        Some("gpt-6.3-astra"),
+    )
+    .unwrap();
+    let lk_false_doc = row_config(&lk_explicit_false);
+    assert_eq!(
+        lk_false_doc["model_providers"]["custom"]["supports_websockets"].as_bool(),
+        Some(false)
+    );
+
+    // 3. Third-party gateway without explicit supports_websockets -> stays omitted
+    let third_party = import_codex_with_config(
+        json!({
+            "config": "[model_providers.other]\nbase_url = \"https://api.relay.example/v1\"\nwire_api = \"responses\"\n"
+        }),
+        Some("https://api.relay.example/v1"),
+        Some("gpt-6.2-sol"),
+    )
+    .unwrap();
+    let third_doc = row_config(&third_party);
+    assert!(third_doc["model_providers"]["custom"]
+        .get("supports_websockets")
+        .is_none());
+}
+
+#[test]
 fn codex_link_config_rejects_untrusted_sources_and_cross_origin_catalog() {
     // 跨源 model_catalog_url 会把鉴权发往确认框未展示的域名
     let cross_origin = json!({

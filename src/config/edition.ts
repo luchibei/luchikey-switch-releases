@@ -288,6 +288,7 @@ export function buildRelayCodexConfig(
     // Let Codex discover model-specific modes such as Astra's persistent mode.
     ...(catalog ? [`model_catalog_url = ${tomlString(catalog)}`] : []),
     `wire_api = "responses"`,
+    `supports_websockets = true`,
     `requires_openai_auth = true`,
     ...(options.allowImageGeneration !== false
       ? [CODEX_IMAGE_EXTENSION_HEADERS_LINE]
