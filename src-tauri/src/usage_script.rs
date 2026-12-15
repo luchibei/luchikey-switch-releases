@@ -278,16 +278,56 @@ async fn read_response_text_limited(
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn build_usage_request(
+const LUCHIKEY_USAGE_RELAY_HOSTS: &[&str] = &[
+    "sub2api.luchi.cc",
+    "sub2api.luchikey.cn",
+    "sub2api.luchikey.com",
+];
+
+/// 对 LuchiKey 自有中转站三域（`.cc` / `.cn` / `.com`）生成环形回退候选 URL，
+/// 起点始终是用户当前配置的域名；第三方域名原样返回单元素列表，不跨站改写。
+fn luchikey_usage_failover_urls(url: &str) -> Vec<String> {
+    let Ok(parsed) = Url::parse(url) else {
+        return vec![url.to_string()];
+    };
+    let Some(host) = parsed.host_str() else {
+        return vec![url.to_string()];
+    };
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    let Some(start_idx) = LUCHIKEY_USAGE_RELAY_HOSTS
+        .iter()
+        .position(|h| *h == normalized)
+    else {
+        return vec![url.to_string()];
+    };
+    let len = LUCHIKEY_USAGE_RELAY_HOSTS.len();
+    let mut out = Vec::with_capacity(len);
+    out.push(url.to_string());
+    for step in 1..len {
+        let target_host = LUCHIKEY_USAGE_RELAY_HOSTS[(start_idx + step) % len];
+        let mut cloned = parsed.clone();
+        if cloned.set_host(Some(target_host)).is_ok() {
+            out.push(cloned.to_string());
+        }
+    }
+    out
+}
+
+fn build_usage_request_for_url(
     client: &reqwest::Client,
     method: &reqwest::Method,
+    target_url: &str,
     config: &RequestConfig,
     request_timeout: std::time::Duration,
+    strip_host_header: bool,
 ) -> reqwest::RequestBuilder {
     let mut req = client
-        .request(method.clone(), &config.url)
+        .request(method.clone(), target_url)
         .timeout(request_timeout);
     for (k, v) in &config.headers {
+        if strip_host_header && k.eq_ignore_ascii_case("host") {
+            continue;
+        }
         req = req.header(k, v);
     }
     if let Some(body) = &config.body {
@@ -296,15 +336,24 @@ fn build_usage_request(
     req
 }
 
-async fn send_once(
+async fn send_once_to_url(
     client: &reqwest::Client,
     method: &reqwest::Method,
+    target_url: &str,
     config: &RequestConfig,
     request_timeout: std::time::Duration,
+    strip_host_header: bool,
 ) -> Result<reqwest::Response, reqwest::Error> {
-    build_usage_request(client, method, config, request_timeout)
-        .send()
-        .await
+    build_usage_request_for_url(
+        client,
+        method,
+        target_url,
+        config,
+        request_timeout,
+        strip_host_header,
+    )
+    .send()
+    .await
 }
 
 fn collect_error_source_chain(err: &dyn std::error::Error) -> String {
@@ -419,6 +468,81 @@ fn is_retryable_pooled_transport_error(err: &reqwest::Error) -> bool {
         || chain.contains("broken pipe")
         || chain.contains("incomplete message")
         || chain.contains("connection closed before message completed")
+        || chain.contains("connection aborted")
+        || chain.contains("channel closed")
+        || chain.contains("body write aborted")
+        || chain.contains("goaway")
+        || chain.contains("http2")
+        || chain.contains("stream error")
+        || chain.contains("bad record mac")
+}
+
+fn is_loopback_proxy_fallback_error(err: &reqwest::Error) -> bool {
+    if err.is_connect()
+        || err.is_timeout()
+        || crate::proxy::http_client::is_connection_refused_error(err)
+    {
+        return true;
+    }
+    let chain = collect_error_source_chain(err).to_ascii_lowercase();
+    chain.contains("connection reset")
+        || chain.contains("unexpected eof")
+        || chain.contains("broken pipe")
+        || chain.contains("connection aborted")
+        || chain.contains("proxy")
+}
+
+fn is_luchikey_usage_failover_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 502 | 503 | 504)
+}
+
+/// 脱敏 HTTP 错误体预览：剥除可能出现的任意内部/上游 URL 与 sk- 密钥片段，避免向终端用户泄露上游细节。
+fn sanitize_http_error_preview(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(200));
+    let mut rest = raw;
+    while !rest.is_empty() {
+        if let Some(pos) = rest
+            .find("https://")
+            .into_iter()
+            .chain(rest.find("http://"))
+            .min()
+        {
+            cleaned.push_str(&rest[..pos]);
+            cleaned.push_str("[redacted-url]");
+            let after = &rest[pos..];
+            let end = after
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | ',')
+                })
+                .unwrap_or(after.len());
+            rest = &after[end..];
+        } else {
+            cleaned.push_str(rest);
+            break;
+        }
+    }
+    let mut final_out = String::with_capacity(cleaned.len().min(200));
+    let mut rem = cleaned.as_str();
+    while let Some(pos) = rem.find("sk-") {
+        final_out.push_str(&rem[..pos]);
+        final_out.push_str("sk-***");
+        let after = &rem[pos + 3..];
+        let end = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+            .unwrap_or(after.len());
+        rem = &after[end..];
+    }
+    final_out.push_str(rem);
+
+    if final_out.len() > 200 {
+        let mut safe_cut = 200usize;
+        while !final_out.is_char_boundary(safe_cut) {
+            safe_cut = safe_cut.saturating_sub(1);
+        }
+        format!("{}...", &final_out[..safe_cut])
+    } else {
+        final_out
+    }
 }
 
 fn format_usage_request_error(
@@ -435,6 +559,106 @@ fn format_usage_request_error(
     )
 }
 
+async fn send_single_candidate(
+    config: &RequestConfig,
+    target_url: &str,
+    method: &reqwest::Method,
+    is_idempotent: bool,
+    strip_host_header: bool,
+    attempt_timeout: std::time::Duration,
+    explicit_proxy: Option<&str>,
+    active_proxy: Option<&str>,
+    primary_client: &reqwest::Client,
+) -> Result<reqwest::Response, AppError> {
+    let attempt_deadline = std::time::Instant::now() + attempt_timeout;
+    match send_once_to_url(
+        primary_client,
+        method,
+        target_url,
+        config,
+        attempt_timeout,
+        strip_host_header,
+    )
+    .await
+    {
+        Ok(r) => Ok(r),
+        Err(first_err) => {
+            let remaining = attempt_deadline.saturating_duration_since(std::time::Instant::now());
+            let retry_timeout = remaining
+                .max(std::time::Duration::from_secs(4))
+                .min(attempt_timeout);
+            if is_idempotent
+                && explicit_proxy.is_none()
+                && is_loopback_proxy_fallback_error(&first_err)
+                && active_proxy.is_some_and(crate::proxy::http_client::is_loopback_url)
+            {
+                let masked = active_proxy
+                    .map(crate::proxy::http_client::mask_url)
+                    .unwrap_or_default();
+                log::warn!(
+                    "[UsageScript] Loopback system proxy ({masked}) failed, falling back to direct connection"
+                );
+                let direct_client =
+                    crate::proxy::http_client::fresh_no_redirect_direct().map_err(|e| {
+                        AppError::localized(
+                            "usage_script.http_client_failed",
+                            format!("创建 HTTP 客户端失败: {e}"),
+                            format!("Failed to build HTTP client: {e}"),
+                        )
+                    })?;
+                send_once_to_url(
+                    &direct_client,
+                    method,
+                    target_url,
+                    config,
+                    retry_timeout,
+                    strip_host_header,
+                )
+                .await
+                .map_err(|direct_err| {
+                    let (direct_zh, direct_en) = format_usage_request_error(&direct_err, None);
+                    AppError::localized(
+                        "usage_script.request_failed",
+                        format!("代理连接失败（{masked}），直连也失败: {direct_zh}"),
+                        format!(
+                            "Proxy connection failed ({masked}) and direct fallback failed: {direct_en}"
+                        ),
+                    )
+                })
+            } else if is_idempotent
+                && !remaining.is_zero()
+                && is_retryable_pooled_transport_error(&first_err)
+            {
+                let fresh_client = crate::proxy::http_client::fresh_no_redirect_for_url(target_url)
+                    .map_err(|e| {
+                        AppError::localized(
+                            "usage_script.http_client_failed",
+                            format!("创建 HTTP 客户端失败: {e}"),
+                            format!("Failed to build HTTP client: {e}"),
+                        )
+                    })?;
+                let retry_proxy = crate::proxy::http_client::effective_proxy_url_for(target_url);
+                send_once_to_url(
+                    &fresh_client,
+                    method,
+                    target_url,
+                    config,
+                    remaining,
+                    strip_host_header,
+                )
+                .await
+                .map_err(|retry_err| {
+                    let (zh, en) = format_usage_request_error(&retry_err, retry_proxy.as_deref());
+                    AppError::localized("usage_script.request_failed", zh, en)
+                })
+            } else {
+                let (zh, en) = format_usage_request_error(&first_err, active_proxy);
+                Err(AppError::localized("usage_script.request_failed", zh, en))
+            }
+        }
+    }
+}
+
 async fn send_http_request_with_context(
     config: &RequestConfig,
     timeout_secs: u64,
@@ -442,8 +666,34 @@ async fn send_http_request_with_context(
     active_proxy: Option<String>,
     primary_client: reqwest::Client,
 ) -> Result<String, AppError> {
+    let candidates = if config.method.eq_ignore_ascii_case("GET")
+        || config.method.eq_ignore_ascii_case("HEAD")
+    {
+        luchikey_usage_failover_urls(&config.url)
+    } else {
+        vec![config.url.clone()]
+    };
+    send_http_request_with_candidates(
+        config,
+        &candidates,
+        timeout_secs,
+        explicit_proxy,
+        active_proxy,
+        primary_client,
+    )
+    .await
+}
+
+async fn send_http_request_with_candidates(
+    config: &RequestConfig,
+    candidates: &[String],
+    timeout_secs: u64,
+    explicit_proxy: Option<String>,
+    active_proxy: Option<String>,
+    primary_client: reqwest::Client,
+) -> Result<String, AppError> {
     // 约束超时范围，防止异常配置导致长时间阻塞（最小 2 秒，最大 30 秒）
-    let request_timeout = std::time::Duration::from_secs(timeout_secs.clamp(2, 30));
+    let base_timeout = std::time::Duration::from_secs(timeout_secs.clamp(2, 30));
 
     // 严格校验 HTTP 方法，非法值不回退为 GET
     let method: reqwest::Method = config.method.parse().map_err(|_| {
@@ -455,97 +705,112 @@ async fn send_http_request_with_context(
     })?;
 
     let is_idempotent = matches!(method, reqwest::Method::GET | reqwest::Method::HEAD);
-    let total_deadline = std::time::Instant::now() + request_timeout;
-    let resp = match send_once(&primary_client, &method, config, request_timeout).await {
-        Ok(r) => r,
-        Err(first_err) => {
-            let remaining = total_deadline.saturating_duration_since(std::time::Instant::now());
-            if is_idempotent
-                && !remaining.is_zero()
-                && explicit_proxy.is_none()
-                && first_err.is_connect()
-                && crate::proxy::http_client::is_connection_refused_error(&first_err)
-                && active_proxy
-                    .as_deref()
-                    .is_some_and(crate::proxy::http_client::is_loopback_url)
-            {
-                let masked = active_proxy
-                    .as_deref()
-                    .map(crate::proxy::http_client::mask_url)
-                    .unwrap_or_default();
-                log::warn!(
-                    "[UsageScript] Loopback system proxy ({masked}) failed to connect, falling back to direct connection"
-                );
-                let direct_client =
-                    crate::proxy::http_client::fresh_no_redirect_direct().map_err(|e| {
-                        AppError::localized(
-                            "usage_script.http_client_failed",
-                            format!("创建 HTTP 客户端失败: {e}"),
-                            format!("Failed to build HTTP client: {e}"),
-                        )
-                    })?;
-                send_once(&direct_client, &method, config, remaining)
-                    .await
-                    .map_err(|direct_err| {
-                        let (direct_zh, direct_en) = format_usage_request_error(&direct_err, None);
-                        AppError::localized(
-                            "usage_script.request_failed",
-                            format!("代理连接失败（{masked}），直连也失败: {direct_zh}"),
-                            format!(
-                                "Proxy connection failed ({masked}) and direct fallback failed: {direct_en}"
-                            ),
-                        )
-                    })?
-            } else if is_idempotent
-                && !remaining.is_zero()
-                && is_retryable_pooled_transport_error(&first_err)
-            {
-                let fresh_client = crate::proxy::http_client::fresh_no_redirect_for_url(
-                    &config.url,
-                )
-                .map_err(|e| {
-                    AppError::localized(
-                        "usage_script.http_client_failed",
-                        format!("创建 HTTP 客户端失败: {e}"),
-                        format!("Failed to build HTTP client: {e}"),
-                    )
-                })?;
-                let retry_proxy = crate::proxy::http_client::effective_proxy_url_for(&config.url);
-                send_once(&fresh_client, &method, config, remaining)
-                    .await
-                    .map_err(|retry_err| {
-                        let (zh, en) =
-                            format_usage_request_error(&retry_err, retry_proxy.as_deref());
-                        AppError::localized("usage_script.request_failed", zh, en)
-                    })?
-            } else {
-                let (zh, en) = format_usage_request_error(&first_err, active_proxy.as_deref());
-                return Err(AppError::localized("usage_script.request_failed", zh, en));
-            }
-        }
+    let candidate_list: Vec<String> = if is_idempotent && !candidates.is_empty() {
+        candidates.to_vec()
+    } else {
+        vec![config.url.clone()]
     };
+    let multi_candidate = candidate_list.len() > 1;
+    let total_budget = if multi_candidate {
+        base_timeout
+            .max(std::time::Duration::from_secs(18))
+            .min(std::time::Duration::from_secs(30))
+    } else {
+        base_timeout
+    };
+    let total_deadline = std::time::Instant::now() + total_budget;
 
-    let status = resp.status();
-    let text = read_response_text_limited(resp, MAX_USAGE_RESPONSE_BYTES).await?;
-
-    if !status.is_success() {
-        let preview = if text.len() > 200 {
-            let mut safe_cut = 200usize;
-            while !text.is_char_boundary(safe_cut) {
-                safe_cut = safe_cut.saturating_sub(1);
-            }
-            format!("{}...", &text[..safe_cut])
+    let mut last_err: Option<AppError> = None;
+    for (idx, candidate_url) in candidate_list.iter().enumerate() {
+        let remaining = total_deadline.saturating_duration_since(std::time::Instant::now());
+        if idx > 0 && remaining.is_zero() {
+            break;
+        }
+        let left = (candidate_list.len() - idx) as u32;
+        let attempt_timeout = if multi_candidate {
+            let fair = remaining / left;
+            fair.max(std::time::Duration::from_secs(6))
+                .min(remaining.max(std::time::Duration::from_secs(2)))
+                .min(base_timeout)
         } else {
-            text.clone()
+            base_timeout
         };
-        return Err(AppError::localized(
-            "usage_script.http_error",
-            format!("HTTP {status} : {preview}"),
-            format!("HTTP {status} : {preview}"),
-        ));
+        let strip_host = idx > 0;
+        let attempt_client = if idx == 0 {
+            primary_client.clone()
+        } else {
+            crate::proxy::http_client::fresh_no_redirect_for_url(candidate_url)
+                .unwrap_or_else(|_| primary_client.clone())
+        };
+        let attempt_proxy = if idx == 0 {
+            active_proxy.clone()
+        } else {
+            crate::proxy::http_client::effective_proxy_url_for(candidate_url)
+        };
+
+        let resp = match send_single_candidate(
+            config,
+            candidate_url,
+            &method,
+            is_idempotent,
+            strip_host,
+            attempt_timeout,
+            explicit_proxy.as_deref(),
+            attempt_proxy.as_deref(),
+            &attempt_client,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(err) => {
+                last_err = Some(err);
+                continue;
+            }
+        };
+
+        let status = resp.status();
+        let text = match read_response_text_limited(resp, MAX_USAGE_RESPONSE_BYTES).await {
+            Ok(body) => body,
+            Err(err) => {
+                if multi_candidate && idx + 1 < candidate_list.len() {
+                    last_err = Some(err);
+                    continue;
+                }
+                return Err(err);
+            }
+        };
+
+        if !status.is_success() {
+            if multi_candidate
+                && idx + 1 < candidate_list.len()
+                && is_luchikey_usage_failover_status(status)
+            {
+                let preview = sanitize_http_error_preview(&text);
+                last_err = Some(AppError::localized(
+                    "usage_script.http_error",
+                    format!("HTTP {status} : {preview}"),
+                    format!("HTTP {status} : {preview}"),
+                ));
+                continue;
+            }
+            let preview = sanitize_http_error_preview(&text);
+            return Err(AppError::localized(
+                "usage_script.http_error",
+                format!("HTTP {status} : {preview}"),
+                format!("HTTP {status} : {preview}"),
+            ));
+        }
+
+        return Ok(text);
     }
 
-    Ok(text)
+    Err(last_err.unwrap_or_else(|| {
+        AppError::localized(
+            "usage_script.request_failed",
+            "请求超时，请检查网络或代理".to_string(),
+            "Request timed out; check your network or proxy".to_string(),
+        )
+    }))
 }
 
 /// 发送 HTTP 请求
@@ -1513,5 +1778,178 @@ mod tests {
         );
 
         server.abort();
+    }
+
+    #[test]
+    fn luchikey_usage_failover_urls_rotates_only_three_official_relay_hosts() {
+        assert_eq!(
+            luchikey_usage_failover_urls("https://sub2api.luchi.cc/v1/usage?days=7"),
+            vec![
+                "https://sub2api.luchi.cc/v1/usage?days=7",
+                "https://sub2api.luchikey.cn/v1/usage?days=7",
+                "https://sub2api.luchikey.com/v1/usage?days=7",
+            ]
+        );
+        assert_eq!(
+            luchikey_usage_failover_urls("https://sub2api.luchikey.cn/v1/usage"),
+            vec![
+                "https://sub2api.luchikey.cn/v1/usage",
+                "https://sub2api.luchikey.com/v1/usage",
+                "https://sub2api.luchi.cc/v1/usage",
+            ]
+        );
+        assert_eq!(
+            luchikey_usage_failover_urls("https://sub2api.luchikey.com/v1/usage"),
+            vec![
+                "https://sub2api.luchikey.com/v1/usage",
+                "https://sub2api.luchi.cc/v1/usage",
+                "https://sub2api.luchikey.cn/v1/usage",
+            ]
+        );
+        // Third-party or non-gateway hosts must never be rewritten.
+        assert_eq!(
+            luchikey_usage_failover_urls("https://api.example.com/v1/usage"),
+            vec!["https://api.example.com/v1/usage"]
+        );
+        assert_eq!(
+            luchikey_usage_failover_urls("https://evil.sub2api.luchi.cc.attacker.example/v1/usage"),
+            vec!["https://evil.sub2api.luchi.cc.attacker.example/v1/usage"]
+        );
+    }
+
+    #[test]
+    fn sanitize_http_error_preview_redacts_urls_and_api_keys_without_exposing_upstream() {
+        let raw = r#"upstream https://secret-upstream.internal/v1/usage failed with key sk-liveSecret1234567890"#;
+        let sanitized = sanitize_http_error_preview(raw);
+        assert!(
+            !sanitized.contains("secret-upstream.internal"),
+            "sanitized={sanitized}"
+        );
+        assert!(
+            !sanitized.contains("sk-liveSecret"),
+            "sanitized={sanitized}"
+        );
+        assert!(sanitized.contains("[redacted-url]"));
+        assert!(sanitized.contains("sk-***"));
+
+        let clean = r#"{"error":{"code":"GROUP_DELETED","message":"API Key 所属分组已删除"}}"#;
+        assert_eq!(sanitize_http_error_preview(clean), clean);
+    }
+
+    #[tokio::test]
+    async fn send_http_request_with_candidates_fails_over_on_transport_and_503_but_stops_on_403() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        // Dead port simulates unreachable primary domain
+        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        drop(dead);
+
+        // 503 mirror simulates transient gateway error
+        let s503_hits = Arc::new(AtomicUsize::new(0));
+        let s503_hits_c = s503_hits.clone();
+        let s503_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let s503_addr = s503_listener.local_addr().unwrap();
+        let s503_app = axum::Router::new().route(
+            "/v1/usage",
+            axum::routing::get(move || {
+                let h = s503_hits_c.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    (axum::http::StatusCode::SERVICE_UNAVAILABLE, "transient 503")
+                }
+            }),
+        );
+        let s503_srv = tokio::spawn(async move {
+            let _ = axum::serve(s503_listener, s503_app).await;
+        });
+
+        // 200 mirror succeeds
+        let ok_hits = Arc::new(AtomicUsize::new(0));
+        let ok_hits_c = ok_hits.clone();
+        let ok_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok_addr = ok_listener.local_addr().unwrap();
+        let ok_app = axum::Router::new().route(
+            "/v1/usage",
+            axum::routing::get(move || {
+                let h = ok_hits_c.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    r#"{"remaining":99.5}"#
+                }
+            }),
+        );
+        let ok_srv = tokio::spawn(async move {
+            let _ = axum::serve(ok_listener, ok_app).await;
+        });
+
+        // 403 server must stop failover immediately (business rejection)
+        let f403_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let f403_addr = f403_listener.local_addr().unwrap();
+        let f403_app = axum::Router::new().route(
+            "/v1/usage",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::FORBIDDEN,
+                    r#"{"code":"GROUP_DELETED"}"#,
+                )
+            }),
+        );
+        let f403_srv = tokio::spawn(async move {
+            let _ = axum::serve(f403_listener, f403_app).await;
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        // 1. Transport error -> 503 -> 200 succeeds!
+        let cfg = RequestConfig {
+            url: format!("http://{dead_addr}/v1/usage"),
+            method: "GET".to_string(),
+            headers: HashMap::new(),
+            body: None,
+        };
+        let candidates = vec![
+            format!("http://{dead_addr}/v1/usage"),
+            format!("http://{s503_addr}/v1/usage"),
+            format!("http://{ok_addr}/v1/usage"),
+        ];
+        let body =
+            send_http_request_with_candidates(&cfg, &candidates, 10, None, None, client.clone())
+                .await
+                .expect("3-candidate failover must recover on healthy mirror");
+        assert_eq!(body, r#"{"remaining":99.5}"#);
+        assert_eq!(s503_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(ok_hits.load(Ordering::SeqCst), 1);
+
+        // 2. 403 must NOT fail over to ok mirror
+        let cfg_403 = RequestConfig {
+            url: format!("http://{f403_addr}/v1/usage"),
+            method: "GET".to_string(),
+            headers: HashMap::new(),
+            body: None,
+        };
+        let candidates_403 = vec![
+            format!("http://{f403_addr}/v1/usage"),
+            format!("http://{ok_addr}/v1/usage"),
+        ];
+        let err =
+            send_http_request_with_candidates(&cfg_403, &candidates_403, 10, None, None, client)
+                .await
+                .expect_err("403 business error must not fail over");
+        assert!(err.to_string().contains("403"), "err={err}");
+        assert_eq!(
+            ok_hits.load(Ordering::SeqCst),
+            1,
+            "healthy mirror must not be hit after 403"
+        );
+
+        s503_srv.abort();
+        ok_srv.abort();
+        f403_srv.abort();
     }
 }
