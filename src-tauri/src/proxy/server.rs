@@ -279,7 +279,8 @@ impl ProxyServer {
 
                             let conn = hyper::server::conn::http1::Builder::new()
                                 .preserve_header_case(true)
-                                .serve_connection(TokioIo::new(stream), service);
+                                .serve_connection(TokioIo::new(stream), service)
+                                .with_upgrades();
                             tokio::pin!(conn);
 
                             tokio::select! {
