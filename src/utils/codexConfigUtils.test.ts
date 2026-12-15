@@ -3,6 +3,7 @@ import { parse as parseToml } from "smol-toml";
 import {
   CODEX_IMAGE_EXTENSION_HEADER,
   CODEX_IMAGE_EXTENSION_VALUE,
+  buildRelayCodexCatalogUrl,
   codexApiFormatFromWireApi,
   isCodexAnthropicWireApi,
   extractCodexBaseUrl,
@@ -10,10 +11,13 @@ import {
   extractCodexModelName,
   isCodexImageExtensionEnabled,
   isCodexRemoteCompactionEnabled,
+  mapCodexModelCatalogUrl,
   setCodexBaseUrl,
   setCodexImageExtension,
   setCodexModelName,
   setCodexRemoteCompaction,
+  setCodexWireApi,
+  updateCodexExperimentalBearerToken,
 } from "./codexConfigUtils";
 
 describe("Codex wire API helpers", () => {
@@ -466,5 +470,137 @@ describe("Codex image extension marker helpers", () => {
         }
       }
     }
+  });
+});
+
+describe("Codex relay model_catalog_url helpers and edit preservation", () => {
+  it("builds URL-encoded model_catalog_url for relay endpoints and skips non-relay origins", () => {
+    expect(
+      buildRelayCodexCatalogUrl(
+        "https://sub2api.luchi.cc/v1/",
+        "gpt-6.3-astra",
+      ),
+    ).toBe(
+      "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.3-astra",
+    );
+    expect(
+      buildRelayCodexCatalogUrl(
+        "https://sub2api.luchikey.cn/v1///",
+        "org/gpt-6.3+fast&v=1#top",
+      ),
+    ).toBe(
+      "https://sub2api.luchikey.cn/v1/models?format=codex&model=org%2Fgpt-6.3%2Bfast%26v%3D1%23top",
+    );
+    expect(
+      buildRelayCodexCatalogUrl("https://sub2api.luchikey.com/v1", ""),
+    ).toBe("https://sub2api.luchikey.com/v1/models");
+    expect(
+      buildRelayCodexCatalogUrl("https://example.org/v1", "gpt-6.3-astra"),
+    ).toBeUndefined();
+  });
+
+  it("syncs managed relay model_catalog_url on setCodexModelName without touching custom or non-relay catalogs", () => {
+    const relayConfig = [
+      'model_provider = "custom"',
+      'model = "gpt-6.2-sol"',
+      "",
+      "[model_providers.custom]",
+      'name = "LuchiKey"',
+      'base_url = "https://sub2api.luchi.cc/v1"',
+      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.2-sol"',
+      'wire_api = "responses"',
+      "supports_websockets = true",
+      'http_headers = { "x-openai-actor-authorization" = "local-image-extension" }',
+      "",
+      "[features]",
+      "image_generation = true",
+    ].join("\n");
+
+    const updated = setCodexModelName(relayConfig, "vendor/gpt-6.3+astra");
+    const parsedUpdated = parseToml(updated) as Record<string, any>;
+    expect(parsedUpdated.model).toBe("vendor/gpt-6.3+astra");
+    expect(parsedUpdated.model_providers.custom.model_catalog_url).toBe(
+      "https://sub2api.luchi.cc/v1/models?format=codex&model=vendor%2Fgpt-6.3%2Bastra",
+    );
+    expect(parsedUpdated.model_providers.custom.supports_websockets).toBe(true);
+    expect(parsedUpdated.model_providers.custom.http_headers).toEqual({
+      [CODEX_IMAGE_EXTENSION_HEADER]: CODEX_IMAGE_EXTENSION_VALUE,
+    });
+    expect(parsedUpdated.features.image_generation).toBe(true);
+
+    // Clearing model resets managed catalog back to bare /v1/models
+    const cleared = setCodexModelName(updated, "");
+    const parsedCleared = parseToml(cleared) as Record<string, any>;
+    expect(parsedCleared.model).toBeUndefined();
+    expect(parsedCleared.model_providers.custom.model_catalog_url).toBe(
+      "https://sub2api.luchi.cc/v1/models",
+    );
+
+    // Upgrading a legacy bare relay catalog URL when changing model
+    const upgraded = setCodexModelName(cleared, "gpt-6.3-astra");
+    expect(
+      (parseToml(upgraded) as Record<string, any>).model_providers.custom
+        .model_catalog_url,
+    ).toBe(
+      "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.3-astra",
+    );
+
+    // Custom path or extra query params are never clobbered
+    const customCatalog = relayConfig.replace(
+      "models?format=codex&model=gpt-6.2-sol",
+      "models?format=codex&custom=1",
+    );
+    expect(
+      (parseToml(setCodexModelName(customCatalog, "gpt-7")) as any)
+        .model_providers.custom.model_catalog_url,
+    ).toBe("https://sub2api.luchi.cc/v1/models?format=codex&custom=1");
+  });
+
+  it("preserves model_catalog_url, image_generation, actor header, and supports_websockets across edits", () => {
+    const initial = [
+      'model_provider = "custom"',
+      'model = "gpt-6.3-astra"',
+      "",
+      "[model_providers.custom]",
+      'name = "LuchiKey"',
+      'base_url = "https://sub2api.luchi.cc/v1"',
+      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.3-astra"',
+      'wire_api = "responses"',
+      "supports_websockets = true",
+      'experimental_bearer_token = "sk-old"',
+      'http_headers = { "x-openai-actor-authorization" = "local-image-extension" }',
+      "",
+      "[features]",
+      "image_generation = true",
+    ].join("\n");
+
+    let next = setCodexImageExtension(initial, false);
+    next = setCodexImageExtension(next, true);
+    next = setCodexWireApi(next, "chat");
+    next = setCodexWireApi(next, "responses");
+    next = setCodexRemoteCompaction(next, true, "LuchiKey");
+    next = setCodexRemoteCompaction(next, false, "LuchiKey");
+    next = updateCodexExperimentalBearerToken(next, "sk-new");
+    next = setCodexBaseUrl(next, "https://sub2api.luchikey.cn/v1");
+    next = mapCodexModelCatalogUrl(next, (url) =>
+      url.replace("sub2api.luchikey.cn", "sub2api.luchikey.com"),
+    );
+
+    const parsed = parseToml(next) as Record<string, any>;
+    expect(parsed.model_providers.custom.base_url).toBe(
+      "https://sub2api.luchikey.cn/v1",
+    );
+    expect(parsed.model_providers.custom.model_catalog_url).toBe(
+      "https://sub2api.luchikey.com/v1/models?format=codex&model=gpt-6.3-astra",
+    );
+    expect(parsed.model_providers.custom.wire_api).toBe("responses");
+    expect(parsed.model_providers.custom.supports_websockets).toBe(true);
+    expect(parsed.model_providers.custom.experimental_bearer_token).toBe(
+      "sk-new",
+    );
+    expect(parsed.model_providers.custom.http_headers).toEqual({
+      [CODEX_IMAGE_EXTENSION_HEADER]: CODEX_IMAGE_EXTENSION_VALUE,
+    });
+    expect(parsed.features.image_generation).toBe(true);
   });
 });

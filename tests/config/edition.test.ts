@@ -248,7 +248,8 @@ describe("relay Codex config", () => {
     expect(config.model_providers.custom).toEqual({
       name: "LuchiKey",
       base_url: "https://sub2api.luchi.cc/v1",
-      model_catalog_url: "https://sub2api.luchi.cc/v1/models",
+      model_catalog_url:
+        "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.2-sol",
       wire_api: "responses",
       requires_openai_auth: true,
       http_headers: {
@@ -262,15 +263,56 @@ describe("relay Codex config", () => {
       buildRelayCodexConfig("gpt-6.3-astra", origin),
     ) as Record<string, any>;
     const provider = config.model_providers.custom;
-    expect(provider.model_catalog_url).toBe(`${origin}/v1/models`);
+    expect(provider.model_catalog_url).toBe(
+      `${origin}/v1/models?format=codex&model=gpt-6.3-astra`,
+    );
     expect(config.model_catalog_json).toBeUndefined();
     expect(config.model_reasoning_effort).toBe("high");
+  });
+
+  it("normalizes trailing slashes and /v1 and URL-encodes special model names in model_catalog_url", () => {
+    const model = "vendor/gpt-6.3+astra&tier=pro#fast v2";
+    const encoded = encodeURIComponent(model);
+    for (const baseUrl of [
+      "https://sub2api.luchi.cc",
+      "https://sub2api.luchi.cc/",
+      "https://sub2api.luchi.cc///",
+      "https://sub2api.luchi.cc/v1",
+      "https://sub2api.luchi.cc/v1/",
+      "https://sub2api.luchi.cc/antigravity/",
+    ]) {
+      const config = parseToml(buildRelayCodexConfig(model, baseUrl)) as Record<
+        string,
+        any
+      >;
+      expect(config.model).toBe(model);
+      expect(config.model_providers.custom.base_url).toBe(
+        "https://sub2api.luchi.cc/v1",
+      );
+      expect(config.model_providers.custom.model_catalog_url).toBe(
+        `https://sub2api.luchi.cc/v1/models?format=codex&model=${encoded}`,
+      );
+      const parsedUrl = new URL(
+        config.model_providers.custom.model_catalog_url,
+      );
+      expect(parsedUrl.searchParams.get("format")).toBe("codex");
+      expect(parsedUrl.searchParams.get("model")).toBe(model);
+    }
+
+    const emptyModel = parseToml(buildRelayCodexConfig("   ")) as Record<
+      string,
+      any
+    >;
+    expect(emptyModel.model_providers.custom.model_catalog_url).toBe(
+      "https://sub2api.luchi.cc/v1/models",
+    );
   });
 
   it("follows the active relay only and detaches its catalog on provider change", () => {
     const other =
       '\n[model_providers.other]\nmodel_catalog_url = "https://sub2api.luchi.cc/v1/models"';
     const original = buildRelayCodexConfig() + other;
+    const expectedQuery = `?format=codex&model=${encodeURIComponent(RELAY_DEFAULT_MODELS.codex)}`;
     for (const url of [
       "",
       "https://example.org/v1",
@@ -280,7 +322,9 @@ describe("relay Codex config", () => {
         setCodexBaseUrl(original, url),
       ) as Record<string, any>;
       expect(model_providers.custom.model_catalog_url).toBe(
-        url && !url.includes("example.org") ? `${url}/models` : undefined,
+        url && !url.includes("example.org")
+          ? `${url}/models${expectedQuery}`
+          : undefined,
       );
       expect(model_providers.other.model_catalog_url).toBe(
         "https://sub2api.luchi.cc/v1/models",
@@ -293,7 +337,9 @@ describe("relay Codex config", () => {
     for (let i = 1; i <= destination.length; i++) {
       typed = setCodexBaseUrl(typed, destination.slice(0, i));
     }
-    expect(typed).toContain(`model_catalog_url = "${destination}/models"`);
+    expect(typed).toContain(
+      `model_catalog_url = "${destination}/models${expectedQuery}"`,
+    );
     expect(setCodexBaseUrl(manual, destination)).toContain("/v1/my-catalog");
     const quoted = setCodexBaseUrl(manual, "").replace(
       "model_catalog_url =",
@@ -327,10 +373,13 @@ describe("relay Codex config", () => {
     const hostile = 'x"\nmodel_provider = "openai';
     const config = parseToml(buildRelayCodexConfig(hostile)) as Record<
       string,
-      unknown
+      any
     >;
     expect(config.model).toBe(hostile);
     expect(config.model_provider).toBe("custom");
+    const catalogUrl = new URL(config.model_providers.custom.model_catalog_url);
+    expect(catalogUrl.searchParams.get("format")).toBe("codex");
+    expect(catalogUrl.searchParams.get("model")).toBe(hostile);
   });
 
   it("omits the image-extension marker only when allowImageGeneration is explicitly false", () => {
@@ -340,6 +389,9 @@ describe("relay Codex config", () => {
       }),
     ) as Record<string, any>;
     expect(offConfig.model_providers.custom.http_headers).toBeUndefined();
+    expect(offConfig.model_providers.custom.model_catalog_url).toBe(
+      "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.2-sol",
+    );
 
     const offProvider = buildRelayProvider(
       "codex",

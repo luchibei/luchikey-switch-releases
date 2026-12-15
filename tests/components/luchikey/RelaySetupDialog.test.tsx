@@ -153,8 +153,14 @@ describe("RelaySetupDialog", () => {
     expect(appId).toBe("codex");
     expect(provider.id).toBe("luchikey-codex");
     expect(provider.settingsConfig.auth).toEqual({ OPENAI_API_KEY: KEY });
-    // 用的是这把 Key 实际有的模型
+    // 用的是这把 Key 实际有的模型，并写入带 model 的 model_catalog_url 且保留生图扩展标记
     expect(provider.settingsConfig.config).toContain('model = "gpt-7-test"');
+    expect(provider.settingsConfig.config).toContain(
+      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-7-test"',
+    );
+    expect(provider.settingsConfig.config).toContain(
+      '"x-openai-actor-authorization" = "local-image-extension"',
+    );
     expect(providersApi.switch).toHaveBeenCalledWith("luchikey-codex", "codex");
     expect(invalidate).toHaveBeenCalledWith({
       queryKey: ["providers", "codex"],
@@ -400,5 +406,44 @@ describe("RelaySetupDialog", () => {
     expect(created.settingsConfig.config).not.toContain(
       "local-image-extension",
     );
+    expect(created.settingsConfig.config).toContain(
+      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.2-sol"',
+    );
+  });
+
+  it("updates model_catalog_url when re-keying an existing Codex relay card to a restricted-model multi-group key", async () => {
+    const existing = buildRelayProvider("codex", "sk-old-0123456789");
+    existing.settingsConfig.config = `${existing.settingsConfig.config}\nsupports_websockets = true\n\n[features]\nimage_generation = true`;
+    providersApi.getAll.mockResolvedValue({ [existing.id]: existing });
+    providersApi.getCurrent.mockResolvedValue(existing.id);
+    fetchModelsForConfig.mockResolvedValue([
+      { id: "claude-sonnet-4-6", ownedBy: null },
+      { id: "gpt-6.3-astra", ownedBy: null },
+    ]);
+    const user = userEvent.setup();
+    const { onOpenChange } = renderDialog({ initialApp: "codex" });
+
+    await user.click(screen.getByLabelText("API Key"));
+    await user.paste(KEY);
+    await screen.findByText("这把 Key 可用于：Claude Code、Codex");
+    await user.click(checkbox("Claude Code"));
+    await user.click(screen.getByRole("button", { name: "保存并切换" }));
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(providersApi.update).toHaveBeenCalledTimes(1);
+    const updated = providersApi.update.mock.calls[0]?.[0] as {
+      settingsConfig: { config: string };
+    };
+    expect(updated.settingsConfig.config).toContain('model = "gpt-6.3-astra"');
+    expect(updated.settingsConfig.config).toContain(
+      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.3-astra"',
+    );
+    expect(updated.settingsConfig.config).toContain(
+      '"x-openai-actor-authorization" = "local-image-extension"',
+    );
+    expect(updated.settingsConfig.config).toContain(
+      "supports_websockets = true",
+    );
+    expect(updated.settingsConfig.config).toContain("image_generation = true");
   });
 });

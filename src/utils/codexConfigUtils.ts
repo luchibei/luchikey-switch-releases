@@ -1052,6 +1052,128 @@ const moveCodexBaseUrlIntoCustomTable = (
     : undefined;
 };
 
+const TOML_MODEL_CATALOG_URL_DOUBLE_QUOTED_PATTERN =
+  /^(\s*)model_catalog_url\s*=\s*"((?:\\.|[^"\\\r\n])*)"(\s*(?:#.*)?)$/;
+const TOML_MODEL_CATALOG_URL_SINGLE_QUOTED_PATTERN =
+  /^(\s*)model_catalog_url\s*=\s*'([^'\r\n]*)'(\s*(?:#.*)?)$/;
+
+interface ModelCatalogUrlMatch {
+  index: number;
+  indent: string;
+  suffix: string;
+  value: string;
+}
+
+/**
+ * 为 LuchiKey 中转站 Codex 端点构造 `model_catalog_url`；
+ * 有选定模型时附加 `?format=codex&model=<encoded>`，让多分组 + 限模型 Key 的目录刷新准确路由到目标分组。
+ */
+export const buildRelayCodexCatalogUrl = (
+  endpoint: string,
+  model?: string | null,
+): string | undefined => {
+  const baseCatalog = relayCatalogUrl(endpoint);
+  if (!baseCatalog) return undefined;
+  const trimmedModel = model?.trim();
+  if (!trimmedModel) return baseCatalog;
+  return `${baseCatalog}?format=codex&model=${encodeURIComponent(trimmedModel)}`;
+};
+
+const parseManagedRelayCatalogUrl = (
+  catalogUrl: string | undefined,
+  expectedBaseCatalog: string | undefined,
+): { matched: true; model?: string } | { matched: false } => {
+  if (!catalogUrl || !expectedBaseCatalog) return { matched: false };
+  if (catalogUrl === expectedBaseCatalog) return { matched: true };
+  if (!catalogUrl.startsWith(`${expectedBaseCatalog}?`)) {
+    return { matched: false };
+  }
+  try {
+    const parsed = new URL(catalogUrl);
+    if (
+      `${parsed.origin}${parsed.pathname}` !== expectedBaseCatalog ||
+      parsed.hash
+    ) {
+      return { matched: false };
+    }
+    const keys = [...parsed.searchParams.keys()];
+    if (
+      keys.length === 0 ||
+      parsed.searchParams.getAll("format").length !== 1 ||
+      parsed.searchParams.get("format") !== "codex" ||
+      parsed.searchParams.getAll("model").length > 1 ||
+      !keys.every((key) => key === "format" || key === "model")
+    ) {
+      return { matched: false };
+    }
+    const model = parsed.searchParams.get("model")?.trim() || undefined;
+    return { matched: true, model };
+  } catch {
+    return { matched: false };
+  }
+};
+
+const findModelCatalogUrlInSection = (
+  lines: string[],
+  section: TomlSectionRange,
+): ModelCatalogUrlMatch | undefined => {
+  const stringLines = getTomlMultilineStringLines(lines);
+  for (let i = section.bodyStartIndex; i < section.bodyEndIndex; i += 1) {
+    if (stringLines[i]) continue;
+    const doubleMatch = lines[i].match(
+      TOML_MODEL_CATALOG_URL_DOUBLE_QUOTED_PATTERN,
+    );
+    if (doubleMatch) {
+      return {
+        index: i,
+        indent: doubleMatch[1],
+        value: unescapeTomlBasicString(doubleMatch[2]),
+        suffix: doubleMatch[3],
+      };
+    }
+    const singleMatch = lines[i].match(
+      TOML_MODEL_CATALOG_URL_SINGLE_QUOTED_PATTERN,
+    );
+    if (singleMatch) {
+      return {
+        index: i,
+        indent: singleMatch[1],
+        value: singleMatch[2],
+        suffix: singleMatch[3],
+      };
+    }
+  }
+  return undefined;
+};
+
+const syncManagedRelayCatalogModel = (
+  lines: string[],
+  normalizedText: string,
+  model: string,
+): void => {
+  const targetSectionName = getCodexProviderSectionName(normalizedText);
+  if (!targetSectionName) return;
+  const section = getTomlSectionRange(lines, targetSectionName);
+  if (!section) return;
+  const baseUrlValue = findTomlAssignmentInRange(
+    lines,
+    TOML_BASE_URL_PATTERN,
+    section.bodyStartIndex,
+    section.bodyEndIndex,
+    targetSectionName,
+  )?.value;
+  if (!baseUrlValue) return;
+  const baseCatalog = relayCatalogUrl(baseUrlValue);
+  if (!baseCatalog) return;
+  const catalog = findModelCatalogUrlInSection(lines, section);
+  if (!catalog) return;
+  if (!parseManagedRelayCatalogUrl(catalog.value, baseCatalog).matched) return;
+  const nextCatalog = buildRelayCodexCatalogUrl(baseUrlValue, model);
+  if (!nextCatalog || nextCatalog === catalog.value) return;
+  lines[catalog.index] =
+    `${catalog.indent}model_catalog_url = ${tomlBasicString(nextCatalog)}${catalog.suffix}`;
+};
+
 // 在 Codex 的 TOML 配置文本中写入或更新 base_url 字段
 export const setCodexBaseUrl = (
   configText: string,
@@ -1074,20 +1196,31 @@ export const setCodexBaseUrl = (
         section.bodyEndIndex,
         targetSectionName,
       );
-    const oldCatalog = relayCatalogUrl(
+    const oldBaseCatalog = relayCatalogUrl(
       assignment(TOML_BASE_URL_PATTERN)?.value ?? "",
     );
-    const catalog = assignment(
-      /^\s*model_catalog_url\s*=\s*(?:"([^"]*)"|'([^']*)')\s*$/,
+    const catalog = findModelCatalogUrlInSection(lines, section);
+    const activeModel = extractCodexModelName(normalizedText);
+    const nextBaseUrl = trimmed.replace(/\s+/g, "");
+    const nextBaseCatalog = relayCatalogUrl(nextBaseUrl);
+    const managedCatalog = parseManagedRelayCatalogUrl(
+      catalog?.value,
+      oldBaseCatalog,
     );
-    const next = relayCatalogUrl(trimmed.replace(/\s+/g, ""));
-    if (oldCatalog && catalog?.value === oldCatalog) {
-      if (next)
-        lines[catalog.index] = `model_catalog_url = ${tomlBasicString(next)}`;
-      else lines.splice(catalog.index, 1);
+    if (catalog && managedCatalog.matched) {
+      if (nextBaseCatalog) {
+        const nextCatalog = buildRelayCodexCatalogUrl(
+          nextBaseUrl,
+          managedCatalog.model ?? activeModel,
+        )!;
+        lines[catalog.index] =
+          `${catalog.indent}model_catalog_url = ${tomlBasicString(nextCatalog)}${catalog.suffix}`;
+      } else {
+        lines.splice(catalog.index, 1);
+      }
     } else if (
-      next &&
-      !oldCatalog &&
+      nextBaseCatalog &&
+      !oldBaseCatalog &&
       assignment(/^\s*name\s*=\s*"(LuchiKey)"\s*$/) &&
       !/^[ \t]*["']?model_catalog_(?:url|json)["']?\s*=/m.test(
         lines.slice(section.bodyStartIndex, section.bodyEndIndex).join("\n"),
@@ -1095,10 +1228,11 @@ export const setCodexBaseUrl = (
       !/^[ \t]*["']?model_catalog_json["']?\s*=/m.test(normalizedText)
     ) {
       // Editing a URL one keystroke at a time temporarily clears its origin.
+      const nextCatalog = buildRelayCodexCatalogUrl(nextBaseUrl, activeModel)!;
       lines.splice(
         section.bodyStartIndex,
         0,
-        `model_catalog_url = ${tomlBasicString(next)}`,
+        `model_catalog_url = ${tomlBasicString(nextCatalog)}`,
       );
     }
   }
@@ -1272,6 +1406,7 @@ export const setCodexModelName = (
     if (modelLineIndex !== -1) {
       lines.splice(modelLineIndex, 1);
     }
+    syncManagedRelayCatalogModel(lines, normalizedText, "");
     return finalizeTomlText(lines);
   }
 
@@ -1280,12 +1415,14 @@ export const setCodexModelName = (
   const replacementLine = `model = ${tomlBasicString(trimmed)}`;
   if (modelLineIndex !== -1) {
     lines[modelLineIndex] = replacementLine;
+    syncManagedRelayCatalogModel(lines, normalizedText, trimmed);
     return finalizeTomlText(lines);
   }
 
   const modelProviderIndex = getTopLevelModelProviderLineIndex(lines);
   if (modelProviderIndex !== -1) {
     lines.splice(modelProviderIndex + 1, 0, replacementLine);
+    syncManagedRelayCatalogModel(lines, normalizedText, trimmed);
     return finalizeTomlText(lines);
   }
 
@@ -1294,6 +1431,7 @@ export const setCodexModelName = (
   }
 
   lines.splice(topLevelEndIndex, 0, replacementLine);
+  syncManagedRelayCatalogModel(lines, normalizedText, trimmed);
   return finalizeTomlText(lines);
 };
 
