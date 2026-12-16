@@ -223,6 +223,25 @@ function isOfficialSubscriptionProvider(provider: Provider, appId: AppId) {
   return false;
 }
 
+export function isUsageTemplateVisibleInEdition(
+  name: string,
+  luchikeyEdition: boolean = LUCHIKEY_SHELL_ENABLED,
+): boolean {
+  if (
+    luchikeyEdition &&
+    (name === TEMPLATE_TYPES.NEW_API ||
+      name === TEMPLATE_TYPES.SUB2API ||
+      name === TEMPLATE_TYPES.TOKEN_PLAN ||
+      name === TEMPLATE_TYPES.BALANCE)
+  ) {
+    return false;
+  }
+  return (
+    name !== TEMPLATE_TYPES.GITHUB_COPILOT &&
+    name !== TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION
+  );
+}
+
 const NATIVE_USAGE_TEMPLATES = new Set<string>([
   TEMPLATE_TYPES.GITHUB_COPILOT,
   TEMPLATE_TYPES.TOKEN_PLAN,
@@ -454,13 +473,17 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       return normalizedScript;
     }
 
-    const autoDetected = detectCodingPlanProvider(providerCredentials.baseUrl);
-    if (autoDetected) {
-      return createUsageScript({ codingPlanProvider: autoDetected });
-    }
+    if (!LUCHIKEY_SHELL_ENABLED) {
+      const autoDetected = detectCodingPlanProvider(
+        providerCredentials.baseUrl,
+      );
+      if (autoDetected) {
+        return createUsageScript({ codingPlanProvider: autoDetected });
+      }
 
-    if (detectBalanceProvider(providerCredentials.baseUrl)) {
-      return createUsageScript();
+      if (detectBalanceProvider(providerCredentials.baseUrl)) {
+        return createUsageScript();
+      }
     }
 
     if (isOfficialSubscription) {
@@ -560,13 +583,15 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       if (existingScript?.apiKey || existingScript?.baseUrl) {
         return TEMPLATE_TYPES.GENERAL;
       }
-      // 新配置：如果 URL 匹配 Coding Plan 供应商，自动选择 Coding Plan 模板
-      if (detectCodingPlanProvider(providerCredentials.baseUrl)) {
-        return TEMPLATE_TYPES.TOKEN_PLAN;
-      }
-      // 新配置：如果 URL 匹配官方余额查询供应商，自动选择 Balance 模板
-      if (detectBalanceProvider(providerCredentials.baseUrl)) {
-        return TEMPLATE_TYPES.BALANCE;
+      if (!LUCHIKEY_SHELL_ENABLED) {
+        // 新配置：如果 URL 匹配 Coding Plan 供应商，自动选择 Coding Plan 模板
+        if (detectCodingPlanProvider(providerCredentials.baseUrl)) {
+          return TEMPLATE_TYPES.TOKEN_PLAN;
+        }
+        // 新配置：如果 URL 匹配官方余额查询供应商，自动选择 Balance 模板
+        if (detectBalanceProvider(providerCredentials.baseUrl)) {
+          return TEMPLATE_TYPES.BALANCE;
+        }
       }
       // 默认使用 GENERAL（与默认代码模板一致）
       return TEMPLATE_TYPES.GENERAL;
@@ -1084,18 +1109,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                     return name === TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION;
                   }
                   // 非 Copilot 供应商不显示 copilot 模板；LuchiKey 版本不暴露第三方中转/竞品模板
-                  if (
-                    LUCHIKEY_SHELL_ENABLED &&
-                    (name === TEMPLATE_TYPES.NEW_API ||
-                      name === TEMPLATE_TYPES.TOKEN_PLAN ||
-                      name === TEMPLATE_TYPES.BALANCE)
-                  ) {
-                    return false;
-                  }
-                  return (
-                    name !== TEMPLATE_TYPES.GITHUB_COPILOT &&
-                    name !== TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION
-                  );
+                  return isUsageTemplateVisibleInEdition(name);
                 })
                 .map((name) => {
                   const isSelected = selectedTemplate === name;

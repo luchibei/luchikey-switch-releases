@@ -63,6 +63,18 @@ export function UniversalProviderFormModal({
   const [pendingProvider, setPendingProvider] =
     useState<UniversalProvider | null>(null);
 
+  const visibleUniversalPresets = useMemo(
+    () => filterEditionUniversalPresets(universalProviderPresets),
+    [],
+  );
+  const defaultFallbackPreset = useMemo(
+    () =>
+      visibleUniversalPresets[0] ||
+      universalProviderPresets.find((preset) => preset.isCustomTemplate) ||
+      universalProviderPresets[0],
+    [visibleUniversalPresets],
+  );
+
   // Populate before paint so opening the panel never shows empty/stale fields.
   useLayoutEffect(() => {
     setShowApiKey(false);
@@ -86,10 +98,10 @@ export function UniversalProviderFormModal({
       );
       setSelectedPreset(preset || null);
     } else {
-      // 新建模式：使用传入的预设或默认选择第一个预设
-      const defaultPreset = initialPreset || universalProviderPresets[0];
+      // 新建模式：使用传入的预设或默认选择当前版本可见的首个预设（避免回退到被隐藏的竞品预设）
+      const defaultPreset = initialPreset || defaultFallbackPreset;
       setSelectedPreset(defaultPreset);
-      setName(defaultPreset.name);
+      setName(defaultPreset.isCustomTemplate ? "" : defaultPreset.name);
       setBaseUrl("");
       setApiKey("");
       setWebsiteUrl(defaultPreset.websiteUrl || "");
@@ -99,7 +111,7 @@ export function UniversalProviderFormModal({
       setGeminiEnabled(defaultPreset.defaultApps.gemini);
       setModels(deepClone(defaultPreset.defaultModels));
     }
-  }, [editingProvider, initialPreset, isOpen]);
+  }, [defaultFallbackPreset, editingProvider, initialPreset, isOpen]);
 
   // 选择预设
   const handlePresetSelect = useCallback(
@@ -158,12 +170,13 @@ export function UniversalProviderFormModal({
     const codexBaseUrl = baseUrl.endsWith("/v1")
       ? baseUrl
       : `${baseUrl.replace(/\/+$/, "")}/v1`;
+    const codexProviderName = JSON.stringify(name.trim() || "Custom Gateway");
     const configToml = `model_provider = "custom"
 model = "${model}"
 model_reasoning_effort = "${reasoningEffort}"
 
 [model_providers.custom]
-name = "NewAPI"
+name = ${codexProviderName}
 base_url = "${codexBaseUrl}"
 wire_api = "responses"
 requires_openai_auth = true`;
@@ -173,7 +186,7 @@ requires_openai_auth = true`;
       },
       config: configToml,
     };
-  }, [codexEnabled, baseUrl, apiKey, models.codex]);
+  }, [codexEnabled, baseUrl, apiKey, models.codex, name]);
 
   // 计算 Gemini 配置 JSON 预览
   const geminiConfigJson = useMemo(() => {
@@ -210,7 +223,7 @@ requires_openai_auth = true`;
           models,
         }
       : createUniversalProviderFromPreset(
-          selectedPreset || universalProviderPresets[0],
+          selectedPreset || defaultFallbackPreset,
           crypto.randomUUID(),
           baseUrl.trim(),
           apiKey.trim(),
@@ -269,7 +282,7 @@ requires_openai_auth = true`;
           models,
         }
       : createUniversalProviderFromPreset(
-          selectedPreset || universalProviderPresets[0],
+          selectedPreset || defaultFallbackPreset,
           crypto.randomUUID(),
           baseUrl.trim(),
           apiKey.trim(),
@@ -368,7 +381,7 @@ requires_openai_auth = true`;
               })}
             </Label>
             <div className="flex flex-wrap gap-2">
-              {filterEditionUniversalPresets(universalProviderPresets).map((preset) => (
+              {visibleUniversalPresets.map((preset) => (
                 <button
                   key={preset.providerType}
                   type="button"
@@ -405,7 +418,7 @@ requires_openai_auth = true`;
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t("universalProvider.namePlaceholder", {
-                defaultValue: "例如：我的 NewAPI",
+                defaultValue: "例如：我的 API 网关",
               })}
             />
           </div>

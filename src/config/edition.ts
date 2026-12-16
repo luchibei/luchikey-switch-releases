@@ -220,7 +220,7 @@ export function codexContextWindow(model: string): number | undefined {
  */
 export const RELAY_USAGE_SCRIPT = `({
     request: {
-      url: "{{baseUrl}}".replace(/\\/+$/, "").replace(/\\/v1$/, "") + "/v1/usage",
+      url: "{{baseUrl}}".replace(/\\/+$/, "").replace(/\\/v1$/, "") + "/v1/usage?balance_only=1",
       method: "GET",
       headers: { "Authorization": "Bearer {{apiKey}}" }
     },
@@ -445,51 +445,78 @@ export function filterEditionUniversalPresets<T extends { websiteUrl?: string }>
   );
 }
 
-/** LuchiKey 版本图标选择器中隐藏的竞品/第三方中转图标名称（保留 LuchiKey 与官方模型品牌图标）。 */
-const HIDDEN_THIRD_PARTY_RELAY_ICONS = new Set<string>([
-  "sub2api",
-  "newapi",
-  "packycode",
-  "88api",
-  "cubence",
-  "ccsub",
-  "subrouter",
-  "sssaicode",
-  "everyapi",
-  "openrouter",
-  "aihubmix",
-  "dmxapi",
-  "zenmux",
-  "ppio",
-  "jiekou",
-  "jiekouai",
-  "shengsuanyun",
-  "fastaitoken",
-  "apione",
-  "apinebula",
-  "tokenplus",
-  "sudocode",
-  "claudecn",
-  "fennoai",
-  "teamorouter",
-  "patewayai",
-  "openmodel",
-  "ospreyai",
-  "runapi",
-  "stringai",
-  "xycai",
-  "modelflare",
-  "buytoken",
-  "alltokens",
-  "9527code",
-  "aicodewith",
-  "fluxa",
-  "soleapi",
-  "rightcode",
-  "rc",
-  "aicodemirror",
-  "crazyrouter",
-  "catcoder",
+/**
+ * LuchiKey 版本图标选择器允许展示的图标白名单（仅保留 LuchiKey、官方模型/厂商、主流云服务与本机 CLI/工具图标）。
+ * 使用白名单替代黑名单，避免键名失配或上游新增第三方中转站/竞品图标时漏网。
+ */
+const ALLOWED_EDITION_ICONS = new Set<string>([
+  "luchikey",
+  // 官方模型与厂商
+  "openai",
+  "anthropic",
+  "claude",
+  "gemini",
+  "google",
+  "gemma",
+  "palm",
+  "grok",
+  "xai",
+  "deepseek",
+  "kimi",
+  "minimax",
+  "zhipu",
+  "chatglm",
+  "mistral",
+  "meta",
+  "cohere",
+  "perplexity",
+  "stability",
+  "midjourney",
+  "huggingface",
+  "qwen",
+  "qianwenai",
+  "qwencloud",
+  "baidu",
+  "wenxin",
+  "alibaba",
+  "bailian",
+  "tencent",
+  "hunyuan",
+  "bytedance",
+  "doubao",
+  "huoshan",
+  "byteplus",
+  "stepfun",
+  "yi",
+  "zeroone",
+  "nvidia",
+  // 主流云服务
+  "aws",
+  "azure",
+  "googlecloud",
+  "cloudflare",
+  "huawei",
+  "digitalocean",
+  "vercel",
+  // 官方 CLI、编辑器与本机运行工具
+  "github",
+  "githubcopilot",
+  "copilot",
+  "ollama",
+  "lmstudio",
+  "llamacpp",
+  "vllm",
+  "cline",
+  "notion",
+  "antigravity",
+  "openclaw",
+  "hermes",
+  "omp",
+  "qoder",
+  "zcode",
+  "codebuddy",
+  "workbuddy",
+  "commandcode",
 ]);
 
 export function isIconVisibleInEdition(
@@ -498,5 +525,5 @@ export function isIconVisibleInEdition(
 ): boolean {
   if (!enabled) return true;
   const normalized = iconName.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
-  return !HIDDEN_THIRD_PARTY_RELAY_ICONS.has(normalized);
+  return ALLOWED_EDITION_ICONS.has(normalized);
 }

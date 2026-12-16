@@ -44,6 +44,10 @@ export function DeepLinkImportDialog() {
   // 导入结束时只在确认框仍显示这条请求时才关闭，否则新链接的确认框会被一起关掉
   const shownRequestRef = useRef<DeepLinkImportRequest | null>(null);
   const processPendingRef = useRef<(() => Promise<void>) | null>(null);
+  // 门禁 ref：弹窗开启或导入期间不消费队列中的下一条，避免新链接顶掉当前确认框或提前 ack 丢条目
+  const isOpenRef = useRef(false);
+  const isImportingRef = useRef(false);
+  const activeEntryIdRef = useRef<number | null>(null);
 
   // effect 只随挂载/卸载运行，不能依赖 t：启动时校正语言会换掉 t，effect 一重建，
   // 正在处理的链接就被丢下。翻译函数从 ref 读最新值。
@@ -54,6 +58,22 @@ export function DeepLinkImportDialog() {
   // 已显示过的链接编号：同一条链接的重复通知只弹一次框
   const shownIdRef = useRef<number | null>(null);
 
+  const finishActiveEntry = async () => {
+    const id = activeEntryIdRef.current;
+    activeEntryIdRef.current = null;
+    shownRequestRef.current = null;
+    isOpenRef.current = false;
+    setIsOpen(false);
+    if (id !== null) {
+      try {
+        await deeplinkApi.ackPendingDeeplink(id);
+      } catch (error) {
+        console.error("Failed to ack pending deep link:", error);
+      }
+    }
+    void processPendingRef.current?.();
+  };
+
   useEffect(() => {
     let disposed = false;
     // 串行处理：同一时间只有一次读取在进行，期间来的通知只记一笔，处理完再读一次。
@@ -61,15 +81,17 @@ export function DeepLinkImportDialog() {
     let running = false;
     let rerun = false;
 
-    // 返回是否真的显示了；被卸载打断时返回 false，链接留在后端等下次读取
-    const showPending = async (pending: PendingDeepLink): Promise<boolean> => {
+    // 返回值："opened" 打开了确认框（等确认或取消后再 ack），"handled" 已就地报错处理（可立即 ack），"aborted" 被卸载或门禁打断
+    const showPending = async (
+      pending: PendingDeepLink,
+    ): Promise<"opened" | "handled" | "aborted"> => {
       if (pending.kind === "error") {
-        if (disposed) return false;
+        if (disposed) return "aborted";
         console.error("Deep link error:", pending);
         toast.error(tRef.current("deeplink.parseError"), {
           description: localizeDeeplinkError(tRef.current, pending.error),
         });
-        return true;
+        return "handled";
       }
 
       const incoming = pending.request;
@@ -79,37 +101,48 @@ export function DeepLinkImportDialog() {
         try {
           next = await deeplinkApi.mergeDeeplinkConfig(incoming);
         } catch (error) {
-          if (disposed) return false;
+          if (disposed) return "aborted";
           console.error("Failed to merge config:", error);
           toast.error(tRef.current("deeplink.configMergeError"), {
             description: localizeDeeplinkError(tRef.current, error),
           });
-          return true;
+          return "handled";
         }
       }
-      if (disposed) return false;
+      if (disposed || isOpenRef.current || isImportingRef.current) {
+        return "aborted";
+      }
       // 与请求一起初始化，避免弹窗先显示旧开关状态，再由 effect 更新。
+      isOpenRef.current = true;
       setActivateAfterImport(initialActivation(next));
       shownRequestRef.current = next;
       setRequest(next);
       setIsOpen(true);
-      return true;
+      return "opened";
     };
 
-    // 读取不清除，显示之后才按编号确认清除：读到后、显示前被打断，链接也不会丢
+    // 读取不清除：若打开了确认框则等到确认/取消关窗时再 ack 并消费下一条，防止连续深链接覆盖丢失
     const processOnce = async () => {
+      if (isOpenRef.current || isImportingRef.current) return;
       try {
         const entry = await deeplinkApi.peekPendingDeeplink();
-        if (!entry || disposed) return;
+        if (!entry || disposed || isOpenRef.current || isImportingRef.current) {
+          return;
+        }
         if (entry.id === shownIdRef.current) {
           // 显示过但上次确认没送达
           await deeplinkApi.ackPendingDeeplink(entry.id);
           return;
         }
-        if (!(await showPending(entry.link))) return;
+        const outcome = await showPending(entry.link);
+        if (outcome === "aborted") return;
         shownIdRef.current = entry.id;
-        // 处理期间若来了新链接，后端编号已变，这次确认不会清掉它，下一轮读取会显示它
-        await deeplinkApi.ackPendingDeeplink(entry.id);
+        if (outcome === "handled") {
+          await deeplinkApi.ackPendingDeeplink(entry.id);
+          rerun = true;
+          return;
+        }
+        activeEntryIdRef.current = entry.id;
       } catch (error) {
         console.error("Failed to process pending deep link:", error);
       }
@@ -154,18 +187,26 @@ export function DeepLinkImportDialog() {
   }, []);
 
   const handleCancel = () => {
-    if (isImporting) return;
-    setIsOpen(false);
-    void processPendingRef.current?.();
+    if (isImportingRef.current || isImporting) return;
+    void finishActiveEntry();
+  };
+
+  const handleImportingChange = (next: boolean) => {
+    isImportingRef.current = next;
+    setIsImporting(next);
   };
 
   return (
     <Dialog
       open={isOpen && !!request}
       onOpenChange={(open) => {
-        if (!open && isImporting) return;
+        if (!open && (isImportingRef.current || isImporting)) return;
+        if (!open) {
+          void finishActiveEntry();
+          return;
+        }
+        isOpenRef.current = open;
         setIsOpen(open);
-        if (!open) void processPendingRef.current?.();
       }}
     >
       {isOpen && request ? (
@@ -175,11 +216,10 @@ export function DeepLinkImportDialog() {
             activateAfterImport={activateAfterImport}
             onActivateAfterImportChange={setActivateAfterImport}
             isImporting={isImporting}
-            onImportingChange={setIsImporting}
+            onImportingChange={handleImportingChange}
             onImported={(imported) => {
               if (shownRequestRef.current === imported) {
-                setIsOpen(false);
-                void processPendingRef.current?.();
+                void finishActiveEntry();
               }
             }}
             onCancel={handleCancel}

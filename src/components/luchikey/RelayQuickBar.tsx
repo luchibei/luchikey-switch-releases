@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  AlertTriangle,
   AppWindow,
   ArrowLeftRight,
   ChevronDown,
@@ -36,7 +37,11 @@ import {
   switchRelayMode,
   type RelayAppResult,
 } from "@/lib/luchikey/relay";
-import { codexImageGenerationInfo } from "@/lib/luchikey/keyTools";
+import {
+  codexImageGenerationInfo,
+  isKeyExpiredByTime,
+  relayProviderKey,
+} from "@/lib/luchikey/keyTools";
 import {
   usePublicSettings,
   useRelayGroups,
@@ -123,7 +128,7 @@ export function RelayQuickBar({
 
   const accountStatus = useRelayStatus(showBalance);
   const signedIn = showBalance && accountStatus.data?.signedIn === true;
-  const keysQuery = useRelayKeys(signedIn && appId === "codex");
+  const keysQuery = useRelayKeys(signedIn);
   const groupsQuery = useRelayGroups(signedIn && appId === "codex");
 
   const mode = relayModeOf(appId, providers, currentProviderId);
@@ -133,6 +138,41 @@ export function RelayQuickBar({
     mode === "relay" && currentProviderId
       ? providers[currentProviderId]
       : relayProvider;
+  const activeRelayKeyValue = activeRelayProvider
+    ? relayProviderKey(appId, activeRelayProvider.settingsConfig)
+    : undefined;
+  const matchedAccountKey =
+    activeRelayKeyValue && keysQuery.data
+      ? keysQuery.data.find((k) => k.key === activeRelayKeyValue)
+      : undefined;
+  const activeKeyProblem:
+    | "deleted"
+    | "inactive"
+    | "expired"
+    | "quota_exhausted"
+    | null = (() => {
+    if (
+      !signedIn ||
+      mode !== "relay" ||
+      !activeRelayKeyValue ||
+      !keysQuery.isSuccess ||
+      !keysQuery.data
+    ) {
+      return null;
+    }
+    if (!matchedAccountKey) return "deleted";
+    if (
+      matchedAccountKey.status === "expired" ||
+      isKeyExpiredByTime(matchedAccountKey)
+    ) {
+      return "expired";
+    }
+    if (matchedAccountKey.status === "inactive") return "inactive";
+    if (matchedAccountKey.status === "quota_exhausted") {
+      return "quota_exhausted";
+    }
+    return null;
+  })();
   const codexImageEnabled =
     appId === "codex" && isCodexRelayImageEnabled(activeRelayProvider);
   const activeCodexKeyValue =
@@ -357,6 +397,53 @@ export function RelayQuickBar({
             />
             <span className="min-w-0">{t("luchikey.bar.sessionsHint")}</span>
           </p>
+          {activeKeyProblem && (
+            <div
+              role="alert"
+              data-testid="relay-key-health-warning"
+              className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--lk-danger-fg)]/30 bg-[var(--lk-danger-bg,rgba(239,68,68,0.08))] px-3 py-2 text-[12.5px] text-[var(--lk-danger-fg)]"
+            >
+              <span className="flex min-w-0 items-center gap-1.5 font-semibold">
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="h-4 w-4 shrink-0"
+                />
+                <span className="min-w-0">
+                  {activeKeyProblem === "deleted"
+                    ? t("luchikey.relayFlows.keyDeletedWarning", {
+                        defaultValue:
+                          "当前激活的中转站 Key 已从账号中删除或不属于当前账号，请求将失败。",
+                      })
+                    : activeKeyProblem === "expired"
+                      ? t("luchikey.relayFlows.keyExpiredWarning", {
+                          defaultValue:
+                            "当前激活的中转站 Key 已过期，请更换可用 Key。",
+                        })
+                      : activeKeyProblem === "inactive"
+                        ? t("luchikey.relayFlows.keyInactiveWarning", {
+                            defaultValue:
+                              "当前激活的中转站 Key 已停用，请更换可用 Key。",
+                          })
+                        : t("luchikey.relayFlows.keyQuotaExhaustedWarning", {
+                            defaultValue:
+                              "当前激活的中转站 Key 额度已用完，请更换或调整额度。",
+                          })}
+                </span>
+              </span>
+              <PillButton
+                type="button"
+                variant="primary"
+                size="sm"
+                icon={KeyRound}
+                disabled={busy}
+                onClick={() => setSetupOpen(true)}
+              >
+                {t("luchikey.relayFlows.replaceKeyNow", {
+                  defaultValue: "一键更换 Key",
+                })}
+              </PillButton>
+            </div>
+          )}
           <div className="mt-3.5 flex flex-wrap items-center gap-2">
             {mode !== "relay" && (
               <PillButton

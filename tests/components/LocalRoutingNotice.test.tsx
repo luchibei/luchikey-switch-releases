@@ -272,6 +272,30 @@ describe("LocalRoutingNotice", () => {
     expect(settingsApiMock.save).not.toHaveBeenCalled();
   });
 
+  it("does not burn codexAutoLocalRoutingPending when auto takeover fails and falls back to ask dialog", async () => {
+    settingsApiMock.get.mockResolvedValue({
+      firstRunNoticeConfirmed: true,
+      codexAutoLocalRoutingPending: true,
+    });
+    proxyApiMock.getAppMode.mockResolvedValue(directMode("luchikey-codex"));
+    providersApiMock.getAll.mockResolvedValue({
+      "luchikey-codex": relayCodexProvider,
+    });
+    providersApiMock.getCurrent.mockResolvedValue("luchikey-codex");
+    proxyApiMock.setProxyTakeoverForApp.mockRejectedValueOnce(
+      new Error("port 15721 in use"),
+    );
+
+    renderNotice();
+
+    expect(
+      await screen.findByRole("button", {
+        name: "luchikey.localRoutingNotice.enable",
+      }),
+    ).toBeInTheDocument();
+    expect(settingsApiMock.save).not.toHaveBeenCalled();
+  });
+
   it("skips prompt and does not mark confirmed when Codex is on Official provider", async () => {
     settingsApiMock.get.mockResolvedValue({ firstRunNoticeConfirmed: true });
     proxyApiMock.getAppMode.mockResolvedValue(directMode("codex-official"));

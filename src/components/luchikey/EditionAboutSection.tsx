@@ -34,6 +34,7 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import { useOptionalRelayAccount } from "./account/RelayAccountProvider";
 import { useGatewaySettings } from "./account/queries";
 import { AgreementDocumentsDialog } from "./login/AgreementDocumentsDialog";
+import { NetworkSelfCheckPanel } from "./NetworkSelfCheckPanel";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
 
 interface EditionAboutSectionProps {
@@ -76,6 +77,7 @@ export function EditionAboutSection({
   const [savingAutoUpdate, setSavingAutoUpdate] = useState(false);
   const autoUpdateSavingRef = useRef(false);
   const [notesExpanded, setNotesExpanded] = useState(false);
+  const [installError, setInstallError] = useState<string | null>(null);
   const publicSettings = useGatewaySettings(true);
   const relayAccount = useOptionalRelayAccount();
   const relayOrigin =
@@ -95,6 +97,9 @@ export function EditionAboutSection({
   const isLinux =
     typeof navigator !== "undefined" &&
     /linux/i.test(navigator.userAgent || navigator.platform || "");
+  const isMacOs =
+    typeof navigator !== "undefined" &&
+    /(mac|darwin)/i.test(navigator.userAgent || navigator.platform || "");
   const signedIn = Boolean(relayAccount?.signedIn);
   const updateCtx = useOptionalUpdate();
   const selfUpdateActive = EDITION.selfUpdateEnabled && Boolean(updateCtx);
@@ -210,6 +215,7 @@ export function EditionAboutSection({
       }
 
       if (isInstalling || autoUpdateDownloading) return;
+      setInstallError(null);
       setIsInstalling(true);
       try {
         resetDismiss();
@@ -222,10 +228,12 @@ export function EditionAboutSection({
         }
       } catch (error) {
         console.error("[EditionAboutSection] Update failed", error);
+        const errText = extractErrorMessage(error) || String(error);
+        setInstallError(errText);
         clearDownloadProgress?.();
         void refreshAutoUpdate?.();
         toast.error(t("autoUpdate.installFailed"), {
-          description: extractErrorMessage(error) || undefined,
+          description: errText || undefined,
           closeButton: true,
         });
       } finally {
@@ -234,6 +242,7 @@ export function EditionAboutSection({
       return;
     }
 
+    setInstallError(null);
     try {
       const available = await checkUpdate();
       if (!available) {
@@ -436,7 +445,19 @@ export function EditionAboutSection({
                 : t("settings.portableUpdateHint")}
             </p>
           ) : !autoUpdateSupported ? (
-            <p className="text-fg-2">{t("settings.manualUpdateHintLinux")}</p>
+            <p className="text-fg-2">
+              {isMacOs
+                ? t("luchikey.relayFlows.manualUpdateHintMac", {
+                    defaultValue:
+                      "当前 macOS 运行位置（如只读 DMG、App Translocation 或无写入权限目录）不支持应用内自动更新，请将应用移入「应用程序」目录后重试，或点击上方按钮前往下载页手动升级。",
+                  })
+                : isLinux
+                  ? t("settings.manualUpdateHintLinux")
+                  : t("luchikey.relayFlows.manualUpdateHintGeneric", {
+                      defaultValue:
+                        "当前安装方式不支持应用内自动更新，请点击上方按钮前往下载页手动升级。",
+                    })}
+            </p>
           ) : null}
           {isDownloading && progressText ? (
             <p className="flex items-center gap-1.5 text-fg-2">
@@ -462,33 +483,41 @@ export function EditionAboutSection({
         </div>
       )}
 
-      {selfUpdateActive && !hasUpdate && !isChecking && updateError && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-caption">
-          <span className="min-w-0 flex-1 break-words text-danger-text">
-            {`${t("settings.checkUpdateFailed")}: ${updateError}`}
-          </span>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              type="button"
-              variant="quiet"
-              size="compact"
-              onClick={() => open(downloadUrl)}
-            >
-              <Download className="h-3 w-3" />
-              {t("settings.openDownloadPage")}
-            </Button>
-            <Button
-              type="button"
-              variant="quiet"
-              size="compact"
-              onClick={() => void handleCheckUpdate()}
-            >
-              <RefreshCw className="h-3 w-3" />
-              {t("common.retry")}
-            </Button>
+      {selfUpdateActive &&
+        !isChecking &&
+        !isDownloading &&
+        !autoUpdateDownloading &&
+        (updateError || installError) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-caption">
+            <span className="min-w-0 flex-1 break-words text-danger-text">
+              {`${
+                hasUpdate
+                  ? t("autoUpdate.installFailed")
+                  : t("settings.checkUpdateFailed")
+              }: ${installError || updateError}`}
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                variant="quiet"
+                size="compact"
+                onClick={() => open(downloadUrl)}
+              >
+                <Download className="h-3 w-3" />
+                {t("settings.openDownloadPage")}
+              </Button>
+              <Button
+                type="button"
+                variant="quiet"
+                size="compact"
+                onClick={() => void handleCheckUpdate()}
+              >
+                <RefreshCw className="h-3 w-3" />
+                {t("common.retry")}
+              </Button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
       {!EDITION.selfUpdateEnabled && (
         <p className="px-5 py-3 text-caption text-fg-2">
@@ -505,7 +534,14 @@ export function EditionAboutSection({
             body: t("autoUpdate.toggleHelp"),
           }}
           description={
-            autoUpdateSupported ? undefined : t("autoUpdate.unsupported")
+            autoUpdateSupported
+              ? undefined
+              : isMacOs
+                ? t("luchikey.relayFlows.autoUpdateUnsupportedMac", {
+                    defaultValue:
+                      "当前 macOS 运行位置不支持自动更新（请将应用拖入「应用程序」目录后重试）",
+                  })
+                : t("autoUpdate.unsupported")
           }
           control={
             <Switch
@@ -587,6 +623,8 @@ export function EditionAboutSection({
           </Button>
         )}
       </div>
+
+      <NetworkSelfCheckPanel variant="inline" />
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4">
         <p className="min-w-0 flex-1 text-caption text-fg-2">

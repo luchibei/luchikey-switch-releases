@@ -72,6 +72,7 @@ export function LocalRoutingNotice() {
   const directProviderId = mode?.directProviderId ?? null;
   const offer = decideLocalRoutingOffer(settings, mode, isCodexRelayActive);
   const [closed, setClosed] = useState(false);
+  const [autoFallbackToAsk, setAutoFallbackToAsk] = useState(false);
   const [busy, setBusy] = useState(false);
   const markedRef = useRef(false);
   const autoTriggeredRef = useRef(false);
@@ -100,13 +101,12 @@ export function LocalRoutingNotice() {
     );
   }, [offer, persistSettled]);
 
-  // 全新安装用户首次启用 LuchiKey Codex：静默自动接入本地路由（最多尝试一次）
+  // 全新安装用户首次启用 LuchiKey Codex：静默自动接入本地路由；仅接管成功后才落盘已处理标志，失败回退为交互引导
   useEffect(() => {
     if (offer !== "auto" || !directProviderId || autoTriggeredRef.current) {
       return;
     }
     autoTriggeredRef.current = true;
-    markedRef.current = true;
     void (async () => {
       try {
         await proxyApi.setProxyTakeoverForApp(
@@ -115,6 +115,18 @@ export function LocalRoutingNotice() {
           false,
           directProviderId,
         );
+      } catch (error) {
+        console.warn(
+          "Auto-enable Codex local routing for new install failed; falling back to interactive prompt:",
+          error,
+        );
+        if (mountedRef.current) {
+          setAutoFallbackToAsk(true);
+        }
+        return;
+      }
+      markedRef.current = true;
+      try {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: proxyKeys.status }),
           queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus }),
@@ -129,25 +141,17 @@ export function LocalRoutingNotice() {
             closeButton: true,
           });
         }
-      } catch (error) {
+        await persistSettled();
+      } catch (saveError) {
         console.warn(
-          "Auto-enable Codex local routing for new install skipped:",
-          error,
+          "Failed to clear codexAutoLocalRoutingPending:",
+          saveError,
         );
-      } finally {
-        try {
-          await persistSettled();
-        } catch (saveError) {
-          console.warn(
-            "Failed to clear codexAutoLocalRoutingPending:",
-            saveError,
-          );
-        }
       }
     })();
   }, [directProviderId, mountedRef, offer, persistSettled, queryClient]);
 
-  const isOpen = !closed && offer === "ask";
+  const isOpen = !closed && (offer === "ask" || autoFallbackToAsk);
 
   // 邀请弹窗打开时顺延同会话的公告弹窗，避免两个模态框叠在一起
   useEffect(() => {

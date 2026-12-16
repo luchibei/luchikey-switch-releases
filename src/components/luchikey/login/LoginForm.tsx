@@ -447,8 +447,23 @@ export function LoginForm({
 
       <BrowserAuthSection
         context="login"
-        onSignedIn={onSignedIn}
-        disabled={submitting}
+        beforeStart={() => {
+          if (!agreement.ready) return false;
+          if (agreement.missing) {
+            setErrorState({
+              message: t("luchikey.login.agreementNeeded"),
+              kind: "agreement",
+            });
+            setAgreementAttention((n) => n + 1);
+            return false;
+          }
+          return true;
+        }}
+        onSignedIn={(status) => {
+          agreement.remember();
+          onSignedIn(status);
+        }}
+        disabled={submitting || !agreement.ready}
         onBusyChange={setBrowserAuthBusy}
       />
 

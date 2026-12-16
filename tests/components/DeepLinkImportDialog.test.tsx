@@ -869,8 +869,9 @@ describe("DeepLinkImportDialog", () => {
       });
     });
 
-    it("still shows the link when the language changes mid-read", async () => {
+    it("still shows the link when the language changes mid-read and acks on close", async () => {
       // 启动时按后端设置校正语言会换掉 t；effect 若随 t 重建，读到一半的链接就被丢下
+      const user = userEvent.setup();
       setPendingDeepLink(coldStartLink);
       const { hit, release } = holdPeek();
 
@@ -884,6 +885,9 @@ describe("DeepLinkImportDialog", () => {
       await waitFor(() => {
         expect(screen.getByText("Interrupted Provider")).toBeInTheDocument();
       });
+      // 弹窗开启期间不提前 ack，关闭/取消后才 ack
+      expect(peekPendingDeepLink()).not.toBeNull();
+      await user.click(screen.getByRole("button", { name: "common.cancel" }));
       await waitFor(() => expect(peekPendingDeepLink()).toBeNull());
     });
 
@@ -906,9 +910,8 @@ describe("DeepLinkImportDialog", () => {
       });
     });
 
-    it("does not let a late read of an older link replace a newer one", async () => {
-      // A 的读取响应迟到；期间 B 到达。若读取可以并发，B 先显示并被清除，
-      // A 随后返回把 B 盖掉，B 从界面消失、后端也取不回来了
+    it("does not overwrite an active dialog when a newer link arrives mid-read, and consumes it after close", async () => {
+      const user = userEvent.setup();
       const providerLink = (name: string) => ({
         ...coldStartLink,
         request: { ...coldStartLink.request, name },
@@ -936,19 +939,23 @@ describe("DeepLinkImportDialog", () => {
       act(() => {
         deliverDeepLink(providerLink("Newer Provider").request);
       });
-      // 给并发读取（如果有）留出完成的时间
       await new Promise((resolve) => setTimeout(resolve, 30));
       release();
 
       await waitFor(() => {
+        expect(screen.getByText("Older Provider")).toBeInTheDocument();
+      });
+      // 取消当前弹窗后立即拉取并显示下一条
+      await user.click(screen.getByRole("button", { name: "common.cancel" }));
+      await waitFor(() => {
         expect(screen.getByText("Newer Provider")).toBeInTheDocument();
       });
+      await user.click(screen.getByRole("button", { name: "common.cancel" }));
       await waitFor(() => expect(peekPendingDeepLink()).toBeNull());
-      expect(screen.queryByText("Older Provider")).not.toBeInTheDocument();
     });
 
-    it("shows the newer link when it arrives while the older one is merging its config", async () => {
-      // 读取已返回 A，A 带 config 正在合并（异步），此时 B 到达：最终必须停在 B
+    it("queues a newer link arriving during config merge and shows it after closing the first", async () => {
+      const user = userEvent.setup();
       setPendingDeepLink({
         ...coldStartLink,
         request: {
@@ -988,14 +995,18 @@ describe("DeepLinkImportDialog", () => {
       release();
 
       await waitFor(() => {
+        expect(screen.getByText("Merging Provider")).toBeInTheDocument();
+      });
+      await user.click(screen.getByRole("button", { name: "common.cancel" }));
+      await waitFor(() => {
         expect(screen.getByText("Arrived During Merge")).toBeInTheDocument();
       });
+      await user.click(screen.getByRole("button", { name: "common.cancel" }));
       await waitFor(() => expect(peekPendingDeepLink()).toBeNull());
-      expect(screen.queryByText("Merging Provider")).not.toBeInTheDocument();
     });
 
-    it("keeps a newer link's confirmation open when an older import finishes", async () => {
-      // A 导入中（响应挂起）时 B 到达并显示、后端已清除 B；A 完成后不能把 B 的确认框关掉
+    it("does not interrupt an in-flight import when a second link arrives, then opens the second after completion", async () => {
+      // A 导入中（响应挂起）时 B 到达：门禁保持 A 的导入态不被顶掉，A 完成后自动弹出 B
       const user = userEvent.setup();
       const providerLink = (name: string) => ({
         ...coldStartLink.request,
@@ -1031,22 +1042,21 @@ describe("DeepLinkImportDialog", () => {
       await hit;
 
       act(() => deliverDeepLink(providerLink("Second Provider")));
-      await screen.findByText("Second Provider");
-      await waitFor(() => expect(peekPendingDeepLink()).toBeNull());
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      // 导入期间不消费下一条：当前仍停留在 First Provider
+      expect(screen.getByText("First Provider")).toBeInTheDocument();
+      expect(screen.queryByText("Second Provider")).not.toBeInTheDocument();
 
+      // 放行第一条导入，完成后自动拉取并弹出第二条
       release();
-      await waitFor(() =>
-        expect(
-          screen.getByRole("button", { name: "deeplink.import" }),
-        ).toBeEnabled(),
-      );
+      await screen.findByText("Second Provider");
       const dialog = screen.getByTestId("deeplink-dialog");
       expect(dialog).toHaveAttribute("data-open", "true");
-      expect(screen.getByText("Second Provider")).toBeInTheDocument();
 
-      // B 自己导入完成后照常关闭
+      // B 自己导入完成后照常关闭并清空队列
       await user.click(screen.getByRole("button", { name: "deeplink.import" }));
       await waitFor(() => expect(dialog).toHaveAttribute("data-open", "false"));
+      await waitFor(() => expect(peekPendingDeepLink()).toBeNull());
       expect(imported).toEqual(["First Provider", "Second Provider"]);
     });
   });

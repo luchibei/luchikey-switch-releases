@@ -730,6 +730,48 @@ const zh: Messages = {
     backHome: "回到首页",
     unknown: "出错了：{{message}}",
   },
+  networkSelfCheck: {
+    title: "网络与代理自检",
+    description:
+      "检测 LuchiKey 多域连通性、本地代理端口、系统代理与 WebSocket 状态。",
+    run: "一键网络自检",
+    running: "正在自检…",
+    failed: "网络自检失败：{{error}}",
+    localProxy: "本地代理 (127.0.0.1:{{port}})：{{state}}",
+    runningState: "运行中",
+    stoppedState: "未启动",
+    loopbackConflict: "环回冲突：{{reason}}",
+    loopbackOk: "环回连通：正常",
+    loopbackUnreachable: "环回连通：未检测到本地代理",
+    systemProxy: "系统代理：{{proxy}}",
+    none: "无",
+    wsOk: "WebSocket 握手：正常 ({{ms}}ms)",
+    wsFailed: "WebSocket 握手失败：{{error}}",
+    wsSkipped: "WebSocket 握手：未检测",
+    preferred: "当前优先",
+  },
+  relayFlows: {
+    manualUpdateHintMac:
+      "当前 macOS 运行位置（如只读 DMG、App Translocation 或无写入权限目录）不支持应用内自动更新，请将应用移入「应用程序」目录后重试，或点击上方按钮前往下载页手动升级。",
+    manualUpdateHintGeneric:
+      "当前安装方式不支持应用内自动更新，请点击上方按钮前往下载页手动升级。",
+    autoUpdateUnsupportedMac:
+      "当前 macOS 运行位置不支持自动更新（请将应用拖入「应用程序」目录后重试）",
+    rejectedKey: "这把 Key 当前不可用（{{error}}），无法保存。",
+    rateLimitedKey: "请求过于频繁（HTTP 429），请稍后再试。",
+    accountKeysTitle: "从当前账号快速选择",
+    createKeyQuick: "一键新建 Key",
+    loadingAccountKeys: "正在读取账号已有 Key…",
+    noAccountKeysHint:
+      "账号里暂无可用 Key，可点击右上角「一键新建 Key」直接创建。",
+    keyDeletedWarning:
+      "当前激活的中转站 Key 已从账号中删除或不属于当前账号，请求将失败。",
+    keyExpiredWarning: "当前激活的中转站 Key 已过期，请更换可用 Key。",
+    keyInactiveWarning: "当前激活的中转站 Key 已停用，请更换可用 Key。",
+    keyQuotaExhaustedWarning:
+      "当前激活的中转站 Key 额度已用完，请更换或调整额度。",
+    replaceKeyNow: "一键更换 Key",
+  },
 };
 
 const zhTW: Messages = {
@@ -1454,6 +1496,48 @@ const zhTW: Messages = {
     pageCrashHint: "目前頁面遇到意外錯誤，側欄和其餘功能仍可正常切換使用。",
     backHome: "回到首頁",
     unknown: "出錯了：{{message}}",
+  },
+  networkSelfCheck: {
+    title: "網路與代理自檢",
+    description:
+      "檢測 LuchiKey 多網域連通性、本機代理埠、系統代理與 WebSocket 狀態。",
+    run: "一鍵網路自檢",
+    running: "正在自檢…",
+    failed: "網路自檢失敗：{{error}}",
+    localProxy: "本機代理 (127.0.0.1:{{port}})：{{state}}",
+    runningState: "執行中",
+    stoppedState: "未啟動",
+    loopbackConflict: "環回衝突：{{reason}}",
+    loopbackOk: "環回連通：正常",
+    loopbackUnreachable: "環回連通：未偵測到本機代理",
+    systemProxy: "系統代理：{{proxy}}",
+    none: "無",
+    wsOk: "WebSocket 握手：正常 ({{ms}}ms)",
+    wsFailed: "WebSocket 握手失敗：{{error}}",
+    wsSkipped: "WebSocket 握手：未檢測",
+    preferred: "目前優先",
+  },
+  relayFlows: {
+    manualUpdateHintMac:
+      "目前 macOS 執行位置（如唯讀 DMG、App Translocation 或無寫入權限目錄）不支援應用程式內自動更新，請將應用程式移入「應用程式」目錄後重試，或點擊上方按鈕前往下載頁手動升級。",
+    manualUpdateHintGeneric:
+      "目前安裝方式不支援應用程式內自動更新，請點擊上方按鈕前往下載頁手動升級。",
+    autoUpdateUnsupportedMac:
+      "目前 macOS 執行位置不支援自動更新（請將應用程式拖入「應用程式」目錄後重試）",
+    rejectedKey: "這把 Key 目前無法使用（{{error}}），無法儲存。",
+    rateLimitedKey: "請求過於頻繁（HTTP 429），請稍後再試。",
+    accountKeysTitle: "從目前帳號快速選擇",
+    createKeyQuick: "一鍵新建 Key",
+    loadingAccountKeys: "正在讀取帳號已有 Key…",
+    noAccountKeysHint:
+      "帳號裡暫無可用 Key，可點擊右上角「一鍵新建 Key」直接建立。",
+    keyDeletedWarning:
+      "目前啟用的中轉站 Key 已從帳號中刪除或不屬於目前帳號，請求將會失敗。",
+    keyExpiredWarning: "目前啟用的中轉站 Key 已過期，請更換可用 Key。",
+    keyInactiveWarning: "目前啟用的中轉站 Key 已停用，請更換可用 Key。",
+    keyQuotaExhaustedWarning:
+      "目前啟用的中轉站 Key 額度已用完，請更換或調整額度。",
+    replaceKeyNow: "一鍵更換 Key",
   },
 };
 
@@ -2241,6 +2325,50 @@ const en: Messages = {
       "This view ran into an unexpected error. Other tabs and sidebar pages still work.",
     backHome: "Go home",
     unknown: "Something went wrong: {{message}}",
+  },
+  networkSelfCheck: {
+    title: "Network & Proxy Self-Check",
+    description:
+      "Test LuchiKey mirror reachability, local proxy port, system proxy, and WebSocket handshake.",
+    run: "Run Network Self-Check",
+    running: "Checking…",
+    failed: "Network self-check failed: {{error}}",
+    localProxy: "Local proxy (127.0.0.1:{{port}}): {{state}}",
+    runningState: "Running",
+    stoppedState: "Stopped",
+    loopbackConflict: "Loopback conflict: {{reason}}",
+    loopbackOk: "Loopback: Reachable",
+    loopbackUnreachable: "Loopback: Local proxy not detected",
+    systemProxy: "System proxy: {{proxy}}",
+    none: "None",
+    wsOk: "WebSocket handshake: OK ({{ms}}ms)",
+    wsFailed: "WebSocket handshake failed: {{error}}",
+    wsSkipped: "WebSocket handshake: Skipped",
+    preferred: "Preferred",
+  },
+  relayFlows: {
+    manualUpdateHintMac:
+      "In-app self-update is unavailable from the current macOS location (read-only DMG, App Translocation, or non-writable folder). Move the app to /Applications and retry, or use the button above to download manually.",
+    manualUpdateHintGeneric:
+      "In-app self-update is not supported for this installation. Use the button above to download the latest version manually.",
+    autoUpdateUnsupportedMac:
+      "Auto-update is unavailable from the current macOS location (move the app to /Applications and retry)",
+    rejectedKey: "This API key cannot be used ({{error}}) and was not saved.",
+    rateLimitedKey: "Too many requests (HTTP 429). Please try again shortly.",
+    accountKeysTitle: "Pick from your account",
+    createKeyQuick: "Create key",
+    loadingAccountKeys: "Loading your account keys…",
+    noAccountKeysHint:
+      "No active keys in your account yet. Click Create key above to create one.",
+    keyDeletedWarning:
+      "The active relay key was deleted or does not belong to this account. Requests will fail.",
+    keyExpiredWarning:
+      "The active relay key has expired. Replace it with an active key.",
+    keyInactiveWarning:
+      "The active relay key is disabled. Replace it with an active key.",
+    keyQuotaExhaustedWarning:
+      "The active relay key has exhausted its quota. Replace it or raise its limit.",
+    replaceKeyNow: "Replace key",
   },
 };
 

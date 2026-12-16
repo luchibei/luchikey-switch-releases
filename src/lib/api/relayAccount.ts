@@ -268,6 +268,8 @@ export interface RelayCreateKeyInput {
    */
   ipWhitelist?: string[] | null;
   ipBlacklist?: string[] | null;
+  /** 允许调用的模型白名单；空或不给表示不限模型 */
+  allowedModels?: string[] | null;
 }
 
 /** 新建 Key 的数：NaN、Infinity 经 JSON 会变成 null（被当成「不限」），并发上限得是整数，都在本机先拦下 */
@@ -306,6 +308,10 @@ function createKeyArgs(input: RelayCreateKeyInput) {
     rateLimit7d: input.rateLimit7d,
     ipWhitelist: input.ipWhitelist,
     ipBlacklist: input.ipBlacklist,
+    allowedModels:
+      input.allowedModels && input.allowedModels.length > 0
+        ? input.allowedModels
+        : undefined,
   };
   return {
     name: input.name,

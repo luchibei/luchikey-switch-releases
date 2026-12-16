@@ -29,6 +29,7 @@ import {
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
 import {
+  LUCHIKEY_SHELL_ENABLED,
   filterEditionPresetEntries,
   filterEditionUniversalPresets,
 } from "@/config/edition";
@@ -739,7 +740,8 @@ function PresetPicker({
               onClick={() => setCategory(key)}
             />
           ))}
-          {onUniversalPresetSelect &&
+          {!LUCHIKEY_SHELL_ENABLED &&
+            onUniversalPresetSelect &&
             (visibleUniversalPresets.length > 0 ||
               Boolean(onManageUniversalProviders)) && (
             <>
