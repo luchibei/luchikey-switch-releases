@@ -15,10 +15,14 @@
 //!   bypassing account boundaries, quota protection, or per-request rewrites.
 //! - Upstream handshake happens *before* upgrading the client socket so upstream
 //!   `426` / `404` / `405` / `501` responses propagate cleanly as `426`, and
-//!   LuchiKey 3-domain failover rotates transparently on TCP/TLS/502/503/504.
+//!   LuchiKey 3-domain failover rotates transparently on TCP/TLS/502/503/504, except
+//!   when the gateway itself sent that status (every domain leads to the same gateway).
+//! - A route change closes the tunnel only between answers, never in the middle of one.
 //! - Uses pure `rustls` (`webpki-roots` + `rustls-native-certs`) over direct TCP,
 //!   HTTP/HTTPS `CONNECT`, or SOCKS5/SOCKS5h proxies with `TCP_NODELAY`.
-//! - Wire frames are relayed verbatim with zero buffering delay while passively
+//! - Uploads to the LuchiKey gateway are compressed (permessage-deflate, see `ws_deflate`)
+//!   when it agrees in the handshake; `LUCHIKEY_DISABLE_REQUEST_GZIP=1` turns that off.
+//! - Messages are relayed verbatim with zero buffering delay while passively
 //!   observing `response.create` / `response.output_*` / `response.completed` /
 //!   `response.failed` JSON frames for per-turn TTFT and usage logging.
 
@@ -31,10 +35,11 @@ use super::{
     },
     request_compression::{
         is_luchikey_gateway_host, luchikey_gateway_family_and_domain,
-        luchikey_gateway_host_for_domain,
+        luchikey_gateway_host_for_domain, upload_compression_disabled,
     },
     response_processor::{log_usage_internal, usage_logging_enabled, SseUsageCollector},
     server::ProxyState,
+    ws_deflate::{compress_message, deflate_accepted, InflateStream, DEFLATE_OFFER},
     ProxyError,
 };
 use crate::app_config::AppType;
@@ -49,14 +54,14 @@ use axum::{
     Json,
 };
 use base64::Engine as _;
-use futures::{SinkExt, StreamExt};
+use futures::{stream::SplitSink, SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::{
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
     Arc, Mutex, OnceLock,
 };
 use std::task::{Context, Poll};
@@ -81,10 +86,21 @@ const PROXY_AUTH_PLACEHOLDER: &str = "PROXY_MANAGED";
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const WS_DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Per-candidate handshake budget for non-final LuchiKey mirrors (prevents 45-90s serial stalls).
-const WS_MULTI_DOMAIN_HANDSHAKE_BUDGET: Duration = Duration::from_secs(8);
+const WS_MULTI_DOMAIN_HANDSHAKE_BUDGET: Duration = Duration::from_secs(6);
+/// All LuchiKey mirrors together. Codex hangs up after 15 s and then tries six more times, so
+/// the answer (including "use HTTP") has to be out before that.
+const WS_MULTI_DOMAIN_TOTAL_BUDGET: Duration = Duration::from_secs(12);
+/// How many mirrors have to leave the upgrade unanswered before the network is taken to
+/// filter WebSocket.
+const WS_FILTERED_AFTER: usize = 2;
+/// How long new Codex sessions go straight to HTTP after that. Short enough that moving to
+/// another network brings WebSocket back on its own.
+const WS_FILTERED_MEMORY: Duration = Duration::from_secs(10 * 60);
 const WS_CLOSE_GRACE_TIMEOUT: Duration = Duration::from_millis(250);
 const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
-const WS_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+/// Codex sends each message as one frame and inflated messages arrive as one frame, so a
+/// lower frame limit would only reject messages the gateway accepts (its limit is 64 MiB).
+const WS_MAX_FRAME_BYTES: usize = WS_MAX_MESSAGE_BYTES;
 const WS_MAX_WRITE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 /// Upper bound on upstream JSON event size parsed for passive usage extraction.
 const MAX_OBSERVE_UPSTREAM_EVENT_BYTES: usize = 2 * 1024 * 1024;
@@ -591,7 +607,18 @@ pub async fn handle_responses_websocket(
             );
             return upgrade_required_response();
         }
-        Err(WsDialError::UpstreamHttp { status, message }) => {
+        // Not a failure of the provider: the same request goes through over HTTP, so the
+        // circuit breaker must not hear about it.
+        Err(WsDialError::Filtered(reason)) => {
+            log::warn!(
+                "[Codex WS] This network filters WebSocket, using HTTP for '{}': {reason}",
+                provider.name
+            );
+            return upgrade_required_response();
+        }
+        Err(WsDialError::UpstreamHttp {
+            status, message, ..
+        }) => {
             if status.is_server_error() {
                 if let Some(permit) = permit {
                     let _ = state
@@ -616,6 +643,7 @@ pub async fn handle_responses_websocket(
         Err(WsDialError::Transport {
             is_timeout,
             message,
+            ..
         }) => {
             if let Some(permit) = permit {
                 let _ = state
@@ -672,6 +700,7 @@ pub async fn handle_responses_websocket(
         == Some("codex_oauth");
     let extra_101_headers =
         collect_safe_upstream_101_headers(dialed.response.headers(), preserve_codex_quota);
+    let deflate_uploads = dialed.deflate;
     let upstream_ws = dialed.stream;
 
     let mut ws_upgrade = ws_upgrade
@@ -691,6 +720,7 @@ pub async fn handle_responses_websocket(
         session_id,
         default_model,
         connection_guard,
+        deflate_uploads,
     };
 
     let mut response = ws_upgrade
@@ -1559,10 +1589,17 @@ fn is_proxy_tcp_connection_refused(err: &ProxyError) -> bool {
     matches!(err, ProxyError::ForwardFailed(msg) if msg.starts_with(PROXY_TCP_CONN_REFUSED_PREFIX))
 }
 
-async fn connect_ws_stream(
-    ws_uri: &Uri,
-    proxy_override: Option<&str>,
-) -> Result<WsStream, ProxyError> {
+/// Which way out a WebSocket dial takes.
+#[derive(Debug, Clone, Copy)]
+enum WsEgress<'a> {
+    /// What the app uses for everything else: its own proxy setting, the environment,
+    /// then the system proxy.
+    App,
+    /// Exactly this proxy, or a direct connection for `None`.
+    Fixed(Option<&'a str>),
+}
+
+async fn connect_ws_stream(ws_uri: &Uri, egress: WsEgress<'_>) -> Result<WsStream, ProxyError> {
     let scheme = ws_uri.scheme_str().unwrap_or("wss");
     let is_tls = scheme.eq_ignore_ascii_case("wss") || scheme.eq_ignore_ascii_case("https");
     let host = ws_uri
@@ -1572,9 +1609,9 @@ async fn connect_ws_stream(
 
     let http_equiv = ws_uri_to_http_url(ws_uri);
     let resolved_proxy;
-    let proxy_url = match proxy_override {
-        Some(explicit) => Some(explicit),
-        None => {
+    let proxy_url = match egress {
+        WsEgress::Fixed(proxy) => proxy,
+        WsEgress::App => {
             resolved_proxy = super::http_client::effective_proxy_url_for(&http_equiv);
             resolved_proxy.as_deref()
         }
@@ -1630,7 +1667,7 @@ pub(crate) async fn probe_ws_connectivity(
     };
     let start = Instant::now();
     let probe_fut = async {
-        let stream = connect_ws_stream(&ws_uri, None)
+        let stream = connect_ws_stream(&ws_uri, WsEgress::App)
             .await
             .map_err(|e| e.to_string())?;
         let host_header = host_header_for_uri(&ws_uri);
@@ -1686,20 +1723,177 @@ pub(crate) async fn probe_ws_connectivity(
     }
 }
 
+/// Connects the way Codex itself would in direct mode (same endpoint, same key, its own
+/// choice of proxy) and checks that frames get through in both directions. Sends no
+/// `response.create`, so nothing is generated or billed. Returns the handshake time in
+/// milliseconds, or why it did not work.
+pub(crate) async fn try_codex_handshake(
+    base_url: &str,
+    api_key: &str,
+    timeout: Duration,
+) -> Result<u64, HandshakeFailure> {
+    let endpoint = format!("{}/responses", base_url.trim().trim_end_matches('/'));
+    let (http_url, ws_url) =
+        to_http_and_ws_urls(&endpoint).map_err(|e| HandshakeFailure::other(e.to_string()))?;
+    let uri: Uri = ws_url
+        .parse()
+        .map_err(|e| HandshakeFailure::other(format!("{e}")))?;
+    let mut headers = HeaderMap::new();
+    let mut bearer = HeaderValue::from_str(&format!("Bearer {api_key}"))
+        .map_err(|e| HandshakeFailure::other(e.to_string()))?;
+    bearer.set_sensitive(true);
+    headers.insert(header::AUTHORIZATION, bearer);
+    headers.insert(
+        HeaderName::from_static("openai-beta"),
+        HeaderValue::from_static("responses_websockets=2026-02-06"),
+    );
+    let candidate = WsDialCandidate {
+        host_header: host_header_for_uri(&uri),
+        log_display: crate::redact_url_for_log(&ws_url),
+        uri,
+        domain_index: None,
+        offer_deflate: false,
+    };
+    let proxy = super::http_client::env_proxy_url_for(&http_url);
+
+    let start = Instant::now();
+    let dialed = dial_single_candidate(
+        &candidate,
+        &headers,
+        timeout,
+        WsEgress::Fixed(proxy.as_deref()),
+    )
+    .await
+    .map_err(|error| {
+        let filtered = matches!(
+            error,
+            WsDialError::Filtered(_)
+                | WsDialError::Transport {
+                    unanswered: true,
+                    ..
+                }
+        );
+        let reason = crate::panic_hook::sanitize_diagnostic_text(&match error {
+            WsDialError::Transport {
+                is_timeout: true, ..
+            } => format!("{} 秒内没有回应", timeout.as_secs()),
+            WsDialError::FallbackToHttp(message)
+            | WsDialError::Filtered(message)
+            | WsDialError::Transport { message, .. } => message,
+            WsDialError::UpstreamHttp {
+                status, message, ..
+            } => format!("HTTP {}: {message}", status.as_u16()),
+        });
+        HandshakeFailure { reason, filtered }
+    })?;
+    let latency_ms = start.elapsed().as_millis() as u64;
+
+    // A 101 alone is not enough: some middleboxes let the upgrade pass and then hold the frames.
+    const PROBE: &[u8] = b"luchikey-switch";
+    let mut socket = dialed.stream;
+    let echoed = tokio::time::timeout(timeout.saturating_sub(start.elapsed()), async {
+        socket.send(TsMessage::Ping(PROBE.to_vec())).await.ok()?;
+        while let Some(Ok(message)) = socket.next().await {
+            if matches!(&message, TsMessage::Pong(payload) if payload == PROBE) {
+                return Some(());
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten();
+    let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
+    match echoed {
+        Some(()) => Ok(latency_ms),
+        None => Err(HandshakeFailure::other(
+            "WebSocket 已连上，但收不到回应".to_string(),
+        )),
+    }
+}
+
+/// Why [`try_codex_handshake`] did not get through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HandshakeFailure {
+    pub reason: String,
+    /// The host was reached but the upgrade got no answer: Codex would wait for nothing here.
+    /// Any other failure hits plain HTTP just the same. A 101 without a pong does not count:
+    /// this turns WebSocket off on its own, and a gateway that stopped answering pings must
+    /// not do that to everyone at once.
+    pub filtered: bool,
+}
+
+impl HandshakeFailure {
+    fn other(reason: String) -> Self {
+        Self {
+            reason,
+            filtered: false,
+        }
+    }
+}
+
+/// Whether the host answers an ordinary request over the very connection WebSocket would use.
+/// Tells a network that filters WebSocket from a gateway that is simply not answering.
+pub(crate) async fn answers_plain_http(base_url: &str, timeout: Duration) -> bool {
+    let endpoint = format!("{}/models", base_url.trim().trim_end_matches('/'));
+    let Ok((http_url, ws_url)) = to_http_and_ws_urls(&endpoint) else {
+        return false;
+    };
+    let Ok(uri) = ws_url.parse::<Uri>() else {
+        return false;
+    };
+    let proxy = super::http_client::env_proxy_url_for(&http_url);
+    let request = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        uri.path(),
+        host_header_for_uri(&uri)
+    );
+    tokio::time::timeout(timeout, async {
+        let mut stream = connect_ws_stream(&uri, WsEgress::Fixed(proxy.as_deref()))
+            .await
+            .ok()?;
+        stream.write_all(request.as_bytes()).await.ok()?;
+        stream.flush().await.ok()?;
+        let mut head = [0u8; 7];
+        stream.read_exact(&mut head).await.ok()?;
+        (&head == b"HTTP/1.").then_some(())
+    })
+    .await
+    .ok()
+    .flatten()
+    .is_some()
+}
+
 // ============================================================================
 // Upstream WS Handshake + LuchiKey 3-Domain Failover
 // ============================================================================
 
 struct DialedUpstreamWs {
-    stream: WebSocketStream<WsStream>,
+    stream: WebSocketStream<InflateStream<WsStream>>,
+    /// permessage-deflate was offered and the upstream agreed.
+    deflate: bool,
     response: http::Response<Option<Vec<u8>>>,
 }
 
 #[derive(Debug)]
 enum WsDialError {
     FallbackToHttp(String),
-    UpstreamHttp { status: StatusCode, message: String },
-    Transport { is_timeout: bool, message: String },
+    UpstreamHttp {
+        status: StatusCode,
+        message: String,
+        /// The gateway application answered, so the domain itself works.
+        from_gateway: bool,
+    },
+    Transport {
+        is_timeout: bool,
+        /// The host was connected (TLS included) but never answered the upgrade. That is what
+        /// a network that filters WebSocket looks like; a network that is down fails earlier.
+        unanswered: bool,
+        message: String,
+    },
+    /// LuchiKey mirrors were reached but left the upgrade unanswered: this network filters
+    /// WebSocket, and plain HTTP is the way through.
+    Filtered(String),
 }
 
 #[derive(Clone)]
@@ -1708,6 +1902,9 @@ struct WsDialCandidate {
     host_header: String,
     log_display: String,
     domain_index: Option<usize>,
+    /// Offer permessage-deflate. LuchiKey gateways only: other relays are not known to
+    /// implement it correctly.
+    offer_deflate: bool,
 }
 
 fn is_ws_fallback_status(status: StatusCode) -> bool {
@@ -1738,6 +1935,31 @@ fn host_header_for_uri(uri: &Uri) -> String {
     }
 }
 
+/// Until when this network is taken to filter WebSocket (see [`WS_FILTERED_AFTER`]).
+#[derive(Default)]
+struct WsFilteredNetwork(Mutex<Option<Instant>>);
+
+impl WsFilteredNetwork {
+    fn is_active_at(&self, now: Instant) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some_and(|until| now < until)
+    }
+
+    fn remember_at(&self, now: Instant) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(now + WS_FILTERED_MEMORY);
+    }
+}
+
+fn global_ws_filtered_network() -> &'static WsFilteredNetwork {
+    static NETWORK: OnceLock<WsFilteredNetwork> = OnceLock::new();
+    NETWORK.get_or_init(WsFilteredNetwork::default)
+}
+
 async fn dial_upstream_ws_with_failover(
     ws_uri: &Uri,
     outbound_headers: &HeaderMap,
@@ -1746,7 +1968,14 @@ async fn dial_upstream_ws_with_failover(
 ) -> Result<DialedUpstreamWs, WsDialError> {
     if let Some((family_key, configured_idx)) = ws_uri.host().and_then(split_luchikey_gateway_host)
     {
+        let filtered = global_ws_filtered_network();
+        if filtered.is_active_at(Instant::now()) {
+            return Err(WsDialError::FallbackToHttp(
+                "this network was just seen filtering WebSocket".to_string(),
+            ));
+        }
         let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
+        let offer_deflate = !upload_compression_disabled();
         let mut candidates = Vec::with_capacity(plan.order.len());
         for domain_idx in &plan.order {
             let target_host = luchikey_gateway_host_for_domain(&family_key, *domain_idx);
@@ -1756,18 +1985,23 @@ async fn dial_upstream_ws_with_failover(
                     uri: cand_uri,
                     log_display: crate::redact_url_for_log(&cand_url),
                     domain_index: Some(*domain_idx),
+                    offer_deflate,
                 });
             }
         }
         if candidates.len() > 1 {
-            return dial_candidates(
+            let dialed = dial_candidates(
                 &candidates,
                 Some((health, &family_key, configured_idx, &plan)),
                 outbound_headers,
                 handshake_timeout,
-                None,
+                WsEgress::App,
             )
             .await;
+            if matches!(dialed, Err(WsDialError::Filtered(_))) {
+                filtered.remember_at(Instant::now());
+            }
+            return dialed;
         }
     }
 
@@ -1776,8 +2010,16 @@ async fn dial_upstream_ws_with_failover(
         log_display: crate::redact_url_for_log(&ws_uri.to_string()),
         uri: ws_uri.clone(),
         domain_index: None,
+        offer_deflate: false,
     };
-    dial_candidates(&[single], None, outbound_headers, handshake_timeout, None).await
+    dial_candidates(
+        &[single],
+        None,
+        outbound_headers,
+        handshake_timeout,
+        WsEgress::App,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1801,6 +2043,7 @@ async fn dial_upstream_ws_with_luchikey_targets(
             log_display: crate::redact_url_for_log(domain_ws_urls[*domain_idx]),
             uri,
             domain_index: Some(*domain_idx),
+            offer_deflate: true,
         });
     }
     dial_candidates(
@@ -1808,7 +2051,7 @@ async fn dial_upstream_ws_with_luchikey_targets(
         Some((health, &family_key, configured_idx, &plan)),
         outbound_headers,
         handshake_timeout,
-        None,
+        WsEgress::App,
     )
     .await
 }
@@ -1823,25 +2066,27 @@ async fn dial_candidates(
     )>,
     outbound_headers: &HeaderMap,
     handshake_timeout: Duration,
-    proxy_override: Option<&str>,
+    egress: WsEgress<'_>,
 ) -> Result<DialedUpstreamWs, WsDialError> {
     let mut last_error: Option<WsDialError> = None;
+    let mut unanswered_count = 0;
+    let deadline = domain_failover.map(|_| Instant::now() + WS_MULTI_DOMAIN_TOTAL_BUDGET);
 
     for (idx, candidate) in candidates.iter().enumerate() {
         let has_next = idx + 1 < candidates.len();
-        let attempt_timeout = if has_next {
+        let mut attempt_timeout = if has_next {
             handshake_timeout.min(WS_MULTI_DOMAIN_HANDSHAKE_BUDGET)
         } else {
             handshake_timeout
         };
-        match dial_single_candidate(
-            candidate,
-            outbound_headers,
-            attempt_timeout,
-            proxy_override,
-        )
-        .await
-        {
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            attempt_timeout = attempt_timeout.min(left);
+        }
+        match dial_single_candidate(candidate, outbound_headers, attempt_timeout, egress).await {
             Ok(dialed) => {
                 if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                     (domain_failover, candidate.domain_index)
@@ -1874,20 +2119,29 @@ async fn dial_candidates(
                 }
                 return Err(WsDialError::FallbackToHttp(reason));
             }
-            Err(WsDialError::UpstreamHttp { status, message }) => {
-                if has_next && is_luchikey_failover_status(status) {
+            Err(WsDialError::UpstreamHttp {
+                status,
+                message,
+                from_gateway,
+            }) => {
+                if has_next && !from_gateway && is_luchikey_failover_status(status) {
                     log::warn!(
                         "[Codex WS] LuchiKey mirror {} returned HTTP {}, rotating to next domain",
                         candidate.log_display,
                         status.as_u16()
                     );
-                    last_error = Some(WsDialError::UpstreamHttp { status, message });
+                    last_error = Some(WsDialError::UpstreamHttp {
+                        status,
+                        message,
+                        from_gateway,
+                    });
                     continue;
                 }
                 if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                     (domain_failover, candidate.domain_index)
                 {
-                    if is_luchikey_sticky_healthy_status(status) && (idx > 0 || plan.probe_primary)
+                    if (from_gateway || is_luchikey_sticky_healthy_status(status))
+                        && (idx > 0 || plan.probe_primary)
                     {
                         health.commit_healthy_at(
                             family_key,
@@ -1898,12 +2152,24 @@ async fn dial_candidates(
                         );
                     }
                 }
-                return Err(WsDialError::UpstreamHttp { status, message });
+                return Err(WsDialError::UpstreamHttp {
+                    status,
+                    message,
+                    from_gateway,
+                });
             }
+            Err(filtered @ WsDialError::Filtered(_)) => return Err(filtered),
             Err(WsDialError::Transport {
                 is_timeout,
+                unanswered,
                 message,
             }) => {
+                if unanswered && domain_failover.is_some() {
+                    unanswered_count += 1;
+                }
+                if unanswered_count >= WS_FILTERED_AFTER || (unanswered_count > 0 && !has_next) {
+                    return Err(WsDialError::Filtered(message));
+                }
                 if has_next {
                     log::warn!(
                         "[Codex WS] LuchiKey mirror {} failed ({message}), rotating to next domain",
@@ -1911,6 +2177,7 @@ async fn dial_candidates(
                     );
                     last_error = Some(WsDialError::Transport {
                         is_timeout,
+                        unanswered,
                         message,
                     });
                     continue;
@@ -1926,14 +2193,21 @@ async fn dial_candidates(
                 }
                 return Err(WsDialError::Transport {
                     is_timeout,
+                    unanswered,
                     message,
                 });
             }
         }
     }
 
+    if unanswered_count > 0 {
+        return Err(WsDialError::Filtered(
+            "out of time after a mirror left the upgrade unanswered".to_string(),
+        ));
+    }
     Err(last_error.unwrap_or(WsDialError::Transport {
         is_timeout: false,
+        unanswered: false,
         message: "No WebSocket upstream candidates available".to_string(),
     }))
 }
@@ -1942,15 +2216,18 @@ async fn dial_single_candidate(
     candidate: &WsDialCandidate,
     outbound_headers: &HeaderMap,
     handshake_timeout: Duration,
-    proxy_override: Option<&str>,
+    egress: WsEgress<'_>,
 ) -> Result<DialedUpstreamWs, WsDialError> {
+    let connected = AtomicBool::new(false);
     let dial_fut = async {
-        let stream = connect_ws_stream(&candidate.uri, proxy_override)
+        let stream = connect_ws_stream(&candidate.uri, egress)
             .await
             .map_err(|e| WsDialError::Transport {
                 is_timeout: matches!(e, ProxyError::Timeout(_)),
+                unanswered: false,
                 message: e.to_string(),
             })?;
+        connected.store(true, Ordering::Relaxed);
 
         let mut req_builder = http::Request::builder()
             .method(http::Method::GET)
@@ -1964,28 +2241,35 @@ async fn dial_single_candidate(
                 tungstenite::handshake::client::generate_key(),
             );
 
+        if candidate.offer_deflate {
+            req_builder = req_builder.header(header::SEC_WEBSOCKET_EXTENSIONS, DEFLATE_OFFER);
+        }
+
         for (name, value) in outbound_headers {
             req_builder = req_builder.header(name, value);
         }
 
         let request = req_builder.body(()).map_err(|e| WsDialError::Transport {
             is_timeout: false,
+            unanswered: false,
             message: format!("Failed to build upstream WS handshake request: {e}"),
         })?;
 
         match tokio_tungstenite::client_async_with_config(
             request,
-            stream,
+            InflateStream::new(stream, candidate.offer_deflate, WS_MAX_MESSAGE_BYTES),
             Some(upstream_ws_config()),
         )
         .await
         {
             Ok((ws_stream, response)) => Ok(DialedUpstreamWs {
                 stream: ws_stream,
+                deflate: candidate.offer_deflate && deflate_accepted(response.headers()),
                 response,
             }),
             Err(tungstenite::Error::Http(resp)) => {
                 let status = resp.status();
+                let from_gateway = super::forwarder::is_luchikey_gateway_answer(resp.headers());
                 let raw_preview = resp
                     .body()
                     .as_deref()
@@ -2018,11 +2302,13 @@ async fn dial_single_candidate(
                     Err(WsDialError::UpstreamHttp {
                         status,
                         message: preview,
+                        from_gateway,
                     })
                 }
             }
             Err(err) => Err(WsDialError::Transport {
                 is_timeout: false,
+                unanswered: true,
                 message: format!("WS handshake failed: {err}"),
             }),
         }
@@ -2032,6 +2318,7 @@ async fn dial_single_candidate(
         .await
         .map_err(|_| WsDialError::Transport {
             is_timeout: true,
+            unanswered: connected.load(Ordering::Relaxed),
             message: format!(
                 "Upstream WS handshake timed out after {}s",
                 handshake_timeout.as_secs()
@@ -2051,7 +2338,12 @@ struct WsRelayContext {
     session_id: String,
     default_model: String,
     connection_guard: ActiveConnectionGuard,
+    /// The upstream agreed to permessage-deflate.
+    deflate_uploads: bool,
 }
+
+trait UpstreamIo: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> UpstreamIo for T {}
 
 #[derive(Deserialize)]
 struct WsClientTurnHeader<'a> {
@@ -2061,6 +2353,38 @@ struct WsClientTurnHeader<'a> {
     model: Option<Cow<'a, str>>,
     #[serde(default)]
     service_tier: Option<Cow<'a, str>>,
+}
+
+/// Event type of a Responses WebSocket text frame (`None` when it is not such an event).
+fn ws_event_type(text: &str) -> Option<Cow<'_, str>> {
+    #[derive(Deserialize)]
+    struct EventType<'a> {
+        #[serde(rename = "type", borrow)]
+        event_type: Cow<'a, str>,
+    }
+    serde_json::from_str::<EventType<'_>>(text)
+        .ok()
+        .map(|event| event.event_type)
+}
+
+fn is_ws_turn_start(text: &str) -> bool {
+    text.contains("\"response.create\"")
+        && ws_event_type(text).as_deref() == Some("response.create")
+}
+
+fn is_ws_turn_end(text: &str) -> bool {
+    const TERMINAL: [&str; 4] = [
+        "response.completed",
+        "response.incomplete",
+        "response.failed",
+        "error",
+    ];
+    // Cheap pre-filter: deltas make up nearly all frames and never get parsed here.
+    (text.contains("\"response.completed\"")
+        || text.contains("\"response.incomplete\"")
+        || text.contains("\"response.failed\"")
+        || text.contains("\"error\""))
+        && ws_event_type(text).is_some_and(|event| TERMINAL.contains(&event.as_ref()))
 }
 
 struct ActiveWsTurn {
@@ -2075,6 +2399,9 @@ struct WsTurnTracker {
     session_id: String,
     last_model: String,
     active_turn: Option<ActiveWsTurn>,
+    /// An answer is being generated. Tracked apart from `active_turn`, which only exists
+    /// while usage logging is on.
+    turn_in_flight: bool,
 }
 
 enum UpstreamObserveAction {
@@ -2096,6 +2423,7 @@ impl WsTurnTracker {
             session_id: ctx.session_id.clone(),
             last_model: ctx.default_model.clone(),
             active_turn: None,
+            turn_in_flight: false,
         }
     }
 
@@ -2178,6 +2506,7 @@ impl WsTurnTracker {
         if header.event_type.as_deref() != Some("response.create") {
             return None;
         }
+        self.turn_in_flight = true;
 
         let model = header
             .model
@@ -2207,6 +2536,9 @@ impl WsTurnTracker {
 
     /// Passively observe an upstream text frame without mutating it.
     fn on_upstream_text(&mut self, text: &str) -> UpstreamObserveAction {
+        if self.turn_in_flight && is_ws_turn_end(text) {
+            self.turn_in_flight = false;
+        }
         if !usage_logging_enabled(&self.state) {
             return UpstreamObserveAction::None;
         }
@@ -2341,6 +2673,8 @@ fn tungstenite_to_axum_msg(msg: TsMessage) -> Option<AxumMessage> {
 
 const WS_UPSTREAM_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
 const WS_KEEPALIVE_PING_PAYLOAD: &[u8] = b"lk-ka";
+/// How long a tunnel may keep serving the answer that was running when the route changed.
+const WS_ROUTE_CHANGE_MAX_DRAIN: Duration = Duration::from_secs(30 * 60);
 /// Consecutive keepalive ticks without ANY upstream frame or Pong before closing a stale tunnel.
 const WS_MAX_MISSED_KEEPALIVE_PINGS: u8 = 2;
 
@@ -2363,9 +2697,9 @@ fn sanitize_ws_upstream_text_if_error(text: String) -> String {
     serde_json::to_string(&sanitized).unwrap_or(text)
 }
 
-async fn relay_websocket(
+async fn relay_websocket<S: UpstreamIo>(
     client_ws: WebSocket,
-    upstream_ws: WebSocketStream<WsStream>,
+    upstream_ws: WebSocketStream<S>,
     ctx: WsRelayContext,
 ) {
     relay_websocket_with_keepalive(
@@ -2377,15 +2711,16 @@ async fn relay_websocket(
     .await;
 }
 
-async fn relay_websocket_with_keepalive(
+async fn relay_websocket_with_keepalive<S: UpstreamIo>(
     client_ws: WebSocket,
-    upstream_ws: WebSocketStream<WsStream>,
+    upstream_ws: WebSocketStream<S>,
     ctx: WsRelayContext,
     keepalive_interval: Duration,
 ) {
     let provider_name = ctx.provider_name.clone();
     let tracker = Arc::new(Mutex::new(WsTurnTracker::new(&ctx)));
     let _connection_guard = ctx.connection_guard;
+    let deflate_uploads = ctx.deflate_uploads;
     let router_for_c2u = ctx.state.provider_router.clone();
     let initial_route_revision = router_for_c2u.route_revision(&AppType::Codex);
     let mut shutdown_rx = ctx.state.shutdown_rx.read().await.clone();
@@ -2394,6 +2729,9 @@ async fn relay_websocket_with_keepalive(
     let (mut upstream_tx, mut upstream_rx) = upstream_ws.split();
 
     let unacked_pings = Arc::new(AtomicU8::new(0));
+    // Signalled after the last frame of an answer was handed to the client.
+    let turn_finished = Arc::new(tokio::sync::Notify::new());
+    let turn_finished_c2u = Arc::clone(&turn_finished);
     let (force_close_tx, mut force_close_rx) =
         tokio::sync::watch::channel::<Option<(u16, &'static str)>>(None);
 
@@ -2405,6 +2743,21 @@ async fn relay_websocket_with_keepalive(
             keepalive_interval,
         );
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut route_changed_at: Option<tokio::time::Instant> = None;
+        // A changed route closes the tunnel so Codex reconnects through the new one, but not
+        // while an answer is running: Codex would re-send that turn and it would be billed
+        // twice. `starts_turn`: the client frame at hand begins a new answer.
+        let mut must_close_for_route = |starts_turn: &(dyn Fn() -> bool + Sync)| {
+            if router_for_c2u.route_revision(&AppType::Codex) == initial_route_revision {
+                return false;
+            }
+            let changed_at = *route_changed_at.get_or_insert_with(tokio::time::Instant::now);
+            let in_flight = tracker_c2u
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .turn_in_flight;
+            !in_flight || changed_at.elapsed() >= WS_ROUTE_CHANGE_MAX_DRAIN || starts_turn()
+        };
 
         loop {
             let shutdown_fut = async {
@@ -2435,16 +2788,11 @@ async fn relay_websocket_with_keepalive(
                     let Some(item) = maybe_item else {
                         break;
                     };
-                    if router_for_c2u.route_revision(&AppType::Codex) != initial_route_revision {
+                    let starts_turn =
+                        || matches!(&item, Ok(AxumMessage::Text(text)) if is_ws_turn_start(text));
+                    if must_close_for_route(&starts_turn) {
                         log::info!("[Codex WS] Codex route changed; closing tunnel for reconnect");
-                        let _ = force_close_tx.send(Some((1012, "route changed")));
-                        let _ = upstream_tx
-                            .send(TsMessage::Close(Some(TsCloseFrame {
-                                code: TsCloseCode::Restart,
-                                reason: Cow::Borrowed("route changed"),
-                            })))
-                            .await;
-                        let _ = upstream_tx.flush().await;
+                        close_for_route_change(&force_close_tx, &mut upstream_tx).await;
                         break;
                     }
                     let msg = match item {
@@ -2464,7 +2812,11 @@ async fn relay_websocket_with_keepalive(
                             collector.finish().await;
                         }
                     }
-                    if let Err(err) = upstream_tx.send(axum_to_tungstenite_msg(msg)).await {
+                    let mut upstream_msg = axum_to_tungstenite_msg(msg);
+                    if deflate_uploads {
+                        upstream_msg = compress_message(upstream_msg).await;
+                    }
+                    if let Err(err) = upstream_tx.send(upstream_msg).await {
                         log::debug!("[Codex WS] Upstream write ended: {err}");
                         break;
                     }
@@ -2474,17 +2826,17 @@ async fn relay_websocket_with_keepalive(
                         break;
                     }
                 }
+                _ = turn_finished_c2u.notified() => {
+                    if must_close_for_route(&|| false) {
+                        log::info!("[Codex WS] Answer finished after a route change; closing tunnel");
+                        close_for_route_change(&force_close_tx, &mut upstream_tx).await;
+                        break;
+                    }
+                }
                 _ = keepalive.tick() => {
-                    if router_for_c2u.route_revision(&AppType::Codex) != initial_route_revision {
+                    if must_close_for_route(&|| false) {
                         log::info!("[Codex WS] Codex route changed during idle; closing tunnel");
-                        let _ = force_close_tx.send(Some((1012, "route changed")));
-                        let _ = upstream_tx
-                            .send(TsMessage::Close(Some(TsCloseFrame {
-                                code: TsCloseCode::Restart,
-                                reason: Cow::Borrowed("route changed"),
-                            })))
-                            .await;
-                        let _ = upstream_tx.flush().await;
+                        close_for_route_change(&force_close_tx, &mut upstream_tx).await;
                         break;
                     }
                     let missed = unacked_c2u.fetch_add(1, Ordering::AcqRel);
@@ -2555,13 +2907,15 @@ async fn relay_websocket_with_keepalive(
                         TsMessage::Text(text) => TsMessage::Text(sanitize_ws_upstream_text_if_error(text)),
                         other => other,
                     };
-                    let observe_action = if let TsMessage::Text(ref text) = msg {
-                        tracker_u2c
+                    let (observe_action, answer_finished) = if let TsMessage::Text(ref text) = msg {
+                        let mut tracker = tracker_u2c
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .on_upstream_text(text)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let was_in_flight = tracker.turn_in_flight;
+                        let action = tracker.on_upstream_text(text);
+                        (action, was_in_flight && !tracker.turn_in_flight)
                     } else {
-                        UpstreamObserveAction::None
+                        (UpstreamObserveAction::None, false)
                     };
 
                     if let Some(out_msg) = tungstenite_to_axum_msg(msg) {
@@ -2573,6 +2927,9 @@ async fn relay_websocket_with_keepalive(
                     }
 
                     run_observe_action(observe_action).await;
+                    if answer_finished {
+                        turn_finished.notify_one();
+                    }
 
                     if is_close {
                         let _ = client_tx.flush().await;
@@ -2604,6 +2961,21 @@ async fn relay_websocket_with_keepalive(
     }
 
     log::debug!("[Codex WS] Closed WebSocket session for '{provider_name}'");
+}
+
+/// Ask Codex (1012 = service restart) to reconnect, and tell the upstream why.
+async fn close_for_route_change<S: UpstreamIo>(
+    force_close_tx: &tokio::sync::watch::Sender<Option<(u16, &'static str)>>,
+    upstream_tx: &mut SplitSink<WebSocketStream<S>, TsMessage>,
+) {
+    let _ = force_close_tx.send(Some((1012, "route changed")));
+    let _ = upstream_tx
+        .send(TsMessage::Close(Some(TsCloseFrame {
+            code: TsCloseCode::Restart,
+            reason: Cow::Borrowed("route changed"),
+        })))
+        .await;
+    let _ = upstream_tx.flush().await;
 }
 
 async fn run_observe_action(action: UpstreamObserveAction) {
@@ -3450,6 +3822,227 @@ mod tests {
     }
 
     /// Verify HTTP CONNECT and SOCKS5 proxy tunnel helpers connect end-to-end to a loopback WS server.
+    /// Accepts one connection, reads the request head and answers with `reply`, then keeps the
+    /// socket open without another byte.
+    async fn spawn_fixed_reply_server(reply: fn(&str) -> String) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let mut buf = [0u8; 1024];
+                let n = socket.read(&mut buf).await.unwrap();
+                head.extend_from_slice(&buf[..n]);
+            }
+            let answer = reply(&String::from_utf8_lossy(&head));
+            socket.write_all(answer.as_bytes()).await.unwrap();
+            let mut sink = [0u8; 256];
+            while matches!(socket.read(&mut sink).await, Ok(n) if n > 0) {}
+        });
+        port
+    }
+
+    fn switching_protocols(head: &str) -> String {
+        let key = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("sec-websocket-key")
+                    .then(|| value.trim().to_string())
+            })
+            .unwrap();
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {}\r\n\r\n",
+            tungstenite::handshake::derive_accept_key(key.as_bytes())
+        )
+    }
+
+    #[tokio::test]
+    async fn codex_handshake_signs_in_like_codex_and_sends_no_turn() {
+        let (port, captured) = spawn_mock_responses_ws_server().await;
+        // A trailing slash in `base_url` must not turn into `//responses`.
+        let result = try_codex_handshake(
+            &format!("http://127.0.0.1:{port}/v1/"),
+            "sk-user",
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+        let seen = captured.lock().unwrap();
+        assert_eq!(seen.path_and_query, "/v1/responses");
+        assert_eq!(seen.authorization.as_deref(), Some("Bearer sk-user"));
+        assert_eq!(
+            seen.openai_beta.as_deref(),
+            Some("responses_websockets=2026-02-06")
+        );
+        assert!(seen.received_texts.is_empty(), "nothing may be generated");
+    }
+
+    #[tokio::test]
+    async fn codex_handshake_reports_every_way_it_can_fail() {
+        let short = Duration::from_millis(600);
+        let attempt = |port: u16| async move {
+            try_codex_handshake(&format!("http://127.0.0.1:{port}/v1"), "sk-user", short).await
+        };
+
+        // The gateway refuses the key: its own words are passed on, the key is not.
+        let refused = spawn_fixed_reply_server(|_| {
+            let body = r#"{"error":{"message":"Invalid API key"}}"#;
+            format!(
+                "HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        })
+        .await;
+        let HandshakeFailure {
+            reason: error,
+            filtered,
+        } = attempt(refused).await.unwrap_err();
+        assert!(
+            error.contains("401") && error.contains("Invalid API key"),
+            "{error}"
+        );
+        assert!(!error.contains("sk-user"), "{error}");
+        assert!(!filtered, "the gateway answered, the network is fine");
+
+        // Silently filtered: no answer to the upgrade at all.
+        let started = Instant::now();
+        let silent = spawn_fixed_reply_server(|_| String::new()).await;
+        assert!(attempt(silent).await.unwrap_err().filtered);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "bounded by the timeout"
+        );
+
+        // 101 comes back, but no frame ever does.
+        let muted = spawn_fixed_reply_server(switching_protocols).await;
+        assert!(
+            !attempt(muted)
+                .await
+                .expect_err("a 101 alone must not count")
+                .filtered,
+            "the upgrade was answered"
+        );
+
+        // Nobody listens.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert!(
+            !attempt(closed).await.unwrap_err().filtered,
+            "an unreachable host says nothing about WebSocket"
+        );
+    }
+
+    #[tokio::test]
+    async fn plain_http_check_needs_an_http_answer() {
+        let short = Duration::from_millis(600);
+        let url = |port: u16| format!("http://127.0.0.1:{port}/v1");
+        let refusing = spawn_fixed_reply_server(|head| {
+            assert!(head.starts_with("GET /v1/models HTTP/1.1\r\n"), "{head}");
+            assert!(!head.to_ascii_lowercase().contains("authorization"));
+            "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n".to_string()
+        })
+        .await;
+        assert!(answers_plain_http(&url(refusing), short).await);
+        let silent = spawn_fixed_reply_server(|_| String::new()).await;
+        assert!(!answers_plain_http(&url(silent), short).await);
+    }
+
+    /// Accepts connections and never answers, like a network that drops the upgrade.
+    async fn spawn_silent_server() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "ws://127.0.0.1:{}/v1/responses",
+            listener.local_addr().unwrap().port()
+        );
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = hits.clone();
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                open.push(socket);
+            }
+        });
+        (url, hits)
+    }
+
+    async fn dial_mirrors(urls: [&str; 3]) -> Result<DialedUpstreamWs, WsDialError> {
+        dial_upstream_ws_with_luchikey_targets(
+            "sub2api.luchikey.com",
+            urls,
+            &WsLuchiKeyDomainHealth::new(),
+            &HeaderMap::new(),
+            Duration::from_millis(300),
+        )
+        .await
+    }
+
+    /// A network that swallows WebSocket: two silent mirrors settle it, the rest is not tried,
+    /// and Codex is told to use HTTP instead of retrying for two minutes.
+    #[tokio::test]
+    async fn ws_two_silent_mirrors_mean_the_network_filters_websocket() {
+        let (silent_a, hits_a) = spawn_silent_server().await;
+        let (silent_b, hits_b) = spawn_silent_server().await;
+        let (silent_c, hits_c) = spawn_silent_server().await;
+        let result = dial_mirrors([&silent_a, &silent_b, &silent_c]).await;
+        assert!(
+            matches!(result, Err(WsDialError::Filtered(_))),
+            "{:?}",
+            result.err()
+        );
+        let hits: usize = [hits_a, hits_b, hits_c]
+            .iter()
+            .map(|hits| hits.load(Ordering::SeqCst))
+            .sum();
+        assert_eq!(hits, 2, "the third mirror is not worth the wait");
+    }
+
+    /// One silent mirror is not enough while another one works, and a network that is simply
+    /// down must stay an error: HTTP would not get through either.
+    #[tokio::test]
+    async fn ws_silence_is_only_filtering_when_no_mirror_works() {
+        let (silent, _) = spawn_silent_server().await;
+        let (working, _cap) = spawn_mock_responses_ws_server().await;
+        let working = format!("ws://127.0.0.1:{working}/v1/responses");
+        let closed = {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            format!(
+                "ws://127.0.0.1:{}/v1/responses",
+                listener.local_addr().unwrap().port()
+            )
+        };
+
+        let mut dialed = dial_mirrors([&silent, &working, &working])
+            .await
+            .expect("the second mirror works");
+        let _ = dialed.stream.close(None).await;
+
+        assert!(matches!(
+            dial_mirrors([&closed, &closed, &closed]).await,
+            Err(WsDialError::Transport {
+                unanswered: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            dial_mirrors([&silent, &closed, &closed]).await,
+            Err(WsDialError::Filtered(_))
+        ));
+    }
+
+    #[test]
+    fn ws_filtered_network_is_forgotten_after_a_while() {
+        let network = WsFilteredNetwork::default();
+        let now = Instant::now();
+        assert!(!network.is_active_at(now));
+        network.remember_at(now);
+        assert!(network.is_active_at(now + WS_FILTERED_MEMORY - Duration::from_secs(1)));
+        assert!(!network.is_active_at(now + WS_FILTERED_MEMORY));
+    }
+
     #[tokio::test]
     async fn ws_dialer_supports_http_connect_and_socks5_proxy_tunnels() {
         let (upstream_port, _cap) = spawn_mock_responses_ws_server().await;
@@ -3494,12 +4087,15 @@ mod tests {
             host_header: format!("127.0.0.1:{upstream_port}"),
             log_display: "mock".to_string(),
             domain_index: None,
+            offer_deflate: false,
         };
         let mut dialed = dial_single_candidate(
             &candidate,
             &HeaderMap::new(),
             Duration::from_secs(5),
-            Some(&format!("http://user:pass@127.0.0.1:{http_proxy_port}")),
+            WsEgress::Fixed(Some(&format!(
+                "http://user:pass@127.0.0.1:{http_proxy_port}"
+            ))),
         )
         .await
         .expect("dial via HTTP CONNECT proxy");
@@ -3561,7 +4157,7 @@ mod tests {
             &candidate,
             &HeaderMap::new(),
             Duration::from_secs(5),
-            Some(&format!("socks5://127.0.0.1:{socks_port}")),
+            WsEgress::Fixed(Some(&format!("socks5://127.0.0.1:{socks_port}"))),
         )
         .await
         .expect("dial via SOCKS5 proxy");
@@ -4017,6 +4613,7 @@ mod tests {
                             session_id: "sess-ka".to_string(),
                             default_model: "gpt-6.3-astra".to_string(),
                             connection_guard,
+                            deflate_uploads: false,
                         };
                         relay_websocket_with_keepalive(
                             client_ws,
@@ -4171,6 +4768,7 @@ mod tests {
                             billing_multiplier: rust_decimal::Decimal::ONE,
                             session_id: "sess".into(),
                             default_model: "gpt-5.4".into(),
+                            deflate_uploads: false,
                             connection_guard: conn_guard,
                         };
                         relay_websocket_with_keepalive(
@@ -4205,5 +4803,439 @@ mod tests {
 
         relay_task.abort();
         upstream_task.abort();
+    }
+
+    #[test]
+    fn ws_turn_boundaries_come_from_the_event_type_only() {
+        assert!(is_ws_turn_start(r#"{"type":"response.create","input":[]}"#));
+        assert!(!is_ws_turn_start(
+            r#"{"type":"response.cancel","note":"response.create"}"#
+        ));
+        for end in ["completed", "incomplete", "failed"] {
+            assert!(is_ws_turn_end(&format!(r#"{{"type":"response.{end}"}}"#)));
+        }
+        assert!(is_ws_turn_end(r#"{"type":"error","error":{}}"#));
+        for running in [
+            r#"{"type":"response.output_text.delta","delta":"response.completed"}"#,
+            r#"{"type":"response.output_text.delta","delta":"error"}"#,
+            r#"{"type":"response.created","response":{"error":null}}"#,
+            "not json \"error\"",
+        ] {
+            assert!(!is_ws_turn_end(running), "{running}");
+        }
+    }
+
+    /// Relay whose upstream answers each `response.create` with `response.created`, then
+    /// finishes it only when the test sends on the returned channel. Yields the client socket,
+    /// the database (to change the route), that channel, and the frames the upstream got.
+    async fn spawn_route_change_relay(
+        usage_logging: bool,
+        keepalive: Duration,
+    ) -> (
+        WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+        Arc<Database>,
+        tokio::sync::mpsc::UnboundedSender<()>,
+        Arc<Mutex<Vec<String>>>,
+    ) {
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let received_srv = Arc::clone(&received);
+        let (finish_tx, mut finish_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        tokio::spawn(async move {
+            let (stream, _) = upstream_listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            loop {
+                tokio::select! {
+                    frame = ws.next() => match frame {
+                        Some(Ok(TsMessage::Text(text))) => {
+                            let starts = is_ws_turn_start(&text);
+                            received_srv.lock().unwrap().push(text);
+                            if starts {
+                                let created = r#"{"type":"response.created"}"#;
+                                ws.send(TsMessage::Text(created.into())).await.unwrap();
+                            }
+                        }
+                        Some(Ok(_)) => {}
+                        _ => break,
+                    },
+                    Some(()) = finish_rx.recv() => {
+                        let done = r#"{"type":"response.completed","response":{"id":"resp_1"}}"#;
+                        ws.send(TsMessage::Text(done.into())).await.unwrap();
+                    }
+                }
+            }
+        });
+
+        let db = Arc::new(Database::memory().unwrap());
+        let state = ProxyState::for_test(Arc::clone(&db));
+        state.config.write().await.enable_logging = usage_logging;
+        let relay_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_addr = relay_listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/v1/responses",
+            axum::routing::get(move |ws: WebSocketUpgrade| {
+                let state = state.clone();
+                async move {
+                    ws.on_upgrade(move |client_ws| async move {
+                        let tcp = TcpStream::connect(upstream_addr).await.unwrap();
+                        let (upstream_ws, _) = tokio_tungstenite::client_async(
+                            format!("ws://{upstream_addr}/v1/responses"),
+                            WsStream::Plain(WsTransport::Tcp(tcp)),
+                        )
+                        .await
+                        .unwrap();
+                        let connection_guard =
+                            ActiveConnectionGuard::acquire(state.status.clone()).await;
+                        let ctx = WsRelayContext {
+                            state,
+                            provider_id: "p1".into(),
+                            provider_name: "Test".into(),
+                            billing_multiplier: rust_decimal::Decimal::ONE,
+                            session_id: "sess".into(),
+                            default_model: "gpt-5.4".into(),
+                            deflate_uploads: false,
+                            connection_guard,
+                        };
+                        relay_websocket_with_keepalive(client_ws, upstream_ws, ctx, keepalive)
+                            .await;
+                    })
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(relay_listener, app).await;
+        });
+        let (client, _) =
+            tokio_tungstenite::connect_async(format!("ws://{relay_addr}/v1/responses"))
+                .await
+                .unwrap();
+        (client, db, finish_tx, received)
+    }
+
+    async fn next_data_frame<S>(client: &mut S) -> TsMessage
+    where
+        S: futures::Stream<Item = Result<TsMessage, tungstenite::Error>> + Unpin,
+    {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match client.next().await.expect("stream open").expect("ws frame") {
+                    TsMessage::Ping(_) | TsMessage::Pong(_) => {}
+                    frame => return frame,
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for a frame")
+    }
+
+    fn assert_route_close(frame: &TsMessage) {
+        assert!(
+            matches!(frame, TsMessage::Close(Some(close)) if u16::from(close.code) == 1012),
+            "expected Close 1012, got {frame:?}"
+        );
+    }
+
+    const FAST_KEEPALIVE: Duration = Duration::from_millis(50);
+    const CREATE: &str = r#"{"type":"response.create","model":"gpt-5.4","input":[]}"#;
+
+    #[tokio::test]
+    async fn route_change_lets_the_running_answer_finish_then_closes() {
+        // With the long interval only the end of the answer itself can close the tunnel.
+        for (usage_logging, keepalive) in [
+            (true, FAST_KEEPALIVE),
+            (false, FAST_KEEPALIVE),
+            (true, Duration::from_secs(60)),
+        ] {
+            let (mut client, db, finish, received) =
+                spawn_route_change_relay(usage_logging, keepalive).await;
+            client.send(TsMessage::Text(CREATE.into())).await.unwrap();
+            assert!(next_data_frame(&mut client)
+                .await
+                .to_text()
+                .unwrap()
+                .contains("response.created"));
+
+            db.advance_route_revision(&AppType::Codex);
+            // Many keepalive ticks pass, and other client frames keep flowing.
+            let cancel = r#"{"type":"response.cancel"}"#;
+            client.send(TsMessage::Text(cancel.into())).await.unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(400), client.next())
+                    .await
+                    .is_err(),
+                "tunnel must stay open while the answer runs (logging={usage_logging})"
+            );
+            assert_eq!(*received.lock().unwrap(), [CREATE, cancel]);
+
+            finish.send(()).unwrap();
+            assert!(next_data_frame(&mut client)
+                .await
+                .to_text()
+                .unwrap()
+                .contains("response.completed"));
+            assert_route_close(&next_data_frame(&mut client).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn route_change_closes_idle_tunnel_and_never_starts_a_turn_on_the_old_route() {
+        let (mut client, db, _finish, received) =
+            spawn_route_change_relay(true, FAST_KEEPALIVE).await;
+        // The relay records the route it was opened on once it runs: wait for that.
+        client
+            .send(TsMessage::Text(r#"{"type":"noop"}"#.into()))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while received.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("relay never came up");
+        db.advance_route_revision(&AppType::Codex);
+        assert_route_close(&next_data_frame(&mut client).await);
+
+        // A second `response.create` while an answer runs belongs to the new route.
+        let (mut client, db, _finish, received) =
+            spawn_route_change_relay(true, FAST_KEEPALIVE).await;
+        client.send(TsMessage::Text(CREATE.into())).await.unwrap();
+        let _created = next_data_frame(&mut client).await;
+        db.advance_route_revision(&AppType::Codex);
+        client.send(TsMessage::Text(CREATE.into())).await.unwrap();
+        assert_route_close(&next_data_frame(&mut client).await);
+        assert_eq!(received.lock().unwrap().len(), 1);
+    }
+
+    /// The gateway's own 5xx must reach the user from the first mirror instead of being
+    /// asked again of every other domain in front of the same gateway.
+    #[tokio::test]
+    async fn ws_dial_returns_the_gateways_own_5xx_without_rotating() {
+        let gateway = Router::new().route(
+            "/v1/responses",
+            get(|| async {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [("x-client-request-id", "req-1")],
+                    "{}",
+                )
+            }),
+        );
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let gateway_port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, gateway).await;
+        });
+        let (other_port, other_hits) = spawn_http_status_server(StatusCode::BAD_GATEWAY).await;
+        let first = format!("ws://127.0.0.1:{gateway_port}/v1/responses");
+        let other = format!("ws://127.0.0.1:{other_port}/v1/responses");
+
+        let health = WsLuchiKeyDomainHealth::new();
+        let result = dial_upstream_ws_with_luchikey_targets(
+            "sub2api.luchi.cc",
+            [&first, &other, &other],
+            &health,
+            &HeaderMap::new(),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(WsDialError::UpstreamHttp {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                from_gateway: true,
+                ..
+            })
+        ));
+        assert_eq!(other_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(health.active_index_for("sub2api"), None);
+    }
+
+    /// Reads one client frame and returns its first header byte and unmasked payload.
+    async fn read_raw_client_frame(socket: &mut TcpStream) -> (u8, Vec<u8>) {
+        let mut head = [0u8; 2];
+        socket.read_exact(&mut head).await.unwrap();
+        assert_ne!(head[1] & 0x80, 0, "client frames must be masked");
+        let len = match head[1] & 0x7f {
+            126 => usize::from(socket.read_u16().await.unwrap()),
+            127 => socket.read_u64().await.unwrap() as usize,
+            len => usize::from(len),
+        };
+        let mut mask = [0u8; 4];
+        socket.read_exact(&mut mask).await.unwrap();
+        let mut payload = vec![0; len];
+        socket.read_exact(&mut payload).await.unwrap();
+        for (index, byte) in payload.iter_mut().enumerate() {
+            *byte ^= mask[index % 4];
+        }
+        (head[0], payload)
+    }
+
+    /// Wire-level gateway: accepts the tunnel with or without permessage-deflate, reads one
+    /// client message and answers it. Returns the URL and a handle yielding the request head,
+    /// the first byte of the client frame and its payload as it was on the wire.
+    async fn spawn_raw_gateway(
+        accept_deflate: bool,
+        answer: String,
+    ) -> (String, tokio::task::JoinHandle<(String, u8, Vec<u8>)>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let url = format!("ws://{}/v1/responses", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(head).unwrap();
+            let key = head
+                .lines()
+                .filter_map(|line| line.split_once(": "))
+                .find(|(name, _)| name.eq_ignore_ascii_case("sec-websocket-key"))
+                .map(|(_, value)| value.to_string())
+                .unwrap();
+            let extensions = if accept_deflate {
+                "Sec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover; server_no_context_takeover\r\n"
+            } else {
+                ""
+            };
+            let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+            let response = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n{extensions}\r\n"
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            let (first_byte, payload) = read_raw_client_frame(&mut socket).await;
+
+            let (answer_byte, answer) = if accept_deflate {
+                use std::io::Write as _;
+                let mut encoder =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                encoder.write_all(answer.as_bytes()).unwrap();
+                encoder.flush().unwrap();
+                let packed = encoder.get_ref().clone();
+                (0xc1, packed[..packed.len() - 4].to_vec())
+            } else {
+                (0x81, answer.into_bytes())
+            };
+            socket.write_all(&[answer_byte, 127]).await.unwrap();
+            socket.write_u64(answer.len() as u64).await.unwrap();
+            socket.write_all(&answer).await.unwrap();
+            socket.flush().await.unwrap();
+            // Keep the connection open until the client hangs up.
+            let _ = socket.read_u8().await;
+            (head, first_byte, payload)
+        });
+        (url, handle)
+    }
+
+    #[tokio::test]
+    async fn gateway_tunnel_is_compressed_both_ways_when_the_gateway_agrees() {
+        let history = r#"{"role":"user","content":"继续修 bug"}"#.to_string() + ",";
+        let create = format!(
+            r#"{{"type":"response.create","model":"gpt-5.4","input":[{}null]}}"#,
+            history.repeat(40_000)
+        );
+        let answer = format!(
+            r#"{{"type":"response.completed","response":{{"id":"resp_1","echo":"{}"}}}}"#,
+            "tools ".repeat(20_000)
+        );
+        for accept_deflate in [true, false] {
+            let (url, gateway) = spawn_raw_gateway(accept_deflate, answer.clone()).await;
+            let dialed = dial_upstream_ws_with_luchikey_targets(
+                "sub2api.luchi.cc",
+                [&url, &url, &url],
+                &WsLuchiKeyDomainHealth::new(),
+                &HeaderMap::new(),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("dial gateway");
+            let deflate_uploads = dialed.deflate;
+            assert_eq!(deflate_uploads, accept_deflate);
+
+            let upstream = Arc::new(Mutex::new(Some(dialed.stream)));
+            let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
+            let relay_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let relay_addr = relay_listener.local_addr().unwrap();
+            let app = Router::new().route(
+                "/v1/responses",
+                get(move |ws: WebSocketUpgrade| {
+                    let state = state.clone();
+                    let upstream = upstream.lock().unwrap().take().expect("one client");
+                    async move {
+                        ws.max_message_size(WS_MAX_MESSAGE_BYTES)
+                            .max_frame_size(WS_MAX_FRAME_BYTES)
+                            .on_upgrade(move |client_ws| async move {
+                                let connection_guard =
+                                    ActiveConnectionGuard::acquire(state.status.clone()).await;
+                                let ctx = WsRelayContext {
+                                    state,
+                                    provider_id: "p1".into(),
+                                    provider_name: "Test".into(),
+                                    billing_multiplier: rust_decimal::Decimal::ONE,
+                                    session_id: "sess".into(),
+                                    default_model: "gpt-5.4".into(),
+                                    connection_guard,
+                                    deflate_uploads,
+                                };
+                                relay_websocket(client_ws, upstream, ctx).await;
+                            })
+                    }
+                }),
+            );
+            let relay = tokio::spawn(async move {
+                let _ = axum::serve(relay_listener, app).await;
+            });
+            let (mut codex, _) =
+                tokio_tungstenite::connect_async(format!("ws://{relay_addr}/v1/responses"))
+                    .await
+                    .unwrap();
+            codex.send(TsMessage::Text(create.clone())).await.unwrap();
+            let received = next_data_frame(&mut codex).await;
+            assert!(
+                received == TsMessage::Text(answer.clone()),
+                "answer changed"
+            );
+            drop(codex);
+
+            let (head, first_byte, wire) = gateway.await.unwrap();
+            assert!(head.contains(DEFLATE_OFFER), "{head}");
+            if accept_deflate {
+                assert_eq!(first_byte, 0xc1);
+                assert!(wire.len() * 10 < create.len(), "{} bytes", wire.len());
+                let mut plain = Vec::with_capacity(create.len() + 1);
+                flate2::Decompress::new(false)
+                    .decompress_vec(&wire, &mut plain, flate2::FlushDecompress::Sync)
+                    .unwrap();
+                assert!(plain == create.as_bytes(), "upload changed");
+            } else {
+                assert_eq!(first_byte, 0x81);
+                assert!(wire == create.as_bytes(), "upload changed");
+            }
+            relay.abort();
+        }
+    }
+
+    /// Other relays get exactly the handshake they got before.
+    #[tokio::test]
+    async fn third_party_upstreams_are_never_offered_compression() {
+        let (url, gateway) = spawn_raw_gateway(false, "{}".into()).await;
+        let mut dialed = dial_upstream_ws_with_failover(
+            &url.parse().unwrap(),
+            &HeaderMap::new(),
+            Duration::from_secs(5),
+            &WsLuchiKeyDomainHealth::new(),
+        )
+        .await
+        .unwrap();
+        dialed
+            .stream
+            .send(TsMessage::Text("{}".into()))
+            .await
+            .unwrap();
+        let _ = next_data_frame(&mut dialed.stream).await;
+        drop(dialed);
+        let (head, _, _) = gateway.await.unwrap();
+        assert!(!head.to_ascii_lowercase().contains("extensions"), "{head}");
     }
 }

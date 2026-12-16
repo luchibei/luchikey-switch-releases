@@ -152,10 +152,21 @@ async fn maybe_compress_shared_body_for_host_async(
 pub(crate) const LUCHIKEY_FAILOVER_TTL: Duration = Duration::from_secs(300);
 /// Upper bound on tracked subdomain families in `LuchiKeyDomainHealth`.
 const MAX_DOMAIN_HEALTH_ENTRIES: usize = 64;
-/// Fast per-attempt budget for non-final LuchiKey mirror candidates when failover
-/// is disabled (preventing 600s silent hangs on blackholed mirrors).
+/// Fast per-attempt budget for non-final LuchiKey mirror candidates. It applies to safe
+/// methods (GET/HEAD) only: a generation may legitimately take longer than this to return
+/// response headers, and abandoning it to re-send the body elsewhere bills the user twice.
+/// Blackholed mirrors are bounded by the client's connect timeout instead.
 const LUCHIKEY_MULTI_DOMAIN_STREAM_ATTEMPT_BUDGET: Duration = Duration::from_secs(12);
 const LUCHIKEY_MULTI_DOMAIN_NON_STREAM_ATTEMPT_BUDGET: Duration = Duration::from_secs(15);
+
+/// Time a non-final mirror gets to return response headers; `None` = the request's own timeout.
+fn mirror_attempt_budget(method: &http::Method, streaming: bool) -> Option<Duration> {
+    method.is_safe().then_some(if streaming {
+        LUCHIKEY_MULTI_DOMAIN_STREAM_ATTEMPT_BUDGET
+    } else {
+        LUCHIKEY_MULTI_DOMAIN_NON_STREAM_ATTEMPT_BUDGET
+    })
+}
 
 #[derive(Debug, Clone)]
 struct DomainRouteState {
@@ -445,6 +456,23 @@ pub(crate) fn is_luchikey_failover_http_status(status: http::StatusCode) -> bool
     matches!(status.as_u16(), 502 | 503 | 504 | 520..=526 | 530)
 }
 
+/// Subset of [`is_luchikey_failover_http_status`] after which re-sending a generation cannot
+/// duplicate a billed one. 504, 520 and 524 mean the edge DID hand the request to the origin
+/// and then gave up waiting, so the origin may still be generating.
+fn is_luchikey_replay_safe_http_status(status: http::StatusCode) -> bool {
+    is_luchikey_failover_http_status(status) && !matches!(status.as_u16(), 504 | 520 | 524)
+}
+
+/// Header the LuchiKey gateway puts on every API answer it produces itself. Nginx and
+/// Cloudflare error pages (and the gateway's shutdown refusal) do not carry it.
+const LUCHIKEY_GATEWAY_RESPONSE_HEADER: &str = "x-client-request-id";
+
+/// Whether the gateway application itself answered, i.e. the domain works and every other
+/// mirror would reach the same gateway: a 5xx is then a real answer, not a dead domain.
+pub(crate) fn is_luchikey_gateway_answer(headers: &http::HeaderMap) -> bool {
+    headers.contains_key(LUCHIKEY_GATEWAY_RESPONSE_HEADER)
+}
+
 /// HTTP status codes proving the mirror domain itself is reachable (matches `relay_account::client`).
 fn is_luchikey_sticky_healthy_status(status: http::StatusCode) -> bool {
     let code = status.as_u16();
@@ -454,6 +482,25 @@ fn is_luchikey_sticky_healthy_status(status: http::StatusCode) -> bool {
 /// Pre-first-byte transport/timeout errors eligible for LuchiKey 3-domain failover.
 fn is_luchikey_failover_proxy_error(error: &ProxyError) -> bool {
     matches!(error, ProxyError::ForwardFailed(_) | ProxyError::Timeout(_))
+}
+
+/// Failure of one physical send attempt.
+#[derive(Debug)]
+struct SendFailure {
+    error: ProxyError,
+    /// False only when the connection was never established, so not a single request byte
+    /// can have reached the upstream.
+    may_have_reached_upstream: bool,
+}
+
+impl From<ProxyError> for SendFailure {
+    /// Unknown phase: assume the upstream got the request, the only safe default for billing.
+    fn from(error: ProxyError) -> Self {
+        Self {
+            error,
+            may_have_reached_upstream: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -667,6 +714,8 @@ impl RequestForwarder {
         strip_hop_by_hop_request_headers(&mut base_headers);
 
         let multi_candidate = candidates.len() > 1;
+        // Safe methods generate nothing, so they may be repeated freely on another mirror.
+        let repeatable = method.is_safe();
         let mut raw_body_opt = Some(body_bytes);
         let mut shared_plain_body: Option<bytes::Bytes> = None;
         let mut cached_gzip_body: Option<bytes::Bytes> = None;
@@ -683,16 +732,11 @@ impl RequestForwarder {
             }
 
             // 两条传输路径都使用首包超时等待响应头，并受 Copilot Auto 总截止时间约束。
-            // 多域容灾的非末尾候选施加短超时预算，避免单卡默认 600s 兜底把黑洞镜像拖死。
-            let multi_domain_budget = if has_more_candidates {
-                if request_is_streaming {
-                    Some(LUCHIKEY_MULTI_DOMAIN_STREAM_ATTEMPT_BUDGET)
-                } else {
-                    Some(LUCHIKEY_MULTI_DOMAIN_NON_STREAM_ATTEMPT_BUDGET)
-                }
-            } else {
-                None
-            };
+            // 仅对 GET/HEAD 的非末尾候选施加短超时预算；生成类请求等响应头超过十几秒很常见，
+            // 绝不能因此换域名重发（网关在客户端断开后仍会生成并计费）。黑洞镜像由连接超时兜底。
+            let multi_domain_budget = has_more_candidates
+                .then(|| mirror_attempt_budget(method, request_is_streaming))
+                .flatten();
             let effective_deadline = if request_is_streaming {
                 let configured = if self.streaming_first_byte_timeout.is_zero() {
                     timeout
@@ -981,7 +1025,11 @@ impl RequestForwarder {
             match send_result {
                 Ok(response) => {
                     let status = response.status();
-                    if multi_candidate && is_luchikey_failover_http_status(status) {
+                    let gateway_answer = is_luchikey_gateway_answer(response.headers());
+                    if multi_candidate
+                        && !gateway_answer
+                        && is_luchikey_failover_http_status(status)
+                    {
                         if let Some((health, family_key, configured_idx, plan)) = failover_ctx {
                             if plan.probe_primary && attempt_pos == 0 {
                                 health.refresh_fallback_timer_at(
@@ -993,7 +1041,8 @@ impl RequestForwarder {
                         }
                         let outer_deadline_passed =
                             deadline.is_some_and(|at| at <= tokio::time::Instant::now());
-                        if has_more_candidates && !outer_deadline_passed {
+                        let replay_safe = repeatable || is_luchikey_replay_safe_http_status(status);
+                        if has_more_candidates && !outer_deadline_passed && replay_safe {
                             log::warn!(
                                 "[Forwarder] LuchiKey upstream {} returned HTTP {}; failing over to next domain",
                                 candidate.target_for_log,
@@ -1003,13 +1052,16 @@ impl RequestForwarder {
                             let _ = response.bytes_with_limit(16 * 1024).await;
                             continue;
                         }
+                        if !replay_safe {
+                            prefer_next_mirror(failover_ctx, &candidates, attempt_pos);
+                        }
                         return Ok(response);
                     }
 
                     if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                         (failover_ctx, candidate.domain_index)
                     {
-                        if is_luchikey_sticky_healthy_status(status) {
+                        if gateway_answer || is_luchikey_sticky_healthy_status(status) {
                             health.commit_healthy_at(
                                 family_key,
                                 configured_idx,
@@ -1021,7 +1073,10 @@ impl RequestForwarder {
                     }
                     return Ok(response);
                 }
-                Err(err) => {
+                Err(SendFailure {
+                    error: err,
+                    may_have_reached_upstream,
+                }) => {
                     if multi_candidate && is_luchikey_failover_proxy_error(&err) {
                         if let Some((health, family_key, configured_idx, plan)) = failover_ctx {
                             if plan.probe_primary && attempt_pos == 0 {
@@ -1034,13 +1089,24 @@ impl RequestForwarder {
                         }
                         let outer_deadline_passed =
                             deadline.is_some_and(|at| at <= tokio::time::Instant::now());
-                        if has_more_candidates && !outer_deadline_passed {
+                        let replay_safe = repeatable || !may_have_reached_upstream;
+                        if has_more_candidates && !outer_deadline_passed && replay_safe {
                             log::warn!(
                                 "[Forwarder] LuchiKey upstream {} failed before response headers ({err}); failing over to next domain",
                                 candidate.target_for_log
                             );
                             last_error = Some(err);
                             continue;
+                        }
+                        if !replay_safe {
+                            log::warn!(
+                                "[Forwarder] LuchiKey upstream {} failed after the request may have been delivered ({err}); not re-sending it to another domain",
+                                candidate.target_for_log
+                            );
+                            // A timeout says nothing about the domain; a broken connection does.
+                            if matches!(err, ProxyError::ForwardFailed(_)) {
+                                prefer_next_mirror(failover_ctx, &candidates, attempt_pos);
+                            }
                         }
                     }
                     return Err(err);
@@ -1070,7 +1136,7 @@ impl RequestForwarder {
         effective_deadline: Option<tokio::time::Instant>,
         deadline: Option<tokio::time::Instant>,
         send_timeout: std::time::Duration,
-    ) -> Result<ProxyResponse, ProxyError> {
+    ) -> Result<ProxyResponse, SendFailure> {
         let luchikey_h2_exempt = uri.host().is_some_and(is_luchikey_gateway_host);
         Ok(
             if should_use_pooled_reqwest_client(
@@ -1118,10 +1184,10 @@ impl RequestForwarder {
                     match send_awaiting_headers(send, header_deadline).await {
                         Ok(response) => break Ok(response),
                         Err(SendError::FirstByteTimeout) => {
-                            break Err(ProxyError::Timeout(format!(
+                            break Err(SendFailure::from(ProxyError::Timeout(format!(
                                 "流式响应首包超时: {}s（上游未返回响应头）",
                                 send_timeout.as_secs()
-                            )));
+                            ))));
                         }
                         Err(SendError::Transport(error)) => {
                             // 截止时间已过就不再重试，保留原始连接错误
@@ -1144,7 +1210,13 @@ impl RequestForwarder {
                                     client = fresh;
                                     candidate_generation = Some(seen_generation);
                                 }
-                                None => break Err(map_reqwest_send_error(error)),
+                                None => {
+                                    let may_have_reached_upstream = !error.is_connect();
+                                    break Err(SendFailure {
+                                        error: map_reqwest_send_error(error),
+                                        may_have_reached_upstream,
+                                    });
+                                }
                             }
                         }
                     }
@@ -1170,17 +1242,43 @@ impl RequestForwarder {
                     send_timeout,
                     effective_proxy_url,
                 );
-                if let Some(deadline) = effective_deadline {
-                    tokio::time::timeout_at(deadline, send)
-                        .await
-                        .map_err(|_| {
-                            ProxyError::Timeout("Upstream response header deadline elapsed".into())
-                        })??
+                let sent = if let Some(deadline) = effective_deadline {
+                    tokio::time::timeout_at(deadline, send).await.map_err(|_| {
+                        ProxyError::Timeout("Upstream response header deadline elapsed".into())
+                    })?
                 } else {
-                    send.await?
-                }
+                    send.await
+                };
+                sent.map_err(|error| SendFailure {
+                    may_have_reached_upstream:
+                        !crate::proxy::hyper_client::is_upstream_connect_failure(&error),
+                    error,
+                })?
             },
         )
+    }
+}
+
+/// Steers the NEXT request to the mirror after `attempt_pos` without re-sending this one.
+/// The client's own retry then avoids a domain that just broke mid-request, while this
+/// request is never duplicated by us.
+fn prefer_next_mirror(
+    failover_ctx: Option<(&LuchiKeyDomainHealth, &str, usize, &DomainFailoverPlan<'_>)>,
+    candidates: &[UpstreamCandidate],
+    attempt_pos: usize,
+) {
+    let next = candidates
+        .get(attempt_pos + 1)
+        .and_then(|candidate| candidate.domain_index);
+    if let (Some((health, family_key, configured_idx, plan)), Some(next_idx)) = (failover_ctx, next)
+    {
+        health.commit_healthy_at(
+            family_key,
+            configured_idx,
+            plan.start_epoch,
+            next_idx,
+            Instant::now(),
+        );
     }
 }
 
@@ -1806,6 +1904,10 @@ mod tests {
         Status(u16, &'static str),
         DelayThenStatus(Duration, u16, &'static str),
         RejectGzip415,
+        /// 5xx produced by the gateway application itself (carries its request id header).
+        GatewayStatus(u16, &'static str),
+        /// Reads the whole request, then drops the connection without answering.
+        ReadThenDrop,
     }
 
     async fn spawn_behavior_server(
@@ -1890,7 +1992,9 @@ mod tests {
                         });
 
                         let (status_code, resp_body) = match behavior {
-                            MockBehavior::Status(code, text) => (code, text),
+                            MockBehavior::Status(code, text)
+                            | MockBehavior::GatewayStatus(code, text) => (code, text),
+                            MockBehavior::ReadThenDrop => return,
                             MockBehavior::DelayThenStatus(delay, code, text) => {
                                 tokio::time::sleep(delay).await;
                                 (code, text)
@@ -1903,12 +2007,16 @@ mod tests {
                                 }
                             }
                         };
+                        let gateway_header = match behavior {
+                            MockBehavior::GatewayStatus(..) => "X-Client-Request-Id: req-1\r\n",
+                            _ => "",
+                        };
                         let reason = http::StatusCode::from_u16(status_code)
                             .ok()
                             .and_then(|s| s.canonical_reason())
                             .unwrap_or("Status");
                         let resp = format!(
-                            "HTTP/1.1 {status_code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{resp_body}",
+                            "HTTP/1.1 {status_code} {reason}\r\nContent-Type: application/json\r\n{gateway_header}Content-Length: {}\r\nConnection: keep-alive\r\n\r\n{resp_body}",
                             resp_body.len()
                         );
                         if socket.write_all(resp.as_bytes()).await.is_err() {
@@ -2043,55 +2151,183 @@ mod tests {
         }
     }
 
+    async fn send_to_mirrors(
+        forwarder: &RequestForwarder,
+        health: &LuchiKeyDomainHealth,
+        method: http::Method,
+        urls: [&str; 3],
+        streaming: bool,
+    ) -> Result<ProxyResponse, ProxyError> {
+        forwarder
+            .send_upstream_with_luchikey_targets(
+                "sub2api.luchi.cc",
+                urls,
+                health,
+                &method,
+                http::HeaderMap::new(),
+                &http::Extensions::new(),
+                br#"{"ping":true}"#.to_vec(),
+                streaming,
+                false,
+                None,
+            )
+            .await
+    }
+
+    /// Billing invariant: once a generation may have been delivered, no outcome of that
+    /// attempt may deliver it to a second mirror.
     #[tokio::test]
-    async fn send_upstream_fails_over_on_503_504_and_header_timeout_and_returns_last_5xx_if_all_fail(
-    ) {
+    async fn generation_is_delivered_at_most_once_whatever_the_first_mirror_does() {
         let _ = rustls::crypto::ring::default_provider().install_default();
+        let late = MockBehavior::DelayThenStatus(Duration::from_millis(600), 200, "{}");
+        // (behavior, header timeout, mirror the NEXT request should start from)
+        let cases = [
+            ("slow headers", late, 150, None),
+            ("dropped", MockBehavior::ReadThenDrop, 5_000, Some(1)),
+            ("edge 504", MockBehavior::Status(504, "x"), 5_000, Some(1)),
+            ("edge 520", MockBehavior::Status(520, "x"), 5_000, Some(1)),
+            ("edge 524", MockBehavior::Status(524, "x"), 5_000, Some(1)),
+            (
+                "own 502",
+                MockBehavior::GatewayStatus(502, "{}"),
+                5_000,
+                None,
+            ),
+            (
+                "own 503",
+                MockBehavior::GatewayStatus(503, "{}"),
+                5_000,
+                None,
+            ),
+            (
+                "own 504",
+                MockBehavior::GatewayStatus(504, "{}"),
+                5_000,
+                None,
+            ),
+        ];
+        for (name, behavior, header_timeout_ms, next_mirror) in cases {
+            for streaming in [true, false] {
+                let (cc_url, cc_hits, _, cc_srv) = spawn_behavior_server(behavior).await;
+                let (cn_url, cn_hits, _, cn_srv) =
+                    spawn_behavior_server(MockBehavior::Status(200, "{}")).await;
+                let (com_url, com_hits, _, com_srv) =
+                    spawn_behavior_server(MockBehavior::Status(200, "{}")).await;
+                let health = LuchiKeyDomainHealth::new();
+                let header_timeout = Duration::from_millis(header_timeout_ms);
+                let forwarder = test_forwarder(header_timeout, header_timeout);
 
-        // Streaming header timeout on .cc -> 503 on .cn -> 200 on .com
-        let (cc_url, cc_hits, _, cc_srv) = spawn_behavior_server(MockBehavior::DelayThenStatus(
-            Duration::from_millis(600),
-            200,
-            r#"{"late":true}"#,
-        ))
-        .await;
-        let (cn_url, cn_hits, _, cn_srv) =
-            spawn_behavior_server(MockBehavior::Status(503, "Service Unavailable")).await;
-        let (com_url, com_hits, _, com_srv) =
-            spawn_behavior_server(MockBehavior::Status(200, r#"{"domain":"com"}"#)).await;
+                let result = send_to_mirrors(
+                    &forwarder,
+                    &health,
+                    http::Method::POST,
+                    [&cc_url, &cn_url, &com_url],
+                    streaming,
+                )
+                .await;
 
-        let health = LuchiKeyDomainHealth::new();
-        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_millis(150));
+                let label = format!("{name}, streaming={streaming}");
+                match behavior {
+                    MockBehavior::DelayThenStatus(..) => {
+                        assert!(matches!(result, Err(ProxyError::Timeout(_))), "{label}")
+                    }
+                    MockBehavior::ReadThenDrop => {
+                        assert!(
+                            matches!(result, Err(ProxyError::ForwardFailed(_))),
+                            "{label}"
+                        )
+                    }
+                    MockBehavior::Status(code, _) | MockBehavior::GatewayStatus(code, _) => {
+                        assert_eq!(result.expect(&label).status().as_u16(), code, "{label}")
+                    }
+                    MockBehavior::RejectGzip415 => unreachable!(),
+                }
+                assert_eq!(cc_hits.load(Ordering::SeqCst), 1, "{label}");
+                assert_eq!(cn_hits.load(Ordering::SeqCst), 0, "{label}");
+                assert_eq!(com_hits.load(Ordering::SeqCst), 0, "{label}");
+                assert_eq!(health.active_index_for("sub2api"), next_mirror, "{label}");
+                cc_srv.abort();
+                cn_srv.abort();
+                com_srv.abort();
+            }
+        }
+    }
+
+    #[test]
+    fn only_safe_methods_get_the_short_mirror_budget() {
+        for streaming in [true, false] {
+            assert_eq!(mirror_attempt_budget(&http::Method::POST, streaming), None);
+            assert!(mirror_attempt_budget(&http::Method::GET, streaming).is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn safe_method_still_rotates_after_delivery() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        for behavior in [
+            MockBehavior::ReadThenDrop,
+            MockBehavior::Status(504, "x"),
+            MockBehavior::DelayThenStatus(Duration::from_millis(600), 200, "{}"),
+        ] {
+            let (cc_url, _, _, cc_srv) = spawn_behavior_server(behavior).await;
+            let (cn_url, cn_hits, _, cn_srv) =
+                spawn_behavior_server(MockBehavior::Status(200, "{}")).await;
+            let health = LuchiKeyDomainHealth::new();
+            let timeout = Duration::from_millis(200);
+            let forwarder = test_forwarder(timeout, timeout);
+            let response = send_to_mirrors(
+                &forwarder,
+                &health,
+                http::Method::GET,
+                [&cc_url, &cn_url, &cn_url],
+                true,
+            )
+            .await
+            .expect("GET must recover on the next mirror");
+            assert_eq!(response.status(), http::StatusCode::OK);
+            assert_eq!(cn_hits.load(Ordering::SeqCst), 1);
+            assert_eq!(health.active_index_for("sub2api"), Some(1));
+            cc_srv.abort();
+            cn_srv.abort();
+        }
+    }
+
+    /// `may_have_reached_upstream` relies on reqwest reporting a stalled TLS handshake (what
+    /// a blackholed mirror behind a local proxy looks like) as a connect-phase error.
+    #[tokio::test]
+    async fn reqwest_reports_stalled_tls_handshake_as_connect_error() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                open.push(socket);
+            }
+        });
+        let error = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_millis(200))
+            .build()
+            .unwrap()
+            .post(format!("https://{addr}/v1/responses"))
+            .body("{}")
+            .send()
+            .await
+            .expect_err("handshake never completes");
+        assert!(error.is_connect(), "{error:?}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn send_upstream_returns_last_edge_5xx_if_all_mirrors_fail() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
         let mut headers = http::HeaderMap::new();
         headers.insert(
             http::header::CONTENT_TYPE,
             http::HeaderValue::from_static("application/json"),
         );
-
-        let resp = forwarder
-            .send_upstream_with_luchikey_targets(
-                "sub2api.luchi.cc",
-                [&cc_url, &cn_url, &com_url],
-                &health,
-                &http::Method::POST,
-                headers.clone(),
-                &http::Extensions::new(),
-                br#"{"stream":true}"#.to_vec(),
-                true,
-                false,
-                None,
-            )
-            .await
-            .expect("timeout + 503 should fail over to .com");
-        assert_eq!(resp.status(), http::StatusCode::OK);
-        let _ = resp.bytes_with_limit(64 * 1024).await.unwrap();
-        assert_eq!(cc_hits.load(Ordering::SeqCst), 1);
-        assert_eq!(cn_hits.load(Ordering::SeqCst), 1);
-        assert_eq!(com_hits.load(Ordering::SeqCst), 1);
-        assert_eq!(health.active_index_for("sub2api"), Some(2));
-        cc_srv.abort();
-        cn_srv.abort();
-        com_srv.abort();
 
         // All 3 return 502/503/504 -> returns last response (504) without committing health memory
         let (s1_url, s1_hits, _, s1_srv) =

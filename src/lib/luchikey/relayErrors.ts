@@ -8,6 +8,8 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 
 /** 有专门提示的网关原因码 */
 const REASON_KEYS: Record<string, string> = {
+  // 回话的不是网关，是一张网页（后端判断，见 relay_account/client.rs 的 decode）
+  ANSWERED_BY_WEB_PAGE: "luchikey.errors.webPage",
   REDEEM_CODE_USED: "luchikey.errors.redeemUsed",
   REDEEM_BATCH_USER_USED: "luchikey.errors.redeemUsed",
   REDEEM_CODE_ALREADY_REDEEMED_BY_SELF:
@@ -31,12 +33,22 @@ const REASON_KEYS: Record<string, string> = {
   // 新建 Key 的限额和 IP 名单：后端在本机按网关的规则先拦下。INVALID_IP_PATTERN 网关的接口也会回
   // （新建、编辑都会）；限额的两个码只有应用在用，网关的接口对同样的输入回不带原因码的 400
   INVALID_IP_PATTERN: "luchikey.errors.keyIpInvalid",
+  API_KEY_NAME_REQUIRED: "luchikey.errors.keyNameRequired",
+  API_KEY_NAME_TOO_LONG: "luchikey.errors.keyNameTooLong",
+  API_KEY_EXPIRY_INVALID: "luchikey.errors.keyExpiryInvalid",
+  API_KEY_UNAVAILABLE: "luchikey.errors.keyUnavailable",
+  INVALID_ALLOWED_MODELS: "luchikey.errors.keyModelsInvalid",
   INVALID_CONCURRENCY_LIMIT: "luchikey.errors.keyConcurrencyInvalid",
   API_KEY_LIMIT_INVALID: "luchikey.errors.keyLimitInvalid",
   // Key 的分组（新建、编辑）：停用或没权限的分组、分组列表不合规、站点关了一把 Key 用多个分组
   GROUP_NOT_ALLOWED: "luchikey.extraGroups.notAllowed",
   INVALID_API_KEY_GROUPS: "luchikey.extraGroups.invalid",
   API_KEY_MULTI_GROUP_DISABLED: "luchikey.errors.keyMultiGroupDisabled",
+  API_KEY_PRIMARY_GROUP_REQUIRED: "luchikey.errors.keyPrimaryGroupRequired",
+  // 保存的同时分组在变、分组规则一时读不到、验证 Key 太忙：都是等一下再试就好
+  API_KEY_GROUP_CHANGED: "luchikey.errors.keyTryAgain",
+  API_KEY_GROUP_POLICY_UNAVAILABLE: "luchikey.errors.keyTryAgain",
+  API_KEY_AUTH_OVERLOADED: "luchikey.errors.keyTryAgain",
   MODEL_NOT_ALLOWED_FOR_KEY: "luchikey.errors.modelNotAllowedForKey",
   TOTP_TOO_MANY_ATTEMPTS: "luchikey.errors.twoFactorTooMany",
   // 账号被停用：网关回的是 401 / 刷新被拒，后端按登录失效处理，提示要说真实原因

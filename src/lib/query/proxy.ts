@@ -19,6 +19,7 @@ export const proxyKeys = {
   takeoverStatus: ["proxyTakeoverStatus"] as const,
   globalConfig: ["globalProxyConfig"] as const,
   clientHost: ["proxyClientHost"] as const,
+  codexWebSocket: ["codexWebSocketState"] as const,
   appConfig: (appType: string) => ["appProxyConfig", appType] as const,
 };
 

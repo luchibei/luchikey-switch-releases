@@ -49,6 +49,37 @@ describe("relayErrorMessage", () => {
     ).toBe("这把 Key 的分组权限不支持所选模型");
   });
 
+  it("says what is wrong with a key instead of a generic refusal", () => {
+    const reasons = {
+      API_KEY_NAME_REQUIRED: "请给 Key 起个名字",
+      API_KEY_NAME_TOO_LONG: "Key 的名字最多 100 个字",
+      API_KEY_EXPIRY_INVALID:
+        "到期时间不对：请选一个以后的日期，或改成永不过期",
+      API_KEY_UNAVAILABLE: "这个自定义 Key 用不了，请换一个",
+      INVALID_ALLOWED_MODELS: "可用模型里有不认识的写法：请重新选择模型",
+      API_KEY_PRIMARY_GROUP_REQUIRED: "请先给这把 Key 选一个能用的主分组",
+      API_KEY_GROUP_CHANGED: "Key 的设置正在更新，请稍等几秒再试",
+      API_KEY_GROUP_POLICY_UNAVAILABLE: "Key 的设置正在更新，请稍等几秒再试",
+      API_KEY_AUTH_OVERLOADED: "Key 的设置正在更新，请稍等几秒再试",
+    };
+    for (const [reason, text] of Object.entries(reasons)) {
+      expect(
+        relayErrorMessage(t, { kind: "invalidRequest", reason, message: "x" }),
+      ).toBe(text);
+    }
+  });
+
+  it("blames the Wi-Fi, not the app version, when a web page answers", () => {
+    const error = {
+      kind: "network",
+      reason: "ANSWERED_BY_WEB_PAGE",
+      status: 200,
+      message: "HTTP 200 with a web page",
+    } as const;
+    expect(relayErrorMessage(t, error)).toContain("请用浏览器登录后再试");
+    expect(isTransientError(error)).toBe(true);
+  });
+
   it("names a disabled account even when it arrives as an expired session", () => {
     expect(
       relayErrorMessage(t, {

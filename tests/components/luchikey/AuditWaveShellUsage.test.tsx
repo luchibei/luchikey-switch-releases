@@ -1,7 +1,13 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +18,6 @@ import {
 } from "@/components/luchikey/usage/usageText";
 import {
   formatMirrorDomain,
-  isCodexWebSocketEnabled,
   quickModelOptionsFor,
 } from "@/components/luchikey/home/toolQuickActions";
 import { ToolCardDetails } from "@/components/luchikey/home/ToolCardDetails";
@@ -112,16 +117,20 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
 }));
 
 vi.mock("@/components/luchikey/account/statusQueries", () => ({
-  useChannelStatusOverview: (...args: unknown[]) => mocks.statusOverview(...args),
+  useChannelStatusOverview: (...args: unknown[]) =>
+    mocks.statusOverview(...args),
 }));
 
-vi.mock("@/components/luchikey/account/supportQueries", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/components/luchikey/account/supportQueries")
-  >()),
-  useTicketsEnabled: () => true,
-  useTicketSummary: () => ({ data: { unreadCount: 0, openCount: 0 } }),
-}));
+vi.mock(
+  "@/components/luchikey/account/supportQueries",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/luchikey/account/supportQueries")
+    >()),
+    useTicketsEnabled: () => true,
+    useTicketSummary: () => ({ data: { unreadCount: 0, openCount: 0 } }),
+  }),
+);
 
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
@@ -285,9 +294,9 @@ describe("P0-1: client-visible error sanitization across usage surfaces", () => 
     expect(
       sanitizeClientVisibleErrorText("insufficient balance", "upstream"),
     ).toBe(FALLBACK_UPSTREAM_MSG);
-    expect(
-      sanitizeClientVisibleErrorText("insufficient balance", "auth"),
-    ).toBe("insufficient balance");
+    expect(sanitizeClientVisibleErrorText("insufficient balance", "auth")).toBe(
+      "insufficient balance",
+    );
     expect(
       sanitizeClientVisibleErrorText(
         "See https://docs.anthropic.com/en/api/errors for details",
@@ -516,21 +525,11 @@ describe("P1-9: background polling and sidebar rerender prevention", () => {
 });
 
 describe("P1-13: mirror badge, proxy/WS badges, and quick model switcher", () => {
-  it("parses mirror domains, Codex WS flag, and quick model presets", () => {
+  it("parses mirror domains and quick model presets", () => {
     expect(formatMirrorDomain("https://sub2api.luchi.cc")).toEqual({
       display: "luchi.cc",
       full: "sub2api.luchi.cc",
     });
-    expect(
-      isCodexWebSocketEnabled(
-        'model_provider = "custom"\n[model_providers.custom]\nsupports_websockets = true\n',
-      ),
-    ).toBe(true);
-    expect(
-      isCodexWebSocketEnabled(
-        'model_provider = "custom"\n[model_providers.custom]\nsupports_websockets = false\n',
-      ),
-    ).toBe(false);
     expect(quickModelOptionsFor("codex", "gpt-5.4")[0]).toBe("gpt-5.4");
     expect(quickModelOptionsFor("claude", "claude-sonnet-4-6")).toEqual([]);
   });
@@ -556,7 +555,8 @@ describe("P1-13: mirror badge, proxy/WS badges, and quick model switcher", () =>
         onChangeModel={onChangeModel}
         appMode="route"
         proxyRunning
-        codexWebSocketEnabled
+        codexWebSocket="on"
+        onUpgradeCodexWebSocket={() => {}}
         onFixKey={() => {}}
       />,
     );
@@ -565,6 +565,7 @@ describe("P1-13: mirror badge, proxy/WS badges, and quick model switcher", () =>
       "本地路由 · 运行中",
     );
     expect(screen.getByTestId("lk-codex-ws-badge")).toHaveTextContent("WS");
+    expect(screen.queryByTestId("lk-codex-ws-upgrade")).toBeNull();
 
     await user.click(screen.getByTestId("lk-tool-model-trigger"));
     await user.click(await screen.findByRole("menuitem", { name: "gpt-5.4" }));
@@ -739,7 +740,9 @@ describe("P2-8 & P2-11: UsageLogTable row click / sticky action and HomeStatusRo
     };
     const logsQuery = {
       data: {
-        pages: [{ items: [sampleLog], total: 1, page: 1, pageSize: 50, pages: 1 }],
+        pages: [
+          { items: [sampleLog], total: 1, page: 1, pageSize: 50, pages: 1 },
+        ],
         pageParams: [1],
       },
       isError: false,

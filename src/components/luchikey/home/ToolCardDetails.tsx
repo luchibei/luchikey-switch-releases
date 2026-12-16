@@ -22,7 +22,7 @@ import { checkRelayKey, type RelayMode } from "@/lib/luchikey/relay";
 import { isKnownKeyStatus, keyStatusTone } from "@/lib/luchikey/keyTools";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import type { AppMode } from "@/types/proxy";
+import type { AppMode, CodexWebSocketState } from "@/types/proxy";
 
 const LINE_CLASS = "m-0 truncate text-[12.5px] leading-[18px]";
 
@@ -84,8 +84,10 @@ interface ToolCardDetailsProps {
   appMode?: AppMode;
   /** 本地代理是否存活 */
   proxyRunning?: boolean;
-  /** Codex 是否启用了 WebSocket 长连接 */
-  codexWebSocketEnabled?: boolean;
+  /** Codex 走不走 WebSocket、能不能升级 */
+  codexWebSocket?: CodexWebSocketState;
+  upgradingCodexWebSocket?: boolean;
+  onUpgradeCodexWebSocket?: () => void;
   /** Codex 中转站卡片是否开启了原生生图 */
   codexImageEnabled?: boolean;
   /** 账号下该 Key 绑定分组的生图权限：undefined 表示未知 */
@@ -135,7 +137,9 @@ export function ToolCardDetails({
   onChangeModel,
   appMode,
   proxyRunning,
-  codexWebSocketEnabled = false,
+  codexWebSocket,
+  upgradingCodexWebSocket = false,
+  onUpgradeCodexWebSocket,
   codexImageEnabled = false,
   codexGroupImageSupport,
   codexImageFallbackGroupName,
@@ -223,7 +227,12 @@ export function ToolCardDetails({
   const showProxyBadge =
     mode === "relay" && (appMode === "route" || appMode === "stack");
   const showCodexWsBadge =
-    appId === "codex" && mode === "relay" && codexWebSocketEnabled;
+    appId === "codex" && mode === "relay" && codexWebSocket === "on";
+  const showCodexWsUpgrade =
+    appId === "codex" &&
+    mode === "relay" &&
+    codexWebSocket === "upgradable" &&
+    Boolean(onUpgradeCodexWebSocket);
 
   if (
     !keyInUse &&
@@ -234,13 +243,14 @@ export function ToolCardDetails({
     !missingCli &&
     !showCodexImageRow &&
     !showProxyBadge &&
-    !showCodexWsBadge
+    !showCodexWsBadge &&
+    !showCodexWsUpgrade
   ) {
     return null;
   }
   return (
     <div className="mt-2 flex min-w-0 flex-col gap-0.5">
-      {(showProxyBadge || showCodexWsBadge) && (
+      {(showProxyBadge || showCodexWsBadge || showCodexWsUpgrade) && (
         <div className="mb-1 flex min-w-0 flex-wrap items-center gap-1">
           {showProxyBadge && (
             <StatusPill
@@ -262,6 +272,20 @@ export function ToolCardDetails({
             >
               {t("luchikey.dashboard.codexWsBadge")}
             </StatusPill>
+          )}
+          {showCodexWsUpgrade && (
+            <PillButton
+              variant="link"
+              data-testid="lk-codex-ws-upgrade"
+              title={t("luchikey.tools.codexWsUpgradeTip")}
+              disabled={upgradingCodexWebSocket}
+              className="-mx-2 -my-1.5 px-2 text-[12.5px] leading-none"
+              onClick={onUpgradeCodexWebSocket}
+            >
+              {upgradingCodexWebSocket
+                ? t("luchikey.tools.codexWsUpgrading")
+                : t("luchikey.tools.codexWsUpgrade")}
+            </PillButton>
           )}
         </div>
       )}
@@ -354,7 +378,10 @@ export function ToolCardDetails({
                 >
                   <span className="truncate">{option}</span>
                   {option === modelInUse && (
-                    <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <Check
+                      className="h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
                   )}
                 </DropdownMenuItem>
               ))}
@@ -528,9 +555,14 @@ export function ToolCardDetails({
                     )}
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-[var(--lk-ink-3)]">
-                    {option.price && option.price > 0 ? `$${option.price}/次` : ""}
+                    {option.price && option.price > 0
+                      ? `$${option.price}/次`
+                      : ""}
                     {option.id === codexImageSelection.currentId && (
-                      <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lk-ink-1)]" aria-hidden="true" />
+                      <Check
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--lk-ink-1)]"
+                        aria-hidden="true"
+                      />
                     )}
                   </span>
                 </DropdownMenuItem>

@@ -11,6 +11,8 @@ import type {
   CodexDaemonRestartOutcome,
   AppModeView,
   StartupAttachFailure,
+  CodexWebSocketState,
+  CodexWebSocketUpgrade,
 } from "@/types/proxy";
 
 export const proxyApi = {
@@ -85,6 +87,16 @@ export const proxyApi = {
   },
 
   // ========== Stack 模型 API ==========
+
+  // Codex 现在走不走 WebSocket、能不能升级
+  async getCodexWebSocketState(): Promise<CodexWebSocketState> {
+    return invoke("get_codex_websocket_state");
+  },
+
+  // 把直连中转站的 Codex 升级到 WebSocket：后端先试连一次，通了才改配置
+  async upgradeCodexWebSocket(): Promise<CodexWebSocketUpgrade> {
+    return invoke("upgrade_codex_websocket");
+  },
 
   // Stack 模型名单：每一家和它发布的模型 id，以及提示
   async getProxyStack(appType: string): Promise<ProxyStack> {
