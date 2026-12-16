@@ -1688,7 +1688,8 @@ const en: Messages = {
     captchaPlaceholder: "4 characters",
     captchaNeeded: "Enter the captcha characters",
     captchaRefresh: "New captcha",
-    captchaHint: "Hard to read? Click the image for a new one. Case does not matter",
+    captchaHint:
+      "Hard to read? Click the image for a new one. Case does not matter",
     captchaLoading: "Loading captcha",
     captchaFailed: "The captcha did not load. Click to retry",
     agreePrefix: "I have read and agree to",
