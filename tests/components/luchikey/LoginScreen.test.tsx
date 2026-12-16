@@ -153,6 +153,34 @@ describe("LoginScreen", () => {
     );
   });
 
+  it("shows the captcha at its own size with nothing on top of it", async () => {
+    renderGate();
+    const image = await screen.findByAltText("验证码");
+    expect(image).toHaveAttribute("width", "180");
+    expect(image).toHaveAttribute("height", "52");
+    expect(image.className).not.toContain("object-cover");
+    // 以前右下角的刷新小圆钮盖住了最后一个字符
+    expect(image.parentElement?.children).toHaveLength(1);
+  });
+
+  it("accepts spaces and full-width letters in the captcha", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.login.mockRejectedValue(WRONG_PASSWORD);
+    localStorage.setItem("luchikey-login-agreement", "r1");
+    renderGate();
+    await fillForm(user);
+    await waitFor(() => expect(screen.getByRole("checkbox")).toBeChecked());
+    const answer = screen.getByLabelText("验证码");
+    await user.clear(answer);
+    await user.type(answer, " Ａb 1２ ");
+    await user.click(screen.getByRole("button", { name: "登录" }));
+    await waitFor(() =>
+      expect(relayAccountApi.login).toHaveBeenCalledWith(
+        expect.objectContaining({ captchaAnswer: "Ab12" }),
+      ),
+    );
+  });
+
   it("gets a new captcha after a failed attempt", async () => {
     const user = userEvent.setup();
     relayAccountApi.login.mockRejectedValue(WRONG_PASSWORD);

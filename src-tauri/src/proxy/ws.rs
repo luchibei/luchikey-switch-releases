@@ -4033,6 +4033,25 @@ mod tests {
         ));
     }
 
+    /// Windows takes about two seconds to report a refused connection, longer than the
+    /// mirrors above get.
+    #[tokio::test]
+    async fn ws_refused_connection_is_not_an_unanswered_upgrade() {
+        let closed = {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let failure = try_codex_handshake(
+            &format!("http://127.0.0.1:{closed}/v1"),
+            "sk-user",
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap_err();
+        assert!(!failure.filtered, "{failure:?}");
+        assert!(!failure.reason.contains("没有回应"), "{failure:?}");
+    }
+
     #[test]
     fn ws_filtered_network_is_forgotten_after_a_while() {
         let network = WsFilteredNetwork::default();

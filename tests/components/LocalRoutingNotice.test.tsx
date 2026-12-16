@@ -24,6 +24,7 @@ const { settingsApiMock, providersApiMock, proxyApiMock, toastMock } =
     },
     proxyApiMock: {
       getAppMode: vi.fn(),
+      getCodexWebSocketState: vi.fn(),
       setProxyTakeoverForApp: vi.fn(),
     },
     toastMock: {
@@ -130,6 +131,7 @@ describe("LocalRoutingNotice", () => {
     resetAutostartPromptForTest();
     settingsApiMock.save.mockResolvedValue(true);
     proxyApiMock.setProxyTakeoverForApp.mockResolvedValue(undefined);
+    proxyApiMock.getCodexWebSocketState.mockResolvedValue("upgradable");
   });
 
   it("auto-enables Codex local routing for a brand-new install without showing the upgrade prompt", async () => {
@@ -247,6 +249,47 @@ describe("LocalRoutingNotice", () => {
       localRoutingNoticeConfirmed: true,
     });
     expect(proxyApiMock.setProxyTakeoverForApp).not.toHaveBeenCalled();
+    // 刚说了不开，就不能再弹「已启用本地路由，建议开机自启」
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(toastMock.info).not.toHaveBeenCalled();
+  });
+
+  it("does not ask when the direct Codex already talks WebSocket", async () => {
+    settingsApiMock.get.mockResolvedValue({ firstRunNoticeConfirmed: true });
+    proxyApiMock.getAppMode.mockResolvedValue(directMode("luchikey-codex"));
+    proxyApiMock.getCodexWebSocketState.mockResolvedValue("on");
+    providersApiMock.getAll.mockResolvedValue({
+      "luchikey-codex": relayCodexProvider,
+    });
+    providersApiMock.getCurrent.mockResolvedValue("luchikey-codex");
+
+    renderNotice();
+
+    await waitFor(() => {
+      expect(proxyApiMock.getCodexWebSocketState).toHaveBeenCalled();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(isPopupsDeferredThisSession()).toBe(false);
+    expect(settingsApiMock.save).not.toHaveBeenCalled();
+  });
+
+  it("still asks when the WebSocket state cannot be read", async () => {
+    settingsApiMock.get.mockResolvedValue({ firstRunNoticeConfirmed: true });
+    proxyApiMock.getAppMode.mockResolvedValue(directMode("luchikey-codex"));
+    proxyApiMock.getCodexWebSocketState.mockRejectedValue(new Error("no"));
+    providersApiMock.getAll.mockResolvedValue({
+      "luchikey-codex": relayCodexProvider,
+    });
+    providersApiMock.getCurrent.mockResolvedValue("luchikey-codex");
+
+    renderNotice();
+
+    expect(
+      await screen.findByRole("button", {
+        name: "luchikey.localRoutingNotice.enable",
+      }),
+    ).toBeInTheDocument();
   });
 
   it("does not mark confirmed when enabling local routing fails", async () => {

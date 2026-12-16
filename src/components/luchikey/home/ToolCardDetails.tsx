@@ -78,6 +78,9 @@ interface ToolCardDetailsProps {
   model: string | undefined;
   /** 可快切的候选模型列表 */
   modelOptions?: readonly string[];
+  /** 正在向中转站要这把 Key 的模型列表 */
+  loadingModels?: boolean;
+  onModelMenuOpenChange?: (open: boolean) => void;
   changingModel?: boolean;
   onChangeModel?: (model: string) => void;
   /** 该工具当前的路由模式（直连 / 本地路由 / 聚合） */
@@ -133,6 +136,8 @@ export function ToolCardDetails({
   keyNotYours,
   model,
   modelOptions,
+  loadingModels,
+  onModelMenuOpenChange,
   changingModel = false,
   onChangeModel,
   appMode,
@@ -346,8 +351,8 @@ export function ToolCardDetails({
         </div>
       )}
       {modelInUse &&
-        (onChangeModel && modelOptions && modelOptions.length > 1 ? (
-          <DropdownMenu>
+        (onChangeModel && modelOptions && modelOptions.length > 0 ? (
+          <DropdownMenu onOpenChange={onModelMenuOpenChange}>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
@@ -369,8 +374,20 @@ export function ToolCardDetails({
                 />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="min-w-[180px]">
-              {modelOptions.map((option) => (
+            <DropdownMenuContent
+              align="start"
+              className="max-h-[min(320px,var(--radix-dropdown-menu-content-available-height))] min-w-[180px] overflow-y-auto"
+            >
+              {loadingModels && (
+                <DropdownMenuItem
+                  disabled
+                  data-testid="lk-tool-model-loading"
+                  className="text-[12px]"
+                >
+                  {t("luchikey.dashboard.loadingModels")}
+                </DropdownMenuItem>
+              )}
+              {(loadingModels ? [modelInUse] : modelOptions).map((option) => (
                 <DropdownMenuItem
                   key={option}
                   onSelect={() => onChangeModel(option)}

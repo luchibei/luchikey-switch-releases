@@ -145,6 +145,13 @@ export function relayErrorMessage(t: TFunction, error: unknown): string {
             wait: formatWait(t, error.retryAfter),
           })
         : t("luchikey.errors.rateLimitedSoon");
+    // 网关发布新版的几分钟里，个别按钮会回 503 并说明等多久
+    case "server":
+      return error.retryAfter
+        ? t("luchikey.errors.serverBusy", {
+            wait: formatWait(t, error.retryAfter),
+          })
+        : t("luchikey.errors.server");
     case "local":
       return t("luchikey.errors.local", { message: error.message });
     default:

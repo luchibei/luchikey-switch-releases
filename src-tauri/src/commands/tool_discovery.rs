@@ -2545,7 +2545,9 @@ pub(super) fn run_probe_version_command(
         cmd.env("VOLTA_HOME", root);
     }
     isolate_child_process_group(&mut cmd);
-    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    let child = cmd
+        .spawn()
+        .map_err(|e| launch_failure_detail(tool_path, &e))?;
     wait_child_output(child, deadline)
 }
 

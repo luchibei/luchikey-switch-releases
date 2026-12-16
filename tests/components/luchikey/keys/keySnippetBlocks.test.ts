@@ -106,7 +106,16 @@ describe("keySnippetClients and keySnippetBlocks", () => {
       KEY,
       "bash",
     );
-    expect(cursor[0].code).toContain("claude-sonnet-4-6");
+    expect(cursor[0].code).toContain("claude-sonnet-5-5");
+    const clineAnthropic = buildClientBlocks(
+      "cline",
+      "anthropic",
+      ENDPOINTS,
+      KEY,
+      KEY,
+      "bash",
+    );
+    expect(clineAnthropic[0].code).toContain("Model ID: claude-sonnet-5-5");
     const cline = buildClientBlocks(
       "cline",
       "gemini",

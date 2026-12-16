@@ -93,7 +93,7 @@ export function UsageApiGuideDialog({
         {
           id: 1001,
           request_id: "req_01J...",
-          model: "claude-sonnet-4-6",
+          model: "claude-sonnet-5-5",
           input_tokens: 1200,
           output_tokens: 340,
           actual_cost: 0.0087,

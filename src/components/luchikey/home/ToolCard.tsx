@@ -31,7 +31,7 @@ import {
   useToggleCodexImageGeneration,
   useUpgradeCodexWebSocket,
 } from "../useRelayActions";
-import { quickModelOptionsFor, useQuickModelSwitch } from "./toolQuickActions";
+import { useQuickModelOptions, useQuickModelSwitch } from "./toolQuickActions";
 import { ToolCardDetails, ToolStatusLine } from "./ToolCardDetails";
 import {
   useToolRelayState,
@@ -145,7 +145,14 @@ export function ToolCard({
       ));
   const cardBusy =
     busy !== null || togglingImage || switchingModel || switchingImageGroup;
-  const modelOptions = quickModelOptionsFor(appId, state.model);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const { options: modelOptions, loading: loadingModels } =
+    useQuickModelOptions(
+      appId,
+      state.model,
+      state.configuredKey,
+      modelMenuOpen,
+    );
   const handleChangeModel =
     appId === "codex" || appId === "gemini"
       ? async (nextModel: string) => {
@@ -310,6 +317,8 @@ export function ToolCard({
         keyNotYours={state.keyNotYours}
         model={state.model}
         modelOptions={modelOptions}
+        loadingModels={loadingModels}
+        onModelMenuOpenChange={setModelMenuOpen}
         changingModel={cardBusy}
         onChangeModel={
           handleChangeModel

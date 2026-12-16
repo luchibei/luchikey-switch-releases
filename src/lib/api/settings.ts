@@ -365,6 +365,8 @@ export const settingsApi = {
       installed_but_broken: boolean;
       desktop_installation?: DesktopToolInstallation;
       desktop_managed?: boolean;
+      /** 没有独立 CLI，但桌面版自带一个（Codex 桌面版） */
+      desktop_bundled_only?: boolean;
       env_type: "windows" | "wsl" | "macos" | "linux" | "unknown";
       wsl_distro: string | null;
       update_blocked_by_node: NodeRequirementGap | null;

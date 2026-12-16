@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Sparkles } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Check,
+  ChevronRight,
+  Sparkles,
+} from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { RoundBadge } from "@/components/luchikey/kit";
 import {
@@ -18,7 +24,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  quickModelOptionsFor,
+  useQuickModelOptions,
   useQuickModelSwitch,
   type QuickModelAppId,
 } from "../home/toolQuickActions";
@@ -67,8 +73,9 @@ function PaletteRoot({ open, onOpenChange, onNavigate }: CommandPaletteProps) {
   const { t } = useTranslation();
   const runner = useHubRunner(onNavigate);
   const quickModelSwitch = useQuickModelSwitch();
-  const [modelPickerApp, setModelPickerApp] =
-    useState<QuickModelAppId | null>(null);
+  const [modelPickerApp, setModelPickerApp] = useState<QuickModelAppId | null>(
+    null,
+  );
   // 选了一个会开对话框的动作：关掉搜索时焦点别跳回原处（新的对话框自己管焦点）
   const skipFocusRestore = useRef(false);
 
@@ -149,9 +156,11 @@ function ModelPickerBody({
 }) {
   const { t } = useTranslation();
   const state = useToolRelayState(appId, undefined);
-  const models = useMemo(
-    () => quickModelOptionsFor(appId, state.model),
-    [appId, state.model],
+  const { options: models, loading } = useQuickModelOptions(
+    appId,
+    state.model,
+    state.configuredKey,
+    true,
   );
   const [search, setSearch] = useState("");
   const appName = APP_DISPLAY_NAME[appId];
@@ -191,7 +200,19 @@ function ModelPickerBody({
               {t("luchikey.hub.palette.modelPickerBack")}
             </span>
           </CommandItem>
-          {models.map((model) => {
+          {loading && (
+            <CommandItem
+              disabled
+              value="loading"
+              className="rounded-[12px] px-2 py-1.5 text-[13px] text-[var(--lk-ink-3)]"
+            >
+              {t("luchikey.dashboard.loadingModels")}
+            </CommandItem>
+          )}
+          {(loading
+            ? models.filter((model) => model === state.model)
+            : models
+          ).map((model) => {
             const isCurrent = state.model === model;
             return (
               <CommandItem

@@ -24,15 +24,15 @@ export interface SnippetBlock {
 
 const RECOMMENDED_MODELS: Record<string, string> = {
   openai: RELAY_DEFAULT_MODELS.codex,
-  anthropic: "claude-sonnet-4-6, claude-opus-4-6",
-  gemini: "gemini-3.8-flash, gemini-2.5-flash",
+  anthropic: "claude-sonnet-5-5, claude-opus-5-5",
+  gemini: "gemini-3.8-flash, gemini-4-hydrogen",
   antigravity: "claude-sonnet-4-6, gemini-3.8-flash",
   grok: "grok-4.5",
 };
 
 const PRIMARY_MODEL: Record<string, string> = {
   openai: RELAY_DEFAULT_MODELS.codex,
-  anthropic: "claude-sonnet-4-6",
+  anthropic: "claude-sonnet-5-5",
   gemini: "gemini-3.8-flash",
   antigravity: "claude-sonnet-4-6",
   grok: "grok-4.5",
@@ -357,7 +357,7 @@ export function buildClientBlocks(
             `API Provider: Anthropic`,
             `Custom Base URL: ${endpoints.anthropic}`,
             `Anthropic API Key: ${cleanEnvValue(k)}`,
-            `Model ID: claude-sonnet-4-6`,
+            `Model ID: ${PRIMARY_MODEL[norm]}`,
           ].join("\n");
         blocks.push({
           id: "cline-anthropic",

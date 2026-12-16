@@ -223,6 +223,7 @@ pub(super) async fn get_single_tool_version_impl(
                 installed_but_broken: false,
                 desktop_installation: Some(desktop),
                 desktop_managed: true,
+                desktop_bundled_only: true,
                 env_type,
                 wsl_distro,
                 update_blocked_by_node: None,
@@ -230,6 +231,16 @@ pub(super) async fn get_single_tool_version_impl(
             };
         }
     }
+    // 桌面版读写的是本机这份配置；配置目录指到 WSL 里时，它和这里无关。
+    let desktop_bundled_only = local_version.is_none()
+        && !installed_but_broken
+        && wsl_distro.is_none()
+        && {
+            let tool = tool.to_owned();
+            tokio::task::spawn_blocking(move || runtime_bundled_cli(&tool).is_some())
+                .await
+                .unwrap_or(false)
+        };
     let local = local_version.as_deref();
     let manual_update_only = location.as_ref().is_some_and(|(launcher, real)| {
         npm_prerelease_requires_manual_update(tool, launcher, real, local)
@@ -278,6 +289,7 @@ pub(super) async fn get_single_tool_version_impl(
         installed_but_broken,
         desktop_installation,
         desktop_managed,
+        desktop_bundled_only,
         env_type,
         wsl_distro,
         update_blocked_by_node,

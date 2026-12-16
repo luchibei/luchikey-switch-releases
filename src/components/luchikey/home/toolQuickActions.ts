@@ -1,5 +1,5 @@
 import { useCallback, useContext } from "react";
-import { QueryClientContext } from "@tanstack/react-query";
+import { QueryClientContext, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
@@ -9,6 +9,7 @@ import {
 } from "@/config/edition";
 import { providersApi } from "@/lib/api";
 import {
+  checkRelayKey,
   currentRelayModel,
   findRelayProvider,
   relayModeOf,
@@ -23,20 +24,16 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 
 export type QuickModelAppId = "codex" | "gemini";
 
+/** 读不到这把 Key 的模型列表时的候选 */
 export const QUICK_MODEL_PRESETS: Record<QuickModelAppId, readonly string[]> = {
   codex: [
     RELAY_DEFAULT_MODELS.codex,
-    "gpt-5.4",
-    "gpt-5.3-codex",
-    "gpt-5.2-codex",
-    "gpt-5.1-codex-max",
+    "gpt-6.3-astra",
+    "gpt-6.1-sol",
+    "gpt-6.2-astra",
+    "gpt-5.6-sol",
   ],
-  gemini: [
-    RELAY_DEFAULT_MODELS.gemini,
-    "gemini-3.8-pro",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
-  ],
+  gemini: [RELAY_DEFAULT_MODELS.gemini, "gemini-4-hydrogen", "gemini-4-neon"],
 };
 
 /** 格式化当前命中的镜像域：短展示去掉 `sub2api.` 前缀，悬停保留完整 host。 */
@@ -61,11 +58,24 @@ export function formatMirrorDomain(
   return { display, full };
 }
 
-/** 生成首页/命令面板快切模型的候选列表（当前模型置顶，按需合并 Key 白名单与预设）。 */
+/** 主力系列在前，同系列新版本在前（按数字比较：gpt-6.10 排在 gpt-6.9 前面） */
+function newestFirst(models: readonly string[]): string[] {
+  const main = (model: string) => /^(gpt|gemini)-/i.test(model);
+  return [...models].sort(
+    (a, b) =>
+      Number(main(b)) - Number(main(a)) ||
+      b.localeCompare(a, "en", { numeric: true }),
+  );
+}
+
+/**
+ * 首页/命令面板快切模型的候选列表：当前模型置顶，后面是这把 Key 真能用的模型
+ * （`available`，见 `useQuickModelOptions`）；还不知道时用预设。
+ */
 export function quickModelOptionsFor(
   appId: RelayAppId,
   currentModel?: string,
-  allowedModels?: readonly string[] | null,
+  available?: readonly string[] | null,
 ): string[] {
   if (appId === "claude") return [];
   const seen = new Set<string>();
@@ -77,12 +87,39 @@ export function quickModelOptionsFor(
     result.push(trimmed);
   };
   push(currentModel);
-  if (allowedModels && allowedModels.length > 0) {
-    for (const model of allowedModels) push(model);
+  if (available && available.length > 0) {
+    for (const model of newestFirst(available)) push(model);
   } else {
     for (const model of QUICK_MODEL_PRESETS[appId]) push(model);
   }
   return result;
+}
+
+const KEY_MODELS_STALE_MS = 10 * 60_000;
+
+/** 打开快切菜单（`open`）时才向中转站要这把 Key 的模型列表；要不到就用预设。 */
+export function useQuickModelOptions(
+  appId: RelayAppId,
+  currentModel: string | undefined,
+  apiKey: string | undefined,
+  open: boolean,
+): { options: string[]; loading: boolean } {
+  const query = useQuery({
+    queryKey: ["luchikey-relay", "quick-models", apiKey],
+    queryFn: async () => {
+      const check = await checkRelayKey(apiKey ?? "");
+      if (check.status !== "ok") throw new Error(check.status);
+      return check.catalog;
+    },
+    enabled: open && appId !== "claude" && Boolean(apiKey),
+    staleTime: KEY_MODELS_STALE_MS,
+    retry: false,
+  });
+  const available = appId === "claude" ? undefined : query.data?.[appId];
+  return {
+    options: quickModelOptionsFor(appId, currentModel, available),
+    loading: query.isLoading,
+  };
 }
 
 export interface QuickModelSwitchResult {
