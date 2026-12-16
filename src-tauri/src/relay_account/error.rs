@@ -95,6 +95,17 @@ impl RelayError {
         Self::new(RelayErrorKind::SessionExpired, "sign-in has expired")
     }
 
+    /// 系统凭据库或索引文件瞬时锁定/IO 忙，不能误判为未登录。
+    pub const CREDENTIAL_STORE_TRANSIENT_REASON: &'static str = "credential_store_transient";
+
+    pub fn credential_store_transient() -> Self {
+        Self::with_reason(
+            RelayErrorKind::Local,
+            Self::CREDENTIAL_STORE_TRANSIENT_REASON,
+            "credential store is temporarily unavailable",
+        )
+    }
+
     /// 网关的非 2xx 回应。`reason` 是网关的原因码，`message` 是网关的原文。
     pub fn from_gateway(
         status: u16,

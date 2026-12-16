@@ -127,6 +127,8 @@ const FALLBACK_TTL: Duration = Duration::from_secs(300);
 const DEAD_PROXY_TTL: Duration = Duration::from_secs(30);
 /// 全部候选域均传输失败时的预探测冷却窗口，避免连续点击反复卡顿。
 const FAILED_PROBE_COOLDOWN: Duration = Duration::from_secs(30);
+/// 幂等只读请求（GET/HEAD）多域延迟对冲间隔（避免主域静默丢包时干等 15–30s 超时）。
+const HEDGE_STAGGER_DELAY: Duration = Duration::from_millis(2500);
 
 #[derive(Debug, Default)]
 struct RoutingState {
@@ -167,6 +169,8 @@ pub(crate) struct GatewayClient {
     fallback_probe_lock: Arc<tokio::sync::Mutex<()>>,
     last_failed_probe_at: Arc<Mutex<Option<Instant>>>,
     host: String,
+    #[cfg(test)]
+    hedge_delay_override: Option<Duration>,
 }
 
 impl GatewayClient {
@@ -194,7 +198,7 @@ impl GatewayClient {
         Ok((url.origin().ascii_serialization(), host))
     }
 
-    fn is_sticky_http_status(status: StatusCode) -> bool {
+    pub(super) fn is_sticky_http_status(status: StatusCode) -> bool {
         let code = status.as_u16();
         code < 500 && code != 408 && code != 429
     }
@@ -251,6 +255,8 @@ impl GatewayClient {
             fallback_probe_lock: Arc::new(tokio::sync::Mutex::new(())),
             last_failed_probe_at: Arc::new(Mutex::new(None)),
             host: unified_host,
+            #[cfg(test)]
+            hedge_delay_override: None,
         })
     }
 
@@ -278,7 +284,14 @@ impl GatewayClient {
             fallback_probe_lock: Arc::new(tokio::sync::Mutex::new(())),
             last_failed_probe_at: Arc::new(Mutex::new(None)),
             host: primary_host,
+            hedge_delay_override: None,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_hedge_delay_for_test(mut self, delay: Duration) -> Self {
+        self.hedge_delay_override = Some(delay);
+        self
     }
 
     #[cfg(test)]
@@ -295,8 +308,8 @@ impl GatewayClient {
             .unwrap_or_else(|| self.origins[0].as_str())
     }
 
-    /// 冷启动或打开系统浏览器登录/下载前预探测：若当前仍在主域，主域 2.5s 内传输失败而任一备用域可达，
-    /// 则按 `.cc -> .cn -> .com` 顺序提前切至首个可达备用域避免用户直接撞上 SNI RST。
+    /// 冷启动或打开系统浏览器登录/下载前预探测：并发竞速全部候选域（单域 2.5s 超时），
+    /// 取首个可达域并立即取消其余在途探测；若首达为备用域则提前固化粘性路由，避免用户撞上黑洞或 SNI RST。
     pub async fn ensure_preferred_origin(&self) {
         if self.origins.len() <= 1 || self.active_index.load(Ordering::Acquire) != 0 {
             return;
@@ -314,31 +327,42 @@ impl GatewayClient {
         }
         let expected_epoch = self.routing.lock().unwrap_or_else(|p| p.into_inner()).epoch;
         let probe = ApiRequest::get("/settings/public").with_timeout(Duration::from_millis(2500));
-        if let Err(err) = self
-            .send_once::<serde_json::Value>(&self.origins[0], &probe, None)
-            .await
-        {
-            if err.is_transport {
-                for alt_idx in 1..self.origins.len() {
-                    match self
-                        .send_once::<serde_json::Value>(&self.origins[alt_idx], &probe, None)
-                        .await
-                    {
-                        Ok(_) => {
-                            self.commit_sticky_route(expected_epoch, alt_idx);
-                            return;
-                        }
-                        Err(fb_err) if !fb_err.is_transport => {
-                            self.commit_sticky_route(expected_epoch, alt_idx);
-                            return;
-                        }
-                        Err(_) => {}
-                    }
+
+        let mut join_set = tokio::task::JoinSet::new();
+        for idx in 0..self.origins.len() {
+            let client = self.clone();
+            let origin = self.origins[idx].clone();
+            let probe = probe.clone();
+            join_set.spawn(async move {
+                let res = client
+                    .send_once::<serde_json::Value>(&origin, &probe, None)
+                    .await;
+                (idx, res)
+            });
+        }
+
+        while let Some(joined) = join_set.join_next().await {
+            let Ok((idx, outcome)) = joined else {
+                continue;
+            };
+            let reachable = match outcome {
+                Ok(_) => true,
+                Err(err) => {
+                    !err.is_transport
+                        && err.http_status.is_some_and(Self::is_sticky_http_status)
                 }
-                if let Ok(mut guard) = self.last_failed_probe_at.lock() {
-                    *guard = Some(Instant::now());
+            };
+            if reachable {
+                join_set.abort_all();
+                if idx != 0 {
+                    self.commit_sticky_route(expected_epoch, idx);
                 }
+                return;
             }
+        }
+
+        if let Ok(mut guard) = self.last_failed_probe_at.lock() {
+            *guard = Some(Instant::now());
         }
     }
 
@@ -354,6 +378,7 @@ impl GatewayClient {
     }
 
     /// 按当前粘性路由返回环形候选 origin 列表（首选当前有效 origin，其次按环形顺序排列其余候选域）。
+    #[cfg(test)]
     pub(super) fn candidate_origins(&self) -> Vec<&str> {
         let len = self.origins.len();
         let active = self.active_index.load(Ordering::Acquire) % len;
@@ -362,8 +387,21 @@ impl GatewayClient {
             .collect()
     }
 
-    /// 系统休眠唤醒等场景下重置粘性回退，下次请求优先尝试主域。
-    #[cfg(target_os = "windows")]
+    /// 返回当前路由代际、活跃索引与按环形排序的候选索引（供 `key_test` 等复用粘性路由）。
+    pub(super) fn candidate_origin_indices_and_epoch(&self) -> (u64, usize, Vec<usize>) {
+        let len = self.origins.len();
+        let state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
+        let active = state.active_index % len;
+        let epoch = state.epoch;
+        let indices = (0..len).map(|offset| (active + offset) % len).collect();
+        (epoch, active, indices)
+    }
+
+    pub(super) fn origin_at(&self, idx: usize) -> Option<&str> {
+        self.origins.get(idx).map(String::as_str)
+    }
+
+    /// 系统休眠唤醒或网络切换等场景下重置粘性回退与死代理标记，下次请求优先尝试主域。
     pub fn reset_fallback(&self) {
         if let Ok(mut state) = self.routing.lock() {
             if state.active_index != 0 || state.switched_at.is_some() {
@@ -373,6 +411,10 @@ impl GatewayClient {
                 state.primary_probe_inflight = false;
                 self.active_index.store(0, Ordering::Release);
             }
+            state.dead_proxy_until = None;
+        }
+        if let Ok(mut guard) = self.last_failed_probe_at.lock() {
+            *guard = None;
         }
     }
 
@@ -387,7 +429,7 @@ impl GatewayClient {
         }
     }
 
-    fn commit_sticky_route(&self, expected_epoch: u64, target_idx: usize) {
+    pub(super) fn commit_sticky_route(&self, expected_epoch: u64, target_idx: usize) {
         if target_idx >= self.origins.len() {
             return;
         }
@@ -419,7 +461,7 @@ impl GatewayClient {
         }
     }
 
-    fn has_live_dead_proxy_mark(&self) -> bool {
+    pub(super) fn has_live_dead_proxy_mark(&self) -> bool {
         self.routing
             .lock()
             .ok()
@@ -427,16 +469,146 @@ impl GatewayClient {
             .is_some_and(|until| until > Instant::now())
     }
 
-    fn mark_dead_proxy(&self) {
+    pub(super) fn mark_dead_proxy(&self) {
         if let Ok(mut state) = self.routing.lock() {
             state.dead_proxy_until = Some(Instant::now() + DEAD_PROXY_TTL);
         }
     }
 
-    fn clear_dead_proxy(&self) {
+    pub(super) fn clear_dead_proxy(&self) {
         if let Ok(mut state) = self.routing.lock() {
             state.dead_proxy_until = None;
         }
+    }
+
+    fn hedge_stagger_delay(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(delay) = self.hedge_delay_override {
+            return delay;
+        }
+        HEDGE_STAGGER_DELAY
+    }
+
+    /// 幂等只读请求（GET/HEAD）多域延迟对冲（staggered hedging）：
+    /// `t=0` 发首候选，若在 `HEDGE_STAGGER_DELAY`（2.5s）内未响应则并发追加下一候选；
+    /// 若在途候选快速传输失败且已无在途请求，则立即发起下一候选。首个成功响应或 HTTP 业务响应
+    /// 到达后立即返回并取消其余在途请求，同时提交粘性路由。
+    async fn send_hedged_read<T: DeserializeOwned>(
+        &self,
+        request: &ApiRequest,
+        bearer: Option<&str>,
+        candidates: &[usize],
+        current_idx: usize,
+        start_epoch: u64,
+        probe_primary_on_ttl: bool,
+    ) -> Result<T, RelayError> {
+        use futures::stream::{FuturesUnordered, StreamExt};
+
+        let stagger = self.hedge_stagger_delay();
+        let mut inflight = FuturesUnordered::new();
+        let mut next_pos = 0usize;
+        let mut first_transport_err: Option<RelayError> = None;
+
+        let commit_on_success = |idx: usize| {
+            if probe_primary_on_ttl {
+                if idx == 0 {
+                    self.commit_sticky_route(start_epoch, 0);
+                    return;
+                }
+                self.refresh_fallback_timer();
+            }
+            if idx != current_idx {
+                let (latest_idx, latest_epoch) = {
+                    let state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
+                    (state.active_index, state.epoch)
+                };
+                let already_switched =
+                    !probe_primary_on_ttl && latest_epoch != start_epoch && latest_idx == idx;
+                let effective_epoch = if already_switched {
+                    latest_epoch
+                } else {
+                    start_epoch
+                };
+                if !already_switched {
+                    self.commit_sticky_route(effective_epoch, idx);
+                }
+            }
+        };
+
+        let make_attempt = |idx: usize| {
+            let origin = self.origins[idx].as_str();
+            async move {
+                let req = Self::request_for_origin(request, origin);
+                let res = self.send_once::<T>(origin, &req, bearer).await;
+                (idx, res)
+            }
+        };
+
+        if let Some(&idx) = candidates.get(next_pos) {
+            next_pos += 1;
+            inflight.push(make_attempt(idx));
+        }
+        let hedge_timer = tokio::time::sleep(stagger);
+        tokio::pin!(hedge_timer);
+
+        while !inflight.is_empty() || next_pos < candidates.len() {
+            let has_more = next_pos < candidates.len();
+            if inflight.is_empty() && has_more {
+                let idx = candidates[next_pos];
+                next_pos += 1;
+                inflight.push(make_attempt(idx));
+                hedge_timer
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + stagger);
+                continue;
+            }
+
+            let finished = if has_more {
+                tokio::select! {
+                    biased;
+                    item = inflight.next() => item,
+                    () = &mut hedge_timer => {
+                        let idx = candidates[next_pos];
+                        next_pos += 1;
+                        inflight.push(make_attempt(idx));
+                        hedge_timer
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + stagger);
+                        continue;
+                    }
+                }
+            } else {
+                inflight.next().await
+            };
+
+            let Some((idx, outcome)) = finished else {
+                break;
+            };
+
+            match outcome {
+                Ok(data) => {
+                    commit_on_success(idx);
+                    return Ok(data);
+                }
+                Err(err) if !err.is_transport => {
+                    if err.http_status.is_some_and(Self::is_sticky_http_status) {
+                        commit_on_success(idx);
+                    }
+                    return Err(err.err);
+                }
+                Err(err) => {
+                    if probe_primary_on_ttl && idx == 0 {
+                        self.refresh_fallback_timer();
+                    }
+                    if first_transport_err.is_none() {
+                        first_transport_err = Some(err.err);
+                    }
+                }
+            }
+        }
+
+        Err(first_transport_err
+            .unwrap_or_else(|| RelayError::new(RelayErrorKind::Network, "all gateway origins failed")))
     }
 
     fn can_fallback_retry(request: &ApiRequest, is_connect_err: bool) -> bool {
@@ -492,6 +664,22 @@ impl GatewayClient {
             }
             (current_idx, alts)
         };
+        if is_idempotent_read && !alt_indices.is_empty() {
+            let mut candidates = Vec::with_capacity(1 + alt_indices.len());
+            candidates.push(primary_idx);
+            candidates.extend_from_slice(&alt_indices);
+            return self
+                .send_hedged_read(
+                    request,
+                    bearer,
+                    &candidates,
+                    current_idx,
+                    start_epoch,
+                    probe_primary_on_ttl,
+                )
+                .await;
+        }
+
         let primary_target = self.origins[primary_idx].as_str();
 
         let first_req = Self::request_for_origin(request, primary_target);
@@ -1534,9 +1722,14 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead_port = dead.local_addr().unwrap().port();
-        drop(dead);
+        // 模拟主域传输立即中断（Windows 对未监听 localhost 端口 SYN 重传 ~2.05s，改由立即断开触发即时传输错误）
+        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        let dead_srv = tokio::spawn(async move {
+            while let Ok((stream, _)) = dead_listener.accept().await {
+                drop(stream);
+            }
+        });
 
         let fb_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let fb_port = fb_listener.local_addr().unwrap().port();
@@ -1603,6 +1796,7 @@ mod tests {
             elapsed < Duration::from_millis(420),
             "expected faster than serial 480ms, got {elapsed:?}"
         );
+        dead_srv.abort();
         server.abort();
     }
 
@@ -1701,10 +1895,14 @@ mod tests {
         use std::sync::atomic::AtomicUsize;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        // 不可达主域
-        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead_port = dead.local_addr().unwrap().port();
-        drop(dead);
+        // 不可达主域（立即断开避免 Windows localhost SYN 重传 2s 干扰并发耗时断言）
+        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        let dead_srv = tokio::spawn(async move {
+            while let Ok((stream, _)) = dead_listener.accept().await {
+                drop(stream);
+            }
+        });
 
         // 慢备用域：每个请求耗时 350ms，记录峰值并发度
         let fb_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1770,6 +1968,134 @@ mod tests {
             format!("http://127.0.0.1:{fb_port}")
         );
 
+        dead_srv.abort();
         fb_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn ensure_preferred_origin_races_concurrently_past_blackholed_primary() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let bh1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bh1_port = bh1.local_addr().unwrap().port();
+        let bh1_task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = bh1.accept().await {
+                held.push(stream);
+            }
+        });
+
+        let bh2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bh2_port = bh2.local_addr().unwrap().port();
+        let bh2_task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = bh2.accept().await {
+                held.push(stream);
+            }
+        });
+
+        let healthy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let healthy_port = healthy.local_addr().unwrap().port();
+        let healthy_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = healthy.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"code":0,"message":"ok","data":{}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = GatewayClient::new_with_origins(&[
+            &format!("http://127.0.0.1:{bh1_port}"),
+            &format!("http://127.0.0.1:{bh2_port}"),
+            &format!("http://127.0.0.1:{healthy_port}"),
+        ])
+        .unwrap();
+
+        let started = Instant::now();
+        client.ensure_preferred_origin().await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{healthy_port}")
+        );
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "concurrent origin race must not wait for serial 2.5s blackhole timeouts (elapsed={elapsed:?})"
+        );
+
+        // Cross-platform reset_fallback restores primary origin
+        client.reset_fallback();
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{bh1_port}")
+        );
+
+        bh1_task.abort();
+        bh2_task.abort();
+        healthy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn hedged_get_recovers_from_blackhole_and_commits_sticky() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let bh = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bh_port = bh.local_addr().unwrap().port();
+        let bh_task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = bh.accept().await {
+                held.push(stream);
+            }
+        });
+
+        let fb = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fb_port = fb.local_addr().unwrap().port();
+        let fb_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = fb.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"code":0,"message":"ok","data":{"hedged":true}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{bh_port}"),
+            &format!("http://127.0.0.1:{fb_port}"),
+        )
+        .unwrap()
+        .with_hedge_delay_for_test(Duration::from_millis(120));
+
+        let started = Instant::now();
+        let res: serde_json::Value = client
+            .send(&ApiRequest::get("/ping").with_timeout(Duration::from_secs(5)), None)
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(res["hedged"], true);
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{fb_port}")
+        );
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "staggered hedged GET should finish well before primary 5s timeout (elapsed={elapsed:?})"
+        );
+
+        bh_task.abort();
+        fb_task.abort();
     }
 }

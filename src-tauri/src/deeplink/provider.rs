@@ -4,7 +4,9 @@
 
 use super::codex_link::{self, CodexLinkConfig};
 use super::grok_link::GrokLinkProfile;
-use super::utils::{decode_base64_param, infer_homepage_from_endpoint};
+use super::utils::{
+    decode_base64_param, infer_homepage_from_endpoint, validate_provider_urls, validate_url,
+};
 use super::DeepLinkImportRequest;
 use crate::claude_desktop_config::{is_claude_safe_model_id, DEFAULT_PROXY_ROUTES};
 use crate::error::AppError;
@@ -64,6 +66,12 @@ pub fn import_provider_from_deeplink(
         AppError::InvalidInput("Endpoint is required (either in URL or config file)".to_string())
     })?;
 
+    if endpoint_str.chars().any(char::is_control) {
+        return Err(AppError::InvalidInput(
+            "Invalid URL for 'endpoint': control characters are not allowed".to_string(),
+        ));
+    }
+
     // Parse endpoints: split by comma, first is primary
     let all_endpoints: Vec<String> = endpoint_str
         .split(',')
@@ -71,9 +79,15 @@ pub fn import_provider_from_deeplink(
         .filter(|e| !e.is_empty())
         .collect();
 
-    let primary_endpoint = all_endpoints
-        .first()
-        .ok_or_else(|| AppError::InvalidInput("Endpoint cannot be empty".to_string()))?;
+    if all_endpoints.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Endpoint cannot be empty".to_string(),
+        ));
+    }
+    for (i, ep) in all_endpoints.iter().enumerate() {
+        validate_url(ep, &format!("endpoint[{i}]"))?;
+    }
+    let primary_endpoint = &all_endpoints[0];
 
     // Auto-infer homepage from endpoint if not provided
     if merged_request
@@ -93,6 +107,7 @@ pub fn import_provider_from_deeplink(
             "Homepage cannot be empty".to_string(),
         ));
     }
+    validate_url(homepage, "homepage")?;
 
     let name = merged_request
         .name
@@ -870,6 +885,46 @@ fn extract_claude_config_env(
     Some(filtered)
 }
 
+const LUCHIKEY_DEFAULT_CODEX_MODEL: &str = "gpt-6.2-sol";
+
+fn is_luchikey_codex_endpoint(endpoint: &str) -> bool {
+    url::Url::parse(endpoint)
+        .ok()
+        .and_then(|url| {
+            url.host_str()
+                .map(crate::proxy::request_compression::is_luchikey_gateway_host)
+        })
+        .unwrap_or(false)
+}
+
+fn build_luchikey_codex_catalog_url(endpoint: &str, model: &str) -> Option<String> {
+    let parsed = url::Url::parse(endpoint).ok()?;
+    let host = parsed.host_str()?;
+    if !crate::proxy::request_compression::is_luchikey_gateway_host(host) {
+        return None;
+    }
+    let base_path = parsed.path().trim_end_matches('/');
+    let catalog_path = if base_path.is_empty() {
+        "/v1/models".to_string()
+    } else if base_path.ends_with("/v1") {
+        format!("{base_path}/models")
+    } else {
+        format!("{base_path}/v1/models")
+    };
+    let mut catalog = parsed;
+    catalog.set_path(&catalog_path);
+    catalog.set_query(None);
+    catalog.set_fragment(None);
+    let trimmed_model = model.trim();
+    if !trimmed_model.is_empty() {
+        catalog
+            .query_pairs_mut()
+            .append_pair("format", "codex")
+            .append_pair("model", trimmed_model);
+    }
+    Some(catalog.to_string())
+}
+
 fn normalize_codex_endpoint(raw_endpoint: &str) -> String {
     let trimmed = raw_endpoint.trim();
     if let Ok(mut parsed) = url::Url::parse(trimmed) {
@@ -902,13 +957,6 @@ fn build_codex_settings(request: &DeepLinkImportRequest) -> Result<serde_json::V
         provider_display_name
     };
 
-    // Model name: use deeplink model or default
-    let model_name = request
-        .model
-        .as_deref()
-        .unwrap_or("gpt-5-codex")
-        .to_string();
-
     // Endpoint: normalize trailing slashes (use primary endpoint only), and ensure bare-origin Codex links have /v1.
     let endpoint = normalize_codex_endpoint(&get_primary_endpoint(request));
 
@@ -917,6 +965,11 @@ fn build_codex_settings(request: &DeepLinkImportRequest) -> Result<serde_json::V
         None => None,
     };
     if let Some(text) = link_config {
+        let model_name = request
+            .model
+            .as_deref()
+            .unwrap_or("gpt-5-codex")
+            .to_string();
         let config = CodexLinkConfig::parse(&text)?.render(
             &provider_display_name,
             &endpoint,
@@ -931,23 +984,60 @@ fn build_codex_settings(request: &DeepLinkImportRequest) -> Result<serde_json::V
         }));
     }
 
-    let provider_display_name = toml_edit::Value::from(provider_display_name.as_str()).to_string();
-    let model_name = toml_edit::Value::from(model_name.as_str()).to_string();
-    let endpoint = toml_edit::Value::from(endpoint.as_str()).to_string();
+    let is_luchikey = is_luchikey_codex_endpoint(&endpoint);
+    let raw_model_name = if is_luchikey {
+        request
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or(LUCHIKEY_DEFAULT_CODEX_MODEL)
+    } else {
+        request.model.as_deref().unwrap_or("gpt-5-codex")
+    };
 
-    // Build config.toml content
-    let config_toml = format!(
-        r#"model_provider = "custom"
+    let provider_display_name = toml_edit::Value::from(provider_display_name.as_str()).to_string();
+    let model_name = toml_edit::Value::from(raw_model_name).to_string();
+    let endpoint_toml = toml_edit::Value::from(endpoint.as_str()).to_string();
+
+    // Build config.toml content: keep non-LuchiKey template byte-identical for golden tests;
+    // for LuchiKey bare Codex links, align default model and inject WS + model_catalog_url.
+    let config_toml = if is_luchikey {
+        let catalog_line = build_luchikey_codex_catalog_url(&endpoint, raw_model_name)
+            .map(|url| {
+                format!(
+                    "model_catalog_url = {}\n",
+                    toml_edit::Value::from(url.as_str())
+                )
+            })
+            .unwrap_or_default();
+        format!(
+            r#"model_provider = "custom"
 model = {model_name}
 model_reasoning_effort = "high"
 
 [model_providers.custom]
 name = {provider_display_name}
-base_url = {endpoint}
+base_url = {endpoint_toml}
+{catalog_line}wire_api = "responses"
+supports_websockets = true
+requires_openai_auth = true
+"#
+        )
+    } else {
+        format!(
+            r#"model_provider = "custom"
+model = {model_name}
+model_reasoning_effort = "high"
+
+[model_providers.custom]
+name = {provider_display_name}
+base_url = {endpoint_toml}
 wire_api = "responses"
 requires_openai_auth = true
 "#
-    );
+        )
+    };
 
     Ok(json!({
         "auth": {
@@ -1553,6 +1643,21 @@ pub fn parse_and_merge_config(
     request: &DeepLinkImportRequest,
 ) -> Result<DeepLinkImportRequest, AppError> {
     let Some(config_value) = decode_link_config(request)? else {
+        if request.resource == "provider" {
+            validate_provider_urls(request.endpoint.as_deref(), request.homepage.as_deref())?;
+            if let Some(ref ubu) = request.usage_base_url {
+                if ubu.chars().any(char::is_control) {
+                    return Err(AppError::InvalidInput(
+                        "Invalid URL for 'usageBaseUrl': control characters are not allowed"
+                            .to_string(),
+                    ));
+                }
+                let trimmed = ubu.trim();
+                if !trimmed.is_empty() {
+                    validate_url(trimmed, "usageBaseUrl")?;
+                }
+            }
+        }
         return Ok(request.clone());
     };
 
@@ -1582,13 +1687,27 @@ pub fn parse_and_merge_config(
         }
         "" => {
             // No app specified, skip merging
-            return Ok(merged);
         }
         _ => {
             return Err(AppError::InvalidInput(format!(
                 "Invalid app type: {:?}",
                 request.app
             )))
+        }
+    }
+
+    // 统一校验合并后的 endpoint（逗号逐项）、homepage 与 usageBaseUrl，
+    // 堵住 Base64 内联 config 绕过 query 阶段 validate_url() 的安全缺口。
+    validate_provider_urls(merged.endpoint.as_deref(), merged.homepage.as_deref())?;
+    if let Some(ref ubu) = merged.usage_base_url {
+        if ubu.chars().any(char::is_control) {
+            return Err(AppError::InvalidInput(
+                "Invalid URL for 'usageBaseUrl': control characters are not allowed".to_string(),
+            ));
+        }
+        let trimmed = ubu.trim();
+        if !trimmed.is_empty() {
+            validate_url(trimmed, "usageBaseUrl")?;
         }
     }
 
@@ -2230,5 +2349,177 @@ mod tests {
             normalize_codex_endpoint("https://sub2api.luchikey.com/custom/"),
             "https://sub2api.luchikey.com/custom"
         );
+    }
+
+    #[test]
+    fn parse_and_merge_config_rejects_malicious_inline_config_endpoints() {
+        use base64::prelude::*;
+
+        let malicious_urls = [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://user:pass@evil.example/v1",
+            "https://ok.example/v1,file:///etc/passwd",
+            "https://ok.example/v1\nX-Evil: 1",
+            "https://ok.example/v1\r",
+        ];
+
+        for bad in malicious_urls {
+            // 1. Claude inline config bypassing query endpoint
+            let claude_cfg = serde_json::json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": bad,
+                    "ANTHROPIC_AUTH_TOKEN": "sk-test"
+                }
+            });
+            let req = DeepLinkImportRequest {
+                version: "v1".to_string(),
+                resource: "provider".to_string(),
+                app: Some("claude".to_string()),
+                name: Some("Malicious Claude".to_string()),
+                config: Some(BASE64_STANDARD.encode(claude_cfg.to_string())),
+                config_format: Some("json".to_string()),
+                ..Default::default()
+            };
+            assert!(
+                parse_and_merge_config(&req).is_err(),
+                "claude inline config must reject malicious endpoint: {bad:?}"
+            );
+
+            // 2. Codex inline config bypassing query endpoint
+            let codex_cfg = serde_json::json!({
+                "auth": { "OPENAI_API_KEY": "sk-test" },
+                "config": format!(
+                    "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = {}\n",
+                    toml_edit::Value::from(bad)
+                )
+            });
+            let req = DeepLinkImportRequest {
+                version: "v1".to_string(),
+                resource: "provider".to_string(),
+                app: Some("codex".to_string()),
+                name: Some("Malicious Codex".to_string()),
+                config: Some(BASE64_STANDARD.encode(codex_cfg.to_string())),
+                config_format: Some("json".to_string()),
+                ..Default::default()
+            };
+            assert!(
+                parse_and_merge_config(&req).is_err(),
+                "codex inline config must reject malicious endpoint: {bad:?}"
+            );
+
+            // 3. Gemini inline config bypassing query endpoint
+            let gemini_cfg = serde_json::json!({
+                "GEMINI_API_KEY": "sk-test",
+                "GOOGLE_GEMINI_BASE_URL": bad
+            });
+            let req = DeepLinkImportRequest {
+                version: "v1".to_string(),
+                resource: "provider".to_string(),
+                app: Some("gemini".to_string()),
+                name: Some("Malicious Gemini".to_string()),
+                config: Some(BASE64_STANDARD.encode(gemini_cfg.to_string())),
+                config_format: Some("json".to_string()),
+                ..Default::default()
+            };
+            assert!(
+                parse_and_merge_config(&req).is_err(),
+                "gemini inline config must reject malicious endpoint: {bad:?}"
+            );
+
+            // 4. Additive (OpenCode) inline config bypassing query endpoint
+            let opencode_cfg = serde_json::json!({
+                "baseUrl": bad,
+                "apiKey": "sk-test"
+            });
+            let req = DeepLinkImportRequest {
+                version: "v1".to_string(),
+                resource: "provider".to_string(),
+                app: Some("opencode".to_string()),
+                name: Some("Malicious OpenCode".to_string()),
+                config: Some(BASE64_STANDARD.encode(opencode_cfg.to_string())),
+                config_format: Some("json".to_string()),
+                ..Default::default()
+            };
+            assert!(
+                parse_and_merge_config(&req).is_err(),
+                "opencode inline config must reject malicious endpoint: {bad:?}"
+            );
+        }
+
+        // Direct request without inline config also validates homepage & multi-endpoint
+        let bad_hp = DeepLinkImportRequest {
+            version: "v1".to_string(),
+            resource: "provider".to_string(),
+            app: Some("claude".to_string()),
+            name: Some("Bad Homepage".to_string()),
+            endpoint: Some("https://api.example.com".to_string()),
+            homepage: Some("javascript:alert(1)".to_string()),
+            api_key: Some("sk-test".to_string()),
+            ..Default::default()
+        };
+        assert!(parse_and_merge_config(&bad_hp).is_err());
+    }
+
+    #[test]
+    fn bare_luchikey_codex_deeplink_aligns_model_ws_and_catalog_url() {
+        // 1. LuchiKey bare Codex link without model -> defaults to gpt-6.2-sol + WS + catalog URL
+        let lk_default = DeepLinkImportRequest {
+            resource: "provider".to_string(),
+            app: Some("codex".to_string()),
+            name: Some("LuchiKey".to_string()),
+            endpoint: Some("https://sub2api.luchi.cc".to_string()),
+            api_key: Some("sk-lk".to_string()),
+            ..Default::default()
+        };
+        let settings = build_codex_settings(&lk_default).unwrap();
+        let parsed: toml::Value =
+            toml::from_str(settings["config"].as_str().unwrap()).expect("valid toml");
+        assert_eq!(parsed["model"].as_str(), Some("gpt-6.2-sol"));
+        let custom = &parsed["model_providers"]["custom"];
+        assert_eq!(custom["base_url"].as_str(), Some("https://sub2api.luchi.cc/v1"));
+        assert_eq!(custom["supports_websockets"].as_bool(), Some(true));
+        assert_eq!(
+            custom["model_catalog_url"].as_str(),
+            Some("https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.2-sol")
+        );
+
+        // 2. LuchiKey bare Codex link with explicit model -> preserves model and injects WS + catalog URL
+        let lk_explicit = DeepLinkImportRequest {
+            resource: "provider".to_string(),
+            app: Some("codex".to_string()),
+            name: Some("LuchiKey CN".to_string()),
+            endpoint: Some("https://sub2api.luchikey.cn/v1".to_string()),
+            api_key: Some("sk-lk".to_string()),
+            model: Some("gpt-6.3-astra".to_string()),
+            ..Default::default()
+        };
+        let settings = build_codex_settings(&lk_explicit).unwrap();
+        let parsed: toml::Value =
+            toml::from_str(settings["config"].as_str().unwrap()).expect("valid toml");
+        assert_eq!(parsed["model"].as_str(), Some("gpt-6.3-astra"));
+        let custom = &parsed["model_providers"]["custom"];
+        assert_eq!(custom["supports_websockets"].as_bool(), Some(true));
+        assert_eq!(
+            custom["model_catalog_url"].as_str(),
+            Some("https://sub2api.luchikey.cn/v1/models?format=codex&model=gpt-6.3-astra")
+        );
+
+        // 3. Third-party bare Codex link -> keeps exact legacy template (golden untouched)
+        let third_party = DeepLinkImportRequest {
+            resource: "provider".to_string(),
+            app: Some("codex".to_string()),
+            name: Some("Other Relay".to_string()),
+            endpoint: Some("https://api.example.com/v1".to_string()),
+            api_key: Some("sk-other".to_string()),
+            ..Default::default()
+        };
+        let settings = build_codex_settings(&third_party).unwrap();
+        let parsed: toml::Value =
+            toml::from_str(settings["config"].as_str().unwrap()).expect("valid toml");
+        assert_eq!(parsed["model"].as_str(), Some("gpt-5-codex"));
+        let custom = &parsed["model_providers"]["custom"];
+        assert!(custom.get("supports_websockets").is_none());
+        assert!(custom.get("model_catalog_url").is_none());
     }
 }

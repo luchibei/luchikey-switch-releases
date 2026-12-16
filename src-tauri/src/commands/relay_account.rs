@@ -33,7 +33,7 @@ impl RelayAccountState {
             .map(|account| account.effective_origin().to_string())
     }
 
-    #[cfg(target_os = "windows")]
+    #[allow(dead_code)]
     pub(crate) fn reset_fallback(&self) {
         if let Ok(account) = &self.0 {
             account.reset_fallback();
@@ -46,7 +46,7 @@ impl RelayAccountState {
 pub async fn relay_account_status(
     state: State<'_, RelayAccountState>,
 ) -> Result<AccountStatus, RelayError> {
-    Ok(state.account()?.status().await)
+    state.account()?.status_result().await
 }
 
 /// 登录前要勾选同意的协议（和网页版登录页同一份）
@@ -97,10 +97,17 @@ pub async fn relay_browser_auth_start(
     mode: BrowserAuthMode,
     provider: Option<String>,
 ) -> Result<AccountStatus, RelayError> {
-    state
+    let result = state
         .account()?
         .login_via_browser(&app, mode, provider.as_deref())
-        .await
+        .await;
+    if result.is_ok() {
+        use tauri::Manager;
+        if let Some(window) = app.get_webview_window("main") {
+            crate::tray::reveal_main_window(&window, "browser_auth");
+        }
+    }
+    result
 }
 
 /// 取消当前等待中的浏览器登录流程

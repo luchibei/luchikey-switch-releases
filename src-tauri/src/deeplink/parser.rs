@@ -2,7 +2,7 @@
 //!
 //! Parses ccswitch:// URLs into DeepLinkImportRequest structures.
 
-use super::utils::validate_url;
+use super::utils::{validate_provider_urls, validate_url};
 use super::DeepLinkImportRequest;
 use crate::error::AppError;
 use std::collections::HashMap;
@@ -147,20 +147,7 @@ fn parse_provider_deeplink(
     let api_key = params.get("apiKey").cloned();
 
     // Validate URLs only if provided
-    if let Some(ref hp) = homepage {
-        if !hp.is_empty() {
-            validate_url(hp, "homepage")?;
-        }
-    }
-    // Validate each endpoint (supports comma-separated multiple URLs)
-    if let Some(ref ep) = endpoint {
-        for (i, url) in ep.split(',').enumerate() {
-            let trimmed = url.trim();
-            if !trimmed.is_empty() {
-                validate_url(trimmed, &format!("endpoint[{i}]"))?;
-            }
-        }
-    }
+    validate_provider_urls(endpoint.as_deref(), homepage.as_deref())?;
 
     // Extract optional fields
     let model = params.get("model").cloned();
@@ -229,6 +216,11 @@ fn parse_provider_deeplink(
     let usage_api_key = params.get("usageApiKey").cloned();
     let usage_base_url = params.get("usageBaseUrl").cloned();
     if let Some(ref ubu) = usage_base_url {
+        if ubu.chars().any(char::is_control) {
+            return Err(AppError::InvalidInput(
+                "Invalid URL for 'usageBaseUrl': control characters are not allowed".to_string(),
+            ));
+        }
         let trimmed = ubu.trim();
         if !trimmed.is_empty() {
             validate_url(trimmed, "usageBaseUrl")?;

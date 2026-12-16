@@ -123,11 +123,9 @@ impl GatewayClient {
         &self,
         origin: &str,
         key: &str,
-    ) -> Result<(StatusCode, Vec<u8>), RelayError> {
+    ) -> Result<(StatusCode, Vec<u8>, u64), (RelayError, u64)> {
+        let started = Instant::now();
         let url = format!("{origin}{MODELS_PATH}");
-        let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
-            RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e)
-        })?;
         let send_with = |client: &reqwest::Client| {
             client
                 .get(&url)
@@ -138,20 +136,61 @@ impl GatewayClient {
                 .bearer_auth(key)
                 .send()
         };
-        let response = match send_with(&http).await {
-            Ok(resp) => resp,
-            Err(err)
-                if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
-                    &url, &err,
-                ) =>
-            {
-                let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
-                    .map_err(|e| {
-                        RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e)
-                    })?;
-                send_with(&direct).await.map_err(transport_error)?
+        let response = if self.has_live_dead_proxy_mark() {
+            let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                .map_err(|e| {
+                    (
+                        RelayError::with_reason(
+                            RelayErrorKind::Local,
+                            "HTTP_CLIENT_INIT_FAILED",
+                            e,
+                        ),
+                        elapsed_ms(started),
+                    )
+                })?;
+            send_with(&direct).await.map_err(|e| {
+                if e.is_connect() {
+                    self.clear_dead_proxy();
+                }
+                (transport_error(e), elapsed_ms(started))
+            })?
+        } else {
+            let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
+                (
+                    RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e),
+                    elapsed_ms(started),
+                )
+            })?;
+            match send_with(&http).await {
+                Ok(resp) => resp,
+                Err(err)
+                    if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
+                        &url, &err,
+                    ) =>
+                {
+                    self.mark_dead_proxy();
+                    log::warn!(
+                        "[KeyTest] Local proxy connection refused for {}, falling back to direct connection",
+                        crate::url_for_log(&url)
+                    );
+                    let direct =
+                        crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                            .map_err(|e| {
+                                (
+                                    RelayError::with_reason(
+                                        RelayErrorKind::Local,
+                                        "HTTP_CLIENT_INIT_FAILED",
+                                        e,
+                                    ),
+                                    elapsed_ms(started),
+                                )
+                            })?;
+                    send_with(&direct)
+                        .await
+                        .map_err(|e| (transport_error(e), elapsed_ms(started)))?
+                }
+                Err(err) => return Err((transport_error(err), elapsed_ms(started))),
             }
-            Err(err) => return Err(transport_error(err)),
         };
         let status = response.status();
         let encoding = response
@@ -159,39 +198,53 @@ impl GatewayClient {
             .get(header::CONTENT_ENCODING)
             .and_then(|value| value.to_str().ok())
             .map(|value| value.trim().to_ascii_lowercase());
-        let raw = read_limited(response, MAX_PROBE_BYTES).await?;
-        let body = decompress_if_needed(encoding.as_deref(), raw, MAX_PROBE_BYTES)?;
-        Ok((status, body))
+        let raw = read_limited(response, MAX_PROBE_BYTES)
+            .await
+            .map_err(|e| (e, elapsed_ms(started)))?;
+        let body = decompress_if_needed(encoding.as_deref(), raw, MAX_PROBE_BYTES)
+            .map_err(|e| (e, elapsed_ms(started)))?;
+        Ok((status, body, elapsed_ms(started)))
     }
 
-    /// 拿一把 Key 要一次模型列表，回状态码和（解压后的）回应体（支持 `.cn` 与死代理直连回退）
-    async fn fetch_models(&self, key: &str) -> Result<(StatusCode, Vec<u8>), RelayError> {
-        let origins = self.candidate_origins();
+    /// 拿一把 Key 要一次模型列表，回状态码、（解压后的）回应体与单域独立耗时（支持多域回退、死代理记忆与粘性提交）
+    async fn fetch_models(&self, key: &str) -> Result<(StatusCode, Vec<u8>, u64), (RelayError, u64)> {
+        let (start_epoch, active_idx, indices) = self.candidate_origin_indices_and_epoch();
         let mut last_err = None;
-        for origin in origins {
+        for idx in indices {
+            let Some(origin) = self.origin_at(idx) else {
+                continue;
+            };
             match self.fetch_models_from_origin(origin, key).await {
-                Ok(ok) => return Ok(ok),
-                Err(err)
+                Ok((status, body, latency_ms)) => {
+                    if idx != active_idx && GatewayClient::is_sticky_http_status(status) {
+                        self.commit_sticky_route(start_epoch, idx);
+                    }
+                    return Ok((status, body, latency_ms));
+                }
+                Err((err, latency_ms))
                     if matches!(err.kind, RelayErrorKind::Network | RelayErrorKind::Timeout) =>
                 {
-                    last_err = Some(err);
+                    last_err = Some((err, latency_ms));
                 }
                 Err(err) => return Err(err),
             }
         }
-        Err(last_err
-            .unwrap_or_else(|| RelayError::new(RelayErrorKind::Network, "key probe failed")))
+        Err(last_err.unwrap_or_else(|| {
+            (
+                RelayError::new(RelayErrorKind::Network, "key probe failed"),
+                0,
+            )
+        }))
     }
 
     /// 用一把 Key 探一次网关。Key 不通、网络不通都是 `ok: false` 的结果，不是错误。
     pub(super) async fn probe_key(&self, key: &str) -> Result<KeyTestResult, RelayError> {
-        let started = Instant::now();
-        let result = match self.fetch_models(key).await {
-            Ok((status, body)) => judge(status, &body, key),
-            Err(error) => transport_failure(error)?,
+        let (result, latency_ms) = match self.fetch_models(key).await {
+            Ok((status, body, latency_ms)) => (judge(status, &body, key), latency_ms),
+            Err((error, latency_ms)) => (transport_failure(error)?, latency_ms),
         };
         Ok(KeyTestResult {
-            latency_ms: elapsed_ms(started),
+            latency_ms,
             ..result
         })
     }
@@ -340,5 +393,63 @@ mod tests {
             assert_eq!(error.kind, RelayErrorKind::UnexpectedResponse);
             assert!(!error.message.contains("sk"), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn probe_key_times_each_origin_independently_and_commits_sticky_route() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Origin 0 accepts TCP, stalls 220ms, then resets/drops without responding (network error)
+        let slow_broken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let broken_port = slow_broken.local_addr().unwrap().port();
+        let broken_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = slow_broken.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                tokio::time::sleep(Duration::from_millis(220)).await;
+                drop(stream);
+            }
+        });
+
+        // Origin 1 responds immediately with a valid /v1/models list
+        let healthy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let healthy_port = healthy.local_addr().unwrap().port();
+        let healthy_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = healthy.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"object":"list","data":[{"id":"m1"},{"id":"m2"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{broken_port}"),
+            &format!("http://127.0.0.1:{healthy_port}"),
+        )
+        .unwrap();
+
+        let result = client.probe_key(KEY).await.unwrap();
+        assert!(result.ok);
+        assert_eq!(result.status, Some(200));
+        assert_eq!(result.model_count, Some(2));
+        assert!(
+            result.latency_ms < 180,
+            "per-origin latency must not include prior failed origin's 220ms stall, got {}ms",
+            result.latency_ms
+        );
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{healthy_port}"),
+            "successful fallback probe must commit sticky route"
+        );
+
+        broken_task.abort();
+        healthy_task.abort();
     }
 }

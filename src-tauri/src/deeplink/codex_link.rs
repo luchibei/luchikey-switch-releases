@@ -129,9 +129,14 @@ impl CodexLinkConfig {
         })
     }
 
-    /// 选中的表里的地址。
+    /// 选中的表里的地址（保留含控制字符的原始值，交由下游 `validate_url` 显式拒绝）。
     pub(super) fn base_url(&self) -> Option<String> {
-        non_empty_str(self.table.as_ref()?.get("base_url"))
+        let raw = self.table.as_ref()?.get("base_url").and_then(Item::as_str)?;
+        if raw.chars().any(char::is_control) {
+            return Some(raw.to_string());
+        }
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
     }
 
     pub(super) fn model(&self) -> Option<String> {

@@ -149,8 +149,8 @@ fn build_browser_auth_url(
 
 fn html_response(status_line: &str, title: &str, body_text: &str) -> Vec<u8> {
     let html = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head>\
-         <body style=\"font-family:system-ui,sans-serif;max-width:460px;margin:64px auto;text-align:center\">\
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{title}</title></head>\
+         <body style=\"font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:64px auto;padding:0 16px;text-align:center;line-height:1.6\">\
          <h2>{title}</h2><p>{body_text}</p></body></html>"
     );
     format!(
@@ -316,8 +316,12 @@ impl RelayAccount {
         let callback = tokio::time::timeout(timeout, async {
             loop {
                 tokio::select! {
+                    biased;
+                    Some(cb) = cb_rx.recv() => {
+                        return Ok(cb);
+                    }
                     changed = cancel_rx.changed() => {
-                        if changed.is_ok() && *cancel_rx.borrow() {
+                        if changed.is_err() || *cancel_rx.borrow() {
                             return Err(RelayError::with_reason(
                                 RelayErrorKind::InvalidRequest,
                                 "BROWSER_AUTH_CANCELLED",
@@ -329,6 +333,13 @@ impl RelayAccount {
                         match dl {
                             Ok(cb) if cb.state == state => return Ok(cb),
                             _ => {
+                                if *cancel_rx.borrow() {
+                                    return Err(RelayError::with_reason(
+                                        RelayErrorKind::InvalidRequest,
+                                        "BROWSER_AUTH_CANCELLED",
+                                        "browser authentication cancelled",
+                                    ));
+                                }
                                 return Err(RelayError::with_reason(
                                     RelayErrorKind::InvalidRequest,
                                     "BROWSER_AUTH_STATE_MISMATCH",
@@ -336,9 +347,6 @@ impl RelayAccount {
                                 ));
                             }
                         }
-                    }
-                    Some(cb) = cb_rx.recv() => {
-                        return Ok(cb);
                     }
                     accepted = listener.accept() => {
                         let (socket, _) = accepted.map_err(|e| {
@@ -420,8 +428,8 @@ async fn handle_callback_connection(
         Some(cb) if cb.state == expected_state => {
             let resp = html_response(
                 "200 OK",
-                "LuchiKey",
-                "Authentication complete. You may close this tab and return to LuchiKey.",
+                "LuchiKey 授权完成",
+                "授权已完成，您可以关闭此页面并返回 LuchiKey 客户端。",
             );
             let _ = socket.write_all(&resp).await;
             let _ = socket.shutdown().await;
@@ -430,8 +438,8 @@ async fn handle_callback_connection(
         _ => {
             let resp = html_response(
                 "400 Bad Request",
-                "Invalid Callback",
-                "Invalid or expired authentication state.",
+                "授权回调无效",
+                "授权状态无效或已过期，请返回 LuchiKey 客户端重新发起登录。",
             );
             let _ = socket.write_all(&resp).await;
             let _ = socket.shutdown().await;
@@ -665,5 +673,67 @@ mod tests {
             .await
             .expect("luchikey deeplink should still complete after ccswitch attempts were rejected");
         assert!(status.signed_in);
+    }
+
+    #[tokio::test]
+    async fn browser_auth_callback_html_is_chinese_and_restarting_cancels_previous_deterministically()
+    {
+        let _guard = TEST_FLOW_LOCK.lock().await;
+        let ok_html = String::from_utf8(html_response(
+            "200 OK",
+            "LuchiKey 授权完成",
+            "授权已完成，您可以关闭此页面并返回 LuchiKey 客户端。",
+        ))
+        .unwrap();
+        assert!(ok_html.contains("lang=\"zh-CN\""));
+        assert!(ok_html.contains("LuchiKey 授权完成"));
+        assert!(ok_html.contains("授权已完成"));
+
+        let origin = spawn_mock_exchange_server().await;
+        let account = std::sync::Arc::new(test_account(&origin));
+
+        // Repeat replacement several times to ensure biased select! never misreports STATE_MISMATCH
+        for _ in 0..8 {
+            let (started_tx, started_rx) = oneshot::channel::<()>();
+            let acc1 = std::sync::Arc::clone(&account);
+            let first = tokio::spawn(async move {
+                acc1.login_via_browser_with(
+                    BrowserAuthMode::OAuth,
+                    None,
+                    Duration::from_secs(5),
+                    |_| async move {
+                        let _ = started_tx.send(());
+                        Ok(())
+                    },
+                )
+                .await
+            });
+            started_rx.await.unwrap();
+
+            // Immediately start a second flow, which cancels and replaces the first flow
+            let second_res = account
+                .login_via_browser_with(
+                    BrowserAuthMode::OAuth,
+                    None,
+                    Duration::from_secs(5),
+                    |_| async {
+                        tokio::spawn(async {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            cancel_browser_auth();
+                        });
+                        Ok(())
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(second_res.reason.as_deref(), Some("BROWSER_AUTH_CANCELLED"));
+
+            let first_err = first.await.unwrap().unwrap_err();
+            assert_eq!(
+                first_err.reason.as_deref(),
+                Some("BROWSER_AUTH_CANCELLED"),
+                "superseded flow must deterministically report BROWSER_AUTH_CANCELLED, got {first_err:?}"
+            );
+        }
     }
 }

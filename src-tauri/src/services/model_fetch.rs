@@ -121,6 +121,7 @@ fn models_from_response(
 }
 
 const FETCH_TIMEOUT_SECS: u64 = 15;
+const DEFAULT_MODEL_FETCH_USER_AGENT: &str = "LuchiKeyClient";
 const MAX_REQUEST_HEADERS: usize = 64;
 const MAX_HEADER_NAME_BYTES: usize = 256;
 const MAX_HEADER_VALUE_BYTES: usize = 16 * 1024;
@@ -186,12 +187,31 @@ pub async fn fetch_models(
             "[ModelFetch] Trying endpoint: {}",
             crate::url_for_log_with_secrets(url, &known_secrets)
         );
-        let request = crate::proxy::http_client::get_for_url(url)
+        let response = match crate::proxy::http_client::get_for_url(url)
             .get(url)
             .headers(headers.clone())
-            .timeout(Duration::from_secs(FETCH_TIMEOUT_SECS));
-        let response = match request.send().await {
+            .timeout(Duration::from_secs(FETCH_TIMEOUT_SECS))
+            .send()
+            .await
+        {
             Ok(r) => r,
+            Err(e)
+                if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(url, &e) =>
+            {
+                log::warn!(
+                    "[ModelFetch] Local proxy connection refused for {}, falling back to direct connection",
+                    crate::url_for_log_with_secrets(url, &known_secrets)
+                );
+                let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                    .map_err(|err| format!("Failed to build direct HTTP client: {err}"))?;
+                direct
+                    .get(url)
+                    .headers(headers.clone())
+                    .timeout(Duration::from_secs(FETCH_TIMEOUT_SECS))
+                    .send()
+                    .await
+                    .map_err(|err| format!("Request failed: {err}"))?
+            }
             Err(e) => {
                 return Err(format!("Request failed: {e}"));
             }
@@ -309,7 +329,7 @@ fn build_model_fetch_headers(
     // 供应商自定义 UA 与请求头里的 UA 都在上面 insert 过，优先级高于兜底。
     headers
         .entry(USER_AGENT)
-        .or_insert_with(|| HeaderValue::from_static("cc-switch"));
+        .or_insert_with(|| HeaderValue::from_static(DEFAULT_MODEL_FETCH_USER_AGENT));
 
     Ok(headers)
 }
@@ -457,12 +477,13 @@ mod tests {
         // #7427：无 User-Agent 的请求会被前置 Cloudflare/WAF 的端点一律 403，
         // 且被前端误读成「API Key 无效」。未配置任何 UA 时补默认值。
         let headers = build_model_fetch_headers("key", None, None, None).unwrap();
-        assert_eq!(headers[USER_AGENT], "cc-switch");
+        assert_eq!(headers[USER_AGENT], DEFAULT_MODEL_FETCH_USER_AGENT);
+        assert!(!headers[USER_AGENT].to_str().unwrap().contains("cc-switch"));
 
         // 纯请求头鉴权（无 api_key）同样要带默认 UA。
         let header_only = BTreeMap::from([("Authorization".to_string(), "Token x".to_string())]);
         let headers = build_model_fetch_headers("", None, None, Some(&header_only)).unwrap();
-        assert_eq!(headers[USER_AGENT], "cc-switch");
+        assert_eq!(headers[USER_AGENT], DEFAULT_MODEL_FETCH_USER_AGENT);
     }
 
     #[test]
@@ -913,5 +934,52 @@ mod tests {
             catalog_model_ids(resp.models, false),
             vec!["glm".to_string()]
         );
+    }
+
+    #[tokio::test]
+    async fn fetch_models_sends_luchikey_user_agent_over_http() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let captured_req = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let captured_srv = std::sync::Arc::clone(&captured_req);
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                *captured_srv.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let body = r#"{"object":"list","data":[{"id":"gpt-6.2-sol"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let models = fetch_models(
+            &format!("http://127.0.0.1:{port}"),
+            "sk-test-key",
+            false,
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "gpt-6.2-sol");
+
+        let raw = captured_req.lock().unwrap().to_ascii_lowercase();
+        assert!(
+            raw.contains("user-agent: luchikeyclient"),
+            "expected LuchiKeyClient UA, got: {raw}"
+        );
+        assert!(!raw.contains("cc-switch"));
+        server.abort();
     }
 }
