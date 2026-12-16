@@ -30,7 +30,8 @@ import { maybePromptAutostartForLocalRouting } from "./localRoutingAutostart";
  * - 全新安装用户：首次确认欢迎弹窗后会记下 `codexAutoLocalRoutingPending`，在 Codex 激活
  *   LuchiKey 中转站后自动开启一次本地路由（大请求 gzip 压缩上传，不弹窗打扰）。
  * - 升级上来的老用户：若 Codex 正在直连 LuchiKey 中转站，只弹一次邀请框询问是否开启；
- *   已在路由 / 聚合模式则静默记成已处理。
+ *   已在路由 / 聚合模式则静默记成已处理。直连但已走 WebSocket 的不问：
+ *   每轮只发新增内容，没有「大请求没压缩」这回事。
  * - 不影响官方账号或其他第三方供应商，也不重复开启或打扰用户。
  */
 export function LocalRoutingNotice() {
@@ -72,6 +73,15 @@ export function LocalRoutingNotice() {
 
   const directProviderId = mode?.directProviderId ?? null;
   const offer = decideLocalRoutingOffer(settings, mode, isCodexRelayActive);
+  // 读不出来（旧后端、配置损坏）就当没走 WebSocket，照旧询问
+  const { data: codexWebSocket, isPending: codexWebSocketPending } = useQuery({
+    queryKey: [...proxyKeys.codexWebSocket, "routing-offer", directProviderId],
+    queryFn: () => proxyApi.getCodexWebSocketState(),
+    enabled: offer === "ask",
+    retry: false,
+  });
+  const worthAsking =
+    offer === "ask" && !codexWebSocketPending && codexWebSocket !== "on";
   const [closed, setClosed] = useState(false);
   const [autoFallbackToAsk, setAutoFallbackToAsk] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -159,7 +169,7 @@ export function LocalRoutingNotice() {
     })();
   }, [directProviderId, mountedRef, offer, persistSettled, queryClient]);
 
-  const isOpen = !closed && (offer === "ask" || autoFallbackToAsk);
+  const isOpen = !closed && (worthAsking || autoFallbackToAsk);
 
   // 邀请弹窗打开时顺延同会话的公告弹窗，避免两个模态框叠在一起
   useEffect(() => {
@@ -174,13 +184,6 @@ export function LocalRoutingNotice() {
     setClosed(true);
     try {
       await persistSettled();
-      if (mountedRef.current) {
-        void maybePromptAutostartForLocalRouting(
-          queryClient,
-          tRef.current,
-          settingsRef.current,
-        );
-      }
     } catch (error) {
       console.error("Failed to save localRoutingNoticeConfirmed:", error);
     }
