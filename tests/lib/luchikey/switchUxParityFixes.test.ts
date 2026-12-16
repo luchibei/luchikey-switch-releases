@@ -5,6 +5,8 @@ import { validateMcpResourceUrl } from "@/lib/api/relayMcp";
 import {
   codexAllowsImageGeneration,
   codexImageGenerationInfo,
+  codexImageGroupSelection,
+  computeNextCodexImageGroupIds,
 } from "@/lib/luchikey/keyTools";
 import {
   applyRelayKey,
@@ -408,5 +410,52 @@ describe("validateMcpResourceUrl, providersQueryOptions, pickInitialKeyId, loadT
     expect(state.done).toBe(true);
     expect(state.messages).toHaveLength(3);
     expect(state.payloadBytes).toBe(128);
+  });
+});
+
+describe("codexImageGroupSelection and computeNextCodexImageGroupIds", () => {
+  it("builds sorted image options with site default and replaces bound image group without duplicating chat group", () => {
+    const groups: RelayGroup[] = [
+      { ...makeGroup(47, "openai", false), name: "GPT-特惠不降智" },
+      { ...makeGroup(6, "openai", true), name: "GPT原生生图", imagePrice1k: 0.15 },
+      { ...makeGroup(59, "openai", true), name: "GPT生图-特惠渠道-5分每张", imagePrice1k: 0.05 },
+      { ...makeGroup(13, "openai", true), name: "GPT-Pro不降智", imagePrice1k: 0.1 },
+    ];
+    const fallback = {
+      enabled: true,
+      groupName: "GPT生图-特惠渠道-5分每张",
+      price: 0.05,
+    };
+
+    const keyOnDefault = makeKey({ groupId: 47, groupIds: [47] });
+    const selDefault = codexImageGroupSelection(keyOnDefault, groups, fallback);
+    expect(selDefault?.canSwitch).toBe(true);
+    expect(selDefault?.currentId).toBe("default");
+    expect(selDefault?.options.map((o) => o.id)).toEqual(["default", 59, 13, 6]);
+
+    // Switching from default -> group 6 keeps chat group 47 first and appends 6
+    expect(computeNextCodexImageGroupIds(keyOnDefault, groups, 6)).toEqual({
+      groupId: 47,
+      groupIds: [47, 6],
+    });
+
+    // Switching from group 6 -> group 13 replaces 6 with 13
+    const keyOn6 = makeKey({ groupId: 47, groupIds: [47, 6] });
+    expect(computeNextCodexImageGroupIds(keyOn6, groups, 13)).toEqual({
+      groupId: 47,
+      groupIds: [47, 13],
+    });
+
+    // Resetting back to default removes bound image groups and leaves only [47]
+    expect(computeNextCodexImageGroupIds(keyOn6, groups, "default")).toEqual({
+      groupId: 47,
+      groupIds: [47],
+    });
+
+    // Single-group image-only key cannot switch away its primary group
+    const imageOnlyKey = makeKey({ groupId: 59, groupIds: [59] });
+    const selImgOnly = codexImageGroupSelection(imageOnlyKey, groups, fallback);
+    expect(selImgOnly?.canSwitch).toBe(false);
+    expect(computeNextCodexImageGroupIds(imageOnlyKey, groups, "default")).toBeNull();
   });
 });

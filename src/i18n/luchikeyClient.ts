@@ -155,6 +155,12 @@ const zh: Messages = {
     relay: "中转站",
     codexImageFallbackHint: "跨分组生图：{{group}}",
     codexImageFallbackHintWithPrice: "跨分组生图：{{group}}（${{price}}/次）",
+    codexImageGroupLabel: "生图分组：{{group}}",
+    codexImageGroupLabelWithPrice: "生图分组：{{group}}（${{price}}/次）",
+    codexImageGroupAria: "切换 Codex 生图分组，当前 {{group}}",
+    codexImageGroupDefaultBadge: "默认",
+    codexImageGroupSwitched: "已将生图分组切换为 {{group}}",
+    codexImageGroupSwitchFailed: "切换生图分组失败：{{error}}",
     codexImageSwitchKeyHint:
       "当前 Key 所在分组不支持生图，请更换支持生图的 Key。",
     codexImageInactiveRestartHint: "将在切回中转站并完全重启 Codex 后生效。",
@@ -934,6 +940,12 @@ const zhTW: Messages = {
     relay: "中轉站",
     codexImageFallbackHint: "跨分組生圖：{{group}}",
     codexImageFallbackHintWithPrice: "跨分組生圖：{{group}}（${{price}}/次）",
+    codexImageGroupLabel: "生圖分組：{{group}}",
+    codexImageGroupLabelWithPrice: "生圖分組：{{group}}（${{price}}/次）",
+    codexImageGroupAria: "切換 Codex 生圖分組，目前 {{group}}",
+    codexImageGroupDefaultBadge: "預設",
+    codexImageGroupSwitched: "已將生圖分組切換為 {{group}}",
+    codexImageGroupSwitchFailed: "切換生圖分組失敗：{{error}}",
     codexImageSwitchKeyHint:
       "目前 Key 所在分組不支援生圖，請更換支援生圖的 Key。",
     codexImageInactiveRestartHint: "將在切回中轉站並完全重啟 Codex 後生效。",
@@ -1723,6 +1735,12 @@ const en: Messages = {
     codexImageFallbackHint: "Image fallback: {{group}}",
     codexImageFallbackHintWithPrice:
       "Image fallback: {{group}} (${{price}}/img)",
+    codexImageGroupLabel: "Image group: {{group}}",
+    codexImageGroupLabelWithPrice: "Image group: {{group}} (${{price}}/img)",
+    codexImageGroupAria: "Switch Codex image group, current {{group}}",
+    codexImageGroupDefaultBadge: "Default",
+    codexImageGroupSwitched: "Switched image group to {{group}}",
+    codexImageGroupSwitchFailed: "Failed to switch image group: {{error}}",
     codexImageSwitchKeyHint:
       "Current key's group does not support image generation. Please switch to a supported key.",
     codexImageInactiveRestartHint:

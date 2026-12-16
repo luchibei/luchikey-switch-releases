@@ -129,6 +129,133 @@ export interface CodexImageSupportInfo {
   fallbackPrice?: number | null;
 }
 
+export interface CodexImageGroupOption {
+  id: "default" | number;
+  name: string;
+  price?: number | null;
+  isDefault?: boolean;
+}
+
+export interface CodexImageGroupSelection {
+  canSwitch: boolean;
+  currentId: "default" | number;
+  currentName: string;
+  currentPrice?: number | null;
+  options: CodexImageGroupOption[];
+}
+
+function isOpenAiImageGroup(group: RelayGroup): boolean {
+  return (
+    group.platform.trim().toLowerCase() === "openai" &&
+    group.allowImageGeneration === true
+  );
+}
+
+/**
+ * 计算首页 Codex 卡片「生图分组」切换器可选项与当前选中态：
+ * 仅在 Key 至少绑定了一个非生图主分组（避免改坏单分组纯生图 Key）且可选生图分组 > 1 时允许切换。
+ */
+export function codexImageGroupSelection(
+  key: Pick<RelayApiKey, "groupId" | "groupIds" | "group"> & {
+    allowedModels?: readonly string[] | null;
+  },
+  groups: readonly RelayGroup[],
+  fallback?: CodexImageFallbackConfig,
+): CodexImageGroupSelection | undefined {
+  const resolved = keyGroups(key, groups);
+  if (resolved.length === 0) return undefined;
+
+  const nonImageGroups = resolved.filter((g) => g.allowImageGeneration !== true);
+  const boundImageGroups = resolved.filter(isOpenAiImageGroup);
+
+  const imageGroups = groups
+    .filter(isOpenAiImageGroup)
+    .slice()
+    .sort((a, b) => {
+      const pa =
+        a.imagePrice1k != null && a.imagePrice1k > 0
+          ? a.imagePrice1k
+          : Number.POSITIVE_INFINITY;
+      const pb =
+        b.imagePrice1k != null && b.imagePrice1k > 0
+          ? b.imagePrice1k
+          : Number.POSITIVE_INFINITY;
+      if (pa !== pb) return pa - pb;
+      return a.id - b.id;
+    });
+
+  const options: CodexImageGroupOption[] = [];
+  if (fallback?.enabled === true) {
+    options.push({
+      id: "default",
+      name: fallback.groupName?.trim() || "",
+      price: fallback.price ?? null,
+      isDefault: true,
+    });
+  }
+  for (const g of imageGroups) {
+    options.push({
+      id: g.id,
+      name: g.name,
+      price: g.imagePrice1k ?? null,
+    });
+  }
+
+  const canSwitch = nonImageGroups.length > 0 && options.length > 1;
+  if (boundImageGroups.length > 0) {
+    const active = boundImageGroups[0];
+    return {
+      canSwitch,
+      currentId: active.id,
+      currentName: active.name,
+      currentPrice: active.imagePrice1k ?? null,
+      options,
+    };
+  }
+
+  const fallbackName = fallback?.groupName?.trim() || "";
+  return {
+    canSwitch,
+    currentId: "default",
+    currentName: fallbackName,
+    currentPrice: fallback?.price ?? null,
+    options,
+  };
+}
+
+/**
+ * 计算切换 Codex 生图分组后的 `groupId` / `groupIds`：
+ * 保留原有非生图主分组（顺序不变），将旧的 OpenAI 生图分组替换为 `target`（`"default"` 则仅保留主分组，走站点默认回退）。
+ */
+export function computeNextCodexImageGroupIds(
+  key: Pick<RelayApiKey, "groupId" | "groupIds" | "group">,
+  groups: readonly RelayGroup[],
+  target: "default" | number,
+): { groupId: number; groupIds: number[] } | null {
+  const orderedIds: number[] = [];
+  const pushId = (id: number | null | undefined) => {
+    if (typeof id === "number" && id > 0 && !orderedIds.includes(id)) {
+      orderedIds.push(id);
+    }
+  };
+  pushId(key.groupId ?? key.group?.id);
+  for (const id of key.groupIds ?? []) pushId(id);
+
+  const imageGroupIdSet = new Set(
+    groups.filter(isOpenAiImageGroup).map((g) => g.id),
+  );
+  const baseIds = orderedIds.filter((id) => !imageGroupIdSet.has(id));
+  if (baseIds.length === 0) return null;
+
+  if (target === "default") {
+    return { groupId: baseIds[0], groupIds: baseIds };
+  }
+  return {
+    groupId: baseIds[0],
+    groupIds: baseIds.includes(target) ? baseIds : [...baseIds, target],
+  };
+}
+
 /**
  * 判断这把 Key 用于 Codex 时是否允许原生生图扩展（含跨分组生图回退）：
  * 优先看绑定的 OpenAI 分组，任一分组允许即直接允许；

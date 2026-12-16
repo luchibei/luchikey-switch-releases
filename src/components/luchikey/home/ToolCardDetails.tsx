@@ -16,6 +16,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import type { RelayAppId } from "@/config/edition";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
+import type { CodexImageGroupSelection } from "@/lib/luchikey/keyTools";
 import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
 import { checkRelayKey, type RelayMode } from "@/lib/luchikey/relay";
 import { isKnownKeyStatus, keyStatusTone } from "@/lib/luchikey/keyTools";
@@ -92,6 +93,10 @@ interface ToolCardDetailsProps {
   /** 跨分组生图回退目标分组名与单价 */
   codexImageFallbackGroupName?: string;
   codexImageFallbackPrice?: number | null;
+  /** 可选生图分组切换器 */
+  codexImageSelection?: CodexImageGroupSelection;
+  switchingCodexImageGroup?: boolean;
+  onSelectCodexImageGroup?: (target: "default" | number) => void;
   /** 账号里是否有支持生图的替代 Key 或分组 */
   hasImageAlternative?: boolean;
   togglingCodexImage?: boolean;
@@ -135,6 +140,9 @@ export function ToolCardDetails({
   codexGroupImageSupport,
   codexImageFallbackGroupName,
   codexImageFallbackPrice,
+  codexImageSelection,
+  switchingCodexImageGroup = false,
+  onSelectCodexImageGroup,
   hasImageAlternative = false,
   togglingCodexImage = false,
   onToggleCodexImage,
@@ -457,20 +465,94 @@ export function ToolCardDetails({
       {showCodexImageRow &&
         codexGroupImageSupport === true &&
         codexImageEnabled &&
-        codexImageFallbackGroupName && (
-          <p className="m-0 truncate text-[11.5px] leading-[16px] text-[var(--lk-ink-3)]">
-            {codexImageFallbackPrice && codexImageFallbackPrice > 0
-              ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
-                  group: codexImageFallbackGroupName,
-                  price: codexImageFallbackPrice,
-                  defaultValue: `跨分组生图：${codexImageFallbackGroupName}（$${codexImageFallbackPrice}/次）`,
-                })
-              : t("luchikey.tools.codexImageFallbackHint", {
-                  group: codexImageFallbackGroupName,
-                  defaultValue: `跨分组生图：${codexImageFallbackGroupName}`,
+        (codexImageSelection?.canSwitch && onSelectCodexImageGroup ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                data-testid="lk-codex-image-group-trigger"
+                disabled={switchingCodexImageGroup}
+                aria-label={t("luchikey.tools.codexImageGroupAria", {
+                  group: codexImageSelection.currentName,
+                  defaultValue: `切换 Codex 生图分组，当前 ${codexImageSelection.currentName}`,
                 })}
-          </p>
-        )}
+                title={
+                  codexImageSelection.currentPrice &&
+                  codexImageSelection.currentPrice > 0
+                    ? t("luchikey.tools.codexImageGroupLabelWithPrice", {
+                        group: codexImageSelection.currentName,
+                        price: codexImageSelection.currentPrice,
+                        defaultValue: `生图分组：${codexImageSelection.currentName}（$${codexImageSelection.currentPrice}/次）`,
+                      })
+                    : t("luchikey.tools.codexImageGroupLabel", {
+                        group: codexImageSelection.currentName,
+                        defaultValue: `生图分组：${codexImageSelection.currentName}`,
+                      })
+                }
+                className="group -mx-1.5 inline-flex max-w-full items-center gap-1 self-start rounded-md px-1.5 py-0.5 text-start text-[11.5px] leading-[16px] text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] disabled:opacity-50"
+              >
+                <span className="min-w-0 truncate">
+                  {codexImageSelection.currentPrice &&
+                  codexImageSelection.currentPrice > 0
+                    ? t("luchikey.tools.codexImageGroupLabelWithPrice", {
+                        group: codexImageSelection.currentName,
+                        price: codexImageSelection.currentPrice,
+                        defaultValue: `生图分组：${codexImageSelection.currentName}（$${codexImageSelection.currentPrice}/次）`,
+                      })
+                    : t("luchikey.tools.codexImageGroupLabel", {
+                        group: codexImageSelection.currentName,
+                        defaultValue: `生图分组：${codexImageSelection.currentName}`,
+                      })}
+                </span>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="h-3 w-3 shrink-0 opacity-70 group-hover:opacity-100"
+                />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="min-w-[210px]">
+              {codexImageSelection.options.map((option) => (
+                <DropdownMenuItem
+                  key={String(option.id)}
+                  onSelect={() => onSelectCodexImageGroup(option.id)}
+                  className="justify-between gap-2 text-[12px]"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate">{option.name}</span>
+                    {option.isDefault && (
+                      <span className="shrink-0 rounded bg-[var(--lk-fill)] px-1 py-0.5 text-[10px] leading-none text-[var(--lk-ink-3)]">
+                        {t("luchikey.tools.codexImageGroupDefaultBadge", {
+                          defaultValue: "默认",
+                        })}
+                      </span>
+                    )}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-[var(--lk-ink-3)]">
+                    {option.price && option.price > 0 ? `$${option.price}/次` : ""}
+                    {option.id === codexImageSelection.currentId && (
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lk-ink-1)]" aria-hidden="true" />
+                    )}
+                  </span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          codexImageFallbackGroupName && (
+            <p className="m-0 truncate text-[11.5px] leading-[16px] text-[var(--lk-ink-3)]">
+              {codexImageFallbackPrice && codexImageFallbackPrice > 0
+                ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
+                    group: codexImageFallbackGroupName,
+                    price: codexImageFallbackPrice,
+                    defaultValue: `跨分组生图：${codexImageFallbackGroupName}（$${codexImageFallbackPrice}/次）`,
+                  })
+                : t("luchikey.tools.codexImageFallbackHint", {
+                    group: codexImageFallbackGroupName,
+                    defaultValue: `跨分组生图：${codexImageFallbackGroupName}`,
+                  })}
+            </p>
+          )
+        ))}
       {canTestConnection && (
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
           <PillButton

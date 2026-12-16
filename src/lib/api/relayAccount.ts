@@ -185,6 +185,8 @@ export interface RelayGroup {
   peakEnd?: string;
   peakRateMultiplier?: number;
   allowImageGeneration?: boolean;
+  imageCountBilling?: boolean;
+  imagePrice1k?: number | null;
   /** 快速模式的倍率；网关没配时是 null */
   fastMultiplier?: number | null;
   /** 每分钟请求数上限，0 = 不限 */

@@ -217,6 +217,10 @@ pub struct RelayGroup {
     pub peak_rate_multiplier: f64,
     #[serde(default)]
     pub allow_image_generation: bool,
+    #[serde(default)]
+    pub image_count_billing: bool,
+    #[serde(default)]
+    pub image_price_1k: Option<f64>,
     /// 快速模式的倍率；网关没配时不给
     #[serde(default)]
     pub fast_multiplier: Option<f64>,

@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { Settings, SlidersHorizontal } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
@@ -13,12 +14,17 @@ import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import {
   codexAllowsImageGeneration,
   codexImageGenerationInfo,
+  codexImageGroupSelection,
+  computeNextCodexImageGroupIds,
   groupTools,
   isKeyExpiredByTime,
 } from "@/lib/luchikey/keyTools";
+import { keyEditApi } from "@/lib/api/relayKeyEdit";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { toast } from "@/lib/toast";
 import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
 import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
-import { usePublicSettings } from "../account/queries";
+import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import type { ChannelStatusOverview } from "../account/statusQueries";
 import type { RelayAppId } from "@/config/edition";
 import { useToggleCodexImageGeneration } from "../useRelayActions";
@@ -77,6 +83,7 @@ export function ToolCard({
   onFixKey,
 }: ToolCardProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const headingId = useId();
   const state = useToolRelayState(appId, accountKeys);
   const handleSetUpTarget = (id: RelayAppId) =>
@@ -86,8 +93,10 @@ export function ToolCard({
   const quickModelSwitch = useQuickModelSwitch();
   const [togglingImage, setTogglingImage] = useState(false);
   const [switchingModel, setSwitchingModel] = useState(false);
+  const [switchingImageGroup, setSwitchingImageGroup] = useState(false);
   const togglingImageRef = useRef(false);
   const switchingModelRef = useRef(false);
+  const switchingImageGroupRef = useRef(false);
   const { isLoading, mode } = state;
   const name = APP_DISPLAY_NAME[appId];
   // 读完配置才知道配没配：读的时候先画成次按钮，免得藏青色一闪而过
@@ -105,6 +114,14 @@ export function ToolCard({
   const codexImageInfo =
     appId === "codex" && state.accountKey && accountGroups
       ? codexImageGenerationInfo(state.accountKey, accountGroups, codexFallback)
+      : undefined;
+  const codexImageSelection =
+    appId === "codex" &&
+    mode === "relay" &&
+    state.accountKey &&
+    accountGroups &&
+    !state.keyNotYours
+      ? codexImageGroupSelection(state.accountKey, accountGroups, codexFallback)
       : undefined;
   const codexGroupImageSupport = codexImageInfo?.allowed;
   const hasImageAlternative =
@@ -124,7 +141,8 @@ export function ToolCard({
             (g.platform.trim().toLowerCase() === "openai" &&
               codexFallback?.enabled === true)),
       ));
-  const cardBusy = busy !== null || togglingImage || switchingModel;
+  const cardBusy =
+    busy !== null || togglingImage || switchingModel || switchingImageGroup;
   const modelOptions = quickModelOptionsFor(appId, state.model);
   const handleChangeModel =
     appId === "codex" || appId === "gemini"
@@ -149,6 +167,60 @@ export function ToolCard({
     } finally {
       togglingImageRef.current = false;
       setTogglingImage(false);
+    }
+  };
+  const handleSelectCodexImageGroup = async (target: "default" | number) => {
+    const accountKey = state.accountKey;
+    if (
+      !accountKey ||
+      !accountGroups ||
+      !codexImageSelection ||
+      switchingImageGroupRef.current ||
+      switchingImageGroup
+    ) {
+      return;
+    }
+    if (target === codexImageSelection.currentId) return;
+    const next = computeNextCodexImageGroupIds(
+      accountKey,
+      accountGroups,
+      target,
+    );
+    if (!next) return;
+    const pickedOption = codexImageSelection.options.find(
+      (opt) => opt.id === target,
+    );
+    const pickedName = pickedOption?.name || String(target);
+    switchingImageGroupRef.current = true;
+    setSwitchingImageGroup(true);
+    try {
+      await keyEditApi.update(accountKey.id, {
+        groupId: next.groupId,
+        groupIds: next.groupIds,
+      });
+      void queryClient.invalidateQueries({ queryKey: relayQueryKeys.keys });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.dashboard,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.keyDetail(accountKey.id),
+      });
+      toast.success(
+        t("luchikey.tools.codexImageGroupSwitched", {
+          group: pickedName,
+          defaultValue: `已将生图分组切换为 ${pickedName}`,
+        }),
+      );
+    } catch (err) {
+      toast.error(
+        t("luchikey.tools.codexImageGroupSwitchFailed", {
+          error: relayErrorMessage(t, err),
+          defaultValue: `切换生图分组失败：${relayErrorMessage(t, err)}`,
+        }),
+      );
+    } finally {
+      switchingImageGroupRef.current = false;
+      setSwitchingImageGroup(false);
     }
   };
   const groupHealth = (() => {
@@ -254,6 +326,11 @@ export function ToolCard({
         }
         codexImageFallbackPrice={
           codexImageInfo?.viaFallback ? codexImageInfo.fallbackPrice : undefined
+        }
+        codexImageSelection={codexImageSelection}
+        switchingCodexImageGroup={cardBusy}
+        onSelectCodexImageGroup={(target) =>
+          void handleSelectCodexImageGroup(target)
         }
         hasImageAlternative={hasImageAlternative}
         togglingCodexImage={cardBusy}

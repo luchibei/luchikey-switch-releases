@@ -570,6 +570,54 @@ describe("P1-13: mirror badge, proxy/WS badges, and quick model switcher", () =>
     await user.click(await screen.findByRole("menuitem", { name: "gpt-5.4" }));
     expect(onChangeModel).toHaveBeenCalledWith("gpt-5.4");
   });
+
+  it("renders Codex image group switcher in ToolCardDetails and emits selected target", async () => {
+    const user = userEvent.setup();
+    const onSelectCodexImageGroup = vi.fn();
+    render(
+      <ToolCardDetails
+        appId="codex"
+        mode="relay"
+        accountKey={undefined}
+        keyNotYours={false}
+        model="gpt-6.3-astra"
+        codexImageEnabled
+        codexGroupImageSupport
+        onToggleCodexImage={() => {}}
+        codexImageSelection={{
+          canSwitch: true,
+          currentId: "default",
+          currentName: "GPT生图-特惠渠道-5分每张",
+          currentPrice: 0.05,
+          options: [
+            {
+              id: "default",
+              name: "GPT生图-特惠渠道-5分每张",
+              price: 0.05,
+              isDefault: true,
+            },
+            {
+              id: 6,
+              name: "GPT原生生图",
+              price: 0.15,
+            },
+          ],
+        }}
+        onSelectCodexImageGroup={onSelectCodexImageGroup}
+        onFixKey={() => {}}
+      />,
+    );
+
+    const trigger = screen.getByTestId("lk-codex-image-group-trigger");
+    expect(trigger).toHaveTextContent(
+      "生图分组：GPT生图-特惠渠道-5分每张（$0.05/次）",
+    );
+    await user.click(trigger);
+    await user.click(
+      await screen.findByRole("menuitem", { name: /GPT原生生图/ }),
+    );
+    expect(onSelectCodexImageGroup).toHaveBeenCalledWith(6);
+  });
 });
 
 describe("P1-14: WalletCard subscription meter and tray UsageTab distinction", () => {
