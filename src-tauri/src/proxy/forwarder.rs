@@ -68,8 +68,8 @@ use response_check::*;
 #[cfg(test)]
 pub(crate) use send::LUCHIKEY_FAILOVER_TTL;
 pub(crate) use send::{
-    global_luchikey_domain_health, is_luchikey_failover_http_status, reset_luchikey_domain_health,
-    DomainFailoverPlan, LuchiKeyDomainHealth,
+    global_luchikey_domain_health, is_luchikey_failover_http_status, is_luchikey_gateway_answer,
+    reset_luchikey_domain_health, DomainFailoverPlan, LuchiKeyDomainHealth,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};

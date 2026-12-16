@@ -15,7 +15,9 @@
 //!   bypassing account boundaries, quota protection, or per-request rewrites.
 //! - Upstream handshake happens *before* upgrading the client socket so upstream
 //!   `426` / `404` / `405` / `501` responses propagate cleanly as `426`, and
-//!   LuchiKey 3-domain failover rotates transparently on TCP/TLS/502/503/504.
+//!   LuchiKey 3-domain failover rotates transparently on TCP/TLS/502/503/504, except
+//!   when the gateway itself sent that status (every domain leads to the same gateway).
+//! - A route change closes the tunnel only between answers, never in the middle of one.
 //! - Uses pure `rustls` (`webpki-roots` + `rustls-native-certs`) over direct TCP,
 //!   HTTP/HTTPS `CONNECT`, or SOCKS5/SOCKS5h proxies with `TCP_NODELAY`.
 //! - Wire frames are relayed verbatim with zero buffering delay while passively
@@ -49,7 +51,7 @@ use axum::{
     Json,
 };
 use base64::Engine as _;
-use futures::{SinkExt, StreamExt};
+use futures::{stream::SplitSink, SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -591,7 +593,9 @@ pub async fn handle_responses_websocket(
             );
             return upgrade_required_response();
         }
-        Err(WsDialError::UpstreamHttp { status, message }) => {
+        Err(WsDialError::UpstreamHttp {
+            status, message, ..
+        }) => {
             if status.is_server_error() {
                 if let Some(permit) = permit {
                     let _ = state
@@ -1698,7 +1702,12 @@ struct DialedUpstreamWs {
 #[derive(Debug)]
 enum WsDialError {
     FallbackToHttp(String),
-    UpstreamHttp { status: StatusCode, message: String },
+    UpstreamHttp {
+        status: StatusCode,
+        message: String,
+        /// The gateway application answered, so the domain itself works.
+        from_gateway: bool,
+    },
     Transport { is_timeout: bool, message: String },
 }
 
@@ -1874,20 +1883,29 @@ async fn dial_candidates(
                 }
                 return Err(WsDialError::FallbackToHttp(reason));
             }
-            Err(WsDialError::UpstreamHttp { status, message }) => {
-                if has_next && is_luchikey_failover_status(status) {
+            Err(WsDialError::UpstreamHttp {
+                status,
+                message,
+                from_gateway,
+            }) => {
+                if has_next && !from_gateway && is_luchikey_failover_status(status) {
                     log::warn!(
                         "[Codex WS] LuchiKey mirror {} returned HTTP {}, rotating to next domain",
                         candidate.log_display,
                         status.as_u16()
                     );
-                    last_error = Some(WsDialError::UpstreamHttp { status, message });
+                    last_error = Some(WsDialError::UpstreamHttp {
+                        status,
+                        message,
+                        from_gateway,
+                    });
                     continue;
                 }
                 if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                     (domain_failover, candidate.domain_index)
                 {
-                    if is_luchikey_sticky_healthy_status(status) && (idx > 0 || plan.probe_primary)
+                    if (from_gateway || is_luchikey_sticky_healthy_status(status))
+                        && (idx > 0 || plan.probe_primary)
                     {
                         health.commit_healthy_at(
                             family_key,
@@ -1898,7 +1916,11 @@ async fn dial_candidates(
                         );
                     }
                 }
-                return Err(WsDialError::UpstreamHttp { status, message });
+                return Err(WsDialError::UpstreamHttp {
+                    status,
+                    message,
+                    from_gateway,
+                });
             }
             Err(WsDialError::Transport {
                 is_timeout,
@@ -1986,6 +2008,7 @@ async fn dial_single_candidate(
             }),
             Err(tungstenite::Error::Http(resp)) => {
                 let status = resp.status();
+                let from_gateway = super::forwarder::is_luchikey_gateway_answer(resp.headers());
                 let raw_preview = resp
                     .body()
                     .as_deref()
@@ -2018,6 +2041,7 @@ async fn dial_single_candidate(
                     Err(WsDialError::UpstreamHttp {
                         status,
                         message: preview,
+                        from_gateway,
                     })
                 }
             }
@@ -2063,6 +2087,38 @@ struct WsClientTurnHeader<'a> {
     service_tier: Option<Cow<'a, str>>,
 }
 
+/// Event type of a Responses WebSocket text frame (`None` when it is not such an event).
+fn ws_event_type(text: &str) -> Option<Cow<'_, str>> {
+    #[derive(Deserialize)]
+    struct EventType<'a> {
+        #[serde(rename = "type", borrow)]
+        event_type: Cow<'a, str>,
+    }
+    serde_json::from_str::<EventType<'_>>(text)
+        .ok()
+        .map(|event| event.event_type)
+}
+
+fn is_ws_turn_start(text: &str) -> bool {
+    text.contains("\"response.create\"")
+        && ws_event_type(text).as_deref() == Some("response.create")
+}
+
+fn is_ws_turn_end(text: &str) -> bool {
+    const TERMINAL: [&str; 4] = [
+        "response.completed",
+        "response.incomplete",
+        "response.failed",
+        "error",
+    ];
+    // Cheap pre-filter: deltas make up nearly all frames and never get parsed here.
+    (text.contains("\"response.completed\"")
+        || text.contains("\"response.incomplete\"")
+        || text.contains("\"response.failed\"")
+        || text.contains("\"error\""))
+        && ws_event_type(text).is_some_and(|event| TERMINAL.contains(&event.as_ref()))
+}
+
 struct ActiveWsTurn {
     collector: SseUsageCollector,
     has_events: bool,
@@ -2075,6 +2131,9 @@ struct WsTurnTracker {
     session_id: String,
     last_model: String,
     active_turn: Option<ActiveWsTurn>,
+    /// An answer is being generated. Tracked apart from `active_turn`, which only exists
+    /// while usage logging is on.
+    turn_in_flight: bool,
 }
 
 enum UpstreamObserveAction {
@@ -2096,6 +2155,7 @@ impl WsTurnTracker {
             session_id: ctx.session_id.clone(),
             last_model: ctx.default_model.clone(),
             active_turn: None,
+            turn_in_flight: false,
         }
     }
 
@@ -2178,6 +2238,7 @@ impl WsTurnTracker {
         if header.event_type.as_deref() != Some("response.create") {
             return None;
         }
+        self.turn_in_flight = true;
 
         let model = header
             .model
@@ -2207,6 +2268,9 @@ impl WsTurnTracker {
 
     /// Passively observe an upstream text frame without mutating it.
     fn on_upstream_text(&mut self, text: &str) -> UpstreamObserveAction {
+        if self.turn_in_flight && is_ws_turn_end(text) {
+            self.turn_in_flight = false;
+        }
         if !usage_logging_enabled(&self.state) {
             return UpstreamObserveAction::None;
         }
@@ -2341,6 +2405,8 @@ fn tungstenite_to_axum_msg(msg: TsMessage) -> Option<AxumMessage> {
 
 const WS_UPSTREAM_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
 const WS_KEEPALIVE_PING_PAYLOAD: &[u8] = b"lk-ka";
+/// How long a tunnel may keep serving the answer that was running when the route changed.
+const WS_ROUTE_CHANGE_MAX_DRAIN: Duration = Duration::from_secs(30 * 60);
 /// Consecutive keepalive ticks without ANY upstream frame or Pong before closing a stale tunnel.
 const WS_MAX_MISSED_KEEPALIVE_PINGS: u8 = 2;
 
@@ -2394,6 +2460,9 @@ async fn relay_websocket_with_keepalive(
     let (mut upstream_tx, mut upstream_rx) = upstream_ws.split();
 
     let unacked_pings = Arc::new(AtomicU8::new(0));
+    // Signalled after the last frame of an answer was handed to the client.
+    let turn_finished = Arc::new(tokio::sync::Notify::new());
+    let turn_finished_c2u = Arc::clone(&turn_finished);
     let (force_close_tx, mut force_close_rx) =
         tokio::sync::watch::channel::<Option<(u16, &'static str)>>(None);
 
@@ -2405,6 +2474,21 @@ async fn relay_websocket_with_keepalive(
             keepalive_interval,
         );
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut route_changed_at: Option<tokio::time::Instant> = None;
+        // A changed route closes the tunnel so Codex reconnects through the new one, but not
+        // while an answer is running: Codex would re-send that turn and it would be billed
+        // twice. `starts_turn`: the client frame at hand begins a new answer.
+        let mut must_close_for_route = |starts_turn: &(dyn Fn() -> bool + Sync)| {
+            if router_for_c2u.route_revision(&AppType::Codex) == initial_route_revision {
+                return false;
+            }
+            let changed_at = *route_changed_at.get_or_insert_with(tokio::time::Instant::now);
+            let in_flight = tracker_c2u
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .turn_in_flight;
+            !in_flight || changed_at.elapsed() >= WS_ROUTE_CHANGE_MAX_DRAIN || starts_turn()
+        };
 
         loop {
             let shutdown_fut = async {
@@ -2435,16 +2519,11 @@ async fn relay_websocket_with_keepalive(
                     let Some(item) = maybe_item else {
                         break;
                     };
-                    if router_for_c2u.route_revision(&AppType::Codex) != initial_route_revision {
+                    let starts_turn =
+                        || matches!(&item, Ok(AxumMessage::Text(text)) if is_ws_turn_start(text));
+                    if must_close_for_route(&starts_turn) {
                         log::info!("[Codex WS] Codex route changed; closing tunnel for reconnect");
-                        let _ = force_close_tx.send(Some((1012, "route changed")));
-                        let _ = upstream_tx
-                            .send(TsMessage::Close(Some(TsCloseFrame {
-                                code: TsCloseCode::Restart,
-                                reason: Cow::Borrowed("route changed"),
-                            })))
-                            .await;
-                        let _ = upstream_tx.flush().await;
+                        close_for_route_change(&force_close_tx, &mut upstream_tx).await;
                         break;
                     }
                     let msg = match item {
@@ -2474,17 +2553,17 @@ async fn relay_websocket_with_keepalive(
                         break;
                     }
                 }
+                _ = turn_finished_c2u.notified() => {
+                    if must_close_for_route(&|| false) {
+                        log::info!("[Codex WS] Answer finished after a route change; closing tunnel");
+                        close_for_route_change(&force_close_tx, &mut upstream_tx).await;
+                        break;
+                    }
+                }
                 _ = keepalive.tick() => {
-                    if router_for_c2u.route_revision(&AppType::Codex) != initial_route_revision {
+                    if must_close_for_route(&|| false) {
                         log::info!("[Codex WS] Codex route changed during idle; closing tunnel");
-                        let _ = force_close_tx.send(Some((1012, "route changed")));
-                        let _ = upstream_tx
-                            .send(TsMessage::Close(Some(TsCloseFrame {
-                                code: TsCloseCode::Restart,
-                                reason: Cow::Borrowed("route changed"),
-                            })))
-                            .await;
-                        let _ = upstream_tx.flush().await;
+                        close_for_route_change(&force_close_tx, &mut upstream_tx).await;
                         break;
                     }
                     let missed = unacked_c2u.fetch_add(1, Ordering::AcqRel);
@@ -2555,13 +2634,15 @@ async fn relay_websocket_with_keepalive(
                         TsMessage::Text(text) => TsMessage::Text(sanitize_ws_upstream_text_if_error(text)),
                         other => other,
                     };
-                    let observe_action = if let TsMessage::Text(ref text) = msg {
-                        tracker_u2c
+                    let (observe_action, answer_finished) = if let TsMessage::Text(ref text) = msg {
+                        let mut tracker = tracker_u2c
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .on_upstream_text(text)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let was_in_flight = tracker.turn_in_flight;
+                        let action = tracker.on_upstream_text(text);
+                        (action, was_in_flight && !tracker.turn_in_flight)
                     } else {
-                        UpstreamObserveAction::None
+                        (UpstreamObserveAction::None, false)
                     };
 
                     if let Some(out_msg) = tungstenite_to_axum_msg(msg) {
@@ -2573,6 +2654,9 @@ async fn relay_websocket_with_keepalive(
                     }
 
                     run_observe_action(observe_action).await;
+                    if answer_finished {
+                        turn_finished.notify_one();
+                    }
 
                     if is_close {
                         let _ = client_tx.flush().await;
@@ -2604,6 +2688,21 @@ async fn relay_websocket_with_keepalive(
     }
 
     log::debug!("[Codex WS] Closed WebSocket session for '{provider_name}'");
+}
+
+/// Ask Codex (1012 = service restart) to reconnect, and tell the upstream why.
+async fn close_for_route_change(
+    force_close_tx: &tokio::sync::watch::Sender<Option<(u16, &'static str)>>,
+    upstream_tx: &mut SplitSink<WebSocketStream<WsStream>, TsMessage>,
+) {
+    let _ = force_close_tx.send(Some((1012, "route changed")));
+    let _ = upstream_tx
+        .send(TsMessage::Close(Some(TsCloseFrame {
+            code: TsCloseCode::Restart,
+            reason: Cow::Borrowed("route changed"),
+        })))
+        .await;
+    let _ = upstream_tx.flush().await;
 }
 
 async fn run_observe_action(action: UpstreamObserveAction) {
@@ -4205,5 +4304,251 @@ mod tests {
 
         relay_task.abort();
         upstream_task.abort();
+    }
+
+    #[test]
+    fn ws_turn_boundaries_come_from_the_event_type_only() {
+        assert!(is_ws_turn_start(r#"{"type":"response.create","input":[]}"#));
+        assert!(!is_ws_turn_start(
+            r#"{"type":"response.cancel","note":"response.create"}"#
+        ));
+        for end in ["completed", "incomplete", "failed"] {
+            assert!(is_ws_turn_end(&format!(r#"{{"type":"response.{end}"}}"#)));
+        }
+        assert!(is_ws_turn_end(r#"{"type":"error","error":{}}"#));
+        for running in [
+            r#"{"type":"response.output_text.delta","delta":"response.completed"}"#,
+            r#"{"type":"response.output_text.delta","delta":"error"}"#,
+            r#"{"type":"response.created","response":{"error":null}}"#,
+            "not json \"error\"",
+        ] {
+            assert!(!is_ws_turn_end(running), "{running}");
+        }
+    }
+
+    /// Relay whose upstream answers each `response.create` with `response.created`, then
+    /// finishes it only when the test sends on the returned channel. Yields the client socket,
+    /// the database (to change the route), that channel, and the frames the upstream got.
+    async fn spawn_route_change_relay(
+        usage_logging: bool,
+        keepalive: Duration,
+    ) -> (
+        WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+        Arc<Database>,
+        tokio::sync::mpsc::UnboundedSender<()>,
+        Arc<Mutex<Vec<String>>>,
+    ) {
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let received_srv = Arc::clone(&received);
+        let (finish_tx, mut finish_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        tokio::spawn(async move {
+            let (stream, _) = upstream_listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            loop {
+                tokio::select! {
+                    frame = ws.next() => match frame {
+                        Some(Ok(TsMessage::Text(text))) => {
+                            let starts = is_ws_turn_start(&text);
+                            received_srv.lock().unwrap().push(text);
+                            if starts {
+                                let created = r#"{"type":"response.created"}"#;
+                                ws.send(TsMessage::Text(created.into())).await.unwrap();
+                            }
+                        }
+                        Some(Ok(_)) => {}
+                        _ => break,
+                    },
+                    Some(()) = finish_rx.recv() => {
+                        let done = r#"{"type":"response.completed","response":{"id":"resp_1"}}"#;
+                        ws.send(TsMessage::Text(done.into())).await.unwrap();
+                    }
+                }
+            }
+        });
+
+        let db = Arc::new(Database::memory().unwrap());
+        let state = ProxyState::for_test(Arc::clone(&db));
+        state.config.write().await.enable_logging = usage_logging;
+        let relay_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_addr = relay_listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/v1/responses",
+            axum::routing::get(move |ws: WebSocketUpgrade| {
+                let state = state.clone();
+                async move {
+                    ws.on_upgrade(move |client_ws| async move {
+                        let tcp = TcpStream::connect(upstream_addr).await.unwrap();
+                        let (upstream_ws, _) = tokio_tungstenite::client_async(
+                            format!("ws://{upstream_addr}/v1/responses"),
+                            WsStream::Plain(WsTransport::Tcp(tcp)),
+                        )
+                        .await
+                        .unwrap();
+                        let connection_guard =
+                            ActiveConnectionGuard::acquire(state.status.clone()).await;
+                        let ctx = WsRelayContext {
+                            state,
+                            provider_id: "p1".into(),
+                            provider_name: "Test".into(),
+                            billing_multiplier: rust_decimal::Decimal::ONE,
+                            session_id: "sess".into(),
+                            default_model: "gpt-5.4".into(),
+                            connection_guard,
+                        };
+                        relay_websocket_with_keepalive(client_ws, upstream_ws, ctx, keepalive)
+                            .await;
+                    })
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(relay_listener, app).await;
+        });
+        let (client, _) =
+            tokio_tungstenite::connect_async(format!("ws://{relay_addr}/v1/responses"))
+                .await
+                .unwrap();
+        (client, db, finish_tx, received)
+    }
+
+    async fn next_data_frame<S>(client: &mut S) -> TsMessage
+    where
+        S: futures::Stream<Item = Result<TsMessage, tungstenite::Error>> + Unpin,
+    {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match client.next().await.expect("stream open").expect("ws frame") {
+                    TsMessage::Ping(_) | TsMessage::Pong(_) => {}
+                    frame => return frame,
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for a frame")
+    }
+
+    fn assert_route_close(frame: &TsMessage) {
+        assert!(
+            matches!(frame, TsMessage::Close(Some(close)) if u16::from(close.code) == 1012),
+            "expected Close 1012, got {frame:?}"
+        );
+    }
+
+    const FAST_KEEPALIVE: Duration = Duration::from_millis(50);
+    const CREATE: &str = r#"{"type":"response.create","model":"gpt-5.4","input":[]}"#;
+
+    #[tokio::test]
+    async fn route_change_lets_the_running_answer_finish_then_closes() {
+        // With the long interval only the end of the answer itself can close the tunnel.
+        for (usage_logging, keepalive) in [
+            (true, FAST_KEEPALIVE),
+            (false, FAST_KEEPALIVE),
+            (true, Duration::from_secs(60)),
+        ] {
+            let (mut client, db, finish, received) =
+                spawn_route_change_relay(usage_logging, keepalive).await;
+            client.send(TsMessage::Text(CREATE.into())).await.unwrap();
+            assert!(next_data_frame(&mut client)
+                .await
+                .to_text()
+                .unwrap()
+                .contains("response.created"));
+
+            db.advance_route_revision(&AppType::Codex);
+            // Many keepalive ticks pass, and other client frames keep flowing.
+            let cancel = r#"{"type":"response.cancel"}"#;
+            client.send(TsMessage::Text(cancel.into())).await.unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(400), client.next())
+                    .await
+                    .is_err(),
+                "tunnel must stay open while the answer runs (logging={usage_logging})"
+            );
+            assert_eq!(*received.lock().unwrap(), [CREATE, cancel]);
+
+            finish.send(()).unwrap();
+            assert!(next_data_frame(&mut client)
+                .await
+                .to_text()
+                .unwrap()
+                .contains("response.completed"));
+            assert_route_close(&next_data_frame(&mut client).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn route_change_closes_idle_tunnel_and_never_starts_a_turn_on_the_old_route() {
+        let (mut client, db, _finish, received) =
+            spawn_route_change_relay(true, FAST_KEEPALIVE).await;
+        // The relay records the route it was opened on once it runs: wait for that.
+        client
+            .send(TsMessage::Text(r#"{"type":"noop"}"#.into()))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while received.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("relay never came up");
+        db.advance_route_revision(&AppType::Codex);
+        assert_route_close(&next_data_frame(&mut client).await);
+
+        // A second `response.create` while an answer runs belongs to the new route.
+        let (mut client, db, _finish, received) =
+            spawn_route_change_relay(true, FAST_KEEPALIVE).await;
+        client.send(TsMessage::Text(CREATE.into())).await.unwrap();
+        let _created = next_data_frame(&mut client).await;
+        db.advance_route_revision(&AppType::Codex);
+        client.send(TsMessage::Text(CREATE.into())).await.unwrap();
+        assert_route_close(&next_data_frame(&mut client).await);
+        assert_eq!(received.lock().unwrap().len(), 1);
+    }
+
+    /// The gateway's own 5xx must reach the user from the first mirror instead of being
+    /// asked again of every other domain in front of the same gateway.
+    #[tokio::test]
+    async fn ws_dial_returns_the_gateways_own_5xx_without_rotating() {
+        let gateway = Router::new().route(
+            "/v1/responses",
+            get(|| async {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [("x-client-request-id", "req-1")],
+                    "{}",
+                )
+            }),
+        );
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let gateway_port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, gateway).await;
+        });
+        let (other_port, other_hits) = spawn_http_status_server(StatusCode::BAD_GATEWAY).await;
+        let first = format!("ws://127.0.0.1:{gateway_port}/v1/responses");
+        let other = format!("ws://127.0.0.1:{other_port}/v1/responses");
+
+        let health = WsLuchiKeyDomainHealth::new();
+        let result = dial_upstream_ws_with_luchikey_targets(
+            "sub2api.luchi.cc",
+            [&first, &other, &other],
+            &health,
+            &HeaderMap::new(),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(WsDialError::UpstreamHttp {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                from_gateway: true,
+                ..
+            })
+        ));
+        assert_eq!(other_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(health.active_index_for("sub2api"), None);
     }
 }

@@ -429,8 +429,13 @@ pub async fn send_request(
         .await
         .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?
         .map_err(|e| {
+            let prefix = if e.is_connect() {
+                UPSTREAM_CONNECT_FAILED_PREFIX
+            } else {
+                "上游请求失败: "
+            };
             ProxyError::ForwardFailed(format!(
-                "上游请求失败: {}",
+                "{prefix}{}",
                 super::error::describe_error_chain(&e)
             ))
         })?;
@@ -654,6 +659,13 @@ async fn wrap_tls_if_needed(
 }
 
 const PROXY_TCP_CONN_REFUSED_PREFIX: &str = "Proxy TCP connect refused: ";
+const UPSTREAM_CONNECT_FAILED_PREFIX: &str = "上游连接失败: ";
+
+/// Whether `send_request` failed before a connection existed, so the upstream cannot have
+/// received the request. Errors it does not recognise count as "may have been received".
+pub(crate) fn is_upstream_connect_failure(err: &ProxyError) -> bool {
+    matches!(err, ProxyError::ForwardFailed(msg) if msg.starts_with(UPSTREAM_CONNECT_FAILED_PREFIX))
+}
 
 fn is_proxy_tcp_connection_refused(err: &ProxyError) -> bool {
     matches!(err, ProxyError::ForwardFailed(msg) if msg.starts_with(PROXY_TCP_CONN_REFUSED_PREFIX))
