@@ -161,6 +161,50 @@ pub fn reveal_path(app: &AppHandle, path: &Path) -> Result<(), String> {
     tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
 }
 
+/// Linux AppImage 下调用宿主 CLI（如 `tauri-plugin-deep-link` 触发 `xdg-mime`/`update-desktop-database`）
+/// 前临时清洗 `LD_LIBRARY_PATH` / `LD_PRELOAD`，并在退出作用域时无条件恢复原值。
+#[cfg(target_os = "linux")]
+pub(crate) fn with_clean_appimage_env_for_host_tools<R>(f: impl FnOnce() -> R) -> R {
+    let Some(root) = appimage::mount_root() else {
+        return f();
+    };
+    let saved_ld_lib = std::env::var_os("LD_LIBRARY_PATH");
+    let saved_ld_preload = std::env::var_os("LD_PRELOAD");
+    struct RestoreGuard {
+        ld_lib: Option<std::ffi::OsString>,
+        ld_preload: Option<std::ffi::OsString>,
+    }
+    impl Drop for RestoreGuard {
+        fn drop(&mut self) {
+            match &self.ld_lib {
+                Some(v) => std::env::set_var("LD_LIBRARY_PATH", v),
+                None => std::env::remove_var("LD_LIBRARY_PATH"),
+            }
+            match &self.ld_preload {
+                Some(v) => std::env::set_var("LD_PRELOAD", v),
+                None => std::env::remove_var("LD_PRELOAD"),
+            }
+        }
+    }
+    let _guard = RestoreGuard {
+        ld_lib: saved_ld_lib.clone(),
+        ld_preload: saved_ld_preload.clone(),
+    };
+    if let Some(val) = saved_ld_lib.as_deref() {
+        match appimage::scrub_path_list(val, &root) {
+            Some(cleaned) => std::env::set_var("LD_LIBRARY_PATH", cleaned),
+            None => std::env::remove_var("LD_LIBRARY_PATH"),
+        }
+    }
+    if let Some(val) = saved_ld_preload.as_deref() {
+        match appimage::scrub_preload(val, &root) {
+            Some(cleaned) => std::env::set_var("LD_PRELOAD", cleaned),
+            None => std::env::remove_var("LD_PRELOAD"),
+        }
+    }
+    f()
+}
+
 /// 只在 Linux + AppImage 下生效的部分。
 #[cfg(target_os = "linux")]
 mod appimage {
@@ -322,7 +366,7 @@ mod appimage {
     // 以下 scrub_* 返回 `Some(值)` 表示照此传给子进程，`None` 表示整条删除。
 
     /// 逐段丢掉挂载点下的段；一段不剩就是 AppImage 独有的变量，整条删除。
-    fn scrub_path_list(value: &OsStr, root: &Path) -> Option<OsString> {
+    pub(super) fn scrub_path_list(value: &OsStr, root: &Path) -> Option<OsString> {
         // 空段要一起丢掉：AppRun 拼出来的 LD_LIBRARY_PATH 以分隔符结尾，
         // 空段在动态链接器眼里等于当前目录。
         let kept: Vec<PathBuf> = std::env::split_paths(value)
@@ -336,7 +380,7 @@ mod appimage {
     }
 
     /// `LD_PRELOAD` 同时认冒号与空白分隔，任一段来自挂载点就整条丢弃。
-    fn scrub_preload(value: &OsStr, root: &Path) -> Option<OsString> {
+    pub(super) fn scrub_preload(value: &OsStr, root: &Path) -> Option<OsString> {
         let from_mount = value
             .to_string_lossy()
             .split(|c: char| c == ':' || c.is_whitespace())

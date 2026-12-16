@@ -114,11 +114,19 @@ def resolve_mac_curl_install_cmd(
         f'{arch_prefix}'
         'd=/Applications; [ -w "$d" ] || { d="$HOME/Applications"; mkdir -p "$d"; }; '
         'f=$(mktemp /tmp/luchikey.XXXXXX) && '
+        's=$(mktemp -d "$d/.luchikey-stage.XXXXXX") && '
         f'curl -fSL "{tar_url}" -o "$f" && '
         'tar -tzf "$f" >/dev/null && '
-        'rm -rf "$d/LuchiKey Switch.app" && '
-        'tar -xzf "$f" -C "$d" && '
-        'rm -f "$f" && '
+        'tar -xzf "$f" -C "$s" && '
+        '[ -d "$s/LuchiKey Switch.app" ] && '
+        '{ if pgrep -f \'LuchiKey Switch\\.app/Contents/MacOS/\' >/dev/null 2>&1; then '
+        'osascript -e \'quit app "LuchiKey Switch"\' 2>/dev/null || true; '
+        'i=0; while pgrep -f \'LuchiKey Switch\\.app/Contents/MacOS/\' >/dev/null 2>&1 && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done; '
+        'fi; } && '
+        'rm -rf "$d/LuchiKey Switch.app.old" && '
+        '{ [ ! -e "$d/LuchiKey Switch.app" ] || mv "$d/LuchiKey Switch.app" "$d/LuchiKey Switch.app.old"; } && '
+        'mv "$s/LuchiKey Switch.app" "$d/LuchiKey Switch.app" && '
+        'rm -rf "$d/LuchiKey Switch.app.old" "$s" "$f" && '
         '{ xattr -cr "$d/LuchiKey Switch.app" 2>/dev/null || true; } && '
         'open "$d/LuchiKey Switch.app"'
     )
@@ -1120,8 +1128,8 @@ def build_html(
         </div>
       </div>
       <nav class="top-links" aria-label="常用入口">
-        <a class="nav-pill" href="https://sub2api.luchikey.com" target="_blank" rel="noopener noreferrer">控制台首页</a>
-        <a class="nav-pill" href="https://sub2api.luchikey.com/api-docs" target="_blank" rel="noopener noreferrer">接口文档</a>
+        <a class="nav-pill" id="lk-console-link" href="https://sub2api.luchikey.com" target="_blank" rel="noopener noreferrer">控制台首页</a>
+        <a class="nav-pill" id="lk-docs-link" href="https://sub2api.luchikey.com/api-docs" target="_blank" rel="noopener noreferrer">接口文档</a>
         <a class="nav-pill" id="lk-mirror-link" hidden style="display:none"></a>
       </nav>
     </header>
@@ -1178,6 +1186,7 @@ def build_html(
           <ul class="mode-notes">
             <li><strong>安装版 (.exe)</strong>：支持应用内检测新版本、Ed25519 验签（含版本防降级绑定）与一键静默覆盖升级，不丢失现有配置与登录状态。</li>
             <li><strong>便携版 (.zip)</strong>：内含 <code>luchikey-switch.exe</code> 与 <code>portable.ini</code> 标记（MinGW 交叉构建另附带 <code>WebView2Loader.dll</code>），解压后即开即用；升级时下载新版压缩包解压覆盖原有程序及同目录运行库（保留 <code>portable.ini</code>），配置与数据保存在 <code>%USERPROFILE%\\.luchikey-switch</code>，不会因覆盖而丢失。</li>
+            <li><strong>Windows WebView2 运行时说明</strong>：为保持安装包轻量，本程序不内置百兆离线 WebView2 安装包；若较老的 Windows 10 / LTSC 或便携版首次启动提示缺少 WebView2 Runtime，请前往微软官网安装 <a href="https://developer.microsoft.com/microsoft-edge/webview2/" target="_blank" rel="noopener noreferrer">Microsoft Edge WebView2 运行时</a>，或在终端执行 <code>winget install Microsoft.EdgeWebView2Runtime</code> 后重新打开。</li>
           </ul>
         </div>
 
@@ -1262,7 +1271,7 @@ def build_html(
 
     <footer class="footer">
       <span>基于开源项目 <a href="https://github.com/farion1231/cc-switch" target="_blank" rel="noopener noreferrer">CC Switch</a>（MIT License）构建。</span>
-      <span>更新来源：static.luchikey.com/luchikey-switch</span>
+      <span id="lk-footer-source">更新来源：static.luchikey.com/luchikey-switch</span>
     </footer>
   </main>
 
@@ -1393,21 +1402,40 @@ def build_html(
         .catch(function () {{}});
       (function () {{
         var mirrorEl = document.getElementById("lk-mirror-link");
-        if (!mirrorEl) return;
+        var consoleEl = document.getElementById("lk-console-link");
+        var docsEl = document.getElementById("lk-docs-link");
+        var footerEl = document.getElementById("lk-footer-source");
         var host = String((window.location && window.location.hostname) || "").toLowerCase();
+        var ccHost = ["static", "luchi", "cc"].join(".");
+        var orgHost = ["static", "luchikey", "org"].join(".");
         var comHost = ["static", "luchikey", "com"].join(".");
         var cnHost = ["static", "luchikey", "cn"].join(".");
+        var relayOrigin = "";
         var targetHost = "";
         var label = "";
-        if (host === comHost) {{
+        if (host === ccHost) {{
+          relayOrigin = "https://" + ["sub2api", "luchi", "cc"].join(".");
+          targetHost = cnHost;
+          label = "国内备用 (.cn)";
+        }} else if (host === orgHost) {{
+          relayOrigin = "https://" + ["sub2api", "luchikey", "org"].join(".");
+          targetHost = ccHost;
+          label = "主站线路 (.cc)";
+        }} else if (host === comHost) {{
+          relayOrigin = "https://" + ["sub2api", "luchikey", "com"].join(".");
           targetHost = cnHost;
           label = "国内线路 (.cn)";
         }} else if (host === cnHost) {{
-          targetHost = comHost;
-          label = "国际主站 (.com)";
+          relayOrigin = "https://" + ["sub2api", "luchikey", "cn"].join(".");
+          targetHost = ccHost;
+          label = "主站线路 (.cc)";
         }} else {{
           return;
         }}
+        if (consoleEl) consoleEl.href = relayOrigin;
+        if (docsEl) docsEl.href = relayOrigin + "/api-docs";
+        if (footerEl) footerEl.textContent = "更新来源：" + host + "/luchikey-switch";
+        if (!mirrorEl) return;
         var path = String((window.location && window.location.pathname) || "/");
         var search = String((window.location && window.location.search) || "");
         var hash = String((window.location && window.location.hash) || "");

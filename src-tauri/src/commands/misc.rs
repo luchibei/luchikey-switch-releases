@@ -649,8 +649,9 @@ fn run_tool_lifecycle_silently(
     // 避免用户默认 shell 为 fish/zsh 时 `set -e` 等语义不一致。
     let mut cmd = Command::new("bash");
     cmd.arg("-c").arg(command_line);
-    // GUI 启动时，安装脚本的 node/npm 子进程也需要登录 shell 的 PATH 和 Vite+ 目录。
-    if let Some(login_env) = login_shell_env(None) {
+    // GUI 启动时，安装脚本的 node/npm 子进程也需要登录 shell 的 PATH 和 Vite+ 目录；
+    // 复用带 10s 超时与缓存的 `cached_login_shell_env()`，避免 `.zshrc` 阻塞导致全局生命周期锁死锁。
+    if let Some(login_env) = cached_login_shell_env() {
         if let Some(login_path) = login_env.path.as_deref() {
             let inherited = std::env::var("PATH").unwrap_or_default();
             cmd.env("PATH", merge_path_segments(login_path, &inherited));

@@ -39,39 +39,183 @@ fn resolve_linux_auto_launch_path(
 ) -> std::path::PathBuf {
     if let Some(raw) = appimage_env.filter(|v| !v.is_empty()) {
         let candidate = std::path::PathBuf::from(raw);
-        if candidate.is_absolute() {
+        let is_abs = if cfg!(target_os = "linux") {
+            candidate.is_absolute()
+        } else {
+            candidate.is_absolute() || raw.to_string_lossy().starts_with('/')
+        };
+        if is_abs {
             return candidate;
         }
     }
     exe_path.to_path_buf()
 }
 
+const AUTO_LAUNCH_APP_NAME: &str = "LuchiKey Switch";
+const AUTO_LAUNCH_ARG: &str = "--autostart";
+
+/// Windows `HKCU\...\Run` 中含空格路径必须加双引号，避免 `auto-launch` 拼出未加引号命令。
+#[cfg(any(target_os = "windows", test))]
+fn format_windows_auto_launch_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+        return trimmed.to_string();
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        format!("\"{trimmed}\"")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Linux XDG `.desktop` `Exec=` 字段：路径含空格或特殊字符时按 Desktop Entry 规范加双引号并转义。
+#[cfg(any(target_os = "linux", test))]
+fn format_linux_auto_launch_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+        return trimmed.to_string();
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '"' | '\\' | '$' | '`'))
+    {
+        let escaped = trimmed
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('$', "\\$")
+            .replace('`', "\\`");
+        format!("\"{escaped}\"")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn unescape_plist_xml(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+/// 校验 macOS LaunchAgent `.plist` 的 `ProgramArguments` 是否已精确匹配目标可执行路径与参数。
+#[cfg(any(target_os = "macos", test))]
+fn macos_launch_agent_plist_matches(
+    plist_content: &str,
+    expected_exe: &str,
+    expected_arg: &str,
+) -> bool {
+    let Some(key_pos) = plist_content.find("<key>ProgramArguments</key>") else {
+        return false;
+    };
+    let after_key = &plist_content[key_pos + "<key>ProgramArguments</key>".len()..];
+    let Some(array_start) = after_key.find("<array>") else {
+        return false;
+    };
+    let rest_after_start = &after_key[array_start + "<array>".len()..];
+    let Some(array_end) = rest_after_start.find("</array>") else {
+        return false;
+    };
+    let body = &rest_after_start[..array_end];
+    let mut args = Vec::new();
+    let mut cursor = body;
+    while let Some(open) = cursor.find("<string>") {
+        let content_start = open + "<string>".len();
+        let Some(close) = cursor[content_start..].find("</string>") else {
+            return false;
+        };
+        args.push(unescape_plist_xml(
+            cursor[content_start..content_start + close].trim(),
+        ));
+        cursor = &cursor[content_start + close + "</string>".len()..];
+    }
+    args.len() == 2 && args[0] == expected_exe && args[1] == expected_arg
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launch_agent_plist_path() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|home| {
+        home.join("Library")
+            .join("LaunchAgents")
+            .join(format!("{AUTO_LAUNCH_APP_NAME}.plist"))
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn cleanup_macos_legacy_login_item_once() {
+    let mut settings = crate::settings::get_settings();
+    if settings
+        .local_migrations
+        .as_ref()
+        .and_then(|m| m.macos_legacy_login_item_cleaned_v1)
+        == Some(true)
+    {
+        return;
+    }
+    if let Ok(legacy) = build_auto_launch(false) {
+        let _ = legacy.disable();
+    }
+    settings
+        .local_migrations
+        .get_or_insert_with(Default::default)
+        .macos_legacy_login_item_cleaned_v1 = Some(true);
+    if let Err(e) = crate::settings::update_settings(settings) {
+        log::warn!("保存 macOS 旧版 Login Item 清理迁移标记失败: {e}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_linux_autostart_dir() -> Result<(), AppError> {
+    if let Some(dir) = dirs::config_dir().map(|d| d.join("autostart")) {
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AppError::Message(format!("创建 Linux 自启目录失败: {e}")))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn ensure_macos_launch_agents_dir() -> Result<(), AppError> {
+    if let Some(dir) = dirs::home_dir().map(|d| d.join("Library").join("LaunchAgents")) {
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AppError::Message(format!("创建 LaunchAgents 目录失败: {e}")))?;
+    }
+    Ok(())
+}
+
 /// 初始化 AutoLaunch 实例
 fn build_auto_launch(_macos_launch_agent: bool) -> Result<AutoLaunch, AppError> {
-    let app_name = "LuchiKey Switch";
     let exe_path =
         std::env::current_exe().map_err(|e| AppError::Message(format!("无法获取应用路径: {e}")))?;
 
     // macOS LaunchAgent 直接写入 ProgramArguments 执行，必须指向 .app/Contents/MacOS/<bin>；
     // 旧版 AppleScript Login Item 清理路径（_macos_launch_agent == false）才需要 `.app` bundle 目录。
     #[cfg(target_os = "macos")]
-    let app_path = resolve_auto_launch_path(&exe_path, _macos_launch_agent);
+    let app_path_str = resolve_auto_launch_path(&exe_path, _macos_launch_agent)
+        .to_string_lossy()
+        .into_owned();
 
     #[cfg(target_os = "linux")]
-    let app_path =
-        resolve_linux_auto_launch_path(&exe_path, std::env::var_os("APPIMAGE").as_deref());
+    let app_path_str = {
+        let resolved =
+            resolve_linux_auto_launch_path(&exe_path, std::env::var_os("APPIMAGE").as_deref());
+        format_linux_auto_launch_path(&resolved.to_string_lossy())
+    };
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let app_path = exe_path;
+    #[cfg(target_os = "windows")]
+    let app_path_str = format_windows_auto_launch_path(&exe_path.to_string_lossy());
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    let app_path_str = exe_path.to_string_lossy().into_owned();
 
     // macOS 使用 LaunchAgent（支持传递 `--autostart` 参数）；Windows/Linux 使用注册表 / XDG autostart。
     let mut builder = AutoLaunchBuilder::new();
     builder
-        .set_app_name(app_name)
-        .set_app_path(&app_path.to_string_lossy());
+        .set_app_name(AUTO_LAUNCH_APP_NAME)
+        .set_app_path(&app_path_str);
     #[cfg(target_os = "macos")]
     builder.set_use_launch_agent(_macos_launch_agent);
-    builder.set_args(&["--autostart"]);
+    builder.set_args(&[AUTO_LAUNCH_ARG]);
     let auto_launch = builder
         .build()
         .map_err(|e| AppError::Message(format!("创建 AutoLaunch 失败: {e}")))?;
@@ -86,9 +230,13 @@ fn get_auto_launch() -> Result<AutoLaunch, AppError> {
 /// 启用开机自启
 pub fn enable_auto_launch() -> Result<(), AppError> {
     #[cfg(target_os = "macos")]
-    if let Ok(legacy) = build_auto_launch(false) {
-        let _ = legacy.disable();
+    {
+        cleanup_macos_legacy_login_item_once();
+        ensure_macos_launch_agents_dir()?;
     }
+    #[cfg(target_os = "linux")]
+    ensure_linux_autostart_dir()?;
+
     let auto_launch = get_auto_launch()?;
     auto_launch
         .enable()
@@ -104,17 +252,33 @@ pub fn disable_auto_launch() -> Result<(), AppError> {
         .disable()
         .map_err(|e| AppError::Message(format!("禁用开机自启失败: {e}")))?;
     #[cfg(target_os = "macos")]
-    if let Ok(legacy) = build_auto_launch(false) {
-        let _ = legacy.disable();
-    }
+    cleanup_macos_legacy_login_item_once();
     log::info!("已禁用开机自启");
     Ok(())
 }
 
-/// 若已开启开机自启，启动时刷新自启入口里的可执行文件路径与 `--autostart` 参数
+/// 若已开启开机自启，启动时刷新自启入口里的可执行文件路径与 `--autostart` 参数。
+/// macOS 上仅在 LaunchAgent `.plist` 缺失或路径变化时才重写，避免反复触发 `osascript` TCC 弹窗。
 pub fn sync_auto_launch_path_if_enabled() {
     if !crate::settings::get_settings().launch_on_startup {
         return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let (Ok(exe_path), Some(plist_path)) =
+            (std::env::current_exe(), macos_launch_agent_plist_path())
+        {
+            let expected = resolve_auto_launch_path(&exe_path, true);
+            if let Ok(content) = std::fs::read_to_string(&plist_path) {
+                if macos_launch_agent_plist_matches(
+                    &content,
+                    &expected.to_string_lossy(),
+                    AUTO_LAUNCH_ARG,
+                ) {
+                    return;
+                }
+            }
+        }
     }
     if let Err(e) = enable_auto_launch() {
         log::warn!("同步开机自启路径失败: {e}");
@@ -209,5 +373,50 @@ mod tests {
             exe
         );
         assert_eq!(resolve_linux_auto_launch_path(exe, None), exe);
+    }
+
+    #[test]
+    fn format_auto_launch_paths_quotes_spaces_for_windows_and_linux() {
+        assert_eq!(
+            format_windows_auto_launch_path(r"C:\Users\Alice\AppData\Local\Programs\LuchiKey Switch\luchikey-switch.exe"),
+            r#""C:\Users\Alice\AppData\Local\Programs\LuchiKey Switch\luchikey-switch.exe""#
+        );
+        assert_eq!(
+            format_windows_auto_launch_path(r"C:\Tools\luchikey-switch.exe"),
+            r"C:\Tools\luchikey-switch.exe"
+        );
+        assert_eq!(
+            format_linux_auto_launch_path("/home/alice/My Apps/LuchiKey.AppImage"),
+            r#""/home/alice/My Apps/LuchiKey.AppImage""#
+        );
+        assert_eq!(
+            format_linux_auto_launch_path("/home/alice/.local/bin/luchikey-switch"),
+            "/home/alice/.local/bin/luchikey-switch"
+        );
+    }
+
+    #[test]
+    fn macos_launch_agent_plist_matches_exact_binary_and_arg() {
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>LuchiKey Switch</string>
+    <key>ProgramArguments</key>
+    <array><string>/Applications/LuchiKey Switch.app/Contents/MacOS/luchikey-switch</string><string>--autostart</string></array>
+    <key>RunAtLoad</key>
+    <true/>
+  </dict>
+</plist>"#;
+        assert!(macos_launch_agent_plist_matches(
+            plist,
+            "/Applications/LuchiKey Switch.app/Contents/MacOS/luchikey-switch",
+            "--autostart"
+        ));
+        assert!(!macos_launch_agent_plist_matches(
+            plist,
+            "/Users/alice/Applications/LuchiKey Switch.app/Contents/MacOS/luchikey-switch",
+            "--autostart"
+        ));
     }
 }

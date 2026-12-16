@@ -25,13 +25,18 @@ enum Phase {
 struct Transition {
     window_id: usize,
     phase: Phase,
-    observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    will_close_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    did_exit_fullscreen_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
 }
 
 impl Drop for Transition {
     fn drop(&mut self) {
-        // SAFETY: this is the token returned by the default notification center.
-        unsafe { NSNotificationCenter::defaultCenter().removeObserver(self.observer.as_ref()) }
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: these are the tokens returned by the default notification center.
+        unsafe {
+            center.removeObserver(self.will_close_observer.as_ref());
+            center.removeObserver(self.did_exit_fullscreen_observer.as_ref());
+        }
     }
 }
 
@@ -91,32 +96,40 @@ pub fn close_to_tray(window: &Window) -> bool {
         // SAFETY: Tauri owns this NSWindow and the close event is on its main thread.
         let native = unsafe { &*ptr.cast::<NSWindow>() };
         let handle = window.clone();
-        let block = RcBlock::new(move |notification: NonNull<NSNotification>| {
-            // SAFETY: AppKit supplies the notification for the duration of the callback.
-            let name = unsafe { notification.as_ref() }.name();
-            if *name == *unsafe { NSWindowWillCloseNotification } {
-                clear(window_id);
-            } else if *name == *unsafe { NSWindowDidExitFullScreenNotification } {
-                let handle = handle.clone();
-                let finish = RcBlock::new(move || did_exit(&handle, window_id));
-                // Let Tao's fullscreen delegate complete before another window operation.
-                unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&finish) };
-            }
+        let will_close_block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+            clear(window_id);
         });
-        // SAFETY: filter by this NSWindow only and deliver callbacks on the main thread.
-        let observer = unsafe {
-            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-                None,
+        let did_exit_block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+            let handle = handle.clone();
+            let finish = RcBlock::new(move || did_exit(&handle, window_id));
+            // Let Tao's fullscreen delegate complete before another window operation.
+            unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&finish) };
+        });
+        // SAFETY: subscribe only to the two specific NSWindow notifications on the main queue
+        // instead of wildcard `None`, avoiding unrelated observer traffic while hidden.
+        let center = NSNotificationCenter::defaultCenter();
+        let will_close_observer = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSWindowWillCloseNotification),
                 Some(native),
                 Some(&NSOperationQueue::mainQueue()),
-                &block,
+                &will_close_block,
+            )
+        };
+        let did_exit_fullscreen_observer = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSWindowDidExitFullScreenNotification),
+                Some(native),
+                Some(&NSOperationQueue::mainQueue()),
+                &did_exit_block,
             )
         };
         let previous = TRANSITION.with_borrow_mut(|slot| {
             slot.replace(Transition {
                 window_id,
                 phase: Phase::ExitThenHide,
-                observer,
+                will_close_observer,
+                did_exit_fullscreen_observer,
             })
         });
         drop(previous);

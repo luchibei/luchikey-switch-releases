@@ -32,8 +32,12 @@ const BACKOFF_BASE_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const UPDATE_ENDPOINT_TIMEOUT: Duration = Duration::from_secs(12);
 /// 更新清单检查兜底总超时（至少大于 `endpoints.len() * 12s + 5s`）。
 const UPDATE_CHECK_MIN_TOTAL_TIMEOUT: Duration = Duration::from_secs(29);
-/// 安装包下载超时。
+/// 安装包下载总超时。
 const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+/// 安装包下载建连/首字节超时（避免黑洞域名干等 600s）。
+const UPDATE_DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// 安装包下载流停滞看门狗（连续 25s 无新字节立即中止并切换镜像）。
+const UPDATE_DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(25);
 /// 下载进度事件节流间隔。
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -42,6 +46,10 @@ const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 pub struct UpdateDownloadProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
 }
 
 struct PendingUpdate {
@@ -58,6 +66,9 @@ static DOWNLOAD_NOTIFY: OnceLock<tokio::sync::Notify> = OnceLock::new();
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 /// 仅在启动阶段成功注册 `tauri-plugin-updater` 后置为 true，避免未配置公钥时调用 updater 触发未托管错误。
 static UPDATER_REGISTERED: AtomicBool = AtomicBool::new(false);
+/// 记录最近一次 `check_for_update` 或下载实际命中的镜像 origin（如 `https://static.luchi.cc`），
+/// 供无登录态或故障切换后的下载优先复用已验证连通的镜像域。
+static LAST_CHECK_HIT_ORIGIN: Mutex<Option<String>> = Mutex::new(None);
 
 fn download_notify() -> &'static tokio::sync::Notify {
     DOWNLOAD_NOTIFY.get_or_init(tokio::sync::Notify::new)
@@ -96,13 +107,115 @@ pub fn is_portable() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_app_bundle_root(binary_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let macos_dir = binary_path.parent()?;
+    let contents_dir = macos_dir.parent()?;
+    if macos_dir.file_name()? != "MacOS" || contents_dir.file_name()? != "Contents" {
+        return None;
+    }
+    let bundle = contents_dir.parent()?;
+    bundle
+        .extension()
+        .is_some_and(|ext| ext == "app")
+        .then(|| bundle.to_path_buf())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn evaluate_macos_self_install_support<F>(
+    binary_path: &std::path::Path,
+    is_dir_writable: F,
+) -> Result<(), &'static str>
+where
+    F: Fn(&std::path::Path) -> bool,
+{
+    let raw = binary_path.to_string_lossy();
+    if raw.contains('\'') {
+        return Err("path_contains_single_quote");
+    }
+    if raw.starts_with("/Volumes/") {
+        return Err("mounted_dmg_volume");
+    }
+    if raw.contains("/AppTranslocation/") {
+        return Err("app_translocation");
+    }
+    let Some(bundle) = macos_app_bundle_root(binary_path) else {
+        return Err("not_in_app_bundle");
+    };
+    let Some(parent) = bundle.parent() else {
+        return Err("missing_bundle_parent");
+    };
+    if !is_dir_writable(parent) {
+        return Err("bundle_parent_not_writable");
+    }
+    if !is_dir_writable(&bundle) {
+        return Err("bundle_not_writable");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn dir_is_writable_by_current_user(dir: &std::path::Path) -> bool {
+    tempfile::NamedTempFile::new_in(dir).is_ok()
+}
+
+#[cfg(target_os = "macos")]
+fn macos_self_install_check_cached() -> Result<(), String> {
+    static CHECK: OnceLock<Result<(), String>> = OnceLock::new();
+    CHECK
+        .get_or_init(|| {
+            let binary = tauri::process::current_binary(&tauri::Env::default())
+                .map_err(|e| format!("current_binary_unavailable: {e}"))?;
+            evaluate_macos_self_install_support(&binary, dir_is_writable_by_current_user)
+                .map_err(|code| code.to_string())
+        })
+        .clone()
+}
+
+/// 供诊断包导出读取当前平台无法自更新的原因（仅 macOS 有细分拦截码）。
+pub fn self_install_block_reason() -> Option<String> {
+    if !crate::edition::SELF_UPDATE_ENABLED {
+        return Some("edition_disabled".to_string());
+    }
+    if is_portable() {
+        return Some("portable_mode".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if !platform_supports_self_install() {
+            return Some("linux_non_appimage".to_string());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Err(reason) = macos_self_install_check_cached() {
+            return Some(reason);
+        }
+    }
+    None
+}
+
 /// Tauri updater 在 Linux 上只会替换 AppImage；deb / rpm 装的版本由系统包管理器管。
 #[cfg(target_os = "linux")]
 fn platform_supports_self_install() -> bool {
     std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty())
 }
 
-#[cfg(not(target_os = "linux"))]
+/// macOS 预检：拒绝从只读 DMG (`/Volumes/`)、Gatekeeper AppTranslocation、
+/// 含单引号路径（规避 AppleScript panic）、不可解析 `current_binary` 或 `.app` 及其父目录
+/// 不可写的位置自更新，提前引导走手动下载。
+#[cfg(target_os = "macos")]
+fn platform_supports_self_install() -> bool {
+    match macos_self_install_check_cached() {
+        Ok(()) => true,
+        Err(reason) => {
+            log::info!("macOS 当前运行环境不支持应用内自更新（{reason}），将引导手动下载");
+            false
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn platform_supports_self_install() -> bool {
     true
 }
@@ -452,21 +565,46 @@ fn prioritize_updater_endpoints(
     mut urls: Vec<url::Url>,
     effective_origin: Option<&str>,
 ) -> Vec<url::Url> {
-    if let Some(target_domain) = crate::edition::resolve_luchikey_domain(effective_origin) {
-        let suffix = format!(".{target_domain}");
-        urls.sort_by_key(|u| {
-            let matches = u
-                .host_str()
-                .map(str::to_ascii_lowercase)
-                .is_some_and(|h| h == target_domain || h.ends_with(&suffix));
-            if matches {
-                0u8
-            } else {
-                1u8
-            }
-        });
-    }
+    // 无登录态时默认优先 `.cc`，避免首跳打 `.com` 在国内超时。
+    let target_domain = crate::edition::resolve_luchikey_domain(effective_origin)
+        .unwrap_or("luchi.cc");
+    let suffix = format!(".{target_domain}");
+    urls.sort_by_key(|u| {
+        let matches = u
+            .host_str()
+            .map(str::to_ascii_lowercase)
+            .is_some_and(|h| h == target_domain || h.ends_with(&suffix));
+        if matches {
+            0u8
+        } else {
+            1u8
+        }
+    });
     urls
+}
+
+fn record_last_check_hit_url(url: &url::Url) {
+    if let Some(host) = url.host_str() {
+        let origin = format!("{}://{host}", url.scheme());
+        *LAST_CHECK_HIT_ORIGIN.lock_recover() = Some(origin);
+    }
+}
+
+fn last_check_hit_origin() -> Option<String> {
+    LAST_CHECK_HIT_ORIGIN.lock_recover().clone()
+}
+
+/// 根据最近一次清单检查命中域、当前账号域与默认 `.cc` 策略计算下载首跳 URL。
+fn resolve_initial_download_url(
+    download_url: &url::Url,
+    effective_origin: Option<&str>,
+    hit_origin: Option<&str>,
+) -> url::Url {
+    let preferred = hit_origin
+        .or(effective_origin)
+        .unwrap_or(crate::edition::HOME_URL);
+    let mapped = crate::edition::map_url_for_host(download_url.as_str(), Some(preferred));
+    url::Url::parse(&mapped).unwrap_or_else(|_| download_url.clone())
 }
 
 fn updater_endpoints_for_app(app: &AppHandle, effective_origin: Option<&str>) -> Vec<url::Url> {
@@ -487,8 +625,9 @@ fn updater_endpoints_for_app(app: &AppHandle, effective_origin: Option<&str>) ->
     prioritize_updater_endpoints(urls, effective_origin)
 }
 
-fn build_updater_with_proxy(
+fn build_updater_for_endpoints(
     app: &AppHandle,
+    endpoints: Vec<url::Url>,
     use_configured_proxy: bool,
 ) -> Result<(Updater, Duration), String> {
     // LuchiKey 版不走上游的更新通道（那边的安装包是 CC Switch）。检查、下载、安装都经过
@@ -504,8 +643,6 @@ fn build_updater_with_proxy(
             "应用内更新插件未就绪，请前往 {download_url} 手动更新"
         ));
     }
-    let effective_origin = effective_relay_origin(app);
-    let endpoints = updater_endpoints_for_app(app, effective_origin.as_deref());
     let total_timeout = Duration::from_secs(
         (endpoints.len().max(1) as u64) * UPDATE_ENDPOINT_TIMEOUT.as_secs() + 5,
     )
@@ -544,22 +681,76 @@ fn build_updater_with_proxy(
     Ok((updater, total_timeout))
 }
 
-/// 检查是否有可用更新，拆出单 endpoint 12s 与外层总超时（>= n*12s + 5s）并验证签名中的版本绑定声明。
+async fn check_endpoints_sequentially(
+    app: &AppHandle,
+    endpoints: &[url::Url],
+    use_configured_proxy: bool,
+) -> Result<Option<Update>, String> {
+    if endpoints.is_empty() {
+        let (updater, total_timeout) = build_updater_for_endpoints(app, Vec::new(), use_configured_proxy)?;
+        return tokio::time::timeout(total_timeout, updater.check())
+            .await
+            .map_err(|_| "检查更新超时，请检查网络或代理设置后重试".to_string())?
+            .map_err(|err| format!("检查更新失败: {err}"));
+    }
+
+    let per_endpoint_timeout = UPDATE_ENDPOINT_TIMEOUT + Duration::from_secs(2);
+    let mut last_err: Option<String> = None;
+    for endpoint in endpoints {
+        let (updater, _) =
+            build_updater_for_endpoints(app, vec![endpoint.clone()], use_configured_proxy)?;
+        match tokio::time::timeout(per_endpoint_timeout, updater.check()).await {
+            Ok(Ok(update)) => {
+                record_last_check_hit_url(endpoint);
+                return Ok(update);
+            }
+            Ok(Err(err)) => {
+                log::warn!(
+                    "检查更新源 {} 失败: {err}",
+                    crate::url_for_log(endpoint.as_str())
+                );
+                last_err = Some(format!("检查更新失败: {err}"));
+            }
+            Err(_) => {
+                log::warn!(
+                    "检查更新源 {} 超时",
+                    crate::url_for_log(endpoint.as_str())
+                );
+                last_err = Some("检查更新超时，请检查网络或代理设置后重试".to_string());
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "检查更新失败".to_string()))
+}
+
+/// 检查是否有可用更新，拆出单 endpoint 12s 与外层总超时（>= n*12s + 5s）、代理错误/超时自动直连回退，
+/// 记录命中镜像域，并验证签名中的版本绑定声明。
 pub async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
-    let (updater, total_timeout) = build_updater_with_proxy(app, true)?;
+    let effective_origin = effective_relay_origin(app);
+    let endpoints = updater_endpoints_for_app(app, effective_origin.as_deref());
+    let total_timeout = Duration::from_secs(
+        (endpoints.len().max(1) as u64) * UPDATE_ENDPOINT_TIMEOUT.as_secs() + 5,
+    )
+    .max(UPDATE_CHECK_MIN_TOTAL_TIMEOUT);
     let has_configured_proxy = crate::proxy::http_client::get_current_proxy_url().is_some();
-    let first_attempt = tokio::time::timeout(total_timeout, updater.check()).await;
+
+    let first_attempt = tokio::time::timeout(
+        total_timeout,
+        check_endpoints_sequentially(app, &endpoints, true),
+    )
+    .await;
     let update = match first_attempt {
         Ok(Ok(u)) => u,
-        Ok(Err(e)) if has_configured_proxy => {
-            log::warn!("通过代理检查更新失败，尝试直连回退: {e}");
-            let (direct_updater, direct_timeout) = build_updater_with_proxy(app, false)?;
-            tokio::time::timeout(direct_timeout, direct_updater.check())
-                .await
-                .map_err(|_| "检查更新超时，请检查网络或代理设置后重试".to_string())?
-                .map_err(|err| format!("检查更新失败: {err}"))?
+        Ok(Err(_)) | Err(_) if has_configured_proxy => {
+            log::warn!("通过代理检查更新失败或超时，尝试直连回退");
+            tokio::time::timeout(
+                total_timeout,
+                check_endpoints_sequentially(app, &endpoints, false),
+            )
+            .await
+            .map_err(|_| "检查更新超时，请检查网络或代理设置后重试".to_string())??
         }
-        Ok(Err(e)) => return Err(format!("检查更新失败: {e}")),
+        Ok(Err(e)) => return Err(e),
         Err(_) => return Err("检查更新超时，请检查网络或代理设置后重试".to_string()),
     };
     if let Some(ref u) = update {
@@ -568,36 +759,131 @@ pub async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String>
     Ok(update)
 }
 
-async fn run_download_with_progress(app: &AppHandle, update: &Update) -> Result<Vec<u8>, String> {
+#[derive(Clone)]
+struct DownloadProgressWatch {
+    started_at: Instant,
+    received_any: std::sync::Arc<AtomicBool>,
+    last_progress_ms: std::sync::Arc<AtomicU64>,
+}
+
+impl DownloadProgressWatch {
+    fn new() -> Self {
+        Self {
+            started_at: Instant::now(),
+            received_any: std::sync::Arc::new(AtomicBool::new(false)),
+            last_progress_ms: std::sync::Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn record_bytes(&self, chunk_len: usize) {
+        if chunk_len > 0 {
+            self.received_any.store(true, Ordering::Release);
+            self.last_progress_ms
+                .store(self.started_at.elapsed().as_millis() as u64, Ordering::Release);
+        }
+    }
+}
+
+async fn run_future_with_stall_watchdog<T, E, F>(
+    fut: F,
+    watch: DownloadProgressWatch,
+    connect_timeout: Duration,
+    stall_timeout: Duration,
+    total_timeout: Duration,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+    E: std::fmt::Display,
+{
+    let watchdog = async move {
+        let connect_ms = connect_timeout.as_millis() as u64;
+        let stall_ms = stall_timeout.as_millis() as u64;
+        let total_ms = total_timeout.as_millis() as u64;
+        let poll_cap = Duration::from_millis(250);
+        loop {
+            let elapsed_ms = watch.started_at.elapsed().as_millis() as u64;
+            if elapsed_ms >= total_ms {
+                return "下载更新超时，请检查网络或代理设置后重试".to_string();
+            }
+            if !watch.received_any.load(Ordering::Acquire) {
+                if elapsed_ms >= connect_ms {
+                    return "连接更新镜像超时，正在切换镜像或重试".to_string();
+                }
+                let remaining = connect_ms.saturating_sub(elapsed_ms).max(10);
+                tokio::time::sleep(Duration::from_millis(remaining).min(poll_cap)).await;
+            } else {
+                let last_ms = watch.last_progress_ms.load(Ordering::Acquire);
+                let idle_ms = elapsed_ms.saturating_sub(last_ms);
+                if idle_ms >= stall_ms {
+                    return "下载更新停滞（长时间无新数据），正在切换镜像或重试".to_string();
+                }
+                let remaining = stall_ms.saturating_sub(idle_ms).max(10);
+                tokio::time::sleep(Duration::from_millis(remaining).min(poll_cap)).await;
+            }
+        }
+    };
+
+    tokio::select! {
+        res = fut => res.map_err(|e| format!("下载更新失败: {e}")),
+        reason = watchdog => Err(reason),
+    }
+}
+
+async fn run_download_with_progress(
+    app: &AppHandle,
+    update: &Update,
+    stage: &'static str,
+) -> Result<Vec<u8>, String> {
     let progress_handle = app.clone();
+    let mirror = update.download_url.host_str().map(str::to_string);
+    let mirror_for_cb = mirror.clone();
+    let stage_str = stage.to_string();
     let mut downloaded: u64 = 0;
     let mut last_emit: Option<Instant> = None;
+    let watch = DownloadProgressWatch::new();
+    let watch_for_cb = watch.clone();
 
-    tokio::time::timeout(
+    let _ = app.emit(
+        UPDATE_DOWNLOAD_PROGRESS_EVENT,
+        UpdateDownloadProgress {
+            downloaded: 0,
+            total: None,
+            mirror,
+            stage: Some(stage_str.clone()),
+        },
+    );
+
+    let download_fut = update.download(
+        move |chunk_len, content_len| {
+            watch_for_cb.record_bytes(chunk_len);
+            downloaded = downloaded.saturating_add(chunk_len as u64);
+            let reached_end = content_len.is_some_and(|total| downloaded >= total);
+            let should_emit = reached_end
+                || last_emit.is_none_or(|ts| ts.elapsed() >= PROGRESS_EMIT_INTERVAL);
+            if should_emit {
+                last_emit = Some(Instant::now());
+                let _ = progress_handle.emit(
+                    UPDATE_DOWNLOAD_PROGRESS_EVENT,
+                    UpdateDownloadProgress {
+                        downloaded,
+                        total: content_len,
+                        mirror: mirror_for_cb.clone(),
+                        stage: Some(stage_str.clone()),
+                    },
+                );
+            }
+        },
+        || {},
+    );
+
+    run_future_with_stall_watchdog(
+        download_fut,
+        watch,
+        UPDATE_DOWNLOAD_CONNECT_TIMEOUT,
+        UPDATE_DOWNLOAD_STALL_TIMEOUT,
         UPDATE_DOWNLOAD_TIMEOUT,
-        update.download(
-            move |chunk_len, content_len| {
-                downloaded = downloaded.saturating_add(chunk_len as u64);
-                let reached_end = content_len.is_some_and(|total| downloaded >= total);
-                let should_emit = reached_end
-                    || last_emit.is_none_or(|ts| ts.elapsed() >= PROGRESS_EMIT_INTERVAL);
-                if should_emit {
-                    last_emit = Some(Instant::now());
-                    let _ = progress_handle.emit(
-                        UPDATE_DOWNLOAD_PROGRESS_EVENT,
-                        UpdateDownloadProgress {
-                            downloaded,
-                            total: content_len,
-                        },
-                    );
-                }
-            },
-            || {},
-        ),
     )
     .await
-    .map_err(|_| "下载更新超时，请检查网络或代理设置后重试".to_string())?
-    .map_err(|e| format!("下载更新失败: {e}"))
 }
 
 fn fallback_mirror_download_urls(url: &url::Url) -> Vec<url::Url> {
@@ -625,7 +911,8 @@ fn fallback_mirror_download_urls(url: &url::Url) -> Vec<url::Url> {
         .collect()
 }
 
-/// 下载更新安装包（带 600 秒超时保护、`.cc`/`.cn`/`.com` 三域镜像环形回退与节流进度事件），并在插件完成 Ed25519 验签后返回。
+/// 下载更新安装包（带 10s 建连 / 25s 无字节停滞看门狗 / 600s 总超时、`.cc`/`.cn`/`.com`
+/// 三域镜像环形回退、代理失败直连兜底与节流进度事件），并在插件完成 Ed25519 验签后返回。
 pub async fn download_update_bytes(
     app: &AppHandle,
     mut update: Update,
@@ -634,40 +921,70 @@ pub async fn download_update_bytes(
     // 覆盖 builder 的 12s 检查超时，避免慢速下载 15~20 MB 安装包在中途超时。
     update.timeout = Some(UPDATE_DOWNLOAD_TIMEOUT);
 
-    if let Some(origin) = effective_relay_origin(app) {
-        let mapped = crate::edition::map_url_for_host(update.download_url.as_str(), Some(&origin));
-        if let Ok(mapped_url) = url::Url::parse(&mapped) {
-            update.download_url = mapped_url;
+    let effective_origin = effective_relay_origin(app);
+    let hit_origin = last_check_hit_origin();
+    update.download_url = resolve_initial_download_url(
+        &update.download_url,
+        effective_origin.as_deref(),
+        hit_origin.as_deref(),
+    );
+
+    let initial_url = update.download_url.clone();
+    let mut candidate_urls = vec![initial_url.clone()];
+    candidate_urls.extend(fallback_mirror_download_urls(&initial_url));
+
+    let had_proxy = update.proxy.is_some();
+    let mut last_err = "下载更新失败".to_string();
+    let mut downloaded: Option<Vec<u8>> = None;
+
+    for (idx, url) in candidate_urls.iter().enumerate() {
+        if idx > 0 {
+            log::warn!(
+                "下载更新 {} 失败（{last_err}），尝试切换镜像 {}",
+                crate::url_for_log(update.download_url.as_str()),
+                crate::url_for_log(url.as_str())
+            );
+        }
+        update.download_url = url.clone();
+        let stage = if idx == 0 {
+            "downloading"
+        } else {
+            "switching_mirror"
+        };
+        match run_download_with_progress(app, &update, stage).await {
+            Ok(bytes) => {
+                record_last_check_hit_url(url);
+                downloaded = Some(bytes);
+                break;
+            }
+            Err(err) => {
+                last_err = err;
+            }
         }
     }
 
-    let initial_url = update.download_url.clone();
-    let bytes = match run_download_with_progress(app, &update).await {
-        Ok(bytes) => bytes,
-        Err(mut last_err) => {
-            let mut downloaded = None;
-            for alt_url in fallback_mirror_download_urls(&initial_url) {
-                log::warn!(
-                    "下载更新 {} 失败（{last_err}），尝试切换镜像 {}",
-                    crate::url_for_log(update.download_url.as_str()),
-                    crate::url_for_log(alt_url.as_str())
-                );
-                update.download_url = alt_url;
-                match run_download_with_progress(app, &update).await {
-                    Ok(bytes) => {
-                        downloaded = Some(bytes);
-                        break;
-                    }
-                    Err(err) => {
-                        last_err = err;
-                    }
+    // 全部镜像经配置代理失败后，清除代理回退直连再试一轮。
+    if downloaded.is_none() && had_proxy {
+        log::warn!("通过代理下载全部镜像失败（{last_err}），清除代理尝试直连回退");
+        update.proxy = None;
+        for url in &candidate_urls {
+            update.download_url = url.clone();
+            match run_download_with_progress(app, &update, "direct_fallback").await {
+                Ok(bytes) => {
+                    record_last_check_hit_url(url);
+                    downloaded = Some(bytes);
+                    break;
+                }
+                Err(err) => {
+                    last_err = err;
                 }
             }
-            match downloaded {
-                Some(bytes) => bytes,
-                None => return Err(last_err),
-            }
         }
+    }
+
+    let bytes = match downloaded {
+        Some(bytes) => bytes,
+        None => return Err(last_err),
     };
 
     let total = bytes.len() as u64;
@@ -676,6 +993,8 @@ pub async fn download_update_bytes(
         UpdateDownloadProgress {
             downloaded: total,
             total: Some(total),
+            mirror: update.download_url.host_str().map(str::to_string),
+            stage: Some("completed".to_string()),
         },
     );
     Ok((update, bytes))
@@ -953,6 +1272,149 @@ mod tests {
                 "https://static.luchikey.cn/luchikey-switch/latest.json",
                 "https://static.luchikey.com/luchikey-switch/latest.json",
             ]
+        );
+
+        let com_first = vec![
+            url::Url::parse("https://static.luchikey.com/luchikey-switch/latest.json").unwrap(),
+            url::Url::parse("https://static.luchikey.cn/luchikey-switch/latest.json").unwrap(),
+            url::Url::parse("https://static.luchi.cc/luchikey-switch/latest.json").unwrap(),
+        ];
+        let unauthed_cc_first: Vec<String> = prioritize_updater_endpoints(com_first, None)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            unauthed_cc_first[0],
+            "https://static.luchi.cc/luchikey-switch/latest.json"
+        );
+    }
+
+    #[test]
+    fn resolve_initial_download_url_prefers_hit_then_relay_then_cc() {
+        let com_dl =
+            url::Url::parse("https://static.luchikey.com/luchikey-switch/v1.0.38/setup.exe")
+                .unwrap();
+
+        // 无登录态且无检查命中记录时，默认切到 .cc 避免首跳打 .com
+        assert_eq!(
+            resolve_initial_download_url(&com_dl, None, None).as_str(),
+            "https://static.luchi.cc/luchikey-switch/v1.0.38/setup.exe"
+        );
+        // 有检查命中记录时优先使用检查命中域
+        assert_eq!(
+            resolve_initial_download_url(
+                &com_dl,
+                Some("https://sub2api.luchi.cc"),
+                Some("https://static.luchikey.cn")
+            )
+            .as_str(),
+            "https://static.luchikey.cn/luchikey-switch/v1.0.38/setup.exe"
+        );
+        // 无检查命中记录时跟随当前登录中转域
+        assert_eq!(
+            resolve_initial_download_url(&com_dl, Some("https://sub2api.luchikey.cn"), None)
+                .as_str(),
+            "https://static.luchikey.cn/luchikey-switch/v1.0.38/setup.exe"
+        );
+    }
+
+    #[tokio::test]
+    async fn stall_watchdog_aborts_connect_and_midstream_stall_but_allows_progress() {
+        // 1. 0 字节卡死：在 connect_timeout 触发中止，无需等到 total_timeout
+        let watch = DownloadProgressWatch::new();
+        let err = run_future_with_stall_watchdog(
+            async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok::<Vec<u8>, &str>(Vec::new())
+            },
+            watch,
+            Duration::from_millis(60),
+            Duration::from_millis(200),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("hanging connect must abort early");
+        assert!(err.contains("连接更新镜像超时"), "{err}");
+
+        // 2. 收到首字节后停滞：在 stall_timeout 触发中止
+        let watch = DownloadProgressWatch::new();
+        let watch_for_task = watch.clone();
+        let err = run_future_with_stall_watchdog(
+            async move {
+                watch_for_task.record_bytes(1024);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok::<Vec<u8>, &str>(Vec::new())
+            },
+            watch,
+            Duration::from_millis(50),
+            Duration::from_millis(80),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("stalled stream must abort early");
+        assert!(err.contains("下载更新停滞"), "{err}");
+
+        // 3. 持续有新字节到达：即使总耗时超过 connect_timeout 和 stall_timeout 也正常完成
+        let watch = DownloadProgressWatch::new();
+        let watch_for_task = watch.clone();
+        let bytes = run_future_with_stall_watchdog(
+            async move {
+                for _ in 0..4 {
+                    watch_for_task.record_bytes(512);
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+                Ok::<Vec<u8>, &str>(vec![1, 2, 3])
+            },
+            watch,
+            Duration::from_millis(80),
+            Duration::from_millis(120),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("steady progress must succeed");
+        assert_eq!(bytes, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn macos_self_install_precheck_blocks_dmg_translocation_quote_and_readonly() {
+        let dmg = std::path::Path::new(
+            "/Volumes/LuchiKey/LuchiKey.app/Contents/MacOS/luchikey-switch",
+        );
+        assert_eq!(
+            evaluate_macos_self_install_support(dmg, |_| true),
+            Err("mounted_dmg_volume")
+        );
+
+        let translocated = std::path::Path::new(
+            "/private/var/folders/xx/yy/T/AppTranslocation/1234/d/LuchiKey.app/Contents/MacOS/luchikey-switch",
+        );
+        assert_eq!(
+            evaluate_macos_self_install_support(translocated, |_| true),
+            Err("app_translocation")
+        );
+
+        let quoted = std::path::Path::new(
+            "/Users/alice's/Applications/LuchiKey.app/Contents/MacOS/luchikey-switch",
+        );
+        assert_eq!(
+            evaluate_macos_self_install_support(quoted, |_| true),
+            Err("path_contains_single_quote")
+        );
+
+        let normal = std::path::Path::new(
+            "/Applications/LuchiKey.app/Contents/MacOS/luchikey-switch",
+        );
+        assert_eq!(
+            evaluate_macos_self_install_support(normal, |_| false),
+            Err("bundle_parent_not_writable")
+        );
+        assert_eq!(
+            evaluate_macos_self_install_support(normal, |p| p == std::path::Path::new("/Applications")),
+            Err("bundle_not_writable")
+        );
+        assert_eq!(
+            evaluate_macos_self_install_support(normal, |_| true),
+            Ok(())
         );
     }
 }

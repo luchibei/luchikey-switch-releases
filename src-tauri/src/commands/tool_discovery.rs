@@ -1007,13 +1007,13 @@ pub(super) fn scan_cli_version(tool: &str) -> ShellProbe {
 }
 
 pub(super) fn scan_cli_version_in(tool: &str, search_paths: &[std::path::PathBuf]) -> ShellProbe {
-    #[cfg(not(target_os = "windows"))]
-    use std::process::Command;
-
     #[cfg(target_os = "windows")]
     let current_path = effective_path_string();
     #[cfg(not(target_os = "windows"))]
-    let current_path = effective_path_os().unwrap_or_default();
+    let current_path = install_probe_base_path(
+        cached_login_shell_env().and_then(|env| env.path.as_deref()),
+        &effective_path_os().unwrap_or_default(),
+    );
 
     // 记录"可执行文件存在、但 `--version` 非零退出"时的首个诊断信息。
     // 典型场景：工具已安装但当前环境跑不起来（如 openclaw 要求 Node v22.19+）。
@@ -1037,20 +1037,16 @@ pub(super) fn scan_cli_version_in(tool: &str, search_paths: &[std::path::PathBuf
             }
 
             #[cfg(target_os = "windows")]
-            let output = run_windows_tool_version_command(&tool_path, &new_path);
+            let output = run_windows_tool_version_command(&tool_path, &new_path)
+                .map_err(|e| launch_failure_detail(&tool_path, &e));
 
             #[cfg(not(target_os = "windows"))]
-            let output = {
-                Command::new(&tool_path)
-                    .arg("--version")
-                    .env("PATH", &new_path)
-                    .output()
-            };
+            let output = run_probe_version_command(&tool_path, &new_path);
 
             let out = match output {
                 Ok(out) => out,
-                Err(e) => {
-                    silent_diagnostic.get_or_insert_with(|| launch_failure_detail(&tool_path, &e));
+                Err(detail) => {
+                    silent_diagnostic.get_or_insert(detail);
                     continue;
                 }
             };
