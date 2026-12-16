@@ -1078,6 +1078,19 @@ fn decode<T: DeserializeOwned>(
     body: &[u8],
 ) -> Result<T, RelayError> {
     let parsed: Option<Value> = serde_json::from_slice(body).ok();
+    // 网关的接口从不跳转，也从不回网页：中间有别的东西答了话（要先登录的 Wi-Fi、安全软件）。
+    // 当成连不上处理，旧数据照常显示，别让用户去更新软件。
+    let is_page = body.trim_ascii_start().first() == Some(&b'<');
+    if status.is_redirection() || (status.is_success() && parsed.is_none() && is_page) {
+        return Err(RelayError {
+            status: Some(status.as_u16()),
+            ..RelayError::with_reason(
+                RelayErrorKind::Network,
+                "ANSWERED_BY_WEB_PAGE",
+                format!("HTTP {} with a web page", status.as_u16()),
+            )
+        });
+    }
     if !status.is_success() {
         let (reason, message) = error_fields(parsed.as_ref(), status);
         return Err(RelayError::from_gateway(
@@ -1192,8 +1205,29 @@ mod tests {
         let error = decode_value(200, r#"{"code":500,"message":"boom"}"#).unwrap_err();
         assert_eq!(error.kind, RelayErrorKind::UnexpectedResponse);
         assert_eq!(error.message, "boom");
-        let error = decode_value(200, "<html>").unwrap_err();
-        assert_eq!(error.kind, RelayErrorKind::UnexpectedResponse);
+        for garbled in ["", "ok", "[1]"] {
+            let error = decode_value(200, garbled).unwrap_err();
+            assert_eq!(error.kind, RelayErrorKind::UnexpectedResponse, "{garbled}");
+        }
+    }
+
+    /// 要先登录的 Wi-Fi 会拿网页或跳转顶替网关的回应：是网络问题，不是软件太旧。
+    #[test]
+    fn a_web_page_instead_of_the_gateway_is_a_network_problem() {
+        for (status, body) in [
+            (200, "<html>login</html>"),
+            (200, "\r\n  <!DOCTYPE html>"),
+            (302, ""),
+            (307, "<a href=\"http://wifi.example\">"),
+        ] {
+            let error = decode_value(status, body).unwrap_err();
+            assert_eq!(error.kind, RelayErrorKind::Network, "{status} {body}");
+            assert_eq!(error.reason.as_deref(), Some("ANSWERED_BY_WEB_PAGE"));
+            assert_eq!(error.status, Some(status));
+        }
+        // CDN 自己的报错页带着 5xx：照旧算服务器出错。
+        let error = decode_value(502, "<html>Bad gateway</html>").unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::Server);
     }
 
     #[test]

@@ -166,6 +166,8 @@ export function retryTransient(failureCount: number, error: unknown): boolean {
 
 /** 余额等首页数据多久算新鲜 */
 const DASHBOARD_STALE_MS = 30_000;
+/** 窗口一直开着时多久自己刷新一次余额和今日花费（窗口看不见时不刷新） */
+const DASHBOARD_REFRESH_MS = 2 * 60_000;
 const KEYS_STALE_MS = 30_000;
 const GROUPS_STALE_MS = 10 * 60_000;
 /** 签到状态一天才变一次（签到时直接用回应更新） */
@@ -193,6 +195,7 @@ export function useRelayDashboard() {
     queryFn: () => relayAccountApi.dashboard(),
     enabled: signedIn,
     staleTime: DASHBOARD_STALE_MS,
+    refetchInterval: DASHBOARD_REFRESH_MS,
     refetchOnWindowFocus: true,
     retry: retryTransient,
     placeholderData: keepPreviousData,
@@ -207,6 +210,7 @@ export function useRelayUsageTrend() {
     queryFn: () => relayAccountApi.usageTrend(),
     enabled: signedIn,
     staleTime: DASHBOARD_STALE_MS,
+    refetchInterval: DASHBOARD_REFRESH_MS,
     refetchOnWindowFocus: true,
     retry: retryTransient,
     placeholderData: keepPreviousData,

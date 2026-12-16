@@ -713,6 +713,8 @@ const zh: Messages = {
     conflict: "操作冲突，请刷新后再试",
     server: "LuchiKey 服务暂时出错，请稍后再试",
     unexpectedResponse: "LuchiKey 返回了无法识别的内容，请更新到最新版本",
+    webPage:
+      "当前网络没有连到 LuchiKey，而是返回了一张网页：如果这个 Wi-Fi 要先登录，请用浏览器登录后再试",
     local: "这台电脑上出错了：{{message}}",
     redeemUsed: "这个兑换码已经用过了",
     redeemAlreadyRedeemedBySelf: "你已经兑换过这个兑换码了",
@@ -733,6 +735,13 @@ const zh: Messages = {
     keyConcurrencyInvalid: "并发上限要填 0 到 1,000,000 的整数（0 是不限）",
     keyLimitInvalid: "额度和花费上限要填 0 到 1,000,000 的数字（0 是不限）",
     keyMultiGroupDisabled: "这个站点不允许一把 Key 用多个分组：只留主分组再试",
+    keyPrimaryGroupRequired: "请先给这把 Key 选一个能用的主分组",
+    keyTryAgain: "Key 的设置正在更新，请稍等几秒再试",
+    keyNameRequired: "请给 Key 起个名字",
+    keyNameTooLong: "Key 的名字最多 100 个字",
+    keyExpiryInvalid: "到期时间不对：请选一个以后的日期，或改成永不过期",
+    keyUnavailable: "这个自定义 Key 用不了，请换一个",
+    keyModelsInvalid: "可用模型里有不认识的写法：请重新选择模型",
     modelNotAllowedForKey: "这把 Key 的分组权限不支持所选模型",
     cherryImportInvalid:
       "Cherry Studio 的导入信息不对（API 地址要用 https，Key 里不能有空格），可以按下面的参数手动填写",
@@ -1504,6 +1513,8 @@ const zhTW: Messages = {
     conflict: "操作衝突，請重新整理後再試",
     server: "LuchiKey 服務暫時出錯，請稍後再試",
     unexpectedResponse: "LuchiKey 回傳了無法識別的內容，請更新到最新版本",
+    webPage:
+      "目前的網路沒有連到 LuchiKey，而是回傳了一張網頁：如果這個 Wi-Fi 要先登入，請用瀏覽器登入後再試",
     local: "這台電腦上出錯了：{{message}}",
     redeemUsed: "這個兌換碼已經用過了",
     redeemAlreadyRedeemedBySelf: "你已經兌換過這個兌換碼了",
@@ -1524,6 +1535,13 @@ const zhTW: Messages = {
     keyConcurrencyInvalid: "並行上限要填 0 到 1,000,000 的整數（0 是不限）",
     keyLimitInvalid: "額度和花費上限要填 0 到 1,000,000 的數字（0 是不限）",
     keyMultiGroupDisabled: "這個站點不允許一把 Key 用多個分組：只留主分組再試",
+    keyPrimaryGroupRequired: "請先給這把 Key 選一個能用的主分組",
+    keyTryAgain: "Key 的設定正在更新，請稍等幾秒再試",
+    keyNameRequired: "請給 Key 取個名字",
+    keyNameTooLong: "Key 的名字最多 100 個字",
+    keyExpiryInvalid: "到期時間不對：請選一個以後的日期，或改成永不過期",
+    keyUnavailable: "這個自訂 Key 用不了，請換一個",
+    keyModelsInvalid: "可用模型裡有無法識別的寫法：請重新選擇模型",
     modelNotAllowedForKey: "這把 Key 的分組權限不支援所選模型",
     cherryImportInvalid:
       "Cherry Studio 的匯入資訊不對（API 位址要用 https，Key 裡不能有空格），可以按下面的參數手動填寫",
@@ -2350,6 +2368,8 @@ const en: Messages = {
     server: "LuchiKey is having trouble. Try again later",
     unexpectedResponse:
       "LuchiKey sent something this app does not understand. Please update the app",
+    webPage:
+      "This network answered with a web page instead of LuchiKey. If the Wi-Fi needs you to sign in, do that in a browser and try again",
     local: "Something went wrong on this computer: {{message}}",
     redeemUsed: "This code has already been used",
     redeemAlreadyRedeemedBySelf: "You have already redeemed this code",
@@ -2377,6 +2397,17 @@ const en: Messages = {
       "Quotas and spending limits must be numbers from 0 to 1,000,000 (0 means no limit)",
     keyMultiGroupDisabled:
       "This site allows only one group per key. Keep just the main group and try again",
+    keyPrimaryGroupRequired:
+      "Choose a main group you can use for this key first",
+    keyTryAgain:
+      "This key's settings are being updated. Try again in a few seconds",
+    keyNameRequired: "Give the key a name",
+    keyNameTooLong: "The key name can be at most 100 characters",
+    keyExpiryInvalid:
+      "That expiry date does not work. Pick a future date or choose never",
+    keyUnavailable: "This custom key cannot be used. Choose another one",
+    keyModelsInvalid:
+      "One of the allowed models is not recognized. Choose the models again",
     modelNotAllowedForKey: "This key's group does not allow the selected model",
     cherryImportInvalid:
       "The Cherry Studio import details are not valid (the API address must use https and the key can't contain spaces). Fill in the settings below by hand instead",
