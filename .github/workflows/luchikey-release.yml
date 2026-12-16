@@ -3,6 +3,11 @@ name: LuchiKey Multi-Platform Build
 on:
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: "macOS runner label; another one helps when GitHub has none of these free"
+        required: false
+        default: "macos-26"
+        type: string
       include_macos_x64:
         description: "同时构建 macOS x86_64（Intel）包"
         required: false
@@ -280,7 +285,7 @@ jobs:
     if: github.repository == 'luchibei/luchikey-switch' || github.repository == 'luchibei/luchikey-switch-releases'
     name: Build macOS (${{ matrix.target }})
     needs: setup
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -365,7 +370,15 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "12.0"
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
           CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
-        run: pnpm tauri build --target ${{ matrix.target }} --bundles dmg,app
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A missing secret arrives as an empty string, and Tauri would then sign with the
+          # identity "" and fail. Without a certificate these must not be set at all.
+          for name in APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!name:-}" ]; then unset "$name"; fi
+          done
+          pnpm tauri build --target ${{ matrix.target }} --bundles dmg,app
 
       - name: Notarize and staple macOS artifacts (optional)
         if: steps.mac-codesign.outputs.enabled == 'true'
