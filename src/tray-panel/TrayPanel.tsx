@@ -45,7 +45,6 @@ import {
 } from "@/i18n/languages";
 import { cn } from "@/lib/utils";
 import { relayAccountApi } from "@/lib/api/relayAccount";
-import { subscriptionsApi } from "@/lib/api/relaySubscriptions";
 import { formatUsd } from "@/lib/luchikey/format";
 import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -1878,7 +1877,11 @@ function LuchikeyTrayCard({
   });
   const subscriptionsQuery = useQuery({
     queryKey: ["tray-panel-relay-subscriptions"],
-    queryFn: () => subscriptionsApi.list(),
+    // zod 模式与订阅接口只在托盘弹窗真正需要订阅进度时才加载，不拖慢弹出首帧
+    queryFn: async () => {
+      const { subscriptionsApi } = await import("@/lib/api/relaySubscriptions");
+      return subscriptionsApi.list();
+    },
     enabled: needSubscriptions,
     staleTime: 60_000,
     retry: false,

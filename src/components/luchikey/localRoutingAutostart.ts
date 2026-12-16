@@ -74,6 +74,11 @@ export async function maybePromptAutostartForLocalRouting(
     });
   };
 
+  // 超时自动消失不算用户已读：下次启用路由时仍会再提示一次，只有点「不再提示」才永久记录。
+  const releaseSession = () => {
+    if (!settled) promptedThisSession = false;
+  };
+
   toast.info(
     t("luchikey.localRoutingNotice.autostartTitle", {
       defaultValue: "建议同时开启开机自启",
@@ -124,7 +129,8 @@ export async function maybePromptAutostartForLocalRouting(
         }),
         onClick: markDismissed,
       },
-      onDismiss: markDismissed,
+      onDismiss: releaseSession,
+      onAutoClose: releaseSession,
     },
   );
 
