@@ -228,7 +228,7 @@ describe("checkRelayKey", () => {
     });
   });
 
-  it("prioritizes preferredOrigin and reports fallback origin across all three domains", async () => {
+  it("prioritizes preferredOrigin and reports fallback origin across all mirror domains", async () => {
     resetPreferredRelayOriginForTests();
     fetchModelsForConfig
       .mockRejectedValueOnce(new Error("cn timeout"))
@@ -258,6 +258,7 @@ describe("checkRelayKey", () => {
     resetPreferredRelayOriginForTests();
     fetchModelsForConfig
       .mockRejectedValueOnce(new Error("cc failed"))
+      .mockRejectedValueOnce(new Error("org failed"))
       .mockRejectedValueOnce(new Error("cn failed"))
       .mockResolvedValueOnce([
         { id: "claude-sonnet-4-6", ownedBy: "anthropic" },
@@ -271,7 +272,12 @@ describe("checkRelayKey", () => {
       chatModelCount: 1,
     });
     expect(fetchModelsForConfig).toHaveBeenNthCalledWith(
-      3,
+      2,
+      "https://app.luchikey.org",
+      "sk-com",
+    );
+    expect(fetchModelsForConfig).toHaveBeenNthCalledWith(
+      4,
       "https://sub2api.luchikey.com",
       "sk-com",
     );

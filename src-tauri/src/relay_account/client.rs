@@ -1581,17 +1581,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn three_domain_ring_failover_and_com_initial_origin() {
+    async fn mirror_ring_failover_and_com_initial_origin() {
         use std::io::{Read as _, Write as _};
         use std::net::TcpListener;
 
-        // 1) 官方三域初始化均共享统一凭据主机名，并按环形顺序输出候选域
+        // 1) 官方各镜像域初始化均共享统一凭据主机名，并按环形顺序输出候选域
         let cc = GatewayClient::new(crate::edition::HOME_URL).unwrap();
         assert_eq!(cc.host(), "sub2api.luchikey.com");
         assert_eq!(
             cc.candidate_origins(),
             vec![
                 crate::edition::HOME_URL,
+                crate::edition::HOME_ORG_URL,
                 crate::edition::HOME_CN_URL,
                 crate::edition::HOME_FALLBACK_URL,
             ]
@@ -1604,6 +1605,7 @@ mod tests {
                 crate::edition::HOME_CN_URL,
                 crate::edition::HOME_FALLBACK_URL,
                 crate::edition::HOME_URL,
+                crate::edition::HOME_ORG_URL,
             ]
         );
         let com = GatewayClient::new(crate::edition::HOME_FALLBACK_URL).unwrap();
@@ -1614,6 +1616,7 @@ mod tests {
             vec![
                 crate::edition::HOME_FALLBACK_URL,
                 crate::edition::HOME_URL,
+                crate::edition::HOME_ORG_URL,
                 crate::edition::HOME_CN_URL,
             ]
         );

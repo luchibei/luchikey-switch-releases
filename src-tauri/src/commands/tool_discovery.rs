@@ -1095,7 +1095,11 @@ pub(super) fn scan_cli_version_in(tool: &str, search_paths: &[std::path::PathBuf
                 .map_err(|e| launch_failure_detail(&tool_path, &e));
 
             #[cfg(not(target_os = "windows"))]
-            let output = run_probe_version_command(&tool_path, &new_path);
+            let output = run_probe_version_command(
+                &tool_path,
+                &new_path,
+                CommandDeadline::from_timeout(Some(INSTALL_PROBE_TIMEOUT)),
+            );
 
             let out = match output {
                 Ok(out) => out,
@@ -2500,7 +2504,7 @@ pub(super) const INSTALL_PROBE_TIMEOUT: std::time::Duration = std::time::Duratio
 /// 命令（#8653）、Codex 模型目录探测（#9764）早已这样补。解析不到登录 shell 时沿用继承的 PATH。
 /// 拼接用 `OsString`，继承 PATH 里的非 UTF-8 段原样保留。
 #[cfg(not(target_os = "windows"))]
-fn install_probe_base_path(
+pub(super) fn install_probe_base_path(
     login_path: Option<&str>,
     inherited: &std::ffi::OsStr,
 ) -> std::ffi::OsString {
@@ -2889,7 +2893,7 @@ impl CliLookupError {
         match self {
             Self::Missing => format!("{tool} is not installed"),
             Self::Disabled => {
-                format!("No enabled installation of {tool} is available in CC Switch")
+                format!("No enabled installation of {tool} is available in LuchiKey")
             }
             Self::Unrunnable => format!("No installed CLI for {tool} could run"),
             Self::Ambiguous => {
