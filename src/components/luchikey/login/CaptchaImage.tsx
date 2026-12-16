@@ -49,7 +49,10 @@ export function CaptchaImage({
           width={180}
           height={52}
           draggable={false}
-          className={cn("h-full w-full object-contain", loading && "opacity-40")}
+          className={cn(
+            "h-full w-full object-contain",
+            loading && "opacity-40",
+          )}
         />
       ) : failed ? (
         <RefreshCw className="lk-icon h-4 w-4" aria-hidden="true" />
