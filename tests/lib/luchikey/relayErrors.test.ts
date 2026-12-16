@@ -69,6 +69,16 @@ describe("relayErrorMessage", () => {
     }
   });
 
+  it("says how long an update of the gateway still takes", () => {
+    const error = { kind: "server", status: 503, message: "x" } as const;
+    expect(relayErrorMessage(t, { ...error, retryAfter: 60 })).toBe(
+      "LuchiKey 正在升级，请 60 秒 后再试",
+    );
+    expect(relayErrorMessage(t, error)).toBe(
+      "LuchiKey 服务暂时出错，请稍后再试",
+    );
+  });
+
   it("blames the Wi-Fi, not the app version, when a web page answers", () => {
     const error = {
       kind: "network",
