@@ -20,6 +20,7 @@ import { http, HttpResponse } from "msw";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import { server } from "../../msw/server";
+import { emitTauriEvent } from "../../msw/tauriMocks";
 import { buildRelayProvider } from "@/config/edition";
 import { DEFAULT_VISIBLE_APPS } from "@/config/appConfig";
 import type { Provider, VisibleApps } from "@/types";
@@ -952,6 +953,32 @@ describe("HomePage", () => {
       );
       // 只有 Codex 有这个入口
       expect(screen.queryAllByTestId("lk-codex-ws-badge")).toHaveLength(1);
+    } finally {
+      providersByApp.codex = prevCodex;
+      currentByApp.codex = prevCurrent;
+    }
+  });
+
+  it("follows the background check that turns WebSocket off on a filtering network", async () => {
+    const codexCard = buildRelayProvider("codex", "sk-codex-ws");
+    const prevCodex = providersByApp.codex;
+    const prevCurrent = currentByApp.codex;
+    providersByApp.codex = record(codexCard, codexOfficial);
+    currentByApp.codex = codexCard.id;
+    let state = "on";
+    server.use(
+      http.post("http://tauri.local/get_codex_websocket_state", () =>
+        HttpResponse.json(state),
+      ),
+    );
+    try {
+      renderHome();
+      const tile = await screen.findByTestId("lk-tool-card-codex");
+      await within(tile).findByTestId("lk-codex-ws-badge");
+      state = "upgradable";
+      emitTauriEvent("codex-websocket-changed", null);
+      await within(tile).findByTestId("lk-codex-ws-upgrade");
+      expect(within(tile).queryByTestId("lk-codex-ws-badge")).toBeNull();
     } finally {
       providersByApp.codex = prevCodex;
       currentByApp.codex = prevCurrent;

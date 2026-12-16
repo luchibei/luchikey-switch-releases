@@ -7,11 +7,17 @@
 //! 不能直接补上：网络悄悄拦住 WebSocket（不回应也不断开）时，Codex 每开一个会话都要先等
 //! 7 次、共约 112 秒才退回 HTTP（0.130、0.167 实测一致）。所以先用这份配置自己的地址和 Key、
 //! 按 Codex 自己的选路连一次，收发都通才写，而且只补这一个键；连不通什么都不改。
+//!
+//! 反过来，新写的配置默认就开着 WebSocket，写的时候并不知道这个网络放不放行。所以每次直连
+//! 写入后、以及软件启动后，[`watch`] 在后台用同样的办法核对一次：确实被拦住才去掉这个键，
+//! 让 Codex 直接走 HTTP；换到放行的网络后再自己加回来。
 
 use std::future::Future;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::Serialize;
+use tokio::sync::Notify;
 
 use crate::app_config::AppType;
 use crate::codex_config::{
@@ -29,7 +35,10 @@ use crate::mode::operation::{AppWrite, FileChange};
 use crate::mode::state::{op, PendingTarget};
 use crate::provider::Provider;
 use crate::proxy::request_compression::is_luchikey_gateway_host;
-use crate::proxy::ws::{provider_supports_native_responses_ws, try_codex_handshake};
+use crate::proxy::ws::{
+    answers_plain_http, provider_supports_native_responses_ws, try_codex_handshake,
+    HandshakeFailure,
+};
 use crate::store::AppState;
 
 use super::codex_direct::{off_runtime, read_config_text};
@@ -38,6 +47,13 @@ const SUPPORTS_WEBSOCKETS: &str = "supports_websockets";
 
 /// 试连的上限。Codex 自己每次等 15 秒；这里有人在界面上等着，正常网络一两秒内就有结果。
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 这一项是本模块因为网络拦截去掉的，不是用户没升级：网络放行后自己加回来。
+const TURNED_OFF_BY_US: &str = "codex_ws_off_network_filtered";
+/// 启动后等网络和 VPN 都起来再核对。
+const CHECK_AFTER_START: Duration = Duration::from_secs(20);
+/// 连着切几家，只核对最后停下的那家。
+const CHECK_AFTER_WRITE: Duration = Duration::from_secs(2);
 
 /// Codex 现在用的这份配置和 WebSocket 的关系。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -79,7 +95,8 @@ struct Target {
     api_key: String,
 }
 
-/// 看 live 里正在用的那张表。`provider` 是直连指针指着的那家。
+/// 看 live 里正在用的那张表。`provider` 是直连指针指着的那家。`Upgradable` 一定带目标；`On` 在
+/// 能试连时带目标。
 fn inspect(provider: &Provider, live: &str) -> (CodexWsState, Option<Target>) {
     const NO: (CodexWsState, Option<Target>) = (CodexWsState::NotApplicable, None);
     let Ok(doc) = live.parse::<toml::Value>() else {
@@ -110,32 +127,29 @@ fn inspect(provider: &Provider, live: &str) -> (CodexWsState, Option<Target>) {
     if !on_gateway {
         return NO;
     }
-    match table.get(SUPPORTS_WEBSOCKETS) {
-        Some(toml::Value::Boolean(true)) => return (CodexWsState::On, None),
-        Some(_) => return (CodexWsState::Off, None),
-        None => {}
-    }
-    // 行里写了 `false`、要转换格式等，都在这里挡住：和切换供应商时用的是同一个判断。
-    if !provider_supports_native_responses_ws(provider) {
-        return NO;
-    }
-    let Some(api_key) = extract_codex_experimental_bearer_token(live).or_else(|| {
-        provider
-            .settings_config
-            .get("auth")
-            .and_then(extract_codex_auth_api_key)
-    }) else {
-        return NO;
-    };
-    (
-        CodexWsState::Upgradable,
-        Some(Target {
+    let target = extract_codex_experimental_bearer_token(live)
+        .or_else(|| {
+            provider
+                .settings_config
+                .get("auth")
+                .and_then(extract_codex_auth_api_key)
+        })
+        .map(|api_key| Target {
             provider_id: provider.id.clone(),
             table_id: table_id.to_string(),
             base_url: base_url.trim().to_string(),
             api_key,
-        }),
-    )
+        });
+    match table.get(SUPPORTS_WEBSOCKETS) {
+        Some(toml::Value::Boolean(true)) => (CodexWsState::On, target),
+        Some(_) => (CodexWsState::Off, None),
+        // 行里写了 `false`、要转换格式等，都在这里挡住：和切换供应商时用的是同一个判断。
+        // 没有 Key 就没法试连，也不提示。
+        None if target.is_some() && provider_supports_native_responses_ws(provider) => {
+            (CodexWsState::Upgradable, target)
+        }
+        None => NO,
+    }
 }
 
 /// 直连模式下的状态和升级目标；不在直连模式时为 `None`。
@@ -174,55 +188,175 @@ pub async fn upgrade(state: &AppState) -> Result<CodexWsUpgrade, String> {
     .await
 }
 
+async fn read_direct_state(
+    state: &AppState,
+) -> Result<Option<(CodexWsState, Option<Target>)>, String> {
+    let db = state.db.clone();
+    off_runtime(move || direct_state(&db))
+        .await
+        .and_then(|found| found)
+        .map_err(|error| error.to_string())
+}
+
 async fn upgrade_with<F, Fut>(state: &AppState, handshake: F) -> Result<CodexWsUpgrade, String>
 where
     F: FnOnce(String, String) -> Fut,
-    Fut: Future<Output = Result<u64, String>>,
+    Fut: Future<Output = Result<u64, HandshakeFailure>>,
 {
-    let db = state.db.clone();
-    let Some((_, Some(target))) = off_runtime(move || direct_state(&db))
-        .await
-        .and_then(|found| found)
-        .map_err(|error| error.to_string())?
-    else {
+    let Some((CodexWsState::Upgradable, Some(target))) = read_direct_state(state).await? else {
         return Ok(CodexWsUpgrade::Unneeded);
     };
 
     // 试连要等网络，不拿切换锁：这期间用户照常可以切换供应商。
     let latency_ms = match handshake(target.base_url.clone(), target.api_key.clone()).await {
         Ok(latency_ms) => latency_ms,
-        Err(reason) => return Ok(CodexWsUpgrade::Kept { reason }),
+        Err(failure) => {
+            return Ok(CodexWsUpgrade::Kept {
+                reason: failure.reason,
+            })
+        }
     };
 
+    if !write(state, target, true).await? {
+        return Ok(CodexWsUpgrade::Unneeded);
+    }
+    if turned_off_by_us(state)? {
+        remember_turned_off(state, false)?;
+    }
+    Ok(CodexWsUpgrade::Upgraded { latency_ms })
+}
+
+fn turned_off_by_us(state: &AppState) -> Result<bool, String> {
+    state
+        .db
+        .get_bool_flag(TURNED_OFF_BY_US)
+        .map_err(|error| error.to_string())
+}
+
+fn remember_turned_off(state: &AppState, off: bool) -> Result<(), String> {
+    state
+        .db
+        .set_setting(TURNED_OFF_BY_US, if off { "true" } else { "false" })
+        .map_err(|error| error.to_string())
+}
+
+fn check_requested() -> &'static Notify {
+    static REQUESTED: OnceLock<Notify> = OnceLock::new();
+    REQUESTED.get_or_init(Notify::new)
+}
+
+/// 直连配置刚写完：请 [`watch`] 核对一次。没有人在等（测试、命令行）时什么都不发生。
+pub(super) fn request_check() {
+    check_requested().notify_one();
+}
+
+/// 后台一直跑：启动后核对一次，之后每次直连写入再核对。改了配置就调 `changed`。
+pub async fn watch(state: AppState, changed: impl Fn()) {
+    tokio::time::sleep(CHECK_AFTER_START).await;
+    loop {
+        match settle(&state).await {
+            Ok(true) => changed(),
+            Ok(false) => {}
+            Err(error) => log::warn!("核对 Codex WebSocket 失败，配置未动: {error}"),
+        }
+        check_requested().notified().await;
+        tokio::time::sleep(CHECK_AFTER_WRITE).await;
+    }
+}
+
+async fn settle(state: &AppState) -> Result<bool, String> {
+    settle_with(
+        state,
+        |base_url, api_key| async move {
+            try_codex_handshake(&base_url, &api_key, HANDSHAKE_TIMEOUT).await
+        },
+        |base_url| async move { answers_plain_http(&base_url, HANDSHAKE_TIMEOUT).await },
+    )
+    .await
+}
+
+/// 开着但被网络拦住就去掉；之前是因为被拦去掉的、现在通了就加回来。返回改没改配置。
+/// 拒绝连接、Key 不对、断网这些都不算被拦：走 HTTP 一样会遇到，去掉没有好处。
+async fn settle_with<F, Fut, G, Got>(
+    state: &AppState,
+    handshake: F,
+    answers_http: G,
+) -> Result<bool, String>
+where
+    F: Fn(String, String) -> Fut,
+    Fut: Future<Output = Result<u64, HandshakeFailure>>,
+    G: FnOnce(String) -> Got,
+    Got: Future<Output = bool>,
+{
+    let Some((found, Some(target))) = read_direct_state(state).await? else {
+        return Ok(false);
+    };
+    match found {
+        CodexWsState::On => {
+            // 试两次，再确认同一条路上普通请求有回应：一次丢包、网关正在重启都不算数。
+            for _ in 0..2 {
+                match handshake(target.base_url.clone(), target.api_key.clone()).await {
+                    Err(failure) if failure.filtered => {}
+                    _ => return Ok(false),
+                }
+            }
+            if !answers_http(target.base_url.clone()).await {
+                return Ok(false);
+            }
+            let written = write(state, target, false).await?;
+            if written {
+                remember_turned_off(state, true)?;
+                log::warn!("当前网络拦截 WebSocket，Codex 已改为直接走 HTTP");
+            }
+            Ok(written)
+        }
+        CodexWsState::Upgradable if turned_off_by_us(state)? => Ok(matches!(
+            upgrade_with(state, handshake).await?,
+            CodexWsUpgrade::Upgraded { .. }
+        )),
+        _ => Ok(false),
+    }
+}
+
+/// 拿切换锁，只加上（`on`）或去掉 `supports_websockets = true` 这一个键，其余字节不动。
+/// 现在的状态和目标与试连时不同就不写，返回 `false`。
+async fn write(state: &AppState, probed: Target, on: bool) -> Result<bool, String> {
     let _guard = lock_settled(state, &AppType::Codex)
         .await
         .map_err(|error| error.to_string())?;
     let db = state.db.clone();
-    let written = off_runtime(move || write(&db, &target))
+    off_runtime(move || write_locked(&db, &probed, on))
         .await
         .and_then(|written| written)
-        .map_err(|error| error.to_string())?;
-    Ok(if written {
-        CodexWsUpgrade::Upgraded { latency_ms }
-    } else {
-        CodexWsUpgrade::Unneeded
-    })
+        .map_err(|error| error.to_string())
 }
 
-/// 只补 `supports_websockets = true`，其余字节不动。现在的目标和试连的那个不同就不写。
-/// 调用方持有切换锁。
-fn write(db: &Database, probed: &Target) -> Result<bool, AppError> {
+fn write_locked(db: &Database, probed: &Target, on: bool) -> Result<bool, AppError> {
     let write = AppWrite::begin(db, AppType::Codex.as_str())?;
-    if !matches!(direct_state(db)?, Some((_, Some(now))) if now == *probed) {
+    let expected = if on {
+        CodexWsState::Upgradable
+    } else {
+        CodexWsState::On
+    };
+    if !matches!(
+        direct_state(db)?,
+        Some((found, Some(now))) if found == expected && now == *probed
+    ) {
         return Ok(false);
     }
-    let patch = TomlPatch {
-        // `seed` 只在缺这个键时写：读完到写之间用户自己写了 `false`，也不会被盖掉。
-        seed: vec![(
-            KeyPath::new(&["model_providers", &probed.table_id, SUPPORTS_WEBSOCKETS]),
-            toml_edit::value(true),
-        )],
-        ..TomlPatch::default()
+    let key = KeyPath::new(&["model_providers", &probed.table_id, SUPPORTS_WEBSOCKETS]);
+    // `seed` 只在缺这个键时写，`remove_if` 只在值还是 `true` 时删：读完到写之间用户自己写了
+    // `false`，两样都不会盖掉。
+    let patch = if on {
+        TomlPatch {
+            seed: vec![(key, toml_edit::value(true))],
+            ..TomlPatch::default()
+        }
+    } else {
+        TomlPatch {
+            remove_if: vec![(key, vec![toml_edit::Value::from(true)])],
+            ..TomlPatch::default()
+        }
     };
     write.run(
         op::APPLY,

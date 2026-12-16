@@ -55,6 +55,24 @@ fn live() -> String {
     fs::read_to_string(get_codex_config_path()).unwrap()
 }
 
+/// 连上了、但网络拦着 WebSocket（`filtered`），或者别的原因失败。
+fn failure(reason: &str, filtered: bool) -> HandshakeFailure {
+    HandshakeFailure {
+        reason: reason.to_string(),
+        filtered,
+    }
+}
+
+/// 同一个直连用户，配置里开着 WebSocket。
+async fn websocket_user() -> (AppState, String) {
+    let (state, without) =
+        old_user(&[relay_row("relay", "sub2api.luchikey.com", "")], "relay").await;
+    ProviderService::switch(&state, AppType::Codex, "relay").expect("switch");
+    assert_eq!(state_of(&state).unwrap(), CodexWsState::On);
+    assert_eq!(live().replace(FLAG, ""), without);
+    (state, without)
+}
+
 #[tokio::test]
 #[serial]
 async fn a_working_handshake_adds_only_the_flag() {
@@ -100,7 +118,7 @@ async fn a_failed_handshake_leaves_the_file_alone() {
     let _home = TestHome::new();
     let (state, before) =
         old_user(&[relay_row("relay", "sub2api.luchikey.com", "")], "relay").await;
-    let result = upgrade_with(&state, |_, _| async { Err("超时".to_string()) })
+    let result = upgrade_with(&state, |_, _| async { Err(failure("超时", true)) })
         .await
         .unwrap();
     assert_eq!(
@@ -222,7 +240,11 @@ fn only_a_direct_relay_config_without_the_flag_is_upgradable() {
     for (text, expected) in cases {
         let (state, target) = inspect(&relay, &text);
         assert_eq!(state, expected, "{text}");
-        assert_eq!(target.is_some(), expected == Upgradable, "{text}");
+        assert_eq!(
+            target.is_some(),
+            matches!(expected, Upgradable | On),
+            "{text}"
+        );
     }
 
     // 行里关掉了，或者这家要转换格式：live 里没写也不提示。
@@ -282,4 +304,127 @@ async fn local_routing_reports_the_route_and_is_never_rewritten() {
     crate::mode::controller::exit(&state, &AppType::Codex)
         .await
         .expect("exit");
+}
+
+/// 网络拦着 WebSocket：只去掉这一个键；放行后自己加回来，再往后不再动。
+#[tokio::test]
+#[serial]
+async fn a_network_that_filters_websocket_gets_http_until_it_lets_go() {
+    let _home = TestHome::new();
+    let (state, without) = websocket_user().await;
+    let probes = std::sync::atomic::AtomicUsize::new(0);
+    let filtered = |_: String, _: String| {
+        probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async { Err(failure("10 秒内没有回应", true)) }
+    };
+
+    assert!(settle_with(&state, filtered, |url| async move {
+        url == "https://sub2api.luchikey.com/v1"
+    })
+    .await
+    .unwrap());
+    assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(live(), without, "nothing else changed");
+    assert_eq!(state_of(&state).unwrap(), CodexWsState::Upgradable);
+
+    // 还拦着：不动。
+    assert!(!settle_with(&state, filtered, |_| async { true })
+        .await
+        .unwrap());
+    assert_eq!(live(), without);
+
+    // 换了网络：自己加回来。
+    assert!(
+        settle_with(&state, |_, _| async { Ok(30) }, |_| async { true })
+            .await
+            .unwrap()
+    );
+    assert_eq!(state_of(&state).unwrap(), CodexWsState::On);
+    assert!(!turned_off_by_us(&state).unwrap());
+}
+
+/// 没有确凿证据说明是网络在拦，就不动。
+#[tokio::test]
+#[serial]
+async fn anything_short_of_filtering_leaves_websocket_on() {
+    let _home = TestHome::new();
+    let (state, _) = websocket_user().await;
+    let before = live();
+    type Answers = [Result<u64, HandshakeFailure>; 2];
+    let cases: [(&str, Answers, bool); 5] = [
+        ("it works", [Ok(20), Ok(20)], true),
+        (
+            "refused, offline or a bad key",
+            [Err(failure("HTTP 401", false)), Err(failure("", true))],
+            true,
+        ),
+        ("one lost packet", [Err(failure("", true)), Ok(20)], true),
+        (
+            "the second try fails for another reason",
+            [Err(failure("", true)), Err(failure("断网", false))],
+            true,
+        ),
+        (
+            "the gateway does not answer plain requests either",
+            [Err(failure("", true)), Err(failure("", true))],
+            false,
+        ),
+    ];
+    for (what, answers, http) in cases {
+        let answers = std::sync::Mutex::new(answers.into_iter());
+        let changed = settle_with(
+            &state,
+            |_, _| {
+                let answer = answers.lock().unwrap().next().expect("at most two probes");
+                async move { answer }
+            },
+            |_| async move { http },
+        )
+        .await
+        .unwrap();
+        assert!(!changed, "{what}");
+        assert_eq!(live(), before, "{what}");
+        assert!(!turned_off_by_us(&state).unwrap(), "{what}");
+    }
+}
+
+/// 老用户从没升级过：后台不替他改，只有点了按钮才改。
+#[tokio::test]
+#[serial]
+async fn the_background_check_never_upgrades_an_untouched_config() {
+    let _home = TestHome::new();
+    let (state, before) =
+        old_user(&[relay_row("relay", "sub2api.luchikey.com", "")], "relay").await;
+    let changed = settle_with(
+        &state,
+        |_, _| async { panic!("no probe") },
+        |_| async { panic!("no probe") },
+    )
+    .await
+    .unwrap();
+    assert!(!changed);
+    assert_eq!(live(), before);
+}
+
+/// 核对期间用户换了配置：核对的结果对不上，什么都不写，也不记「是我们关的」。
+#[tokio::test]
+#[serial]
+async fn a_change_during_the_check_cancels_turning_it_off() {
+    let _home = TestHome::new();
+    let (state, _) = websocket_user().await;
+    let edited = live().replace("sk-relay", "sk-other");
+    let during = edited.clone();
+    let changed = settle_with(
+        &state,
+        |_, _| async { Err(failure("", true)) },
+        |_| async move {
+            fs::write(get_codex_config_path(), during).unwrap();
+            true
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!changed);
+    assert_eq!(live(), edited);
+    assert!(!turned_off_by_us(&state).unwrap());
 }

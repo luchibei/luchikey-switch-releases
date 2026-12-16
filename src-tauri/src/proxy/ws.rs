@@ -61,7 +61,7 @@ use std::borrow::Cow;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::{
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
     Arc, Mutex, OnceLock,
 };
 use std::task::{Context, Poll};
@@ -86,7 +86,16 @@ const PROXY_AUTH_PLACEHOLDER: &str = "PROXY_MANAGED";
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const WS_DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Per-candidate handshake budget for non-final LuchiKey mirrors (prevents 45-90s serial stalls).
-const WS_MULTI_DOMAIN_HANDSHAKE_BUDGET: Duration = Duration::from_secs(8);
+const WS_MULTI_DOMAIN_HANDSHAKE_BUDGET: Duration = Duration::from_secs(6);
+/// All LuchiKey mirrors together. Codex hangs up after 15 s and then tries six more times, so
+/// the answer (including "use HTTP") has to be out before that.
+const WS_MULTI_DOMAIN_TOTAL_BUDGET: Duration = Duration::from_secs(12);
+/// How many mirrors have to leave the upgrade unanswered before the network is taken to
+/// filter WebSocket.
+const WS_FILTERED_AFTER: usize = 2;
+/// How long new Codex sessions go straight to HTTP after that. Short enough that moving to
+/// another network brings WebSocket back on its own.
+const WS_FILTERED_MEMORY: Duration = Duration::from_secs(10 * 60);
 const WS_CLOSE_GRACE_TIMEOUT: Duration = Duration::from_millis(250);
 const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Codex sends each message as one frame and inflated messages arrive as one frame, so a
@@ -598,6 +607,15 @@ pub async fn handle_responses_websocket(
             );
             return upgrade_required_response();
         }
+        // Not a failure of the provider: the same request goes through over HTTP, so the
+        // circuit breaker must not hear about it.
+        Err(WsDialError::Filtered(reason)) => {
+            log::warn!(
+                "[Codex WS] This network filters WebSocket, using HTTP for '{}': {reason}",
+                provider.name
+            );
+            return upgrade_required_response();
+        }
         Err(WsDialError::UpstreamHttp {
             status, message, ..
         }) => {
@@ -625,6 +643,7 @@ pub async fn handle_responses_websocket(
         Err(WsDialError::Transport {
             is_timeout,
             message,
+            ..
         }) => {
             if let Some(permit) = permit {
                 let _ = state
@@ -1712,13 +1731,16 @@ pub(crate) async fn try_codex_handshake(
     base_url: &str,
     api_key: &str,
     timeout: Duration,
-) -> Result<u64, String> {
+) -> Result<u64, HandshakeFailure> {
     let endpoint = format!("{}/responses", base_url.trim().trim_end_matches('/'));
-    let (http_url, ws_url) = to_http_and_ws_urls(&endpoint).map_err(|e| e.to_string())?;
-    let uri: Uri = ws_url.parse().map_err(|e| format!("{e}"))?;
+    let (http_url, ws_url) =
+        to_http_and_ws_urls(&endpoint).map_err(|e| HandshakeFailure::other(e.to_string()))?;
+    let uri: Uri = ws_url
+        .parse()
+        .map_err(|e| HandshakeFailure::other(format!("{e}")))?;
     let mut headers = HeaderMap::new();
-    let mut bearer =
-        HeaderValue::from_str(&format!("Bearer {api_key}")).map_err(|e| e.to_string())?;
+    let mut bearer = HeaderValue::from_str(&format!("Bearer {api_key}"))
+        .map_err(|e| HandshakeFailure::other(e.to_string()))?;
     bearer.set_sensitive(true);
     headers.insert(header::AUTHORIZATION, bearer);
     headers.insert(
@@ -1743,17 +1765,26 @@ pub(crate) async fn try_codex_handshake(
     )
     .await
     .map_err(|error| {
-        crate::panic_hook::sanitize_diagnostic_text(&match error {
+        let filtered = matches!(
+            error,
+            WsDialError::Filtered(_)
+                | WsDialError::Transport {
+                    unanswered: true,
+                    ..
+                }
+        );
+        let reason = crate::panic_hook::sanitize_diagnostic_text(&match error {
             WsDialError::Transport {
                 is_timeout: true, ..
             } => format!("{} 秒内没有回应", timeout.as_secs()),
-            WsDialError::FallbackToHttp(message) | WsDialError::Transport { message, .. } => {
-                message
-            }
+            WsDialError::FallbackToHttp(message)
+            | WsDialError::Filtered(message)
+            | WsDialError::Transport { message, .. } => message,
             WsDialError::UpstreamHttp {
                 status, message, ..
             } => format!("HTTP {}: {message}", status.as_u16()),
-        })
+        });
+        HandshakeFailure { reason, filtered }
     })?;
     let latency_ms = start.elapsed().as_millis() as u64;
 
@@ -1775,8 +1806,62 @@ pub(crate) async fn try_codex_handshake(
     let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
     match echoed {
         Some(()) => Ok(latency_ms),
-        None => Err("WebSocket 已连上，但收不到回应".to_string()),
+        None => Err(HandshakeFailure::other(
+            "WebSocket 已连上，但收不到回应".to_string(),
+        )),
     }
+}
+
+/// Why [`try_codex_handshake`] did not get through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HandshakeFailure {
+    pub reason: String,
+    /// The host was reached but the upgrade got no answer: Codex would wait for nothing here.
+    /// Any other failure hits plain HTTP just the same. A 101 without a pong does not count:
+    /// this turns WebSocket off on its own, and a gateway that stopped answering pings must
+    /// not do that to everyone at once.
+    pub filtered: bool,
+}
+
+impl HandshakeFailure {
+    fn other(reason: String) -> Self {
+        Self {
+            reason,
+            filtered: false,
+        }
+    }
+}
+
+/// Whether the host answers an ordinary request over the very connection WebSocket would use.
+/// Tells a network that filters WebSocket from a gateway that is simply not answering.
+pub(crate) async fn answers_plain_http(base_url: &str, timeout: Duration) -> bool {
+    let endpoint = format!("{}/models", base_url.trim().trim_end_matches('/'));
+    let Ok((http_url, ws_url)) = to_http_and_ws_urls(&endpoint) else {
+        return false;
+    };
+    let Ok(uri) = ws_url.parse::<Uri>() else {
+        return false;
+    };
+    let proxy = super::http_client::env_proxy_url_for(&http_url);
+    let request = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        uri.path(),
+        host_header_for_uri(&uri)
+    );
+    tokio::time::timeout(timeout, async {
+        let mut stream = connect_ws_stream(&uri, WsEgress::Fixed(proxy.as_deref()))
+            .await
+            .ok()?;
+        stream.write_all(request.as_bytes()).await.ok()?;
+        stream.flush().await.ok()?;
+        let mut head = [0u8; 7];
+        stream.read_exact(&mut head).await.ok()?;
+        (&head == b"HTTP/1.").then_some(())
+    })
+    .await
+    .ok()
+    .flatten()
+    .is_some()
 }
 
 // ============================================================================
@@ -1799,7 +1884,16 @@ enum WsDialError {
         /// The gateway application answered, so the domain itself works.
         from_gateway: bool,
     },
-    Transport { is_timeout: bool, message: String },
+    Transport {
+        is_timeout: bool,
+        /// The host was connected (TLS included) but never answered the upgrade. That is what
+        /// a network that filters WebSocket looks like; a network that is down fails earlier.
+        unanswered: bool,
+        message: String,
+    },
+    /// LuchiKey mirrors were reached but left the upgrade unanswered: this network filters
+    /// WebSocket, and plain HTTP is the way through.
+    Filtered(String),
 }
 
 #[derive(Clone)]
@@ -1841,6 +1935,31 @@ fn host_header_for_uri(uri: &Uri) -> String {
     }
 }
 
+/// Until when this network is taken to filter WebSocket (see [`WS_FILTERED_AFTER`]).
+#[derive(Default)]
+struct WsFilteredNetwork(Mutex<Option<Instant>>);
+
+impl WsFilteredNetwork {
+    fn is_active_at(&self, now: Instant) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some_and(|until| now < until)
+    }
+
+    fn remember_at(&self, now: Instant) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(now + WS_FILTERED_MEMORY);
+    }
+}
+
+fn global_ws_filtered_network() -> &'static WsFilteredNetwork {
+    static NETWORK: OnceLock<WsFilteredNetwork> = OnceLock::new();
+    NETWORK.get_or_init(WsFilteredNetwork::default)
+}
+
 async fn dial_upstream_ws_with_failover(
     ws_uri: &Uri,
     outbound_headers: &HeaderMap,
@@ -1849,6 +1968,12 @@ async fn dial_upstream_ws_with_failover(
 ) -> Result<DialedUpstreamWs, WsDialError> {
     if let Some((family_key, configured_idx)) = ws_uri.host().and_then(split_luchikey_gateway_host)
     {
+        let filtered = global_ws_filtered_network();
+        if filtered.is_active_at(Instant::now()) {
+            return Err(WsDialError::FallbackToHttp(
+                "this network was just seen filtering WebSocket".to_string(),
+            ));
+        }
         let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
         let offer_deflate = !upload_compression_disabled();
         let mut candidates = Vec::with_capacity(plan.order.len());
@@ -1865,7 +1990,7 @@ async fn dial_upstream_ws_with_failover(
             }
         }
         if candidates.len() > 1 {
-            return dial_candidates(
+            let dialed = dial_candidates(
                 &candidates,
                 Some((health, &family_key, configured_idx, &plan)),
                 outbound_headers,
@@ -1873,6 +1998,10 @@ async fn dial_upstream_ws_with_failover(
                 WsEgress::App,
             )
             .await;
+            if matches!(dialed, Err(WsDialError::Filtered(_))) {
+                filtered.remember_at(Instant::now());
+            }
+            return dialed;
         }
     }
 
@@ -1940,14 +2069,23 @@ async fn dial_candidates(
     egress: WsEgress<'_>,
 ) -> Result<DialedUpstreamWs, WsDialError> {
     let mut last_error: Option<WsDialError> = None;
+    let mut unanswered_count = 0;
+    let deadline = domain_failover.map(|_| Instant::now() + WS_MULTI_DOMAIN_TOTAL_BUDGET);
 
     for (idx, candidate) in candidates.iter().enumerate() {
         let has_next = idx + 1 < candidates.len();
-        let attempt_timeout = if has_next {
+        let mut attempt_timeout = if has_next {
             handshake_timeout.min(WS_MULTI_DOMAIN_HANDSHAKE_BUDGET)
         } else {
             handshake_timeout
         };
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            attempt_timeout = attempt_timeout.min(left);
+        }
         match dial_single_candidate(candidate, outbound_headers, attempt_timeout, egress).await {
             Ok(dialed) => {
                 if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
@@ -2020,10 +2158,18 @@ async fn dial_candidates(
                     from_gateway,
                 });
             }
+            Err(filtered @ WsDialError::Filtered(_)) => return Err(filtered),
             Err(WsDialError::Transport {
                 is_timeout,
+                unanswered,
                 message,
             }) => {
+                if unanswered && domain_failover.is_some() {
+                    unanswered_count += 1;
+                }
+                if unanswered_count >= WS_FILTERED_AFTER || (unanswered_count > 0 && !has_next) {
+                    return Err(WsDialError::Filtered(message));
+                }
                 if has_next {
                     log::warn!(
                         "[Codex WS] LuchiKey mirror {} failed ({message}), rotating to next domain",
@@ -2031,6 +2177,7 @@ async fn dial_candidates(
                     );
                     last_error = Some(WsDialError::Transport {
                         is_timeout,
+                        unanswered,
                         message,
                     });
                     continue;
@@ -2046,14 +2193,21 @@ async fn dial_candidates(
                 }
                 return Err(WsDialError::Transport {
                     is_timeout,
+                    unanswered,
                     message,
                 });
             }
         }
     }
 
+    if unanswered_count > 0 {
+        return Err(WsDialError::Filtered(
+            "out of time after a mirror left the upgrade unanswered".to_string(),
+        ));
+    }
     Err(last_error.unwrap_or(WsDialError::Transport {
         is_timeout: false,
+        unanswered: false,
         message: "No WebSocket upstream candidates available".to_string(),
     }))
 }
@@ -2064,13 +2218,16 @@ async fn dial_single_candidate(
     handshake_timeout: Duration,
     egress: WsEgress<'_>,
 ) -> Result<DialedUpstreamWs, WsDialError> {
+    let connected = AtomicBool::new(false);
     let dial_fut = async {
         let stream = connect_ws_stream(&candidate.uri, egress)
             .await
             .map_err(|e| WsDialError::Transport {
                 is_timeout: matches!(e, ProxyError::Timeout(_)),
+                unanswered: false,
                 message: e.to_string(),
             })?;
+        connected.store(true, Ordering::Relaxed);
 
         let mut req_builder = http::Request::builder()
             .method(http::Method::GET)
@@ -2094,6 +2251,7 @@ async fn dial_single_candidate(
 
         let request = req_builder.body(()).map_err(|e| WsDialError::Transport {
             is_timeout: false,
+            unanswered: false,
             message: format!("Failed to build upstream WS handshake request: {e}"),
         })?;
 
@@ -2150,6 +2308,7 @@ async fn dial_single_candidate(
             }
             Err(err) => Err(WsDialError::Transport {
                 is_timeout: false,
+                unanswered: true,
                 message: format!("WS handshake failed: {err}"),
             }),
         }
@@ -2159,6 +2318,7 @@ async fn dial_single_candidate(
         .await
         .map_err(|_| WsDialError::Transport {
             is_timeout: true,
+            unanswered: connected.load(Ordering::Relaxed),
             message: format!(
                 "Upstream WS handshake timed out after {}s",
                 handshake_timeout.as_secs()
@@ -3735,17 +3895,21 @@ mod tests {
             )
         })
         .await;
-        let error = attempt(refused).await.unwrap_err();
+        let HandshakeFailure {
+            reason: error,
+            filtered,
+        } = attempt(refused).await.unwrap_err();
         assert!(
             error.contains("401") && error.contains("Invalid API key"),
             "{error}"
         );
         assert!(!error.contains("sk-user"), "{error}");
+        assert!(!filtered, "the gateway answered, the network is fine");
 
         // Silently filtered: no answer to the upgrade at all.
         let started = Instant::now();
         let silent = spawn_fixed_reply_server(|_| String::new()).await;
-        assert!(attempt(silent).await.is_err());
+        assert!(attempt(silent).await.unwrap_err().filtered);
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "bounded by the timeout"
@@ -3753,13 +3917,130 @@ mod tests {
 
         // 101 comes back, but no frame ever does.
         let muted = spawn_fixed_reply_server(switching_protocols).await;
-        assert!(attempt(muted).await.is_err(), "a 101 alone must not count");
+        assert!(
+            !attempt(muted)
+                .await
+                .expect_err("a 101 alone must not count")
+                .filtered,
+            "the upgrade was answered"
+        );
 
         // Nobody listens.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let closed = listener.local_addr().unwrap().port();
         drop(listener);
-        assert!(attempt(closed).await.is_err());
+        assert!(
+            !attempt(closed).await.unwrap_err().filtered,
+            "an unreachable host says nothing about WebSocket"
+        );
+    }
+
+    #[tokio::test]
+    async fn plain_http_check_needs_an_http_answer() {
+        let short = Duration::from_millis(600);
+        let url = |port: u16| format!("http://127.0.0.1:{port}/v1");
+        let refusing = spawn_fixed_reply_server(|head| {
+            assert!(head.starts_with("GET /v1/models HTTP/1.1\r\n"), "{head}");
+            assert!(!head.to_ascii_lowercase().contains("authorization"));
+            "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n".to_string()
+        })
+        .await;
+        assert!(answers_plain_http(&url(refusing), short).await);
+        let silent = spawn_fixed_reply_server(|_| String::new()).await;
+        assert!(!answers_plain_http(&url(silent), short).await);
+    }
+
+    /// Accepts connections and never answers, like a network that drops the upgrade.
+    async fn spawn_silent_server() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "ws://127.0.0.1:{}/v1/responses",
+            listener.local_addr().unwrap().port()
+        );
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = hits.clone();
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                open.push(socket);
+            }
+        });
+        (url, hits)
+    }
+
+    async fn dial_mirrors(urls: [&str; 3]) -> Result<DialedUpstreamWs, WsDialError> {
+        dial_upstream_ws_with_luchikey_targets(
+            "sub2api.luchikey.com",
+            urls,
+            &WsLuchiKeyDomainHealth::new(),
+            &HeaderMap::new(),
+            Duration::from_millis(300),
+        )
+        .await
+    }
+
+    /// A network that swallows WebSocket: two silent mirrors settle it, the rest is not tried,
+    /// and Codex is told to use HTTP instead of retrying for two minutes.
+    #[tokio::test]
+    async fn ws_two_silent_mirrors_mean_the_network_filters_websocket() {
+        let (silent_a, hits_a) = spawn_silent_server().await;
+        let (silent_b, hits_b) = spawn_silent_server().await;
+        let (silent_c, hits_c) = spawn_silent_server().await;
+        let result = dial_mirrors([&silent_a, &silent_b, &silent_c]).await;
+        assert!(
+            matches!(result, Err(WsDialError::Filtered(_))),
+            "{:?}",
+            result.err()
+        );
+        let hits: usize = [hits_a, hits_b, hits_c]
+            .iter()
+            .map(|hits| hits.load(Ordering::SeqCst))
+            .sum();
+        assert_eq!(hits, 2, "the third mirror is not worth the wait");
+    }
+
+    /// One silent mirror is not enough while another one works, and a network that is simply
+    /// down must stay an error: HTTP would not get through either.
+    #[tokio::test]
+    async fn ws_silence_is_only_filtering_when_no_mirror_works() {
+        let (silent, _) = spawn_silent_server().await;
+        let (working, _cap) = spawn_mock_responses_ws_server().await;
+        let working = format!("ws://127.0.0.1:{working}/v1/responses");
+        let closed = {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            format!(
+                "ws://127.0.0.1:{}/v1/responses",
+                listener.local_addr().unwrap().port()
+            )
+        };
+
+        let mut dialed = dial_mirrors([&silent, &working, &working])
+            .await
+            .expect("the second mirror works");
+        let _ = dialed.stream.close(None).await;
+
+        assert!(matches!(
+            dial_mirrors([&closed, &closed, &closed]).await,
+            Err(WsDialError::Transport {
+                unanswered: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            dial_mirrors([&silent, &closed, &closed]).await,
+            Err(WsDialError::Filtered(_))
+        ));
+    }
+
+    #[test]
+    fn ws_filtered_network_is_forgotten_after_a_while() {
+        let network = WsFilteredNetwork::default();
+        let now = Instant::now();
+        assert!(!network.is_active_at(now));
+        network.remember_at(now);
+        assert!(network.is_active_at(now + WS_FILTERED_MEMORY - Duration::from_secs(1)));
+        assert!(!network.is_active_at(now + WS_FILTERED_MEMORY));
     }
 
     #[tokio::test]

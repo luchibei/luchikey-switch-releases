@@ -1917,6 +1917,18 @@ pub fn run() {
                 crate::services::provider::codex_official_models::start_background_checks(
                     state.inner().clone(),
                 );
+                // 直连中转站的 Codex：网络拦 WebSocket 时改走 HTTP，放行后再改回来。
+                let ws_app = app_handle.clone();
+                tauri::async_runtime::spawn(
+                    crate::services::provider::codex_ws_upgrade::watch(
+                        state.inner().clone(),
+                        move || {
+                            if let Err(e) = ws_app.emit("codex-websocket-changed", ()) {
+                                log::warn!("发射 codex-websocket-changed 事件失败: {e}");
+                            }
+                        },
+                    ),
+                );
                 // 为本机已保存的官方账号补齐卡片，保留其他设备同步来的卡片配置。
                 let sync_handle = app_handle.clone();
                 tauri::async_runtime::spawn(async move {

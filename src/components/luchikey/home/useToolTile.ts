@@ -1,10 +1,11 @@
 import { useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import { proxyApi } from "@/lib/api/proxy";
 import type { RelayAppId } from "@/config/edition";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useProvidersQuery } from "@/lib/query";
 import { proxyKeys, useAppMode } from "@/lib/query/proxy";
 import type { AppMode, CodexWebSocketState } from "@/types/proxy";
@@ -76,6 +77,15 @@ export function useToolRelayState(
     queryFn: () => proxyApi.getCodexWebSocketState(),
     enabled: appId === "codex" && mode === "relay",
     placeholderData: (previousData) => previousData,
+  });
+  // 后台核对网络后会自己开关 WebSocket，供应商列表不变
+  const queryClient = useQueryClient();
+  useTauriEvent("codex-websocket-changed", () => {
+    if (appId === "codex") {
+      void queryClient.invalidateQueries({
+        queryKey: proxyKeys.codexWebSocket,
+      });
+    }
   });
   const inUse =
     mode === "relay" && data?.currentProviderId
