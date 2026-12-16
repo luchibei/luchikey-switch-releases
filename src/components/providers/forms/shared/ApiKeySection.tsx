@@ -19,6 +19,8 @@ interface ApiKeySectionProps {
     thirdParty: string;
   };
   disabled?: boolean;
+  /** 输入框下方的红字 */
+  error?: string;
   /** 保存时会校验 Key 非空的表单才传；官方 / 云厂商 / 禁用时不标星 */
   required?: boolean;
   isPartner?: boolean;
@@ -40,6 +42,7 @@ export function ApiKeySection({
   required = false,
   partnerPromotionKey,
   hint,
+  error,
 }: ApiKeySectionProps) {
   const { t } = useTranslation();
 
@@ -111,6 +114,7 @@ export function ApiKeySection({
         ) : null
       }
       hint={promotion || hint || undefined}
+      error={error}
     />
   );
 }

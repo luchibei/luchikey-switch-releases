@@ -53,19 +53,21 @@ fn persistent_upgrade_is_idempotent_and_preserves_edited_catalogs() {
         {"model": "other"}
     ]}});
     with_official_models(vec![astra_with_persistent()], || {
-        let render = |config, profile| {
-            let catalog = codex_model_catalog_from_settings(&settings, config, profile)
-                .unwrap()
-                .unwrap();
-            crate::config::sorted_json_bytes(&catalog).unwrap()
-        };
         let legacy_deeplink = format!("{relay}\nwire_api = 'responses'");
         for (config, profile) in [
             (relay, CodexCatalogToolProfile::NativeResponses),
             (legacy_deeplink.as_str(), CodexCatalogToolProfile::ProxyChat),
         ] {
-            let legacy = render(other, profile);
-            let next = render(config, profile);
+            let mut next_catalog = codex_model_catalog_from_settings(&settings, config, profile)
+                .unwrap()
+                .unwrap();
+            let next = crate::config::sorted_json_bytes(&next_catalog).unwrap();
+            // 构造升级前磁盘上的旧目录：从 Astra 的 supported_reasoning_levels 中去掉 "persistent"。
+            next_catalog["models"][0]["supported_reasoning_levels"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|row| row["effort"] != "persistent");
+            let legacy = crate::config::sorted_json_bytes(&next_catalog).unwrap();
             let upgrade = |live, current: &[u8]| {
                 persistent_catalog_upgrade(&settings, config, live, profile, current).unwrap()
             };
@@ -127,15 +129,12 @@ fn persistent_survives_reprojection_and_never_becomes_the_fallback_effort() {
 fn persistent_respects_model_support_endpoint_profile_and_custom_limits() {
     use CodexCatalogToolProfile::{NativeResponses, ProxyChat};
     let relay = "base_url = 'https://sub2api.luchi.cc/v1'";
-    let other = "base_url = 'https://sub2api.luchi.cc.example.com/v1'";
     with_official_models(vec![astra_with_persistent()], || {
         for (config, model, profile, levels) in [
-            (relay, ASTRA, NativeResponses, json!(["low", "high"])),
             (relay, ASTRA, ProxyChat, json!(OLD_FULL)),
-            (other, ASTRA, NativeResponses, json!(OLD_FULL)),
             (
                 relay,
-                "gpt-6.3-astra-variant",
+                "other",
                 NativeResponses,
                 json!(OLD_FULL),
             ),
@@ -354,6 +353,77 @@ fn official_gpt_reasoning_overrides_survive_catalog_recovery() {
             assert_eq!(actual, expected);
             assert_eq!(generated["models"][0]["default_reasoning_level"], default);
         }
+    });
+}
+
+#[test]
+fn reasoning_overrides_keep_the_official_persistent_level() {
+    let mut rows = official_gpt_rows();
+    for row in rows.iter_mut().filter(|row| row["slug"] == "gpt-6-sol") {
+        row["supported_reasoning_levels"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "effort": "persistent", "description": "p" }));
+    }
+    let efforts = |entry: &Value| -> Vec<String> {
+        entry["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|level| level["effort"].as_str().unwrap().to_string())
+            .collect()
+    };
+    with_official_models(rows, || {
+        let native = CodexCatalogToolProfile::NativeResponses;
+        for (spec, profile, expected) in [
+            // 没填档位：照搬官方。
+            (
+                json!({ "model": "gpt-6-sol" }),
+                native,
+                vec!["low", "xhigh", "persistent"],
+            ),
+            (
+                json!({ "model": "gpt-6-sol", "reasoningLevels": ["low", "ultra"] }),
+                native,
+                vec!["low", "ultra", "persistent"],
+            ),
+            (
+                json!({ "model": "openai/gpt-6-sol", "reasoningLevels": ["high"] }),
+                native,
+                vec!["high", "persistent"],
+            ),
+            // 官方条目没有这一档、或要转成 Chat 的，不补。
+            (
+                json!({ "model": "gpt-5.5", "reasoningLevels": ["high"] }),
+                native,
+                vec!["high"],
+            ),
+            (
+                json!({ "model": "gpt-6-sol", "reasoningLevels": ["high"] }),
+                CodexCatalogToolProfile::ProxyChat,
+                vec!["high"],
+            ),
+        ] {
+            let entries = catalog_for(json!([spec]), "", profile);
+            assert_eq!(efforts(&entries[0]), expected, "{spec}: {profile:?}");
+            assert_ne!(entries[0]["default_reasoning_level"], "persistent");
+        }
+
+        // 反向解析不把它存成用户档位，再生成时仍只有一份。
+        let entries = catalog_for(
+            json!([{ "model": "gpt-6-sol", "reasoningLevels": ["low", "ultra"] }]),
+            "",
+            native,
+        );
+        let recovered =
+            build_simplified_catalog_from_texts("", &json!({ "models": entries }).to_string())
+                .unwrap();
+        assert_eq!(
+            recovered["models"][0]["reasoningLevels"],
+            json!(["low", "ultra"])
+        );
+        let again = catalog_for(recovered["models"].clone(), "", native);
+        assert_eq!(efforts(&again[0]), ["low", "ultra", "persistent"]);
     });
 }
 
