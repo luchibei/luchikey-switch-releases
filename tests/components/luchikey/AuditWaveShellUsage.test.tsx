@@ -532,6 +532,15 @@ describe("P1-13: mirror badge, proxy/WS badges, and quick model switcher", () =>
     });
     expect(quickModelOptionsFor("codex", "gpt-5.4")[0]).toBe("gpt-5.4");
     expect(quickModelOptionsFor("claude", "claude-sonnet-4-6")).toEqual([]);
+    // 知道这把 Key 能用什么就只列这些：新版本在前，不混进预设里的老模型
+    expect(
+      quickModelOptionsFor("codex", "gpt-6.2-sol", [
+        "o3",
+        "gpt-6.9-sol",
+        "gpt-6.2-sol",
+        "gpt-6.10-sol",
+      ]),
+    ).toEqual(["gpt-6.2-sol", "gpt-6.10-sol", "gpt-6.9-sol", "o3"]);
   });
 
   it("shows mirror domain badge in TitleStrip", () => {

@@ -959,6 +959,84 @@ describe("HomePage", () => {
     }
   });
 
+  describe("quick model menu", () => {
+    const openMenu = async (
+      check: () => Promise<unknown>,
+      inspect: (
+        user: ReturnType<typeof userEvent.setup>,
+        menu: HTMLElement,
+      ) => Promise<void>,
+    ) => {
+      const user = userEvent.setup();
+      const codexCard = buildRelayProvider("codex", "sk-codex-models");
+      const prevCodex = providersByApp.codex;
+      const prevCurrent = currentByApp.codex;
+      providersByApp.codex = record(codexCard, codexOfficial);
+      currentByApp.codex = codexCard.id;
+      relayHelpers.checkRelayKey.mockReset().mockImplementation(check);
+      try {
+        renderHome();
+        const tile = await screen.findByTestId("lk-tool-card-codex");
+        const trigger = await within(tile).findByTestId(
+          "lk-tool-model-trigger",
+        );
+        // 没打开菜单就不去要列表
+        expect(relayHelpers.checkRelayKey).not.toHaveBeenCalled();
+        await user.click(trigger);
+        await inspect(user, await screen.findByRole("menu"));
+      } finally {
+        providersByApp.codex = prevCodex;
+        currentByApp.codex = prevCurrent;
+      }
+    };
+    const names = (menu: HTMLElement) =>
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+
+    it("lists what the key can really use, newest first", async () => {
+      let answer: (value: unknown) => void = () => {};
+      await openMenu(
+        () => new Promise((resolve) => (answer = resolve)),
+        async (_user, menu) => {
+          expect(names(menu)).toEqual([
+            "正在读取这把 Key 能用的模型…",
+            "gpt-6.2-sol",
+          ]);
+          answer({
+            status: "ok",
+            apps: ["codex"],
+            models: {},
+            catalog: {
+              codex: ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"],
+              gemini: [],
+            },
+          });
+          await waitFor(() =>
+            expect(names(menu)).toEqual([
+              "gpt-6.2-sol",
+              "gpt-6.3-astra",
+              "gpt-6.1-terra",
+            ]),
+          );
+          expect(relayHelpers.checkRelayKey).toHaveBeenCalledWith(
+            "sk-codex-models",
+          );
+        },
+      );
+    });
+
+    it("falls back to the presets when the list cannot be read", async () => {
+      await openMenu(
+        async () => ({ status: "error", message: "offline" }),
+        async (_user, menu) => {
+          await waitFor(() => expect(names(menu)).toContain("gpt-5.4"));
+          expect(names(menu)[0]).toBe("gpt-6.2-sol");
+        },
+      );
+    });
+  });
+
   it("follows the background check that turns WebSocket off on a filtering network", async () => {
     const codexCard = buildRelayProvider("codex", "sk-codex-ws");
     const prevCodex = providersByApp.codex;
