@@ -83,6 +83,47 @@ def resolve_mac_downloads(
     return links
 
 
+def resolve_mac_curl_install_cmd(
+    version: str,
+    version_dir: pathlib.Path,
+    platforms: dict[str, dict[str, str]],
+    base_url: str,
+) -> str | None:
+    """Return a macOS Terminal one-liner that downloads .app.tar.gz via curl (no browser quarantine)."""
+    arm_name = f"LuchiKey-Switch_{version}_aarch64.app.tar.gz"
+    x64_name = f"LuchiKey-Switch_{version}_x86_64.app.tar.gz"
+    has_arm = (version_dir / arm_name).is_file() or bool(
+        isinstance(platforms.get("darwin-aarch64"), dict) and platforms["darwin-aarch64"].get("url")
+    )
+    has_x64 = (version_dir / x64_name).is_file() or bool(
+        isinstance(platforms.get("darwin-x86_64"), dict) and platforms["darwin-x86_64"].get("url")
+    )
+    if not has_arm and not has_x64:
+        return None
+    base = base_url.rstrip("/")
+    if has_arm and has_x64:
+        arch_prefix = 'a=$(uname -m); [ "$a" = arm64 ] && a=aarch64; '
+        tar_url = f"{base}/v{version}/LuchiKey-Switch_{version}_${{a}}.app.tar.gz"
+    elif has_arm:
+        arch_prefix = ""
+        tar_url = f"{base}/v{version}/{arm_name}"
+    else:
+        arch_prefix = ""
+        tar_url = f"{base}/v{version}/{x64_name}"
+    return (
+        f'{arch_prefix}'
+        'd=/Applications; [ -w "$d" ] || { d="$HOME/Applications"; mkdir -p "$d"; }; '
+        'f=$(mktemp /tmp/luchikey.XXXXXX) && '
+        f'curl -fSL "{tar_url}" -o "$f" && '
+        'tar -tzf "$f" >/dev/null && '
+        'rm -rf "$d/LuchiKey Switch.app" && '
+        'tar -xzf "$f" -C "$d" && '
+        'rm -f "$f" && '
+        '{ xattr -cr "$d/LuchiKey Switch.app" 2>/dev/null || true; } && '
+        'open "$d/LuchiKey Switch.app"'
+    )
+
+
 def resolve_mac_hash_entries(
     version: str,
     version_dir: pathlib.Path,
@@ -167,6 +208,7 @@ def build_html(
     notes: list[str],
     mac_downloads: list[tuple[str, str]],
     mac_hash_entries: list[tuple[str, str, str]] | None = None,
+    mac_curl_install_cmd: str | None = None,
     windows_msi: tuple[str, int, str] | None = None,
     linux_downloads: list[tuple[str, str]] | None = None,
     linux_hash_entries: list[tuple[str, str, str]] | None = None,
@@ -299,11 +341,45 @@ def build_html(
         for pkg_title, pkg_name, _ in linux_hash_entries
     )
     has_mac_dmg = any(href.lower().endswith(".dmg") for _, href in mac_downloads)
+    mac_xattr_cmd = 'xattr -dr com.apple.quarantine "/Applications/LuchiKey Switch.app"'
     mac_gatekeeper_html = (
-        '\n            <div style="margin-top:6px;">若在未公证 macOS 环境下载 .dmg 后提示“无法验证开发者”或“已损坏”，请先核对下方 SHA-256 摘要，随后可在“系统设置 → 隐私与安全性”放行，或在终端执行 <code>xattr -dr com.apple.quarantine "/Applications/LuchiKey Switch.app"</code>。</div>'
+        f'\n            <div style="margin-top:6px;">macOS 尚未配置 Apple 公证，通过 Chrome/Safari 下载 .dmg 首次打开时提示“已损坏，无法打开”或“无法验证开发者”属正常拦截（包本身完好）：点“取消”，拖入「应用程序」后在终端执行 <code>{html.escape(mac_xattr_cmd)}</code>，或直接使用左侧终端一行直装命令。</div>'
         if has_mac_dmg
         else ""
     )
+    mac_guide_steps: list[str] = []
+    if mac_curl_install_cmd:
+        curl_esc = html.escape(mac_curl_install_cmd)
+        mac_guide_steps.append(
+            f"""
+            <div class="mac-guide-item">
+              <div class="mac-guide-step"><strong>方式 1（推荐 · 终端一行直装，完全不弹“已损坏”）</strong>：命令行下载不带浏览器隔离标记，自动识别 Apple Silicon / Intel 并安装打开。</div>
+              <div class="cmd-box">
+                <code>{curl_esc}</code>
+                <button type="button" class="copy-btn" data-copy="{curl_esc}" data-label="macOS 终端一行直装命令">复制直装命令</button>
+              </div>
+            </div>"""
+        )
+    if has_mac_dmg:
+        xattr_esc = html.escape(mac_xattr_cmd)
+        mac_guide_steps.append(
+            f"""
+            <div class="mac-guide-item">
+              <div class="mac-guide-step"><strong>方式 2（已用浏览器下载 .dmg 提示“已损坏，无法打开”）</strong>：点“取消”不要移到废纸篓，拖入「应用程序」文件夹后，在终端执行下方命令放行：</div>
+              <div class="cmd-box">
+                <code>{xattr_esc}</code>
+                <button type="button" class="copy-btn" data-copy="{xattr_esc}" data-label="macOS Gatekeeper 放行命令">复制放行命令</button>
+              </div>
+            </div>"""
+        )
+    if mac_guide_steps:
+        mac_guide_html = f"""
+          <div class="mac-guide-card" aria-label="macOS 安装与首次打开提示">
+            <div class="mac-guide-title">macOS 首次打开提示（未公证免报错指南）</div>
+            <p class="mac-guide-lead">因尚未购买 Apple 官方公证，从浏览器下载 .dmg 首次打开可能提示“已损坏，无法打开”——安装包本身完好，任选下方一种方式即可直接启动：</p>{"".join(mac_guide_steps)}
+          </div>"""
+    else:
+        mac_guide_html = ""
     mac_hash_entries = mac_hash_entries or []
     mac_hash_items_html = "".join(
         f"""
@@ -740,6 +816,44 @@ def build_html(
       word-break: break-all;
     }}
 
+    .mac-guide-card {{
+      margin-top: 14px;
+      padding: 14px 16px;
+      border-radius: 16px;
+      border: 1px solid var(--lk-line-strong);
+      background: var(--lk-panel-2);
+      display: grid;
+      gap: 10px;
+    }}
+
+    .mac-guide-title {{
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--lk-ink-1);
+    }}
+
+    .mac-guide-lead {{
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--lk-ink-2);
+    }}
+
+    .mac-guide-item {{
+      display: grid;
+      gap: 6px;
+    }}
+
+    .mac-guide-step {{
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--lk-ink-2);
+    }}
+
+    .mac-guide-step strong {{
+      color: var(--lk-ink-1);
+    }}
+
     .spec-panel {{
       background: var(--lk-panel);
       border: 1px solid var(--lk-line);
@@ -1059,7 +1173,7 @@ def build_html(
               </span>
               <span class="btn-badge">免安装 ZIP</span>
             </a>
-          </div>{msi_cta_block}{mac_cta_block}{linux_cta_block}
+          </div>{msi_cta_block}{mac_cta_block}{mac_guide_html}{linux_cta_block}
 
           <ul class="mode-notes">
             <li><strong>安装版 (.exe)</strong>：支持应用内检测新版本、Ed25519 验签（含版本防降级绑定）与一键静默覆盖升级，不丢失现有配置与登录状态。</li>
@@ -1374,6 +1488,9 @@ def main(argv: list[str] | None = None) -> int:
         notes=normalize_notes(raw_notes, version),
         mac_downloads=resolve_mac_downloads(version, args.version_dir, platforms),
         mac_hash_entries=resolve_mac_hash_entries(version, args.version_dir, sums),
+        mac_curl_install_cmd=resolve_mac_curl_install_cmd(
+            version, args.version_dir, platforms, args.base_url
+        ),
         windows_msi=resolve_windows_msi(version, args.version_dir, sums),
         linux_downloads=resolve_linux_downloads(version, args.version_dir),
         linux_hash_entries=resolve_linux_hash_entries(version, args.version_dir, sums),

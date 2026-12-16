@@ -227,6 +227,52 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             ],
         )
         self.assertIn("com.apple.quarantine", html_with_dmg)
+        self.assertIn("已损坏，无法打开", html_with_dmg)
+        self.assertIn("复制放行命令", html_with_dmg)
+
+    def test_resolve_mac_curl_install_cmd_and_render_dual_arch_one_liner(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vdir = pathlib.Path(tmp)
+            (vdir / "LuchiKey-Switch_1.0.38_aarch64.app.tar.gz").write_bytes(b"arm")
+            (vdir / "LuchiKey-Switch_1.0.38_x86_64.app.tar.gz").write_bytes(b"x64")
+            cmd = render_mod.resolve_mac_curl_install_cmd(
+                "1.0.38",
+                vdir,
+                {},
+                "https://static.luchikey.com/luchikey-switch/",
+            )
+            self.assertIsNotNone(cmd)
+            assert cmd is not None
+            self.assertIn('[ "$a" = arm64 ] && a=aarch64', cmd)
+            self.assertIn("mktemp /tmp/luchikey.XXXXXX)", cmd)
+            self.assertIn(
+                'https://static.luchikey.com/luchikey-switch/v1.0.38/LuchiKey-Switch_1.0.38_${a}.app.tar.gz',
+                cmd,
+            )
+            self.assertIn('{ xattr -cr "$d/LuchiKey Switch.app" 2>/dev/null || true; } && open "$d/LuchiKey Switch.app"', cmd)
+            self.assertNotIn("com.apple.quarantine", cmd)
+
+            rendered = render_mod.build_html(
+                version="1.0.38",
+                pub_date="2026-12-16T00:18:41Z",
+                setup_name="LuchiKey-Switch_1.0.38_x64-setup.exe",
+                setup_size=1024,
+                setup_sha="a" * 64,
+                portable_name="LuchiKey-Switch_1.0.38_x64-portable.zip",
+                portable_size=2048,
+                portable_sha="b" * 64,
+                notes=["macOS curl install"],
+                mac_downloads=[
+                    ("macOS Apple Silicon · .dmg", "./v1.0.38/LuchiKey-Switch_1.0.38_aarch64.dmg"),
+                    ("macOS Intel · .dmg", "./v1.0.38/LuchiKey-Switch_1.0.38_x86_64.dmg"),
+                ],
+                mac_curl_install_cmd=cmd,
+                logo_src="./logo.png",
+                base_url="https://static.luchikey.com/luchikey-switch/",
+            )
+            self.assertIn("复制直装命令", rendered)
+            self.assertIn("复制放行命令", rendered)
+            self.assertIn("LuchiKey-Switch_1.0.38_${a}.app.tar.gz", rendered)
 
     def test_build_bundle_and_render_with_linux_and_downloads_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
