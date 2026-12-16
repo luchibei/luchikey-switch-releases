@@ -36,6 +36,11 @@ const FORGOT_NUDGE_AFTER = 2;
 /** 验证码答案最多多少个字符 */
 const CAPTCHA_MAX_LENGTH = 16;
 
+/** 图里的字隔得开，有人照着打空格；中文输入法还会打出全角字母。两样都不算错。 */
+function cleanCaptchaAnswer(typed: string): string {
+  return typed.normalize("NFKC").replace(/\s+/g, "");
+}
+
 interface LoginFormProps {
   onSignedIn: (status: RelayAccountStatus) => void;
   /** 预先填好的邮箱（改密码后回来、从注册或找回密码回来）：填了时光标直接放在密码框 */
@@ -188,7 +193,7 @@ export function LoginForm({
       return;
     }
     const trimmedEmail = email.trim();
-    const trimmedCaptcha = captchaAnswer.trim();
+    const trimmedCaptcha = cleanCaptchaAnswer(captchaAnswer);
     if (!trimmedEmail) {
       setErrorState({
         message: t("luchikey.login.emailNeeded"),
@@ -353,7 +358,7 @@ export function LoginForm({
         <Label htmlFor={ids.captcha} className={FIELD_LABEL_CLASS}>
           {t("luchikey.login.captcha")}
         </Label>
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2">
           <Input
             ref={captchaInputRef}
             id={ids.captcha}
@@ -377,6 +382,11 @@ export function LoginForm({
             onRefresh={refreshCaptcha}
           />
         </div>
+        {!captchaQuery.isError && (
+          <p className="m-0 text-end text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+            {t("luchikey.login.captchaHint")}
+          </p>
+        )}
         {captchaQuery.isError && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] leading-[17px] text-[var(--lk-danger-fg)]">
             <span className="min-w-0 flex-1">
