@@ -75,6 +75,7 @@ function brandRules(language?: string): BrandRule[] {
     DATA_DIR_RULE,
     [/\bcc-switch\.exe\b/g, "luchikey-switch.exe"],
     [/\bmy-cc-switch-bucket\b/g, "my-luchikey-bucket"],
+    [/\bcc-switch-\{\{key\}\}/g, "luchikey-{{key}}"],
     [/\bdl\.ccswitch\.io\b/g, "static.luchikey.com"],
     // 土耳其语的格词尾随前一个词的末音变化：接在 Switch 后面是 'te / 'ten / 'teki / 'yi，
     // 接在 LuchiKey 后面要写 'de / 'den / 'deki / 'i

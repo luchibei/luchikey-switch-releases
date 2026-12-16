@@ -37,6 +37,7 @@ import {
   useElementWidth,
   useScrolledFromStart,
 } from "./usageTable";
+import { sanitizeClientVisibleErrorText } from "@/components/luchikey/usage/usageText";
 import { getUsageProviderLabel, usageProviderTitle } from "./providerLabel";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
 import {
@@ -417,6 +418,8 @@ export function RequestLogTable({
     const cacheWriteUnknown = omitsCacheWrites(log.appType);
     const hitRate = getRequestCacheHitRate(log);
     const success = isSuccessStatus(log.statusCode);
+    const safeErrorTitle =
+      sanitizeClientVisibleErrorText(log.errorMessage) || undefined;
 
     const cells: Record<
       RequestLogColumnId,
@@ -444,7 +447,7 @@ export function RequestLogTable({
             <StatusBadge
               className="ms-1.5"
               code={log.statusCode}
-              title={log.errorMessage}
+              title={safeErrorTitle}
             />
           )}
         </td>
@@ -607,7 +610,7 @@ export function RequestLogTable({
           {success ? (
             log.statusCode
           ) : (
-            <StatusBadge code={log.statusCode} title={log.errorMessage} />
+            <StatusBadge code={log.statusCode} title={safeErrorTitle} />
           )}
         </td>
       ),

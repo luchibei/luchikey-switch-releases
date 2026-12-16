@@ -25,7 +25,7 @@ const TONE_FOR_HEALTH: Record<UnifiedChannelHealth, StatusTone> = {
 
 export function TitleStatusDot({ onOpenStatus }: { onOpenStatus: () => void }) {
   const { t, i18n } = useTranslation();
-  const status = useChannelStatusOverview(5 * 60_000);
+  const status = useChannelStatusOverview({ poll: true });
 
   if (!status.monitorEnabled || !status.data) return null;
   const { overallHealth, downCount, degradedCount } = status.data;
@@ -68,7 +68,7 @@ export function HomeDownBanner({
   onOpenSupport?: () => void;
 }) {
   const { t, i18n } = useTranslation();
-  const status = useChannelStatusOverview(5 * 60_000);
+  const status = useChannelStatusOverview();
 
   if (
     !status.monitorEnabled ||
@@ -134,7 +134,7 @@ export function HomeDownBanner({
 
 export function HomeStatusRow({ onOpenStatus }: { onOpenStatus: () => void }) {
   const { t, i18n } = useTranslation();
-  const status = useChannelStatusOverview(5 * 60_000);
+  const status = useChannelStatusOverview();
 
   if (!status.monitorEnabled) return null;
 
@@ -164,50 +164,56 @@ export function HomeStatusRow({ onOpenStatus }: { onOpenStatus: () => void }) {
       <button
         type="button"
         onClick={onOpenStatus}
-        className="flex min-w-0 flex-1 flex-col gap-1 rounded-xl text-left motion-safe:transition-colors hover:opacity-90"
+        className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 rounded-xl text-left motion-safe:transition-colors hover:opacity-90"
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <Activity
-            aria-hidden="true"
-            className="h-4 w-4 shrink-0 text-[var(--lk-link)]"
-          />
-          <span className="text-[13px] font-semibold text-[var(--lk-ink-1)]">
-            {t("luchikey.status.homeLabel")}
-          </span>
-          <StatusPill
-            tone={
-              loadFailedNoData
-                ? "warn"
-                : summary
-                  ? TONE_FOR_HEALTH[summary.overallHealth]
-                  : "off"
-            }
-          >
-            {label}
-          </StatusPill>
-          {staleMsg && (
-            <StatusPill tone="warn">
-              {t("luchikey.status.staleBadge")}
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <Activity
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-[var(--lk-link)]"
+            />
+            <span className="text-[13px] font-semibold text-[var(--lk-ink-1)]">
+              {t("luchikey.status.homeLabel")}
+            </span>
+            <StatusPill
+              tone={
+                loadFailedNoData
+                  ? "warn"
+                  : summary
+                    ? TONE_FOR_HEALTH[summary.overallHealth]
+                    : "off"
+              }
+            >
+              {label}
             </StatusPill>
+            {staleMsg && (
+              <StatusPill tone="warn">
+                {t("luchikey.status.staleBadge")}
+              </StatusPill>
+            )}
+          </div>
+          {(staleMsg || loadFailedNoData) && (
+            <div className="flex items-center gap-1.5 ps-[26px] text-[11.5px] text-[var(--lk-ink-3)]">
+              <WifiOff
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0 text-[var(--lk-status-warn-fg)]"
+              />
+              <span className="truncate">
+                {staleMsg ??
+                  t("luchikey.status.errors.loadFailed", {
+                    error: relayErrorMessage(t, status.error),
+                  })}
+              </span>
+            </div>
           )}
         </div>
-        {(staleMsg || loadFailedNoData) && (
-          <div className="flex items-center gap-1.5 ps-[26px] text-[11.5px] text-[var(--lk-ink-3)]">
-            <WifiOff
-              aria-hidden="true"
-              className="h-3.5 w-3.5 shrink-0 text-[var(--lk-status-warn-fg)]"
-            />
-            <span className="truncate">
-              {staleMsg ??
-                t("luchikey.status.errors.loadFailed", {
-                  error: relayErrorMessage(t, status.error),
-                })}
-            </span>
-          </div>
-        )}
+        <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-[var(--lk-ink-3)]">
+          {t("luchikey.status.viewDetails")}
+          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </span>
       </button>
-      <div className="flex shrink-0 items-center gap-2">
-        {(staleMsg || loadFailedNoData) && (
+      {(staleMsg || loadFailedNoData) && (
+        <div className="flex shrink-0 items-center gap-2">
           <PillButton
             size="sm"
             variant="outline"
@@ -217,16 +223,8 @@ export function HomeStatusRow({ onOpenStatus }: { onOpenStatus: () => void }) {
           >
             {t("luchikey.status.retry")}
           </PillButton>
-        )}
-        <button
-          type="button"
-          onClick={onOpenStatus}
-          className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-[var(--lk-ink-3)] hover:text-[var(--lk-ink-1)]"
-        >
-          {t("luchikey.status.viewDetails")}
-          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-      </div>
+        </div>
+      )}
     </div>
   );
 }

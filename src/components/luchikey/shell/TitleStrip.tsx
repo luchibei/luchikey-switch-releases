@@ -1,6 +1,12 @@
 import { useContext, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
-import { PanelLeftClose, PanelLeftOpen, Search, Settings } from "lucide-react";
+import {
+  Globe,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
+  Settings,
+} from "lucide-react";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { IconCircleButton } from "@/components/luchikey/kit";
 import {
@@ -18,6 +24,7 @@ import {
   shortcutLabel,
 } from "../hub/useCommandPalette";
 import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
+import { formatMirrorDomain } from "../home/toolQuickActions";
 import { NoticeBell } from "../notices/NoticeBell";
 import { TitleStatusDot } from "../status/HomeStatusRow";
 import { StudioMenu } from "../studio/StudioMenu";
@@ -67,7 +74,11 @@ export function TitleStrip({
   const windowControls = useContext(WindowControlsContext);
   const { hasUpdate, isDismissed } = useUpdate();
   const showUpdateDot = hasUpdate && !isDismissed;
-  const signedIn = Boolean(useOptionalRelayAccount()?.signedIn);
+  const relayAccount = useOptionalRelayAccount();
+  const signedIn = Boolean(relayAccount?.signedIn);
+  const mirrorDomain = formatMirrorDomain(
+    relayAccount?.status?.effectiveOrigin ?? relayAccount?.status?.host,
+  );
   // 自绘窗口按钮时没有系统标题栏，标题条必须能拖（Linux 也强制带上，同 AppPageHeader）
   const dragAttr = windowControls
     ? { "data-tauri-drag-region": true }
@@ -131,6 +142,26 @@ export function TitleStrip({
         style={NO_DRAG_STYLE}
       >
         {onOpenStatus && <TitleStatusDot onOpenStatus={onOpenStatus} />}
+        {mirrorDomain && (
+          <HoverTip
+            content={t("luchikey.shell.mirrorOriginTip", {
+              host: mirrorDomain.full,
+            })}
+            disableHoverableContent
+          >
+            <span
+              data-testid="lk-title-mirror-badge"
+              data-origin={mirrorDomain.full}
+              className="hidden h-7 max-w-[136px] shrink-0 items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2.5 text-[11.5px] font-semibold text-[var(--lk-ink-2)] min-[960px]:inline-flex"
+            >
+              <Globe
+                aria-hidden="true"
+                className="h-3 w-3 shrink-0 text-[var(--lk-ink-3)]"
+              />
+              <span className="truncate">{mirrorDomain.display}</span>
+            </span>
+          </HoverTip>
+        )}
         <AccountMenu
           onOpenAccount={onOpenAccount}
           onOpenStatus={onOpenStatus}

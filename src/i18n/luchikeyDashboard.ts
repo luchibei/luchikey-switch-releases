@@ -32,6 +32,13 @@ const zh: Messages = {
     loadLabel: "当前速率",
     loadValue: "{{rpm}} RPM",
     loadHint: "{{tpm}} TPM · 近 5 分钟，全部 Key",
+    proxyRunning: "本地路由 · 运行中",
+    proxyStopped: "本地路由 · 未启动",
+    codexWsBadge: "WS",
+    codexWsTip: "Codex WebSocket 长连接已启用",
+    switchModelAria: "切换 {{app}} 模型，当前 {{model}}",
+    modelSwitched: "{{app}} 已切换到模型 {{model}}",
+    modelSwitchFailed: "切换 {{app}} 模型失败：{{error}}",
   },
 };
 
@@ -63,6 +70,13 @@ const zhTW: Messages = {
     loadLabel: "目前速率",
     loadValue: "{{rpm}} RPM",
     loadHint: "{{tpm}} TPM · 近 5 分鐘，全部 Key",
+    proxyRunning: "本機路由 · 執行中",
+    proxyStopped: "本機路由 · 未啟動",
+    codexWsBadge: "WS",
+    codexWsTip: "Codex WebSocket 長連線已啟用",
+    switchModelAria: "切換 {{app}} 模型，目前 {{model}}",
+    modelSwitched: "{{app}} 已切換到模型 {{model}}",
+    modelSwitchFailed: "切換 {{app}} 模型失敗：{{error}}",
   },
 };
 
@@ -95,6 +109,13 @@ const en: Messages = {
     loadLabel: "Current rate",
     loadValue: "{{rpm}} RPM",
     loadHint: "{{tpm}} TPM · last 5 min, all keys",
+    proxyRunning: "Local proxy · Running",
+    proxyStopped: "Local proxy · Stopped",
+    codexWsBadge: "WS",
+    codexWsTip: "Codex WebSocket enabled",
+    switchModelAria: "Switch {{app}} model, current {{model}}",
+    modelSwitched: "{{app}} switched to {{model}}",
+    modelSwitchFailed: "Failed to switch {{app}} model: {{error}}",
   },
 };
 

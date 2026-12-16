@@ -20,6 +20,9 @@ import {
   errorDiagnosisKey,
   errorRequestType,
   isKnownResetReason,
+  sanitizeClientVisibleErrorBody,
+  sanitizeClientVisibleErrorText,
+  sanitizeClientVisiblePlatform,
   statusTone,
   transportMessage,
 } from "./usageText";
@@ -115,72 +118,6 @@ export function ErrorDetailDialog({
       </DialogContent>
     </Dialog>
   );
-}
-
-const INTERNAL_UPSTREAM_PLATFORMS = new Set([
-  "antigravity",
-  "opencode_go",
-  "typesafe",
-  "command_code",
-  "cline",
-  "ollama_cloud",
-  "vertex",
-  "bedrock",
-  "gateway",
-]);
-
-const SUPPLIER_EXPLICIT_LEAK_RE =
-  /(?:no\s+available\s+(?:accounts?|channels?|providers?)|remain_quota|user_quota|预扣费额度失败|账户欠费|账号欠费|无可用账号|无可用渠道|分组无可用渠道|上游渠道|智能路由|固定商家|个人池|new-api|one-api|openrouter|aihubmix|packycode|dmxapi|zenmux|cubence|88api|typesafe|commandcode|antigravity|prism adapter|excel bps|basispoints|https?:\/\/(?!(?:platform\.openai\.com|developers\.openai\.com|cookbook\.openai\.com|help\.openai\.com|docs\.anthropic\.com|docs\.claude\.com|ai\.google\.dev|docs\.x\.ai|api-docs\.deepseek\.com)(?:\/|$|\s)))/i;
-
-const UPSTREAM_BALANCE_LEAK_RE =
-  /(?:insufficient\s+(?:account\s+|user\s+|organization\s+|team\s+)?(?:balance|quota|credit)|余额不足|额度已用尽)/i;
-
-const FALLBACK_UPSTREAM_MSG = "Upstream service temporarily unavailable";
-
-function looksLikeSupplierLeak(
-  text: string,
-  category: string | null | undefined,
-): boolean {
-  if (SUPPLIER_EXPLICIT_LEAK_RE.test(text)) return true;
-  if (category !== "auth" && UPSTREAM_BALANCE_LEAK_RE.test(text)) return true;
-  return false;
-}
-
-function sanitizeClientVisibleErrorText(
-  raw: string | null | undefined,
-  category?: string | null,
-): string {
-  const text = (raw ?? "").trim();
-  if (!text) return "";
-  return looksLikeSupplierLeak(text, category) ? FALLBACK_UPSTREAM_MSG : text;
-}
-
-function sanitizeClientVisibleErrorBody(
-  raw: string | null | undefined,
-  category?: string | null,
-): string {
-  const text = (raw ?? "").trim();
-  if (!text) return "";
-  if (looksLikeSupplierLeak(text, category)) {
-    return JSON.stringify(
-      {
-        error: {
-          type: "upstream_error",
-          message: FALLBACK_UPSTREAM_MSG,
-        },
-      },
-      null,
-      2,
-    );
-  }
-  return text;
-}
-
-function sanitizeClientVisiblePlatform(platform: string | null | undefined): string | null {
-  const p = (platform ?? "").trim();
-  if (!p) return null;
-  if (INTERNAL_UPSTREAM_PLATFORMS.has(p.toLowerCase())) return null;
-  return p;
 }
 
 function DetailBody({ detail }: { detail: ErrorRequestDetail }) {

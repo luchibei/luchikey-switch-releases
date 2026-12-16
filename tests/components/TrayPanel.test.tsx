@@ -36,7 +36,22 @@ vi.mock("@/tray-panel/api", async (importOriginal) => ({
     hide: vi.fn().mockResolvedValue(undefined),
   },
 }));
+const relayDashboardMock = vi.hoisted(() => vi.fn());
+const relaySubscriptionsMock = vi.hoisted(() => vi.fn());
+
 vi.mock("@/tray-panel/UsageTab", () => ({ UsageTab: () => <div>Usage</div> }));
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
+  relayAccountApi: {
+    dashboard: relayDashboardMock,
+  },
+}));
+vi.mock("@/lib/api/relaySubscriptions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relaySubscriptions")>()),
+  subscriptionsApi: {
+    list: relaySubscriptionsMock,
+  },
+}));
 
 const texts: PanelTexts = {
   switchProvider: "Switch provider",
@@ -1237,6 +1252,18 @@ describe("TrayPanel compact quota presentation", () => {
   });
 
   it("renders LuchiKey balance and quick navigation links and invokes tray action", async () => {
+    relayDashboardMock.mockResolvedValue({
+      balance: 42.5,
+      availableBalance: 42.5,
+      activeTemporaryBalance: 0,
+      temporaryBalanceExpiresAt: null,
+      totalApiKeys: 1,
+      activeApiKeys: 1,
+      todayRequests: 12,
+      todayActualCost: 1.25,
+      totalActualCost: 10,
+    });
+    relaySubscriptionsMock.mockResolvedValue([]);
     vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
     vi.mocked(trayPanelApi.state).mockResolvedValue({
       ...state,
@@ -1260,6 +1287,14 @@ describe("TrayPanel compact quota presentation", () => {
     expect(screen.getByTestId("tray-luchikey-balance")).toHaveTextContent(
       "$42.50",
     );
+    expect(await screen.findByTestId("tray-luchikey-today-cost")).toHaveTextContent(
+      "$1.25",
+    );
+
+    // P2-11: roving tabIndex on config/usage tabs
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs[0]).toHaveAttribute("tabindex", "0");
+    expect(tabs[1]).toHaveAttribute("tabindex", "-1");
 
     fireEvent.click(screen.getByRole("button", { name: "充值" }));
     expect(trayPanelApi.action).toHaveBeenCalledWith("nav:page:lkWallet");

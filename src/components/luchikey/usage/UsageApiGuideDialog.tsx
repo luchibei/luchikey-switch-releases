@@ -72,14 +72,14 @@ export function UsageApiGuideDialog({
 
   const curlCode = [
     `curl --fail-with-body -sS -G ${shellEscapeSingle(recordsUrl)} \\`,
-    `  -H "Authorization: Bearer $SUB2API_KEY" \\`,
+    `  -H "Authorization: Bearer $LUCHIKEY_API_KEY" \\`,
     `  --data-urlencode 'start_time=${start}' \\`,
     `  --data-urlencode 'end_time=${end}'`,
   ].join("\n");
 
   const csvCode = [
     `curl --fail-with-body -sS -G ${shellEscapeSingle(recordsUrl)} \\`,
-    `  -H "Authorization: Bearer $SUB2API_KEY" \\`,
+    `  -H "Authorization: Bearer $LUCHIKEY_API_KEY" \\`,
     `  --data-urlencode 'start_time=${start}' \\`,
     `  --data-urlencode 'end_time=${end}' \\`,
     `  --data-urlencode 'format=csv' \\`,
@@ -111,8 +111,8 @@ export function UsageApiGuideDialog({
   );
 
   const pythonCode = pythonTemplate.replace(
-    'os.environ["SUB2API_USAGE_URL"]',
-    `os.environ.get("SUB2API_USAGE_URL", ${JSON.stringify(recordsUrl)})`,
+    'os.environ["LUCHIKEY_USAGE_URL"]',
+    `os.environ.get("LUCHIKEY_USAGE_URL", ${JSON.stringify(recordsUrl)})`,
   );
 
   const activeCode =

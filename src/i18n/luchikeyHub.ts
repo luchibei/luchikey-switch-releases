@@ -58,6 +58,21 @@ const zhFeatures: FeatureTexts = {
   apps: ["更多工具", "安装和显示其他命令行工具"],
   settings: ["设置", "代理、更新、数据和关于"],
   toggleTheme: ["外观：跟随系统 / 浅色 / 深色", "在设置里选择外观"],
+  switchClaudeMode: [
+    "切换 Claude Code 中转 / 官方",
+    "在中转站与官方账号之间一键切换",
+  ],
+  switchCodexMode: [
+    "切换 Codex 中转 / 官方",
+    "在中转站与官方账号之间一键切换",
+  ],
+  switchGeminiMode: [
+    "切换 Gemini CLI 中转 / 官方",
+    "在中转站与官方账号之间一键切换",
+  ],
+  toggleCodexImage: ["开关 Codex 直接生图", "切换 Codex 中转站原生生图扩展"],
+  switchCodexModel: ["切换 Codex 默认模型", "在常用模型之间一键切换"],
+  switchGeminiModel: ["切换 Gemini 默认模型", "在常用模型之间一键切换"],
 };
 
 const zhTWFeatures: FeatureTexts = {
@@ -108,6 +123,21 @@ const zhTWFeatures: FeatureTexts = {
   apps: ["更多工具", "安裝和顯示其他命令列工具"],
   settings: ["設定", "代理、更新、資料和關於"],
   toggleTheme: ["外觀：跟隨系統 / 淺色 / 深色", "在設定裡選擇外觀"],
+  switchClaudeMode: [
+    "切換 Claude Code 中轉 / 官方",
+    "在中轉站與官方帳號之間一鍵切換",
+  ],
+  switchCodexMode: [
+    "切換 Codex 中轉 / 官方",
+    "在中轉站與官方帳號之間一鍵切換",
+  ],
+  switchGeminiMode: [
+    "切換 Gemini CLI 中轉 / 官方",
+    "在中轉站與官方帳號之間一鍵切換",
+  ],
+  toggleCodexImage: ["開關 Codex 直接生圖", "切換 Codex 中轉站原生生圖擴充"],
+  switchCodexModel: ["切換 Codex 預設模型", "在常用模型之間一鍵切換"],
+  switchGeminiModel: ["切換 Gemini 預設模型", "在常用模型之間一鍵切換"],
 };
 
 const enFeatures: FeatureTexts = {
@@ -170,6 +200,30 @@ const enFeatures: FeatureTexts = {
     "Appearance: system, light or dark",
     "Choose the appearance in Settings",
   ],
+  switchClaudeMode: [
+    "Switch Claude Code: Relay / Official",
+    "Toggle Claude Code between relay and official account",
+  ],
+  switchCodexMode: [
+    "Switch Codex: Relay / Official",
+    "Toggle Codex between relay and official account",
+  ],
+  switchGeminiMode: [
+    "Switch Gemini CLI: Relay / Official",
+    "Toggle Gemini CLI between relay and official account",
+  ],
+  toggleCodexImage: [
+    "Toggle Codex image generation",
+    "Enable or disable native Codex image generation on relay",
+  ],
+  switchCodexModel: [
+    "Switch Codex model",
+    "Quickly switch the default Codex relay model",
+  ],
+  switchGeminiModel: [
+    "Switch Gemini model",
+    "Quickly switch the default Gemini CLI relay model",
+  ],
 };
 
 const zh: Messages = {
@@ -202,6 +256,9 @@ const zh: Messages = {
       placeholder: "想做什么？比如 充值、签到、新建 Key",
       recent: "最近使用",
       quick: "快捷操作",
+      modelPickerTitle: "选择 {{app}} 模型",
+      modelPickerBack: "返回全部命令",
+      modelCurrent: "当前",
       footer: "↑↓ 选择 · 回车打开 · Esc 关闭 · {{shortcut}} 随时打开",
     },
     menu: {
@@ -247,6 +304,9 @@ const zhTW: Messages = {
       placeholder: "想做什麼？例如 儲值、簽到、新建 Key",
       recent: "最近使用",
       quick: "快速操作",
+      modelPickerTitle: "選擇 {{app}} 模型",
+      modelPickerBack: "返回全部指令",
+      modelCurrent: "目前",
       footer: "↑↓ 選擇 · Enter 開啟 · Esc 關閉 · {{shortcut}} 隨時開啟",
     },
     menu: {
@@ -293,6 +353,9 @@ const en: Messages = {
       placeholder: "What do you want to do? e.g. top up, check in, new key",
       recent: "Recent",
       quick: "Quick actions",
+      modelPickerTitle: "Choose {{app}} model",
+      modelPickerBack: "Back to all commands",
+      modelCurrent: "Current",
       footer: "↑↓ select · Enter open · Esc close · {{shortcut}} anytime",
     },
     menu: {

@@ -43,7 +43,13 @@ export type HubAction =
   | "contact"
   | "notices"
   | "imageStudio"
-  | "chatStudio";
+  | "chatStudio"
+  | "switchClaudeMode"
+  | "switchCodexMode"
+  | "switchGeminiMode"
+  | "toggleCodexImage"
+  | "switchCodexModel"
+  | "switchGeminiModel";
 
 /** 外部地址：会员代充商店、视频教程 */
 export type HubExternal = "shop" | "videoTutorial";

@@ -41,7 +41,7 @@ const KEY_RISK_POLL_MS = 5 * 60_000;
 const AFFILIATE_STALE_MS = 30_000;
 const REDEEM_STALE_MS = 60_000;
 
-function isPermanentRelayError(error: unknown): boolean {
+export function isPermanentRelayError(error: unknown): boolean {
   if (!isRelayError(error)) return false;
   return (
     error.status === 403 ||
@@ -98,8 +98,16 @@ export function useAffiliateEnabled(): boolean {
   return usePublicSettings().data?.affiliateEnabled === true;
 }
 
+export interface TicketSummaryOptions {
+  /**
+   * 定时轮询：TanStack Query 每个观察者各自跑 refetchInterval，只在常驻单点
+   * （AccountMenu）开启 `poll: true`，其余入口共享缓存即可。
+   */
+  poll?: boolean;
+}
+
 /** 工单的未读数、未关闭数、上限、分类、提交须知 */
-export function useTicketSummary() {
+export function useTicketSummary({ poll = false }: TicketSummaryOptions = {}) {
   const signedIn = useRelaySignedIn();
   const ticketsOn = useTicketsEnabled();
   return useQuery({
@@ -107,10 +115,9 @@ export function useTicketSummary() {
     queryFn: () => ticketsApi.summary(),
     enabled: signedIn && ticketsOn,
     staleTime: TICKET_SUMMARY_STALE_MS,
-    refetchInterval: relayPollInterval(
-      TICKET_SUMMARY_POLL_MS,
-      isTicketsDisabled,
-    ),
+    refetchInterval: poll
+      ? relayPollInterval(TICKET_SUMMARY_POLL_MS, isTicketsDisabled)
+      : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: (count, error) =>

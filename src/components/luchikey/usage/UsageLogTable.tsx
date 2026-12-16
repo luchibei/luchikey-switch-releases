@@ -1,4 +1,4 @@
-import { Fragment, useId, useMemo, useState } from "react";
+import { Fragment, memo, useCallback, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowDown,
@@ -81,10 +81,20 @@ export function UsageLogTable({
     });
   };
 
-  const visibleColumns = USAGE_TABLE_COLUMNS.filter(
-    (col) => col.fixed || !hidden.includes(col.id),
+  const visibleColumns = useMemo(
+    () =>
+      USAGE_TABLE_COLUMNS.filter(
+        (col) => col.fixed || !hidden.includes(col.id),
+      ),
+    [hidden],
   );
-  const toggleableColumns = USAGE_TABLE_COLUMNS.filter((col) => !col.fixed);
+  const toggleableColumns = useMemo(
+    () => USAGE_TABLE_COLUMNS.filter((col) => !col.fixed),
+    [],
+  );
+  const handleToggleRow = useCallback((id: number) => {
+    setOpen((current) => (current === id ? null : id));
+  }, []);
 
   const handleSort = (col: UsageColumnDef) => {
     if (!col.sortField) return;
@@ -230,7 +240,7 @@ export function UsageLogTable({
               })}
               <th
                 scope="col"
-                className="sticky top-0 z-10 w-[36px] bg-[var(--lk-panel)] px-1 py-2"
+                className="sticky right-0 top-0 z-20 w-[36px] bg-[var(--lk-panel)] px-1 py-2"
               >
                 <span className="sr-only">
                   {t("luchikey.usageDetail.table.details")}
@@ -248,9 +258,7 @@ export function UsageLogTable({
                 showUpstreamResponseModel={showUpstreamResponseModel}
                 showLongContextBadge={showLongContextBadge}
                 expanded={open === log.id}
-                onToggle={() =>
-                  setOpen((current) => (current === log.id ? null : log.id))
-                }
+                onToggle={handleToggleRow}
               />
             ))}
           </tbody>
@@ -293,7 +301,7 @@ export function UsageLogTable({
   );
 }
 
-function UsageTableRow({
+const UsageTableRow = memo(function UsageTableRow({
   log,
   columns,
   showCacheRate,
@@ -308,7 +316,7 @@ function UsageTableRow({
   showUpstreamResponseModel: boolean;
   showLongContextBadge: boolean;
   expanded: boolean;
-  onToggle: () => void;
+  onToggle: (id: number) => void;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -508,9 +516,19 @@ function UsageTableRow({
     }
   };
 
+  const handleRowClick = (event: React.MouseEvent<HTMLTableRowElement>) => {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("button, a, input, select, textarea")) return;
+    if (window.getSelection?.()?.toString().trim()) return;
+    onToggle(log.id);
+  };
+
   return (
     <Fragment>
-      <tr className="min-h-[44px] border-b border-[var(--lk-chart-grid)] hover:bg-[var(--lk-fill)]">
+      <tr
+        onClick={handleRowClick}
+        className="group min-h-[44px] cursor-pointer border-b border-[var(--lk-chart-grid)] hover:bg-[var(--lk-fill)]"
+      >
         {columns.map((col) => (
           <td
             key={col.id}
@@ -522,13 +540,16 @@ function UsageTableRow({
             {renderCell(col)}
           </td>
         ))}
-        <td className="w-[36px] px-1 py-2 text-center align-middle">
+        <td className="sticky right-0 z-[1] w-[36px] bg-[var(--lk-panel)] px-1 py-2 text-center align-middle group-hover:bg-[var(--lk-fill)]">
           <button
             type="button"
             aria-label={t("luchikey.usageDetail.table.details")}
             aria-expanded={expanded}
             aria-controls={expanded ? detailId : undefined}
-            onClick={onToggle}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggle(log.id);
+            }}
             className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--lk-ink-icon)] hover:bg-[var(--lk-fill)]"
           >
             <ChevronDown
@@ -550,4 +571,4 @@ function UsageTableRow({
       )}
     </Fragment>
   );
-}
+});

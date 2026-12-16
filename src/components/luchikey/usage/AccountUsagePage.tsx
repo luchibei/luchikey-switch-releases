@@ -133,14 +133,15 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
         ? granularityFor(span)
         : "day"
       : granularityChoice;
-  const stats = useUsageStats(query);
-  const snapshot = useUsageSnapshot(query, granularity);
-  const logs = useUsageLogs(query, logSort);
   const errorsVisible = useErrorRequestsVisible();
-  const errorCountQuery = useUsageErrorCount(query);
-  const errorCount = errorCountQuery.data ?? 0;
   const currentTab: UsageTopTab =
     topTab === "errors" && !errorsVisible ? "logs" : topTab;
+  const logsTabActive = currentTab === "logs";
+  const stats = useUsageStats(query, logsTabActive);
+  const snapshot = useUsageSnapshot(query, granularity, logsTabActive);
+  const logs = useUsageLogs(query, logSort, logsTabActive);
+  const errorCountQuery = useUsageErrorCount(query, currentTab !== "traffic");
+  const errorCount = errorCountQuery.data ?? 0;
 
   const errorTabOption =
     errorCount > 0

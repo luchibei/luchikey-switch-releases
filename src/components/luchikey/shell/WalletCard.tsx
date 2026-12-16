@@ -3,6 +3,7 @@ import type { TFunction } from "i18next";
 import { CircleAlert, CloudOff, LogIn, TriangleAlert } from "lucide-react";
 import {
   MemberCard,
+  MemberCardMeter,
   keyToneForPlatform,
   maskEmail,
   type KeyTone,
@@ -11,10 +12,12 @@ import { HoverTip } from "@/components/ui/hover-tip";
 import type { MemberCardAlert } from "@/components/luchikey/kit/MemberCardParts";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import { formatUsd } from "@/lib/luchikey/format";
+import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
 import { bonusText } from "../account/bonusText";
 import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayDashboard, useRelayKeys } from "../account/queries";
+import { useSubscriptions } from "../account/subscriptionQueries";
 import { useBonusClock } from "../account/useBonusClock";
 import { useFrozenBalance } from "../account/useFrozenBalance";
 import {
@@ -130,11 +133,15 @@ export function WalletCard({ onOpenWallet }: WalletCardProps) {
   const { signedIn, status, openLogin } = useRelayAccount();
   const dashboard = useRelayDashboard();
   const keys = useRelayKeys();
+  const subscriptions = useSubscriptions({ poll: true });
   const rail = useShellRail();
   const cardAlert = cardAlertOf(useLowBalance(), useOnboardingProgress(), t);
   const stats = dashboard.data;
   const bonusNowMs = useBonusClock(stats);
   const frozen = useFrozenBalance();
+  const subMeter = subscriptions.data
+    ? primarySubscriptionMeter(subscriptions.data)
+    : null;
 
   if (!signedIn && rail) {
     return (
@@ -173,8 +180,17 @@ export function WalletCard({ onOpenWallet }: WalletCardProps) {
         frozen: formatUsd(frozen, locale),
       })
     : t("luchikey.nav.walletCard", { balance });
-  // 按钮的名字盖过卡上的字：余额不足要写进名字里才读得到
-  const label = cardAlert ? `${baseLabel} ${cardAlert.label}` : baseLabel;
+  // 按钮的名字盖过卡上的字：余额不足与主订阅余量要写进名字里才读得到
+  const subLabel = subMeter
+    ? `${t("luchikey.subscriptions.memberMeterLabel", {
+        group: subMeter.groupName,
+      })} ${t("luchikey.subscriptions.memberMeterLeft", {
+        percent: subMeter.remainingPercent,
+      })}`
+    : null;
+  const label = [baseLabel, cardAlert?.label, subLabel]
+    .filter(Boolean)
+    .join(" ");
   if (rail) {
     return (
       <RailCard
@@ -199,6 +215,19 @@ export function WalletCard({ onOpenWallet }: WalletCardProps) {
               locale,
             })
           : undefined
+      }
+      meter={
+        subMeter ? (
+          <MemberCardMeter
+            percent={subMeter.usedPercent}
+            label={t("luchikey.subscriptions.memberMeterLabel", {
+              group: subMeter.groupName,
+            })}
+            hint={t("luchikey.subscriptions.memberMeterLeft", {
+              percent: subMeter.remainingPercent,
+            })}
+          />
+        ) : undefined
       }
       account={maskEmail(status?.user?.email ?? "")}
       peekKeys={peekTonesOf(keys.data)}

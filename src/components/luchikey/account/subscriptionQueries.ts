@@ -12,7 +12,12 @@ import { relayPollInterval } from "./supportQueries";
 const SUBSCRIPTIONS_STALE_MS = 60_000;
 const SUBSCRIPTIONS_POLL_MS = 5 * 60_000;
 
-export function useSubscriptions() {
+export interface SubscriptionsOptions {
+  /** 仅常驻单点（WalletCard）开启定时轮询，其余页面共享缓存。 */
+  poll?: boolean;
+}
+
+export function useSubscriptions({ poll = false }: SubscriptionsOptions = {}) {
   const signedIn = useRelaySignedIn();
   const settings = usePublicSettings();
   const enabled = signedIn && Boolean(settings.data?.subscriptionEnabled);
@@ -22,7 +27,7 @@ export function useSubscriptions() {
     queryFn: () => subscriptionsApi.list(),
     enabled,
     staleTime: SUBSCRIPTIONS_STALE_MS,
-    refetchInterval: relayPollInterval(SUBSCRIPTIONS_POLL_MS),
+    refetchInterval: poll ? relayPollInterval(SUBSCRIPTIONS_POLL_MS) : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: retryTransient,

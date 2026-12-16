@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowUpRight, ChevronRight } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Sparkles } from "lucide-react";
+import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { RoundBadge } from "@/components/luchikey/kit";
 import {
   Command,
@@ -16,6 +17,12 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  quickModelOptionsFor,
+  useQuickModelSwitch,
+  type QuickModelAppId,
+} from "../home/toolQuickActions";
+import { useToolRelayState } from "../home/useToolTile";
 import {
   matchesSearch,
   readRecentFeatures,
@@ -59,15 +66,40 @@ export function CommandPalette({
 function PaletteRoot({ open, onOpenChange, onNavigate }: CommandPaletteProps) {
   const { t } = useTranslation();
   const runner = useHubRunner(onNavigate);
+  const quickModelSwitch = useQuickModelSwitch();
+  const [modelPickerApp, setModelPickerApp] =
+    useState<QuickModelAppId | null>(null);
   // 选了一个会开对话框的动作：关掉搜索时焦点别跳回原处（新的对话框自己管焦点）
   const skipFocusRestore = useRef(false);
 
+  useEffect(() => {
+    if (!open) setModelPickerApp(null);
+  }, [open]);
+
   const choose = (feature: HubFeature) => {
+    if (
+      feature.target.type === "action" &&
+      (feature.target.action === "switchCodexModel" ||
+        feature.target.action === "switchGeminiModel")
+    ) {
+      rememberRecentFeature(feature.id);
+      setModelPickerApp(
+        feature.target.action === "switchCodexModel" ? "codex" : "gemini",
+      );
+      return;
+    }
     rememberRecentFeature(feature.id);
     skipFocusRestore.current = feature.target.type === "action";
     onOpenChange(false);
     // 等搜索框关掉再打开：两个对话框不在同一帧里抢焦点
     window.setTimeout(() => runner.run(feature), 0);
+  };
+
+  const chooseModel = (appId: QuickModelAppId, model: string) => {
+    onOpenChange(false);
+    window.setTimeout(() => {
+      void quickModelSwitch(appId, model);
+    }, 0);
   };
 
   return (
@@ -89,11 +121,105 @@ function PaletteRoot({ open, onOpenChange, onNavigate }: CommandPaletteProps) {
           <DialogDescription className="sr-only">
             {t("luchikey.hub.palette.description")}
           </DialogDescription>
-          {open && <PaletteBody onChoose={choose} />}
+          {open &&
+            (modelPickerApp ? (
+              <ModelPickerBody
+                appId={modelPickerApp}
+                onBack={() => setModelPickerApp(null)}
+                onSelect={(model) => chooseModel(modelPickerApp, model)}
+              />
+            ) : (
+              <PaletteBody onChoose={choose} />
+            ))}
         </DialogContent>
       </Dialog>
       {runner.dialogs}
     </>
+  );
+}
+
+function ModelPickerBody({
+  appId,
+  onBack,
+  onSelect,
+}: {
+  appId: QuickModelAppId;
+  onBack: () => void;
+  onSelect: (model: string) => void;
+}) {
+  const { t } = useTranslation();
+  const state = useToolRelayState(appId, undefined);
+  const models = useMemo(
+    () => quickModelOptionsFor(appId, state.model),
+    [appId, state.model],
+  );
+  const [search, setSearch] = useState("");
+  const appName = APP_DISPLAY_NAME[appId];
+
+  return (
+    <Command
+      loop
+      vimBindings={false}
+      label={t("luchikey.hub.palette.modelPickerTitle", { app: appName })}
+      className="rounded-none bg-transparent"
+    >
+      <CommandInput
+        value={search}
+        onValueChange={setSearch}
+        aria-label={t("luchikey.hub.palette.modelPickerTitle", {
+          app: appName,
+        })}
+        placeholder={t("luchikey.hub.palette.modelPickerTitle", {
+          app: appName,
+        })}
+        className="h-12 text-[14px]"
+      />
+      <CommandList className="max-h-[min(440px,62vh)] p-1.5">
+        <CommandEmpty className="py-8 text-center text-[13px] text-[var(--lk-ink-3)]">
+          {t("luchikey.hub.empty")}
+        </CommandEmpty>
+        <CommandGroup
+          heading={t("luchikey.hub.palette.modelPickerTitle", { app: appName })}
+        >
+          <CommandItem
+            value="back"
+            onSelect={onBack}
+            className="gap-3 rounded-[12px] px-2 py-1.5 data-[selected=true]:bg-[var(--lk-fill-hover)] data-[selected=true]:text-[var(--lk-ink-1)]"
+          >
+            <RoundBadge tone="slate" size={28} icon={ArrowLeft} />
+            <span className="truncate text-[13.5px] font-semibold leading-[18px] text-[var(--lk-ink-2)]">
+              {t("luchikey.hub.palette.modelPickerBack")}
+            </span>
+          </CommandItem>
+          {models.map((model) => {
+            const isCurrent = state.model === model;
+            return (
+              <CommandItem
+                key={model}
+                value={model}
+                onSelect={() => onSelect(model)}
+                className="gap-3 rounded-[12px] px-2 py-1.5 data-[selected=true]:bg-[var(--lk-fill-hover)] data-[selected=true]:text-[var(--lk-ink-1)]"
+              >
+                <RoundBadge
+                  tone={appId === "codex" ? "green" : "cyan"}
+                  size={28}
+                  icon={Sparkles}
+                />
+                <span className="min-w-0 flex-1 truncate font-mono text-[13px] font-semibold text-[var(--lk-ink-1)]">
+                  {model}
+                </span>
+                {isCurrent && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lk-ink-2)]">
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                    {t("luchikey.hub.palette.modelCurrent")}
+                  </span>
+                )}
+              </CommandItem>
+            );
+          })}
+        </CommandGroup>
+      </CommandList>
+    </Command>
   );
 }
 

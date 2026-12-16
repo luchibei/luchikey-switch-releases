@@ -10,8 +10,9 @@ import {
   type CSSProperties,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import i18n from "i18next";
+import { useTranslation } from "react-i18next";
 import {
   Activity,
   AlertTriangle,
@@ -43,6 +44,10 @@ import {
   syncDocumentLanguage,
 } from "@/i18n/languages";
 import { cn } from "@/lib/utils";
+import { relayAccountApi } from "@/lib/api/relayAccount";
+import { subscriptionsApi } from "@/lib/api/relaySubscriptions";
+import { formatUsd } from "@/lib/luchikey/format";
+import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import type { AppMode } from "@/types/proxy";
 import {
@@ -1613,6 +1618,7 @@ export function TrayPanel() {
                   type="button"
                   role="tab"
                   aria-selected={tab === value}
+                  tabIndex={tab === value ? 0 : -1}
                   onClick={() => changeTab(value)}
                   className={cn(
                     "flex-1 rounded-md py-1 text-xs font-medium transition-colors",
@@ -1711,6 +1717,7 @@ export function TrayPanel() {
                 {state?.luchikey && (
                   <LuchikeyTrayCard
                     luchikey={state.luchikey}
+                    visible={panelVisible}
                     onAction={action}
                   />
                 )}
@@ -1745,6 +1752,7 @@ export function TrayPanel() {
                 <LazyUsageTab
                   refreshKey={shownCount}
                   visible={panelVisible && tab === "usage"}
+                  luchikeySignedIn={Boolean(state?.luchikey?.signedIn)}
                 />
               </Suspense>
             )}
@@ -1843,18 +1851,70 @@ function quickLinkIcon(id: string) {
   return Home;
 }
 
-/** 托盘面板顶部的 LuchiKey 账号余额与快捷导航卡（遵循 Apple HIG 紧凑层级） */
+/** 托盘面板顶部的 LuchiKey 账号余额、今日花费/订阅余量与快捷导航卡（遵循 Apple HIG 紧凑层级） */
 function LuchikeyTrayCard({
   luchikey,
+  visible,
   onAction,
 }: {
   luchikey: PanelLuchikey;
+  visible: boolean;
   onAction: (id: string) => void;
 }) {
+  const { t, i18n: i18nInst } = useTranslation();
+  const locale = i18nInst.resolvedLanguage || i18nInst.language || "en";
+  const needDashboard =
+    visible && luchikey.signedIn && luchikey.todayCost == null;
+  const needSubscriptions =
+    visible &&
+    luchikey.signedIn &&
+    luchikey.subscriptionRemainingPercent == null;
+  const dashboardQuery = useQuery({
+    queryKey: ["tray-panel-relay-dashboard"],
+    queryFn: () => relayAccountApi.dashboard(),
+    enabled: needDashboard,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const subscriptionsQuery = useQuery({
+    queryKey: ["tray-panel-relay-subscriptions"],
+    queryFn: () => subscriptionsApi.list(),
+    enabled: needSubscriptions,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const balanceValue =
+    luchikey.balance ?? dashboardQuery.data?.availableBalance ?? null;
   const balanceText =
-    luchikey.signedIn && luchikey.balance !== null
-      ? `$${luchikey.balance.toFixed(2)}`
+    luchikey.signedIn && balanceValue !== null
+      ? `$${balanceValue.toFixed(2)}`
       : null;
+  const todayCost =
+    luchikey.todayCost ?? dashboardQuery.data?.todayActualCost ?? null;
+  const subMeter = useMemo(() => {
+    if (
+      luchikey.subscriptionLabel &&
+      luchikey.subscriptionRemainingPercent != null
+    ) {
+      const remainingPercent = Math.max(
+        0,
+        Math.min(100, Math.round(luchikey.subscriptionRemainingPercent)),
+      );
+      return {
+        groupName: luchikey.subscriptionLabel,
+        remainingPercent,
+        usedPercent: 100 - remainingPercent,
+      };
+    }
+    return subscriptionsQuery.data
+      ? primarySubscriptionMeter(subscriptionsQuery.data)
+      : null;
+  }, [
+    luchikey.subscriptionLabel,
+    luchikey.subscriptionRemainingPercent,
+    subscriptionsQuery.data,
+  ]);
 
   return (
     <div
@@ -1882,6 +1942,37 @@ function LuchikeyTrayCard({
           </span>
         )}
       </div>
+      {luchikey.signedIn && (todayCost !== null || subMeter) && (
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[11px] text-muted-foreground">
+          {todayCost !== null && (
+            <span
+              data-testid="tray-luchikey-today-cost"
+              className="tabular-nums"
+            >
+              {`${t("luchikey.shell.tray.todayCost")} ${formatUsd(todayCost, locale)}`}
+            </span>
+          )}
+          {subMeter && (
+            <span
+              data-testid="tray-luchikey-sub-meter"
+              className="inline-flex min-w-0 items-center gap-1.5"
+            >
+              <span className="truncate">
+                {t("luchikey.shell.tray.subscriptionLeft", {
+                  group: subMeter.groupName,
+                  percent: subMeter.remainingPercent,
+                })}
+              </span>
+              <span className="h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-black/10 dark:bg-white/15">
+                <span
+                  className="block h-full rounded-full bg-blue-500"
+                  style={{ width: `${subMeter.usedPercent}%` }}
+                />
+              </span>
+            </span>
+          )}
+        </div>
+      )}
       {luchikey.quickLinks.length > 0 && (
         <div className="mt-1.5 grid grid-cols-2 gap-1">
           {luchikey.quickLinks.map((link) => {

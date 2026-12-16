@@ -22,6 +22,10 @@ import { usePublicSettings } from "../account/queries";
 import type { ChannelStatusOverview } from "../account/statusQueries";
 import type { RelayAppId } from "@/config/edition";
 import { useToggleCodexImageGeneration } from "../useRelayActions";
+import {
+  quickModelOptionsFor,
+  useQuickModelSwitch,
+} from "./toolQuickActions";
 import { ToolCardDetails, ToolStatusLine } from "./ToolCardDetails";
 import {
   useToolRelayState,
@@ -79,8 +83,11 @@ export function ToolCard({
     onSetUp(id, state.configuredKey);
   const { busy, switchTo } = useToolSwitch(appId, state, handleSetUpTarget);
   const toggleCodexImage = useToggleCodexImageGeneration();
+  const quickModelSwitch = useQuickModelSwitch();
   const [togglingImage, setTogglingImage] = useState(false);
+  const [switchingModel, setSwitchingModel] = useState(false);
   const togglingImageRef = useRef(false);
+  const switchingModelRef = useRef(false);
   const { isLoading, mode } = state;
   const name = APP_DISPLAY_NAME[appId];
   // 读完配置才知道配没配：读的时候先画成次按钮，免得藏青色一闪而过
@@ -117,7 +124,22 @@ export function ToolCard({
             (g.platform.trim().toLowerCase() === "openai" &&
               codexFallback?.enabled === true)),
       ));
-  const cardBusy = busy !== null || togglingImage;
+  const cardBusy = busy !== null || togglingImage || switchingModel;
+  const modelOptions = quickModelOptionsFor(appId, state.model);
+  const handleChangeModel =
+    appId === "codex" || appId === "gemini"
+      ? async (nextModel: string) => {
+          if (switchingModelRef.current || switchingModel) return;
+          switchingModelRef.current = true;
+          setSwitchingModel(true);
+          try {
+            await quickModelSwitch(appId, nextModel);
+          } finally {
+            switchingModelRef.current = false;
+            setSwitchingModel(false);
+          }
+        }
+      : undefined;
   const handleToggleCodexImage = async (enabled: boolean) => {
     if (togglingImageRef.current || togglingImage) return;
     togglingImageRef.current = true;
@@ -213,6 +235,16 @@ export function ToolCard({
         accountKey={state.accountKey}
         keyNotYours={state.keyNotYours}
         model={state.model}
+        modelOptions={modelOptions}
+        changingModel={cardBusy}
+        onChangeModel={
+          handleChangeModel
+            ? (nextModel) => void handleChangeModel(nextModel)
+            : undefined
+        }
+        appMode={state.appMode}
+        proxyRunning={state.proxyRunning}
+        codexWebSocketEnabled={state.codexWebSocketEnabled}
         codexImageEnabled={state.codexImageEnabled}
         codexGroupImageSupport={codexGroupImageSupport}
         codexImageFallbackGroupName={

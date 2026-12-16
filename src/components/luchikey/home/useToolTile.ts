@@ -1,9 +1,13 @@
 import { useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
+import { proxyApi } from "@/lib/api/proxy";
 import type { RelayAppId } from "@/config/edition";
 import { useProvidersQuery } from "@/lib/query";
+import { proxyKeys, useAppMode } from "@/lib/query/proxy";
+import type { AppMode } from "@/types/proxy";
 import {
   currentRelayModel,
   findRelayProvider,
@@ -15,6 +19,7 @@ import { relayProviderKey } from "@/lib/luchikey/keyTools";
 import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useRelaySwitch } from "../useRelayActions";
+import { isCodexWebSocketEnabled } from "./toolQuickActions";
 
 export type SwitchTarget = "relay" | "official";
 
@@ -41,6 +46,12 @@ interface ToolRelayState {
   model: string | undefined;
   /** Codex 中转站卡片是否已启用原生生图扩展 */
   codexImageEnabled: boolean;
+  /** Codex 中转站卡片是否已启用 WebSocket 长连接 */
+  codexWebSocketEnabled: boolean;
+  /** 该工具当前的路由模式（直连 / 本地路由 / 聚合） */
+  appMode: AppMode | undefined;
+  /** 本地代理（15721）是否正在运行 */
+  proxyRunning: boolean | undefined;
 }
 
 /** 读本机的供应商配置，看这个工具和中转站的关系。accountKeys 只有登录了才有。 */
@@ -49,6 +60,14 @@ export function useToolRelayState(
   accountKeys: RelayApiKey[] | undefined,
 ): ToolRelayState {
   const { data, isLoading } = useProvidersQuery(appId);
+  const { data: appModeView } = useAppMode(appId);
+  const { data: proxyRunning } = useQuery({
+    queryKey: proxyKeys.status,
+    queryFn: () => proxyApi.getProxyStatus(),
+    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    placeholderData: (previousData) => previousData,
+    select: (status) => status.running,
+  });
   const providers = data?.providers ?? {};
   const mode = relayModeOf(appId, providers, data?.currentProviderId);
   const relayProvider = findRelayProvider(appId, providers);
@@ -80,6 +99,12 @@ export function useToolRelayState(
       : undefined,
     codexImageEnabled:
       appId === "codex" ? isCodexRelayImageEnabled(keySource) : false,
+    codexWebSocketEnabled:
+      appId === "codex"
+        ? isCodexWebSocketEnabled(keySource?.settingsConfig?.config)
+        : false,
+    appMode: appModeView?.mode,
+    proxyRunning,
   };
 }
 

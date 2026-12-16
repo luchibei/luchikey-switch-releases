@@ -105,6 +105,12 @@ export interface PanelLuchikey {
   signedIn: boolean;
   accountLabel: string | null;
   balance: number | null;
+  /** 可选：今日中转站花费（美元） */
+  todayCost?: number | null;
+  /** 可选：主订阅分组名 */
+  subscriptionLabel?: string | null;
+  /** 可选：主订阅剩余比例（0-100） */
+  subscriptionRemainingPercent?: number | null;
   quickLinks: PanelLink[];
 }
 
