@@ -148,9 +148,13 @@ async fn maybe_compress_shared_body_for_host_async(
 
 /// Sticky fallback TTL before a single probe checks whether the configured
 /// primary LuchiKey domain has recovered (matches `relay_account::client`).
-const LUCHIKEY_FAILOVER_TTL: Duration = Duration::from_secs(300);
+pub(crate) const LUCHIKEY_FAILOVER_TTL: Duration = Duration::from_secs(300);
 /// Upper bound on tracked subdomain families in `LuchiKeyDomainHealth`.
 const MAX_DOMAIN_HEALTH_ENTRIES: usize = 64;
+/// Fast per-attempt budget for non-final LuchiKey mirror candidates when failover
+/// is disabled (preventing 600s silent hangs on blackholed mirrors).
+const LUCHIKEY_MULTI_DOMAIN_STREAM_ATTEMPT_BUDGET: Duration = Duration::from_secs(12);
+const LUCHIKEY_MULTI_DOMAIN_NON_STREAM_ATTEMPT_BUDGET: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone)]
 struct DomainRouteState {
@@ -160,7 +164,7 @@ struct DomainRouteState {
     primary_probe_inflight: bool,
 }
 
-pub(super) struct LuchiKeyDomainHealth {
+pub(crate) struct LuchiKeyDomainHealth {
     entries: Mutex<HashMap<String, DomainRouteState>>,
 }
 
@@ -179,21 +183,21 @@ impl Drop for DomainProbeGuard<'_> {
     }
 }
 
-struct DomainFailoverPlan<'a> {
-    order: [usize; 3],
-    start_epoch: u64,
-    probe_primary: bool,
+pub(crate) struct DomainFailoverPlan<'a> {
+    pub(crate) order: [usize; 3],
+    pub(crate) start_epoch: u64,
+    pub(crate) probe_primary: bool,
     _probe_guard: Option<DomainProbeGuard<'a>>,
 }
 
 impl LuchiKeyDomainHealth {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
         }
     }
 
-    fn plan_order_at(
+    pub(crate) fn plan_order_at(
         &self,
         family_key: &str,
         configured_idx: usize,
@@ -244,7 +248,7 @@ impl LuchiKeyDomainHealth {
         }
     }
 
-    fn commit_healthy_at(
+    pub(crate) fn commit_healthy_at(
         &self,
         family_key: &str,
         configured_idx: usize,
@@ -298,7 +302,7 @@ impl LuchiKeyDomainHealth {
         );
     }
 
-    fn refresh_fallback_timer_at(&self, family_key: &str, configured_idx: usize, now: Instant) {
+    pub(crate) fn refresh_fallback_timer_at(&self, family_key: &str, configured_idx: usize, now: Instant) {
         let configured_idx = configured_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
         let mut map = self
             .entries
@@ -311,7 +315,6 @@ impl LuchiKeyDomainHealth {
         }
     }
 
-    #[cfg(any(target_os = "windows", test))]
     pub(crate) fn reset(&self) {
         let mut map = self
             .entries
@@ -320,8 +323,21 @@ impl LuchiKeyDomainHealth {
         map.clear();
     }
 
+    /// Resolve the currently preferred healthy mirror host for a LuchiKey gateway host
+    /// (used by connection pre-warming so it warms the active sticky mirror instead of a dead primary).
+    pub(crate) fn preferred_host_for_host(&self, host: &str) -> Option<String> {
+        let (family_key, _configured_idx) = split_luchikey_gateway_host(host)?;
+        let map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = map.get(&family_key)?;
+        let idx = state.active_index % LUCHIKEY_DOMAIN_SUFFIXES.len();
+        Some(format!("{family_key}{}", LUCHIKEY_DOMAIN_SUFFIXES[idx]))
+    }
+
     #[cfg(test)]
-    fn active_index_for(&self, family_key: &str) -> Option<usize> {
+    pub(crate) fn active_index_for(&self, family_key: &str) -> Option<usize> {
         let map = self
             .entries
             .lock()
@@ -330,7 +346,7 @@ impl LuchiKeyDomainHealth {
     }
 
     #[cfg(test)]
-    fn force_fallback_age_for_test(&self, family_key: &str, active_index: usize, age: Duration) {
+    pub(crate) fn force_fallback_age_for_test(&self, family_key: &str, active_index: usize, age: Duration) {
         let mut map = self
             .entries
             .lock()
@@ -355,8 +371,7 @@ pub(crate) fn global_luchikey_domain_health() -> &'static LuchiKeyDomainHealth {
     HEALTH.get_or_init(LuchiKeyDomainHealth::new)
 }
 
-/// Reset sticky LuchiKey inference domain fallback state (e.g., on OS resume).
-#[cfg(any(target_os = "windows", test))]
+/// Reset sticky LuchiKey inference domain fallback state (e.g., on OS resume or proxy change).
 pub(crate) fn reset_luchikey_domain_health() {
     global_luchikey_domain_health().reset();
 }
@@ -417,9 +432,10 @@ fn replace_host_header(headers: &mut http::HeaderMap, authority: &str) {
     }
 }
 
-/// Pre-first-byte HTTP status codes that justify transparent LuchiKey mirror rotation.
-fn is_luchikey_failover_http_status(status: http::StatusCode) -> bool {
-    matches!(status.as_u16(), 502 | 503 | 504)
+/// Pre-first-byte HTTP status codes that justify transparent LuchiKey mirror rotation
+/// (gateway errors 502/503/504 + Cloudflare origin errors 520..=526, 530).
+pub(crate) fn is_luchikey_failover_http_status(status: http::StatusCode) -> bool {
+    matches!(status.as_u16(), 502 | 503 | 504 | 520..=526 | 530)
 }
 
 /// HTTP status codes proving the mirror domain itself is reachable (matches `relay_account::client`).
@@ -660,17 +676,37 @@ impl RequestForwarder {
             }
 
             // 两条传输路径都使用首包超时等待响应头，并受 Copilot Auto 总截止时间约束。
+            // 多域容灾的非末尾候选施加短超时预算，避免单卡默认 600s 兜底把黑洞镜像拖死。
+            let multi_domain_budget = if has_more_candidates {
+                if request_is_streaming {
+                    Some(LUCHIKEY_MULTI_DOMAIN_STREAM_ATTEMPT_BUDGET)
+                } else {
+                    Some(LUCHIKEY_MULTI_DOMAIN_NON_STREAM_ATTEMPT_BUDGET)
+                }
+            } else {
+                None
+            };
             let effective_deadline = if request_is_streaming {
                 let configured = if self.streaming_first_byte_timeout.is_zero() {
                     timeout
                 } else {
                     self.streaming_first_byte_timeout
                 };
-                let header_deadline = attempt_started + configured;
+                let capped = multi_domain_budget
+                    .map(|b| configured.min(b))
+                    .unwrap_or(configured);
+                let header_deadline = attempt_started + capped;
                 Some(
                     deadline
                         .map(|at| at.min(header_deadline))
                         .unwrap_or(header_deadline),
+                )
+            } else if let Some(budget) = multi_domain_budget {
+                let capped_deadline = attempt_started + timeout.min(budget);
+                Some(
+                    deadline
+                        .map(|at| at.min(capped_deadline))
+                        .unwrap_or(capped_deadline),
                 )
             } else {
                 deadline

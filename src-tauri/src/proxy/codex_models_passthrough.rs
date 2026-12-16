@@ -22,7 +22,7 @@ use axum::http::{HeaderMap, HeaderName, Uri};
 use axum::response::Response;
 
 use super::hyper_client::ProxyResponse;
-use super::response_processor::strip_hop_by_hop_response_headers;
+use super::response_processor::prepare_downstream_response_headers;
 
 /// Codex 自己等 5 秒左右就放弃，这里不必更长。
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
@@ -160,7 +160,7 @@ async fn forward(upstream: &str, uri: &Uri, headers: &HeaderMap) -> Option<Respo
     } else {
         body
     };
-    strip_hop_by_hop_response_headers(&mut response_headers);
+    prepare_downstream_response_headers(&mut response_headers, false);
     response_headers.remove(axum::http::header::CONTENT_LENGTH);
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;

@@ -65,8 +65,12 @@ use opencode::*;
 pub use request_body::ForwardBody;
 use request_body::*;
 use response_check::*;
-#[cfg(any(target_os = "windows", test))]
-pub(crate) use send::reset_luchikey_domain_health;
+#[cfg(test)]
+pub(crate) use send::LUCHIKEY_FAILOVER_TTL;
+pub(crate) use send::{
+    global_luchikey_domain_health, is_luchikey_failover_http_status, reset_luchikey_domain_health,
+    DomainFailoverPlan, LuchiKeyDomainHealth,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -553,11 +557,12 @@ impl RequestForwarder {
         app_type: &AppType,
         used_half_open_permit: bool,
     ) {
-        // 名额本身由这次尝试的 HalfOpenPermitGuard 归还，这里只记结果，所以传 false。
+        // 名额释放由这次尝试的 HalfOpenPermitGuard::drop 负责；
+        // 这里必须透传 used_half_open_permit=true 让熔断器在 HalfOpen 下累加成功并恢复 Closed。
         if used_half_open_permit {
             if let Err(e) = self
                 .router
-                .record_result(provider_id, app_type, false, true, None)
+                .record_result(provider_id, app_type, true, true, None)
                 .await
             {
                 log::warn!(
@@ -593,6 +598,7 @@ impl RequestForwarder {
         retry_err: ProxyError,
         provider: &Provider,
         app_type: &AppType,
+        used_half_open_permit: bool,
         rectifier_label: &str,
         last_error: &mut Option<ProxyError>,
         last_provider: &mut Option<Provider>,
@@ -609,6 +615,7 @@ impl RequestForwarder {
             self.record_provider_failure(
                 provider,
                 app_type,
+                used_half_open_permit,
                 &retry_err,
                 format!(
                     "Provider {} {rectifier_label}重试失败: {}",
@@ -712,6 +719,7 @@ impl RequestForwarder {
         &self,
         provider: &Provider,
         app_type: &AppType,
+        used_half_open_permit: bool,
         error: &ProxyError,
         last_error: String,
     ) {
@@ -723,7 +731,7 @@ impl RequestForwarder {
             .record_result(
                 &provider.id,
                 app_type,
-                false,
+                used_half_open_permit,
                 false,
                 Some(error.to_string()),
             )
@@ -1027,6 +1035,7 @@ impl RequestForwarder {
                                             retry_err,
                                             provider,
                                             app_type,
+                                            used_half_open_permit,
                                             "media 降级",
                                             &mut last_error,
                                             &mut last_provider,
@@ -1274,6 +1283,7 @@ impl RequestForwarder {
                                                 retry_err,
                                                 provider,
                                                 app_type,
+                                                used_half_open_permit,
                                                 "整流",
                                                 &mut last_error,
                                                 &mut last_provider,
@@ -1368,6 +1378,7 @@ impl RequestForwarder {
                                             retry_err,
                                             provider,
                                             app_type,
+                                            used_half_open_permit,
                                             "budget 整流",
                                             &mut last_error,
                                             &mut last_provider,
@@ -1397,6 +1408,7 @@ impl RequestForwarder {
                             self.record_provider_failure(
                                 provider,
                                 app_type,
+                                used_half_open_permit,
                                 &e,
                                 format!("Provider {} 失败: {}", provider.name, e),
                             )

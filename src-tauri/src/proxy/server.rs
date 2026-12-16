@@ -40,7 +40,7 @@ pub const DEFAULT_GRACEFUL_DRAIN_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(1800);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ShutdownMode {
+pub(crate) enum ShutdownMode {
     Running,
     /// 常规停止（3 秒优雅关闭窗口，避免退出时长时间阻塞）
     Stop,
@@ -82,6 +82,8 @@ pub struct ProxyState {
     pub app_handle: Option<tauri::AppHandle>,
     /// 故障转移切换管理器
     pub failover_manager: Arc<FailoverSwitchManager>,
+    /// 停服/优雅排空通知（供长生命周期 WS 隧道订阅并在停服时主动发送 Close 1001）
+    pub(crate) shutdown_rx: Arc<RwLock<Option<watch::Receiver<ShutdownMode>>>>,
 }
 
 /// 代理HTTP服务器
@@ -134,6 +136,7 @@ impl ProxyServer {
             copilot_auto_sessions: Arc::new(AutoSessionManager::default()),
             app_handle,
             failover_manager,
+            shutdown_rx: Arc::new(RwLock::new(None)),
         };
 
         Self {
@@ -176,7 +179,8 @@ impl ProxyServer {
             actual_port,
         );
 
-        // 保存关闭句柄
+        // 保存关闭句柄（同时暴露给 ProxyState 供 WS 隧道监听停服）
+        *self.state.shutdown_rx.write().await = Some(shutdown_rx.clone());
         *self.shutdown_tx.write().await = Some(shutdown_tx);
 
         // 更新状态

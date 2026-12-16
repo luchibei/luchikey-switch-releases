@@ -39,8 +39,8 @@ use super::{
     response_processor::{
         create_logged_passthrough_stream_with_model_rewrite,
         create_logged_passthrough_stream_with_terminal_hook, create_usage_collector,
-        is_sse_response, process_response, read_decoded_body,
-        strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
+        is_sse_response, prepare_downstream_response_headers, process_response, read_decoded_body,
+        strip_entity_headers_for_rebuilt_body,
         terminal_value_response_succeeded, usage_logging_enabled, SseUsageCollector,
     },
     server::ProxyState,
@@ -1026,7 +1026,7 @@ async fn handle_claude_transform(
     // 构建响应
     let mut builder = axum::response::Response::builder().status(status);
     strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
+    prepare_downstream_response_headers(&mut response_headers, false);
     // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
     response_headers.remove(axum::http::header::CONTENT_TYPE);
 
@@ -1450,7 +1450,7 @@ fn rewritten_sse_response_builder(
 ) -> axum::http::response::Builder {
     let mut headers = upstream_headers.clone();
     strip_entity_headers_for_rebuilt_body(&mut headers);
-    strip_hop_by_hop_response_headers(&mut headers);
+    prepare_downstream_response_headers(&mut headers, false);
     let mut builder = axum::response::Response::builder().status(status);
     for (key, value) in &headers {
         builder = builder.header(key, value);
@@ -1815,7 +1815,13 @@ async fn handle_codex_xai_native_responses_rewrite(
             hook().await;
         }
     }
-    strip_hop_by_hop_response_headers(&mut response_headers);
+    let preserve_codex_quota = ctx
+        .provider
+        .meta
+        .as_ref()
+        .and_then(|m| m.provider_type.as_deref())
+        == Some("codex_oauth");
+    prepare_downstream_response_headers(&mut response_headers, preserve_codex_quota);
 
     // Apply protocol-preserving compatibility rewrites when the body parses as
     // JSON; otherwise pass the bytes through untouched (a native Responses
@@ -2158,7 +2164,7 @@ async fn handle_codex_chat_to_responses_transform(
         )
         .await;
     strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
+    prepare_downstream_response_headers(&mut response_headers, false);
     // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
     response_headers.remove(axum::http::header::CONTENT_TYPE);
 
@@ -2340,7 +2346,7 @@ async fn handle_codex_anthropic_to_responses_transform(
     }
 
     strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
+    prepare_downstream_response_headers(&mut response_headers, false);
     response_headers.remove(axum::http::header::CONTENT_TYPE);
 
     let mut builder = axum::response::Response::builder().status(status);
@@ -2478,27 +2484,20 @@ async fn handle_codex_chat_error_response(
     let (mut response_headers, _status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
 
-    // 非 JSON 上游错误体（Cloudflare HTML、纯文本 "Unauthorized" 等）若丢成 None，
-    // 客户端就看不到原始诊断信息；包成 Value::String 走转换函数的字符串分支。
+    // 统一经过上游供应商隔离脱敏：JSON 对象剥离非标供应商键并拦截供应商泄露；
+    // 非 JSON（Cloudflare HTML、纯文本等）经 sanitize_upstream_error_body 清洗并截断。
     let parsed_value: Value = match serde_json::from_slice::<Value>(&body_bytes) {
-        Ok(value) => value,
+        Ok(value) => super::error::sanitize_upstream_json_error(value),
         Err(_) => {
-            const MAX_RAW_ERROR_BYTES: usize = 1024;
             let lossy = String::from_utf8_lossy(&body_bytes);
-            let truncated = if lossy.len() > MAX_RAW_ERROR_BYTES {
-                let mut end = MAX_RAW_ERROR_BYTES;
-                while end > 0 && !lossy.is_char_boundary(end) {
-                    end -= 1;
-                }
-                format!("{}…(truncated)", &lossy[..end])
-            } else {
-                lossy.into_owned()
-            };
             log::warn!(
-                "[Codex] Chat 错误响应不是合法 JSON，按文本透传: body_bytes={} (content omitted)",
+                "[Codex] Chat 错误响应不是合法 JSON，脱敏后按文本透传: body_bytes={} (content omitted)",
                 body_bytes.len()
             );
-            Value::String(truncated)
+            Value::String(super::error::sanitize_upstream_error_body(
+                status.as_u16(),
+                &lossy,
+            ))
         }
     };
 
@@ -2510,7 +2509,7 @@ async fn handle_codex_chat_error_response(
     }
 
     strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
+    prepare_downstream_response_headers(&mut response_headers, false);
     // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
     response_headers.remove(axum::http::header::CONTENT_TYPE);
 
@@ -2636,6 +2635,7 @@ fn codex_proxy_error_json(
                 serde_json::from_str::<Value>(raw)
                     .ok()
                     .filter(|v| v.is_object())
+                    .map(super::error::sanitize_upstream_json_error)
                     .unwrap_or_else(|| {
                         json!(super::error::sanitize_upstream_error_body(*status, raw))
                     })
@@ -2648,7 +2648,7 @@ fn codex_proxy_error_json(
         _ => (
             json!({
                 "error": {
-                    "message": get_error_message(error),
+                    "message": super::error::sanitize_client_error_message(&get_error_message(error)),
                     "type": "proxy_error",
                     "code": codex_proxy_error_code(error),
                     "param": Value::Null,
@@ -2689,9 +2689,11 @@ fn codex_proxy_error_json(
         let cause = error_obj
             .get("message")
             .and_then(|value| value.as_str())
-            .map(ToString::to_string)
+            .map(super::error::sanitize_client_error_message)
             .filter(|message| !message.trim().is_empty())
-            .unwrap_or_else(|| get_error_message(error));
+            .unwrap_or_else(|| {
+                super::error::sanitize_client_error_message(&get_error_message(error))
+            });
         let status_fragment = upstream_status
             .map(|status| format!("; upstream_status: HTTP {status}"))
             .unwrap_or_default();
@@ -2747,28 +2749,28 @@ fn codex_proxy_error_json(
 
 fn codex_proxy_error_code(error: &ProxyError) -> &'static str {
     match error {
-        ProxyError::CodexQuotaProtection(_) => "cc_switch_codex_quota_protection",
-        ProxyError::CodexOfficialLoginPaused => "cc_switch_codex_official_login_paused",
-        ProxyError::ForwardFailed(_) => "cc_switch_forward_failed",
-        ProxyError::Timeout(_) => "cc_switch_timeout",
-        ProxyError::NoAvailableProvider => "cc_switch_no_available_provider",
-        ProxyError::AllProvidersCircuitOpen => "cc_switch_all_providers_circuit_open",
-        ProxyError::NoProvidersConfigured => "cc_switch_no_providers_configured",
-        ProxyError::MaxRetriesExceeded => "cc_switch_max_retries_exceeded",
-        ProxyError::ConfigError(_) => "cc_switch_config_error",
-        ProxyError::TransformError(_) => "cc_switch_transform_error",
-        ProxyError::InvalidRequest(_) => "cc_switch_invalid_request",
-        ProxyError::AuthError(_) => "cc_switch_auth_error",
-        ProxyError::UpstreamError { .. } => "cc_switch_upstream_error",
-        ProxyError::DatabaseError(_) => "cc_switch_database_error",
-        ProxyError::Internal(_) => "cc_switch_internal_error",
+        ProxyError::CodexQuotaProtection(_) => "luchikey_codex_quota_protection",
+        ProxyError::CodexOfficialLoginPaused => "luchikey_codex_official_login_paused",
+        ProxyError::ForwardFailed(_) => "luchikey_forward_failed",
+        ProxyError::Timeout(_) => "luchikey_timeout",
+        ProxyError::NoAvailableProvider => "luchikey_no_available_provider",
+        ProxyError::AllProvidersCircuitOpen => "luchikey_all_providers_circuit_open",
+        ProxyError::NoProvidersConfigured => "luchikey_no_providers_configured",
+        ProxyError::MaxRetriesExceeded => "luchikey_max_retries_exceeded",
+        ProxyError::ConfigError(_) => "luchikey_config_error",
+        ProxyError::TransformError(_) => "luchikey_transform_error",
+        ProxyError::InvalidRequest(_) => "luchikey_invalid_request",
+        ProxyError::AuthError(_) => "luchikey_auth_error",
+        ProxyError::UpstreamError { .. } => "luchikey_upstream_error",
+        ProxyError::DatabaseError(_) => "luchikey_database_error",
+        ProxyError::Internal(_) => "luchikey_internal_error",
         ProxyError::AlreadyRunning
         | ProxyError::NotRunning
         | ProxyError::BindFailed(_)
         | ProxyError::StopTimeout
         | ProxyError::StopFailed(_)
         | ProxyError::RequestBodyTooLarge(_)
-        | ProxyError::ResponseBodyTooLarge(_) => "cc_switch_proxy_error",
+        | ProxyError::ResponseBodyTooLarge(_) => "luchikey_proxy_error",
     }
 }
 
@@ -5254,7 +5256,7 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         assert!(message.contains("deepseek-chat"));
         assert!(message.contains("/responses"));
         assert!(message.contains("dns lookup failed"));
-        assert_eq!(body["error"]["code"], "cc_switch_forward_failed");
+        assert_eq!(body["error"]["code"], "luchikey_forward_failed");
         assert_eq!(body["error"]["provider"], "DeepSeek");
         assert_eq!(body["error"]["model"], "deepseek-chat");
     }
@@ -5275,6 +5277,28 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         assert!(message.contains("upstream gateway failed"));
         assert_eq!(body["error"]["code"], 2013);
         assert_eq!(body["error"]["upstream_status"], 502);
+    }
+
+    #[test]
+    fn codex_proxy_upstream_error_sanitizes_supplier_leaks_and_uses_luchikey_code() {
+        let error = ProxyError::UpstreamError {
+            status: 400,
+            body: Some(
+                r#"{"error":{"type":"insufficient_quota","message":"new-api 余额不足 https://api2.cicadas.top","channel":"ch-42"}}"#
+                    .to_string(),
+            ),
+        };
+        let body = codex_proxy_error_json("LuchiKey", "gpt-5.4", "/responses", &error);
+        let text = body.to_string();
+        assert!(text.contains("Upstream service temporarily unavailable"), "{text}");
+        assert!(!text.contains("cicadas"), "{text}");
+        assert!(!text.contains("new-api"), "{text}");
+        assert!(!text.contains("ch-42"), "{text}");
+
+        let timeout_err = ProxyError::Timeout("timeout hitting https://api2.cicadas.top".to_string());
+        let timeout_body = codex_proxy_error_json("LuchiKey", "gpt-5.4", "/responses", &timeout_err);
+        assert_eq!(timeout_body["error"]["code"], "luchikey_timeout");
+        assert!(!timeout_body.to_string().contains("cicadas"));
     }
 
     #[test]

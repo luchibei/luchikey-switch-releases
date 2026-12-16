@@ -221,14 +221,14 @@ pub(crate) async fn prepare_official_rows(
     let Target::Proxy { route, stack, .. } = target else {
         return Ok(());
     };
-    if !needs_official_rows(route, stack) {
-        return Ok(());
-    }
     if matches!(
         codex_config_auth_store_mode(&read_config_text()),
         CodexAuthStoreMode::Keyring | CodexAuthStoreMode::Auto
     ) {
         prepared.keychain = Some(off_runtime(codex_official_models::keychain_login).await?);
+    }
+    if !needs_official_rows(route, stack) {
+        return Ok(());
     }
     let login = predicted_official_login(db, owner, target, prepared)?;
     let rows = off_runtime(move || codex_official_models::rows_for_switch(&login)).await?;
@@ -1459,16 +1459,18 @@ pub(crate) fn run_with_edits(
         ));
     }
 
-    // Codex 把登录存在哪由 `cli_auth_credentials_store` 决定：只存 auth.json 时看它；
-    // 存在系统钥匙串（keyring、auto）或认不出时看不到登录，直连按保留登录开关、代理按
-    // 「登录不动」处理；ephemeral 从不落盘，当成没登录。
-    let login = match codex_config_auth_store_mode(&config_text) {
-        CodexAuthStoreMode::File => auth_plan.login_on_disk,
-        CodexAuthStoreMode::Ephemeral => false,
-        CodexAuthStoreMode::Keyring | CodexAuthStoreMode::Auto | CodexAuthStoreMode::Unknown => {
-            !matches!(planned.auth, AuthGoal::ThirdParty) || preserve
-        }
-    };
+    // Codex 把登录存在哪由 `cli_auth_credentials_store` 决定：
+    // - file：看 auth.json（`login_on_disk`）；
+    // - ephemeral：从不落盘，恒为无登录；
+    // - keyring / auto：优先复用 `prepared.keychain` 探测（`auto` 缺失时回看 `login_on_disk`），
+    //   避免纯 API Key 用户在本地代理模式下被误判为已登录而卡在「Sign in with ChatGPT」页。
+    let login = resolve_codex_official_login_present(
+        codex_config_auth_store_mode(&config_text),
+        &planned.auth,
+        preserve,
+        auth_plan.login_on_disk,
+        prepared.keychain.as_ref(),
+    );
     let mut config = planned.config;
     if let Some(base_url) = planned.openai_route.filter(|_| login) {
         config.route = RouteWrite::OfficialProxy {
@@ -1590,6 +1592,30 @@ pub(crate) fn write_direct(
 pub(crate) fn preflight(db: &Database, provider: &Provider) -> Result<(), AppError> {
     let target = Target::Direct(Some(provider));
     plan(db, &Owner::None, &target, &Prepared::default()).map(|_| ())
+}
+
+fn resolve_codex_official_login_present(
+    store_mode: CodexAuthStoreMode,
+    auth_goal: &AuthGoal,
+    preserve: bool,
+    login_on_disk: bool,
+    keychain: Option<&CodexKeychainLogin>,
+) -> bool {
+    match store_mode {
+        CodexAuthStoreMode::File => login_on_disk,
+        CodexAuthStoreMode::Ephemeral => false,
+        CodexAuthStoreMode::Keyring => match keychain {
+            Some(CodexKeychainLogin::Found(_)) => true,
+            Some(CodexKeychainLogin::Missing) => false,
+            Some(CodexKeychainLogin::Unknown) | None => preserve,
+        },
+        CodexAuthStoreMode::Auto => match keychain {
+            Some(CodexKeychainLogin::Found(_)) => true,
+            Some(CodexKeychainLogin::Missing) => login_on_disk,
+            Some(CodexKeychainLogin::Unknown) | None => login_on_disk || preserve,
+        },
+        CodexAuthStoreMode::Unknown => !matches!(auth_goal, AuthGoal::ThirdParty) || preserve,
+    }
 }
 
 #[cfg(test)]
@@ -1968,5 +1994,77 @@ mod tests {
             panic!("expected custom direct route table");
         };
         assert!(direct_third_table.get("supports_websockets").is_none());
+    }
+
+    #[test]
+    fn keyring_and_auto_store_without_official_login_keeps_custom_proxy_route() {
+        use super::{
+            resolve_codex_official_login_present, AuthGoal, CodexAuthStoreMode, CodexKeychainLogin,
+        };
+        let fake_login = serde_json::json!({ "tokens": { "access_token": "tok" } });
+
+        // Pure API-key user in proxy mode (AuthGoal::KeepNative), preserve=false, no keychain or disk login:
+        // must evaluate to false so requires_openai_auth stays false and route stays Custom.
+        assert!(!resolve_codex_official_login_present(
+            CodexAuthStoreMode::Auto,
+            &AuthGoal::KeepNative,
+            false,
+            false,
+            Some(&CodexKeychainLogin::Missing),
+        ));
+        assert!(!resolve_codex_official_login_present(
+            CodexAuthStoreMode::Keyring,
+            &AuthGoal::KeepNative,
+            false,
+            false,
+            Some(&CodexKeychainLogin::Missing),
+        ));
+        assert!(!resolve_codex_official_login_present(
+            CodexAuthStoreMode::Auto,
+            &AuthGoal::KeepNative,
+            false,
+            false,
+            Some(&CodexKeychainLogin::Unknown),
+        ));
+        assert!(!resolve_codex_official_login_present(
+            CodexAuthStoreMode::Keyring,
+            &AuthGoal::KeepNative,
+            false,
+            false,
+            None,
+        ));
+
+        // When keychain has an official login, both Auto and Keyring detect it.
+        assert!(resolve_codex_official_login_present(
+            CodexAuthStoreMode::Auto,
+            &AuthGoal::KeepNative,
+            false,
+            false,
+            Some(&CodexKeychainLogin::Found(fake_login.clone())),
+        ));
+        assert!(resolve_codex_official_login_present(
+            CodexAuthStoreMode::Keyring,
+            &AuthGoal::KeepNative,
+            false,
+            false,
+            Some(&CodexKeychainLogin::Found(fake_login)),
+        ));
+
+        // Auto falls back to auth.json when keychain is Missing or Unknown.
+        assert!(resolve_codex_official_login_present(
+            CodexAuthStoreMode::Auto,
+            &AuthGoal::KeepNative,
+            false,
+            true,
+            Some(&CodexKeychainLogin::Missing),
+        ));
+        // Explicit preserve=true still honors user intent when keychain cannot be probed.
+        assert!(resolve_codex_official_login_present(
+            CodexAuthStoreMode::Keyring,
+            &AuthGoal::KeepNative,
+            true,
+            false,
+            Some(&CodexKeychainLogin::Unknown),
+        ));
     }
 }

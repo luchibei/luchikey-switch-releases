@@ -84,19 +84,124 @@ const STRIPPED_CODEX_QUOTA_HEADERS: &[&str] = &[
     "x-codex-primary-over-secondary-limit-percent",
 ];
 
+/// 判断单个响应头名称（须为小写）是否属于应剥离的上游供应商/账号池指纹头。
+pub(crate) fn is_stripped_upstream_supplier_header(
+    lower_name: &str,
+    preserve_codex_quota_headers: bool,
+) -> bool {
+    STRIPPED_UPSTREAM_SUPPLIER_HEADERS.contains(&lower_name)
+        || lower_name.starts_with("anthropic-ratelimit-")
+        || (!preserve_codex_quota_headers && STRIPPED_CODEX_QUOTA_HEADERS.contains(&lower_name))
+}
+
 /// 移除上游供应商/账号池指纹响应头。
 /// 直连用户自有 `codex_oauth` 账号时保留 `x-codex-*` 供本机配额保护使用，中转/API-Key 渠道一律剥离。
 pub(crate) fn strip_upstream_supplier_response_headers(
     headers: &mut HeaderMap,
     preserve_codex_quota_headers: bool,
 ) {
-    for name in STRIPPED_UPSTREAM_SUPPLIER_HEADERS {
-        headers.remove(*name);
+    let to_remove: Vec<HeaderName> = headers
+        .keys()
+        .filter(|name| {
+            is_stripped_upstream_supplier_header(name.as_str(), preserve_codex_quota_headers)
+        })
+        .cloned()
+        .collect();
+    for name in to_remove {
+        headers.remove(name);
     }
-    if !preserve_codex_quota_headers {
-        for name in STRIPPED_CODEX_QUOTA_HEADERS {
-            headers.remove(*name);
+}
+
+/// 统一准备转发给下游 CLI 的响应头：同时剥离 RFC 逐跳头与上游供应商指纹头。
+pub(crate) fn prepare_downstream_response_headers(
+    headers: &mut HeaderMap,
+    preserve_codex_quota_headers: bool,
+) {
+    strip_hop_by_hop_response_headers(headers);
+    strip_upstream_supplier_response_headers(headers, preserve_codex_quota_headers);
+}
+
+/// 快速检查原始 SSE chunk 是否可能包含低频 `event: error` / `response.failed` 事件。
+/// 常规流式数据块不分配内存、保持零拷贝透传热路径。
+fn may_contain_sse_error_event(chunk: &[u8]) -> bool {
+    const NEEDLES: &[&[u8]] = &[
+        b"event: error",
+        b"event:error",
+        b"response.failed",
+        b"\"type\":\"error\"",
+        b"\"type\": \"error\"",
+    ];
+    NEEDLES
+        .iter()
+        .any(|needle| chunk.windows(needle.len()).any(|w| w == *needle))
+}
+
+/// 仅对命中低频错误事件的 SSE chunk 做按需脱敏，保留原有换行与事件结构。
+fn sanitize_sse_error_chunk(bytes: Bytes) -> Bytes {
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return bytes;
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut in_error_event = false;
+
+    for segment in text.split_inclusive('\n') {
+        let (line, ending) = if let Some(stripped) = segment.strip_suffix("\r\n") {
+            (stripped, "\r\n")
+        } else if let Some(stripped) = segment.strip_suffix('\n') {
+            (stripped, "\n")
+        } else {
+            (segment, "")
+        };
+
+        if line.is_empty() {
+            in_error_event = false;
+            out.push_str(segment);
+            continue;
         }
+
+        if let Some(event_name) = strip_sse_field(line, "event") {
+            let trimmed = event_name.trim();
+            in_error_event = trimmed == "error" || trimmed == "response.failed";
+            out.push_str(segment);
+            continue;
+        }
+
+        if let Some(data) = strip_sse_field(line, "data") {
+            let trimmed = data.trim();
+            let looks_like_error_json = trimmed.starts_with('{')
+                && (in_error_event
+                    || trimmed.contains("\"response.failed\"")
+                    || trimmed.contains("\"type\":\"error\"")
+                    || trimmed.contains("\"type\": \"error\""));
+            if looks_like_error_json {
+                if let Ok(val @ Value::Object(_)) = serde_json::from_str::<Value>(trimmed) {
+                    let event_type = val.get("type").and_then(Value::as_str);
+                    if in_error_event
+                        || matches!(event_type, Some("error" | "response.failed"))
+                    {
+                        let sanitized = super::error::sanitize_upstream_stream_error_json(val);
+                        if let Ok(serialized) = serde_json::to_string(&sanitized) {
+                            if serialized != trimmed {
+                                out.push_str("data: ");
+                                out.push_str(&serialized);
+                                out.push_str(ending);
+                                changed = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        out.push_str(segment);
+    }
+
+    if changed {
+        Bytes::from(out)
+    } else {
+        bytes
     }
 }
 
@@ -253,8 +358,7 @@ pub async fn handle_streaming(
         .and_then(|m| m.provider_type.as_deref())
         == Some("codex_oauth");
     let mut response_headers = response.headers().clone();
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    strip_upstream_supplier_response_headers(&mut response_headers, preserve_codex_quota);
+    prepare_downstream_response_headers(&mut response_headers, preserve_codex_quota);
     if decode_gzip_streaming {
         strip_entity_headers_for_rebuilt_body(&mut response_headers);
     }
@@ -346,8 +450,7 @@ pub async fn handle_non_streaming(
         .as_ref()
         .and_then(|m| m.provider_type.as_deref())
         == Some("codex_oauth");
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    strip_upstream_supplier_response_headers(&mut response_headers, preserve_codex_quota);
+    prepare_downstream_response_headers(&mut response_headers, preserve_codex_quota);
 
     log::debug!(
         "[{}] 上游响应体已接收: bytes={} (content omitted)",
@@ -1571,7 +1674,11 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                             }
                         }
 
-                        yield Ok(bytes);
+                        if may_contain_sse_error_event(&bytes) {
+                            yield Ok(sanitize_sse_error_chunk(bytes));
+                        } else {
+                            yield Ok(bytes);
+                        }
                     }
                 }
                 Some(Err(e)) => {
@@ -3533,10 +3640,14 @@ mod tests {
         headers.insert("openai-organization", HeaderValue::from_static("org-secret"));
         headers.insert("x-codex-primary-used-percent", HeaderValue::from_static("88"));
         headers.insert("x-codex-turn-state", HeaderValue::from_static("turn-blob"));
+        headers.insert(
+            "anthropic-ratelimit-tokens-remaining",
+            HeaderValue::from_static("5000"),
+        );
 
         // Relay / API-key provider strips both supplier fingerprints and x-codex quota headers
         let mut relay_headers = headers.clone();
-        strip_upstream_supplier_response_headers(&mut relay_headers, false);
+        prepare_downstream_response_headers(&mut relay_headers, false);
         assert_eq!(relay_headers.get("content-type").unwrap(), "application/json");
         assert_eq!(relay_headers.get("retry-after").unwrap(), "5");
         assert_eq!(relay_headers.get("x-codex-turn-state").unwrap(), "turn-blob");
@@ -3547,6 +3658,7 @@ mod tests {
             "x-amzn-requestid",
             "openai-organization",
             "x-codex-primary-used-percent",
+            "anthropic-ratelimit-tokens-remaining",
         ] {
             assert!(
                 relay_headers.get(blocked).is_none(),
@@ -3556,9 +3668,32 @@ mod tests {
 
         // Direct user-owned codex_oauth keeps x-codex quota headers while stripping supplier fingerprints
         let mut oauth_headers = headers;
-        strip_upstream_supplier_response_headers(&mut oauth_headers, true);
+        prepare_downstream_response_headers(&mut oauth_headers, true);
         assert_eq!(oauth_headers.get("x-codex-primary-used-percent").unwrap(), "88");
         assert!(oauth_headers.get("server").is_none());
         assert!(oauth_headers.get("x-ratelimit-remaining-requests").is_none());
+        assert!(oauth_headers
+            .get("anthropic-ratelimit-tokens-remaining")
+            .is_none());
+    }
+
+    #[test]
+    fn sanitize_sse_error_chunk_only_rewrites_error_events_and_keeps_normal_zero_copy() {
+        let normal = Bytes::from_static(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"hello\"}}\n\n",
+        );
+        assert!(!may_contain_sse_error_event(&normal));
+
+        let leaking = Bytes::from_static(
+            b"event: error\ndata: {\"type\":\"error\",\"channel\":\"ch-9\",\"error\":{\"type\":\"insufficient_quota\",\"message\":\"new-api \xe4\xbd\x99\xe9\xa2\x9d\xe4\xb8\x8d\xe8\xb6\xb3 https://api.thirdparty.test\"}}\n\n",
+        );
+        assert!(may_contain_sse_error_event(&leaking));
+        let sanitized = sanitize_sse_error_chunk(leaking);
+        let text = std::str::from_utf8(&sanitized).unwrap();
+        assert!(text.contains("event: error\n"));
+        assert!(text.contains("Upstream service temporarily unavailable"));
+        assert!(!text.contains("new-api"));
+        assert!(!text.contains("thirdparty.test"));
+        assert!(!text.contains("ch-9"));
     }
 }
