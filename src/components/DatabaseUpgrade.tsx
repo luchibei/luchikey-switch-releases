@@ -416,12 +416,12 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
                 className="gap-1.5 text-fg-2"
                 onClick={() =>
                   openExternalSafe(
-                    mapEditionUrlForHost(RELEASES_URL, "sub2api.luchikey.cn"),
+                    mapEditionUrlForHost(RELEASES_URL, "app.luchikey.org"),
                   )
                 }
               >
                 <ExternalLink className="h-3.5 w-3.5" />
-                {t("dbUpgrade.openCnMirror", "国内线路 (.cn)")}
+                {t("dbUpgrade.openOrgMirror", "备用线路 (.org)")}
               </Button>
             )}
 

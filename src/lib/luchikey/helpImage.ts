@@ -32,6 +32,8 @@ export function parseHelpImage(
   if (
     host === "luchi.cc" ||
     host.endsWith(".luchi.cc") ||
+    host === "luchikey.org" ||
+    host.endsWith(".luchikey.org") ||
     host === "luchikey.com" ||
     host.endsWith(".luchikey.com") ||
     host === "luchikey.cn" ||

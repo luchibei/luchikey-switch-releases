@@ -1475,6 +1475,7 @@ fn is_luchikey_responses(config: &str, profile: CodexCatalogToolProfile) -> bool
             Some(
                 "sub2api.luchi.cc"
                     | "api.luchi.cc"
+                    | "app.luchikey.org"
                     | "sub2api.luchikey.com"
                     | "api.luchikey.com"
                     | "sub2api.luchikey.cn"

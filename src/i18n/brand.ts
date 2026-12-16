@@ -211,6 +211,7 @@ const zh: Messages = {
     manualDescription:
       "当前安装方式（如便携版或包管理器安装）不支持应用内自动更新。请前往官网下载安装最新版 LuchiKey，安装后即可继续使用你的本地数据。",
     openDownloadPage: "前往下载最新版",
+    openOrgMirror: "备用线路 (.org)",
   },
   settings: {
     themeLight: "浅色",
@@ -497,6 +498,7 @@ const zhTW: Messages = {
     manualDescription:
       "目前安裝方式（例如可攜版或套件管理器安裝）不支援應用程式內自動更新。請前往官網下載安裝最新版 LuchiKey，安裝後即可繼續使用你的本機資料。",
     openDownloadPage: "前往下載最新版",
+    openOrgMirror: "備用線路 (.org)",
   },
   settings: {
     themeLight: "淺色",
@@ -826,6 +828,7 @@ const en: Messages = {
     manualDescription:
       "Your current installation type (such as portable mode or a package manager install) does not support in-app auto-updates. Download and install the latest LuchiKey from the website to continue using your local data.",
     openDownloadPage: "Download latest version",
+    openOrgMirror: "Backup Mirror (.org)",
   },
   settings: {
     themeLight: "Light",

@@ -9,6 +9,7 @@ import type { AppModeView } from "@/types/proxy";
 export const CODEX_COMPRESSION_HOSTS: ReadonlySet<string> = new Set([
   "sub2api.luchi.cc",
   "api.luchi.cc",
+  "app.luchikey.org",
   "sub2api.luchikey.com",
   "api.luchikey.com",
   "sub2api.luchikey.cn",

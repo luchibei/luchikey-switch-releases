@@ -29,7 +29,10 @@ use super::{
         is_codex_official_provider, should_convert_codex_responses_to_anthropic,
         should_convert_codex_responses_to_chat, CodexAdapter, ProviderAdapter,
     },
-    request_compression::{is_luchikey_gateway_host, LUCHIKEY_DOMAIN_SUFFIXES},
+    request_compression::{
+        is_luchikey_gateway_host, luchikey_gateway_family_and_domain,
+        luchikey_gateway_host_for_domain,
+    },
     response_processor::{log_usage_internal, usage_logging_enabled, SseUsageCollector},
     server::ProxyState,
     ProxyError,
@@ -330,16 +333,7 @@ fn global_ws_luchikey_domain_health() -> &'static WsLuchiKeyDomainHealth {
 }
 
 fn split_luchikey_gateway_host(host: &str) -> Option<(String, usize)> {
-    if !is_luchikey_gateway_host(host) {
-        return None;
-    }
-    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    for (idx, suffix) in LUCHIKEY_DOMAIN_SUFFIXES.iter().enumerate() {
-        if let Some(prefix) = normalized.strip_suffix(suffix) {
-            return Some((prefix.to_string(), idx));
-        }
-    }
-    None
+    luchikey_gateway_family_and_domain(host)
 }
 
 fn rewrite_uri_for_host(uri: &Uri, target_host: &str) -> Option<(Uri, String, String)> {
@@ -1753,15 +1747,15 @@ async fn dial_upstream_ws_with_failover(
     if let Some((family_key, configured_idx)) = ws_uri.host().and_then(split_luchikey_gateway_host)
     {
         let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
-        let mut candidates = Vec::with_capacity(LUCHIKEY_DOMAIN_SUFFIXES.len());
-        for domain_idx in plan.order {
-            let target_host = format!("{family_key}{}", LUCHIKEY_DOMAIN_SUFFIXES[domain_idx]);
+        let mut candidates = Vec::with_capacity(plan.order.len());
+        for domain_idx in &plan.order {
+            let target_host = luchikey_gateway_host_for_domain(&family_key, *domain_idx);
             if let Some((cand_uri, cand_url, _)) = rewrite_uri_for_host(ws_uri, &target_host) {
                 candidates.push(WsDialCandidate {
                     host_header: host_header_for_uri(&cand_uri),
                     uri: cand_uri,
                     log_display: crate::redact_url_for_log(&cand_url),
-                    domain_index: Some(domain_idx),
+                    domain_index: Some(*domain_idx),
                 });
             }
         }
@@ -1796,17 +1790,17 @@ async fn dial_upstream_ws_with_luchikey_targets(
 ) -> Result<DialedUpstreamWs, WsDialError> {
     let (family_key, configured_idx) =
         split_luchikey_gateway_host(configured_host).expect("test host must be LuchiKey host");
-    let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
-    let mut candidates = Vec::with_capacity(LUCHIKEY_DOMAIN_SUFFIXES.len());
-    for domain_idx in plan.order {
-        let uri: Uri = domain_ws_urls[domain_idx]
+    let plan = health.plan_order_at_len(&family_key, configured_idx, domain_ws_urls.len(), Instant::now());
+    let mut candidates = Vec::with_capacity(domain_ws_urls.len());
+    for domain_idx in &plan.order {
+        let uri: Uri = domain_ws_urls[*domain_idx]
             .parse()
             .expect("valid candidate ws url");
         candidates.push(WsDialCandidate {
             host_header: host_header_for_uri(&uri),
-            log_display: crate::redact_url_for_log(domain_ws_urls[domain_idx]),
+            log_display: crate::redact_url_for_log(domain_ws_urls[*domain_idx]),
             uri,
-            domain_index: Some(domain_idx),
+            domain_index: Some(*domain_idx),
         });
     }
     dial_candidates(

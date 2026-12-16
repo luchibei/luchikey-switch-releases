@@ -499,6 +499,7 @@ async fn read_response_text_limited(
 
 const LUCHIKEY_USAGE_RELAY_HOSTS: &[&str] = &[
     "sub2api.luchi.cc",
+    "app.luchikey.org",
     "sub2api.luchikey.cn",
     "sub2api.luchikey.com",
 ];
@@ -2420,13 +2421,23 @@ mod tests {
     }
 
     #[test]
-    fn luchikey_usage_failover_urls_rotates_only_three_official_relay_hosts() {
+    fn luchikey_usage_failover_urls_rotates_only_four_official_relay_hosts() {
         assert_eq!(
             luchikey_usage_failover_urls("https://sub2api.luchi.cc/v1/usage?days=7"),
             vec![
                 "https://sub2api.luchi.cc/v1/usage?days=7",
+                "https://app.luchikey.org/v1/usage?days=7",
                 "https://sub2api.luchikey.cn/v1/usage?days=7",
                 "https://sub2api.luchikey.com/v1/usage?days=7",
+            ]
+        );
+        assert_eq!(
+            luchikey_usage_failover_urls("https://app.luchikey.org/v1/usage"),
+            vec![
+                "https://app.luchikey.org/v1/usage",
+                "https://sub2api.luchikey.cn/v1/usage",
+                "https://sub2api.luchikey.com/v1/usage",
+                "https://sub2api.luchi.cc/v1/usage",
             ]
         );
         assert_eq!(
@@ -2435,6 +2446,7 @@ mod tests {
                 "https://sub2api.luchikey.cn/v1/usage",
                 "https://sub2api.luchikey.com/v1/usage",
                 "https://sub2api.luchi.cc/v1/usage",
+                "https://app.luchikey.org/v1/usage",
             ]
         );
         assert_eq!(
@@ -2442,6 +2454,7 @@ mod tests {
             vec![
                 "https://sub2api.luchikey.com/v1/usage",
                 "https://sub2api.luchi.cc/v1/usage",
+                "https://app.luchikey.org/v1/usage",
                 "https://sub2api.luchikey.cn/v1/usage",
             ]
         );
@@ -2638,6 +2651,7 @@ mod tests {
             vec![
                 "https://sub2api.luchikey.cn/v1/usage?balance_only=1",
                 "https://sub2api.luchi.cc/v1/usage?balance_only=1",
+                "https://app.luchikey.org/v1/usage?balance_only=1",
                 "https://sub2api.luchikey.com/v1/usage?balance_only=1",
             ]
         );

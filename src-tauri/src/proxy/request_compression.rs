@@ -17,8 +17,39 @@ pub(crate) const HOST_GZIP_415_COOLDOWN: Duration = Duration::from_secs(15 * 60)
 const MAX_COOLDOWN_ENTRIES: usize = 64;
 static COMPRESS_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_ASYNC_COMPRESSIONS);
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
-pub(crate) const LUCHIKEY_DOMAIN_SUFFIXES: [&str; 3] =
-    [".luchi.cc", ".luchikey.cn", ".luchikey.com"];
+pub(crate) const LUCHIKEY_DOMAIN_SUFFIXES: [&str; 4] =
+    [".luchi.cc", ".luchikey.cn", ".luchikey.com", ".luchikey.org"];
+
+/// 将任意 LuchiKey 网关域名解析为 `(逻辑家族前缀, 域名索引)`。
+/// 其中 `.luchikey.org` 的网关子域为 `app`（其余域为 `sub2api`），统一归一化为 `"sub2api"`
+/// 以便与 `sub2api.luchi.cc` / `.cn` / `.com` 互相故障转移与粘滞。
+pub(crate) fn luchikey_gateway_family_and_domain(host: &str) -> Option<(String, usize)> {
+    if !is_luchikey_gateway_host(host) {
+        return None;
+    }
+    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    for (idx, suffix) in LUCHIKEY_DOMAIN_SUFFIXES.iter().enumerate() {
+        if let Some(prefix) = normalized.strip_suffix(suffix) {
+            let family = if *suffix == ".luchikey.org" && prefix == "app" {
+                "sub2api".to_string()
+            } else {
+                prefix.to_string()
+            };
+            return Some((family, idx));
+        }
+    }
+    None
+}
+
+/// 根据逻辑家族前缀与目标域名索引生成真实的网关主机名。
+/// 对 `.luchikey.org` 将 `"sub2api"` 映射为 `"app.luchikey.org"`。
+pub(crate) fn luchikey_gateway_host_for_domain(family_key: &str, domain_idx: usize) -> String {
+    let suffix = LUCHIKEY_DOMAIN_SUFFIXES[domain_idx % LUCHIKEY_DOMAIN_SUFFIXES.len()];
+    if suffix == ".luchikey.org" && family_key == "sub2api" {
+        return "app.luchikey.org".to_string();
+    }
+    format!("{family_key}{suffix}")
+}
 
 /// Per-host cooldown table populated when an upstream responds with `415 Unsupported Media Type`
 /// to a proxy-compressed request body. Bounded to avoid unbounded growth.
@@ -948,6 +979,32 @@ mod tests {
             MAX_COMPRESS_INPUT_BYTES,
             false
         ));
+    }
+
+    #[test]
+    fn luchikey_gateway_org_maps_app_and_sub2api_interchangeably() {
+        assert_eq!(
+            luchikey_gateway_family_and_domain("sub2api.luchi.cc"),
+            Some(("sub2api".to_string(), 0))
+        );
+        assert_eq!(
+            luchikey_gateway_family_and_domain("sub2api.luchikey.cn"),
+            Some(("sub2api".to_string(), 1))
+        );
+        assert_eq!(
+            luchikey_gateway_family_and_domain("sub2api.luchikey.com"),
+            Some(("sub2api".to_string(), 2))
+        );
+        assert_eq!(
+            luchikey_gateway_family_and_domain("app.luchikey.org"),
+            Some(("sub2api".to_string(), 3))
+        );
+
+        assert_eq!(luchikey_gateway_host_for_domain("sub2api", 0), "sub2api.luchi.cc");
+        assert_eq!(luchikey_gateway_host_for_domain("sub2api", 1), "sub2api.luchikey.cn");
+        assert_eq!(luchikey_gateway_host_for_domain("sub2api", 2), "sub2api.luchikey.com");
+        assert_eq!(luchikey_gateway_host_for_domain("sub2api", 3), "app.luchikey.org");
+        assert_eq!(luchikey_gateway_host_for_domain("api", 0), "api.luchi.cc");
     }
 
     fn headers_ce(h: &http::HeaderMap) -> Option<&str> {

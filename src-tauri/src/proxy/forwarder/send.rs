@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::proxy::request_compression::{
-    is_host_in_gzip_cooldown, is_luchikey_gateway_host, LUCHIKEY_DOMAIN_SUFFIXES,
+    is_host_in_gzip_cooldown, is_luchikey_gateway_host, luchikey_gateway_family_and_domain,
+    luchikey_gateway_host_for_domain, LUCHIKEY_DOMAIN_SUFFIXES,
     MIN_COMPRESS_BYTES,
 };
 use flate2::{write::GzEncoder, Compression};
@@ -184,7 +185,7 @@ impl Drop for DomainProbeGuard<'_> {
 }
 
 pub(crate) struct DomainFailoverPlan<'a> {
-    pub(crate) order: [usize; 3],
+    pub(crate) order: Vec<usize>,
     pub(crate) start_epoch: u64,
     pub(crate) probe_primary: bool,
     _probe_guard: Option<DomainProbeGuard<'a>>,
@@ -203,7 +204,18 @@ impl LuchiKeyDomainHealth {
         configured_idx: usize,
         now: Instant,
     ) -> DomainFailoverPlan<'_> {
-        let configured_idx = configured_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
+        self.plan_order_at_len(family_key, configured_idx, LUCHIKEY_DOMAIN_SUFFIXES.len(), now)
+    }
+
+    pub(crate) fn plan_order_at_len(
+        &self,
+        family_key: &str,
+        configured_idx: usize,
+        domain_count: usize,
+        now: Instant,
+    ) -> DomainFailoverPlan<'_> {
+        let len = domain_count.max(1);
+        let configured_idx = configured_idx % len;
         let mut map = self
             .entries
             .lock()
@@ -211,14 +223,14 @@ impl LuchiKeyDomainHealth {
 
         let Some(state) = map.get_mut(family_key) else {
             return DomainFailoverPlan {
-                order: ring_order(configured_idx),
+                order: ring_order(configured_idx, len),
                 start_epoch: 0,
                 probe_primary: false,
                 _probe_guard: None,
             };
         };
 
-        let active_idx = state.active_index % LUCHIKEY_DOMAIN_SUFFIXES.len();
+        let active_idx = state.active_index % len;
         let expired = active_idx != configured_idx
             && state
                 .switched_at
@@ -226,11 +238,16 @@ impl LuchiKeyDomainHealth {
 
         if expired && !state.primary_probe_inflight {
             state.primary_probe_inflight = true;
-            let third_idx = (0..LUCHIKEY_DOMAIN_SUFFIXES.len())
-                .find(|&idx| idx != configured_idx && idx != active_idx)
-                .unwrap_or((active_idx + 1) % LUCHIKEY_DOMAIN_SUFFIXES.len());
+            let mut order = Vec::with_capacity(len);
+            order.push(configured_idx);
+            order.push(active_idx);
+            for idx in 0..len {
+                if idx != configured_idx && idx != active_idx {
+                    order.push(idx);
+                }
+            }
             return DomainFailoverPlan {
-                order: [configured_idx, active_idx, third_idx],
+                order,
                 start_epoch: state.epoch,
                 probe_primary: true,
                 _probe_guard: Some(DomainProbeGuard {
@@ -241,7 +258,7 @@ impl LuchiKeyDomainHealth {
         }
 
         DomainFailoverPlan {
-            order: ring_order(active_idx),
+            order: ring_order(active_idx, len),
             start_epoch: state.epoch,
             probe_primary: false,
             _probe_guard: None,
@@ -333,7 +350,7 @@ impl LuchiKeyDomainHealth {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = map.get(&family_key)?;
         let idx = state.active_index % LUCHIKEY_DOMAIN_SUFFIXES.len();
-        Some(format!("{family_key}{}", LUCHIKEY_DOMAIN_SUFFIXES[idx]))
+        Some(luchikey_gateway_host_for_domain(&family_key, idx))
     }
 
     #[cfg(test)]
@@ -376,24 +393,14 @@ pub(crate) fn reset_luchikey_domain_health() {
     global_luchikey_domain_health().reset();
 }
 
-fn ring_order(start: usize) -> [usize; 3] {
-    let len = LUCHIKEY_DOMAIN_SUFFIXES.len();
-    [start % len, (start + 1) % len, (start + 2) % len]
+fn ring_order(start: usize, len: usize) -> Vec<usize> {
+    (0..len).map(|offset| (start + offset) % len).collect()
 }
 
-/// Splits a validated LuchiKey gateway host (`*.luchi.cc` / `*.luchikey.cn` / `*.luchikey.com`)
-/// into `(subdomain_prefix, domain_suffix_index)`.
+/// Splits a validated LuchiKey gateway host (`*.luchi.cc` / `*.luchikey.org` / `*.luchikey.cn` / `*.luchikey.com`)
+/// into `(logical_family_prefix, domain_suffix_index)`.
 fn split_luchikey_gateway_host(host: &str) -> Option<(String, usize)> {
-    if !is_luchikey_gateway_host(host) {
-        return None;
-    }
-    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    for (idx, suffix) in LUCHIKEY_DOMAIN_SUFFIXES.iter().enumerate() {
-        if let Some(prefix) = normalized.strip_suffix(suffix) {
-            return Some((prefix.to_string(), idx));
-        }
-    }
-    None
+    luchikey_gateway_family_and_domain(host)
 }
 
 /// Rewrites `uri`'s host to `target_host`, preserving scheme, optional userinfo/port,
@@ -524,9 +531,9 @@ impl RequestForwarder {
             .filter(|_| compression_policy_host_override.is_none())
         {
             let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
-            let mut candidates = Vec::with_capacity(LUCHIKEY_DOMAIN_SUFFIXES.len());
-            for domain_idx in plan.order {
-                let target_host = format!("{family_key}{}", LUCHIKEY_DOMAIN_SUFFIXES[domain_idx]);
+            let mut candidates = Vec::with_capacity(plan.order.len());
+            for domain_idx in &plan.order {
+                let target_host = luchikey_gateway_host_for_domain(&family_key, *domain_idx);
                 if let Some((cand_uri, cand_url, cand_host_header)) =
                     rewrite_uri_for_host(&uri, &target_host)
                 {
@@ -537,7 +544,7 @@ impl RequestForwarder {
                         target_for_log: cand_log,
                         policy_host: Some(target_host),
                         host_header: Some(cand_host_header),
-                        domain_index: Some(domain_idx),
+                        domain_index: Some(*domain_idx),
                     });
                 }
             }
@@ -600,20 +607,20 @@ impl RequestForwarder {
         let body_bytes = body_bytes.into();
         let (family_key, configured_idx) =
             split_luchikey_gateway_host(configured_host).expect("test host must be LuchiKey host");
-        let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
-        let mut candidates = Vec::with_capacity(LUCHIKEY_DOMAIN_SUFFIXES.len());
-        for domain_idx in plan.order {
-            let url = domain_urls[domain_idx];
+        let plan = health.plan_order_at_len(&family_key, configured_idx, domain_urls.len(), Instant::now());
+        let mut candidates = Vec::with_capacity(domain_urls.len());
+        for domain_idx in &plan.order {
+            let url = domain_urls[*domain_idx];
             let uri: http::Uri = url.parse().expect("valid test candidate url");
             let host_header = uri.authority().map(|a| a.as_str().to_string());
-            let logical_host = format!("{family_key}{}", LUCHIKEY_DOMAIN_SUFFIXES[domain_idx]);
+            let logical_host = luchikey_gateway_host_for_domain(&family_key, *domain_idx);
             candidates.push(UpstreamCandidate {
                 uri,
                 url: url.to_string(),
                 target_for_log: logical_host.clone(),
                 policy_host: Some(logical_host),
                 host_header,
-                domain_index: Some(domain_idx),
+                domain_index: Some(*domain_idx),
             });
         }
         self.send_upstream_candidates(
@@ -1687,6 +1694,10 @@ mod tests {
             split_luchikey_gateway_host("edge.api.luchikey.com"),
             Some(("edge.api".to_string(), 2))
         );
+        assert_eq!(
+            split_luchikey_gateway_host("app.luchikey.org"),
+            Some(("sub2api".to_string(), 3))
+        );
         for non_gateway in [
             "luchi.cc",
             "luchikey.cn",
@@ -1737,9 +1748,10 @@ mod tests {
         let health = LuchiKeyDomainHealth::new();
         let t0 = Instant::now();
 
-        assert_eq!(health.plan_order_at("sub2api", 0, t0).order, [0, 1, 2]);
-        assert_eq!(health.plan_order_at("sub2api", 1, t0).order, [1, 2, 0]);
-        assert_eq!(health.plan_order_at("sub2api", 2, t0).order, [2, 0, 1]);
+        assert_eq!(health.plan_order_at("sub2api", 0, t0).order, [0, 1, 2, 3]);
+        assert_eq!(health.plan_order_at("sub2api", 1, t0).order, [1, 2, 3, 0]);
+        assert_eq!(health.plan_order_at("sub2api", 2, t0).order, [2, 3, 0, 1]);
+        assert_eq!(health.plan_order_at("sub2api", 3, t0).order, [3, 0, 1, 2]);
 
         let p1 = health.plan_order_at("sub2api", 0, t0);
         health.commit_healthy_at("sub2api", 0, p1.start_epoch, 1, t0);
@@ -1748,19 +1760,19 @@ mod tests {
 
         // Within TTL, remembered healthy domain (.cn) is tried first.
         let p2 = health.plan_order_at("sub2api", 0, t0 + Duration::from_secs(10));
-        assert_eq!(p2.order, [1, 2, 0]);
+        assert_eq!(p2.order, [1, 2, 3, 0]);
         assert!(!p2.probe_primary);
         drop(p2);
 
         // After TTL expires, exactly one probe tries configured primary (.cc) first.
         let after_ttl = t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(1);
         let probe = health.plan_order_at("sub2api", 0, after_ttl);
-        assert_eq!(probe.order, [0, 1, 2]);
+        assert_eq!(probe.order, [0, 1, 2, 3]);
         assert!(probe.probe_primary);
 
         // Concurrent request while probe is in-flight stays on remembered backup (.cn).
         let concurrent = health.plan_order_at("sub2api", 0, after_ttl);
-        assert_eq!(concurrent.order, [1, 2, 0]);
+        assert_eq!(concurrent.order, [1, 2, 3, 0]);
         assert!(!concurrent.probe_primary);
         drop(concurrent);
 
@@ -1768,7 +1780,7 @@ mod tests {
         health.refresh_fallback_timer_at("sub2api", 0, after_ttl);
         drop(probe);
         let refreshed = health.plan_order_at("sub2api", 0, after_ttl + Duration::from_secs(5));
-        assert_eq!(refreshed.order, [1, 2, 0]);
+        assert_eq!(refreshed.order, [1, 2, 3, 0]);
         assert!(!refreshed.probe_primary);
         drop(refreshed);
 
@@ -1785,7 +1797,7 @@ mod tests {
         assert_eq!(health.active_index_for("sub2api"), Some(0));
         assert_eq!(
             health.plan_order_at("sub2api", 0, Instant::now()).order,
-            [0, 1, 2]
+            [0, 1, 2, 3]
         );
     }
 
