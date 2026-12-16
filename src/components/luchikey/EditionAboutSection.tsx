@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -58,6 +59,54 @@ export function safeDocUrl(raw?: string | null): string {
   }
 }
 
+/** 将后端 `self_install_block_reason()` 原因码映射为可直接行动的提示文案。 */
+export function formatSelfInstallBlockReason(
+  reason: string | null | undefined,
+  t: TFunction,
+  isMacOs: boolean,
+  isLinux: boolean,
+): string {
+  switch (reason) {
+    case "mounted_dmg_volume":
+      return t("luchikey.relayFlows.manualUpdateHintMacDmg", {
+        defaultValue:
+          "当前正直接从只读 DMG 镜像运行，无法应用内自更新。请先将应用拖入「应用程序」目录后重新打开，或点击上方按钮前往下载页手动升级。",
+      });
+    case "app_translocation":
+      return t("luchikey.relayFlows.manualUpdateHintMacTranslocation", {
+        defaultValue:
+          "当前应用运行在 macOS 安全隔离目录（App Translocation），无法应用内自更新。请将应用移入「应用程序」目录后重新打开，或使用下载页的一键命令升级。",
+      });
+    case "path_contains_single_quote":
+      return t("luchikey.relayFlows.manualUpdateHintMacQuote", {
+        defaultValue:
+          "当前应用路径包含单引号（'），macOS 无法执行应用内替换。请移至 /Applications 后重试，或点击上方按钮前往下载页手动升级。",
+      });
+    case "bundle_parent_not_writable":
+    case "bundle_not_writable":
+      return t("luchikey.relayFlows.manualUpdateHintMacReadonly", {
+        defaultValue:
+          "当前用户对应用所在目录无写入权限，无法应用内自更新。请移入 ~/Applications 或调整目录权限后重试，或点击上方按钮前往下载页手动升级。",
+      });
+    case "linux_non_appimage":
+      return t("settings.manualUpdateHintLinux");
+    default:
+      if (isMacOs) {
+        return t("luchikey.relayFlows.manualUpdateHintMac", {
+          defaultValue:
+            "当前 macOS 运行位置（如只读 DMG、App Translocation 或无写入权限目录）不支持应用内自动更新，请将应用移入「应用程序」目录后重试，或点击上方按钮前往下载页手动升级。",
+        });
+      }
+      if (isLinux) {
+        return t("settings.manualUpdateHintLinux");
+      }
+      return t("luchikey.relayFlows.manualUpdateHintGeneric", {
+        defaultValue:
+          "当前安装方式不支持应用内自动更新，请点击上方按钮前往下载页手动升级。",
+      });
+  }
+}
+
 /**
  * 设置 → 关于（LuchiKey 版）：版本、应用内更新 / 自动下载开关、手动获取入口、中转站常用链接与开源致谢。
  *
@@ -109,6 +158,7 @@ export function EditionAboutSection({
   const isChecking = updateCtx?.isChecking ?? false;
   const updateError = updateCtx?.error ?? null;
   const autoUpdateSupported = updateCtx?.autoUpdateSupported ?? false;
+  const selfInstallBlockReason = updateCtx?.selfInstallBlockReason ?? null;
   const autoUpdateDownloading = updateCtx?.autoUpdateDownloading ?? false;
   const isInstalling = updateCtx?.isInstalling ?? localDownloading;
   const setIsInstalling = updateCtx?.setIsInstalling ?? setLocalDownloading;
@@ -446,17 +496,12 @@ export function EditionAboutSection({
             </p>
           ) : !autoUpdateSupported ? (
             <p className="text-fg-2">
-              {isMacOs
-                ? t("luchikey.relayFlows.manualUpdateHintMac", {
-                    defaultValue:
-                      "当前 macOS 运行位置（如只读 DMG、App Translocation 或无写入权限目录）不支持应用内自动更新，请将应用移入「应用程序」目录后重试，或点击上方按钮前往下载页手动升级。",
-                  })
-                : isLinux
-                  ? t("settings.manualUpdateHintLinux")
-                  : t("luchikey.relayFlows.manualUpdateHintGeneric", {
-                      defaultValue:
-                        "当前安装方式不支持应用内自动更新，请点击上方按钮前往下载页手动升级。",
-                    })}
+              {formatSelfInstallBlockReason(
+                selfInstallBlockReason,
+                t,
+                isMacOs,
+                isLinux,
+              )}
             </p>
           ) : null}
           {isDownloading && progressText ? (

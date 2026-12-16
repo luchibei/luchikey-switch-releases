@@ -111,8 +111,11 @@ def resolve_mac_curl_install_cmd(
         arch_prefix = ""
         tar_url = f"{base}/v{version}/{x64_name}"
     return (
+        '( '
         f'{arch_prefix}'
         'd=/Applications; [ -w "$d" ] || { d="$HOME/Applications"; mkdir -p "$d"; }; '
+        'f=""; s=""; '
+        'trap \'[ -n "$f" ] && rm -f "$f"; [ -n "$s" ] && rm -rf "$s"\' EXIT; '
         'f=$(mktemp /tmp/luchikey.XXXXXX) && '
         's=$(mktemp -d "$d/.luchikey-stage.XXXXXX") && '
         f'curl -fSL "{tar_url}" -o "$f" && '
@@ -126,9 +129,9 @@ def resolve_mac_curl_install_cmd(
         'rm -rf "$d/LuchiKey Switch.app.old" && '
         '{ [ ! -e "$d/LuchiKey Switch.app" ] || mv "$d/LuchiKey Switch.app" "$d/LuchiKey Switch.app.old"; } && '
         'mv "$s/LuchiKey Switch.app" "$d/LuchiKey Switch.app" && '
-        'rm -rf "$d/LuchiKey Switch.app.old" "$s" "$f" && '
+        'rm -rf "$d/LuchiKey Switch.app.old" && '
         '{ xattr -cr "$d/LuchiKey Switch.app" 2>/dev/null || true; } && '
-        'open "$d/LuchiKey Switch.app"'
+        'open "$d/LuchiKey Switch.app" )'
     )
 
 

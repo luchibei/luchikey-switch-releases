@@ -456,6 +456,13 @@ const zh: Messages = {
       autoEnabled: "已为 Codex 自动开启本地路由（大请求压缩上传）",
       restartHint: "重启 Codex 后生效；退出本应用时会自动写回直连。",
       failed: "开启本地路由失败：{{detail}}",
+      autostartTitle: "建议同时开启开机自启",
+      autostartDescription:
+        "已启用本地路由。开启开机自启后，电脑重启或意外关闭时可自动恢复本地代理，避免 CLI 断连。",
+      autostartEnable: "开启开机自启",
+      autostartEnabled: "已开启开机自启",
+      autostartFailed: "开启开机自启失败：{{detail}}",
+      autostartDismiss: "不再提示",
     },
   },
 };
@@ -735,6 +742,13 @@ const zhTW: Messages = {
       autoEnabled: "已為 Codex 自動開啟本地路由（大請求壓縮上傳）",
       restartHint: "重新啟動 Codex 後生效；退出本應用程式時會自動寫回直連。",
       failed: "開啟本地路由失敗：{{detail}}",
+      autostartTitle: "建議同時開啟開機自啟",
+      autostartDescription:
+        "已啟用本地路由。開啟開機自啟後，電腦重新啟動或意外關閉時可自動恢復本地代理，避免 CLI 斷線。",
+      autostartEnable: "開啟開機自啟",
+      autostartEnabled: "已開啟開機自啟",
+      autostartFailed: "開啟開機自啟失敗：{{detail}}",
+      autostartDismiss: "不再提示",
     },
   },
 };
@@ -1034,6 +1048,13 @@ const en: Messages = {
       restartHint:
         "Restart Codex to apply. Exiting this app automatically restores Direct mode.",
       failed: "Failed to enable local routing: {{detail}}",
+      autostartTitle: "Enable launch on startup?",
+      autostartDescription:
+        "Local routing is active. Launching on startup automatically restores the local proxy after reboots or unexpected exits so your CLI stays connected.",
+      autostartEnable: "Enable startup launch",
+      autostartEnabled: "Launch on startup enabled",
+      autostartFailed: "Failed to enable launch on startup: {{detail}}",
+      autostartDismiss: "Don't ask again",
     },
   },
 };

@@ -33,6 +33,7 @@ const updateState = vi.hoisted(() => ({
         clearUpdate: () => void;
         readyUpdate: { version: string; notes?: string | null } | null;
         autoUpdateSupported: boolean;
+        selfInstallBlockReason?: string | null;
         routingInUse: boolean;
         autoUpdateDownloading: boolean;
         downloadProgress: { downloaded: number; total?: number | null } | null;
@@ -571,5 +572,46 @@ describe("EditionAboutSection", () => {
     render(<freshMod.EditionAboutSection isPortable={false} />);
     expect(await screen.findByText(/common\.unknown/)).toBeInTheDocument();
     expect(screen.queryByText(/vcommon\.unknown/)).not.toBeInTheDocument();
+  });
+
+  it("shows exact actionable guidance when macOS selfInstallBlockReason is provided", () => {
+    const base = updateState.value!;
+    updateState.value = {
+      ...base,
+      hasUpdate: true,
+      autoUpdateSupported: false,
+      selfInstallBlockReason: "mounted_dmg_volume",
+      updateInfo: {
+        currentVersion: "1.0.38",
+        availableVersion: "1.0.39",
+        notes: "Fixes",
+      },
+    };
+    const { rerender } = render(<EditionAboutSection isPortable={false} />);
+    expect(
+      screen.getByText(/luchikey\.relayFlows\.manualUpdateHintMacDmg|只读 DMG/),
+    ).toBeInTheDocument();
+
+    updateState.value = {
+      ...updateState.value,
+      selfInstallBlockReason: "app_translocation",
+    };
+    rerender(<EditionAboutSection isPortable={false} />);
+    expect(
+      screen.getByText(
+        /luchikey\.relayFlows\.manualUpdateHintMacTranslocation|App Translocation/,
+      ),
+    ).toBeInTheDocument();
+
+    updateState.value = {
+      ...updateState.value,
+      selfInstallBlockReason: "bundle_parent_not_writable",
+    };
+    rerender(<EditionAboutSection isPortable={false} />);
+    expect(
+      screen.getByText(
+        /luchikey\.relayFlows\.manualUpdateHintMacReadonly|无写入权限/,
+      ),
+    ).toBeInTheDocument();
   });
 });

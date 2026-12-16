@@ -1619,6 +1619,79 @@ async fn connect_ws_stream(
     }
 }
 
+/// 未携带 API Key 的 WS 自检握手返回哪些 HTTP 状态码可视为「TLS 与 `/v1/responses` WS 路由可达」。
+/// 刻意排除 `404`（说明路径或反代路由未生效）与 `5xx`。
+pub(crate) fn is_ws_probe_reachable_http_status(status: u16) -> bool {
+    matches!(status, 400 | 401 | 403 | 426)
+}
+
+/// 供 `run_network_self_check` 复用的代理感知 WS 握手探针：与真实 Codex WS 流量共用
+/// `connect_ws_stream`（遵循应用代理、系统代理、环回拒绝直连回退与 rustls 根证书）。
+pub(crate) async fn probe_ws_connectivity(
+    ws_url: &str,
+    timeout: Duration,
+) -> (Option<bool>, Option<u64>, Option<String>) {
+    let Ok(ws_uri) = ws_url.parse::<Uri>() else {
+        return (Some(false), Some(0), Some("无效的 WS 探测地址".to_string()));
+    };
+    let start = Instant::now();
+    let probe_fut = async {
+        let stream = connect_ws_stream(&ws_uri, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        let host_header = host_header_for_uri(&ws_uri);
+        let request = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(&ws_uri)
+            .header(header::HOST, &host_header)
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::SEC_WEBSOCKET_VERSION, "13")
+            .header(
+                header::SEC_WEBSOCKET_KEY,
+                tungstenite::handshake::client::generate_key(),
+            )
+            .body(())
+            .map_err(|e| format!("构建 WS 探测请求失败: {e}"))?;
+        match tokio_tungstenite::client_async_with_config(
+            request,
+            stream,
+            Some(upstream_ws_config()),
+        )
+        .await
+        {
+            Ok((mut ws, _)) => {
+                let _ = ws.close(None).await;
+                Ok(None)
+            }
+            Err(tungstenite::Error::Http(resp)) => Ok(Some(resp.status().as_u16())),
+            Err(err) => Err(err.to_string()),
+        }
+    };
+
+    match tokio::time::timeout(timeout, probe_fut).await {
+        Ok(Ok(None)) => (Some(true), Some(start.elapsed().as_millis() as u64), None),
+        Ok(Ok(Some(status))) => {
+            let latency = Some(start.elapsed().as_millis() as u64);
+            if is_ws_probe_reachable_http_status(status) {
+                (Some(true), latency, None)
+            } else {
+                (Some(false), latency, Some(format!("WS 握手返回 HTTP {status}")))
+            }
+        }
+        Ok(Err(err)) => (
+            Some(false),
+            Some(start.elapsed().as_millis() as u64),
+            Some(crate::panic_hook::sanitize_diagnostic_text(&err)),
+        ),
+        Err(_) => (
+            Some(false),
+            Some(start.elapsed().as_millis() as u64),
+            Some("WS 握手超时".to_string()),
+        ),
+    }
+}
+
 // ============================================================================
 // Upstream WS Handshake + LuchiKey 3-Domain Failover
 // ============================================================================

@@ -544,12 +544,11 @@ pub(crate) fn write_diagnostic_bundle_to_path_with_network(
     writer
         .start_file("system-info.json", options)
         .map_err(|e| format!("写入诊断信息失败: {e}"))?;
+    let summary_json = serde_json::to_string_pretty(&summary)
+        .map_err(|e| format!("序列化诊断信息失败: {e}"))?;
+    let sanitized_summary = crate::panic_hook::sanitize_diagnostic_text(&summary_json);
     writer
-        .write_all(
-            serde_json::to_string_pretty(&summary)
-                .map_err(|e| format!("序列化诊断信息失败: {e}"))?
-                .as_bytes(),
-        )
+        .write_all(sanitized_summary.as_bytes())
         .map_err(|e| format!("写入诊断信息内容失败: {e}"))?;
 
     let count = included_files.len() + 1;
@@ -568,8 +567,9 @@ pub(crate) fn write_diagnostic_bundle_to_path_with_network(
     Ok(count)
 }
 
-const NETWORK_SELF_CHECK_TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
 const NETWORK_SELF_CHECK_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+const NETWORK_SELF_CHECK_LOOPBACK_TIMEOUT: Duration = Duration::from_secs(3);
+const NETWORK_SELF_CHECK_CN_IP_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -641,38 +641,7 @@ async fn probe_single_origin(
 }
 
 async fn probe_ws_endpoint(ws_url: &str) -> (Option<bool>, Option<u64>, Option<String>) {
-    let start = Instant::now();
-    match tokio::time::timeout(
-        NETWORK_SELF_CHECK_PROBE_TIMEOUT,
-        tokio_tungstenite::connect_async(ws_url),
-    )
-    .await
-    {
-        Ok(Ok((mut ws, _))) => {
-            let _ = ws.close(None).await;
-            (Some(true), Some(start.elapsed().as_millis() as u64), None)
-        }
-        Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp))) => {
-            let status = resp.status().as_u16();
-            let latency = Some(start.elapsed().as_millis() as u64);
-            // 未携带 API Key 的自检握手收到 400/401/403/404/426 说明 TLS 与网关 Upgrade 通路可达。
-            if matches!(status, 400 | 401 | 403 | 404 | 426) {
-                (Some(true), latency, None)
-            } else {
-                (Some(false), latency, Some(format!("WS 握手返回 HTTP {status}")))
-            }
-        }
-        Ok(Err(err)) => (
-            Some(false),
-            Some(start.elapsed().as_millis() as u64),
-            Some(crate::panic_hook::sanitize_diagnostic_text(&err.to_string())),
-        ),
-        Err(_) => (
-            Some(false),
-            Some(start.elapsed().as_millis() as u64),
-            Some("WS 握手超时".to_string()),
-        ),
-    }
+    crate::proxy::ws::probe_ws_connectivity(ws_url, NETWORK_SELF_CHECK_PROBE_TIMEOUT).await
 }
 
 fn ws_probe_url_for_origin(origin: &str) -> Option<String> {
@@ -742,7 +711,7 @@ fn build_network_self_check_summary(
 async fn execute_network_self_check(app: &AppHandle, state: &AppState) -> NetworkSelfCheckReport {
     let checked_at = chrono::Utc::now().to_rfc3339();
     let system_proxy_detected = crate::proxy::http_client::get_current_proxy_url()
-        .or_else(|| crate::proxy::http_client::effective_proxy_url_for(crate::edition::HOME_URL))
+        .or_else(|| crate::proxy::http_client::detected_system_proxy_label(crate::edition::HOME_URL))
         .map(|raw| crate::redact_url_for_log(&raw));
 
     let relay_origin = app
@@ -772,7 +741,7 @@ async fn execute_network_self_check(app: &AppHandle, state: &AppState) -> Networ
         let futs: Vec<_> = crate::services::ip_diagnostics::CN_REACHABLE_IP_SOURCES
             .iter()
             .map(|&(_, url)| async move {
-                tokio::time::timeout(Duration::from_secs(3), client.get(url).send())
+                tokio::time::timeout(NETWORK_SELF_CHECK_CN_IP_TIMEOUT, client.get(url).send())
                     .await
                     .is_ok_and(|res| res.is_ok_and(|resp| resp.status().is_success()))
             })
@@ -781,49 +750,38 @@ async fn execute_network_self_check(app: &AppHandle, state: &AppState) -> Networ
         results.into_iter().any(|ok| ok)
     };
 
-    let all_probes = async {
-        let origin_futs = crate::edition::HOME_URLS
-            .iter()
-            .map(|origin| probe_single_origin(&probe_client, origin));
-        let origins_fut = futures::future::join_all(origin_futs);
-        let loopback_fut = crate::mode::controller::probe_loopback_status(state);
-        let ws_fut = async {
-            match ws_url.as_deref() {
-                Some(url) => probe_ws_endpoint(url).await,
-                None => (None, None, None),
-            }
-        };
-        tokio::join!(origins_fut, loopback_fut, ws_fut, cn_ip_probe)
+    let origin_futs = crate::edition::HOME_URLS
+        .iter()
+        .map(|origin| probe_single_origin(&probe_client, origin));
+    let origins_fut = futures::future::join_all(origin_futs);
+
+    let loopback_fut = async {
+        match tokio::time::timeout(
+            NETWORK_SELF_CHECK_LOOPBACK_TIMEOUT,
+            crate::mode::controller::probe_loopback_status(state),
+        )
+        .await
+        {
+            Ok(snapshot) => snapshot,
+            Err(_) => crate::mode::controller::LoopbackProbeSnapshot {
+                proxy_running: state.proxy_service.is_running().await,
+                proxy_port: 15721,
+                loopback_reachable: false,
+                loopback_conflict: Some("本地环回自检超时（3s）".to_string()),
+            },
+        }
     };
 
+    let ws_fut = async {
+        match ws_url.as_deref() {
+            Some(url) => probe_ws_endpoint(url).await,
+            None => (None, None, None),
+        }
+    };
+
+    // 每个子探针各自持有 3~4s 上界并完全并发执行：总耗时封顶 ~4s，且单项超时不会覆盖其他已完成镜像结果。
     let (origins, loopback, (ws_probe_ok, ws_probe_latency_ms, ws_probe_error), cn_ip_ok) =
-        match tokio::time::timeout(NETWORK_SELF_CHECK_TOTAL_TIMEOUT, all_probes).await {
-            Ok(results) => results,
-            Err(_) => {
-                let fallback_origins = crate::edition::HOME_URLS
-                    .iter()
-                    .map(|origin| NetworkSelfCheckOriginResult {
-                        origin: (*origin).to_string(),
-                        ok: false,
-                        status_code: None,
-                        latency_ms: Some(NETWORK_SELF_CHECK_TOTAL_TIMEOUT.as_millis() as u64),
-                        error: Some("自检总超时（5s）".to_string()),
-                    })
-                    .collect();
-                let fallback_loopback = crate::mode::controller::LoopbackProbeSnapshot {
-                    proxy_running: state.proxy_service.is_running().await,
-                    proxy_port: 15721,
-                    loopback_reachable: false,
-                    loopback_conflict: Some("自检总超时（5s）".to_string()),
-                };
-                (
-                    fallback_origins,
-                    fallback_loopback,
-                    (Some(false), None, Some("WS 握手超时".to_string())),
-                    false,
-                )
-            }
-        };
+        tokio::join!(origins_fut, loopback_fut, ws_fut, cn_ip_probe);
 
     let fastest_ok = origins
         .iter()
@@ -1210,18 +1168,30 @@ mod tests {
             global
         );
         assert_eq!(
-            get_config_dir(
-                "workbuddy".into(),
-                None,
-                Some(crate::workbuddy_config::WorkBuddyEdition::Cn),
-            )
-            .await
-            .unwrap(),
+            get_config_dir("workbuddy".into(), None, Some(crate::workbuddy_config::WorkBuddyEdition::Cn),)
+                .await
+                .unwrap(),
             cn
         );
         assert_eq!(
             crate::workbuddy_config::current_edition(),
             crate::workbuddy_config::WorkBuddyEdition::Global
         );
+    }
+
+    #[test]
+    fn ws_probe_status_excludes_404_and_5xx() {
+        for status in [400u16, 401, 403, 426] {
+            assert!(
+                crate::proxy::ws::is_ws_probe_reachable_http_status(status),
+                "HTTP {status} should be treated as reachable WS gateway"
+            );
+        }
+        for status in [404u16, 405, 500, 502, 503, 504] {
+            assert!(
+                !crate::proxy::ws::is_ws_probe_reachable_http_status(status),
+                "HTTP {status} must not be misclassified as reachable WS gateway"
+            );
+        }
     }
 }

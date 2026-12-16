@@ -753,6 +753,14 @@ const zh: Messages = {
   relayFlows: {
     manualUpdateHintMac:
       "当前 macOS 运行位置（如只读 DMG、App Translocation 或无写入权限目录）不支持应用内自动更新，请将应用移入「应用程序」目录后重试，或点击上方按钮前往下载页手动升级。",
+    manualUpdateHintMacDmg:
+      "当前正直接从只读 DMG 镜像运行，无法应用内自更新。请先将应用拖入「应用程序」目录后重新打开，或点击上方按钮前往下载页手动升级。",
+    manualUpdateHintMacTranslocation:
+      "当前应用运行在 macOS 安全隔离目录（App Translocation），无法应用内自更新。请将应用移入「应用程序」目录后重新打开，或使用下载页的一键命令升级。",
+    manualUpdateHintMacQuote:
+      "当前应用路径包含单引号（'），macOS 无法执行应用内替换。请移至 /Applications 后重试，或点击上方按钮前往下载页手动升级。",
+    manualUpdateHintMacReadonly:
+      "当前用户对应用所在目录无写入权限，无法应用内自更新。请移入 ~/Applications 或调整目录权限后重试，或点击上方按钮前往下载页手动升级。",
     manualUpdateHintGeneric:
       "当前安装方式不支持应用内自动更新，请点击上方按钮前往下载页手动升级。",
     autoUpdateUnsupportedMac:
@@ -1520,6 +1528,14 @@ const zhTW: Messages = {
   relayFlows: {
     manualUpdateHintMac:
       "目前 macOS 執行位置（如唯讀 DMG、App Translocation 或無寫入權限目錄）不支援應用程式內自動更新，請將應用程式移入「應用程式」目錄後重試，或點擊上方按鈕前往下載頁手動升級。",
+    manualUpdateHintMacDmg:
+      "目前正直接從唯讀 DMG 映像檔執行，無法應用程式內自更新。請先將應用程式拖入「應用程式」目錄後重新開啟，或點擊上方按鈕前往下載頁手動升級。",
+    manualUpdateHintMacTranslocation:
+      "目前應用程式執行於 macOS 安全隔離目錄（App Translocation），無法應用程式內自更新。請將應用程式移入「應用程式」目錄後重新開啟，或使用下載頁的一鍵命令升級。",
+    manualUpdateHintMacQuote:
+      "目前應用程式路徑包含單引號（'），macOS 無法執行應用程式內替換。請移至 /Applications 後重試，或點擊上方按鈕前往下載頁手動升級。",
+    manualUpdateHintMacReadonly:
+      "目前使用者對應用程式所在目錄無寫入權限，無法應用程式內自更新。請移入 ~/Applications 或調整目錄權限後重試，或點擊上方按鈕前往下載頁手動升級。",
     manualUpdateHintGeneric:
       "目前安裝方式不支援應用程式內自動更新，請點擊上方按鈕前往下載頁手動升級。",
     autoUpdateUnsupportedMac:
@@ -2349,6 +2365,14 @@ const en: Messages = {
   relayFlows: {
     manualUpdateHintMac:
       "In-app self-update is unavailable from the current macOS location (read-only DMG, App Translocation, or non-writable folder). Move the app to /Applications and retry, or use the button above to download manually.",
+    manualUpdateHintMacDmg:
+      "The app is running directly from a read-only DMG volume, so in-app self-update is unavailable. Drag it into /Applications and reopen, or use the button above to download manually.",
+    manualUpdateHintMacTranslocation:
+      "macOS is running this app from a quarantined App Translocation path, so in-app self-update is unavailable. Move the app to /Applications and reopen, or use the one-liner on the download page.",
+    manualUpdateHintMacQuote:
+      "The current app path contains a single quote ('), which blocks macOS in-app replacement. Move the app to /Applications and retry, or download manually above.",
+    manualUpdateHintMacReadonly:
+      "Your account does not have write permission to the current app folder, so in-app self-update is unavailable. Move the app to ~/Applications or adjust permissions, or download manually above.",
     manualUpdateHintGeneric:
       "In-app self-update is not supported for this installation. Use the button above to download the latest version manually.",
     autoUpdateUnsupportedMac:

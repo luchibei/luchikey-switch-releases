@@ -6,7 +6,6 @@ import {
   syncDocumentLanguage,
   type Language,
 } from "./languages";
-import { editionTranslation } from "./brand";
 
 const LOCALE_LOADERS: Record<
   Language,
@@ -22,15 +21,28 @@ const LOCALE_LOADERS: Record<
   "zh-TW": () => import("./locales/zh-TW.json"),
 };
 
+/** 完整自带品牌词典的语言：首帧无需阻塞等待 `en` 回退包，英文回退在首帧后后台补载。 */
+const SELF_CONTAINED_LANGUAGES: ReadonlySet<Language> = new Set([
+  "zh",
+  "zh-TW",
+  "en",
+]);
+
+let brandModulePromise: Promise<typeof import("./brand")> | null = null;
+const loadBrandModule = () => {
+  brandModulePromise ??= import("./brand");
+  return brandModulePromise;
+};
+
 const inFlightLoads = new Map<Language, Promise<ResourceKey>>();
 
 const loadLocaleResource = (language: Language): Promise<ResourceKey> => {
   const existing = inFlightLoads.get(language);
   if (existing) return existing;
-  const promise = LOCALE_LOADERS[language]()
+  const promise = Promise.all([LOCALE_LOADERS[language](), loadBrandModule()])
     .then(
-      (module) =>
-        editionTranslation(
+      ([module, brand]) =>
+        brand.editionTranslation(
           language,
           module.default as Record<string, unknown>,
         ) as ResourceKey,
@@ -119,10 +131,19 @@ export const i18nReady: Promise<void> = i18n
     debug: false,
   })
   .then(async () => {
-    await ensureLocaleLoaded(initialLanguage);
-    if (initialLanguage !== "en") {
-      await ensureLocaleLoaded("en");
+    if (SELF_CONTAINED_LANGUAGES.has(initialLanguage)) {
+      await ensureLocaleLoaded(initialLanguage);
+      if (initialLanguage !== "en") {
+        void ensureLocaleLoaded("en").catch((error) => {
+          console.warn("[i18n] Failed to preload fallback locale en", error);
+        });
+      }
+      return;
     }
+    await Promise.all([
+      ensureLocaleLoaded(initialLanguage),
+      ensureLocaleLoaded("en"),
+    ]);
   });
 
 /**

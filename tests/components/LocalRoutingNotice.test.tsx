@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LocalRoutingNotice } from "@/components/luchikey/LocalRoutingNotice";
+import { resetAutostartPromptForTest } from "@/components/luchikey/localRoutingAutostart";
 import {
   isPopupsDeferredThisSession,
   resetPopupDeferForTest,
@@ -126,6 +127,7 @@ describe("LocalRoutingNotice", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetPopupDeferForTest();
+    resetAutostartPromptForTest();
     settingsApiMock.save.mockResolvedValue(true);
     proxyApiMock.setProxyTakeoverForApp.mockResolvedValue(undefined);
   });

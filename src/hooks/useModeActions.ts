@@ -9,6 +9,7 @@ import { proxyKeys } from "@/lib/query/proxy";
 import { invalidateClaudeOfficialLoginCaches } from "@/lib/query/subscription";
 import type { AppMode } from "@/types/proxy";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { maybePromptAutostartForLocalRouting } from "@/components/luchikey/localRoutingAutostart";
 
 /** 这几个客户端只在启动时读配置：改写了客户端文件要提示重启（Claude Code 会自己重读）。 */
 const RESTART_TO_APPLY = new Set<AppId>([
@@ -73,6 +74,9 @@ export function useModeActions(app: AppId) {
                 { app: appName },
               ),
           { closeButton: true },
+        );
+        void maybePromptAutostartForLocalRouting(queryClient, t).catch(
+          () => undefined,
         );
       } finally {
         setPending(false);

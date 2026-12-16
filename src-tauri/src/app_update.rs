@@ -30,8 +30,27 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const BACKOFF_BASE_INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// 更新清单单 endpoint 检查超时。
 const UPDATE_ENDPOINT_TIMEOUT: Duration = Duration::from_secs(12);
-/// 更新清单检查兜底总超时（至少大于 `endpoints.len() * 12s + 5s`）。
-const UPDATE_CHECK_MIN_TOTAL_TIMEOUT: Duration = Duration::from_secs(29);
+/// 单 endpoint 外层保护余量（覆盖 DNS/建连收尾）。
+const UPDATE_ENDPOINT_TIMEOUT_SLACK: Duration = Duration::from_secs(2);
+/// 更新清单检查兜底总超时（至少大于 `endpoints.len() * (12s + 2s) + 5s`）。
+const UPDATE_CHECK_MIN_TOTAL_TIMEOUT: Duration = Duration::from_secs(33);
+
+fn per_endpoint_check_timeout() -> Duration {
+    UPDATE_ENDPOINT_TIMEOUT + UPDATE_ENDPOINT_TIMEOUT_SLACK
+}
+
+fn compute_update_check_total_timeout(endpoint_count: usize) -> Duration {
+    let per_endpoint = per_endpoint_check_timeout().as_secs();
+    Duration::from_secs((endpoint_count.max(1) as u64) * per_endpoint + 5)
+        .max(UPDATE_CHECK_MIN_TOTAL_TIMEOUT)
+}
+
+fn should_attempt_direct_fallback<F>(has_explicit_proxy: bool, urls: &[url::Url], mut resolve_effective: F) -> bool
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    has_explicit_proxy || urls.iter().any(|url| resolve_effective(url.as_str()).is_some())
+}
 /// 安装包下载总超时。
 const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 /// 安装包下载建连/首字节超时（避免黑洞域名干等 600s）。
@@ -90,6 +109,9 @@ pub struct ReadyUpdate {
 pub struct AutoUpdateStatus {
     /// 这台机器能不能自动安装（便携版、Linux 非 AppImage 不行）。
     pub supported: bool,
+    /// 不支持应用内自更新时的细分原因码（如 macOS `mounted_dmg_volume`/`app_translocation`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_install_block_reason: Option<String>,
     /// 自动下载开关（设备级）。前端查到新版本时据此立刻触发下载，不用等后台循环。
     pub enabled: bool,
     pub downloading: bool,
@@ -246,6 +268,7 @@ pub fn ready() -> Option<ReadyUpdate> {
 pub fn status(routing_in_use: bool) -> AutoUpdateStatus {
     AutoUpdateStatus {
         supported: auto_install_supported(),
+        self_install_block_reason: self_install_block_reason(),
         enabled: enabled(),
         downloading: DOWNLOADING.load(Ordering::SeqCst),
         ready: ready(),
@@ -643,10 +666,7 @@ fn build_updater_for_endpoints(
             "应用内更新插件未就绪，请前往 {download_url} 手动更新"
         ));
     }
-    let total_timeout = Duration::from_secs(
-        (endpoints.len().max(1) as u64) * UPDATE_ENDPOINT_TIMEOUT.as_secs() + 5,
-    )
-    .max(UPDATE_CHECK_MIN_TOTAL_TIMEOUT);
+    let total_timeout = compute_update_check_total_timeout(endpoints.len());
 
     let mut builder = app.updater_builder().timeout(UPDATE_ENDPOINT_TIMEOUT);
     if !endpoints.is_empty() {
@@ -665,6 +685,9 @@ fn build_updater_for_endpoints(
                 }
             }
         }
+    } else {
+        // 直连回退必须显式关闭系统/环境变量代理，否则 reqwest(system-proxy) 仍会命中失效的 OS 代理。
+        builder = builder.no_proxy();
     }
     // Windows 上仅 MSI 需要追加 `REBOOT=ReallySuppress`：passive 模式遇文件占用可能直接重启系统
     // （#8534）；而 NSIS 模板会把不以 `/` 开头的参数收进 `$R0` 并在每次更新后透传给重启后的命令行。
@@ -694,7 +717,7 @@ async fn check_endpoints_sequentially(
             .map_err(|err| format!("检查更新失败: {err}"));
     }
 
-    let per_endpoint_timeout = UPDATE_ENDPOINT_TIMEOUT + Duration::from_secs(2);
+    let per_endpoint_timeout = per_endpoint_check_timeout();
     let mut last_err: Option<String> = None;
     for endpoint in endpoints {
         let (updater, _) =
@@ -723,16 +746,17 @@ async fn check_endpoints_sequentially(
     Err(last_err.unwrap_or_else(|| "检查更新失败".to_string()))
 }
 
-/// 检查是否有可用更新，拆出单 endpoint 12s 与外层总超时（>= n*12s + 5s）、代理错误/超时自动直连回退，
+/// 检查是否有可用更新，拆出单 endpoint 14s 与外层总超时（>= n*14s + 5s）、配置/系统代理错误自动 `no_proxy` 直连回退，
 /// 记录命中镜像域，并验证签名中的版本绑定声明。
 pub async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
     let effective_origin = effective_relay_origin(app);
     let endpoints = updater_endpoints_for_app(app, effective_origin.as_deref());
-    let total_timeout = Duration::from_secs(
-        (endpoints.len().max(1) as u64) * UPDATE_ENDPOINT_TIMEOUT.as_secs() + 5,
-    )
-    .max(UPDATE_CHECK_MIN_TOTAL_TIMEOUT);
-    let has_configured_proxy = crate::proxy::http_client::get_current_proxy_url().is_some();
+    let total_timeout = compute_update_check_total_timeout(endpoints.len());
+    let has_any_proxy = should_attempt_direct_fallback(
+        crate::proxy::http_client::get_current_proxy_url().is_some(),
+        &endpoints,
+        crate::proxy::http_client::effective_proxy_url_for,
+    );
 
     let first_attempt = tokio::time::timeout(
         total_timeout,
@@ -741,8 +765,8 @@ pub async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String>
     .await;
     let update = match first_attempt {
         Ok(Ok(u)) => u,
-        Ok(Err(_)) | Err(_) if has_configured_proxy => {
-            log::warn!("通过代理检查更新失败或超时，尝试直连回退");
+        Ok(Err(_)) | Err(_) if has_any_proxy => {
+            log::warn!("通过配置或系统代理检查更新失败或超时，启用 no_proxy 直连回退");
             tokio::time::timeout(
                 total_timeout,
                 check_endpoints_sequentially(app, &endpoints, false),
@@ -933,7 +957,12 @@ pub async fn download_update_bytes(
     let mut candidate_urls = vec![initial_url.clone()];
     candidate_urls.extend(fallback_mirror_download_urls(&initial_url));
 
-    let had_proxy = update.proxy.is_some();
+    let had_proxy = !update.no_proxy
+        && should_attempt_direct_fallback(
+            update.proxy.is_some(),
+            &candidate_urls,
+            crate::proxy::http_client::effective_proxy_url_for,
+        );
     let mut last_err = "下载更新失败".to_string();
     let mut downloaded: Option<Vec<u8>> = None;
 
@@ -963,10 +992,11 @@ pub async fn download_update_bytes(
         }
     }
 
-    // 全部镜像经配置代理失败后，清除代理回退直连再试一轮。
+    // 全部镜像经配置/系统代理失败后，显式启用 `no_proxy` 绕过系统代理并回退直连再试一轮。
     if downloaded.is_none() && had_proxy {
-        log::warn!("通过代理下载全部镜像失败（{last_err}），清除代理尝试直连回退");
+        log::warn!("通过配置或系统代理下载全部镜像失败（{last_err}），启用 no_proxy 尝试直连回退");
         update.proxy = None;
+        update.no_proxy = true;
         for url in &candidate_urls {
             update.download_url = url.clone();
             match run_download_with_progress(app, &update, "direct_fallback").await {
@@ -1416,5 +1446,33 @@ mod tests {
             evaluate_macos_self_install_support(normal, |_| true),
             Ok(())
         );
+    }
+
+    #[test]
+    fn update_check_total_timeout_always_exceeds_serial_endpoint_budget() {
+        let per_endpoint = per_endpoint_check_timeout();
+        for count in [1usize, 2, 3, 4, 5] {
+            let total = compute_update_check_total_timeout(count);
+            let serial_max = per_endpoint * (count as u32);
+            assert!(
+                total > serial_max,
+                "count={count}: total ({total:?}) must exceed serial budget ({serial_max:?})"
+            );
+        }
+        assert_eq!(compute_update_check_total_timeout(3), Duration::from_secs(47));
+        assert_eq!(compute_update_check_total_timeout(4), Duration::from_secs(61));
+    }
+
+    #[test]
+    fn direct_fallback_triggers_for_explicit_or_system_proxy() {
+        let urls = vec![
+            url::Url::parse("https://static.luchi.cc/luchikey-switch/latest.json").unwrap(),
+            url::Url::parse("https://static.luchikey.cn/luchikey-switch/latest.json").unwrap(),
+        ];
+        assert!(should_attempt_direct_fallback(true, &urls, |_| None));
+        assert!(should_attempt_direct_fallback(false, &urls, |u| {
+            u.contains("luchi.cc").then(|| "http://127.0.0.1:7890".to_string())
+        }));
+        assert!(!should_attempt_direct_fallback(false, &urls, |_| None));
     }
 }

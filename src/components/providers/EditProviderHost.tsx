@@ -27,6 +27,8 @@ interface EditProviderHostProps {
   }) => Promise<void> | void;
   isProxyTakeover: boolean;
   currentProviderId: string;
+  /** 仅在供应商页面时才空闲预取 1.67 MB 编辑表单与 CodeMirror */
+  shouldPreload?: boolean;
 }
 
 /**
@@ -39,10 +41,14 @@ export function EditProviderHost({
   onSubmit,
   isProxyTakeover,
   currentProviderId,
+  shouldPreload = false,
 }: EditProviderHostProps) {
   const request = useEditProviderRequest(store);
-  // 编辑页连同表单一百多个模块，启动后空闲时先拉好，第一次点「编辑」不用现等
-  useEffect(() => preloadOnIdle(loadEditProviderDialog), []);
+  // 编辑页连同表单一百多个模块，进入供应商页后空闲时先拉好，第一次点「编辑」不用现等
+  useEffect(() => {
+    if (!shouldPreload) return;
+    return preloadOnIdle(loadEditProviderDialog);
+  }, [shouldPreload]);
   // 关闭后保留最后一次的内容，供关闭动画期间显示
   const shown = useLastValidValue(request);
   const handleOpenChange = useCallback(

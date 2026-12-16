@@ -510,6 +510,8 @@ export interface Settings {
   newLayoutNoticeConfirmed?: boolean;
   // User has answered the one-time "enable local routing" offer (request-upload compression)
   localRoutingNoticeConfirmed?: boolean;
+  // User has already been prompted to enable launch-on-startup after activating local routing
+  localRoutingAutostartPrompted?: boolean;
   // Fresh-install marker: auto-enable Codex local routing once Codex activates a LuchiKey relay provider
   codexAutoLocalRoutingPending?: boolean;
   // Highest app version whose "what's new" summary the user has seen on this device

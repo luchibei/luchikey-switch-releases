@@ -28,6 +28,8 @@ export interface DownloadProgress {
 export interface AutoUpdateStatus {
   /** 这台机器能不能自动安装（便携版、Linux 非 AppImage 不行） */
   supported: boolean;
+  /** 不支持应用内自更新时的细分原因码（如 macOS `mounted_dmg_volume`/`app_translocation`） */
+  selfInstallBlockReason?: string | null;
   /** 自动下载开关是否打开 */
   enabled: boolean;
   downloading: boolean;
@@ -69,10 +71,10 @@ export async function getCurrentVersion(): Promise<string> {
 }
 
 /**
- * Rust `app_update.rs` 的 3 域检查总超时为 41s（失效代理回退直连最多 82s）。
- * 前端兜底超时须高于 82s，避免腰斩后端多源轮转与代理回退。
+ * Rust `app_update.rs` 单源超时 14s，外层总超时 `n * 14s + 5s`（3 源 47s、4 源 61s；
+ * 触发 `no_proxy` 直连回退时最多两轮 94s~122s）。前端兜底超时须高于 122s，避免腰斩。
  */
-export const DEFAULT_CHECK_TIMEOUT_MS = 95_000;
+export const DEFAULT_CHECK_TIMEOUT_MS = 130_000;
 
 export class UpdateCheckTimeoutError extends Error {
   readonly code = "UPDATE_CHECK_TIMEOUT" as const;

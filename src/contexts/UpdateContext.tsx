@@ -42,6 +42,8 @@ interface UpdateContextValue {
   readyUpdate: ReadyUpdate | null;
   /** 这台机器能不能自动安装（便携版、Linux 非 AppImage 不行） */
   autoUpdateSupported: boolean;
+  /** 不支持应用内自更新时的细分原因码（例如 macOS `mounted_dmg_volume` / `app_translocation`） */
+  selfInstallBlockReason?: string | null;
   /** 有应用在用路由服务（重启会切断进行中的请求），随 refreshAutoUpdate 更新 */
   routingInUse: boolean;
   /** 后台正在下载新版本 */
@@ -98,6 +100,9 @@ export function UpdateProvider({
 
   const [readyUpdate, setReadyUpdate] = useState<ReadyUpdate | null>(null);
   const [autoUpdateSupported, setAutoUpdateSupported] = useState(false);
+  const [selfInstallBlockReason, setSelfInstallBlockReason] = useState<
+    string | null
+  >(null);
   const [routingInUse, setRoutingInUse] = useState(false);
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(false);
   const [backendDownloading, setBackendDownloading] = useState(false);
@@ -124,6 +129,7 @@ export function UpdateProvider({
     try {
       const status = await settingsApi.getAutoUpdateStatus();
       setAutoUpdateSupported(status.supported);
+      setSelfInstallBlockReason(status.selfInstallBlockReason ?? null);
       setAutoUpdateEnabled(status.enabled);
       setBackendDownloading(status.downloading);
       setReadyUpdate(status.ready);
@@ -367,6 +373,7 @@ export function UpdateProvider({
       clearUpdate,
       readyUpdate,
       autoUpdateSupported,
+      selfInstallBlockReason,
       routingInUse,
       autoUpdateDownloading,
       isInstalling,
@@ -388,6 +395,7 @@ export function UpdateProvider({
       clearUpdate,
       readyUpdate,
       autoUpdateSupported,
+      selfInstallBlockReason,
       routingInUse,
       autoUpdateDownloading,
       isInstalling,

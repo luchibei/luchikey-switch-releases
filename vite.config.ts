@@ -38,6 +38,16 @@ export default defineConfig(({ command }) => ({
             return "vendor-react";
           }
           if (
+            id.includes("/clsx/") ||
+            id.includes("\\clsx\\") ||
+            id.includes("tailwind-merge")
+          ) {
+            return "vendor-ui-utils";
+          }
+          if (id.includes("/zod/") || id.includes("\\zod\\")) {
+            return "vendor-zod";
+          }
+          if (
             id.includes("@codemirror/") ||
             id.includes("/codemirror/") ||
             id.includes("\\codemirror\\") ||

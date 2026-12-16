@@ -23,6 +23,7 @@ import {
   decideLocalRoutingOffer,
   isCodexCompressionEligibleProvider,
 } from "./localRoutingOffer";
+import { maybePromptAutostartForLocalRouting } from "./localRoutingAutostart";
 
 /**
  * Codex 本地路由引导（LuchiKey 版）：
@@ -142,6 +143,13 @@ export function LocalRoutingNotice() {
           });
         }
         await persistSettled();
+        if (mountedRef.current) {
+          void maybePromptAutostartForLocalRouting(
+            queryClient,
+            tRef.current,
+            settingsRef.current,
+          );
+        }
       } catch (saveError) {
         console.warn(
           "Failed to clear codexAutoLocalRoutingPending:",
@@ -166,6 +174,13 @@ export function LocalRoutingNotice() {
     setClosed(true);
     try {
       await persistSettled();
+      if (mountedRef.current) {
+        void maybePromptAutostartForLocalRouting(
+          queryClient,
+          tRef.current,
+          settingsRef.current,
+        );
+      }
     } catch (error) {
       console.error("Failed to save localRoutingNoticeConfirmed:", error);
     }
@@ -215,6 +230,13 @@ export function LocalRoutingNotice() {
         });
       }
       await persistSettled();
+      if (mountedRef.current) {
+        void maybePromptAutostartForLocalRouting(
+          queryClient,
+          tRef.current,
+          settingsRef.current,
+        );
+      }
     } catch (error) {
       console.error("Failed to persist localRoutingNoticeConfirmed:", error);
     } finally {

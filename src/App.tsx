@@ -478,8 +478,12 @@ function App() {
 
   // 正在编辑的供应商不放 App 的 state：开关编辑页时不让整个 App 和列表重渲染
   const editProviderStore = useCreateEditProviderStore();
-  // 新增页和编辑页共用的表单很大，启动后空闲时先拉好（编辑页在 EditProviderHost 里预取）
-  useEffect(() => preloadOnIdle(loadAddProviderDialog), []);
+  // 新增页和编辑页共用的表单很大（~1.67 MB），仅在进入供应商页后空闲预取，
+  // 避免只使用首页/Key/钱包的日常用户平白占用 WebView 渲染内存。
+  useEffect(() => {
+    if (currentView !== "providers") return;
+    return preloadOnIdle(loadAddProviderDialog);
+  }, [currentView]);
   const [usageProvider, setUsageProvider] = useState<Provider | null>(null);
   const [usageModalSession, setUsageModalSession] = useState(0);
   const openUsageScriptModal = useCallback((provider: Provider) => {
@@ -2396,6 +2400,7 @@ function App() {
             onSubmit={handleEditProvider}
             isProxyTakeover={isCurrentAppTakeoverActive}
             currentProviderId={currentProviderId}
+            shouldPreload={currentView === "providers"}
           />
 
           {effectiveUsageProvider && (

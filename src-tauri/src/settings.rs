@@ -2514,18 +2514,34 @@ mod tests {
 
     #[test]
     fn local_routing_notice_flags_omit_none_and_roundtrip_camel_case() {
-        let default_json = serde_json::to_value(AppSettings::default()).expect("serialize default");
+        let default_settings = AppSettings::default();
+        assert!(default_settings.should_prompt_autostart_for_local_routing());
+        let default_json = serde_json::to_value(&default_settings).expect("serialize default");
         assert!(default_json.get("localRoutingNoticeConfirmed").is_none());
+        assert!(default_json.get("localRoutingAutostartPrompted").is_none());
         assert!(default_json.get("codexAutoLocalRoutingPending").is_none());
 
         let configured = AppSettings {
             local_routing_notice_confirmed: Some(true),
+            local_routing_autostart_prompted: Some(true),
             codex_auto_local_routing_pending: Some(true),
             ..AppSettings::default()
         };
+        assert!(!configured.should_prompt_autostart_for_local_routing());
+        assert!(
+            !(AppSettings {
+                launch_on_startup: true,
+                ..AppSettings::default()
+            })
+            .should_prompt_autostart_for_local_routing()
+        );
         let encoded = serde_json::to_value(&configured).expect("serialize configured");
         assert_eq!(
             encoded["localRoutingNoticeConfirmed"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            encoded["localRoutingAutostartPrompted"],
             serde_json::json!(true)
         );
         assert_eq!(
@@ -2535,6 +2551,7 @@ mod tests {
 
         let decoded: AppSettings = serde_json::from_value(encoded).expect("deserialize configured");
         assert_eq!(decoded.local_routing_notice_confirmed, Some(true));
+        assert_eq!(decoded.local_routing_autostart_prompted, Some(true));
         assert_eq!(decoded.codex_auto_local_routing_pending, Some(true));
     }
 }

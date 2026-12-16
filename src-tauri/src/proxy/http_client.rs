@@ -160,6 +160,7 @@ struct MacOsSystemProxySnapshot {
     http_proxy: Option<String>,
     https_proxy: Option<String>,
     socks_proxy: Option<String>,
+    pac_url: Option<String>,
     exceptions: Vec<String>,
     exclude_simple_hostnames: bool,
 }
@@ -857,6 +858,42 @@ fn resolve_windows_registry_proxy(target_url: &str) -> Option<String> {
     parse_windows_proxy_server(server, &scheme)
 }
 
+/// 解析 IPv4 CIDR（支持完整 `192.168.0.0/16` 及 macOS 常见的简写 `169.254/16`、`10/8`）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn ipv4_cidr_matches(host: &str, rule: &str) -> bool {
+    let Some((net_raw, prefix_raw)) = rule.split_once('/') else {
+        return false;
+    };
+    let Ok(prefix_len) = prefix_raw.trim().parse::<u32>() else {
+        return false;
+    };
+    if prefix_len > 32 {
+        return false;
+    }
+    let Ok(host_ip) = host.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    let octets: Vec<u8> = match net_raw
+        .trim()
+        .split('.')
+        .map(|part| part.parse::<u8>())
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(v) if (1..=4).contains(&v.len()) => v,
+        _ => return false,
+    };
+    let mut padded = [0u8; 4];
+    for (idx, val) in octets.into_iter().enumerate() {
+        padded[idx] = val;
+    }
+    let net_ip = std::net::Ipv4Addr::from(padded);
+    if prefix_len == 0 {
+        return true;
+    }
+    let mask = u32::MAX << (32 - prefix_len);
+    (u32::from(host_ip) & mask) == (u32::from(net_ip) & mask)
+}
+
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn macos_proxy_exception_matches(
     target_url: &str,
@@ -884,15 +921,20 @@ fn macos_proxy_exception_matches(
             }
             continue;
         }
-        let rule_host = rule.split('/').next().unwrap_or(&rule);
-        if rule_host == host_clean {
+        if rule.contains('/') {
+            if ipv4_cidr_matches(host_clean, &rule) {
+                return true;
+            }
+            continue;
+        }
+        if rule == host_clean {
             return true;
         }
-        if let Some(suffix) = rule_host.strip_prefix('*') {
+        if let Some(suffix) = rule.strip_prefix('*') {
             if host_clean.ends_with(suffix) {
                 return true;
             }
-        } else if let Some(suffix) = rule_host.strip_prefix('.') {
+        } else if let Some(suffix) = rule.strip_prefix('.') {
             if host_clean == suffix || host_clean.ends_with(&format!(".{suffix}")) {
                 return true;
             }
@@ -1090,8 +1132,24 @@ mod macos_proxy {
             "SOCKSEnable",
             "SOCKSProxy",
             "SOCKSPort",
-            "socks5",
+            "socks5h",
         );
+        let pac_enabled = cf_to_i32(dict_get(dict_ptr, "ProxyAutoConfigEnable")).unwrap_or(0) != 0;
+        let pac_url = if pac_enabled {
+            cf_to_string(dict_get(dict_ptr, "ProxyAutoConfigURLString"))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        if http_proxy.is_none() && https_proxy.is_none() && socks_proxy.is_none() {
+            if let Some(ref pac) = pac_url {
+                log::debug!(
+                    "[GlobalProxy] Detected macOS PAC auto-proxy ({}) without static HTTP/SOCKS proxy; configure explicit proxy in settings if relay traffic requires PAC routing",
+                    crate::redact_url_for_log(pac)
+                );
+            }
+        }
 
         let mut exceptions = Vec::new();
         let arr_ptr = dict_get(dict_ptr, "ExceptionsList");
@@ -1114,6 +1172,7 @@ mod macos_proxy {
             http_proxy,
             https_proxy,
             socks_proxy,
+            pac_url,
             exceptions,
             exclude_simple_hostnames,
         })
@@ -1143,6 +1202,20 @@ fn system_proxy_url_for(target_url: &str) -> Option<String> {
     {
         None
     }
+}
+
+/// 供网络自检与诊断包展示当前检测到的系统代理（优先返回静态 HTTP/SOCKS 代理，
+/// 若 macOS 仅启用了 PAC 自动代理则返回 `pac:<url>` 便于排查）。
+pub(crate) fn detected_system_proxy_label(target_url: &str) -> Option<String> {
+    if let Some(proxy) = effective_proxy_url_for(target_url) {
+        return Some(proxy);
+    }
+    let snapshot = SystemProxySnapshot::capture_cached();
+    snapshot
+        .macos_proxy
+        .as_ref()
+        .and_then(|m| m.pac_url.as_ref())
+        .map(|pac| format!("pac:{pac}"))
 }
 
 fn direct_client() -> Client {
@@ -2710,10 +2783,13 @@ mod tests {
         let snap = MacOsSystemProxySnapshot {
             http_proxy: Some("http://127.0.0.1:7890".to_string()),
             https_proxy: Some("http://127.0.0.1:7891".to_string()),
-            socks_proxy: Some("socks5://127.0.0.1:7892".to_string()),
+            socks_proxy: Some("socks5h://127.0.0.1:7892".to_string()),
+            pac_url: Some("http://127.0.0.1:7890/proxy.pac".to_string()),
             exceptions: vec![
                 "*.local".to_string(),
                 "169.254/16".to_string(),
+                "10/8".to_string(),
+                "192.168.10.0/24".to_string(),
                 ".internal.test".to_string(),
             ],
             exclude_simple_hostnames: true,
@@ -2735,12 +2811,41 @@ mod tests {
             None
         );
         assert_eq!(
+            resolve_macos_proxy_from_snapshot("http://169.254.12.34/metadata", &snap),
+            None,
+            "macOS shorthand CIDR 169.254/16 must bypass proxy"
+        );
+        assert_eq!(
+            resolve_macos_proxy_from_snapshot("http://10.20.30.40/api", &snap),
+            None,
+            "macOS shorthand CIDR 10/8 must bypass proxy"
+        );
+        assert_eq!(
+            resolve_macos_proxy_from_snapshot("http://192.168.10.5/api", &snap),
+            None,
+            "full IPv4 CIDR 192.168.10.0/24 must bypass proxy"
+        );
+        assert_eq!(
+            resolve_macos_proxy_from_snapshot("http://169.255.12.34/api", &snap).as_deref(),
+            Some("http://127.0.0.1:7890"),
+            "non-matching IP outside 169.254/16 must still use proxy"
+        );
+        assert_eq!(
             resolve_macos_proxy_from_snapshot("https://svc.internal.test/v1", &snap),
             None
         );
         assert_eq!(
             resolve_macos_proxy_from_snapshot("http://intranet/v1", &snap),
             None
+        );
+        let socks_only = MacOsSystemProxySnapshot {
+            socks_proxy: Some("socks5h://127.0.0.1:7892".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_macos_proxy_from_snapshot("https://api.luchi.cc/v1/responses", &socks_only)
+                .as_deref(),
+            Some("socks5h://127.0.0.1:7892")
         );
     }
 
