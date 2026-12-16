@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 /// (source label, endpoint) pairs sampled concurrently, including China-reachable fallback.
 type ExitSources<'a> = &'a [(&'static str, &'a str)];
-const EXIT_SOURCES: &[(&'static str, &'static str)] = &[
+const EXIT_SOURCES: &[(&str, &str)] = &[
     ("icanhazip.com", "https://ipv4.icanhazip.com/"),
     ("ipify.org", "https://api.ipify.org/"),
     ("ip.sb", "https://api-ipv4.ip.sb/ip"),

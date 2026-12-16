@@ -423,6 +423,7 @@ fn read_sanitized_log_tail(path: &std::path::Path, max_bytes: usize) -> std::io:
     }
 }
 
+#[cfg(test)]
 pub(crate) fn write_diagnostic_bundle_to_path(
     target_path: &std::path::Path,
 ) -> Result<usize, String> {
@@ -688,6 +689,7 @@ fn ws_probe_url_for_origin(origin: &str) -> Option<String> {
     Some(parsed.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_network_self_check_summary(
     origins: &[NetworkSelfCheckOriginResult],
     preferred_origin: Option<&str>,

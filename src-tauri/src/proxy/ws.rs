@@ -32,7 +32,6 @@ use super::{
     request_compression::{is_luchikey_gateway_host, LUCHIKEY_DOMAIN_SUFFIXES},
     response_processor::{log_usage_internal, usage_logging_enabled, SseUsageCollector},
     server::ProxyState,
-    usage::parser::TokenUsage,
     ProxyError,
 };
 use crate::app_config::AppType;
@@ -900,12 +899,11 @@ fn build_outbound_ws_headers(
         {
             continue;
         }
-        if !is_official {
-            if matches!(lower, "authorization" | "x-api-key" | "x-goog-api-key")
-                || is_chatgpt_identity_header(lower)
-            {
-                continue;
-            }
+        if !is_official
+            && (matches!(lower, "authorization" | "x-api-key" | "x-goog-api-key")
+                || is_chatgpt_identity_header(lower))
+        {
+            continue;
         }
         out.append(name.clone(), value.clone());
     }
@@ -2067,7 +2065,7 @@ impl WsTurnTracker {
                 } else {
                     200
                 };
-                let usage = parsed_usage.unwrap_or_else(TokenUsage::default);
+                let usage = parsed_usage.unwrap_or_default();
                 let model = model_extractor(&events, &request_model);
                 let latency_ms = start_time.elapsed().as_millis() as u64;
 

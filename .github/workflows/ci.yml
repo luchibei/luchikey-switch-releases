@@ -99,6 +99,7 @@ jobs:
             macos_full:
               - "src-tauri/src/config.rs"
               - "src-tauri/src/agy_config.rs"
+              - "src-tauri/src/app_update.rs"
               - "src-tauri/src/auto_launch.rs"
               - "src-tauri/src/claude_desktop_config.rs"
               - "src-tauri/src/config.rs"
@@ -116,6 +117,7 @@ jobs:
               - "src-tauri/src/macos_tray_window.rs"
               - "src-tauri/src/mode/operation.rs"
               - "src-tauri/src/omp_config.rs"
+              - "src-tauri/src/proxy/http_client.rs"
               - "src-tauri/src/relay_account/secrets.rs"
               - "src-tauri/src/relay_console/mod.rs"
               - "src-tauri/src/services/*_account/**"

@@ -351,12 +351,8 @@ pub async fn handle_streaming(
         }
     }
 
-    let preserve_codex_quota = ctx
-        .provider
-        .meta
-        .as_ref()
-        .and_then(|m| m.provider_type.as_deref())
-        == Some("codex_oauth");
+    let preserve_codex_quota = crate::provider_kind::ProviderKind::declared(&ctx.provider)
+        == Some(crate::provider_kind::ProviderKind::CodexOAuth);
     let mut response_headers = response.headers().clone();
     prepare_downstream_response_headers(&mut response_headers, preserve_codex_quota);
     if decode_gzip_streaming {
@@ -444,12 +440,8 @@ pub async fn handle_non_streaming(
             hook().await;
         }
     }
-    let preserve_codex_quota = ctx
-        .provider
-        .meta
-        .as_ref()
-        .and_then(|m| m.provider_type.as_deref())
-        == Some("codex_oauth");
+    let preserve_codex_quota = crate::provider_kind::ProviderKind::declared(&ctx.provider)
+        == Some(crate::provider_kind::ProviderKind::CodexOAuth);
     prepare_downstream_response_headers(&mut response_headers, preserve_codex_quota);
 
     log::debug!(

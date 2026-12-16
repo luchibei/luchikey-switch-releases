@@ -6847,11 +6847,12 @@ async fn codex_the_login_comes_from_where_codex_keeps_it() {
     enter(&state, &AppType::Codex, true).await.expect("enter");
     set_codex_member(&state, "deepseek", true).await;
     assert_eq!(fake.calls.lock().unwrap()[0].0, "ws|sub:bob");
-    // 预测登录读一次，取完列表再读一次给拿锁后的核对用；写锁里不读。
+    // enter 探测一次钥匙串以确认是否存在官方登录（避免无登录时误落盘 requires_openai_auth = true）；
+    // set_codex_member 预测登录读一次，取完列表再读一次给拿锁后的核对用；写锁里不读。
     assert_eq!(
         fake.keychain_reads
             .load(std::sync::atomic::Ordering::SeqCst),
-        2
+        3
     );
     exit(&state, &AppType::Codex).await.expect("exit");
     set_codex_member(&state, "deepseek", false).await;

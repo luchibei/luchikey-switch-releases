@@ -191,11 +191,18 @@ describe("shellUxParity", () => {
   });
 
   it("EditionAboutSection shows download-page label and Linux manual hint when !autoUpdateSupported", async () => {
-    renderWithQuery(<EditionAboutSection isPortable={false} />);
-    expect(
-      await screen.findByRole("button", { name: /前往下载 v1\.0\.16/ }),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/\.deb|\.tar\.gz/)).toBeInTheDocument();
+    const uaSpy = vi
+      .spyOn(window.navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36");
+    try {
+      renderWithQuery(<EditionAboutSection isPortable={false} />);
+      expect(
+        await screen.findByRole("button", { name: /前往下载 v1\.0\.16/ }),
+      ).toBeInTheDocument();
+      expect(screen.getByText(/\.deb|\.tar\.gz/)).toBeInTheDocument();
+    } finally {
+      uaSpy.mockRestore();
+    }
   });
 
   it("FirstRunNoticeDialog dismisses immediately even when settings save fails", async () => {

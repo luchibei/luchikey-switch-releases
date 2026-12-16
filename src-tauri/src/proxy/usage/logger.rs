@@ -824,8 +824,8 @@ mod tests {
         let db = Database::memory()?;
         let logger = UsageLogger::new(&db);
 
-        // #6706：中转站返回数 MB 的整页 HTML 报错，不能原样入库
-        let prefix = "HTTP 502 Bad Gateway: <html><title>上游错误</title>";
+        // #6706：中转站返回数 MB 的超长报错，不能原样入库
+        let prefix = "HTTP 502 Bad Gateway: upstream timeout ";
         let body = format!("{prefix}{}", "🦀".repeat(MAX_ERROR_MESSAGE_CHARS * 100));
         logger.log_error_with_context(
             "req-huge-error".to_string(),
@@ -841,6 +841,25 @@ mod tests {
             None,
         )?;
 
+        // HTML 错误页在入库前会被脱敏提炼（只保留安全标题，不原样落盘 HTML）
+        let html_body = format!(
+            "HTTP 502 Bad Gateway: <html><title>上游错误</title>{}</html>",
+            "🦀".repeat(MAX_ERROR_MESSAGE_CHARS * 10)
+        );
+        logger.log_error_with_context(
+            "req-huge-html-error".to_string(),
+            "provider-1".to_string(),
+            "claude".to_string(),
+            "claude-sonnet-4-5".to_string(),
+            "claude-sonnet-4-5".to_string(),
+            502,
+            html_body,
+            50,
+            false,
+            None,
+            None,
+        )?;
+
         let conn = crate::database::lock_conn!(db.conn);
         let stored: String = conn.query_row(
             "SELECT error_message FROM proxy_request_logs WHERE request_id = 'req-huge-error'",
@@ -849,6 +868,13 @@ mod tests {
         )?;
         assert_eq!(stored.chars().count(), MAX_ERROR_MESSAGE_CHARS);
         assert!(stored.starts_with(prefix));
+
+        let stored_html: String = conn.query_row(
+            "SELECT error_message FROM proxy_request_logs WHERE request_id = 'req-huge-html-error'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(stored_html, "上游错误");
         Ok(())
     }
 

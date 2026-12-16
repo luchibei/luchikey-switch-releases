@@ -361,7 +361,7 @@ fn contains_non_official_url(text: &str) -> bool {
         while let Some(idx) = rest.find(scheme) {
             let after = &rest[idx + scheme.len()..];
             let host_port = after
-                .split(|c: char| matches!(c, '/' | '?' | '#' | ' ' | '"' | '\'' | '<' | '>' | ')' | ']' | ','))
+                .split(['/', '?', '#', ' ', '"', '\'', '<', '>', ')', ']', ','])
                 .next()
                 .unwrap_or("");
             let host = host_port

@@ -189,7 +189,12 @@ describe("HomeQuickSetupDialog Codex model_catalog_url integration", () => {
 
   it("omits image header on text-only group while updating model_catalog_url on an existing Codex card", async () => {
     const existing = buildRelayProvider("codex", "sk-old-0001");
-    existing.settingsConfig.config = `${existing.settingsConfig.config}\nsupports_websockets = true\n\n[features]\nimage_generation = true`;
+    const wsLine = /^\s*supports_websockets\s*=/m.test(
+      existing.settingsConfig.config,
+    )
+      ? ""
+      : "\nsupports_websockets = true";
+    existing.settingsConfig.config = `${existing.settingsConfig.config}${wsLine}\n\n[features]\nimage_generation = true`;
     providersApi.getAll.mockResolvedValue({ [existing.id]: existing });
     providersApi.getCurrent.mockResolvedValue(existing.id);
 
