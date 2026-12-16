@@ -438,10 +438,22 @@ impl RelayAccount {
     }
 
     /// 当前账号状态（第一次调用时恢复上次记住的登录，不发网络请求）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn status(&self) -> AccountStatus {
         self.ensure_loaded_async().await;
         let state = self.state.lock().await;
         self.status_of(&state)
+    }
+
+    /// 供前端状态查询使用：凭据库或索引文件发生瞬时锁定/IO 忙时返回结构化错误
+    /// `credential_store_transient`，而不是静默返回 `signedIn: false` 误踢回登录页。
+    pub async fn status_result(&self) -> Result<AccountStatus, RelayError> {
+        self.ensure_loaded_async().await;
+        let state = self.state.lock().await;
+        if !state.loaded && state.last_load_failure.is_some() {
+            return Err(RelayError::credential_store_transient());
+        }
+        Ok(self.status_of(&state))
     }
 
     /// 用登录、两步验证或注册拿到的令牌建立会话，取代原来的（凭据存储落阻塞线程池）。
@@ -686,6 +698,9 @@ impl RelayAccount {
         self.ensure_loaded_async().await;
         {
             let state = self.state.lock().await;
+            if !state.loaded && state.last_load_failure.is_some() {
+                return Err(RelayError::credential_store_transient());
+            }
             let session = state
                 .session
                 .as_ref()
@@ -725,6 +740,9 @@ impl RelayAccount {
         let _refresh_guard = self.refresh_gate.lock().await;
         let (session_id, refresh_token, user, remembered) = {
             let mut state = self.state.lock().await;
+            if !state.loaded && state.last_load_failure.is_some() {
+                return Err(RelayError::credential_store_transient());
+            }
             let Some(session) = state.session.as_mut() else {
                 return Err(RelayError::not_signed_in());
             };
@@ -1087,5 +1105,67 @@ mod tests {
         assert_eq!(delete_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(token.lock().unwrap().is_none());
         assert!(!index_path.exists());
+    }
+
+    struct FailingSecretStore;
+
+    impl SecretStore for FailingSecretStore {
+        fn read(&self) -> anyhow::Result<Option<String>> {
+            Err(anyhow::anyhow!("keychain temporarily locked"))
+        }
+
+        fn write(&self, _secret: &str) -> anyhow::Result<()> {
+            Err(anyhow::anyhow!("keychain temporarily locked"))
+        }
+
+        fn delete(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_credential_store_error_returns_structured_error_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let index_path = dir.path().join("relay-account.json");
+        let user: AccountUser = serde_json::from_value(serde_json::json!({
+            "id": 7,
+            "email": "locked@example.com",
+            "username": "locked"
+        }))
+        .unwrap();
+        let store = SessionStore::new(
+            Some(index_path.clone()),
+            Some(Box::new(FailingSecretStore)),
+            "127.0.0.1".to_string(),
+        );
+        store
+            .write_index(&SessionIndex {
+                version: INDEX_VERSION,
+                host: "127.0.0.1".to_string(),
+                user,
+                signed_in_at: chrono::Utc::now().to_rfc3339(),
+            })
+            .unwrap();
+
+        let client = crate::relay_account::GatewayClient::new("http://127.0.0.1:18080").unwrap();
+        let account = RelayAccount::new(client, store);
+
+        let err = account.status_result().await.unwrap_err();
+        assert_eq!(err.kind, RelayErrorKind::Local);
+        assert_eq!(err.reason.as_deref(), Some("credential_store_transient"));
+        let serialized = serde_json::to_value(&err).unwrap();
+        assert_eq!(serialized["kind"], "local");
+        assert_eq!(serialized["reason"], "credential_store_transient");
+
+        // Authed calls also surface credential_store_transient instead of NotSignedIn
+        let authed_err = account
+            .authed::<serde_json::Value>(ApiRequest::get("/user/dashboard"))
+            .await
+            .unwrap_err();
+        assert_eq!(authed_err.kind, RelayErrorKind::Local);
+        assert_eq!(
+            authed_err.reason.as_deref(),
+            Some("credential_store_transient")
+        );
     }
 }

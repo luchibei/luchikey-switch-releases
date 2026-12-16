@@ -131,8 +131,8 @@ impl RelayAccount {
         self.client.ensure_preferred_origin().await;
     }
 
-    /// 系统唤醒等场景重置粘性回退路由，使下次请求重新探测主域。
-    #[cfg(target_os = "windows")]
+    /// 系统唤醒或网络变化等场景重置粘性回退路由，使下次请求重新探测主域。
+    #[allow(dead_code)]
     pub fn reset_fallback(&self) {
         self.client.reset_fallback();
     }

@@ -32,6 +32,40 @@ pub fn validate_url(url_str: &str, field_name: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Validate a comma-separated list of endpoint URLs.
+/// Rejects control characters anywhere in the raw string before trimming so leading/trailing
+/// `\r`/`\n`/`\t` cannot sneak past `str::trim()`.
+pub fn validate_endpoints(raw: &str) -> Result<(), AppError> {
+    if raw.chars().any(char::is_control) {
+        return Err(AppError::InvalidInput(
+            "Invalid URL for 'endpoint': control characters are not allowed".to_string(),
+        ));
+    }
+    for (i, url) in raw.split(',').enumerate() {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            validate_url(trimmed, &format!("endpoint[{i}]"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Validate provider `endpoint` (comma-separated) and `homepage` URLs if present and non-empty.
+pub fn validate_provider_urls(
+    endpoint: Option<&str>,
+    homepage: Option<&str>,
+) -> Result<(), AppError> {
+    if let Some(hp) = homepage {
+        if !hp.is_empty() {
+            validate_url(hp, "homepage")?;
+        }
+    }
+    if let Some(ep) = endpoint {
+        validate_endpoints(ep)?;
+    }
+    Ok(())
+}
+
 /// Decode a Base64 parameter from deep link URL
 ///
 /// This function handles common issues with Base64 in URLs:
