@@ -22,7 +22,6 @@ import {
   type RelayApiKey,
   type RelayGroup,
 } from "@/lib/api/relayAccount";
-import { keyEditApi } from "@/lib/api/relayKeyEdit";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { toast } from "@/lib/toast";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -319,6 +318,7 @@ function FormStep({
       name,
       groupId,
       extraGroupIds,
+      allowedModels,
       quota,
       expiryMode,
       customExpiryAt,
@@ -434,7 +434,7 @@ function FormStep({
     try {
       const primary = Number(groupId);
       const extras = extraGroupIds.filter((id) => id !== primary);
-      const key = await relayAccountApi.createKey({
+      const createdKey = await relayAccountApi.createKey({
         name: effectiveName,
         groupId: primary,
         groupIds: extras.length > 0 ? [primary, ...extras] : null,
@@ -448,24 +448,8 @@ function FormStep({
         ...(rate7d > 0 && { rateLimit7d: rate7d }),
         ...(whitelist.length > 0 && { ipWhitelist: whitelist }),
         ...(blacklist.length > 0 && { ipBlacklist: blacklist }),
+        ...(allowedModels.length > 0 && { allowedModels }),
       });
-      let createdKey = key;
-      if (allowedModels.length > 0) {
-        try {
-          await keyEditApi.update(key.id, { allowedModels });
-          createdKey = {
-            ...key,
-            allowedModels,
-          } as RelayApiKey;
-        } catch (modelErr) {
-          reportError(modelErr);
-          toast.error(
-            t("luchikey.keyTools.allowedModels.applyAfterCreateFailed", {
-              error: relayErrorMessage(t, modelErr),
-            }),
-          );
-        }
-      }
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
       }
@@ -517,6 +501,7 @@ function FormStep({
               disabled={submitting}
               onSelect={(scenario, picked) => {
                 setActiveScenario(scenario);
+                setAllowedModels([]);
                 if (picked) {
                   const value = String(picked.id);
                   setGroupId(value);

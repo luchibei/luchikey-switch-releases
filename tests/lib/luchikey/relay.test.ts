@@ -164,9 +164,26 @@ describe("classifyRelayModels", () => {
     });
   });
 
-  it("does not mistake other vendors' models for a supported tool", () => {
+  it("recognizes DeepSeek, Kimi, MiniMax, and GLM as Claude-compatible models", () => {
     expect(
-      classifyRelayModels(["grok-4.5", "deepseek-v4-pro", "kimi-k3.1-pro"]),
+      classifyRelayModels([
+        "deepseek-chat",
+        "deepseek-reasoner",
+        "kimi-k2.5",
+        "MiniMax-M2.5",
+        "glm-4.7",
+      ]),
+    ).toEqual({
+      apps: ["claude"],
+      models: {},
+      catalog: { codex: [], gemini: [] },
+      chatModelCount: 5,
+    });
+  });
+
+  it("does not mistake unrelated models for a supported tool", () => {
+    expect(
+      classifyRelayModels(["grok-4.5", "llama-4-scout", "mistral-large"]),
     ).toEqual({
       apps: [],
       models: {},

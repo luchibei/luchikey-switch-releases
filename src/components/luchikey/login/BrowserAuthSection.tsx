@@ -42,6 +42,8 @@ interface BrowserAuthSectionProps {
   onSignedIn?: (status: RelayAccountStatus) => void;
   disabled?: boolean;
   onBusyChange?: (busy: boolean) => void;
+  /** 发起浏览器授权前的门禁校验（如协议勾选）；返回 false 时阻断发起 */
+  beforeStart?: () => boolean;
 }
 
 interface PendingAuth {
@@ -84,6 +86,7 @@ function BrowserAuthView({
   onSignedIn,
   disabled = false,
   onBusyChange,
+  beforeStart,
 }: BrowserAuthSectionProps & { data: BrowserAuthSettings | null }) {
   const { t } = useTranslation();
   const [pending, setPending] = useState<PendingAuth | null>(null);
@@ -111,6 +114,7 @@ function BrowserAuthView({
 
   const startAuth = useCallback(
     async (mode: BrowserAuthMode, provider: string | null, label: string) => {
+      if (beforeStart && !beforeStart()) return;
       const flowId = ++flowIdRef.current;
       setError(null);
       setPending({ mode, provider, label });
@@ -132,7 +136,7 @@ function BrowserAuthView({
         setError(relayErrorMessage(t, err));
       }
     },
-    [onSignedIn, t],
+    [beforeStart, onSignedIn, t],
   );
 
   const cancelAuth = useCallback(async () => {

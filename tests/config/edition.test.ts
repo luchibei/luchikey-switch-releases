@@ -247,10 +247,35 @@ describe("preset filter", () => {
       filterEditionUniversalPresets(universalProviderPresets, false).length,
     ).toBeGreaterThan(0);
 
-    for (const hidden of ["newapi", "packycode", "88api", "openrouter", "aihubmix", "sub2api"]) {
+    for (const hidden of [
+      "newapi",
+      "packycode",
+      "88api",
+      "openrouter",
+      "aihubmix",
+      "sub2api",
+      "fenno",
+      "pateway",
+      "sudocode-us",
+      "alltokens-si",
+      "a6api",
+      "ikuncode",
+      "cherryin",
+      "therouter",
+    ]) {
       expect(isIconVisibleInEdition(hidden, true)).toBe(false);
     }
-    for (const allowed of ["luchikey", "openai", "anthropic", "claude", "gemini", "deepseek"]) {
+    for (const allowed of [
+      "luchikey",
+      "openai",
+      "anthropic",
+      "claude",
+      "gemini",
+      "deepseek",
+      "kimi",
+      "minimax",
+      "zhipu",
+    ]) {
       expect(isIconVisibleInEdition(allowed, true)).toBe(true);
     }
   });
@@ -504,10 +529,10 @@ describe("relay balance script", () => {
     "https://sub2api.luchi.cc/",
     "https://sub2api.luchi.cc/v1",
     "https://sub2api.luchi.cc/v1/",
-  ])("queries /v1/usage once for base URL %s", (baseUrl) => {
+  ])("queries /v1/usage?balance_only=1 once for base URL %s", (baseUrl) => {
     const script = evaluate(baseUrl, "sk-test");
     expect(script.request).toEqual({
-      url: "https://sub2api.luchi.cc/v1/usage",
+      url: "https://sub2api.luchi.cc/v1/usage?balance_only=1",
       method: "GET",
       headers: { Authorization: "Bearer sk-test" },
     });

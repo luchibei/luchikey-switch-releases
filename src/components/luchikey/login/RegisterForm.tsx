@@ -549,8 +549,23 @@ export function RegisterForm({
       <BrowserAuthSection
         context="register"
         settings={settings}
-        onSignedIn={onRegistered}
-        disabled={submitting}
+        beforeStart={() => {
+          if (!gate.ready) return false;
+          if (gate.missing) {
+            setFormError({
+              message: t("luchikey.login.agreementNeeded"),
+              agreement: true,
+            });
+            setAgreementAttention((n) => n + 1);
+            return false;
+          }
+          return true;
+        }}
+        onSignedIn={(status) => {
+          gate.remember();
+          onRegistered(status);
+        }}
+        disabled={submitting || !gate.ready}
         onBusyChange={setBrowserAuthBusy}
       />
 

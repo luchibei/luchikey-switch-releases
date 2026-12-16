@@ -39,6 +39,7 @@ import { ImportExportSection } from "@/components/settings/ImportExportSection";
 import { BackupListSection } from "@/components/settings/BackupListSection";
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
 import { EditionAboutSection } from "@/components/luchikey/EditionAboutSection";
+import { NetworkSelfCheckPanel } from "@/components/luchikey/NetworkSelfCheckPanel";
 import { RoutingSection } from "@/components/settings/sections/RoutingSection";
 import { PrivacyFilterConfigPanel } from "@/components/settings/PrivacyFilterConfigPanel";
 import { GlobalProxySettings } from "@/components/settings/GlobalProxySettings";
@@ -746,8 +747,11 @@ export function SettingsPage({
                 </div>
               }
             >
-              <div className="rounded-panel border border-border bg-surface p-5">
-                <LogConfigPanel />
+              <div className="space-y-4">
+                <NetworkSelfCheckPanel variant="card" />
+                <div className="rounded-panel border border-border bg-surface p-5">
+                  <LogConfigPanel />
+                </div>
               </div>
             </SettingsBlock>
           </>

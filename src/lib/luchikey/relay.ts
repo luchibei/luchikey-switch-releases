@@ -342,7 +342,9 @@ export function withRelayKey(
   }
 }
 
-const CLAUDE_MODEL = /^claude[-_.]/i;
+// Claude 及标准 Claude Code 兼容模型前缀（DeepSeek / Kimi / MiniMax / GLM 等）
+const CLAUDE_MODEL =
+  /^(claude[-_.]|deepseek[-_.]|kimi[-_.]|moonshot[-_.]|minimax[-_.]|glm[-_.])/i;
 // `chatgpt-*` 是 Chat Completions 的别名，不是 Codex 能用的 Responses 模型
 const CODEX_MODEL = /^(gpt-|o\d|codex)/i;
 const GEMINI_MODEL = /^gemini[-_.]/i;
@@ -408,9 +410,17 @@ export function classifyRelayModels(modelIds: string[]): RelayKeyCapabilities {
 export type RelayKeyCheck =
   | ({ status: "ok"; relayOrigin?: string } & RelayKeyCapabilities)
   | { status: "invalid" }
+  | {
+      status: "rejected";
+      httpStatus?: 403 | 429;
+      message: string;
+    }
   | { status: "error"; message: string };
 
 const INVALID_KEY = /\b401\b|invalid[_ ]api[_ ]key/i;
+const FORBIDDEN_KEY =
+  /\b403\b|api[_ ]key[_ ](?:expired|disabled|quota[_ ]exhausted)|ip[_ ]not[_ ]allowed|group[_ ]not[_ ]allowed|forbidden/i;
+const RATE_LIMITED_KEY = /\b429\b|too many requests|rate[_ ]?limit/i;
 
 /** 工具名列表：中文用顿号，其他语言用逗号。 */
 export function formatAppList(
@@ -460,6 +470,12 @@ export async function checkRelayKey(
       const message = extractErrorMessage(error) || String(error);
       if (INVALID_KEY.test(message)) {
         return { status: "invalid" };
+      }
+      if (FORBIDDEN_KEY.test(message)) {
+        return { status: "rejected", httpStatus: 403, message };
+      }
+      if (RATE_LIMITED_KEY.test(message)) {
+        return { status: "rejected", httpStatus: 429, message };
       }
       lastErrorMessage = message;
     }
@@ -672,7 +688,7 @@ export async function applyRelayKey({
  * 配置中转站时顺手跳过它（和设置里「跳过 Claude Code 初次安装确认」是同一个动作）。
  * 失败不影响配置本身：用户还可以在设置里手动打开。
  */
-async function skipClaudeOnboarding(): Promise<void> {
+export async function skipClaudeOnboarding(): Promise<void> {
   try {
     const settings = await settingsApi.get();
     if (settings?.skipClaudeOnboarding) return;
@@ -688,7 +704,7 @@ async function skipClaudeOnboarding(): Promise<void> {
  * 设置里开着「Claude 插件联动」时，切换 Claude Code 后同步 VS Code 插件的配置（和页面上切换
  * 时做的一样，见 `useProviderActions`）。失败只记日志，不影响切换。
  */
-async function syncClaudePlugin(official: boolean): Promise<void> {
+export async function syncClaudePlugin(official: boolean): Promise<void> {
   try {
     const settings = await settingsApi.get();
     if (!settings?.enableClaudePluginIntegration) return;

@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { AppWindow, Eye, EyeOff, KeyRound, Loader2 } from "lucide-react";
+import { AppWindow, Eye, EyeOff, KeyRound, Loader2, Plus } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -37,7 +37,18 @@ import {
   resolveEffectiveRelayBaseUrl,
   type RelayKeyCheck,
 } from "@/lib/luchikey/relay";
-import { relayQueryKeys } from "./account/queries";
+import {
+  isKeyExpiredByTime,
+  maskKey,
+  supportedTools,
+} from "@/lib/luchikey/keyTools";
+import { useOptionalRelayAccount } from "./account/RelayAccountProvider";
+import {
+  relayQueryKeys,
+  useRelayGroups,
+  useRelayKeys,
+} from "./account/queries";
+import { CreateKeyDialog } from "./keys/CreateKeyDialog";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
 import {
   notifySwitchResultExtras,
@@ -78,6 +89,15 @@ export function RelaySetupDialog({
   const { t, i18n } = useTranslation();
   const openConsole = useOpenRelayConsole();
   const queryClient = useQueryClient();
+  const relayAccount = useOptionalRelayAccount();
+  const cachedStatus = queryClient.getQueryData<RelayAccountStatus>(
+    relayQueryKeys.status,
+  );
+  const signedIn =
+    relayAccount?.signedIn === true || cachedStatus?.signedIn === true;
+  const accountKeysQuery = useRelayKeys(open && signedIn);
+  const accountGroupsQuery = useRelayGroups(open && signedIn);
+  const [createKeyOpen, setCreateKeyOpen] = useState(false);
   const accountKeyContext = useAccountKeyContext();
   const refresh = useRefreshTools();
   const keyInputId = useId();
@@ -130,6 +150,30 @@ export function RelaySetupDialog({
   }, [open, initialApp, queryClient]);
 
   const trimmedKey = apiKey.trim();
+
+  const usableAccountKeys = useMemo(() => {
+    if (!signedIn || !accountKeysQuery.data) return [];
+    const groups = accountGroupsQuery.data ?? [];
+    return accountKeysQuery.data
+      .filter((key) => key.status === "active" && !isKeyExpiredByTime(key))
+      .map((key) => {
+        const tools = groups.length > 0 ? supportedTools(key, groups) : [];
+        return {
+          key,
+          tools,
+          matchesInitial: tools.includes(initialApp),
+        };
+      })
+      .sort((a, b) => Number(b.matchesInitial) - Number(a.matchesInitial));
+  }, [signedIn, accountKeysQuery.data, accountGroupsQuery.data, initialApp]);
+
+  const handlePickAccountKey = (pickedKey: string, tools: readonly RelayAppId[]) => {
+    setFormError(null);
+    setApiKey(pickedKey);
+    if (!manualSelectionRef.current && tools.length > 0) {
+      setSelected(tools);
+    }
+  };
 
   useEffect(() => {
     latestKey.current = trimmedKey;
@@ -222,6 +266,19 @@ export function RelaySetupDialog({
         setFormError(t("luchikey.setup.invalidKey"));
         return;
       }
+      if (verified.status === "rejected") {
+        setFormError(
+          verified.httpStatus === 429
+            ? t("luchikey.relayFlows.rateLimitedKey", {
+                defaultValue: "请求过于频繁（HTTP 429），请稍后再试。",
+              })
+            : t("luchikey.relayFlows.rejectedKey", {
+                error: verified.message,
+                defaultValue: "这把 Key 当前不可用（{{error}}），无法保存。",
+              }),
+        );
+        return;
+      }
       const keyContext = await accountKeyContext(trimmedKey);
       const resolvedCodexImage = apps.includes("codex")
         ? !manualCodexImageRef.current &&
@@ -305,6 +362,7 @@ export function RelaySetupDialog({
   };
 
   return (
+    <>
     <Dialog open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
       <DialogContent className="max-w-md" data-testid="relay-setup-dialog">
         <DialogHeader className="flex-row items-center gap-3.5">
@@ -326,6 +384,82 @@ export function RelaySetupDialog({
           }}
         >
           <div className="max-h-[min(62vh,520px)] space-y-4 overflow-y-auto px-6 py-2">
+            {signedIn && (
+              <div
+                className="space-y-2 rounded-xl border border-[var(--lk-line)] bg-[var(--lk-fill)] p-3"
+                data-testid="relay-setup-account-keys"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12.5px] font-bold text-[var(--lk-ink-1)]">
+                    {t("luchikey.relayFlows.accountKeysTitle", {
+                      defaultValue: "从当前账号快速选择",
+                    })}
+                  </span>
+                  <PillButton
+                    type="button"
+                    variant="soft"
+                    size="sm"
+                    icon={Plus}
+                    disabled={saving}
+                    data-testid="relay-setup-create-key-btn"
+                    onClick={() => {
+                      if (relayAccount) {
+                        setCreateKeyOpen(true);
+                      } else {
+                        void openConsole("keys");
+                      }
+                    }}
+                  >
+                    {t("luchikey.relayFlows.createKeyQuick", {
+                      defaultValue: "一键新建 Key",
+                    })}
+                  </PillButton>
+                </div>
+                {accountKeysQuery.isLoading ? (
+                  <p className="m-0 flex items-center gap-1.5 text-[12px] text-[var(--lk-ink-3)]">
+                    <Loader2 className="h-3 w-3 motion-safe:animate-spin" />
+                    {t("luchikey.relayFlows.loadingAccountKeys", {
+                      defaultValue: "正在读取账号已有 Key…",
+                    })}
+                  </p>
+                ) : usableAccountKeys.length > 0 ? (
+                  <div className="flex max-h-32 flex-col gap-1.5 overflow-y-auto">
+                    {usableAccountKeys.map(({ key: item, tools }) => {
+                      const active = trimmedKey === item.key;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          disabled={saving}
+                          onClick={() => handlePickAccountKey(item.key, tools)}
+                          className={cn(
+                            "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-[12.5px] transition-colors",
+                            active
+                              ? "border-[var(--lk-link)] bg-[var(--lk-selected)] text-[var(--lk-ink-1)]"
+                              : "border-[var(--lk-line)] bg-[var(--lk-page)] text-[var(--lk-ink-1)] hover:border-[var(--lk-line-strong)]",
+                          )}
+                        >
+                          <span className="min-w-0 flex-1 truncate font-semibold">
+                            {item.name}
+                          </span>
+                          <span className="shrink-0 font-mono text-[11.5px] text-[var(--lk-ink-3)]">
+                            {maskKey(item.key)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="m-0 text-[12px] text-[var(--lk-ink-2)]">
+                    {t("luchikey.relayFlows.noAccountKeysHint", {
+                      defaultValue:
+                        "账号里暂无可用 Key，可点击右上角「一键新建 Key」直接创建。",
+                    })}
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-3">
                 <Label htmlFor={keyInputId} className={FIELD_LABEL_CLASS}>
@@ -349,7 +483,9 @@ export function RelaySetupDialog({
                   type={showKey ? "text" : "password"}
                   value={apiKey}
                   placeholder={t("luchikey.setup.apiKeyPlaceholder")}
-                  aria-invalid={check.status === "invalid"}
+                  aria-invalid={
+                    check.status === "invalid" || check.status === "rejected"
+                  }
                   className={cn(FIELD_CLASS, "h-11 pe-12 font-mono")}
                   disabled={saving}
                   autoFocus
@@ -486,6 +622,20 @@ export function RelaySetupDialog({
         </form>
       </DialogContent>
     </Dialog>
+      {signedIn && relayAccount && (
+        <CreateKeyDialog
+          open={createKeyOpen}
+          onOpenChange={setCreateKeyOpen}
+          groups={accountGroupsQuery.data ?? []}
+          groupsLoading={accountGroupsQuery.isLoading}
+          onCreated={() => {
+            void queryClient.invalidateQueries({
+              queryKey: relayQueryKeys.keys,
+            });
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -557,6 +707,23 @@ function KeyCheckLine({ check }: { check: CheckState }) {
         className={cn(base, "font-semibold text-[var(--lk-danger-fg)]")}
       >
         {t("luchikey.setup.invalidKey")}
+      </p>
+    );
+  }
+  if (check.status === "rejected") {
+    return (
+      <p
+        role="alert"
+        className={cn(base, "font-semibold text-[var(--lk-danger-fg)]")}
+      >
+        {check.httpStatus === 429
+          ? t("luchikey.relayFlows.rateLimitedKey", {
+              defaultValue: "请求过于频繁（HTTP 429），请稍后再试。",
+            })
+          : t("luchikey.relayFlows.rejectedKey", {
+              error: check.message,
+              defaultValue: "这把 Key 当前不可用（{{error}}），无法保存。",
+            })}
       </p>
     );
   }

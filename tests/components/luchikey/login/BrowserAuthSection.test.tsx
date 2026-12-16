@@ -183,4 +183,19 @@ describe("BrowserAuthSection", () => {
       screen.getByRole("button", { name: "在浏览器中完成安全验证" }),
     ).toBeInTheDocument();
   });
+
+  it("blocks starting browser auth when beforeStart gate returns false", async () => {
+    const user = userEvent.setup();
+    const beforeStart = vi.fn().mockReturnValue(false);
+    render(
+      <BrowserAuthSection
+        context="login"
+        settings={{ googleOAuthEnabled: true }}
+        beforeStart={beforeStart}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /Google/ }));
+    expect(beforeStart).toHaveBeenCalledTimes(1);
+    expect(browserAuthApi.start).not.toHaveBeenCalled();
+  });
 });

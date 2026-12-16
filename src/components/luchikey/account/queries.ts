@@ -130,9 +130,37 @@ export function isPublicRelayQueryKey(queryKey: readonly unknown[]): boolean {
   return false;
 }
 
-/** 断网、5xx 这类暂时的错误重试一次；限流不重试（越试越久） */
+/** 后端在系统凭据库/索引瞬时锁定或 IO 忙时返回的原因码，前端自动退避重试而不误踢回登录页 */
+export const CREDENTIAL_STORE_TRANSIENT_REASON = "credential_store_transient";
+
+export function isCredentialStoreTransientError(error: unknown): boolean {
+  return (
+    isRelayError(error) && error.reason === CREDENTIAL_STORE_TRANSIENT_REASON
+  );
+}
+
+const CREDENTIAL_STORE_MAX_RETRIES = 4;
+
+export function retryRelayStatus(
+  failureCount: number,
+  error: unknown,
+): boolean {
+  return (
+    failureCount < CREDENTIAL_STORE_MAX_RETRIES &&
+    isCredentialStoreTransientError(error)
+  );
+}
+
+export function relayStatusRetryDelay(attemptIndex: number): number {
+  return Math.min(1000 * 2 ** attemptIndex, 10_000);
+}
+
+/** 断网、5xx 或凭据库瞬时锁定这类暂时的错误自动重试；限流不重试（越试越久） */
 export function retryTransient(failureCount: number, error: unknown): boolean {
   if (isRelayError(error) && error.kind === "rateLimited") return false;
+  if (isCredentialStoreTransientError(error)) {
+    return failureCount < 2;
+  }
   return failureCount < 1 && isTransientError(error);
 }
 
@@ -149,7 +177,8 @@ export function useRelayStatus(enabled = true) {
     queryFn: () => relayAccountApi.status(),
     enabled,
     staleTime: Infinity,
-    retry: false,
+    retry: retryRelayStatus,
+    retryDelay: relayStatusRetryDelay,
   });
 }
 

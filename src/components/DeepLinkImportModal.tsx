@@ -10,6 +10,7 @@ import { getAppLabel } from "@/config/appConfig";
 import { appHas } from "@/config/appSpecs";
 import { providersApi } from "@/lib/api";
 import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
+import { skipClaudeOnboarding, syncClaudePlugin } from "@/lib/luchikey/relay";
 import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
 import { toast } from "@/lib/toast";
 import { decodeBase64Utf8 } from "@/lib/utils/base64";
@@ -167,6 +168,10 @@ export function DeepLinkImportModal({
       const result = await deeplinkApi.importFromDeeplink(payload);
       // Handle different result types
       if (result.type === "provider") {
+        if (importingRequest.app === "claude" && activateAfterImport) {
+          await skipClaudeOnboarding();
+          await syncClaudePlugin(false);
+        }
         await queryClient.invalidateQueries({
           queryKey: ["providers", importingRequest.app],
         });

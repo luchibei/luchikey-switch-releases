@@ -336,6 +336,23 @@ export function useApplyRelayKey() {
         toast.error(t("luchikey.setup.invalidKey"));
         return apps.map((appId) => ({ appId, ok: false, error: "invalid" }));
       }
+      if (check.status === "rejected") {
+        toast.error(
+          check.httpStatus === 429
+            ? t("luchikey.relayFlows.rateLimitedKey", {
+                defaultValue: "请求过于频繁（HTTP 429），请稍后再试。",
+              })
+            : t("luchikey.relayFlows.rejectedKey", {
+                error: check.message,
+                defaultValue: "这把 Key 当前不可用（{{error}}），无法保存。",
+              }),
+        );
+        return apps.map((appId) => ({
+          appId,
+          ok: false,
+          error: check.message,
+        }));
+      }
       const effectiveOrigin =
         check.status === "ok"
           ? (check.relayOrigin ?? accountOrigin)
