@@ -113,7 +113,8 @@ export function HomePage({
   const cliInstalledByApp = new Map(
     (toolVersionsQuery.data ?? []).map((item) => [
       item.name,
-      Boolean(item.version),
+      // 只装了 Codex 桌面版也能用，别催着装 CLI
+      Boolean(item.version) || item.desktop_bundled_only === true,
     ]),
   );
   const support = useSupportCenter();

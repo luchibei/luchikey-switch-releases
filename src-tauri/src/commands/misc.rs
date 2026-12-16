@@ -160,6 +160,8 @@ pub struct ToolVersion {
     #[serde(skip_serializing_if = "Option::is_none")]
     desktop_installation: Option<crate::codex_config::CodexDesktopInstallation>,
     desktop_managed: bool,
+    /// 没有独立安装的 CLI，但桌面版自带一个（目前只有 Codex）：工具能用，不该提示去安装。
+    desktop_bundled_only: bool,
     /// 工具运行环境: "windows", "wsl", "macos", "linux", "unknown"
     env_type: String,
     /// 当 env_type 为 "wsl" 时，返回该工具绑定的 WSL distro（用于按 distro 探测 shells）

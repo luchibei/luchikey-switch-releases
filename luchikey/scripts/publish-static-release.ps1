@@ -43,6 +43,9 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+# curl.exe and python print UTF-8. A Chinese Windows console decodes it as GBK otherwise, and the
+# notes in latest.json then no longer parse.
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
 $isRollbackMode = -not [string]::IsNullOrWhiteSpace($RollbackToVersion)
 if ($isRollbackMode) {

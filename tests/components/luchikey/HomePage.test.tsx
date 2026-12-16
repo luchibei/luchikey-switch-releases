@@ -839,6 +839,24 @@ describe("HomePage", () => {
     await user.click(within(gemini).getByRole("button", { name: "去安装" }));
     expect(onNavigate).toHaveBeenCalledWith("apps");
   });
+
+  it("does not ask for a CLI when the Codex desktop app brings its own", async () => {
+    settingsApi.getToolVersions.mockResolvedValue([
+      { name: "claude", version: null, desktop_bundled_only: false },
+      { name: "codex", version: null, desktop_bundled_only: true },
+      { name: "gemini", version: "1.0.0", desktop_bundled_only: false },
+    ]);
+    renderHome();
+    await waitForTools();
+
+    expect(
+      await within(tile("claude")).findByText("未检测到本机 CLI"),
+    ).toBeInTheDocument();
+    expect(
+      within(tile("codex")).queryByText("未检测到本机 CLI"),
+    ).not.toBeInTheDocument();
+  });
+
   it("puts a low balance warning and today's usage above the tools", async () => {
     relayAccountApi.dashboard
       .mockReset()
