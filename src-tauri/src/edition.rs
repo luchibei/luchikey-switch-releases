@@ -16,12 +16,14 @@ pub const ACCEPTED_DEEPLINK_SCHEMES: &[&str] = &[DEEPLINK_SCHEME, "ccswitch"];
 
 /// 中转站官网（托盘菜单、关于页的入口）。
 pub const HOME_URL: &str = "https://sub2api.luchi.cc";
+/// 中性前缀备用官网（上海 / 高敏地区免代理直连）。
+pub const HOME_ORG_URL: &str = "https://app.luchikey.org";
 /// 国内免代理直连备用官网。
 pub const HOME_CN_URL: &str = "https://sub2api.luchikey.cn";
 /// 海外/兜底备用官网。
 pub const HOME_FALLBACK_URL: &str = "https://sub2api.luchikey.com";
 /// 允许作为控制台/账号通信目标的所有官方域名（主域优先）。
-pub const HOME_URLS: &[&str] = &[HOME_URL, HOME_CN_URL, HOME_FALLBACK_URL];
+pub const HOME_URLS: &[&str] = &[HOME_URL, HOME_ORG_URL, HOME_CN_URL, HOME_FALLBACK_URL];
 
 /// 在线生图 / 对话工作室地址（一键带登录进入用，见 `relay_account::studio`）。
 pub const IMAGE_STUDIO_URL: &str = "https://image.luchi.cc";
@@ -68,7 +70,7 @@ pub fn is_accepted_deeplink_scheme(scheme: &str) -> bool {
         .any(|accepted| accepted.eq_ignore_ascii_case(scheme))
 }
 
-const OFFICIAL_SITE_DOMAINS: &[&str] = &["luchi.cc", "luchikey.cn", "luchikey.com"];
+const OFFICIAL_SITE_DOMAINS: &[&str] = &["luchi.cc", "luchikey.org", "luchikey.cn", "luchikey.com"];
 
 pub(crate) fn resolve_luchikey_domain(relay_host_or_url: Option<&str>) -> Option<&'static str> {
     let raw = relay_host_or_url.map(str::trim).filter(|s| !s.is_empty())?;
@@ -90,7 +92,9 @@ pub(crate) fn resolve_luchikey_domain(relay_host_or_url: Option<&str>) -> Option
             .to_ascii_lowercase()
     };
     let normalized = host.trim_end_matches('.');
-    if normalized == "luchikey.cn" || normalized.ends_with(".luchikey.cn") {
+    if normalized == "luchikey.org" || normalized.ends_with(".luchikey.org") {
+        Some("luchikey.org")
+    } else if normalized == "luchikey.cn" || normalized.ends_with(".luchikey.cn") {
         Some("luchikey.cn")
     } else if normalized == "luchikey.com" || normalized.ends_with(".luchikey.com") {
         Some("luchikey.com")
@@ -104,7 +108,54 @@ pub fn is_cn_relay_host(relay_host_or_url: Option<&str>) -> bool {
     resolve_luchikey_domain(relay_host_or_url) == Some("luchikey.cn")
 }
 
-/// 将官方站点 URL 按当前网关域名映射到同主域（`luchi.cc` / `luchikey.cn` / `luchikey.com`；`None` 或空串原样返回）。
+fn classify_luchikey_role(host: &str) -> Option<&'static str> {
+    match host {
+        "app.luchikey.org" => return Some("sub2api"),
+        "home.luchikey.org" | "shop.luchikey.org" => return Some("shop"),
+        "my.luchikey.org" | "luchikey.org" => return Some("apex"),
+        "go.luchikey.org" | "pay.luchikey.org" => return Some("pay"),
+        _ => {}
+    }
+    let source_domain = OFFICIAL_SITE_DOMAINS
+        .iter()
+        .copied()
+        .find(|d| host == *d || host.ends_with(&format!(".{d}")))?;
+    if host == source_domain || host == format!("www.{source_domain}") {
+        return Some("apex");
+    }
+    match host.strip_suffix(&format!(".{source_domain}"))? {
+        "sub2api" => Some("sub2api"),
+        "shop" => Some("shop"),
+        "static" => Some("static"),
+        "pay" => Some("pay"),
+        "image" => Some("image"),
+        "chat" => Some("chat"),
+        _ => None,
+    }
+}
+
+fn host_for_role(role: &str, target_domain: &str, path: &str) -> String {
+    if target_domain == "luchikey.org" {
+        return match role {
+            "sub2api" => "app.luchikey.org".to_string(),
+            "shop" => "home.luchikey.org".to_string(),
+            "static" => "app.luchikey.org".to_string(),
+            "pay" => "go.luchikey.org".to_string(),
+            "image" => "image.luchikey.cn".to_string(),
+            "chat" => "chat.luchikey.cn".to_string(),
+            _ => "my.luchikey.org".to_string(),
+        };
+    }
+    if role == "sub2api" && path.starts_with("/luchikey-switch") {
+        return format!("static.{target_domain}");
+    }
+    if role == "apex" {
+        return target_domain.to_string();
+    }
+    format!("{role}.{target_domain}")
+}
+
+/// 将官方站点 URL 按当前网关域名映射到同主域（`luchi.cc` / `luchikey.org` / `luchikey.cn` / `luchikey.com`；`None` 或空串原样返回）。
 pub fn map_url_for_host(url: &str, relay_host_or_url: Option<&str>) -> String {
     let Some(target_domain) = resolve_luchikey_domain(relay_host_or_url) else {
         return url.to_string();
@@ -115,21 +166,14 @@ pub fn map_url_for_host(url: &str, relay_host_or_url: Option<&str>) -> String {
     let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
         return url.to_string();
     };
-    let source_domain = OFFICIAL_SITE_DOMAINS
-        .iter()
-        .copied()
-        .find(|d| host == *d || host.ends_with(&format!(".{d}")));
-    if let Some(source_domain) = source_domain {
-        if source_domain != target_domain {
-            let prefix = host.strip_suffix(source_domain).unwrap_or("");
-            let target_host = format!("{prefix}{target_domain}");
-            if parsed.set_host(Some(&target_host)).is_ok() {
-                let mapped = parsed.to_string();
-                if !url.ends_with('/') && mapped.ends_with('/') {
-                    return mapped.trim_end_matches('/').to_string();
-                }
-                return mapped;
+    if let Some(role) = classify_luchikey_role(&host) {
+        let target_host = host_for_role(role, target_domain, parsed.path());
+        if target_host != host && parsed.set_host(Some(&target_host)).is_ok() {
+            let mapped = parsed.to_string();
+            if !url.ends_with('/') && mapped.ends_with('/') {
+                return mapped.trim_end_matches('/').to_string();
             }
+            return mapped;
         }
     }
     url.to_string()

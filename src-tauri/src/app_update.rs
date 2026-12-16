@@ -606,13 +606,28 @@ fn fallback_mirror_download_urls(url: &url::Url) -> Vec<url::Url> {
     };
     let targets: &[&str] = if host == "luchi.cc" || host.ends_with(".luchi.cc") {
         &[
+            crate::edition::HOME_ORG_URL,
+            crate::edition::HOME_CN_URL,
+            crate::edition::HOME_FALLBACK_URL,
+        ]
+    } else if host == "luchikey.org" || host.ends_with(".luchikey.org") {
+        &[
+            crate::edition::HOME_URL,
             crate::edition::HOME_CN_URL,
             crate::edition::HOME_FALLBACK_URL,
         ]
     } else if host == "luchikey.cn" || host.ends_with(".luchikey.cn") {
-        &[crate::edition::HOME_URL, crate::edition::HOME_FALLBACK_URL]
+        &[
+            crate::edition::HOME_URL,
+            crate::edition::HOME_ORG_URL,
+            crate::edition::HOME_FALLBACK_URL,
+        ]
     } else if host == "luchikey.com" || host.ends_with(".luchikey.com") {
-        &[crate::edition::HOME_URL, crate::edition::HOME_CN_URL]
+        &[
+            crate::edition::HOME_URL,
+            crate::edition::HOME_ORG_URL,
+            crate::edition::HOME_CN_URL,
+        ]
     } else {
         return Vec::new();
     };

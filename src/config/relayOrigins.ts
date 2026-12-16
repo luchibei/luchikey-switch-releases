@@ -1,6 +1,7 @@
-/** Preferred LuchiKey endpoint followed by the two failover origins. */
+/** Preferred LuchiKey endpoint followed by the failover origins. */
 export const RELAY_ORIGINS: readonly string[] = [
   "https://sub2api.luchi.cc",
+  "https://app.luchikey.org",
   "https://sub2api.luchikey.cn",
   "https://sub2api.luchikey.com",
 ];

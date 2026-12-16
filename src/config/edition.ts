@@ -64,15 +64,52 @@ export const EDITION = {
   upstreamVersion: "4.0.47",
 } as const;
 
-export type LuchiKeyDomain = "luchi.cc" | "luchikey.cn" | "luchikey.com";
+export type LuchiKeyDomain = "luchi.cc" | "luchikey.org" | "luchikey.cn" | "luchikey.com";
 
 const OFFICIAL_SITE_DOMAINS: readonly LuchiKeyDomain[] = [
   "luchi.cc",
+  "luchikey.org",
   "luchikey.cn",
   "luchikey.com",
 ];
 
-/** 根据当前网关 host/URL 判定所属主域；支持 `luchi.cc` / `luchikey.cn` / `luchikey.com`，其余默认 `luchi.cc`。 */
+type LuchiKeyServiceRole = "sub2api" | "shop" | "static" | "pay" | "image" | "chat" | "apex";
+
+function classifyLuchiKeyHostRole(host: string): LuchiKeyServiceRole | null {
+  if (host === "app.luchikey.org") return "sub2api";
+  if (host === "home.luchikey.org" || host === "shop.luchikey.org") return "shop";
+  if (host === "my.luchikey.org" || host === "luchikey.org") return "apex";
+  if (host === "go.luchikey.org" || host === "pay.luchikey.org") return "pay";
+  const srcDomain = OFFICIAL_SITE_DOMAINS.find((d) => host === d || host.endsWith(`.${d}`));
+  if (!srcDomain) return null;
+  if (host === srcDomain || host === `www.${srcDomain}`) return "apex";
+  const prefix = host.slice(0, -(srcDomain.length + 1));
+  if (prefix === "sub2api" || prefix === "shop" || prefix === "static" || prefix === "pay" || prefix === "image" || prefix === "chat") {
+    return prefix;
+  }
+  return null;
+}
+
+function hostForRole(role: LuchiKeyServiceRole, targetDomain: LuchiKeyDomain, pathname = ""): string {
+  if (targetDomain === "luchikey.org") {
+    switch (role) {
+      case "sub2api": return "app.luchikey.org";
+      case "shop": return "home.luchikey.org";
+      case "static": return "app.luchikey.org";
+      case "pay": return "go.luchikey.org";
+      case "image": return "image.luchikey.cn";
+      case "chat": return "chat.luchikey.cn";
+      case "apex": return "my.luchikey.org";
+    }
+  }
+  if (role === "static" && pathname.startsWith("/luchikey-switch")) {
+    return `static.${targetDomain}`;
+  }
+  if (role === "apex") return targetDomain;
+  return `${role}.${targetDomain}`;
+}
+
+/** 根据当前网关 host/URL 判定所属主域；支持 `luchi.cc` / `luchikey.org` / `luchikey.cn` / `luchikey.com`，其余默认 `luchi.cc`。 */
 export function resolveLuchiKeyDomain(
   relayHostOrUrl?: string | null,
 ): LuchiKeyDomain {
@@ -89,6 +126,9 @@ export function resolveLuchiKeyDomain(
     host = host.replace(/\/.*$/, "").replace(/:\d+$/, "");
   }
   host = host.replace(/\.+$/, "");
+  if (host === "luchikey.org" || host.endsWith(".luchikey.org")) {
+    return "luchikey.org";
+  }
   if (host === "luchikey.cn" || host.endsWith(".luchikey.cn")) {
     return "luchikey.cn";
   }
@@ -98,7 +138,7 @@ export function resolveLuchiKeyDomain(
   return "luchi.cc";
 }
 
-/** 将站点 URL 按当前网关域名映射到同主域（`luchi.cc` / `luchikey.cn` / `luchikey.com`）；`pay.*` 强制升级为 `https:`。 */
+/** 将站点 URL 按当前网关域名映射到同家族主域（`luchi.cc` / `luchikey.org` / `luchikey.cn` / `luchikey.com`）；`pay.*` 强制升级为 `https:`。 */
 export function mapEditionUrlForHost(
   url: string,
   relayHostOrUrl?: string | null,
@@ -109,18 +149,23 @@ export function mapEditionUrlForHost(
     const isPayMirror =
       host === "pay.luchi.cc" ||
       host === "pay.luchikey.com" ||
-      host === "pay.luchikey.cn";
+      host === "pay.luchikey.cn" ||
+      host === "pay.luchikey.org" ||
+      host === "go.luchikey.org";
     if (isPayMirror && parsed.protocol === "http:") {
       parsed.protocol = "https:";
     }
     const hasRelayHost = Boolean(relayHostOrUrl?.trim());
     if (hasRelayHost) {
       const targetDomain = resolveLuchiKeyDomain(relayHostOrUrl);
-      const sourceDomain = OFFICIAL_SITE_DOMAINS.find(
-        (d) => host === d || host.endsWith(`.${d}`),
-      );
-      if (sourceDomain && sourceDomain !== targetDomain) {
-        parsed.hostname = `${host.slice(0, -sourceDomain.length)}${targetDomain}`;
+      const role = classifyLuchiKeyHostRole(host);
+      if (role) {
+        const nextHost = hostForRole(role, targetDomain, parsed.pathname);
+        if (nextHost && nextHost !== host) {
+          parsed.hostname = nextHost;
+        } else if (isPayMirror) {
+          parsed.hostname = host;
+        }
       } else if (isPayMirror) {
         parsed.hostname = host;
       }

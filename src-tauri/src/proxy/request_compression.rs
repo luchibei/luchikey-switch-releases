@@ -17,8 +17,8 @@ pub(crate) const HOST_GZIP_415_COOLDOWN: Duration = Duration::from_secs(15 * 60)
 const MAX_COOLDOWN_ENTRIES: usize = 64;
 static COMPRESS_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_ASYNC_COMPRESSIONS);
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
-pub(crate) const LUCHIKEY_DOMAIN_SUFFIXES: [&str; 3] =
-    [".luchi.cc", ".luchikey.cn", ".luchikey.com"];
+pub(crate) const LUCHIKEY_DOMAIN_SUFFIXES: [&str; 4] =
+    [".luchi.cc", ".luchikey.org", ".luchikey.cn", ".luchikey.com"];
 
 /// Per-host cooldown table populated when an upstream responds with `415 Unsupported Media Type`
 /// to a proxy-compressed request body. Bounded to avoid unbounded growth.

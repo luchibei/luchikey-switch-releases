@@ -499,6 +499,7 @@ async fn read_response_text_limited(
 
 const LUCHIKEY_USAGE_RELAY_HOSTS: &[&str] = &[
     "sub2api.luchi.cc",
+    "app.luchikey.org",
     "sub2api.luchikey.cn",
     "sub2api.luchikey.com",
 ];
