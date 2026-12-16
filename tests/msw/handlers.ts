@@ -205,6 +205,10 @@ export const handlers = [
   ),
   http.post(`${TAURI_ENDPOINT}/clear_session_index`, () => success(true)),
 
+  http.post(`${TAURI_ENDPOINT}/get_codex_websocket_state`, () =>
+    success("notApplicable"),
+  ),
+
   http.post(`${TAURI_ENDPOINT}/get_session_messages`, async ({ request }) => {
     const { providerId, sourcePath } = await withJson<{
       providerId: string;

@@ -1,7 +1,6 @@
 import { useCallback, useContext } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { parse as parseToml } from "smol-toml";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
   RELAY_DEFAULT_MODELS,
@@ -39,38 +38,6 @@ export const QUICK_MODEL_PRESETS: Record<QuickModelAppId, readonly string[]> = {
     "gemini-2.5-flash",
   ],
 };
-
-/** 判定 Codex `config.toml` 当前激活的 model_provider 是否启用了 `supports_websockets = true`。 */
-export function isCodexWebSocketEnabled(
-  config: string | null | undefined,
-): boolean {
-  if (typeof config !== "string" || !config.trim()) return false;
-  try {
-    const parsed = parseToml(config) as Record<string, any>;
-    const providerKey =
-      typeof parsed.model_provider === "string" && parsed.model_provider.trim()
-        ? parsed.model_provider.trim()
-        : undefined;
-    const providers = parsed.model_providers;
-    if (providers && typeof providers === "object") {
-      if (providerKey && providers[providerKey]?.supports_websockets === true) {
-        return true;
-      }
-      if (
-        !providerKey &&
-        Object.values(providers).some(
-          (entry: any) => entry?.supports_websockets === true,
-        )
-      ) {
-        return true;
-      }
-      return false;
-    }
-  } catch {
-    // 非标准 TOML 回退行级扫描
-  }
-  return /^\s*supports_websockets\s*=\s*true\b/m.test(config);
-}
 
 /** 格式化当前命中的镜像域：短展示去掉 `sub2api.` 前缀，悬停保留完整 host。 */
 export function formatMirrorDomain(

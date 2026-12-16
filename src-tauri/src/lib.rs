@@ -2360,6 +2360,8 @@ pub fn run() {
             commands::get_proxy_takeover_status,
             commands::set_proxy_takeover_for_app,
             commands::get_app_mode,
+            commands::get_codex_websocket_state,
+            commands::upgrade_codex_websocket,
             commands::set_proxy_route,
             commands::take_startup_attach_failures,
             tray::take_tray_navigation,

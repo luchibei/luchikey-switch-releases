@@ -645,6 +645,17 @@ pub fn effective_proxy_url_for(url: &str) -> Option<String> {
     system_proxy_url_for(url).filter(|proxy| !proxy_points_to_loopback(proxy))
 }
 
+/// 只看环境变量时发往 `url` 的代理，不看应用里设的全局代理和系统代理。Codex 自己连
+/// WebSocket 时就是这样选路的（按它的实际行为核对过：设了 `HTTP_PROXY` 时走 CONNECT）。
+pub(crate) fn env_proxy_url_for(url: &str) -> Option<String> {
+    if is_loopback_url(url) {
+        return None;
+    }
+    resolve_env_proxy_with(url, |key| {
+        env::var(key).ok().filter(|value| !value.trim().is_empty())
+    })
+}
+
 fn upstream_proxy_for(url: &str, current: Option<String>) -> Option<String> {
     if is_loopback_url(url) {
         None

@@ -108,6 +108,27 @@ pub async fn get_app_mode(
     .map_err(|e| format!("读取应用模式任务失败: {e}"))?
 }
 
+/// Codex 现在走不走 WebSocket、能不能升级（首页 Codex 卡片用）。
+#[tauri::command]
+pub async fn get_codex_websocket_state(
+    state: tauri::State<'_, AppState>,
+) -> Result<crate::services::provider::codex_ws_upgrade::CodexWsState, String> {
+    let state = state.inner().clone();
+    crate::services::provider::codex_direct::off_runtime(move || {
+        crate::services::provider::codex_ws_upgrade::state_of(&state)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// 把直连中转站的 Codex 升级到 WebSocket：先试连一次，通了才改配置。
+#[tauri::command]
+pub async fn upgrade_codex_websocket(
+    state: tauri::State<'_, AppState>,
+) -> Result<crate::services::provider::codex_ws_upgrade::CodexWsUpgrade, String> {
+    crate::services::provider::codex_ws_upgrade::upgrade(state.inner()).await
+}
+
 /// 指定路由目标（聚合模式下是默认那家）。直连模式下只记下来，下次进入路由 / 聚合模式时用它；
 /// 已经在路由 / 聚合模式时当场生效。
 #[tauri::command]

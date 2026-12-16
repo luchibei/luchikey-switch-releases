@@ -228,6 +228,14 @@ const zh: Messages = {
     codexImageAlreadyOff: "Codex 直接生图已经关闭",
     codexImageToggleFailed: "切换 Codex 直接生图失败：{{error}}",
     codexImageRestartHint: "完全重启 Codex 并新建会话后生效。",
+    codexWsUpgrade: "升级到 WebSocket",
+    codexWsUpgrading: "正在试连…",
+    codexWsUpgradeTip:
+      "长会话不用每次重传全部历史，回复来得更快。会先试连一次，连不通就保持原样。",
+    codexWsUpgraded: "Codex 已升级到 WebSocket",
+    codexWsKept: "WebSocket 没有试通，Codex 配置没有改动",
+    codexWsUnneeded: "Codex 配置刚刚变了，这次没有改动",
+    codexWsFailed: "升级到 WebSocket 失败：{{error}}",
     codexImageEditorLabel: "启用原生生图",
     codexImageEditorHint:
       "为 Codex 0.164+ 写入 x-openai-actor-authorization 扩展标记头，并在切换时同步开启 [features].image_generation（纯文本分组请保持关闭）。",
@@ -1013,6 +1021,14 @@ const zhTW: Messages = {
     codexImageAlreadyOff: "Codex 直接生圖已經關閉",
     codexImageToggleFailed: "切換 Codex 直接生圖失敗：{{error}}",
     codexImageRestartHint: "完全重啟 Codex 並建立新對話後生效。",
+    codexWsUpgrade: "升級到 WebSocket",
+    codexWsUpgrading: "正在試連…",
+    codexWsUpgradeTip:
+      "長對話不用每次重傳全部歷史，回覆來得更快。會先試連一次，連不通就保持原樣。",
+    codexWsUpgraded: "Codex 已升級到 WebSocket",
+    codexWsKept: "WebSocket 沒有試通，Codex 設定沒有改動",
+    codexWsUnneeded: "Codex 設定剛剛變了，這次沒有改動",
+    codexWsFailed: "升級到 WebSocket 失敗：{{error}}",
     codexImageEditorLabel: "啟用原生生圖",
     codexImageEditorHint:
       "為 Codex 0.164+ 寫入 x-openai-actor-authorization 擴充標記標頭，並在切換時同步開啟 [features].image_generation（純文字分組請保持關閉）。",
@@ -1813,6 +1829,15 @@ const en: Messages = {
       "Could not toggle Codex image generation: {{error}}",
     codexImageRestartHint:
       "Restart Codex completely and start a new session to apply.",
+    codexWsUpgrade: "Switch to WebSocket",
+    codexWsUpgrading: "Testing the connection…",
+    codexWsUpgradeTip:
+      "Long sessions stop re-uploading their whole history, so replies start sooner. The connection is tested first; if it fails, nothing changes.",
+    codexWsUpgraded: "Codex now uses WebSocket",
+    codexWsKept:
+      "The WebSocket test failed, so the Codex config was left unchanged",
+    codexWsUnneeded: "The Codex config just changed, so nothing was updated",
+    codexWsFailed: "Could not switch to WebSocket: {{error}}",
     codexImageEditorLabel: "Enable native image generation",
     codexImageEditorHint:
       "Writes the x-openai-actor-authorization marker header for Codex 0.164+ and enables [features].image_generation on switch. Keep off for text-only groups.",

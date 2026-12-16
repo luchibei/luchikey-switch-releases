@@ -27,11 +27,11 @@ import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
 import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import type { ChannelStatusOverview } from "../account/statusQueries";
 import type { RelayAppId } from "@/config/edition";
-import { useToggleCodexImageGeneration } from "../useRelayActions";
 import {
-  quickModelOptionsFor,
-  useQuickModelSwitch,
-} from "./toolQuickActions";
+  useToggleCodexImageGeneration,
+  useUpgradeCodexWebSocket,
+} from "../useRelayActions";
+import { quickModelOptionsFor, useQuickModelSwitch } from "./toolQuickActions";
 import { ToolCardDetails, ToolStatusLine } from "./ToolCardDetails";
 import {
   useToolRelayState,
@@ -91,6 +91,8 @@ export function ToolCard({
   const { busy, switchTo } = useToolSwitch(appId, state, handleSetUpTarget);
   const toggleCodexImage = useToggleCodexImageGeneration();
   const quickModelSwitch = useQuickModelSwitch();
+  const { upgrading: upgradingWebSocket, upgrade: upgradeCodexWebSocket } =
+    useUpgradeCodexWebSocket();
   const [togglingImage, setTogglingImage] = useState(false);
   const [switchingModel, setSwitchingModel] = useState(false);
   const [switchingImageGroup, setSwitchingImageGroup] = useState(false);
@@ -316,7 +318,9 @@ export function ToolCard({
         }
         appMode={state.appMode}
         proxyRunning={state.proxyRunning}
-        codexWebSocketEnabled={state.codexWebSocketEnabled}
+        codexWebSocket={state.codexWebSocket}
+        upgradingCodexWebSocket={upgradingWebSocket}
+        onUpgradeCodexWebSocket={() => void upgradeCodexWebSocket()}
         codexImageEnabled={state.codexImageEnabled}
         codexGroupImageSupport={codexGroupImageSupport}
         codexImageFallbackGroupName={

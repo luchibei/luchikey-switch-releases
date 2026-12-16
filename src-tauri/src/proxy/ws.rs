@@ -1570,10 +1570,17 @@ fn is_proxy_tcp_connection_refused(err: &ProxyError) -> bool {
     matches!(err, ProxyError::ForwardFailed(msg) if msg.starts_with(PROXY_TCP_CONN_REFUSED_PREFIX))
 }
 
-async fn connect_ws_stream(
-    ws_uri: &Uri,
-    proxy_override: Option<&str>,
-) -> Result<WsStream, ProxyError> {
+/// Which way out a WebSocket dial takes.
+#[derive(Debug, Clone, Copy)]
+enum WsEgress<'a> {
+    /// What the app uses for everything else: its own proxy setting, the environment,
+    /// then the system proxy.
+    App,
+    /// Exactly this proxy, or a direct connection for `None`.
+    Fixed(Option<&'a str>),
+}
+
+async fn connect_ws_stream(ws_uri: &Uri, egress: WsEgress<'_>) -> Result<WsStream, ProxyError> {
     let scheme = ws_uri.scheme_str().unwrap_or("wss");
     let is_tls = scheme.eq_ignore_ascii_case("wss") || scheme.eq_ignore_ascii_case("https");
     let host = ws_uri
@@ -1583,9 +1590,9 @@ async fn connect_ws_stream(
 
     let http_equiv = ws_uri_to_http_url(ws_uri);
     let resolved_proxy;
-    let proxy_url = match proxy_override {
-        Some(explicit) => Some(explicit),
-        None => {
+    let proxy_url = match egress {
+        WsEgress::Fixed(proxy) => proxy,
+        WsEgress::App => {
             resolved_proxy = super::http_client::effective_proxy_url_for(&http_equiv);
             resolved_proxy.as_deref()
         }
@@ -1641,7 +1648,7 @@ pub(crate) async fn probe_ws_connectivity(
     };
     let start = Instant::now();
     let probe_fut = async {
-        let stream = connect_ws_stream(&ws_uri, None)
+        let stream = connect_ws_stream(&ws_uri, WsEgress::App)
             .await
             .map_err(|e| e.to_string())?;
         let host_header = host_header_for_uri(&ws_uri);
@@ -1694,6 +1701,81 @@ pub(crate) async fn probe_ws_connectivity(
             Some(start.elapsed().as_millis() as u64),
             Some("WS 握手超时".to_string()),
         ),
+    }
+}
+
+/// Connects the way Codex itself would in direct mode (same endpoint, same key, its own
+/// choice of proxy) and checks that frames get through in both directions. Sends no
+/// `response.create`, so nothing is generated or billed. Returns the handshake time in
+/// milliseconds, or why it did not work.
+pub(crate) async fn try_codex_handshake(
+    base_url: &str,
+    api_key: &str,
+    timeout: Duration,
+) -> Result<u64, String> {
+    let endpoint = format!("{}/responses", base_url.trim().trim_end_matches('/'));
+    let (http_url, ws_url) = to_http_and_ws_urls(&endpoint).map_err(|e| e.to_string())?;
+    let uri: Uri = ws_url.parse().map_err(|e| format!("{e}"))?;
+    let mut headers = HeaderMap::new();
+    let mut bearer =
+        HeaderValue::from_str(&format!("Bearer {api_key}")).map_err(|e| e.to_string())?;
+    bearer.set_sensitive(true);
+    headers.insert(header::AUTHORIZATION, bearer);
+    headers.insert(
+        HeaderName::from_static("openai-beta"),
+        HeaderValue::from_static("responses_websockets=2026-02-06"),
+    );
+    let candidate = WsDialCandidate {
+        host_header: host_header_for_uri(&uri),
+        log_display: crate::redact_url_for_log(&ws_url),
+        uri,
+        domain_index: None,
+        offer_deflate: false,
+    };
+    let proxy = super::http_client::env_proxy_url_for(&http_url);
+
+    let start = Instant::now();
+    let dialed = dial_single_candidate(
+        &candidate,
+        &headers,
+        timeout,
+        WsEgress::Fixed(proxy.as_deref()),
+    )
+    .await
+    .map_err(|error| {
+        crate::panic_hook::sanitize_diagnostic_text(&match error {
+            WsDialError::Transport {
+                is_timeout: true, ..
+            } => format!("{} 秒内没有回应", timeout.as_secs()),
+            WsDialError::FallbackToHttp(message) | WsDialError::Transport { message, .. } => {
+                message
+            }
+            WsDialError::UpstreamHttp {
+                status, message, ..
+            } => format!("HTTP {}: {message}", status.as_u16()),
+        })
+    })?;
+    let latency_ms = start.elapsed().as_millis() as u64;
+
+    // A 101 alone is not enough: some middleboxes let the upgrade pass and then hold the frames.
+    const PROBE: &[u8] = b"luchikey-switch";
+    let mut socket = dialed.stream;
+    let echoed = tokio::time::timeout(timeout.saturating_sub(start.elapsed()), async {
+        socket.send(TsMessage::Ping(PROBE.to_vec())).await.ok()?;
+        while let Some(Ok(message)) = socket.next().await {
+            if matches!(&message, TsMessage::Pong(payload) if payload == PROBE) {
+                return Some(());
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten();
+    let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
+    match echoed {
+        Some(()) => Ok(latency_ms),
+        None => Err("WebSocket 已连上，但收不到回应".to_string()),
     }
 }
 
@@ -1788,7 +1870,7 @@ async fn dial_upstream_ws_with_failover(
                 Some((health, &family_key, configured_idx, &plan)),
                 outbound_headers,
                 handshake_timeout,
-                None,
+                WsEgress::App,
             )
             .await;
         }
@@ -1801,7 +1883,14 @@ async fn dial_upstream_ws_with_failover(
         domain_index: None,
         offer_deflate: false,
     };
-    dial_candidates(&[single], None, outbound_headers, handshake_timeout, None).await
+    dial_candidates(
+        &[single],
+        None,
+        outbound_headers,
+        handshake_timeout,
+        WsEgress::App,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1833,7 +1922,7 @@ async fn dial_upstream_ws_with_luchikey_targets(
         Some((health, &family_key, configured_idx, &plan)),
         outbound_headers,
         handshake_timeout,
-        None,
+        WsEgress::App,
     )
     .await
 }
@@ -1848,7 +1937,7 @@ async fn dial_candidates(
     )>,
     outbound_headers: &HeaderMap,
     handshake_timeout: Duration,
-    proxy_override: Option<&str>,
+    egress: WsEgress<'_>,
 ) -> Result<DialedUpstreamWs, WsDialError> {
     let mut last_error: Option<WsDialError> = None;
 
@@ -1859,14 +1948,7 @@ async fn dial_candidates(
         } else {
             handshake_timeout
         };
-        match dial_single_candidate(
-            candidate,
-            outbound_headers,
-            attempt_timeout,
-            proxy_override,
-        )
-        .await
-        {
+        match dial_single_candidate(candidate, outbound_headers, attempt_timeout, egress).await {
             Ok(dialed) => {
                 if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                     (domain_failover, candidate.domain_index)
@@ -1980,10 +2062,10 @@ async fn dial_single_candidate(
     candidate: &WsDialCandidate,
     outbound_headers: &HeaderMap,
     handshake_timeout: Duration,
-    proxy_override: Option<&str>,
+    egress: WsEgress<'_>,
 ) -> Result<DialedUpstreamWs, WsDialError> {
     let dial_fut = async {
-        let stream = connect_ws_stream(&candidate.uri, proxy_override)
+        let stream = connect_ws_stream(&candidate.uri, egress)
             .await
             .map_err(|e| WsDialError::Transport {
                 is_timeout: matches!(e, ProxyError::Timeout(_)),
@@ -3580,6 +3662,106 @@ mod tests {
     }
 
     /// Verify HTTP CONNECT and SOCKS5 proxy tunnel helpers connect end-to-end to a loopback WS server.
+    /// Accepts one connection, reads the request head and answers with `reply`, then keeps the
+    /// socket open without another byte.
+    async fn spawn_fixed_reply_server(reply: fn(&str) -> String) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let mut buf = [0u8; 1024];
+                let n = socket.read(&mut buf).await.unwrap();
+                head.extend_from_slice(&buf[..n]);
+            }
+            let answer = reply(&String::from_utf8_lossy(&head));
+            socket.write_all(answer.as_bytes()).await.unwrap();
+            let mut sink = [0u8; 256];
+            while matches!(socket.read(&mut sink).await, Ok(n) if n > 0) {}
+        });
+        port
+    }
+
+    fn switching_protocols(head: &str) -> String {
+        let key = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("sec-websocket-key")
+                    .then(|| value.trim().to_string())
+            })
+            .unwrap();
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {}\r\n\r\n",
+            tungstenite::handshake::derive_accept_key(key.as_bytes())
+        )
+    }
+
+    #[tokio::test]
+    async fn codex_handshake_signs_in_like_codex_and_sends_no_turn() {
+        let (port, captured) = spawn_mock_responses_ws_server().await;
+        // A trailing slash in `base_url` must not turn into `//responses`.
+        let result = try_codex_handshake(
+            &format!("http://127.0.0.1:{port}/v1/"),
+            "sk-user",
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+        let seen = captured.lock().unwrap();
+        assert_eq!(seen.path_and_query, "/v1/responses");
+        assert_eq!(seen.authorization.as_deref(), Some("Bearer sk-user"));
+        assert_eq!(
+            seen.openai_beta.as_deref(),
+            Some("responses_websockets=2026-02-06")
+        );
+        assert!(seen.received_texts.is_empty(), "nothing may be generated");
+    }
+
+    #[tokio::test]
+    async fn codex_handshake_reports_every_way_it_can_fail() {
+        let short = Duration::from_millis(600);
+        let attempt = |port: u16| async move {
+            try_codex_handshake(&format!("http://127.0.0.1:{port}/v1"), "sk-user", short).await
+        };
+
+        // The gateway refuses the key: its own words are passed on, the key is not.
+        let refused = spawn_fixed_reply_server(|_| {
+            let body = r#"{"error":{"message":"Invalid API key"}}"#;
+            format!(
+                "HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        })
+        .await;
+        let error = attempt(refused).await.unwrap_err();
+        assert!(
+            error.contains("401") && error.contains("Invalid API key"),
+            "{error}"
+        );
+        assert!(!error.contains("sk-user"), "{error}");
+
+        // Silently filtered: no answer to the upgrade at all.
+        let started = Instant::now();
+        let silent = spawn_fixed_reply_server(|_| String::new()).await;
+        assert!(attempt(silent).await.is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "bounded by the timeout"
+        );
+
+        // 101 comes back, but no frame ever does.
+        let muted = spawn_fixed_reply_server(switching_protocols).await;
+        assert!(attempt(muted).await.is_err(), "a 101 alone must not count");
+
+        // Nobody listens.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert!(attempt(closed).await.is_err());
+    }
+
     #[tokio::test]
     async fn ws_dialer_supports_http_connect_and_socks5_proxy_tunnels() {
         let (upstream_port, _cap) = spawn_mock_responses_ws_server().await;
@@ -3630,7 +3812,9 @@ mod tests {
             &candidate,
             &HeaderMap::new(),
             Duration::from_secs(5),
-            Some(&format!("http://user:pass@127.0.0.1:{http_proxy_port}")),
+            WsEgress::Fixed(Some(&format!(
+                "http://user:pass@127.0.0.1:{http_proxy_port}"
+            ))),
         )
         .await
         .expect("dial via HTTP CONNECT proxy");
@@ -3692,7 +3876,7 @@ mod tests {
             &candidate,
             &HeaderMap::new(),
             Duration::from_secs(5),
-            Some(&format!("socks5://127.0.0.1:{socks_port}")),
+            WsEgress::Fixed(Some(&format!("socks5://127.0.0.1:{socks_port}"))),
         )
         .await
         .expect("dial via SOCKS5 proxy");

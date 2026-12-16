@@ -7,7 +7,7 @@ import { proxyApi } from "@/lib/api/proxy";
 import type { RelayAppId } from "@/config/edition";
 import { useProvidersQuery } from "@/lib/query";
 import { proxyKeys, useAppMode } from "@/lib/query/proxy";
-import type { AppMode } from "@/types/proxy";
+import type { AppMode, CodexWebSocketState } from "@/types/proxy";
 import {
   currentRelayModel,
   findRelayProvider,
@@ -19,7 +19,6 @@ import { relayProviderKey } from "@/lib/luchikey/keyTools";
 import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useRelaySwitch } from "../useRelayActions";
-import { isCodexWebSocketEnabled } from "./toolQuickActions";
 
 export type SwitchTarget = "relay" | "official";
 
@@ -46,8 +45,8 @@ interface ToolRelayState {
   model: string | undefined;
   /** Codex 中转站卡片是否已启用原生生图扩展 */
   codexImageEnabled: boolean;
-  /** Codex 中转站卡片是否已启用 WebSocket 长连接 */
-  codexWebSocketEnabled: boolean;
+  /** Codex 现在走不走 WebSocket、能不能升级（按 `config.toml` 的实际内容，读到之前为空） */
+  codexWebSocket: CodexWebSocketState | undefined;
   /** 该工具当前的路由模式（直连 / 本地路由 / 聚合） */
   appMode: AppMode | undefined;
   /** 本地代理（15721）是否正在运行 */
@@ -59,7 +58,7 @@ export function useToolRelayState(
   appId: RelayAppId,
   accountKeys: RelayApiKey[] | undefined,
 ): ToolRelayState {
-  const { data, isLoading } = useProvidersQuery(appId);
+  const { data, isLoading, dataUpdatedAt } = useProvidersQuery(appId);
   const { data: appModeView } = useAppMode(appId);
   const { data: proxyRunning } = useQuery({
     queryKey: proxyKeys.status,
@@ -71,6 +70,13 @@ export function useToolRelayState(
   const providers = data?.providers ?? {};
   const mode = relayModeOf(appId, providers, data?.currentProviderId);
   const relayProvider = findRelayProvider(appId, providers);
+  // 切换供应商、换 Key、进出本地路由都会改写 config.toml：供应商列表每刷新一次就重读
+  const { data: codexWebSocket } = useQuery({
+    queryKey: [...proxyKeys.codexWebSocket, appModeView?.mode, dataUpdatedAt],
+    queryFn: () => proxyApi.getCodexWebSocketState(),
+    enabled: appId === "codex" && mode === "relay",
+    placeholderData: (previousData) => previousData,
+  });
   const inUse =
     mode === "relay" && data?.currentProviderId
       ? providers[data.currentProviderId]
@@ -99,10 +105,7 @@ export function useToolRelayState(
       : undefined,
     codexImageEnabled:
       appId === "codex" ? isCodexRelayImageEnabled(keySource) : false,
-    codexWebSocketEnabled:
-      appId === "codex"
-        ? isCodexWebSocketEnabled(keySource?.settingsConfig?.config)
-        : false,
+    codexWebSocket: mode === "relay" ? codexWebSocket : undefined,
     appMode: appModeView?.mode,
     proxyRunning,
   };

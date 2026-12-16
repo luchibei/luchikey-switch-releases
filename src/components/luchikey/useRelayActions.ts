@@ -1,15 +1,17 @@
-import { useCallback } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { providersApi } from "@/lib/api";
+import { proxyApi } from "@/lib/api/proxy";
 import {
   relayAccountApi,
   type RelayAccountStatus,
 } from "@/lib/api/relayAccount";
 import type { GatewaySettings } from "@/lib/api/relayUsage";
 import { notifySwitchWarnings } from "@/hooks/useProviderActions";
+import { proxyKeys } from "@/lib/query/proxy";
 import { usageKeys } from "@/lib/query/usage";
 import { toast } from "@/lib/toast";
 import { EDITION, type RelayAppId } from "@/config/edition";
@@ -27,6 +29,7 @@ import {
   relayBaseUrlFor,
 } from "@/lib/luchikey/keyTools";
 import { codexHistorySplitToastExtras } from "@/utils/codexHistorySplitHint";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { routeSwitchNotification } from "@/utils/routeSwitchNotification";
 import { relayQueryKeys } from "./account/queries";
 
@@ -301,6 +304,53 @@ export function useToggleCodexImageGeneration() {
     },
     [refresh, t],
   );
+}
+
+/** 把直连中转站、还在走 HTTP 的 Codex 升级到 WebSocket，并提示结果。 */
+export function useUpgradeCodexWebSocket() {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const [upgrading, setUpgrading] = useState(false);
+  const busyRef = useRef(false);
+
+  const upgrade = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setUpgrading(true);
+    try {
+      const result = await proxyApi.upgradeCodexWebSocket();
+      if (result.status === "upgraded") {
+        toast.success(t("luchikey.tools.codexWsUpgraded"), {
+          description: t("luchikey.tools.codexImageRestartHint"),
+          duration: 8000,
+          closeButton: true,
+        });
+      } else if (result.status === "kept") {
+        toast.warning(t("luchikey.tools.codexWsKept"), {
+          description: result.reason,
+          duration: 10000,
+          closeButton: true,
+        });
+      } else {
+        toast.info(t("luchikey.tools.codexWsUnneeded"));
+      }
+    } catch (error) {
+      toast.error(
+        t("luchikey.tools.codexWsFailed", {
+          error: extractErrorMessage(error) || t("common.unknown"),
+        }),
+        { duration: 10000, closeButton: true },
+      );
+    } finally {
+      await queryClient.invalidateQueries({
+        queryKey: proxyKeys.codexWebSocket,
+      });
+      busyRef.current = false;
+      setUpgrading(false);
+    }
+  }, [queryClient, t]);
+
+  return { upgrading, upgrade };
 }
 
 export interface ApplyAccountKeyOptions {
