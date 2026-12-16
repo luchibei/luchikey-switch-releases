@@ -1030,7 +1030,7 @@ describe("HomePage", () => {
       await openMenu(
         async () => ({ status: "error", message: "offline" }),
         async (_user, menu) => {
-          await waitFor(() => expect(names(menu)).toContain("gpt-5.4"));
+          await waitFor(() => expect(names(menu)).toContain("gpt-6.3-astra"));
           expect(names(menu)[0]).toBe("gpt-6.2-sol");
         },
       );

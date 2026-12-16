@@ -28,17 +28,12 @@ export type QuickModelAppId = "codex" | "gemini";
 export const QUICK_MODEL_PRESETS: Record<QuickModelAppId, readonly string[]> = {
   codex: [
     RELAY_DEFAULT_MODELS.codex,
-    "gpt-5.4",
-    "gpt-5.3-codex",
-    "gpt-5.2-codex",
-    "gpt-5.1-codex-max",
+    "gpt-6.3-astra",
+    "gpt-6.1-sol",
+    "gpt-6.2-astra",
+    "gpt-5.6-sol",
   ],
-  gemini: [
-    RELAY_DEFAULT_MODELS.gemini,
-    "gemini-3.8-pro",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
-  ],
+  gemini: [RELAY_DEFAULT_MODELS.gemini, "gemini-4-hydrogen", "gemini-4-neon"],
 };
 
 /** 格式化当前命中的镜像域：短展示去掉 `sub2api.` 前缀，悬停保留完整 host。 */
