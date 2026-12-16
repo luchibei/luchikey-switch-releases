@@ -1,0 +1,2101 @@
+//! 发往网关的请求：固定 UA、15 秒超时、不跟随跳转、限制回应大小，解析网关的信封和两种错误格式。
+//!
+//! 网关成功时回 `{code: 0, message, data}`；处理函数里的错误回 `{code: <HTTP 状态>, message,
+//! reason}`，认证中间件的错误回 `{code: "TOKEN_EXPIRED", message, error: {...}}`（`code` 是字符串），
+//! 限流回 `{error: "rate limit exceeded", message}` 加 `Retry-After` 头。
+
+use std::borrow::Cow;
+use std::io::Read;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use reqwest::{header, Method, StatusCode};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use super::error::{RelayError, RelayErrorKind};
+
+/// 不带版本号，也避开网关风控 UA 黑名单里的 `curl/`、`python-`、`httpx` 等子串。
+pub(crate) const USER_AGENT: &str = "LuchiKeyClient";
+const API_PREFIX: &str = "/api/v1";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// 大列表/矩阵接口（model-pricing / monitor-v2Matrix）跨境弱网给足 30 秒
+const LARGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// 网关正常的回应都很小（Key 列表一页 100 条也远不到 1 MB）
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// 网关原文最多留这么多字（只用于日志和兜底提示）
+const MAX_MESSAGE_CHARS: usize = 300;
+/// `Retry-After` 超过一天按一天算
+const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
+
+/// 一次网关请求。`path` 是 `/api/v1` 之后的部分，以 `/` 开头。
+#[derive(Clone, PartialEq)]
+pub(crate) struct ApiRequest {
+    pub method: Method,
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    pub body: Option<Value>,
+    pub idempotency_key: Option<String>,
+    pub max_body_bytes: Option<usize>,
+    pub timeout_override: Option<Duration>,
+}
+
+/// 不打印请求体字段值和请求查询参数值，避免密码/令牌/验证码进入日志
+impl std::fmt::Debug for ApiRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let body_summary: Option<String> = self.body.as_ref().map(|v| match v {
+            Value::Object(map) => {
+                let keys: Vec<&str> = map.keys().map(String::as_str).collect();
+                format!("<redacted keys={keys:?}>")
+            }
+            _ => "<redacted>".to_string(),
+        });
+        f.debug_struct("ApiRequest")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("query_count", &self.query.len())
+            .field("body", &body_summary)
+            .field("has_idempotency_key", &self.idempotency_key.is_some())
+            .finish()
+    }
+}
+
+impl ApiRequest {
+    pub(crate) fn new(method: Method, path: impl Into<String>, body: Option<Value>) -> Self {
+        Self {
+            method,
+            path: path.into(),
+            query: Vec::new(),
+            body,
+            idempotency_key: None,
+            max_body_bytes: None,
+            timeout_override: None,
+        }
+    }
+
+    pub fn get(path: impl Into<String>) -> Self {
+        Self::new(Method::GET, path, None)
+    }
+
+    pub fn post(path: impl Into<String>, body: Value) -> Self {
+        Self::new(Method::POST, path, Some(body))
+    }
+
+    pub fn delete(path: impl Into<String>) -> Self {
+        Self::new(Method::DELETE, path, None)
+    }
+
+    pub fn with_query(self, key: &str, value: impl ToString) -> Self {
+        let mut query = self.query;
+        query.push((key.to_string(), value.to_string()));
+        Self { query, ..self }
+    }
+
+    pub fn with_idempotency_key(self, key: impl Into<String>) -> Self {
+        Self {
+            idempotency_key: Some(key.into()),
+            ..self
+        }
+    }
+
+    pub fn with_max_body_bytes(self, max_bytes: usize) -> Self {
+        Self {
+            max_body_bytes: Some(max_bytes),
+            ..self
+        }
+    }
+
+    pub fn with_timeout(self, timeout: Duration) -> Self {
+        Self {
+            timeout_override: Some(timeout),
+            ..self
+        }
+    }
+}
+
+/// 幂等键只认 UUID 的写法（36 位，十六进制和连字符），统一成小写；别的写法是 `None`。
+/// 有类型的命令（新建 Key）和白名单调用（下单、抽奖）用的是同一条规则。
+pub(crate) fn normalize_idempotency_key(raw: &str) -> Option<String> {
+    let valid = raw.len() == 36 && raw.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    valid.then(|| raw.to_ascii_lowercase())
+}
+
+/// 回退到备用域后多久由单个幂等 GET 请求探测切回主域（`.cc`）。
+const FALLBACK_TTL: Duration = Duration::from_secs(300);
+/// 检测到死本地代理后，短时间内直接直连，避免多域重复踩 127.0.0.1 拒绝连接。
+const DEAD_PROXY_TTL: Duration = Duration::from_secs(30);
+/// 全部候选域均传输失败时的预探测冷却窗口，避免连续点击反复卡顿。
+const FAILED_PROBE_COOLDOWN: Duration = Duration::from_secs(30);
+/// 幂等只读请求（GET/HEAD）多域延迟对冲间隔（避免主域静默丢包时干等 15–30s 超时）。
+const HEDGE_STAGGER_DELAY: Duration = Duration::from_millis(2500);
+
+#[derive(Debug, Default)]
+struct RoutingState {
+    active_index: usize,
+    epoch: u64,
+    switched_at: Option<Instant>,
+    primary_probe_inflight: bool,
+    dead_proxy_until: Option<Instant>,
+}
+
+struct SendOnceError {
+    err: RelayError,
+    is_transport: bool,
+    is_connect: bool,
+    http_status: Option<StatusCode>,
+}
+
+struct PrimaryProbeGuard<'a> {
+    routing: &'a Mutex<RoutingState>,
+}
+
+impl Drop for PrimaryProbeGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.routing.lock() {
+            state.primary_probe_inflight = false;
+        }
+    }
+}
+
+/// 指向一个网关（正式是 [`crate::edition::HOME_URLS`] 三域环形候选，测试是本机的模拟网关）。
+/// 当当前活跃域发生传输层连接失败时，按幂等/握手安全策略沿 `.cc -> .cn -> .com` 环形自动回退，
+/// 同时保持 `host` 恒为统一凭据主机名，避免系统凭据库条目分裂。
+#[derive(Debug, Clone)]
+pub(crate) struct GatewayClient {
+    origins: Vec<String>,
+    active_index: Arc<AtomicUsize>,
+    routing: Arc<Mutex<RoutingState>>,
+    fallback_probe_lock: Arc<tokio::sync::Mutex<()>>,
+    last_failed_probe_at: Arc<Mutex<Option<Instant>>>,
+    host: String,
+    #[cfg(test)]
+    hedge_delay_override: Option<Duration>,
+}
+
+impl GatewayClient {
+    fn validate_origin(origin: &str) -> Result<(String, String), RelayError> {
+        let url = url::Url::parse(origin)
+            .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad gateway url: {e}")))?;
+        let host = url
+            .host_str()
+            .filter(|host| !host.is_empty())
+            .ok_or_else(|| RelayError::new(RelayErrorKind::Local, "gateway url has no host"))?
+            .to_ascii_lowercase();
+        let scheme_ok = url.scheme() == "https"
+            || (url.scheme() == "http" && crate::proxy::http_client::is_loopback_url(origin));
+        let plain_origin = url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none();
+        if !scheme_ok || !plain_origin {
+            return Err(RelayError::new(
+                RelayErrorKind::Local,
+                "gateway url must be a plain https origin",
+            ));
+        }
+        Ok((url.origin().ascii_serialization(), host))
+    }
+
+    pub(super) fn is_sticky_http_status(status: StatusCode) -> bool {
+        let code = status.as_u16();
+        code < 500 && code != 408 && code != 429
+    }
+
+    fn request_for_origin<'a>(request: &'a ApiRequest, origin: &str) -> Cow<'a, ApiRequest> {
+        if request.idempotency_key.is_none() || !crate::edition::HOME_URLS.contains(&origin) {
+            return Cow::Borrowed(request);
+        }
+        let Some(Value::Object(map)) = &request.body else {
+            return Cow::Borrowed(request);
+        };
+        let Some(Value::String(raw_return_url)) = map.get("return_url") else {
+            return Cow::Borrowed(request);
+        };
+        let rewritten = crate::edition::map_url_for_host(raw_return_url, Some(origin));
+        if rewritten == *raw_return_url {
+            return Cow::Borrowed(request);
+        }
+        let mut cloned = request.clone();
+        if let Some(Value::Object(cloned_map)) = &mut cloned.body {
+            cloned_map.insert("return_url".to_string(), Value::String(rewritten));
+        }
+        Cow::Owned(cloned)
+    }
+
+    /// `origin` 只能是 `https://主机[:端口]`；本机地址（测试）可以用 http。
+    pub fn new(origin: &str) -> Result<Self, RelayError> {
+        let (normalized, host) = Self::validate_origin(origin)?;
+        let (origins, initial_index, unified_host) = if let Some(idx) = crate::edition::HOME_URLS
+            .iter()
+            .position(|candidate| *candidate == normalized)
+        {
+            (
+                crate::edition::HOME_URLS
+                    .iter()
+                    .map(|candidate| (*candidate).to_string())
+                    .collect(),
+                idx,
+                "sub2api.luchikey.com".to_string(),
+            )
+        } else {
+            (vec![normalized], 0, host)
+        };
+        Ok(Self {
+            origins,
+            active_index: Arc::new(AtomicUsize::new(initial_index)),
+            routing: Arc::new(Mutex::new(RoutingState {
+                active_index: initial_index,
+                epoch: 0,
+                switched_at: (initial_index != 0).then(Instant::now),
+                primary_probe_inflight: false,
+                dead_proxy_until: None,
+            })),
+            fallback_probe_lock: Arc::new(tokio::sync::Mutex::new(())),
+            last_failed_probe_at: Arc::new(Mutex::new(None)),
+            host: unified_host,
+            #[cfg(test)]
+            hedge_delay_override: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_origins(origins: &[&str]) -> Result<Self, RelayError> {
+        if origins.is_empty() {
+            return Err(RelayError::new(
+                RelayErrorKind::Local,
+                "gateway origins cannot be empty",
+            ));
+        }
+        let mut normalized = Vec::with_capacity(origins.len());
+        let mut primary_host = String::new();
+        for (idx, origin) in origins.iter().enumerate() {
+            let (norm, host) = Self::validate_origin(origin)?;
+            if idx == 0 {
+                primary_host = host;
+            }
+            normalized.push(norm);
+        }
+        Ok(Self {
+            origins: normalized,
+            active_index: Arc::new(AtomicUsize::new(0)),
+            routing: Arc::new(Mutex::new(RoutingState::default())),
+            fallback_probe_lock: Arc::new(tokio::sync::Mutex::new(())),
+            last_failed_probe_at: Arc::new(Mutex::new(None)),
+            host: primary_host,
+            hedge_delay_override: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_hedge_delay_for_test(mut self, delay: Duration) -> Self {
+        self.hedge_delay_override = Some(delay);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_fallback(primary: &str, fallback: &str) -> Result<Self, RelayError> {
+        Self::new_with_origins(&[primary, fallback])
+    }
+
+    /// 当前激活的网关站点 origin（主域或已自动回退的备用域）。
+    pub fn effective_origin(&self) -> &str {
+        let idx = self.active_index.load(Ordering::Acquire);
+        self.origins
+            .get(idx)
+            .map(String::as_str)
+            .unwrap_or_else(|| self.origins[0].as_str())
+    }
+
+    /// 冷启动或打开系统浏览器登录/下载前预探测：并发竞速全部候选域（单域 2.5s 超时），
+    /// 取首个可达域并立即取消其余在途探测；若首达为备用域则提前固化粘性路由，避免用户撞上黑洞或 SNI RST。
+    pub async fn ensure_preferred_origin(&self) {
+        if self.origins.len() <= 1 || self.active_index.load(Ordering::Acquire) != 0 {
+            return;
+        }
+        let _probe_lock = self.fallback_probe_lock.lock().await;
+        if self.active_index.load(Ordering::Acquire) != 0 {
+            return;
+        }
+        if let Ok(guard) = self.last_failed_probe_at.lock() {
+            if let Some(at) = *guard {
+                if at.elapsed() < FAILED_PROBE_COOLDOWN {
+                    return;
+                }
+            }
+        }
+        let expected_epoch = self.routing.lock().unwrap_or_else(|p| p.into_inner()).epoch;
+        let probe = ApiRequest::get("/settings/public").with_timeout(Duration::from_millis(2500));
+
+        let mut join_set = tokio::task::JoinSet::new();
+        for idx in 0..self.origins.len() {
+            let client = self.clone();
+            let origin = self.origins[idx].clone();
+            let probe = probe.clone();
+            join_set.spawn(async move {
+                let res = client
+                    .send_once::<serde_json::Value>(&origin, &probe, None)
+                    .await;
+                (idx, res)
+            });
+        }
+
+        while let Some(joined) = join_set.join_next().await {
+            let Ok((idx, outcome)) = joined else {
+                continue;
+            };
+            let reachable = match outcome {
+                Ok(_) => true,
+                Err(err) => {
+                    !err.is_transport
+                        && err.http_status.is_some_and(Self::is_sticky_http_status)
+                }
+            };
+            if reachable {
+                join_set.abort_all();
+                if idx != 0 {
+                    self.commit_sticky_route(expected_epoch, idx);
+                }
+                return;
+            }
+        }
+
+        if let Ok(mut guard) = self.last_failed_probe_at.lock() {
+            *guard = Some(Instant::now());
+        }
+    }
+
+    /// 网关站点 origin（主域）
+    #[cfg(test)]
+    pub fn origin(&self) -> &str {
+        &self.origins[0]
+    }
+
+    /// 网关主机名（凭据名、索引文件里用，恒为主域）
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// 按当前粘性路由返回环形候选 origin 列表（首选当前有效 origin，其次按环形顺序排列其余候选域）。
+    #[cfg(test)]
+    pub(super) fn candidate_origins(&self) -> Vec<&str> {
+        let len = self.origins.len();
+        let active = self.active_index.load(Ordering::Acquire) % len;
+        (0..len)
+            .map(|offset| self.origins[(active + offset) % len].as_str())
+            .collect()
+    }
+
+    /// 返回当前路由代际、活跃索引与按环形排序的候选索引（供 `key_test` 等复用粘性路由）。
+    pub(super) fn candidate_origin_indices_and_epoch(&self) -> (u64, usize, Vec<usize>) {
+        let len = self.origins.len();
+        let state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
+        let active = state.active_index % len;
+        let epoch = state.epoch;
+        let indices = (0..len).map(|offset| (active + offset) % len).collect();
+        (epoch, active, indices)
+    }
+
+    pub(super) fn origin_at(&self, idx: usize) -> Option<&str> {
+        self.origins.get(idx).map(String::as_str)
+    }
+
+    /// 系统休眠唤醒或网络切换等场景下重置粘性回退与死代理标记，下次请求优先尝试主域。
+    pub fn reset_fallback(&self) {
+        if let Ok(mut state) = self.routing.lock() {
+            if state.active_index != 0 || state.switched_at.is_some() {
+                state.active_index = 0;
+                state.epoch = state.epoch.saturating_add(1);
+                state.switched_at = None;
+                state.primary_probe_inflight = false;
+                self.active_index.store(0, Ordering::Release);
+            }
+            state.dead_proxy_until = None;
+        }
+        if let Ok(mut guard) = self.last_failed_probe_at.lock() {
+            *guard = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_fallback_age_for_test(&self, age: Duration) {
+        if let Ok(mut state) = self.routing.lock() {
+            let target_idx = 1.min(self.origins.len().saturating_sub(1));
+            state.active_index = target_idx;
+            state.epoch = state.epoch.saturating_add(1);
+            state.switched_at = Instant::now().checked_sub(age);
+            self.active_index.store(target_idx, Ordering::Release);
+        }
+    }
+
+    pub(super) fn commit_sticky_route(&self, expected_epoch: u64, target_idx: usize) {
+        if target_idx >= self.origins.len() {
+            return;
+        }
+        if let Ok(mut state) = self.routing.lock() {
+            if state.epoch != expected_epoch {
+                return;
+            }
+            if target_idx != 0 {
+                if let Ok(mut guard) = self.last_failed_probe_at.lock() {
+                    *guard = None;
+                }
+            }
+            if state.active_index != target_idx {
+                state.active_index = target_idx;
+                state.epoch = state.epoch.saturating_add(1);
+                state.switched_at = (target_idx != 0).then(Instant::now);
+                self.active_index.store(target_idx, Ordering::Release);
+            } else if target_idx != 0 {
+                state.switched_at = Some(Instant::now());
+            }
+        }
+    }
+
+    fn refresh_fallback_timer(&self) {
+        if let Ok(mut state) = self.routing.lock() {
+            if state.active_index != 0 {
+                state.switched_at = Some(Instant::now());
+            }
+        }
+    }
+
+    pub(super) fn has_live_dead_proxy_mark(&self) -> bool {
+        self.routing
+            .lock()
+            .ok()
+            .and_then(|state| state.dead_proxy_until)
+            .is_some_and(|until| until > Instant::now())
+    }
+
+    pub(super) fn mark_dead_proxy(&self) {
+        if let Ok(mut state) = self.routing.lock() {
+            state.dead_proxy_until = Some(Instant::now() + DEAD_PROXY_TTL);
+        }
+    }
+
+    pub(super) fn clear_dead_proxy(&self) {
+        if let Ok(mut state) = self.routing.lock() {
+            state.dead_proxy_until = None;
+        }
+    }
+
+    fn hedge_stagger_delay(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(delay) = self.hedge_delay_override {
+            return delay;
+        }
+        HEDGE_STAGGER_DELAY
+    }
+
+    /// 幂等只读请求（GET/HEAD）多域延迟对冲（staggered hedging）：
+    /// `t=0` 发首候选，若在 `HEDGE_STAGGER_DELAY`（2.5s）内未响应则并发追加下一候选；
+    /// 若在途候选快速传输失败且已无在途请求，则立即发起下一候选。首个成功响应或 HTTP 业务响应
+    /// 到达后立即返回并取消其余在途请求，同时提交粘性路由。
+    async fn send_hedged_read<T: DeserializeOwned>(
+        &self,
+        request: &ApiRequest,
+        bearer: Option<&str>,
+        candidates: &[usize],
+        current_idx: usize,
+        start_epoch: u64,
+        probe_primary_on_ttl: bool,
+    ) -> Result<T, RelayError> {
+        use futures::stream::{FuturesUnordered, StreamExt};
+
+        let stagger = self.hedge_stagger_delay();
+        let mut inflight = FuturesUnordered::new();
+        let mut next_pos = 0usize;
+        let mut first_transport_err: Option<RelayError> = None;
+
+        let commit_on_success = |idx: usize| {
+            if probe_primary_on_ttl {
+                if idx == 0 {
+                    self.commit_sticky_route(start_epoch, 0);
+                    return;
+                }
+                self.refresh_fallback_timer();
+            }
+            if idx != current_idx {
+                let (latest_idx, latest_epoch) = {
+                    let state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
+                    (state.active_index, state.epoch)
+                };
+                let already_switched =
+                    !probe_primary_on_ttl && latest_epoch != start_epoch && latest_idx == idx;
+                let effective_epoch = if already_switched {
+                    latest_epoch
+                } else {
+                    start_epoch
+                };
+                if !already_switched {
+                    self.commit_sticky_route(effective_epoch, idx);
+                }
+            }
+        };
+
+        let make_attempt = |idx: usize| {
+            let origin = self.origins[idx].as_str();
+            async move {
+                let req = Self::request_for_origin(request, origin);
+                let res = self.send_once::<T>(origin, &req, bearer).await;
+                (idx, res)
+            }
+        };
+
+        if let Some(&idx) = candidates.get(next_pos) {
+            next_pos += 1;
+            inflight.push(make_attempt(idx));
+        }
+        let hedge_timer = tokio::time::sleep(stagger);
+        tokio::pin!(hedge_timer);
+
+        while !inflight.is_empty() || next_pos < candidates.len() {
+            let has_more = next_pos < candidates.len();
+            if inflight.is_empty() && has_more {
+                let idx = candidates[next_pos];
+                next_pos += 1;
+                inflight.push(make_attempt(idx));
+                hedge_timer
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + stagger);
+                continue;
+            }
+
+            let finished = if has_more {
+                tokio::select! {
+                    biased;
+                    item = inflight.next() => item,
+                    () = &mut hedge_timer => {
+                        let idx = candidates[next_pos];
+                        next_pos += 1;
+                        inflight.push(make_attempt(idx));
+                        hedge_timer
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + stagger);
+                        continue;
+                    }
+                }
+            } else {
+                inflight.next().await
+            };
+
+            let Some((idx, outcome)) = finished else {
+                break;
+            };
+
+            match outcome {
+                Ok(data) => {
+                    commit_on_success(idx);
+                    return Ok(data);
+                }
+                Err(err) if !err.is_transport => {
+                    if err.http_status.is_some_and(Self::is_sticky_http_status) {
+                        commit_on_success(idx);
+                    }
+                    return Err(err.err);
+                }
+                Err(err) => {
+                    if probe_primary_on_ttl && idx == 0 {
+                        self.refresh_fallback_timer();
+                    }
+                    if first_transport_err.is_none() {
+                        first_transport_err = Some(err.err);
+                    }
+                }
+            }
+        }
+
+        Err(first_transport_err
+            .unwrap_or_else(|| RelayError::new(RelayErrorKind::Network, "all gateway origins failed")))
+    }
+
+    fn can_fallback_retry(request: &ApiRequest, is_connect_err: bool) -> bool {
+        if matches!(request.method, Method::GET | Method::HEAD) || request.idempotency_key.is_some()
+        {
+            return true;
+        }
+        is_connect_err
+    }
+
+    /// 发请求，成功时把信封里的 `data` 解析成 `T`。
+    pub async fn send<T: DeserializeOwned>(
+        &self,
+        request: &ApiRequest,
+        bearer: Option<&str>,
+    ) -> Result<T, RelayError> {
+        let is_idempotent_read = matches!(request.method, Method::GET | Method::HEAD);
+        let (current_idx, start_epoch, probe_primary_on_ttl) = {
+            let mut state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
+            let expired = state.active_index != 0
+                && state
+                    .switched_at
+                    .is_some_and(|switched| switched.elapsed() >= FALLBACK_TTL);
+            let probe_primary = self.origins.len() > 1
+                && is_idempotent_read
+                && expired
+                && !state.primary_probe_inflight;
+            if probe_primary {
+                state.primary_probe_inflight = true;
+            }
+            (state.active_index, state.epoch, probe_primary)
+        };
+        let _probe_guard = probe_primary_on_ttl.then(|| PrimaryProbeGuard {
+            routing: &self.routing,
+        });
+
+        let (primary_idx, alt_indices): (usize, Vec<usize>) = if self.origins.len() <= 1 {
+            (0, Vec::new())
+        } else if probe_primary_on_ttl {
+            let mut alts = Vec::with_capacity(self.origins.len() - 1);
+            alts.push(current_idx);
+            for offset in 1..self.origins.len() {
+                let idx = (current_idx + offset) % self.origins.len();
+                if idx != 0 && idx != current_idx {
+                    alts.push(idx);
+                }
+            }
+            (0, alts)
+        } else {
+            let mut alts = Vec::with_capacity(self.origins.len() - 1);
+            for offset in 1..self.origins.len() {
+                alts.push((current_idx + offset) % self.origins.len());
+            }
+            (current_idx, alts)
+        };
+        if is_idempotent_read && !alt_indices.is_empty() {
+            let mut candidates = Vec::with_capacity(1 + alt_indices.len());
+            candidates.push(primary_idx);
+            candidates.extend_from_slice(&alt_indices);
+            return self
+                .send_hedged_read(
+                    request,
+                    bearer,
+                    &candidates,
+                    current_idx,
+                    start_epoch,
+                    probe_primary_on_ttl,
+                )
+                .await;
+        }
+
+        let primary_target = self.origins[primary_idx].as_str();
+
+        let first_req = Self::request_for_origin(request, primary_target);
+        match self.send_once(primary_target, &first_req, bearer).await {
+            Ok(data) => {
+                if probe_primary_on_ttl {
+                    self.commit_sticky_route(start_epoch, 0);
+                }
+                Ok(data)
+            }
+            Err(first_err) => {
+                if probe_primary_on_ttl {
+                    if !first_err.is_transport {
+                        if first_err
+                            .http_status
+                            .is_some_and(Self::is_sticky_http_status)
+                        {
+                            self.commit_sticky_route(start_epoch, 0);
+                        }
+                        return Err(first_err.err);
+                    }
+                    // TTL 探回主域失败：刷新备用域计时器并立即改用当前及后续备用域完成本次请求
+                    self.refresh_fallback_timer();
+                }
+
+                if first_err.is_transport && !alt_indices.is_empty() {
+                    let compute_routing = |target_idx: usize| {
+                        let state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
+                        let latest_idx = state.active_index;
+                        let latest_epoch = state.epoch;
+                        let already_switched = !probe_primary_on_ttl
+                            && latest_epoch != start_epoch
+                            && latest_idx == target_idx;
+                        let effective_epoch = if already_switched {
+                            latest_epoch
+                        } else {
+                            start_epoch
+                        };
+                        (latest_epoch, already_switched, effective_epoch)
+                    };
+
+                    let mut prev_connect_only = first_err.is_connect;
+                    let mut probe_candidates_start = 0usize;
+
+                    if Self::can_fallback_retry(request, prev_connect_only) {
+                        for (pos, &alt_idx) in alt_indices.iter().enumerate() {
+                            if !Self::can_fallback_retry(request, prev_connect_only) {
+                                probe_candidates_start = pos;
+                                break;
+                            }
+                            let alt_origin = self.origins[alt_idx].as_str();
+                            let alt_req = if prev_connect_only {
+                                Self::request_for_origin(request, alt_origin)
+                            } else {
+                                Cow::Borrowed(first_req.as_ref())
+                            };
+                            // 业务请求重试不持 fallback_probe_lock，避免多个首屏并发查询在备用域串行排队
+                            match self.send_once(alt_origin, &alt_req, bearer).await {
+                                Ok(data) => {
+                                    let (_, already_switched, effective_epoch) =
+                                        compute_routing(alt_idx);
+                                    if !already_switched {
+                                        self.commit_sticky_route(effective_epoch, alt_idx);
+                                    }
+                                    return Ok(data);
+                                }
+                                Err(alt_err) if !alt_err.is_transport => {
+                                    let (_, already_switched, effective_epoch) =
+                                        compute_routing(alt_idx);
+                                    if !already_switched
+                                        && alt_err
+                                            .http_status
+                                            .is_some_and(Self::is_sticky_http_status)
+                                    {
+                                        self.commit_sticky_route(effective_epoch, alt_idx);
+                                    }
+                                    return Err(alt_err.err);
+                                }
+                                Err(alt_err) => {
+                                    prev_connect_only &= alt_err.is_connect;
+                                    probe_candidates_start = pos + 1;
+                                }
+                            }
+                        }
+                        if probe_candidates_start >= alt_indices.len() {
+                            return Err(first_err.err);
+                        }
+                    }
+
+                    // 非幂等写请求发生超时/断流时严禁重放：仅对轻量只读探路持 fallback_probe_lock 合并探测
+                    let remaining_alts = &alt_indices[probe_candidates_start..];
+                    if !remaining_alts.is_empty() {
+                        let _probe_lock = self.fallback_probe_lock.lock().await;
+                        let latest_epoch =
+                            self.routing.lock().unwrap_or_else(|p| p.into_inner()).epoch;
+                        if latest_epoch == start_epoch || probe_primary_on_ttl {
+                            let probe = ApiRequest::get("/settings/public")
+                                .with_timeout(Duration::from_secs(3));
+                            for &alt_idx in remaining_alts {
+                                let alt_origin = self.origins[alt_idx].as_str();
+                                match self
+                                    .send_once::<serde_json::Value>(alt_origin, &probe, None)
+                                    .await
+                                {
+                                    Ok(_) => {
+                                        self.commit_sticky_route(start_epoch, alt_idx);
+                                        break;
+                                    }
+                                    Err(probe_err)
+                                        if !probe_err.is_transport
+                                            && probe_err
+                                                .http_status
+                                                .is_some_and(Self::is_sticky_http_status) =>
+                                    {
+                                        self.commit_sticky_route(start_epoch, alt_idx);
+                                        break;
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(first_err.err)
+            }
+        }
+    }
+
+    async fn send_once<T: DeserializeOwned>(
+        &self,
+        origin: &str,
+        request: &ApiRequest,
+        bearer: Option<&str>,
+    ) -> Result<T, SendOnceError> {
+        let url = format!("{origin}{API_PREFIX}{}", request.path);
+        let timeout = request.timeout_override.unwrap_or_else(|| {
+            if request.max_body_bytes.is_some() {
+                LARGE_REQUEST_TIMEOUT
+            } else {
+                REQUEST_TIMEOUT
+            }
+        });
+
+        let response = if self.has_live_dead_proxy_mark() {
+            let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                .map_err(|e| SendOnceError {
+                    err: RelayError::with_reason(
+                        RelayErrorKind::Local,
+                        "HTTP_CLIENT_INIT_FAILED",
+                        e,
+                    ),
+                    is_transport: false,
+                    is_connect: false,
+                    http_status: None,
+                })?;
+            build_gateway_request(&direct, &url, request, bearer, timeout)
+                .send()
+                .await
+                .map_err(|e| {
+                    if e.is_connect() {
+                        self.clear_dead_proxy();
+                    }
+                    let is_connect = e.is_connect();
+                    SendOnceError {
+                        err: transport_error(e),
+                        is_transport: true,
+                        is_connect,
+                        http_status: None,
+                    }
+                })?
+        } else {
+            let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
+                SendOnceError {
+                    err: RelayError::with_reason(
+                        RelayErrorKind::Local,
+                        "HTTP_CLIENT_INIT_FAILED",
+                        e,
+                    ),
+                    is_transport: false,
+                    is_connect: false,
+                    http_status: None,
+                }
+            })?;
+            match build_gateway_request(&http, &url, request, bearer, timeout)
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(err)
+                    if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
+                        &url, &err,
+                    ) =>
+                {
+                    self.mark_dead_proxy();
+                    log::warn!(
+                        "[RelayAccount] Local proxy connection refused for {}, falling back to direct connection",
+                        crate::url_for_log(&url)
+                    );
+                    let direct =
+                        crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                            .map_err(|e| SendOnceError {
+                                err: RelayError::with_reason(
+                                    RelayErrorKind::Local,
+                                    "HTTP_CLIENT_INIT_FAILED",
+                                    e,
+                                ),
+                                is_transport: false,
+                                is_connect: false,
+                                http_status: None,
+                            })?;
+                    build_gateway_request(&direct, &url, request, bearer, timeout)
+                        .send()
+                        .await
+                        .map_err(|e| {
+                            let is_connect = e.is_connect();
+                            SendOnceError {
+                                err: transport_error(e),
+                                is_transport: true,
+                                is_connect,
+                                http_status: None,
+                            }
+                        })?
+                }
+                Err(err) => {
+                    let is_connect = err.is_connect();
+                    return Err(SendOnceError {
+                        err: transport_error(err),
+                        is_transport: true,
+                        is_connect,
+                        http_status: None,
+                    });
+                }
+            }
+        };
+        let status = response.status();
+        let retry_after = parse_retry_after(response.headers());
+        let content_encoding = response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_ascii_lowercase());
+        let limit = request.max_body_bytes.unwrap_or(MAX_BODY_BYTES);
+        let raw_body = read_limited(response, limit).await.map_err(|e| {
+            let is_transport = matches!(e.kind, RelayErrorKind::Network | RelayErrorKind::Timeout);
+            SendOnceError {
+                err: e,
+                is_transport,
+                is_connect: false,
+                http_status: None,
+            }
+        })?;
+        let body =
+            decompress_if_needed(content_encoding.as_deref(), raw_body, limit).map_err(|e| {
+                SendOnceError {
+                    err: e,
+                    is_transport: false,
+                    is_connect: false,
+                    http_status: Some(status),
+                }
+            })?;
+        decode(status, retry_after, &body).map_err(|e| SendOnceError {
+            err: e,
+            is_transport: false,
+            is_connect: false,
+            http_status: Some(status),
+        })
+    }
+}
+
+fn build_gateway_request(
+    http: &reqwest::Client,
+    url: &str,
+    request: &ApiRequest,
+    bearer: Option<&str>,
+    timeout: Duration,
+) -> reqwest::RequestBuilder {
+    let mut builder = http
+        .request(request.method.clone(), url)
+        .timeout(timeout)
+        .header(header::USER_AGENT, USER_AGENT)
+        .header(header::ACCEPT, "application/json")
+        .header(header::ACCEPT_ENCODING, "gzip, br")
+        .header(header::ACCEPT_LANGUAGE, accept_language());
+    if !request.query.is_empty() {
+        builder = builder.query(&request.query);
+    }
+    if let Some(token) = bearer {
+        builder = builder.bearer_auth(token);
+    }
+    if let Some(key) = &request.idempotency_key {
+        builder = builder.header("Idempotency-Key", key);
+    }
+    if let Some(body) = &request.body {
+        builder = builder.json(body);
+    }
+    builder
+}
+
+/// 按应用的界面语言要网关的本地化文案（分组名、兑换结果）。
+fn accept_language() -> String {
+    match crate::settings::get_settings().language.as_deref() {
+        Some("zh-TW") => "zh-TW".to_string(),
+        Some("zh") | None => "zh-CN".to_string(),
+        Some(lang) if lang.len() <= 8 && lang.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            lang.to_string()
+        }
+        Some(_) => "zh-CN".to_string(),
+    }
+}
+
+pub(super) fn transport_error(error: reqwest::Error) -> RelayError {
+    let kind = if error.is_timeout() {
+        RelayErrorKind::Timeout
+    } else {
+        RelayErrorKind::Network
+    };
+    RelayError::new(kind, error.without_url().to_string())
+}
+
+fn parse_retry_after(headers: &header::HeaderMap) -> Option<u64> {
+    let raw = headers.get(header::RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(secs.min(MAX_RETRY_AFTER_SECS));
+    }
+    let target = chrono::DateTime::parse_from_rfc2822(raw).ok()?;
+    let wait_secs = target
+        .signed_duration_since(chrono::Utc::now())
+        .num_seconds();
+    if wait_secs <= 0 {
+        return None;
+    }
+    Some((wait_secs as u64).min(MAX_RETRY_AFTER_SECS))
+}
+
+pub(super) async fn read_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, RelayError> {
+    let too_large = || RelayError::new(RelayErrorKind::UnexpectedResponse, "response is too large");
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn read_decoder_limited<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u8>, RelayError> {
+    let mut capped = (&mut reader).take((max_bytes as u64).saturating_add(1));
+    let mut out = Vec::new();
+    capped.read_to_end(&mut out).map_err(|_| {
+        RelayError::new(
+            RelayErrorKind::UnexpectedResponse,
+            "invalid compressed response",
+        )
+    })?;
+    if out.len() > max_bytes {
+        return Err(RelayError::new(
+            RelayErrorKind::UnexpectedResponse,
+            "response is too large",
+        ));
+    }
+    Ok(out)
+}
+
+pub(super) fn decompress_if_needed(
+    encoding: Option<&str>,
+    body: Vec<u8>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, RelayError> {
+    match encoding {
+        None | Some("") | Some("identity") => Ok(body),
+        Some("gzip" | "x-gzip") => {
+            let decoder = flate2::read::GzDecoder::new(body.as_slice());
+            read_decoder_limited(decoder, max_bytes)
+        }
+        Some("br") => {
+            let decoder = brotli::Decompressor::new(body.as_slice(), 4096);
+            read_decoder_limited(decoder, max_bytes)
+        }
+        Some(_) => Ok(body),
+    }
+}
+
+fn decode<T: DeserializeOwned>(
+    status: StatusCode,
+    retry_after: Option<u64>,
+    body: &[u8],
+) -> Result<T, RelayError> {
+    let parsed: Option<Value> = serde_json::from_slice(body).ok();
+    if !status.is_success() {
+        let (reason, message) = error_fields(parsed.as_ref(), status);
+        return Err(RelayError::from_gateway(
+            status.as_u16(),
+            reason,
+            message,
+            retry_after,
+        ));
+    }
+
+    let unexpected = |message: String| RelayError {
+        status: Some(status.as_u16()),
+        ..RelayError::new(RelayErrorKind::UnexpectedResponse, message)
+    };
+    let Some(Value::Object(envelope)) = parsed else {
+        return Err(unexpected("response is not a JSON object".into()));
+    };
+    if envelope.get("code").and_then(Value::as_i64) != Some(0) {
+        let message = envelope
+            .get("message")
+            .and_then(Value::as_str)
+            .map(truncate)
+            .unwrap_or_else(|| "response has no success code".into());
+        let reason = envelope
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        return Err(RelayError {
+            reason,
+            ..unexpected(message)
+        });
+    }
+    let data = envelope.get("data").cloned().unwrap_or(Value::Null);
+    // 不带 serde 的原文：里面可能有回应里的值（令牌、Key）
+    serde_json::from_value(data)
+        .map_err(|e| unexpected(format!("unexpected data ({:?})", e.classify())))
+}
+
+/// 从错误回应里取原因码和原文，兼容网关的三种错误格式。
+fn error_fields(body: Option<&Value>, status: StatusCode) -> (Option<String>, String) {
+    let text = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let Some(body) = body else {
+        return (None, format!("HTTP {}", status.as_u16()));
+    };
+    let reason = text(body.get("reason"))
+        .or_else(|| text(body.get("code")))
+        .or_else(|| text(body.get("error").and_then(|e| e.get("code"))))
+        .filter(|r| r.len() <= 64 && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+    let message = text(body.get("message"))
+        .or_else(|| text(body.get("error").and_then(|e| e.get("message"))))
+        .or_else(|| text(body.get("error")))
+        .map(|m| truncate(&m))
+        .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+    (reason, message)
+}
+
+fn truncate(text: &str) -> String {
+    text.chars().take(MAX_MESSAGE_CHARS).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn decode_value(status: u16, body: &str) -> Result<Value, RelayError> {
+        decode(StatusCode::from_u16(status).unwrap(), None, body.as_bytes())
+    }
+
+    #[test]
+    fn origin_must_be_https_or_loopback() {
+        let client = GatewayClient::new("https://sub2api.luchikey.com").unwrap();
+        assert_eq!(
+            format!("{}{API_PREFIX}", client.effective_origin()),
+            "https://sub2api.luchikey.com/api/v1"
+        );
+        assert_eq!(client.origin(), crate::edition::HOME_URL);
+        assert_eq!(client.host(), "sub2api.luchikey.com");
+        assert!(GatewayClient::new(crate::edition::HOME_URL).is_ok());
+        assert!(GatewayClient::new("http://127.0.0.1:8080").is_ok());
+
+        for bad in [
+            "http://sub2api.luchikey.com",
+            "https://sub2api.luchikey.com/api",
+            "https://user:pw@sub2api.luchikey.com",
+            "https://sub2api.luchikey.com/?a=1",
+            "ftp://sub2api.luchikey.com",
+            "not a url",
+        ] {
+            assert!(GatewayClient::new(bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn success_envelope_yields_data() {
+        let value = decode_value(200, r#"{"code":0,"message":"success","data":{"a":1}}"#).unwrap();
+        assert_eq!(value, json!({"a": 1}));
+        // 没有 data 的成功回应（如删除）解析成 null
+        assert!(decode::<()>(StatusCode::OK, None, br#"{"code":0,"message":"success"}"#).is_ok());
+    }
+
+    #[test]
+    fn success_status_without_zero_code_is_unexpected() {
+        let error = decode_value(200, r#"{"code":500,"message":"boom"}"#).unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::UnexpectedResponse);
+        assert_eq!(error.message, "boom");
+        let error = decode_value(200, "<html>").unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::UnexpectedResponse);
+    }
+
+    #[test]
+    fn handler_error_envelope() {
+        let error = decode_value(
+            409,
+            r#"{"code":409,"message":"redeem code already used","reason":"REDEEM_CODE_USED"}"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::Conflict);
+        assert_eq!(error.reason.as_deref(), Some("REDEEM_CODE_USED"));
+        assert_eq!(error.status, Some(409));
+    }
+
+    #[test]
+    fn middleware_error_with_string_code() {
+        let error = decode_value(
+            401,
+            r#"{"code":"TOKEN_EXPIRED","message":"Token has expired","error":{"type":"token_expired","message":"Token has expired","code":"TOKEN_EXPIRED"}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::SessionExpired);
+        assert_eq!(error.reason.as_deref(), Some("TOKEN_EXPIRED"));
+        assert!(error.is_unauthorized());
+    }
+
+    #[test]
+    fn rate_limit_body_and_retry_after() {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::RETRY_AFTER, "120".parse().unwrap());
+        let retry_after = parse_retry_after(&headers);
+        let error = decode::<Value>(
+            StatusCode::TOO_MANY_REQUESTS,
+            retry_after,
+            br#"{"error":"rate limit exceeded","message":"Too many requests, please try again later"}"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::RateLimited);
+        assert_eq!(error.retry_after, Some(120));
+        assert_eq!(
+            error.reason, None,
+            "free text in `error` is not a reason code"
+        );
+
+        headers.insert(header::RETRY_AFTER, "999999999".parse().unwrap());
+        assert_eq!(parse_retry_after(&headers), Some(MAX_RETRY_AFTER_SECS));
+        headers.insert(
+            header::RETRY_AFTER,
+            "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(parse_retry_after(&headers), None);
+    }
+
+    #[test]
+    fn non_json_error_keeps_the_status() {
+        let error = decode_value(502, "<html>Bad Gateway</html>").unwrap_err();
+        assert_eq!(error.kind, RelayErrorKind::Server);
+        assert_eq!(error.message, "HTTP 502");
+    }
+
+    #[test]
+    fn long_messages_are_truncated() {
+        let long = "x".repeat(2000);
+        let body = json!({"code": 400, "message": long}).to_string();
+        let error = decode_value(400, &body).unwrap_err();
+        assert_eq!(error.message.chars().count(), MAX_MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn request_builders_do_not_share_state() {
+        let base = ApiRequest::get("/keys");
+        let paged = base.clone().with_query("page", 2);
+        assert!(base.query.is_empty());
+        assert_eq!(paged.query, vec![("page".to_string(), "2".to_string())]);
+        let created = ApiRequest::post("/keys", json!({})).with_idempotency_key("abc");
+        assert_eq!(created.idempotency_key.as_deref(), Some("abc"));
+        assert_eq!(created.method, Method::POST);
+    }
+
+    #[test]
+    fn idempotency_keys_must_look_like_a_uuid() {
+        let id = "0F8FAD5B-D9CB-469F-A165-70867728950E";
+        assert_eq!(
+            normalize_idempotency_key(id).as_deref(),
+            Some("0f8fad5b-d9cb-469f-a165-70867728950e")
+        );
+        for bad in [
+            "",
+            "not-a-uuid",
+            "ord-0f8fad5b-d9cb-469f-a165-70867728950e",
+            "0f8fad5b-d9cb-469f-a165-70867728950e\n",
+            "0f8fad5b-d9cb-469f-a165-70867728950g",
+            "0f8fad5b d9cb 469f a165 70867728950e",
+        ] {
+            assert_eq!(normalize_idempotency_key(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn request_debug_redacts_body_values() {
+        let req = ApiRequest::post(
+            "/user/totp/setup",
+            json!({
+                "password": "pw-secret-value",
+                "refresh_token": "rt-secret-value",
+                "totp_code": "654321",
+                "setup_token": "setup-secret-value",
+            }),
+        )
+        .with_idempotency_key("idem-secret");
+        let printed = format!("{req:?}");
+        assert!(!printed.contains("pw-secret-value"));
+        assert!(!printed.contains("rt-secret-value"));
+        assert!(!printed.contains("654321"));
+        assert!(!printed.contains("setup-secret-value"));
+        assert!(!printed.contains("idem-secret"));
+        assert!(printed.contains("password"));
+    }
+
+    #[test]
+    fn decompresses_gzip_and_brotli_and_blocks_zip_bombs() {
+        use std::io::Write;
+        let payload = br#"{"code":0,"message":"ok","data":{"hello":"world"}}"#;
+
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(payload).unwrap();
+        let gz_bytes = gz.finish().unwrap();
+        assert_eq!(
+            decompress_if_needed(Some("gzip"), gz_bytes, 1024).unwrap(),
+            payload
+        );
+
+        let mut br_bytes = Vec::new();
+        {
+            let mut br = brotli::CompressorWriter::new(&mut br_bytes, 4096, 5, 22);
+            br.write_all(payload).unwrap();
+        }
+        assert_eq!(
+            decompress_if_needed(Some("br"), br_bytes, 1024).unwrap(),
+            payload
+        );
+
+        // 解压后超出 max_bytes 必须拒绝（防止压缩炸弹）
+        let huge = vec![b'a'; 4096];
+        let mut gz_huge = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        gz_huge.write_all(&huge).unwrap();
+        let gz_huge_bytes = gz_huge.finish().unwrap();
+        assert!(gz_huge_bytes.len() < 512);
+        let err = decompress_if_needed(Some("gzip"), gz_huge_bytes, 512).unwrap_err();
+        assert_eq!(err.kind, RelayErrorKind::UnexpectedResponse);
+    }
+
+    #[tokio::test]
+    async fn sticky_fallback_on_connect_error_and_safe_retry_invariants() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        // 1) 主端口直接关闭（模拟连接拒绝/SNI RST），备用端口返回 200 OK
+        let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+
+        let fb = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fb_port = fb.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = fb.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf);
+                    let body = r#"{"code":0,"message":"ok","data":{"ping":"pong"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_port}"),
+            &format!("http://127.0.0.1:{fb_port}"),
+        )
+        .unwrap();
+        assert_eq!(client.host(), "127.0.0.1");
+        assert_eq!(client.effective_origin(), client.origin());
+
+        let res: serde_json::Value = client.send(&ApiRequest::get("/ping"), None).await.unwrap();
+        assert_eq!(res["ping"], "pong");
+        // 已记住粘性备用域
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{fb_port}")
+        );
+
+        // 即使无 idempotency_key 的 POST 在主域连接拒绝时也可安全回退（已切粘性直连备用域）
+        let res2: serde_json::Value = client
+            .send(&ApiRequest::post("/ping", json!({})), None)
+            .await
+            .unwrap();
+        assert_eq!(res2["ping"], "pong");
+        let _ = handle.join();
+
+        // 2) 安全重试策略断言：HTTP 响应与无幂等键超时 POST 不得跨域名重放
+        assert!(GatewayClient::can_fallback_retry(
+            &ApiRequest::get("/k"),
+            false
+        ));
+        assert!(GatewayClient::can_fallback_retry(
+            &ApiRequest::post("/k", json!({})).with_idempotency_key("idem-1"),
+            false
+        ));
+        assert!(!GatewayClient::can_fallback_retry(
+            &ApiRequest::post("/k", json!({})),
+            false
+        ));
+        assert!(GatewayClient::can_fallback_retry(
+            &ApiRequest::post("/k", json!({})),
+            true
+        ));
+
+        // 3) 黑洞超时场景：无幂等键 POST 超时不重放写请求，但只读探路后应翻转粘性域至备用域
+        let blackhole = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bh_port = blackhole.local_addr().unwrap().port();
+        let _bh_handle = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = blackhole.accept() {
+                held.push(stream);
+            }
+        });
+
+        let fb2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fb2_port = fb2.local_addr().unwrap().port();
+        let post_replayed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let post_replayed_c = post_replayed.clone();
+        let fb2_handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = fb2.accept() {
+                let mut buf = [0u8; 512];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req_head = String::from_utf8_lossy(&buf[..n]);
+                if req_head.starts_with("POST ") {
+                    post_replayed_c.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                let body = r#"{"code":0,"message":"ok","data":{}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let bh_client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{bh_port}"),
+            &format!("http://127.0.0.1:{fb2_port}"),
+        )
+        .unwrap();
+        let timeout_err = bh_client
+            .send::<serde_json::Value>(
+                &ApiRequest::post("/auth/refresh", json!({}))
+                    .with_timeout(Duration::from_millis(200)),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(timeout_err.kind, RelayErrorKind::Timeout);
+        assert!(!post_replayed.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(
+            bh_client.effective_origin(),
+            format!("http://127.0.0.1:{fb2_port}")
+        );
+        let _ = fb2_handle.join();
+    }
+
+    #[test]
+    fn cn_origin_starts_on_cn_with_unified_host_and_rewrites_return_url() {
+        let cn_client = GatewayClient::new(crate::edition::HOME_CN_URL).unwrap();
+        assert_eq!(cn_client.origin(), crate::edition::HOME_URL);
+        assert_eq!(cn_client.effective_origin(), crate::edition::HOME_CN_URL);
+        assert_eq!(cn_client.host(), "sub2api.luchikey.com");
+
+        let order_req = ApiRequest::post(
+            "/payment/orders",
+            json!({
+                "amount": 100,
+                "return_url": "https://sub2api.luchikey.com/orders?id=1#pay"
+            }),
+        )
+        .with_idempotency_key("11111111-1111-4111-8111-111111111111");
+        let mapped = GatewayClient::request_for_origin(&order_req, crate::edition::HOME_CN_URL);
+        assert_eq!(
+            mapped.body.as_ref().unwrap()["return_url"],
+            "https://sub2api.luchikey.cn/orders?id=1#pay"
+        );
+        let mapped_back =
+            GatewayClient::request_for_origin(mapped.as_ref(), crate::edition::HOME_URL);
+        assert_eq!(
+            mapped_back.body.as_ref().unwrap()["return_url"],
+            "https://sub2api.luchi.cc/orders?id=1#pay"
+        );
+    }
+
+    #[tokio::test]
+    async fn sticky_status_filter_epoch_cas_and_ttl_probe() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        assert!(GatewayClient::is_sticky_http_status(StatusCode::OK));
+        assert!(GatewayClient::is_sticky_http_status(StatusCode::NOT_FOUND));
+        assert!(!GatewayClient::is_sticky_http_status(
+            StatusCode::REQUEST_TIMEOUT
+        ));
+        assert!(!GatewayClient::is_sticky_http_status(
+            StatusCode::TOO_MANY_REQUESTS
+        ));
+        assert!(!GatewayClient::is_sticky_http_status(
+            StatusCode::BAD_GATEWAY
+        ));
+
+        // 1) 备用域返回 502 时不应固化粘性
+        let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+
+        let fb_502 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fb_port = fb_502.local_addr().unwrap().port();
+        let h_502 = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = fb_502.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad",
+                );
+            }
+        });
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_port}"),
+            &format!("http://127.0.0.1:{fb_port}"),
+        )
+        .unwrap();
+        let err = client
+            .send::<serde_json::Value>(&ApiRequest::get("/ping"), None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, Some(502));
+        assert_eq!(client.effective_origin(), client.origin());
+        let _ = h_502.join();
+
+        // 2) TTL 到期后 GET 探回主域并切回
+        let primary = TcpListener::bind("127.0.0.1:0").unwrap();
+        let primary_port = primary.local_addr().unwrap().port();
+        let h_primary = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = primary.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"code":0,"message":"ok","data":{"ok":true}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let client_ttl = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{primary_port}"),
+            &format!("http://127.0.0.1:{dead_port}"),
+        )
+        .unwrap();
+        client_ttl.force_fallback_age_for_test(FALLBACK_TTL + Duration::from_secs(10));
+        assert_ne!(client_ttl.effective_origin(), client_ttl.origin());
+        let res: serde_json::Value = client_ttl
+            .send(&ApiRequest::get("/ping"), None)
+            .await
+            .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(client_ttl.effective_origin(), client_ttl.origin());
+        let _ = h_primary.join();
+
+        // 3) CAS epoch 防陈旧写回
+        client_ttl.commit_sticky_route(0, 1);
+        assert_eq!(client_ttl.effective_origin(), client_ttl.origin());
+    }
+
+    #[tokio::test]
+    async fn three_domain_ring_failover_and_com_initial_origin() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        // 1) 官方三域初始化均共享统一凭据主机名，并按环形顺序输出候选域
+        let cc = GatewayClient::new(crate::edition::HOME_URL).unwrap();
+        assert_eq!(cc.host(), "sub2api.luchikey.com");
+        assert_eq!(
+            cc.candidate_origins(),
+            vec![
+                crate::edition::HOME_URL,
+                crate::edition::HOME_CN_URL,
+                crate::edition::HOME_FALLBACK_URL,
+            ]
+        );
+        let cn = GatewayClient::new(crate::edition::HOME_CN_URL).unwrap();
+        assert_eq!(cn.host(), "sub2api.luchikey.com");
+        assert_eq!(
+            cn.candidate_origins(),
+            vec![
+                crate::edition::HOME_CN_URL,
+                crate::edition::HOME_FALLBACK_URL,
+                crate::edition::HOME_URL,
+            ]
+        );
+        let com = GatewayClient::new(crate::edition::HOME_FALLBACK_URL).unwrap();
+        assert_eq!(com.host(), "sub2api.luchikey.com");
+        assert_eq!(com.effective_origin(), crate::edition::HOME_FALLBACK_URL);
+        assert_eq!(
+            com.candidate_origins(),
+            vec![
+                crate::edition::HOME_FALLBACK_URL,
+                crate::edition::HOME_URL,
+                crate::edition::HOME_CN_URL,
+            ]
+        );
+
+        // 2) 前两域不可达时自动穿透到第 3 域并固化粘性
+        let dead1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead1_port = dead1.local_addr().unwrap().port();
+        drop(dead1);
+        let dead2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead2_port = dead2.local_addr().unwrap().port();
+        drop(dead2);
+
+        let third = TcpListener::bind("127.0.0.1:0").unwrap();
+        let third_port = third.local_addr().unwrap().port();
+        let h_third = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = third.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"code":0,"message":"ok","data":{"node":"third"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let ring_client = GatewayClient::new_with_origins(&[
+            &format!("http://127.0.0.1:{dead1_port}"),
+            &format!("http://127.0.0.1:{dead2_port}"),
+            &format!("http://127.0.0.1:{third_port}"),
+        ])
+        .unwrap();
+        let res: serde_json::Value = ring_client
+            .send(&ApiRequest::get("/ping"), None)
+            .await
+            .unwrap();
+        assert_eq!(res["node"], "third");
+        assert_eq!(
+            ring_client.effective_origin(),
+            format!("http://127.0.0.1:{third_port}")
+        );
+        assert_eq!(
+            ring_client.candidate_origins(),
+            vec![
+                format!("http://127.0.0.1:{third_port}"),
+                format!("http://127.0.0.1:{dead1_port}"),
+                format!("http://127.0.0.1:{dead2_port}"),
+            ]
+        );
+        let _ = h_third.join();
+
+        // 3) ensure_preferred_origin 同样支持穿透两域探测到第 3 域
+        let probe_third = TcpListener::bind("127.0.0.1:0").unwrap();
+        let probe_port = probe_third.local_addr().unwrap().port();
+        let h_probe = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = probe_third.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"code":0,"message":"ok","data":{}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let probe_client = GatewayClient::new_with_origins(&[
+            &format!("http://127.0.0.1:{dead1_port}"),
+            &format!("http://127.0.0.1:{dead2_port}"),
+            &format!("http://127.0.0.1:{probe_port}"),
+        ])
+        .unwrap();
+        probe_client.ensure_preferred_origin().await;
+        assert_eq!(
+            probe_client.effective_origin(),
+            format!("http://127.0.0.1:{probe_port}")
+        );
+        let _ = h_probe.join();
+    }
+
+    #[tokio::test]
+    async fn ensure_preferred_origin_skips_reprobe_during_cooldown() {
+        let l1 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_primary = l1.local_addr().unwrap().port();
+        drop(l1);
+        let l2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_fb = l2.local_addr().unwrap().port();
+        drop(l2);
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_primary}"),
+            &format!("http://127.0.0.1:{dead_fb}"),
+        )
+        .unwrap();
+        client.ensure_preferred_origin().await;
+        assert!(client.last_failed_probe_at.lock().unwrap().is_some());
+        let recorded = *client.last_failed_probe_at.lock().unwrap();
+        client.ensure_preferred_origin().await;
+        assert_eq!(*client.last_failed_probe_at.lock().unwrap(), recorded);
+    }
+
+    #[tokio::test]
+    async fn concurrent_fallback_reads_fan_out_after_first_switch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        // 模拟主域传输立即中断（Windows 对未监听 localhost 端口 SYN 重传 ~2.05s，改由立即断开触发即时传输错误）
+        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        let dead_srv = tokio::spawn(async move {
+            while let Ok((stream, _)) = dead_listener.accept().await {
+                drop(stream);
+            }
+        });
+
+        let fb_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fb_port = fb_listener.local_addr().unwrap().port();
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let active_srv = Arc::clone(&active);
+        let max_srv = Arc::clone(&max_in_flight);
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = fb_listener.accept().await else {
+                    break;
+                };
+                let act = Arc::clone(&active_srv);
+                let mx = Arc::clone(&max_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let cur = act.fetch_add(1, Ordering::SeqCst) + 1;
+                    mx.fetch_max(cur, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    act.fetch_sub(1, Ordering::SeqCst);
+                    let body = r#"{"code":0,"message":"ok","data":{"ok":true}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_port}"),
+            &format!("http://127.0.0.1:{fb_port}"),
+        )
+        .unwrap();
+
+        let started = Instant::now();
+        let req1 = ApiRequest::get("/ping");
+        let req2 = ApiRequest::get("/ping");
+        let req3 = ApiRequest::get("/ping");
+        let req4 = ApiRequest::get("/ping");
+        let (r1, r2, r3, r4) = tokio::join!(
+            client.send::<serde_json::Value>(&req1, None),
+            client.send::<serde_json::Value>(&req2, None),
+            client.send::<serde_json::Value>(&req3, None),
+            client.send::<serde_json::Value>(&req4, None),
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(r1.unwrap()["ok"], true);
+        assert_eq!(r2.unwrap()["ok"], true);
+        assert_eq!(r3.unwrap()["ok"], true);
+        assert_eq!(r4.unwrap()["ok"], true);
+
+        let peak = max_in_flight.load(Ordering::SeqCst);
+        eprintln!("concurrent_fallback_reads peak={peak}, elapsed={elapsed:?}");
+        assert!(
+            peak >= 2,
+            "expected concurrent fan-out after switch, got max_in_flight={peak}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(420),
+            "expected faster than serial 480ms, got {elapsed:?}"
+        );
+        dead_srv.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_non_idempotent_writes_never_replay_and_probe_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let primary_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary_port = primary_listener.local_addr().unwrap().port();
+        let primary_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = primary_listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                });
+            }
+        });
+
+        let fb_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fb_port = fb_listener.local_addr().unwrap().port();
+        let probe_cnt = Arc::new(AtomicUsize::new(0));
+        let post_cnt = Arc::new(AtomicUsize::new(0));
+        let p_srv = Arc::clone(&probe_cnt);
+        let w_srv = Arc::clone(&post_cnt);
+        let fb_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = fb_listener.accept().await else {
+                    break;
+                };
+                let pc = Arc::clone(&p_srv);
+                let wc = Arc::clone(&w_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("POST ") {
+                        wc.fetch_add(1, Ordering::SeqCst);
+                    } else if req.contains("/settings/public") {
+                        pc.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let body = r#"{"code":0,"message":"ok","data":{"ok":true}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{primary_port}"),
+            &format!("http://127.0.0.1:{fb_port}"),
+        )
+        .unwrap();
+
+        let mk = || {
+            ApiRequest::post("/auth/refresh", json!({})).with_timeout(Duration::from_millis(120))
+        };
+        let w1 = mk();
+        let w2 = mk();
+        let w3 = mk();
+        let (e1, e2, e3) = tokio::join!(
+            client.send::<serde_json::Value>(&w1, None),
+            client.send::<serde_json::Value>(&w2, None),
+            client.send::<serde_json::Value>(&w3, None),
+        );
+        assert!(e1.is_err() && e2.is_err() && e3.is_err());
+        assert_eq!(
+            post_cnt.load(Ordering::SeqCst),
+            0,
+            "non-idempotent POST must never replay"
+        );
+        assert_eq!(
+            probe_cnt.load(Ordering::SeqCst),
+            1,
+            "expected single readonly probe"
+        );
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{fb_port}")
+        );
+
+        primary_srv.abort();
+        fb_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_fallback_reads_run_in_parallel_without_probe_lock_serialization() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // 不可达主域（立即断开避免 Windows localhost SYN 重传 2s 干扰并发耗时断言）
+        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        let dead_srv = tokio::spawn(async move {
+            while let Ok((stream, _)) = dead_listener.accept().await {
+                drop(stream);
+            }
+        });
+
+        // 慢备用域：每个请求耗时 350ms，记录峰值并发度
+        let fb_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fb_port = fb_listener.local_addr().unwrap().port();
+        let inflight = Arc::new(AtomicUsize::new(0));
+        let max_inflight = Arc::new(AtomicUsize::new(0));
+        let inflight_srv = Arc::clone(&inflight);
+        let max_srv = Arc::clone(&max_inflight);
+        let fb_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = fb_listener.accept().await else {
+                    break;
+                };
+                let cur = Arc::clone(&inflight_srv);
+                let peak = Arc::clone(&max_srv);
+                tokio::spawn(async move {
+                    let active = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(active, Ordering::SeqCst);
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    let body = r#"{"code":0,"message":"ok","data":{"ok":true}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    cur.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_port}"),
+            &format!("http://127.0.0.1:{fb_port}"),
+        )
+        .unwrap();
+
+        let mk = |path: &str| ApiRequest::get(path).with_timeout(Duration::from_secs(3));
+        let req_a = mk("/a");
+        let req_b = mk("/b");
+        let req_c = mk("/c");
+        let started = Instant::now();
+        let (r1, r2, r3) = tokio::join!(
+            client.send::<serde_json::Value>(&req_a, None),
+            client.send::<serde_json::Value>(&req_b, None),
+            client.send::<serde_json::Value>(&req_c, None),
+        );
+        let elapsed = started.elapsed();
+        assert!(r1.is_ok() && r2.is_ok() && r3.is_ok());
+        assert!(
+            max_inflight.load(Ordering::SeqCst) >= 2,
+            "fallback reads must execute concurrently, observed max_inflight={}",
+            max_inflight.load(Ordering::SeqCst)
+        );
+        assert!(
+            elapsed < Duration::from_millis(950),
+            "3 parallel 350ms fallback reads should not serialize (elapsed={elapsed:?})"
+        );
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{fb_port}")
+        );
+
+        dead_srv.abort();
+        fb_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn ensure_preferred_origin_races_concurrently_past_blackholed_primary() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let bh1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bh1_port = bh1.local_addr().unwrap().port();
+        let bh1_task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = bh1.accept().await {
+                held.push(stream);
+            }
+        });
+
+        let bh2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bh2_port = bh2.local_addr().unwrap().port();
+        let bh2_task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = bh2.accept().await {
+                held.push(stream);
+            }
+        });
+
+        let healthy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let healthy_port = healthy.local_addr().unwrap().port();
+        let healthy_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = healthy.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"code":0,"message":"ok","data":{}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = GatewayClient::new_with_origins(&[
+            &format!("http://127.0.0.1:{bh1_port}"),
+            &format!("http://127.0.0.1:{bh2_port}"),
+            &format!("http://127.0.0.1:{healthy_port}"),
+        ])
+        .unwrap();
+
+        let started = Instant::now();
+        client.ensure_preferred_origin().await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{healthy_port}")
+        );
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "concurrent origin race must not wait for serial 2.5s blackhole timeouts (elapsed={elapsed:?})"
+        );
+
+        // Cross-platform reset_fallback restores primary origin
+        client.reset_fallback();
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{bh1_port}")
+        );
+
+        bh1_task.abort();
+        bh2_task.abort();
+        healthy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn hedged_get_recovers_from_blackhole_and_commits_sticky() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let bh = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bh_port = bh.local_addr().unwrap().port();
+        let bh_task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = bh.accept().await {
+                held.push(stream);
+            }
+        });
+
+        let fb = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fb_port = fb.local_addr().unwrap().port();
+        let fb_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = fb.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"code":0,"message":"ok","data":{"hedged":true}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{bh_port}"),
+            &format!("http://127.0.0.1:{fb_port}"),
+        )
+        .unwrap()
+        .with_hedge_delay_for_test(Duration::from_millis(120));
+
+        let started = Instant::now();
+        let res: serde_json::Value = client
+            .send(&ApiRequest::get("/ping").with_timeout(Duration::from_secs(5)), None)
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(res["hedged"], true);
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{fb_port}")
+        );
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "staggered hedged GET should finish well before primary 5s timeout (elapsed={elapsed:?})"
+        );
+
+        bh_task.abort();
+        fb_task.abort();
+    }
+}

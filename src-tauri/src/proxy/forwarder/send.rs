@@ -1,0 +1,2566 @@
+//! Sending the prepared request upstream over the pooled reqwest client or
+//! the header-case-preserving hyper path.
+
+use super::*;
+use crate::proxy::request_compression::{
+    is_host_in_gzip_cooldown, is_luchikey_gateway_host, luchikey_gateway_family_and_domain,
+    luchikey_gateway_host_for_domain, LUCHIKEY_DOMAIN_SUFFIXES,
+    MIN_COMPRESS_BYTES,
+};
+use flate2::{write::GzEncoder, Compression};
+use std::collections::HashMap;
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
+
+const ASYNC_SHARED_COMPRESS_THRESHOLD_BYTES: usize = 1024 * 1024;
+const MAX_SHARED_COMPRESS_INPUT_BYTES: usize = 32 * 1024 * 1024;
+const SHARED_DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
+static SHARED_COMPRESS_SEMAPHORE: Semaphore = Semaphore::const_new(8);
+
+/// Request body passed from the forwarder to the transport layer.
+///
+/// `Shared(Bytes)` preserves zero-copy client wire bytes from unmodified native
+/// passthrough; `Owned(Vec<u8>)` carries a freshly serialized or modified body.
+#[derive(Debug, Clone)]
+pub(super) enum UpstreamBody {
+    Owned(Vec<u8>),
+    Shared(bytes::Bytes),
+}
+
+impl UpstreamBody {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Owned(v) => v.len(),
+            Self::Shared(b) => b.len(),
+        }
+    }
+}
+
+impl From<Vec<u8>> for UpstreamBody {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Owned(bytes)
+    }
+}
+
+impl From<bytes::Bytes> for UpstreamBody {
+    fn from(bytes: bytes::Bytes) -> Self {
+        Self::Shared(bytes)
+    }
+}
+
+fn is_shared_gzip_disabled_by_env() -> bool {
+    match std::env::var(SHARED_DISABLE_GZIP_ENV)
+        .ok()
+        .as_deref()
+        .map(str::trim)
+    {
+        Some("1") => true,
+        Some(v) if v.eq_ignore_ascii_case("true") => true,
+        _ => false,
+    }
+}
+
+fn is_json_media_type(headers: &http::HeaderMap) -> bool {
+    let Some(ct) = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let media_type = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    media_type == "application/json" || media_type.ends_with("+json")
+}
+
+fn gzip_compress_slice(body: &[u8]) -> Option<Vec<u8>> {
+    let init_cap = (body.len() / 4).clamp(4096, 1024 * 1024);
+    let mut encoder = GzEncoder::new(Vec::with_capacity(init_cap), Compression::fast());
+    encoder.write_all(body).ok()?;
+    let compressed = encoder.finish().ok()?;
+    (compressed.len() < body.len()).then_some(compressed)
+}
+
+/// Compress a shared `Bytes` request body without cloning it into a `Vec<u8>`,
+/// mirroring `request_compression::maybe_compress_request_body_for_host_async`.
+async fn maybe_compress_shared_body_for_host_async(
+    uri: &http::Uri,
+    policy_host: Option<&str>,
+    method: &http::Method,
+    headers: &mut http::HeaderMap,
+    plain: &bytes::Bytes,
+) -> Result<(bytes::Bytes, bool), ProxyError> {
+    if is_shared_gzip_disabled_by_env()
+        || !matches!(
+            *method,
+            http::Method::POST | http::Method::PUT | http::Method::PATCH
+        )
+        || !(MIN_COMPRESS_BYTES..=MAX_SHARED_COMPRESS_INPUT_BYTES).contains(&plain.len())
+        || headers.contains_key(http::header::CONTENT_ENCODING)
+        || headers.contains_key(http::header::TRANSFER_ENCODING)
+        || !policy_host.is_some_and(is_luchikey_gateway_host)
+        || !is_json_media_type(headers)
+        || policy_host.is_some_and(is_host_in_gzip_cooldown)
+    {
+        return Ok((plain.clone(), false));
+    }
+
+    let compressed = if plain.len() < ASYNC_SHARED_COMPRESS_THRESHOLD_BYTES {
+        gzip_compress_slice(plain)
+    } else {
+        let _permit = SHARED_COMPRESS_SEMAPHORE.acquire().await.map_err(|e| {
+            ProxyError::ForwardFailed(format!("Request compression semaphore closed: {e}"))
+        })?;
+        let raw = plain.clone();
+        tokio::task::spawn_blocking(move || gzip_compress_slice(&raw))
+            .await
+            .map_err(|e| {
+                log::warn!("[RequestCompression] spawn_blocking failed: {e}");
+                ProxyError::ForwardFailed(format!("Request compression failed: {e}"))
+            })?
+    };
+
+    let Some(compressed) = compressed else {
+        return Ok((plain.clone(), false));
+    };
+    let Ok(len_header) = http::HeaderValue::from_str(&compressed.len().to_string()) else {
+        return Ok((plain.clone(), false));
+    };
+    let comp_len = compressed.len();
+    headers.insert(
+        http::header::CONTENT_ENCODING,
+        http::HeaderValue::from_static("gzip"),
+    );
+    headers.insert(http::header::CONTENT_LENGTH, len_header);
+    log::debug!(
+        "[RequestCompression] gzipped {} -> {} bytes ({:.1}%) for {}",
+        plain.len(),
+        comp_len,
+        (comp_len as f64 * 100.0) / (plain.len() as f64),
+        uri.path()
+    );
+    Ok((bytes::Bytes::from(compressed), true))
+}
+
+/// Sticky fallback TTL before a single probe checks whether the configured
+/// primary LuchiKey domain has recovered (matches `relay_account::client`).
+pub(crate) const LUCHIKEY_FAILOVER_TTL: Duration = Duration::from_secs(300);
+/// Upper bound on tracked subdomain families in `LuchiKeyDomainHealth`.
+const MAX_DOMAIN_HEALTH_ENTRIES: usize = 64;
+/// Fast per-attempt budget for non-final LuchiKey mirror candidates when failover
+/// is disabled (preventing 600s silent hangs on blackholed mirrors).
+const LUCHIKEY_MULTI_DOMAIN_STREAM_ATTEMPT_BUDGET: Duration = Duration::from_secs(12);
+const LUCHIKEY_MULTI_DOMAIN_NON_STREAM_ATTEMPT_BUDGET: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone)]
+struct DomainRouteState {
+    active_index: usize,
+    epoch: u64,
+    switched_at: Option<Instant>,
+    primary_probe_inflight: bool,
+}
+
+pub(crate) struct LuchiKeyDomainHealth {
+    entries: Mutex<HashMap<String, DomainRouteState>>,
+}
+
+struct DomainProbeGuard<'a> {
+    health: &'a LuchiKeyDomainHealth,
+    family_key: String,
+}
+
+impl Drop for DomainProbeGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.health.entries.lock() {
+            if let Some(state) = map.get_mut(&self.family_key) {
+                state.primary_probe_inflight = false;
+            }
+        }
+    }
+}
+
+pub(crate) struct DomainFailoverPlan<'a> {
+    pub(crate) order: Vec<usize>,
+    pub(crate) start_epoch: u64,
+    pub(crate) probe_primary: bool,
+    _probe_guard: Option<DomainProbeGuard<'a>>,
+}
+
+impl LuchiKeyDomainHealth {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn plan_order_at(
+        &self,
+        family_key: &str,
+        configured_idx: usize,
+        now: Instant,
+    ) -> DomainFailoverPlan<'_> {
+        self.plan_order_at_len(family_key, configured_idx, LUCHIKEY_DOMAIN_SUFFIXES.len(), now)
+    }
+
+    pub(crate) fn plan_order_at_len(
+        &self,
+        family_key: &str,
+        configured_idx: usize,
+        domain_count: usize,
+        now: Instant,
+    ) -> DomainFailoverPlan<'_> {
+        let len = domain_count.max(1);
+        let configured_idx = configured_idx % len;
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let Some(state) = map.get_mut(family_key) else {
+            return DomainFailoverPlan {
+                order: ring_order(configured_idx, len),
+                start_epoch: 0,
+                probe_primary: false,
+                _probe_guard: None,
+            };
+        };
+
+        let active_idx = state.active_index % len;
+        let expired = active_idx != configured_idx
+            && state
+                .switched_at
+                .is_some_and(|at| now.saturating_duration_since(at) >= LUCHIKEY_FAILOVER_TTL);
+
+        if expired && !state.primary_probe_inflight {
+            state.primary_probe_inflight = true;
+            let mut order = Vec::with_capacity(len);
+            order.push(configured_idx);
+            order.push(active_idx);
+            for idx in 0..len {
+                if idx != configured_idx && idx != active_idx {
+                    order.push(idx);
+                }
+            }
+            return DomainFailoverPlan {
+                order,
+                start_epoch: state.epoch,
+                probe_primary: true,
+                _probe_guard: Some(DomainProbeGuard {
+                    health: self,
+                    family_key: family_key.to_string(),
+                }),
+            };
+        }
+
+        DomainFailoverPlan {
+            order: ring_order(active_idx, len),
+            start_epoch: state.epoch,
+            probe_primary: false,
+            _probe_guard: None,
+        }
+    }
+
+    pub(crate) fn commit_healthy_at(
+        &self,
+        family_key: &str,
+        configured_idx: usize,
+        expected_epoch: u64,
+        chosen_idx: usize,
+        now: Instant,
+    ) {
+        let configured_idx = configured_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
+        let chosen_idx = chosen_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        if let Some(state) = map.get_mut(family_key) {
+            if state.epoch != expected_epoch {
+                return;
+            }
+            if state.active_index != chosen_idx {
+                state.active_index = chosen_idx;
+                state.epoch = state.epoch.saturating_add(1);
+                state.switched_at = (chosen_idx != configured_idx).then_some(now);
+            } else if chosen_idx != configured_idx {
+                state.switched_at = Some(now);
+            } else {
+                state.switched_at = None;
+            }
+            return;
+        }
+
+        if chosen_idx == configured_idx {
+            return;
+        }
+        if map.len() >= MAX_DOMAIN_HEALTH_ENTRIES {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, state)| state.switched_at.unwrap_or(now))
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        map.insert(
+            family_key.to_string(),
+            DomainRouteState {
+                active_index: chosen_idx,
+                epoch: 1,
+                switched_at: Some(now),
+                primary_probe_inflight: false,
+            },
+        );
+    }
+
+    pub(crate) fn refresh_fallback_timer_at(&self, family_key: &str, configured_idx: usize, now: Instant) {
+        let configured_idx = configured_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(state) = map.get_mut(family_key) {
+            if state.active_index != configured_idx {
+                state.switched_at = Some(now);
+            }
+        }
+    }
+
+    pub(crate) fn reset(&self) {
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.clear();
+    }
+
+    /// Resolve the currently preferred healthy mirror host for a LuchiKey gateway host
+    /// (used by connection pre-warming so it warms the active sticky mirror instead of a dead primary).
+    pub(crate) fn preferred_host_for_host(&self, host: &str) -> Option<String> {
+        let (family_key, _configured_idx) = split_luchikey_gateway_host(host)?;
+        let map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = map.get(&family_key)?;
+        let idx = state.active_index % LUCHIKEY_DOMAIN_SUFFIXES.len();
+        Some(luchikey_gateway_host_for_domain(&family_key, idx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_index_for(&self, family_key: &str) -> Option<usize> {
+        let map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(family_key).map(|s| s.active_index)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_fallback_age_for_test(&self, family_key: &str, active_index: usize, age: Duration) {
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = map
+            .entry(family_key.to_string())
+            .or_insert_with(|| DomainRouteState {
+                active_index,
+                epoch: 0,
+                switched_at: None,
+                primary_probe_inflight: false,
+            });
+        entry.active_index = active_index % LUCHIKEY_DOMAIN_SUFFIXES.len();
+        entry.epoch = entry.epoch.saturating_add(1);
+        entry.switched_at = Instant::now().checked_sub(age);
+        entry.primary_probe_inflight = false;
+    }
+}
+
+pub(crate) fn global_luchikey_domain_health() -> &'static LuchiKeyDomainHealth {
+    static HEALTH: OnceLock<LuchiKeyDomainHealth> = OnceLock::new();
+    HEALTH.get_or_init(LuchiKeyDomainHealth::new)
+}
+
+/// Reset sticky LuchiKey inference domain fallback state (e.g., on OS resume or proxy change).
+pub(crate) fn reset_luchikey_domain_health() {
+    global_luchikey_domain_health().reset();
+}
+
+fn ring_order(start: usize, len: usize) -> Vec<usize> {
+    (0..len).map(|offset| (start + offset) % len).collect()
+}
+
+/// Splits a validated LuchiKey gateway host (`*.luchi.cc` / `*.luchikey.org` / `*.luchikey.cn` / `*.luchikey.com`)
+/// into `(logical_family_prefix, domain_suffix_index)`.
+fn split_luchikey_gateway_host(host: &str) -> Option<(String, usize)> {
+    luchikey_gateway_family_and_domain(host)
+}
+
+/// Rewrites `uri`'s host to `target_host`, preserving scheme, optional userinfo/port,
+/// path, and query verbatim. Returns `(new_uri, new_url, host_header_authority)`.
+fn rewrite_uri_for_host(uri: &http::Uri, target_host: &str) -> Option<(http::Uri, String, String)> {
+    let mut parts = uri.clone().into_parts();
+    let old_authority = parts.authority.as_ref()?;
+    let userinfo = old_authority.as_str().split_once('@').map(|(u, _)| u);
+    let port = old_authority.port_u16();
+    let host_header = match port {
+        Some(p) => format!("{target_host}:{p}"),
+        None => target_host.to_string(),
+    };
+    let authority_str = match userinfo {
+        Some(u) => format!("{u}@{host_header}"),
+        None => host_header.clone(),
+    };
+    parts.authority = Some(authority_str.parse().ok()?);
+    let new_uri = http::Uri::from_parts(parts).ok()?;
+    let new_url = new_uri.to_string();
+    Some((new_uri, new_url, host_header))
+}
+
+/// Replaces `Host` header value in-place when present, preserving header order.
+fn replace_host_header(headers: &mut http::HeaderMap, authority: &str) {
+    let Ok(value) = http::HeaderValue::from_str(authority) else {
+        return;
+    };
+    let count = headers.get_all(http::header::HOST).iter().count();
+    if count == 1 {
+        if let Some(slot) = headers.get_mut(http::header::HOST) {
+            *slot = value;
+        }
+    } else if count > 1 {
+        headers.insert(http::header::HOST, value);
+    }
+}
+
+/// Pre-first-byte HTTP status codes that justify transparent LuchiKey mirror rotation
+/// (gateway errors 502/503/504 + Cloudflare origin errors 520..=526, 530).
+pub(crate) fn is_luchikey_failover_http_status(status: http::StatusCode) -> bool {
+    matches!(status.as_u16(), 502 | 503 | 504 | 520..=526 | 530)
+}
+
+/// HTTP status codes proving the mirror domain itself is reachable (matches `relay_account::client`).
+fn is_luchikey_sticky_healthy_status(status: http::StatusCode) -> bool {
+    let code = status.as_u16();
+    code < 500 && code != 408 && code != 429
+}
+
+/// Pre-first-byte transport/timeout errors eligible for LuchiKey 3-domain failover.
+fn is_luchikey_failover_proxy_error(error: &ProxyError) -> bool {
+    matches!(error, ProxyError::ForwardFailed(_) | ProxyError::Timeout(_))
+}
+
+#[derive(Debug, Clone)]
+struct UpstreamCandidate {
+    uri: http::Uri,
+    url: String,
+    target_for_log: String,
+    policy_host: Option<String>,
+    host_header: Option<String>,
+    domain_index: Option<usize>,
+}
+
+fn is_socks_proxy_url(url: &str) -> bool {
+    url.trim()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("socks"))
+}
+
+impl RequestForwarder {
+    /// Send one prepared request. Streaming requests bound only the wait for
+    /// response headers (first-byte timeout); the body is left to the stream
+    /// processor's idle timeout.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_upstream(
+        &self,
+        url: &str,
+        target_for_log: &str,
+        method: &http::Method,
+        headers: http::HeaderMap,
+        extensions: &Extensions,
+        body_bytes: impl Into<UpstreamBody>,
+        request_is_streaming: bool,
+        preserve_exact_header_case: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<ProxyResponse, ProxyError> {
+        self.send_upstream_with_policy_host(
+            url,
+            target_for_log,
+            method,
+            headers,
+            extensions,
+            body_bytes,
+            request_is_streaming,
+            preserve_exact_header_case,
+            deadline,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_upstream_with_policy_host(
+        &self,
+        url: &str,
+        target_for_log: &str,
+        method: &http::Method,
+        headers: http::HeaderMap,
+        extensions: &Extensions,
+        body_bytes: impl Into<UpstreamBody>,
+        request_is_streaming: bool,
+        preserve_exact_header_case: bool,
+        deadline: Option<tokio::time::Instant>,
+        compression_policy_host_override: Option<&str>,
+    ) -> Result<ProxyResponse, ProxyError> {
+        let body_bytes = body_bytes.into();
+        let uri: http::Uri = url.parse().map_err(|e| {
+            log::warn!("Invalid upstream URL ({target_for_log}): {e}");
+            ProxyError::ForwardFailed(format!("Invalid upstream URL: {e}"))
+        })?;
+
+        let health = global_luchikey_domain_health();
+        if let Some((family_key, configured_idx)) = uri
+            .host()
+            .and_then(split_luchikey_gateway_host)
+            .filter(|_| compression_policy_host_override.is_none())
+        {
+            let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
+            let mut candidates = Vec::with_capacity(plan.order.len());
+            for domain_idx in &plan.order {
+                let target_host = luchikey_gateway_host_for_domain(&family_key, *domain_idx);
+                if let Some((cand_uri, cand_url, cand_host_header)) =
+                    rewrite_uri_for_host(&uri, &target_host)
+                {
+                    let cand_log = crate::redact_url_for_log(&cand_url);
+                    candidates.push(UpstreamCandidate {
+                        uri: cand_uri,
+                        url: cand_url,
+                        target_for_log: cand_log,
+                        policy_host: Some(target_host),
+                        host_header: Some(cand_host_header),
+                        domain_index: Some(*domain_idx),
+                    });
+                }
+            }
+            if candidates.len() > 1 {
+                return self
+                    .send_upstream_candidates(
+                        candidates,
+                        Some((health, &family_key, configured_idx, &plan)),
+                        method,
+                        headers,
+                        extensions,
+                        body_bytes,
+                        request_is_streaming,
+                        preserve_exact_header_case,
+                        deadline,
+                    )
+                    .await;
+            }
+        }
+
+        let single = UpstreamCandidate {
+            policy_host: compression_policy_host_override
+                .map(str::to_string)
+                .or_else(|| uri.host().map(str::to_string)),
+            uri,
+            url: url.to_string(),
+            target_for_log: target_for_log.to_string(),
+            host_header: None,
+            domain_index: None,
+        };
+        self.send_upstream_candidates(
+            vec![single],
+            None,
+            method,
+            headers,
+            extensions,
+            body_bytes,
+            request_is_streaming,
+            preserve_exact_header_case,
+            deadline,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_upstream_with_luchikey_targets(
+        &self,
+        configured_host: &str,
+        domain_urls: [&str; 3],
+        health: &LuchiKeyDomainHealth,
+        method: &http::Method,
+        headers: http::HeaderMap,
+        extensions: &Extensions,
+        body_bytes: impl Into<UpstreamBody>,
+        request_is_streaming: bool,
+        preserve_exact_header_case: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<ProxyResponse, ProxyError> {
+        let body_bytes = body_bytes.into();
+        let (family_key, configured_idx) =
+            split_luchikey_gateway_host(configured_host).expect("test host must be LuchiKey host");
+        let plan = health.plan_order_at_len(&family_key, configured_idx, domain_urls.len(), Instant::now());
+        let mut candidates = Vec::with_capacity(domain_urls.len());
+        for domain_idx in &plan.order {
+            let url = domain_urls[*domain_idx];
+            let uri: http::Uri = url.parse().expect("valid test candidate url");
+            let host_header = uri.authority().map(|a| a.as_str().to_string());
+            let logical_host = luchikey_gateway_host_for_domain(&family_key, *domain_idx);
+            candidates.push(UpstreamCandidate {
+                uri,
+                url: url.to_string(),
+                target_for_log: logical_host.clone(),
+                policy_host: Some(logical_host),
+                host_header,
+                domain_index: Some(*domain_idx),
+            });
+        }
+        self.send_upstream_candidates(
+            candidates,
+            Some((health, &family_key, configured_idx, &plan)),
+            method,
+            headers,
+            extensions,
+            body_bytes,
+            request_is_streaming,
+            preserve_exact_header_case,
+            deadline,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_upstream_candidates(
+        &self,
+        candidates: Vec<UpstreamCandidate>,
+        failover_ctx: Option<(&LuchiKeyDomainHealth, &str, usize, &DomainFailoverPlan<'_>)>,
+        method: &http::Method,
+        mut base_headers: http::HeaderMap,
+        extensions: &Extensions,
+        body_bytes: UpstreamBody,
+        request_is_streaming: bool,
+        preserve_exact_header_case: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<ProxyResponse, ProxyError> {
+        let timeout = if self.non_streaming_timeout.is_zero() {
+            std::time::Duration::from_secs(600) // 默认 600 秒
+        } else {
+            self.non_streaming_timeout
+        };
+        let started = tokio::time::Instant::now();
+        if deadline.is_some_and(|at| at <= started) {
+            return Err(ProxyError::Timeout(
+                "Copilot Auto request deadline elapsed".into(),
+            ));
+        }
+
+        // 纵深防御：剥离 hop-by-hop 请求头（如客户端发来的 Connection: close），
+        // 防止污染上游长连接池（reqwest HTTP/1.1 & HTTP/2 及 hyper_client raw 池）。
+        strip_hop_by_hop_request_headers(&mut base_headers);
+
+        let multi_candidate = candidates.len() > 1;
+        let mut raw_body_opt = Some(body_bytes);
+        let mut shared_plain_body: Option<bytes::Bytes> = None;
+        let mut cached_gzip_body: Option<bytes::Bytes> = None;
+        let mut compression_permanently_skipped = false;
+        let mut last_error: Option<ProxyError> = None;
+
+        for (attempt_pos, candidate) in candidates.iter().enumerate() {
+            let has_more_candidates = attempt_pos + 1 < candidates.len();
+            let attempt_started = tokio::time::Instant::now();
+            if deadline.is_some_and(|at| at <= attempt_started) {
+                return Err(last_error.unwrap_or_else(|| {
+                    ProxyError::Timeout("Copilot Auto request deadline elapsed".into())
+                }));
+            }
+
+            // 两条传输路径都使用首包超时等待响应头，并受 Copilot Auto 总截止时间约束。
+            // 多域容灾的非末尾候选施加短超时预算，避免单卡默认 600s 兜底把黑洞镜像拖死。
+            let multi_domain_budget = if has_more_candidates {
+                if request_is_streaming {
+                    Some(LUCHIKEY_MULTI_DOMAIN_STREAM_ATTEMPT_BUDGET)
+                } else {
+                    Some(LUCHIKEY_MULTI_DOMAIN_NON_STREAM_ATTEMPT_BUDGET)
+                }
+            } else {
+                None
+            };
+            let effective_deadline = if request_is_streaming {
+                let configured = if self.streaming_first_byte_timeout.is_zero() {
+                    timeout
+                } else {
+                    self.streaming_first_byte_timeout
+                };
+                let capped = multi_domain_budget
+                    .map(|b| configured.min(b))
+                    .unwrap_or(configured);
+                let header_deadline = attempt_started + capped;
+                Some(
+                    deadline
+                        .map(|at| at.min(header_deadline))
+                        .unwrap_or(header_deadline),
+                )
+            } else if let Some(budget) = multi_domain_budget {
+                let capped_deadline = attempt_started + timeout.min(budget);
+                Some(
+                    deadline
+                        .map(|at| at.min(capped_deadline))
+                        .unwrap_or(capped_deadline),
+                )
+            } else {
+                deadline
+            };
+            let send_timeout = effective_deadline
+                .map(|at| at.saturating_duration_since(attempt_started))
+                .unwrap_or(timeout);
+
+            // 获取有效代理 URL（显式全局代理优先，否则解析系统/环境变量代理；本机地址直连）
+            let (upstream_proxy_url, _client) =
+                crate::proxy::http_client::upstream_for_url(&candidate.url);
+            let effective_proxy_url = upstream_proxy_url
+                .or_else(|| crate::proxy::http_client::effective_proxy_url_for(&candidate.url));
+            // SOCKS 代理不支持 HTTP CONNECT 隧道，需要用 reqwest
+            let is_socks_proxy = effective_proxy_url
+                .as_deref()
+                .map(is_socks_proxy_url)
+                .unwrap_or(false);
+
+            let mut headers = if multi_candidate {
+                base_headers.clone()
+            } else {
+                std::mem::take(&mut base_headers)
+            };
+            if let Some(ref host_authority) = candidate.host_header {
+                replace_host_header(&mut headers, host_authority);
+            }
+
+            let policy_host = candidate.policy_host.as_deref();
+            let (body, compressed_by_proxy) = if !multi_candidate {
+                match raw_body_opt.take() {
+                    Some(UpstreamBody::Owned(mut owned_body)) => {
+                        // 统一在传输分叉前执行条件 Gzip 压缩，确保 Claude / Codex / Gemini / Antigravity / SOCKS5 均生效
+                        let compressed =
+                            crate::proxy::request_compression::maybe_compress_request_body_for_host_async(
+                                &candidate.uri,
+                                policy_host,
+                                method,
+                                &mut headers,
+                                &mut owned_body,
+                            )
+                            .await?;
+                        (bytes::Bytes::from(owned_body), compressed)
+                    }
+                    Some(UpstreamBody::Shared(shared)) => {
+                        shared_plain_body = Some(shared.clone());
+                        maybe_compress_shared_body_for_host_async(
+                            &candidate.uri,
+                            policy_host,
+                            method,
+                            &mut headers,
+                            &shared,
+                        )
+                        .await?
+                    }
+                    None => (bytes::Bytes::new(), false),
+                }
+            } else {
+                let host_cooling_down = policy_host
+                    .is_some_and(crate::proxy::request_compression::is_host_in_gzip_cooldown);
+                if let (false, Some(gz)) = (host_cooling_down, cached_gzip_body.as_ref()) {
+                    if let Ok(len_header) = http::HeaderValue::from_str(&gz.len().to_string()) {
+                        headers.insert(
+                            http::header::CONTENT_ENCODING,
+                            http::HeaderValue::from_static("gzip"),
+                        );
+                        headers.insert(http::header::CONTENT_LENGTH, len_header);
+                        (gz.clone(), true)
+                    } else if let Some(plain) = shared_plain_body.as_ref() {
+                        (plain.clone(), false)
+                    } else {
+                        (gz.clone(), true)
+                    }
+                } else if let Some(initial) = raw_body_opt.take() {
+                    // Attempt 0: consume `Owned(Vec<u8>)` or borrow `Shared(Bytes)` directly
+                    // without cloning the 5–10 MiB plaintext buffer.
+                    match initial {
+                        UpstreamBody::Owned(mut owned_body) => {
+                            if host_cooling_down {
+                                let plain = bytes::Bytes::from(owned_body);
+                                shared_plain_body = Some(plain.clone());
+                                (plain, false)
+                            } else {
+                                let compressed =
+                                    crate::proxy::request_compression::maybe_compress_request_body_for_host_async(
+                                        &candidate.uri,
+                                        policy_host,
+                                        method,
+                                        &mut headers,
+                                        &mut owned_body,
+                                    )
+                                    .await?;
+                                let body_bytes = bytes::Bytes::from(owned_body);
+                                if compressed {
+                                    cached_gzip_body = Some(body_bytes.clone());
+                                } else {
+                                    compression_permanently_skipped = true;
+                                    shared_plain_body = Some(body_bytes.clone());
+                                }
+                                (body_bytes, compressed)
+                            }
+                        }
+                        UpstreamBody::Shared(shared) => {
+                            shared_plain_body = Some(shared.clone());
+                            if host_cooling_down {
+                                (shared, false)
+                            } else {
+                                let (body_bytes, compressed) =
+                                    maybe_compress_shared_body_for_host_async(
+                                        &candidate.uri,
+                                        policy_host,
+                                        method,
+                                        &mut headers,
+                                        &shared,
+                                    )
+                                    .await?;
+                                if compressed {
+                                    cached_gzip_body = Some(body_bytes.clone());
+                                } else {
+                                    compression_permanently_skipped = true;
+                                }
+                                (body_bytes, compressed)
+                            }
+                        }
+                    }
+                } else if host_cooling_down || compression_permanently_skipped {
+                    if let Some(plain) = shared_plain_body.as_ref() {
+                        (plain.clone(), false)
+                    } else if let Some(gz) = cached_gzip_body.as_ref() {
+                        // Rare path: attempt 0 compressed an owned Vec, failed over, and this
+                        // mirror is in 415 cooldown -> lazily restore exact plaintext once.
+                        let mut scratch_headers = headers.clone();
+                        let restored =
+                            crate::proxy::request_compression::rollback_compressed_request_for_415(
+                                &mut scratch_headers,
+                                gz,
+                            )?;
+                        let plain = bytes::Bytes::from(restored);
+                        shared_plain_body = Some(plain.clone());
+                        (plain, false)
+                    } else {
+                        (bytes::Bytes::new(), false)
+                    }
+                } else if let Some(plain) = shared_plain_body.as_ref() {
+                    let (body_bytes, compressed) = maybe_compress_shared_body_for_host_async(
+                        &candidate.uri,
+                        policy_host,
+                        method,
+                        &mut headers,
+                        plain,
+                    )
+                    .await?;
+                    if compressed {
+                        cached_gzip_body = Some(body_bytes.clone());
+                    } else {
+                        compression_permanently_skipped = true;
+                    }
+                    (body_bytes, compressed)
+                } else {
+                    (bytes::Bytes::new(), false)
+                }
+            };
+
+            let send_result = self
+                .send_once(
+                    &candidate.uri,
+                    &candidate.url,
+                    &candidate.target_for_log,
+                    method,
+                    &headers,
+                    extensions,
+                    body.clone(),
+                    request_is_streaming,
+                    preserve_exact_header_case,
+                    is_socks_proxy,
+                    effective_proxy_url.as_deref(),
+                    effective_deadline,
+                    deadline,
+                    send_timeout,
+                )
+                .await;
+
+            // 若代理主动启用了 gzip 上传压缩而上游返回 415 Unsupported Media Type：
+            // 立刻对该主机写入冷却期、无损还原原始请求体并去掉 Content-Encoding 后原地重试一次。
+            let send_result = match send_result {
+                Ok(response)
+                    if compressed_by_proxy
+                        && response.status() == http::StatusCode::UNSUPPORTED_MEDIA_TYPE =>
+                {
+                    if let Some(host) = policy_host {
+                        crate::proxy::request_compression::record_host_gzip_415_for_host(host);
+                    }
+                    let now = tokio::time::Instant::now();
+                    let deadline_passed = effective_deadline.is_some_and(|at| at <= now);
+                    if !deadline_passed {
+                        let restored_bytes = if let Some(plain) = shared_plain_body.as_ref() {
+                            http::HeaderValue::from_str(&plain.len().to_string())
+                                .map(|len_header| {
+                                    headers.remove(http::header::CONTENT_ENCODING);
+                                    headers.insert(http::header::CONTENT_LENGTH, len_header);
+                                    plain.clone()
+                                })
+                                .map_err(|e| {
+                                    ProxyError::ForwardFailed(format!(
+                                        "Invalid restored Content-Length header: {e}"
+                                    ))
+                                })
+                        } else {
+                            crate::proxy::request_compression::rollback_compressed_request_for_415(
+                                &mut headers,
+                                &body,
+                            )
+                            .map(|restored| {
+                                let restored = bytes::Bytes::from(restored);
+                                shared_plain_body = Some(restored.clone());
+                                restored
+                            })
+                        };
+                        match restored_bytes {
+                            Ok(restored) => {
+                                log::warn!(
+                                    "[RequestCompression] Upstream {} returned 415 for gzipped request; cooling down host and retrying uncompressed",
+                                    candidate.target_for_log
+                                );
+                                // 尽量排空小体积 415 响应体，保持底层长连接可复用
+                                let _ = response.bytes_with_limit(16 * 1024).await;
+                                let retry_timeout = effective_deadline
+                                    .map(|at| {
+                                        at.saturating_duration_since(tokio::time::Instant::now())
+                                    })
+                                    .unwrap_or(timeout);
+                                self.send_once(
+                                    &candidate.uri,
+                                    &candidate.url,
+                                    &candidate.target_for_log,
+                                    method,
+                                    &headers,
+                                    extensions,
+                                    restored,
+                                    request_is_streaming,
+                                    preserve_exact_header_case,
+                                    is_socks_proxy,
+                                    effective_proxy_url.as_deref(),
+                                    effective_deadline,
+                                    deadline,
+                                    retry_timeout,
+                                )
+                                .await
+                            }
+                            Err(err) => {
+                                log::warn!(
+                                    "[RequestCompression] Failed to restore body after 415 for {}: {err}",
+                                    candidate.target_for_log
+                                );
+                                Ok(response)
+                            }
+                        }
+                    } else {
+                        Ok(response)
+                    }
+                }
+                other => other,
+            };
+
+            match send_result {
+                Ok(response) => {
+                    let status = response.status();
+                    if multi_candidate && is_luchikey_failover_http_status(status) {
+                        if let Some((health, family_key, configured_idx, plan)) = failover_ctx {
+                            if plan.probe_primary && attempt_pos == 0 {
+                                health.refresh_fallback_timer_at(
+                                    family_key,
+                                    configured_idx,
+                                    Instant::now(),
+                                );
+                            }
+                        }
+                        let outer_deadline_passed =
+                            deadline.is_some_and(|at| at <= tokio::time::Instant::now());
+                        if has_more_candidates && !outer_deadline_passed {
+                            log::warn!(
+                                "[Forwarder] LuchiKey upstream {} returned HTTP {}; failing over to next domain",
+                                candidate.target_for_log,
+                                status.as_u16()
+                            );
+                            // 排空小体积错误响应体以保持连接池整洁；首字节尚未发往客户端
+                            let _ = response.bytes_with_limit(16 * 1024).await;
+                            continue;
+                        }
+                        return Ok(response);
+                    }
+
+                    if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
+                        (failover_ctx, candidate.domain_index)
+                    {
+                        if is_luchikey_sticky_healthy_status(status) {
+                            health.commit_healthy_at(
+                                family_key,
+                                configured_idx,
+                                plan.start_epoch,
+                                domain_idx,
+                                Instant::now(),
+                            );
+                        }
+                    }
+                    return Ok(response);
+                }
+                Err(err) => {
+                    if multi_candidate && is_luchikey_failover_proxy_error(&err) {
+                        if let Some((health, family_key, configured_idx, plan)) = failover_ctx {
+                            if plan.probe_primary && attempt_pos == 0 {
+                                health.refresh_fallback_timer_at(
+                                    family_key,
+                                    configured_idx,
+                                    Instant::now(),
+                                );
+                            }
+                        }
+                        let outer_deadline_passed =
+                            deadline.is_some_and(|at| at <= tokio::time::Instant::now());
+                        if has_more_candidates && !outer_deadline_passed {
+                            log::warn!(
+                                "[Forwarder] LuchiKey upstream {} failed before response headers ({err}); failing over to next domain",
+                                candidate.target_for_log
+                            );
+                            last_error = Some(err);
+                            continue;
+                        }
+                    }
+                    return Err(err);
+                }
+            }
+        }
+
+        Err(last_error.unwrap_or_else(|| {
+            ProxyError::ForwardFailed("No upstream candidates available".into())
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_once(
+        &self,
+        uri: &http::Uri,
+        url: &str,
+        target_for_log: &str,
+        method: &http::Method,
+        headers: &http::HeaderMap,
+        extensions: &Extensions,
+        body: bytes::Bytes,
+        request_is_streaming: bool,
+        preserve_exact_header_case: bool,
+        is_socks_proxy: bool,
+        effective_proxy_url: Option<&str>,
+        effective_deadline: Option<tokio::time::Instant>,
+        deadline: Option<tokio::time::Instant>,
+        send_timeout: std::time::Duration,
+    ) -> Result<ProxyResponse, ProxyError> {
+        let luchikey_h2_exempt = uri.host().is_some_and(is_luchikey_gateway_host);
+        Ok(
+            if should_use_pooled_reqwest_client(
+                is_socks_proxy,
+                preserve_exact_header_case,
+                uri.host(),
+            ) {
+                // OpenAI / Copilot / Codex 类后端及自家 LuchiKey 3 域网关（Nginx + Sub2API，
+                // RFC 7540/9113 HTTP/2 header 全小写无关）均走 reqwest HTTP/2 连接池，享受
+                // H2 多路复用、http2_adaptive_window 与 idle keep-alive；SOCKS5 也只能走 reqwest。
+                log::debug!(
+                    "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, luchikey_h2_exempt={luchikey_h2_exempt}, socks_proxy={is_socks_proxy})"
+                );
+                let mut client = crate::proxy::http_client::forwarder_no_redirect_for_url(url)
+                    .map_err(ProxyError::ConfigError)?;
+                // 最多发送两次。未配置显式代理时客户端按「跟随系统代理」构建，而系统代理只在
+                // 构建时解析一次：系统代理在运行期退出或换端口后，全局客户端还往旧端口连、
+                // 立刻被拒。连接被拒就换一个按当前系统代理状态新建的候选客户端再试一次，重试
+                // 成功才替换全局客户端；重试也被拒说明与系统代理无关，别的上游的连接池不受影响。
+                // 重试用的是候选客户端时，记下它新建时看到的全局代际，成功后据此判断能否替换全局客户端
+                let mut candidate_generation = None;
+                let response = loop {
+                    let mut request = client.request(method.clone(), url);
+                    if request_is_streaming {
+                        // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
+                        // 的首包/静默期超时控制，避免长流被总时长误杀。
+                        // Only bound waiting for response headers here. Once headers arrive the
+                        // stream owns its first-chunk and idle windows; a short total reqwest
+                        // timeout would truncate otherwise healthy long completions.
+                        request = request.timeout(std::time::Duration::from_secs(24 * 60 * 60));
+                    } else if deadline.is_some() || !self.non_streaming_timeout.is_zero() {
+                        // 有总截止时间时只拿剩余时间，重试不会重新获得完整的 send_timeout
+                        let remaining = effective_deadline.map_or(send_timeout, |at| {
+                            at.saturating_duration_since(tokio::time::Instant::now())
+                        });
+                        request = request.timeout(remaining);
+                    }
+                    request = apply_reqwest_request_headers(request, headers);
+                    let header_deadline = if request_is_streaming {
+                        Some(effective_deadline.expect("streaming requests have a header deadline"))
+                    } else {
+                        None
+                    };
+                    let send = request.body(body.clone()).send();
+                    match send_awaiting_headers(send, header_deadline).await {
+                        Ok(response) => break Ok(response),
+                        Err(SendError::FirstByteTimeout) => {
+                            break Err(ProxyError::Timeout(format!(
+                                "流式响应首包超时: {}s（上游未返回响应头）",
+                                send_timeout.as_secs()
+                            )));
+                        }
+                        Err(SendError::Transport(error)) => {
+                            // 截止时间已过就不再重试，保留原始连接错误
+                            let deadline_passed = effective_deadline
+                                .is_some_and(|at| at <= tokio::time::Instant::now());
+                            let candidate = if candidate_generation.is_none()
+                                && !deadline_passed
+                                && is_stale_system_proxy_refusal(&error, url)
+                            {
+                                crate::proxy::http_client::invalidate_system_proxy_cache();
+                                crate::proxy::http_client::system_proxy_no_redirect_candidate()
+                            } else {
+                                None
+                            };
+                            match candidate {
+                                Some((fresh, seen_generation)) => {
+                                    log::warn!(
+                                    "[Forwarder] System proxy connection refused for {target_for_log}, retrying with refreshed system-proxy client"
+                                );
+                                    client = fresh;
+                                    candidate_generation = Some(seen_generation);
+                                }
+                                None => break Err(map_reqwest_send_error(error)),
+                            }
+                        }
+                    }
+                };
+                let response = response?;
+                if let Some(seen_generation) = candidate_generation {
+                    crate::proxy::http_client::adopt_system_proxy_no_redirect_candidate(
+                        client,
+                        seen_generation,
+                    );
+                }
+                ProxyResponse::Reqwest(response)
+            } else {
+                // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
+                // 如果有 HTTP 代理，hyper_client 会用 CONNECT 隧道穿过代理
+                let send = crate::proxy::hyper_client::send_request(
+                    uri.clone(),
+                    target_for_log,
+                    method.clone(),
+                    headers.clone(),
+                    extensions.clone(),
+                    body,
+                    send_timeout,
+                    effective_proxy_url,
+                );
+                if let Some(deadline) = effective_deadline {
+                    tokio::time::timeout_at(deadline, send)
+                        .await
+                        .map_err(|_| {
+                            ProxyError::Timeout("Upstream response header deadline elapsed".into())
+                        })??
+                } else {
+                    send.await?
+                }
+            },
+        )
+    }
+}
+
+/// Copies prepared outbound headers onto a `reqwest::RequestBuilder`, omitting `Host`.
+///
+/// `OutboundHeaderPlan` and `replace_host_header` populate `Host` for the raw HTTP/1.1
+/// `hyper_client` path. On the pooled `reqwest` path, `hyper-util` already populates
+/// `Host` automatically for HTTP/1.1 (`set_host = true`), whereas over HTTP/2 (`h2`)
+/// forwarding an explicit `Host` header makes `h2` emit BOTH `:authority` and `host` in
+/// the same HEADERS frame — which Nginx 1.26+ rejects immediately with `400 Bad Request`.
+fn apply_reqwest_request_headers(
+    mut request: reqwest::RequestBuilder,
+    headers: &http::HeaderMap,
+) -> reqwest::RequestBuilder {
+    for (key, value) in headers {
+        if key == http::header::HOST {
+            continue;
+        }
+        request = request.header(key, value);
+    }
+    request
+}
+
+/// Decide whether an upstream request should use the pooled `reqwest` client (HTTP/2
+/// multiplexing + adaptive window + keep-alive) rather than the HTTP/1.1 raw header-case
+/// preserving `hyper_client` path.
+///
+/// LuchiKey's own 3-domain gateways (`*.luchikey.com`, `*.luchikey.cn`, `*.luchi.cc`)
+/// terminate on Nginx + Sub2API and are strictly header-case-insensitive (and RFC 7540/9113
+/// mandates lowercase headers on HTTP/2), so exempting them lets Claude/Anthropic traffic
+/// reuse HTTP/2 streams instead of falling back to HTTP/1.1 per-request connections.
+/// Third-party upstreams keep exact HTTP/1.1 header casing unchanged.
+pub(super) fn should_use_pooled_reqwest_client(
+    is_socks_proxy: bool,
+    preserve_exact_header_case: bool,
+    target_host: Option<&str>,
+) -> bool {
+    is_socks_proxy
+        || !preserve_exact_header_case
+        || target_host.is_some_and(is_luchikey_gateway_host)
+}
+
+/// pooled reqwest 路径一次发送没拿到响应头
+enum SendError {
+    /// 流式请求在首包截止时间内没等到响应头
+    FirstByteTimeout,
+    /// 传输失败。保留 reqwest 原始错误，调用方据此判断要不要换客户端重试
+    Transport(reqwest::Error),
+}
+
+/// 发送请求，只等响应头；响应体交给 response_processor 的首包/静默期超时控制
+async fn send_awaiting_headers(
+    send: impl std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
+    header_deadline: Option<tokio::time::Instant>,
+) -> Result<reqwest::Response, SendError> {
+    let response = match header_deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, send)
+            .await
+            .map_err(|_| SendError::FirstByteTimeout)?,
+        None => send.await,
+    };
+    response.map_err(SendError::Transport)
+}
+
+/// 连接失败是否值得换一个按当前系统代理状态新建的客户端重试
+///
+/// 系统代理在运行期退出或换端口后，按旧状态构建的客户端往旧端口建连接，会立刻被拒。
+/// 其余连不上的原因（超时、DNS、TLS、被防火墙拦截）换个客户端也一样，重试只会把
+/// failover 前的等待拖长。本机上游走的是直连客户端，与系统代理无关。
+pub(super) fn is_stale_system_proxy_refusal(error: &reqwest::Error, url: &str) -> bool {
+    use crate::proxy::error::{classify_reqwest_error, NetworkErrorKind};
+
+    classify_reqwest_error(error) == NetworkErrorKind::Refused
+        && !crate::proxy::http_client::is_loopback_url(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy::forwarder::tests::test_forwarder;
+    use crate::proxy::hyper_client::OriginalHeaderCases;
+    use crate::proxy::request_compression::{
+        global_host_cooldown, is_host_in_gzip_cooldown, MIN_COMPRESS_BYTES,
+    };
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn recognizes_socks_schemes_case_insensitively() {
+        for url in [
+            "socks5://127.0.0.1:1080",
+            "socks5h://user:pass@127.0.0.1:1080",
+            "SOCKS5://127.0.0.1:1080",
+            "  Socks4a://127.0.0.1:1080  ",
+        ] {
+            assert!(is_socks_proxy_url(url), "expected socks scheme for {url}");
+        }
+        for url in [
+            "http://127.0.0.1:7890",
+            "https://proxy.example:443",
+            "代理://127.0.0.1:1080",
+            "",
+        ] {
+            assert!(!is_socks_proxy_url(url), "unexpected socks match for {url}");
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct RecordedHttpRequest {
+        headers_raw: String,
+        content_encoding: Option<String>,
+        content_length: usize,
+        has_connection_header: bool,
+        body: Vec<u8>,
+    }
+
+    /// Minimal HTTP/1.1 keep-alive capture server that counts accepted TCP sockets
+    /// and returns `415 Unsupported Media Type` when `reject_gzip` is true and the
+    /// request arrives with `Content-Encoding: gzip`.
+    async fn spawn_capture_server(
+        reject_gzip: bool,
+    ) -> (
+        String,
+        Arc<AtomicUsize>,
+        Arc<Mutex<Vec<RecordedHttpRequest>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let accepts_srv = accepts.clone();
+        let recorded_srv = recorded.clone();
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                accepts_srv.fetch_add(1, Ordering::SeqCst);
+                let recorded_conn = recorded_srv.clone();
+                tokio::spawn(async move {
+                    let mut pending = Vec::new();
+                    let mut chunk = [0u8; 16 * 1024];
+                    loop {
+                        let header_end = loop {
+                            if let Some(pos) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                            let Ok(n) = socket.read(&mut chunk).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            pending.extend_from_slice(&chunk[..n]);
+                        };
+
+                        let headers_raw =
+                            String::from_utf8_lossy(&pending[..header_end]).into_owned();
+                        let mut content_length = 0usize;
+                        let mut content_encoding = None;
+                        let mut has_connection_header = false;
+                        for line in headers_raw.lines().skip(1) {
+                            if let Some((name, val)) = line.split_once(':') {
+                                let lower = name.trim().to_ascii_lowercase();
+                                let trimmed = val.trim();
+                                if lower == "content-length" {
+                                    content_length = trimmed.parse().unwrap_or(0);
+                                } else if lower == "content-encoding" {
+                                    content_encoding = Some(trimmed.to_ascii_lowercase());
+                                } else if lower == "connection" {
+                                    has_connection_header = true;
+                                }
+                            }
+                        }
+
+                        while pending.len() < header_end + content_length {
+                            let Ok(n) = socket.read(&mut chunk).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            pending.extend_from_slice(&chunk[..n]);
+                        }
+
+                        let body = pending[header_end..header_end + content_length].to_vec();
+                        pending.drain(..header_end + content_length);
+
+                        let is_gzip = content_encoding.as_deref() == Some("gzip");
+                        recorded_conn.lock().unwrap().push(RecordedHttpRequest {
+                            headers_raw,
+                            content_encoding,
+                            content_length,
+                            has_connection_header,
+                            body,
+                        });
+
+                        let (status_line, resp_body) = if reject_gzip && is_gzip {
+                            (
+                                "HTTP/1.1 415 Unsupported Media Type",
+                                r#"{"error":"gzip_not_allowed"}"#,
+                            )
+                        } else {
+                            ("HTTP/1.1 200 OK", r#"{"ok":true}"#)
+                        };
+                        let resp = format!(
+                            "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        if socket.write_all(resp.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+
+        (
+            format!("http://{addr}/v1/responses"),
+            accepts,
+            recorded,
+            handle,
+        )
+    }
+
+    fn large_json_bytes(min_len: usize) -> Vec<u8> {
+        let item = r#"{"role":"user","content":"persistent keep-alive and upload gzip benchmark payload "},"#;
+        let mut s = String::from(r#"{"model":"gpt-5.4","input":["#);
+        while s.len() + item.len() < min_len {
+            s.push_str(item);
+        }
+        s.push_str(r#"{"role":"user","content":"end"}]}"#);
+        s.into_bytes()
+    }
+
+    #[tokio::test]
+    async fn send_upstream_strips_connection_close_and_reuses_pool_on_both_paths() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        for preserve_exact_header_case in [false, true] {
+            let (url, accepts, recorded, server) = spawn_capture_server(false).await;
+            let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+            let host_authority = url
+                .strip_prefix("http://")
+                .unwrap()
+                .split('/')
+                .next()
+                .unwrap()
+                .to_string();
+
+            let mut extensions = http::Extensions::new();
+            if preserve_exact_header_case {
+                extensions.insert(OriginalHeaderCases {
+                    cases: vec![
+                        ("host".into(), b"Host".to_vec()),
+                        ("connection".into(), b"Connection".to_vec()),
+                        ("content-type".into(), b"Content-Type".to_vec()),
+                    ],
+                });
+            }
+
+            for _ in 0..4 {
+                let mut headers = http::HeaderMap::new();
+                headers.insert(
+                    http::header::HOST,
+                    http::HeaderValue::from_str(&host_authority).unwrap(),
+                );
+                headers.insert(
+                    http::header::CONNECTION,
+                    http::HeaderValue::from_static("close"),
+                );
+                headers.insert("keep-alive", http::HeaderValue::from_static("timeout=1"));
+                headers.insert("proxy-connection", http::HeaderValue::from_static("close"));
+                headers.insert(
+                    http::header::CONTENT_TYPE,
+                    http::HeaderValue::from_static("application/json"),
+                );
+
+                let resp = forwarder
+                    .send_upstream(
+                        &url,
+                        "loopback-pool-test",
+                        &http::Method::POST,
+                        headers,
+                        &extensions,
+                        br#"{"ping":true}"#.to_vec(),
+                        false,
+                        preserve_exact_header_case,
+                        None,
+                    )
+                    .await
+                    .expect("send_upstream must succeed");
+                assert_eq!(resp.status(), http::StatusCode::OK);
+                let bytes = resp.bytes_with_limit(64 * 1024).await.unwrap();
+                assert_eq!(bytes.as_ref(), br#"{"ok":true}"#);
+            }
+
+            server.abort();
+
+            let reqs = recorded.lock().unwrap();
+            assert_eq!(reqs.len(), 4);
+            for (idx, req) in reqs.iter().enumerate() {
+                assert!(
+                    !req.has_connection_header,
+                    "preserve_exact_header_case={preserve_exact_header_case} req#{idx} leaked Connection header: {}",
+                    req.headers_raw
+                );
+            }
+            assert_eq!(
+                accepts.load(Ordering::SeqCst),
+                1,
+                "preserve_exact_header_case={preserve_exact_header_case} must reuse 1 TCP connection after stripping Connection: close"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn send_upstream_gzip_415_retries_uncompressed_and_cools_down_host_only() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let payload = large_json_bytes(MIN_COMPRESS_BYTES + 8192);
+
+        for (preserve_exact_header_case, test_host, sibling_host) in [
+            (
+                false,
+                "retry415-reqwest.luchi.cc",
+                "sibling-reqwest.luchikey.cn",
+            ),
+            (
+                true,
+                "retry415-hyper.luchi.cc",
+                "sibling-hyper.luchikey.com",
+            ),
+        ] {
+            global_host_cooldown().clear();
+            let (url, accepts, recorded, server) = spawn_capture_server(true).await;
+            let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+            let host_authority = url
+                .strip_prefix("http://")
+                .unwrap()
+                .split('/')
+                .next()
+                .unwrap()
+                .to_string();
+
+            let mut extensions = http::Extensions::new();
+            if preserve_exact_header_case {
+                extensions.insert(OriginalHeaderCases {
+                    cases: vec![
+                        ("host".into(), b"Host".to_vec()),
+                        ("content-type".into(), b"Content-Type".to_vec()),
+                    ],
+                });
+            }
+
+            let make_headers = || {
+                let mut h = http::HeaderMap::new();
+                h.insert(
+                    http::header::HOST,
+                    http::HeaderValue::from_str(&host_authority).unwrap(),
+                );
+                h.insert(
+                    http::header::CONTENT_TYPE,
+                    http::HeaderValue::from_static("application/json"),
+                );
+                h
+            };
+
+            // Request #1: sent gzipped -> upstream rejects with 415 -> automatic lossless
+            // uncompressed retry succeeds with 200 OK and places host in cooldown.
+            let resp1 = forwarder
+                .send_upstream_with_policy_host(
+                    &url,
+                    test_host,
+                    &http::Method::POST,
+                    make_headers(),
+                    &extensions,
+                    payload.clone(),
+                    false,
+                    preserve_exact_header_case,
+                    None,
+                    Some(test_host),
+                )
+                .await
+                .expect("415 retry should transparently recover");
+            assert_eq!(resp1.status(), http::StatusCode::OK);
+            let _ = resp1.bytes_with_limit(64 * 1024).await.unwrap();
+            assert!(is_host_in_gzip_cooldown(test_host));
+            assert!(!is_host_in_gzip_cooldown(sibling_host));
+
+            // Request #2 to same host during cooldown: sent uncompressed immediately (1 wire request).
+            let resp2 = forwarder
+                .send_upstream_with_policy_host(
+                    &url,
+                    test_host,
+                    &http::Method::POST,
+                    make_headers(),
+                    &extensions,
+                    payload.clone(),
+                    false,
+                    preserve_exact_header_case,
+                    None,
+                    Some(test_host),
+                )
+                .await
+                .expect("cooldown bypass request should succeed");
+            assert_eq!(resp2.status(), http::StatusCode::OK);
+            let _ = resp2.bytes_with_limit(64 * 1024).await.unwrap();
+
+            // Request #3 to sibling LuchiKey host (using a server that accepts gzip):
+            // unaffected by test_host cooldown -> arrives compressed and decodes cleanly.
+            let (ok_url, _ok_accepts, ok_recorded, ok_server) = spawn_capture_server(false).await;
+            let ok_authority = ok_url
+                .strip_prefix("http://")
+                .unwrap()
+                .split('/')
+                .next()
+                .unwrap()
+                .to_string();
+            let mut ok_headers = http::HeaderMap::new();
+            ok_headers.insert(
+                http::header::HOST,
+                http::HeaderValue::from_str(&ok_authority).unwrap(),
+            );
+            ok_headers.insert(
+                http::header::CONTENT_TYPE,
+                http::HeaderValue::from_static("application/json"),
+            );
+            let resp3 = forwarder
+                .send_upstream_with_policy_host(
+                    &ok_url,
+                    sibling_host,
+                    &http::Method::POST,
+                    ok_headers,
+                    &extensions,
+                    payload.clone(),
+                    false,
+                    preserve_exact_header_case,
+                    None,
+                    Some(sibling_host),
+                )
+                .await
+                .expect("sibling host gzip upload must succeed");
+            assert_eq!(resp3.status(), http::StatusCode::OK);
+            let _ = resp3.bytes_with_limit(64 * 1024).await.unwrap();
+
+            server.abort();
+            ok_server.abort();
+
+            let reqs = recorded.lock().unwrap();
+            assert_eq!(
+                reqs.len(),
+                3,
+                "preserve_exact_header_case={preserve_exact_header_case}: expected gzip(415) + retry(200) + cooldown-bypass(200)"
+            );
+            assert_eq!(reqs[0].content_encoding.as_deref(), Some("gzip"));
+            assert_eq!(reqs[0].content_length, reqs[0].body.len());
+            assert!(reqs[0].body.len() < payload.len());
+            let mut decoded0 = Vec::new();
+            GzDecoder::new(&reqs[0].body[..])
+                .read_to_end(&mut decoded0)
+                .unwrap();
+            assert_eq!(decoded0, payload);
+
+            assert_eq!(reqs[1].content_encoding, None);
+            assert_eq!(reqs[1].content_length, payload.len());
+            assert_eq!(reqs[1].body, payload);
+
+            assert_eq!(reqs[2].content_encoding, None);
+            assert_eq!(reqs[2].content_length, payload.len());
+            assert_eq!(reqs[2].body, payload);
+
+            assert_eq!(
+                accepts.load(Ordering::SeqCst),
+                1,
+                "preserve_exact_header_case={preserve_exact_header_case}: 415 drain + retry + follow-up must reuse the pooled TCP connection"
+            );
+
+            let ok_reqs = ok_recorded.lock().unwrap();
+            assert_eq!(ok_reqs.len(), 1);
+            assert_eq!(ok_reqs[0].content_encoding.as_deref(), Some("gzip"));
+            let mut decoded_ok = Vec::new();
+            GzDecoder::new(&ok_reqs[0].body[..])
+                .read_to_end(&mut decoded_ok)
+                .unwrap();
+            assert_eq!(decoded_ok, payload);
+        }
+
+        global_host_cooldown().clear();
+    }
+
+    #[test]
+    fn luchikey_domain_host_splitting_uri_rewriting_and_host_header_order() {
+        assert_eq!(
+            split_luchikey_gateway_host("sub2api.luchi.cc"),
+            Some(("sub2api".to_string(), 0))
+        );
+        assert_eq!(
+            split_luchikey_gateway_host("SUB2API.LUCHIKEY.CN."),
+            Some(("sub2api".to_string(), 1))
+        );
+        assert_eq!(
+            split_luchikey_gateway_host("edge.api.luchikey.com"),
+            Some(("edge.api".to_string(), 2))
+        );
+        assert_eq!(
+            split_luchikey_gateway_host("app.luchikey.org"),
+            Some(("sub2api".to_string(), 3))
+        );
+        for non_gateway in [
+            "luchi.cc",
+            "luchikey.cn",
+            "luchikey.com",
+            "api.openai.com",
+            "evil-luchi.cc",
+            "127.0.0.1",
+            "",
+        ] {
+            assert_eq!(
+                split_luchikey_gateway_host(non_gateway),
+                None,
+                "unexpected gateway match for {non_gateway}"
+            );
+        }
+
+        let uri: http::Uri =
+            "https://sub2api.luchi.cc:8443/v1beta/models/gemini:streamGenerateContent?alt=sse&key=sk%20123"
+                .parse()
+                .unwrap();
+        let (rewritten, url_str, host_header) =
+            rewrite_uri_for_host(&uri, "sub2api.luchikey.cn").unwrap();
+        assert_eq!(
+            url_str,
+            "https://sub2api.luchikey.cn:8443/v1beta/models/gemini:streamGenerateContent?alt=sse&key=sk%20123"
+        );
+        assert_eq!(rewritten.host(), Some("sub2api.luchikey.cn"));
+        assert_eq!(host_header, "sub2api.luchikey.cn:8443");
+
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-first", http::HeaderValue::from_static("1"));
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_static("sub2api.luchi.cc"),
+        );
+        headers.insert("x-last", http::HeaderValue::from_static("2"));
+        replace_host_header(&mut headers, "sub2api.luchikey.com");
+        let keys: Vec<&str> = headers.keys().map(|k| k.as_str()).collect();
+        assert_eq!(keys, vec!["x-first", "host", "x-last"]);
+        assert_eq!(
+            headers.get(http::header::HOST).unwrap(),
+            "sub2api.luchikey.com"
+        );
+    }
+
+    #[test]
+    fn luchikey_domain_health_memory_rotation_and_ttl_probe_guard() {
+        let health = LuchiKeyDomainHealth::new();
+        let t0 = Instant::now();
+
+        assert_eq!(health.plan_order_at("sub2api", 0, t0).order, [0, 1, 2, 3]);
+        assert_eq!(health.plan_order_at("sub2api", 1, t0).order, [1, 2, 3, 0]);
+        assert_eq!(health.plan_order_at("sub2api", 2, t0).order, [2, 3, 0, 1]);
+        assert_eq!(health.plan_order_at("sub2api", 3, t0).order, [3, 0, 1, 2]);
+
+        let p1 = health.plan_order_at("sub2api", 0, t0);
+        health.commit_healthy_at("sub2api", 0, p1.start_epoch, 1, t0);
+        drop(p1);
+        assert_eq!(health.active_index_for("sub2api"), Some(1));
+
+        // Within TTL, remembered healthy domain (.cn) is tried first.
+        let p2 = health.plan_order_at("sub2api", 0, t0 + Duration::from_secs(10));
+        assert_eq!(p2.order, [1, 2, 3, 0]);
+        assert!(!p2.probe_primary);
+        drop(p2);
+
+        // After TTL expires, exactly one probe tries configured primary (.cc) first.
+        let after_ttl = t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(1);
+        let probe = health.plan_order_at("sub2api", 0, after_ttl);
+        assert_eq!(probe.order, [0, 1, 2, 3]);
+        assert!(probe.probe_primary);
+
+        // Concurrent request while probe is in-flight stays on remembered backup (.cn).
+        let concurrent = health.plan_order_at("sub2api", 0, after_ttl);
+        assert_eq!(concurrent.order, [1, 2, 3, 0]);
+        assert!(!concurrent.probe_primary);
+        drop(concurrent);
+
+        // If probe fails and refreshes fallback timer, next request stays on (.cn).
+        health.refresh_fallback_timer_at("sub2api", 0, after_ttl);
+        drop(probe);
+        let refreshed = health.plan_order_at("sub2api", 0, after_ttl + Duration::from_secs(5));
+        assert_eq!(refreshed.order, [1, 2, 3, 0]);
+        assert!(!refreshed.probe_primary);
+        drop(refreshed);
+
+        // Once TTL expires again and primary succeeds, sticky memory returns to primary (.cc).
+        health.force_fallback_age_for_test(
+            "sub2api",
+            1,
+            LUCHIKEY_FAILOVER_TTL + Duration::from_secs(5),
+        );
+        let recover = health.plan_order_at("sub2api", 0, Instant::now());
+        assert!(recover.probe_primary);
+        health.commit_healthy_at("sub2api", 0, recover.start_epoch, 0, Instant::now());
+        drop(recover);
+        assert_eq!(health.active_index_for("sub2api"), Some(0));
+        assert_eq!(
+            health.plan_order_at("sub2api", 0, Instant::now()).order,
+            [0, 1, 2, 3]
+        );
+    }
+
+    #[derive(Clone, Copy)]
+    enum MockBehavior {
+        Status(u16, &'static str),
+        DelayThenStatus(Duration, u16, &'static str),
+        RejectGzip415,
+    }
+
+    async fn spawn_behavior_server(
+        behavior: MockBehavior,
+    ) -> (
+        String,
+        Arc<AtomicUsize>,
+        Arc<Mutex<Vec<RecordedHttpRequest>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let hits_srv = hits.clone();
+        let recorded_srv = recorded.clone();
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits_conn = hits_srv.clone();
+                let recorded_conn = recorded_srv.clone();
+                tokio::spawn(async move {
+                    let mut pending = Vec::new();
+                    let mut chunk = [0u8; 16 * 1024];
+                    loop {
+                        let header_end = loop {
+                            if let Some(pos) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                            let Ok(n) = socket.read(&mut chunk).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            pending.extend_from_slice(&chunk[..n]);
+                        };
+
+                        let headers_raw =
+                            String::from_utf8_lossy(&pending[..header_end]).into_owned();
+                        let mut content_length = 0usize;
+                        let mut content_encoding = None;
+                        let mut has_connection_header = false;
+                        for line in headers_raw.lines().skip(1) {
+                            if let Some((name, val)) = line.split_once(':') {
+                                let lower = name.trim().to_ascii_lowercase();
+                                let trimmed = val.trim();
+                                if lower == "content-length" {
+                                    content_length = trimmed.parse().unwrap_or(0);
+                                } else if lower == "content-encoding" {
+                                    content_encoding = Some(trimmed.to_ascii_lowercase());
+                                } else if lower == "connection" {
+                                    has_connection_header = true;
+                                }
+                            }
+                        }
+
+                        while pending.len() < header_end + content_length {
+                            let Ok(n) = socket.read(&mut chunk).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            pending.extend_from_slice(&chunk[..n]);
+                        }
+
+                        let body = pending[header_end..header_end + content_length].to_vec();
+                        pending.drain(..header_end + content_length);
+
+                        hits_conn.fetch_add(1, Ordering::SeqCst);
+                        let is_gzip = content_encoding.as_deref() == Some("gzip");
+                        recorded_conn.lock().unwrap().push(RecordedHttpRequest {
+                            headers_raw,
+                            content_encoding,
+                            content_length,
+                            has_connection_header,
+                            body,
+                        });
+
+                        let (status_code, resp_body) = match behavior {
+                            MockBehavior::Status(code, text) => (code, text),
+                            MockBehavior::DelayThenStatus(delay, code, text) => {
+                                tokio::time::sleep(delay).await;
+                                (code, text)
+                            }
+                            MockBehavior::RejectGzip415 => {
+                                if is_gzip {
+                                    (415, r#"{"error":"gzip_not_allowed"}"#)
+                                } else {
+                                    (200, r#"{"domain":"cn-uncompressed"}"#)
+                                }
+                            }
+                        };
+                        let reason = http::StatusCode::from_u16(status_code)
+                            .ok()
+                            .and_then(|s| s.canonical_reason())
+                            .unwrap_or("Status");
+                        let resp = format!(
+                            "HTTP/1.1 {status_code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        if socket.write_all(resp.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+
+        (format!("http://{addr}/v1/messages"), hits, recorded, handle)
+    }
+
+    fn closed_loopback_url() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        format!("http://{addr}/v1/messages")
+    }
+
+    #[tokio::test]
+    async fn send_upstream_rotates_3_domains_on_connect_and_502_and_remembers_healthy_domain() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        for preserve_exact_header_case in [false, true] {
+            let cc_url = closed_loopback_url();
+            let (cn_url, cn_hits, cn_reqs, cn_srv) =
+                spawn_behavior_server(MockBehavior::Status(502, "<html>502 Bad Gateway</html>"))
+                    .await;
+            let (com_url, com_hits, com_reqs, com_srv) =
+                spawn_behavior_server(MockBehavior::Status(200, r#"{"domain":"com"}"#)).await;
+
+            let health = LuchiKeyDomainHealth::new();
+            let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+            let mut extensions = http::Extensions::new();
+            if preserve_exact_header_case {
+                extensions.insert(OriginalHeaderCases {
+                    cases: vec![
+                        ("host".into(), b"Host".to_vec()),
+                        ("content-type".into(), b"Content-Type".to_vec()),
+                    ],
+                });
+            }
+
+            let make_headers = || {
+                let mut h = http::HeaderMap::new();
+                h.insert(
+                    http::header::HOST,
+                    http::HeaderValue::from_static("sub2api.luchi.cc"),
+                );
+                h.insert(
+                    http::header::CONTENT_TYPE,
+                    http::HeaderValue::from_static("application/json"),
+                );
+                h
+            };
+
+            // Request 1: .cc (connect refused) -> .cn (502) -> .com (200 OK)
+            let resp1 = forwarder
+                .send_upstream_with_luchikey_targets(
+                    "sub2api.luchi.cc",
+                    [&cc_url, &cn_url, &com_url],
+                    &health,
+                    &http::Method::POST,
+                    make_headers(),
+                    &extensions,
+                    br#"{"model":"claude-sonnet-4"}"#.to_vec(),
+                    false,
+                    preserve_exact_header_case,
+                    None,
+                )
+                .await
+                .expect("3-domain failover must recover on .com");
+            assert_eq!(resp1.status(), http::StatusCode::OK);
+            let body1 = resp1.bytes_with_limit(64 * 1024).await.unwrap();
+            assert_eq!(body1.as_ref(), br#"{"domain":"com"}"#);
+            assert_eq!(cn_hits.load(Ordering::SeqCst), 1);
+            assert_eq!(com_hits.load(Ordering::SeqCst), 1);
+            assert_eq!(health.active_index_for("sub2api"), Some(2));
+
+            // Request 2: health memory routes directly to .com with ZERO extra hits to .cn
+            let resp2 = forwarder
+                .send_upstream_with_luchikey_targets(
+                    "sub2api.luchi.cc",
+                    [&cc_url, &cn_url, &com_url],
+                    &health,
+                    &http::Method::POST,
+                    make_headers(),
+                    &extensions,
+                    br#"{"model":"claude-sonnet-4"}"#.to_vec(),
+                    false,
+                    preserve_exact_header_case,
+                    None,
+                )
+                .await
+                .expect("health memory must prefer .com directly");
+            assert_eq!(resp2.status(), http::StatusCode::OK);
+            let _ = resp2.bytes_with_limit(64 * 1024).await.unwrap();
+            assert_eq!(cn_hits.load(Ordering::SeqCst), 1);
+            assert_eq!(com_hits.load(Ordering::SeqCst), 2);
+
+            // Verify Host header was rewritten to each candidate's authority
+            let cn_authority = cn_url
+                .strip_prefix("http://")
+                .unwrap()
+                .split('/')
+                .next()
+                .unwrap();
+            let com_authority = com_url
+                .strip_prefix("http://")
+                .unwrap()
+                .split('/')
+                .next()
+                .unwrap();
+            assert!(
+                cn_reqs.lock().unwrap()[0]
+                    .headers_raw
+                    .to_ascii_lowercase()
+                    .contains(&format!("host: {cn_authority}")),
+                "expected rewritten Host header for .cn"
+            );
+            assert!(
+                com_reqs.lock().unwrap()[0]
+                    .headers_raw
+                    .to_ascii_lowercase()
+                    .contains(&format!("host: {com_authority}")),
+                "expected rewritten Host header for .com"
+            );
+
+            cn_srv.abort();
+            com_srv.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn send_upstream_fails_over_on_503_504_and_header_timeout_and_returns_last_5xx_if_all_fail(
+    ) {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        // Streaming header timeout on .cc -> 503 on .cn -> 200 on .com
+        let (cc_url, cc_hits, _, cc_srv) = spawn_behavior_server(MockBehavior::DelayThenStatus(
+            Duration::from_millis(600),
+            200,
+            r#"{"late":true}"#,
+        ))
+        .await;
+        let (cn_url, cn_hits, _, cn_srv) =
+            spawn_behavior_server(MockBehavior::Status(503, "Service Unavailable")).await;
+        let (com_url, com_hits, _, com_srv) =
+            spawn_behavior_server(MockBehavior::Status(200, r#"{"domain":"com"}"#)).await;
+
+        let health = LuchiKeyDomainHealth::new();
+        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_millis(150));
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+
+        let resp = forwarder
+            .send_upstream_with_luchikey_targets(
+                "sub2api.luchi.cc",
+                [&cc_url, &cn_url, &com_url],
+                &health,
+                &http::Method::POST,
+                headers.clone(),
+                &http::Extensions::new(),
+                br#"{"stream":true}"#.to_vec(),
+                true,
+                false,
+                None,
+            )
+            .await
+            .expect("timeout + 503 should fail over to .com");
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        let _ = resp.bytes_with_limit(64 * 1024).await.unwrap();
+        assert_eq!(cc_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(cn_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(com_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(health.active_index_for("sub2api"), Some(2));
+        cc_srv.abort();
+        cn_srv.abort();
+        com_srv.abort();
+
+        // All 3 return 502/503/504 -> returns last response (504) without committing health memory
+        let (s1_url, s1_hits, _, s1_srv) =
+            spawn_behavior_server(MockBehavior::Status(502, "bad gateway")).await;
+        let (s2_url, s2_hits, _, s2_srv) =
+            spawn_behavior_server(MockBehavior::Status(503, "unavailable")).await;
+        let (s3_url, s3_hits, _, s3_srv) =
+            spawn_behavior_server(MockBehavior::Status(504, "gateway timeout")).await;
+        let health_all_bad = LuchiKeyDomainHealth::new();
+        let resp_all_bad = forwarder
+            .send_upstream_with_luchikey_targets(
+                "sub2api.luchi.cc",
+                [&s1_url, &s2_url, &s3_url],
+                &health_all_bad,
+                &http::Method::POST,
+                headers,
+                &http::Extensions::new(),
+                br#"{"ping":true}"#.to_vec(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .expect("last 504 response should be returned");
+        assert_eq!(resp_all_bad.status(), http::StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(s1_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(s2_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(s3_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(health_all_bad.active_index_for("sub2api"), None);
+        s1_srv.abort();
+        s2_srv.abort();
+        s3_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn send_upstream_does_not_failover_on_non_retryable_4xx_or_non_luchikey_host() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        for status_code in [400u16, 401, 403, 404, 429] {
+            let (cc_url, cc_hits, _, cc_srv) =
+                spawn_behavior_server(MockBehavior::Status(status_code, r#"{"error":"client"}"#))
+                    .await;
+            let (cn_url, cn_hits, _, cn_srv) =
+                spawn_behavior_server(MockBehavior::Status(200, r#"{"ok":true}"#)).await;
+            let (com_url, com_hits, _, com_srv) =
+                spawn_behavior_server(MockBehavior::Status(200, r#"{"ok":true}"#)).await;
+
+            let health = LuchiKeyDomainHealth::new();
+            let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+            let resp = forwarder
+                .send_upstream_with_luchikey_targets(
+                    "sub2api.luchi.cc",
+                    [&cc_url, &cn_url, &com_url],
+                    &health,
+                    &http::Method::POST,
+                    http::HeaderMap::new(),
+                    &http::Extensions::new(),
+                    br#"{"ping":true}"#.to_vec(),
+                    false,
+                    false,
+                    None,
+                )
+                .await
+                .expect("4xx should return directly");
+            assert_eq!(resp.status().as_u16(), status_code);
+            assert_eq!(cc_hits.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                cn_hits.load(Ordering::SeqCst),
+                0,
+                "HTTP {status_code} must NOT rotate to .cn"
+            );
+            assert_eq!(
+                com_hits.load(Ordering::SeqCst),
+                0,
+                "HTTP {status_code} must NOT rotate to .com"
+            );
+            cc_srv.abort();
+            cn_srv.abort();
+            com_srv.abort();
+        }
+
+        // Non-LuchiKey host returning 502: single attempt, no domain rotation.
+        let (third_party_url, tp_hits, _, tp_srv) =
+            spawn_behavior_server(MockBehavior::Status(502, "third party 502")).await;
+        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        let tp_resp = forwarder
+            .send_upstream(
+                &third_party_url,
+                "third-party-host",
+                &http::Method::POST,
+                http::HeaderMap::new(),
+                &http::Extensions::new(),
+                br#"{"ping":true}"#.to_vec(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .expect("non-LuchiKey 502 passes through");
+        assert_eq!(tp_resp.status(), http::StatusCode::BAD_GATEWAY);
+        assert_eq!(tp_hits.load(Ordering::SeqCst), 1);
+        tp_srv.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn send_upstream_3_domain_failover_preserves_gzip_and_415_cooldown() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        global_host_cooldown().clear();
+
+        let payload = large_json_bytes(MIN_COMPRESS_BYTES + 8192);
+        let (cc_url, cc_hits, cc_reqs, cc_srv) =
+            spawn_behavior_server(MockBehavior::Status(502, "bad gateway")).await;
+        let (cn_url, cn_hits, cn_reqs, cn_srv) =
+            spawn_behavior_server(MockBehavior::RejectGzip415).await;
+        let (com_url, com_hits, _, com_srv) =
+            spawn_behavior_server(MockBehavior::Status(200, r#"{"domain":"com"}"#)).await;
+
+        let health = LuchiKeyDomainHealth::new();
+        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+
+        let resp = forwarder
+            .send_upstream_with_luchikey_targets(
+                "failover-gz.luchi.cc",
+                [&cc_url, &cn_url, &com_url],
+                &health,
+                &http::Method::POST,
+                headers,
+                &http::Extensions::new(),
+                payload.clone(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .expect("502 on .cc + 415 gzip retry on .cn must recover");
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        let body = resp.bytes_with_limit(64 * 1024).await.unwrap();
+        assert_eq!(body.as_ref(), br#"{"domain":"cn-uncompressed"}"#);
+
+        assert_eq!(cc_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(cn_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(com_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            cc_reqs.lock().unwrap()[0].content_encoding.as_deref(),
+            Some("gzip")
+        );
+        let cn_recorded = cn_reqs.lock().unwrap();
+        assert_eq!(cn_recorded[0].content_encoding.as_deref(), Some("gzip"));
+        assert_eq!(cn_recorded[1].content_encoding, None);
+        assert_eq!(cn_recorded[1].body, payload);
+
+        // Cooldown is strictly per-host: only .cn is cooled down, .cc and .com stay enabled.
+        assert!(!is_host_in_gzip_cooldown("failover-gz.luchi.cc"));
+        assert!(is_host_in_gzip_cooldown("failover-gz.luchikey.cn"));
+        assert!(!is_host_in_gzip_cooldown("failover-gz.luchikey.com"));
+        assert_eq!(health.active_index_for("failover-gz"), Some(1));
+
+        cc_srv.abort();
+        cn_srv.abort();
+        com_srv.abort();
+        global_host_cooldown().clear();
+    }
+
+    #[test]
+    fn luchikey_three_domains_exempt_exact_header_case_for_reqwest_h2_pool() {
+        for host in [
+            "sub2api.luchikey.com",
+            "api.luchikey.com",
+            "sub2api.luchikey.cn",
+            "api.luchikey.cn",
+            "sub2api.luchi.cc",
+            "api.luchi.cc",
+            "SUB2API.LUCHI.CC.",
+        ] {
+            assert!(
+                should_use_pooled_reqwest_client(false, true, Some(host)),
+                "LuchiKey gateway host {host} must bypass HTTP/1.1 header-case path and use reqwest H2 pool"
+            );
+        }
+
+        // Third-party upstreams, spoofed domains, apex domains, IP literals, and missing hosts
+        // MUST preserve exact HTTP/1.1 header casing when requested without SOCKS5.
+        for third_party in [
+            Some("api.anthropic.com"),
+            Some("api.openai.com"),
+            Some("sub2api.luchikey.com.evil.com"),
+            Some("evil-luchi.cc"),
+            Some("luchikey.com"),
+            Some("luchi.cc"),
+            Some("127.0.0.1"),
+            None,
+        ] {
+            assert!(
+                !should_use_pooled_reqwest_client(false, true, third_party),
+                "third-party host {third_party:?} must stay on HTTP/1.1 exact header-case path"
+            );
+            assert!(
+                should_use_pooled_reqwest_client(false, false, third_party),
+                "preserve_exact_header_case=false must use reqwest pool for {third_party:?}"
+            );
+            assert!(
+                should_use_pooled_reqwest_client(true, true, third_party),
+                "SOCKS5 proxy must always use reqwest pool for {third_party:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn apply_reqwest_request_headers_omits_host_while_preserving_other_headers() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            http::header::HOST,
+            http::HeaderValue::from_static("sub2api.luchi.cc"),
+        );
+        headers.append(
+            http::header::HOST,
+            http::HeaderValue::from_static("sub2api.luchikey.com"),
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        headers.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer sk-test"),
+        );
+        headers.append("x-multi", http::HeaderValue::from_static("a"));
+        headers.append("x-multi", http::HeaderValue::from_static("b"));
+
+        let req = apply_reqwest_request_headers(
+            client.post("https://sub2api.luchi.cc/v1/responses"),
+            &headers,
+        )
+        .build()
+        .expect("request should build");
+
+        assert!(
+            req.headers().get(http::header::HOST).is_none(),
+            "reqwest request must not carry explicit Host header (prevents HTTP/2 :authority + host duplicate 400)"
+        );
+        assert_eq!(
+            req.headers().get(http::header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        assert_eq!(
+            req.headers().get(http::header::AUTHORIZATION).unwrap(),
+            "Bearer sk-test"
+        );
+        let multi: Vec<&str> = req
+            .headers()
+            .get_all("x-multi")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(multi, vec!["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn reqwest_h2_wire_request_sends_authority_without_duplicate_host_header() {
+        use http_body_util::Full;
+        use hyper::server::conn::http2;
+        use hyper::service::service_fn;
+        use hyper_util::rt::{TokioExecutor, TokioIo};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured: Arc<Mutex<Vec<(http::Version, Option<String>, bool, Option<String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let captured_srv = captured.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let captured_conn = captured_srv.clone();
+                tokio::spawn(async move {
+                    let io = TokioIo::new(stream);
+                    let svc = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                        let version = req.version();
+                        let authority = req.uri().authority().map(|a| a.as_str().to_string());
+                        let has_host_header = req.headers().contains_key(http::header::HOST);
+                        let auth = req
+                            .headers()
+                            .get(http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        captured_conn.lock().unwrap().push((
+                            version,
+                            authority,
+                            has_host_header,
+                            auth,
+                        ));
+                        let status = if has_host_header {
+                            http::StatusCode::BAD_REQUEST
+                        } else {
+                            http::StatusCode::OK
+                        };
+                        async move {
+                            Ok::<_, std::convert::Infallible>(
+                                hyper::Response::builder()
+                                    .status(status)
+                                    .body(Full::new(bytes::Bytes::from_static(b"{}")))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                    let _ = http2::Builder::new(TokioExecutor::new())
+                        .serve_connection(io, svc)
+                        .await;
+                });
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .http2_prior_knowledge()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let url = format!("http://{addr}/v1/responses");
+
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(&addr.to_string()).unwrap(),
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        headers.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer sk-h2-wire"),
+        );
+
+        let resp = apply_reqwest_request_headers(client.post(&url), &headers)
+            .body(r#"{"model":"gpt-6.3-astra","input":"ping"}"#)
+            .send()
+            .await
+            .expect("HTTP/2 request should succeed");
+        assert_eq!(resp.status(), http::StatusCode::OK);
+
+        // Negative control: forwarding raw Host into reqwest DOES put host alongside :authority on H2.
+        let bad_resp = client
+            .post(&url)
+            .header(http::header::HOST, addr.to_string())
+            .body(r#"{}"#)
+            .send()
+            .await
+            .expect("negative control HTTP/2 request should receive response");
+        assert_eq!(bad_resp.status(), http::StatusCode::BAD_REQUEST);
+
+        server.abort();
+
+        let records = captured.lock().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0, http::Version::HTTP_2);
+        assert_eq!(records[0].1.as_deref(), Some(addr.to_string().as_str()));
+        assert!(
+            !records[0].2,
+            "apply_reqwest_request_headers must not emit regular host header alongside :authority on HTTP/2"
+        );
+        assert_eq!(records[0].3.as_deref(), Some("Bearer sk-h2-wire"));
+        assert!(
+            records[1].2,
+            "negative control should confirm raw reqwest Host header reproduces duplicate :authority + host"
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn send_upstream_shared_bytes_compresses_and_handles_failover_and_cooldown_zero_copy() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        global_host_cooldown().clear();
+
+        let payload_vec = large_json_bytes(MIN_COMPRESS_BYTES + 8192);
+        let payload = bytes::Bytes::from(payload_vec.clone());
+
+        // Case 1: primary (.cc) returns 502, secondary (.cn) is already in cooldown ->
+        // attempt 0 compresses directly from Shared(Bytes), failover to cooled-down .cn
+        // reuses plain Shared(Bytes) with exact original bytes.
+        let (cc_url, cc_hits, cc_reqs, cc_srv) =
+            spawn_behavior_server(MockBehavior::Status(502, "bad gateway")).await;
+        let (cn_url, cn_hits, cn_reqs, cn_srv) =
+            spawn_behavior_server(MockBehavior::Status(200, r#"{"ok":"cn"}"#)).await;
+        let (com_url, com_hits, _, com_srv) =
+            spawn_behavior_server(MockBehavior::Status(200, r#"{"ok":"com"}"#)).await;
+
+        crate::proxy::request_compression::record_host_gzip_415_for_host("shared-zero.luchikey.cn");
+        let health = LuchiKeyDomainHealth::new();
+        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+
+        let resp = forwarder
+            .send_upstream_with_luchikey_targets(
+                "shared-zero.luchi.cc",
+                [&cc_url, &cn_url, &com_url],
+                &health,
+                &http::Method::POST,
+                headers,
+                &http::Extensions::new(),
+                payload.clone(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .expect("failover to cooled-down mirror with Shared(Bytes) must succeed");
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        let _ = resp.bytes_with_limit(64 * 1024).await.unwrap();
+        assert_eq!(cc_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(cn_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(com_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            cc_reqs.lock().unwrap()[0].content_encoding.as_deref(),
+            Some("gzip")
+        );
+        {
+            let cn_rec = cn_reqs.lock().unwrap();
+            assert_eq!(cn_rec[0].content_encoding, None);
+            assert_eq!(cn_rec[0].body, payload_vec);
+        }
+
+        // Case 2: Owned(Vec<u8>) compressed on attempt 0 (.cc -> 502), then fails over to
+        // cooled-down .cn -> lazily restores exact uncompressed payload without attempt-0 clone.
+        let health2 = LuchiKeyDomainHealth::new();
+        let mut headers2 = http::HeaderMap::new();
+        headers2.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        let resp2 = forwarder
+            .send_upstream_with_luchikey_targets(
+                "shared-zero.luchi.cc",
+                [&cc_url, &cn_url, &com_url],
+                &health2,
+                &http::Method::POST,
+                headers2,
+                &http::Extensions::new(),
+                payload_vec.clone(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .expect("owned failover to cooled-down mirror must restore plaintext");
+        assert_eq!(resp2.status(), http::StatusCode::OK);
+        let _ = resp2.bytes_with_limit(64 * 1024).await.unwrap();
+        {
+            let cn_rec2 = cn_reqs.lock().unwrap();
+            assert_eq!(cn_rec2.len(), 2);
+            assert_eq!(cn_rec2[1].content_encoding, None);
+            assert_eq!(cn_rec2[1].body, payload_vec);
+        }
+
+        cc_srv.abort();
+        cn_srv.abort();
+        com_srv.abort();
+        global_host_cooldown().clear();
+    }
+}

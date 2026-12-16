@@ -1,0 +1,295 @@
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { isRelayError, relayAccountApi } from "@/lib/api/relayAccount";
+import { checkinApi } from "@/lib/api/relayCheckin";
+import { usageApi } from "@/lib/api/relayUsage";
+import { isTransientError } from "@/lib/luchikey/relayErrors";
+
+/**
+ * LuchiKey 账号数据的查询（react-query）。都以 `luchikey-relay` 开头：退出登录时整组清掉，
+ * 登录失效时由 `RelayAccountProvider` 统一处理。
+ */
+export const relayQueryKeys = {
+  all: ["luchikey-relay"] as const,
+  status: ["luchikey-relay", "status"] as const,
+  agreement: ["luchikey-relay", "agreement"] as const,
+  dashboard: ["luchikey-relay", "dashboard"] as const,
+  homeRecentUsageAll: ["luchikey-relay", "home-recent-usage"] as const,
+  homeRecentUsage: (query: object) =>
+    ["luchikey-relay", "home-recent-usage", query] as const,
+  usageTrend: ["luchikey-relay", "usage-trend"] as const,
+  checkin: ["luchikey-relay", "checkin"] as const,
+  keyDetail: (id: number) => ["luchikey-relay", "key-detail", id] as const,
+  qr: (text: string) => ["luchikey-relay", "qr", text] as const,
+  paymentCheckout: ["luchikey-relay", "payment-checkout"] as const,
+  paymentConfig: ["luchikey-relay", "payment-config"] as const,
+  paymentOrder: (id: number) =>
+    ["luchikey-relay", "payment-order", id] as const,
+  paymentOrders: (status: string) =>
+    ["luchikey-relay", "payment-orders", status] as const,
+  refundProviders: ["luchikey-relay", "refund-providers"] as const,
+  keys: ["luchikey-relay", "keys"] as const,
+  groups: ["luchikey-relay", "groups"] as const,
+  usage: (ids: readonly number[]) =>
+    [
+      "luchikey-relay",
+      "usage",
+      [...ids].sort((a, b) => a - b).join(","),
+    ] as const,
+  /** 用量页这一组（刷新时整组作废） */
+  accountUsage: ["luchikey-relay", "account-usage"] as const,
+  usageStats: (query: object) =>
+    ["luchikey-relay", "account-usage", "stats", query] as const,
+  usageSnapshot: (query: object, granularity: string) =>
+    [
+      "luchikey-relay",
+      "account-usage",
+      "snapshot",
+      query,
+      granularity,
+    ] as const,
+  usageLogs: (query: object) =>
+    ["luchikey-relay", "account-usage", "logs", query] as const,
+  usageErrors: (query: object) =>
+    ["luchikey-relay", "account-usage", "errors", query] as const,
+  usageErrorDetail: (id: number) =>
+    ["luchikey-relay", "account-usage", "error", id] as const,
+  keyDaily: (id: number) => ["luchikey-relay", "key-daily", id] as const,
+  publicSettings: ["luchikey-relay", "public-settings"] as const,
+  // 第 3 批：公告、工单、Key 风险、邀请返利、兑换记录
+  announcements: ["luchikey-relay", "announcements"] as const,
+  /** 工单这一组（建、回、关、开之后整组刷新） */
+  tickets: ["luchikey-relay", "tickets"] as const,
+  ticketSummary: ["luchikey-relay", "tickets", "summary"] as const,
+  ticketList: (filter: string) =>
+    ["luchikey-relay", "tickets", "list", filter] as const,
+  ticket: (id: number) => ["luchikey-relay", "tickets", "detail", id] as const,
+  keyRisks: ["luchikey-relay", "key-risks"] as const,
+  affiliate: ["luchikey-relay", "affiliate"] as const,
+  redeemHistory: ["luchikey-relay", "redeem-history"] as const,
+  // 第 4 批：账号与安全（两步验证的密钥、恢复码不进缓存，只有状态）
+  profile: ["luchikey-relay", "profile"] as const,
+  totpStatus: ["luchikey-relay", "totp-status"] as const,
+  passkeys: ["luchikey-relay", "passkeys"] as const,
+  /** 安全记录这一组（刷新时整组作废） */
+  security: ["luchikey-relay", "security"] as const,
+  securitySummary: ["luchikey-relay", "security", "summary"] as const,
+  securityEvents: (page: number) =>
+    ["luchikey-relay", "security", "events", page] as const,
+  securityEvent: (id: number) =>
+    ["luchikey-relay", "security", "event", id] as const,
+  qqBinding: ["luchikey-relay", "qq-binding"] as const,
+  // 第 5 批：模型价格、服务状态、订阅、平台限额、Key 并发、MCP
+  pricing: ["luchikey-relay", "pricing"] as const,
+  pricingPlaza: ["luchikey-relay", "pricing", "plaza"] as const,
+  groupRates: ["luchikey-relay", "groups", "rates"] as const,
+  statusV2Matrix: (params: Record<string, string>) =>
+    ["luchikey-relay", "channel-status", "v2-matrix", params] as const,
+  statusV2Snapshot: (params: Record<string, string>) =>
+    ["luchikey-relay", "channel-status", "v2-snapshot", params] as const,
+  /** V2 筛选项目录（只按范围取，不受筛选影响） */
+  statusV2Dimensions: (range: string) =>
+    ["luchikey-relay", "channel-status", "v2-dimensions", range] as const,
+  statusV2Models: (params: Record<string, string>) =>
+    ["luchikey-relay", "channel-status", "v2-models", params] as const,
+  statusV2Errors: (params: Record<string, string>) =>
+    ["luchikey-relay", "channel-status", "v2-errors", params] as const,
+  statusV2Users: (params: Record<string, string>) =>
+    ["luchikey-relay", "channel-status", "v2-users", params] as const,
+  channelStatus: ["luchikey-relay", "channel-status"] as const,
+  statusV3: ["luchikey-relay", "channel-status", "v3"] as const,
+  /** V3 历史时段（end 为 unix 秒；在 channelStatus 前缀下，刷新和换号会一起清） */
+  statusV3Window: (end: number) =>
+    ["luchikey-relay", "channel-status", "v3-window", end] as const,
+  statusV3Incidents: (page: number) =>
+    ["luchikey-relay", "channel-status", "v3-incidents", page] as const,
+  statusV1List: ["luchikey-relay", "channel-status", "v1-list"] as const,
+  statusV1Detail: (id: number) =>
+    ["luchikey-relay", "channel-status", "v1-detail", id] as const,
+  pelicanList: ["luchikey-relay", "pelican-list"] as const,
+  /** 一个鹈鹕测智作品的正文（处理后的静态文档；作品快照不会变） */
+  pelicanItem: (id: number) => ["luchikey-relay", "pelican-item", id] as const,
+  subscriptions: ["luchikey-relay", "subscriptions"] as const,
+  platformQuotas: ["luchikey-relay", "platform-quotas"] as const,
+  keysConcurrency: (ids: readonly number[]) =>
+    [
+      "luchikey-relay",
+      "keys-concurrency",
+      [...ids].sort((a, b) => a - b).join(","),
+    ] as const,
+  mcpConfig: ["luchikey-relay", "mcp", "config"] as const,
+  mcpGrants: ["luchikey-relay", "mcp", "grants"] as const,
+  mcpToolVersions: ["luchikey-relay", "mcp-tool-versions"] as const,
+};
+
+/** 不携带用户令牌的公开查询（`Access::Public`）：其 401 不代表当前登录会话失效 */
+export function isPublicRelayQueryKey(queryKey: readonly unknown[]): boolean {
+  const [scope, name, sub] = queryKey;
+  if (scope !== relayQueryKeys.all[0]) return false;
+  if (name === "public-settings" || name === "agreement") return true;
+  if (name === "pricing" && sub === "plaza") return true;
+  return false;
+}
+
+/** 后端在系统凭据库/索引瞬时锁定或 IO 忙时返回的原因码，前端自动退避重试而不误踢回登录页 */
+export const CREDENTIAL_STORE_TRANSIENT_REASON = "credential_store_transient";
+
+export function isCredentialStoreTransientError(error: unknown): boolean {
+  return (
+    isRelayError(error) && error.reason === CREDENTIAL_STORE_TRANSIENT_REASON
+  );
+}
+
+const CREDENTIAL_STORE_MAX_RETRIES = 4;
+
+export function retryRelayStatus(
+  failureCount: number,
+  error: unknown,
+): boolean {
+  return (
+    failureCount < CREDENTIAL_STORE_MAX_RETRIES &&
+    isCredentialStoreTransientError(error)
+  );
+}
+
+export function relayStatusRetryDelay(attemptIndex: number): number {
+  return Math.min(1000 * 2 ** attemptIndex, 10_000);
+}
+
+/** 断网、5xx 或凭据库瞬时锁定这类暂时的错误自动重试；限流不重试（越试越久） */
+export function retryTransient(failureCount: number, error: unknown): boolean {
+  if (isRelayError(error) && error.kind === "rateLimited") return false;
+  if (isCredentialStoreTransientError(error)) {
+    return failureCount < 2;
+  }
+  return failureCount < 1 && isTransientError(error);
+}
+
+/** 余额等首页数据多久算新鲜 */
+const DASHBOARD_STALE_MS = 30_000;
+const KEYS_STALE_MS = 30_000;
+const GROUPS_STALE_MS = 10 * 60_000;
+/** 签到状态一天才变一次（签到时直接用回应更新） */
+const CHECKIN_STALE_MS = 5 * 60_000;
+
+export function useRelayStatus(enabled = true) {
+  return useQuery({
+    queryKey: relayQueryKeys.status,
+    queryFn: () => relayAccountApi.status(),
+    enabled,
+    staleTime: Infinity,
+    retry: retryRelayStatus,
+    retryDelay: relayStatusRetryDelay,
+  });
+}
+
+export function useRelaySignedIn(): boolean {
+  return useRelayStatus().data?.signedIn === true;
+}
+
+export function useRelayDashboard() {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.dashboard,
+    queryFn: () => relayAccountApi.dashboard(),
+    enabled: signedIn,
+    staleTime: DASHBOARD_STALE_MS,
+    refetchOnWindowFocus: true,
+    retry: retryTransient,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** 近 7 天花费图的数据：和余额一样多久算新鲜，「今天」那根柱子才跟得上「今日花费」 */
+export function useRelayUsageTrend() {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.usageTrend,
+    queryFn: () => relayAccountApi.usageTrend(),
+    enabled: signedIn,
+    staleTime: DASHBOARD_STALE_MS,
+    refetchOnWindowFocus: true,
+    retry: retryTransient,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useRelayKeys(enabled = true) {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.keys,
+    queryFn: () => relayAccountApi.keys(),
+    enabled: enabled && signedIn,
+    staleTime: KEYS_STALE_MS,
+    retry: retryTransient,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useRelayGroups(enabled = true) {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.groups,
+    queryFn: () => relayAccountApi.groups(),
+    enabled: enabled && signedIn,
+    staleTime: GROUPS_STALE_MS,
+    retry: retryTransient,
+  });
+}
+
+export function useRelayKeysUsage(ids: readonly number[]) {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.usage(ids),
+    queryFn: () => relayAccountApi.keysUsage([...ids]),
+    enabled: signedIn && ids.length > 0,
+    staleTime: DASHBOARD_STALE_MS,
+    retry: retryTransient,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** 每日签到：今天签了没有、本月累计几天、本周记录（快捷操作上的「今日已签」也看它） */
+export function useCheckinStatus() {
+  const signedIn = useRelaySignedIn();
+  return useQuery({
+    queryKey: relayQueryKeys.checkin,
+    queryFn: () => checkinApi.status(),
+    enabled: signedIn,
+    staleTime: CHECKIN_STALE_MS,
+    refetchOnWindowFocus: true,
+    retry: retryTransient,
+  });
+}
+
+/** 网关公开设置多久算新鲜（功能开关很少变） */
+const SETTINGS_STALE_MS = 10 * 60_000;
+
+/** 网关的公开设置：错误请求、工单、邀请返利开没开（没取到时都当没开） */
+export function usePublicSettings(enabled = true) {
+  const signedIn = useRelaySignedIn();
+  return useGatewaySettings(enabled && signedIn);
+}
+
+/**
+ * 同一份公开设置，不用登录也能查（登录页上的注册、找回密码要看开没开）。
+ * 和 {@link usePublicSettings} 共用缓存。
+ */
+export function useGatewaySettings(enabled = true) {
+  return useQuery({
+    queryKey: relayQueryKeys.publicSettings,
+    queryFn: () => usageApi.publicSettings(),
+    enabled,
+    staleTime: SETTINGS_STALE_MS,
+    retry: retryTransient,
+  });
+}
+
+export function useLoginAgreement(enabled: boolean) {
+  return useQuery({
+    queryKey: relayQueryKeys.agreement,
+    queryFn: () => relayAccountApi.loginAgreement(),
+    enabled,
+    staleTime: 10 * 60_000,
+    retry: retryTransient,
+  });
+}

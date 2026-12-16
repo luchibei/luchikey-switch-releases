@@ -1,0 +1,315 @@
+import { useEffect, useState, type CSSProperties } from "react";
+import { useTranslation } from "react-i18next";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { House, RefreshCw } from "lucide-react";
+import { PillButton, SheetHeader } from "@/components/luchikey/kit";
+import { RELAY_APPS, type RelayAppId } from "@/config/edition";
+import { settingsApi } from "@/lib/api/settings";
+import { focusRangeInUsage } from "@/lib/luchikey/usageFilters";
+import type { PresetRange } from "@/lib/luchikey/usageRange";
+import type { GlobalPage } from "@/lib/navigation";
+import type { VisibleApps } from "@/types";
+import { RelaySetupDialog } from "../RelaySetupDialog";
+import { HomeQuickSetupDialog } from "./HomeQuickSetupDialog";
+import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useGroupRates } from "../account/pricingQueries";
+import {
+  relayQueryKeys,
+  usePublicSettings,
+  useRelayDashboard,
+  useRelayGroups,
+  useRelayKeys,
+  useRelayUsageTrend,
+} from "../account/queries";
+import { useChannelStatusOverview } from "../account/statusQueries";
+import { useSubscriptions } from "../account/subscriptionQueries";
+import { HomeDownBanner, HomeStatusRow } from "../status/HomeStatusRow";
+import { HomeStudioSection } from "../studio/HomeStudioSection";
+import { useSupportCenter } from "../support/SupportCenter";
+import { requestCreateKey } from "../keys/createKeyIntent";
+import { refreshPaymentSwitches } from "../wallet/payment/paymentSwitches";
+import { requestRedeemFocus } from "../wallet/redeemIntent";
+import { useOpenRelayConsole } from "../useOpenRelayConsole";
+import { useHomeGreeting } from "./greeting";
+import {
+  ExpiredNotice,
+  SignedOutCard,
+  SubscriptionNotices,
+} from "./HomeNotices";
+import { HomeSection } from "./HomeSection";
+import { LowBalanceBanner } from "./LowBalanceBanner";
+import { NewUserChecklist } from "./NewUserChecklist";
+import { RecentUsage } from "./RecentUsage";
+import { TodayStrip } from "./TodayStrip";
+import { ToolCard } from "./ToolCard";
+import { USAGE_HEADING_ID, UsageOverview } from "./UsageOverview";
+
+/**
+ * 工具色块最窄多宽：Windows 最小窗口（1000×640）时白纸只有约 680px 宽，三块还能并排；
+ * 再窄（macOS 最小 900×600）就两块一排。
+ */
+const TOOL_TILE_MIN_WIDTH = 188;
+const TOOL_GRID_STYLE: CSSProperties = {
+  gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${TOOL_TILE_MIN_WIDTH}px), 1fr))`,
+};
+
+/** 滚到下面的「用量概览」（减少动态效果时直接跳过去） */
+function scrollToUsageOverview(): void {
+  const heading = document.getElementById(USAGE_HEADING_ID);
+  const reduced =
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  heading?.scrollIntoView?.({
+    behavior: reduced ? "auto" : "smooth",
+    block: "start",
+  });
+}
+
+/** 新手第 2 步先配哪个工具：本机装了的第一个，都没检测到时 Claude Code */
+function firstToolToSetUp(installed: Map<string, boolean>): RelayAppId {
+  return RELAY_APPS.find((appId) => installed.get(appId)) ?? RELAY_APPS[0];
+}
+
+interface HomePageProps {
+  /** 从侧栏隐藏了的工具不给「高级设置」入口（它的页面打不开） */
+  visibleApps: VisibleApps;
+  onNavigate: (page: GlobalPage) => void;
+  onOpenApp: (app: RelayAppId) => void;
+}
+
+/**
+ * 客户端首页（风格 D，放在右边的白纸里）：页头问候 + 刷新；第一屏是要紧的事——余额不足提醒、
+ * 今日概况条（今日花费、今日请求、可用 Key）、新手三步、三个工具的状态与切换；
+ * 下面是服务状态、在线工作室、用量概览（Token 与累计四格、近 7 天花费图）。
+ * 余额和常用操作（充值、兑换码、签到、新建 Key）在左边的钱包栏，这里不重复。
+ */
+export function HomePage({
+  visibleApps,
+  onNavigate,
+  onOpenApp,
+}: HomePageProps) {
+  const { t } = useTranslation();
+  const { status, loading, signedIn, sessionExpired, sessionError, openLogin } =
+    useRelayAccount();
+  const keysQuery = useRelayKeys();
+  const groupsQuery = useRelayGroups();
+  const groupRatesQuery = useGroupRates();
+  const dashboardQuery = useRelayDashboard();
+  const trendQuery = useRelayUsageTrend();
+  const settings = usePublicSettings();
+  const queryClient = useQueryClient();
+  const subscriptionsQuery = useSubscriptions();
+  const statusQuery = useChannelStatusOverview();
+  const toolVersionsQuery = useQuery({
+    queryKey: relayQueryKeys.mcpToolVersions,
+    queryFn: async () => {
+      try {
+        return await settingsApi.getToolVersions([...RELAY_APPS]);
+      } catch {
+        return null;
+      }
+    },
+    staleTime: 5 * 60_000,
+  });
+  const cliInstalledByApp = new Map(
+    (toolVersionsQuery.data ?? []).map((item) => [
+      item.name,
+      Boolean(item.version),
+    ]),
+  );
+  const support = useSupportCenter();
+  const openConsole = useOpenRelayConsole();
+  const greeting = useHomeGreeting(signedIn ? status?.user : null);
+  const [setupApp, setSetupApp] = useState<RelayAppId | null>(null);
+  const [quickSetup, setQuickSetup] = useState<{
+    appId: RelayAppId;
+    currentKey?: string;
+    preferImageKey?: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!signedIn) setQuickSetup(null);
+  }, [signedIn]);
+
+  const refresh = () => {
+    void dashboardQuery.refetch();
+    void trendQuery.refetch();
+    void keysQuery.refetch();
+    void groupsQuery.refetch();
+    void groupRatesQuery.refetch();
+    void toolVersionsQuery.refetch();
+    void queryClient.refetchQueries({
+      queryKey: relayQueryKeys.homeRecentUsageAll,
+      type: "active",
+    });
+    void queryClient.refetchQueries({
+      queryKey: relayQueryKeys.platformQuotas,
+      type: "active",
+    });
+    void queryClient.refetchQueries({
+      queryKey: ["luchikey-relay", "dashboard-models"],
+      type: "active",
+    });
+    if (statusQuery.monitorEnabled) void statusQuery.refetch();
+    if (settings.data?.subscriptionEnabled) void subscriptionsQuery.refetch();
+    // 支付开关（余额提醒、订阅提醒给不给「充值」「续费」）：网关重新打开支付后马上回来；
+    // 和钱包页一样连结账信息一起重新读
+    refreshPaymentSwitches(queryClient);
+  };
+
+  const openUsage = (range: PresetRange) => {
+    focusRangeInUsage(range);
+    onNavigate("usage");
+  };
+
+  return (
+    <>
+      <SheetHeader
+        icon={House}
+        title={t("luchikey.nav.home")}
+        subtitle={greeting}
+        actions={
+          signedIn ? (
+            <PillButton
+              variant="muted"
+              icon={RefreshCw}
+              loading={dashboardQuery.isFetching || trendQuery.isFetching}
+              onClick={refresh}
+            >
+              {t("luchikey.home.refresh")}
+            </PillButton>
+          ) : undefined
+        }
+        className="px-[30px] pt-6"
+      />
+      <div
+        id="main-content"
+        className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
+      >
+        {/* 右边少 8px：常显的滚动条占了这一条，内容左右看起来还是各留 30px */}
+        <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
+          {signedIn && (
+            <HomeDownBanner
+              onOpenStatus={() => onNavigate("lkStatus")}
+              onOpenSupport={
+                support.enabled ? () => support.openTickets() : undefined
+              }
+            />
+          )}
+          {signedIn && <LowBalanceBanner onNavigate={onNavigate} />}
+          {signedIn &&
+            settings.data?.subscriptionEnabled &&
+            subscriptionsQuery.data && (
+              <SubscriptionNotices
+                subscriptions={subscriptionsQuery.data}
+                onOpenWallet={() => onNavigate("lkWallet")}
+              />
+            )}
+          {sessionExpired && (
+            <ExpiredNotice error={sessionError} onSignIn={openLogin} />
+          )}
+          {/* 还在读本机记住的登录时先不画：已登录的用户启动时不闪一下「登录后查看…」 */}
+          {/* 登录过期时上面已经有一条带「重新登录」的提示，不再叠一张「登录」卡 */}
+          {!signedIn && !loading && !sessionExpired && (
+            <SignedOutCard onSignIn={openLogin} />
+          )}
+          {signedIn && <TodayStrip onShowOverview={scrollToUsageOverview} />}
+          {signedIn && (
+            <NewUserChecklist
+              // 换账号时重来：「×」只隐藏当前账号的这张卡
+              key={status?.user?.id ?? "none"}
+              onRedeem={() => {
+                requestRedeemFocus();
+                onNavigate("lkWallet");
+              }}
+              onCreateKey={() => {
+                requestCreateKey();
+                onNavigate("lkKeys");
+              }}
+              onSetUpTool={() =>
+                setQuickSetup({ appId: firstToolToSetUp(cliInstalledByApp) })
+              }
+              onOpenTutorial={() => void openConsole("tutorial")}
+            />
+          )}
+
+          <HomeSection
+            id="lk-home-tools"
+            title={t("luchikey.home.toolsTitle")}
+            aside={
+              <p className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
+                {t("luchikey.bar.sessionsHint")}
+              </p>
+            }
+          >
+            <div className="grid gap-3.5" style={TOOL_GRID_STYLE}>
+              {RELAY_APPS.map((appId) => (
+                <ToolCard
+                  key={appId}
+                  appId={appId}
+                  accountKeys={signedIn ? keysQuery.data : undefined}
+                  accountGroups={signedIn ? groupsQuery.data : undefined}
+                  statusOverview={signedIn ? statusQuery.data : undefined}
+                  cliInstalled={cliInstalledByApp.get(appId)}
+                  onInstallCli={() => onNavigate("apps")}
+                  onOpenStatus={() => onNavigate("lkStatus")}
+                  onOpenToolPage={visibleApps[appId] ? onOpenApp : undefined}
+                  onSetUp={(app, currentKey, options) =>
+                    signedIn
+                      ? setQuickSetup({
+                          appId: app,
+                          currentKey,
+                          preferImageKey: options?.preferImageKey,
+                        })
+                      : setSetupApp(app)
+                  }
+                  onFixKey={() => onNavigate("lkKeys")}
+                />
+              ))}
+            </div>
+            {signedIn && (
+              <div className="mt-3">
+                <HomeStatusRow onOpenStatus={() => onNavigate("lkStatus")} />
+              </div>
+            )}
+          </HomeSection>
+
+          <HomeStudioSection />
+
+          {signedIn && (
+            <>
+              <UsageOverview onOpenDetails={() => openUsage("7d")} />
+              <RecentUsage onOpenAll={() => openUsage("7d")} />
+            </>
+          )}
+        </div>
+      </div>
+
+      {setupApp && (
+        <RelaySetupDialog
+          open
+          initialApp={setupApp}
+          onOpenChange={(open) => !open && setSetupApp(null)}
+        />
+      )}
+
+      {signedIn && (
+        <HomeQuickSetupDialog
+          appId={quickSetup?.appId ?? null}
+          currentKey={quickSetup?.currentKey}
+          preferImageKey={quickSetup?.preferImageKey}
+          keys={keysQuery.data ?? []}
+          groups={groupsQuery.data ?? []}
+          groupRates={groupRatesQuery.data}
+          loading={keysQuery.isLoading || groupsQuery.isLoading}
+          loadError={keysQuery.error ?? groupsQuery.error}
+          onRetry={() => {
+            void keysQuery.refetch();
+            void groupsQuery.refetch();
+          }}
+          onOpenKeysPage={() => onNavigate("lkKeys")}
+          onOpenChange={(open) => !open && setQuickSetup(null)}
+        />
+      )}
+    </>
+  );
+}

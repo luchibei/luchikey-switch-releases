@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="800" viewBox="0 0 1320 800" fill="none">
+  <defs>
+    <linearGradient id="dmg-bg" x1="0" y1="0" x2="1320" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f6f8fd"/>
+      <stop offset="1" stop-color="#eaEFF9"/>
+    </linearGradient>
+    <radialGradient id="dmg-glow-l" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(360 430) scale(260)">
+      <stop offset="0" stop-color="#2f5bea" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#2f5bea" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="dmg-glow-r" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(960 430) scale(260)">
+      <stop offset="0" stop-color="#0ea5e9" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#0ea5e9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arrow-grad" x1="530" y1="440" x2="790" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8da2c6"/>
+      <stop offset="1" stop-color="#16224a"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1320" height="800" fill="url(#dmg-bg)"/>
+  <rect width="1320" height="800" fill="url(#dmg-glow-l)"/>
+  <rect width="1320" height="800" fill="url(#dmg-glow-r)"/>
+
+  <!-- Subtle top brand strip -->
+  <text x="660" y="130" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif" font-size="38" font-weight="700" fill="#141b34" letter-spacing="-0.5">LuchiKey Switch</text>
+  <text x="660" y="172" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif" font-size="20" font-weight="500" fill="#5a6380">Claude Code · Codex · Gemini CLI 桌面客户端</text>
+
+  <!-- Target drop rings matching create-dmg coordinates (180,220 -> 360,440 & 480,220 -> 960,440) -->
+  <rect x="240" y="320" width="240" height="240" rx="52" fill="#ffffff" fill-opacity="0.65" stroke="#d5dceb" stroke-width="2"/>
+  <rect x="840" y="320" width="240" height="240" rx="52" fill="#ffffff" fill-opacity="0.55" stroke="#c3cee6" stroke-width="2.5" stroke-dasharray="10 8"/>
+
+  <!-- Transfer arrow -->
+  <line x1="536" y1="440" x2="770" y2="440" stroke="url(#arrow-grad)" stroke-width="6" stroke-linecap="round"/>
+  <path d="M 748 418 L 778 440 L 748 462" stroke="#16224a" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+
+  <!-- Bottom instruction -->
+  <text x="660" y="684" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'SF Pro Text', sans-serif" font-size="22" font-weight="500" fill="#3b4462">将应用拖入右侧 Applications 文件夹完成安装 · Drag to Applications to install</text>
+</svg>

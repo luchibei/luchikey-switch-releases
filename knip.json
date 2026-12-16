@@ -1,0 +1,11 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreExportsUsedInFile": true,
+  "ignore": [
+    "src/components/ui/**",
+    "src/components/settings/AboutSection.tsx",
+    "luchikey/scripts/generate-brand-assets.mjs",
+    "src-tauri/src/relay_console/page_fixes.js"
+  ],
+  "ignoreDependencies": ["@vitest/coverage-v8", "@tauri-apps/plugin-updater"]
+}

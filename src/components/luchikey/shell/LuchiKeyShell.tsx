@@ -1,0 +1,233 @@
+import { useLayoutEffect, type ReactNode, type RefObject } from "react";
+import { useTranslation } from "react-i18next";
+import { Headset, LogIn, TriangleAlert, WifiOff, X } from "lucide-react";
+import { PillButton } from "@/components/luchikey/kit";
+import { ChromePlacementContext } from "@/components/shell/AppPageHeader";
+import { formatSessionExpiredMessage } from "../account/RelayAccountProvider";
+import type { SettingsSection } from "@/lib/navigation";
+import { cn } from "@/lib/utils";
+import { CommandPalette } from "../hub/CommandPalette";
+import { useCommandPalette } from "../hub/useCommandPalette";
+import { useContactSupport } from "../support/contact/ContactCenter";
+import { ShellRailContext, useCollapsedWallet, useNarrowWindow } from "./rail";
+import { SettingsPane } from "./SettingsPane";
+import { SHELL_FLAG_VALUE, SHELL_ROOT_PROPS } from "./shellRoot";
+import { TitleStrip } from "./TitleStrip";
+import { usePageScrollEdge } from "./usePageScrollEdge";
+import { WalletPane, type WalletPaneProps } from "./WalletPane";
+import "./shell.css";
+
+export interface LuchiKeyShellProps extends WalletPaneProps {
+  settingsSection: SettingsSection;
+  onSelectSettingsSection: (section: SettingsSection) => void;
+  onExitSettings: () => void;
+  /** 白纸 main#content-area 的 ref（App 切页时用它把滚动位置归零） */
+  mainRef: RefObject<HTMLElement>;
+  /** 网关离线 / 5xx 提示条（不阻塞页面切换与设置操作） */
+  gatewayBanner?: {
+    error: string;
+    onRetry: () => void;
+    onOpenProxy: () => void;
+    onDismiss: () => void;
+  };
+  /** 会话过期提示条（在首页之外的工具页/账号页也全局提示重新登录） */
+  sessionExpiredBanner?: {
+    error?: unknown;
+    onSignIn: () => void;
+  };
+  /** 白纸里的内容（环境变量警告条、当前页、更新提示） */
+  children: ReactNode;
+}
+
+/** 挂着时给 <html> 加 data-lk-shell="on"（theme.css 的外壳规则看它），卸载时拿掉 */
+function useShellFlag() {
+  // 布局阶段就加上：第一帧上游控件的圆角就是外壳里的样子
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.lkShell = SHELL_FLAG_VALUE;
+    return () => {
+      delete root.dataset.lkShell;
+    };
+  }, []);
+}
+
+/**
+ * LuchiKey 客户端的外壳（风格 D「卡包」）：窗口底色上，顶部 44px 标题条，左边 280px 的钱包栏
+ * （进了设置换成设置目录），右边一张圆角 28 的白纸放页面（main#content-area）。
+ * 窗口窄时（rail.ts）钱包栏收成 76px 的图标轨。窗口按钮在标题条里（ChromePlacementContext
+ * 为 strip），页头不再放。Ctrl K（macOS ⌘K）或标题条的搜索钮打开快捷搜索（hub/）。
+ */
+export function LuchiKeyShell({
+  settingsSection,
+  onSelectSettingsSection,
+  onExitSettings,
+  mainRef,
+  gatewayBanner,
+  sessionExpiredBanner,
+  children,
+  ...pane
+}: LuchiKeyShellProps) {
+  const { t } = useTranslation();
+  useShellFlag();
+  const narrow = useNarrowWindow();
+  const [collapsed, setCollapsed] = useCollapsedWallet();
+  // 窗口窄时一定收起；宽窗口里听用户的
+  const rail = narrow || collapsed;
+  const inSettings = pane.view === "settings";
+  const palette = useCommandPalette();
+  const contact = useContactSupport();
+  usePageScrollEdge();
+
+  return (
+    <ChromePlacementContext.Provider value="strip">
+      <ShellRailContext.Provider value={rail}>
+        <div
+          {...SHELL_ROOT_PROPS}
+          className="lk-window relative flex h-screen flex-col overflow-hidden text-fg-1 selection:bg-action/25"
+        >
+          {/* 跳到白纸：上游的跳转目标 #main-content 只有部分页面有，白纸每页都在 */}
+          <a
+            href="#content-area"
+            className="lk-shadow-raised absolute -start-[999px] top-2 z-10 rounded-full bg-[var(--lk-raised)] px-3 py-1.5 text-caption text-[var(--lk-ink-1)] focus:start-2"
+          >
+            {t("nav.skipToContent")}
+          </a>
+          <TitleStrip
+            inSettings={inSettings}
+            onOpenSettings={() => pane.onSelectPage("settings")}
+            onOpenAccount={() => pane.onSelectPage("lkAccount")}
+            onOpenStatus={() => pane.onSelectPage("lkStatus")}
+            onOpenSearch={palette.show}
+            walletToggle={
+              narrow
+                ? undefined
+                : { collapsed, onToggle: () => setCollapsed(!collapsed) }
+            }
+          />
+          <div className="flex min-h-0 flex-1 gap-3 pb-4 pe-4 ps-4 pt-2">
+            <div
+              data-rail={rail ? "" : undefined}
+              className={cn(
+                "lk-on-window flex shrink-0 flex-col",
+                rail ? "w-[76px]" : "w-[280px]",
+              )}
+            >
+              {inSettings ? (
+                <SettingsPane
+                  settingsSection={settingsSection}
+                  onSelectSettingsSection={onSelectSettingsSection}
+                  onExitSettings={onExitSettings}
+                />
+              ) : (
+                <WalletPane {...pane} />
+              )}
+            </div>
+            <main
+              ref={mainRef}
+              id="content-area"
+              // 跳转链接能把焦点放进来；鼠标点白纸时不画焦点框
+              tabIndex={-1}
+              className="lk-sheet relative isolate flex min-w-0 flex-1 flex-col overflow-hidden focus:outline-none"
+            >
+              {!inSettings && gatewayBanner && (
+                <div
+                  role="status"
+                  data-testid="lk-gateway-offline-banner"
+                  className="mx-5 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[color-mix(in_srgb,var(--lk-status-warn-dot)_32%,transparent)] bg-[var(--lk-status-warn-bg)] px-3.5 py-2 text-[var(--lk-status-warn-fg)]"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span
+                      title={gatewayBanner.error}
+                      className="min-w-0 truncate text-[12.5px] font-medium"
+                    >
+                      {gatewayBanner.error}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <PillButton
+                      size="sm"
+                      variant="outline"
+                      onClick={gatewayBanner.onOpenProxy}
+                    >
+                      {t("luchikey.nav.checkProxy")}
+                    </PillButton>
+                    <PillButton
+                      size="sm"
+                      variant="outline"
+                      onClick={gatewayBanner.onRetry}
+                    >
+                      {t("luchikey.home.retry")}
+                    </PillButton>
+                    <PillButton
+                      size="sm"
+                      variant="outline"
+                      icon={Headset}
+                      onClick={() =>
+                        contact.open({
+                          topic: t("luchikey.contact.topics.gatewayOffline"),
+                          detail: gatewayBanner.error,
+                        })
+                      }
+                    >
+                      {t("luchikey.contact.link")}
+                    </PillButton>
+                    <button
+                      type="button"
+                      aria-label={t("luchikey.nav.dismissNotice")}
+                      onClick={gatewayBanner.onDismiss}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-full text-current/75 motion-safe:transition-colors hover:bg-black/5 hover:text-current dark:hover:bg-white/10"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
+              {!inSettings &&
+                pane.view !== "lkHome" &&
+                sessionExpiredBanner && (
+                  <div
+                    role="status"
+                    data-testid="lk-session-expired-banner"
+                    className="mx-5 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[color-mix(in_srgb,var(--lk-status-warn-dot)_32%,transparent)] bg-[var(--lk-status-warn-bg)] px-3.5 py-2 text-[var(--lk-status-warn-fg)]"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <TriangleAlert
+                        className="h-4 w-4 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span
+                        title={formatSessionExpiredMessage(
+                          t,
+                          sessionExpiredBanner.error,
+                        )}
+                        className="min-w-0 truncate text-[12.5px] font-medium"
+                      >
+                        {formatSessionExpiredMessage(
+                          t,
+                          sessionExpiredBanner.error,
+                        )}
+                      </span>
+                    </div>
+                    <PillButton
+                      size="sm"
+                      icon={LogIn}
+                      onClick={sessionExpiredBanner.onSignIn}
+                    >
+                      {t("luchikey.home.reSignIn")}
+                    </PillButton>
+                  </div>
+                )}
+              {children}
+            </main>
+          </div>
+          <CommandPalette
+            open={palette.open}
+            onOpenChange={palette.setOpen}
+            onNavigate={pane.onSelectPage}
+          />
+        </div>
+      </ShellRailContext.Provider>
+    </ChromePlacementContext.Provider>
+  );
+}

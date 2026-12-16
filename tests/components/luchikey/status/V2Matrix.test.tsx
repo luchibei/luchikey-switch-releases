@@ -1,0 +1,175 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import i18n from "i18next";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+const { mockInvoke } = vi.hoisted(() => ({ mockInvoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
+vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
+  useRelayAccount: () => ({
+    signedIn: true,
+    openLogin: vi.fn(),
+    reportError: vi.fn(),
+  }),
+  useOptionalRelayAccount: () => ({
+    signedIn: true,
+    status: {
+      signedIn: true,
+      host: "sub2api.luchikey.com",
+      effectiveOrigin: "https://sub2api.luchikey.com",
+    },
+  }),
+}));
+
+import {
+  bucket,
+  coverage,
+  createGateway,
+  matrixRow,
+  queriesTo,
+  renderStatusPage,
+} from "./v2Gateway";
+
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+beforeAll(() => {
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => {};
+  }
+});
+
+const modelRows = (n: number) =>
+  Array.from({ length: n }, (_, i) =>
+    matrixRow({
+      platform: "openai",
+      group_id: null,
+      group_name: "",
+      model: `model-${i + 1}`,
+    }),
+  );
+
+function setup(rows: (q: Record<string, string>) => unknown[]) {
+  mockInvoke.mockImplementation(
+    createGateway({
+      overrides: {
+        "monitor.v2Matrix": (q) => ({
+          group_by: q.group_by,
+          coverage: coverage(300),
+          items: rows(q),
+        }),
+      },
+    }),
+  );
+  return renderStatusPage();
+}
+
+async function chooseGroupBy(label: string) {
+  const trigger = await screen.findByRole("combobox", { name: "展示维度" });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  const option = await screen.findByRole("option", { name: label });
+  fireEvent.keyDown(option, { key: "Enter" });
+}
+
+describe("V2 matrix rows and health mode", () => {
+  it("keeps the default request and drops rows without a group", async () => {
+    setup(() => [
+      matrixRow(),
+      matrixRow({ group_id: null, group_name: "无分组行" }),
+    ]);
+    expect(await screen.findByText("实时分组")).toBeInTheDocument();
+    expect(screen.queryByText("无分组行")).toBeNull();
+    expect(queriesTo(mockInvoke, "monitor.v2Matrix")).toContainEqual({
+      range: "90m",
+      group_by: "platform_group",
+    });
+  });
+
+  it("requests platform / model rows without recent_samples and names the long tail", async () => {
+    setup((q) =>
+      q.group_by === "platform_model"
+        ? [
+            matrixRow({
+              platform: "openai",
+              group_id: null,
+              group_name: "",
+              model: "gpt-5.2-codex",
+            }),
+            matrixRow({
+              platform: "openai",
+              group_id: null,
+              group_name: "",
+              model: "__other__",
+            }),
+          ]
+        : [matrixRow()],
+    );
+    await screen.findByText("实时分组");
+    await chooseGroupBy("平台 / 模型");
+    expect(await screen.findByText("gpt-5.2-codex")).toBeInTheDocument();
+    expect(screen.getByText("其他模型")).toBeInTheDocument();
+    expect(queriesTo(mockInvoke, "monitor.v2Matrix")).toContainEqual({
+      range: "90m",
+      group_by: "platform_model",
+    });
+  });
+
+  it("collapses more than ten rows per platform", async () => {
+    setup((q) =>
+      q.group_by === "platform_model" ? modelRows(13) : [matrixRow()],
+    );
+    await screen.findByText("实时分组");
+    await chooseGroupBy("平台 / 模型");
+    expect(await screen.findByText("model-10")).toBeInTheDocument();
+    expect(screen.queryByText("model-11")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "展开其余 3 个" }));
+    expect(screen.getByText("model-13")).toBeInTheDocument();
+  });
+
+  it("colours cells by the chosen score and shows the score in the detail", async () => {
+    setup(() => [
+      matrixRow({
+        buckets: [
+          bucket("2026-12-03T09:00:00Z", {}, { score: 85, ttft_score: null }),
+          bucket("2026-12-03T09:05:00Z", {}, { score: 60 }),
+          bucket("2026-12-03T09:10:00Z", {}, { score: 30 }),
+        ],
+      }),
+    ]);
+    const strip = await screen.findByRole("group", { name: "实时分组" });
+    const cells = within(strip).getAllByRole("button");
+    // 颜色和高度都跟着 data-state 走（kit/StatusStrip 的测试管具体颜色和高度）
+    expect(cells[0]).toHaveAttribute("data-state", "ok");
+    expect(cells[1]).toHaveAttribute("data-state", "degraded");
+    expect(cells[2]).toHaveAttribute("data-state", "down");
+    expect(cells[0].getAttribute("aria-label")).toContain("健康分 85");
+
+    fireEvent.click(screen.getByRole("button", { name: "首字" }));
+    await waitFor(() =>
+      expect(within(strip).getAllByRole("button")[0]).toHaveAttribute(
+        "data-state",
+        "unknown",
+      ),
+    );
+  });
+
+  it("shows the four legend entries", async () => {
+    setup(() => [matrixRow()]);
+    const legend = await screen.findByRole("list", { name: "图例" });
+    expect(
+      within(legend)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
+      "正常 (≥80)",
+      "性能下降 (50–79)",
+      "服务异常 (<50)",
+      "无流量 / 样本不足",
+    ]);
+  });
+});

@@ -1,0 +1,246 @@
+import { useCallback, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  XCircle,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  runNetworkSelfCheck,
+  type NetworkSelfCheckReport,
+} from "@/lib/api/networkSelfCheck";
+import { extractErrorMessage } from "@/utils/errorUtils";
+
+interface NetworkSelfCheckPanelProps {
+  /** 紧凑内联（用于关于页操作栏下方）或卡片块（用于设置 → 高级） */
+  variant?: "inline" | "card";
+}
+
+/**
+ * 一键网络/代理冲突自检面板（P1-15）：
+ * 并发探测 LuchiKey 全镜像域、本地代理 15721、环回劫持、系统代理与 WS 连通性。
+ */
+export function NetworkSelfCheckPanel({
+  variant = "inline",
+}: NetworkSelfCheckPanelProps) {
+  const { t } = useTranslation();
+  const [running, setRunning] = useState(false);
+  const [report, setReport] = useState<NetworkSelfCheckReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleRun = useCallback(async () => {
+    if (running) return;
+    setRunning(true);
+    setError(null);
+    try {
+      const next = await runNetworkSelfCheck();
+      setReport(next);
+    } catch (err) {
+      setError(extractErrorMessage(err) || String(err));
+    } finally {
+      setRunning(false);
+    }
+  }, [running]);
+
+  const containerClass =
+    variant === "card"
+      ? "space-y-3 rounded-panel border border-border bg-surface p-5"
+      : "space-y-3 px-5 py-4";
+
+  return (
+    <div className={containerClass} data-testid="network-self-check-panel">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="text-body font-medium text-fg-1">
+            {t("luchikey.networkSelfCheck.title", {
+              defaultValue: "网络与代理自检",
+            })}
+          </p>
+          <p className="text-caption text-fg-2">
+            {t("luchikey.networkSelfCheck.description", {
+              defaultValue:
+                "检测 LuchiKey 多域连通性、本地代理端口、系统代理与 WebSocket 状态。",
+            })}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="neutral"
+          size="compact"
+          disabled={running}
+          data-testid="network-self-check-run"
+          onClick={() => void handleRun()}
+        >
+          {running ? (
+            <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+          ) : (
+            <Activity className="h-3.5 w-3.5" />
+          )}
+          {running
+            ? t("luchikey.networkSelfCheck.running", {
+                defaultValue: "正在自检…",
+              })
+            : t("luchikey.networkSelfCheck.run", {
+                defaultValue: "一键网络自检",
+              })}
+        </Button>
+      </div>
+
+      {error && (
+        <p
+          role="alert"
+          className="flex items-start gap-1.5 text-caption text-danger-text"
+        >
+          <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span className="min-w-0 break-words">
+            {t("luchikey.networkSelfCheck.failed", {
+              error,
+              defaultValue: "网络自检失败：{{error}}",
+            })}
+          </span>
+        </p>
+      )}
+
+      {report && (
+        <div
+          className="space-y-2.5 rounded-lg border border-border bg-subtle/40 p-3.5 text-caption"
+          data-testid="network-self-check-result"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-fg-1">{report.summary}</span>
+            <span className="tabular-nums text-fg-3">{report.checkedAt}</span>
+          </div>
+
+          <div className="grid gap-1.5 sm:grid-cols-2">
+            <div className="flex items-center gap-1.5 text-fg-2">
+              {report.proxyRunning ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success-text" />
+              ) : (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning-text" />
+              )}
+              <span>
+                {t("luchikey.networkSelfCheck.localProxy", {
+                  port: report.proxyPort,
+                  state: report.proxyRunning
+                    ? t("luchikey.networkSelfCheck.runningState", {
+                        defaultValue: "运行中",
+                      })
+                    : t("luchikey.networkSelfCheck.stoppedState", {
+                        defaultValue: "未启动",
+                      }),
+                  defaultValue: "本地代理 (127.0.0.1:{{port}})：{{state}}",
+                })}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-fg-2">
+              {report.loopbackConflict ? (
+                <XCircle className="h-3.5 w-3.5 shrink-0 text-danger-text" />
+              ) : report.loopbackReachable ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success-text" />
+              ) : (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning-text" />
+              )}
+              <span className="min-w-0 break-words">
+                {report.loopbackConflict
+                  ? t("luchikey.networkSelfCheck.loopbackConflict", {
+                      reason: report.loopbackConflict,
+                      defaultValue: "环回冲突：{{reason}}",
+                    })
+                  : report.loopbackReachable
+                    ? t("luchikey.networkSelfCheck.loopbackOk", {
+                        defaultValue: "环回连通：正常",
+                      })
+                    : t("luchikey.networkSelfCheck.loopbackUnreachable", {
+                        defaultValue: "环回连通：未检测到本地代理",
+                      })}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-fg-2">
+              <span className="min-w-0 break-words">
+                {t("luchikey.networkSelfCheck.systemProxy", {
+                  proxy:
+                    report.systemProxyDetected ||
+                    t("luchikey.networkSelfCheck.none", { defaultValue: "无" }),
+                  defaultValue: "系统代理：{{proxy}}",
+                })}
+              </span>
+            </div>
+
+            {report.systemProxyDetected?.startsWith("pac:") && (
+              <div className="flex items-start gap-1.5 rounded-md bg-warning-bg/40 px-2 py-1.5 text-fg-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-text" />
+                <span className="min-w-0 break-words">
+                  {t("luchikey.networkSelfCheck.pacOnlyHint")}
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5 text-fg-2">
+              {report.wsProbeOk === true ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success-text" />
+              ) : report.wsProbeOk === false ? (
+                <XCircle className="h-3.5 w-3.5 shrink-0 text-danger-text" />
+              ) : null}
+              <span className="min-w-0 break-words">
+                {report.wsProbeOk === true
+                  ? t("luchikey.networkSelfCheck.wsOk", {
+                      ms: report.wsProbeLatencyMs ?? 0,
+                      defaultValue: "WebSocket 握手：正常 ({{ms}}ms)",
+                    })
+                  : report.wsProbeOk === false
+                    ? t("luchikey.networkSelfCheck.wsFailed", {
+                        error: report.wsProbeError ?? "",
+                        defaultValue: "WebSocket 握手失败：{{error}}",
+                      })
+                    : t("luchikey.networkSelfCheck.wsSkipped", {
+                        defaultValue: "WebSocket 握手：未检测",
+                      })}
+              </span>
+            </div>
+          </div>
+
+          {report.origins.length > 0 && (
+            <div className="space-y-1 border-t border-border pt-2">
+              {report.origins.map((item) => {
+                const isPreferred = report.preferredOrigin === item.origin;
+                return (
+                  <div
+                    key={item.origin}
+                    className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11.5px]"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5 text-fg-1">
+                      {item.ok ? (
+                        <CheckCircle2 className="h-3 w-3 shrink-0 text-success-text" />
+                      ) : (
+                        <XCircle className="h-3 w-3 shrink-0 text-danger-text" />
+                      )}
+                      <span className="truncate">{item.origin}</span>
+                      {isPreferred && (
+                        <span className="rounded bg-primary/10 px-1.5 py-0.5 font-sans text-[10.5px] font-medium text-primary">
+                          {t("luchikey.networkSelfCheck.preferred", {
+                            defaultValue: "当前优先",
+                          })}
+                        </span>
+                      )}
+                    </span>
+                    <span className="shrink-0 tabular-nums text-fg-2">
+                      {item.ok
+                        ? `${item.statusCode ?? "OK"} · ${item.latencyMs ?? 0}ms`
+                        : item.error ||
+                          (item.statusCode ? `HTTP ${item.statusCode}` : "FAIL")}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

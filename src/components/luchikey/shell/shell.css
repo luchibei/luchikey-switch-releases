@@ -1,0 +1,374 @@
+/*
+ * LuchiKey 外壳（标题条 + 左边的钱包栏 / 设置目录）自己的样式，由 LuchiKeyShell.tsx 引入。
+ * 颜色只用 theme.css 的 --lk-* 变量；钱包栏的尺寸写成变量，窗口矮的时候在下面的 @media 里
+ * 换成紧凑的一组。选择器都比 Tailwind 的单个类更具体，和样式表的先后顺序无关。
+ */
+
+/* ── 钱包栏的尺寸（照效果图 D-Home）─────────────────────────────── */
+.lk-pane {
+  --lk-pane-action-h: 44px;
+  --lk-pane-nav-h: 40px;
+  --lk-pane-dock: 44px;
+  --lk-pane-ext-h: 52px;
+  --lk-pane-signin-h: 32px;
+  --lk-pane-gap-actions: 14px;
+  --lk-pane-gap-nav: 18px;
+  --lk-pane-gap-tools: 16px;
+  --lk-pane-gap-dock: 8px;
+  --lk-pane-gap-ext: 14px;
+}
+
+.lk-pane[data-overflow-top="true"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 22px,
+    #000 100%
+  );
+  mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%);
+}
+
+.lk-pane[data-overflow-bottom="true"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+}
+
+.lk-pane[data-overflow-top="true"][data-overflow-bottom="true"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 22px,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 22px,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+}
+
+/* 紧凑：标准尺寸的钱包栏要窗口高约 730px 才放得下（Windows 默认窗口 1100×650）。
+   加入第 5 颗「模型价格」胶囊后，紧凑尺寸在 600–640 高里也不用滚动；「接入工具」超过一排时才会滚 */
+@media (max-height: 729px) {
+  .lk-pane {
+    --lk-pane-action-h: 32px;
+    --lk-pane-nav-h: 30px;
+    --lk-pane-dock: 36px;
+    --lk-pane-ext-h: 38px;
+    --lk-pane-signin-h: 26px;
+    --lk-pane-gap-actions: 6px;
+    --lk-pane-gap-nav: 6px;
+    --lk-pane-gap-tools: 6px;
+    --lk-pane-gap-dock: 6px;
+    --lk-pane-gap-ext: 6px;
+  }
+
+  /* 会员卡 176 → 134：卡是套件画的，这里只收上下内边距、顶部间距和余额字号 */
+  .lk-pane .lk-member {
+    min-height: 134px;
+    height: auto;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .lk-pane .lk-member [data-lk-card-label] {
+    margin-top: 6px;
+  }
+
+  .lk-pane .lk-member [data-lk-card-signed-out] {
+    margin-top: 8px;
+    line-height: 20px;
+  }
+
+  .lk-pane .lk-member [data-lk-card-actions] {
+    margin-top: 8px;
+  }
+
+  .lk-pane .lk-member .lk-num {
+    font-size: 22px;
+    line-height: 28px;
+  }
+
+  .lk-pane [data-lk-pane-action] {
+    gap: 6px;
+    padding-inline-start: 4px;
+    padding-inline-end: 10px;
+  }
+
+  .lk-pane [data-lk-pane-action] [data-lk-badge] {
+    width: 24px;
+    height: 24px;
+  }
+
+  .lk-pane [data-lk-pane-action] [data-lk-badge] > svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .lk-pane [data-lk-pane-nav] {
+    gap: 8px;
+    padding-inline-start: 3px;
+  }
+
+  .lk-pane [data-lk-pane-nav] [data-lk-badge] {
+    width: 24px;
+    height: 24px;
+  }
+
+  .lk-pane [data-lk-pane-nav] [data-lk-badge] > svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .lk-pane [data-lk-pane-ext] {
+    gap: 8px;
+    padding-inline-start: 5px;
+  }
+
+  .lk-pane [data-lk-pane-ext] [data-lk-badge] {
+    width: 28px;
+    height: 28px;
+  }
+
+  .lk-pane [data-lk-pane-ext] [data-lk-badge] > svg {
+    width: 15px;
+    height: 15px;
+  }
+}
+
+/* 更矮（600–659，含 Windows 默认的 650 高）：加了第 6 颗「全部功能」胶囊后再收一点，
+   导航胶囊 30 → 28、各段间距 6 → 4、会员卡 134 → 126，整列在 600 高里也不用滚动 */
+@media (max-height: 659px) {
+  .lk-pane {
+    --lk-pane-nav-h: 28px;
+    --lk-pane-gap-actions: 4px;
+    --lk-pane-gap-nav: 4px;
+    --lk-pane-gap-tools: 4px;
+    --lk-pane-gap-dock: 4px;
+    --lk-pane-gap-ext: 4px;
+  }
+
+  .lk-pane .lk-member {
+    min-height: 126px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  .lk-pane .lk-member [data-lk-card-meter] {
+    display: none;
+  }
+}
+
+/* ── 标题条 ─────────────────────────────────────────────────────── */
+/* 账号胶囊里的头像：会员卡的蓝（两种主题都不变） */
+.lk-avatar {
+  background: linear-gradient(
+    135deg,
+    var(--lk-card-to) 0%,
+    var(--lk-card-from) 100%
+  );
+  color: var(--lk-card-ink);
+}
+
+/* 标题条里的窗口按钮（弹窗遮罩上复刻的那组带同一个属性）：Linux 的应用内按钮 44×36，照效果图 */
+[data-window-controls="strip"] > button {
+  width: 44px;
+  height: 36px;
+}
+
+/* Windows 窗口按钮的悬停 / 按下底色（照 Windows 11 标题栏按钮）；关闭钮的红是 theme.css 的 --lk-win-close-hover */
+:root {
+  --lk-win-caption-hover: rgba(0, 0, 0, 0.06);
+  --lk-win-caption-pressed: rgba(0, 0, 0, 0.04);
+  --lk-win-close-fg: #ffffff;
+}
+
+.dark {
+  --lk-win-caption-hover: rgba(255, 255, 255, 0.08);
+  --lk-win-caption-pressed: rgba(255, 255, 255, 0.05);
+}
+
+/*
+ * Windows（STRIP_CONTROLS_ATTR 带 data-caption="windows"）：照系统的窗口按钮画——HIG windows.md：
+ * 自绘的窗口按钮不和系统一模一样，就像坏了。46×44、方角、三颗连成一片，关闭钮贴着窗口右上角
+ * （TITLE_STRIP.controlsInset 为 0，窗口最大化后把指针甩到屏幕右上角就能点中）；悬停是一层淡灰
+ * （深色是淡白），关闭钮悬停是系统的红底白字。
+ * 选择器以 :root 开头：要压过外壳放大 .rounded-control 圆角的那条规则（theme.css）。
+ */
+:root [data-window-controls="strip"][data-caption="windows"] {
+  gap: 0;
+}
+
+:root [data-window-controls="strip"][data-caption="windows"] > button {
+  width: 46px;
+  height: 44px;
+  border-radius: 0;
+  color: var(--lk-ink-1);
+}
+
+:root [data-window-controls="strip"][data-caption="windows"] > button:hover {
+  background: var(--lk-win-caption-hover);
+  color: var(--lk-ink-1);
+}
+
+:root [data-window-controls="strip"][data-caption="windows"] > button:active {
+  background: var(--lk-win-caption-pressed);
+  color: var(--lk-ink-2);
+}
+
+:root
+  [data-window-controls="strip"][data-caption="windows"]
+  > button[data-window-close]:hover {
+  background: var(--lk-win-close-hover);
+  color: var(--lk-win-close-fg);
+}
+
+:root
+  [data-window-controls="strip"][data-caption="windows"]
+  > button[data-window-close]:active {
+  background: color-mix(in srgb, var(--lk-win-close-hover) 90%, transparent);
+  color: color-mix(in srgb, var(--lk-win-close-fg) 70%, transparent);
+}
+
+/* 按钮贴着窗口边：键盘焦点框画在按钮里面，不然有一半在窗口外面看不见 */
+:root
+  [data-window-controls="strip"][data-caption="windows"]
+  > button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* 高对比度：和系统的窗口按钮一样，悬停用系统的高亮色（关闭钮也是） */
+@media (forced-colors: active) {
+  :root [data-window-controls="strip"][data-caption="windows"] > button:hover,
+  :root
+    [data-window-controls="strip"][data-caption="windows"]
+    > button[data-window-close]:hover {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
+
+/* ── 导航胶囊尾部的计数 ─────────────────────────────────────────── */
+:root {
+  --lk-nav-count-current-bg: rgba(255, 255, 255, 0.16);
+}
+
+/* 深色下当前页的胶囊是浅色的，计数底换成淡淡的深色 */
+.dark {
+  --lk-nav-count-current-bg: rgba(16, 24, 51, 0.12);
+}
+
+.lk-nav-count {
+  background: var(--lk-line);
+  color: var(--lk-ink-icon);
+}
+
+[aria-current="page"] > .lk-nav-count {
+  background: var(--lk-nav-count-current-bg);
+  color: inherit;
+}
+
+/* ── 「接入工具」那排圆钮：官方账号、更多工具、其他工具的描边和图标色 ─ */
+/* 中转站的三个工具带 data-app，颜色由 kit.css 按工具取 */
+.lk-toolmark[data-kind="auth"] {
+  --lk-mark-ring: var(--lk-badge-cyan-bg);
+  color: var(--lk-badge-cyan-fg);
+}
+
+.lk-toolmark[data-kind="apps"],
+.lk-toolmark[data-kind="app"] {
+  --lk-mark-ring: var(--lk-line-strong);
+  color: var(--lk-badge-slate-fg);
+}
+
+/* ── 图标轨（窗口窄时钱包栏收成 76px，见 rail.ts）────────────────────── */
+[data-rail] .lk-pane {
+  --lk-pane-dock: 32px;
+  --lk-pane-gap-actions: 12px;
+  --lk-pane-gap-nav: 14px;
+  --lk-pane-gap-tools: 14px;
+  --lk-pane-gap-ext: 12px;
+}
+
+/* 图标轨里的小会员卡：和会员卡同一套渐变（两种主题都不变），右上角一枚金色芯片 */
+.lk-rail-card {
+  color: var(--lk-card-ink);
+  background: linear-gradient(
+    45deg,
+    var(--lk-card-from) 0%,
+    var(--lk-card-mid) 56%,
+    var(--lk-card-to) 100%
+  );
+}
+
+.lk-rail-chip {
+  background: linear-gradient(
+    135deg,
+    var(--lk-chip-from) 0%,
+    var(--lk-chip-mid) 48%,
+    var(--lk-chip-to) 100%
+  );
+  box-shadow: inset 0 0 0 1px var(--lk-chip-edge);
+}
+
+/*
+ * ── 页面滚动区（页头下面那块）──────────────────────────────────────
+ * 定位元素：页里绝对定位的东西（读屏才念的 sr-only 文字等）以滚动区为包含块，跟着内容滚动。
+ * 不然它们的包含块是外壳的白纸 main，白纸凭空多出一截能滚的内容，scrollIntoView 会把白纸滚上去，
+ * 页头被推出白纸、底下空一截，用户还滚不回来（白纸是 overflow-hidden）。
+ */
+.lk-page-scroll {
+  position: relative;
+}
+
+/*
+ * ── 页头下沿：页面滚动后，页头下面出现一道淡阴影（usePageScrollEdge 给滚动区打 data-lk-scrolled）──
+ * 阴影从滚动区的上沿往下淡出，不画硬线：页头没有下内边距，硬线会贴着副标题。
+ * z-index 1：滚动区也是定位元素了，页头（连同按钮的焦点框、下沿阴影）仍然画在它上面。
+ */
+.lk-sheet-header {
+  position: relative;
+  z-index: 1;
+  --lk-scroll-edge: rgba(20, 30, 60, 0.09);
+}
+
+.dark .lk-sheet-header {
+  --lk-scroll-edge: rgba(0, 0, 0, 0.42);
+}
+
+.lk-sheet-header::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 100%;
+  z-index: 1;
+  height: 10px;
+  background: linear-gradient(to bottom, var(--lk-scroll-edge), transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 页头和滚动区是兄弟（页面是 Fragment）：后面的滚动区滚动了，阴影出来 */
+.lk-sheet-header:has(~ .lk-page-scroll[data-lk-scrolled])::after {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lk-sheet-header::after {
+    transition: opacity 160ms ease;
+  }
+}

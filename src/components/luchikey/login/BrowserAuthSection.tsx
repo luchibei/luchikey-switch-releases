@@ -1,0 +1,318 @@
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import {
+  ExternalLink,
+  Fingerprint,
+  Globe,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import { PillButton } from "@/components/luchikey/kit";
+import { isRelayError, type RelayAccountStatus } from "@/lib/api/relayAccount";
+import {
+  browserAuthApi,
+  type BrowserAuthMode,
+} from "@/lib/api/relayAuthPublic";
+import type { GatewaySettings } from "@/lib/api/relayUsage";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { useGatewaySettings } from "../account/queries";
+import { FormAlert } from "./FormAlert";
+
+export type BrowserAuthContext = "login" | "register" | "forgot";
+
+export type BrowserAuthSettings = Partial<
+  Pick<
+    GatewaySettings,
+    | "googleOAuthEnabled"
+    | "githubOAuthEnabled"
+    | "otherOAuthProviders"
+    | "oidcProviderName"
+    | "passkeyEnabled"
+    | "externalCaptcha"
+  >
+>;
+
+interface BrowserAuthSectionProps {
+  context: BrowserAuthContext;
+  /** 父表单已持有公开设置时直接透传，避免独立表单强依赖 QueryClientProvider */
+  settings?: BrowserAuthSettings | null;
+  onSignedIn?: (status: RelayAccountStatus) => void;
+  disabled?: boolean;
+  onBusyChange?: (busy: boolean) => void;
+  /** 发起浏览器授权前的门禁校验（如协议勾选）；返回 false 时阻断发起 */
+  beforeStart?: () => boolean;
+}
+
+interface PendingAuth {
+  mode: BrowserAuthMode;
+  provider: string | null;
+  label: string;
+}
+
+interface OAuthProviderItem {
+  id: string;
+  label: string;
+}
+
+/**
+ * 第三方登录（Google / GitHub / OIDC / LinuxDo / 微信 / 钉钉）、Passkey 以及外部人机验证的
+ * 统一系统浏览器回调登录通道。无可用通道或公开设置未就绪时不渲染，不干扰纯邮箱表单。
+ */
+export function BrowserAuthSection(props: BrowserAuthSectionProps) {
+  const queryClient = useContext(QueryClientContext);
+  if (props.settings !== undefined) {
+    return <BrowserAuthView {...props} data={props.settings} />;
+  }
+  if (!queryClient) {
+    return null;
+  }
+  return <BrowserAuthWithQuery {...props} />;
+}
+
+function BrowserAuthWithQuery(props: BrowserAuthSectionProps) {
+  const settingsQuery = useGatewaySettings(true);
+  if (settingsQuery.isPending || settingsQuery.isError || !settingsQuery.data) {
+    return null;
+  }
+  return <BrowserAuthView {...props} data={settingsQuery.data} />;
+}
+
+function BrowserAuthView({
+  context,
+  data,
+  onSignedIn,
+  disabled = false,
+  onBusyChange,
+  beforeStart,
+}: BrowserAuthSectionProps & { data: BrowserAuthSettings | null }) {
+  const { t } = useTranslation();
+  const [pending, setPending] = useState<PendingAuth | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const pendingRef = useRef<PendingAuth | null>(null);
+  const flowIdRef = useRef(0);
+
+  pendingRef.current = pending;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (pendingRef.current) {
+        void browserAuthApi.cancel().catch(() => {});
+      }
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
+
+  useEffect(() => {
+    onBusyChange?.(pending !== null);
+  }, [pending, onBusyChange]);
+
+  const startAuth = useCallback(
+    async (mode: BrowserAuthMode, provider: string | null, label: string) => {
+      if (beforeStart && !beforeStart()) return;
+      const flowId = ++flowIdRef.current;
+      setError(null);
+      setPending({ mode, provider, label });
+      try {
+        const status = await browserAuthApi.start(mode, provider);
+        if (!mountedRef.current || flowId !== flowIdRef.current) return;
+        setPending(null);
+        onSignedIn?.(status);
+      } catch (err) {
+        if (!mountedRef.current || flowId !== flowIdRef.current) return;
+        setPending(null);
+        if (isRelayError(err) && err.reason === "BROWSER_AUTH_CANCELLED") {
+          return;
+        }
+        if (isRelayError(err) && err.reason === "BROWSER_AUTH_TIMEOUT") {
+          setError(t("luchikey.auth.browserAuth.timeout"));
+          return;
+        }
+        setError(relayErrorMessage(t, err));
+      }
+    },
+    [beforeStart, onSignedIn, t],
+  );
+
+  const cancelAuth = useCallback(async () => {
+    flowIdRef.current += 1;
+    setPending(null);
+    setError(null);
+    try {
+      await browserAuthApi.cancel();
+    } catch {
+      // 取消失败不阻断界面恢复
+    }
+  }, []);
+
+  if (!data) {
+    return null;
+  }
+
+  const providers: OAuthProviderItem[] = [];
+  if (context !== "forgot") {
+    if (data.googleOAuthEnabled) {
+      providers.push({ id: "google", label: "Google" });
+    }
+    if (data.githubOAuthEnabled) {
+      providers.push({ id: "github", label: "GitHub" });
+    }
+    for (const p of data.otherOAuthProviders ?? []) {
+      if (p === "linuxdo") {
+        providers.push({ id: "linuxdo", label: "LinuxDo" });
+      } else if (p === "wechat") {
+        providers.push({
+          id: "wechat",
+          label: t("luchikey.auth.oauth.wechat"),
+        });
+      } else if (p === "dingtalk") {
+        providers.push({
+          id: "dingtalk",
+          label: t("luchikey.auth.oauth.dingtalk"),
+        });
+      } else if (p === "oidc") {
+        providers.push({
+          id: "oidc",
+          label: data.oidcProviderName || "OIDC",
+        });
+      }
+    }
+  }
+
+  const showPasskey = context === "login" && data.passkeyEnabled === true;
+  const showCaptcha = data.externalCaptcha === true;
+
+  if (providers.length === 0 && !showPasskey && !showCaptcha && !pending) {
+    return null;
+  }
+
+  const captchaLabel =
+    context === "register"
+      ? t("luchikey.auth.browserAuth.captchaRegister")
+      : context === "forgot"
+        ? t("luchikey.auth.browserAuth.captchaForgot")
+        : t("luchikey.auth.browserAuth.captchaLogin");
+
+  const busy = disabled || pending !== null;
+
+  return (
+    <div
+      className="flex flex-col gap-2.5 pt-1"
+      data-testid="lk-browser-auth-section"
+    >
+      <div className="flex items-center gap-2.5 text-[12px] text-[var(--lk-ink-3)]">
+        <span className="h-px flex-1 bg-[var(--lk-line)]" aria-hidden="true" />
+        <span>{t("luchikey.auth.browserAuth.divider")}</span>
+        <span className="h-px flex-1 bg-[var(--lk-line)]" aria-hidden="true" />
+      </div>
+
+      {pending ? (
+        <div
+          role="status"
+          data-testid="lk-browser-auth-pending"
+          className="flex flex-col gap-2.5 rounded-[16px] bg-[var(--lk-fill)] p-3.5 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]"
+        >
+          <div className="flex items-center gap-2 font-semibold text-[var(--lk-ink-1)]">
+            <Loader2
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 motion-safe:animate-spin text-[var(--lk-link)]"
+            />
+            <span>{t("luchikey.auth.browserAuth.waitingTitle")}</span>
+          </div>
+          <p className="m-0 text-[var(--lk-ink-3)]">
+            {t("luchikey.auth.browserAuth.waitingHint", {
+              method: pending.label,
+            })}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <PillButton
+              type="button"
+              variant="outline"
+              size="sm"
+              icon={RefreshCw}
+              onClick={() =>
+                void startAuth(pending.mode, pending.provider, pending.label)
+              }
+            >
+              {t("luchikey.auth.browserAuth.reopen")}
+            </PillButton>
+            <PillButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              icon={X}
+              onClick={() => void cancelAuth()}
+            >
+              {t("luchikey.auth.browserAuth.cancel")}
+            </PillButton>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {providers.length > 0 && (
+            <div className="grid grid-cols-2 gap-2">
+              {providers.map((item) => (
+                <PillButton
+                  key={item.id}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  icon={Globe}
+                  disabled={busy}
+                  className={providers.length === 1 ? "col-span-2" : undefined}
+                  onClick={() => void startAuth("oauth", item.id, item.label)}
+                >
+                  {t("luchikey.auth.browserAuth.continueWith", {
+                    provider: item.label,
+                  })}
+                </PillButton>
+              ))}
+            </div>
+          )}
+
+          {showPasskey && (
+            <PillButton
+              type="button"
+              variant="outline"
+              size="sm"
+              fullWidth
+              icon={Fingerprint}
+              disabled={busy}
+              onClick={() =>
+                void startAuth(
+                  "passkey",
+                  null,
+                  t("luchikey.auth.browserAuth.passkey"),
+                )
+              }
+            >
+              {t("luchikey.auth.browserAuth.passkey")}
+            </PillButton>
+          )}
+
+          {showCaptcha && (
+            <PillButton
+              type="button"
+              variant="soft"
+              size="sm"
+              fullWidth
+              icon={ShieldCheck}
+              trailingIcon={ExternalLink}
+              disabled={busy}
+              onClick={() => void startAuth("captcha", null, captchaLabel)}
+            >
+              {captchaLabel}
+            </PillButton>
+          )}
+        </div>
+      )}
+
+      {error && <FormAlert>{error}</FormAlert>}
+    </div>
+  );
+}

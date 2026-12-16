@@ -1,0 +1,432 @@
+/**
+ * 充值的算账：手续费、充值优惠（赠送或折扣）、金额限制。照网页控制台
+ * （`components/payment/fees.ts`、`utils/rechargeBonus.ts`、`PaymentView.vue`）和网关
+ * （`quoteRechargeBonus`）的规则移植；网关下单时会再算一遍，这里只是预览。
+ */
+
+export const DEFAULT_PAY_CURRENCY = "CNY";
+
+const ZERO_FRACTION = new Set([
+  "BIF",
+  "CLP",
+  "DJF",
+  "GNF",
+  "JPY",
+  "KMF",
+  "KRW",
+  "MGA",
+  "PYG",
+  "RWF",
+  "VND",
+  "VUV",
+  "XAF",
+  "XOF",
+  "XPF",
+  "ISK",
+  "UGX",
+]);
+const THREE_FRACTION = new Set([
+  "BHD",
+  "IQD",
+  "JOD",
+  "KWD",
+  "LYD",
+  "OMR",
+  "TND",
+]);
+const AMOUNT_EPSILON = 1e-9;
+/** 充值页的金额快捷选项（和网页控制台一样） */
+const AMOUNT_PRESETS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000] as const;
+
+export type BonusMode = "bonus" | "discount";
+
+export interface BonusTier {
+  /** 输入金额（支付币种）不低于这个数时生效 */
+  minAmount: number;
+  /** 赠送模式：多送百分之几；折扣模式：便宜百分之几 */
+  percent: number;
+}
+
+/** 一种付款方式的限制和费率（来自 `checkout-info`） */
+export interface PayMethodLimits {
+  currency: string;
+  feeRate: number;
+  feeRateMin: number | null;
+  feeRateMax: number | null;
+  /** 0 = 不限；比的是含手续费的实付金额 */
+  singleMin: number;
+  singleMax: number;
+}
+
+export function normalizeCurrency(currency: string | null | undefined): string {
+  const code = String(currency ?? "")
+    .trim()
+    .toUpperCase();
+  return /^[A-Z]{3}$/.test(code) ? code : DEFAULT_PAY_CURRENCY;
+}
+
+export function currencyDigits(currency: string | null | undefined): number {
+  const code = normalizeCurrency(currency);
+  if (ZERO_FRACTION.has(code)) return 0;
+  if (THREE_FRACTION.has(code)) return 3;
+  return 2;
+}
+
+/** 支付币种的金额：`¥50.00` */
+export function formatPayAmount(
+  amount: number,
+  currency: string | null | undefined,
+  locale?: string,
+): string {
+  const code = normalizeCurrency(currency);
+  const digits = currencyDigits(code);
+  const value = Number.isFinite(amount) ? amount : 0;
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: "currency",
+      currency: code,
+      currencyDisplay: "narrowSymbol",
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(value);
+  } catch {
+    return `${code} ${value.toFixed(digits)}`;
+  }
+}
+
+export function roundAmount(value: number, digits = 2): number {
+  if (!Number.isFinite(value)) return 0;
+  const factor = 10 ** digits;
+  const scaled = value * factor;
+  const rounded = Math.round(scaled + Math.sign(scaled) * 1e-9) / factor;
+  return rounded === 0 ? 0 : rounded;
+}
+
+/** 金额的小数位不超过币种允许的位数 */
+export function hasAmountPrecision(amount: number, currency: string): boolean {
+  if (!Number.isFinite(amount)) return false;
+  return (
+    Math.abs(roundAmount(amount, currencyDigits(currency)) - amount) <
+    AMOUNT_EPSILON
+  );
+}
+
+/** 手续费：费率是两位小数的百分比，按最小货币单位向上取整（和网关一致） */
+export function quotePaymentFee(
+  amount: number,
+  ratePercent: number,
+  digits: number,
+): { fee: number; total: number } {
+  if (
+    !Number.isFinite(amount) ||
+    amount <= 0 ||
+    !Number.isFinite(ratePercent) ||
+    !Number.isInteger(digits) ||
+    digits < 0 ||
+    digits > 6
+  ) {
+    return { fee: 0, total: 0 };
+  }
+  const factor = 10 ** digits;
+  const scaled = Math.round(amount * factor);
+  if (!Number.isSafeInteger(scaled)) {
+    return { fee: Number.POSITIVE_INFINITY, total: Number.POSITIVE_INFINITY };
+  }
+  const minor = BigInt(scaled);
+  const hundredths = BigInt(Math.round(Math.max(0, ratePercent) * 100));
+  const feeMinor = (minor * hundredths + 9999n) / 10000n;
+  return {
+    fee: Number(feeMinor) / factor,
+    total: Number(minor + feeMinor) / factor,
+  };
+}
+
+/** 一种付款方式的费率范围（几个渠道费率不同时是一个范围） */
+export function feeRange(
+  method: PayMethodLimits,
+  globalRate = 0,
+): { min: number; max: number } {
+  const fallback = method.feeRate || globalRate;
+  const min = method.feeRateMin ?? fallback;
+  const max = method.feeRateMax ?? min;
+  return { min, max };
+}
+
+/** 档位：去掉不合法的、同一门槛留第一个，按门槛从低到高 */
+export function normalizeTiers(tiers: readonly BonusTier[]): BonusTier[] {
+  const seen = new Set<string>();
+  return tiers
+    .filter(
+      (tier) =>
+        Number.isFinite(tier.minAmount) &&
+        tier.minAmount >= 0 &&
+        Number.isFinite(tier.percent) &&
+        tier.percent >= 0,
+    )
+    .filter((tier) => {
+      const key = roundAmount(tier.minAmount).toFixed(2);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => a.minAmount - b.minAmount);
+}
+
+/** 命中不超过输入金额的最高一档 */
+export function matchTier(
+  tiers: readonly BonusTier[],
+  amount: number,
+): BonusTier | null {
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  return tiers.reduce<BonusTier | null>((matched, tier) => {
+    if (amount + AMOUNT_EPSILON < tier.minAmount) return matched;
+    return !matched || tier.minAmount > matched.minAmount ? tier : matched;
+  }, null);
+}
+
+export interface BonusQuote {
+  mode: BonusMode;
+  /** 命中档位的百分比；没命中或没有优惠时 0 */
+  percent: number;
+  /** 网关收款的基数（支付币种，不含手续费）；折扣模式是打折后的金额 */
+  payBase: number;
+  /** 到账基数（美元）：输入金额 × 倍率 */
+  base: number;
+  /** 白送的部分（美元） */
+  bonus: number;
+  /** 一共到账（美元） */
+  credited: number;
+}
+
+/** 充值优惠：赠送模式多送，折扣模式少付；门槛按输入金额比 */
+export function quoteRechargeBonus(
+  tiers: readonly BonusTier[],
+  amount: number,
+  options: { multiplier: number; mode: BonusMode; digits: number },
+): BonusQuote {
+  const paid = Number.isFinite(amount) && amount > 0 ? amount : 0;
+  const rate =
+    Number.isFinite(options.multiplier) && options.multiplier > 0
+      ? options.multiplier
+      : 1;
+  const base = roundAmount(paid * rate);
+  const none: BonusQuote = {
+    mode: options.mode,
+    percent: 0,
+    payBase: paid,
+    base,
+    bonus: 0,
+    credited: base,
+  };
+  const tier = matchTier(tiers, paid);
+  if (!tier || tier.percent <= 0) return none;
+  if (options.mode === "discount") {
+    if (tier.percent >= 100) return none;
+    const payBase = roundAmount(
+      (paid * (100 - tier.percent)) / 100,
+      options.digits,
+    );
+    if (payBase <= 0 || payBase >= paid) return none;
+    const paidCredit = roundAmount(payBase * rate);
+    return {
+      ...none,
+      payBase,
+      bonus: Math.max(0, roundAmount(base - paidCredit)),
+      percent: tier.percent,
+    };
+  }
+  const bonus = roundAmount((base * tier.percent) / 100);
+  if (bonus <= 0) return none;
+  return {
+    ...none,
+    bonus,
+    credited: roundAmount(base + bonus),
+    percent: tier.percent,
+  };
+}
+
+export interface TopUpQuote extends BonusQuote {
+  currency: string;
+  /** 折扣模式省下的钱（支付币种） */
+  discount: number;
+  /** 手续费和实付：几个渠道费率不同时是一个范围 */
+  fee: { min: number; max: number };
+  total: { min: number; max: number };
+  feeRate: { min: number; max: number };
+}
+
+/** 选好金额和付款方式后的完整预览 */
+export function quoteTopUp(input: {
+  amount: number;
+  method: PayMethodLimits;
+  tiers: readonly BonusTier[];
+  multiplier: number;
+  mode: BonusMode;
+  globalFeeRate: number;
+}): TopUpQuote {
+  const currency = normalizeCurrency(input.method.currency);
+  const digits = currencyDigits(currency);
+  const bonus = quoteRechargeBonus(input.tiers, input.amount, {
+    multiplier: input.multiplier,
+    mode: input.mode,
+    digits,
+  });
+  const rates = feeRange(input.method, input.globalFeeRate);
+  const low = quotePaymentFee(bonus.payBase, rates.min, digits);
+  const high = quotePaymentFee(bonus.payBase, rates.max, digits);
+  return {
+    ...bonus,
+    currency,
+    discount: roundAmount(
+      bonus.payBase > 0 ? input.amount - bonus.payBase : 0,
+      digits,
+    ),
+    fee: { min: low.fee, max: high.fee },
+    total: { min: low.total, max: high.total },
+    feeRate: rates,
+  };
+}
+
+export type AmountProblem =
+  | { kind: "precision"; digits: number }
+  | { kind: "tooLow"; min: number }
+  | { kind: "tooHigh"; max: number };
+
+/** 金额对这种付款方式行不行：小数位、单笔上下限（比含手续费的实付） */
+export function amountProblem(
+  amount: number,
+  method: PayMethodLimits,
+  quote: TopUpQuote,
+): AmountProblem | null {
+  if (amount <= 0) return null;
+  if (!hasAmountPrecision(amount, quote.currency)) {
+    return { kind: "precision", digits: currencyDigits(quote.currency) };
+  }
+  if (!Number.isFinite(quote.total.min) || !Number.isFinite(quote.total.max)) {
+    return {
+      kind: "tooHigh",
+      max:
+        method.singleMax > 0
+          ? method.singleMax
+          : Math.floor(
+              Number.MAX_SAFE_INTEGER / 10 ** currencyDigits(quote.currency),
+            ),
+    };
+  }
+  if (method.singleMin > 0 && quote.total.max < method.singleMin) {
+    return { kind: "tooLow", min: method.singleMin };
+  }
+  if (method.singleMax > 0 && quote.total.min > method.singleMax) {
+    return { kind: "tooHigh", max: method.singleMax };
+  }
+  return null;
+}
+
+/** 费率百分比格式化：去掉浮点误差与末尾的 0 */
+export function formatRate(rate: number): string {
+  if (!Number.isFinite(rate) || rate <= 0) return "0";
+  return String(Math.round(rate * 100) / 100);
+}
+
+/** 快捷金额：落在所有付款方式的总范围里的那几个 */
+export function amountPresets(globalMin: number, globalMax: number): number[] {
+  return AMOUNT_PRESETS.filter(
+    (amount) =>
+      (globalMin <= 0 || amount >= globalMin) &&
+      (globalMax <= 0 || amount <= globalMax),
+  );
+}
+
+/** 付款方式的显示顺序（和网页控制台一样）；没列出的排最后 */
+const METHOD_ORDER = [
+  "alipay",
+  "wxpay",
+  "stripe",
+  "airwallex",
+  "usdt_trc20",
+  "usdt_bep20",
+  "usdt_erc20",
+  "usdt_polygon",
+  "usdt_xlayer",
+  "usdt_plasma",
+] as const;
+
+/** 网关的方式名 → 用户看到的那一种（`alipay_direct` 也是支付宝） */
+const METHOD_ALIASES: Record<string, string> = {
+  alipay_direct: "alipay",
+  wxpay_direct: "wxpay",
+};
+
+export function visibleMethod(type: string): string {
+  const name = type.trim();
+  return METHOD_ALIASES[name] ?? name;
+}
+
+/** 付款方式按显示顺序排（别名合并，正名优先） */
+export function orderMethods(types: readonly string[]): string[] {
+  const unique = [...new Set(types.map(visibleMethod))];
+  const rank = (type: string) => {
+    const index = (METHOD_ORDER as readonly string[]).indexOf(type);
+    return index === -1 ? METHOD_ORDER.length : index;
+  };
+  return unique.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+/** 银行卡类（Stripe、Airwallex）要在网页里填卡（3-D 验证），应用里不能直接付 */
+export function isCardMethod(type: string): boolean {
+  const name = visibleMethod(type);
+  return name === "stripe" || name === "airwallex";
+}
+
+export function isCryptoMethod(type: string): boolean {
+  return /^usdt[_.]|^usdc[.]|^tron\.|^ethereum\.|^bsc\.|^ton\./.test(type);
+}
+
+/** 支付宝、微信可以主动去渠道查单（网关的 verify） */
+export function canVerifyWithProvider(type: string): boolean {
+  const name = visibleMethod(type);
+  return name === "alipay" || name === "wxpay";
+}
+
+/** 订单状态归成几类 */
+export type OrderPhase =
+  | "paid"
+  | "pending"
+  | "expired"
+  | "cancelled"
+  | "failed"
+  | "refunding"
+  | "refunded"
+  | "refundFailed";
+
+export function orderPhase(status: string): OrderPhase {
+  switch (status.toUpperCase()) {
+    case "COMPLETED":
+    case "PAID":
+    case "RECHARGING":
+      return "paid";
+    case "PENDING":
+      return "pending";
+    case "EXPIRED":
+      return "expired";
+    case "CANCELLED":
+      return "cancelled";
+    case "REFUND_REQUESTED":
+    case "REFUNDING":
+    case "REFUND_PENDING":
+      return "refunding";
+    case "REFUNDED":
+    case "PARTIALLY_REFUNDED":
+      return "refunded";
+    case "REFUND_FAILED":
+      return "refundFailed";
+    default:
+      return "failed";
+  }
+}
+
+/** 付了、网关还在入账（PAID / RECHARGING）：余额还没加上，COMPLETED 才是已入账 */
+export function isCrediting(status: string): boolean {
+  const code = status.toUpperCase();
+  return code === "PAID" || code === "RECHARGING";
+}

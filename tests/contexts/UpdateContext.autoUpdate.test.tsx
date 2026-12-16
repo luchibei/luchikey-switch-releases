@@ -1,0 +1,298 @@
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listen } from "@tauri-apps/api/event";
+import { settingsApi } from "@/lib/api/settings";
+import {
+  UpdateProvider,
+  useUpdate,
+  useUpdateDownloadProgress,
+} from "@/contexts/UpdateContext";
+
+const mocks = vi.hoisted(() => ({
+  status: {
+    supported: true,
+    enabled: false,
+    downloading: false,
+    ready: null as { version: string } | null,
+    routingInUse: false,
+  },
+  checkForUpdate: vi.fn(),
+  downloadAppUpdate: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => {}),
+}));
+
+vi.mock("@/lib/api/settings", () => ({
+  settingsApi: {
+    // 每次返回新对象，和真实 IPC 一样
+    getAutoUpdateStatus: vi.fn(async () => ({
+      ...mocks.status,
+      ready: mocks.status.ready ? { ...mocks.status.ready } : null,
+    })),
+    downloadAppUpdate: mocks.downloadAppUpdate,
+  },
+}));
+
+vi.mock("@/lib/updater", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/updater")>()),
+  checkForUpdate: mocks.checkForUpdate,
+}));
+
+let ctx: ReturnType<typeof useUpdate>;
+let latestProgress: ReturnType<typeof useUpdateDownloadProgress>;
+function Probe() {
+  ctx = useUpdate();
+  latestProgress = useUpdateDownloadProgress();
+  return (
+    <div data-testid="probe">
+      {String(ctx.hasUpdate)}:{ctx.updateInfo?.availableVersion ?? "-"}
+    </div>
+  );
+}
+
+describe("UpdateProvider auto update", () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+    mocks.status.ready = null;
+    mocks.status.enabled = false;
+    mocks.status.downloading = false;
+    mocks.checkForUpdate.mockReset();
+    mocks.downloadAppUpdate.mockReset();
+    mocks.downloadAppUpdate.mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const available = (version: string) => ({
+    status: "available",
+    info: { currentVersion: "4.0.0", availableVersion: version },
+  });
+
+  it("starts the background download as soon as the startup check finds a new version", async () => {
+    // 开发构建不主动下载，这里按正式构建测
+    vi.stubEnv("DEV", false);
+    mocks.status.enabled = true;
+    mocks.checkForUpdate.mockResolvedValue(available("4.1.0"));
+
+    render(
+      <UpdateProvider enabled>
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    // 启动检查在挂载 1 秒后才跑
+    await waitFor(
+      () => expect(mocks.downloadAppUpdate).toHaveBeenCalledTimes(1),
+      { timeout: 3000 },
+    );
+    // 再查一次同一版本不会重复触发下载
+    await act(async () => {
+      await ctx.checkUpdate();
+      await ctx.refreshAutoUpdate();
+    });
+    expect(mocks.downloadAppUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not download when the toggle is off", async () => {
+    mocks.checkForUpdate.mockResolvedValue(available("4.1.0"));
+
+    render(
+      <UpdateProvider enabled>
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    await waitFor(
+      () => expect(screen.getByTestId("probe")).toHaveTextContent("true:4.1.0"),
+      { timeout: 3000 },
+    );
+    expect(mocks.downloadAppUpdate).not.toHaveBeenCalled();
+  });
+
+  it("treats a downloaded package as an available update even when the online check fails", async () => {
+    mocks.status.ready = { version: "4.1.0" };
+    mocks.checkForUpdate.mockRejectedValue(new Error("offline"));
+
+    render(
+      <UpdateProvider enabled>
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("probe")).toHaveTextContent("true:4.1.0"),
+    );
+  });
+
+  it("rechecks online at most once per downloaded version while the prompt polls", async () => {
+    mocks.status.ready = { version: "4.1.0" };
+    mocks.checkForUpdate.mockRejectedValue(new Error("offline"));
+
+    render(
+      <UpdateProvider enabled>
+        <Probe />
+      </UpdateProvider>,
+    );
+    await waitFor(() => expect(ctx.readyUpdate?.version).toBe("4.1.0"));
+    // 启动检查（1 秒后）之外，补查只该发生一次
+    await waitFor(() => expect(mocks.checkForUpdate).toHaveBeenCalled());
+    const callsAfterFirstRecheck = mocks.checkForUpdate.mock.calls.length;
+
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        await ctx.refreshAutoUpdate();
+      });
+    }
+    expect(mocks.checkForUpdate.mock.calls.length).toBe(callsAfterFirstRecheck);
+  });
+
+  it("stays idle without IPC or polling when enabled is false", async () => {
+    vi.useFakeTimers();
+    const listenMock = vi.mocked(listen);
+    const getStatusMock = vi.mocked(settingsApi.getAutoUpdateStatus);
+    listenMock.mockClear();
+    getStatusMock.mockClear();
+
+    render(
+      <UpdateProvider enabled={false}>
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+      await Promise.resolve();
+    });
+
+    expect(getStatusMock).not.toHaveBeenCalled();
+    expect(listenMock).not.toHaveBeenCalled();
+    expect(mocks.checkForUpdate).not.toHaveBeenCalled();
+    expect(await ctx.checkUpdate()).toBe(false);
+    expect(screen.getByTestId("probe")).toHaveTextContent("false:-");
+  });
+
+  it("enables startup update check by default when EDITION enables selfUpdateEnabled", async () => {
+    mocks.checkForUpdate.mockResolvedValue({ status: "up-to-date" });
+
+    render(
+      <UpdateProvider>
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    await waitFor(() => expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1), {
+      timeout: 3000,
+    });
+    // Must not truncate Rust's 41s/82s 3-domain check with a hardcoded 30s timeout
+    expect(mocks.checkForUpdate).toHaveBeenCalledWith();
+  });
+
+  it("tracks download progress events, clears state on withdrawn ready(null), and supports clearUpdate", async () => {
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    const listenMock = vi.mocked(listen);
+    listenMock.mockImplementation(async (eventName, cb) => {
+      handlers.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+    mocks.checkForUpdate.mockResolvedValue(available("4.2.0"));
+
+    render(
+      <UpdateProvider enabled>
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("probe")).toHaveTextContent("true:4.2.0");
+        expect(handlers.has("update-download-progress")).toBe(true);
+        expect(handlers.has("app-update-ready")).toBe(true);
+      },
+      { timeout: 3000 },
+    );
+
+    act(() => {
+      handlers.get("update-download-progress")?.({
+        payload: { downloaded: 50, total: 100 },
+      });
+    });
+    expect(latestProgress).toEqual({ downloaded: 50, total: 100 });
+
+    act(() => {
+      handlers.get("app-update-ready")?.({ payload: null });
+    });
+    expect(ctx.hasUpdate).toBe(false);
+    expect(ctx.updateInfo).toBeNull();
+    expect(ctx.readyUpdate).toBeNull();
+    expect(ctx.downloadProgress).toBeNull();
+
+    await act(async () => {
+      await ctx.checkUpdate();
+    });
+    expect(ctx.hasUpdate).toBe(true);
+    act(() => {
+      ctx.clearUpdate();
+    });
+    expect(ctx.hasUpdate).toBe(false);
+    expect(ctx.updateInfo).toBeNull();
+  });
+
+  it("sets autoUpdateDownloading on progress events, migrates legacy dismiss key, and preserves updateInfo on check failure", async () => {
+    window.localStorage.setItem(
+      "ccswitch:autoUpdate:promptDismissedVersion",
+      "4.2.0",
+    );
+    window.localStorage.removeItem("ccswitch:update:dismissedVersion");
+
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    const listenMock = vi.mocked(listen);
+    listenMock.mockImplementation(async (eventName, cb) => {
+      handlers.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+    mocks.checkForUpdate
+      .mockResolvedValueOnce(available("4.2.0"))
+      .mockRejectedValueOnce(new Error("network offline"));
+
+    render(
+      <UpdateProvider enabled>
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("probe")).toHaveTextContent("true:4.2.0");
+      },
+      { timeout: 3000 },
+    );
+
+    // 迁移后旧 key 应被清除且新 key 标记为已忽略当前版本
+    expect(
+      window.localStorage.getItem("ccswitch:autoUpdate:promptDismissedVersion"),
+    ).toBeNull();
+    expect(
+      window.localStorage.getItem("ccswitch:update:dismissedVersion"),
+    ).toBe("4.2.0");
+    expect(ctx.isDismissed).toBe(true);
+
+    act(() => {
+      handlers.get("update-download-progress")?.({
+        payload: { downloaded: 10, total: 100 },
+      });
+    });
+    expect(ctx.autoUpdateDownloading).toBe(true);
+
+    // 检查失败时保留此前已发现的更新与版本信息，并写入 error
+    await act(async () => {
+      await expect(ctx.checkUpdate()).rejects.toThrow("network offline");
+    });
+    expect(ctx.hasUpdate).toBe(true);
+    expect(ctx.updateInfo?.availableVersion).toBe("4.2.0");
+    expect(ctx.error).toBe("network offline");
+  });
+});

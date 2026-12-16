@@ -1,0 +1,413 @@
+import { useCallback } from "react";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
+import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { providersApi } from "@/lib/api";
+import {
+  relayAccountApi,
+  type RelayAccountStatus,
+} from "@/lib/api/relayAccount";
+import type { GatewaySettings } from "@/lib/api/relayUsage";
+import { notifySwitchWarnings } from "@/hooks/useProviderActions";
+import { usageKeys } from "@/lib/query/usage";
+import { toast } from "@/lib/toast";
+import { EDITION, type RelayAppId } from "@/config/edition";
+import {
+  applyRelayKey,
+  checkRelayKey,
+  formatAppList,
+  resolveEffectiveRelayBaseUrl,
+  setCodexRelayImageEnabled,
+  switchRelayMode,
+  type RelayAppResult,
+} from "@/lib/luchikey/relay";
+import {
+  codexImageGenerationInfo,
+  relayBaseUrlFor,
+} from "@/lib/luchikey/keyTools";
+import { codexHistorySplitToastExtras } from "@/utils/codexHistorySplitHint";
+import { routeSwitchNotification } from "@/utils/routeSwitchNotification";
+import { relayQueryKeys } from "./account/queries";
+
+const CODEX_OFFICIAL_HINT_KEY = "luchikey:codexOfficialHintShown";
+const CODEX_HINT_TOAST_MS = 15000;
+
+/**
+ * 第一次把 Codex 切到官方时提示一次：在中转站上聊过的会话，官方解不开其中的加密推理内容，
+ * 在官方继续可能报错（见 luchikey/README.md「跨中转站和官方续聊」）。
+ */
+export function showCodexOfficialHintOnce(t: (key: string) => string) {
+  try {
+    if (localStorage.getItem(CODEX_OFFICIAL_HINT_KEY) === "1") return;
+    localStorage.setItem(CODEX_OFFICIAL_HINT_KEY, "1");
+  } catch {
+    // 存不了就每次都提示，不影响切换
+  }
+  toast.info(t("luchikey.switch.codexOfficialHint"), {
+    duration: CODEX_HINT_TOAST_MS,
+    closeButton: true,
+  });
+}
+
+/** 把后端 SwitchResult 返回的 warnings / route / codexHistorySplit 提示出来（与工具页行为对齐） */
+export function notifySwitchResultExtras(
+  results: readonly RelayAppResult[],
+  t: TFunction,
+) {
+  for (const result of results) {
+    if (!result.ok) continue;
+    notifySwitchWarnings(result.warnings, t);
+    if (result.route) {
+      toast.info(
+        routeSwitchNotification(
+          result.route,
+          result.appId,
+          result.providerName ?? EDITION.relayName,
+          t,
+        ),
+        { duration: 6000 },
+      );
+    }
+    if (result.codexHistorySplit) {
+      toast.info(APP_DISPLAY_NAME[result.appId], {
+        ...codexHistorySplitToastExtras(result.codexHistorySplit, t),
+      });
+    }
+  }
+}
+
+export type RefreshToolsTarget =
+  | RelayAppId
+  | { appId: RelayAppId; providerId?: string };
+
+/** 改了工具配置之后：刷新这些工具的供应商列表、用量脚本缓存、Claude 托管认证状态和托盘菜单。 */
+export function useRefreshTools() {
+  const queryClient = useQueryClient();
+  return useCallback(
+    async (targets: readonly RefreshToolsTarget[]) => {
+      const normalized = targets.map((item) =>
+        typeof item === "string" ? { appId: item } : item,
+      );
+      const uniqueApps = [...new Set(normalized.map((item) => item.appId))];
+      await Promise.all([
+        ...uniqueApps.map((app) =>
+          queryClient.invalidateQueries({ queryKey: ["providers", app] }),
+        ),
+        ...normalized.flatMap((item) =>
+          item.providerId
+            ? [
+                queryClient.invalidateQueries({
+                  queryKey: usageKeys.script(item.providerId, item.appId),
+                }),
+              ]
+            : [],
+        ),
+        ...(uniqueApps.includes("claude")
+          ? [
+              queryClient.invalidateQueries({
+                queryKey: ["managed-auth-status", "claude_official"],
+              }),
+            ]
+          : []),
+        queryClient.invalidateQueries({ queryKey: ["settings"] }),
+      ]);
+      try {
+        await providersApi.updateTrayMenu();
+      } catch (error) {
+        console.error("[luchikey] Failed to update tray menu", error);
+      }
+    },
+    [queryClient],
+  );
+}
+
+/** 把一个工具切到中转站或官方账号，并提示结果。 */
+export function useRelaySwitch() {
+  const { t } = useTranslation();
+  const refresh = useRefreshTools();
+  return useCallback(
+    async (
+      appId: RelayAppId,
+      target: "relay" | "official",
+    ): Promise<RelayAppResult> => {
+      const result = await switchRelayMode(appId, target);
+      await refresh([appId]);
+      const apps = APP_DISPLAY_NAME[appId];
+      if (!result.ok) {
+        if (result.error === "relay_not_configured") {
+          toast.info(t("luchikey.switch.noRelay"));
+        } else {
+          toast.error(
+            t("luchikey.switch.failed", {
+              app: apps,
+              error: result.error ?? t("common.unknown"),
+            }),
+            { duration: 8000, closeButton: true },
+          );
+        }
+      } else if (result.unchanged) {
+        toast.info(
+          target === "relay"
+            ? t("luchikey.switch.alreadyRelay", { apps })
+            : t("luchikey.switch.alreadyOfficial", { apps }),
+        );
+      } else {
+        toast.success(
+          target === "relay"
+            ? t("luchikey.switch.toRelay", { apps })
+            : t("luchikey.switch.toOfficial", { apps }),
+          { description: t("luchikey.switch.restartHint"), duration: 6000 },
+        );
+        notifySwitchResultExtras([result], t);
+        if (appId === "codex" && target === "official") {
+          showCodexOfficialHintOnce(t);
+        }
+      }
+      return result;
+    },
+    [refresh, t],
+  );
+}
+
+export interface AccountKeyContext {
+  baseUrl?: string;
+  codexAllowImageGeneration?: boolean;
+  codexImageFallbackVia?: boolean;
+  codexImageFallbackGroupName?: string;
+  codexImageFallbackPrice?: number | null;
+}
+
+/**
+ * 粘贴进来的 Key 如果就是当前账号里的某一把，按它的分组给出请求地址与 Codex 生图能力；
+ * 没登录、或不是当前账号的 Key，返回空对象（保留卡片原设置）。
+ */
+export function useAccountKeyContext() {
+  const queryClient = useQueryClient();
+  return useCallback(
+    async (apiKey: string): Promise<AccountKeyContext> => {
+      const status = queryClient.getQueryData<RelayAccountStatus>(
+        relayQueryKeys.status,
+      );
+      if (!status?.signedIn) return {};
+      try {
+        const [keys, groups] = await Promise.all([
+          queryClient.fetchQuery({
+            queryKey: relayQueryKeys.keys,
+            queryFn: () => relayAccountApi.keys(),
+            staleTime: 30_000,
+          }),
+          queryClient.fetchQuery({
+            queryKey: relayQueryKeys.groups,
+            queryFn: () => relayAccountApi.groups(),
+            staleTime: 10 * 60_000,
+          }),
+        ]);
+        const match = keys.find((key) => key.key === apiKey.trim());
+        if (!match) return {};
+        const publicSettings = queryClient.getQueryData<GatewaySettings>(
+          relayQueryKeys.publicSettings,
+        );
+        const imageInfo = codexImageGenerationInfo(
+          match,
+          groups,
+          publicSettings
+            ? {
+                enabled: publicSettings.codexImageFallbackEnabled,
+                groupName: publicSettings.codexImageFallbackGroupName,
+                price: publicSettings.codexImageFallbackPrice,
+              }
+            : undefined,
+        );
+        return {
+          baseUrl: relayBaseUrlFor(match, groups, status.effectiveOrigin),
+          codexAllowImageGeneration: imageInfo.allowed,
+          codexImageFallbackVia: imageInfo.viaFallback,
+          codexImageFallbackGroupName: imageInfo.fallbackGroupName,
+          codexImageFallbackPrice: imageInfo.fallbackPrice,
+        };
+      } catch (error) {
+        console.warn(
+          "[luchikey] Could not look the key up in the account",
+          error,
+        );
+        return {};
+      }
+    },
+    [queryClient],
+  );
+}
+
+export interface ToggleCodexImageOptions {
+  /** 当前不是中转站模式时，提示“将在切回中转站并重启 Codex 后生效” */
+  inactive?: boolean;
+  onNotConfigured?: () => void;
+}
+
+/** 一键开启或关闭 Codex 中转站原生生图扩展并刷新工具列表与托盘菜单。 */
+export function useToggleCodexImageGeneration() {
+  const { t } = useTranslation();
+  const refresh = useRefreshTools();
+  return useCallback(
+    async (
+      enabled: boolean,
+      options?: ToggleCodexImageOptions,
+    ): Promise<RelayAppResult> => {
+      const result = await setCodexRelayImageEnabled(enabled);
+      await refresh(["codex"]);
+      if (!result.ok) {
+        if (result.error === "relay_not_configured") {
+          toast.info(t("luchikey.switch.noRelay"));
+          options?.onNotConfigured?.();
+        } else if (result.error === "unsupported_config_format") {
+          toast.error(
+            t("luchikey.tools.codexImageUnsupportedFormat", {
+              defaultValue:
+                "当前 Codex config.toml 格式暂不支持自动切换，请手动编辑配置。",
+            }),
+            { duration: 8000, closeButton: true },
+          );
+        } else {
+          toast.error(
+            t("luchikey.tools.codexImageToggleFailed", {
+              error: result.error ?? t("common.unknown"),
+            }),
+            { duration: 8000, closeButton: true },
+          );
+        }
+      } else if (result.unchanged) {
+        toast.info(
+          enabled
+            ? t("luchikey.tools.codexImageAlreadyOn")
+            : t("luchikey.tools.codexImageAlreadyOff"),
+        );
+      } else {
+        toast.success(
+          enabled
+            ? t("luchikey.tools.codexImageEnabledToast")
+            : t("luchikey.tools.codexImageDisabledToast"),
+          {
+            description: options?.inactive
+              ? t("luchikey.tools.codexImageInactiveRestartHint", {
+                  defaultValue: "将在切回中转站并完全重启 Codex 后生效。",
+                })
+              : t("luchikey.tools.codexImageRestartHint"),
+            duration: 6000,
+            closeButton: true,
+          },
+        );
+      }
+      return result;
+    },
+    [refresh, t],
+  );
+}
+
+export interface ApplyAccountKeyOptions {
+  apiKey: string;
+  apps: readonly RelayAppId[];
+  /** Claude Code、Gemini CLI 的请求地址（Antigravity 分组的 Key 走 `/antigravity`） */
+  baseUrl: string;
+  /** Codex 是否允许原生生图扩展 */
+  codexAllowImageGeneration?: boolean;
+}
+
+/**
+ * 把账号里的一把 Key 用于选中的工具：先用这把 Key 查一次模型列表（选 Codex、Gemini 的模型），
+ * 再写配置并切到中转站。逐个工具提示结果，返回每个工具的结果。
+ */
+export function useApplyRelayKey() {
+  const { t, i18n } = useTranslation();
+  const queryClient = useQueryClient();
+  const refresh = useRefreshTools();
+  return useCallback(
+    async ({
+      apiKey,
+      apps,
+      baseUrl,
+      codexAllowImageGeneration,
+    }: ApplyAccountKeyOptions): Promise<RelayAppResult[]> => {
+      if (apps.length === 0) return [];
+      const accountOrigin = queryClient.getQueryData<RelayAccountStatus>(
+        relayQueryKeys.status,
+      )?.effectiveOrigin;
+      const check = await checkRelayKey(apiKey, accountOrigin);
+      if (check.status === "invalid") {
+        toast.error(t("luchikey.setup.invalidKey"));
+        return apps.map((appId) => ({ appId, ok: false, error: "invalid" }));
+      }
+      if (check.status === "rejected") {
+        toast.error(
+          check.httpStatus === 429
+            ? t("luchikey.relayFlows.rateLimitedKey", {
+                defaultValue: "请求过于频繁（HTTP 429），请稍后再试。",
+              })
+            : t("luchikey.relayFlows.rejectedKey", {
+                error: check.message,
+                defaultValue: "这把 Key 当前不可用（{{error}}），无法保存。",
+              }),
+        );
+        return apps.map((appId) => ({
+          appId,
+          ok: false,
+          error: check.message,
+        }));
+      }
+      const effectiveOrigin =
+        check.status === "ok"
+          ? (check.relayOrigin ?? accountOrigin)
+          : accountOrigin;
+      const results = await applyRelayKey({
+        apiKey,
+        apps,
+        activate: true,
+        models: check.status === "ok" ? check.models : undefined,
+        catalog: check.status === "ok" ? check.catalog : undefined,
+        baseUrl: resolveEffectiveRelayBaseUrl(baseUrl, effectiveOrigin),
+        relayOrigin: effectiveOrigin,
+        codexAllowImageGeneration,
+      });
+      await refresh(
+        results.map((result) => ({
+          appId: result.appId,
+          providerId: result.providerId,
+        })),
+      );
+
+      for (const result of results.filter((item) => !item.ok)) {
+        const errorText = result.savedBeforeSwitchError
+          ? t("luchikey.setup.savedPartialSwitchFailed", {
+              error: result.error ?? t("common.unknown"),
+              defaultValue: "配置已保存，但切换失败：{{error}}",
+            })
+          : (result.error ?? t("common.unknown"));
+        toast.error(
+          t("luchikey.setup.failed", {
+            app: APP_DISPLAY_NAME[result.appId],
+            error: errorText,
+          }),
+          { duration: 8000, closeButton: true },
+        );
+      }
+      const succeeded = results.filter((item) => item.ok);
+      if (succeeded.length > 0) {
+        toast.success(
+          t("luchikey.setup.switched", {
+            apps: formatAppList(
+              succeeded.map((item) => APP_DISPLAY_NAME[item.appId]),
+              i18n.language,
+            ),
+          }),
+          {
+            description: t("luchikey.switch.restartHint"),
+            duration: 6000,
+            closeButton: true,
+          },
+        );
+        notifySwitchResultExtras(succeeded, t);
+      }
+      return results;
+    },
+    [queryClient, refresh, t, i18n.language],
+  );
+}

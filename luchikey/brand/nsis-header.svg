@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="150" height="57" viewBox="0 0 150 57" fill="none">
+  <!-- NSIS MUI2 header banner (150x57, clean white with right-aligned emblem for default/left-text header) -->
+  <rect width="150" height="57" fill="#ffffff"/>
+  <rect x="0" y="55" width="150" height="2" fill="#e4e8f1"/>
+  <!-- Embedded LuchiKey vector emblem on right -->
+  <g transform="translate(98 7) scale(0.042)">
+    <rect x="24" y="24" width="976" height="976" rx="196" fill="#09152f"/>
+    <path d="M 696 254 L 512 134 L 246 307 L 246 645 L 514 819 L 796 636" stroke="#ffffff" stroke-width="54" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 362 292 L 462 227 L 462 508 L 652 694 L 560 758 L 362 566 Z" fill="#ffffff"/>
+    <circle cx="538" cy="302" r="18" stroke="#ffffff" stroke-width="12" fill="none"/>
+    <path d="M 556 302 L 606 302 L 616 310 L 774 310" stroke="#72e8fc" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="792" cy="310" r="20" stroke="#72e8fc" stroke-width="12" fill="none"/>
+    <path d="M 504 456 L 584 378 L 688 378" stroke="#ffffff" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="704" cy="378" r="18" stroke="#ffffff" stroke-width="12" fill="none"/>
+    <path d="M 504 532 L 592 446 L 784 446" stroke="#72e8fc" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="804" cy="446" r="20" stroke="#72e8fc" stroke-width="12" fill="none"/>
+  </g>
+</svg>
