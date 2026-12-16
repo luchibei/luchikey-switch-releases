@@ -174,6 +174,37 @@ describe("P1-15 runNetworkSelfCheck IPC and panel", () => {
     });
     expect(screen.getByText("所有核心链路正常")).toBeInTheDocument();
     expect(screen.getByText("https://sub2api.luchi.cc")).toBeInTheDocument();
+    expect(
+      screen.queryByText(/luchikey\.networkSelfCheck\.pacOnlyHint|PAC 自动代理/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows a manual-proxy hint when only a macOS PAC auto-proxy is detected", async () => {
+    invokeMock.mockResolvedValue({
+      checkedAt: "2026-12-16T05:00:00Z",
+      proxyRunning: false,
+      proxyPort: 15721,
+      loopbackReachable: false,
+      loopbackConflict: null,
+      systemProxyDetected: "pac:http://127.0.0.1:7890/proxy.pac",
+      preferredOrigin: null,
+      wsProbeOk: null,
+      wsProbeLatencyMs: null,
+      wsProbeError: null,
+      origins: [],
+      summary: "PAC only",
+    } satisfies NetworkSelfCheckReport);
+
+    const user = userEvent.setup();
+    const qc = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    render(<NetworkSelfCheckPanel variant="card" />, { wrapper });
+    await user.click(screen.getByTestId("network-self-check-run"));
+    expect(
+      await screen.findByText(/luchikey\.networkSelfCheck\.pacOnlyHint|PAC 自动代理/),
+    ).toBeInTheDocument();
   });
 });
 

@@ -171,6 +171,15 @@ export function NetworkSelfCheckPanel({
               </span>
             </div>
 
+            {report.systemProxyDetected?.startsWith("pac:") && (
+              <div className="flex items-start gap-1.5 rounded-md bg-warning-bg/40 px-2 py-1.5 text-fg-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-text" />
+                <span className="min-w-0 break-words">
+                  {t("luchikey.networkSelfCheck.pacOnlyHint")}
+                </span>
+              </div>
+            )}
+
             <div className="flex items-center gap-1.5 text-fg-2">
               {report.wsProbeOk === true ? (
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success-text" />

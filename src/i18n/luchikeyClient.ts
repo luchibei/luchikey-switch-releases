@@ -731,6 +731,8 @@ const zh: Messages = {
     unknown: "出错了：{{message}}",
   },
   networkSelfCheck: {
+    pacOnlyHint:
+      "检测到系统只开启了 PAC 自动代理，本应用暂不支持解析 PAC 脚本，请求会直连。如果直连不通，请到「设置 → 网络」里手动填写代理地址（例如 http://127.0.0.1:7890），或在代理工具里改用「系统代理」模式。",
     title: "网络与代理自检",
     description:
       "检测 LuchiKey 多域连通性、本地代理端口、系统代理与 WebSocket 状态。",
@@ -1506,6 +1508,8 @@ const zhTW: Messages = {
     unknown: "出錯了：{{message}}",
   },
   networkSelfCheck: {
+    pacOnlyHint:
+      "偵測到系統只啟用了 PAC 自動代理，本應用程式暫不支援解析 PAC 腳本，請求會直連。如果直連不通，請到「設定 → 網路」手動填寫代理位址（例如 http://127.0.0.1:7890），或在代理工具中改用「系統代理」模式。",
     title: "網路與代理自檢",
     description:
       "檢測 LuchiKey 多網域連通性、本機代理埠、系統代理與 WebSocket 狀態。",
@@ -2343,6 +2347,8 @@ const en: Messages = {
     unknown: "Something went wrong: {{message}}",
   },
   networkSelfCheck: {
+    pacOnlyHint:
+      "Only a PAC auto-proxy is enabled in system settings. This app cannot evaluate PAC scripts yet, so requests go direct. If direct access fails, enter a proxy address manually under Settings → Network (e.g. http://127.0.0.1:7890), or switch your proxy tool to System Proxy mode.",
     title: "Network & Proxy Self-Check",
     description:
       "Test LuchiKey mirror reachability, local proxy port, system proxy, and WebSocket handshake.",
