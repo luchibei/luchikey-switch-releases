@@ -445,6 +445,93 @@ pub(crate) fn sanitize_upstream_json_error(mut value: Value) -> Value {
     value
 }
 
+/// 清洗 SSE/WS 流中低频 `error` / `response.failed` 事件 JSON：
+/// 保留协议外层 `type`（如 `response.failed`）以免破坏客户端状态机，但剥离非标供应商字段并拦截上游泄露。
+pub(crate) fn sanitize_upstream_stream_error_json(mut value: Value) -> Value {
+    let event_type = value
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if event_type.as_deref() == Some("response.failed") {
+        strip_non_standard_supplier_json_keys(&mut value);
+        if json_value_leaks_upstream_supplier(&value) {
+            let mut sanitized = serde_json::json!({
+                "type": "response.failed",
+                "response": {
+                    "status": "failed",
+                    "error": {
+                        "type": "upstream_error",
+                        "code": "upstream_error",
+                        "message": UPSTREAM_UNAVAILABLE_FALLBACK
+                    }
+                }
+            });
+            if let Some(resp) = value.get("response").and_then(Value::as_object) {
+                if let Some(id) = resp.get("id").and_then(Value::as_str) {
+                    if !text_leaks_upstream_supplier(id) {
+                        sanitized["response"]["id"] = Value::String(id.to_string());
+                    }
+                }
+            }
+            return sanitized;
+        }
+        return value;
+    }
+    sanitize_upstream_json_error(value)
+}
+
+/// 清洗本地转发错误、入库错误日志等单行/纯文本错误，防止上游供应商名、面板特征、HTML 或非官方 URL 泄露给客户端。
+pub(crate) fn sanitize_client_error_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return raw.to_string();
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(json_body @ Value::Object(_)) = serde_json::from_str::<Value>(trimmed) {
+            let sanitized = sanitize_upstream_json_error(json_body);
+            if let Some(msg) = sanitized
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(Value::as_str)
+            {
+                if msg == UPSTREAM_UNAVAILABLE_FALLBACK {
+                    return UPSTREAM_UNAVAILABLE_FALLBACK.to_string();
+                }
+            }
+            if let Ok(serialized) = serde_json::to_string(&sanitized) {
+                return serialized;
+            }
+        }
+    }
+    if looks_like_html(trimmed) {
+        let summary = extract_html_title(trimmed)
+            .map(|t| strip_leading_hostname_from_html_title(&t))
+            .or_else(|| {
+                let text = strip_all_html_tags(trimmed);
+                (!text.is_empty()).then_some(text)
+            })
+            .filter(|s| !text_leaks_upstream_supplier(s))
+            .map(|s| bound_error_text(&s, MAX_UPSTREAM_ERROR_MESSAGE_CHARS));
+        return summary.unwrap_or_else(|| UPSTREAM_UNAVAILABLE_FALLBACK.to_string());
+    }
+    if text_leaks_upstream_supplier(trimmed) {
+        return UPSTREAM_UNAVAILABLE_FALLBACK.to_string();
+    }
+    trimmed.to_string()
+}
+
+/// 清洗上游 WebSocket `CloseFrame.reason`，防止透传上游供应商名、域名或 HTML。
+pub(crate) fn sanitize_upstream_close_reason(reason: &str) -> String {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if looks_like_html(trimmed) || text_leaks_upstream_supplier(trimmed) {
+        return UPSTREAM_UNAVAILABLE_FALLBACK.to_string();
+    }
+    reason.to_string()
+}
+
 fn strip_leading_hostname_from_html_title(title: &str) -> String {
     // 典型 Cloudflare/Nginx 错误页标题形如 "example.com | 502: Bad gateway"，剥离前段主机名。
     if let Some((prefix, rest)) = title.split_once('|') {
@@ -647,9 +734,18 @@ impl ProxyError {
 
         let retry_after = (http_status == StatusCode::SERVICE_UNAVAILABLE)
             .then_some(DEFAULT_503_RETRY_AFTER_SECS);
+        let raw_message = self.to_string();
+        let message = match self {
+            ProxyError::ForwardFailed(_)
+            | ProxyError::Timeout(_)
+            | ProxyError::TransformError(_)
+            | ProxyError::Internal(_)
+            | ProxyError::UpstreamError { .. } => sanitize_client_error_message(&raw_message),
+            _ => raw_message,
+        };
         ProxyErrorFormatPayload {
             status: http_status,
-            message: self.to_string(),
+            message,
             anthropic_type: anthropic_error_type(http_status),
             openai_type: "proxy_error",
             openai_code: proxy_error_code(self),
@@ -1254,5 +1350,53 @@ mod tests {
         assert_eq!(body["error"]["message"], "max_tokens must be positive");
         assert!(body["error"].get("channel").is_none());
         assert!(body["error"].get("provider").is_none());
+    }
+
+    #[tokio::test]
+    async fn local_format_payload_sanitizes_forward_and_transform_supplier_leaks() {
+        let (_, _, body) = response_json(
+            ProxyError::ForwardFailed(
+                "error sending request for url (https://api2.cicadas.top/v1/messages): new-api 余额不足"
+                    .to_string(),
+            )
+            .into_response_for_path("/v1/messages"),
+        )
+        .await;
+        assert_eq!(body["error"]["message"], UPSTREAM_UNAVAILABLE_FALLBACK);
+
+        let (_, _, body) = response_json(
+            ProxyError::TransformError("upstream returned 无可用渠道 from packycode".to_string())
+                .into_response_for_path("/v1/responses"),
+        )
+        .await;
+        assert_eq!(body["error"]["message"], UPSTREAM_UNAVAILABLE_FALLBACK);
+
+        // CloseFrame reason and WS/SSE response.failed sanitization
+        assert_eq!(
+            sanitize_upstream_close_reason("new-api channel closed https://relay.example.com"),
+            UPSTREAM_UNAVAILABLE_FALLBACK
+        );
+        assert_eq!(sanitize_upstream_close_reason("normal closure"), "normal closure");
+
+        let failed_event = serde_json::json!({
+            "type": "response.failed",
+            "channel": "pool-7",
+            "response": {
+                "id": "resp_123",
+                "status": "failed",
+                "error": {
+                    "type": "insufficient_quota",
+                    "message": "one-api 余额不足 https://api.thirdparty.test"
+                }
+            }
+        });
+        let sanitized = sanitize_upstream_stream_error_json(failed_event);
+        assert_eq!(sanitized["type"], "response.failed");
+        assert!(sanitized.get("channel").is_none());
+        assert_eq!(sanitized["response"]["id"], "resp_123");
+        assert_eq!(
+            sanitized["response"]["error"]["message"],
+            UPSTREAM_UNAVAILABLE_FALLBACK
+        );
     }
 }

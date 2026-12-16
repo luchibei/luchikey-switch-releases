@@ -49,7 +49,9 @@ pub(crate) fn luchikey_prewarm_health_url(base_url: &str) -> Option<String> {
     if !super::request_compression::is_luchikey_gateway_host(host) {
         return None;
     }
-    let normalized_host = host.trim_end_matches('.').to_ascii_lowercase();
+    let normalized_host = super::forwarder::global_luchikey_domain_health()
+        .preferred_host_for_host(host)
+        .unwrap_or_else(|| host.trim_end_matches('.').to_ascii_lowercase());
     match parsed.port() {
         Some(port) if port != 443 => Some(format!("https://{normalized_host}:{port}/health")),
         _ => Some(format!("https://{normalized_host}/health")),
@@ -153,6 +155,15 @@ struct ProxyHttpState {
     https_only: Option<Client>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct MacOsSystemProxySnapshot {
+    http_proxy: Option<String>,
+    https_proxy: Option<String>,
+    socks_proxy: Option<String>,
+    exceptions: Vec<String>,
+    exclude_simple_hostnames: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SystemProxySnapshot {
     env_http: Option<String>,
@@ -162,6 +173,7 @@ struct SystemProxySnapshot {
     win_proxy_enable: Option<u32>,
     win_proxy_server: Option<String>,
     win_proxy_override: Option<String>,
+    macos_proxy: Option<MacOsSystemProxySnapshot>,
 }
 
 static SYSTEM_SNAPSHOT_CACHE: RwLock<Option<(Instant, SystemProxySnapshot)>> = RwLock::new(None);
@@ -207,6 +219,11 @@ impl SystemProxySnapshot {
         #[cfg(not(windows))]
         let (win_proxy_enable, win_proxy_server, win_proxy_override) = (None, None, None);
 
+        #[cfg(target_os = "macos")]
+        let macos_proxy = macos_proxy::capture_macos_system_proxy();
+        #[cfg(not(target_os = "macos"))]
+        let macos_proxy = None;
+
         Self {
             env_http: env_non_empty("HTTP_PROXY").or_else(|| env_non_empty("http_proxy")),
             env_https: env_non_empty("HTTPS_PROXY").or_else(|| env_non_empty("https_proxy")),
@@ -215,6 +232,7 @@ impl SystemProxySnapshot {
             win_proxy_enable,
             win_proxy_server,
             win_proxy_override,
+            macos_proxy,
         }
     }
 }
@@ -437,24 +455,27 @@ pub fn refresh_if_system_proxy_changed() -> bool {
     drop(previous);
     super::hyper_client::clear_raw_pool();
     reset_prewarm_cooldowns();
+    super::forwarder::reset_luchikey_domain_health();
     log::info!("[GlobalProxy] System proxy changed, rebuilt HTTP client");
     true
 }
 
-/// 强制刷新系统代理客户端（例如系统休眠唤醒后）。若当前配置了显式全局代理，则仅清理空闲连接池。
+/// 强制刷新代理客户端（例如系统休眠唤醒后）。
+/// 无论跟随系统代理还是配置了显式全局代理，均重建 `reqwest` 连接池、清空 raw 池、
+/// 重置共享域名健康表并重新预热 LuchiKey 活跃源站。
 #[allow(dead_code)]
 pub fn refresh_system_proxy() {
-    let is_following_system = PROXY_STATE
+    invalidate_system_proxy_cache();
+    let explicit_proxy = PROXY_STATE
         .read()
-        .map(|s| s.proxy_url.is_none())
-        .unwrap_or(false);
-    if !is_following_system {
-        super::hyper_client::clear_raw_pool();
-        return;
-    }
-    if !refresh_if_system_proxy_changed() {
+        .ok()
+        .and_then(|s| s.proxy_url.clone());
+    if let Some(proxy_url) = explicit_proxy {
+        let _ = apply_proxy(Some(&proxy_url));
+    } else if !refresh_if_system_proxy_changed() {
         let _ = apply_proxy(None);
     }
+    super::forwarder::reset_luchikey_domain_health();
     reprewarm_remembered_luchikey_origins();
 }
 
@@ -619,6 +640,7 @@ pub fn effective_proxy_url_for(url: &str) -> Option<String> {
     if let Some(explicit) = upstream_proxy_for(url, get_current_proxy_url()) {
         return (!proxy_points_to_loopback(&explicit)).then_some(explicit);
     }
+    refresh_if_system_proxy_changed();
     system_proxy_url_for(url).filter(|proxy| !proxy_points_to_loopback(proxy))
 }
 
@@ -835,6 +857,276 @@ fn resolve_windows_registry_proxy(target_url: &str) -> Option<String> {
     parse_windows_proxy_server(server, &scheme)
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn macos_proxy_exception_matches(
+    target_url: &str,
+    exceptions: &[String],
+    exclude_simple_hostnames: bool,
+) -> bool {
+    let Ok(parsed) = url::Url::parse(target_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    let host_clean = host.trim_start_matches('[').trim_end_matches(']');
+    if exclude_simple_hostnames && !host_clean.contains('.') {
+        return true;
+    }
+    for raw_rule in exceptions {
+        let rule = raw_rule.trim().to_ascii_lowercase();
+        if rule.is_empty() {
+            continue;
+        }
+        if rule == "<local>" {
+            if !host_clean.contains('.') || host_is_loopback(host_clean) {
+                return true;
+            }
+            continue;
+        }
+        let rule_host = rule.split('/').next().unwrap_or(&rule);
+        if rule_host == host_clean {
+            return true;
+        }
+        if let Some(suffix) = rule_host.strip_prefix('*') {
+            if host_clean.ends_with(suffix) {
+                return true;
+            }
+        } else if let Some(suffix) = rule_host.strip_prefix('.') {
+            if host_clean == suffix || host_clean.ends_with(&format!(".{suffix}")) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resolve_macos_proxy_from_snapshot(
+    target_url: &str,
+    snap: &MacOsSystemProxySnapshot,
+) -> Option<String> {
+    if macos_proxy_exception_matches(target_url, &snap.exceptions, snap.exclude_simple_hostnames) {
+        return None;
+    }
+    let scheme = url::Url::parse(target_url.trim())
+        .ok()
+        .map(|u| u.scheme().to_ascii_lowercase())
+        .unwrap_or_else(|| "https".to_string());
+    match scheme.as_str() {
+        "https" | "wss" => snap
+            .https_proxy
+            .clone()
+            .or_else(|| snap.http_proxy.clone())
+            .or_else(|| snap.socks_proxy.clone()),
+        "http" | "ws" => snap
+            .http_proxy
+            .clone()
+            .or_else(|| snap.https_proxy.clone())
+            .or_else(|| snap.socks_proxy.clone()),
+        _ => snap
+            .socks_proxy
+            .clone()
+            .or_else(|| snap.https_proxy.clone())
+            .or_else(|| snap.http_proxy.clone()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_proxy {
+    use super::{normalize_proxy_entry, MacOsSystemProxySnapshot};
+    use std::ffi::{c_char, c_void, CStr};
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const K_CF_NUMBER_SINT32_TYPE: isize = 3;
+
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    extern "C" {
+        fn SCDynamicStoreCopyProxies(store: *const c_void) -> *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+        fn CFGetTypeID(cf: *const c_void) -> usize;
+        fn CFDictionaryGetValue(the_dict: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFStringCreateWithBytes(
+            alloc: *const c_void,
+            bytes: *const u8,
+            num_bytes: isize,
+            encoding: u32,
+            is_external_representation: u8,
+        ) -> *const c_void;
+        fn CFStringGetTypeID() -> usize;
+        fn CFStringGetLength(the_string: *const c_void) -> isize;
+        fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
+        fn CFStringGetCString(
+            the_string: *const c_void,
+            buffer: *mut c_char,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> u8;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFNumberGetValue(
+            number: *const c_void,
+            the_type: isize,
+            value_ptr: *mut c_void,
+        ) -> u8;
+        fn CFArrayGetTypeID() -> usize;
+        fn CFArrayGetCount(the_array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(the_array: *const c_void, idx: isize) -> *const c_void;
+    }
+
+    struct CfOwned(*const c_void);
+
+    impl Drop for CfOwned {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    fn cf_string(s: &str) -> Option<CfOwned> {
+        let ptr = unsafe {
+            CFStringCreateWithBytes(
+                std::ptr::null(),
+                s.as_ptr(),
+                s.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+                0,
+            )
+        };
+        if ptr.is_null() {
+            None
+        } else {
+            Some(CfOwned(ptr))
+        }
+    }
+
+    fn cf_to_string(ptr: *const c_void) -> Option<String> {
+        if ptr.is_null() || unsafe { CFGetTypeID(ptr) != CFStringGetTypeID() } {
+            return None;
+        }
+        let len = unsafe { CFStringGetLength(ptr) };
+        let max_size = unsafe { CFStringGetMaximumSizeForEncoding(len, K_CF_STRING_ENCODING_UTF8) };
+        if max_size < 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; (max_size as usize) + 1];
+        let ok = unsafe {
+            CFStringGetCString(
+                ptr,
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let cstr = unsafe { CStr::from_ptr(buf.as_ptr() as *const c_char) };
+        cstr.to_str().ok().map(|s| s.to_string())
+    }
+
+    fn cf_to_i32(ptr: *const c_void) -> Option<i32> {
+        if ptr.is_null() || unsafe { CFGetTypeID(ptr) != CFNumberGetTypeID() } {
+            return None;
+        }
+        let mut out: i32 = 0;
+        let ok = unsafe {
+            CFNumberGetValue(
+                ptr,
+                K_CF_NUMBER_SINT32_TYPE,
+                (&mut out as *mut i32) as *mut c_void,
+            )
+        };
+        (ok != 0).then_some(out)
+    }
+
+    fn dict_get(dict: *const c_void, key: &str) -> *const c_void {
+        let Some(cf_key) = cf_string(key) else {
+            return std::ptr::null();
+        };
+        unsafe { CFDictionaryGetValue(dict, cf_key.0) }
+    }
+
+    fn extract_proxy(
+        dict: *const c_void,
+        enable_key: &str,
+        host_key: &str,
+        port_key: &str,
+        default_scheme: &str,
+    ) -> Option<String> {
+        let enabled = cf_to_i32(dict_get(dict, enable_key)).unwrap_or(0) != 0;
+        if !enabled {
+            return None;
+        }
+        let host = cf_to_string(dict_get(dict, host_key))?;
+        let host = host.trim();
+        if host.is_empty() {
+            return None;
+        }
+        let port = cf_to_i32(dict_get(dict, port_key)).filter(|&p| p > 0 && p <= 65535);
+        let addr = match port {
+            Some(p) if host.contains(':') && !host.starts_with('[') => format!("[{host}]:{p}"),
+            Some(p) => format!("{host}:{p}"),
+            None => host.to_string(),
+        };
+        normalize_proxy_entry(&addr, default_scheme)
+    }
+
+    pub(super) fn capture_macos_system_proxy() -> Option<MacOsSystemProxySnapshot> {
+        let dict_ptr = unsafe { SCDynamicStoreCopyProxies(std::ptr::null()) };
+        if dict_ptr.is_null() {
+            return None;
+        }
+        let _dict = CfOwned(dict_ptr);
+
+        let http_proxy = extract_proxy(dict_ptr, "HTTPEnable", "HTTPProxy", "HTTPPort", "http");
+        let https_proxy = extract_proxy(dict_ptr, "HTTPSEnable", "HTTPSProxy", "HTTPSPort", "http");
+        let socks_proxy = extract_proxy(
+            dict_ptr,
+            "SOCKSEnable",
+            "SOCKSProxy",
+            "SOCKSPort",
+            "socks5",
+        );
+
+        let mut exceptions = Vec::new();
+        let arr_ptr = dict_get(dict_ptr, "ExceptionsList");
+        if !arr_ptr.is_null() && unsafe { CFGetTypeID(arr_ptr) == CFArrayGetTypeID() } {
+            let count = unsafe { CFArrayGetCount(arr_ptr) };
+            for i in 0..count {
+                let item = unsafe { CFArrayGetValueAtIndex(arr_ptr, i) };
+                if let Some(s) = cf_to_string(item) {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        exceptions.push(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        let exclude_simple_hostnames =
+            cf_to_i32(dict_get(dict_ptr, "ExcludeSimpleHostnames")).unwrap_or(0) != 0;
+
+        Some(MacOsSystemProxySnapshot {
+            http_proxy,
+            https_proxy,
+            socks_proxy,
+            exceptions,
+            exclude_simple_hostnames,
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_system_proxy(target_url: &str) -> Option<String> {
+    let snapshot = SystemProxySnapshot::capture_cached();
+    let macos = snapshot.macos_proxy.as_ref()?;
+    resolve_macos_proxy_from_snapshot(target_url, macos)
+}
+
 fn system_proxy_url_for(target_url: &str) -> Option<String> {
     if let Some(env_proxy) = resolve_env_proxy_with(target_url, |k| env::var(k).ok()) {
         return Some(env_proxy);
@@ -843,7 +1135,11 @@ fn system_proxy_url_for(target_url: &str) -> Option<String> {
     {
         resolve_windows_registry_proxy(target_url)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        resolve_macos_system_proxy(target_url)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }
@@ -1884,6 +2180,7 @@ mod tests {
             win_proxy_enable: Some(0),
             win_proxy_server: None,
             win_proxy_override: None,
+            macos_proxy: None,
         };
         let mut enabled = base.clone();
         enabled.win_proxy_enable = Some(1);
@@ -2406,5 +2703,63 @@ mod tests {
             vec!["h2".to_string(), "http/1.1".to_string()],
             "base_builder() must advertise ALPN h2 + http/1.1 in TLS ClientHello"
         );
+    }
+
+    #[test]
+    fn macos_system_proxy_snapshot_resolves_schemes_and_exceptions() {
+        let snap = MacOsSystemProxySnapshot {
+            http_proxy: Some("http://127.0.0.1:7890".to_string()),
+            https_proxy: Some("http://127.0.0.1:7891".to_string()),
+            socks_proxy: Some("socks5://127.0.0.1:7892".to_string()),
+            exceptions: vec![
+                "*.local".to_string(),
+                "169.254/16".to_string(),
+                ".internal.test".to_string(),
+            ],
+            exclude_simple_hostnames: true,
+        };
+        assert_eq!(
+            resolve_macos_proxy_from_snapshot("https://api.luchi.cc/v1/responses", &snap).as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+        assert_eq!(
+            resolve_macos_proxy_from_snapshot("wss://api.luchi.cc/v1/responses", &snap).as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+        assert_eq!(
+            resolve_macos_proxy_from_snapshot("http://api.luchi.cc/health", &snap).as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            resolve_macos_proxy_from_snapshot("https://foo.local/v1", &snap),
+            None
+        );
+        assert_eq!(
+            resolve_macos_proxy_from_snapshot("https://svc.internal.test/v1", &snap),
+            None
+        );
+        assert_eq!(
+            resolve_macos_proxy_from_snapshot("http://intranet/v1", &snap),
+            None
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn refresh_system_proxy_rebuilds_explicit_proxy_generation() {
+        let prev = get_current_proxy_url();
+        apply_proxy(Some("http://127.0.0.1:17890")).expect("apply explicit proxy");
+        let gen_before = PROXY_STATE.read().unwrap().generation;
+        refresh_system_proxy();
+        let gen_after = PROXY_STATE.read().unwrap().generation;
+        assert!(
+            gen_after > gen_before,
+            "refresh_system_proxy must rebuild reqwest pool even for explicit proxy"
+        );
+        assert_eq!(
+            get_current_proxy_url().as_deref(),
+            Some("http://127.0.0.1:17890")
+        );
+        let _ = apply_proxy(prev.as_deref());
     }
 }

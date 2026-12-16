@@ -182,7 +182,11 @@ impl<'a> UsageLogger<'a> {
         } else {
             "INSERT OR IGNORE"
         };
-        let error_message = log.error_message.as_deref().map(bound_error_message);
+        let sanitized_error_message = log
+            .error_message
+            .as_deref()
+            .map(crate::proxy::error::sanitize_client_error_message);
+        let error_message = sanitized_error_message.as_deref().map(bound_error_message);
         let sql = format!(
             "{insert_verb} INTO proxy_request_logs (
                 request_id, provider_id, app_type, model, request_model, pricing_model,
