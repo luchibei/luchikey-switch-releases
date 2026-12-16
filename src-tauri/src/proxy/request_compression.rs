@@ -134,6 +134,11 @@ pub(crate) fn is_host_in_gzip_cooldown(host: &str) -> bool {
     global_host_cooldown().is_cooling_down_at(host, Instant::now())
 }
 
+/// `LUCHIKEY_DISABLE_REQUEST_GZIP=1` turns off upload compression on every transport.
+pub(crate) fn upload_compression_disabled() -> bool {
+    is_gzip_disabled_by_env(std::env::var(DISABLE_GZIP_ENV).ok().as_deref())
+}
+
 fn is_gzip_disabled_by_env(val: Option<&str>) -> bool {
     match val.map(str::trim) {
         Some("1") => true,

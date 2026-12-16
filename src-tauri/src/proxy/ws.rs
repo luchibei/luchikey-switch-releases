@@ -20,7 +20,9 @@
 //! - A route change closes the tunnel only between answers, never in the middle of one.
 //! - Uses pure `rustls` (`webpki-roots` + `rustls-native-certs`) over direct TCP,
 //!   HTTP/HTTPS `CONNECT`, or SOCKS5/SOCKS5h proxies with `TCP_NODELAY`.
-//! - Wire frames are relayed verbatim with zero buffering delay while passively
+//! - Uploads to the LuchiKey gateway are compressed (permessage-deflate, see `ws_deflate`)
+//!   when it agrees in the handshake; `LUCHIKEY_DISABLE_REQUEST_GZIP=1` turns that off.
+//! - Messages are relayed verbatim with zero buffering delay while passively
 //!   observing `response.create` / `response.output_*` / `response.completed` /
 //!   `response.failed` JSON frames for per-turn TTFT and usage logging.
 
@@ -33,10 +35,11 @@ use super::{
     },
     request_compression::{
         is_luchikey_gateway_host, luchikey_gateway_family_and_domain,
-        luchikey_gateway_host_for_domain,
+        luchikey_gateway_host_for_domain, upload_compression_disabled,
     },
     response_processor::{log_usage_internal, usage_logging_enabled, SseUsageCollector},
     server::ProxyState,
+    ws_deflate::{compress_message, deflate_accepted, InflateStream, DEFLATE_OFFER},
     ProxyError,
 };
 use crate::app_config::AppType;
@@ -86,7 +89,9 @@ const WS_DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const WS_MULTI_DOMAIN_HANDSHAKE_BUDGET: Duration = Duration::from_secs(8);
 const WS_CLOSE_GRACE_TIMEOUT: Duration = Duration::from_millis(250);
 const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
-const WS_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+/// Codex sends each message as one frame and inflated messages arrive as one frame, so a
+/// lower frame limit would only reject messages the gateway accepts (its limit is 64 MiB).
+const WS_MAX_FRAME_BYTES: usize = WS_MAX_MESSAGE_BYTES;
 const WS_MAX_WRITE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 /// Upper bound on upstream JSON event size parsed for passive usage extraction.
 const MAX_OBSERVE_UPSTREAM_EVENT_BYTES: usize = 2 * 1024 * 1024;
@@ -676,6 +681,7 @@ pub async fn handle_responses_websocket(
         == Some("codex_oauth");
     let extra_101_headers =
         collect_safe_upstream_101_headers(dialed.response.headers(), preserve_codex_quota);
+    let deflate_uploads = dialed.deflate;
     let upstream_ws = dialed.stream;
 
     let mut ws_upgrade = ws_upgrade
@@ -695,6 +701,7 @@ pub async fn handle_responses_websocket(
         session_id,
         default_model,
         connection_guard,
+        deflate_uploads,
     };
 
     let mut response = ws_upgrade
@@ -1695,7 +1702,9 @@ pub(crate) async fn probe_ws_connectivity(
 // ============================================================================
 
 struct DialedUpstreamWs {
-    stream: WebSocketStream<WsStream>,
+    stream: WebSocketStream<InflateStream<WsStream>>,
+    /// permessage-deflate was offered and the upstream agreed.
+    deflate: bool,
     response: http::Response<Option<Vec<u8>>>,
 }
 
@@ -1717,6 +1726,9 @@ struct WsDialCandidate {
     host_header: String,
     log_display: String,
     domain_index: Option<usize>,
+    /// Offer permessage-deflate. LuchiKey gateways only: other relays are not known to
+    /// implement it correctly.
+    offer_deflate: bool,
 }
 
 fn is_ws_fallback_status(status: StatusCode) -> bool {
@@ -1756,6 +1768,7 @@ async fn dial_upstream_ws_with_failover(
     if let Some((family_key, configured_idx)) = ws_uri.host().and_then(split_luchikey_gateway_host)
     {
         let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
+        let offer_deflate = !upload_compression_disabled();
         let mut candidates = Vec::with_capacity(plan.order.len());
         for domain_idx in &plan.order {
             let target_host = luchikey_gateway_host_for_domain(&family_key, *domain_idx);
@@ -1765,6 +1778,7 @@ async fn dial_upstream_ws_with_failover(
                     uri: cand_uri,
                     log_display: crate::redact_url_for_log(&cand_url),
                     domain_index: Some(*domain_idx),
+                    offer_deflate,
                 });
             }
         }
@@ -1785,6 +1799,7 @@ async fn dial_upstream_ws_with_failover(
         log_display: crate::redact_url_for_log(&ws_uri.to_string()),
         uri: ws_uri.clone(),
         domain_index: None,
+        offer_deflate: false,
     };
     dial_candidates(&[single], None, outbound_headers, handshake_timeout, None).await
 }
@@ -1810,6 +1825,7 @@ async fn dial_upstream_ws_with_luchikey_targets(
             log_display: crate::redact_url_for_log(domain_ws_urls[*domain_idx]),
             uri,
             domain_index: Some(*domain_idx),
+            offer_deflate: true,
         });
     }
     dial_candidates(
@@ -1986,6 +2002,10 @@ async fn dial_single_candidate(
                 tungstenite::handshake::client::generate_key(),
             );
 
+        if candidate.offer_deflate {
+            req_builder = req_builder.header(header::SEC_WEBSOCKET_EXTENSIONS, DEFLATE_OFFER);
+        }
+
         for (name, value) in outbound_headers {
             req_builder = req_builder.header(name, value);
         }
@@ -1997,13 +2017,14 @@ async fn dial_single_candidate(
 
         match tokio_tungstenite::client_async_with_config(
             request,
-            stream,
+            InflateStream::new(stream, candidate.offer_deflate, WS_MAX_MESSAGE_BYTES),
             Some(upstream_ws_config()),
         )
         .await
         {
             Ok((ws_stream, response)) => Ok(DialedUpstreamWs {
                 stream: ws_stream,
+                deflate: candidate.offer_deflate && deflate_accepted(response.headers()),
                 response,
             }),
             Err(tungstenite::Error::Http(resp)) => {
@@ -2075,7 +2096,12 @@ struct WsRelayContext {
     session_id: String,
     default_model: String,
     connection_guard: ActiveConnectionGuard,
+    /// The upstream agreed to permessage-deflate.
+    deflate_uploads: bool,
 }
+
+trait UpstreamIo: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> UpstreamIo for T {}
 
 #[derive(Deserialize)]
 struct WsClientTurnHeader<'a> {
@@ -2429,9 +2455,9 @@ fn sanitize_ws_upstream_text_if_error(text: String) -> String {
     serde_json::to_string(&sanitized).unwrap_or(text)
 }
 
-async fn relay_websocket(
+async fn relay_websocket<S: UpstreamIo>(
     client_ws: WebSocket,
-    upstream_ws: WebSocketStream<WsStream>,
+    upstream_ws: WebSocketStream<S>,
     ctx: WsRelayContext,
 ) {
     relay_websocket_with_keepalive(
@@ -2443,15 +2469,16 @@ async fn relay_websocket(
     .await;
 }
 
-async fn relay_websocket_with_keepalive(
+async fn relay_websocket_with_keepalive<S: UpstreamIo>(
     client_ws: WebSocket,
-    upstream_ws: WebSocketStream<WsStream>,
+    upstream_ws: WebSocketStream<S>,
     ctx: WsRelayContext,
     keepalive_interval: Duration,
 ) {
     let provider_name = ctx.provider_name.clone();
     let tracker = Arc::new(Mutex::new(WsTurnTracker::new(&ctx)));
     let _connection_guard = ctx.connection_guard;
+    let deflate_uploads = ctx.deflate_uploads;
     let router_for_c2u = ctx.state.provider_router.clone();
     let initial_route_revision = router_for_c2u.route_revision(&AppType::Codex);
     let mut shutdown_rx = ctx.state.shutdown_rx.read().await.clone();
@@ -2543,7 +2570,11 @@ async fn relay_websocket_with_keepalive(
                             collector.finish().await;
                         }
                     }
-                    if let Err(err) = upstream_tx.send(axum_to_tungstenite_msg(msg)).await {
+                    let mut upstream_msg = axum_to_tungstenite_msg(msg);
+                    if deflate_uploads {
+                        upstream_msg = compress_message(upstream_msg).await;
+                    }
+                    if let Err(err) = upstream_tx.send(upstream_msg).await {
                         log::debug!("[Codex WS] Upstream write ended: {err}");
                         break;
                     }
@@ -2691,9 +2722,9 @@ async fn relay_websocket_with_keepalive(
 }
 
 /// Ask Codex (1012 = service restart) to reconnect, and tell the upstream why.
-async fn close_for_route_change(
+async fn close_for_route_change<S: UpstreamIo>(
     force_close_tx: &tokio::sync::watch::Sender<Option<(u16, &'static str)>>,
-    upstream_tx: &mut SplitSink<WebSocketStream<WsStream>, TsMessage>,
+    upstream_tx: &mut SplitSink<WebSocketStream<S>, TsMessage>,
 ) {
     let _ = force_close_tx.send(Some((1012, "route changed")));
     let _ = upstream_tx
@@ -3593,6 +3624,7 @@ mod tests {
             host_header: format!("127.0.0.1:{upstream_port}"),
             log_display: "mock".to_string(),
             domain_index: None,
+            offer_deflate: false,
         };
         let mut dialed = dial_single_candidate(
             &candidate,
@@ -4116,6 +4148,7 @@ mod tests {
                             session_id: "sess-ka".to_string(),
                             default_model: "gpt-6.3-astra".to_string(),
                             connection_guard,
+                            deflate_uploads: false,
                         };
                         relay_websocket_with_keepalive(
                             client_ws,
@@ -4270,6 +4303,7 @@ mod tests {
                             billing_multiplier: rust_decimal::Decimal::ONE,
                             session_id: "sess".into(),
                             default_model: "gpt-5.4".into(),
+                            deflate_uploads: false,
                             connection_guard: conn_guard,
                         };
                         relay_websocket_with_keepalive(
@@ -4395,6 +4429,7 @@ mod tests {
                             billing_multiplier: rust_decimal::Decimal::ONE,
                             session_id: "sess".into(),
                             default_model: "gpt-5.4".into(),
+                            deflate_uploads: false,
                             connection_guard,
                         };
                         relay_websocket_with_keepalive(client_ws, upstream_ws, ctx, keepalive)
@@ -4550,5 +4585,192 @@ mod tests {
         ));
         assert_eq!(other_hits.load(Ordering::SeqCst), 0);
         assert_eq!(health.active_index_for("sub2api"), None);
+    }
+
+    /// Reads one client frame and returns its first header byte and unmasked payload.
+    async fn read_raw_client_frame(socket: &mut TcpStream) -> (u8, Vec<u8>) {
+        let mut head = [0u8; 2];
+        socket.read_exact(&mut head).await.unwrap();
+        assert_ne!(head[1] & 0x80, 0, "client frames must be masked");
+        let len = match head[1] & 0x7f {
+            126 => usize::from(socket.read_u16().await.unwrap()),
+            127 => socket.read_u64().await.unwrap() as usize,
+            len => usize::from(len),
+        };
+        let mut mask = [0u8; 4];
+        socket.read_exact(&mut mask).await.unwrap();
+        let mut payload = vec![0; len];
+        socket.read_exact(&mut payload).await.unwrap();
+        for (index, byte) in payload.iter_mut().enumerate() {
+            *byte ^= mask[index % 4];
+        }
+        (head[0], payload)
+    }
+
+    /// Wire-level gateway: accepts the tunnel with or without permessage-deflate, reads one
+    /// client message and answers it. Returns the URL and a handle yielding the request head,
+    /// the first byte of the client frame and its payload as it was on the wire.
+    async fn spawn_raw_gateway(
+        accept_deflate: bool,
+        answer: String,
+    ) -> (String, tokio::task::JoinHandle<(String, u8, Vec<u8>)>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let url = format!("ws://{}/v1/responses", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(head).unwrap();
+            let key = head
+                .lines()
+                .filter_map(|line| line.split_once(": "))
+                .find(|(name, _)| name.eq_ignore_ascii_case("sec-websocket-key"))
+                .map(|(_, value)| value.to_string())
+                .unwrap();
+            let extensions = if accept_deflate {
+                "Sec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover; server_no_context_takeover\r\n"
+            } else {
+                ""
+            };
+            let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+            let response = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n{extensions}\r\n"
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            let (first_byte, payload) = read_raw_client_frame(&mut socket).await;
+
+            let (answer_byte, answer) = if accept_deflate {
+                use std::io::Write as _;
+                let mut encoder =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                encoder.write_all(answer.as_bytes()).unwrap();
+                encoder.flush().unwrap();
+                let packed = encoder.get_ref().clone();
+                (0xc1, packed[..packed.len() - 4].to_vec())
+            } else {
+                (0x81, answer.into_bytes())
+            };
+            socket.write_all(&[answer_byte, 127]).await.unwrap();
+            socket.write_u64(answer.len() as u64).await.unwrap();
+            socket.write_all(&answer).await.unwrap();
+            socket.flush().await.unwrap();
+            // Keep the connection open until the client hangs up.
+            let _ = socket.read_u8().await;
+            (head, first_byte, payload)
+        });
+        (url, handle)
+    }
+
+    #[tokio::test]
+    async fn gateway_tunnel_is_compressed_both_ways_when_the_gateway_agrees() {
+        let history = r#"{"role":"user","content":"继续修 bug"}"#.to_string() + ",";
+        let create = format!(
+            r#"{{"type":"response.create","model":"gpt-5.4","input":[{}null]}}"#,
+            history.repeat(40_000)
+        );
+        let answer = format!(
+            r#"{{"type":"response.completed","response":{{"id":"resp_1","echo":"{}"}}}}"#,
+            "tools ".repeat(20_000)
+        );
+        for accept_deflate in [true, false] {
+            let (url, gateway) = spawn_raw_gateway(accept_deflate, answer.clone()).await;
+            let dialed = dial_upstream_ws_with_luchikey_targets(
+                "sub2api.luchi.cc",
+                [&url, &url, &url],
+                &WsLuchiKeyDomainHealth::new(),
+                &HeaderMap::new(),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("dial gateway");
+            let deflate_uploads = dialed.deflate;
+            assert_eq!(deflate_uploads, accept_deflate);
+
+            let upstream = Arc::new(Mutex::new(Some(dialed.stream)));
+            let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
+            let relay_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let relay_addr = relay_listener.local_addr().unwrap();
+            let app = Router::new().route(
+                "/v1/responses",
+                get(move |ws: WebSocketUpgrade| {
+                    let state = state.clone();
+                    let upstream = upstream.lock().unwrap().take().expect("one client");
+                    async move {
+                        ws.max_message_size(WS_MAX_MESSAGE_BYTES)
+                            .max_frame_size(WS_MAX_FRAME_BYTES)
+                            .on_upgrade(move |client_ws| async move {
+                                let connection_guard =
+                                    ActiveConnectionGuard::acquire(state.status.clone()).await;
+                                let ctx = WsRelayContext {
+                                    state,
+                                    provider_id: "p1".into(),
+                                    provider_name: "Test".into(),
+                                    billing_multiplier: rust_decimal::Decimal::ONE,
+                                    session_id: "sess".into(),
+                                    default_model: "gpt-5.4".into(),
+                                    connection_guard,
+                                    deflate_uploads,
+                                };
+                                relay_websocket(client_ws, upstream, ctx).await;
+                            })
+                    }
+                }),
+            );
+            let relay = tokio::spawn(async move {
+                let _ = axum::serve(relay_listener, app).await;
+            });
+            let (mut codex, _) =
+                tokio_tungstenite::connect_async(format!("ws://{relay_addr}/v1/responses"))
+                    .await
+                    .unwrap();
+            codex.send(TsMessage::Text(create.clone())).await.unwrap();
+            let received = next_data_frame(&mut codex).await;
+            assert!(
+                received == TsMessage::Text(answer.clone()),
+                "answer changed"
+            );
+            drop(codex);
+
+            let (head, first_byte, wire) = gateway.await.unwrap();
+            assert!(head.contains(DEFLATE_OFFER), "{head}");
+            if accept_deflate {
+                assert_eq!(first_byte, 0xc1);
+                assert!(wire.len() * 10 < create.len(), "{} bytes", wire.len());
+                let mut plain = Vec::with_capacity(create.len() + 1);
+                flate2::Decompress::new(false)
+                    .decompress_vec(&wire, &mut plain, flate2::FlushDecompress::Sync)
+                    .unwrap();
+                assert!(plain == create.as_bytes(), "upload changed");
+            } else {
+                assert_eq!(first_byte, 0x81);
+                assert!(wire == create.as_bytes(), "upload changed");
+            }
+            relay.abort();
+        }
+    }
+
+    /// Other relays get exactly the handshake they got before.
+    #[tokio::test]
+    async fn third_party_upstreams_are_never_offered_compression() {
+        let (url, gateway) = spawn_raw_gateway(false, "{}".into()).await;
+        let mut dialed = dial_upstream_ws_with_failover(
+            &url.parse().unwrap(),
+            &HeaderMap::new(),
+            Duration::from_secs(5),
+            &WsLuchiKeyDomainHealth::new(),
+        )
+        .await
+        .unwrap();
+        dialed
+            .stream
+            .send(TsMessage::Text("{}".into()))
+            .await
+            .unwrap();
+        let _ = next_data_frame(&mut dialed.stream).await;
+        drop(dialed);
+        let (head, _, _) = gateway.await.unwrap();
+        assert!(!head.to_ascii_lowercase().contains("extensions"), "{head}");
     }
 }
