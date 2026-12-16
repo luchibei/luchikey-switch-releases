@@ -11,6 +11,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::panic;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// 应用版本号（从 Cargo.toml 读取）
@@ -20,6 +21,48 @@ const CRASH_LOG_ARCHIVES_TO_KEEP: usize = 2;
 
 static APP_CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
 static CRASH_LOG_LOCK: Mutex<()> = Mutex::new(());
+static EMERGENCY_DETACH_SPAWNED: AtomicBool = AtomicBool::new(false);
+
+fn should_spawn_emergency_detach(already_spawned: bool, is_test: bool, args: &[String]) -> bool {
+    if already_spawned || is_test {
+        return false;
+    }
+    !args
+        .iter()
+        .skip(1)
+        .any(|arg| arg == crate::DETACH_PROXY_ARG)
+}
+
+/// 崩溃落盘后 best-effort 拉起独立子进程 `--detach-proxy`，将仍指向 `127.0.0.1:15721` 的
+/// 客户端 live 配置恢复直连，避免在已崩溃进程内竞争锁死锁或遗留死代理。
+fn spawn_emergency_detach_proxy_if_needed() {
+    let args: Vec<String> = std::env::args().collect();
+    if !should_spawn_emergency_detach(
+        EMERGENCY_DETACH_SPAWNED.load(Ordering::SeqCst),
+        cfg!(test),
+        &args,
+    ) {
+        return;
+    }
+    if EMERGENCY_DETACH_SPAWNED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(crate::DETACH_PROXY_ARG)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _ = cmd.spawn();
+}
 
 pub fn init_app_config_dir(dir: PathBuf) {
     let _ = APP_CONFIG_DIR.set(dir);
@@ -357,6 +400,9 @@ Stack Trace (Backtrace)
             );
         }
 
+        // 写完崩溃日志后 best-effort 拉起 `--detach-proxy` 摘除 15721 接管，避免崩溃后 CLI 持续断网。
+        let _ = std::panic::catch_unwind(spawn_emergency_detach_proxy_if_needed);
+
         // 同时输出到 stderr（便于开发调试）
         eprintln!("{crash_entry}");
 
@@ -464,5 +510,18 @@ mod tests {
         ] {
             assert!(!sanitized.contains(leak), "leaked {leak}: {sanitized}");
         }
+    }
+
+    #[test]
+    fn emergency_detach_guard_prevents_test_and_recursive_spawn() {
+        let normal = vec!["luchikey-switch".to_string()];
+        let recursive = vec![
+            "luchikey-switch".to_string(),
+            crate::DETACH_PROXY_ARG.to_string(),
+        ];
+        assert!(should_spawn_emergency_detach(false, false, &normal));
+        assert!(!should_spawn_emergency_detach(true, false, &normal));
+        assert!(!should_spawn_emergency_detach(false, true, &normal));
+        assert!(!should_spawn_emergency_detach(false, false, &recursive));
     }
 }

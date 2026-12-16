@@ -5,11 +5,17 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-/// (source label, endpoint) pairs sampled concurrently.
-type ExitSources<'a> = [(&'static str, &'a str); 2];
-const EXIT_SOURCES: ExitSources<'static> = [
+/// (source label, endpoint) pairs sampled concurrently, including China-reachable fallback.
+type ExitSources<'a> = &'a [(&'static str, &'a str)];
+const EXIT_SOURCES: &[(&'static str, &'static str)] = &[
     ("icanhazip.com", "https://ipv4.icanhazip.com/"),
     ("ipify.org", "https://api.ipify.org/"),
+    ("ip.sb", "https://api-ipv4.ip.sb/ip"),
+];
+/// 国内网络环境可达的 HTTPS 纯文本出口 IP 探测源（供网络自检复用）。
+pub const CN_REACHABLE_IP_SOURCES: &[(&str, &str)] = &[
+    ("ip.sb", "https://api-ipv4.ip.sb/ip"),
+    ("ipip.net", "https://myip.ipip.net/s"),
 ];
 const LOCATION_URL: &str = "https://ipwho.is/";
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -155,28 +161,20 @@ async fn locate(
 }
 
 async fn observe(client: &Client, sources: ExitSources<'_>, location_url: &str) -> IpReport {
-    let [(primary_source, primary_url), (secondary_source, secondary_url)] = sources;
-    // Look up the primary IP as soon as it arrives instead of waiting for the
-    // slower sample; fall back to the secondary IP only if the primary failed.
-    let ((primary, lookup), secondary) = tokio::join!(
-        async {
-            let primary = sample(client, primary_source, primary_url).await;
-            let lookup = locate(client, location_url, primary.ip).await;
-            (primary, lookup)
-        },
-        sample(client, secondary_source, secondary_url),
-    );
-    let lookup = match lookup {
-        Some(lookup) => Some(lookup),
-        None => locate(client, location_url, secondary.ip).await,
-    };
+    let futures: Vec<_> = sources
+        .iter()
+        .map(|&(source, url)| sample(client, source, url))
+        .collect();
+    let samples = futures::future::join_all(futures).await;
+    let first_ip = samples.iter().find_map(|s| s.ip);
+    let lookup = locate(client, location_url, first_ip).await;
     let (location, location_error) = match lookup {
         Some(Ok(location)) => (Some(location), None),
         Some(Err(error)) => (None, Some(error)),
         None => (None, None),
     };
     IpReport {
-        samples: vec![primary, secondary],
+        samples,
         location,
         location_error,
     }
@@ -287,7 +285,7 @@ mod tests {
         let server = server().await;
         let report = observe(
             &client(),
-            [
+            &[
                 ("primary", &format!("{}/primary", server.url)),
                 ("secondary", &format!("{}/secondary", server.url)),
             ],
@@ -313,19 +311,19 @@ mod tests {
         let bad = format!("{}/invalid", server.url);
         let good = format!("{}/primary", server.url);
         let geo = format!("{}/geo/", server.url);
-        let report = observe(&client(), [("a", &bad), ("b", &good)], &geo).await;
+        let report = observe(&client(), &[("a", &bad), ("b", &good)], &geo).await;
         assert_eq!(
             report.samples[0].error,
             Some(DiagnosticError::InvalidResponse)
         );
         assert!(report.location.is_some());
-        let report = observe(&client(), [("a", &bad), ("b", &bad)], "invalid URL").await;
+        let report = observe(&client(), &[("a", &bad), ("b", &bad)], "invalid URL").await;
         assert!(report.samples.iter().all(|sample| sample.ip.is_none()));
         assert!(report.location.is_none());
         assert!(report.location_error.is_none());
         let report = observe(
             &client(),
-            [("a", &good), ("b", &good)],
+            &[("a", &good), ("b", &good)],
             &format!("{}/missing/", server.url),
         )
         .await;
@@ -333,7 +331,7 @@ mod tests {
         assert_eq!(report.location_error, Some(DiagnosticError::Http));
         let report = observe(
             &client(),
-            [("a", &good), ("b", &good)],
+            &[("a", &good), ("b", &good)],
             &format!("{}/invalid-geo/", server.url),
         )
         .await;

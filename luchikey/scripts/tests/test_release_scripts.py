@@ -273,6 +273,53 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             self.assertIn("复制直装命令", rendered)
             self.assertIn("复制放行命令", rendered)
             self.assertIn("LuchiKey-Switch_1.0.38_${a}.app.tar.gz", rendered)
+            # P0-5: quit running app safely + staging atomic mv
+            self.assertIn('osascript -e \'quit app "LuchiKey Switch"\'', cmd)
+            self.assertIn('pgrep -f \'LuchiKey Switch\\.app/Contents/MacOS/\'', cmd)
+            self.assertIn('s=$(mktemp -d "$d/.luchikey-stage.XXXXXX")', cmd)
+            self.assertIn('mv "$s/LuchiKey Switch.app" "$d/LuchiKey Switch.app"', cmd)
+            # P1-7: WebView2 Chinese guidance (without offline 100MB bundle)
+            self.assertIn("WebView2", rendered)
+            self.assertIn("winget install Microsoft.EdgeWebView2Runtime", rendered)
+            # P2-10: mirror switch supports .cc/.org/.cn/.com & dynamic console/docs links
+            self.assertIn('["static", "luchi", "cc"].join(".")', rendered)
+            self.assertIn('["static", "luchikey", "org"].join(".")', rendered)
+            self.assertIn('id="lk-console-link"', rendered)
+            self.assertIn('id="lk-docs-link"', rendered)
+            self.assertIn('id="lk-footer-source"', rendered)
+
+    def test_manifest_defaults_to_cc_origin_and_packaging_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            win_dir = root / "win"
+            out_dir = root / "out"
+            win_dir.mkdir()
+            ver = "1.0.38"
+            exe = win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe"
+            exe.write_bytes(b"setup-bin")
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{exe.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+            manifest_mod.build_bundle(version=ver, win_dir=win_dir, mac_dir=None, out_root=out_dir)
+            manifest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
+            self.assertTrue(
+                manifest["platforms"]["windows-x86_64"]["url"].startswith(
+                    "https://static.luchi.cc/luchikey-switch/v1.0.38/"
+                )
+            )
+
+        repo_root = SCRIPTS_DIR.parent.parent
+        # P1-7: Linux portable script quotes Exec= paths with spaces
+        linux_pkg = (SCRIPTS_DIR / "package-linux-portable.sh").read_text(encoding="utf-8")
+        self.assertIn('Exec="$HOME/.local/bin/luchikey-switch" %u', linux_pkg)
+        self.assertIn('Exec=\\"${escaped_bin_dir}/luchikey-switch\\" %u', linux_pkg)
+
+        # P1-7: WiX cleans HKCU Run only on genuine uninstall (NOT UPGRADINGPRODUCTCODE)
+        wxs = (repo_root / "src-tauri" / "wix" / "per-user-main.wxs").read_text(encoding="utf-8")
+        self.assertNotIn("<RemoveRegistryValue Id=\"RemoveAutoLaunch\"", wxs)
+        self.assertIn('Id="RemoveAutoLaunchOnUninstall"', wxs)
+        self.assertIn('(REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE', wxs)
 
     def test_build_bundle_and_render_with_linux_and_downloads_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

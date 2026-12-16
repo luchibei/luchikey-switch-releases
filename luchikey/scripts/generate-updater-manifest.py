@@ -246,7 +246,7 @@ def build_bundle(
     notes: str | None = None,
     pub_date: str | None = None,
     required_platforms: list[str] | None = None,
-    base_origin: str = "https://static.luchikey.com/luchikey-switch",
+    base_origin: str = "https://static.luchi.cc/luchikey-switch",
 ) -> None:
     base_url = f"{base_origin.rstrip('/')}/v{version}"
     ver_dir = out_root / f"v{version}"
@@ -379,6 +379,11 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="Comma-separated list of platform keys required in latest.json",
     )
+    parser.add_argument(
+        "--base-origin",
+        default="https://static.luchi.cc/luchikey-switch",
+        help="Base static URL prefix for platform download URLs (default: https://static.luchi.cc/luchikey-switch)",
+    )
     args = parser.parse_args(argv)
 
     notes_text = args.notes
@@ -401,6 +406,7 @@ def main(argv: list[str] | None = None) -> int:
         notes=notes_text,
         pub_date=args.pub_date,
         required_platforms=required,
+        base_origin=args.base_origin,
     )
     return 0
 

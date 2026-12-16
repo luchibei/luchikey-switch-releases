@@ -57,6 +57,14 @@ cat > /out/portable/portable.ini <<'\''EOF'\''
 # LuchiKey Switch portable build marker
 portable=true
 EOF
+cat > /out/portable/README.txt <<'\''EOF'\''
+LuchiKey Switch Windows 绿色便携版说明
+
+1. 直接双击 luchikey-switch.exe 即可运行；升级时覆盖程序及同目录运行库（保留 portable.ini），配置保存在 %USERPROFILE%\.luchikey-switch。
+2. WebView2 运行时说明：为保持便携包轻量，不内置百兆离线 WebView2 安装包。若老版本 Windows 10 / LTSC 启动提示缺少 Microsoft Edge WebView2 Runtime，请安装：
+   - 官网：https://developer.microsoft.com/microsoft-edge/webview2/
+   - 或在终端执行：winget install Microsoft.EdgeWebView2Runtime
+EOF
 
 # The GNU build needs WebView2Loader.dll next to the exe: make sure the installer carries it and a non-empty binary.
 installer="/out/$setup_name"
@@ -81,7 +89,7 @@ if [ -n "${PREV_SETUP_SHA256:-}" ]; then
   fi
 fi
 
-(cd /out/portable && rm -f "/out/$portable_zip" && 7z a -tzip -mx=9 "/out/$portable_zip" luchikey-switch.exe portable.ini $([ -f WebView2Loader.dll ] && echo WebView2Loader.dll))
+(cd /out/portable && rm -f "/out/$portable_zip" && 7z a -tzip -mx=9 "/out/$portable_zip" luchikey-switch.exe portable.ini README.txt $([ -f WebView2Loader.dll ] && echo WebView2Loader.dll))
 
 cd /out
 sum_files=("$setup_name" "$portable_zip")

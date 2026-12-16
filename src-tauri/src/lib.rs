@@ -127,6 +127,209 @@ use std::{fmt, sync::Arc};
 
 static STARTUP_DEEPLINK: AtomicBool = AtomicBool::new(false);
 
+/// 无 GUI 急救参数：快速摘除 15721 本地代理接管并退出（供 `panic_hook` 崩溃自愈与用户手动急救使用）。
+pub const DETACH_PROXY_ARG: &str = "--detach-proxy";
+
+pub fn is_detach_proxy_invocation<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    args.into_iter()
+        .skip(1)
+        .any(|arg| arg.as_ref() == DETACH_PROXY_ARG)
+}
+
+/// 若命令行携带 `--detach-proxy`，不启动 GUI 与单实例锁，直接摘除 15721 接管并立即返回退出码。
+pub fn try_run_detach_proxy_cli() -> Option<i32> {
+    if !is_detach_proxy_invocation(std::env::args_os()) {
+        return None;
+    }
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let db = match crate::database::Database::init() {
+        Ok(db) => Arc::new(db),
+        Err(err) => {
+            eprintln!("[LuchiKey-Switch] --detach-proxy failed to open database: {err}");
+            return Some(1);
+        }
+    };
+    let state = store::AppState::new(db.clone());
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("[LuchiKey-Switch] --detach-proxy failed to build runtime: {err}");
+            return Some(1);
+        }
+    };
+    let detached = rt.block_on(async {
+        let count = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            crate::mode::controller::detach_all_for_recovery(&state),
+        )
+        .await
+        .unwrap_or(0);
+        let _ = tokio::task::spawn_blocking(
+            crate::services::provider::claude_direct::finish_tombstones_before_exit,
+        )
+        .await;
+        let _ = db.run_blocking(|db| db.checkpoint_wal()).await;
+        count
+    });
+    eprintln!("[LuchiKey-Switch] --detach-proxy detached {detached} client(s)");
+    Some(0)
+}
+
+#[cfg(unix)]
+mod unix_signals {
+    use std::os::unix::io::RawFd;
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use tauri::AppHandle;
+
+    static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
+
+    extern "C" fn handle_termination_signal(sig: libc::c_int) {
+        let fd = SIGNAL_WRITE_FD.load(Ordering::Relaxed);
+        if fd >= 0 {
+            let byte = (sig & 0xff) as u8;
+            // SAFETY: `write(2)` to a non-blocking pipe is POSIX async-signal-safe.
+            unsafe {
+                let _ = libc::write(fd, (&byte as *const u8).cast(), 1);
+            }
+        }
+    }
+
+    pub fn install(app_handle: AppHandle) {
+        let mut fds = [-1 as RawFd; 2];
+        // SAFETY: `pipe` initializes the two descriptors on success.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            log::warn!(
+                "安装 Unix 信号自管道失败: {}",
+                std::io::Error::last_os_error()
+            );
+            return;
+        }
+        let (read_fd, write_fd) = (fds[0], fds[1]);
+        unsafe {
+            let flags = libc::fcntl(write_fd, libc::F_GETFL);
+            if flags >= 0 {
+                libc::fcntl(write_fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+            libc::fcntl(read_fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            libc::fcntl(write_fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        if SIGNAL_WRITE_FD
+            .compare_exchange(-1, write_fd, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            unsafe {
+                libc::close(read_fd);
+                libc::close(write_fd);
+            }
+            return;
+        }
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = handle_termination_signal as *const () as libc::sighandler_t;
+            libc::sigemptyset(&mut sa.sa_mask);
+            sa.sa_flags = libc::SA_RESTART;
+            libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+            libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+        }
+        let _ = std::thread::Builder::new()
+            .name("unix-signal-watcher".into())
+            .spawn(move || {
+                let mut sig_byte = [0u8; 1];
+                loop {
+                    let n = unsafe { libc::read(read_fd, sig_byte.as_mut_ptr().cast(), 1) };
+                    if n > 0 {
+                        let sig = sig_byte[0] as libc::c_int;
+                        log::info!("收到 Unix 终止信号 ({sig})，触发优雅退出并分离本地代理");
+                        app_handle.exit(0);
+                        break;
+                    }
+                    if n == 0 {
+                        break;
+                    }
+                    if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                        break;
+                    }
+                }
+                unsafe {
+                    libc::close(read_fd);
+                }
+            });
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn extract_windows_command_executable(command: &str) -> Option<std::path::PathBuf> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let exe_str = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next()?
+    } else {
+        trimmed.split_whitespace().next()?
+    };
+    let exe_str = exe_str.trim();
+    (!exe_str.is_empty()).then(|| std::path::PathBuf::from(exe_str))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn normalize_windows_exe_for_compare(path: &std::path::Path) -> String {
+    dunce::simplified(path)
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+/// Windows 便携版深链接防覆盖策略：若注册表已指向另一个仍然存在的可执行文件（如安装版），
+/// 便携版不覆盖注册表，避免试用便携版后删除目录导致安装版浏览器登录回调永久失灵。
+#[cfg(any(target_os = "windows", test))]
+fn windows_portable_should_register_deeplink<F>(
+    existing_command: Option<&str>,
+    current_exe: &std::path::Path,
+    path_exists: F,
+) -> bool
+where
+    F: Fn(&std::path::Path) -> bool,
+{
+    let Some(existing_exe) = existing_command.and_then(extract_windows_command_executable) else {
+        return true;
+    };
+    if normalize_windows_exe_for_compare(&existing_exe)
+        == normalize_windows_exe_for_compare(current_exe)
+    {
+        return true;
+    }
+    !path_exists(&existing_exe)
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_deeplink_command(scheme: &str) -> Option<String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let subkey = format!("Software\\Classes\\{scheme}\\shell\\open\\command");
+    hkcu.open_subkey(subkey)
+        .ok()
+        .and_then(|key| key.get_value::<String, _>("").ok())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn should_enter_deferred_lightweight_mode(
+    startup_deeplink_received: bool,
+    setting_lightweight_mode: bool,
+    already_lightweight: bool,
+) -> bool {
+    !startup_deeplink_received && setting_lightweight_mode && !already_lightweight
+}
+
 fn started_via_autostart() -> bool {
     std::env::args().skip(1).any(|arg| arg == "--autostart")
 }
@@ -779,6 +982,9 @@ pub fn run() {
             #[cfg(unix)]
             raise_open_file_limit();
 
+            #[cfg(unix)]
+            unix_signals::install(app.handle().clone());
+
             // 首次读取覆盖路径时 logger 尚未可用；此处重放一次，
             // 让 Store 损坏或路径无效等启动警告能够真正落盘。
             let _ = app_store::refresh_app_config_dir_override(app.handle());
@@ -1387,7 +1593,10 @@ pub fn run() {
                     };
 
                     if should_register {
-                        if let Err(e) = app.deep_link().register_all() {
+                        let reg_result = host_open::with_clean_appimage_env_for_host_tools(|| {
+                            app.deep_link().register_all()
+                        });
+                        if let Err(e) = reg_result {
                             log::error!("✗ Failed to register deep link schemes: {}", e);
                         } else {
                             log::info!("✓ Deep link schemes registered (Linux)");
@@ -1399,9 +1608,32 @@ pub fn run() {
 
                 #[cfg(target_os = "windows")]
                 {
-                    let should_register_windows = cfg!(debug_assertions)
-                        || (crate::app_update::is_portable()
-                            && std::env::var_os("CC_SWITCH_TEST_HOME").is_none());
+                    let should_register_windows = if cfg!(debug_assertions) {
+                        true
+                    } else if crate::app_update::is_portable()
+                        && std::env::var_os("CC_SWITCH_TEST_HOME").is_none()
+                    {
+                        let existing_cmd =
+                            read_windows_deeplink_command(crate::edition::DEEPLINK_SCHEME);
+                        match std::env::current_exe() {
+                            Ok(current_exe) => {
+                                let allow = windows_portable_should_register_deeplink(
+                                    existing_cmd.as_deref(),
+                                    &current_exe,
+                                    |p| p.is_file(),
+                                );
+                                if !allow {
+                                    log::info!(
+                                        "⊘ 检测到已安装版深链接注册目标仍有效，便携版跳过覆盖注册"
+                                    );
+                                }
+                                allow
+                            }
+                            Err(_) => true,
+                        }
+                    } else {
+                        false
+                    };
                     if should_register_windows {
                         if let Err(e) = app.deep_link().register_all() {
                             log::warn!("✗ Failed to register deep link schemes: {}", e);
@@ -1416,6 +1648,7 @@ pub fn run() {
             app.deep_link().on_open_url({
                 let app_handle = app.handle().clone();
                 move |event| {
+                    STARTUP_DEEPLINK.store(true, Ordering::Release);
                     log::info!("=== Deep Link Event Received (on_open_url) ===");
                     let urls: Vec<String> = event
                         .urls()
@@ -1802,10 +2035,37 @@ pub fn run() {
                 // 导入对话框，两种都按正常启动处理：上面 get_current 已经显示过窗口，在 Windows /
                 // Linux 上是同步显示的，这里再 hide 就会把导入对话框藏起来。
                 if settings.lightweight_mode && !startup_deeplink {
-                    if let Err(e) = crate::lightweight::enter_lightweight_mode(app.handle()) {
-                        log::error!("启动时恢复轻量模式失败: {e}");
-                    } else {
-                        log::info!("上次退出时在轻量模式，启动后已恢复");
+                    // macOS 上 `RunEvent::Opened`（深链接冷启）晚于 `setup()` 到达；先隐藏窗口并延迟
+                    // 250ms 再销毁主窗，避免冷启深链接时先销毁再重建主窗闪烁。
+                    #[cfg(target_os = "macos")]
+                    {
+                        let _ = window.hide();
+                        tray::apply_tray_policy(app.handle(), false);
+                        let handle = app.handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            if should_enter_deferred_lightweight_mode(
+                                STARTUP_DEEPLINK.load(Ordering::Acquire),
+                                crate::settings::get_settings().lightweight_mode,
+                                crate::lightweight::is_lightweight_mode(),
+                            ) {
+                                if let Err(e) =
+                                    crate::lightweight::enter_lightweight_mode(&handle)
+                                {
+                                    log::error!("启动时恢复轻量模式失败: {e}");
+                                } else {
+                                    log::info!("上次退出时在轻量模式，启动后已恢复");
+                                }
+                            }
+                        });
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        if let Err(e) = crate::lightweight::enter_lightweight_mode(app.handle()) {
+                            log::error!("启动时恢复轻量模式失败: {e}");
+                        } else {
+                            log::info!("上次退出时在轻量模式，启动后已恢复");
+                        }
                     }
                 } else if should_start_silently(&settings, startup_deeplink) {
                     // 静默启动模式：保持窗口隐藏（若由深链接冷启动，仍正常弹出以便确认导入）
@@ -2300,6 +2560,7 @@ pub fn run() {
             commands::delete_daily_memory_file,
             commands::search_daily_memory_files,
             commands::open_workspace_directory,
+            commands::run_network_self_check,
         ]));
 
     let app = builder
@@ -2842,6 +3103,7 @@ fn is_one_shot_restart_arg(arg: &std::ffi::OsStr) -> bool {
     };
     let trimmed = s.trim();
     trimmed == "--autostart"
+        || trimmed == DETACH_PROXY_ARG
         || trimmed.eq_ignore_ascii_case("REBOOT=ReallySuppress")
         || crate::edition::is_deeplink_url(trimmed)
 }
@@ -2867,7 +3129,7 @@ pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
     tauri::process::restart(&env);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 const MACOS_WAIT_THEN_RELAUNCH_SCRIPT: &str = r#"pid=$1; opener=$2; bundle=$3; fallback=$4; shift 4
 i=0
 while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
@@ -2876,13 +3138,19 @@ while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
 done
 /bin/sleep 0.1
 if [ "$#" -gt 0 ]; then
-    "$opener" -n "$bundle" --args "$@" || exec "$fallback" "$@"
+    if ! "$opener" -n "$bundle" --args "$@"; then
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] open -n failed, falling back to direct exec" >&2
+        exec "$fallback" "$@"
+    fi
 else
-    "$opener" -n "$bundle" || exec "$fallback"
+    if ! "$opener" -n "$bundle"; then
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] open -n failed, falling back to direct exec" >&2
+        exec "$fallback"
+    fi
 fi"#;
 
 /// 从可执行文件路径定位其所属的 `.app` bundle（`<Name>.app/Contents/MacOS/<binary>`）。
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn macos_app_bundle_from_binary(binary: &std::path::Path) -> Option<std::path::PathBuf> {
     let macos_dir = binary.parent()?;
     let contents_dir = macos_dir.parent()?;
@@ -2896,8 +3164,33 @@ fn macos_app_bundle_from_binary(binary: &std::path::Path) -> Option<std::path::P
         .then(|| bundle.to_path_buf())
 }
 
-/// 构造脱离当前进程组、stdio 重定向到 `/dev/null` 的 `/bin/sh` 重启命令：
-/// 等待 `pid` 退出后再执行 `opener -n <bundle>`（失败时回落直接执行 `fallback_binary`）。
+#[cfg(target_os = "macos")]
+fn open_relaunch_log_stdio(log_path: &std::path::Path) -> (std::process::Stdio, std::process::Stdio) {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::Stdio;
+
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(log_path)
+    {
+        Ok(file) => {
+            let stdout = file
+                .try_clone()
+                .map(Stdio::from)
+                .unwrap_or_else(|_| Stdio::null());
+            (stdout, Stdio::from(file))
+        }
+        Err(_) => (Stdio::null(), Stdio::null()),
+    }
+}
+
+/// 构造脱离当前进程组、stdout/stderr 写入 `<app_config_dir>/logs/relaunch.log` 的 `/bin/sh` 重启命令：
+/// 等待 `pid` 退出后再执行 `opener -n <bundle>`（失败时记日志并回落直接执行 `fallback_binary`）。
 #[cfg(target_os = "macos")]
 fn build_macos_relaunch_command(
     pid: u32,
@@ -2905,9 +3198,15 @@ fn build_macos_relaunch_command(
     bundle: &std::path::Path,
     fallback_binary: &std::path::Path,
     args: &[std::ffi::OsString],
+    log_path: Option<&std::path::Path>,
 ) -> std::process::Command {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
+
+    let (stdout_cfg, stderr_cfg) = match log_path {
+        Some(path) => open_relaunch_log_stdio(path),
+        None => (Stdio::null(), Stdio::null()),
+    };
 
     let mut command = Command::new("/bin/sh");
     command
@@ -2920,8 +3219,8 @@ fn build_macos_relaunch_command(
         .arg(fallback_binary)
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(stdout_cfg)
+        .stderr(stderr_cfg)
         .process_group(0);
     command
 }
@@ -2935,17 +3234,28 @@ fn build_macos_relaunch_command(
 ///    新实例（尤其是更新器原地替换 `.app` bundle 之后）会被 Dock 分到第二个临时图标，
 ///    旧进程退出后固定图标熄灭、运行中的新实例滞留在右侧（#8329）。
 ///
-/// 先拉起一个脱离进程组的等待脚本，拉起成功后当前进程立即 `exit(0)`，待旧 PID 退出后再由
-/// 脚本调 `/usr/bin/open -n <bundle>`（失败时回落直接执行二进制）；仅当脚本本身拉起失败时
-/// 才回落到 `tauri::process::restart`。
+/// 先拉起一个脱离进程组的等待脚本（日志追加到 `logs/relaunch.log`），拉起成功后当前进程立即 `exit(0)`，
+/// 待旧 PID 退出后再由脚本调 `/usr/bin/open -n <bundle>`（失败时回落直接执行二进制）；
+/// 若 `current_binary(env)` 失败，回退 `std::env::current_exe()` 避免直接静默退出。
 #[cfg(target_os = "macos")]
 fn relaunch_macos_bundle(env: &tauri::Env) {
-    let Ok(binary) = tauri::process::current_binary(env) else {
-        return;
+    let binary = match tauri::process::current_binary(env) {
+        Ok(path) => path,
+        Err(err) => {
+            log::warn!("current_binary 解析失败（{err}），回退 std::env::current_exe()");
+            match std::env::current_exe() {
+                Ok(exe) => exe,
+                Err(exe_err) => {
+                    log::error!("current_exe 回退也失败: {exe_err}");
+                    return;
+                }
+            }
+        }
     };
     let Some(bundle) = macos_app_bundle_from_binary(&binary) else {
         return;
     };
+    let relaunch_log = crate::panic_hook::get_log_dir().join("relaunch.log");
     let args: Vec<_> = env.args_os.iter().skip(1).cloned().collect();
     let mut command = build_macos_relaunch_command(
         std::process::id(),
@@ -2953,6 +3263,7 @@ fn relaunch_macos_bundle(env: &tauri::Env) {
         &bundle,
         &binary,
         &args,
+        Some(&relaunch_log),
     );
     match command.spawn() {
         Ok(_) => std::process::exit(0),
@@ -3296,6 +3607,7 @@ MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch-other;
             Path::new("/Applications/LuchiKey.app"),
             Path::new("/usr/bin/false"),
             &args,
+            Some(&dir.path().join("relaunch.log")),
         )
         .env("OLD_PID", old_pid.to_string())
         .env("PATH", "")
@@ -3311,6 +3623,72 @@ MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch-other;
         assert_eq!(
             std::fs::read_to_string(&record).unwrap(),
             "exited\n-n\n/Applications/LuchiKey.app\n--args\n--flag\ntwo words\n"
+        );
+    }
+
+    #[test]
+    fn detach_proxy_flag_detection_and_restart_filtering() {
+        assert!(super::is_detach_proxy_invocation([
+            "luchikey-switch",
+            "--detach-proxy"
+        ]));
+        assert!(!super::is_detach_proxy_invocation([
+            "luchikey-switch",
+            "--autostart"
+        ]));
+        assert!(super::is_one_shot_restart_arg(std::ffi::OsStr::new(
+            "--detach-proxy"
+        )));
+    }
+
+    #[test]
+    fn windows_portable_deeplink_respects_existing_installed_target() {
+        let portable_exe = std::path::Path::new(r"D:\Portable\luchikey-switch.exe");
+        let installed_cmd =
+            r#""C:\Users\Alice\AppData\Local\Programs\LuchiKey\luchikey-switch.exe" "%1""#;
+        // 已安装版仍然存在 -> 便携版不覆盖
+        assert!(!super::windows_portable_should_register_deeplink(
+            Some(installed_cmd),
+            portable_exe,
+            |_| true,
+        ));
+        // 已安装版已被删除 -> 允许便携版接管
+        assert!(super::windows_portable_should_register_deeplink(
+            Some(installed_cmd),
+            portable_exe,
+            |_| false,
+        ));
+        // 尚无注册项 -> 允许注册
+        assert!(super::windows_portable_should_register_deeplink(
+            None,
+            portable_exe,
+            |_| true,
+        ));
+        // 已指向当前便携版自身 -> 允许刷新注册
+        assert!(super::windows_portable_should_register_deeplink(
+            Some(r#""D:\Portable\luchikey-switch.exe" "%1""#),
+            portable_exe,
+            |_| true,
+        ));
+    }
+
+    #[test]
+    fn macos_deferred_lightweight_skips_when_deeplink_arrives() {
+        assert!(super::should_enter_deferred_lightweight_mode(false, true, false));
+        assert!(!super::should_enter_deferred_lightweight_mode(true, true, false));
+        assert!(!super::should_enter_deferred_lightweight_mode(false, false, false));
+        assert!(!super::should_enter_deferred_lightweight_mode(false, true, true));
+    }
+
+    #[test]
+    fn macos_relaunch_script_logs_fallback_error_and_uses_positional_args() {
+        assert!(super::MACOS_WAIT_THEN_RELAUNCH_SCRIPT.contains("open -n failed"));
+        assert!(super::MACOS_WAIT_THEN_RELAUNCH_SCRIPT.contains("exec \"$fallback\""));
+        assert_eq!(
+            super::macos_app_bundle_from_binary(std::path::Path::new(
+                "/Applications/LuchiKey.app/Contents/MacOS/luchikey-switch"
+            )),
+            Some(std::path::PathBuf::from("/Applications/LuchiKey.app"))
         );
     }
 }

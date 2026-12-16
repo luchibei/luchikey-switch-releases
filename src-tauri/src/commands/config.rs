@@ -1,4 +1,4 @@
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::app_config::AppType;
@@ -6,7 +6,9 @@ use crate::codex_config;
 use crate::config::{self, ConfigStatus};
 use crate::store::AppState;
 
+use serde::{Deserialize, Serialize};
 use std::str::FromStr;
+use std::time::{Duration, Instant};
 
 #[tauri::command]
 pub async fn get_config_status(
@@ -424,6 +426,13 @@ fn read_sanitized_log_tail(path: &std::path::Path, max_bytes: usize) -> std::io:
 pub(crate) fn write_diagnostic_bundle_to_path(
     target_path: &std::path::Path,
 ) -> Result<usize, String> {
+    write_diagnostic_bundle_to_path_with_network(target_path, None)
+}
+
+pub(crate) fn write_diagnostic_bundle_to_path_with_network(
+    target_path: &std::path::Path,
+    network_self_check: Option<&NetworkSelfCheckReport>,
+) -> Result<usize, String> {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -499,11 +508,31 @@ pub(crate) fn write_diagnostic_bundle_to_path(
         included_files.push(zip_entry);
     }
 
+    if let Some(report) = network_self_check {
+        let json_body = serde_json::to_string_pretty(report)
+            .map_err(|e| format!("序列化网络自检报告失败: {e}"))?;
+        let sanitized_body = crate::panic_hook::sanitize_diagnostic_text(&json_body);
+        writer
+            .start_file("network-self-check.json", options)
+            .map_err(|e| format!("写入网络自检报告失败: {e}"))?;
+        writer
+            .write_all(sanitized_body.as_bytes())
+            .map_err(|e| format!("写入网络自检报告内容失败: {e}"))?;
+        included_files.push("network-self-check.json".to_string());
+    }
+
+    let configured_proxy_sanitized = crate::proxy::http_client::get_current_proxy_url()
+        .map(|raw| crate::redact_url_for_log(&raw));
+
     let summary = serde_json::json!({
         "appVersion": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "portableMode": crate::app_update::is_portable(),
+        "selfInstallSupported": crate::app_update::auto_install_supported(),
+        "selfInstallBlockReason": crate::app_update::self_install_block_reason(),
+        "configuredProxy": configured_proxy_sanitized,
+        "networkSelfCheck": network_self_check,
         "databaseExists": db_path.exists(),
         "databaseSizeBytes": db_size_bytes,
         "schemaVersion": schema_version,
@@ -538,15 +567,322 @@ pub(crate) fn write_diagnostic_bundle_to_path(
     Ok(count)
 }
 
-/// 导出脱敏后的诊断压缩包（系统摘要 + 脱敏运行日志与崩溃日志，不含数据库或凭据）
+const NETWORK_SELF_CHECK_TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
+const NETWORK_SELF_CHECK_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkSelfCheckOriginResult {
+    pub origin: String,
+    pub ok: bool,
+    pub status_code: Option<u16>,
+    pub latency_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkSelfCheckReport {
+    pub checked_at: String,
+    pub proxy_running: bool,
+    pub proxy_port: u16,
+    pub loopback_reachable: bool,
+    pub loopback_conflict: Option<String>,
+    pub system_proxy_detected: Option<String>,
+    pub preferred_origin: Option<String>,
+    pub ws_probe_ok: Option<bool>,
+    pub ws_probe_latency_ms: Option<u64>,
+    pub ws_probe_error: Option<String>,
+    pub origins: Vec<NetworkSelfCheckOriginResult>,
+    pub summary: String,
+}
+
+async fn probe_single_origin(
+    client: &reqwest::Client,
+    origin: &str,
+) -> NetworkSelfCheckOriginResult {
+    let url = format!("{}/health", origin.trim_end_matches('/'));
+    let start = Instant::now();
+    match tokio::time::timeout(
+        NETWORK_SELF_CHECK_PROBE_TIMEOUT,
+        client.head(&url).send(),
+    )
+    .await
+    {
+        Ok(Ok(resp)) => {
+            let status = resp.status().as_u16();
+            let ok = resp.status().is_success() || status == 405;
+            NetworkSelfCheckOriginResult {
+                origin: origin.to_string(),
+                ok,
+                status_code: Some(status),
+                latency_ms: Some(start.elapsed().as_millis() as u64),
+                error: (!ok).then(|| format!("HTTP {status}")),
+            }
+        }
+        Ok(Err(err)) => NetworkSelfCheckOriginResult {
+            origin: origin.to_string(),
+            ok: false,
+            status_code: None,
+            latency_ms: Some(start.elapsed().as_millis() as u64),
+            error: Some(crate::panic_hook::sanitize_diagnostic_text(
+                &crate::proxy::error::describe_reqwest_error(err),
+            )),
+        },
+        Err(_) => NetworkSelfCheckOriginResult {
+            origin: origin.to_string(),
+            ok: false,
+            status_code: None,
+            latency_ms: Some(start.elapsed().as_millis() as u64),
+            error: Some("请求超时".to_string()),
+        },
+    }
+}
+
+async fn probe_ws_endpoint(ws_url: &str) -> (Option<bool>, Option<u64>, Option<String>) {
+    let start = Instant::now();
+    match tokio::time::timeout(
+        NETWORK_SELF_CHECK_PROBE_TIMEOUT,
+        tokio_tungstenite::connect_async(ws_url),
+    )
+    .await
+    {
+        Ok(Ok((mut ws, _))) => {
+            let _ = ws.close(None).await;
+            (Some(true), Some(start.elapsed().as_millis() as u64), None)
+        }
+        Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp))) => {
+            let status = resp.status().as_u16();
+            let latency = Some(start.elapsed().as_millis() as u64);
+            // 未携带 API Key 的自检握手收到 400/401/403/404/426 说明 TLS 与网关 Upgrade 通路可达。
+            if matches!(status, 400 | 401 | 403 | 404 | 426) {
+                (Some(true), latency, None)
+            } else {
+                (Some(false), latency, Some(format!("WS 握手返回 HTTP {status}")))
+            }
+        }
+        Ok(Err(err)) => (
+            Some(false),
+            Some(start.elapsed().as_millis() as u64),
+            Some(crate::panic_hook::sanitize_diagnostic_text(&err.to_string())),
+        ),
+        Err(_) => (
+            Some(false),
+            Some(start.elapsed().as_millis() as u64),
+            Some("WS 握手超时".to_string()),
+        ),
+    }
+}
+
+fn ws_probe_url_for_origin(origin: &str) -> Option<String> {
+    let mut parsed = url::Url::parse(origin).ok()?;
+    match parsed.scheme() {
+        "https" => parsed.set_scheme("wss").ok()?,
+        "http" => parsed.set_scheme("ws").ok()?,
+        "wss" | "ws" => {}
+        _ => return None,
+    }
+    parsed.set_path("/v1/responses");
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Some(parsed.to_string())
+}
+
+fn build_network_self_check_summary(
+    origins: &[NetworkSelfCheckOriginResult],
+    preferred_origin: Option<&str>,
+    proxy_running: bool,
+    proxy_port: u16,
+    loopback_reachable: bool,
+    loopback_conflict: Option<&str>,
+    ws_probe_ok: Option<bool>,
+    ws_probe_error: Option<&str>,
+    cn_ip_reachable: Option<bool>,
+) -> String {
+    let ok_count = origins.iter().filter(|o| o.ok).count();
+    let total_count = origins.len();
+    let mut parts = Vec::new();
+    if let Some(pref) = preferred_origin {
+        parts.push(format!("镜像域 {ok_count}/{total_count} 可达（推荐 {pref}）"));
+    } else {
+        parts.push(format!("镜像域 {ok_count}/{total_count} 可达"));
+    }
+    if proxy_running {
+        if loopback_reachable && loopback_conflict.is_none() {
+            parts.push(format!("本地代理 :{proxy_port} 正常"));
+        } else if let Some(conflict) = loopback_conflict {
+            parts.push(format!("本地代理 :{proxy_port} 环回异常（{conflict}）"));
+        } else {
+            parts.push(format!("本地代理 :{proxy_port} 不可达"));
+        }
+    } else if let Some(conflict) = loopback_conflict {
+        parts.push(format!("本地代理未运行（{conflict}）"));
+    } else {
+        parts.push(format!("本地代理 :{proxy_port} 未运行"));
+    }
+    match ws_probe_ok {
+        Some(true) => parts.push("WS 握手正常".to_string()),
+        Some(false) => {
+            if let Some(err) = ws_probe_error {
+                parts.push(format!("WS 握手异常（{err}）"));
+            } else {
+                parts.push("WS 握手异常".to_string());
+            }
+        }
+        None => {}
+    }
+    if cn_ip_reachable == Some(true) {
+        parts.push("国内出口探测可达".to_string());
+    }
+    parts.join("；")
+}
+
+async fn execute_network_self_check(app: &AppHandle, state: &AppState) -> NetworkSelfCheckReport {
+    let checked_at = chrono::Utc::now().to_rfc3339();
+    let system_proxy_detected = crate::proxy::http_client::get_current_proxy_url()
+        .or_else(|| crate::proxy::http_client::effective_proxy_url_for(crate::edition::HOME_URL))
+        .map(|raw| crate::redact_url_for_log(&raw));
+
+    let relay_origin = app
+        .try_state::<crate::commands::RelayAccountState>()
+        .and_then(|s| s.effective_origin_opt());
+
+    let probe_client = crate::proxy::http_client::no_redirect_with_proxy(
+        crate::proxy::http_client::get_current_proxy_url().as_deref(),
+        NETWORK_SELF_CHECK_PROBE_TIMEOUT,
+    )
+    .unwrap_or_else(|_| {
+        reqwest::Client::builder()
+            .use_rustls_tls()
+            .timeout(NETWORK_SELF_CHECK_PROBE_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_default()
+    });
+
+    let ws_target_origin = relay_origin
+        .as_deref()
+        .unwrap_or(crate::edition::HOME_URL);
+    let ws_url = ws_probe_url_for_origin(ws_target_origin);
+
+    let cn_ip_probe = async {
+        let client = &probe_client;
+        let futs: Vec<_> = crate::services::ip_diagnostics::CN_REACHABLE_IP_SOURCES
+            .iter()
+            .map(|&(_, url)| async move {
+                tokio::time::timeout(Duration::from_secs(3), client.get(url).send())
+                    .await
+                    .is_ok_and(|res| res.is_ok_and(|resp| resp.status().is_success()))
+            })
+            .collect();
+        let results = futures::future::join_all(futs).await;
+        results.into_iter().any(|ok| ok)
+    };
+
+    let all_probes = async {
+        let origin_futs = crate::edition::HOME_URLS
+            .iter()
+            .map(|origin| probe_single_origin(&probe_client, origin));
+        let origins_fut = futures::future::join_all(origin_futs);
+        let loopback_fut = crate::mode::controller::probe_loopback_status(state);
+        let ws_fut = async {
+            match ws_url.as_deref() {
+                Some(url) => probe_ws_endpoint(url).await,
+                None => (None, None, None),
+            }
+        };
+        tokio::join!(origins_fut, loopback_fut, ws_fut, cn_ip_probe)
+    };
+
+    let (origins, loopback, (ws_probe_ok, ws_probe_latency_ms, ws_probe_error), cn_ip_ok) =
+        match tokio::time::timeout(NETWORK_SELF_CHECK_TOTAL_TIMEOUT, all_probes).await {
+            Ok(results) => results,
+            Err(_) => {
+                let fallback_origins = crate::edition::HOME_URLS
+                    .iter()
+                    .map(|origin| NetworkSelfCheckOriginResult {
+                        origin: (*origin).to_string(),
+                        ok: false,
+                        status_code: None,
+                        latency_ms: Some(NETWORK_SELF_CHECK_TOTAL_TIMEOUT.as_millis() as u64),
+                        error: Some("自检总超时（5s）".to_string()),
+                    })
+                    .collect();
+                let fallback_loopback = crate::mode::controller::LoopbackProbeSnapshot {
+                    proxy_running: state.proxy_service.is_running().await,
+                    proxy_port: 15721,
+                    loopback_reachable: false,
+                    loopback_conflict: Some("自检总超时（5s）".to_string()),
+                };
+                (
+                    fallback_origins,
+                    fallback_loopback,
+                    (Some(false), None, Some("WS 握手超时".to_string())),
+                    false,
+                )
+            }
+        };
+
+    let fastest_ok = origins
+        .iter()
+        .filter(|o| o.ok)
+        .min_by_key(|o| o.latency_ms.unwrap_or(u64::MAX))
+        .map(|o| o.origin.clone());
+    let preferred_origin = relay_origin
+        .filter(|orig| origins.iter().any(|o| o.origin == *orig && o.ok))
+        .or(fastest_ok);
+
+    let summary = build_network_self_check_summary(
+        &origins,
+        preferred_origin.as_deref(),
+        loopback.proxy_running,
+        loopback.proxy_port,
+        loopback.loopback_reachable,
+        loopback.loopback_conflict.as_deref(),
+        ws_probe_ok,
+        ws_probe_error.as_deref(),
+        Some(cn_ip_ok),
+    );
+
+    NetworkSelfCheckReport {
+        checked_at,
+        proxy_running: loopback.proxy_running,
+        proxy_port: loopback.proxy_port,
+        loopback_reachable: loopback.loopback_reachable,
+        loopback_conflict: loopback.loopback_conflict,
+        system_proxy_detected,
+        preferred_origin,
+        ws_probe_ok,
+        ws_probe_latency_ms,
+        ws_probe_error,
+        origins,
+        summary,
+    }
+}
+
+/// 一键网络/代理冲突自检：5s 内并发探测全镜像域、本地 15721、`loopback_probe`、WS 握手与国内出口探测源。
 #[tauri::command]
-pub async fn export_diagnostic_bundle(app: AppHandle) -> Result<Option<String>, String> {
+pub async fn run_network_self_check(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<NetworkSelfCheckReport, String> {
+    Ok(execute_network_self_check(&app, state.inner()).await)
+}
+
+/// 导出脱敏后的诊断压缩包（系统摘要 + 网络自检快照 + 脱敏运行日志与崩溃日志，不含数据库或凭据）
+#[tauri::command]
+pub async fn export_diagnostic_bundle(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
     let default_name = format!(
         "luchikey-diagnostics-{}.zip",
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     );
+    let app_for_dialog = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
+        app_for_dialog
+            .dialog()
             .file()
             .add_filter("ZIP", &["zip"])
             .set_file_name(&default_name)
@@ -563,8 +899,9 @@ pub async fn export_diagnostic_bundle(app: AppHandle) -> Result<Option<String>, 
         .into_path()
         .map_err(|e| format!("解析保存路径失败: {e}"))?;
 
+    let network_report = execute_network_self_check(&app, state.inner()).await;
     tauri::async_runtime::spawn_blocking(move || {
-        write_diagnostic_bundle_to_path(&target_path)
+        write_diagnostic_bundle_to_path_with_network(&target_path, Some(&network_report))
             .map(|_| target_path.to_string_lossy().to_string())
     })
     .await
@@ -669,6 +1006,104 @@ mod diagnostic_bundle_tests {
         }
         assert!(names.contains(&"logs/cc-switch_2026-12-01_10-00-00.log".to_string()));
         assert!(!names.contains(&"logs/cc-switch.log".to_string()));
+    }
+
+    #[test]
+    #[serial]
+    fn diagnostic_bundle_includes_sanitized_network_self_check_report() {
+        let _home = TestHome::new();
+        let config_dir = crate::config::get_app_config_dir();
+        let report = super::NetworkSelfCheckReport {
+            checked_at: "2026-12-16T05:00:00Z".to_string(),
+            proxy_running: true,
+            proxy_port: 15721,
+            loopback_reachable: true,
+            loopback_conflict: None,
+            system_proxy_detected: Some("http://127.0.0.1:7890".to_string()),
+            preferred_origin: Some("https://sub2api.luchi.cc".to_string()),
+            ws_probe_ok: Some(true),
+            ws_probe_latency_ms: Some(42),
+            ws_probe_error: None,
+            origins: vec![super::NetworkSelfCheckOriginResult {
+                origin: "https://sub2api.luchi.cc".to_string(),
+                ok: true,
+                status_code: Some(200),
+                latency_ms: Some(35),
+                error: None,
+            }],
+            summary: "镜像域 1/1 可达（推荐 https://sub2api.luchi.cc）；本地代理 :15721 正常".to_string(),
+        };
+
+        // 验证 JSON 契约字段名与前端 100% 对齐
+        let val = serde_json::to_value(&report).unwrap();
+        for key in [
+            "checkedAt",
+            "proxyRunning",
+            "proxyPort",
+            "loopbackReachable",
+            "loopbackConflict",
+            "systemProxyDetected",
+            "preferredOrigin",
+            "wsProbeOk",
+            "wsProbeLatencyMs",
+            "wsProbeError",
+            "origins",
+            "summary",
+        ] {
+            assert!(val.get(key).is_some(), "missing camelCase field {key}: {val}");
+        }
+        assert_eq!(val["origins"][0]["statusCode"], 200);
+        assert_eq!(val["origins"][0]["latencyMs"], 35);
+
+        let out_zip = config_dir.join("diag-net.zip");
+        let count = super::write_diagnostic_bundle_to_path_with_network(&out_zip, Some(&report))
+            .unwrap();
+        assert_eq!(count, 2);
+
+        let reader = std::fs::File::open(&out_zip).unwrap();
+        let mut archive = zip::ZipArchive::new(reader).unwrap();
+        let mut net_entry = archive.by_name("network-self-check.json").unwrap();
+        let mut net_text = String::new();
+        std::io::Read::read_to_string(&mut net_entry, &mut net_text).unwrap();
+        assert!(net_text.contains("\"proxyPort\": 15721"));
+        assert!(net_text.contains("\"loopbackReachable\": true"));
+    }
+
+    #[tokio::test]
+    async fn ws_probe_url_and_origin_probe_work_against_local_mock() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        assert_eq!(
+            super::ws_probe_url_for_origin("https://sub2api.luchi.cc").as_deref(),
+            Some("wss://sub2api.luchi.cc/v1/responses")
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("HEAD /health") {
+                    "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                };
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let origin_res = super::probe_single_origin(&client, &format!("http://{addr}")).await;
+        assert!(origin_res.ok, "{origin_res:?}");
+        assert_eq!(origin_res.status_code, Some(200));
+
+        let (ws_ok, ws_lat, ws_err) =
+            super::probe_ws_endpoint(&format!("ws://{addr}/v1/responses")).await;
+        assert_eq!(ws_ok, Some(true), "ws_err={ws_err:?}");
+        assert!(ws_lat.is_some());
+        assert!(ws_err.is_none());
     }
 }
 

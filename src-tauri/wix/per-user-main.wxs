@@ -239,7 +239,7 @@
                 <RegistryKey Root="HKCU" Key="Software\ccswitch\\{{product_name}}">
                     <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
                 </RegistryKey>
-                <RemoveRegistryValue Id="RemoveAutoLaunch" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="{{product_name}}" />
+                <!-- Auto-launch HKCU\...\Run is cleaned ONLY on genuine uninstall via RemoveAutoLaunchOnUninstall CustomAction below (not during install/upgrade). -->
                 <!-- Change the Root to HKCU for perUser installations -->
                 {{#each deep_link_protocols as |protocol| ~}}
                 <RegistryKey Root="HKCU" Key="Software\Classes\\{{protocol}}">
@@ -457,6 +457,20 @@
             </Custom>
         </InstallExecuteSequence>
         {{/if}}
+
+        <!-- Remove HKCU Run auto-launch entry only on genuine uninstall, preserving it across upgrades -->
+        <CustomAction
+            Id="RemoveAutoLaunchOnUninstall"
+            Directory="INSTALLDIR"
+            Execute="deferred"
+            Impersonate="yes"
+            Return="ignore"
+            ExeCommand="cmd.exe /c reg delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v &quot;{{product_name}}&quot; /f" />
+        <InstallExecuteSequence>
+            <Custom Action="RemoveAutoLaunchOnUninstall" Before="InstallFinalize">
+                (REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE
+            </Custom>
+        </InstallExecuteSequence>
 
         <InstallExecuteSequence>
           <Custom Action="LaunchApplication" After="InstallFinalize">AUTOLAUNCHAPP AND NOT Installed</Custom>

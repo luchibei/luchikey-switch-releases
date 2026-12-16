@@ -2,6 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // 崩溃自愈或用户手动急救：`--detach-proxy` 不启动 GUI/单实例锁，快速摘除 15721 接管并退出。
+    if let Some(exit_code) = cc_switch_lib::try_run_detach_proxy_cli() {
+        std::process::exit(exit_code);
+    }
+
     #[cfg(target_os = "linux")]
     {
         // AppImage 的 GTK 启动钩子 (linuxdeploy-plugin-gtk.sh) 会无条件

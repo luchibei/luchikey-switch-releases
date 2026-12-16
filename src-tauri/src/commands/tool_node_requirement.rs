@@ -100,7 +100,13 @@ fn update_node_version(tool: &str) -> Option<String> {
     };
     let dir = node.parent()?;
     #[cfg(not(target_os = "windows"))]
-    let path = prepend_search_dir_to_path(dir, &effective_path_os().unwrap_or_default());
+    let path = {
+        let base = install_probe_base_path(
+            cached_login_shell_env().and_then(|env| env.path.as_deref()),
+            &effective_path_os().unwrap_or_default(),
+        );
+        prepend_search_dir_to_path(dir, &base)
+    };
     #[cfg(target_os = "windows")]
     let path = format!("{};{}", dir.display(), effective_path_string());
     let output = run_probe_version_command(&node, &path).ok()?;

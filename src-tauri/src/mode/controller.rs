@@ -966,6 +966,101 @@ async fn enter_locked(
     Ok(())
 }
 
+/// 主动复测本地路由环回状态（供 `run_network_self_check` 与诊断包复用）。
+#[derive(Debug, Clone)]
+pub struct LoopbackProbeSnapshot {
+    pub proxy_running: bool,
+    pub proxy_port: u16,
+    pub loopback_reachable: bool,
+    pub loopback_conflict: Option<String>,
+}
+
+/// 并发/有界检查本地代理监听、直连 `/health` 可达性与系统代理环回劫持情况。
+pub async fn probe_loopback_status(state: &AppState) -> LoopbackProbeSnapshot {
+    let running = state.proxy_service.is_running().await;
+    let listen_cfg = state.db.get_listen_config().await.ok();
+    let configured_port = listen_cfg
+        .as_ref()
+        .map(|cfg| cfg.listen_port)
+        .filter(|&p| p != 0)
+        .unwrap_or(15721);
+
+    if !running {
+        // 未启动本地代理时顺便检查配置端口是否被其他进程占用。
+        let occupied = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            tokio::net::TcpStream::connect(("127.0.0.1", configured_port)),
+        )
+        .await
+        .is_ok_and(|res| res.is_ok());
+        return LoopbackProbeSnapshot {
+            proxy_running: false,
+            proxy_port: configured_port,
+            loopback_reachable: false,
+            loopback_conflict: occupied.then(|| {
+                format!("本地端口 {configured_port} 已被其他进程占用，启动本地路由可能冲突")
+            }),
+        };
+    }
+
+    let origin = state
+        .proxy_service
+        .build_proxy_urls()
+        .await
+        .map(|(origin, _)| origin)
+        .unwrap_or_else(|_| format!("http://127.0.0.1:{configured_port}"));
+    let active_port = url::Url::parse(&origin)
+        .ok()
+        .and_then(|u| u.port_or_known_default())
+        .unwrap_or(configured_port);
+
+    let direct_probe = async {
+        let Ok(client) = reqwest::Client::builder()
+            .use_rustls_tls()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(2))
+            .build()
+        else {
+            return false;
+        };
+        let nonce = uuid::Uuid::new_v4().to_string();
+        match client
+            .get(format!("{origin}/health"))
+            .header(loopback_probe::PROBE_HEADER, &nonce)
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                resp.status().is_success()
+                    && resp
+                        .headers()
+                        .get(loopback_probe::PROBE_HEADER)
+                        .and_then(|v| v.to_str().ok())
+                        == Some(nonce.as_str())
+            }
+            Err(_) => false,
+        }
+    };
+
+    let (direct_ok, hijack) = tokio::join!(
+        direct_probe,
+        async {
+            if crate::proxy::http_client::is_loopback_url(&origin) {
+                loopback_probe::hijack_reason(&origin).await
+            } else {
+                None
+            }
+        }
+    );
+
+    LoopbackProbeSnapshot {
+        proxy_running: true,
+        proxy_port: active_port,
+        loopback_reachable: direct_ok,
+        loopback_conflict: hijack,
+    }
+}
+
 /// Codex、Grok Build 跟随系统代理发请求，发往本地路由的请求可能被系统代理接走、客户端只看到
 /// 空正文 502（见 [`loopback_probe`]）。后台自检一次，不拦进入：日志里留一笔；`notify` 时
 /// （用户手动进入）再提示。启动时接上不提示，那时界面多半还没在听事件。
@@ -1185,6 +1280,56 @@ pub async fn detach_all(state: &AppState) {
             log::warn!("退出时停止代理服务失败: {error}");
         }
     }
+}
+
+/// 崩溃急救 / `--detach-proxy` 专用：先执行 `detach_all`，再对仍残留 `PROXY_TOKEN_PLACEHOLDER`
+/// 的客户端配置兜底写回直连，确保无运行中的 15721 时 CLI 不会持续 `Connection refused`。
+pub async fn detach_all_for_recovery(state: &AppState) -> usize {
+    let mut recovered = 0usize;
+    for app in route_mode_apps().filter(|app| *app != AppType::ClaudeDesktop) {
+        let result = match lock_settled(state, &app).await {
+            Ok(_guard) => {
+                let mode = current::mode_state(&app);
+                let has_placeholder = state.proxy_service.live_has_proxy_placeholder(&app);
+                if mode.attached {
+                    exit_locked(state, &app, true).map(|()| true)
+                } else if has_placeholder {
+                    direct_provider(state, &app).and_then(|provider| {
+                        let live_now = LiveNow::Direct(provider);
+                        write_direct(
+                            state,
+                            &app,
+                            op::DETACH,
+                            &live_now,
+                            ModeState {
+                                mode: mode.mode,
+                                attached: false,
+                                proxy_route: mode.proxy_route,
+                                contract: None,
+                            },
+                        )
+                        .map(|()| true)
+                    })
+                } else {
+                    Ok(false)
+                }
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        match result {
+            Ok(true) => recovered += 1,
+            Ok(false) => {}
+            Err(error) => {
+                log::error!("急救恢复 {} 直连配置失败: {error}", app.as_str());
+            }
+        }
+    }
+    if state.proxy_service.is_running().await {
+        if let Err(error) = state.proxy_service.stop().await {
+            log::warn!("急救停止代理服务失败: {error}");
+        }
+    }
+    recovered
 }
 
 /// What this operation actually applied, computed while holding the per-app switch lock.

@@ -514,6 +514,9 @@ pub struct LocalMigrations {
     /// 老版本升级用户已有 `luchikey_edition_defaults_v1` 时统一默认隐藏一次，之后尊重用户选择。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub luchikey_hide_v4047_apps_v1: Option<bool>,
+    /// macOS 旧版 AppleScript Login Item 清理迁移标记：仅执行一次，消除每次冷启 `osascript` TCC 弹窗。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macos_legacy_login_item_cleaned_v1: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -786,6 +789,9 @@ pub struct AppSettings {
     /// User has answered the one-time "enable local routing" offer (request-upload compression).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_routing_notice_confirmed: Option<bool>,
+    /// 首次开启本地路由后是否已完成开机自启引导（已开启或用户已忽略）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_routing_autostart_prompted: Option<bool>,
     /// Fresh-install marker: auto-enable Codex local routing once Codex activates a LuchiKey relay provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_auto_local_routing_pending: Option<bool>,
@@ -1012,6 +1018,7 @@ impl Default for AppSettings {
             onboarding_tour_seen: None,
             new_layout_notice_confirmed: None,
             local_routing_notice_confirmed: None,
+            local_routing_autostart_prompted: None,
             codex_auto_local_routing_pending: None,
             whats_new_seen_version: None,
             common_config_confirmed: None,
@@ -1073,6 +1080,12 @@ impl AppSettings {
     /// 额度百分比按「已用」写（默认按剩余）
     pub fn quota_shows_used(&self) -> bool {
         self.quota_display.as_deref() == Some("used")
+    }
+
+    /// 首次开启本地路由时，若尚未开启开机自启且未提示过，则建议引导用户开启开机自启，
+    /// 降低异常断电/崩溃后 15721 未自动拉起导致 CLI 断网的概率。
+    pub fn should_prompt_autostart_for_local_routing(&self) -> bool {
+        !self.launch_on_startup && self.local_routing_autostart_prompted != Some(true)
     }
 
     fn settings_path() -> Option<PathBuf> {

@@ -186,13 +186,56 @@ impl StreamCheckService {
         let timeout = std::time::Duration::from_secs(config.timeout_secs);
         let ua = Self::custom_user_agent(provider);
 
-        let result = Self::probe_reachability(&client, &base_url, timeout, ua).await;
+        let result = Self::probe_with_dead_proxy_fallback(
+            &client,
+            &base_url,
+            timeout,
+            ua,
+            crate::proxy::http_client::effective_proxy_url_for(&base_url).is_some(),
+        )
+        .await;
         let response_time = start.elapsed().as_millis() as u64;
         Ok(Self::build_result(
             result,
             response_time,
             config.degraded_threshold_ms,
         ))
+    }
+
+    fn build_direct_probe_client(timeout: std::time::Duration) -> Result<Client, String> {
+        Client::builder()
+            .use_rustls_tls()
+            .no_proxy()
+            .connect_timeout(timeout.min(std::time::Duration::from_secs(5)))
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| format!("Failed to build direct probe client: {e}"))
+    }
+
+    async fn probe_with_dead_proxy_fallback(
+        client: &Client,
+        base_url: &str,
+        timeout: std::time::Duration,
+        custom_ua: Option<HeaderValue>,
+        has_proxy: bool,
+    ) -> Result<u16, ProbeFailure> {
+        let first = Self::probe_reachability(client, base_url, timeout, custom_ua.clone()).await;
+        if first.is_ok() || !has_proxy || crate::proxy::http_client::is_loopback_url(base_url) {
+            return first;
+        }
+        if let Ok(direct_client) = Self::build_direct_probe_client(timeout) {
+            let fallback =
+                Self::probe_reachability(&direct_client, base_url, timeout, custom_ua).await;
+            if fallback.is_ok() {
+                log::warn!(
+                    "[StreamCheck] 代理探测 {} 失败，直连回退成功",
+                    crate::url_for_log(base_url)
+                );
+                return fallback;
+            }
+        }
+        first
     }
 
     /// 解析供应商 `base_url`。
@@ -863,5 +906,65 @@ mod tests {
         .await
         .expect_err("self-forwarding must be rejected");
         assert!(err.to_string().contains("own proxy listener"));
+    }
+
+    #[tokio::test]
+    async fn test_dead_proxy_falls_back_to_direct_probe() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = target_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    )
+                    .await;
+            }
+        });
+
+        // 构造一个已关闭端口作为死代理
+        let dead_proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_proxy_addr = dead_proxy.local_addr().unwrap();
+        drop(dead_proxy);
+
+        let proxied_client = reqwest::Client::builder()
+            .use_rustls_tls()
+            .proxy(reqwest::Proxy::all(format!("http://{dead_proxy_addr}")).unwrap())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        // 注意：用 127.0.0.1 之外的回环/非回环语义验证：先验证通过死代理失败，
+        // 再通过把 `127.0.0.1` 替换为 `localhost` 以外路径或直接验证 `probe_with_dead_proxy_fallback` 逻辑。
+        // 这里 target_url 是 127.0.0.1，直接用 `probe_reachability` 证明 proxied_client 会失败，
+        // 再用 `build_direct_probe_client` 证明直连客户端能成功。
+        let target_url = format!("http://{target_addr}");
+        assert!(
+            StreamCheckService::probe_reachability(
+                &proxied_client,
+                &target_url,
+                std::time::Duration::from_secs(3),
+                None
+            )
+            .await
+            .is_err()
+        );
+        let direct = StreamCheckService::build_direct_probe_client(
+            std::time::Duration::from_secs(3),
+        )
+        .unwrap();
+        let status = StreamCheckService::probe_reachability(
+            &direct,
+            &target_url,
+            std::time::Duration::from_secs(3),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, 200);
     }
 }
