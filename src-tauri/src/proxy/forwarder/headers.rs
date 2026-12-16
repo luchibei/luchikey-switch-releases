@@ -1,0 +1,998 @@
+//! Outbound header policy: auth checks, fingerprint stripping and local overrides.
+
+use super::*;
+
+pub(super) fn codex_bearer_access_token(headers: &http::HeaderMap) -> Option<&str> {
+    let authorization = headers
+        .get(http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .trim();
+    let mut parts = authorization.split_whitespace();
+    let scheme = parts.next()?;
+    let token = parts.next()?;
+    if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some(token)
+}
+
+pub(super) fn validate_codex_official_authorization(
+    headers: &http::HeaderMap,
+    provider: &Provider,
+    expected_chatgpt_account_id: Option<&str>,
+    managed_session_matches: Option<bool>,
+) -> Result<(), ProxyError> {
+    let authorization = headers
+        .get(http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim);
+    match authorization {
+        None | Some("") => Err(ProxyError::AuthError(
+            "Codex 官方登录不可用，请先在 Codex 中完成 ChatGPT 登录".to_string(),
+        )),
+        // 带占位 Key 的请求有两种来源：没重载配置的 Codex 进程；或切换前用第三方供应商建的
+        // 旧会话（Codex 按会话记下的 provider 走休眠的 custom 表，重启也还是它）。
+        Some(value) if value.contains(PROXY_AUTH_PLACEHOLDER) => Err(ProxyError::AuthError(
+            "已切换到 OpenAI 官方供应商，但这个请求仍按第三方供应商的配置发出。如果这是切换前用第三方供应商创建的旧会话，它会一直沿用原供应商，重启也无效，请新建会话继续；否则请重启 Codex 以加载官方登录配置".to_string(),
+        )),
+        Some(_) => {
+            let managed_account_id = provider
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.managed_account_id_for("codex_oauth"))
+                .map(|account_id| account_id.trim().to_string())
+                .filter(|account_id| !account_id.is_empty());
+            if managed_account_id.is_some() {
+                let request_account_id = headers
+                    .get("chatgpt-account-id")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::trim)
+                    .filter(|account_id| !account_id.is_empty());
+                if request_account_id != expected_chatgpt_account_id
+                    || managed_session_matches != Some(true)
+                {
+                    return Err(ProxyError::AuthError(
+                        "当前 Codex 会话未加载所选 ChatGPT 账号，请重启 Codex 或新建会话后重试"
+                            .to_string(),
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Claude Code client fingerprint (used for Codex→Anthropic emulation to pass a
+/// gateway's "Claude Code only" check).
+pub(super) const CLAUDE_CODE_USER_AGENT: &str = "claude-cli/1.0.119 (external, cli)";
+
+pub(super) fn is_codex_client_fingerprint_header(key_str: &str) -> bool {
+    matches!(
+        key_str,
+        "originator"
+            | "session_id"
+            | "session-id"
+            | "thread-id"
+            | "conversation_id"
+            | "chatgpt-account-id"
+            | "x-client-request-id"
+            | "openai-beta"
+            | "openai-organization"
+            | "openai-project"
+            // Codex 内置 openai 的固定请求头（值是 Codex 版本号）。
+            | "version"
+    ) || key_str.starts_with("x-stainless-")
+        || key_str.starts_with("x-codex-")
+        // ChatGPT 登录态下 Codex 每个请求都带：`x-oai-attestation`（设备证明）、
+        // `x-openai-fedramp`、`x-openai-account-routing-override`、`x-openai-memgen-request`、
+        // `x-openai-internal-codex-responses-lite`、`x-responsesapi-include-timing-metrics`。
+        || key_str.starts_with("x-oai-")
+        || key_str.starts_with("x-openai-")
+        || key_str.starts_with("x-responsesapi-")
+}
+
+/// Decide whether a Codex fingerprint header must be removed before the request
+/// reaches an upstream.
+///
+/// Anthropic conversion removes the Codex client fingerprint. Otherwise, Routing
+/// and Stack requests to third parties drop only ChatGPT account identity
+/// ([`is_chatgpt_identity_header`]). Session and client headers stay available for
+/// cache routing and protocol negotiation in both modes.
+pub(super) fn should_strip_codex_client_fingerprint_header(
+    key_str: &str,
+    codex_responses_to_anthropic: bool,
+    codex_official_auth_passthrough: bool,
+    codex_unmanaged_upstream: bool,
+) -> bool {
+    if codex_responses_to_anthropic {
+        return is_codex_client_fingerprint_header(key_str);
+    }
+
+    codex_unmanaged_upstream
+        && !codex_official_auth_passthrough
+        && is_chatgpt_identity_header(key_str)
+}
+
+/// 只有带着 ChatGPT 登录的内置 openai 才会发的请求头：账号、组织 / 项目、设备证明和
+/// 内置 openai 的固定版本头。会话、客户端标识（`session_id`、`originator`、`x-codex-*`）
+/// 任何 Codex 客户端都发，不在其中。
+///
+/// 注：`codex_direct.rs` 写入 Codex `config.toml` 的 `x-openai-actor-authorization =
+/// "local-image-extension"` 仅用于 Codex CLI 本地判定生图扩展开关，并非上游鉴权/能力头；
+/// 转发给非官方托管上游时由 `x-openai-` 前缀规则统一剥离，避免向第三方上游泄漏本地标记头。
+pub(super) fn is_chatgpt_identity_header(key_str: &str) -> bool {
+    matches!(
+        key_str,
+        "chatgpt-account-id" | "openai-organization" | "openai-project" | "version"
+    ) || key_str.starts_with("x-oai-")
+        || key_str.starts_with("x-openai-")
+        || key_str.starts_with("x-responsesapi-")
+}
+
+pub(super) fn build_codex_oauth_session_headers(
+    session_id: &str,
+) -> Vec<(http::HeaderName, http::HeaderValue)> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Vec::new();
+    }
+
+    let mut headers = Vec::new();
+    if let Ok(value) = http::HeaderValue::from_str(session_id) {
+        headers.push((http::HeaderName::from_static("session_id"), value.clone()));
+        headers.push((http::HeaderName::from_static("x-client-request-id"), value));
+    }
+
+    let window_id = format!("{session_id}:0");
+    if let Ok(value) = http::HeaderValue::from_str(&window_id) {
+        headers.push((http::HeaderName::from_static("x-codex-window-id"), value));
+    }
+
+    headers
+}
+
+pub(super) fn reject_proxy_placeholder_for_managed_account_upstream(
+    url: &str,
+    headers: &http::HeaderMap,
+) -> Result<(), ProxyError> {
+    if !is_managed_account_upstream_url(url) || !headers_contain_proxy_placeholder(headers) {
+        return Ok(());
+    }
+
+    Err(ProxyError::AuthError(
+        "Managed account proxy auth was not resolved; PROXY_MANAGED must not be sent upstream"
+            .to_string(),
+    ))
+}
+
+pub(super) fn is_managed_account_upstream_url(url: &str) -> bool {
+    let Ok(uri) = url.parse::<http::Uri>() else {
+        return false;
+    };
+
+    let Some(host) = uri.host().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+
+    host == "githubcopilot.com"
+        || host.ends_with(".githubcopilot.com")
+        || (host == "chatgpt.com" && uri.path().starts_with("/backend-api/codex"))
+        || (host == "api.x.ai" && uri.path().starts_with("/v1/"))
+}
+
+pub(super) fn headers_contain_proxy_placeholder(headers: &http::HeaderMap) -> bool {
+    headers.values().any(|value| {
+        value
+            .to_str()
+            .map(|value| value.contains(PROXY_AUTH_PLACEHOLDER))
+            .unwrap_or(false)
+    })
+}
+
+pub(super) fn should_preserve_exact_header_case(
+    adapter_name: &str,
+    provider: &Provider,
+    resolved_claude_api_format: Option<&str>,
+    is_copilot: bool,
+) -> bool {
+    if matches!(adapter_name, "Codex" | "Gemini") {
+        return false;
+    }
+
+    if is_copilot || provider.is_codex_oauth() || provider.is_xai_oauth() {
+        return false;
+    }
+
+    matches!(resolved_claude_api_format, None | Some("anthropic"))
+}
+
+const DISABLE_STREAM_GZIP_ENV: &str = "LUCHIKEY_DISABLE_STREAM_GZIP";
+
+/// RFC 9110 §7.6.1 hop-by-hop request headers that MUST NOT cross the proxy boundary.
+/// In particular, forwarding a local client's `Connection: close` destroys upstream
+/// keep-alive / HTTP/2 pooling and forces cold TCP+TLS handshakes on every request.
+const HOP_BY_HOP_REQUEST_HEADERS: &[&str] = &[
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+];
+
+fn is_protected_from_connection_nomination(name: &str) -> bool {
+    matches!(
+        name,
+        "host"
+            | "authorization"
+            | "x-api-key"
+            | "x-goog-api-key"
+            | "content-type"
+            | "content-length"
+            | "content-encoding"
+            | "accept"
+            | "accept-encoding"
+    )
+}
+
+fn connection_listed_request_headers(headers: &http::HeaderMap) -> Vec<http::HeaderName> {
+    headers
+        .get_all(http::header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| http::HeaderName::from_bytes(name.as_bytes()).ok())
+        .filter(|name| !is_protected_from_connection_nomination(name.as_str()))
+        .collect()
+}
+
+/// Strips hop-by-hop request headers (`Connection`, `Keep-Alive`, `Proxy-Connection`, etc.)
+/// and any non-essential extension headers nominated via `Connection: ...`.
+pub(super) fn strip_hop_by_hop_request_headers(headers: &mut http::HeaderMap) {
+    let listed = connection_listed_request_headers(headers);
+    for name in HOP_BY_HOP_REQUEST_HEADERS {
+        headers.remove(*name);
+    }
+    for name in listed {
+        headers.remove(name);
+    }
+}
+
+fn normalized_host_name(authority_or_host: &str) -> String {
+    let trimmed = authority_or_host.trim().trim_end_matches('.');
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((host, _)) = rest.split_once(']') {
+            return host.to_ascii_lowercase();
+        }
+    }
+    trimmed
+        .split_once(':')
+        .map(|(host, _)| host)
+        .unwrap_or(trimmed)
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn parse_accept_encoding_qvalue(part: &str) -> f32 {
+    for param in part.split(';').skip(1) {
+        let param = param.trim();
+        if let Some((k, v)) = param.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("q") {
+                return v.trim().parse::<f32>().ok().unwrap_or(0.0).clamp(0.0, 1.0);
+            }
+        }
+    }
+    1.0
+}
+
+fn client_explicitly_requests_identity(headers: &axum::http::HeaderMap) -> bool {
+    let mut identity_positive = false;
+    let mut gzip_positive = false;
+    let mut gzip_explicit_zero = false;
+    let mut wildcard_positive = false;
+
+    for val in headers
+        .get_all(http::header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+    {
+        for part in val.split(',') {
+            let coding = part
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if coding.is_empty() {
+                continue;
+            }
+            let q = parse_accept_encoding_qvalue(part);
+            match coding.as_str() {
+                "identity" if q > 0.0 => identity_positive = true,
+                "gzip" | "x-gzip" => {
+                    if q > 0.0 {
+                        gzip_positive = true;
+                    } else {
+                        gzip_explicit_zero = true;
+                    }
+                }
+                "*" if q > 0.0 => wildcard_positive = true,
+                _ => {}
+            }
+        }
+    }
+
+    if gzip_explicit_zero {
+        return true;
+    }
+    identity_positive && !gzip_positive && !wildcard_positive
+}
+
+/// Returns true when streaming `Accept-Encoding: gzip` should be requested from
+/// a verified LuchiKey upstream (supports `Z_SYNC_FLUSH` incremental gzip SSE).
+pub(super) fn should_request_streaming_gzip(
+    upstream_host: Option<&str>,
+    request_is_streaming: bool,
+    headers: &axum::http::HeaderMap,
+) -> bool {
+    let disabled = std::env::var(DISABLE_STREAM_GZIP_ENV).ok();
+    should_request_streaming_gzip_with_disabled(
+        upstream_host,
+        request_is_streaming,
+        headers,
+        matches!(disabled.as_deref().map(str::trim), Some("1"))
+            || disabled
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+    )
+}
+
+pub(super) fn should_request_streaming_gzip_with_disabled(
+    upstream_host: Option<&str>,
+    request_is_streaming: bool,
+    headers: &axum::http::HeaderMap,
+    disabled: bool,
+) -> bool {
+    if disabled || !request_is_streaming || client_explicitly_requests_identity(headers) {
+        return false;
+    }
+    let Some(raw_host) = upstream_host else {
+        return false;
+    };
+    let host = normalized_host_name(raw_host);
+    crate::proxy::request_compression::is_luchikey_gateway_host(&host)
+}
+
+#[cfg(test)]
+pub(super) fn should_force_identity_encoding(
+    endpoint: &str,
+    body: &Value,
+    headers: &axum::http::HeaderMap,
+) -> bool {
+    is_streaming_request(endpoint, body, headers)
+}
+
+pub(super) fn apply_local_proxy_header_overrides(
+    headers: &mut http::HeaderMap,
+    overrides: Option<&LocalProxyRequestOverrides>,
+    is_copilot: bool,
+) {
+    if is_copilot {
+        return;
+    }
+
+    let Some(header_overrides) = overrides.map(|overrides| &overrides.headers) else {
+        return;
+    };
+
+    for (raw_name, raw_value) in header_overrides {
+        let header_name = raw_name.trim().to_ascii_lowercase();
+        if header_name.is_empty() {
+            log::warn!("[LocalProxyOverrides] Ignoring header override with empty name");
+            continue;
+        }
+
+        let Ok(name) = http::HeaderName::from_bytes(header_name.as_bytes()) else {
+            log::warn!("[LocalProxyOverrides] Ignoring invalid header override name: {raw_name}");
+            continue;
+        };
+
+        if is_protected_local_proxy_override_header(&name) {
+            log::debug!(
+                "[LocalProxyOverrides] Ignoring protected header override: {}",
+                name.as_str()
+            );
+            continue;
+        }
+
+        let Ok(value) = http::HeaderValue::from_str(raw_value) else {
+            log::warn!(
+                "[LocalProxyOverrides] Ignoring invalid header override value for {}",
+                name.as_str()
+            );
+            continue;
+        };
+
+        headers.insert(name, value);
+    }
+}
+
+/// Antigravity 行里用户配的请求头（`gateway.customHeaders`）。直连时 agy 原样发出去，
+/// 路由模式下由代理补上，同名的盖过已有的。传输类的头不让改；鉴权头里只放行
+/// `x-goog-api-key`：直连时用户填了它，CC Switch 就不再写自己的，这里保持同样的结果。
+pub(super) fn apply_agy_row_headers(headers: &mut http::HeaderMap, row: Vec<(String, String)>) {
+    for (raw_name, raw_value) in row {
+        let Ok(name) = http::HeaderName::from_bytes(raw_name.to_ascii_lowercase().as_bytes())
+        else {
+            log::warn!("[Agy] Ignoring invalid custom header name: {raw_name}");
+            continue;
+        };
+        if name.as_str() != "x-goog-api-key" && is_protected_local_proxy_override_header(&name) {
+            log::debug!("[Agy] Ignoring protected custom header: {}", name.as_str());
+            continue;
+        }
+        let Ok(value) = http::HeaderValue::from_str(&raw_value) else {
+            log::warn!(
+                "[Agy] Ignoring invalid custom header value for {}",
+                name.as_str()
+            );
+            continue;
+        };
+        headers.insert(name, value);
+    }
+}
+
+pub(super) fn is_protected_local_proxy_override_header(name: &http::HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "proxy-authorization"
+            | "proxy-authenticate"
+            | "te"
+            | "trailer"
+            | "upgrade"
+            | "accept-encoding"
+            | "content-type"
+            | "authorization"
+            | "x-api-key"
+            | "x-goog-api-key"
+            | "chatgpt-account-id"
+            | "session_id"
+            | "copilot-session-token"
+            | "x-client-request-id"
+            | "x-codex-window-id"
+            | "x-forwarded-host"
+            | "x-forwarded-port"
+            | "x-forwarded-proto"
+            | "forwarded"
+            | "cf-connecting-ip"
+            | "cf-ipcountry"
+            | "cf-ray"
+            | "cf-visitor"
+            | "true-client-ip"
+            | "fastly-client-ip"
+            | "x-azure-clientip"
+            | "x-azure-fdid"
+            | "x-azure-ref"
+            | "akamai-origin-hop"
+            | "x-akamai-config-log-detail"
+            | "x-request-id"
+            | "x-correlation-id"
+            | "x-trace-id"
+            | "x-amzn-trace-id"
+            | "x-b3-traceid"
+            | "x-b3-spanid"
+            | "x-b3-parentspanid"
+            | "x-b3-sampled"
+            | "traceparent"
+            | "tracestate"
+    )
+}
+
+/// The `anthropic-beta` value to send. A native Anthropic route always
+/// carries the `claude-code` marker (prepended to the client's value when it is
+/// missing); Codex→Anthropic gets the emulation and `[1m]` markers it needs.
+pub(super) fn anthropic_beta_value(
+    headers: &http::HeaderMap,
+    should_send_anthropic_headers: bool,
+    codex_impersonate_claude_code: bool,
+    codex_anthropic_one_m: bool,
+) -> Option<String> {
+    if should_send_anthropic_headers {
+        const CLAUDE_CODE_BETA: &str = "claude-code-20250219";
+        Some(if let Some(beta) = headers.get("anthropic-beta") {
+            if let Ok(beta_str) = beta.to_str() {
+                if beta_str.contains(CLAUDE_CODE_BETA) {
+                    beta_str.to_string()
+                } else {
+                    format!("{CLAUDE_CODE_BETA},{beta_str}")
+                }
+            } else {
+                CLAUDE_CODE_BETA.to_string()
+            }
+        } else {
+            CLAUDE_CODE_BETA.to_string()
+        })
+    } else if codex_impersonate_claude_code || codex_anthropic_one_m {
+        // Codex→Anthropic: emulation injects the claude-code marker; a [1m]
+        // model injects the context-1m marker.
+        let mut betas: Vec<&str> = Vec::new();
+        if codex_impersonate_claude_code {
+            betas.push("claude-code-20250219");
+        }
+        if codex_anthropic_one_m {
+            betas.push("context-1m-2025-08-07");
+        }
+        Some(betas.join(","))
+    } else {
+        None
+    }
+}
+
+/// Copilot fingerprint headers. `get_auth_headers` injects them for a Copilot
+/// provider, so the client's copies are dropped.
+const COPILOT_FINGERPRINT_HEADERS: &[&str] = &[
+    "user-agent",
+    "editor-version",
+    "editor-plugin-version",
+    "copilot-integration-id",
+    "x-github-api-version",
+    "openai-intent",
+    // 新增 headers
+    "x-initiator",
+    "x-interaction-type",
+    "x-interaction-id",
+    "x-vscode-user-agent-library-version",
+    "x-request-id",
+    "x-agent-task-id",
+];
+
+/// What `forward` decided about one outbound request that shapes its headers.
+pub(super) struct OutboundHeaderPlan<'a> {
+    /// Authority of the upstream URL; replaces the client's `host` in place.
+    pub(super) upstream_host: Option<String>,
+    pub(super) auth_headers: &'a [(http::HeaderName, http::HeaderValue)],
+    pub(super) codex_official_auth_passthrough: bool,
+    pub(super) codex_impersonate_claude_code: bool,
+    pub(super) codex_responses_to_anthropic: bool,
+    /// A Codex request whose upstream is not a managed ChatGPT account.
+    pub(super) codex_unmanaged_upstream: bool,
+    pub(super) force_identity_encoding: bool,
+    pub(super) request_streaming_gzip: bool,
+    pub(super) is_copilot: bool,
+    pub(super) custom_user_agent: Option<http::HeaderValue>,
+    pub(super) opencode_fallback_user_agent: Option<http::HeaderValue>,
+    pub(super) anthropic_beta_value: Option<String>,
+    pub(super) should_send_anthropic_headers: bool,
+    pub(super) codex_oauth_session_headers: Vec<(http::HeaderName, http::HeaderValue)>,
+    /// A session token resolved for this managed Copilot Auto request.
+    pub(super) copilot_auto_session_token: Option<http::HeaderValue>,
+}
+
+impl OutboundHeaderPlan<'_> {
+    /// The outbound headers in the client's order: managed headers replace the
+    /// client's copy in place, and the ones the client did not send are appended.
+    pub(super) fn build(self, headers: &http::HeaderMap) -> http::HeaderMap {
+        let mut ordered_headers = http::HeaderMap::new();
+        let connection_listed = connection_listed_request_headers(headers);
+        let mut saw_auth = false;
+        let mut saw_accept_encoding = false;
+        let mut saw_accept = false;
+        let mut saw_user_agent = false;
+        let mut saw_anthropic_beta = false;
+        let mut saw_anthropic_version = false;
+
+        for (key, value) in headers {
+            let key_str = key.as_str();
+
+            if self.is_copilot && key_str == "copilot-session-token" {
+                continue;
+            }
+
+            // --- host — 原位替换为上游 host（保持客户端原始位置） ---
+            if key_str.eq_ignore_ascii_case("host") {
+                if let Some(ref host_val) = self.upstream_host {
+                    if let Ok(hv) = http::HeaderValue::from_str(host_val) {
+                        ordered_headers.append(key.clone(), hv);
+                    }
+                }
+                continue;
+            }
+
+            // --- 连接 / hop-by-hop / 追踪 / CDN 类 — 无条件跳过 ---
+            if HOP_BY_HOP_REQUEST_HEADERS.contains(&key_str)
+                || matches!(
+                    key_str,
+                    "content-length"
+                        | "x-forwarded-host"
+                        | "x-forwarded-port"
+                        | "x-forwarded-proto"
+                        | "forwarded"
+                        | "cf-connecting-ip"
+                        | "cf-ipcountry"
+                        | "cf-ray"
+                        | "cf-visitor"
+                        | "true-client-ip"
+                        | "fastly-client-ip"
+                        | "x-azure-clientip"
+                        | "x-azure-fdid"
+                        | "x-azure-ref"
+                        | "akamai-origin-hop"
+                        | "x-akamai-config-log-detail"
+                        | "x-request-id"
+                        | "x-correlation-id"
+                        | "x-trace-id"
+                        | "x-amzn-trace-id"
+                        | "x-b3-traceid"
+                        | "x-b3-spanid"
+                        | "x-b3-parentspanid"
+                        | "x-b3-sampled"
+                        | "traceparent"
+                        | "tracestate"
+                )
+            {
+                continue;
+            }
+
+            // --- 认证类 — 用 adapter 提供的认证头替换（在原始位置） ---
+            if key_str.eq_ignore_ascii_case("authorization")
+                || key_str.eq_ignore_ascii_case("x-api-key")
+                || key_str.eq_ignore_ascii_case("x-goog-api-key")
+            {
+                // Codex official account cards deliberately keep credentials
+                // out of provider storage. `requires_openai_auth = true` makes
+                // Codex send the active ChatGPT authorization, which must reach
+                // the official upstream unchanged. Other credential headers
+                // are still discarded.
+                if self.codex_official_auth_passthrough
+                    && key_str.eq_ignore_ascii_case("authorization")
+                {
+                    saw_auth = true;
+                    ordered_headers.append(key.clone(), value.clone());
+                    continue;
+                }
+                if !saw_auth {
+                    saw_auth = true;
+                    for (ah_name, ah_value) in self.auth_headers {
+                        ordered_headers.append(ah_name.clone(), ah_value.clone());
+                    }
+                }
+                continue;
+            }
+
+            // --- x-app — during Codex→Anthropic emulation, `cli` is injected uniformly below ---
+            if self.codex_impersonate_claude_code && key_str.eq_ignore_ascii_case("x-app") {
+                continue;
+            }
+
+            // Anthropic conversion drops the Codex fingerprint; Routing and Stack
+            // requests to other third-party upstreams drop only ChatGPT account
+            // identity, preserving session headers used for cache affinity.
+            if should_strip_codex_client_fingerprint_header(
+                key_str,
+                self.codex_responses_to_anthropic,
+                self.codex_official_auth_passthrough,
+                self.codex_unmanaged_upstream,
+            ) {
+                continue;
+            }
+
+            // --- accept — force application/json on the Codex→Anthropic path ---
+            // The Codex CLI sends `Accept: text/event-stream`, whereas a native
+            // Anthropic client sends `application/json` (streaming is driven by
+            // the body's stream:true). Strict Anthropic gateways return 406 Not
+            // Acceptable for an event-stream Accept, so normalize it here.
+            if self.codex_responses_to_anthropic && key_str.eq_ignore_ascii_case("accept") {
+                if !saw_accept {
+                    saw_accept = true;
+                    ordered_headers.append(
+                        http::header::ACCEPT,
+                        http::HeaderValue::from_static("application/json"),
+                    );
+                }
+                continue;
+            }
+
+            // --- accept-encoding — LuchiKey 流式走增量 gzip，其余 SSE/transform 强制 identity ---
+            if key_str.eq_ignore_ascii_case("accept-encoding") {
+                if !saw_accept_encoding {
+                    saw_accept_encoding = true;
+                    if self.request_streaming_gzip {
+                        ordered_headers.append(
+                            http::header::ACCEPT_ENCODING,
+                            http::HeaderValue::from_static("gzip"),
+                        );
+                    } else if self.force_identity_encoding {
+                        ordered_headers.append(
+                            http::header::ACCEPT_ENCODING,
+                            http::HeaderValue::from_static("identity"),
+                        );
+                    } else {
+                        ordered_headers.append(key.clone(), value.clone());
+                    }
+                }
+                continue;
+            }
+
+            // --- user-agent: provider-level override for local proxy routing ---
+            if !self.is_copilot && key_str.eq_ignore_ascii_case("user-agent") {
+                if !saw_user_agent {
+                    saw_user_agent = true;
+                    if let Some(ref ua) = self.custom_user_agent {
+                        ordered_headers.append(http::header::USER_AGENT, ua.clone());
+                    } else {
+                        ordered_headers.append(key.clone(), value.clone());
+                    }
+                }
+                continue;
+            }
+
+            // --- anthropic-beta — 用重建值替换（确保含 claude-code 标记） ---
+            if key_str.eq_ignore_ascii_case("anthropic-beta") {
+                if !saw_anthropic_beta {
+                    saw_anthropic_beta = true;
+                    if let Some(ref beta_val) = self.anthropic_beta_value {
+                        if let Ok(hv) = http::HeaderValue::from_str(beta_val) {
+                            ordered_headers.append("anthropic-beta", hv);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // --- anthropic-version — 透传客户端值 ---
+            if key_str.eq_ignore_ascii_case("anthropic-version") {
+                if self.should_send_anthropic_headers {
+                    saw_anthropic_version = true;
+                    ordered_headers.append(key.clone(), value.clone());
+                }
+                continue;
+            }
+
+            // --- Copilot 指纹头 — 跳过（由 auth_headers 提供） ---
+            if self.is_copilot
+                && COPILOT_FINGERPRINT_HEADERS
+                    .iter()
+                    .any(|h| key_str.eq_ignore_ascii_case(h))
+            {
+                continue;
+            }
+
+            // --- Connection 头点名的扩展逐跳头 — 跳过 ---
+            if connection_listed.contains(key) {
+                continue;
+            }
+
+            // --- 默认：透传 ---
+            ordered_headers.append(key.clone(), value.clone());
+        }
+
+        if let Some(token) = self.copilot_auto_session_token {
+            ordered_headers.insert("copilot-session-token", token);
+        }
+
+        // 如果原始请求中没有认证头，在末尾追加
+        if !saw_auth && !self.auth_headers.is_empty() {
+            for (ah_name, ah_value) in self.auth_headers {
+                ordered_headers.append(ah_name.clone(), ah_value.clone());
+            }
+        }
+
+        // LuchiKey 流式请求在缺失时补 gzip；其余 transform / SSE 路径补 identity；普通透传保持原样
+        if !saw_accept_encoding {
+            if self.request_streaming_gzip {
+                ordered_headers.append(
+                    http::header::ACCEPT_ENCODING,
+                    http::HeaderValue::from_static("gzip"),
+                );
+            } else if self.force_identity_encoding {
+                ordered_headers.append(
+                    http::header::ACCEPT_ENCODING,
+                    http::HeaderValue::from_static("identity"),
+                );
+            }
+        }
+
+        // On the Codex→Anthropic path, add application/json when Accept is missing (matching a native Anthropic client).
+        if self.codex_responses_to_anthropic && !saw_accept {
+            ordered_headers.append(
+                http::header::ACCEPT,
+                http::HeaderValue::from_static("application/json"),
+            );
+        }
+
+        // Codex→Anthropic emulation: inject Claude Code's x-app: cli
+        if self.codex_impersonate_claude_code {
+            ordered_headers.append("x-app", http::HeaderValue::from_static("cli"));
+        }
+
+        if !saw_user_agent {
+            if let Some(ua) = self
+                .custom_user_agent
+                .as_ref()
+                .or(self.opencode_fallback_user_agent.as_ref())
+            {
+                ordered_headers.append(http::header::USER_AGENT, ua.clone());
+            }
+        }
+
+        // 如果原始请求中没有 anthropic-beta 且有值需要添加，追加
+        if !saw_anthropic_beta {
+            if let Some(ref beta_val) = self.anthropic_beta_value {
+                if let Ok(hv) = http::HeaderValue::from_str(beta_val) {
+                    ordered_headers.append("anthropic-beta", hv);
+                }
+            }
+        }
+
+        // anthropic-version: add the default only when it is missing.
+        // The Codex→Anthropic path also needs this header. Note this is independent
+        // of anthropic-beta: the Claude Code-specific beta is only sent when
+        // impersonation is on (handled above); on the plain Codex→Anthropic path
+        // (impersonation off) anthropic-version is still required but no beta is sent.
+        if (self.should_send_anthropic_headers || self.codex_responses_to_anthropic)
+            && !saw_anthropic_version
+        {
+            ordered_headers.append(
+                "anthropic-version",
+                http::HeaderValue::from_static("2023-06-01"),
+            );
+        }
+
+        // Codex OAuth 反代尽量对齐官方 Codex CLI 的会话路由信号。
+        // 只发送客户端提供的 session_id；生成的 UUID 每次不同，反而会破坏前缀缓存。
+        for (name, value) in self.codex_oauth_session_headers {
+            ordered_headers.insert(name, value);
+        }
+
+        ordered_headers
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_local_image_extension_marker_header_for_unmanaged_upstream() {
+        assert!(should_strip_codex_client_fingerprint_header(
+            "x-openai-actor-authorization",
+            false,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn client_explicitly_requests_identity_respects_qvalues_and_gzip() {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(
+            http::header::ACCEPT_ENCODING,
+            http::HeaderValue::from_static("identity"),
+        );
+        assert!(client_explicitly_requests_identity(&h));
+
+        h.insert(
+            http::header::ACCEPT_ENCODING,
+            http::HeaderValue::from_static("gzip, identity"),
+        );
+        assert!(!client_explicitly_requests_identity(&h));
+
+        h.insert(
+            http::header::ACCEPT_ENCODING,
+            http::HeaderValue::from_static("identity;q=0"),
+        );
+        assert!(!client_explicitly_requests_identity(&h));
+
+        h.insert(
+            http::header::ACCEPT_ENCODING,
+            http::HeaderValue::from_static("br, gzip;q=0"),
+        );
+        assert!(client_explicitly_requests_identity(&h));
+    }
+
+    #[test]
+    fn outbound_header_plan_strips_connection_close_and_hop_by_hop_headers() {
+        let mut incoming = http::HeaderMap::new();
+        incoming.insert(
+            http::header::HOST,
+            http::HeaderValue::from_static("127.0.0.1:15721"),
+        );
+        incoming.insert(
+            http::header::CONNECTION,
+            http::HeaderValue::from_static("close, x-local-hop, host, authorization"),
+        );
+        incoming.insert("keep-alive", http::HeaderValue::from_static("timeout=5"));
+        incoming.insert("proxy-connection", http::HeaderValue::from_static("close"));
+        incoming.insert(
+            "proxy-authorization",
+            http::HeaderValue::from_static("Basic c2VjcmV0"),
+        );
+        incoming.insert("te", http::HeaderValue::from_static("trailers"));
+        incoming.insert("upgrade", http::HeaderValue::from_static("h2c"));
+        incoming.insert("x-local-hop", http::HeaderValue::from_static("drop-me"));
+        incoming.insert("x-end-to-end", http::HeaderValue::from_static("keep-me"));
+        incoming.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+
+        let auth = vec![(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer sk-upstream"),
+        )];
+        let out = OutboundHeaderPlan {
+            upstream_host: Some("sub2api.luchi.cc".to_string()),
+            auth_headers: &auth,
+            codex_official_auth_passthrough: false,
+            codex_impersonate_claude_code: false,
+            codex_responses_to_anthropic: false,
+            codex_unmanaged_upstream: true,
+            force_identity_encoding: false,
+            request_streaming_gzip: false,
+            is_copilot: false,
+            custom_user_agent: None,
+            opencode_fallback_user_agent: None,
+            anthropic_beta_value: None,
+            should_send_anthropic_headers: false,
+            codex_oauth_session_headers: Vec::new(),
+            copilot_auto_session_token: None,
+        }
+        .build(&incoming);
+
+        assert!(out.get(http::header::CONNECTION).is_none());
+        assert!(out.get("keep-alive").is_none());
+        assert!(out.get("proxy-connection").is_none());
+        assert!(out.get("proxy-authorization").is_none());
+        assert!(out.get("te").is_none());
+        assert!(out.get("upgrade").is_none());
+        assert!(out.get("x-local-hop").is_none());
+        assert_eq!(out.get("x-end-to-end").unwrap(), "keep-me");
+        assert_eq!(out.get(http::header::HOST).unwrap(), "sub2api.luchi.cc");
+        assert_eq!(
+            out.get(http::header::AUTHORIZATION).unwrap(),
+            "Bearer sk-upstream"
+        );
+    }
+
+    #[test]
+    fn strip_hop_by_hop_request_headers_preserves_essential_headers() {
+        let mut h = http::HeaderMap::new();
+        h.insert(
+            http::header::CONNECTION,
+            http::HeaderValue::from_static("close, x-drop, content-type, authorization"),
+        );
+        h.insert("x-drop", http::HeaderValue::from_static("1"));
+        h.insert("keep-alive", http::HeaderValue::from_static("timeout=10"));
+        h.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        h.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer tok"),
+        );
+
+        strip_hop_by_hop_request_headers(&mut h);
+
+        assert!(h.get(http::header::CONNECTION).is_none());
+        assert!(h.get("x-drop").is_none());
+        assert!(h.get("keep-alive").is_none());
+        assert_eq!(
+            h.get(http::header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        assert_eq!(h.get(http::header::AUTHORIZATION).unwrap(), "Bearer tok");
+    }
+}

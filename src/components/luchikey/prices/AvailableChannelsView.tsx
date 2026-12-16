@@ -1,0 +1,283 @@
+import { useId, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
+import { RefreshCw, Search, X } from "lucide-react";
+import { PillButton, StatusPill } from "@/components/luchikey/kit";
+import { Input } from "@/components/ui/input";
+import { isRelayError } from "@/lib/api/relayAccount";
+import { pricingApi, type AvailableChannel } from "@/lib/api/relayPricing";
+import { formatPlatformName } from "@/lib/luchikey/relay";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+
+function channelStatusTone(
+  status: string,
+): "ok" | "warn" | "exhausted" | "info" {
+  const norm = status.trim().toLowerCase();
+  if (
+    norm === "active" ||
+    norm === "enabled" ||
+    norm === "healthy" ||
+    norm === "ok"
+  ) {
+    return "ok";
+  }
+  if (norm === "degraded" || norm === "warning") return "warn";
+  if (norm === "disabled" || norm === "inactive" || norm === "error") {
+    return "exhausted";
+  }
+  return "info";
+}
+
+function channelStatusLabel(
+  t: (key: string) => string,
+  status: string,
+): string {
+  const norm = status.trim().toLowerCase();
+  if (
+    norm === "active" ||
+    norm === "enabled" ||
+    norm === "healthy" ||
+    norm === "ok"
+  ) {
+    return t("luchikey.pricing.channels.statusActive");
+  }
+  if (norm === "degraded" || norm === "warning") {
+    return t("luchikey.pricing.channels.statusDegraded");
+  }
+  if (norm === "disabled" || norm === "inactive" || norm === "error") {
+    return t("luchikey.pricing.channels.statusDisabled");
+  }
+  return status || t("luchikey.pricing.channels.statusActive");
+}
+
+function isUnsupportedGatewayError(error: unknown): boolean {
+  return (
+    isRelayError(error) &&
+    (error.status === 404 || error.status === 501 || error.kind === "notFound")
+  );
+}
+
+/**
+ * 「可用渠道」视图：对接 `GET /channels/available`，展示渠道名称、状态、支持分组与模型列表。
+ * 兼容旧网关不支持该接口时的温和降级提示。
+ */
+export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
+  const { t } = useTranslation();
+  const searchId = useId();
+  const [search, setSearch] = useState("");
+
+  const channelsQuery = useQuery({
+    queryKey: ["luchikey-relay", "available-channels"],
+    queryFn: () => pricingApi.availableChannels(),
+    enabled: signedIn,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const queryLower = search.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    const items = channelsQuery.data ?? [];
+    if (!queryLower) return items;
+    return items.filter(
+      (ch) =>
+        ch.name.toLowerCase().includes(queryLower) ||
+        ch.platform.toLowerCase().includes(queryLower) ||
+        ch.description.toLowerCase().includes(queryLower) ||
+        ch.groupNames.some((g) => g.toLowerCase().includes(queryLower)) ||
+        ch.models.some((m) => m.toLowerCase().includes(queryLower)),
+    );
+  }, [channelsQuery.data, queryLower]);
+
+  if (channelsQuery.isLoading && !channelsQuery.data) {
+    return (
+      <div className="flex flex-col gap-3">
+        {[0, 1, 2].map((idx) => (
+          <div
+            key={idx}
+            className="lk-row h-24 rounded-[22px] bg-[var(--lk-fill)] p-4 motion-safe:animate-pulse"
+          />
+        ))}
+      </div>
+    );
+  }
+
+  if (channelsQuery.isError && !channelsQuery.data) {
+    const unsupported = isUnsupportedGatewayError(channelsQuery.error);
+    return (
+      <div
+        data-testid="lk-available-channels-error"
+        className="lk-row flex flex-col items-start gap-3 rounded-[22px] p-5"
+      >
+        <p className="m-0 text-[13.5px] font-medium text-[var(--lk-ink-1)]">
+          {unsupported
+            ? t("luchikey.pricing.channels.unsupported")
+            : t("luchikey.pricing.channels.loadFailed", {
+                error: relayErrorMessage(t, channelsQuery.error),
+              })}
+        </p>
+        {!unsupported && (
+          <PillButton
+            size="sm"
+            variant="outline"
+            icon={RefreshCw}
+            loading={channelsQuery.isFetching}
+            onClick={() => void channelsQuery.refetch()}
+          >
+            {t("luchikey.pricing.refresh")}
+          </PillButton>
+        )}
+      </div>
+    );
+  }
+
+  const allChannels = channelsQuery.data ?? [];
+
+  if (allChannels.length === 0) {
+    return (
+      <div
+        data-testid="lk-available-channels-empty"
+        className="lk-row flex flex-col items-start gap-2 rounded-[22px] p-5"
+      >
+        <p className="m-0 text-[13.5px] text-[var(--lk-ink-2)]">
+          {t("luchikey.pricing.channels.empty")}
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="lk-available-channels-view"
+      className="flex flex-col gap-3.5"
+    >
+      <div className="relative max-w-[360px]">
+        <label htmlFor={searchId} className="sr-only">
+          {t("luchikey.pricing.channels.searchPlaceholder")}
+        </label>
+        <Search
+          aria-hidden="true"
+          className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lk-ink-3)]"
+        />
+        <Input
+          id={searchId}
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder={t("luchikey.pricing.channels.searchPlaceholder")}
+          className="h-9 rounded-full border-[var(--lk-line)] bg-[var(--lk-fill)] pl-8 pr-9 text-[13px] text-[var(--lk-ink-1)] focus:bg-[var(--lk-page)]"
+        />
+        {search && (
+          <button
+            type="button"
+            aria-label={t("luchikey.keyTools.clearSearch")}
+            onClick={() => setSearch("")}
+            className="absolute end-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-[var(--lk-ink-3)] hover:bg-[var(--lk-fill-hover)] hover:text-[var(--lk-ink-1)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="lk-row rounded-[22px] p-5 text-[13.5px] text-[var(--lk-ink-2)]">
+          {t("luchikey.pricing.channels.noMatch")}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {filtered.map((channel) => (
+            <ChannelCard key={channel.id} channel={channel} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ChannelCard({ channel }: { channel: AvailableChannel }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const shownModels = expanded ? channel.models : channel.models.slice(0, 8);
+  const hiddenCount = channel.models.length - shownModels.length;
+
+  return (
+    <article className="lk-row flex flex-col gap-2.5 rounded-[20px] px-4 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 className="m-0 truncate text-[14.5px] font-extrabold text-[var(--lk-ink-1)]">
+            {channel.name || `#${channel.id}`}
+          </h3>
+          {channel.platform && (
+            <StatusPill tone="info" size="sm">
+              {formatPlatformName(channel.platform, t)}
+            </StatusPill>
+          )}
+          <StatusPill tone={channelStatusTone(channel.status)} size="sm">
+            {channelStatusLabel(t, channel.status)}
+          </StatusPill>
+          {channel.rateMultiplier !== null && channel.rateMultiplier > 0 && (
+            <span className="lk-num text-[12px] font-semibold text-[var(--lk-ink-3)]">
+              ×{channel.rateMultiplier}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {channel.description && (
+        <p className="m-0 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
+          {channel.description}
+        </p>
+      )}
+
+      {channel.groupNames.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+          <span className="font-semibold text-[var(--lk-ink-3)]">
+            {t("luchikey.pricing.channels.groupsLabel")}:
+          </span>
+          {channel.groupNames.map((groupName) => (
+            <span
+              key={groupName}
+              className="rounded-full bg-[var(--lk-fill)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--lk-ink-2)]"
+            >
+              {groupName}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {channel.models.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[12px] font-semibold text-[var(--lk-ink-3)]">
+            {t("luchikey.pricing.channels.modelsLabel")}:
+          </span>
+          {shownModels.map((model) => (
+            <span
+              key={model}
+              className="rounded-lg bg-[var(--lk-fill)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--lk-ink-1)]"
+            >
+              {model}
+            </span>
+          ))}
+          {hiddenCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setExpanded(true)}
+              className="text-[11.5px] font-semibold text-[var(--lk-link)] hover:underline"
+            >
+              {t("luchikey.pricing.channels.moreModels", {
+                count: hiddenCount,
+              })}
+            </button>
+          )}
+          {expanded && channel.models.length > 8 && (
+            <button
+              type="button"
+              onClick={() => setExpanded(false)}
+              className="text-[11.5px] font-semibold text-[var(--lk-link)] hover:underline"
+            >
+              {t("luchikey.pricing.channels.collapseModels")}
+            </button>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}

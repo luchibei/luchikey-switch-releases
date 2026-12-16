@@ -1,0 +1,101 @@
+/**
+ * 首页（仪表盘）的「最近使用」、按平台花费、今日/累计花费与 Token、限额说明、签到赠送到期、会员卡冻结金额等。键都在 `luchikey.dashboard.*` 下。
+ * 三种语言的键要一致（tests/i18n/brand.test.ts 会查）。
+ */
+type Messages = { [key: string]: string | Messages };
+
+const zh: Messages = {
+  dashboard: {
+    recentTitle: "最近使用",
+    recentViewAll: "查看全部",
+    recentListLabel: "最近 5 次请求",
+    recentEmpty: "近 7 天没有使用记录",
+    recentLoadFailed: "最近使用没加载出来：{{error}}",
+    recentCostTitle: "实际 {{actual}} · 标准价 {{standard}}",
+    bonusHint:
+      "余额含签到赠送 {{amount}}（先扣），{{date}} 到期；永久余额 {{permanent}}",
+    bonusHintNoDate:
+      "余额含签到赠送 {{amount}}（先扣）；永久余额 {{permanent}}",
+    bonusExpiredLine: "签到赠送已于 {{date}} 到期",
+    bonusExpiredHint: "签到赠送 {{amount}} 已于 {{date}} 到期，余额更新中",
+    platformTitle: "按平台",
+    platformCount: "{{count}} 个平台",
+    platformOther: "其他",
+    platformOtherHint:
+      "没有归到任何平台的用量（如分组已删除），所以各平台加起来比合计少",
+    platformRequests: "请求",
+    platformTokens: "Token",
+    serverDayNote:
+      "「今日」和近 7 天按服务器时间（{{offset}}）统计，用量页按本机日期，数字可能略有不同",
+    standardCost: "标准价 {{amount}}",
+    tokenSplit: "输入 {{input}} · 输出 {{output}} · 缓存 {{cache}}",
+    loadLabel: "当前速率",
+    loadValue: "{{rpm}} RPM",
+    loadHint: "{{tpm}} TPM · 近 5 分钟，全部 Key",
+  },
+};
+
+const zhTW: Messages = {
+  dashboard: {
+    recentTitle: "最近使用",
+    recentViewAll: "查看全部",
+    recentListLabel: "最近 5 次請求",
+    recentEmpty: "近 7 天沒有使用紀錄",
+    recentLoadFailed: "最近使用沒有載入：{{error}}",
+    recentCostTitle: "實際 {{actual}} · 標準價 {{standard}}",
+    bonusHint:
+      "餘額含簽到贈送 {{amount}}（先扣），{{date}} 到期；永久餘額 {{permanent}}",
+    bonusHintNoDate:
+      "餘額含簽到贈送 {{amount}}（先扣）；永久餘額 {{permanent}}",
+    bonusExpiredLine: "簽到贈送已於 {{date}} 到期",
+    bonusExpiredHint: "簽到贈送 {{amount}} 已於 {{date}} 到期，餘額更新中",
+    platformTitle: "按平台",
+    platformCount: "{{count}} 個平台",
+    platformOther: "其他",
+    platformOtherHint:
+      "沒有歸到任何平台的用量（例如分組已刪除），所以各平台加起來比合計少",
+    platformRequests: "請求",
+    platformTokens: "Token",
+    serverDayNote:
+      "「今日」和近 7 天依伺服器時間（{{offset}}）統計，用量頁依本機日期，數字可能略有不同",
+    standardCost: "標準價 {{amount}}",
+    tokenSplit: "輸入 {{input}} · 輸出 {{output}} · 快取 {{cache}}",
+    loadLabel: "目前速率",
+    loadValue: "{{rpm}} RPM",
+    loadHint: "{{tpm}} TPM · 近 5 分鐘，全部 Key",
+  },
+};
+
+const en: Messages = {
+  dashboard: {
+    recentTitle: "Recent requests",
+    recentViewAll: "View all",
+    recentListLabel: "Last 5 requests",
+    recentEmpty: "No requests in the last 7 days",
+    recentLoadFailed: "Couldn't load recent requests: {{error}}",
+    recentCostTitle: "Charged {{actual}} · List price {{standard}}",
+    bonusHint:
+      "Includes a {{amount}} check-in bonus (spent first), expires {{date}}; permanent balance {{permanent}}",
+    bonusHintNoDate:
+      "Includes a {{amount}} check-in bonus (spent first); permanent balance {{permanent}}",
+    bonusExpiredLine: "Check-in bonus expired {{date}}",
+    bonusExpiredHint:
+      "The {{amount}} check-in bonus expired {{date}}; updating balance",
+    platformTitle: "By platform",
+    platformCount: "Platforms: {{count}}",
+    platformOther: "Other",
+    platformOtherHint:
+      "Usage not tied to any platform (for example a deleted group), so the platforms add up to less than the total",
+    platformRequests: "Requests",
+    platformTokens: "Tokens",
+    serverDayNote:
+      '"Today" and the last 7 days follow server time ({{offset}}); the Usage page uses your local date, so totals may differ slightly',
+    standardCost: "List price {{amount}}",
+    tokenSplit: "In {{input}} · Out {{output}} · Cache {{cache}}",
+    loadLabel: "Current rate",
+    loadValue: "{{rpm}} RPM",
+    loadHint: "{{tpm}} TPM · last 5 min, all keys",
+  },
+};
+
+export const DASHBOARD_MESSAGES = { zh, "zh-TW": zhTW, en } as const;

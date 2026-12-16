@@ -1,0 +1,128 @@
+import { useTranslation } from "react-i18next";
+import { RefreshCw } from "lucide-react";
+import { ChipGroup, IconCircleButton } from "@/components/luchikey/kit";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { cn } from "@/lib/utils";
+
+/** 快捷胶囊筛选：全部、待支付、已完成 */
+export const QUICK_ORDER_FILTERS = ["", "PENDING", "COMPLETED"] as const;
+
+/** 更多状态下拉（与网页 UserOrdersView 一致） */
+export const MORE_ORDER_FILTERS = [
+  "PAID",
+  "RECHARGING",
+  "EXPIRED",
+  "CANCELLED",
+  "FAILED",
+  "REFUND_REQUESTED",
+  "REFUNDING",
+  "REFUND_PENDING",
+  "PARTIALLY_REFUNDED",
+  "REFUNDED",
+  "REFUND_FAILED",
+] as const;
+
+const ALL_ORDER_FILTERS = [
+  ...QUICK_ORDER_FILTERS,
+  ...MORE_ORDER_FILTERS,
+] as const;
+
+export type OrderFilter = (typeof ALL_ORDER_FILTERS)[number];
+
+const FILTER_KEY = "luchikey-orders-filter";
+const SELECT_CONTENT_CLASS = "rounded-2xl p-1 shadow-v7-lg";
+const SELECT_ITEM_CLASS = "rounded-xl py-2";
+
+export function readOrderFilter(): OrderFilter {
+  try {
+    const saved = localStorage.getItem(FILTER_KEY) ?? "";
+    return (ALL_ORDER_FILTERS as readonly string[]).includes(saved)
+      ? (saved as OrderFilter)
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveOrderFilter(filter: OrderFilter): void {
+  try {
+    localStorage.setItem(FILTER_KEY, filter);
+  } catch {
+    // 记不住只是下次回到「全部」
+  }
+}
+
+export function isMoreOrderFilter(filter: OrderFilter): boolean {
+  return (MORE_ORDER_FILTERS as readonly string[]).includes(filter);
+}
+
+/** 我的订单顶部筛选行：三个快捷胶囊 + 「更多状态」下拉 + 右侧手动刷新按钮 */
+export function OrderFilterBar({
+  filter,
+  onFilterChange,
+  refreshing,
+  onRefresh,
+}: {
+  filter: OrderFilter;
+  onFilterChange: (next: OrderFilter) => void;
+  refreshing: boolean;
+  onRefresh: () => void;
+}) {
+  const { t } = useTranslation();
+  const moreActive = isMoreOrderFilter(filter);
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {/* 「全部」在筛选里是空串：胶囊上用 all 当值（React 的 key 不能是空串） */}
+      <ChipGroup
+        ariaLabel={t("luchikey.orders.filter")}
+        size="md"
+        value={moreActive ? null : filter || "all"}
+        onChange={(next) =>
+          onFilterChange(next === "all" ? "" : (next as OrderFilter))
+        }
+        options={QUICK_ORDER_FILTERS.map((value) => ({
+          value: value || ("all" as const),
+          label: t(`luchikey.orders.filters.${value || "all"}`),
+        }))}
+      />
+      <Select
+        value={moreActive ? filter : ""}
+        onValueChange={(value) => onFilterChange(value as OrderFilter)}
+      >
+        <SelectTrigger
+          aria-label={t("luchikey.orders.moreFilters")}
+          className={cn(
+            "h-8 w-auto min-w-[104px] rounded-full px-3.5 text-[12.5px] font-bold",
+            moreActive
+              ? "border-transparent bg-[var(--lk-navy)] text-[var(--lk-navy-fg)] hover:bg-[var(--lk-navy)]"
+              : "border-[color:var(--lk-line)] bg-[var(--lk-page)] text-[var(--lk-ink-2)]",
+          )}
+        >
+          <SelectValue placeholder={t("luchikey.orders.moreFilters")} />
+        </SelectTrigger>
+        <SelectContent className={SELECT_CONTENT_CLASS}>
+          {MORE_ORDER_FILTERS.map((code) => (
+            <SelectItem key={code} value={code} className={SELECT_ITEM_CLASS}>
+              {t(`luchikey.coupons.orders.status.${code}`)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <IconCircleButton
+        className="ms-auto"
+        icon={RefreshCw}
+        variant="soft"
+        loading={refreshing}
+        aria-label={t("luchikey.orders.refresh")}
+        onClick={onRefresh}
+      />
+    </div>
+  );
+}

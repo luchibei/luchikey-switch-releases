@@ -1,0 +1,251 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import i18n from "i18next";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+import { CLIENT_MESSAGES } from "@/i18n/luchikeyClient";
+import {
+  formatWait,
+  isSignedOutError,
+  isTransientError,
+  relayErrorMessage,
+} from "@/lib/luchikey/relayErrors";
+
+const t = i18n.t.bind(i18n);
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+describe("relayErrorMessage", () => {
+  it("maps each kind to a localized message", () => {
+    expect(
+      relayErrorMessage(t, { kind: "invalidCredentials", message: "x" }),
+    ).toBe("邮箱或密码不对");
+    expect(relayErrorMessage(t, { kind: "captchaInvalid", message: "x" })).toBe(
+      "验证码不对或已过期，已换一张新的",
+    );
+  });
+
+  it("prefers a specific message for known gateway reasons", () => {
+    expect(
+      relayErrorMessage(t, {
+        kind: "conflict",
+        reason: "REDEEM_CODE_USED",
+        message: "redeem code already used",
+      }),
+    ).toBe("这个兑换码已经用过了");
+    expect(
+      relayErrorMessage(t, {
+        kind: "conflict",
+        reason: "REDEEM_CODE_ALREADY_REDEEMED_BY_SELF",
+        message: "already redeemed by self",
+      }),
+    ).toBe("你已经兑换过这个兑换码了");
+    expect(
+      relayErrorMessage(t, {
+        kind: "forbidden",
+        reason: "MODEL_NOT_ALLOWED_FOR_KEY",
+        message: "model not allowed",
+      }),
+    ).toBe("这把 Key 的分组权限不支持所选模型");
+  });
+
+  it("names a disabled account even when it arrives as an expired session", () => {
+    expect(
+      relayErrorMessage(t, {
+        kind: "sessionExpired",
+        reason: "USER_NOT_ACTIVE",
+        status: 403,
+        message: "user is not active",
+      }),
+    ).toBe("账号已停用，请联系客服");
+  });
+
+  it("says which payment switch the gateway turned off", () => {
+    expect(
+      relayErrorMessage(t, {
+        kind: "forbidden",
+        reason: "PAYMENT_DISABLED",
+        status: 403,
+        message: "payment is disabled",
+      }),
+    ).toBe("在线支付暂时关闭了，可以改用兑换码");
+    expect(
+      relayErrorMessage(t, {
+        kind: "forbidden",
+        reason: "BALANCE_PAYMENT_DISABLED",
+        status: 403,
+        message: "balance payment is disabled",
+      }),
+    ).toBe("站点当前仅开放购买订阅套餐，已关闭余额直充");
+  });
+
+  it("has no special text for the stale PAYMENT_BALANCE_DISABLED code", () => {
+    const stale = (kind: "forbidden" | "invalidRequest") =>
+      relayErrorMessage(t, {
+        kind,
+        reason: "PAYMENT_BALANCE_DISABLED",
+        message: "balance payment is disabled",
+      });
+    expect(stale("forbidden")).toBe("没有权限做这个操作");
+    expect(stale("invalidRequest")).toBe("填写的内容有误，请检查后重试");
+  });
+
+  it("says how long to wait when rate limited", () => {
+    expect(
+      relayErrorMessage(t, {
+        kind: "rateLimited",
+        retryAfter: 120,
+        message: "x",
+      }),
+    ).toBe("操作太频繁，请 2 分钟 后再试");
+    expect(relayErrorMessage(t, { kind: "rateLimited", message: "x" })).toBe(
+      "操作太频繁，请稍后再试",
+    );
+    expect(formatWait(t, 30)).toBe("30 秒");
+  });
+
+  it("shows local details and unknown errors", () => {
+    expect(
+      relayErrorMessage(t, { kind: "local", message: "disk full" }),
+    ).toContain("disk full");
+    expect(relayErrorMessage(t, new Error("boom"))).toContain("boom");
+  });
+
+  it("maps MCP, status monitor, studio, and http init reason codes", () => {
+    const reasons = [
+      "MCP_GRANT_LIMIT",
+      "MCP_GRANT_NOT_FOUND",
+      "MCP_LINK_INVALID",
+      "MCP_REDIRECT_NOT_LOOPBACK",
+      "MCP_CONSENT_EXPIRED",
+      "CHANNEL_MONITOR_MODE_MISMATCH",
+      "STUDIO_OPEN_FAILED",
+      "HTTP_CLIENT_INIT_FAILED",
+    ];
+    for (const reason of reasons) {
+      const msg = relayErrorMessage(t, {
+        kind: "unknown",
+        reason,
+        message: "raw-fallback",
+      });
+      expect(msg).not.toBe("raw-fallback");
+      expect(msg.trim().length).toBeGreaterThan(0);
+    }
+  });
+
+  it("explains the key reason codes in plain words", () => {
+    const cases = [
+      ["conflict", "API_KEY_EXISTS", "这个 Key 已被占用，换一个再试"],
+      ["invalidRequest", "API_KEY_TOO_SHORT", "自定义 Key 至少要 16 个字符"],
+      [
+        "invalidRequest",
+        "API_KEY_INVALID_CHARS",
+        "自定义 Key 只能用字母、数字、下划线（_）和连字符（-）",
+      ],
+      [
+        "rateLimited",
+        "API_KEY_RATE_LIMITED",
+        "自定义 Key 和已有的 Key 重复太多次，暂时不能再自定义（最长 24 小时）。可以留空让系统生成",
+      ],
+      [
+        "forbidden",
+        "API_KEY_COUNT_EXCEEDED",
+        "Key 的数量到上限了：先删掉不用的 Key 再新建",
+      ],
+      [
+        "invalidRequest",
+        "API_KEY_QUOTA_EXHAUSTED",
+        "这把 Key 的额度已用完：先提高额度上限或清零已用额度",
+      ],
+      [
+        "invalidRequest",
+        "API_KEY_EXPIRED",
+        "这把 Key 已过期：先延长到期时间或改成永不过期",
+      ],
+      [
+        "invalidRequest",
+        "INVALID_IP_PATTERN",
+        "IP 名单里有一行不像 IP 或网段（例如 203.0.113.8、10.0.0.0/24）",
+      ],
+      [
+        "invalidRequest",
+        "INVALID_CONCURRENCY_LIMIT",
+        "并发上限要填 0 到 1,000,000 的整数（0 是不限）",
+      ],
+      [
+        "invalidRequest",
+        "API_KEY_LIMIT_INVALID",
+        "额度和花费上限要填 0 到 1,000,000 的数字（0 是不限）",
+      ],
+      [
+        "invalidRequest",
+        "API_KEY_MULTI_GROUP_DISABLED",
+        "这个站点不允许一把 Key 用多个分组：只留主分组再试",
+      ],
+    ] as const;
+    for (const [kind, reason, text] of cases) {
+      expect(
+        relayErrorMessage(t, { kind, reason, message: "raw-fallback" }),
+        reason,
+      ).toBe(text);
+    }
+    // 分组的两个原因码沿用「同时使用其他分组」的提示，不落到笼统的类别提示
+    for (const reason of ["GROUP_NOT_ALLOWED", "INVALID_API_KEY_GROUPS"]) {
+      const msg = relayErrorMessage(t, {
+        kind: "forbidden",
+        reason,
+        message: "raw-fallback",
+      });
+      expect(msg, reason).not.toMatch(/^luchikey\./);
+      expect(msg, reason).not.toBe(t("luchikey.errors.forbidden"));
+    }
+  });
+
+  it("names the accepted range for limits in every written language", () => {
+    // 后端还挡超过 1,000,000 的数（MAX_QUOTA_USD、MAX_CONCURRENCY_LIMIT）：提示里要写明范围，
+    // 不能只说「不小于 0」，否则填 2000000 的人看不懂为什么被拒
+    for (const language of ["zh", "zh-TW", "en"] as const) {
+      const errors = CLIENT_MESSAGES[language].errors as Record<string, string>;
+      for (const key of ["keyConcurrencyInvalid", "keyLimitInvalid"]) {
+        expect(errors[key], `${language} ${key}`).toMatch(/\b0\b.*1,000,000/);
+      }
+    }
+  });
+
+  it("explains Cherry Studio import failures instead of showing the raw error", () => {
+    const cases = [
+      [
+        "invalidRequest",
+        "CHERRY_IMPORT_INVALID",
+        "Cherry Studio 的导入信息不对（API 地址要用 https，Key 里不能有空格），可以按下面的参数手动填写",
+      ],
+      [
+        "local",
+        "CHERRY_IMPORT_OPEN_FAILED",
+        "系统没能打开 Cherry Studio：请确认已经安装，或按下面的参数手动填写",
+      ],
+    ] as const;
+    for (const [kind, reason, text] of cases) {
+      const msg = relayErrorMessage(t, {
+        kind,
+        reason,
+        message: "failed to open the cherry studio import link: [REDACTED]",
+      });
+      expect(msg, reason).toBe(text);
+    }
+  });
+});
+
+describe("error classes", () => {
+  it("tells sign-out and transient errors apart", () => {
+    expect(isSignedOutError({ kind: "sessionExpired", message: "" })).toBe(
+      true,
+    );
+    expect(isSignedOutError({ kind: "notSignedIn", message: "" })).toBe(true);
+    expect(isSignedOutError({ kind: "network", message: "" })).toBe(false);
+    expect(isTransientError({ kind: "network", message: "" })).toBe(true);
+    expect(isTransientError({ kind: "server", message: "" })).toBe(true);
+    expect(isTransientError({ kind: "conflict", message: "" })).toBe(false);
+    expect(isTransientError("text")).toBe(false);
+  });
+});

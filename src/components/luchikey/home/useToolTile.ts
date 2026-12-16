@@ -1,0 +1,126 @@
+import { useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import type { RelayApiKey } from "@/lib/api/relayAccount";
+import type { RelayAppId } from "@/config/edition";
+import { useProvidersQuery } from "@/lib/query";
+import {
+  currentRelayModel,
+  findRelayProvider,
+  isCodexRelayImageEnabled,
+  relayModeOf,
+  type RelayMode,
+} from "@/lib/luchikey/relay";
+import { relayProviderKey } from "@/lib/luchikey/keyTools";
+import { toast } from "@/lib/toast";
+import { extractErrorMessage } from "@/utils/errorUtils";
+import { useRelaySwitch } from "../useRelayActions";
+
+export type SwitchTarget = "relay" | "official";
+
+/** 意外的切换错误多停一会，看得清原因（和 useRelaySwitch 的失败提示一致） */
+const SWITCH_ERROR_TOAST_MS = 8000;
+
+interface ToolRelayState {
+  /** 还在读这个工具的供应商列表 */
+  isLoading: boolean;
+  /** 现在用的是中转站、官方账号还是别的 */
+  mode: RelayMode;
+  /** 有指向中转站的卡片（配过中转站） */
+  configured: boolean;
+  /** 正在用的 Key 是账号里的哪一把，还没登录或认不出时为空 */
+  configuredKey: string | undefined;
+  /**
+   * 中转站卡片上的 Key 认出来是账号里的哪一把（没登录或认不出时为空）。正在用中转站时看的是
+   * 正在用的那张卡（可能不止一张中转站卡片），否则看切过去时会用的那张。
+   */
+  accountKey: RelayApiKey | undefined;
+  /** 正在用中转站，但卡片上的 Key 不是当前账号的 */
+  keyNotYours: boolean;
+  /** 中转站卡片上的模型（Claude Code 自己挑模型，没有） */
+  model: string | undefined;
+  /** Codex 中转站卡片是否已启用原生生图扩展 */
+  codexImageEnabled: boolean;
+}
+
+/** 读本机的供应商配置，看这个工具和中转站的关系。accountKeys 只有登录了才有。 */
+export function useToolRelayState(
+  appId: RelayAppId,
+  accountKeys: RelayApiKey[] | undefined,
+): ToolRelayState {
+  const { data, isLoading } = useProvidersQuery(appId);
+  const providers = data?.providers ?? {};
+  const mode = relayModeOf(appId, providers, data?.currentProviderId);
+  const relayProvider = findRelayProvider(appId, providers);
+  const inUse =
+    mode === "relay" && data?.currentProviderId
+      ? providers[data.currentProviderId]
+      : undefined;
+  const keySource = inUse ?? relayProvider;
+  const configuredKey = keySource
+    ? relayProviderKey(appId, keySource.settingsConfig)
+    : undefined;
+  const accountKey =
+    configuredKey && accountKeys
+      ? accountKeys.find((key) => key.key === configuredKey)
+      : undefined;
+  return {
+    isLoading,
+    mode,
+    configured: relayProvider !== undefined,
+    configuredKey,
+    accountKey,
+    keyNotYours:
+      mode === "relay" &&
+      accountKeys !== undefined &&
+      configuredKey !== undefined &&
+      accountKey === undefined,
+    model: keySource
+      ? currentRelayModel(appId, keySource.settingsConfig)
+      : undefined,
+    codexImageEnabled:
+      appId === "codex" ? isCodexRelayImageEnabled(keySource) : false,
+  };
+}
+
+/**
+ * 「中转站 | 官方」开关的动作：切到中转站但还没配置时转去配置；切换进行中记住切向哪一边
+ * （开关上转圈、整组禁用）。切换结果由 useRelaySwitch 提示（含重启生效的说明）。
+ */
+export function useToolSwitch(
+  appId: RelayAppId,
+  state: Pick<ToolRelayState, "mode" | "configured">,
+  onSetUp: (appId: RelayAppId) => void,
+) {
+  const { t } = useTranslation();
+  const switchMode = useRelaySwitch();
+  const [busy, setBusy] = useState<SwitchTarget | null>(null);
+  const busyRef = useRef(false);
+
+  const switchTo = async (target: SwitchTarget) => {
+    if (busyRef.current || busy || state.mode === target) return;
+    if (target === "relay" && !state.configured) {
+      onSetUp(appId);
+      return;
+    }
+    busyRef.current = true;
+    setBusy(target);
+    try {
+      await switchMode(appId, target);
+    } catch (error) {
+      // 走到这里是意外（如刷新列表出错）：useRelaySwitch 没来得及提示，这里告诉用户
+      toast.error(
+        t("luchikey.switch.failed", {
+          app: APP_DISPLAY_NAME[appId],
+          error: extractErrorMessage(error) || String(error),
+        }),
+        { duration: SWITCH_ERROR_TOAST_MS, closeButton: true },
+      );
+    } finally {
+      busyRef.current = false;
+      setBusy(null);
+    }
+  };
+
+  return { busy, switchTo };
+}
