@@ -11,7 +11,9 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
+import { isRelayError } from "@/lib/api/relayAccount";
 import {
+  isTicketsDisabled,
   ticketsApi,
   type Ticket,
   type TicketSummary,
@@ -20,6 +22,7 @@ import { toast } from "@/lib/toast";
 import { relayQueryKeys } from "../account/queries";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
+  isPermanentRelayError,
   TICKET_THREAD_POLL_MS,
   useTicketsEnabled,
 } from "../account/supportQueries";
@@ -27,6 +30,8 @@ import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { focusReturnTarget } from "./focusReturn";
 import type { TicketPrefill } from "./ticketDraft";
 import { TicketsDialog } from "./TicketsDialog";
+
+const MAX_HIDDEN_POLL_BACKOFF_MS = 15 * 60_000;
 
 interface SupportCenter {
   /**
@@ -76,6 +81,12 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
   const lastOwnerRef = useRef<number | null>(currentOwner);
   const lastUnreadCountRef = useRef<number | null>(null);
   const notifiedKeyRef = useRef<string | null>(null);
+  const inFlightRef = useRef(false);
+  const [cachedOpenCount, setCachedOpenCount] = useState<number | null>(
+    () =>
+      queryClient.getQueryData<TicketSummary>(relayQueryKeys.ticketSummary)
+        ?.openCount ?? null,
+  );
   // 打开工单时焦点在哪儿（钱包页的入口、账号菜单的按钮……）：关掉以后回到那里
   const returnFocus = useRef<HTMLElement | null>(null);
 
@@ -112,6 +123,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     if (!signedIn || switchedAccount) {
       lastUnreadCountRef.current = null;
       notifiedKeyRef.current = null;
+      setCachedOpenCount(null);
     }
     if (signedIn && !switchedAccount) return;
     setState((current) =>
@@ -126,7 +138,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     );
   }, [signedIn, currentOwner]);
 
-  // 被动同步前台已缓存的未读数基线（不主动发请求），避免切到后台时把已经看到过的未读当成新回复
+  // 被动同步前台已缓存的未读数与活跃工单数基线（不主动发请求），零活跃工单时彻底停用后台轮询
   useEffect(() => {
     if (!signedIn || !enabled) return;
     const syncCached = () => {
@@ -135,6 +147,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
       );
       if (cached) {
         lastUnreadCountRef.current = cached.unreadCount;
+        setCachedOpenCount(cached.openCount);
       }
     };
     syncCached();
@@ -149,10 +162,26 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     });
   }, [signedIn, enabled, queryClient]);
 
-  // 窗口不在前台时每 30 秒轮询工单未读数：有新客服回复则弹原生系统通知，未授权则提供开启引导并兜底 toast.info
+  // 仅当已知有活跃工单（openCount > 0）或尚未建立基线（null，最多探测一次）时允许后台轮询；
+  // 明确 openCount === 0 时彻底不挂定时器，避免零工单每日空刷。
+  const shouldPollHidden = cachedOpenCount === null || cachedOpenCount > 0;
+
+  // 窗口不在前台时轮询工单未读数：有新客服回复则弹原生系统通知；含并发防重入与错误退避
   useEffect(() => {
-    if (!signedIn || !enabled) return;
+    if (!signedIn || !enabled || !shouldPollHidden) return;
     let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let consecutiveErrors = 0;
+
+    const schedule = (delayMs: number) => {
+      if (!active) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        void pollHidden();
+      }, delayMs);
+    };
+
     const notifyReply = (ticket: Ticket | null, unreadCount: number) => {
       const title = t("luchikey.notices.ticketReplyTitle");
       const body = ticket
@@ -196,46 +225,94 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     };
 
     const pollHidden = async () => {
-      if (typeof document === "undefined" || !document.hidden) return;
-      let summary;
-      try {
-        summary = await ticketsApi.summary();
-      } catch {
-        // 轮询失败静默忽略，下轮再试
+      if (!active) return;
+      if (typeof document === "undefined" || !document.hidden) {
+        consecutiveErrors = 0;
+        schedule(TICKET_THREAD_POLL_MS);
         return;
       }
+      const cached = queryClient.getQueryData<TicketSummary>(
+        relayQueryKeys.ticketSummary,
+      );
+      if (cached && cached.openCount <= 0) {
+        setCachedOpenCount(0);
+        return;
+      }
+      if (inFlightRef.current) {
+        schedule(TICKET_THREAD_POLL_MS);
+        return;
+      }
+      inFlightRef.current = true;
+      let summary: TicketSummary;
+      try {
+        summary = await ticketsApi.summary();
+      } catch (error) {
+        if (!active) return;
+        if (isTicketsDisabled(error) || isPermanentRelayError(error)) {
+          return;
+        }
+        consecutiveErrors += 1;
+        const nextDelay =
+          isRelayError(error) &&
+          (error.status === 429 || error.kind === "rateLimited")
+            ? Math.min(
+                Math.max(TICKET_THREAD_POLL_MS, (error.retryAfter ?? 60) * 1000),
+                MAX_HIDDEN_POLL_BACKOFF_MS,
+              )
+            : Math.min(
+                TICKET_THREAD_POLL_MS * 2 ** consecutiveErrors,
+                MAX_HIDDEN_POLL_BACKOFF_MS,
+              );
+        schedule(nextDelay);
+        return;
+      } finally {
+        inFlightRef.current = false;
+      }
       if (!active) return;
+      consecutiveErrors = 0;
       const prev = lastUnreadCountRef.current;
       lastUnreadCountRef.current = summary.unreadCount;
+      setCachedOpenCount(summary.openCount);
       queryClient.setQueryData(relayQueryKeys.ticketSummary, summary);
-      if (prev === null || summary.unreadCount <= prev) return;
-      let target: Ticket | null = null;
-      try {
-        const page = await ticketsApi.list("replied", 1, 5);
-        if (!active) return;
-        target =
-          page.items.find((item) => item.unread && item.lastFromStaff) ??
-          page.items.find((item) => item.unread) ??
-          null;
-      } catch {
-        // 列表失败仍照样发未读提醒
+      if (prev !== null && summary.unreadCount > prev) {
+        let target: Ticket | null = null;
+        try {
+          const page = await ticketsApi.list("replied", 1, 5);
+          if (!active) return;
+          target =
+            page.items.find((item) => item.unread && item.lastFromStaff) ??
+            page.items.find((item) => item.unread) ??
+            null;
+        } catch {
+          // 列表失败仍照样发未读提醒
+        }
+        const key = target
+          ? `${target.id}:${target.messageCount}`
+          : `unread:${summary.unreadCount}`;
+        if (notifiedKeyRef.current !== key) {
+          notifiedKeyRef.current = key;
+          notifyReply(target, summary.unreadCount);
+        }
       }
-      const key = target
-        ? `${target.id}:${target.messageCount}`
-        : `unread:${summary.unreadCount}`;
-      if (notifiedKeyRef.current === key) return;
-      notifiedKeyRef.current = key;
-      notifyReply(target, summary.unreadCount);
+      if (summary.openCount > 0) {
+        schedule(TICKET_THREAD_POLL_MS);
+      }
     };
 
-    const timer = setInterval(() => {
-      void pollHidden();
-    }, TICKET_THREAD_POLL_MS);
+    schedule(TICKET_THREAD_POLL_MS);
     return () => {
       active = false;
-      clearInterval(timer);
+      if (timer !== null) clearTimeout(timer);
     };
-  }, [signedIn, enabled, queryClient, t, openTicketThread]);
+  }, [
+    signedIn,
+    enabled,
+    shouldPollHidden,
+    currentOwner,
+    queryClient,
+    t,
+    openTicketThread,
+  ]);
 
   // 对话框没有 DialogTrigger，Radix 关掉时不知道把焦点还给谁（落到 body，键盘用户得从头 Tab）：
   // 还给打开它的那个元素。它已经不在页面上了（比如是从随后关掉的对话框里打开的）就照默认

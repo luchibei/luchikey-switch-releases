@@ -29,6 +29,7 @@ import {
   isSpeedBurstExcluded,
   parseFiniteNumber,
 } from "./format";
+import { sanitizeClientVisibleErrorText } from "@/components/luchikey/usage/usageText";
 import { appDisplayName } from "./RequestLogTable";
 import { getUsageProviderLabel } from "./providerLabel";
 
@@ -363,6 +364,7 @@ function RequestDetailBody({ request }: { request: RequestLog }) {
   const { t } = useTranslation();
   const { currency } = useMoneyFormat();
   const sections = useDetailSections(request);
+  const safeErrorMessage = sanitizeClientVisibleErrorText(request.errorMessage);
   return (
     <div className="flex flex-col gap-4">
       <DetailSection title={t("usage.basicInfo")} rows={sections.basic} />
@@ -378,13 +380,13 @@ function RequestDetailBody({ request }: { request: RequestLog }) {
         title={t("usage.detail.performance")}
         rows={sections.performance}
       />
-      {request.errorMessage && (
+      {safeErrorMessage && (
         <section className="flex flex-col gap-2">
           <h3 className="m-0 text-strong font-semibold text-danger-text">
             {t("usage.errorMessage")}
           </h3>
           <p className="selectable m-0 whitespace-pre-wrap break-words rounded-panel bg-danger-soft px-3.5 py-2.5 font-mono text-caption text-fg-1">
-            {request.errorMessage}
+            {safeErrorMessage}
           </p>
         </section>
       )}

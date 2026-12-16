@@ -127,7 +127,7 @@ function AccountPill({
   const support = useSupportCenter();
   const contact = useContactSupport();
   const { openOrders } = usePaymentCenter();
-  const ticketUnread = useTicketSummary().data?.unreadCount ?? 0;
+  const ticketUnread = useTicketSummary({ poll: true }).data?.unreadCount ?? 0;
   const visibleTicketUnread = support.enabled ? ticketUnread : 0;
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);

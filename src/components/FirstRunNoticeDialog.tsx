@@ -6,7 +6,7 @@ import { OnboardingTour, type TourPage } from "@/components/OnboardingTour";
 import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
 import { useSettingsQuery } from "@/lib/query";
 import { settingsApi } from "@/lib/api";
-import { markSeen } from "@/lib/whatsNew";
+import { markSeen } from "@/lib/version";
 import {
   tourReplacesWhatsNew,
   useOnboardingTourRequest,

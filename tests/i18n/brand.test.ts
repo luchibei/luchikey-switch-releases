@@ -83,6 +83,15 @@ describe("brandText", () => {
     );
   });
 
+  it("rewrites Hermes builtin example placeholder cc-switch-{{key}}", () => {
+    expect(brandText("请换一个标识，例如 cc-switch-{{key}}。", "zh")).toBe(
+      "请换一个标识，例如 luchikey-{{key}}。",
+    );
+    expect(brandText("Use a different key, e.g. cc-switch-{{key}}.", "en")).toBe(
+      "Use a different key, e.g. luchikey-{{key}}.",
+    );
+  });
+
   it("renames the data directory wherever a path mentions it", () => {
     expect(brandText("备份到 ~/.cc-switch/backups")).toBe(
       "备份到 ~/.luchikey-switch/backups",

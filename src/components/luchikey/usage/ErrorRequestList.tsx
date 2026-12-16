@@ -34,6 +34,7 @@ import { ErrorDetailDialog } from "./ErrorDetailDialog";
 import { useUsageErrors } from "./useAccountUsage";
 import {
   errorRequestType,
+  sanitizeClientVisibleErrorText,
   statusTone,
   transportMessage,
   uniqueById,
@@ -327,7 +328,12 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
                         </span>
                       )}
                       <span className="line-clamp-2 text-[12px] leading-4 text-[var(--lk-ink-2)]">
-                        {transportMessage(t, error)}
+                        {error.category === "transport_error"
+                          ? transportMessage(t, error)
+                          : sanitizeClientVisibleErrorText(
+                              transportMessage(t, error),
+                              error.category,
+                            )}
                       </span>
                       <span className="truncate text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
                         {[

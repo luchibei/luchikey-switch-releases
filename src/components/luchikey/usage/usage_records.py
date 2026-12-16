@@ -7,8 +7,8 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-USAGE_URL = os.environ["SUB2API_USAGE_URL"]
-API_KEY = os.environ["SUB2API_KEY"]
+USAGE_URL = os.environ["LUCHIKEY_USAGE_URL"]
+API_KEY = os.environ["LUCHIKEY_API_KEY"]
 
 end = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
 start = end - timedelta(hours=1)

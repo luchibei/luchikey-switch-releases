@@ -166,6 +166,10 @@
     padding-top: 6px;
     padding-bottom: 6px;
   }
+
+  .lk-pane .lk-member [data-lk-card-meter] {
+    display: none;
+  }
 }
 
 /* ── 标题条 ─────────────────────────────────────────────────────── */

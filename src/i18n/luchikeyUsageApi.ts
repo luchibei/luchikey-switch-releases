@@ -11,7 +11,7 @@ const zh: Messages = {
     title: "用量 API",
     intro: "按时间段拉取当前 API Key 的逐条用量和扣费，用于自动对账。",
     endpointLabel: "接口地址",
-    auth: "将 API Key 写入环境变量 SUB2API_KEY。请求头支持 Authorization: Bearer sk-...、x-api-key 或 x-goog-api-key。",
+    auth: "将 API Key 写入环境变量 LUCHIKEY_API_KEY。请求头支持 Authorization: Bearer sk-...、x-api-key 或 x-goog-api-key。",
     parameters: "查询参数",
     name: "参数",
     description: "说明",
@@ -31,7 +31,7 @@ const zh: Messages = {
     },
     csvHelp:
       "返回 UTF-8 CSV 文本；分页游标与时间窗口通过响应头 X-Next-Cursor、X-Has-More 返回。",
-    pythonHelp: "从环境变量 SUB2API_KEY 读取密钥，按小时分页拉取并汇总。",
+    pythonHelp: "从环境变量 LUCHIKEY_API_KEY 读取密钥，按小时分页拉取并汇总。",
     matchTitle: "关联自己的请求",
     match:
       "每条记录包含 request_id（与网关响应头 X-Request-Id 一致）及 created_at，可用于与本地业务日志精确关联。",
@@ -59,7 +59,7 @@ const zhTW: Messages = {
     title: "用量 API",
     intro: "依時間段拉取目前 API Key 的逐筆用量與扣費，用於自動對帳。",
     endpointLabel: "介面位址",
-    auth: "將 API Key 寫入環境變數 SUB2API_KEY。請求標頭支援 Authorization: Bearer sk-...、x-api-key 或 x-goog-api-key。",
+    auth: "將 API Key 寫入環境變數 LUCHIKEY_API_KEY。請求標頭支援 Authorization: Bearer sk-...、x-api-key 或 x-goog-api-key。",
     parameters: "查詢參數",
     name: "參數",
     description: "說明",
@@ -79,7 +79,7 @@ const zhTW: Messages = {
     },
     csvHelp:
       "回傳 UTF-8 CSV 文字；分頁游標與時間視窗透過回應標頭 X-Next-Cursor、X-Has-More 回傳。",
-    pythonHelp: "從環境變數 SUB2API_KEY 讀取金鑰，依小時分頁拉取並彙總。",
+    pythonHelp: "從環境變數 LUCHIKEY_API_KEY 讀取金鑰，依小時分頁拉取並彙總。",
     matchTitle: "關聯自己的請求",
     match:
       "每筆紀錄包含 request_id（與閘道回應標頭 X-Request-Id 一致）及 created_at，可用於與本機業務日誌精確關聯。",
@@ -108,7 +108,7 @@ const en: Messages = {
     intro:
       "Fetch per-request usage and billing records for the active API key over a time window for automated reconciliation.",
     endpointLabel: "Endpoint",
-    auth: "Store your API key in SUB2API_KEY. Accepted headers: Authorization: Bearer sk-..., x-api-key, or x-goog-api-key.",
+    auth: "Store your API key in LUCHIKEY_API_KEY. Accepted headers: Authorization: Bearer sk-..., x-api-key, or x-goog-api-key.",
     parameters: "Query parameters",
     name: "Parameter",
     description: "Description",
@@ -130,7 +130,7 @@ const en: Messages = {
     csvHelp:
       "Returns UTF-8 CSV; pagination cursor and flags are returned in X-Next-Cursor and X-Has-More headers.",
     pythonHelp:
-      "Reads SUB2API_KEY from the environment and paginates through the previous hour.",
+      "Reads LUCHIKEY_API_KEY from the environment and paginates through the previous hour.",
     matchTitle: "Correlating your requests",
     match:
       "Each record includes request_id (matching the X-Request-Id response header) and created_at for exact correlation with your logs.",

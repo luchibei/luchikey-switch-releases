@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Activity, Sparkles } from "lucide-react";
+import { Activity, Check, ChevronDown, Sparkles } from "lucide-react";
+import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
   PillButton,
   StatusPill,
   type StatusTone,
 } from "@/components/luchikey/kit";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import type { RelayAppId } from "@/config/edition";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
@@ -14,6 +21,7 @@ import { checkRelayKey, type RelayMode } from "@/lib/luchikey/relay";
 import { isKnownKeyStatus, keyStatusTone } from "@/lib/luchikey/keyTools";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import type { AppMode } from "@/types/proxy";
 
 const LINE_CLASS = "m-0 truncate text-[12.5px] leading-[18px]";
 
@@ -67,6 +75,16 @@ interface ToolCardDetailsProps {
   keyNotYours: boolean;
   /** 中转站卡片上的模型（Claude Code 自己挑模型，没有） */
   model: string | undefined;
+  /** 可快切的候选模型列表 */
+  modelOptions?: readonly string[];
+  changingModel?: boolean;
+  onChangeModel?: (model: string) => void;
+  /** 该工具当前的路由模式（直连 / 本地路由 / 聚合） */
+  appMode?: AppMode;
+  /** 本地代理是否存活 */
+  proxyRunning?: boolean;
+  /** Codex 是否启用了 WebSocket 长连接 */
+  codexWebSocketEnabled?: boolean;
   /** Codex 中转站卡片是否开启了原生生图 */
   codexImageEnabled?: boolean;
   /** 账号下该 Key 绑定分组的生图权限：undefined 表示未知 */
@@ -107,6 +125,12 @@ export function ToolCardDetails({
   accountKey,
   keyNotYours,
   model,
+  modelOptions,
+  changingModel = false,
+  onChangeModel,
+  appMode,
+  proxyRunning,
+  codexWebSocketEnabled = false,
   codexImageEnabled = false,
   codexGroupImageSupport,
   codexImageFallbackGroupName,
@@ -188,6 +212,10 @@ export function ToolCardDetails({
   const missingCli = cliInstalled === false;
   const showCodexImageRow =
     appId === "codex" && mode === "relay" && Boolean(onToggleCodexImage);
+  const showProxyBadge =
+    mode === "relay" && (appMode === "route" || appMode === "stack");
+  const showCodexWsBadge =
+    appId === "codex" && mode === "relay" && codexWebSocketEnabled;
 
   if (
     !keyInUse &&
@@ -196,12 +224,39 @@ export function ToolCardDetails({
     !groupIssue &&
     !canTestConnection &&
     !missingCli &&
-    !showCodexImageRow
+    !showCodexImageRow &&
+    !showProxyBadge &&
+    !showCodexWsBadge
   ) {
     return null;
   }
   return (
     <div className="mt-2 flex min-w-0 flex-col gap-0.5">
+      {(showProxyBadge || showCodexWsBadge) && (
+        <div className="mb-1 flex min-w-0 flex-wrap items-center gap-1">
+          {showProxyBadge && (
+            <StatusPill
+              data-testid="lk-tool-proxy-badge"
+              tone={proxyRunning === false ? "warn" : "ok"}
+              size="sm"
+            >
+              {proxyRunning === false
+                ? t("luchikey.dashboard.proxyStopped")
+                : t("luchikey.dashboard.proxyRunning")}
+            </StatusPill>
+          )}
+          {showCodexWsBadge && (
+            <StatusPill
+              data-testid="lk-codex-ws-badge"
+              tone="info"
+              size="sm"
+              title={t("luchikey.dashboard.codexWsTip")}
+            >
+              {t("luchikey.dashboard.codexWsBadge")}
+            </StatusPill>
+          )}
+        </div>
+      )}
       {groupIssue && (
         <div className="mb-0.5 flex min-w-0 flex-wrap items-center gap-x-1">
           <StatusPill
@@ -258,14 +313,53 @@ export function ToolCardDetails({
           </PillButton>
         </div>
       )}
-      {modelInUse && (
-        <p
-          className={cn(LINE_CLASS, "text-[var(--lk-ink-3)]")}
-          title={t("luchikey.tools.model", { model: modelInUse })}
-        >
-          {t("luchikey.tools.model", { model: modelInUse })}
-        </p>
-      )}
+      {modelInUse &&
+        (onChangeModel && modelOptions && modelOptions.length > 1 ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                data-testid="lk-tool-model-trigger"
+                disabled={changingModel}
+                aria-label={t("luchikey.dashboard.switchModelAria", {
+                  app: appId ? APP_DISPLAY_NAME[appId] : "",
+                  model: modelInUse,
+                })}
+                title={t("luchikey.tools.model", { model: modelInUse })}
+                className="group -mx-1.5 inline-flex max-w-full items-center gap-1 self-start rounded-md px-1.5 py-0.5 text-start text-[12.5px] leading-[18px] text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] disabled:opacity-50"
+              >
+                <span className="min-w-0 truncate">
+                  {t("luchikey.tools.model", { model: modelInUse })}
+                </span>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="h-3 w-3 shrink-0 opacity-70 group-hover:opacity-100"
+                />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="min-w-[180px]">
+              {modelOptions.map((option) => (
+                <DropdownMenuItem
+                  key={option}
+                  onSelect={() => onChangeModel(option)}
+                  className="justify-between gap-2 font-mono text-[12px]"
+                >
+                  <span className="truncate">{option}</span>
+                  {option === modelInUse && (
+                    <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          <p
+            className={cn(LINE_CLASS, "text-[var(--lk-ink-3)]")}
+            title={t("luchikey.tools.model", { model: modelInUse })}
+          >
+            {t("luchikey.tools.model", { model: modelInUse })}
+          </p>
+        ))}
       {keyInUse && problem && (
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5">
           <StatusPill

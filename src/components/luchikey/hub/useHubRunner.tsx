@@ -1,13 +1,28 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { EDITION, mapEditionUrlForHost } from "@/config/edition";
+import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import {
+  EDITION,
+  mapEditionUrlForHost,
+  type RelayAppId,
+} from "@/config/edition";
+import { providersApi } from "@/lib/api";
 import { settingsApi } from "@/lib/api/settings";
+import {
+  findRelayProvider,
+  isCodexRelayImageEnabled,
+  relayModeOf,
+  setCodexRelayImageEnabled,
+  switchRelayMode,
+} from "@/lib/luchikey/relay";
 import type { GlobalPage } from "@/lib/navigation";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -64,6 +79,7 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
   const contact = useContactSupport();
   const studio = useOpenStudio();
   const openConsole = useOpenRelayConsole();
+  const queryClient = useContext(QueryClientContext);
   const [dialog, setDialog] = useState<HubDialog>(null);
   const closeDialog = useCallback(() => setDialog(null), []);
   const owner = useCloseOnOwnerChange(closeDialog);
@@ -78,6 +94,96 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
       toast.error(t("luchikey.hub.videoOpenFailed", { url }));
     });
   }, [t, relayOrigin]);
+
+  const toggleToolMode = useCallback(
+    async (appId: RelayAppId) => {
+      try {
+        const [providers, current] = await Promise.all([
+          providersApi.getAll(appId),
+          providersApi.getCurrent(appId),
+        ]);
+        const currentMode = relayModeOf(appId, providers, current);
+        const target = currentMode === "relay" ? "official" : "relay";
+        const result = await switchRelayMode(appId, target);
+        if (queryClient) {
+          await queryClient.invalidateQueries({
+            queryKey: ["providers", appId],
+          });
+        }
+        await providersApi.updateTrayMenu().catch(() => {});
+        const apps = APP_DISPLAY_NAME[appId];
+        if (!result.ok) {
+          if (result.error === "relay_not_configured") {
+            toast.info(t("luchikey.switch.noRelay"));
+          } else {
+            toast.error(
+              t("luchikey.switch.failed", {
+                app: apps,
+                error: result.error ?? t("common.unknown"),
+              }),
+            );
+          }
+        } else if (!result.unchanged) {
+          toast.success(
+            target === "relay"
+              ? t("luchikey.switch.toRelay", { apps })
+              : t("luchikey.switch.toOfficial", { apps }),
+            { description: t("luchikey.switch.restartHint"), duration: 6000 },
+          );
+        }
+      } catch {
+        // 切换失败忽略
+      }
+    },
+    [queryClient, t],
+  );
+
+  const runToggleCodexImage = useCallback(async () => {
+    try {
+      const [providers, current] = await Promise.all([
+        providersApi.getAll("codex"),
+        providersApi.getCurrent("codex"),
+      ]);
+      const mode = relayModeOf("codex", providers, current);
+      const target =
+        mode === "relay" && current
+          ? providers[current]
+          : findRelayProvider("codex", providers);
+      const nextEnabled = !isCodexRelayImageEnabled(target);
+      const result = await setCodexRelayImageEnabled(nextEnabled);
+      if (queryClient) {
+        await queryClient.invalidateQueries({
+          queryKey: ["providers", "codex"],
+        });
+      }
+      await providersApi.updateTrayMenu().catch(() => {});
+      if (!result.ok) {
+        if (result.error === "relay_not_configured") {
+          toast.info(t("luchikey.switch.noRelay"));
+        } else {
+          toast.error(
+            t("luchikey.tools.codexImageToggleFailed", {
+              error: result.error ?? t("common.unknown"),
+            }),
+          );
+        }
+      } else if (!result.unchanged) {
+        toast.success(
+          nextEnabled
+            ? t("luchikey.tools.codexImageEnabledToast")
+            : t("luchikey.tools.codexImageDisabledToast"),
+          {
+            description:
+              mode !== "relay"
+                ? t("luchikey.tools.codexImageInactiveRestartHint")
+                : t("luchikey.tools.codexImageRestartHint"),
+          },
+        );
+      }
+    } catch {
+      // 切换失败忽略
+    }
+  }, [queryClient, t]);
 
   const runAction = useCallback(
     (action: HubAction) => {
@@ -104,10 +210,25 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
         notices: () => setDialog("notices"),
         imageStudio: () => void studio.open("image"),
         chatStudio: () => void studio.open("chat"),
+        switchClaudeMode: () => void toggleToolMode("claude"),
+        switchCodexMode: () => void toggleToolMode("codex"),
+        switchGeminiMode: () => void toggleToolMode("gemini"),
+        toggleCodexImage: () => void runToggleCodexImage(),
+        switchCodexModel: () => onNavigate("lkHome"),
+        switchGeminiModel: () => onNavigate("lkHome"),
       };
       actions[action]();
     },
-    [openLogin, payment, onNavigate, support, contact, studio],
+    [
+      openLogin,
+      payment,
+      onNavigate,
+      support,
+      contact,
+      studio,
+      toggleToolMode,
+      runToggleCodexImage,
+    ],
   );
 
   const run = useCallback(

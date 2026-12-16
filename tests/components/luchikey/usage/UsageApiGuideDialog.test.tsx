@@ -51,14 +51,16 @@ describe("UsageApiGuideDialog", () => {
     expect(
       await screen.findByText("GET https://api.example.com/v1/usage/records"),
     ).toBeInTheDocument();
-    expect(screen.getByText(/\$SUB2API_KEY/)).toBeInTheDocument();
+    expect(screen.getByText(/\$LUCHIKEY_API_KEY/)).toBeInTheDocument();
+    expect(screen.queryByText(/SUB2API_KEY/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Python" }));
     expect(
       screen.getByText(
-        /os\.environ\.get\("SUB2API_USAGE_URL", "https:\/\/api\.example\.com\/v1\/usage\/records"\)/,
+        /os\.environ\.get\("LUCHIKEY_USAGE_URL", "https:\/\/api\.example\.com\/v1\/usage\/records"\)/,
       ),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/SUB2API_USAGE_URL/)).not.toBeInTheDocument();
 
     const copyButtons = screen.getAllByRole("button", { name: "复制" });
     await user.click(copyButtons[0]!);

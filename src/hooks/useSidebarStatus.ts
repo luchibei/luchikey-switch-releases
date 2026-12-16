@@ -1,9 +1,9 @@
 import { useMemo } from "react";
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import type { AppId } from "@/lib/api";
 import * as authApi from "@/lib/api/auth";
 import type { ManagedAuthProvider } from "@/lib/api/auth";
-import { useProxyStatusQuery } from "@/lib/query/proxy";
+import { proxyKeys } from "@/lib/query/proxy";
 import { proxyApi } from "@/lib/api/proxy";
 import { useUsageSummary } from "@/lib/query/usage";
 import { parseFiniteNumber } from "@/components/usage/format";
@@ -34,7 +34,13 @@ export interface UseSidebarStatusOptions {
  */
 export function useSidebarStatus(options?: UseSidebarStatusOptions) {
   const includeUsage = options?.includeUsage ?? true;
-  const { data: proxyStatus } = useProxyStatusQuery();
+  const { data: proxyRunning } = useQuery({
+    queryKey: proxyKeys.status,
+    queryFn: () => proxyApi.getProxyStatus(),
+    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    placeholderData: (previousData) => previousData,
+    select: (status) => status.running,
+  });
   // 和应用页的模式行同一份数据（["providers", app, "mode"]），进出模式时一起刷新
   const modeQueries = useQueries({
     queries: ROUTE_MODE_APP_IDS.map((app) => ({
@@ -56,7 +62,6 @@ export function useSidebarStatus(options?: UseSidebarStatusOptions) {
     })),
   });
 
-  const serviceRunning = proxyStatus?.running ?? false;
   const modes = ROUTE_MODE_APP_IDS.map(
     (_, index) => modeQueries[index]?.data?.mode,
   );
@@ -70,13 +75,12 @@ export function useSidebarStatus(options?: UseSidebarStatusOptions) {
       const mode = modes[ROUTE_MODE_APP_IDS.indexOf(app)] ?? "direct";
       return {
         mode,
-        alert:
-          mode !== "direct" && proxyStatus !== undefined && !serviceRunning,
+        alert: mode !== "direct" && proxyRunning === false,
       };
     };
     // modes 是每次渲染新建的数组，用 modeKey 判断变化
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [proxyStatus, serviceRunning, modeKey]);
+  }, [proxyRunning, modeKey]);
 
   const todayCost = parseFiniteNumber(todaySummary?.totalCost) ?? 0;
   // 和用量页「真实消耗 Tokens」同口径

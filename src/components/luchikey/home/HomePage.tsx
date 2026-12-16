@@ -98,7 +98,7 @@ export function HomePage({
   const settings = usePublicSettings();
   const queryClient = useQueryClient();
   const subscriptionsQuery = useSubscriptions();
-  const statusQuery = useChannelStatusOverview(5 * 60_000);
+  const statusQuery = useChannelStatusOverview();
   const toolVersionsQuery = useQuery({
     queryKey: relayQueryKeys.mcpToolVersions,
     queryFn: async () => {

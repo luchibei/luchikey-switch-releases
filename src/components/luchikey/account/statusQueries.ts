@@ -213,7 +213,25 @@ export function buildOverviewFromV1(data: V1ListData): ChannelStatusOverview {
   };
 }
 
-export function useChannelStatusOverview(pollIntervalMs: number = 5 * 60_000) {
+const DEFAULT_CHANNEL_STATUS_POLL_MS = 5 * 60_000;
+
+export interface ChannelStatusOverviewOptions {
+  /**
+   * 定时轮询：TanStack Query 每个观察者各自跑 refetchInterval，仅在常驻单点
+   * （TitleStatusDot 或独立状态页）开启 `poll: true`，其余入口共享缓存。
+   */
+  poll?: boolean;
+  pollIntervalMs?: number;
+}
+
+export function useChannelStatusOverview(
+  options?: number | ChannelStatusOverviewOptions,
+) {
+  const poll = typeof options === "number" ? true : (options?.poll ?? false);
+  const pollIntervalMs =
+    typeof options === "number"
+      ? options
+      : (options?.pollIntervalMs ?? DEFAULT_CHANNEL_STATUS_POLL_MS);
   const signedIn = useRelaySignedIn();
   const queryClient = useQueryClient();
   const settings = usePublicSettings();
@@ -224,17 +242,19 @@ export function useChannelStatusOverview(pollIntervalMs: number = 5 * 60_000) {
     queryKey: [...relayQueryKeys.channelStatus, mode],
     enabled,
     staleTime: 50_000,
-    refetchInterval: (current) => {
-      const error = current.state.error;
-      if (isTerminalStatusError(error)) return false;
-      if (
-        isRelayError(error) &&
-        (error.status === 429 || error.kind === "rateLimited")
-      ) {
-        return Math.max(pollIntervalMs, (error.retryAfter ?? 60) * 1000);
-      }
-      return pollIntervalMs;
-    },
+    refetchInterval: poll
+      ? (current) => {
+          const error = current.state.error;
+          if (isTerminalStatusError(error)) return false;
+          if (
+            isRelayError(error) &&
+            (error.status === 429 || error.kind === "rateLimited")
+          ) {
+            return Math.max(pollIntervalMs, (error.retryAfter ?? 60) * 1000);
+          }
+          return pollIntervalMs;
+        }
+      : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     placeholderData: keepPreviousData,

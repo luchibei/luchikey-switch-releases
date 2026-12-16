@@ -13,6 +13,10 @@ import {
 } from "recharts";
 import { Loader2 } from "lucide-react";
 import { usageApi } from "@/lib/api";
+import { relayAccountApi } from "@/lib/api/relayAccount";
+import { subscriptionsApi } from "@/lib/api/relaySubscriptions";
+import { formatUsd } from "@/lib/luchikey/format";
+import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
 import { useSettingsQuery } from "@/lib/query/settings";
@@ -212,10 +216,13 @@ function Stat({
 export function UsageTab({
   refreshKey,
   visible,
+  luchikeySignedIn = false,
 }: {
   /** 每次弹出变一次：重新取数据 */
   refreshKey: number;
   visible: boolean;
+  /** 当前是否已登录 LuchiKey 账号：已登录时在顶部展示「中转站今日汇总」以区分本机代理统计 */
+  luchikeySignedIn?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const { money, moneyTick, rate } = useMoneyFormat();
@@ -240,6 +247,30 @@ export function UsageTab({
     refetchInterval: visible ? 60_000 : false,
     placeholderData: (previous) => previous,
   });
+
+  const relayDashboard = useQuery({
+    queryKey: ["tray-panel-relay-dashboard"],
+    queryFn: () => relayAccountApi.dashboard(),
+    enabled: visible && luchikeySignedIn,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const relaySubscriptions = useQuery({
+    queryKey: ["tray-panel-relay-subscriptions"],
+    queryFn: () => subscriptionsApi.list(),
+    enabled: visible && luchikeySignedIn,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const relaySubMeter = useMemo(
+    () =>
+      relaySubscriptions.data
+        ? primarySubscriptionMeter(relaySubscriptions.data)
+        : null,
+    [relaySubscriptions.data],
+  );
 
   const lastRefreshKeyRef = useRef(refreshKey);
   useEffect(() => {
@@ -315,6 +346,71 @@ export function UsageTab({
 
   return (
     <div className="flex flex-col gap-2.5 px-3 pb-3">
+      {luchikeySignedIn && relayDashboard.data && (
+        <section
+          data-testid="tray-relay-today-summary"
+          aria-label={t("luchikey.shell.tray.relayTodayTitle")}
+          className="rounded-xl bg-black/[0.04] px-2.5 py-2 dark:bg-white/[0.06]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-foreground">
+              {t("luchikey.shell.tray.relayTodayTitle")}
+            </span>
+            <span className="text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+              {t("luchikey.shell.tray.relayBalance", {
+                amount: formatUsd(relayDashboard.data.availableBalance, locale),
+              })}
+            </span>
+          </div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span
+              data-testid="tray-relay-today-cost"
+              className="text-[16px] font-semibold leading-5 tabular-nums text-foreground"
+            >
+              {formatUsd(relayDashboard.data.todayActualCost, locale)}
+            </span>
+            <span className="text-[11px] tabular-nums text-muted-foreground">
+              {t("luchikey.shell.tray.relayTodayRequests", {
+                n: fmtInt(relayDashboard.data.todayRequests, locale),
+              })}
+            </span>
+          </div>
+          {relaySubMeter && (
+            <div
+              data-testid="tray-relay-usage-sub-meter"
+              className="mt-1.5 flex items-center gap-2"
+            >
+              <span className="truncate text-[10.5px] text-muted-foreground">
+                {t("luchikey.shell.tray.subscriptionLeft", {
+                  group: relaySubMeter.groupName,
+                  percent: relaySubMeter.remainingPercent,
+                })}
+              </span>
+              <span className="ms-auto h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-black/10 dark:bg-white/15">
+                <span
+                  className="block h-full rounded-full bg-blue-500"
+                  style={{ width: `${relaySubMeter.usedPercent}%` }}
+                />
+              </span>
+            </div>
+          )}
+        </section>
+      )}
+
+      <div
+        data-testid="tray-local-usage-header"
+        className="flex flex-col gap-0.5 px-0.5"
+      >
+        <div className="text-[11px] font-semibold text-muted-foreground">
+          {t("luchikey.shell.tray.localProxyTitle")}
+        </div>
+        {luchikeySignedIn && (
+          <div className="text-[10.5px] leading-3.5 text-muted-foreground/85">
+            {t("luchikey.shell.tray.localProxyHint")}
+          </div>
+        )}
+      </div>
+
       <Segmented
         label={t("usage.timeRange")}
         value={range}

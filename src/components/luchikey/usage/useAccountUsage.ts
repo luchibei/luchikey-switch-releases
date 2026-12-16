@@ -34,12 +34,12 @@ import {
  */
 const USAGE_STALE_MS = 60_000;
 
-export function useUsageStats(query: UsageQuery | null) {
+export function useUsageStats(query: UsageQuery | null, enabled = true) {
   const signedIn = useRelaySignedIn();
   return useQuery({
     queryKey: relayQueryKeys.usageStats(query ?? {}),
     queryFn: () => usageApi.stats(query as UsageQuery),
-    enabled: signedIn && query !== null,
+    enabled: enabled && signedIn && query !== null,
     staleTime: USAGE_STALE_MS,
     refetchOnWindowFocus: false,
     // 退出登录、时间段不对时不留上一次的数（那是别的账号或别的时间段的）
@@ -51,12 +51,13 @@ export function useUsageStats(query: UsageQuery | null) {
 export function useUsageSnapshot(
   query: UsageQuery | null,
   granularity: UsageGranularity,
+  enabled = true,
 ) {
   const signedIn = useRelaySignedIn();
   return useQuery({
     queryKey: relayQueryKeys.usageSnapshot(query ?? {}, granularity),
     queryFn: () => usageApi.snapshot(query as UsageQuery, granularity),
-    enabled: signedIn && query !== null,
+    enabled: enabled && signedIn && query !== null,
     staleTime: USAGE_STALE_MS,
     refetchOnWindowFocus: false,
     // 退出登录、时间段不对时不留上一次的数（那是别的账号或别的时间段的）
@@ -68,6 +69,7 @@ export function useUsageSnapshot(
 export function useUsageLogs(
   query: UsageQuery | null,
   sort: UsageSort = DEFAULT_USAGE_SORT,
+  enabled = true,
 ) {
   const signedIn = useRelaySignedIn();
   return useInfiniteQuery({
@@ -79,7 +81,7 @@ export function useUsageLogs(
     initialPageParam: 1,
     getNextPageParam: (last) =>
       last.page < last.pages ? last.page + 1 : undefined,
-    enabled: signedIn && query !== null,
+    enabled: enabled && signedIn && query !== null,
     staleTime: USAGE_STALE_MS,
     refetchOnWindowFocus: false,
     retry: retryTransient,
@@ -102,7 +104,10 @@ export function useUsageErrors(query: ErrorQuery | null, enabled: boolean) {
 }
 
 /** 错误请求总条数（只按时间段与 Key，供「错误请求」分段显示数量） */
-export function useUsageErrorCount(base: UsageQuery | null) {
+export function useUsageErrorCount(
+  base: UsageQuery | null,
+  enabled = true,
+) {
   const signedIn = useRelaySignedIn();
   const errorsVisible = useErrorRequestsVisible();
   return useQuery({
@@ -136,7 +141,7 @@ export function useUsageErrorCount(base: UsageQuery | null) {
       );
       return result.total;
     },
-    enabled: errorsVisible && signedIn && base !== null,
+    enabled: enabled && errorsVisible && signedIn && base !== null,
     staleTime: USAGE_STALE_MS,
     refetchOnWindowFocus: false,
     placeholderData: signedIn && base !== null ? keepPreviousData : undefined,

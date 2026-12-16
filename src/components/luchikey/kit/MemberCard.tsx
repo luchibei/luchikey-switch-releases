@@ -142,7 +142,9 @@ function CardBody({
     "lk-member relative flex w-full flex-col overflow-hidden text-start",
     large
       ? "min-h-[208px] rounded-[24px] px-6 pb-5 pt-[22px]"
-      : "h-[176px] rounded-[20px] px-[18px] pb-[15px] pt-4",
+      : meter
+        ? "min-h-[176px] rounded-[20px] px-[18px] pb-[15px] pt-4"
+        : "h-[176px] rounded-[20px] px-[18px] pb-[15px] pt-4",
     className,
   );
   const content = (
@@ -185,7 +187,9 @@ function CardBody({
         </span>
       )}
       {signedIn && meter && (
-        <span className="relative block shrink-0">{meter}</span>
+        <span data-lk-card-meter="" className="relative block shrink-0">
+          {meter}
+        </span>
       )}
       <span className="relative mt-auto flex shrink-0 items-end justify-between gap-3 pt-2">
         <span
