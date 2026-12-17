@@ -777,6 +777,15 @@ const zh: Messages = {
     wsSkipped: "WebSocket 握手：未检测",
     preferred: "当前优先",
   },
+  updatePrompt: {
+    title: "新版本 v{{version}} 可以更新了",
+    body: "点「立即更新」会下载安装包，装好后自动重启。",
+    bodyRouting:
+      "点「立即更新」会下载安装包，装好后自动重启。重启时，正在经本地路由的请求会中断。",
+    manualBody: "这种安装方式不能在软件里更新，请到下载页下载新版本。",
+    updateNow: "立即更新",
+    openDownload: "去下载",
+  },
   relayFlows: {
     manualUpdateHintMac:
       "当前 macOS 运行位置（如只读 DMG、App Translocation 或无写入权限目录）不支持应用内自动更新，请将应用移入「应用程序」目录后重试，或点击上方按钮前往下载页手动升级。",
@@ -1580,6 +1589,15 @@ const zhTW: Messages = {
     wsFailed: "WebSocket 握手失敗：{{error}}",
     wsSkipped: "WebSocket 握手：未檢測",
     preferred: "目前優先",
+  },
+  updatePrompt: {
+    title: "新版本 v{{version}} 可以更新了",
+    body: "點「立即更新」會下載安裝檔，裝好後自動重新啟動。",
+    bodyRouting:
+      "點「立即更新」會下載安裝檔，裝好後自動重新啟動。重新啟動時，正在經本地路由的請求會中斷。",
+    manualBody: "這種安裝方式不能在軟體裡更新，請到下載頁下載新版本。",
+    updateNow: "立即更新",
+    openDownload: "前往下載",
   },
   relayFlows: {
     manualUpdateHintMac:
@@ -2452,6 +2470,16 @@ const en: Messages = {
     wsFailed: "WebSocket handshake failed: {{error}}",
     wsSkipped: "WebSocket handshake: Skipped",
     preferred: "Preferred",
+  },
+  updatePrompt: {
+    title: "v{{version}} is available",
+    body: "“Update now” downloads the installer, then restarts the app.",
+    bodyRouting:
+      "“Update now” downloads the installer, then restarts the app. Requests in progress through local routing will be cut off then.",
+    manualBody:
+      "This type of installation can't update itself. Get the new version from the download page.",
+    updateNow: "Update now",
+    openDownload: "Download",
   },
   relayFlows: {
     manualUpdateHintMac:

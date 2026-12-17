@@ -15,7 +15,8 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 const ROUTING_REFRESH_MS = 5000;
 
 /**
- * 自动更新在后台下好新版本后，主界面内容区右下角的安装提示。
+ * 有新版本时，主界面内容区右下角的提示。自动下载开着就等下好再问；没开（默认）就直接问，
+ * 点了才下载。只有侧栏红点的话，几乎没人知道有新版。
  * 装不装由用户点：CC Switch 一重启，经本地路由的请求会被切断。
  */
 export function AutoUpdatePrompt({
@@ -26,6 +27,9 @@ export function AutoUpdatePrompt({
   const { t } = useTranslation();
   const {
     readyUpdate,
+    updateInfo,
+    autoUpdateSupported,
+    autoUpdateDownloading,
     routingInUse,
     downloadProgress: updateProgress,
     clearDownloadProgress,
@@ -44,8 +48,16 @@ export function AutoUpdatePrompt({
   const installing = isInstalling ?? localInstalling;
   const setInstallingState = setIsInstalling ?? setLocalInstalling;
 
-  const version = readyUpdate?.version;
-  const visible = !hidden && !!version && !isDismissed;
+  const ready = !!readyUpdate;
+  // 便携版、deb / rpm 等装不了包：提示照样出，按钮改成去下载页
+  const manual = !ready && !autoUpdateSupported;
+  const version = readyUpdate?.version ?? updateInfo?.availableVersion;
+  // 后台正在下载时先不问，下好了再问；用户自己点的更新也会走下载，这时提示要留着显示进度
+  const visible =
+    !hidden &&
+    !!version &&
+    !isDismissed &&
+    (ready || installing || !autoUpdateDownloading);
 
   // 显示期间定时重取状态：用户可能在提示挂着时才开路由，「请求会中断」的警告要跟上；
   // 窗口隐藏时跳过轮询并在回到前台时立即补刷。
@@ -135,7 +147,31 @@ export function AutoUpdatePrompt({
     t,
   ]);
 
+  const handleOpenDownload = useCallback(() => {
+    void settingsApi
+      .openPortableUpdateDownload(version ?? "")
+      .catch(() => settingsApi.openExternal(EDITION.downloadUrl))
+      .catch((error) =>
+        toast.error(t("settings.updateFailed"), {
+          description: extractErrorMessage(error) || undefined,
+          closeButton: true,
+        }),
+      );
+    // 已经去下载了，今天不再问
+    dismissUpdate();
+  }, [dismissUpdate, t, version]);
+
   if (!visible) return null;
+
+  const body = ready
+    ? routingInUse
+      ? t("autoUpdate.readyBodyRouting")
+      : t("autoUpdate.readyBody")
+    : manual
+      ? t("luchikey.updatePrompt.manualBody")
+      : routingInUse
+        ? t("luchikey.updatePrompt.bodyRouting")
+        : t("luchikey.updatePrompt.body");
 
   return (
     <div
@@ -147,14 +183,12 @@ export function AutoUpdatePrompt({
       <div className="flex flex-col gap-0.5">
         <p className="flex items-center gap-1.5 text-body font-medium text-fg-1">
           <Download className="h-3.5 w-3.5 shrink-0 text-action-text" />
-          {t("autoUpdate.readyTitle", { version })}
+          {t(ready ? "autoUpdate.readyTitle" : "luchikey.updatePrompt.title", {
+            version,
+          })}
         </p>
         {/* 缩进 = 图标宽 14px + 间距 6px，和标题文字左对齐 */}
-        <p className="ps-5 text-caption text-fg-2">
-          {routingInUse
-            ? t("autoUpdate.readyBodyRouting")
-            : t("autoUpdate.readyBody")}
-        </p>
+        <p className="ps-5 text-caption text-fg-2">{body}</p>
         {installing && progressLabel && (
           <p className="ps-5 text-caption tabular-nums text-fg-2">
             {progressLabel}
@@ -174,7 +208,9 @@ export function AutoUpdatePrompt({
             type="button"
             variant="solid"
             size="compact"
-            onClick={() => void handleInstall()}
+            onClick={() =>
+              manual ? handleOpenDownload() : void handleInstall()
+            }
             disabled={installing}
           >
             {installing ? (
@@ -183,7 +219,13 @@ export function AutoUpdatePrompt({
                 {t("settings.updating")}
               </>
             ) : (
-              t("autoUpdate.installNow")
+              t(
+                ready
+                  ? "autoUpdate.installNow"
+                  : manual
+                    ? "luchikey.updatePrompt.openDownload"
+                    : "luchikey.updatePrompt.updateNow",
+              )
             )}
           </Button>
         </div>
