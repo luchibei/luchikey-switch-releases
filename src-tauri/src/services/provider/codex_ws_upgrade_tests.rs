@@ -325,7 +325,8 @@ async fn a_network_that_filters_websocket_gets_http_until_it_lets_go() {
     .unwrap());
     assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(live(), without, "nothing else changed");
-    assert_eq!(state_of(&state).unwrap(), CodexWsState::Upgradable);
+    // 首页据此不主动劝升级：这个网络上升级也连不通
+    assert_eq!(state_of(&state).unwrap(), CodexWsState::Blocked);
 
     // 还拦着：不动。
     assert!(!settle_with(&state, filtered, |_| async { true })

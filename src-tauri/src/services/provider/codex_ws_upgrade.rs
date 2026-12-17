@@ -65,6 +65,9 @@ pub enum CodexWsState {
     Off,
     /// 直连中转站的老配置，可以升级。
     Upgradable,
+    /// 也能升级，但是本模块因为这个网络拦 WebSocket 才关掉的：留着入口，不主动劝。
+    /// 只有 [`state_of`] 会给出，其余判断一律按 `Upgradable`。
+    Blocked,
     On,
 }
 
@@ -166,7 +169,13 @@ fn direct_state(db: &Database) -> Result<Option<(CodexWsState, Option<Target>)>,
 /// 首页 Codex 卡片用：要不要显示 WS 标记或升级按钮。读文件和数据库，在阻塞线程里调。
 pub fn state_of(state: &AppState) -> Result<CodexWsState, String> {
     if let Some((found, _)) = direct_state(&state.db).map_err(|error| error.to_string())? {
-        return Ok(found);
+        return Ok(
+            if found == CodexWsState::Upgradable && turned_off_by_us(state)? {
+                CodexWsState::Blocked
+            } else {
+                found
+            },
+        );
     }
     // 本地路由：客户端配置由路由那家决定，条件和 `codex_direct::plan` 写代理表时一致。
     if app_mode_view(state, &AppType::Codex)?.mode != "route" {

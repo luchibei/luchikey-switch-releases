@@ -441,7 +441,14 @@ fn tool_env_type_and_wsl_distro(_tool: &str) -> (String, Option<String>) {
 pub async fn get_tool_versions(
     tools: Option<Vec<String>>,
     wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
+    local_only: Option<bool>,
 ) -> Result<Vec<ToolVersion>, String> {
+    // 首页这类只关心「装没装」的地方不联网查最新版：网络慢时那一步要等十几秒。
+    let latest = if local_only.unwrap_or(false) {
+        LatestLookup::Skip
+    } else {
+        LatestLookup::Online
+    };
     let requested: Vec<&str> = match tools.as_deref() {
         Some(tools) => normalize_requested_tools(tools),
         None => TOOLS.iter().map(|tool| tool.id).collect(),
@@ -452,7 +459,7 @@ pub async fn get_tool_versions(
         let pref = wsl_shell_by_tool.as_ref().and_then(|m| m.get(tool));
         let tool_wsl_shell = pref.and_then(|p| p.wsl_shell.as_deref());
         let tool_wsl_shell_flag = pref.and_then(|p| p.wsl_shell_flag.as_deref());
-        get_single_tool_version_impl(tool, tool_wsl_shell, tool_wsl_shell_flag)
+        get_single_tool_version_impl(tool, tool_wsl_shell, tool_wsl_shell_flag, latest)
     }))
     .await;
 

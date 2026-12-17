@@ -30,6 +30,7 @@ import { requestCreateKey } from "../keys/createKeyIntent";
 import { refreshPaymentSwitches } from "../wallet/payment/paymentSwitches";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
+import { CodexWsReminder } from "./CodexWsReminder";
 import { useHomeGreeting } from "./greeting";
 import {
   ExpiredNotice,
@@ -103,7 +104,9 @@ export function HomePage({
     queryKey: relayQueryKeys.mcpToolVersions,
     queryFn: async () => {
       try {
-        return await settingsApi.getToolVersions([...RELAY_APPS]);
+        return await settingsApi.getToolVersions([...RELAY_APPS], undefined, {
+          localOnly: true,
+        });
       } catch {
         return null;
       }
@@ -213,6 +216,7 @@ export function HomePage({
           {!signedIn && !loading && !sessionExpired && (
             <SignedOutCard onSignIn={openLogin} />
           )}
+          <CodexWsReminder />
           {signedIn && <TodayStrip onShowOverview={scrollToUsageOverview} />}
           {signedIn && (
             <NewUserChecklist

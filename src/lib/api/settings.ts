@@ -356,6 +356,8 @@ export const settingsApi = {
       string,
       { wslShell?: string | null; wslShellFlag?: string | null }
     >,
+    /** 只看本机装没装，不联网查最新版（latest_version 为 null） */
+    options?: { localOnly?: boolean },
   ): Promise<
     Array<{
       name: string;
@@ -373,7 +375,11 @@ export const settingsApi = {
       manual_update_only?: boolean;
     }>
   > {
-    return await invoke("get_tool_versions", { tools, wslShellByTool });
+    return await invoke("get_tool_versions", {
+      tools,
+      wslShellByTool,
+      localOnly: options?.localOnly ?? false,
+    });
   },
 
   async getInstallManagerAvailability(

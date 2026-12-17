@@ -55,6 +55,7 @@ const relayConsoleApi = vi.hoisted(() => ({
   clearData: vi.fn(),
 }));
 const settingsApi = vi.hoisted(() => ({
+  get: vi.fn(),
   getToolVersions: vi.fn(),
   openExternal: vi.fn(),
 }));
@@ -75,6 +76,7 @@ const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
   info: vi.fn(),
+  warning: vi.fn(),
 }));
 
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
@@ -338,6 +340,10 @@ beforeEach(() => {
     },
     totalRecharged: 0,
   });
+  localStorage.removeItem("luchikey-codex-ws-reminder-dismissed");
+  settingsApi.get
+    .mockReset()
+    .mockResolvedValue({ localRoutingNoticeConfirmed: true });
   settingsApi.getToolVersions.mockReset().mockResolvedValue([
     { name: "claude", version: "1.0.0", latestVersion: null, error: null },
     { name: "codex", version: "1.0.0", latestVersion: null, error: null },
@@ -820,6 +826,12 @@ describe("HomePage", () => {
     ]);
     const { onNavigate } = renderHome();
     await waitForTools();
+    // 首页只看装没装，不联网查最新版
+    expect(settingsApi.getToolVersions).toHaveBeenCalledWith(
+      ["claude", "codex", "gemini"],
+      undefined,
+      { localOnly: true },
+    );
 
     const claude = tile("claude");
     await user.click(
@@ -975,6 +987,92 @@ describe("HomePage", () => {
       providersByApp.codex = prevCodex;
       currentByApp.codex = prevCurrent;
     }
+  });
+
+  describe("Codex WebSocket reminder", () => {
+    /** Codex 直连中转站；`state` 是后端给的 WebSocket 状态 */
+    const withCodexRelay = async (
+      state: string,
+      run: () => Promise<void>,
+    ): Promise<void> => {
+      const codexCard = buildRelayProvider("codex", "sk-codex-ws");
+      const prevCodex = providersByApp.codex;
+      const prevCurrent = currentByApp.codex;
+      providersByApp.codex = record(codexCard, codexOfficial);
+      currentByApp.codex = codexCard.id;
+      server.use(
+        http.post("http://tauri.local/get_codex_websocket_state", () =>
+          HttpResponse.json(state),
+        ),
+      );
+      try {
+        await run();
+      } finally {
+        providersByApp.codex = prevCodex;
+        currentByApp.codex = prevCurrent;
+      }
+    };
+    const reminder = () => screen.queryByTestId("lk-codex-ws-reminder");
+    const upgradeLink = async () =>
+      within(await screen.findByTestId("lk-tool-card-codex")).findByTestId(
+        "lk-codex-ws-upgrade",
+      );
+
+    it("reminds once: closing it is remembered, the card link stays", async () => {
+      await withCodexRelay("upgradable", async () => {
+        const user = userEvent.setup();
+        renderHome();
+        const banner = await screen.findByTestId("lk-codex-ws-reminder");
+        expect(banner).toHaveTextContent("Codex 还在用较慢的连接方式");
+        await user.click(
+          within(banner).getByRole("button", { name: "不再提醒" }),
+        );
+        expect(reminder()).toBeNull();
+        cleanup();
+        renderHome();
+        await upgradeLink();
+        expect(reminder()).toBeNull();
+      });
+    });
+
+    it("stops reminding when this network cannot carry WebSocket", async () => {
+      await withCodexRelay("upgradable", async () => {
+        server.use(
+          http.post("http://tauri.local/upgrade_codex_websocket", () =>
+            HttpResponse.json({ status: "kept", reason: "10 秒内没有回应" }),
+          ),
+        );
+        const user = userEvent.setup();
+        renderHome();
+        const banner = await screen.findByTestId("lk-codex-ws-reminder");
+        await user.click(
+          within(banner).getByRole("button", { name: "升级到 WebSocket" }),
+        );
+        await waitFor(() => expect(reminder()).toBeNull());
+        expect(toast.warning).toHaveBeenCalled();
+        await upgradeLink();
+      });
+    });
+
+    it("keeps quiet when the app itself turned WebSocket off here", async () => {
+      await withCodexRelay("blocked", async () => {
+        renderHome();
+        await upgradeLink();
+        expect(reminder()).toBeNull();
+      });
+    });
+
+    it.each([
+      {},
+      { localRoutingNoticeConfirmed: true, codexAutoLocalRoutingPending: true },
+    ])("waits for the local routing invitation first: %o", async (settings) => {
+      settingsApi.get.mockResolvedValue(settings);
+      await withCodexRelay("upgradable", async () => {
+        renderHome();
+        await upgradeLink();
+        expect(reminder()).toBeNull();
+      });
+    });
   });
 
   describe("quick model menu", () => {
