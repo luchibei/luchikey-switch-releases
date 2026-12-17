@@ -164,6 +164,8 @@ pub struct TrayTexts {
     pub date_format: &'static str,
     /// 按档的额度写已用百分比（设置里「额度显示」选了已用）；不是文案，跟着文案一起传下去
     pub quota_used: bool,
+    /// 是否展示额度时间进度提示（设置里「显示额度消耗节奏」，默认开）
+    pub show_quota_pace: bool,
 }
 
 /// 将系统区域标识映射为托盘支持的语言码。
@@ -294,6 +296,7 @@ impl TrayTexts {
                 reset_at_time: "{label} quota resets at {when}",
                 date_format: "%b %-d",
                 quota_used: false,
+                show_quota_pace: true,
             },
             "ko" => Self {
                 show_main: "LuchiKey 열기",
@@ -370,6 +373,7 @@ impl TrayTexts {
                 reset_at_time: "{when}에 {label} 할당량 초기화",
                 date_format: "%-m월 %-d일",
                 quota_used: false,
+                show_quota_pace: true,
             },
             "de" => Self {
                 show_main: "LuchiKey öffnen",
@@ -448,6 +452,7 @@ impl TrayTexts {
                 reset_at_time: "Kontingent {label} wird um {when} zurückgesetzt",
                 date_format: "%-d.%-m.",
                 quota_used: false,
+                show_quota_pace: true,
             },
             "ru" => Self {
                 show_main: "Открыть LuchiKey",
@@ -524,6 +529,7 @@ impl TrayTexts {
                 reset_at_time: "Квота {label} сбросится в {when}",
                 date_format: "%d.%m",
                 quota_used: false,
+                show_quota_pace: true,
             },
             "tr" => Self {
                 show_main: "LuchiKey'i aç",
@@ -601,6 +607,7 @@ impl TrayTexts {
                 reset_at_time: "{label} kotası {when} saatinde sıfırlanır",
                 date_format: "%d.%m",
                 quota_used: false,
+                show_quota_pace: true,
             },
             "ja" => Self {
                 show_main: "LuchiKey を開く",
@@ -679,6 +686,7 @@ impl TrayTexts {
                 reset_at_time: "{label}の枠は {when} にリセット",
                 date_format: "%-m月%-d日",
                 quota_used: false,
+                show_quota_pace: true,
             },
             "zh-TW" => Self {
                 show_main: "開啟 LuchiKey",
@@ -755,6 +763,7 @@ impl TrayTexts {
                 reset_at_time: "{labelSp}額度 {when} 重置",
                 date_format: "%-m 月 %-d 日",
                 quota_used: false,
+                show_quota_pace: true,
             },
             _ => Self {
                 show_main: "打开 LuchiKey",
@@ -831,6 +840,7 @@ impl TrayTexts {
                 reset_at_time: "{labelSp}额度 {when} 重置",
                 date_format: "%-m 月 %-d 日",
                 quota_used: false,
+                show_quota_pace: true,
             },
         }
     }
@@ -844,6 +854,7 @@ impl TrayTexts {
         };
         Self {
             quota_used: settings.quota_shows_used(),
+            show_quota_pace: settings.tray_shows_quota_pace(),
             ..Self::from_language(language)
         }
     }
@@ -3185,6 +3196,9 @@ pub struct PanelQuota {
     /// 百分比是否按「已用」展示（同设置 `quota_shows_used`）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_used: bool,
+    /// 是否隐藏时间进度提示（同设置 `show_quota_pace == false`）；默认显示时不序列化。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_pace: bool,
     /// 这份额度快照的查询时间戳（Unix 毫秒），前端用它固定已过时间避免旧数据漂移。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queried_at: Option<i64>,
@@ -3257,6 +3271,7 @@ fn panel_quota(
             note: None,
             reset_credits: *reset_credits,
             shows_used: texts.quota_used,
+            hide_pace: !texts.show_quota_pace,
             queried_at: *queried_at,
         },
         QuotaView::Failed(_) => PanelQuota {
@@ -3264,6 +3279,7 @@ fn panel_quota(
             note: quota_note(texts, view, now),
             reset_credits: None,
             shows_used: texts.quota_used,
+            hide_pace: !texts.show_quota_pace,
             queried_at: None,
         },
     }

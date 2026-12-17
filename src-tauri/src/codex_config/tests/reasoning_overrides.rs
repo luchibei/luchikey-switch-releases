@@ -132,12 +132,7 @@ fn persistent_respects_model_support_endpoint_profile_and_custom_limits() {
     with_official_models(vec![astra_with_persistent()], || {
         for (config, model, profile, levels) in [
             (relay, ASTRA, ProxyChat, json!(OLD_FULL)),
-            (
-                relay,
-                "other",
-                NativeResponses,
-                json!(OLD_FULL),
-            ),
+            (relay, "other", NativeResponses, json!(OLD_FULL)),
         ] {
             let entries = catalog_for(
                 json!([{"model": model, "reasoningLevels": levels}]),

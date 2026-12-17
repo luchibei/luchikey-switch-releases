@@ -131,7 +131,11 @@ impl CodexLinkConfig {
 
     /// 选中的表里的地址（保留含控制字符的原始值，交由下游 `validate_url` 显式拒绝）。
     pub(super) fn base_url(&self) -> Option<String> {
-        let raw = self.table.as_ref()?.get("base_url").and_then(Item::as_str)?;
+        let raw = self
+            .table
+            .as_ref()?
+            .get("base_url")
+            .and_then(Item::as_str)?;
         if raw.chars().any(char::is_control) {
             return Some(raw.to_string());
         }
@@ -222,7 +226,10 @@ impl CodexLinkConfig {
                 .is_none_or(|api| api.eq_ignore_ascii_case("responses"))
             && Url::parse(endpoint)
                 .ok()
-                .and_then(|url| url.host_str().map(crate::proxy::request_compression::is_luchikey_gateway_host))
+                .and_then(|url| {
+                    url.host_str()
+                        .map(crate::proxy::request_compression::is_luchikey_gateway_host)
+                })
                 .unwrap_or(false)
         {
             table.insert("supports_websockets", toml_edit::value(true));

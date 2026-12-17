@@ -45,11 +45,18 @@ fn compute_update_check_total_timeout(endpoint_count: usize) -> Duration {
         .max(UPDATE_CHECK_MIN_TOTAL_TIMEOUT)
 }
 
-fn should_attempt_direct_fallback<F>(has_explicit_proxy: bool, urls: &[url::Url], mut resolve_effective: F) -> bool
+fn should_attempt_direct_fallback<F>(
+    has_explicit_proxy: bool,
+    urls: &[url::Url],
+    mut resolve_effective: F,
+) -> bool
 where
     F: FnMut(&str) -> Option<String>,
 {
-    has_explicit_proxy || urls.iter().any(|url| resolve_effective(url.as_str()).is_some())
+    has_explicit_proxy
+        || urls
+            .iter()
+            .any(|url| resolve_effective(url.as_str()).is_some())
 }
 /// 安装包下载总超时。
 const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -589,8 +596,8 @@ fn prioritize_updater_endpoints(
     effective_origin: Option<&str>,
 ) -> Vec<url::Url> {
     // 无登录态时默认优先 `.cc`，避免首跳打 `.com` 在国内超时。
-    let target_domain = crate::edition::resolve_luchikey_domain(effective_origin)
-        .unwrap_or("luchi.cc");
+    let target_domain =
+        crate::edition::resolve_luchikey_domain(effective_origin).unwrap_or("luchi.cc");
     let suffix = format!(".{target_domain}");
     urls.sort_by_key(|u| {
         let matches = u
@@ -710,7 +717,8 @@ async fn check_endpoints_sequentially(
     use_configured_proxy: bool,
 ) -> Result<Option<Update>, String> {
     if endpoints.is_empty() {
-        let (updater, total_timeout) = build_updater_for_endpoints(app, Vec::new(), use_configured_proxy)?;
+        let (updater, total_timeout) =
+            build_updater_for_endpoints(app, Vec::new(), use_configured_proxy)?;
         return tokio::time::timeout(total_timeout, updater.check())
             .await
             .map_err(|_| "检查更新超时，请检查网络或代理设置后重试".to_string())?
@@ -735,10 +743,7 @@ async fn check_endpoints_sequentially(
                 last_err = Some(format!("检查更新失败: {err}"));
             }
             Err(_) => {
-                log::warn!(
-                    "检查更新源 {} 超时",
-                    crate::url_for_log(endpoint.as_str())
-                );
+                log::warn!("检查更新源 {} 超时", crate::url_for_log(endpoint.as_str()));
                 last_err = Some("检查更新超时，请检查网络或代理设置后重试".to_string());
             }
         }
@@ -802,8 +807,10 @@ impl DownloadProgressWatch {
     fn record_bytes(&self, chunk_len: usize) {
         if chunk_len > 0 {
             self.received_any.store(true, Ordering::Release);
-            self.last_progress_ms
-                .store(self.started_at.elapsed().as_millis() as u64, Ordering::Release);
+            self.last_progress_ms.store(
+                self.started_at.elapsed().as_millis() as u64,
+                Ordering::Release,
+            );
         }
     }
 }
@@ -882,8 +889,8 @@ async fn run_download_with_progress(
             watch_for_cb.record_bytes(chunk_len);
             downloaded = downloaded.saturating_add(chunk_len as u64);
             let reached_end = content_len.is_some_and(|total| downloaded >= total);
-            let should_emit = reached_end
-                || last_emit.is_none_or(|ts| ts.elapsed() >= PROGRESS_EMIT_INTERVAL);
+            let should_emit =
+                reached_end || last_emit.is_none_or(|ts| ts.elapsed() >= PROGRESS_EMIT_INTERVAL);
             if should_emit {
                 last_emit = Some(Instant::now());
                 let _ = progress_handle.emit(
@@ -1471,9 +1478,8 @@ mod tests {
 
     #[test]
     fn macos_self_install_precheck_blocks_dmg_translocation_quote_and_readonly() {
-        let dmg = std::path::Path::new(
-            "/Volumes/LuchiKey/LuchiKey.app/Contents/MacOS/luchikey-switch",
-        );
+        let dmg =
+            std::path::Path::new("/Volumes/LuchiKey/LuchiKey.app/Contents/MacOS/luchikey-switch");
         assert_eq!(
             evaluate_macos_self_install_support(dmg, |_| true),
             Err("mounted_dmg_volume")
@@ -1495,15 +1501,15 @@ mod tests {
             Err("path_contains_single_quote")
         );
 
-        let normal = std::path::Path::new(
-            "/Applications/LuchiKey.app/Contents/MacOS/luchikey-switch",
-        );
+        let normal =
+            std::path::Path::new("/Applications/LuchiKey.app/Contents/MacOS/luchikey-switch");
         assert_eq!(
             evaluate_macos_self_install_support(normal, |_| false),
             Err("bundle_parent_not_writable")
         );
         assert_eq!(
-            evaluate_macos_self_install_support(normal, |p| p == std::path::Path::new("/Applications")),
+            evaluate_macos_self_install_support(normal, |p| p
+                == std::path::Path::new("/Applications")),
             Err("bundle_not_writable")
         );
         assert_eq!(
@@ -1523,8 +1529,14 @@ mod tests {
                 "count={count}: total ({total:?}) must exceed serial budget ({serial_max:?})"
             );
         }
-        assert_eq!(compute_update_check_total_timeout(3), Duration::from_secs(47));
-        assert_eq!(compute_update_check_total_timeout(4), Duration::from_secs(61));
+        assert_eq!(
+            compute_update_check_total_timeout(3),
+            Duration::from_secs(47)
+        );
+        assert_eq!(
+            compute_update_check_total_timeout(4),
+            Duration::from_secs(61)
+        );
     }
 
     #[test]
@@ -1535,7 +1547,8 @@ mod tests {
         ];
         assert!(should_attempt_direct_fallback(true, &urls, |_| None));
         assert!(should_attempt_direct_fallback(false, &urls, |u| {
-            u.contains("luchi.cc").then(|| "http://127.0.0.1:7890".to_string())
+            u.contains("luchi.cc")
+                .then(|| "http://127.0.0.1:7890".to_string())
         }));
         assert!(!should_attempt_direct_fallback(false, &urls, |_| None));
     }

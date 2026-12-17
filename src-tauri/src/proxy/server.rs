@@ -622,12 +622,11 @@ fn listen_socket_addr(listen_address: &str, port: u16) -> Result<SocketAddr, Pro
     let ip = if host.eq_ignore_ascii_case("localhost") {
         IpAddr::V4(Ipv4Addr::LOCALHOST)
     } else {
-        host.parse::<IpAddr>()
-            .map_err(|_| {
-                ProxyError::BindFailed(format!(
-                    "监听地址「{listen_address}」不对。请到「设置 → 本地路由」把监听地址改成 127.0.0.1"
-                ))
-            })?
+        host.parse::<IpAddr>().map_err(|_| {
+            ProxyError::BindFailed(format!(
+                "监听地址「{listen_address}」不对。请到「设置 → 本地路由」把监听地址改成 127.0.0.1"
+            ))
+        })?
     };
     Ok(SocketAddr::new(ip, port))
 }

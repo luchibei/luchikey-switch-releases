@@ -2477,7 +2477,10 @@ mod tests {
             toml::from_str(settings["config"].as_str().unwrap()).expect("valid toml");
         assert_eq!(parsed["model"].as_str(), Some("gpt-6.2-sol"));
         let custom = &parsed["model_providers"]["custom"];
-        assert_eq!(custom["base_url"].as_str(), Some("https://sub2api.luchi.cc/v1"));
+        assert_eq!(
+            custom["base_url"].as_str(),
+            Some("https://sub2api.luchi.cc/v1")
+        );
         assert_eq!(custom["supports_websockets"].as_bool(), Some(true));
         assert_eq!(
             custom["model_catalog_url"].as_str(),

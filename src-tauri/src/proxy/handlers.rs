@@ -40,8 +40,8 @@ use super::{
         create_logged_passthrough_stream_with_model_rewrite,
         create_logged_passthrough_stream_with_terminal_hook, create_usage_collector,
         is_sse_response, prepare_downstream_response_headers, process_response, read_decoded_body,
-        strip_entity_headers_for_rebuilt_body,
-        terminal_value_response_succeeded, usage_logging_enabled, SseUsageCollector,
+        strip_entity_headers_for_rebuilt_body, terminal_value_response_succeeded,
+        usage_logging_enabled, SseUsageCollector,
     },
     server::ProxyState,
     sse::{strip_sse_field, SseBlocks},
@@ -378,7 +378,7 @@ async fn handle_messages_for_app(
     let body_bytes = read_request_body_limited(body, MAX_REQUEST_BODY_BYTES).await?;
     let body_bytes = decode_request_body(tag, &mut headers, body_bytes)?;
     let mut body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
     let stack = match resolve_stack_target(&state, &app_type, &mut body) {
         Ok(stack) => stack,
         Err(rejected) => return Ok(*rejected),
@@ -1157,7 +1157,7 @@ pub async fn handle_chat_completions(
     let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
     let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
     let mut body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
     let stack = match resolve_stack_target(&state, &AppType::Codex, &mut body) {
         Ok(stack) => stack,
         Err(rejected) => return Ok(*rejected),
@@ -1297,7 +1297,7 @@ async fn handle_responses_for_app(
     let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
     let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
     let mut body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
     let stack = match resolve_stack_target(&state, &app_type, &mut body) {
         Ok(stack) => stack,
         Err(rejected) => return Ok(*rejected),
@@ -2825,7 +2825,7 @@ pub async fn handle_gemini(
         Value::Null
     } else {
         serde_json::from_slice(&body_bytes)
-            .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?
+            .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?
     };
 
     // Gemini 的模型名称在 URI 中
@@ -2914,7 +2914,7 @@ pub async fn handle_agy(
         Value::Null
     } else {
         serde_json::from_slice(&body_bytes)
-            .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?
+            .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?
     };
 
     let mut body = body;
@@ -5304,13 +5304,18 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         };
         let body = codex_proxy_error_json("LuchiKey", "gpt-5.4", "/responses", &error);
         let text = body.to_string();
-        assert!(text.contains("Upstream service temporarily unavailable"), "{text}");
+        assert!(
+            text.contains("Upstream service temporarily unavailable"),
+            "{text}"
+        );
         assert!(!text.contains("cicadas"), "{text}");
         assert!(!text.contains("new-api"), "{text}");
         assert!(!text.contains("ch-42"), "{text}");
 
-        let timeout_err = ProxyError::Timeout("timeout hitting https://api2.cicadas.top".to_string());
-        let timeout_body = codex_proxy_error_json("LuchiKey", "gpt-5.4", "/responses", &timeout_err);
+        let timeout_err =
+            ProxyError::Timeout("timeout hitting https://api2.cicadas.top".to_string());
+        let timeout_body =
+            codex_proxy_error_json("LuchiKey", "gpt-5.4", "/responses", &timeout_err);
         assert_eq!(timeout_body["error"]["code"], "luchikey_timeout");
         assert!(!timeout_body.to_string().contains("cicadas"));
     }
@@ -7214,6 +7219,68 @@ mod stack_tests {
                 text.matches("response.completed").count(),
                 2,
                 "expected event + data type for response.completed (chunk_size={chunk_size})"
+            );
+        }
+    }
+
+    /// 客户端发来的请求体不是合法 JSON 属于请求错误（400），不是代理内部错误（500）：
+    /// 5xx 会让 Claude Code / Codex 反复重试，还会被当成代理故障记录。
+    #[tokio::test]
+    async fn malformed_json_request_body_is_rejected_with_400() {
+        fn malformed(path: &str) -> axum::extract::Request {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from("{\"model\":"))
+                .unwrap()
+        }
+        let state = proxy_state();
+        let results = [
+            (
+                "messages",
+                handle_messages(State(state.clone()), malformed("/v1/messages")).await,
+            ),
+            (
+                "responses",
+                handle_responses(State(state.clone()), malformed("/v1/responses")).await,
+            ),
+            (
+                "chat",
+                handle_chat_completions(State(state.clone()), malformed("/v1/chat/completions"))
+                    .await,
+            ),
+            (
+                "gemini",
+                handle_gemini(
+                    State(state.clone()),
+                    "/v1beta/models/gemini-x:generateContent".parse().unwrap(),
+                    malformed("/v1beta/models/gemini-x:generateContent"),
+                )
+                .await,
+            ),
+            (
+                "agy",
+                handle_agy(
+                    State(state),
+                    "/agy/v1beta/models/gemini-x:generateContent"
+                        .parse()
+                        .unwrap(),
+                    malformed("/agy/v1beta/models/gemini-x:generateContent"),
+                )
+                .await,
+            ),
+        ];
+        for (name, result) in results {
+            let err = result.expect_err(name);
+            assert!(
+                matches!(err, ProxyError::InvalidRequest(_)),
+                "{name}: expected InvalidRequest, got {err:?}"
+            );
+            assert_eq!(
+                err.into_response().status(),
+                StatusCode::BAD_REQUEST,
+                "{name}"
             );
         }
     }

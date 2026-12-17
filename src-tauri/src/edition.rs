@@ -25,7 +25,13 @@ pub const HOME_CN_URL: &str = "https://sub2api.luchikey.cn";
 /// 海外/兜底备用官网。
 pub const HOME_FALLBACK_URL: &str = "https://sub2api.luchikey.com";
 /// 允许作为控制台/账号通信目标的所有官方域名（主域优先）。
-pub const HOME_URLS: &[&str] = &[HOME_URL, HOME_AI_URL, HOME_ORG_URL, HOME_CN_URL, HOME_FALLBACK_URL];
+pub const HOME_URLS: &[&str] = &[
+    HOME_URL,
+    HOME_AI_URL,
+    HOME_ORG_URL,
+    HOME_CN_URL,
+    HOME_FALLBACK_URL,
+];
 
 /// 在线生图 / 对话工作室地址（一键带登录进入用，见 `relay_account::studio`）。
 pub const IMAGE_STUDIO_URL: &str = "https://image.luchi.cc";
@@ -72,7 +78,13 @@ pub fn is_accepted_deeplink_scheme(scheme: &str) -> bool {
         .any(|accepted| accepted.eq_ignore_ascii_case(scheme))
 }
 
-const OFFICIAL_SITE_DOMAINS: &[&str] = &["luchi.cc", "luchikeyai.com", "luchikey.org", "luchikey.cn", "luchikey.com"];
+const OFFICIAL_SITE_DOMAINS: &[&str] = &[
+    "luchi.cc",
+    "luchikeyai.com",
+    "luchikey.org",
+    "luchikey.cn",
+    "luchikey.com",
+];
 
 pub(crate) fn resolve_luchikey_domain(relay_host_or_url: Option<&str>) -> Option<&'static str> {
     let raw = relay_host_or_url.map(str::trim).filter(|s| !s.is_empty())?;
@@ -374,12 +386,9 @@ mod tests {
             .pointer("/plugins/updater/endpoints")
             .and_then(serde_json::Value::as_array)
             .expect("updater endpoints array");
-        assert!(
-            endpoints
-                .iter()
-                .any(|v| v.as_str()
-                    == Some("https://static.luchi.cc/luchikey-switch/latest.json"))
-        );
+        assert!(endpoints
+            .iter()
+            .any(|v| v.as_str() == Some("https://static.luchi.cc/luchikey-switch/latest.json")));
     }
 
     #[test]

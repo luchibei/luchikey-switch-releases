@@ -360,20 +360,14 @@ mod unit_tests {
             crate::edition::HOME_URL,
         )
         .unwrap();
-        assert_eq!(
-            img,
-            "https://image.luchi.cc/?handoff=handoff_token_012345"
-        );
+        assert_eq!(img, "https://image.luchi.cc/?handoff=handoff_token_012345");
         let chat = build_handoff_url(
             StudioTarget::Chat,
             "handoff_token_012345",
             crate::edition::HOME_URL,
         )
         .unwrap();
-        assert_eq!(
-            chat,
-            "https://chat.luchi.cc/?handoff=handoff_token_012345"
-        );
+        assert_eq!(chat, "https://chat.luchi.cc/?handoff=handoff_token_012345");
         let img_cn = build_handoff_url(
             StudioTarget::Image,
             "handoff_token_012345",

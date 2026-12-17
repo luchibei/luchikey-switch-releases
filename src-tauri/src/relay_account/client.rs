@@ -346,8 +346,7 @@ impl GatewayClient {
             let reachable = match outcome {
                 Ok(_) => true,
                 Err(err) => {
-                    !err.is_transport
-                        && err.http_status.is_some_and(Self::is_sticky_http_status)
+                    !err.is_transport && err.http_status.is_some_and(Self::is_sticky_http_status)
                 }
             };
             if reachable {
@@ -605,8 +604,9 @@ impl GatewayClient {
             }
         }
 
-        Err(first_transport_err
-            .unwrap_or_else(|| RelayError::new(RelayErrorKind::Network, "all gateway origins failed")))
+        Err(first_transport_err.unwrap_or_else(|| {
+            RelayError::new(RelayErrorKind::Network, "all gateway origins failed")
+        }))
     }
 
     fn can_fallback_retry(request: &ApiRequest, is_connect_err: bool) -> bool {
@@ -2118,7 +2118,10 @@ mod tests {
 
         let started = Instant::now();
         let res: serde_json::Value = client
-            .send(&ApiRequest::get("/ping").with_timeout(Duration::from_secs(5)), None)
+            .send(
+                &ApiRequest::get("/ping").with_timeout(Duration::from_secs(5)),
+                None,
+            )
             .await
             .unwrap();
         let elapsed = started.elapsed();

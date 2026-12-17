@@ -480,10 +480,7 @@ pub fn refresh_if_system_proxy_changed() -> bool {
 #[allow(dead_code)]
 pub fn refresh_system_proxy() {
     invalidate_system_proxy_cache();
-    let explicit_proxy = PROXY_STATE
-        .read()
-        .ok()
-        .and_then(|s| s.proxy_url.clone());
+    let explicit_proxy = PROXY_STATE.read().ok().and_then(|s| s.proxy_url.clone());
     if let Some(proxy_url) = explicit_proxy {
         let _ = apply_proxy(Some(&proxy_url));
     } else if !refresh_if_system_proxy_changed() {
@@ -497,10 +494,7 @@ pub fn refresh_system_proxy() {
 /// 同时与 `system_proxy_no_redirect_candidate` 协同完成系统代理退出后的无感自愈）。
 ///
 /// `pool` 决定用哪个连接池，见 [`UploadPool`]。
-pub(crate) fn forwarder_no_redirect_for_url(
-    url: &str,
-    pool: UploadPool,
-) -> Result<Client, String> {
+pub(crate) fn forwarder_no_redirect_for_url(url: &str, pool: UploadPool) -> Result<Client, String> {
     if is_loopback_url(url) {
         return direct_no_redirect_client();
     }
@@ -1055,11 +1049,7 @@ mod macos_proxy {
             encoding: u32,
         ) -> u8;
         fn CFNumberGetTypeID() -> usize;
-        fn CFNumberGetValue(
-            number: *const c_void,
-            the_type: isize,
-            value_ptr: *mut c_void,
-        ) -> u8;
+        fn CFNumberGetValue(number: *const c_void, the_type: isize, value_ptr: *mut c_void) -> u8;
         fn CFArrayGetTypeID() -> usize;
         fn CFArrayGetCount(the_array: *const c_void) -> isize;
         fn CFArrayGetValueAtIndex(the_array: *const c_void, idx: isize) -> *const c_void;
@@ -2518,21 +2508,19 @@ mod tests {
         tokio::spawn(async move {
             while let Ok((stream, _)) = upstream.accept().await {
                 tokio::spawn(
-                    hyper::server::conn::http2::Builder::new(
-                        hyper_util::rt::TokioExecutor::new(),
-                    )
-                    .initial_stream_window_size(16 * 1024 * 1024)
-                    .initial_connection_window_size(16 * 1024 * 1024)
-                    .serve_connection(
-                        hyper_util::rt::TokioIo::new(stream),
-                        hyper::service::service_fn(
-                            |req: hyper::Request<hyper::body::Incoming>| async move {
-                                use http_body_util::BodyExt;
-                                let got = req.into_body().collect().await?.to_bytes().len();
-                                Ok::<_, hyper::Error>(hyper::Response::new(got.to_string()))
-                            },
+                    hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+                        .initial_stream_window_size(16 * 1024 * 1024)
+                        .initial_connection_window_size(16 * 1024 * 1024)
+                        .serve_connection(
+                            hyper_util::rt::TokioIo::new(stream),
+                            hyper::service::service_fn(
+                                |req: hyper::Request<hyper::body::Incoming>| async move {
+                                    use http_body_util::BodyExt;
+                                    let got = req.into_body().collect().await?.to_bytes().len();
+                                    Ok::<_, hyper::Error>(hyper::Response::new(got.to_string()))
+                                },
+                            ),
                         ),
-                    ),
                 );
             }
         });
@@ -2999,7 +2987,8 @@ mod tests {
             exclude_simple_hostnames: true,
         };
         assert_eq!(
-            resolve_macos_proxy_from_snapshot("https://api.luchi.cc/v1/responses", &snap).as_deref(),
+            resolve_macos_proxy_from_snapshot("https://api.luchi.cc/v1/responses", &snap)
+                .as_deref(),
             Some("http://127.0.0.1:7891")
         );
         assert_eq!(

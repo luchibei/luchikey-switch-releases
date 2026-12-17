@@ -5,7 +5,7 @@
 //! Falls back to hyper-util Client (title-case headers) when raw write is not feasible.
 //! Idle upstream connections are reused through `upstream_pool`.
 //! A failed pooled exchange gets one fresh raw attempt when no bytes reached TCP
-//! or when replacing the existing direct-path replay via hyper-util.
+//! or when a direct request uses a safe HTTP method.
 
 use super::upstream_pool::{
     self, PoolKey, PooledIo, PooledStream, ProxySocket, RawRequest, Taken, TrackedBody,
@@ -679,21 +679,22 @@ async fn exchange_raw_request(
     direct: bool,
     connect: impl Future<Output = Result<PooledStream, ProxyError>>,
 ) -> Result<ProxyResponse, RawExchangeError> {
-    let idempotent = method.is_idempotent();
+    // A lost response does not mean the upstream failed to process a POST.
+    // Only safe methods may be retried once delivery is ambiguous.
+    let can_replay = direct && method.is_safe();
     let fresh_error = if let Taken::Idle(stream) = pool.take(key) {
         log::debug!("[UpstreamPool] upstream connection: reused idle connection");
         let error = match upstream_pool::write_raw_request(pool, key, &request, stream).await {
             Ok(io) => match do_hyper_response(io, method.clone()).await {
                 Ok(response) => return Ok(response),
-                // 响应阶段失败时请求字节已发出：非幂等方法（如 POST）严禁重放
-                Err(error) if direct && idempotent => error,
+                Err(error) if can_replay => error,
                 Err(error) => return Err(RawExchangeError::Final(error)),
             },
-            // 仅在未写出任何字节（或直连幂等方法）时允许在新连接上重试
-            Err(failure) if !failure.wrote_bytes || (direct && idempotent) => failure.error,
+            Err(failure) if can_replay || !failure.wrote_bytes => failure.error,
             Err(failure) => return Err(RawExchangeError::Final(failure.error)),
         };
         log::debug!("[UpstreamPool] retrying on a new raw connection: {error}");
+        // The fresh connection is the last attempt, even if it fails to connect.
         RawExchangeError::Final
     } else {
         log::debug!("[UpstreamPool] upstream connection: opened new connection (none idle)");
@@ -708,20 +709,18 @@ async fn exchange_raw_request(
     let io = upstream_pool::write_raw_request(pool, key, &request, stream)
         .await
         .map_err(|failure| {
-            if !failure.wrote_bytes || idempotent {
-                fresh_error(failure.error)
-            } else {
+            if failure.wrote_bytes && !can_replay {
                 RawExchangeError::Final(failure.error)
+            } else {
+                fresh_error(failure.error)
             }
         })?;
     do_hyper_response(io, method.clone())
         .await
-        .map_err(|error| {
-            if idempotent {
-                fresh_error(error)
-            } else {
-                RawExchangeError::Final(error)
-            }
+        .map_err(if can_replay {
+            fresh_error
+        } else {
+            RawExchangeError::Final
         })
 }
 
@@ -1600,16 +1599,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn direct_replay_after_a_reused_connection_fails_stays_raw_and_runs_once() {
-        let send_get = |url: String| async move {
-            let uri: http::Uri = url.parse().unwrap();
-            let (_method, headers, cases, _body) = pool_test_request();
-            send_raw_request(&uri, &http::Method::GET, &headers, &cases, &[], None).await
-        };
-        let get_raw = {
-            let (_method, headers, cases, _body) = pool_test_request();
-            build_raw_request(&http::Method::GET, "/v1/messages", &headers, &cases, &[])
-        };
+    async fn direct_post_is_not_replayed_after_the_upstream_received_it() {
+        for reused in [false, true] {
+            let expected = if reused { 2 } else { 1 };
+            let server = TestServer::start_script(move |request| {
+                (request.index != expected).then(|| Reply::fixed(request.bytes.clone()))
+            })
+            .await;
+            let url = server.url();
+            if reused {
+                send_and_expect_echo(&url, None).await;
+                assert_pooled_again(&UpstreamPool::global(), &pool_key_for(&server)).await;
+            }
+            let result = send_raw(&url, None).await;
+            assert_eq!(
+                server.requests(),
+                vec![standard_raw_request_bytes(); expected]
+            );
+            assert_eq!(server.accepted(), 1);
+            assert!(matches!(result, Err(ProxyError::ForwardFailed(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_get_replay_after_a_reused_connection_fails_stays_raw_and_runs_once() {
         for retry_succeeds in [true, false] {
             let server = TestServer::start_script(move |request| match request.index {
                 2 => None,
@@ -1618,39 +1631,38 @@ mod tests {
             })
             .await;
             let url = server.url();
-            let first = send_get(url.clone()).await.expect("initial GET");
-            assert_eq!(first.status(), http::StatusCode::OK);
-            let _ = first.bytes_with_limit(1 << 20).await.unwrap();
+            send_and_expect_echo(&url, None).await;
             assert_pooled_again(&UpstreamPool::global(), &pool_key_for(&server)).await;
 
-            let result = send_get(url).await;
+            let (_, headers, cases, _) = pool_test_request();
+            let expected =
+                build_raw_request(&http::Method::GET, "/v1/messages", &headers, &cases, &[]);
+            let mut extensions = http::Extensions::new();
+            extensions.insert(cases);
+            let result = send_request(
+                url.parse().unwrap(),
+                "pool-test",
+                http::Method::GET,
+                headers,
+                extensions,
+                vec![],
+                Duration::from_secs(30),
+                None,
+            )
+            .await;
             if retry_succeeds {
-                let response =
-                    result.expect("idempotent GET should retry on a fresh raw connection");
+                let response = result.expect("a fresh raw connection should recover the request");
                 let echoed = response.bytes_with_limit(1 << 20).await.unwrap();
-                assert_eq!(echoed.as_ref(), get_raw.as_slice());
+                assert_eq!(echoed.as_ref(), expected.as_slice());
             } else {
-                assert!(matches!(result, Err(RawExchangeError::Final(_))));
+                assert!(matches!(result, Err(ProxyError::ForwardFailed(_))));
             }
-            assert_eq!(server.requests(), vec![get_raw.clone(); 3]);
+            assert_eq!(
+                server.requests(),
+                vec![standard_raw_request_bytes(), expected.clone(), expected]
+            );
             assert_eq!(server.accepted(), 2);
         }
-    }
-
-    #[tokio::test]
-    async fn direct_does_not_replay_a_reused_post_after_the_upstream_received_it() {
-        let server = TestServer::start_script(|request| {
-            (request.index != 2).then(|| Reply::fixed(request.bytes.clone()))
-        })
-        .await;
-        let url = server.url();
-        send_and_expect_echo(&url, None).await;
-        assert_pooled_again(&UpstreamPool::global(), &pool_key_for(&server)).await;
-
-        let result = send_raw(&url, None).await;
-        assert!(matches!(result, Err(ProxyError::ForwardFailed(_))));
-        assert_eq!(server.requests(), vec![standard_raw_request_bytes(); 2]);
-        assert_eq!(server.accepted(), 1);
     }
 
     #[tokio::test]

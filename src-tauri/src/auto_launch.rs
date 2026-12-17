@@ -378,7 +378,9 @@ mod tests {
     #[test]
     fn format_auto_launch_paths_quotes_spaces_for_windows_and_linux() {
         assert_eq!(
-            format_windows_auto_launch_path(r"C:\Users\Alice\AppData\Local\Programs\LuchiKey Switch\luchikey-switch.exe"),
+            format_windows_auto_launch_path(
+                r"C:\Users\Alice\AppData\Local\Programs\LuchiKey Switch\luchikey-switch.exe"
+            ),
             r#""C:\Users\Alice\AppData\Local\Programs\LuchiKey Switch\luchikey-switch.exe""#
         );
         assert_eq!(

@@ -919,9 +919,7 @@ mod tests {
                 let mut buf = [0u8; 1024];
                 let _ = socket.read(&mut buf).await;
                 let _ = socket
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-                    )
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
                     .await;
             }
         });
@@ -943,20 +941,17 @@ mod tests {
         // 这里 target_url 是 127.0.0.1，直接用 `probe_reachability` 证明 proxied_client 会失败，
         // 再用 `build_direct_probe_client` 证明直连客户端能成功。
         let target_url = format!("http://{target_addr}");
-        assert!(
-            StreamCheckService::probe_reachability(
-                &proxied_client,
-                &target_url,
-                std::time::Duration::from_secs(3),
-                None
-            )
-            .await
-            .is_err()
-        );
-        let direct = StreamCheckService::build_direct_probe_client(
+        assert!(StreamCheckService::probe_reachability(
+            &proxied_client,
+            &target_url,
             std::time::Duration::from_secs(3),
+            None
         )
-        .unwrap();
+        .await
+        .is_err());
+        let direct =
+            StreamCheckService::build_direct_probe_client(std::time::Duration::from_secs(3))
+                .unwrap();
         let status = StreamCheckService::probe_reachability(
             &direct,
             &target_url,

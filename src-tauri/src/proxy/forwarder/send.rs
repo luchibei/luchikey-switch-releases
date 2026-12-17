@@ -205,7 +205,12 @@ impl LuchiKeyDomainHealth {
         configured_idx: usize,
         now: Instant,
     ) -> DomainFailoverPlan<'_> {
-        self.plan_order_at_len(family_key, configured_idx, LUCHIKEY_DOMAIN_SUFFIXES.len(), now)
+        self.plan_order_at_len(
+            family_key,
+            configured_idx,
+            LUCHIKEY_DOMAIN_SUFFIXES.len(),
+            now,
+        )
     }
 
     pub(crate) fn plan_order_at_len(
@@ -320,7 +325,12 @@ impl LuchiKeyDomainHealth {
         );
     }
 
-    pub(crate) fn refresh_fallback_timer_at(&self, family_key: &str, configured_idx: usize, now: Instant) {
+    pub(crate) fn refresh_fallback_timer_at(
+        &self,
+        family_key: &str,
+        configured_idx: usize,
+        now: Instant,
+    ) {
         let configured_idx = configured_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
         let mut map = self
             .entries
@@ -364,7 +374,12 @@ impl LuchiKeyDomainHealth {
     }
 
     #[cfg(test)]
-    pub(crate) fn force_fallback_age_for_test(&self, family_key: &str, active_index: usize, age: Duration) {
+    pub(crate) fn force_fallback_age_for_test(
+        &self,
+        family_key: &str,
+        active_index: usize,
+        age: Duration,
+    ) {
         let mut map = self
             .entries
             .lock()
@@ -644,7 +659,12 @@ impl RequestForwarder {
         let body_bytes = body_bytes.into();
         let (family_key, configured_idx) =
             split_luchikey_gateway_host(configured_host).expect("test host must be LuchiKey host");
-        let plan = health.plan_order_at_len(&family_key, configured_idx, domain_urls.len(), Instant::now());
+        let plan = health.plan_order_at_len(
+            &family_key,
+            configured_idx,
+            domain_urls.len(),
+            Instant::now(),
+        );
         let mut candidates = Vec::with_capacity(domain_urls.len());
         for domain_idx in &plan.order {
             let url = domain_urls[*domain_idx];
@@ -1555,7 +1575,12 @@ mod tests {
             }
             server.abort();
 
-            let received: Vec<_> = recorded.lock().unwrap().iter().map(|r| r.body.len()).collect();
+            let received: Vec<_> = recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.body.len())
+                .collect();
             assert_eq!(received, sizes);
             assert_eq!(accepts.load(Ordering::SeqCst), 2);
         }
@@ -1803,7 +1828,10 @@ mod tests {
 
             let ok_reqs = ok_recorded.lock().unwrap();
             assert_eq!(ok_reqs.len(), 1);
-            assert_eq!(ok_reqs[0].content_encoding.as_deref(), Some(UPLOAD_ENCODING));
+            assert_eq!(
+                ok_reqs[0].content_encoding.as_deref(),
+                Some(UPLOAD_ENCODING)
+            );
             let decoded_ok = zstd::decode_all(&ok_reqs[0].body[..]).unwrap();
             assert_eq!(decoded_ok, payload);
         }
@@ -1879,11 +1907,26 @@ mod tests {
         let health = LuchiKeyDomainHealth::new();
         let t0 = Instant::now();
 
-        assert_eq!(health.plan_order_at("sub2api", 0, t0).order, [0, 1, 2, 3, 4]);
-        assert_eq!(health.plan_order_at("sub2api", 1, t0).order, [1, 2, 3, 4, 0]);
-        assert_eq!(health.plan_order_at("sub2api", 2, t0).order, [2, 3, 4, 0, 1]);
-        assert_eq!(health.plan_order_at("sub2api", 3, t0).order, [3, 4, 0, 1, 2]);
-        assert_eq!(health.plan_order_at("sub2api", 4, t0).order, [4, 0, 1, 2, 3]);
+        assert_eq!(
+            health.plan_order_at("sub2api", 0, t0).order,
+            [0, 1, 2, 3, 4]
+        );
+        assert_eq!(
+            health.plan_order_at("sub2api", 1, t0).order,
+            [1, 2, 3, 4, 0]
+        );
+        assert_eq!(
+            health.plan_order_at("sub2api", 2, t0).order,
+            [2, 3, 4, 0, 1]
+        );
+        assert_eq!(
+            health.plan_order_at("sub2api", 3, t0).order,
+            [3, 4, 0, 1, 2]
+        );
+        assert_eq!(
+            health.plan_order_at("sub2api", 4, t0).order,
+            [4, 0, 1, 2, 3]
+        );
 
         let p1 = health.plan_order_at("sub2api", 0, t0);
         health.commit_healthy_at("sub2api", 0, p1.start_epoch, 1, t0);
@@ -2515,7 +2558,10 @@ mod tests {
             Some(UPLOAD_ENCODING)
         );
         let cn_recorded = cn_reqs.lock().unwrap();
-        assert_eq!(cn_recorded[0].content_encoding.as_deref(), Some(UPLOAD_ENCODING));
+        assert_eq!(
+            cn_recorded[0].content_encoding.as_deref(),
+            Some(UPLOAD_ENCODING)
+        );
         assert_eq!(cn_recorded[1].content_encoding, None);
         assert_eq!(cn_recorded[1].body, payload);
 

@@ -64,10 +64,10 @@ mod proxy;
 // LuchiKey 版：应用里的中转站账号（登录、余额、Key）
 mod relay_account;
 // LuchiKey 版：应用里的中转站控制台窗口
-mod relay_console;
 mod qoder_accounts;
 pub mod qoder_config;
 pub mod qoder_models;
+mod relay_console;
 mod services;
 mod session_manager;
 mod settings;
@@ -1561,8 +1561,8 @@ pub fn run() {
             {
                 #[cfg(target_os = "linux")]
                 {
-                    // Use Tauri's path API to get correct path (includes app identifier)
-                    // tauri-plugin-deep-link writes to: ~/.local/share/com.luchikey.switch/applications/<binary>-handler.desktop
+                    // Use Tauri's path API: on Linux data_dir() is $XDG_DATA_HOME or ~/.local/share
+                    // tauri-plugin-deep-link writes to: ~/.local/share/applications/<binary>-handler.desktop
                     // Only register if .desktop file doesn't exist, Exec= changed, or any expected scheme is missing
                     // The plugin names the file after the running binary (`<binary>-handler.desktop`),
                     // so derive it instead of hardcoding upstream's binary name.
@@ -2127,6 +2127,7 @@ pub fn run() {
             commands::import_default_config,
             commands::get_claude_desktop_status,
             commands::get_agy_desktop_status,
+            commands::get_dsh_desktop_status,
             commands::get_agy_admin_gateway_path,
             commands::get_claude_desktop_default_routes,
             commands::import_claude_desktop_providers_from_claude,
@@ -2419,12 +2420,12 @@ pub fn run() {
             commands::get_request_detail,
             commands::get_model_pricing,
             commands::update_model_pricing,
-            commands::update_model_pricing_batch,
             commands::delete_model_pricing,
             commands::get_models_dev_sync_config,
             commands::save_models_dev_sync_config,
             commands::record_models_dev_sync_result,
             commands::fetch_models_dev,
+            commands::fetch_modelinfo_dev,
             // Session usage sync
             commands::sync_session_usage,
             commands::rebuild_codex_usage,
@@ -3186,7 +3187,9 @@ fn macos_app_bundle_from_binary(binary: &std::path::Path) -> Option<std::path::P
 }
 
 #[cfg(target_os = "macos")]
-fn open_relaunch_log_stdio(log_path: &std::path::Path) -> (std::process::Stdio, std::process::Stdio) {
+fn open_relaunch_log_stdio(
+    log_path: &std::path::Path,
+) -> (std::process::Stdio, std::process::Stdio) {
     use std::os::unix::fs::OpenOptionsExt;
     use std::process::Stdio;
 
@@ -3695,10 +3698,18 @@ MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch-other;
 
     #[test]
     fn macos_deferred_lightweight_skips_when_deeplink_arrives() {
-        assert!(super::should_enter_deferred_lightweight_mode(false, true, false));
-        assert!(!super::should_enter_deferred_lightweight_mode(true, true, false));
-        assert!(!super::should_enter_deferred_lightweight_mode(false, false, false));
-        assert!(!super::should_enter_deferred_lightweight_mode(false, true, true));
+        assert!(super::should_enter_deferred_lightweight_mode(
+            false, true, false
+        ));
+        assert!(!super::should_enter_deferred_lightweight_mode(
+            true, true, false
+        ));
+        assert!(!super::should_enter_deferred_lightweight_mode(
+            false, false, false
+        ));
+        assert!(!super::should_enter_deferred_lightweight_mode(
+            false, true, true
+        ));
     }
 
     #[test]

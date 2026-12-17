@@ -207,7 +207,10 @@ impl GatewayClient {
     }
 
     /// 拿一把 Key 要一次模型列表，回状态码、（解压后的）回应体与单域独立耗时（支持多域回退、死代理记忆与粘性提交）
-    async fn fetch_models(&self, key: &str) -> Result<(StatusCode, Vec<u8>, u64), (RelayError, u64)> {
+    async fn fetch_models(
+        &self,
+        key: &str,
+    ) -> Result<(StatusCode, Vec<u8>, u64), (RelayError, u64)> {
         let (start_epoch, active_idx, indices) = self.candidate_origin_indices_and_epoch();
         let mut last_err = None;
         for idx in indices {
