@@ -154,8 +154,10 @@ fn startup_database_commands_yield_during_session_sync_contention() {
         cache_read_cost_per_million: "0".into(),
         cache_creation_cost_per_million: "0".into(),
     };
-    let sync = query!(get_models_dev_sync_config);
+    let mut sync = query!(get_models_dev_sync_config);
     let source = sync.config.source;
+    // Off by default in the LuchiKey edition.
+    sync.config.auto_sync_enabled = true;
     query!(save_models_dev_sync_config, sync.config);
     assert_eq!(
         query!(

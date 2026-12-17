@@ -663,6 +663,15 @@ mod tests {
         drop(env);
     }
 
+    /// LuchiKey 版默认不自动同步价格；验证自动同步写入的测试要先打开。
+    fn turn_auto_sync_on(db: &Database) {
+        let config = ModelsDevSyncConfig {
+            auto_sync_enabled: true,
+            ..Default::default()
+        };
+        save_models_dev_sync_config(db, config).expect("turn automatic price sync on");
+    }
+
     fn sample_pricing() -> ModelPricingInfo {
         ModelPricingInfo {
             model_id: "custom-model".to_string(),
@@ -678,6 +687,7 @@ mod tests {
     #[serial]
     fn failed_sql_commit_restores_pricing_file_for_update_and_delete() {
         with_test_home(|db, path| {
+            turn_auto_sync_on(db);
             update_model_pricing(db, sample_pricing()).unwrap();
             let original = fs::read(path).unwrap();
             #[cfg(unix)]
@@ -843,6 +853,7 @@ mod tests {
     #[serial]
     fn models_dev_batch_sync_overwrites_existing_manual_pricing() {
         with_test_home(|db, path| {
+            turn_auto_sync_on(db);
             let mut manual = sample_pricing();
             manual.input_cost_per_million = "9".to_string();
             manual.output_cost_per_million = "18".to_string();
@@ -885,6 +896,7 @@ mod tests {
     #[serial]
     fn batch_update_and_delete_are_persisted_to_local_file() {
         with_test_home(|db, path| {
+            turn_auto_sync_on(db);
             assert_eq!(
                 record_models_dev_sync_result(
                     db,
@@ -1082,6 +1094,7 @@ mod tests {
         with_test_home(|db, path| {
             let config = ModelsDevSyncConfig {
                 source: ModelCatalogSource::ModelInfoDev,
+                auto_sync_enabled: true,
                 ..Default::default()
             };
             save_models_dev_sync_config(db, config.clone()).unwrap();
@@ -1121,6 +1134,29 @@ mod tests {
             let file: ModelPricingFile = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
             assert_eq!(file.models, vec![sample_pricing()]);
             assert_eq!(file.models_dev_sync.last_sync_at, Some(456));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn background_sync_writes_nothing_while_auto_sync_is_off_by_default() {
+        with_test_home(|db, path| {
+            let success = || ModelsDevSyncResult::Success {
+                synced_at: 456,
+                entries: vec![sample_pricing()],
+            };
+            let source = ModelCatalogSource::ModelsDev;
+            assert_eq!(
+                record_models_dev_sync_result(db, source, false, success()).unwrap(),
+                None
+            );
+            let file: ModelPricingFile = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert!(file.models.is_empty());
+            // The user pressing "sync now" still works with the switch off.
+            assert_eq!(
+                record_models_dev_sync_result(db, source, true, success()).unwrap(),
+                Some(1)
+            );
         });
     }
 

@@ -17,6 +17,8 @@ vi.mock("@/components/settings/BackupStorageSection", () => ({
 }));
 vi.mock("@/lib/api", () => ({
   backupsApi: { listDbBackups: vi.fn(), restoreDbBackup: vi.fn() },
+  // LuchiKey edition: a restore also refreshes the tray menu.
+  providersApi: { updateTrayMenu: vi.fn().mockResolvedValue(undefined) },
 }));
 vi.mock("@/lib/toast", () => ({
   toast: { warning: vi.fn(), success: vi.fn(), error: vi.fn() },
