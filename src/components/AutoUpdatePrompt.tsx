@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Download, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EDITION } from "@/config/edition";
 import { useUpdate, useUpdateDownloadProgress } from "@/contexts/UpdateContext";
 import { settingsApi } from "@/lib/api";
 import { formatDownloadProgress } from "@/lib/updater";
@@ -110,6 +112,14 @@ export function AutoUpdatePrompt({
       toast.error(t("autoUpdate.installFailed"), {
         description: extractErrorMessage(error) || undefined,
         closeButton: true,
+        // 装不上时给一条能走通的路：打开下载页手动装（后端按当前线路选域名）
+        action: {
+          label: t("luchikey.about.getNewVersion"),
+          onClick: () =>
+            void invoke("check_for_updates").catch(() =>
+              settingsApi.openExternal(EDITION.downloadUrl).catch(() => {}),
+            ),
+        },
       });
       clearDownloadProgress?.();
       setInstallingState(false);

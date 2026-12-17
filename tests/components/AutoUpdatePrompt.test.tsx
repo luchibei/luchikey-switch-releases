@@ -36,7 +36,11 @@ const update = vi.hoisted(() => ({
 
 const api = vi.hoisted(() => ({
   installUpdateAndRestart: vi.fn(async () => true),
+  openExternal: vi.fn(async () => {}),
 }));
+
+const invokeMock = vi.hoisted(() => vi.fn(async (_command: string) => true));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 
 const toastMock = vi.hoisted(() => ({
   error: vi.fn(),
@@ -163,6 +167,20 @@ describe("AutoUpdatePrompt", () => {
         expect(update.refreshAutoUpdate).toHaveBeenCalled();
         expect(update.isInstalling).toBe(false);
       });
+
+      // 失败提示里能直接打开下载页；后端打不开时退回用浏览器打开固定地址
+      const { action } = toastMock.error.mock.calls.at(-1)![1];
+      expect(action.label).toBe("luchikey.about.getNewVersion");
+      action.onClick();
+      expect(invokeMock).toHaveBeenCalledWith("check_for_updates");
+      expect(api.openExternal).not.toHaveBeenCalled();
+      invokeMock.mockRejectedValueOnce(new Error("no browser"));
+      action.onClick();
+      await waitFor(() =>
+        expect(api.openExternal).toHaveBeenCalledWith(
+          expect.stringMatching(/^https:\/\//),
+        ),
+      );
     } finally {
       spy.mockRestore();
     }

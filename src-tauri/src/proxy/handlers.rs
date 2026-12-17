@@ -2702,12 +2702,18 @@ fn codex_proxy_error_json(
             .unwrap_or_else(|| {
                 super::error::sanitize_client_error_message(&get_error_message(error))
             });
-        let status_fragment = upstream_status
-            .map(|status| format!("; upstream_status: HTTP {status}"))
-            .unwrap_or_default();
-        format!(
-            "LuchiKey local proxy failed while handling Codex endpoint {endpoint}. Provider: {provider_name}; model: {request_model}{status_fragment}; cause: {cause}"
-        )
+        if upstream_status.is_some() && super::error::is_luchikey_gateway_message(&cause) {
+            // The gateway already says what is wrong and what to do. "Local proxy failed" in
+            // front of it sends the user looking for a fault in this app.
+            cause
+        } else {
+            let status_fragment = upstream_status
+                .map(|status| format!("; upstream_status: HTTP {status}"))
+                .unwrap_or_default();
+            format!(
+                "LuchiKey local proxy failed while handling Codex endpoint {endpoint}. Provider: {provider_name}; model: {request_model}{status_fragment}; cause: {cause}"
+            )
+        }
     };
 
     error_obj.insert(
@@ -5307,6 +5313,21 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         let timeout_body = codex_proxy_error_json("LuchiKey", "gpt-5.4", "/responses", &timeout_err);
         assert_eq!(timeout_body["error"]["code"], "luchikey_timeout");
         assert!(!timeout_body.to_string().contains("cicadas"));
+    }
+
+    #[test]
+    fn codex_sees_the_gateway_balance_message_itself() {
+        let message = "账户余额不足，请充值后重试。充值地址：https://sub2api.luchi.cc/purchase（Insufficient user balance. Please top up your user balance.）";
+        let error = ProxyError::UpstreamError {
+            status: 403,
+            body: Some(serde_json::json!({"code": "INSUFFICIENT_BALANCE", "message": message, "error": {"code": "INSUFFICIENT_BALANCE", "message": message}}).to_string()),
+        };
+        let body = codex_proxy_error_json("LuchiKey", "gpt-6.2-sol", "/responses", &error);
+        assert_eq!(
+            body["error"]["message"], message,
+            "no \"local proxy failed\" in front of it"
+        );
+        assert_eq!(body["error"]["upstream_status"], 403);
     }
 
     #[test]
