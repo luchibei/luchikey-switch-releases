@@ -106,6 +106,15 @@ fn parse_http_callback_request(raw: &str) -> Option<BrowserAuthCallback> {
     parse_callback_query(query)
 }
 
+/// 等浏览器回跳用的本机端口开不了（多半被安全软件拦住）。
+fn callback_unavailable(step: &str, error: std::io::Error) -> RelayError {
+    RelayError::with_reason(
+        RelayErrorKind::Local,
+        "LOGIN_CALLBACK_UNAVAILABLE",
+        format!("{step}: {error}"),
+    )
+}
+
 fn normalize_provider(provider: Option<&str>) -> Result<Option<String>, RelayError> {
     let Some(raw) = provider.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
@@ -129,10 +138,10 @@ fn build_browser_auth_url(
     state: &str,
 ) -> Result<String, RelayError> {
     let base = Url::parse(origin)
-        .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad gateway origin: {e}")))?;
+        .map_err(|e| RelayError::bad_gateway_address(format!("bad gateway origin: {e}")))?;
     let mut url = base
         .join("/desktop-auth")
-        .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad auth path: {e}")))?;
+        .map_err(|e| RelayError::bad_gateway_address(format!("bad auth path: {e}")))?;
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("mode", mode.as_str());
@@ -248,15 +257,12 @@ impl RelayAccount {
         Fut: std::future::Future<Output = Result<(), String>>,
     {
         let provider = normalize_provider(provider)?;
-        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| {
-            RelayError::new(
-                RelayErrorKind::Local,
-                format!("failed to bind loopback callback listener: {e}"),
-            )
-        })?;
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| callback_unavailable("failed to bind loopback callback listener", e))?;
         let port = listener
             .local_addr()
-            .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("no local addr: {e}")))?
+            .map_err(|e| callback_unavailable("no local addr", e))?
             .port();
         let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
         let state = new_csrf_state();
@@ -304,8 +310,9 @@ impl RelayAccount {
 
         if let Err(err) = open_url(&auth_url).await {
             let safe_err = crate::error_for_log(&err.replace(&state, "<redacted>"));
-            return Err(RelayError::new(
+            return Err(RelayError::with_reason(
                 RelayErrorKind::Local,
+                "BROWSER_OPEN_FAILED",
                 format!("failed to open browser: {safe_err}"),
             ));
         }
@@ -349,9 +356,8 @@ impl RelayAccount {
                         }
                     }
                     accepted = listener.accept() => {
-                        let (socket, _) = accepted.map_err(|e| {
-                            RelayError::new(RelayErrorKind::Local, format!("callback accept failed: {e}"))
-                        })?;
+                        let (socket, _) = accepted
+                            .map_err(|e| callback_unavailable("callback accept failed", e))?;
                         let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
                             drop(socket);
                             continue;

@@ -236,7 +236,7 @@ export function ToolCardDetails({
   const showCodexWsUpgrade =
     appId === "codex" &&
     mode === "relay" &&
-    codexWebSocket === "upgradable" &&
+    (codexWebSocket === "upgradable" || codexWebSocket === "blocked") &&
     Boolean(onUpgradeCodexWebSocket);
 
   if (

@@ -15,6 +15,7 @@ import { proxyKeys } from "@/lib/query/proxy";
 import { usageKeys } from "@/lib/query/usage";
 import { toast } from "@/lib/toast";
 import { EDITION, type RelayAppId } from "@/config/edition";
+import type { CodexWebSocketUpgrade } from "@/types/proxy";
 import {
   applyRelayKey,
   checkRelayKey,
@@ -313,8 +314,11 @@ export function useUpgradeCodexWebSocket() {
   const [upgrading, setUpgrading] = useState(false);
   const busyRef = useRef(false);
 
-  const upgrade = useCallback(async () => {
-    if (busyRef.current) return;
+  /** 返回这次的结果；正在试连或出错时返回 undefined。 */
+  const upgrade = useCallback(async (): Promise<
+    CodexWebSocketUpgrade["status"] | undefined
+  > => {
+    if (busyRef.current) return undefined;
     busyRef.current = true;
     setUpgrading(true);
     try {
@@ -334,6 +338,7 @@ export function useUpgradeCodexWebSocket() {
       } else {
         toast.info(t("luchikey.tools.codexWsUnneeded"));
       }
+      return result.status;
     } catch (error) {
       toast.error(
         t("luchikey.tools.codexWsFailed", {
@@ -341,6 +346,7 @@ export function useUpgradeCodexWebSocket() {
         }),
         { duration: 10000, closeButton: true },
       );
+      return undefined;
     } finally {
       await queryClient.invalidateQueries({
         queryKey: proxyKeys.codexWebSocket,

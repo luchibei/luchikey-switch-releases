@@ -176,11 +176,11 @@ pub(crate) struct GatewayClient {
 impl GatewayClient {
     fn validate_origin(origin: &str) -> Result<(String, String), RelayError> {
         let url = url::Url::parse(origin)
-            .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad gateway url: {e}")))?;
+            .map_err(|e| RelayError::bad_gateway_address(format!("bad gateway url: {e}")))?;
         let host = url
             .host_str()
             .filter(|host| !host.is_empty())
-            .ok_or_else(|| RelayError::new(RelayErrorKind::Local, "gateway url has no host"))?
+            .ok_or_else(|| RelayError::bad_gateway_address("gateway url has no host"))?
             .to_ascii_lowercase();
         let scheme_ok = url.scheme() == "https"
             || (url.scheme() == "http" && crate::proxy::http_client::is_loopback_url(origin));
@@ -190,8 +190,7 @@ impl GatewayClient {
             && url.username().is_empty()
             && url.password().is_none();
         if !scheme_ok || !plain_origin {
-            return Err(RelayError::new(
-                RelayErrorKind::Local,
+            return Err(RelayError::bad_gateway_address(
                 "gateway url must be a plain https origin",
             ));
         }
@@ -263,8 +262,7 @@ impl GatewayClient {
     #[cfg(test)]
     pub(crate) fn new_with_origins(origins: &[&str]) -> Result<Self, RelayError> {
         if origins.is_empty() {
-            return Err(RelayError::new(
-                RelayErrorKind::Local,
+            return Err(RelayError::bad_gateway_address(
                 "gateway origins cannot be empty",
             ));
         }
@@ -1626,6 +1624,7 @@ mod tests {
             cc.candidate_origins(),
             vec![
                 crate::edition::HOME_URL,
+                crate::edition::HOME_AI_URL,
                 crate::edition::HOME_ORG_URL,
                 crate::edition::HOME_CN_URL,
                 crate::edition::HOME_FALLBACK_URL,
@@ -1639,6 +1638,7 @@ mod tests {
                 crate::edition::HOME_CN_URL,
                 crate::edition::HOME_FALLBACK_URL,
                 crate::edition::HOME_URL,
+                crate::edition::HOME_AI_URL,
                 crate::edition::HOME_ORG_URL,
             ]
         );
@@ -1650,6 +1650,7 @@ mod tests {
             vec![
                 crate::edition::HOME_FALLBACK_URL,
                 crate::edition::HOME_URL,
+                crate::edition::HOME_AI_URL,
                 crate::edition::HOME_ORG_URL,
                 crate::edition::HOME_CN_URL,
             ]

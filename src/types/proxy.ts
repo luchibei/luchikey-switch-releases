@@ -61,7 +61,13 @@ export interface AppModeView {
  * Codex 和 WebSocket 的关系（后端 `get_codex_websocket_state`）：`upgradable` 是直连中转站、
  * 还在走 HTTP 的老配置；`off` 是用户自己关掉的，不提示。
  */
-export type CodexWebSocketState = "notApplicable" | "off" | "upgradable" | "on";
+export type CodexWebSocketState =
+  | "notApplicable"
+  | "off"
+  | "upgradable"
+  /** 能升级，但这个网络拦 WebSocket，是应用自己关掉的：留着入口，不主动提醒 */
+  | "blocked"
+  | "on";
 
 /** 升级的结果：`kept` 是试连没通过，配置原样未动。 */
 export type CodexWebSocketUpgrade =

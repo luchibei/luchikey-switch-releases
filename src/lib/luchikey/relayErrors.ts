@@ -104,6 +104,12 @@ const REASON_KEYS: Record<string, string> = {
   CHERRY_IMPORT_INVALID: "luchikey.errors.cherryImportInvalid",
   CHERRY_IMPORT_OPEN_FAILED: "luchikey.errors.cherryImportOpenFailed",
   HTTP_CLIENT_INIT_FAILED: "luchikey.mcp.errors.httpInitFailed",
+  // 本机出的错（后端 relay_account/error.rs、browser_auth.rs）：说清原因和下一步
+  credential_store_transient: "luchikey.errors.credentialStoreBusy",
+  GATEWAY_ADDRESS_INVALID: "luchikey.errors.gatewayAddressInvalid",
+  LOGIN_CALLBACK_UNAVAILABLE: "luchikey.errors.loginCallbackUnavailable",
+  BROWSER_OPEN_FAILED: "luchikey.errors.browserOpenFailed",
+  BROWSER_AUTH_STATE_MISMATCH: "luchikey.errors.browserLoginMismatch",
   MCP_GRANT_LIMIT: "luchikey.mcp.errors.grantLimit",
   MCP_GRANT_NOT_FOUND: "luchikey.mcp.errors.grantNotFound",
   MCP_LINK_INVALID: "luchikey.mcp.errors.linkInvalid",

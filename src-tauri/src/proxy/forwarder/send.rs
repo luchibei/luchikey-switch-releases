@@ -3,13 +3,11 @@
 
 use super::*;
 use crate::proxy::request_compression::{
-    is_host_in_gzip_cooldown, is_luchikey_gateway_host, luchikey_gateway_family_and_domain,
-    luchikey_gateway_host_for_domain, LUCHIKEY_DOMAIN_SUFFIXES,
-    MIN_COMPRESS_BYTES,
+    compress_upload, is_host_in_gzip_cooldown, is_luchikey_gateway_host,
+    luchikey_gateway_family_and_domain, luchikey_gateway_host_for_domain, LUCHIKEY_DOMAIN_SUFFIXES,
+    MIN_COMPRESS_BYTES, UPLOAD_ENCODING,
 };
-use flate2::{write::GzEncoder, Compression};
 use std::collections::HashMap;
-use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
@@ -78,14 +76,6 @@ fn is_json_media_type(headers: &http::HeaderMap) -> bool {
     media_type == "application/json" || media_type.ends_with("+json")
 }
 
-fn gzip_compress_slice(body: &[u8]) -> Option<Vec<u8>> {
-    let init_cap = (body.len() / 4).clamp(4096, 1024 * 1024);
-    let mut encoder = GzEncoder::new(Vec::with_capacity(init_cap), Compression::fast());
-    encoder.write_all(body).ok()?;
-    let compressed = encoder.finish().ok()?;
-    (compressed.len() < body.len()).then_some(compressed)
-}
-
 /// Compress a shared `Bytes` request body without cloning it into a `Vec<u8>`,
 /// mirroring `request_compression::maybe_compress_request_body_for_host_async`.
 async fn maybe_compress_shared_body_for_host_async(
@@ -111,13 +101,13 @@ async fn maybe_compress_shared_body_for_host_async(
     }
 
     let compressed = if plain.len() < ASYNC_SHARED_COMPRESS_THRESHOLD_BYTES {
-        gzip_compress_slice(plain)
+        compress_upload(plain)
     } else {
         let _permit = SHARED_COMPRESS_SEMAPHORE.acquire().await.map_err(|e| {
             ProxyError::ForwardFailed(format!("Request compression semaphore closed: {e}"))
         })?;
         let raw = plain.clone();
-        tokio::task::spawn_blocking(move || gzip_compress_slice(&raw))
+        tokio::task::spawn_blocking(move || compress_upload(&raw))
             .await
             .map_err(|e| {
                 log::warn!("[RequestCompression] spawn_blocking failed: {e}");
@@ -134,11 +124,11 @@ async fn maybe_compress_shared_body_for_host_async(
     let comp_len = compressed.len();
     headers.insert(
         http::header::CONTENT_ENCODING,
-        http::HeaderValue::from_static("gzip"),
+        http::HeaderValue::from_static(UPLOAD_ENCODING),
     );
     headers.insert(http::header::CONTENT_LENGTH, len_header);
     log::debug!(
-        "[RequestCompression] gzipped {} -> {} bytes ({:.1}%) for {}",
+        "[RequestCompression] compressed {} -> {} bytes ({:.1}%) for {}",
         plain.len(),
         comp_len,
         (comp_len as f64 * 100.0) / (plain.len() as f64),
@@ -718,7 +708,7 @@ impl RequestForwarder {
         let repeatable = method.is_safe();
         let mut raw_body_opt = Some(body_bytes);
         let mut shared_plain_body: Option<bytes::Bytes> = None;
-        let mut cached_gzip_body: Option<bytes::Bytes> = None;
+        let mut cached_compressed_body: Option<bytes::Bytes> = None;
         let mut compression_permanently_skipped = false;
         let mut last_error: Option<ProxyError> = None;
 
@@ -790,7 +780,7 @@ impl RequestForwarder {
             let (body, compressed_by_proxy) = if !multi_candidate {
                 match raw_body_opt.take() {
                     Some(UpstreamBody::Owned(mut owned_body)) => {
-                        // 统一在传输分叉前执行条件 Gzip 压缩，确保 Claude / Codex / Gemini / Antigravity / SOCKS5 均生效
+                        // 统一在传输分叉前执行条件压缩，确保 Claude / Codex / Gemini / Antigravity / SOCKS5 均生效
                         let compressed =
                             crate::proxy::request_compression::maybe_compress_request_body_for_host_async(
                                 &candidate.uri,
@@ -818,11 +808,11 @@ impl RequestForwarder {
             } else {
                 let host_cooling_down = policy_host
                     .is_some_and(crate::proxy::request_compression::is_host_in_gzip_cooldown);
-                if let (false, Some(gz)) = (host_cooling_down, cached_gzip_body.as_ref()) {
+                if let (false, Some(gz)) = (host_cooling_down, cached_compressed_body.as_ref()) {
                     if let Ok(len_header) = http::HeaderValue::from_str(&gz.len().to_string()) {
                         headers.insert(
                             http::header::CONTENT_ENCODING,
-                            http::HeaderValue::from_static("gzip"),
+                            http::HeaderValue::from_static(UPLOAD_ENCODING),
                         );
                         headers.insert(http::header::CONTENT_LENGTH, len_header);
                         (gz.clone(), true)
@@ -852,7 +842,7 @@ impl RequestForwarder {
                                     .await?;
                                 let body_bytes = bytes::Bytes::from(owned_body);
                                 if compressed {
-                                    cached_gzip_body = Some(body_bytes.clone());
+                                    cached_compressed_body = Some(body_bytes.clone());
                                 } else {
                                     compression_permanently_skipped = true;
                                     shared_plain_body = Some(body_bytes.clone());
@@ -875,7 +865,7 @@ impl RequestForwarder {
                                     )
                                     .await?;
                                 if compressed {
-                                    cached_gzip_body = Some(body_bytes.clone());
+                                    cached_compressed_body = Some(body_bytes.clone());
                                 } else {
                                     compression_permanently_skipped = true;
                                 }
@@ -886,7 +876,7 @@ impl RequestForwarder {
                 } else if host_cooling_down || compression_permanently_skipped {
                     if let Some(plain) = shared_plain_body.as_ref() {
                         (plain.clone(), false)
-                    } else if let Some(gz) = cached_gzip_body.as_ref() {
+                    } else if let Some(gz) = cached_compressed_body.as_ref() {
                         // Rare path: attempt 0 compressed an owned Vec, failed over, and this
                         // mirror is in 415 cooldown -> lazily restore exact plaintext once.
                         let mut scratch_headers = headers.clone();
@@ -911,7 +901,7 @@ impl RequestForwarder {
                     )
                     .await?;
                     if compressed {
-                        cached_gzip_body = Some(body_bytes.clone());
+                        cached_compressed_body = Some(body_bytes.clone());
                     } else {
                         compression_permanently_skipped = true;
                     }
@@ -940,7 +930,7 @@ impl RequestForwarder {
                 )
                 .await;
 
-            // 若代理主动启用了 gzip 上传压缩而上游返回 415 Unsupported Media Type：
+            // 若代理主动启用了上传压缩而上游返回 415 Unsupported Media Type：
             // 立刻对该主机写入冷却期、无损还原原始请求体并去掉 Content-Encoding 后原地重试一次。
             let send_result = match send_result {
                 Ok(response)
@@ -979,7 +969,7 @@ impl RequestForwarder {
                         match restored_bytes {
                             Ok(restored) => {
                                 log::warn!(
-                                    "[RequestCompression] Upstream {} returned 415 for gzipped request; cooling down host and retrying uncompressed",
+                                    "[RequestCompression] Upstream {} returned 415 for a compressed request; cooling down host and retrying uncompressed",
                                     candidate.target_for_log
                                 );
                                 // 尽量排空小体积 415 响应体，保持底层长连接可复用
@@ -1150,8 +1140,10 @@ impl RequestForwarder {
                 log::debug!(
                     "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, luchikey_h2_exempt={luchikey_h2_exempt}, socks_proxy={is_socks_proxy})"
                 );
-                let mut client = crate::proxy::http_client::forwarder_no_redirect_for_url(url)
-                    .map_err(ProxyError::ConfigError)?;
+                let pool = crate::proxy::http_client::UploadPool::for_body_len(body.len());
+                let mut client =
+                    crate::proxy::http_client::forwarder_no_redirect_for_url(url, pool)
+                        .map_err(ProxyError::ConfigError)?;
                 // 最多发送两次。未配置显式代理时客户端按「跟随系统代理」构建，而系统代理只在
                 // 构建时解析一次：系统代理在运行期退出或换端口后，全局客户端还往旧端口连、
                 // 立刻被拒。连接被拒就换一个按当前系统代理状态新建的候选客户端再试一次，重试
@@ -1198,7 +1190,7 @@ impl RequestForwarder {
                                 && is_stale_system_proxy_refusal(&error, url)
                             {
                                 crate::proxy::http_client::invalidate_system_proxy_cache();
-                                crate::proxy::http_client::system_proxy_no_redirect_candidate()
+                                crate::proxy::http_client::system_proxy_no_redirect_candidate(pool)
                             } else {
                                 None
                             };
@@ -1226,6 +1218,7 @@ impl RequestForwarder {
                     crate::proxy::http_client::adopt_system_proxy_no_redirect_candidate(
                         client,
                         seen_generation,
+                        pool,
                     );
                 }
                 ProxyResponse::Reqwest(response)
@@ -1363,8 +1356,6 @@ mod tests {
     use crate::proxy::request_compression::{
         global_host_cooldown, is_host_in_gzip_cooldown, MIN_COMPRESS_BYTES,
     };
-    use flate2::read::GzDecoder;
-    use std::io::Read;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -1403,7 +1394,7 @@ mod tests {
 
     /// Minimal HTTP/1.1 keep-alive capture server that counts accepted TCP sockets
     /// and returns `415 Unsupported Media Type` when `reject_gzip` is true and the
-    /// request arrives with `Content-Encoding: gzip`.
+    /// request arrives compressed.
     async fn spawn_capture_server(
         reject_gzip: bool,
     ) -> (
@@ -1475,7 +1466,7 @@ mod tests {
                         let body = pending[header_end..header_end + content_length].to_vec();
                         pending.drain(..header_end + content_length);
 
-                        let is_gzip = content_encoding.as_deref() == Some("gzip");
+                        let is_gzip = content_encoding.as_deref() == Some(UPLOAD_ENCODING);
                         recorded_conn.lock().unwrap().push(RecordedHttpRequest {
                             headers_raw,
                             content_encoding,
@@ -1520,6 +1511,54 @@ mod tests {
         }
         s.push_str(r#"{"role":"user","content":"end"}]}"#);
         s.into_bytes()
+    }
+
+    /// Large uploads never share a connection with small requests, each kind reuses its own, and
+    /// both follow a change of the proxy settings.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn large_bodies_use_their_own_connections_and_follow_the_proxy() {
+        use crate::proxy::http_client::{
+            apply_proxy, test_support::SystemProxyEnv, LARGE_UPLOAD_MIN_BYTES,
+        };
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _env = SystemProxyEnv::enter();
+        let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+        let sizes = [
+            16,
+            LARGE_UPLOAD_MIN_BYTES,
+            LARGE_UPLOAD_MIN_BYTES - 1,
+            LARGE_UPLOAD_MIN_BYTES * 2,
+            16,
+        ];
+
+        for _ in 0..2 {
+            // As a plain HTTP proxy, the capture server sees every connection we open.
+            let (server_url, accepts, recorded, server) = spawn_capture_server(false).await;
+            apply_proxy(Some(server_url.trim_end_matches("/v1/responses"))).unwrap();
+            for size in sizes {
+                let response = forwarder
+                    .send_upstream(
+                        "http://upload-pool.test/v1/responses",
+                        "upload-pool-test",
+                        &http::Method::POST,
+                        http::HeaderMap::new(),
+                        &http::Extensions::new(),
+                        vec![b'x'; size],
+                        false,
+                        false,
+                        None,
+                    )
+                    .await
+                    .expect("send_upstream must succeed");
+                response.bytes_with_limit(64 * 1024).await.unwrap();
+            }
+            server.abort();
+
+            let received: Vec<_> = recorded.lock().unwrap().iter().map(|r| r.body.len()).collect();
+            assert_eq!(received, sizes);
+            assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        }
     }
 
     #[tokio::test]
@@ -1655,7 +1694,7 @@ mod tests {
                 h
             };
 
-            // Request #1: sent gzipped -> upstream rejects with 415 -> automatic lossless
+            // Request #1: sent compressed -> upstream rejects with 415 -> automatic lossless
             // uncompressed retry succeeds with 200 OK and places host in cooldown.
             let resp1 = forwarder
                 .send_upstream_with_policy_host(
@@ -1742,13 +1781,10 @@ mod tests {
                 3,
                 "preserve_exact_header_case={preserve_exact_header_case}: expected gzip(415) + retry(200) + cooldown-bypass(200)"
             );
-            assert_eq!(reqs[0].content_encoding.as_deref(), Some("gzip"));
+            assert_eq!(reqs[0].content_encoding.as_deref(), Some(UPLOAD_ENCODING));
             assert_eq!(reqs[0].content_length, reqs[0].body.len());
             assert!(reqs[0].body.len() < payload.len());
-            let mut decoded0 = Vec::new();
-            GzDecoder::new(&reqs[0].body[..])
-                .read_to_end(&mut decoded0)
-                .unwrap();
+            let decoded0 = zstd::decode_all(&reqs[0].body[..]).unwrap();
             assert_eq!(decoded0, payload);
 
             assert_eq!(reqs[1].content_encoding, None);
@@ -1767,11 +1803,8 @@ mod tests {
 
             let ok_reqs = ok_recorded.lock().unwrap();
             assert_eq!(ok_reqs.len(), 1);
-            assert_eq!(ok_reqs[0].content_encoding.as_deref(), Some("gzip"));
-            let mut decoded_ok = Vec::new();
-            GzDecoder::new(&ok_reqs[0].body[..])
-                .read_to_end(&mut decoded_ok)
-                .unwrap();
+            assert_eq!(ok_reqs[0].content_encoding.as_deref(), Some(UPLOAD_ENCODING));
+            let decoded_ok = zstd::decode_all(&ok_reqs[0].body[..]).unwrap();
             assert_eq!(decoded_ok, payload);
         }
 
@@ -1846,10 +1879,11 @@ mod tests {
         let health = LuchiKeyDomainHealth::new();
         let t0 = Instant::now();
 
-        assert_eq!(health.plan_order_at("sub2api", 0, t0).order, [0, 1, 2, 3]);
-        assert_eq!(health.plan_order_at("sub2api", 1, t0).order, [1, 2, 3, 0]);
-        assert_eq!(health.plan_order_at("sub2api", 2, t0).order, [2, 3, 0, 1]);
-        assert_eq!(health.plan_order_at("sub2api", 3, t0).order, [3, 0, 1, 2]);
+        assert_eq!(health.plan_order_at("sub2api", 0, t0).order, [0, 1, 2, 3, 4]);
+        assert_eq!(health.plan_order_at("sub2api", 1, t0).order, [1, 2, 3, 4, 0]);
+        assert_eq!(health.plan_order_at("sub2api", 2, t0).order, [2, 3, 4, 0, 1]);
+        assert_eq!(health.plan_order_at("sub2api", 3, t0).order, [3, 4, 0, 1, 2]);
+        assert_eq!(health.plan_order_at("sub2api", 4, t0).order, [4, 0, 1, 2, 3]);
 
         let p1 = health.plan_order_at("sub2api", 0, t0);
         health.commit_healthy_at("sub2api", 0, p1.start_epoch, 1, t0);
@@ -1858,19 +1892,19 @@ mod tests {
 
         // Within TTL, remembered healthy domain (.cn) is tried first.
         let p2 = health.plan_order_at("sub2api", 0, t0 + Duration::from_secs(10));
-        assert_eq!(p2.order, [1, 2, 3, 0]);
+        assert_eq!(p2.order, [1, 2, 3, 4, 0]);
         assert!(!p2.probe_primary);
         drop(p2);
 
         // After TTL expires, exactly one probe tries configured primary (.cc) first.
         let after_ttl = t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(1);
         let probe = health.plan_order_at("sub2api", 0, after_ttl);
-        assert_eq!(probe.order, [0, 1, 2, 3]);
+        assert_eq!(probe.order, [0, 1, 2, 3, 4]);
         assert!(probe.probe_primary);
 
         // Concurrent request while probe is in-flight stays on remembered backup (.cn).
         let concurrent = health.plan_order_at("sub2api", 0, after_ttl);
-        assert_eq!(concurrent.order, [1, 2, 3, 0]);
+        assert_eq!(concurrent.order, [1, 2, 3, 4, 0]);
         assert!(!concurrent.probe_primary);
         drop(concurrent);
 
@@ -1878,7 +1912,7 @@ mod tests {
         health.refresh_fallback_timer_at("sub2api", 0, after_ttl);
         drop(probe);
         let refreshed = health.plan_order_at("sub2api", 0, after_ttl + Duration::from_secs(5));
-        assert_eq!(refreshed.order, [1, 2, 3, 0]);
+        assert_eq!(refreshed.order, [1, 2, 3, 4, 0]);
         assert!(!refreshed.probe_primary);
         drop(refreshed);
 
@@ -1895,7 +1929,7 @@ mod tests {
         assert_eq!(health.active_index_for("sub2api"), Some(0));
         assert_eq!(
             health.plan_order_at("sub2api", 0, Instant::now()).order,
-            [0, 1, 2, 3]
+            [0, 1, 2, 3, 4]
         );
     }
 
@@ -1982,7 +2016,7 @@ mod tests {
                         pending.drain(..header_end + content_length);
 
                         hits_conn.fetch_add(1, Ordering::SeqCst);
-                        let is_gzip = content_encoding.as_deref() == Some("gzip");
+                        let is_gzip = content_encoding.as_deref() == Some(UPLOAD_ENCODING);
                         recorded_conn.lock().unwrap().push(RecordedHttpRequest {
                             headers_raw,
                             content_encoding,
@@ -2478,10 +2512,10 @@ mod tests {
         assert_eq!(com_hits.load(Ordering::SeqCst), 0);
         assert_eq!(
             cc_reqs.lock().unwrap()[0].content_encoding.as_deref(),
-            Some("gzip")
+            Some(UPLOAD_ENCODING)
         );
         let cn_recorded = cn_reqs.lock().unwrap();
-        assert_eq!(cn_recorded[0].content_encoding.as_deref(), Some("gzip"));
+        assert_eq!(cn_recorded[0].content_encoding.as_deref(), Some(UPLOAD_ENCODING));
         assert_eq!(cn_recorded[1].content_encoding, None);
         assert_eq!(cn_recorded[1].body, payload);
 
@@ -2754,7 +2788,7 @@ mod tests {
         assert_eq!(com_hits.load(Ordering::SeqCst), 0);
         assert_eq!(
             cc_reqs.lock().unwrap()[0].content_encoding.as_deref(),
-            Some("gzip")
+            Some(UPLOAD_ENCODING)
         );
         {
             let cn_rec = cn_reqs.lock().unwrap();

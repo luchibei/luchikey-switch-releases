@@ -125,10 +125,19 @@ fn should_fallback_to_macos_codex_desktop(
     tool == "codex" && local_version.is_none() && !installed_but_broken
 }
 
+/// 查版本时要不要联网看最新版。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LatestLookup {
+    Online,
+    /// 只看本机：`latest_version` 与 `update_blocked_by_node` 一律为空。
+    Skip,
+}
+
 pub(super) async fn get_single_tool_version_impl(
     tool: &str,
     wsl_shell: Option<&str>,
     wsl_shell_flag: Option<&str>,
+    latest_lookup: LatestLookup,
 ) -> ToolVersion {
     debug_assert!(
         known_tool(tool).is_some(),
@@ -248,7 +257,10 @@ pub(super) async fn get_single_tool_version_impl(
         && opencode_manual_update_for_version(&env_type, local, || {
             opencode_install_path(&env_type, wsl_distro.as_deref(), wsl_shell, wsl_shell_flag)
         }));
-    let latest_version = if desktop_managed || local.is_none() {
+    let latest_version = if latest_lookup == LatestLookup::Skip
+        || desktop_managed
+        || local.is_none()
+    {
         None
     } else if let Some((launcher, real)) = &location {
         latest_version_for_installation(&client, tool, launcher, real, local).await

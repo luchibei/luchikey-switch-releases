@@ -646,7 +646,8 @@ pub enum ProxyError {
     #[error("服务器未运行")]
     NotRunning,
 
-    #[error("地址绑定失败: {0}")]
+    /// 文字由 `server::bind_error` 写全（哪个端口、下一步做什么），这里不再加前缀。
+    #[error("{0}")]
     BindFailed(String),
 
     #[error("停止超时")]

@@ -98,6 +98,11 @@ impl RelayError {
     /// 系统凭据库或索引文件瞬时锁定/IO 忙，不能误判为未登录。
     pub const CREDENTIAL_STORE_TRANSIENT_REASON: &'static str = "credential_store_transient";
 
+    /// 编进应用的网关、工作室地址不合规：用户填不了它，只能更新或重装。
+    pub fn bad_gateway_address(message: impl Into<String>) -> Self {
+        Self::with_reason(RelayErrorKind::Local, "GATEWAY_ADDRESS_INVALID", message)
+    }
+
     pub fn credential_store_transient() -> Self {
         Self::with_reason(
             RelayErrorKind::Local,

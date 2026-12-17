@@ -164,10 +164,8 @@ impl ProxyServer {
         // 绑定监听器
         let listener = tokio::net::TcpListener::bind(&addr)
             .await
-            .map_err(|e| ProxyError::BindFailed(e.to_string()))?;
-        let local_addr = listener
-            .local_addr()
-            .map_err(|e| ProxyError::BindFailed(e.to_string()))?;
+            .map_err(|e| bind_error(addr, &e))?;
+        let local_addr = listener.local_addr().map_err(|e| bind_error(addr, &e))?;
         let actual_port = local_addr.port();
 
         log::info!("[{}] 代理服务器启动于 {local_addr}", log_srv::STARTED);
@@ -625,9 +623,33 @@ fn listen_socket_addr(listen_address: &str, port: u16) -> Result<SocketAddr, Pro
         IpAddr::V4(Ipv4Addr::LOCALHOST)
     } else {
         host.parse::<IpAddr>()
-            .map_err(|e| ProxyError::BindFailed(format!("无效的地址: {e}")))?
+            .map_err(|_| {
+                ProxyError::BindFailed(format!(
+                    "监听地址「{listen_address}」不对。请到「设置 → 本地路由」把监听地址改成 127.0.0.1"
+                ))
+            })?
     };
     Ok(SocketAddr::new(ip, port))
+}
+
+/// 监听不上时说清是哪个端口、下一步做什么；系统原文（`os error 10048`）用户看不懂。
+fn bind_error(addr: SocketAddr, error: &std::io::Error) -> ProxyError {
+    use std::io::ErrorKind;
+    let port = addr.port();
+    ProxyError::BindFailed(match error.kind() {
+        ErrorKind::AddrInUse => format!(
+            "本地端口 {port} 正被别的程序占用。请关掉占用它的程序，或到「设置 → 本地路由」换一个监听端口"
+        ),
+        // Windows 上端口被别的程序独占、或落在系统保留段里，报的是这个
+        ErrorKind::PermissionDenied => format!(
+            "本地端口 {port} 用不了：可能被别的程序独占，或被系统保留。请到「设置 → 本地路由」换一个监听端口"
+        ),
+        ErrorKind::AddrNotAvailable => format!(
+            "这台电脑上没有 {} 这个地址。请到「设置 → 本地路由」把监听地址改成 127.0.0.1",
+            addr.ip()
+        ),
+        _ => format!("没能监听 {addr}: {error}"),
+    })
 }
 
 #[cfg(test)]
@@ -686,6 +708,44 @@ mod tests {
         for input in ["", "not-an-ip", "[::1", "::1:15721", "999.0.0.1"] {
             assert!(listen_socket_addr(input, 15721).is_err(), "{input}");
         }
+    }
+
+    /// 监听不上的提示都要写明是哪个端口或地址、去哪里改，不带系统原文。
+    #[test]
+    fn bind_errors_name_the_port_and_the_next_step() {
+        use std::io::{Error, ErrorKind};
+        let addr: SocketAddr = "192.0.2.7:15721".parse().unwrap();
+        for (kind, names) in [
+            (ErrorKind::AddrInUse, "15721"),
+            (ErrorKind::PermissionDenied, "15721"),
+            (ErrorKind::AddrNotAvailable, "192.0.2.7"),
+        ] {
+            let text = bind_error(addr, &Error::new(kind, "raw os text")).to_string();
+            assert!(text.contains(names), "{kind:?}: {text}");
+            assert!(text.contains("设置 → 本地路由"), "{kind:?}: {text}");
+            assert!(!text.contains("raw os text"), "{kind:?}: {text}");
+        }
+        // 认不出的原因保留原文，方便排查
+        let other = bind_error(addr, &Error::other("raw os text")).to_string();
+        assert!(other.contains("192.0.2.7:15721") && other.contains("raw os text"));
+    }
+
+    #[tokio::test]
+    async fn starting_on_a_taken_port_names_that_port() {
+        let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = blocker.local_addr().unwrap().port();
+        let proxy = ProxyServer::new(
+            ProxyConfig {
+                listen_address: "127.0.0.1".to_string(),
+                listen_port: port,
+                ..ProxyConfig::default()
+            },
+            Arc::new(Database::memory().expect("memory database")),
+            None,
+        );
+        let text = proxy.start().await.expect_err("port is taken").to_string();
+        assert!(text.contains(&format!("本地端口 {port} ")), "{text}");
+        assert!(!text.contains("os error"), "{text}");
     }
 
     /// IPv6 回环上能起服务；本机没有 IPv6 时跳过。

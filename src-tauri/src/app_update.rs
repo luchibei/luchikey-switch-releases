@@ -916,24 +916,35 @@ fn fallback_mirror_download_urls(url: &url::Url) -> Vec<url::Url> {
     };
     let targets: &[&str] = if host == "luchi.cc" || host.ends_with(".luchi.cc") {
         &[
+            crate::edition::HOME_AI_URL,
+            crate::edition::HOME_ORG_URL,
+            crate::edition::HOME_CN_URL,
+            crate::edition::HOME_FALLBACK_URL,
+        ]
+    } else if host == "luchikeyai.com" || host.ends_with(".luchikeyai.com") {
+        &[
+            crate::edition::HOME_URL,
             crate::edition::HOME_ORG_URL,
             crate::edition::HOME_CN_URL,
             crate::edition::HOME_FALLBACK_URL,
         ]
     } else if host == "luchikey.org" || host.ends_with(".luchikey.org") {
         &[
+            crate::edition::HOME_AI_URL,
             crate::edition::HOME_URL,
             crate::edition::HOME_CN_URL,
             crate::edition::HOME_FALLBACK_URL,
         ]
     } else if host == "luchikey.cn" || host.ends_with(".luchikey.cn") {
         &[
+            crate::edition::HOME_AI_URL,
             crate::edition::HOME_URL,
             crate::edition::HOME_ORG_URL,
             crate::edition::HOME_FALLBACK_URL,
         ]
     } else if host == "luchikey.com" || host.ends_with(".luchikey.com") {
         &[
+            crate::edition::HOME_AI_URL,
             crate::edition::HOME_URL,
             crate::edition::HOME_ORG_URL,
             crate::edition::HOME_CN_URL,
@@ -1233,6 +1244,23 @@ mod tests {
         assert_eq!(
             cc_fallbacks,
             vec![
+                "https://luchikeyai.com/luchikey-switch/v1.0.24/setup.exe",
+                "https://app.luchikey.org/luchikey-switch/v1.0.24/setup.exe",
+                "https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe",
+                "https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe",
+            ]
+        );
+
+        let ai =
+            url::Url::parse("https://luchikeyai.com/luchikey-switch/v1.0.24/setup.exe").unwrap();
+        let ai_fallbacks: Vec<String> = fallback_mirror_download_urls(&ai)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            ai_fallbacks,
+            vec![
+                "https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe",
                 "https://app.luchikey.org/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe",
@@ -1248,6 +1276,7 @@ mod tests {
         assert_eq!(
             org_fallbacks,
             vec![
+                "https://luchikeyai.com/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe",
@@ -1263,6 +1292,7 @@ mod tests {
         assert_eq!(
             cn_fallbacks,
             vec![
+                "https://luchikeyai.com/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe",
                 "https://app.luchikey.org/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe",
@@ -1278,6 +1308,7 @@ mod tests {
         assert_eq!(
             com_fallbacks,
             vec![
+                "https://luchikeyai.com/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe",
                 "https://app.luchikey.org/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe",

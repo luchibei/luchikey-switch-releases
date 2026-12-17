@@ -109,7 +109,11 @@ export function McpSection() {
     queryKey: relayQueryKeys.mcpToolVersions,
     queryFn: async () => {
       try {
-        return await settingsApi.getToolVersions([...SUPPORTED_TOOLS]);
+        return await settingsApi.getToolVersions(
+          [...SUPPORTED_TOOLS],
+          undefined,
+          { localOnly: true },
+        );
       } catch {
         return [];
       }

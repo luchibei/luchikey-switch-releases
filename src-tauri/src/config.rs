@@ -787,7 +787,11 @@ pub(crate) fn commit_staged(tmp: &Path, path: &Path) -> Result<(), AppError> {
     {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::{
-            Foundation::ERROR_NOT_SUPPORTED, Storage::FileSystem::ReplaceFileW,
+            Foundation::{
+                ERROR_ACCESS_DENIED, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
+                ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_REMOVE_REPLACED,
+            },
+            Storage::FileSystem::ReplaceFileW,
         };
 
         // WSL UNC paths reject ReplaceFileW with ERROR_NOT_SUPPORTED (50) on
@@ -831,8 +835,17 @@ pub(crate) fn commit_staged(tmp: &Path, path: &Path) -> Result<(), AppError> {
 
                 let replace_error = std::io::Error::last_os_error();
                 let raw_err = replace_error.raw_os_error();
-                // ERROR_SHARING_VIOLATION (32) / ERROR_ACCESS_DENIED (5): 常见于杀毒软件、索引服务或编辑器瞬时占锁
-                if matches!(raw_err, Some(32) | Some(5)) {
+                // 都是杀毒软件、索引服务或编辑器瞬时占用，过一会儿就放开：开始替换前就打不开报
+                // 32 / 5，换到一半被挡住报 1175 / 1176
+                if matches!(
+                    raw_err.map(|code| code as u32),
+                    Some(
+                        ERROR_SHARING_VIOLATION
+                            | ERROR_ACCESS_DENIED
+                            | ERROR_UNABLE_TO_REMOVE_REPLACED
+                            | ERROR_UNABLE_TO_MOVE_REPLACEMENT
+                    )
+                ) {
                     last_error = Some(replace_error);
                     if attempt + 1 < REPLACE_RETRY_DELAYS_MS.len() {
                         std::thread::sleep(std::time::Duration::from_millis(delay_ms));
@@ -1115,6 +1128,21 @@ mod tests {
             .file_type()
             .is_symlink());
         assert_eq!(std::fs::read(&real).unwrap(), b"contents");
+    }
+
+    /// 有的电脑上，安全软件会让接连的替换时不时报 1175（实测一块盘上约四成），过几毫秒重试
+    /// 就好。测试目录不在这种盘上时，这个测试只能证明正常情况。
+    #[cfg(windows)]
+    #[test]
+    fn repeated_atomic_writes_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live-state.json");
+        for round in 0..60 {
+            let contents = format!("round {round}");
+            atomic_write(&path, contents.as_bytes()).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[cfg(windows)]

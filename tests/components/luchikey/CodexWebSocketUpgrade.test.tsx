@@ -67,6 +67,10 @@ describe("Codex WebSocket upgrade on the tool card", () => {
     rerender(details("upgradable", { upgradingCodexWebSocket: true }));
     expect(screen.getByTestId("lk-codex-ws-upgrade")).toBeDisabled();
 
+    // 这个网络拦 WebSocket、应用自己关掉的：入口照样留着
+    rerender(details("blocked", { onUpgradeCodexWebSocket: onUpgrade }));
+    expect(screen.getByTestId("lk-codex-ws-upgrade")).toBeEnabled();
+
     for (const state of ["on", "off", "notApplicable", undefined] as const) {
       rerender(details(state));
       expect(screen.queryByTestId("lk-codex-ws-upgrade")).toBeNull();
@@ -105,7 +109,11 @@ describe("useUpgradeCodexWebSocket", () => {
   ] as const)("reports %o and re-reads the state", async (reply, kind) => {
     server.use(http.post(UPGRADE, () => HttpResponse.json(reply)));
     const { result, invalidate } = setup();
-    await act(() => result.current.upgrade());
+    let status: string | undefined;
+    await act(async () => {
+      status = await result.current.upgrade();
+    });
+    expect(status).toBe(reply.status);
     expect(toast[kind]).toHaveBeenCalledTimes(1);
     if (reply.status === "kept") {
       expect(toast.warning.mock.calls[0][1]).toMatchObject({
@@ -132,14 +140,16 @@ describe("useUpgradeCodexWebSocket", () => {
       }),
     );
     const { result } = setup();
-    let first: Promise<void> = Promise.resolve();
+    let first: Promise<unknown> = Promise.resolve();
     act(() => {
       first = result.current.upgrade();
       void result.current.upgrade();
     });
     await waitFor(() => expect(result.current.upgrading).toBe(true));
     release();
-    await act(() => first);
+    await act(async () => {
+      expect(await first).toBeUndefined();
+    });
     expect(calls).toBe(1);
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(toast.error.mock.calls[0][0]).toContain("config.toml 无法解析");
