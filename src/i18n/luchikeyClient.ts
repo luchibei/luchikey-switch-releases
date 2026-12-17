@@ -793,6 +793,8 @@ const zh: Messages = {
     autoUpdateUnsupportedMac:
       "当前 macOS 运行位置不支持自动更新（请将应用拖入「应用程序」目录后重试）",
     rejectedKey: "这把 Key 当前不可用（{{error}}），无法保存。",
+    uncheckedKey:
+      "没能连上服务器核对这把 Key，已先保存，模型用的是默认值。请检查网络后再切换一次。",
     rateLimitedKey: "请求过于频繁（HTTP 429），请稍后再试。",
     accountKeysTitle: "从当前账号快速选择",
     createKeyQuick: "一键新建 Key",
@@ -1595,6 +1597,8 @@ const zhTW: Messages = {
     autoUpdateUnsupportedMac:
       "目前 macOS 執行位置不支援自動更新（請將應用程式拖入「應用程式」目錄後重試）",
     rejectedKey: "這把 Key 目前無法使用（{{error}}），無法儲存。",
+    uncheckedKey:
+      "無法連上伺服器核對這把 Key，已先儲存，模型使用預設值。請檢查網路後再切換一次。",
     rateLimitedKey: "請求過於頻繁（HTTP 429），請稍後再試。",
     accountKeysTitle: "從目前帳號快速選擇",
     createKeyQuick: "一鍵新建 Key",
@@ -1688,7 +1692,8 @@ const en: Messages = {
     captchaPlaceholder: "4 characters",
     captchaNeeded: "Enter the captcha characters",
     captchaRefresh: "New captcha",
-    captchaHint: "Hard to read? Click the image for a new one. Case does not matter",
+    captchaHint:
+      "Hard to read? Click the image for a new one. Case does not matter",
     captchaLoading: "Loading captcha",
     captchaFailed: "The captcha did not load. Click to retry",
     agreePrefix: "I have read and agree to",
@@ -2464,6 +2469,8 @@ const en: Messages = {
     autoUpdateUnsupportedMac:
       "Auto-update is unavailable from the current macOS location (move the app to /Applications and retry)",
     rejectedKey: "This API key cannot be used ({{error}}) and was not saved.",
+    uncheckedKey:
+      "The server could not be reached to check this key. It was saved with the default model. Check your network, then switch again.",
     rateLimitedKey: "Too many requests (HTTP 429). Please try again shortly.",
     accountKeysTitle: "Pick from your account",
     createKeyQuick: "Create key",

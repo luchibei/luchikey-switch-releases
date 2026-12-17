@@ -455,6 +455,13 @@ export function useApplyRelayKey() {
           },
         );
         notifySwitchResultExtras(succeeded, t);
+        if (check.status === "error") {
+          // 三个域名都没连上：Key 没核对过，模型也只能写默认的，不能只报「已切换」
+          toast.warning(t("luchikey.relayFlows.uncheckedKey"), {
+            duration: 12000,
+            closeButton: true,
+          });
+        }
       }
       return results;
     },

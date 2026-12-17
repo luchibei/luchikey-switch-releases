@@ -475,6 +475,9 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
     Write-Host "[publish] Executing locked atomic deploy via /usr/local/sbin/luchikey-ops-release..."
     $remoteCmd = "/usr/local/sbin/luchikey-ops-release bash '$remoteScriptPath' '$Version' '$remoteTar' '$RemoteRoot' '$allowOverwriteFlag' '$remoteScriptPath'"
     & ssh -n @sshCommon $RemoteHost $remoteCmd
+    if ($LASTEXITCODE -eq 75) {
+      throw "Another release holds the server lock, nothing was changed. The upload is still there; once the lock is free run:`n  ssh -n $RemoteHost `"$remoteCmd`""
+    }
     if ($LASTEXITCODE -ne 0) { throw "Remote deploy failed with exit $LASTEXITCODE" }
   }
 
@@ -544,10 +547,7 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
       throw "Public archived v${Version}/latest.json platform '$($prop.Name)' URL '$platUrl' does not point to ${baseTrimmed}/v${Version}/"
     }
   }
-  $archivedPageCode = Invoke-CurlStatusOnly "${baseTrimmed}/v${Version}/index.html"
-  if ($archivedPageCode -ne "200") {
-    throw "Expected ${baseTrimmed}/v${Version}/index.html HTTP 200, got $archivedPageCode"
-  }
+  # v<Version>/index.html is only kept on disk for -RollbackToVersion; nginx does not serve it.
 
   if ($localHashes.Count -eq 0) {
     $publicSumsUrl = "${baseTrimmed}/v${Version}/SHA256SUMS.txt"
@@ -645,8 +645,8 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
     $cnOrigin = ([Uri]$CnPublicBaseUrl).GetLeftPart([System.UriPartial]::Authority)
     $cnHealth = Invoke-CurlStatusOnly "$cnOrigin/health"
     if ($cnHealth -ne "204") { throw "Expected $cnOrigin/health HTTP 204, got $cnHealth" }
-    $cnPageCode = Invoke-CurlStatusOnly "${cnTrimmed}/v${Version}/index.html"
-    if ($cnPageCode -ne "200") { throw "Expected ${cnTrimmed}/v${Version}/index.html HTTP 200, got $cnPageCode" }
+    $cnPageCode = Invoke-CurlStatusOnly "${cnTrimmed}/"
+    if ($cnPageCode -ne "200") { throw "Expected ${cnTrimmed}/ HTTP 200, got $cnPageCode" }
     foreach ($manifestRel in @("latest.json", "v${Version}/latest.json")) {
       $cnManifestFile = Join-Path $verifyTmp ("cn-" + ($manifestRel -replace '/', '-'))
       & curl.exe -fsSL --max-time 30 "${cnTrimmed}/${manifestRel}" -o $cnManifestFile

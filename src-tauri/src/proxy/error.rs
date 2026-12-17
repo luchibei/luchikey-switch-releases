@@ -322,6 +322,32 @@ const UPSTREAM_SUPPLIER_LEAK_PHRASES: &[&str] = &[
     "basispoints",
 ];
 
+/// Fixed sentences the LuchiKey gateway writes for its own customers. The gateway has already
+/// removed supplier details from them and they tell the user what to do (top up, switch the
+/// group or model), so hiding them behind "temporarily unavailable" only misleads.
+const LUCHIKEY_GATEWAY_SENTENCES: &[&str] = &[
+    "账户余额不足，请充值后重试",
+    "当前分组暂无可用上游通道，请稍后重试或切换其他分组/模型",
+    "当前分组暂无支持 /responses/compact 压缩的账号，请稍后重试",
+    "当前分组暂无可用账号，请稍后重试",
+    "上游渠道额度异常，与你的账户余额无关，请稍后重试或更换模型",
+    "上游渠道暂时拒绝访问，请稍后重试或更换模型",
+    "上游渠道认证失败，请稍后重试或更换模型",
+    "上游渠道当前模型暂不可用，请重试或切换模型",
+];
+
+/// The [`UPSTREAM_SUPPLIER_LEAK_PHRASES`] those sentences contain themselves. Everything else
+/// on that list, and any foreign URL, still hides the text even when a sentence is present.
+const LUCHIKEY_GATEWAY_SENTENCE_PHRASES: &[&str] = &[
+    "insufficient balance",
+    "insufficient user balance",
+    "no available accounts",
+    "no available account",
+    "余额不足",
+    "无可用账号",
+    "上游渠道",
+];
+
 const OFFICIAL_DOCS_URL_HOSTS: &[&str] = &[
     "platform.openai.com",
     "developers.openai.com",
@@ -354,14 +380,16 @@ const NON_STANDARD_SUPPLIER_ERROR_KEYS: &[&str] = &[
 
 const UPSTREAM_UNAVAILABLE_FALLBACK: &str = "Upstream service temporarily unavailable";
 
-fn contains_non_official_url(text: &str) -> bool {
+fn contains_foreign_url(text: &str, own_hosts_allowed: bool) -> bool {
     for scheme in ["https://", "http://", "wss://", "ws://"] {
         let lower = text.to_ascii_lowercase();
         let mut rest = lower.as_str();
         while let Some(idx) = rest.find(scheme) {
             let after = &rest[idx + scheme.len()..];
             let host_port = after
-                .split(['/', '?', '#', ' ', '"', '\'', '<', '>', ')', ']', ','])
+                .split([
+                    '/', '?', '#', ' ', '"', '\'', '<', '>', ')', ']', ',', '（', '）', '，', '。',
+                ])
                 .next()
                 .unwrap_or("");
             let host = host_port
@@ -371,7 +399,10 @@ fn contains_non_official_url(text: &str) -> bool {
                 .split(':')
                 .next()
                 .unwrap_or("");
-            if host.is_empty() || !OFFICIAL_DOCS_URL_HOSTS.contains(&host) {
+            let allowed = OFFICIAL_DOCS_URL_HOSTS.contains(&host)
+                || (own_hosts_allowed
+                    && super::request_compression::is_luchikey_gateway_host(host));
+            if !allowed {
                 return true;
             }
             rest = after;
@@ -380,7 +411,38 @@ fn contains_non_official_url(text: &str) -> bool {
     false
 }
 
+/// Whether the text is one of the gateway's own customer messages and nothing in it points at a
+/// supplier.
+pub(crate) fn is_luchikey_gateway_message(text: &str) -> bool {
+    LUCHIKEY_GATEWAY_SENTENCES.iter().any(|s| text.contains(s))
+        && !leaks_beyond_gateway_sentences(text)
+}
+
+/// The check for strings that travel with a gateway sentence: the message itself, or the error
+/// code next to it (`INSUFFICIENT_BALANCE`).
+fn leaks_beyond_gateway_sentences(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let lower_spaced = lower.replace('_', " ");
+    UPSTREAM_SUPPLIER_LEAK_PHRASES
+        .iter()
+        .filter(|p| !LUCHIKEY_GATEWAY_SENTENCE_PHRASES.contains(p))
+        .any(|p| lower.contains(p) || lower_spaced.contains(p))
+        || contains_foreign_url(text, true)
+}
+
+fn json_any_string(value: &Value, test: fn(&str) -> bool) -> bool {
+    match value {
+        Value::String(s) => test(s),
+        Value::Array(items) => items.iter().any(|v| json_any_string(v, test)),
+        Value::Object(map) => map.iter().any(|(k, v)| test(k) || json_any_string(v, test)),
+        _ => false,
+    }
+}
+
 fn text_leaks_upstream_supplier(text: &str) -> bool {
+    if is_luchikey_gateway_message(text) {
+        return false;
+    }
     let lower = text.to_ascii_lowercase();
     let lower_spaced = lower.replace('_', " ");
     if UPSTREAM_SUPPLIER_LEAK_PHRASES
@@ -396,18 +458,14 @@ fn text_leaks_upstream_supplier(text: &str) -> bool {
     {
         return true;
     }
-    contains_non_official_url(text)
+    contains_foreign_url(text, false)
 }
 
 fn json_value_leaks_upstream_supplier(value: &Value) -> bool {
-    match value {
-        Value::String(s) => text_leaks_upstream_supplier(s),
-        Value::Array(items) => items.iter().any(json_value_leaks_upstream_supplier),
-        Value::Object(map) => map
-            .iter()
-            .any(|(k, v)| text_leaks_upstream_supplier(k) || json_value_leaks_upstream_supplier(v)),
-        _ => false,
+    if json_any_string(value, is_luchikey_gateway_message) {
+        return json_any_string(value, leaks_beyond_gateway_sentences);
     }
+    json_any_string(value, text_leaks_upstream_supplier)
 }
 
 fn strip_non_standard_supplier_json_keys(value: &mut Value) {
@@ -1312,10 +1370,14 @@ mod tests {
     #[tokio::test]
     async fn proxy_error_strips_upstream_supplier_leaks_from_json_and_html() {
         // HTML title hostname prefix must not leak upstream supplier host
-        let supplier_html = "<title>api2.cicadas.top | 502: Bad gateway</title><h1>Bad gateway</h1>";
+        let supplier_html =
+            "<title>api2.cicadas.top | 502: Bad gateway</title><h1>Bad gateway</h1>";
         let sanitized = sanitize_upstream_error_body(502, supplier_html);
         assert!(sanitized.contains("Bad gateway"), "{sanitized}");
-        assert!(!sanitized.contains("cicadas"), "leaked supplier hostname: {sanitized}");
+        assert!(
+            !sanitized.contains("cicadas"),
+            "leaked supplier hostname: {sanitized}"
+        );
 
         // JSON error leaking balance/third-party URL must be replaced with neutral error
         let (_, _, body) = response_json(
@@ -1352,6 +1414,85 @@ mod tests {
         assert!(body["error"].get("provider").is_none());
     }
 
+    /// What the gateway sends when a customer runs out of balance.
+    const GATEWAY_BALANCE_MESSAGE: &str = "账户余额不足，请充值后重试。充值地址：https://sub2api.luchikey.com/purchase（国内备用：https://sub2api.luchikey.cn/purchase）（Insufficient user balance. Please top up your user balance.）";
+
+    #[tokio::test]
+    async fn gateway_customer_messages_reach_the_user() {
+        let mut messages = vec![GATEWAY_BALANCE_MESSAGE.to_string()];
+        messages.extend(
+            LUCHIKEY_GATEWAY_SENTENCES
+                .iter()
+                .map(|s| format!("No available accounts（{s}；request_id: 0d3c）")),
+        );
+        for message in messages {
+            let body = serde_json::json!({
+                "code": "INSUFFICIENT_BALANCE",
+                "message": message,
+                "error": {"type": "billing_error", "code": "INSUFFICIENT_BALANCE", "message": message}
+            });
+            for path in ["/v1/responses", "/v1/messages"] {
+                let (status, _, seen) = response_json(
+                    ProxyError::UpstreamError {
+                        status: 403,
+                        body: Some(body.to_string()),
+                    }
+                    .into_response_for_path(path),
+                )
+                .await;
+                assert_eq!(status, StatusCode::FORBIDDEN);
+                assert_eq!(seen["error"]["message"], message);
+            }
+            assert_eq!(sanitize_client_error_message(&message), message);
+            assert_eq!(sanitize_upstream_error_body(403, &message), message);
+            assert_eq!(sanitize_upstream_close_reason(&message), message);
+
+            let event = serde_json::json!({"type": "response.failed", "response": {"id": "resp_1", "error": {"message": message}}});
+            assert_eq!(sanitize_upstream_stream_error_json(event.clone()), event);
+        }
+    }
+
+    /// A gateway sentence is not a pass: whatever else the text carries is still checked.
+    #[test]
+    fn gateway_sentence_does_not_cover_supplier_details() {
+        for extra in [
+            "https://api2.cicadas.top/topup",
+            "https://luchikey.com.evil.test/purchase",
+            "https://sub2api.luchikey.com@evil.test/",
+            "（new-api）",
+            "packycode",
+            "remain_quota: 3",
+        ] {
+            let text = format!("{GATEWAY_BALANCE_MESSAGE} {extra}");
+            assert!(!is_luchikey_gateway_message(&text), "{extra}");
+            assert_eq!(
+                sanitize_client_error_message(&text),
+                UPSTREAM_UNAVAILABLE_FALLBACK,
+                "{extra}"
+            );
+            for body in [
+                serde_json::json!({"error": {"message": text}}),
+                serde_json::json!({"error": {"message": GATEWAY_BALANCE_MESSAGE, "detail": extra}}),
+            ] {
+                let seen = sanitize_upstream_json_error(body).to_string();
+                assert!(seen.contains(UPSTREAM_UNAVAILABLE_FALLBACK), "{seen}");
+                assert!(!seen.contains(extra), "{seen}");
+            }
+        }
+        // Without one of our sentences nothing changes, not even for our own address.
+        for text in [
+            "用户余额不足",
+            "Insufficient user balance",
+            "see https://sub2api.luchikey.com/purchase",
+        ] {
+            assert_eq!(
+                sanitize_client_error_message(text),
+                UPSTREAM_UNAVAILABLE_FALLBACK,
+                "{text}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn local_format_payload_sanitizes_forward_and_transform_supplier_leaks() {
         let (_, _, body) = response_json(
@@ -1376,7 +1517,10 @@ mod tests {
             sanitize_upstream_close_reason("new-api channel closed https://relay.example.com"),
             UPSTREAM_UNAVAILABLE_FALLBACK
         );
-        assert_eq!(sanitize_upstream_close_reason("normal closure"), "normal closure");
+        assert_eq!(
+            sanitize_upstream_close_reason("normal closure"),
+            "normal closure"
+        );
 
         let failed_event = serde_json::json!({
             "type": "response.failed",
