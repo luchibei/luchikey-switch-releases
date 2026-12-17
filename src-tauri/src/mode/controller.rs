@@ -998,7 +998,9 @@ pub async fn probe_loopback_status(state: &AppState) -> LoopbackProbeSnapshot {
             proxy_port: configured_port,
             loopback_reachable: false,
             loopback_conflict: occupied.then(|| {
-                format!("本地端口 {configured_port} 已被其他进程占用，启动本地路由可能冲突")
+                format!(
+                    "本地端口 {configured_port} 正被别的程序占用，本地路由会启动不了。请关掉占用它的程序，或到「设置 → 本地路由」换一个监听端口"
+                )
             }),
         };
     }

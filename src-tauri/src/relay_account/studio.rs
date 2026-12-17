@@ -114,7 +114,7 @@ fn build_handoff_url(
 ) -> Result<String, RelayError> {
     let origin = target.origin_for_host(relay_origin);
     let mut url = Url::parse(&origin)
-        .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad studio origin: {e}")))?;
+        .map_err(|e| RelayError::bad_gateway_address(format!("bad studio origin: {e}")))?;
     url.query_pairs_mut().append_pair("handoff", code);
     Ok(url.to_string())
 }
@@ -136,10 +136,10 @@ pub(crate) fn sanitize_console_next_path(raw: Option<&str>) -> Option<String> {
 
 fn build_console_sso_url(origin: &str, code: &str, next: Option<&str>) -> Result<Url, RelayError> {
     let base = Url::parse(origin)
-        .map_err(|e| RelayError::new(RelayErrorKind::Local, format!("bad console origin: {e}")))?;
-    let mut url = base.join("/desktop-auth/console").map_err(|e| {
-        RelayError::new(RelayErrorKind::Local, format!("bad console sso path: {e}"))
-    })?;
+        .map_err(|e| RelayError::bad_gateway_address(format!("bad console origin: {e}")))?;
+    let mut url = base
+        .join("/desktop-auth/console")
+        .map_err(|e| RelayError::bad_gateway_address(format!("bad console sso path: {e}")))?;
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("code", code);

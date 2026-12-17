@@ -233,6 +233,8 @@ const zh: Messages = {
     codexWsUpgrading: "正在试连…",
     codexWsUpgradeTip:
       "长会话不用每次重传全部历史，回复来得更快。会先试连一次，连不通就保持原样。",
+    codexWsReminderTitle: "Codex 还在用较慢的连接方式",
+    codexWsReminderDismiss: "不再提醒",
     codexWsUpgraded: "Codex 已升级到 WebSocket",
     codexWsKept: "WebSocket 没有试通，Codex 配置没有改动",
     codexWsUnneeded: "Codex 配置刚刚变了，这次没有改动",
@@ -717,7 +719,17 @@ const zh: Messages = {
     unexpectedResponse: "LuchiKey 返回了无法识别的内容，请更新到最新版本",
     webPage:
       "当前网络没有连到 LuchiKey，而是返回了一张网页：如果这个 Wi-Fi 要先登录，请用浏览器登录后再试",
-    local: "这台电脑上出错了：{{message}}",
+    local:
+      "这台电脑上出了点问题，请再试一次；还不行就重启 LuchiKey。（详细信息：{{message}}）",
+    credentialStoreBusy:
+      "系统的密码保管暂时读不出来，你的登录还在。请等几秒再试；一直这样就重启 LuchiKey",
+    gatewayAddressInvalid:
+      "LuchiKey 的连接地址不对。请更新到最新版本；已经是最新版就重新安装一次",
+    loginCallbackUnavailable:
+      "这台电脑没能开始浏览器登录，可能被安全软件拦住了。请重启 LuchiKey 再试，或者改用邮箱密码登录",
+    browserOpenFailed:
+      "没能打开浏览器。请先在系统设置里选一个默认浏览器再试，或者改用邮箱密码登录",
+    browserLoginMismatch: "浏览器登录没有对上，请再点一次登录",
     redeemUsed: "这个兑换码已经用过了",
     redeemAlreadyRedeemedBySelf: "你已经兑换过这个兑换码了",
     redeemExpired: "这个兑换码已过期",
@@ -1048,6 +1060,8 @@ const zhTW: Messages = {
     codexWsUpgrading: "正在試連…",
     codexWsUpgradeTip:
       "長對話不用每次重傳全部歷史，回覆來得更快。會先試連一次，連不通就保持原樣。",
+    codexWsReminderTitle: "Codex 還在用較慢的連線方式",
+    codexWsReminderDismiss: "不再提醒",
     codexWsUpgraded: "Codex 已升級到 WebSocket",
     codexWsKept: "WebSocket 沒有試通，Codex 設定沒有改動",
     codexWsUnneeded: "Codex 設定剛剛變了，這次沒有改動",
@@ -1530,7 +1544,17 @@ const zhTW: Messages = {
     unexpectedResponse: "LuchiKey 回傳了無法識別的內容，請更新到最新版本",
     webPage:
       "目前的網路沒有連到 LuchiKey，而是回傳了一張網頁：如果這個 Wi-Fi 要先登入，請用瀏覽器登入後再試",
-    local: "這台電腦上出錯了：{{message}}",
+    local:
+      "這台電腦上出了點問題，請再試一次；還不行就重新啟動 LuchiKey。（詳細資訊：{{message}}）",
+    credentialStoreBusy:
+      "系統的密碼保管暫時讀不出來，你的登入還在。請等幾秒再試；一直這樣就重新啟動 LuchiKey",
+    gatewayAddressInvalid:
+      "LuchiKey 的連線位址不對。請更新到最新版本；已經是最新版就重新安裝一次",
+    loginCallbackUnavailable:
+      "這台電腦沒能開始瀏覽器登入，可能被安全軟體擋住了。請重新啟動 LuchiKey 再試，或者改用信箱密碼登入",
+    browserOpenFailed:
+      "沒能開啟瀏覽器。請先在系統設定裡選一個預設瀏覽器再試，或者改用信箱密碼登入",
+    browserLoginMismatch: "瀏覽器登入沒有對上，請再點一次登入",
     redeemUsed: "這個兌換碼已經用過了",
     redeemAlreadyRedeemedBySelf: "你已經兌換過這個兌換碼了",
     redeemExpired: "這個兌換碼已過期",
@@ -1879,6 +1903,8 @@ const en: Messages = {
     codexWsUpgrading: "Testing the connection…",
     codexWsUpgradeTip:
       "Long sessions stop re-uploading their whole history, so replies start sooner. The connection is tested first; if it fails, nothing changes.",
+    codexWsReminderTitle: "Codex is on the slower connection",
+    codexWsReminderDismiss: "Don't remind me again",
     codexWsUpgraded: "Codex now uses WebSocket",
     codexWsKept:
       "The WebSocket test failed, so the Codex config was left unchanged",
@@ -2399,7 +2425,18 @@ const en: Messages = {
       "LuchiKey sent something this app does not understand. Please update the app",
     webPage:
       "This network answered with a web page instead of LuchiKey. If the Wi-Fi needs you to sign in, do that in a browser and try again",
-    local: "Something went wrong on this computer: {{message}}",
+    local:
+      "Something went wrong on this computer. Try again; if it keeps happening, restart LuchiKey. (Details: {{message}})",
+    credentialStoreBusy:
+      "The system password store can't be read right now. You are still signed in. Try again in a few seconds; if it keeps happening, restart LuchiKey",
+    gatewayAddressInvalid:
+      "LuchiKey's server address is not valid. Update to the latest version, or reinstall if you already have it",
+    loginCallbackUnavailable:
+      "This computer could not start the browser sign-in; security software may be blocking it. Restart LuchiKey and try again, or sign in with email and password",
+    browserOpenFailed:
+      "Could not open your browser. Choose a default browser in system settings and try again, or sign in with email and password",
+    browserLoginMismatch:
+      "The browser sign-in did not match. Please sign in again",
     redeemUsed: "This code has already been used",
     redeemAlreadyRedeemedBySelf: "You have already redeemed this code",
     redeemExpired: "This code has expired",

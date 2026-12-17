@@ -314,7 +314,7 @@ fn unwrap_authorize_url(link: &str, expected_gateway_origin: &str) -> Result<Url
         ));
     }
     let _gateway_url = Url::parse(expected_gateway_origin)
-        .map_err(|_| RelayError::new(RelayErrorKind::Local, "invalid gateway origin"))?;
+        .map_err(|_| RelayError::bad_gateway_address("invalid gateway origin"))?;
     let parsed = Url::parse(trimmed)
         .map_err(|_| link_invalid("MCP_LINK_INVALID", "invalid mcp authorize link"))?;
     if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
@@ -388,7 +388,7 @@ pub(crate) fn parse_mcp_authorize_link(
 ) -> Result<FrozenMcpAuthorize, RelayError> {
     let url = unwrap_authorize_url(link, expected_gateway_origin)?;
     let _gateway_url = Url::parse(expected_gateway_origin)
-        .map_err(|_| RelayError::new(RelayErrorKind::Local, "invalid gateway origin"))?;
+        .map_err(|_| RelayError::bad_gateway_address("invalid gateway origin"))?;
 
     let mut params: HashMap<String, String> = HashMap::new();
     for (k, v) in url.query_pairs() {
@@ -499,7 +499,7 @@ fn validate_redirect_url(
     approved: bool,
 ) -> Result<(), RelayError> {
     let expected = Url::parse(&auth.redirect_uri)
-        .map_err(|_| RelayError::new(RelayErrorKind::Local, "invalid saved redirect_uri"))?;
+        .map_err(|_| link_invalid("MCP_LINK_INVALID", "invalid saved redirect_uri"))?;
     let actual = Url::parse(redirect_url).map_err(|_| {
         RelayError::new(
             RelayErrorKind::UnexpectedResponse,
@@ -711,7 +711,7 @@ impl RelayAccount {
             .await?;
 
         let parsed_redirect = Url::parse(&auth.redirect_uri)
-            .map_err(|_| RelayError::new(RelayErrorKind::Local, "invalid saved redirect_uri"))?;
+            .map_err(|_| link_invalid("MCP_LINK_INVALID", "invalid saved redirect_uri"))?;
         let redirect_origin = parsed_redirect.origin().ascii_serialization();
         let client_name = {
             let trimmed = preview.client_name.trim();

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import i18n from "i18next";
+import i18n, { type TFunction } from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import { CLIENT_MESSAGES } from "@/i18n/luchikeyClient";
 import {
@@ -150,6 +150,42 @@ describe("relayErrorMessage", () => {
       relayErrorMessage(t, { kind: "local", message: "disk full" }),
     ).toContain("disk full");
     expect(relayErrorMessage(t, new Error("boom"))).toContain("boom");
+  });
+
+  it("explains failures on this computer in every written language", () => {
+    const reasons = [
+      "credential_store_transient",
+      "GATEWAY_ADDRESS_INVALID",
+      "LOGIN_CALLBACK_UNAVAILABLE",
+      "BROWSER_OPEN_FAILED",
+    ];
+    const raw = "failed to bind loopback callback listener: os error 10013";
+    for (const language of ["zh", "zh-TW", "en"] as const) {
+      const local = i18n.getFixedT(language) as TFunction;
+      i18n.addResourceBundle(
+        language,
+        "translation",
+        EDITION_MESSAGES[language],
+        true,
+        true,
+      );
+      const seen = new Set<string>();
+      for (const reason of reasons) {
+        const msg = relayErrorMessage(local, {
+          kind: "local",
+          reason,
+          message: raw,
+        });
+        expect(msg, `${language} ${reason}`).not.toContain(raw);
+        expect(msg, `${language} ${reason}`).not.toContain("luchikey.errors");
+        // 光说出错没用，还要说下一步
+        expect(msg, `${language} ${reason}`).toMatch(
+          /请|請|try again|restart|update/i,
+        );
+        seen.add(msg);
+      }
+      expect(seen.size).toBe(reasons.length);
+    }
   });
 
   it("maps MCP, status monitor, studio, and http init reason codes", () => {
