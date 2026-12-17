@@ -624,10 +624,7 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
   if ($localHashes.ContainsKey('downloads.json')) {
     $dlJsonUrl = "${baseTrimmed}/v${Version}/downloads.json"
     $dlJsonPath = Join-Path $verifyTmp "public-downloads.json"
-    $dlJsonHeaders = Invoke-CurlHead $dlJsonUrl
-    if ($dlJsonHeaders -notmatch '(?im)^cache-control:.*immutable') {
-      throw "Expected immutable Cache-Control on $dlJsonUrl`n$dlJsonHeaders"
-    }
+    # nginx serves the version's JSON files with no-cache on purpose; only the packages are immutable.
     & curl.exe -fsSL --max-time 30 $dlJsonUrl -o $dlJsonPath
     if ($LASTEXITCODE -ne 0) { throw "Failed to download $dlJsonUrl" }
     $dlJsonActual = (Get-FileHash -LiteralPath $dlJsonPath -Algorithm SHA256).Hash.ToLowerInvariant()

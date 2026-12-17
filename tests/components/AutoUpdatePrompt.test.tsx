@@ -7,6 +7,9 @@ const DISMISSED_KEY = "ccswitch:update:dismissedVersion";
 
 const update = vi.hoisted(() => ({
   readyUpdate: null as { version: string } | null,
+  updateInfo: null as { availableVersion: string } | null,
+  autoUpdateSupported: true,
+  autoUpdateDownloading: false,
   routingInUse: false,
   isDismissed: false,
   isInstalling: false,
@@ -37,6 +40,7 @@ const update = vi.hoisted(() => ({
 const api = vi.hoisted(() => ({
   installUpdateAndRestart: vi.fn(async () => true),
   openExternal: vi.fn(async () => {}),
+  openPortableUpdateDownload: vi.fn(async (_version: string) => {}),
 }));
 
 const invokeMock = vi.hoisted(() => vi.fn(async (_command: string) => true));
@@ -71,6 +75,9 @@ describe("AutoUpdatePrompt", () => {
   beforeEach(() => {
     localStorage.clear();
     update.readyUpdate = null;
+    update.updateInfo = null;
+    update.autoUpdateSupported = true;
+    update.autoUpdateDownloading = false;
     update.routingInUse = false;
     update.isDismissed = false;
     update.isInstalling = false;
@@ -86,9 +93,84 @@ describe("AutoUpdatePrompt", () => {
     update.clearUpdate.mockClear();
   });
 
-  it("renders nothing until an update has been downloaded", () => {
+  it("renders nothing while there is no update", () => {
     const { container } = render(<AutoUpdatePrompt />);
     expect(container).toBeEmptyDOMElement();
+  });
+
+  describe("when a version is available but not downloaded (the default)", () => {
+    beforeEach(() => {
+      update.updateInfo = { availableVersion: "4.1.0" };
+      api.openPortableUpdateDownload.mockReset();
+      api.openPortableUpdateDownload.mockResolvedValue(undefined);
+      api.openExternal.mockClear();
+    });
+
+    it("offers it, downloads nothing by itself, and updates on click", async () => {
+      render(<AutoUpdatePrompt />);
+      expect(
+        screen.getByText("luchikey.updatePrompt.title:4.1.0"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("luchikey.updatePrompt.body"),
+      ).toBeInTheDocument();
+      expect(api.installUpdateAndRestart).not.toHaveBeenCalled();
+
+      await userEvent.click(
+        screen.getByText("luchikey.updatePrompt.updateNow"),
+      );
+      expect(api.installUpdateAndRestart).toHaveBeenCalledTimes(1);
+    });
+
+    it("warns when local routing is in use", () => {
+      update.routingInUse = true;
+      render(<AutoUpdatePrompt />);
+      expect(
+        screen.getByText("luchikey.updatePrompt.bodyRouting"),
+      ).toBeInTheDocument();
+    });
+
+    it("waits for a background download, but stays and shows progress for the user's own update", () => {
+      update.autoUpdateDownloading = true;
+      const { container, rerender } = render(<AutoUpdatePrompt />);
+      expect(container).toBeEmptyDOMElement();
+
+      // the backend reports the download started by the click the same way
+      update.isInstalling = true;
+      update.downloadProgress = { downloaded: 42, total: 100 };
+      rerender(<AutoUpdatePrompt />);
+      expect(screen.getByText("42%")).toBeInTheDocument();
+      expect(screen.getByText("settings.updating")).toBeInTheDocument();
+    });
+
+    it("sends portable and package installs to the download page", async () => {
+      update.autoUpdateSupported = false;
+      const { container, rerender } = render(<AutoUpdatePrompt />);
+      expect(
+        screen.getByText("luchikey.updatePrompt.manualBody"),
+      ).toBeInTheDocument();
+
+      api.openPortableUpdateDownload.mockRejectedValueOnce(new Error("x"));
+      await userEvent.click(
+        screen.getByText("luchikey.updatePrompt.openDownload"),
+      );
+      expect(api.installUpdateAndRestart).not.toHaveBeenCalled();
+      expect(api.openPortableUpdateDownload).toHaveBeenCalledWith("4.1.0");
+      await waitFor(() =>
+        expect(api.openExternal).toHaveBeenCalledWith(
+          expect.stringMatching(/^https:\/\//),
+        ),
+      );
+      rerender(<AutoUpdatePrompt />);
+      expect(container).toBeEmptyDOMElement();
+    });
+
+    it("stays away once dismissed", async () => {
+      const { container, rerender } = render(<AutoUpdatePrompt />);
+      await userEvent.click(screen.getByText("autoUpdate.later"));
+      rerender(<AutoUpdatePrompt />);
+      expect(container).toBeEmptyDOMElement();
+    });
   });
 
   it("asks before installing and warns when routing is in use", () => {

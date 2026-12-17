@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listen } from "@tauri-apps/api/event";
 import { settingsApi } from "@/lib/api/settings";
 import {
+  DISMISS_FOR_MS,
+  RECHECK_AFTER_MS,
+  RECHECK_TICK_MS,
   UpdateProvider,
   useUpdate,
   useUpdateDownloadProgress,
@@ -150,6 +153,121 @@ describe("UpdateProvider auto update", () => {
     expect(mocks.checkForUpdate.mock.calls.length).toBe(callsAfterFirstRecheck);
   });
 
+  describe("while the app stays open", () => {
+    const DISMISSED = "ccswitch:update:dismissedVersion";
+    const DISMISSED_AT = "ccswitch:update:dismissedAt";
+    const pass = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    const mount = async () => {
+      vi.useFakeTimers({ now: new Date("2026-12-17T08:00:00Z") });
+      render(
+        <UpdateProvider enabled>
+          <Probe />
+        </UpdateProvider>,
+      );
+      await pass(1500);
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1);
+    };
+    const setHidden = (hidden: boolean) =>
+      vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
+
+    beforeEach(() => window.localStorage.clear());
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    it("finds a version released after the app was started", async () => {
+      mocks.checkForUpdate.mockResolvedValue({ status: "up-to-date" });
+      await mount();
+      mocks.checkForUpdate.mockResolvedValue(available("4.1.0"));
+
+      await pass(RECHECK_AFTER_MS - RECHECK_TICK_MS);
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1);
+      await pass(2 * RECHECK_TICK_MS);
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("probe")).toHaveTextContent("true:4.1.0");
+      expect(ctx.isDismissed).toBe(false);
+    });
+
+    it("looks again at once when the window comes back after hours, but not after minutes", async () => {
+      mocks.checkForUpdate.mockResolvedValue({ status: "up-to-date" });
+      await mount();
+      const hidden = setHidden(true);
+      await pass(60_000);
+      hidden.mockReturnValue(false);
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      await pass(0);
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1);
+
+      hidden.mockReturnValue(true);
+      await pass(RECHECK_AFTER_MS * 2);
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1);
+      hidden.mockReturnValue(false);
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      await pass(0);
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps trying quietly while offline and keeps what it already knows", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      mocks.checkForUpdate.mockResolvedValue(available("4.1.0"));
+      await mount();
+      mocks.checkForUpdate.mockRejectedValue(new Error("offline"));
+
+      await pass(RECHECK_AFTER_MS + 4 * RECHECK_TICK_MS);
+      const tries = mocks.checkForUpdate.mock.calls.length - 1;
+      expect(tries).toBeGreaterThanOrEqual(3);
+      expect(tries).toBeLessThanOrEqual(5);
+      expect(ctx.error).toBeNull();
+      expect(ctx.isChecking).toBe(false);
+      expect(screen.getByTestId("probe")).toHaveTextContent("true:4.1.0");
+    });
+
+    it("does not check in the middle of an installation", async () => {
+      mocks.checkForUpdate.mockResolvedValue(available("4.1.0"));
+      await mount();
+      act(() => ctx.setIsInstalling(true));
+      await pass(RECHECK_AFTER_MS * 2);
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it("'Later' is quiet for a day, then asks again for the same version", async () => {
+      mocks.checkForUpdate.mockResolvedValue(available("4.1.0"));
+      await mount();
+      act(() => ctx.dismissUpdate());
+      await pass(DISMISS_FOR_MS - RECHECK_TICK_MS);
+      expect(ctx.isDismissed).toBe(true);
+      await pass(2 * RECHECK_TICK_MS);
+      expect(ctx.isDismissed).toBe(false);
+    });
+
+    it("a dismissal saved by an older version, which stored no time, also ends after a day", async () => {
+      window.localStorage.setItem(DISMISSED, "4.1.0");
+      mocks.checkForUpdate.mockResolvedValue(available("4.1.0"));
+      await mount();
+      expect(ctx.isDismissed).toBe(true);
+      expect(Number(window.localStorage.getItem(DISMISSED_AT))).toBeGreaterThan(
+        0,
+      );
+      await pass(DISMISS_FOR_MS + RECHECK_TICK_MS);
+      expect(ctx.isDismissed).toBe(false);
+    });
+
+    it("keeps the prompt away for this session when nothing can be stored", async () => {
+      mocks.checkForUpdate.mockResolvedValue(available("4.1.0"));
+      await mount();
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("denied");
+      });
+      act(() => ctx.dismissUpdate());
+      await pass(3 * RECHECK_TICK_MS);
+      expect(ctx.isDismissed).toBe(true);
+    });
+  });
+
   it("stays idle without IPC or polling when enabled is false", async () => {
     vi.useFakeTimers();
     const listenMock = vi.mocked(listen);
@@ -170,6 +288,9 @@ describe("UpdateProvider auto update", () => {
 
     expect(getStatusMock).not.toHaveBeenCalled();
     expect(listenMock).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RECHECK_AFTER_MS * 2);
+    });
     expect(mocks.checkForUpdate).not.toHaveBeenCalled();
     expect(await ctx.checkUpdate()).toBe(false);
     expect(screen.getByTestId("probe")).toHaveTextContent("false:-");
