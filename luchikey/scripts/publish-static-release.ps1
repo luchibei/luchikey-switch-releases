@@ -340,6 +340,10 @@ if notes_text and downloads_path.is_file():
         sums_path.write_text('\n'.join(new_lines) + '\n', encoding='utf-8')
 "@ $stageManifestPath $stageDownloadsPath $stageSumsPath $baseTrimmed $Version $notesResolvedForStage
     if ($LASTEXITCODE -ne 0) { throw "Failed preparing staged latest.json / downloads.json" }
+    if (Test-Path -LiteralPath $stageDownloadsPath -PathType Leaf) {
+      # the release notes were just written into it; the public check has to expect this version
+      $localHashes['downloads.json'] = (Get-FileHash -LiteralPath $stageDownloadsPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
     Copy-Item -LiteralPath $stageManifestPath -Destination (Join-Path $stageVerDir "latest.json") -Force
     Copy-Item -LiteralPath $logoResolved -Destination (Join-Path $stageDir "logo.png") -Force
     Copy-Item -LiteralPath $logoResolved -Destination (Join-Path $stageVerDir "logo.png") -Force
