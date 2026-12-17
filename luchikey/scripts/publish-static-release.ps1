@@ -467,8 +467,20 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
     [System.IO.File]::WriteAllText($localRemoteScript, $remoteScript, $utf8NoBom)
 
     Write-Host "[publish] Uploading bundle and deploy script to ${RemoteHost}..."
-    & scp @sshCommon $tarPath "${RemoteHost}:${remoteTar}"
-    if ($LASTEXITCODE -ne 0) { throw "scp bundle upload failed with exit $LASTEXITCODE" }
+    # The line to the server drops now and then in the middle of these 350 MB: continue from where it
+    # stopped. The deploy script checks the SHA-256 of every file before anything goes live.
+    $uploadBatch = Join-Path $tempRoot "upload.sftp"
+    [System.IO.File]::WriteAllText($uploadBatch, "reput `"$($tarPath -replace '\\', '/')`" $remoteTar`n")
+    for ($try = 1; $try -le 8; $try++) {
+      & ssh -n @sshCommon $RemoteHost "touch '$remoteTar'"
+      if ($LASTEXITCODE -eq 0) {
+        & sftp -q @sshCommon -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -b $uploadBatch $RemoteHost
+        if ($LASTEXITCODE -eq 0) { break }
+      }
+      if ($try -eq 8) { throw "Bundle upload failed $try times, last exit $LASTEXITCODE" }
+      Write-Host "[publish] Upload interrupted (try $try), continuing from where it stopped..."
+      Start-Sleep -Seconds (5 * $try)
+    }
     & scp @sshCommon $localRemoteScript "${RemoteHost}:${remoteScriptPath}"
     if ($LASTEXITCODE -ne 0) { throw "scp deploy script upload failed with exit $LASTEXITCODE" }
 
