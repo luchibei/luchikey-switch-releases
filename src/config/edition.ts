@@ -64,10 +64,11 @@ export const EDITION = {
   upstreamVersion: "4.0.56",
 } as const;
 
-export type LuchiKeyDomain = "luchi.cc" | "luchikey.org" | "luchikey.cn" | "luchikey.com";
+export type LuchiKeyDomain = "luchi.cc" | "luchikeyai.com" | "luchikey.org" | "luchikey.cn" | "luchikey.com";
 
 const OFFICIAL_SITE_DOMAINS: readonly LuchiKeyDomain[] = [
   "luchi.cc",
+  "luchikeyai.com",
   "luchikey.org",
   "luchikey.cn",
   "luchikey.com",
@@ -76,6 +77,7 @@ const OFFICIAL_SITE_DOMAINS: readonly LuchiKeyDomain[] = [
 type LuchiKeyServiceRole = "sub2api" | "shop" | "static" | "pay" | "image" | "chat" | "apex";
 
 function classifyLuchiKeyHostRole(host: string): LuchiKeyServiceRole | null {
+  if (host === "luchikeyai.com" || host === "www.luchikeyai.com") return "sub2api";
   if (host === "app.luchikey.org") return "sub2api";
   if (host === "home.luchikey.org" || host === "shop.luchikey.org") return "shop";
   if (host === "my.luchikey.org" || host === "luchikey.org") return "apex";
@@ -91,6 +93,17 @@ function classifyLuchiKeyHostRole(host: string): LuchiKeyServiceRole | null {
 }
 
 function hostForRole(role: LuchiKeyServiceRole, targetDomain: LuchiKeyDomain, pathname = ""): string {
+  if (targetDomain === "luchikeyai.com") {
+    switch (role) {
+      case "sub2api": return "luchikeyai.com";
+      case "shop": return "home.luchikey.org";
+      case "static": return "luchikeyai.com";
+      case "pay": return "go.luchikey.org";
+      case "image": return "image.luchikey.cn";
+      case "chat": return "chat.luchikey.cn";
+      case "apex": return "my.luchikey.org";
+    }
+  }
   if (targetDomain === "luchikey.org") {
     switch (role) {
       case "sub2api": return "app.luchikey.org";
@@ -126,6 +139,9 @@ export function resolveLuchiKeyDomain(
     host = host.replace(/\/.*$/, "").replace(/:\d+$/, "");
   }
   host = host.replace(/\.+$/, "");
+  if (host === "luchikeyai.com" || host.endsWith(".luchikeyai.com")) {
+    return "luchikeyai.com";
+  }
   if (host === "luchikey.org" || host.endsWith(".luchikey.org")) {
     return "luchikey.org";
   }

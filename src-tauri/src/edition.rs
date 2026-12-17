@@ -16,6 +16,8 @@ pub const ACCEPTED_DEEPLINK_SCHEMES: &[&str] = &[DEEPLINK_SCHEME, "ccswitch"];
 
 /// 中转站官网（托盘菜单、关于页的入口）。
 pub const HOME_URL: &str = "https://sub2api.luchi.cc";
+/// 中转站专用新域（上海 / 全国直连）。
+pub const HOME_AI_URL: &str = "https://luchikeyai.com";
 /// 中性前缀备用官网（上海 / 高敏地区免代理直连）。
 pub const HOME_ORG_URL: &str = "https://app.luchikey.org";
 /// 国内免代理直连备用官网。
@@ -23,7 +25,7 @@ pub const HOME_CN_URL: &str = "https://sub2api.luchikey.cn";
 /// 海外/兜底备用官网。
 pub const HOME_FALLBACK_URL: &str = "https://sub2api.luchikey.com";
 /// 允许作为控制台/账号通信目标的所有官方域名（主域优先）。
-pub const HOME_URLS: &[&str] = &[HOME_URL, HOME_ORG_URL, HOME_CN_URL, HOME_FALLBACK_URL];
+pub const HOME_URLS: &[&str] = &[HOME_URL, HOME_AI_URL, HOME_ORG_URL, HOME_CN_URL, HOME_FALLBACK_URL];
 
 /// 在线生图 / 对话工作室地址（一键带登录进入用，见 `relay_account::studio`）。
 pub const IMAGE_STUDIO_URL: &str = "https://image.luchi.cc";
@@ -70,7 +72,7 @@ pub fn is_accepted_deeplink_scheme(scheme: &str) -> bool {
         .any(|accepted| accepted.eq_ignore_ascii_case(scheme))
 }
 
-const OFFICIAL_SITE_DOMAINS: &[&str] = &["luchi.cc", "luchikey.org", "luchikey.cn", "luchikey.com"];
+const OFFICIAL_SITE_DOMAINS: &[&str] = &["luchi.cc", "luchikeyai.com", "luchikey.org", "luchikey.cn", "luchikey.com"];
 
 pub(crate) fn resolve_luchikey_domain(relay_host_or_url: Option<&str>) -> Option<&'static str> {
     let raw = relay_host_or_url.map(str::trim).filter(|s| !s.is_empty())?;
@@ -92,7 +94,9 @@ pub(crate) fn resolve_luchikey_domain(relay_host_or_url: Option<&str>) -> Option
             .to_ascii_lowercase()
     };
     let normalized = host.trim_end_matches('.');
-    if normalized == "luchikey.org" || normalized.ends_with(".luchikey.org") {
+    if normalized == "luchikeyai.com" || normalized.ends_with(".luchikeyai.com") {
+        Some("luchikeyai.com")
+    } else if normalized == "luchikey.org" || normalized.ends_with(".luchikey.org") {
         Some("luchikey.org")
     } else if normalized == "luchikey.cn" || normalized.ends_with(".luchikey.cn") {
         Some("luchikey.cn")
@@ -110,6 +114,7 @@ pub fn is_cn_relay_host(relay_host_or_url: Option<&str>) -> bool {
 
 fn classify_luchikey_role(host: &str) -> Option<&'static str> {
     match host {
+        "luchikeyai.com" | "www.luchikeyai.com" => return Some("sub2api"),
         "app.luchikey.org" => return Some("sub2api"),
         "home.luchikey.org" | "shop.luchikey.org" => return Some("shop"),
         "my.luchikey.org" | "luchikey.org" => return Some("apex"),
@@ -135,6 +140,16 @@ fn classify_luchikey_role(host: &str) -> Option<&'static str> {
 }
 
 fn host_for_role(role: &str, target_domain: &str, path: &str) -> String {
+    if target_domain == "luchikeyai.com" {
+        return match role {
+            "sub2api" | "static" => "luchikeyai.com".to_string(),
+            "shop" => "home.luchikey.org".to_string(),
+            "pay" => "go.luchikey.org".to_string(),
+            "image" => "image.luchikey.cn".to_string(),
+            "chat" => "chat.luchikey.cn".to_string(),
+            _ => "my.luchikey.org".to_string(),
+        };
+    }
     if target_domain == "luchikey.org" {
         return match role {
             "sub2api" => "app.luchikey.org".to_string(),

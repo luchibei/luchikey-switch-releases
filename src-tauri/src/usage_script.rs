@@ -499,6 +499,7 @@ async fn read_response_text_limited(
 
 const LUCHIKEY_USAGE_RELAY_HOSTS: &[&str] = &[
     "sub2api.luchi.cc",
+    "luchikeyai.com",
     "app.luchikey.org",
     "sub2api.luchikey.cn",
     "sub2api.luchikey.com",
@@ -2426,9 +2427,20 @@ mod tests {
             luchikey_usage_failover_urls("https://sub2api.luchi.cc/v1/usage?days=7"),
             vec![
                 "https://sub2api.luchi.cc/v1/usage?days=7",
+                "https://luchikeyai.com/v1/usage?days=7",
                 "https://app.luchikey.org/v1/usage?days=7",
                 "https://sub2api.luchikey.cn/v1/usage?days=7",
                 "https://sub2api.luchikey.com/v1/usage?days=7",
+            ]
+        );
+        assert_eq!(
+            luchikey_usage_failover_urls("https://luchikeyai.com/v1/usage"),
+            vec![
+                "https://luchikeyai.com/v1/usage",
+                "https://app.luchikey.org/v1/usage",
+                "https://sub2api.luchikey.cn/v1/usage",
+                "https://sub2api.luchikey.com/v1/usage",
+                "https://sub2api.luchi.cc/v1/usage",
             ]
         );
         assert_eq!(
@@ -2438,6 +2450,7 @@ mod tests {
                 "https://sub2api.luchikey.cn/v1/usage",
                 "https://sub2api.luchikey.com/v1/usage",
                 "https://sub2api.luchi.cc/v1/usage",
+                "https://luchikeyai.com/v1/usage",
             ]
         );
         assert_eq!(
@@ -2446,6 +2459,7 @@ mod tests {
                 "https://sub2api.luchikey.cn/v1/usage",
                 "https://sub2api.luchikey.com/v1/usage",
                 "https://sub2api.luchi.cc/v1/usage",
+                "https://luchikeyai.com/v1/usage",
                 "https://app.luchikey.org/v1/usage",
             ]
         );
@@ -2454,6 +2468,7 @@ mod tests {
             vec![
                 "https://sub2api.luchikey.com/v1/usage",
                 "https://sub2api.luchi.cc/v1/usage",
+                "https://luchikeyai.com/v1/usage",
                 "https://app.luchikey.org/v1/usage",
                 "https://sub2api.luchikey.cn/v1/usage",
             ]
@@ -2651,6 +2666,7 @@ mod tests {
             vec![
                 "https://sub2api.luchikey.cn/v1/usage?balance_only=1",
                 "https://sub2api.luchi.cc/v1/usage?balance_only=1",
+                "https://luchikeyai.com/v1/usage?balance_only=1",
                 "https://app.luchikey.org/v1/usage?balance_only=1",
                 "https://sub2api.luchikey.com/v1/usage?balance_only=1",
             ]
