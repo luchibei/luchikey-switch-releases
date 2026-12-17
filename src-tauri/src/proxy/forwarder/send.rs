@@ -1150,8 +1150,10 @@ impl RequestForwarder {
                 log::debug!(
                     "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, luchikey_h2_exempt={luchikey_h2_exempt}, socks_proxy={is_socks_proxy})"
                 );
-                let mut client = crate::proxy::http_client::forwarder_no_redirect_for_url(url)
-                    .map_err(ProxyError::ConfigError)?;
+                let pool = crate::proxy::http_client::UploadPool::for_body_len(body.len());
+                let mut client =
+                    crate::proxy::http_client::forwarder_no_redirect_for_url(url, pool)
+                        .map_err(ProxyError::ConfigError)?;
                 // 最多发送两次。未配置显式代理时客户端按「跟随系统代理」构建，而系统代理只在
                 // 构建时解析一次：系统代理在运行期退出或换端口后，全局客户端还往旧端口连、
                 // 立刻被拒。连接被拒就换一个按当前系统代理状态新建的候选客户端再试一次，重试
@@ -1198,7 +1200,7 @@ impl RequestForwarder {
                                 && is_stale_system_proxy_refusal(&error, url)
                             {
                                 crate::proxy::http_client::invalidate_system_proxy_cache();
-                                crate::proxy::http_client::system_proxy_no_redirect_candidate()
+                                crate::proxy::http_client::system_proxy_no_redirect_candidate(pool)
                             } else {
                                 None
                             };
@@ -1226,6 +1228,7 @@ impl RequestForwarder {
                     crate::proxy::http_client::adopt_system_proxy_no_redirect_candidate(
                         client,
                         seen_generation,
+                        pool,
                     );
                 }
                 ProxyResponse::Reqwest(response)
@@ -1520,6 +1523,54 @@ mod tests {
         }
         s.push_str(r#"{"role":"user","content":"end"}]}"#);
         s.into_bytes()
+    }
+
+    /// Large uploads never share a connection with small requests, each kind reuses its own, and
+    /// both follow a change of the proxy settings.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn large_bodies_use_their_own_connections_and_follow_the_proxy() {
+        use crate::proxy::http_client::{
+            apply_proxy, test_support::SystemProxyEnv, LARGE_UPLOAD_MIN_BYTES,
+        };
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _env = SystemProxyEnv::enter();
+        let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+        let sizes = [
+            16,
+            LARGE_UPLOAD_MIN_BYTES,
+            LARGE_UPLOAD_MIN_BYTES - 1,
+            LARGE_UPLOAD_MIN_BYTES * 2,
+            16,
+        ];
+
+        for _ in 0..2 {
+            // As a plain HTTP proxy, the capture server sees every connection we open.
+            let (server_url, accepts, recorded, server) = spawn_capture_server(false).await;
+            apply_proxy(Some(server_url.trim_end_matches("/v1/responses"))).unwrap();
+            for size in sizes {
+                let response = forwarder
+                    .send_upstream(
+                        "http://upload-pool.test/v1/responses",
+                        "upload-pool-test",
+                        &http::Method::POST,
+                        http::HeaderMap::new(),
+                        &http::Extensions::new(),
+                        vec![b'x'; size],
+                        false,
+                        false,
+                        None,
+                    )
+                    .await
+                    .expect("send_upstream must succeed");
+                response.bytes_with_limit(64 * 1024).await.unwrap();
+            }
+            server.abort();
+
+            let received: Vec<_> = recorded.lock().unwrap().iter().map(|r| r.body.len()).collect();
+            assert_eq!(received, sizes);
+            assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        }
     }
 
     #[tokio::test]

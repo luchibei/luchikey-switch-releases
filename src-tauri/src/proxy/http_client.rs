@@ -99,28 +99,37 @@ fn prewarm_health_url(health_url: &str, force: bool) -> bool {
 
     let target = health_url.to_string();
     handle.spawn(async move {
-        let Ok(client) = forwarder_no_redirect_for_url(&target) else {
-            return;
-        };
-        match client.head(&target).timeout(PREWARM_TIMEOUT).send().await {
-            Ok(resp) => {
-                log::debug!(
-                    "[HttpClient] Pre-warmed upstream connection: {} (HTTP {}, {:?})",
-                    mask_url(&target),
-                    resp.status().as_u16(),
-                    resp.version()
-                );
-            }
-            Err(err) => {
-                log::debug!(
-                    "[HttpClient] Pre-warm skipped for {}: {}",
-                    mask_url(&target),
-                    err
-                );
-            }
-        }
+        // Loopback upstreams share one direct client, so there is only one pool to warm.
+        let large = (!is_loopback_url(&target)).then_some(UploadPool::Large);
+        let warm_ups = std::iter::once(UploadPool::Regular)
+            .chain(large)
+            .map(|pool| prewarm_pool(&target, pool));
+        futures::future::join_all(warm_ups).await;
     });
     true
+}
+
+async fn prewarm_pool(target: &str, pool: UploadPool) {
+    let Ok(client) = forwarder_no_redirect_for_url(target, pool) else {
+        return;
+    };
+    match client.head(target).timeout(PREWARM_TIMEOUT).send().await {
+        Ok(resp) => {
+            log::debug!(
+                "[HttpClient] Pre-warmed upstream connection: {} ({pool:?}, HTTP {}, {:?})",
+                mask_url(target),
+                resp.status().as_u16(),
+                resp.version()
+            );
+        }
+        Err(err) => {
+            log::debug!(
+                "[HttpClient] Pre-warm skipped for {} ({pool:?}): {}",
+                mask_url(target),
+                err
+            );
+        }
+    }
 }
 
 fn reprewarm_remembered_luchikey_origins() {
@@ -149,6 +158,7 @@ struct ProxyHttpState {
     system_snapshot: Option<SystemProxySnapshot>,
     client: Option<Client>,
     forwarder_no_redirect: Option<Client>,
+    forwarder_large_upload: Option<Client>,
     generation: u64,
     no_redirect: Option<Client>,
     no_redirect_by_proxy: Option<HashMap<Option<String>, Client>>,
@@ -243,6 +253,7 @@ static PROXY_STATE: RwLock<ProxyHttpState> = RwLock::new(ProxyHttpState {
     system_snapshot: None,
     client: None,
     forwarder_no_redirect: None,
+    forwarder_large_upload: None,
     generation: 0,
     no_redirect: None,
     no_redirect_by_proxy: None,
@@ -388,6 +399,7 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
         system_snapshot: snapshot,
         client: Some(client),
         forwarder_no_redirect: Some(forwarder_no_redirect),
+        forwarder_large_upload: None,
         generation: state.generation.wrapping_add(1),
         no_redirect: None,
         no_redirect_by_proxy: None,
@@ -446,6 +458,7 @@ pub fn refresh_if_system_proxy_changed() -> bool {
         system_snapshot: Some(current_snapshot),
         client: Some(client),
         forwarder_no_redirect,
+        forwarder_large_upload: None,
         generation: state.generation.wrapping_add(1),
         no_redirect: None,
         no_redirect_by_proxy: None,
@@ -482,7 +495,12 @@ pub fn refresh_system_proxy() {
 
 /// 转发器专用的不跟随重定向客户端，与主全局客户端共享代理快照代际（防止跨主机 302 泄漏 API Key，
 /// 同时与 `system_proxy_no_redirect_candidate` 协同完成系统代理退出后的无感自愈）。
-pub(crate) fn forwarder_no_redirect_for_url(url: &str) -> Result<Client, String> {
+///
+/// `pool` 决定用哪个连接池，见 [`UploadPool`]。
+pub(crate) fn forwarder_no_redirect_for_url(
+    url: &str,
+    pool: UploadPool,
+) -> Result<Client, String> {
     if is_loopback_url(url) {
         return direct_no_redirect_client();
     }
@@ -492,20 +510,28 @@ pub(crate) fn forwarder_no_redirect_for_url(url: &str) -> Result<Client, String>
             let state = PROXY_STATE
                 .read()
                 .map_err(|_| "Failed to read HTTP client state: lock poisoned".to_string())?;
-            if let Some(client) = state.forwarder_no_redirect.as_ref() {
+            let cached = match pool {
+                UploadPool::Regular => state.forwarder_no_redirect.as_ref(),
+                UploadPool::Large => state.forwarder_large_upload.as_ref(),
+            };
+            if let Some(client) = cached {
                 return Ok(client.clone());
             }
             (state.generation, state.proxy_url.clone())
         };
 
-        let client = build_no_redirect_client(proxy_url.as_deref())?;
+        let client = build_client_from(forwarder_builder(pool), proxy_url.as_deref())?;
         let mut state = PROXY_STATE
             .write()
             .map_err(|_| "Failed to update HTTP client state: lock poisoned".to_string())?;
         if state.generation != generation {
             continue;
         }
-        return Ok(state.forwarder_no_redirect.get_or_insert(client).clone());
+        let slot = match pool {
+            UploadPool::Regular => &mut state.forwarder_no_redirect,
+            UploadPool::Large => &mut state.forwarder_large_upload,
+        };
+        return Ok(slot.get_or_insert(client).clone());
     }
 }
 
@@ -532,7 +558,7 @@ pub(crate) fn system_proxy_candidate() -> Option<(Client, u64)> {
 }
 
 /// 与 [`system_proxy_candidate`] 相同，但构建不跟随重定向的候选客户端供转发器重试。
-pub(crate) fn system_proxy_no_redirect_candidate() -> Option<(Client, u64)> {
+pub(crate) fn system_proxy_no_redirect_candidate(pool: UploadPool) -> Option<(Client, u64)> {
     let generation = {
         let state = PROXY_STATE.read().ok()?;
         if state.proxy_url.is_some() {
@@ -540,7 +566,7 @@ pub(crate) fn system_proxy_no_redirect_candidate() -> Option<(Client, u64)> {
         }
         state.generation
     };
-    let client = build_no_redirect_client(None).ok()?;
+    let client = build_client_from(forwarder_builder(pool), None).ok()?;
     Some((client, generation))
 }
 
@@ -561,6 +587,7 @@ pub(crate) fn adopt_system_proxy_candidate(candidate: Client, generation: u64) {
     }
     state.client = Some(candidate);
     state.forwarder_no_redirect = forwarder_no_redirect;
+    state.forwarder_large_upload = None;
     state.system_snapshot = Some(snapshot);
     state.generation = generation.wrapping_add(1);
     state.no_redirect = None;
@@ -572,7 +599,12 @@ pub(crate) fn adopt_system_proxy_candidate(candidate: Client, generation: u64) {
 }
 
 /// 用转发器重试成功的不跟随重定向候选客户端同步更新转发器与全局客户端。
-pub(crate) fn adopt_system_proxy_no_redirect_candidate(candidate: Client, generation: u64) {
+/// 候选只放进它所属的连接池，另一个池清空后按需重建。
+pub(crate) fn adopt_system_proxy_no_redirect_candidate(
+    candidate: Client,
+    generation: u64,
+    pool: UploadPool,
+) {
     let snapshot = SystemProxySnapshot::capture();
     let global_client = build_client(None).ok();
     let Ok(mut state) = PROXY_STATE.write() else {
@@ -585,7 +617,10 @@ pub(crate) fn adopt_system_proxy_no_redirect_candidate(candidate: Client, genera
     if let Some(global) = global_client {
         state.client = Some(global);
     }
-    state.forwarder_no_redirect = Some(candidate);
+    (state.forwarder_no_redirect, state.forwarder_large_upload) = match pool {
+        UploadPool::Regular => (Some(candidate), None),
+        UploadPool::Large => (None, Some(candidate)),
+    };
     state.system_snapshot = Some(snapshot);
     state.generation = generation.wrapping_add(1);
     state.no_redirect = None;
@@ -1284,6 +1319,34 @@ pub(crate) const HTTP2_INITIAL_STREAM_WINDOW_SIZE: u32 = 2 * 1024 * 1024;
 pub(crate) const HTTP2_INITIAL_CONNECTION_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
 pub(crate) const HTTP2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
 pub(crate) const HTTP2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Keep-alive answer window for [`UploadPool::Large`].
+pub(crate) const LARGE_UPLOAD_HTTP2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(90);
+/// Bodies of at least this many bytes on the wire (after compression) use [`UploadPool::Large`].
+pub(crate) const LARGE_UPLOAD_MIN_BYTES: usize = 512 * 1024;
+
+/// Which forwarder connection pool carries a request.
+///
+/// hyper closes the whole HTTP/2 connection when a keep-alive PING goes unanswered, and while
+/// we upload nothing counts as a sign of life except that answer. The PING waits behind every
+/// byte already queued in the socket (and in a local TUN proxy), so on a slow uplink it cannot
+/// be answered within 15 s even though the upload is moving: the request died at second 35 and
+/// the client sent all of it again, with the same result. Large bodies therefore get their own
+/// connections with a longer window; everything else still notices a dead connection in 35 s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UploadPool {
+    Regular,
+    Large,
+}
+
+impl UploadPool {
+    pub(crate) fn for_body_len(len: usize) -> Self {
+        if len >= LARGE_UPLOAD_MIN_BYTES {
+            Self::Large
+        } else {
+            Self::Regular
+        }
+    }
+}
 
 /// 两种客户端共用的参数
 fn base_builder() -> reqwest::ClientBuilder {
@@ -1321,13 +1384,20 @@ enum SecondarySlot {
 
 const NO_REDIRECT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+fn forwarder_builder(pool: UploadPool) -> reqwest::ClientBuilder {
+    let builder = base_builder()
+        .connect_timeout(NO_REDIRECT_CONNECT_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none());
+    match pool {
+        UploadPool::Regular => builder,
+        UploadPool::Large => {
+            builder.http2_keep_alive_timeout(LARGE_UPLOAD_HTTP2_KEEP_ALIVE_TIMEOUT)
+        }
+    }
+}
+
 fn build_no_redirect_client(proxy_url: Option<&str>) -> Result<Client, String> {
-    build_client_from(
-        base_builder()
-            .connect_timeout(NO_REDIRECT_CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none()),
-        proxy_url,
-    )
+    build_client_from(forwarder_builder(UploadPool::Regular), proxy_url)
 }
 
 fn build_https_only_client(proxy_url: Option<&str>) -> Result<Client, String> {
@@ -2417,6 +2487,129 @@ mod tests {
     }
 
     #[test]
+    fn large_uploads_get_a_longer_keep_alive_window_and_small_requests_do_not() {
+        assert_eq!(UploadPool::for_body_len(0), UploadPool::Regular);
+        assert_eq!(
+            UploadPool::for_body_len(LARGE_UPLOAD_MIN_BYTES - 1),
+            UploadPool::Regular
+        );
+        assert_eq!(
+            UploadPool::for_body_len(LARGE_UPLOAD_MIN_BYTES),
+            UploadPool::Large
+        );
+        // 2 MB queued ahead of the PING at 25 KB/s needs about 80 s.
+        assert!(LARGE_UPLOAD_HTTP2_KEEP_ALIVE_TIMEOUT >= Duration::from_secs(80));
+        // A dead connection must still be noticed: 35 s for small requests, under 2 min for big ones.
+        assert!(HTTP2_KEEP_ALIVE_INTERVAL + HTTP2_KEEP_ALIVE_TIMEOUT <= Duration::from_secs(35));
+        assert!(
+            HTTP2_KEEP_ALIVE_INTERVAL + LARGE_UPLOAD_HTTP2_KEEP_ALIVE_TIMEOUT
+                < Duration::from_secs(120)
+        );
+    }
+
+    /// HTTP/2 server behind a relay that stops passing the client's bytes on after
+    /// `stall_after` bytes, for `stall` (or for good). The client sees what a congested uplink
+    /// looks like: its bytes are queued and its PING is not answered.
+    async fn spawn_h2_behind_stalled_uplink(stall_after: usize, stall: Option<Duration>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = upstream.accept().await {
+                tokio::spawn(
+                    hyper::server::conn::http2::Builder::new(
+                        hyper_util::rt::TokioExecutor::new(),
+                    )
+                    .initial_stream_window_size(16 * 1024 * 1024)
+                    .initial_connection_window_size(16 * 1024 * 1024)
+                    .serve_connection(
+                        hyper_util::rt::TokioIo::new(stream),
+                        hyper::service::service_fn(
+                            |req: hyper::Request<hyper::body::Incoming>| async move {
+                                use http_body_util::BodyExt;
+                                let got = req.into_body().collect().await?.to_bytes().len();
+                                Ok::<_, hyper::Error>(hyper::Response::new(got.to_string()))
+                            },
+                        ),
+                    ),
+                );
+            }
+        });
+
+        let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_addr = relay.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((client, _)) = relay.accept().await {
+                let server = tokio::net::TcpStream::connect(upstream_addr).await.unwrap();
+                let (mut client_read, mut client_write) = client.into_split();
+                let (mut server_read, mut server_write) = server.into_split();
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut server_read, &mut client_write).await;
+                });
+                tokio::spawn(async move {
+                    let mut before_stall = (&mut client_read).take(stall_after as u64);
+                    let _ = tokio::io::copy(&mut before_stall, &mut server_write).await;
+                    match stall {
+                        Some(stall) => tokio::time::sleep(stall).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                    let _ = tokio::io::copy(&mut client_read, &mut server_write).await;
+                    let _ = server_write.shutdown().await;
+                });
+            }
+        });
+        format!("http://{relay_addr}/v1/responses")
+    }
+
+    async fn upload_through(
+        pool: UploadPool,
+        url: &str,
+        bytes: usize,
+    ) -> (Duration, Result<String, reqwest::Error>) {
+        let client = forwarder_builder(pool)
+            .no_proxy()
+            .http2_prior_knowledge()
+            .build()
+            .unwrap();
+        let started = Instant::now();
+        let sent = client.post(url).body(vec![b'x'; bytes]).send().await;
+        let result = match sent {
+            Ok(response) => response.text().await,
+            Err(error) => Err(error),
+        };
+        (started.elapsed(), result)
+    }
+
+    /// Real time, production keep-alive settings: run with `--run-ignored only`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "takes about 2 minutes of real time"]
+    async fn slow_large_upload_survives_while_dead_connections_are_still_noticed() {
+        const BODY: usize = 8 * 1024 * 1024;
+        let slow = spawn_h2_behind_stalled_uplink(256 * 1024, Some(Duration::from_secs(45))).await;
+        let dead = spawn_h2_behind_stalled_uplink(0, None).await;
+
+        let (large_slow, regular_slow, large_dead, regular_dead) = tokio::join!(
+            upload_through(UploadPool::Large, &slow, BODY),
+            upload_through(UploadPool::Regular, &slow, BODY),
+            upload_through(UploadPool::Large, &dead, BODY),
+            upload_through(UploadPool::Regular, &dead, 1024),
+        );
+        eprintln!("large/slow {large_slow:?}\nregular/slow {regular_slow:?}\nlarge/dead {large_dead:?}\nregular/dead {regular_dead:?}");
+
+        // The whole body arrives although the PING sent at second 20 is only answered at 45.
+        assert_eq!(large_slow.1.expect("slow upload"), BODY.to_string());
+        // The same upload on the regular pool is what used to happen: cut at second 35.
+        assert!(regular_slow.1.is_err());
+        assert!((34..38).contains(&regular_slow.0.as_secs()));
+        // Nobody home: small requests fail as fast as before, large ones still fail by themselves.
+        assert!(regular_dead.1.is_err());
+        assert!((34..38).contains(&regular_dead.0.as_secs()));
+        assert!(large_dead.1.is_err());
+        assert!(large_dead.0 < Duration::from_secs(120));
+    }
+
+    #[test]
     fn luchikey_prewarm_health_url_filters_hosts_and_normalizes_origin() {
         assert_eq!(
             luchikey_prewarm_health_url("https://sub2api.luchi.cc/v1/responses").as_deref(),
@@ -2549,7 +2742,7 @@ mod tests {
 
         let url = format!("http://{addr}/v1/responses");
         for _ in 0..10 {
-            let body = forwarder_no_redirect_for_url(&url)
+            let body = forwarder_no_redirect_for_url(&url, UploadPool::Regular)
                 .unwrap()
                 .post(&url)
                 .body("{}")
