@@ -656,16 +656,23 @@ pub(super) async fn upstream_error(
     // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
     let encoding = get_content_encoding(response.headers());
     let read = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES);
-    let raw = match deadline {
-        Some(at) => tokio::time::timeout_at(
-            at.min(tokio::time::Instant::now() + std::time::Duration::from_secs(30)),
-            read,
-        )
-        .await
-        .map_err(|_| ProxyError::Timeout("读取上游错误响应体超时或已截止".to_string()))??,
-        None => tokio::time::timeout(std::time::Duration::from_secs(30), read)
-            .await
-            .map_err(|_| ProxyError::Timeout("读取上游错误响应体超时: 30s".to_string()))??,
+    // Headers already tell us whether to fail over. A stalled diagnostic
+    // body must not keep the next provider waiting indefinitely.
+    let limit = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let until = deadline.map_or(limit, |at| at.min(limit));
+    let raw = match tokio::time::timeout_at(until, read).await {
+        Ok(result) => result?,
+        Err(_) if deadline.is_some_and(|at| at <= limit) => {
+            return Err(ProxyError::Timeout(
+                "Copilot Auto request deadline elapsed".into(),
+            ));
+        }
+        Err(_) => {
+            return Ok(ProxyError::UpstreamError {
+                status: status_code,
+                body: None,
+            })
+        }
     };
     let decoded: Cow<'_, [u8]> = match encoding {
         Some(encoding) => {

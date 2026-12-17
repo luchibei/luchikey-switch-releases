@@ -596,7 +596,8 @@ mod tests {
 
         let probe = breaker.allow_request().await;
         assert!(probe.allowed && probe.used_half_open_permit);
-        let (_, in_flight_before) = split_half_open_slots(breaker.half_open_slots.load(Ordering::SeqCst));
+        let (_, in_flight_before) =
+            split_half_open_slots(breaker.half_open_slots.load(Ordering::SeqCst));
         assert_eq!(in_flight_before, 1);
 
         {

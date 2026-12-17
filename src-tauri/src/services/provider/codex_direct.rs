@@ -36,10 +36,10 @@ use crate::live::engine::{digest, read_current, DeviceStore, LiveFile};
 use crate::live::patch::toml::{value_text, TomlDocPatch, TomlSteps};
 use crate::live::patch::{Guarded, LivePatch, WholeFile};
 use crate::live::project::codex::{
-    insert_image_extension_marker, is_cc_switch_route_id, live_catalog_is_ours, official_mirror_table,
-    proxy_route_table, requires_openai_auth, row_catalog_pointer, table_has_image_extension_marker,
-    without_row_catalog, CodexConfigPatch, CodexProjection, KnownTable, Route, RouteAuth,
-    RouteWrite, RowInput, ROUTE_ID, WEB_SEARCH_DISABLED,
+    insert_image_extension_marker, is_cc_switch_route_id, live_catalog_is_ours,
+    official_mirror_table, proxy_route_table, requires_openai_auth, row_catalog_pointer,
+    table_has_image_extension_marker, without_row_catalog, CodexConfigPatch, CodexProjection,
+    KnownTable, Route, RouteAuth, RouteWrite, RowInput, ROUTE_ID, WEB_SEARCH_DISABLED,
 };
 use crate::mode::contract::CONTRACT_VERSION;
 use crate::mode::operation::{AppWrite, FileChange, OperationReport};
@@ -1988,7 +1988,8 @@ mod tests {
 
         // 5. Direct mode also enables supports_websockets = true for LuchiKey when omitted,
         //    preserves explicit supports_websockets = false, and leaves third parties untouched.
-        let direct_lk_plan = plan(&db, &Owner::None, &Target::Direct(Some(&lk)), &prepared).unwrap();
+        let direct_lk_plan =
+            plan(&db, &Owner::None, &Target::Direct(Some(&lk)), &prepared).unwrap();
         let RouteWrite::Custom(ref direct_lk_table) = direct_lk_plan.config.route else {
             panic!("expected custom direct route table");
         };
@@ -2018,8 +2019,13 @@ mod tests {
         );
 
         let third_direct = make("moon-direct", "https://api.moonshot.cn/v1", "", None);
-        let direct_third_plan =
-            plan(&db, &Owner::None, &Target::Direct(Some(&third_direct)), &prepared).unwrap();
+        let direct_third_plan = plan(
+            &db,
+            &Owner::None,
+            &Target::Direct(Some(&third_direct)),
+            &prepared,
+        )
+        .unwrap();
         let RouteWrite::Custom(ref direct_third_table) = direct_third_plan.config.route else {
             panic!("expected custom direct route table");
         };

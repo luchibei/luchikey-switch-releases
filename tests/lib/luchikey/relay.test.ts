@@ -4,6 +4,7 @@ import {
   EDITION,
   buildRelayCodexConfig,
   buildRelayProvider,
+  RELAY_ORIGINS,
 } from "@/config/edition";
 
 const providersApi = vi.hoisted(() => ({
@@ -256,30 +257,22 @@ describe("checkRelayKey", () => {
 
     fetchModelsForConfig.mockReset();
     resetPreferredRelayOriginForTests();
-    fetchModelsForConfig
-      .mockRejectedValueOnce(new Error("cc failed"))
-      .mockRejectedValueOnce(new Error("org failed"))
-      .mockRejectedValueOnce(new Error("cn failed"))
-      .mockResolvedValueOnce([
-        { id: "claude-sonnet-4-6", ownedBy: "anthropic" },
-      ]);
+    for (const origin of RELAY_ORIGINS.slice(0, -1)) {
+      fetchModelsForConfig.mockRejectedValueOnce(new Error(`${origin} failed`));
+    }
+    fetchModelsForConfig.mockResolvedValueOnce([
+      { id: "claude-sonnet-4-6", ownedBy: "anthropic" },
+    ]);
     await expect(checkRelayKey("sk-com")).resolves.toEqual({
       status: "ok",
-      relayOrigin: "https://sub2api.luchikey.com",
+      relayOrigin: RELAY_ORIGINS.at(-1),
       apps: ["claude"],
       models: {},
       catalog: { codex: [], gemini: [] },
       chatModelCount: 1,
     });
-    expect(fetchModelsForConfig).toHaveBeenNthCalledWith(
-      2,
-      "https://app.luchikey.org",
-      "sk-com",
-    );
-    expect(fetchModelsForConfig).toHaveBeenNthCalledWith(
-      4,
-      "https://sub2api.luchikey.com",
-      "sk-com",
+    expect(fetchModelsForConfig.mock.calls).toEqual(
+      RELAY_ORIGINS.map((origin) => [origin, "sk-com"]),
     );
   });
 });

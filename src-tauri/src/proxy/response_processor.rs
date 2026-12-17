@@ -177,9 +177,7 @@ fn sanitize_sse_error_chunk(bytes: Bytes) -> Bytes {
             if looks_like_error_json {
                 if let Ok(val @ Value::Object(_)) = serde_json::from_str::<Value>(trimmed) {
                     let event_type = val.get("type").and_then(Value::as_str);
-                    if in_error_event
-                        || matches!(event_type, Some("error" | "response.failed"))
-                    {
+                    if in_error_event || matches!(event_type, Some("error" | "response.failed")) {
                         let sanitized = super::error::sanitize_upstream_stream_error_json(val);
                         if let Ok(serialized) = serde_json::to_string(&sanitized) {
                             if serialized != trimmed {
@@ -3627,10 +3625,19 @@ mod tests {
         headers.insert("retry-after", HeaderValue::from_static("5"));
         headers.insert("server", HeaderValue::from_static("cloudflare"));
         headers.insert("cf-ray", HeaderValue::from_static("abc-iad"));
-        headers.insert("x-ratelimit-remaining-requests", HeaderValue::from_static("10"));
+        headers.insert(
+            "x-ratelimit-remaining-requests",
+            HeaderValue::from_static("10"),
+        );
         headers.insert("x-amzn-requestid", HeaderValue::from_static("aws-1"));
-        headers.insert("openai-organization", HeaderValue::from_static("org-secret"));
-        headers.insert("x-codex-primary-used-percent", HeaderValue::from_static("88"));
+        headers.insert(
+            "openai-organization",
+            HeaderValue::from_static("org-secret"),
+        );
+        headers.insert(
+            "x-codex-primary-used-percent",
+            HeaderValue::from_static("88"),
+        );
         headers.insert("x-codex-turn-state", HeaderValue::from_static("turn-blob"));
         headers.insert(
             "anthropic-ratelimit-tokens-remaining",
@@ -3640,9 +3647,15 @@ mod tests {
         // Relay / API-key provider strips both supplier fingerprints and x-codex quota headers
         let mut relay_headers = headers.clone();
         prepare_downstream_response_headers(&mut relay_headers, false);
-        assert_eq!(relay_headers.get("content-type").unwrap(), "application/json");
+        assert_eq!(
+            relay_headers.get("content-type").unwrap(),
+            "application/json"
+        );
         assert_eq!(relay_headers.get("retry-after").unwrap(), "5");
-        assert_eq!(relay_headers.get("x-codex-turn-state").unwrap(), "turn-blob");
+        assert_eq!(
+            relay_headers.get("x-codex-turn-state").unwrap(),
+            "turn-blob"
+        );
         for blocked in [
             "server",
             "cf-ray",
@@ -3661,9 +3674,14 @@ mod tests {
         // Direct user-owned codex_oauth keeps x-codex quota headers while stripping supplier fingerprints
         let mut oauth_headers = headers;
         prepare_downstream_response_headers(&mut oauth_headers, true);
-        assert_eq!(oauth_headers.get("x-codex-primary-used-percent").unwrap(), "88");
+        assert_eq!(
+            oauth_headers.get("x-codex-primary-used-percent").unwrap(),
+            "88"
+        );
         assert!(oauth_headers.get("server").is_none());
-        assert!(oauth_headers.get("x-ratelimit-remaining-requests").is_none());
+        assert!(oauth_headers
+            .get("x-ratelimit-remaining-requests")
+            .is_none());
         assert!(oauth_headers
             .get("anthropic-ratelimit-tokens-remaining")
             .is_none());

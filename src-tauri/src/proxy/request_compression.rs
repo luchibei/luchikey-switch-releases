@@ -23,8 +23,13 @@ pub(crate) const HOST_GZIP_415_COOLDOWN: Duration = Duration::from_secs(15 * 60)
 const MAX_COOLDOWN_ENTRIES: usize = 64;
 static COMPRESS_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_ASYNC_COMPRESSIONS);
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
-pub(crate) const LUCHIKEY_DOMAIN_SUFFIXES: [&str; 5] =
-    [".luchi.cc", ".luchikey.cn", ".luchikey.com", ".luchikey.org", ".luchikeyai.com"];
+pub(crate) const LUCHIKEY_DOMAIN_SUFFIXES: [&str; 5] = [
+    ".luchi.cc",
+    ".luchikey.cn",
+    ".luchikey.com",
+    ".luchikey.org",
+    ".luchikeyai.com",
+];
 
 /// 将任意 LuchiKey 网关域名解析为 `(逻辑家族前缀, 域名索引)`。
 /// 其中 `.luchikey.org` 的网关子域为 `app`、`luchikeyai.com` 为无前缀 apex 域（其余域为 `sub2api`），
@@ -1040,11 +1045,26 @@ mod tests {
             Some(("sub2api".to_string(), 4))
         );
 
-        assert_eq!(luchikey_gateway_host_for_domain("sub2api", 0), "sub2api.luchi.cc");
-        assert_eq!(luchikey_gateway_host_for_domain("sub2api", 1), "sub2api.luchikey.cn");
-        assert_eq!(luchikey_gateway_host_for_domain("sub2api", 2), "sub2api.luchikey.com");
-        assert_eq!(luchikey_gateway_host_for_domain("sub2api", 3), "app.luchikey.org");
-        assert_eq!(luchikey_gateway_host_for_domain("sub2api", 4), "luchikeyai.com");
+        assert_eq!(
+            luchikey_gateway_host_for_domain("sub2api", 0),
+            "sub2api.luchi.cc"
+        );
+        assert_eq!(
+            luchikey_gateway_host_for_domain("sub2api", 1),
+            "sub2api.luchikey.cn"
+        );
+        assert_eq!(
+            luchikey_gateway_host_for_domain("sub2api", 2),
+            "sub2api.luchikey.com"
+        );
+        assert_eq!(
+            luchikey_gateway_host_for_domain("sub2api", 3),
+            "app.luchikey.org"
+        );
+        assert_eq!(
+            luchikey_gateway_host_for_domain("sub2api", 4),
+            "luchikeyai.com"
+        );
         assert_eq!(luchikey_gateway_host_for_domain("api", 0), "api.luchi.cc");
     }
 

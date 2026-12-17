@@ -682,8 +682,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_auth_callback_html_is_chinese_and_restarting_cancels_previous_deterministically()
-    {
+    async fn browser_auth_callback_html_is_chinese_and_restarting_cancels_previous_deterministically(
+    ) {
         let _guard = TEST_FLOW_LOCK.lock().await;
         let ok_html = String::from_utf8(html_response(
             "200 OK",

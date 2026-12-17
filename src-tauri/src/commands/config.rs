@@ -190,10 +190,17 @@ pub async fn is_desktop_app_installed(
 }
 
 #[tauri::command]
-pub async fn get_agy_desktop_status() -> Result<crate::agy_config::AgyDesktopStatus, String> {
+pub async fn get_agy_desktop_status() -> Result<crate::desktop_app::DesktopAppStatus, String> {
     tokio::task::spawn_blocking(crate::agy_config::desktop_status)
         .await
         .map_err(|e| format!("检测 Antigravity 桌面应用失败: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_dsh_desktop_status() -> Result<crate::desktop_app::DesktopAppStatus, String> {
+    tokio::task::spawn_blocking(crate::dsh_config::desktop_status)
+        .await
+        .map_err(|e| format!("检测 DeepSeek Harness 桌面应用失败: {e}"))
 }
 
 /// 开着网关、会压过 CC Switch 设置的 Antigravity 系统级配置的路径；没有则为 `None`。
@@ -323,8 +330,7 @@ pub async fn reveal_app_log_file(app: tauri::AppHandle) -> Result<bool, String> 
             log_dir
         };
 
-        crate::host_open::reveal_path(&app, &target)
-            .map_err(|e| format!("打开文件夹失败: {e}"))?;
+        crate::host_open::reveal_path(&app, &target).map_err(|e| format!("打开文件夹失败: {e}"))?;
 
         Ok(true)
     })
@@ -551,8 +557,8 @@ pub(crate) fn write_diagnostic_bundle_to_path_with_network(
     writer
         .start_file("system-info.json", options)
         .map_err(|e| format!("写入诊断信息失败: {e}"))?;
-    let summary_json = serde_json::to_string_pretty(&summary)
-        .map_err(|e| format!("序列化诊断信息失败: {e}"))?;
+    let summary_json =
+        serde_json::to_string_pretty(&summary).map_err(|e| format!("序列化诊断信息失败: {e}"))?;
     let sanitized_summary = crate::panic_hook::sanitize_diagnostic_text(&summary_json);
     writer
         .write_all(sanitized_summary.as_bytes())
@@ -611,12 +617,7 @@ async fn probe_single_origin(
 ) -> NetworkSelfCheckOriginResult {
     let url = format!("{}/health", origin.trim_end_matches('/'));
     let start = Instant::now();
-    match tokio::time::timeout(
-        NETWORK_SELF_CHECK_PROBE_TIMEOUT,
-        client.head(&url).send(),
-    )
-    .await
-    {
+    match tokio::time::timeout(NETWORK_SELF_CHECK_PROBE_TIMEOUT, client.head(&url).send()).await {
         Ok(Ok(resp)) => {
             let status = resp.status().as_u16();
             let ok = resp.status().is_success() || status == 405;
@@ -681,7 +682,9 @@ fn build_network_self_check_summary(
     let total_count = origins.len();
     let mut parts = Vec::new();
     if let Some(pref) = preferred_origin {
-        parts.push(format!("镜像域 {ok_count}/{total_count} 可达（推荐 {pref}）"));
+        parts.push(format!(
+            "镜像域 {ok_count}/{total_count} 可达（推荐 {pref}）"
+        ));
     } else {
         parts.push(format!("镜像域 {ok_count}/{total_count} 可达"));
     }
@@ -718,7 +721,9 @@ fn build_network_self_check_summary(
 async fn execute_network_self_check(app: &AppHandle, state: &AppState) -> NetworkSelfCheckReport {
     let checked_at = chrono::Utc::now().to_rfc3339();
     let system_proxy_detected = crate::proxy::http_client::get_current_proxy_url()
-        .or_else(|| crate::proxy::http_client::detected_system_proxy_label(crate::edition::HOME_URL))
+        .or_else(|| {
+            crate::proxy::http_client::detected_system_proxy_label(crate::edition::HOME_URL)
+        })
         .map(|raw| crate::redact_url_for_log(&raw));
 
     let relay_origin = app
@@ -738,9 +743,7 @@ async fn execute_network_self_check(app: &AppHandle, state: &AppState) -> Networ
             .unwrap_or_default()
     });
 
-    let ws_target_origin = relay_origin
-        .as_deref()
-        .unwrap_or(crate::edition::HOME_URL);
+    let ws_target_origin = relay_origin.as_deref().unwrap_or(crate::edition::HOME_URL);
     let ws_url = ws_probe_url_for_origin(ws_target_origin);
 
     let cn_ip_probe = async {
@@ -998,7 +1001,8 @@ mod diagnostic_bundle_tests {
                 latency_ms: Some(35),
                 error: None,
             }],
-            summary: "镜像域 1/1 可达（推荐 https://sub2api.luchi.cc）；本地代理 :15721 正常".to_string(),
+            summary: "镜像域 1/1 可达（推荐 https://sub2api.luchi.cc）；本地代理 :15721 正常"
+                .to_string(),
         };
 
         // 验证 JSON 契约字段名与前端 100% 对齐
@@ -1017,14 +1021,17 @@ mod diagnostic_bundle_tests {
             "origins",
             "summary",
         ] {
-            assert!(val.get(key).is_some(), "missing camelCase field {key}: {val}");
+            assert!(
+                val.get(key).is_some(),
+                "missing camelCase field {key}: {val}"
+            );
         }
         assert_eq!(val["origins"][0]["statusCode"], 200);
         assert_eq!(val["origins"][0]["latencyMs"], 35);
 
         let out_zip = config_dir.join("diag-net.zip");
-        let count = super::write_diagnostic_bundle_to_path_with_network(&out_zip, Some(&report))
-            .unwrap();
+        let count =
+            super::write_diagnostic_bundle_to_path_with_network(&out_zip, Some(&report)).unwrap();
         assert_eq!(count, 2);
 
         let reader = std::fs::File::open(&out_zip).unwrap();
@@ -1175,9 +1182,13 @@ mod tests {
             global
         );
         assert_eq!(
-            get_config_dir("workbuddy".into(), None, Some(crate::workbuddy_config::WorkBuddyEdition::Cn),)
-                .await
-                .unwrap(),
+            get_config_dir(
+                "workbuddy".into(),
+                None,
+                Some(crate::workbuddy_config::WorkBuddyEdition::Cn),
+            )
+            .await
+            .unwrap(),
             cn
         );
         assert_eq!(

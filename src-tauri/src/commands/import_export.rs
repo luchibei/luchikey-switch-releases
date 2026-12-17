@@ -214,7 +214,7 @@ pub async fn restore_db_backup(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     filename: String,
-) -> Result<String, String> {
+) -> Result<Value, String> {
     let app_state_for_sync = state.inner().clone();
     let db = app_state_for_sync.db.clone();
     let restored = run_with_database_restore_lock(move || {
@@ -226,12 +226,10 @@ pub async fn restore_db_backup(
             };
             let warning =
                 post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
-            if let Some(message) = warning {
-                // This legacy command returns only the restored filename, so keep
-                // restore success and surface incomplete projection in the log.
+            if let Some(message) = &warning {
                 log::warn!("[Restore] post-import sync warning: {message}");
             }
-            Ok::<_, AppError>(restored)
+            Ok::<_, AppError>(json!({ "backupId": restored, "warning": warning }))
         })
     })
     .await
@@ -290,8 +288,7 @@ pub async fn delete_backup_location(id: String) -> Result<u64, String> {
 pub async fn reveal_backup_location(handle: tauri::AppHandle, id: String) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || {
         let dir = crate::services::backup_storage::location_dir(&id)?;
-        crate::host_open::reveal_path(&handle, &dir)
-            .map_err(|e| format!("打开文件夹失败: {e}"))?;
+        crate::host_open::reveal_path(&handle, &dir).map_err(|e| format!("打开文件夹失败: {e}"))?;
         Ok(true)
     })
     .await

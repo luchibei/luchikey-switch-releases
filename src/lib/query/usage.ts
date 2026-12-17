@@ -5,6 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { usageApi } from "@/lib/api/usage";
+import { pricingSyncConfigQueryOptions } from "@/lib/modelsDevAutoSync";
 import { resolveUsageRange } from "@/lib/usageRange";
 import type {
   LogFilters,
@@ -422,6 +423,10 @@ export function useModelPricing() {
     queryKey: usageKeys.pricing(),
     queryFn: usageApi.getModelPricing,
   });
+}
+
+export function usePricingSyncConfig() {
+  return useQuery(pricingSyncConfigQueryOptions);
 }
 
 export function useUpdateModelPricing() {

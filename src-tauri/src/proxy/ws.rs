@@ -1707,7 +1707,11 @@ pub(crate) async fn probe_ws_connectivity(
             if is_ws_probe_reachable_http_status(status) {
                 (Some(true), latency, None)
             } else {
-                (Some(false), latency, Some(format!("WS 握手返回 HTTP {status}")))
+                (
+                    Some(false),
+                    latency,
+                    Some(format!("WS 握手返回 HTTP {status}")),
+                )
             }
         }
         Ok(Err(err)) => (
@@ -2032,7 +2036,12 @@ async fn dial_upstream_ws_with_luchikey_targets(
 ) -> Result<DialedUpstreamWs, WsDialError> {
     let (family_key, configured_idx) =
         split_luchikey_gateway_host(configured_host).expect("test host must be LuchiKey host");
-    let plan = health.plan_order_at_len(&family_key, configured_idx, domain_ws_urls.len(), Instant::now());
+    let plan = health.plan_order_at_len(
+        &family_key,
+        configured_idx,
+        domain_ws_urls.len(),
+        Instant::now(),
+    );
     let mut candidates = Vec::with_capacity(domain_ws_urls.len());
     for domain_idx in &plan.order {
         let uri: Uri = domain_ws_urls[*domain_idx]
@@ -2702,13 +2711,8 @@ async fn relay_websocket<S: UpstreamIo>(
     upstream_ws: WebSocketStream<S>,
     ctx: WsRelayContext,
 ) {
-    relay_websocket_with_keepalive(
-        client_ws,
-        upstream_ws,
-        ctx,
-        WS_UPSTREAM_KEEPALIVE_INTERVAL,
-    )
-    .await;
+    relay_websocket_with_keepalive(client_ws, upstream_ws, ctx, WS_UPSTREAM_KEEPALIVE_INTERVAL)
+        .await;
 }
 
 async fn relay_websocket_with_keepalive<S: UpstreamIo>(
@@ -3007,10 +3011,10 @@ mod tests {
     use super::*;
     use crate::database::Database;
     use crate::provider::ProviderMeta;
-    use std::collections::HashMap;
     use crate::proxy::server::ProxyServer;
     use crate::proxy::types::ProxyConfig;
     use axum::{routing::get, Router};
+    use std::collections::HashMap;
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::net::TcpListener;
@@ -4612,9 +4616,10 @@ mod tests {
                 let db = Arc::clone(&db);
                 async move {
                     ws.on_upgrade(move |client_ws| async move {
-                        let tcp = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, upstream_port))
-                            .await
-                            .unwrap();
+                        let tcp =
+                            tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, upstream_port))
+                                .await
+                                .unwrap();
                         let (upstream_ws, _) = tokio_tungstenite::client_async(
                             format!("ws://127.0.0.1:{upstream_port}/v1/responses"),
                             WsStream::Plain(WsTransport::Tcp(tcp)),
@@ -4698,16 +4703,24 @@ mod tests {
     fn ws_101_headers_and_error_frames_strip_supplier_leaks() {
         let mut headers = HeaderMap::new();
         headers.insert("x-request-id", HeaderValue::from_static("req_1"));
-        headers.insert("x-amzn-errortype", HeaderValue::from_static("ThrottlingException"));
+        headers.insert(
+            "x-amzn-errortype",
+            HeaderValue::from_static("ThrottlingException"),
+        );
         headers.insert(
             "anthropic-ratelimit-tokens-remaining",
             HeaderValue::from_static("42"),
         );
-        headers.insert("x-codex-primary-used-percent", HeaderValue::from_static("75"));
+        headers.insert(
+            "x-codex-primary-used-percent",
+            HeaderValue::from_static("75"),
+        );
 
         let relay_out = collect_safe_upstream_101_headers(&headers, false);
         assert!(relay_out.iter().any(|(k, _)| k.as_str() == "x-request-id"));
-        assert!(!relay_out.iter().any(|(k, _)| k.as_str() == "x-amzn-errortype"));
+        assert!(!relay_out
+            .iter()
+            .any(|(k, _)| k.as_str() == "x-amzn-errortype"));
         assert!(!relay_out
             .iter()
             .any(|(k, _)| k.as_str() == "anthropic-ratelimit-tokens-remaining"));
@@ -4719,12 +4732,20 @@ mod tests {
         assert!(oauth_out
             .iter()
             .any(|(k, _)| k.as_str() == "x-codex-primary-used-percent"));
-        assert!(!oauth_out.iter().any(|(k, _)| k.as_str() == "x-amzn-errortype"));
+        assert!(!oauth_out
+            .iter()
+            .any(|(k, _)| k.as_str() == "x-amzn-errortype"));
 
         // Cloudflare 520..=526 | 530 trigger LuchiKey failover
-        assert!(is_luchikey_failover_status(StatusCode::from_u16(522).unwrap()));
-        assert!(is_luchikey_failover_status(StatusCode::from_u16(524).unwrap()));
-        assert!(is_luchikey_failover_status(StatusCode::from_u16(530).unwrap()));
+        assert!(is_luchikey_failover_status(
+            StatusCode::from_u16(522).unwrap()
+        ));
+        assert!(is_luchikey_failover_status(
+            StatusCode::from_u16(524).unwrap()
+        ));
+        assert!(is_luchikey_failover_status(
+            StatusCode::from_u16(530).unwrap()
+        ));
 
         // CloseFrame.reason and WS error text frames strip supplier leaks
         let close = tungstenite_to_axum_msg(TsMessage::Close(Some(TsCloseFrame {
@@ -4733,7 +4754,10 @@ mod tests {
         })));
         match close {
             Some(AxumMessage::Close(Some(f))) => {
-                assert_eq!(f.reason.as_ref(), "Upstream service temporarily unavailable");
+                assert_eq!(
+                    f.reason.as_ref(),
+                    "Upstream service temporarily unavailable"
+                );
             }
             other => panic!("expected sanitized Close frame, got {other:?}"),
         }
