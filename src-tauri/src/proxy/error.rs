@@ -329,6 +329,7 @@ const LUCHIKEY_GATEWAY_SENTENCES: &[&str] = &[
     "账户余额不足，请充值后重试",
     "当前分组暂无可用上游通道，请稍后重试或切换其他分组/模型",
     "当前分组暂无支持 /responses/compact 压缩的账号，请稍后重试",
+    "当前分组暂无可用账号，请稍后重试",
     "上游渠道额度异常，与你的账户余额无关，请稍后重试或更换模型",
     "上游渠道暂时拒绝访问，请稍后重试或更换模型",
     "上游渠道认证失败，请稍后重试或更换模型",
@@ -343,6 +344,7 @@ const LUCHIKEY_GATEWAY_SENTENCE_PHRASES: &[&str] = &[
     "no available accounts",
     "no available account",
     "余额不足",
+    "无可用账号",
     "上游渠道",
 ];
 
@@ -1443,6 +1445,7 @@ mod tests {
             }
             assert_eq!(sanitize_client_error_message(&message), message);
             assert_eq!(sanitize_upstream_error_body(403, &message), message);
+            assert_eq!(sanitize_upstream_close_reason(&message), message);
 
             let event = serde_json::json!({"type": "response.failed", "response": {"id": "resp_1", "error": {"message": message}}});
             assert_eq!(sanitize_upstream_stream_error_json(event.clone()), event);
