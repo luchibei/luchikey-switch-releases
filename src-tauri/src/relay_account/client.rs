@@ -1624,6 +1624,7 @@ mod tests {
             cc.candidate_origins(),
             vec![
                 crate::edition::HOME_URL,
+                crate::edition::HOME_AI_URL,
                 crate::edition::HOME_ORG_URL,
                 crate::edition::HOME_CN_URL,
                 crate::edition::HOME_FALLBACK_URL,
@@ -1637,6 +1638,7 @@ mod tests {
                 crate::edition::HOME_CN_URL,
                 crate::edition::HOME_FALLBACK_URL,
                 crate::edition::HOME_URL,
+                crate::edition::HOME_AI_URL,
                 crate::edition::HOME_ORG_URL,
             ]
         );
@@ -1648,6 +1650,7 @@ mod tests {
             vec![
                 crate::edition::HOME_FALLBACK_URL,
                 crate::edition::HOME_URL,
+                crate::edition::HOME_AI_URL,
                 crate::edition::HOME_ORG_URL,
                 crate::edition::HOME_CN_URL,
             ]

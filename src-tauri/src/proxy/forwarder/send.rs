@@ -1846,10 +1846,11 @@ mod tests {
         let health = LuchiKeyDomainHealth::new();
         let t0 = Instant::now();
 
-        assert_eq!(health.plan_order_at("sub2api", 0, t0).order, [0, 1, 2, 3]);
-        assert_eq!(health.plan_order_at("sub2api", 1, t0).order, [1, 2, 3, 0]);
-        assert_eq!(health.plan_order_at("sub2api", 2, t0).order, [2, 3, 0, 1]);
-        assert_eq!(health.plan_order_at("sub2api", 3, t0).order, [3, 0, 1, 2]);
+        assert_eq!(health.plan_order_at("sub2api", 0, t0).order, [0, 1, 2, 3, 4]);
+        assert_eq!(health.plan_order_at("sub2api", 1, t0).order, [1, 2, 3, 4, 0]);
+        assert_eq!(health.plan_order_at("sub2api", 2, t0).order, [2, 3, 4, 0, 1]);
+        assert_eq!(health.plan_order_at("sub2api", 3, t0).order, [3, 4, 0, 1, 2]);
+        assert_eq!(health.plan_order_at("sub2api", 4, t0).order, [4, 0, 1, 2, 3]);
 
         let p1 = health.plan_order_at("sub2api", 0, t0);
         health.commit_healthy_at("sub2api", 0, p1.start_epoch, 1, t0);
@@ -1858,19 +1859,19 @@ mod tests {
 
         // Within TTL, remembered healthy domain (.cn) is tried first.
         let p2 = health.plan_order_at("sub2api", 0, t0 + Duration::from_secs(10));
-        assert_eq!(p2.order, [1, 2, 3, 0]);
+        assert_eq!(p2.order, [1, 2, 3, 4, 0]);
         assert!(!p2.probe_primary);
         drop(p2);
 
         // After TTL expires, exactly one probe tries configured primary (.cc) first.
         let after_ttl = t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(1);
         let probe = health.plan_order_at("sub2api", 0, after_ttl);
-        assert_eq!(probe.order, [0, 1, 2, 3]);
+        assert_eq!(probe.order, [0, 1, 2, 3, 4]);
         assert!(probe.probe_primary);
 
         // Concurrent request while probe is in-flight stays on remembered backup (.cn).
         let concurrent = health.plan_order_at("sub2api", 0, after_ttl);
-        assert_eq!(concurrent.order, [1, 2, 3, 0]);
+        assert_eq!(concurrent.order, [1, 2, 3, 4, 0]);
         assert!(!concurrent.probe_primary);
         drop(concurrent);
 
@@ -1878,7 +1879,7 @@ mod tests {
         health.refresh_fallback_timer_at("sub2api", 0, after_ttl);
         drop(probe);
         let refreshed = health.plan_order_at("sub2api", 0, after_ttl + Duration::from_secs(5));
-        assert_eq!(refreshed.order, [1, 2, 3, 0]);
+        assert_eq!(refreshed.order, [1, 2, 3, 4, 0]);
         assert!(!refreshed.probe_primary);
         drop(refreshed);
 
@@ -1895,7 +1896,7 @@ mod tests {
         assert_eq!(health.active_index_for("sub2api"), Some(0));
         assert_eq!(
             health.plan_order_at("sub2api", 0, Instant::now()).order,
-            [0, 1, 2, 3]
+            [0, 1, 2, 3, 4]
         );
     }
 
