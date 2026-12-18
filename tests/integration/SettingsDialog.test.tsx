@@ -466,6 +466,17 @@ describe("SettingsPage integration", () => {
     expect(toastErrorMock).not.toHaveBeenCalled();
     expect(toastSuccessMock).not.toHaveBeenCalled();
 
+    server.use(
+      http.post("http://tauri.local/save_file_dialog", () =>
+        HttpResponse.json({ message: "dialog unavailable" }, { status: 500 }),
+      ),
+    );
+    fireEvent.click(screen.getByText("settings.exportConfig"));
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
+    const dialogMessage = toastErrorMock.mock.calls.at(-1)?.[0] as string;
+    expect(dialogMessage).toMatch(/settings\.exportFailedError|导出配置失败/);
+
     toastErrorMock.mockClear();
 
     server.use(

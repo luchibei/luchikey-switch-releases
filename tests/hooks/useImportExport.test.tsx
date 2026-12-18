@@ -258,6 +258,7 @@ describe("useImportExport Hook", () => {
 
     expect(exportConfigMock).not.toHaveBeenCalled();
     expect(toastErrorMock).not.toHaveBeenCalled();
+    expect(toastSuccessMock).not.toHaveBeenCalled();
   });
 
   it("should restore initial values when clearing selection and resetting status", async () => {
