@@ -803,6 +803,9 @@ pub struct AppSettings {
     pub common_config_confirmed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// 用户在顶部标题栏手动指定的 LuchiKey 网关域名端点（None 表示自动选优）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_preferred_origin: Option<String>,
     /// Qoder CLI 用哪个版本。没选过时按界面语言：中文用国内版，其余用国际版
     /// （前端 `qoderEdition` 同一规则）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1037,6 +1040,7 @@ impl Default for AppSettings {
             whats_new_seen_version: None,
             common_config_confirmed: None,
             language: None,
+            relay_preferred_origin: None,
             qoder_edition: None,
             workbuddy_edition: None,
             quota_display: None,

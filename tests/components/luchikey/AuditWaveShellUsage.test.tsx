@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => ({
   usageDisplaySettings: vi.fn(),
   usagePublicSettings: vi.fn(),
   relayStatus: vi.fn(),
+  relaySetPreferredOrigin: vi.fn(),
   relayDashboard: vi.fn(),
   relayKeys: vi.fn(),
   subscriptionsList: vi.fn(),
@@ -86,6 +87,7 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi: {
     status: mocks.relayStatus,
+    setPreferredOrigin: mocks.relaySetPreferredOrigin,
     dashboard: mocks.relayDashboard,
     keys: mocks.relayKeys,
   },
@@ -543,11 +545,26 @@ describe("P1-13: mirror badge, proxy/WS badges, and quick model switcher", () =>
     ).toEqual(["gpt-6.2-sol", "gpt-6.10-sol", "gpt-6.9-sol", "o3"]);
   });
 
-  it("shows mirror domain badge in TitleStrip", () => {
+  it("shows mirror domain badge in TitleStrip and switches preferred origin", async () => {
+    const user = userEvent.setup();
+    mocks.relaySetPreferredOrigin.mockResolvedValue({
+      ...mocks.account.status,
+      effectiveOrigin: "https://app.luchikey.org",
+      preferredOrigin: "https://app.luchikey.org",
+    });
+
     render(<TitleStrip inSettings={false} onOpenSettings={() => {}} />);
     const badge = screen.getByTestId("lk-title-mirror-badge");
     expect(badge).toHaveTextContent("luchi.cc");
     expect(badge).toHaveAttribute("data-origin", "sub2api.luchi.cc");
+
+    await user.click(badge);
+    await user.click(
+      await screen.findByRole("menuitem", { name: /app\.luchikey\.org/ }),
+    );
+    expect(mocks.relaySetPreferredOrigin).toHaveBeenCalledWith(
+      "https://app.luchikey.org",
+    );
   });
 
   it("renders proxy status badge, Codex WS badge, and quick model dropdown in ToolCardDetails", async () => {

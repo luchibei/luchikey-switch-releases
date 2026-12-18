@@ -1,6 +1,9 @@
-import { useContext, type CSSProperties } from "react";
+import { useContext, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
+import { QueryClientContext } from "@tanstack/react-query";
 import {
+  Check,
+  ChevronDown,
   Globe,
   PanelLeftClose,
   PanelLeftOpen,
@@ -14,15 +17,27 @@ import {
   TITLE_STRIP,
   WindowControlsContext,
 } from "@/components/shell/AppPageHeader";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { EDITION, RELAY_ORIGINS } from "@/config/edition";
 import { HoverTip } from "@/components/ui/hover-tip";
-import { EDITION } from "@/config/edition";
 import { useUpdate } from "@/contexts/UpdateContext";
-import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
+import { relayAccountApi } from "@/lib/api/relayAccount";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { isMac } from "@/lib/platform";
+import { toast } from "@/lib/toast";
 import {
   ariaShortcut,
   paletteShortcutLabel,
   shortcutLabel,
 } from "../hub/useCommandPalette";
+import { DRAG_REGION_ATTR, DRAG_REGION_STYLE } from "@/lib/platform";
+import { relayQueryKeys } from "../account/queries";
 import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
 import { formatMirrorDomain } from "../home/toolQuickActions";
 import { NoticeBell } from "../notices/NoticeBell";
@@ -72,13 +87,53 @@ export function TitleStrip({
 }: TitleStripProps) {
   const { t } = useTranslation();
   const windowControls = useContext(WindowControlsContext);
+  const queryClient = useContext(QueryClientContext);
   const { hasUpdate, isDismissed } = useUpdate();
   const showUpdateDot = hasUpdate && !isDismissed;
   const relayAccount = useOptionalRelayAccount();
   const signedIn = Boolean(relayAccount?.signedIn);
+  const status = relayAccount?.status;
   const mirrorDomain = formatMirrorDomain(
-    relayAccount?.status?.effectiveOrigin ?? relayAccount?.status?.host,
+    status?.effectiveOrigin ?? status?.host,
   );
+  const availableOrigins =
+    status?.availableOrigins && status.availableOrigins.length > 0
+      ? status.availableOrigins
+      : RELAY_ORIGINS;
+  const preferredOrigin = status?.preferredOrigin ?? null;
+  const [switchingMirror, setSwitchingMirror] = useState(false);
+  const switchingMirrorRef = useRef(false);
+
+  const handleSelectMirror = async (target: string | null) => {
+    if (switchingMirrorRef.current || switchingMirror) return;
+    if ((target ?? null) === preferredOrigin) return;
+    switchingMirrorRef.current = true;
+    setSwitchingMirror(true);
+    try {
+      const nextStatus = await relayAccountApi.setPreferredOrigin(target);
+      queryClient?.setQueryData(relayQueryKeys.status, nextStatus);
+      void queryClient?.invalidateQueries({ queryKey: relayQueryKeys.status });
+      const nextLabel =
+        formatMirrorDomain(nextStatus.effectiveOrigin ?? target ?? "")
+          ?.display ??
+        target ??
+        "";
+      toast.success(
+        target
+          ? t("luchikey.shell.mirrorSwitchedTo", { host: nextLabel })
+          : t("luchikey.shell.mirrorSwitchedAuto"),
+      );
+    } catch (err) {
+      toast.error(
+        t("luchikey.shell.mirrorSwitchFailed", {
+          error: relayErrorMessage(t, err),
+        }),
+      );
+    } finally {
+      switchingMirrorRef.current = false;
+      setSwitchingMirror(false);
+    }
+  };
   // 自绘窗口按钮时没有系统标题栏，标题条必须能拖（Linux 也强制带上，同 AppPageHeader）
   const dragAttr = windowControls
     ? { "data-tauri-drag-region": true }
@@ -143,24 +198,80 @@ export function TitleStrip({
       >
         {onOpenStatus && <TitleStatusDot onOpenStatus={onOpenStatus} />}
         {mirrorDomain && (
-          <HoverTip
-            content={t("luchikey.shell.mirrorOriginTip", {
-              host: mirrorDomain.full,
-            })}
-            disableHoverableContent
-          >
-            <span
-              data-testid="lk-title-mirror-badge"
-              data-origin={mirrorDomain.full}
-              className="hidden h-7 max-w-[136px] shrink-0 items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2.5 text-[11.5px] font-semibold text-[var(--lk-ink-2)] min-[960px]:inline-flex"
-            >
-              <Globe
-                aria-hidden="true"
-                className="h-3 w-3 shrink-0 text-[var(--lk-ink-3)]"
-              />
-              <span className="truncate">{mirrorDomain.display}</span>
-            </span>
-          </HoverTip>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                data-testid="lk-title-mirror-badge"
+                data-origin={mirrorDomain.full}
+                disabled={switchingMirror}
+                title={t("luchikey.shell.mirrorOriginTip", {
+                  host: mirrorDomain.full,
+                })}
+                aria-label={t("luchikey.shell.mirrorSwitchAria", {
+                  host: mirrorDomain.full,
+                })}
+                className="hidden h-7 max-w-[152px] shrink-0 items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2.5 text-[11.5px] font-semibold text-[var(--lk-ink-2)] motion-safe:transition-colors hover:bg-[var(--lk-line)]/50 hover:text-[var(--lk-ink-1)] disabled:opacity-50 min-[960px]:inline-flex"
+              >
+                <Globe
+                  aria-hidden="true"
+                  className="h-3 w-3 shrink-0 text-[var(--lk-ink-3)]"
+                />
+                <span className="truncate">{mirrorDomain.display}</span>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="h-3 w-3 shrink-0 opacity-70"
+                />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-[220px]">
+              <DropdownMenuItem
+                data-testid="lk-mirror-option-auto"
+                onSelect={() => void handleSelectMirror(null)}
+                className="justify-between gap-2 text-[12px]"
+              >
+                <span>{t("luchikey.shell.mirrorAutoOption")}</span>
+                {!preferredOrigin && (
+                  <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {availableOrigins.map((origin) => {
+                const parsed = formatMirrorDomain(origin);
+                const selected = preferredOrigin === origin;
+                return (
+                  <DropdownMenuItem
+                    key={origin}
+                    data-testid={`lk-mirror-option-${parsed?.display ?? origin}`}
+                    onSelect={() => void handleSelectMirror(origin)}
+                    className="justify-between gap-2 text-[12px]"
+                  >
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate font-medium">
+                        {parsed?.display ?? origin}
+                      </span>
+                      <span className="truncate font-mono text-[10.5px] text-[var(--lk-ink-3)]">
+                        {parsed?.full ?? origin}
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1">
+                      {selected && (
+                        <>
+                          <span className="rounded bg-[var(--lk-fill)] px-1 py-0.5 text-[10px] leading-none text-[var(--lk-ink-3)]">
+                            {t("luchikey.shell.mirrorPinnedHint")}
+                          </span>
+                          <Check
+                            className="h-3.5 w-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                        </>
+                      )}
+                    </span>
+                  </DropdownMenuItem>
+                );
+              })}
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
         <AccountMenu
           onOpenAccount={onOpenAccount}
