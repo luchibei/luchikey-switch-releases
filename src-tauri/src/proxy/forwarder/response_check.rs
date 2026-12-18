@@ -690,7 +690,10 @@ pub(super) async fn upstream_error(
     let body_text = match decoded {
         Cow::Owned(bytes) => String::from_utf8(bytes).ok(),
         Cow::Borrowed(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
-    };
+    }
+    .map(|text| {
+        crate::proxy::error::rewrite_upload_stall_error_body(status_code, &text).unwrap_or(text)
+    });
 
     Ok(ProxyError::UpstreamError {
         status: status_code,
