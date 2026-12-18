@@ -2489,6 +2489,7 @@ impl WsTurnTracker {
                         &model,
                         &request_model,
                         &outbound_model,
+                        None,
                         usage,
                         latency_ms,
                         first_token_ms,
