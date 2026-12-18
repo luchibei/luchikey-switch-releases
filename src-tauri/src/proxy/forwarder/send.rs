@@ -351,6 +351,39 @@ impl LuchiKeyDomainHealth {
         map.clear();
     }
 
+    /// Apply a user-selected LuchiKey gateway origin (`None` resets to automatic selection).
+    pub(crate) fn apply_preferred_origin(&self, origin: Option<&str>) {
+        let Some(raw) = origin.map(str::trim).filter(|s| !s.is_empty()) else {
+            self.reset();
+            return;
+        };
+        let Ok(parsed) = reqwest::Url::parse(raw) else {
+            return;
+        };
+        let Some(host) = parsed.host_str() else {
+            return;
+        };
+        let Some((family_key, domain_idx)) = split_luchikey_gateway_host(host) else {
+            return;
+        };
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = map
+            .entry(family_key)
+            .or_insert_with(|| DomainRouteState {
+                active_index: domain_idx,
+                epoch: 0,
+                switched_at: None,
+                primary_probe_inflight: false,
+            });
+        entry.active_index = domain_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
+        entry.epoch = entry.epoch.saturating_add(1);
+        entry.switched_at = None;
+        entry.primary_probe_inflight = false;
+    }
+
     /// Resolve the currently preferred healthy mirror host for a LuchiKey gateway host
     /// (used by connection pre-warming so it warms the active sticky mirror instead of a dead primary).
     pub(crate) fn preferred_host_for_host(&self, host: &str) -> Option<String> {
@@ -2878,5 +2911,24 @@ mod tests {
         cn_srv.abort();
         com_srv.abort();
         global_host_cooldown().clear();
+    }
+
+    #[test]
+    fn luchikey_domain_health_apply_preferred_origin_switches_and_resets() {
+        let health = LuchiKeyDomainHealth::new();
+        health.apply_preferred_origin(Some("https://app.luchikey.org"));
+        assert_eq!(
+            health.preferred_host_for_host("sub2api.luchi.cc").as_deref(),
+            Some("app.luchikey.org")
+        );
+
+        health.apply_preferred_origin(Some("https://sub2api.luchikey.cn"));
+        assert_eq!(
+            health.preferred_host_for_host("sub2api.luchi.cc").as_deref(),
+            Some("sub2api.luchikey.cn")
+        );
+
+        health.apply_preferred_origin(None);
+        assert_eq!(health.preferred_host_for_host("sub2api.luchi.cc"), None);
     }
 }

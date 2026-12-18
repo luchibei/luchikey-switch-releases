@@ -49,6 +49,36 @@ pub async fn relay_account_status(
     state.account()?.status_result().await
 }
 
+/// 手动切换或重置中转站网关域名端点（`origin = None` 恢复自动选优）
+#[tauri::command]
+pub async fn relay_set_preferred_origin(
+    state: State<'_, RelayAccountState>,
+    origin: Option<String>,
+) -> Result<AccountStatus, RelayError> {
+    let account = state.account()?;
+    let applied = account.set_preferred_origin(origin.as_deref())?;
+    let normalized = origin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|_| applied.clone());
+
+    let mut current_settings = crate::settings::get_settings();
+    current_settings.relay_preferred_origin = normalized.clone();
+    if let Err(err) = crate::settings::update_settings(current_settings) {
+        log::warn!("failed to persist relay_preferred_origin: {err}");
+    }
+
+    crate::proxy::forwarder::global_luchikey_domain_health()
+        .apply_preferred_origin(normalized.as_deref());
+
+    if normalized.is_none() {
+        account.ensure_preferred_origin().await;
+    }
+
+    account.status_result().await
+}
+
 /// 登录前要勾选同意的协议（和网页版登录页同一份）
 #[tauri::command]
 pub async fn relay_login_agreement(

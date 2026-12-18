@@ -133,6 +133,7 @@ const HEDGE_STAGGER_DELAY: Duration = Duration::from_millis(2500);
 #[derive(Debug, Default)]
 struct RoutingState {
     active_index: usize,
+    pinned_index: Option<usize>,
     epoch: u64,
     switched_at: Option<Instant>,
     primary_probe_inflight: bool,
@@ -246,6 +247,7 @@ impl GatewayClient {
             active_index: Arc::new(AtomicUsize::new(initial_index)),
             routing: Arc::new(Mutex::new(RoutingState {
                 active_index: initial_index,
+                pinned_index: None,
                 epoch: 0,
                 switched_at: (initial_index != 0).then(Instant::now),
                 primary_probe_inflight: false,
@@ -306,14 +308,75 @@ impl GatewayClient {
             .unwrap_or_else(|| self.origins[0].as_str())
     }
 
+    /// 所有可用的候选网关站点 origin。
+    pub fn available_origins(&self) -> &[String] {
+        &self.origins
+    }
+
+    /// 用户手动固定的网关站点 origin；`None` 表示自动选优。
+    pub fn preferred_origin(&self) -> Option<&str> {
+        let state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
+        state
+            .pinned_index
+            .and_then(|idx| self.origins.get(idx).map(String::as_str))
+    }
+
+    /// 手动切换或重置固定网关站点 origin（`None` 恢复自动选优）。
+    pub fn set_preferred_origin(&self, origin: Option<&str>) -> Result<String, RelayError> {
+        let target_idx = match origin.map(str::trim).filter(|s| !s.is_empty()) {
+            None => None,
+            Some(raw) => {
+                let normalized = raw.trim_end_matches('/');
+                let idx = self
+                    .origins
+                    .iter()
+                    .position(|cand| cand.eq_ignore_ascii_case(normalized))
+                    .ok_or_else(|| RelayError {
+                        kind: RelayErrorKind::InvalidRequest,
+                        reason: Some("INVALID_RELAY_ORIGIN".to_string()),
+                        status: None,
+                        retry_after: None,
+                        message: "unsupported relay origin".to_string(),
+                    })?;
+                Some(idx)
+            }
+        };
+        let next_idx = target_idx.unwrap_or(0);
+        if let Ok(mut state) = self.routing.lock() {
+            state.pinned_index = target_idx;
+            state.active_index = next_idx;
+            state.epoch = state.epoch.saturating_add(1);
+            state.switched_at = None;
+            state.primary_probe_inflight = false;
+            state.dead_proxy_until = None;
+        }
+        self.active_index.store(next_idx, Ordering::Release);
+        if let Ok(mut guard) = self.last_failed_probe_at.lock() {
+            *guard = None;
+        }
+        Ok(self.origins[next_idx].clone())
+    }
+
     /// 冷启动或打开系统浏览器登录/下载前预探测：并发竞速全部候选域（单域 2.5s 超时），
     /// 取首个可达域并立即取消其余在途探测；若首达为备用域则提前固化粘性路由，避免用户撞上黑洞或 SNI RST。
     pub async fn ensure_preferred_origin(&self) {
         if self.origins.len() <= 1 || self.active_index.load(Ordering::Acquire) != 0 {
             return;
         }
+        if self
+            .routing
+            .lock()
+            .is_ok_and(|state| state.pinned_index.is_some())
+        {
+            return;
+        }
         let _probe_lock = self.fallback_probe_lock.lock().await;
-        if self.active_index.load(Ordering::Acquire) != 0 {
+        if self.active_index.load(Ordering::Acquire) != 0
+            || self
+                .routing
+                .lock()
+                .is_ok_and(|state| state.pinned_index.is_some())
+        {
             return;
         }
         if let Ok(guard) = self.last_failed_probe_at.lock() {
@@ -398,15 +461,16 @@ impl GatewayClient {
         self.origins.get(idx).map(String::as_str)
     }
 
-    /// 系统休眠唤醒或网络切换等场景下重置粘性回退与死代理标记，下次请求优先尝试主域。
+    /// 系统休眠唤醒或网络切换等场景下重置粘性回退与死代理标记，下次请求优先尝试主域（或用户固定的域）。
     pub fn reset_fallback(&self) {
         if let Ok(mut state) = self.routing.lock() {
-            if state.active_index != 0 || state.switched_at.is_some() {
-                state.active_index = 0;
+            let primary_idx = state.pinned_index.unwrap_or(0);
+            if state.active_index != primary_idx || state.switched_at.is_some() {
+                state.active_index = primary_idx;
                 state.epoch = state.epoch.saturating_add(1);
                 state.switched_at = None;
                 state.primary_probe_inflight = false;
-                self.active_index.store(0, Ordering::Release);
+                self.active_index.store(primary_idx, Ordering::Release);
             }
             state.dead_proxy_until = None;
         }
@@ -434,7 +498,8 @@ impl GatewayClient {
             if state.epoch != expected_epoch {
                 return;
             }
-            if target_idx != 0 {
+            let primary_idx = state.pinned_index.unwrap_or(0);
+            if target_idx != primary_idx {
                 if let Ok(mut guard) = self.last_failed_probe_at.lock() {
                     *guard = None;
                 }
@@ -442,9 +507,9 @@ impl GatewayClient {
             if state.active_index != target_idx {
                 state.active_index = target_idx;
                 state.epoch = state.epoch.saturating_add(1);
-                state.switched_at = (target_idx != 0).then(Instant::now);
+                state.switched_at = (target_idx != primary_idx).then(Instant::now);
                 self.active_index.store(target_idx, Ordering::Release);
-            } else if target_idx != 0 {
+            } else if target_idx != primary_idx {
                 state.switched_at = Some(Instant::now());
             }
         }
@@ -452,7 +517,8 @@ impl GatewayClient {
 
     fn refresh_fallback_timer(&self) {
         if let Ok(mut state) = self.routing.lock() {
-            if state.active_index != 0 {
+            let primary_idx = state.pinned_index.unwrap_or(0);
+            if state.active_index != primary_idx {
                 state.switched_at = Some(Instant::now());
             }
         }
@@ -624,9 +690,10 @@ impl GatewayClient {
         bearer: Option<&str>,
     ) -> Result<T, RelayError> {
         let is_idempotent_read = matches!(request.method, Method::GET | Method::HEAD);
-        let (current_idx, start_epoch, probe_primary_on_ttl) = {
+        let (current_idx, configured_primary_idx, start_epoch, probe_primary_on_ttl) = {
             let mut state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
-            let expired = state.active_index != 0
+            let configured_primary = state.pinned_index.unwrap_or(0);
+            let expired = state.active_index != configured_primary
                 && state
                     .switched_at
                     .is_some_and(|switched| switched.elapsed() >= FALLBACK_TTL);
@@ -637,7 +704,12 @@ impl GatewayClient {
             if probe_primary {
                 state.primary_probe_inflight = true;
             }
-            (state.active_index, state.epoch, probe_primary)
+            (
+                state.active_index,
+                configured_primary,
+                state.epoch,
+                probe_primary,
+            )
         };
         let _probe_guard = probe_primary_on_ttl.then(|| PrimaryProbeGuard {
             routing: &self.routing,
@@ -650,11 +722,11 @@ impl GatewayClient {
             alts.push(current_idx);
             for offset in 1..self.origins.len() {
                 let idx = (current_idx + offset) % self.origins.len();
-                if idx != 0 && idx != current_idx {
+                if idx != configured_primary_idx && idx != current_idx {
                     alts.push(idx);
                 }
             }
-            (0, alts)
+            (configured_primary_idx, alts)
         } else {
             let mut alts = Vec::with_capacity(self.origins.len() - 1);
             for offset in 1..self.origins.len() {
@@ -2138,5 +2210,39 @@ mod tests {
 
         bh_task.abort();
         fb_task.abort();
+    }
+
+    #[tokio::test]
+    async fn set_preferred_origin_pins_and_resets_route_and_rejects_unknown() {
+        let client = GatewayClient::new_with_origins(&[
+            "https://sub2api.luchi.cc",
+            "https://luchikeyai.com",
+            "https://app.luchikey.org",
+        ])
+        .unwrap();
+
+        assert_eq!(client.preferred_origin(), None);
+        assert_eq!(client.effective_origin(), "https://sub2api.luchi.cc");
+
+        let pinned = client
+            .set_preferred_origin(Some("https://app.luchikey.org/"))
+            .unwrap();
+        assert_eq!(pinned, "https://app.luchikey.org");
+        assert_eq!(client.preferred_origin(), Some("https://app.luchikey.org"));
+        assert_eq!(client.effective_origin(), "https://app.luchikey.org");
+
+        // ensure_preferred_origin must not overwrite a user-pinned origin
+        client.ensure_preferred_origin().await;
+        assert_eq!(client.effective_origin(), "https://app.luchikey.org");
+
+        let err = client
+            .set_preferred_origin(Some("https://evil.example"))
+            .unwrap_err();
+        assert_eq!(err.reason.as_deref(), Some("INVALID_RELAY_ORIGIN"));
+
+        let reset = client.set_preferred_origin(None).unwrap();
+        assert_eq!(reset, "https://sub2api.luchi.cc");
+        assert_eq!(client.preferred_origin(), None);
+        assert_eq!(client.effective_origin(), "https://sub2api.luchi.cc");
     }
 }

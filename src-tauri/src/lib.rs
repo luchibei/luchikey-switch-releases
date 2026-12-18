@@ -2299,6 +2299,7 @@ pub fn run() {
             commands::clear_relay_console_data,
             // LuchiKey 版：中转站账号（登录、余额、Key）
             commands::relay_account_status,
+            commands::relay_set_preferred_origin,
             commands::relay_login_agreement,
             commands::relay_auth_captcha,
             commands::relay_auth_login,

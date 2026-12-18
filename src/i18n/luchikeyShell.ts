@@ -11,7 +11,13 @@ const zh: Messages = {
     walletCardFrozen:
       "会员卡，可用余额 {{balance}}，另有 {{frozen}} 冻结中，打开钱包",
     mirrorOrigin: "线路 {{host}}",
-    mirrorOriginTip: "当前连接镜像域：{{host}}",
+    mirrorOriginTip: "当前连接镜像域：{{host}}（点击切换）",
+    mirrorSwitchAria: "切换网关域名端点，当前 {{host}}",
+    mirrorAutoOption: "自动选优（推荐）",
+    mirrorPinnedHint: "已固定",
+    mirrorSwitchedTo: "已切换至线路 {{host}}",
+    mirrorSwitchedAuto: "已恢复自动选优线路",
+    mirrorSwitchFailed: "切换线路失败：{{error}}",
     tray: {
       todayCost: "今日花费",
       subscriptionLeft: "{{group}} 剩 {{percent}}%",
@@ -31,7 +37,13 @@ const zhTW: Messages = {
     walletCardFrozen:
       "會員卡，可用餘額 {{balance}}，另有 {{frozen}} 凍結中，開啟錢包",
     mirrorOrigin: "線路 {{host}}",
-    mirrorOriginTip: "目前連線鏡像域：{{host}}",
+    mirrorOriginTip: "目前連線鏡像域：{{host}}（點擊切換）",
+    mirrorSwitchAria: "切換閘道網域端點，目前 {{host}}",
+    mirrorAutoOption: "自動選優（推薦）",
+    mirrorPinnedHint: "已固定",
+    mirrorSwitchedTo: "已切換至線路 {{host}}",
+    mirrorSwitchedAuto: "已恢復自動選優線路",
+    mirrorSwitchFailed: "切換線路失敗：{{error}}",
     tray: {
       todayCost: "今日花費",
       subscriptionLeft: "{{group}} 剩 {{percent}}%",
@@ -51,7 +63,13 @@ const en: Messages = {
     walletCardFrozen:
       "Member card, available balance {{balance}}, {{frozen}} on hold. Open wallet",
     mirrorOrigin: "Mirror {{host}}",
-    mirrorOriginTip: "Active relay mirror: {{host}}",
+    mirrorOriginTip: "Active relay mirror: {{host}} (click to switch)",
+    mirrorSwitchAria: "Switch relay domain endpoint, current {{host}}",
+    mirrorAutoOption: "Auto-select (recommended)",
+    mirrorPinnedHint: "Pinned",
+    mirrorSwitchedTo: "Switched relay mirror to {{host}}",
+    mirrorSwitchedAuto: "Restored automatic mirror selection",
+    mirrorSwitchFailed: "Failed to switch mirror: {{error}}",
     tray: {
       todayCost: "Today's spend",
       subscriptionLeft: "{{group}} {{percent}}% left",

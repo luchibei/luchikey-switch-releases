@@ -48,6 +48,10 @@ pub struct AccountStatus {
     pub host: String,
     /// 当前激活的网关站点 origin（可能已回退到 `.cn` 备用域）
     pub effective_origin: String,
+    /// 用户手动固定的网关站点 origin；`None` 表示自动选优
+    pub preferred_origin: Option<String>,
+    /// 所有可用的候选网关站点 origin 列表
+    pub available_origins: Vec<String>,
 }
 
 /// 每次登录（或从凭据库恢复）一个新编号，刷新时不变：用来认出「还是不是同一次登录」，
@@ -434,6 +438,8 @@ impl RelayAccount {
             two_factor_pending: state.pending_two_factor.is_some(),
             host: self.store.host().to_string(),
             effective_origin: self.client.effective_origin().to_string(),
+            preferred_origin: self.client.preferred_origin().map(str::to_string),
+            available_origins: self.client.available_origins().to_vec(),
         }
     }
 

@@ -61,6 +61,10 @@ export interface RelayAccountStatus {
   host: string;
   /** 当前实际命中的网关 origin（主域不可达回退 `.cn` 时为 `.cn` origin） */
   effectiveOrigin?: string;
+  /** 用户手动固定的网关站点 origin；null/undefined 表示自动选优 */
+  preferredOrigin?: string | null;
+  /** 所有可用的候选网关站点 origin 列表 */
+  availableOrigins?: string[];
 }
 
 export interface RelayAgreementDocument {
@@ -410,6 +414,12 @@ export interface RelayResetPasswordInput {
 export const relayAccountApi = {
   /** 当前账号状态（第一次调用时恢复上次记住的登录，不联网） */
   status: (): Promise<RelayAccountStatus> => invoke("relay_account_status"),
+
+  /** 手动切换或重置中转站网关域名端点（null 恢复自动选优） */
+  setPreferredOrigin: (
+    origin: string | null,
+  ): Promise<RelayAccountStatus> =>
+    invoke("relay_set_preferred_origin", { origin }),
 
   /** 登录前要勾选同意的协议 */
   loginAgreement: (): Promise<RelayLoginAgreement> =>

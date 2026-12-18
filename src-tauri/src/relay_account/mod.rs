@@ -116,6 +116,22 @@ impl RelayAccount {
             log::warn!("relay account: using the test gateway at {origin}");
         }
         let client = GatewayClient::new(&origin)?;
+        let saved_preferred = if requested
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        {
+            crate::settings::get_settings().relay_preferred_origin
+        } else {
+            None
+        };
+        if let Some(saved) = saved_preferred.as_deref() {
+            if let Ok(applied) = client.set_preferred_origin(Some(saved)) {
+                crate::proxy::forwarder::global_luchikey_domain_health()
+                    .apply_preferred_origin(Some(&applied));
+            }
+        }
         let host = client.host().to_string();
         let store = SessionStore::new(None, secrets::system_store(&host), host);
         Ok(Self::new(client, store))
@@ -124,6 +140,21 @@ impl RelayAccount {
     /// 当前实际通信使用的网关 origin（主域 `.com` 或已自动回退的 `.cn`）。
     pub fn effective_origin(&self) -> &str {
         self.client.effective_origin()
+    }
+
+    /// 用户手动固定的网关站点 origin；`None` 表示自动选优。
+    pub fn preferred_origin(&self) -> Option<String> {
+        self.client.preferred_origin().map(str::to_string)
+    }
+
+    /// 所有可用的候选网关站点 origin 列表。
+    pub fn available_origins(&self) -> Vec<String> {
+        self.client.available_origins().to_vec()
+    }
+
+    /// 手动切换或重置固定网关站点 origin。
+    pub fn set_preferred_origin(&self, origin: Option<&str>) -> Result<String, RelayError> {
+        self.client.set_preferred_origin(origin)
     }
 
     /// 冷启动或无缓存通信前预探最优镜像域。
