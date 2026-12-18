@@ -2355,6 +2355,12 @@ trait UpstreamIo: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> UpstreamIo for T {}
 
 #[derive(Deserialize)]
+struct WsReasoningHeader<'a> {
+    #[serde(default)]
+    effort: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
 struct WsClientTurnHeader<'a> {
     #[serde(rename = "type", default)]
     event_type: Option<Cow<'a, str>>,
@@ -2362,6 +2368,22 @@ struct WsClientTurnHeader<'a> {
     model: Option<Cow<'a, str>>,
     #[serde(default)]
     service_tier: Option<Cow<'a, str>>,
+    #[serde(default)]
+    reasoning: Option<WsReasoningHeader<'a>>,
+    #[serde(default)]
+    reasoning_effort: Option<Cow<'a, str>>,
+}
+
+fn extract_ws_reasoning_effort(header: &WsClientTurnHeader<'_>) -> Option<String> {
+    [
+        header.reasoning.as_ref().and_then(|r| r.effort.as_deref()),
+        header.reasoning_effort.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|effort| !effort.is_empty())
+    .map(str::to_ascii_lowercase)
 }
 
 /// Event type of a Responses WebSocket text frame (`None` when it is not such an event).
@@ -2440,6 +2462,7 @@ impl WsTurnTracker {
         &self,
         request_model: String,
         requested_fast: bool,
+        reasoning_effort: Option<String>,
     ) -> Option<SseUsageCollector> {
         if !usage_logging_enabled(&self.state) {
             return None;
@@ -2478,6 +2501,7 @@ impl WsTurnTracker {
                 let session_id = session_id.clone();
                 let request_model = request_model.clone();
                 let outbound_model = request_model.clone();
+                let reasoning_effort = reasoning_effort.clone();
 
                 tokio::spawn(async move {
                     log_usage_internal(
@@ -2489,7 +2513,7 @@ impl WsTurnTracker {
                         &model,
                         &request_model,
                         &outbound_model,
-                        None,
+                        reasoning_effort.as_deref(),
                         usage,
                         latency_ms,
                         first_token_ms,
@@ -2528,6 +2552,7 @@ impl WsTurnTracker {
         self.last_model = model.clone();
 
         let requested_fast = matches!(header.service_tier.as_deref(), Some("priority" | "fast"));
+        let reasoning_effort = extract_ws_reasoning_effort(&header);
 
         let previous = self
             .active_turn
@@ -2535,7 +2560,9 @@ impl WsTurnTracker {
             .filter(|t| t.has_events)
             .map(|t| t.collector);
 
-        if let Some(collector) = self.build_turn_collector(model, requested_fast) {
+        if let Some(collector) =
+            self.build_turn_collector(model, requested_fast, reasoning_effort)
+        {
             self.active_turn = Some(ActiveWsTurn {
                 collector,
                 has_events: false,
@@ -2555,7 +2582,8 @@ impl WsTurnTracker {
 
         // Lazily initialize a turn if upstream sends events without a prior `response.create`.
         if self.active_turn.is_none() && text.contains("\"response.") {
-            if let Some(collector) = self.build_turn_collector(self.last_model.clone(), false) {
+            if let Some(collector) = self.build_turn_collector(self.last_model.clone(), false, None)
+            {
                 self.active_turn = Some(ActiveWsTurn {
                     collector,
                     has_events: false,
@@ -5281,5 +5309,36 @@ mod tests {
         drop(dialed);
         let (head, _, _) = gateway.await.unwrap();
         assert!(!head.to_ascii_lowercase().contains("extensions"), "{head}");
+    }
+
+    #[test]
+    fn extracts_ws_reasoning_effort_from_client_turn_header() {
+        let cases = [
+            (
+                r#"{"type":"response.create","reasoning":{"effort":" HIGH "}}"#,
+                Some("high"),
+            ),
+            (
+                r#"{"type":"response.create","reasoning_effort":"xhigh"}"#,
+                Some("xhigh"),
+            ),
+            (
+                r#"{"type":"response.create","reasoning":{"effort":" "},"reasoning_effort":"medium"}"#,
+                Some("medium"),
+            ),
+            (
+                r#"{"type":"response.create","reasoning":{"effort":" "}}"#,
+                None,
+            ),
+            (r#"{"type":"response.create","model":"gpt-5.5"}"#, None),
+        ];
+        for (raw, expected) in cases {
+            let header: WsClientTurnHeader<'_> = serde_json::from_str(raw).unwrap();
+            assert_eq!(
+                extract_ws_reasoning_effort(&header).as_deref(),
+                expected,
+                "raw={raw}"
+            );
+        }
     }
 }

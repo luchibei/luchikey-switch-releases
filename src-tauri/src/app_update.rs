@@ -968,8 +968,8 @@ fn fallback_mirror_download_urls(url: &url::Url) -> Vec<url::Url> {
         .collect()
 }
 
-/// 下载更新安装包（带 10s 建连 / 25s 无字节停滞看门狗 / 600s 总超时、`.cc`/`.cn`/`.com`
-/// 三域镜像环形回退、代理失败直连兜底与节流进度事件），并在插件完成 Ed25519 验签后返回。
+/// 下载更新安装包（带 10s 建连 / 25s 无字节停滞看门狗 / 600s 总超时、`.cc`/`luchikeyai.com`/`.org`/`.cn`/`.com`
+/// 五域镜像环形回退、代理失败直连兜底与节流进度事件），并在插件完成 Ed25519 验签后返回。
 pub async fn download_update_bytes(
     app: &AppHandle,
     mut update: Update,
