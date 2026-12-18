@@ -7833,7 +7833,7 @@ mod stack_tests {
                 { "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": "Repo rules" }] },
                 { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Read README" }] },
                 { "type": "function_call", "call_id": call_id, "name": "read_file", "arguments": "{\"path\":\"README.md\"}" },
-                { "type": "function_call_output", "call_id": call_id, "output": "# CC Switch" },
+                { "type": "function_call_output", "call_id": call_id, "output": "# LuchiKey" },
                 { "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": "<turn_budget>5000</turn_budget>" }] }
             ]
         });
