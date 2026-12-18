@@ -334,7 +334,45 @@ const LUCHIKEY_GATEWAY_SENTENCES: &[&str] = &[
     "上游渠道暂时拒绝访问，请稍后重试或更换模型",
     "上游渠道认证失败，请稍后重试或更换模型",
     "上游渠道当前模型暂不可用，请重试或切换模型",
+    // Not the gateway's wording but this app's replacement for its upload-timeout 408
+    // (see `rewrite_upload_stall_error_body`): it is just as safe and just as actionable.
+    UPLOAD_STALLED_SENTENCE,
 ];
+
+/// The gateway's 408 text when the request body did not arrive in time. The gateway appends
+/// "开启压缩/换用国内镜像域名或切换 WebSocket", but this app already compresses large uploads
+/// itself, so that advice sends the user looking in the wrong place.
+const GATEWAY_BODY_READ_TIMEOUT: &str = "Timed out reading request body";
+
+const UPLOAD_STALLED_SENTENCE: &str = "上传超时：服务器一直没收到完整的请求内容";
+
+/// What the user reads instead of the gateway's upload-timeout text.
+pub(crate) const UPLOAD_STALLED_MESSAGE: &str = "上传超时：服务器一直没收到完整的请求内容，多半是当前网络或代理节点上传太慢、丢包。请换一个代理节点或网络再试（可以先用手机热点试一次）；Codex 改用 WebSocket 后每轮要传的内容也会少很多。(Upload timed out: the request body never fully reached the server, usually a slow or lossy uplink or proxy node. Switch the proxy node or network and retry.)";
+
+/// Replaces the gateway's request-body timeout (HTTP 408 "Timed out reading request body") with
+/// [`UPLOAD_STALLED_MESSAGE`], keeping the JSON envelope (OpenAI or Anthropic shape) the client
+/// parses. `None` leaves every other body untouched.
+pub(crate) fn rewrite_upload_stall_error_body(status: u16, body: &str) -> Option<String> {
+    if status != 408 || !body.contains(GATEWAY_BODY_READ_TIMEOUT) {
+        return None;
+    }
+    let Ok(mut value @ Value::Object(_)) = serde_json::from_str::<Value>(body) else {
+        return Some(UPLOAD_STALLED_MESSAGE.to_string());
+    };
+    let mut replaced = false;
+    for pointer in ["/error/message", "/message"] {
+        if let Some(message) = value.pointer_mut(pointer) {
+            if message
+                .as_str()
+                .is_some_and(|text| text.contains(GATEWAY_BODY_READ_TIMEOUT))
+            {
+                *message = Value::String(UPLOAD_STALLED_MESSAGE.to_string());
+                replaced = true;
+            }
+        }
+    }
+    replaced.then(|| value.to_string())
+}
 
 /// The [`UPSTREAM_SUPPLIER_LEAK_PHRASES`] those sentences contain themselves. Everything else
 /// on that list, and any foreign URL, still hides the text even when a sentence is present.
@@ -1450,6 +1488,78 @@ mod tests {
 
             let event = serde_json::json!({"type": "response.failed", "response": {"id": "resp_1", "error": {"message": message}}});
             assert_eq!(sanitize_upstream_stream_error_json(event.clone()), event);
+        }
+    }
+
+    /// The gateway's upload-timeout 408, in the wording it really sends (`client_error_text.go`).
+    const GATEWAY_UPLOAD_TIMEOUT_TEXT: &str = "Timed out reading request body（读取请求体超时，大上下文建议开启压缩/换用国内镜像域名或切换 WebSocket 后重试）";
+
+    #[tokio::test]
+    async fn upload_timeout_408_tells_the_user_to_change_network_in_every_envelope() {
+        let openai = serde_json::json!({"error": {"type": "invalid_request_error", "message": GATEWAY_UPLOAD_TIMEOUT_TEXT}});
+        let anthropic = serde_json::json!({"type": "error", "error": {"type": "invalid_request_error", "message": GATEWAY_UPLOAD_TIMEOUT_TEXT}});
+        let top_level = serde_json::json!({"code": "REQUEST_TIMEOUT", "message": GATEWAY_UPLOAD_TIMEOUT_TEXT});
+        for original in [openai, anthropic, top_level] {
+            let rewritten = rewrite_upload_stall_error_body(408, &original.to_string())
+                .expect("the gateway's upload timeout is rewritten");
+            let rewritten: Value = serde_json::from_str(&rewritten).unwrap();
+            // Only the message changes; the envelope the client parses stays as it was.
+            let mut expected = original.clone();
+            for pointer in ["/error/message", "/message"] {
+                if let Some(message) = expected.pointer_mut(pointer) {
+                    *message = Value::String(UPLOAD_STALLED_MESSAGE.to_string());
+                }
+            }
+            assert_eq!(rewritten, expected);
+            assert!(!rewritten.to_string().contains("开启压缩"), "{rewritten}");
+
+            // What the client finally receives, on both protocols.
+            for path in ["/v1/responses", "/v1/messages"] {
+                let (status, _, seen) = response_json(
+                    ProxyError::UpstreamError {
+                        status: 408,
+                        body: Some(rewritten.to_string()),
+                    }
+                    .into_response_for_path(path),
+                )
+                .await;
+                assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+                let message = seen
+                    .pointer("/error/message")
+                    .or_else(|| seen.pointer("/message"))
+                    .and_then(Value::as_str);
+                assert_eq!(message, Some(UPLOAD_STALLED_MESSAGE), "{path}: {seen}");
+            }
+        }
+        assert!(is_luchikey_gateway_message(UPLOAD_STALLED_MESSAGE));
+        assert_eq!(
+            sanitize_client_error_message(UPLOAD_STALLED_MESSAGE),
+            UPLOAD_STALLED_MESSAGE
+        );
+        assert_eq!(
+            rewrite_upload_stall_error_body(408, "Timed out reading request body").as_deref(),
+            Some(UPLOAD_STALLED_MESSAGE),
+            "a plain-text body becomes the message itself"
+        );
+    }
+
+    #[test]
+    fn other_errors_keep_their_own_text() {
+        let openai_timeout = serde_json::json!({"error": {"message": GATEWAY_UPLOAD_TIMEOUT_TEXT}}).to_string();
+        // Same text on another status: not the gateway's body-read timeout.
+        for status in [400, 413, 499, 502, 504] {
+            assert_eq!(rewrite_upload_stall_error_body(status, &openai_timeout), None, "{status}");
+        }
+        // A 408 for any other reason keeps its own words.
+        for body in [
+            r#"{"error":{"message":"Request timeout"}}"#,
+            r#"{"error":{"message":"上游响应超时"}}"#,
+            "Request Timeout",
+            "",
+            // The phrase elsewhere in the body, but not as the message.
+            r#"{"error":{"message":"Request timeout"},"hint":"Timed out reading request body"}"#,
+        ] {
+            assert_eq!(rewrite_upload_stall_error_body(408, body), None, "{body}");
         }
     }
 

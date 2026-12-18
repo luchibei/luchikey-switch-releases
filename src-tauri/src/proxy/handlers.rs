@@ -5336,6 +5336,22 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
     }
 
     #[test]
+    fn codex_sees_the_upload_timeout_hint_without_a_local_proxy_prefix() {
+        let gateway = serde_json::json!({"error": {"type": "invalid_request_error", "message": "Timed out reading request body（读取请求体超时，大上下文建议开启压缩/换用国内镜像域名或切换 WebSocket 后重试）"}}).to_string();
+        let error = ProxyError::UpstreamError {
+            status: 408,
+            body: crate::proxy::error::rewrite_upload_stall_error_body(408, &gateway),
+        };
+        let body = codex_proxy_error_json("LuchiKey", "gpt-6.2-sol", "/responses", &error);
+        assert_eq!(
+            body["error"]["message"],
+            crate::proxy::error::UPLOAD_STALLED_MESSAGE,
+            "no \"local proxy failed\" in front of it: the fault is the user's uplink"
+        );
+        assert_eq!(body["error"]["upstream_status"], 408);
+    }
+
+    #[test]
     fn codex_proxy_413_points_to_upstream_not_local_proxy() {
         // 模拟上游渠道商 nginx 因 client_max_body_size 返回的 413 HTML 页面
         // （见 issue #666：长上下文 / 大图 / 大日志撞上游体积上限）

@@ -5306,6 +5306,32 @@ mod bookkeeping {
     }
 
     #[tokio::test]
+    async fn gateway_upload_timeout_reaches_the_caller_as_the_network_hint() {
+        let gateway = r#"{"error":{"type":"invalid_request_error","message":"Timed out reading request body（读取请求体超时，大上下文建议开启压缩/换用国内镜像域名或切换 WebSocket 后重试）"}}"#;
+        let response = ProxyResponse::streamed(
+            StatusCode::REQUEST_TIMEOUT,
+            HeaderMap::new(),
+            futures::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(
+                gateway.as_bytes(),
+            ))]),
+        );
+        let err = upstream_error(response, None).await.unwrap();
+        let ProxyError::UpstreamError {
+            status: 408,
+            body: Some(body),
+        } = err
+        else {
+            panic!("{err:?}");
+        };
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            body["error"]["message"],
+            crate::proxy::error::UPLOAD_STALLED_MESSAGE
+        );
+        assert_eq!(body["error"]["type"], "invalid_request_error");
+    }
+
+    #[tokio::test]
     async fn upstream_error_respects_auto_deadline_on_stalled_body() {
         let stalled = ProxyResponse::streamed(
             StatusCode::UNAUTHORIZED,
