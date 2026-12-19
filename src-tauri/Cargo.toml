@@ -1,6 +1,6 @@
 [package]
 name = "cc-switch"
-version = "1.0.52"
+version = "1.0.53"
 description = "LuchiKey: one-click switching between the LuchiKey relay and official accounts for Claude Code, Codex & Gemini CLI"
 authors = ["LuchiKey", "Jason Young"]
 license = "MIT"

@@ -680,7 +680,7 @@ pub async fn handle_responses_websocket(
     }
     let connection_guard = ActiveConnectionGuard::acquire(state.status.clone()).await;
     let session_id = super::extract_session_id(&headers, &Value::Null, "codex").session_id;
-    let billing_multiplier = crate::provider::billing_multiplier(&provider);
+    let billing_rates = crate::provider::billing_rates(&provider);
     let default_model = super::providers::codex_provider_upstream_model(&provider)
         .unwrap_or_else(|| "unknown".to_string());
 
@@ -716,7 +716,7 @@ pub async fn handle_responses_websocket(
         state,
         provider_id: provider.id,
         provider_name: provider.name,
-        billing_multiplier,
+        billing_rates,
         session_id,
         default_model,
         connection_guard,
@@ -2343,7 +2343,7 @@ struct WsRelayContext {
     state: ProxyState,
     provider_id: String,
     provider_name: String,
-    billing_multiplier: rust_decimal::Decimal,
+    billing_rates: crate::provider::BillingRates,
     session_id: String,
     default_model: String,
     connection_guard: ActiveConnectionGuard,
@@ -2426,7 +2426,7 @@ struct ActiveWsTurn {
 struct WsTurnTracker {
     state: ProxyState,
     provider_id: String,
-    billing_multiplier: rust_decimal::Decimal,
+    billing_rates: crate::provider::BillingRates,
     session_id: String,
     last_model: String,
     active_turn: Option<ActiveWsTurn>,
@@ -2450,7 +2450,7 @@ impl WsTurnTracker {
         Self {
             state: ctx.state.clone(),
             provider_id: ctx.provider_id.clone(),
-            billing_multiplier: ctx.billing_multiplier,
+            billing_rates: ctx.billing_rates,
             session_id: ctx.session_id.clone(),
             last_model: ctx.default_model.clone(),
             active_turn: None,
@@ -2469,7 +2469,7 @@ impl WsTurnTracker {
         }
         let state = self.state.clone();
         let provider_id = self.provider_id.clone();
-        let multiplier = self.billing_multiplier;
+        let rates = self.billing_rates;
         let session_id = self.session_id.clone();
         let start_time = Instant::now();
         let stream_parser = CODEX_PARSER_CONFIG.stream_parser;
@@ -2507,7 +2507,7 @@ impl WsTurnTracker {
                     log_usage_internal(
                         &state,
                         &provider_id,
-                        multiplier,
+                        rates,
                         fast,
                         "codex",
                         &model,
@@ -4662,7 +4662,7 @@ mod tests {
                             state,
                             provider_id: "ws-ka".to_string(),
                             provider_name: "ws-ka".to_string(),
-                            billing_multiplier: rust_decimal::Decimal::ONE,
+                            billing_rates: rust_decimal::Decimal::ONE.into(),
                             session_id: "sess-ka".to_string(),
                             default_model: "gpt-6.3-astra".to_string(),
                             connection_guard,
@@ -4837,7 +4837,7 @@ mod tests {
                             state,
                             provider_id: "p1".into(),
                             provider_name: "Test".into(),
-                            billing_multiplier: rust_decimal::Decimal::ONE,
+                            billing_rates: rust_decimal::Decimal::ONE.into(),
                             session_id: "sess".into(),
                             default_model: "gpt-5.4".into(),
                             deflate_uploads: false,
@@ -4963,7 +4963,7 @@ mod tests {
                             state,
                             provider_id: "p1".into(),
                             provider_name: "Test".into(),
-                            billing_multiplier: rust_decimal::Decimal::ONE,
+                            billing_rates: rust_decimal::Decimal::ONE.into(),
                             session_id: "sess".into(),
                             default_model: "gpt-5.4".into(),
                             deflate_uploads: false,
@@ -5244,7 +5244,7 @@ mod tests {
                                     state,
                                     provider_id: "p1".into(),
                                     provider_name: "Test".into(),
-                                    billing_multiplier: rust_decimal::Decimal::ONE,
+                                    billing_rates: rust_decimal::Decimal::ONE.into(),
                                     session_id: "sess".into(),
                                     default_model: "gpt-5.4".into(),
                                     connection_guard,
