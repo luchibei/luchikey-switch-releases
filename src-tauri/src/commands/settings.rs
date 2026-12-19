@@ -484,7 +484,7 @@ async fn install_and_restart(
         if let Err(e) = tauri::async_runtime::spawn_blocking({
             let bytes = bytes.clone();
             let update = update.clone();
-            move || update.install(&bytes)
+            move || crate::app_update::install_update(&update, &bytes)
         })
         .await
         .map_err(|e| format!("安装更新任务失败: {e}"))?

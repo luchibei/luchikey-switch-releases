@@ -930,7 +930,7 @@ pub(crate) fn create_usage_collector(
 
     let state = state.clone();
     let provider_id = ctx.provider.id.clone();
-    let multiplier = crate::provider::billing_multiplier(&ctx.provider);
+    let rates = crate::provider::billing_rates(&ctx.provider);
     let request_model = ctx.request_model.clone();
     let reasoning_effort = ctx.reasoning_effort.clone();
     // 流式事件缺失模型名时的归因兜底：映射后的出站模型（路由接管真值）优先，
@@ -972,7 +972,7 @@ pub(crate) fn create_usage_collector(
                     log_usage_internal(
                         &state,
                         &provider_id,
-                        multiplier,
+                        rates,
                         fast,
                         app_type_str,
                         &model,
@@ -1004,7 +1004,7 @@ pub(crate) fn create_usage_collector(
                     log_usage_internal(
                         &state,
                         &provider_id,
-                        multiplier,
+                        rates,
                         fast,
                         app_type_str,
                         &model,
@@ -1048,7 +1048,7 @@ fn spawn_log_usage(
 
     let state = state.clone();
     let provider_id = ctx.provider.id.clone();
-    let multiplier = crate::provider::billing_multiplier(&ctx.provider);
+    let rates = crate::provider::billing_rates(&ctx.provider);
     let app_type_str = ctx.app_type_str.to_string();
     let model = model.to_string();
     let request_model = request_model.to_string();
@@ -1066,7 +1066,7 @@ fn spawn_log_usage(
         log_usage_internal(
             &state,
             &provider_id,
-            multiplier,
+            rates,
             fast,
             &app_type_str,
             &model,
@@ -1103,7 +1103,7 @@ pub(crate) fn usage_logging_enabled(state: &ProxyState) -> bool {
 pub(super) async fn log_usage_internal(
     state: &ProxyState,
     provider_id: &str,
-    multiplier: rust_decimal::Decimal,
+    rates: crate::provider::BillingRates,
     fast: bool,
     app_type: &str,
     model: &str,
@@ -1166,7 +1166,7 @@ pub(super) async fn log_usage_internal(
         logger.log_with_calculation(
             request_id,
             provider_id,
-            multiplier,
+            rates,
             app_type,
             model,
             request_model,
@@ -1822,7 +1822,7 @@ mod tests {
         let selected = db
             .get_provider_by_id("snapshot", &crate::app_config::AppType::Claude)?
             .unwrap();
-        let multiplier = crate::provider::billing_multiplier(&selected);
+        let rates = crate::provider::billing_rates(&selected);
         let state = build_state(db.clone());
         for (index, mutation) in [
             "UPDATE providers SET meta='{}' WHERE id='snapshot'",
@@ -1838,7 +1838,7 @@ mod tests {
             log_usage_internal(
                 &state,
                 "snapshot",
-                multiplier,
+                rates,
                 false,
                 "claude",
                 "resp-model",
@@ -2541,7 +2541,7 @@ mod tests {
         log_usage_internal(
             &state,
             "provider-1",
-            rust_decimal::Decimal::ONE,
+            rust_decimal::Decimal::ONE.into(),
             false,
             app_type,
             "resp-model",
@@ -2596,7 +2596,7 @@ mod tests {
             log_usage_internal(
                 &state,
                 "packy",
-                rust_decimal::Decimal::ONE,
+                rust_decimal::Decimal::ONE.into(),
                 false,
                 "agy",
                 "gemini-4-argon",
@@ -2661,7 +2661,7 @@ mod tests {
         log_usage_internal(
             &state,
             "provider-3",
-            rust_decimal::Decimal::ONE,
+            rust_decimal::Decimal::ONE.into(),
             false,
             app_type,
             "resp-model",
@@ -2761,7 +2761,7 @@ mod tests {
             log_usage_internal(
                 &state,
                 "provider-busy",
-                rust_decimal::Decimal::ONE,
+                rust_decimal::Decimal::ONE.into(),
                 false,
                 app_type,
                 "resp-model",
