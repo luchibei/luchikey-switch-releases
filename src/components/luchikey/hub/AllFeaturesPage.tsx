@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { LayoutGrid, LogIn, Search, X } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { Input } from "@/components/ui/input";
+import type { RelayAppId } from "@/config/edition";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { matchesSearch } from "./hubSearch";
 import { HUB_GROUPS, type HubGroup } from "./hubTypes";
@@ -33,11 +34,17 @@ function groupItems(items: readonly HubItem[]): GroupSection[] {
  * 全部功能：网页控制台能做的每一件事在应用里的入口，按六组排成格子，上面一个搜索框
  * 边打边筛（名字、说明、英文、拼音首字母都能搜）。没登录时只列不用账号的，最前面是登录。
  */
-export function AllFeaturesPage({ onNavigate }: { onNavigate: HubNavigate }) {
+export function AllFeaturesPage({
+  onNavigate,
+  onSelectApp,
+}: {
+  onNavigate: HubNavigate;
+  onSelectApp?: (app: RelayAppId) => void;
+}) {
   const { t } = useTranslation();
   const { signedIn, openLogin } = useRelayAccount();
   const items = useHubItems();
-  const runner = useHubRunner(onNavigate);
+  const runner = useHubRunner(onNavigate, onSelectApp);
   const [search, setSearch] = useState("");
   const shown = items.filter((item) => matchesSearch(item.searchText, search));
   const sections = groupItems(shown);

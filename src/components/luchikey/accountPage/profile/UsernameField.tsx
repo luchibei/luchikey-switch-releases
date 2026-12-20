@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import {
   FIELD_CLASS,
@@ -8,10 +9,15 @@ import {
 } from "@/components/luchikey/kit";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
-import { isStaleProfileTargetError } from "../../account/accountQueries";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+  isStaleProfileTargetError,
+} from "../../account/accountQueries";
 import { usernameProblem, type UsernameProblem } from "./accountRules";
 import { useProfileSave } from "./useProfileSave";
 
@@ -26,6 +32,7 @@ const PROBLEM_KEYS: Record<UsernameProblem, string> = {
  */
 export function UsernameField({ username }: { username: string }) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const save = useProfileSave();
   const id = useId();
@@ -36,6 +43,7 @@ export function UsernameField({ username }: { username: string }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inFlightRef = useRef(false);
+  const mountedRef = useMountedRef();
 
   const cancel = () => {
     setDraft(null);
@@ -57,21 +65,30 @@ export function UsernameField({ username }: { username: string }) {
     inFlightRef.current = true;
     setSaving(true);
     setError(null);
+    const target = captureProfileTarget(queryClient);
     try {
-      await save({ username: name }, { username: name });
-      setDraft(null);
+      await save({ username: name }, { username: name }, target);
+      if (!isSameSessionTarget(queryClient, target)) return;
+      if (mountedRef.current) setDraft(null);
       toast.success(t("luchikey.profile.usernameSaved"));
     } catch (failure) {
-      if (isStaleProfileTargetError(failure)) return;
-      setError(
-        t("luchikey.profile.usernameFailed", {
-          error: relayErrorMessage(t, failure),
-        }),
-      );
+      if (
+        isStaleProfileTargetError(failure) ||
+        !isSameSessionTarget(queryClient, target)
+      ) {
+        return;
+      }
+      if (mountedRef.current) {
+        setError(
+          t("luchikey.profile.usernameFailed", {
+            error: relayErrorMessage(t, failure),
+          }),
+        );
+      }
       reportError(failure);
     } finally {
       inFlightRef.current = false;
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 

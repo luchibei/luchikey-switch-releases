@@ -177,7 +177,7 @@ export function LuchiKeyShell({
                       type="button"
                       aria-label={t("luchikey.nav.dismissNotice")}
                       onClick={gatewayBanner.onDismiss}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-full text-current/75 motion-safe:transition-colors hover:bg-black/5 hover:text-current dark:hover:bg-white/10"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-full text-current opacity-80 motion-safe:transition-colors hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
                     >
                       <X className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -226,6 +226,7 @@ export function LuchiKeyShell({
             open={palette.open}
             onOpenChange={palette.setOpen}
             onNavigate={pane.onSelectPage}
+            onSelectApp={pane.onSelectApp}
           />
         </div>
       </ShellRailContext.Provider>

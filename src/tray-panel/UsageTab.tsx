@@ -218,6 +218,8 @@ export function UsageTab({
   visible,
   luchikeySignedIn = false,
   luchikeyAccountLabel = null,
+  luchikeyUserId = null,
+  luchikeyOrigin = null,
 }: {
   /** 每次弹出变一次：重新取数据 */
   refreshKey: number;
@@ -226,6 +228,10 @@ export function UsageTab({
   luchikeySignedIn?: boolean;
   /** 当前登录的 LuchiKey 账号标识，隔离不同账号的托盘缓存键 */
   luchikeyAccountLabel?: string | null;
+  /** 当前登录用户 ID，避免换号时缓存碰撞 */
+  luchikeyUserId?: number | null;
+  /** 当前有效镜像域，避免切换镜像后缓存碰撞 */
+  luchikeyOrigin?: string | null;
 }) {
   const { t, i18n } = useTranslation();
   const { money, moneyTick, rate } = useMoneyFormat();
@@ -251,8 +257,18 @@ export function UsageTab({
     placeholderData: (previous) => previous,
   });
 
+  const relayCacheIdentity =
+    luchikeyUserId !== null
+      ? `u:${luchikeyUserId}`
+      : (luchikeyAccountLabel ?? "");
+  const relayCacheOrigin = luchikeyOrigin ?? "";
+
   const relayDashboard = useQuery({
-    queryKey: ["tray-panel-relay-dashboard", luchikeyAccountLabel ?? ""],
+    queryKey: [
+      "tray-panel-relay-dashboard",
+      relayCacheIdentity,
+      relayCacheOrigin,
+    ],
     queryFn: () => relayAccountApi.dashboard(),
     enabled: visible && luchikeySignedIn,
     staleTime: 60_000,
@@ -260,7 +276,11 @@ export function UsageTab({
   });
 
   const relaySubscriptions = useQuery({
-    queryKey: ["tray-panel-relay-subscriptions", luchikeyAccountLabel ?? ""],
+    queryKey: [
+      "tray-panel-relay-subscriptions",
+      relayCacheIdentity,
+      relayCacheOrigin,
+    ],
     queryFn: () => subscriptionsApi.list(),
     enabled: visible && luchikeySignedIn,
     staleTime: 60_000,
@@ -391,8 +411,16 @@ export function UsageTab({
               </span>
               <span className="ms-auto h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-black/10 dark:bg-white/15">
                 <span
-                  className="block h-full rounded-full bg-blue-500"
-                  style={{ width: `${relaySubMeter.usedPercent}%` }}
+                  data-testid="tray-relay-usage-sub-bar"
+                  className={cn(
+                    "block h-full rounded-full",
+                    relaySubMeter.remainingPercent <= 0
+                      ? "bg-red-500"
+                      : relaySubMeter.remainingPercent <= 20
+                        ? "bg-amber-500"
+                        : "bg-blue-500",
+                  )}
+                  style={{ width: `${relaySubMeter.remainingPercent}%` }}
                 />
               </span>
             </div>
@@ -408,7 +436,7 @@ export function UsageTab({
           {t("luchikey.shell.tray.localProxyTitle")}
         </div>
         {luchikeySignedIn && (
-          <div className="text-[10.5px] leading-3.5 text-muted-foreground/85">
+          <div className="text-[10.5px] leading-3.5 text-muted-foreground">
             {t("luchikey.shell.tray.localProxyHint")}
           </div>
         )}

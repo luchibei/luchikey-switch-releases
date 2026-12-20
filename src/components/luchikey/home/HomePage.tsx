@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { House, RefreshCw } from "lucide-react";
@@ -43,6 +43,7 @@ import { NewUserChecklist } from "./NewUserChecklist";
 import { RecentUsage } from "./RecentUsage";
 import { TodayStrip } from "./TodayStrip";
 import { ToolCard } from "./ToolCard";
+import { useSharedProxyRunning } from "./useToolTile";
 import { USAGE_HEADING_ID, UsageOverview } from "./UsageOverview";
 
 /**
@@ -113,13 +114,18 @@ export function HomePage({
     },
     staleTime: 5 * 60_000,
   });
-  const cliInstalledByApp = new Map(
-    (toolVersionsQuery.data ?? []).map((item) => [
-      item.name,
-      // 只装了 Codex 桌面版也能用，别催着装 CLI
-      Boolean(item.version) || item.desktop_bundled_only === true,
-    ]),
+  const cliInstalledByApp = useMemo(
+    () =>
+      new Map(
+        (toolVersionsQuery.data ?? []).map((item) => [
+          item.name,
+          // 只装了 Codex 桌面版也能用，别催着装 CLI
+          Boolean(item.version) || item.desktop_bundled_only === true,
+        ]),
+      ),
+    [toolVersionsQuery.data],
   );
+  const proxyRunning = useSharedProxyRunning();
   const support = useSupportCenter();
   const openConsole = useOpenRelayConsole();
   const greeting = useHomeGreeting(signedIn ? status?.user : null);
@@ -141,6 +147,8 @@ export function HomePage({
     void groupsQuery.refetch();
     void groupRatesQuery.refetch();
     void toolVersionsQuery.refetch();
+    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.profile });
+    void queryClient.invalidateQueries({ queryKey: ["providers"] });
     void queryClient.refetchQueries({
       queryKey: relayQueryKeys.homeRecentUsageAll,
       type: "active",
@@ -164,6 +172,31 @@ export function HomePage({
     focusRangeInUsage(range);
     onNavigate("usage");
   };
+
+  const handleInstallCli = useCallback(() => onNavigate("apps"), [onNavigate]);
+  const handleOpenStatus = useCallback(
+    () => onNavigate("lkStatus"),
+    [onNavigate],
+  );
+  const handleFixKey = useCallback(() => onNavigate("lkKeys"), [onNavigate]);
+  const handleSetUpTool = useCallback(
+    (
+      app: RelayAppId,
+      currentKey?: string,
+      options?: { preferImageKey?: boolean },
+    ) => {
+      if (signedIn) {
+        setQuickSetup({
+          appId: app,
+          currentKey,
+          preferImageKey: options?.preferImageKey,
+        });
+      } else {
+        setSetupApp(app);
+      }
+    },
+    [signedIn],
+  );
 
   return (
     <>
@@ -255,19 +288,12 @@ export function HomePage({
                   accountGroups={signedIn ? groupsQuery.data : undefined}
                   statusOverview={signedIn ? statusQuery.data : undefined}
                   cliInstalled={cliInstalledByApp.get(appId)}
-                  onInstallCli={() => onNavigate("apps")}
-                  onOpenStatus={() => onNavigate("lkStatus")}
+                  proxyRunning={proxyRunning ?? null}
+                  onInstallCli={handleInstallCli}
+                  onOpenStatus={handleOpenStatus}
                   onOpenToolPage={visibleApps[appId] ? onOpenApp : undefined}
-                  onSetUp={(app, currentKey, options) =>
-                    signedIn
-                      ? setQuickSetup({
-                          appId: app,
-                          currentKey,
-                          preferImageKey: options?.preferImageKey,
-                        })
-                      : setSetupApp(app)
-                  }
-                  onFixKey={() => onNavigate("lkKeys")}
+                  onSetUp={handleSetUpTool}
+                  onFixKey={handleFixKey}
                 />
               ))}
             </div>
@@ -307,6 +333,10 @@ export function HomePage({
           groupRates={groupRatesQuery.data}
           loading={keysQuery.isLoading || groupsQuery.isLoading}
           loadError={keysQuery.error ?? groupsQuery.error}
+          keysLoading={keysQuery.isLoading}
+          groupsLoading={groupsQuery.isLoading}
+          keysError={keysQuery.error}
+          groupsError={groupsQuery.error}
           onRetry={() => {
             void keysQuery.refetch();
             void groupsQuery.refetch();

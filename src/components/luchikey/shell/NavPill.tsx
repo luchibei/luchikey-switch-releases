@@ -180,7 +180,7 @@ export function NavPill({
           className="lk-num flex h-[22px] shrink-0 items-center gap-1 rounded-full bg-[var(--lk-status-ok-bg)] px-[7px] text-[12px] font-bold text-[var(--lk-status-ok-fg)]"
         >
           <Gift className="h-3 w-3" aria-hidden="true" />
-          {draws}
+          {draws > 99 ? "99+" : draws}
         </span>
       )}
       {hintText}

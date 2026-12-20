@@ -4,7 +4,10 @@ import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 
-const account = vi.hoisted(() => ({ skipLogin: vi.fn() }));
+const account = vi.hoisted(() => ({
+  skipLogin: vi.fn(),
+  closeLogin: vi.fn(),
+}));
 const settingsState = vi.hoisted(() => ({
   data: undefined as
     | { modelPlazaEnabled?: boolean; modelPlazaRequireAuth?: boolean }
@@ -34,6 +37,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   account.skipLogin.mockReset();
+  account.closeLogin.mockReset();
   appNav.navigateInApp.mockReset();
   relayConsoleApi.open.mockReset().mockResolvedValue("window");
   settingsState.data = undefined;
@@ -48,7 +52,8 @@ describe("LoginExploreLinks", () => {
     };
     render(<LoginExploreLinks />);
     await user.click(screen.getByRole("button", { name: "看看模型和价格" }));
-    expect(account.skipLogin).toHaveBeenCalledTimes(1);
+    expect(account.closeLogin).toHaveBeenCalledTimes(1);
+    expect(account.skipLogin).not.toHaveBeenCalled();
     expect(appNav.navigateInApp).toHaveBeenCalledWith("lkPrices");
 
     await user.click(screen.getByRole("button", { name: "使用教程" }));

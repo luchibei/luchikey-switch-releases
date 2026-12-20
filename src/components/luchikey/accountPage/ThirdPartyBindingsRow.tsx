@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Link2, Unlink } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { PillButton, StatusPill } from "@/components/luchikey/kit";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import {
   identityBindingApi,
   type Profile,
@@ -13,6 +14,10 @@ import { settingsApi } from "@/lib/api/settings";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys, useGatewaySettings } from "../account/queries";
 import { WarnNote } from "./notify/NoteParts";
 import { AccountRow } from "./parts";
@@ -51,6 +56,8 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
   const [confirmUnbind, setConfirmUnbind] = useState<ThirdPartyProvider | null>(
     null,
   );
+  const inFlightRef = useRef(false);
+  const mountedRef = useMountedRef();
   const awaitingReturnRef = useRef(false);
 
   useEffect(() => {
@@ -90,22 +97,30 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
   const cannotUnbindLast = !profile.emailBound && boundCount <= 1;
 
   const startBind = async (provider: ThirdPartyProvider) => {
-    if (busyProvider) return;
+    if (inFlightRef.current || busyProvider) return;
+    inFlightRef.current = true;
     setBusyProvider(provider);
+    const target = captureProfileTarget(queryClient);
     const label = providerLabel(provider);
     try {
       const result = await identityBindingApi.start(provider);
+      if (!isSameSessionTarget(queryClient, target)) return;
       if (!result.authUrl || !isSafeHttpUrl(result.authUrl)) {
         toast.error(t("luchikey.profile.bindings.bindInvalidUrl"));
         return;
       }
       awaitingReturnRef.current = true;
       await settingsApi.openExternal(result.authUrl);
+      if (!isSameSessionTarget(queryClient, target)) {
+        awaitingReturnRef.current = false;
+        return;
+      }
       toast.info(
         t("luchikey.profile.bindings.bindOpened", { provider: label }),
       );
     } catch (error) {
       awaitingReturnRef.current = false;
+      if (!isSameSessionTarget(queryClient, target)) return;
       toast.error(
         t("luchikey.profile.bindings.bindFailed", {
           provider: label,
@@ -114,22 +129,27 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
       );
       reportError(error);
     } finally {
-      setBusyProvider(null);
+      inFlightRef.current = false;
+      if (mountedRef.current) setBusyProvider(null);
     }
   };
 
   const runUnbind = async (provider: ThirdPartyProvider) => {
-    if (busyProvider) return;
+    if (inFlightRef.current || busyProvider) return;
+    inFlightRef.current = true;
     setBusyProvider(provider);
+    const target = captureProfileTarget(queryClient);
     const label = providerLabel(provider);
     try {
       await identityBindingApi.unbind(provider);
+      if (!isSameSessionTarget(queryClient, target)) return;
       toast.success(
         t("luchikey.profile.bindings.unbindSuccess", { provider: label }),
       );
       await queryClient.invalidateQueries({ queryKey: relayQueryKeys.profile });
       void queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
     } catch (error) {
+      if (!isSameSessionTarget(queryClient, target)) return;
       toast.error(
         t("luchikey.profile.bindings.unbindFailed", {
           provider: label,
@@ -138,7 +158,8 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
       );
       reportError(error);
     } finally {
-      setBusyProvider(null);
+      inFlightRef.current = false;
+      if (mountedRef.current) setBusyProvider(null);
     }
   };
 

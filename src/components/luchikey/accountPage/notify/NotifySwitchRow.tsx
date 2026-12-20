@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { BellOff, BellRing } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import { profileApi, type Profile } from "@/lib/api/relayProfile";
 import { formatUsd } from "@/lib/luchikey/format";
 import {
@@ -15,6 +16,7 @@ import {
   addPendingProfilePatch,
   captureProfileTarget,
   enqueueProfileWrite,
+  isSameSessionTarget,
   isStaleProfileTargetError,
 } from "../../account/accountQueries";
 import { appWarningThreshold } from "../../home/lowBalance";
@@ -136,6 +138,7 @@ function useNotifyToggle(profile: Profile) {
   const { reportError } = useRelayAccount();
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
+  const mountedRef = useMountedRef();
 
   const setEnabled = async (next: boolean) => {
     if (inFlight.current) return;
@@ -167,7 +170,12 @@ function useNotifyToggle(profile: Profile) {
         target,
         pendingId,
       );
-      if (isStaleProfileTargetError(error)) return;
+      if (
+        isStaleProfileTargetError(error) ||
+        !isSameSessionTarget(queryClient, target)
+      ) {
+        return;
+      }
       reportError(error);
       if (!isSignedOutError(error)) {
         toast.error(
@@ -178,7 +186,7 @@ function useNotifyToggle(profile: Profile) {
       }
     } finally {
       inFlight.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 

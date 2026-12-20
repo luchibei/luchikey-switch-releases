@@ -91,4 +91,20 @@ describe("NavPill new-item dot", () => {
     expect(drawsBadge?.className).toContain("bottom-0");
     expect(drawsBadge?.className).toContain("start-1");
   });
+
+  it("caps large lottery draw counts at 99+", () => {
+    render(
+      <ShellRailContext.Provider value={false}>
+        <NavPill
+          label="抽奖"
+          icon={Gift}
+          tone="green"
+          current={false}
+          onClick={vi.fn()}
+          draws={142}
+        />
+      </ShellRailContext.Provider>,
+    );
+    expect(screen.getByText("99+")).toBeInTheDocument();
+  });
 });

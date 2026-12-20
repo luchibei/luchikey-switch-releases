@@ -8,32 +8,52 @@ import {
 } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { Activity } from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { DialogHeading, NARROW_DIALOG_CLASS } from "@/components/luchikey/kit";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
   EDITION,
   mapEditionUrlForHost,
   type RelayAppId,
 } from "@/config/edition";
 import { providersApi } from "@/lib/api";
+import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
+import type { GatewaySettings } from "@/lib/api/relayUsage";
 import { settingsApi } from "@/lib/api/settings";
+import {
+  codexImageGenerationInfo,
+  relayProviderKey,
+} from "@/lib/luchikey/keyTools";
 import {
   findRelayProvider,
   isCodexRelayImageEnabled,
   relayModeOf,
-  setCodexRelayImageEnabled,
-  switchRelayMode,
 } from "@/lib/luchikey/relay";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import type { GlobalPage } from "@/lib/navigation";
 import { toast } from "@/lib/toast";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import { relayQueryKeys } from "../account/queries";
 import { requestAccountSection } from "../accountPage/accountSections";
 import { CheckinDialog } from "../checkin/CheckinDialog";
 import { requestCreateKey } from "../keys/createKeyIntent";
+import { NetworkSelfCheckPanel } from "../NetworkSelfCheckPanel";
 import { NoticeCenterDialog } from "../notices/NoticeCenterDialog";
+import {
+  requestPriceView,
+  type PriceIntentPayload,
+} from "../prices/priceIntent";
 import { useOpenStudio } from "../studio/useOpenStudio";
 import { useContactSupport } from "../support/contact/ContactCenter";
 import { useSupportCenter } from "../support/SupportCenter";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
+import {
+  useRelaySwitch,
+  useToggleCodexImageGeneration,
+} from "../useRelayActions";
 import { AffiliateDialog } from "../wallet/AffiliateDialog";
 import { BillingLedgerDialog } from "../wallet/BillingLedgerDialog";
 import { requestCouponsView } from "../wallet/coupons/couponsIntent";
@@ -44,12 +64,19 @@ import type { HubAction, HubFeature } from "./hubTypes";
 
 export type HubNavigate = (page: GlobalPage | "settings") => void;
 
-type HubDialog = "checkin" | "affiliate" | "notices" | "billingLedger" | null;
+type HubDialog =
+  | "checkin"
+  | "affiliate"
+  | "notices"
+  | "billingLedger"
+  | "networkSelfCheck"
+  | "signOut"
+  | null;
 
 export interface HubRunner {
   /** 打开一个入口 */
   run: (feature: HubFeature) => void;
-  /** 入口打开的对话框（签到、邀请返利、公告）：挂在调用方的界面里 */
+  /** 入口打开的对话框（签到、邀请返利、公告、网络自检、退出确认）：挂在调用方的界面里 */
   dialogs: ReactNode;
 }
 
@@ -68,22 +95,32 @@ function useCloseOnOwnerChange(close: () => void) {
 
 /**
  * 打开入口：应用里的页面和对话框、控制台窗口、浏览器。全部功能页和快捷搜索各用一份，
- * 对话框（签到、邀请返利、公告）由它自己画（见 dialogs），其余用应用里共用的那一份
+ * 对话框（签到、邀请返利、公告、网络自检、退出确认）由它自己画（见 dialogs），其余用应用里共用的那一份
  * （充值、订单、工单、联系客服）。
  */
-export function useHubRunner(onNavigate: HubNavigate): HubRunner {
+export function useHubRunner(
+  onNavigate: HubNavigate,
+  onSelectApp?: (app: RelayAppId) => void,
+): HubRunner {
   const { t, i18n } = useTranslation();
-  const { signedIn, status, openLogin } = useRelayAccount();
+  const { signedIn, status, openLogin, signOut } = useRelayAccount();
   const relayOrigin = status?.effectiveOrigin ?? status?.host;
   const payment = usePaymentCenter();
   const support = useSupportCenter();
   const contact = useContactSupport();
   const studio = useOpenStudio();
   const openConsole = useOpenRelayConsole();
+  const switchRelay = useRelaySwitch();
+  const toggleCodexImageAction = useToggleCodexImageGeneration();
   const queryClient = useContext(QueryClientContext);
   const [dialog, setDialog] = useState<HubDialog>(null);
-  const closeDialog = useCallback(() => setDialog(null), []);
-  const owner = useCloseOnOwnerChange(closeDialog);
+  const [signingOut, setSigningOut] = useState(false);
+  const closeAccountDialog = useCallback(() => {
+    setDialog((current) =>
+      current === "networkSelfCheck" ? current : null,
+    );
+  }, []);
+  const owner = useCloseOnOwnerChange(closeAccountDialog);
 
   const openShop = useCallback(() => {
     openShopExternal(t, i18n.language, relayOrigin);
@@ -105,38 +142,18 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
         ]);
         const currentMode = relayModeOf(appId, providers, current);
         const target = currentMode === "relay" ? "official" : "relay";
-        const result = await switchRelayMode(appId, target);
-        if (queryClient) {
-          await queryClient.invalidateQueries({
-            queryKey: ["providers", appId],
-          });
-        }
-        await providersApi.updateTrayMenu().catch(() => {});
-        const apps = APP_DISPLAY_NAME[appId];
-        if (!result.ok) {
-          if (result.error === "relay_not_configured") {
-            toast.info(t("luchikey.switch.noRelay"));
-          } else {
-            toast.error(
-              t("luchikey.switch.failed", {
-                app: apps,
-                error: result.error ?? t("common.unknown"),
-              }),
-            );
-          }
-        } else if (!result.unchanged) {
-          toast.success(
-            target === "relay"
-              ? t("luchikey.switch.toRelay", { apps })
-              : t("luchikey.switch.toOfficial", { apps }),
-            { description: t("luchikey.switch.restartHint"), duration: 6000 },
-          );
-        }
-      } catch {
-        // 切换失败忽略
+        await switchRelay(appId, target);
+      } catch (error) {
+        toast.error(
+          t("luchikey.switch.failed", {
+            app: APP_DISPLAY_NAME[appId],
+            error: extractErrorMessage(error) || t("common.unknown"),
+          }),
+          { duration: 8000, closeButton: true },
+        );
       }
     },
-    [queryClient, t],
+    [switchRelay, t],
   );
 
   const runToggleCodexImage = useCallback(async () => {
@@ -151,45 +168,84 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
           ? providers[current]
           : findRelayProvider("codex", providers);
       const nextEnabled = !isCodexRelayImageEnabled(target);
-      const result = await setCodexRelayImageEnabled(nextEnabled);
-      if (queryClient) {
-        await queryClient.invalidateQueries({
-          queryKey: ["providers", "codex"],
-        });
-      }
-      await providersApi.updateTrayMenu().catch(() => {});
-      if (!result.ok) {
-        if (result.error === "relay_not_configured") {
-          toast.info(t("luchikey.switch.noRelay"));
-        } else {
-          toast.error(
-            t("luchikey.tools.codexImageToggleFailed", {
-              error: result.error ?? t("common.unknown"),
-            }),
-          );
-        }
-      } else if (!result.unchanged) {
-        toast.success(
-          nextEnabled
-            ? t("luchikey.tools.codexImageEnabledToast")
-            : t("luchikey.tools.codexImageDisabledToast"),
-          {
-            description:
-              mode !== "relay"
-                ? t("luchikey.tools.codexImageInactiveRestartHint")
-                : t("luchikey.tools.codexImageRestartHint"),
-          },
+      if (nextEnabled && target && signedIn && queryClient) {
+        const keyValue = relayProviderKey("codex", target.settingsConfig);
+        const keys = queryClient.getQueryData<RelayApiKey[]>(
+          relayQueryKeys.keys,
         );
+        const groups = queryClient.getQueryData<RelayGroup[]>(
+          relayQueryKeys.groups,
+        );
+        const matchedKey =
+          keyValue && keys
+            ? keys.find((item) => item.key === keyValue)
+            : undefined;
+        if (matchedKey && groups) {
+          const publicSettings = queryClient.getQueryData<GatewaySettings>(
+            relayQueryKeys.publicSettings,
+          );
+          const imageInfo = codexImageGenerationInfo(
+            matchedKey,
+            groups,
+            publicSettings
+              ? {
+                  enabled: publicSettings.codexImageFallbackEnabled,
+                  groupName: publicSettings.codexImageFallbackGroupName,
+                  price: publicSettings.codexImageFallbackPrice,
+                }
+              : undefined,
+          );
+          if (imageInfo.allowed === false) {
+            toast.info(
+              t("luchikey.tools.codexImageSwitchKeyHint", {
+                defaultValue:
+                  "当前 Key 所在分组不支持生图，请更换支持生图的 Key。",
+              }),
+            );
+            onNavigate("lkHome");
+            return;
+          }
+        }
       }
-    } catch {
-      // 切换失败忽略
+      await toggleCodexImageAction(nextEnabled, {
+        inactive: mode !== "relay",
+      });
+    } catch (error) {
+      toast.error(
+        t("luchikey.tools.codexImageToggleFailed", {
+          error: extractErrorMessage(error) || t("common.unknown"),
+        }),
+        { duration: 8000, closeButton: true },
+      );
     }
-  }, [queryClient, t]);
+  }, [onNavigate, queryClient, signedIn, t, toggleCodexImageAction]);
+
+  const handleSignOutConfirm = useCallback(async () => {
+    if (!signOut || signingOut) return;
+    setSigningOut(true);
+    try {
+      await signOut();
+      toast.success(t("luchikey.nav.signedOut"));
+      setDialog(null);
+    } catch (error) {
+      toast.error(relayErrorMessage(t, error));
+    } finally {
+      setSigningOut(false);
+    }
+  }, [signOut, signingOut, t]);
 
   const runAction = useCallback(
     (action: HubAction) => {
+      const openStudio = (target: "image" | "chat") => {
+        if (signedIn) {
+          void studio.open(target);
+        } else {
+          void (studio.openPlain ?? studio.open)(target);
+        }
+      };
       const actions: Record<HubAction, () => void> = {
         signIn: openLogin,
+        signOut: () => setDialog("signOut"),
         topUp: payment.openTopUp,
         orders: payment.openOrders,
         billingLedger: () => setDialog("billingLedger"),
@@ -210,8 +266,10 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
         tickets: () => support.openTickets(),
         contact: () => contact.open(),
         notices: () => setDialog("notices"),
-        imageStudio: () => void studio.open("image"),
-        chatStudio: () => void studio.open("chat"),
+        imageStudio: () => openStudio("image"),
+        chatStudio: () => openStudio("chat"),
+        switchMirror: () => onNavigate("settings"),
+        networkSelfCheck: () => setDialog("networkSelfCheck"),
         switchClaudeMode: () => void toggleToolMode("claude"),
         switchCodexMode: () => void toggleToolMode("codex"),
         switchGeminiMode: () => void toggleToolMode("gemini"),
@@ -222,6 +280,7 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
       actions[action]();
     },
     [
+      signedIn,
       openLogin,
       payment,
       onNavigate,
@@ -243,7 +302,15 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
       const { target } = feature;
       if (target.type === "page") {
         if (target.section) requestAccountSection(target.section);
+        if (target.priceSection) {
+          requestPriceView({
+            section: target.priceSection,
+          } as PriceIntentPayload);
+        }
         onNavigate(target.page);
+      } else if (target.type === "app") {
+        if (onSelectApp) onSelectApp(target.app);
+        else onNavigate("lkHome");
       } else if (target.type === "action") runAction(target.action);
       else if (target.type === "console") void openConsole(target.page);
       else if (target.url === "videoTutorial") openVideoTutorial();
@@ -253,6 +320,7 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
       signedIn,
       openLogin,
       onNavigate,
+      onSelectApp,
       runAction,
       openConsole,
       openVideoTutorial,
@@ -281,6 +349,42 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
       <BillingLedgerDialog
         open={dialog === "billingLedger" && signedIn}
         onOpenChange={setOpen("billingLedger")}
+      />
+      <Dialog
+        open={dialog === "networkSelfCheck"}
+        onOpenChange={setOpen("networkSelfCheck")}
+      >
+        <DialogContent
+          className={NARROW_DIALOG_CLASS}
+          data-testid="lk-hub-network-self-check-dialog"
+        >
+          <DialogHeading
+            icon={Activity}
+            tone="green"
+            title={t("luchikey.networkSelfCheck.title", {
+              defaultValue: "网络与代理自检",
+            })}
+            description={t("luchikey.networkSelfCheck.description", {
+              defaultValue:
+                "检测 LuchiKey 多域连通性、本地代理端口、系统代理与 WebSocket 状态。",
+            })}
+          />
+          <div className="max-h-[70vh] overflow-y-auto px-2 pb-4">
+            <NetworkSelfCheckPanel variant="inline" />
+          </div>
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog
+        isOpen={dialog === "signOut" && signedIn}
+        title={t("luchikey.nav.signOutTitle")}
+        message={t("luchikey.nav.signOutMessage")}
+        confirmText={t("luchikey.nav.signOut")}
+        variant="info"
+        pending={signingOut}
+        onConfirm={() => void handleSignOutConfirm()}
+        onCancel={() => {
+          if (!signingOut) setDialog(null);
+        }}
       />
     </>
   );

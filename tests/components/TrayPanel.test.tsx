@@ -1375,6 +1375,101 @@ describe("TrayPanel compact quota presentation", () => {
     });
   });
 
+  it("formats negative LuchiKey balance with formatUsd and sizes subscription bar by remainingPercent with amber/red tones", async () => {
+    relayDashboardMock.mockResolvedValue({
+      balance: -1.5,
+      availableBalance: -1.5,
+      activeTemporaryBalance: 0,
+      temporaryBalanceExpiresAt: null,
+      totalApiKeys: 1,
+      activeApiKeys: 1,
+      todayRequests: 1,
+      todayActualCost: 0.25,
+      totalActualCost: 1,
+    });
+    relaySubscriptionsMock.mockResolvedValue([
+      {
+        id: 1,
+        groupId: 10,
+        status: "active",
+        expiresAt: new Date(Date.now() + 10 * 86400_000).toISOString(),
+        dailyUsageUsd: 8.5,
+        weeklyUsageUsd: 8.5,
+        monthlyUsageUsd: 8.5,
+        dailyWindowStart: null,
+        weeklyWindowStart: null,
+        monthlyWindowStart: null,
+        group: {
+          id: 10,
+          name: "Low Sub",
+          platform: "anthropic",
+          dailyLimitUsd: 10,
+          weeklyLimitUsd: null,
+          monthlyLimitUsd: null,
+          rateMultiplier: 1,
+        },
+      },
+    ]);
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    vi.mocked(trayPanelApi.state).mockResolvedValue({
+      ...state,
+      luchikey: {
+        signedIn: true,
+        accountLabel: "neg@example.com",
+        balance: -1.5,
+        quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+      },
+    });
+
+    const { container } = renderPanel();
+
+    expect(await screen.findByTestId("tray-luchikey-balance")).toHaveTextContent(
+      "-$1.50",
+    );
+    const fill = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        '[data-testid="tray-luchikey-card"] .bg-amber-500',
+      );
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    // 85% 已用 -> 剩 15%，进度条宽度应按剩余比例 15% 绘制（且 <=20% 为琥珀色）
+    expect(fill.style.width).toBe("15%");
+  });
+
+  it("does not leave panelVisible true when HIDE_EVENT arrives during cold begin()", async () => {
+    let resolveState!: (value: TrayPanelState) => void;
+    vi.mocked(trayPanelApi.state).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveState = resolve;
+        }),
+    );
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    relayDashboardMock.mockReset();
+
+    renderPanel();
+    await act(async () => {});
+    // 冷启等待 state 返回前收到 HIDE_EVENT
+    await act(async () => {
+      emitTauriEvent(HIDE_EVENT, undefined);
+    });
+    await act(async () => {
+      resolveState({
+        ...state,
+        luchikey: {
+          signedIn: true,
+          accountLabel: "hidden@example.com",
+          balance: 10,
+          quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+        },
+      });
+    });
+    await paint();
+    // 面板已隐藏，不能在后台开启 relay dashboard 轮询
+    expect(relayDashboardMock).not.toHaveBeenCalled();
+  });
+
   it("renders pace markers in tray quota bars when windowSeconds is provided", async () => {
     vi.mocked(trayPanelApi.layout).mockResolvedValue(undefined);
     vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);

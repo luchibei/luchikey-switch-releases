@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { qrApi, type QrMatrix } from "@/lib/api/relayQr";
+import { cn } from "@/lib/utils";
 
 /** 二维码四周的留白（格数；扫码规范要求至少 4 格） */
 const QUIET_ZONE = 4;
@@ -57,7 +58,10 @@ export function SecretQr({
         role={failed ? "alert" : undefined}
         aria-hidden={failed ? undefined : "true"}
         data-loading={failed ? undefined : ""}
-        className="flex shrink-0 items-center justify-center rounded-[14px] bg-[var(--lk-fill)] p-4 text-center text-[12.5px] leading-[18px] text-[var(--lk-ink-3)] motion-safe:data-[loading]:animate-pulse"
+        className={cn(
+          "flex shrink-0 items-center justify-center rounded-[14px] bg-[var(--lk-fill)] p-4 text-center text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]",
+          !failed && "motion-safe:animate-pulse",
+        )}
         style={{ width: size, height: size }}
       >
         {failed ? failedText : null}

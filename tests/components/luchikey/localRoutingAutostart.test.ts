@@ -121,4 +121,70 @@ describe("localRoutingAutostart", () => {
     });
     expect(settingsApiMock.setAutoLaunch).not.toHaveBeenCalled();
   });
+
+  it("deduplicates concurrent calls before settingsApi.get resolves", async () => {
+    const qc = createTestQueryClient();
+    let resolveGet!: (value: Record<string, unknown>) => void;
+    settingsApiMock.get.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveGet = resolve;
+        }),
+    );
+
+    const first = maybePromptAutostartForLocalRouting(qc, t);
+    const second = maybePromptAutostartForLocalRouting(qc, t);
+    resolveGet({
+      showInTray: true,
+      minimizeToTrayOnClose: true,
+      launchOnStartup: false,
+    });
+
+    expect(await Promise.all([first, second])).toEqual([true, false]);
+    expect(toastMock.info).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the session lock when setAutoLaunch fails so the user can retry", async () => {
+    const qc = createTestQueryClient();
+    settingsApiMock.get.mockResolvedValue({
+      showInTray: true,
+      minimizeToTrayOnClose: true,
+      launchOnStartup: false,
+    });
+    settingsApiMock.setAutoLaunch.mockRejectedValueOnce(new Error("denied"));
+
+    expect(await maybePromptAutostartForLocalRouting(qc, t)).toBe(true);
+    const toastOpts = toastMock.info.mock.calls[0][1] as {
+      action: { onClick: () => void };
+    };
+    toastOpts.action.onClick();
+
+    await vi.waitFor(() => {
+      expect(toastMock.error).toHaveBeenCalledTimes(1);
+    });
+    // 失败后释放本会话锁，后续还能再提示
+    expect(await maybePromptAutostartForLocalRouting(qc, t)).toBe(true);
+    expect(toastMock.info).toHaveBeenCalledTimes(2);
+  });
+
+  it("still toasts success when setAutoLaunch succeeds even if persisting settings fails", async () => {
+    const qc = createTestQueryClient();
+    settingsApiMock.get.mockResolvedValue({
+      showInTray: true,
+      minimizeToTrayOnClose: true,
+      launchOnStartup: false,
+    });
+    settingsApiMock.save.mockRejectedValueOnce(new Error("disk full"));
+
+    expect(await maybePromptAutostartForLocalRouting(qc, t)).toBe(true);
+    const toastOpts = toastMock.info.mock.calls[0][1] as {
+      action: { onClick: () => void };
+    };
+    toastOpts.action.onClick();
+
+    await vi.waitFor(() => {
+      expect(toastMock.success).toHaveBeenCalledTimes(1);
+    });
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
 });

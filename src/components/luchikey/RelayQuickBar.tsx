@@ -383,7 +383,7 @@ export function RelayQuickBar({
           className="lk-guilloche pointer-events-none absolute -right-[150px] -top-[150px] h-[300px] w-[300px]"
         />
         {showBalance && <RelayBalanceCard appId={appId} />}
-        <div className="relative min-w-0 flex-1">
+        <div className="relative min-w-0 flex-[1_1_360px]">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
             <h2 className="m-0 text-[17px] font-extrabold leading-6 text-[var(--lk-ink-1)]">
               {t("luchikey.bar.title")}
@@ -401,7 +401,7 @@ export function RelayQuickBar({
             <div
               role="alert"
               data-testid="relay-key-health-warning"
-              className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--lk-danger-fg)]/30 bg-[var(--lk-danger-bg,rgba(239,68,68,0.08))] px-3 py-2 text-[12.5px] text-[var(--lk-danger-fg)]"
+              className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[color-mix(in_srgb,var(--lk-danger-fg)_30%,transparent)] bg-[var(--lk-danger-bg,rgba(239,68,68,0.08))] px-3 py-2 text-[12.5px] text-[var(--lk-danger-fg)]"
             >
               <span className="flex min-w-0 items-center gap-1.5 font-semibold">
                 <AlertTriangle

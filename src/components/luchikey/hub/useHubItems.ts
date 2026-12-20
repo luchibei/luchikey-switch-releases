@@ -48,6 +48,20 @@ export function hubFlagsOf(
   };
 }
 
+const FALLBACK_FEATURE_TEXT: Record<string, readonly [string, string]> = {
+  allFeatures: ["全部功能", "浏览中转站与本地工具的全部入口"],
+  switchMirror: ["切换镜像线路", "手动指定或恢复自动选择网关域名"],
+  networkSelfCheck: [
+    "网络与代理自检",
+    "检测镜像域连通性、本地代理端口与 WebSocket 状态",
+  ],
+  auth: ["授权中心", "管理本机各 CLI 工具的官方账号与托管登录"],
+  toolClaude: ["Claude Code 配置", "管理 Claude Code 供应商、路由与高级设置"],
+  toolCodex: ["Codex 配置", "管理 Codex 供应商、路由与高级设置"],
+  toolGemini: ["Gemini CLI 配置", "管理 Gemini CLI 供应商、路由与高级设置"],
+  signOut: ["退出登录", "退出当前 LuchiKey 账号（已配置的 Key 不受影响）"],
+};
+
 function badgeText(count: number): string {
   return count > BADGE_MAX ? `${BADGE_MAX}+` : String(count);
 }
@@ -88,8 +102,13 @@ export function useHubItems({
           : undefined,
     };
     return features.map((feature) => {
-      const label = t(feature.labelKey);
-      const hint = t(feature.hintKey);
+      const fallback = FALLBACK_FEATURE_TEXT[feature.id];
+      const label = fallback
+        ? t(feature.labelKey, { defaultValue: fallback[0] })
+        : t(feature.labelKey);
+      const hint = fallback
+        ? t(feature.hintKey, { defaultValue: fallback[1] })
+        : t(feature.hintKey);
       return {
         feature,
         label,

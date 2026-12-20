@@ -90,6 +90,7 @@ interface PasswordFieldProps {
   error: string | null;
   value: string;
   onValueChange: (value: string) => void;
+  readOnly?: boolean;
   /** 当前密码 `current-password`，新设的密码 `new-password`（密码管理器靠它分辨） */
   autoComplete: "current-password" | "new-password";
 }
@@ -103,6 +104,7 @@ export function PasswordField({
   error,
   value,
   onValueChange,
+  readOnly,
   autoComplete,
 }: PasswordFieldProps) {
   return (
@@ -111,6 +113,7 @@ export function PasswordField({
         <PasswordInput
           ref={inputRef}
           {...aria}
+          readOnly={readOnly}
           autoComplete={autoComplete}
           value={value}
           onValueChange={onValueChange}

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { z } from "zod";
+import { OFFICIAL_SITE_DOMAINS } from "@/config/edition";
 import type { RelayAccountStatus } from "./relayAccount";
 import { bool, num, optionalStr, relayCall, str } from "./relayGateway";
 
@@ -75,8 +76,6 @@ export const authApi = {
 /** 重设链接里的令牌：64 位小写十六进制 */
 const RESET_TOKEN = /^[0-9a-f]{64}$/;
 const RESET_PATH = "/reset-password";
-/** 站点自己的双域名（重设邮件里的链接指向网页控制台，兼容 `.com` 与 `.cn`） */
-const SITE_DOMAINS = ["luchi.cc", "luchikey.com", "luchikey.cn"] as const;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 export interface ResetLink {
@@ -89,7 +88,7 @@ export function isSiteLinkHost(
   relayHost: string | undefined,
 ): boolean {
   const host = url.hostname.toLowerCase();
-  const siteHost = SITE_DOMAINS.some(
+  const siteHost = OFFICIAL_SITE_DOMAINS.some(
     (domain) => host === domain || host.endsWith(`.${domain}`),
   );
   const isRelay = relayHost !== undefined && host === relayHost.toLowerCase();

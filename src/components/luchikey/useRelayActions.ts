@@ -1,7 +1,7 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useContext, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { useQueryClient } from "@tanstack/react-query";
+import { QueryClientContext, useQueryClient } from "@tanstack/react-query";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { providersApi } from "@/lib/api";
 import { proxyApi } from "@/lib/api/proxy";
@@ -9,7 +9,7 @@ import {
   relayAccountApi,
   type RelayAccountStatus,
 } from "@/lib/api/relayAccount";
-import type { GatewaySettings } from "@/lib/api/relayUsage";
+import { usageApi, type GatewaySettings } from "@/lib/api/relayUsage";
 import { notifySwitchWarnings } from "@/hooks/useProviderActions";
 import { proxyKeys } from "@/lib/query/proxy";
 import { usageKeys } from "@/lib/query/usage";
@@ -87,35 +87,37 @@ export type RefreshToolsTarget =
 
 /** 改了工具配置之后：刷新这些工具的供应商列表、用量脚本缓存、Claude 托管认证状态和托盘菜单。 */
 export function useRefreshTools() {
-  const queryClient = useQueryClient();
+  const queryClient = useContext(QueryClientContext);
   return useCallback(
     async (targets: readonly RefreshToolsTarget[]) => {
       const normalized = targets.map((item) =>
         typeof item === "string" ? { appId: item } : item,
       );
       const uniqueApps = [...new Set(normalized.map((item) => item.appId))];
-      await Promise.all([
-        ...uniqueApps.map((app) =>
-          queryClient.invalidateQueries({ queryKey: ["providers", app] }),
-        ),
-        ...normalized.flatMap((item) =>
-          item.providerId
+      if (queryClient) {
+        await Promise.all([
+          ...uniqueApps.map((app) =>
+            queryClient.invalidateQueries({ queryKey: ["providers", app] }),
+          ),
+          ...normalized.flatMap((item) =>
+            item.providerId
+              ? [
+                  queryClient.invalidateQueries({
+                    queryKey: usageKeys.script(item.providerId, item.appId),
+                  }),
+                ]
+              : [],
+          ),
+          ...(uniqueApps.includes("claude")
             ? [
                 queryClient.invalidateQueries({
-                  queryKey: usageKeys.script(item.providerId, item.appId),
+                  queryKey: ["managed-auth-status", "claude_official"],
                 }),
               ]
-            : [],
-        ),
-        ...(uniqueApps.includes("claude")
-          ? [
-              queryClient.invalidateQueries({
-                queryKey: ["managed-auth-status", "claude_official"],
-              }),
-            ]
-          : []),
-        queryClient.invalidateQueries({ queryKey: ["settings"] }),
-      ]);
+            : []),
+          queryClient.invalidateQueries({ queryKey: ["settings"] }),
+        ]);
+      }
       try {
         await providersApi.updateTrayMenu();
       } catch (error) {
@@ -195,7 +197,7 @@ export function useAccountKeyContext() {
       );
       if (!status?.signedIn) return {};
       try {
-        const [keys, groups] = await Promise.all([
+        const [keys, groups, publicSettings] = await Promise.all([
           queryClient.fetchQuery({
             queryKey: relayQueryKeys.keys,
             queryFn: () => relayAccountApi.keys(),
@@ -206,12 +208,26 @@ export function useAccountKeyContext() {
             queryFn: () => relayAccountApi.groups(),
             staleTime: 10 * 60_000,
           }),
+          typeof usageApi.publicSettings === "function"
+            ? queryClient
+                .fetchQuery({
+                  queryKey: relayQueryKeys.publicSettings,
+                  queryFn: () => usageApi.publicSettings(),
+                  staleTime: 10 * 60_000,
+                })
+                .catch(() =>
+                  queryClient.getQueryData<GatewaySettings>(
+                    relayQueryKeys.publicSettings,
+                  ),
+                )
+            : Promise.resolve(
+                queryClient.getQueryData<GatewaySettings>(
+                  relayQueryKeys.publicSettings,
+                ),
+              ),
         ]);
         const match = keys.find((key) => key.key === apiKey.trim());
         if (!match) return {};
-        const publicSettings = queryClient.getQueryData<GatewaySettings>(
-          relayQueryKeys.publicSettings,
-        );
         const imageInfo = codexImageGenerationInfo(
           match,
           groups,

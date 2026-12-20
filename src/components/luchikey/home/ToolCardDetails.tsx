@@ -114,6 +114,8 @@ interface ToolCardDetailsProps {
   cliInstalled?: boolean;
   onInstallCli?: () => void;
   onOpenStatus?: () => void;
+  /** 正在用的 Key 不属于当前账号时的「换成我的 Key」（直接打开快捷换 Key 弹窗） */
+  onUseMine?: () => void;
   /** 正在用的 Key 有问题时的「去处理」 */
   onFixKey: () => void;
 }
@@ -161,6 +163,7 @@ export function ToolCardDetails({
   cliInstalled,
   onInstallCli,
   onOpenStatus,
+  onUseMine,
   onFixKey,
 }: ToolCardDetailsProps) {
   const { t } = useTranslation();
@@ -349,7 +352,7 @@ export function ToolCardDetails({
           <PillButton
             variant="link"
             className="-my-1.5 px-2.5 text-[12.5px] leading-none"
-            onClick={onFixKey}
+            onClick={onUseMine ?? onFixKey}
           >
             {t("luchikey.tools.useMine")}
           </PillButton>
@@ -463,7 +466,7 @@ export function ToolCardDetails({
               >
                 {t("luchikey.tools.codexImageTextOnlyGroup")}
               </StatusPill>
-              {codexImageEnabled ? (
+              {codexImageEnabled && (
                 <PillButton
                   variant="link"
                   disabled={togglingCodexImage}
@@ -472,17 +475,15 @@ export function ToolCardDetails({
                 >
                   {t("luchikey.tools.codexImageDisableAction")}
                 </PillButton>
-              ) : (
-                hasImageAlternative &&
-                onSwitchToImageKey && (
-                  <PillButton
-                    variant="link"
-                    className="-my-1.5 px-2 text-[12px] leading-none"
-                    onClick={onSwitchToImageKey}
-                  >
-                    {t("luchikey.tools.codexImageSwitchKeyAction")}
-                  </PillButton>
-                )
+              )}
+              {hasImageAlternative && onSwitchToImageKey && (
+                <PillButton
+                  variant="link"
+                  className="-my-1.5 px-2 text-[12px] leading-none"
+                  onClick={onSwitchToImageKey}
+                >
+                  {t("luchikey.tools.codexImageSwitchKeyAction")}
+                </PillButton>
               )}
             </div>
           ) : (
@@ -514,87 +515,100 @@ export function ToolCardDetails({
       {showCodexImageRow &&
         codexGroupImageSupport === true &&
         codexImageEnabled &&
-        (codexImageSelection?.canSwitch && onSelectCodexImageGroup ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                data-testid="lk-codex-image-group-trigger"
-                disabled={switchingCodexImageGroup}
-                aria-label={t("luchikey.tools.codexImageGroupAria", {
-                  group: codexImageSelection.currentName,
-                  defaultValue: `切换 Codex 生图分组，当前 ${codexImageSelection.currentName}`,
-                })}
-                title={
-                  codexImageSelection.currentPrice &&
-                  codexImageSelection.currentPrice > 0
-                    ? t("luchikey.tools.codexImageGroupLabelWithPrice", {
-                        group: codexImageSelection.currentName,
-                        price: codexImageSelection.currentPrice,
-                        defaultValue: `生图分组：${codexImageSelection.currentName}（$${codexImageSelection.currentPrice}/次）`,
-                      })
-                    : t("luchikey.tools.codexImageGroupLabel", {
-                        group: codexImageSelection.currentName,
-                        defaultValue: `生图分组：${codexImageSelection.currentName}`,
-                      })
-                }
-                className="group -mx-1.5 inline-flex max-w-full items-center gap-1 self-start rounded-md px-1.5 py-0.5 text-start text-[11.5px] leading-[16px] text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] disabled:opacity-50"
-              >
-                <span className="min-w-0 truncate">
-                  {codexImageSelection.currentPrice &&
-                  codexImageSelection.currentPrice > 0
-                    ? t("luchikey.tools.codexImageGroupLabelWithPrice", {
-                        group: codexImageSelection.currentName,
-                        price: codexImageSelection.currentPrice,
-                        defaultValue: `生图分组：${codexImageSelection.currentName}（$${codexImageSelection.currentPrice}/次）`,
-                      })
-                    : t("luchikey.tools.codexImageGroupLabel", {
-                        group: codexImageSelection.currentName,
-                        defaultValue: `生图分组：${codexImageSelection.currentName}`,
+        (codexImageSelection?.canSwitch && onSelectCodexImageGroup
+          ? (() => {
+              const siteDefaultLabel = t(
+                "luchikey.tools.codexImageSiteDefault",
+                { defaultValue: "站点默认" },
+              );
+              const currentGroupName =
+                codexImageSelection.currentName.trim() || siteDefaultLabel;
+              return (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid="lk-codex-image-group-trigger"
+                      disabled={switchingCodexImageGroup}
+                      aria-label={t("luchikey.tools.codexImageGroupAria", {
+                        group: currentGroupName,
+                        defaultValue: `切换 Codex 生图分组，当前 ${currentGroupName}`,
                       })}
-                </span>
-                <ChevronDown
-                  aria-hidden="true"
-                  className="h-3 w-3 shrink-0 opacity-70 group-hover:opacity-100"
-                />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="min-w-[210px]">
-              {codexImageSelection.options.map((option) => (
-                <DropdownMenuItem
-                  key={String(option.id)}
-                  onSelect={() => onSelectCodexImageGroup(option.id)}
-                  className="justify-between gap-2 text-[12px]"
-                >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate">{option.name}</span>
-                    {option.isDefault && (
-                      <span className="shrink-0 rounded bg-[var(--lk-fill)] px-1 py-0.5 text-[10px] leading-none text-[var(--lk-ink-3)]">
-                        {t("luchikey.tools.codexImageGroupDefaultBadge", {
-                          defaultValue: "默认",
-                        })}
+                      title={
+                        codexImageSelection.currentPrice &&
+                        codexImageSelection.currentPrice > 0
+                          ? t("luchikey.tools.codexImageGroupLabelWithPrice", {
+                              group: currentGroupName,
+                              price: codexImageSelection.currentPrice,
+                              defaultValue: `生图分组：${currentGroupName}（$${codexImageSelection.currentPrice}/次）`,
+                            })
+                          : t("luchikey.tools.codexImageGroupLabel", {
+                              group: currentGroupName,
+                              defaultValue: `生图分组：${currentGroupName}`,
+                            })
+                      }
+                      className="group -mx-1.5 inline-flex max-w-full items-center gap-1 self-start rounded-md px-1.5 py-0.5 text-start text-[11.5px] leading-[16px] text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] disabled:opacity-50"
+                    >
+                      <span className="min-w-0 truncate">
+                        {codexImageSelection.currentPrice &&
+                        codexImageSelection.currentPrice > 0
+                          ? t("luchikey.tools.codexImageGroupLabelWithPrice", {
+                              group: currentGroupName,
+                              price: codexImageSelection.currentPrice,
+                              defaultValue: `生图分组：${currentGroupName}（$${codexImageSelection.currentPrice}/次）`,
+                            })
+                          : t("luchikey.tools.codexImageGroupLabel", {
+                              group: currentGroupName,
+                              defaultValue: `生图分组：${currentGroupName}`,
+                            })}
                       </span>
-                    )}
-                  </span>
-                  <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-[var(--lk-ink-3)]">
-                    {option.price && option.price > 0
-                      ? t("luchikey.tools.codexImagePerCallPrice", {
-                          price: option.price,
-                        })
-                      : ""}
-                    {option.id === codexImageSelection.currentId && (
-                      <Check
-                        className="h-3.5 w-3.5 shrink-0 text-[var(--lk-ink-1)]"
+                      <ChevronDown
                         aria-hidden="true"
+                        className="h-3 w-3 shrink-0 opacity-70 group-hover:opacity-100"
                       />
-                    )}
-                  </span>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : (
-          codexImageFallbackGroupName && (
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="min-w-[210px]">
+                    {codexImageSelection.options.map((option) => {
+                      const optionLabel =
+                        option.name.trim() || siteDefaultLabel;
+                      return (
+                        <DropdownMenuItem
+                          key={String(option.id)}
+                          onSelect={() => onSelectCodexImageGroup(option.id)}
+                          className="justify-between gap-2 text-[12px]"
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate">{optionLabel}</span>
+                            {option.isDefault && (
+                              <span className="shrink-0 rounded bg-[var(--lk-fill)] px-1 py-0.5 text-badge leading-none text-[var(--lk-ink-3)]">
+                                {t("luchikey.tools.codexImageGroupDefaultBadge", {
+                                  defaultValue: "默认",
+                                })}
+                              </span>
+                            )}
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-[var(--lk-ink-3)]">
+                            {option.price && option.price > 0
+                              ? t("luchikey.tools.codexImagePerCallPrice", {
+                                  price: option.price,
+                                })
+                              : ""}
+                            {option.id === codexImageSelection.currentId && (
+                              <Check
+                                className="h-3.5 w-3.5 shrink-0 text-[var(--lk-ink-1)]"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </span>
+                        </DropdownMenuItem>
+                      );
+                    })}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              );
+            })()
+          : codexImageFallbackGroupName && (
             <p className="m-0 truncate text-[11.5px] leading-[16px] text-[var(--lk-ink-3)]">
               {codexImageFallbackPrice && codexImageFallbackPrice > 0
                 ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
@@ -607,8 +621,7 @@ export function ToolCardDetails({
                     defaultValue: `跨分组生图：${codexImageFallbackGroupName}`,
                   })}
             </p>
-          )
-        ))}
+          ))}
       {canTestConnection && (
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
           <PillButton

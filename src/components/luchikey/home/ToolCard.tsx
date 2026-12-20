@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { memo, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { Settings, SlidersHorizontal } from "lucide-react";
@@ -10,6 +10,7 @@ import {
   ToolMark,
   type SegmentedOption,
 } from "@/components/luchikey/kit";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import {
   codexAllowsImageGeneration,
@@ -24,6 +25,11 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
 import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
+import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import type { ChannelStatusOverview } from "../account/statusQueries";
 import type { RelayAppId } from "@/config/edition";
@@ -52,6 +58,8 @@ interface ToolCardProps {
   statusOverview?: ChannelStatusOverview;
   /** 本机是否检测到该 CLI 工具（undefined 表示未知/加载中） */
   cliInstalled?: boolean;
+  /** 首页共享的本地代理运行态（传入时复用单份 2s 轮询，传 null 表示尚未知但由父级管理） */
+  proxyRunning?: boolean | null;
   onInstallCli?: () => void;
   onOpenStatus?: () => void;
   /** 不给时不显示「高级设置」 */
@@ -70,12 +78,13 @@ interface ToolCardProps {
  * 首页「我的工具」的一块工具色块（风格 D）：白圆标志 +「配置中转站」、名字 +「高级设置」、
  * 状态行、用的哪把 Key、底部的「中转站 | 官方」大开关。读配置、切换的逻辑在 useToolTile。
  */
-export function ToolCard({
+export const ToolCard = memo(function ToolCard({
   appId,
   accountKeys,
   accountGroups,
   statusOverview,
   cliInstalled,
+  proxyRunning,
   onInstallCli,
   onOpenStatus,
   onOpenToolPage,
@@ -84,8 +93,10 @@ export function ToolCard({
 }: ToolCardProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const relayAccount = useOptionalRelayAccount();
+  const mountedRef = useMountedRef();
   const headingId = useId();
-  const state = useToolRelayState(appId, accountKeys);
+  const state = useToolRelayState(appId, accountKeys, proxyRunning);
   const handleSetUpTarget = (id: RelayAppId) =>
     onSetUp(id, state.configuredKey);
   const { busy, switchTo } = useToolSwitch(appId, state, handleSetUpTarget);
@@ -199,14 +210,22 @@ export function ToolCard({
     const pickedOption = codexImageSelection.options.find(
       (opt) => opt.id === target,
     );
-    const pickedName = pickedOption?.name || String(target);
+    const pickedName =
+      pickedOption?.name?.trim() ||
+      (target === "default"
+        ? t("luchikey.tools.codexImageSiteDefault", {
+            defaultValue: "站点默认",
+          })
+        : String(target));
     switchingImageGroupRef.current = true;
     setSwitchingImageGroup(true);
+    const sessionTarget = captureProfileTarget(queryClient);
     try {
       await keyEditApi.update(accountKey.id, {
         groupId: next.groupId,
         groupIds: next.groupIds,
       });
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       void queryClient.invalidateQueries({ queryKey: relayQueryKeys.keys });
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.dashboard,
@@ -221,6 +240,8 @@ export function ToolCard({
         }),
       );
     } catch (err) {
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
+      relayAccount?.reportError(err);
       toast.error(
         t("luchikey.tools.codexImageGroupSwitchFailed", {
           error: relayErrorMessage(t, err),
@@ -229,7 +250,7 @@ export function ToolCard({
       );
     } finally {
       switchingImageGroupRef.current = false;
-      setSwitchingImageGroup(false);
+      if (mountedRef.current) setSwitchingImageGroup(false);
     }
   };
   const groupHealth = (() => {
@@ -355,6 +376,7 @@ export function ToolCard({
         cliInstalled={cliInstalled}
         onInstallCli={onInstallCli}
         onOpenStatus={onOpenStatus}
+        onUseMine={() => onSetUp(appId, state.configuredKey)}
         onFixKey={onFixKey}
       />
 
@@ -374,4 +396,4 @@ export function ToolCard({
       </div>
     </article>
   );
-}
+});
