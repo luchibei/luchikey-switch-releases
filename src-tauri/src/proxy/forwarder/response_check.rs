@@ -644,6 +644,10 @@ impl RequestForwarder {
     }
 }
 
+/// Diagnostic error bodies do not need a 128 MiB read budget; cap at 64 KiB so large HTML/error
+/// responses cannot bloat memory or waste CPU in error sanitization.
+const MAX_UPSTREAM_ERROR_BODY_BYTES: usize = 64 * 1024;
+
 /// The `UpstreamError` for a non-2xx response, with its (decoded, size-capped)
 /// body kept when it is UTF-8.
 pub(super) async fn upstream_error(
@@ -655,7 +659,7 @@ pub(super) async fn upstream_error(
     // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
     // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
     let encoding = get_content_encoding(response.headers());
-    let read = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES);
+    let read = response.bytes_truncated_to(MAX_UPSTREAM_ERROR_BODY_BYTES);
     // Headers already tell us whether to fail over. A stalled diagnostic
     // body must not keep the next provider waiting indefinitely.
     let limit = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -674,26 +678,43 @@ pub(super) async fn upstream_error(
             })
         }
     };
-    let decoded: Cow<'_, [u8]> = match encoding {
+    let decoded: Option<Cow<'_, [u8]>> = match encoding {
         Some(encoding) => {
-            match decompress_body_with_limit_async(&encoding, raw.clone(), MAX_RESPONSE_BODY_BYTES)
-                .await
+            match decompress_body_with_limit_async(
+                &encoding,
+                raw.clone(),
+                MAX_UPSTREAM_ERROR_BODY_BYTES,
+            )
+            .await
             {
-                Ok(Some(decompressed)) => Cow::Owned(decompressed),
-                // 不支持的编码 / 解压失败 / 解压后超限：退回（已有上限的）
-                // 原始字节，尽量保留可读信息
-                _ => Cow::Borrowed(raw.as_ref()),
+                Ok(Some(decompressed)) => Some(Cow::Owned(decompressed)),
+                // 不支持的编码：退回已截断的原始字节
+                Ok(None) => Some(Cow::Borrowed(raw.as_ref())),
+                // 解压失败 / 超出 64 KiB 上限（例如压缩体在 64 KiB 处截断）：不透传二进制乱码
+                Err(_) => None,
             }
         }
-        None => Cow::Borrowed(raw.as_ref()),
+        None => Some(Cow::Borrowed(raw.as_ref())),
     };
-    let body_text = match decoded {
-        Cow::Owned(bytes) => String::from_utf8(bytes).ok(),
-        Cow::Borrowed(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
-    }
-    .map(|text| {
-        crate::proxy::error::rewrite_upload_stall_error_body(status_code, &text).unwrap_or(text)
-    });
+    let body_text = decoded
+        .and_then(|bytes| match bytes {
+            Cow::Owned(bytes) => String::from_utf8(bytes).ok(),
+            Cow::Borrowed(bytes) => {
+                // Truncating a UTF-8 body at a fixed byte cap can split a multi-byte char at the end.
+                match std::str::from_utf8(bytes) {
+                    Ok(s) => Some(s.to_owned()),
+                    Err(err) if err.error_len().is_none() && err.valid_up_to() > 0 => {
+                        std::str::from_utf8(&bytes[..err.valid_up_to()])
+                            .ok()
+                            .map(str::to_owned)
+                    }
+                    Err(_) => None,
+                }
+            }
+        })
+        .map(|text| {
+            crate::proxy::error::rewrite_upload_stall_error_body(status_code, &text).unwrap_or(text)
+        });
 
     Ok(ProxyError::UpstreamError {
         status: status_code,
@@ -838,5 +859,32 @@ mod tests {
             opaque_state_stream_start(failed, &req),
             StreamStart::Rejected(ProxyError::UpstreamError { status: 400, .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn upstream_error_caps_large_error_bodies_at_64kib() {
+        let mut huge_html = String::from("<html><head><title>502 Bad Gateway</title></head><body>");
+        huge_html.push_str(&"x".repeat(256 * 1024));
+        huge_html.push_str("</body></html>");
+
+        let response = ProxyResponse::buffered(
+            http::StatusCode::BAD_GATEWAY,
+            http::HeaderMap::new(),
+            bytes::Bytes::from(huge_html),
+        );
+        let err = upstream_error(response, None)
+            .await
+            .expect("capped error body must return UpstreamError rather than ResponseBodyTooLarge");
+        match err {
+            ProxyError::UpstreamError {
+                status,
+                body: Some(body),
+            } => {
+                assert_eq!(status, 502);
+                assert!(body.len() <= MAX_UPSTREAM_ERROR_BODY_BYTES);
+                assert!(body.contains("<title>502 Bad Gateway</title>"));
+            }
+            other => panic!("expected UpstreamError with capped body, got {other:?}"),
+        }
     }
 }

@@ -2635,14 +2635,16 @@ impl RequestForwarder {
             .parse::<http::Uri>()
             .ok()
             .and_then(|u| u.authority().map(|a| a.to_string()));
-        let request_streaming_gzip = !needs_transform
-            && !codex_responses_to_chat
-            && !codex_responses_to_anthropic
-            && should_request_streaming_gzip(
-                upstream_host.as_deref(),
-                request_is_streaming,
-                headers,
-            );
+        let request_streaming_gzip = should_request_streaming_gzip_for_route(
+            needs_transform,
+            codex_responses_to_chat,
+            codex_responses_to_anthropic,
+            codex_responses_to_gemini_native,
+            stream_mode.is_some(),
+            upstream_host.as_deref(),
+            request_is_streaming,
+            headers,
+        );
 
         // OpenCode Go places two hard requirements on clients
         // (<https://opencode.ai/docs/go/>); satisfy both, only for its upstream.
@@ -3072,6 +3074,25 @@ fn log_prepared_request_body_debug(
     Some(hash)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn should_request_streaming_gzip_for_route(
+    needs_transform: bool,
+    codex_responses_to_chat: bool,
+    codex_responses_to_anthropic: bool,
+    codex_responses_to_gemini_native: bool,
+    has_stream_mode: bool,
+    upstream_host: Option<&str>,
+    request_is_streaming: bool,
+    headers: &http::HeaderMap,
+) -> bool {
+    !needs_transform
+        && !codex_responses_to_chat
+        && !codex_responses_to_anthropic
+        && !codex_responses_to_gemini_native
+        && !has_stream_mode
+        && should_request_streaming_gzip(upstream_host, request_is_streaming, headers)
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -3206,6 +3227,52 @@ mod hotpath_tests {
             String::from_utf8(seen[1].clone()).unwrap(),
             r#"{"a":2,"model":"gpt-5.4","z":1}"#,
             "private parameters must still be stripped and canonicalized"
+        );
+    }
+
+    #[test]
+    fn streaming_gzip_is_disabled_for_codex_gemini_native_and_stream_mode() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::ACCEPT_ENCODING,
+            http::HeaderValue::from_static("gzip, deflate"),
+        );
+
+        assert!(should_request_streaming_gzip_for_route(
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some("sub2api.luchi.cc"),
+            true,
+            &headers,
+        ));
+        assert!(
+            !should_request_streaming_gzip_for_route(
+                false,
+                false,
+                false,
+                true,
+                false,
+                Some("sub2api.luchi.cc"),
+                true,
+                &headers,
+            ),
+            "codex_responses_to_gemini_native must not request streaming gzip"
+        );
+        assert!(
+            !should_request_streaming_gzip_for_route(
+                false,
+                false,
+                false,
+                false,
+                true,
+                Some("sub2api.luchi.cc"),
+                true,
+                &headers,
+            ),
+            "stream_mode override must not request streaming gzip"
         );
     }
 }
