@@ -467,10 +467,7 @@ function FormStep({
         ...(blacklist.length > 0 && { ipBlacklist: blacklist }),
         ...(allowedModels.length > 0 && { allowedModels }),
       };
-      // `expiresAt` is added to `RelayCreateKeyInput` by w7-fe-invoices-wallet
-      const createdKey = await relayAccountApi.createKey(
-        payload as Parameters<typeof relayAccountApi.createKey>[0],
-      );
+      const createdKey = await relayAccountApi.createKey(payload);
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
       }

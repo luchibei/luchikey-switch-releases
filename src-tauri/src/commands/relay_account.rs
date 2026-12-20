@@ -5,10 +5,10 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::relay_account::qr::QrMatrix;
 use crate::relay_account::types::{
@@ -53,9 +53,37 @@ pub async fn relay_account_status(
     state.account()?.status_result().await
 }
 
+/// 将 Auto 模式探测到的最优网关同步到推理域健康表，但不写入 `pinned_index`，
+/// 避免破坏 H1 自动恢复（TTL 探测主域）与网络恢复重置语义。
+fn sync_auto_probe_winner(
+    health: &crate::proxy::forwarder::LuchiKeyDomainHealth,
+    default_primary: Option<&str>,
+    winner: &str,
+    now: Instant,
+) {
+    let parse_family_and_idx = |origin: &str| {
+        let parsed = reqwest::Url::parse(origin.trim()).ok()?;
+        let host = parsed.host_str()?;
+        crate::proxy::request_compression::luchikey_gateway_family_and_domain(host)
+    };
+    let Some((winner_family, winner_idx)) = parse_family_and_idx(winner) else {
+        return;
+    };
+    let configured_idx = default_primary
+        .and_then(parse_family_and_idx)
+        .filter(|(primary_family, _)| *primary_family == winner_family)
+        .map(|(_, idx)| idx)
+        .unwrap_or(winner_idx);
+    let expected_epoch = health
+        .plan_order_at(&winner_family, configured_idx, now)
+        .start_epoch;
+    health.commit_healthy_at(&winner_family, configured_idx, expected_epoch, winner_idx, now);
+}
+
 /// 手动切换或重置中转站网关域名端点（`origin = None` 恢复自动选优）
 #[tauri::command]
 pub async fn relay_set_preferred_origin(
+    app: tauri::AppHandle,
     state: State<'_, RelayAccountState>,
     origin: Option<String>,
 ) -> Result<AccountStatus, RelayError> {
@@ -73,24 +101,28 @@ pub async fn relay_set_preferred_origin(
         log::warn!("failed to persist relay_preferred_origin: {err}");
     }
 
-    // TODO(w7-integrator): call clear_ws_filtered_network() + clear_last_check_hit_origin()
+    crate::proxy::ws::clear_ws_filtered_network();
+    crate::app_update::clear_last_check_hit_origin();
 
+    let health = crate::proxy::forwarder::global_luchikey_domain_health();
     if normalized.is_none() {
-        crate::proxy::forwarder::global_luchikey_domain_health().apply_preferred_origin(None);
+        health.clear_preferred_origin();
         account.ensure_preferred_origin().await;
-        let winner = account.effective_origin();
         let origins = account.available_origins();
-        let default_primary = origins.first().map(String::as_str);
-        if Some(winner) != default_primary {
-            // TODO(w7-integrator): once H1 adds pinned_index to LuchiKeyDomainHealth::apply_preferred_origin,
-            // switch this Auto-mode sync to a non-pinning helper so Auto mode keeps pinned_index = None
-            // while immediately routing proxy traffic to `winner`.
-            crate::proxy::forwarder::global_luchikey_domain_health()
-                .apply_preferred_origin(Some(winner));
-        }
+        sync_auto_probe_winner(
+            health,
+            origins.first().map(String::as_str),
+            account.effective_origin(),
+            Instant::now(),
+        );
     } else {
-        crate::proxy::forwarder::global_luchikey_domain_health()
-            .apply_preferred_origin(normalized.as_deref());
+        health.apply_preferred_origin(normalized.as_deref());
+    }
+
+    if let Some(app_state) = app.try_state::<crate::store::AppState>() {
+        app_state
+            .db
+            .advance_route_revision(&crate::app_config::AppType::Codex);
     }
 
     account.status_result().await
@@ -857,5 +889,71 @@ mod tests {
         .unwrap();
         assert_eq!(saved["saved"], true);
         assert_eq!(saved["path"], "/tmp/invoice-1.pdf");
+    }
+
+    #[test]
+    fn auto_probe_winner_sync_routes_without_pinning() {
+        let health = crate::proxy::forwarder::LuchiKeyDomainHealth::new();
+        let t0 = Instant::now();
+
+        // Start with a manual pin to .com (idx 2).
+        health.apply_preferred_origin(Some("https://sub2api.luchikey.com"));
+        assert_eq!(health.active_index_for("sub2api"), Some(2));
+        health.reset();
+        assert_eq!(
+            health.active_index_for("sub2api"),
+            Some(2),
+            "manual pin must survive reset()"
+        );
+
+        // Switch to Auto mode: clear pin, then sync a non-primary probe winner (luchikeyai.com, idx 4).
+        health.clear_preferred_origin();
+        sync_auto_probe_winner(
+            &health,
+            Some("https://sub2api.luchi.cc"),
+            "https://luchikeyai.com",
+            t0,
+        );
+        assert_eq!(health.active_index_for("sub2api"), Some(4));
+
+        // Immediate requests should route to winner first.
+        let immediate = health.plan_order_at("sub2api", 0, t0);
+        assert_eq!(immediate.order[0], 4);
+        assert!(!immediate.probe_primary);
+        drop(immediate);
+
+        // After failover TTL, Auto mode must probe primary (idx 0) first (proving pinned_index == None).
+        let after_ttl = health.plan_order_at(
+            "sub2api",
+            0,
+            t0 + crate::proxy::forwarder::LUCHIKEY_FAILOVER_TTL,
+        );
+        assert_eq!(after_ttl.order[0], 0);
+        assert!(after_ttl.probe_primary);
+        drop(after_ttl);
+
+        // OS resume / proxy reset must clear the unpinned Auto entry.
+        health.reset();
+        assert_eq!(health.active_index_for("sub2api"), None);
+    }
+
+    #[test]
+    fn auto_probe_winner_primary_leaves_health_unpinned() {
+        let health = crate::proxy::forwarder::LuchiKeyDomainHealth::new();
+        let t0 = Instant::now();
+
+        health.apply_preferred_origin(Some("https://app.luchikey.org"));
+        assert_eq!(health.active_index_for("sub2api"), Some(3));
+
+        health.clear_preferred_origin();
+        sync_auto_probe_winner(
+            &health,
+            Some("https://sub2api.luchi.cc"),
+            "https://sub2api.luchi.cc",
+            t0,
+        );
+        assert_eq!(health.active_index_for("sub2api"), None);
+        let plan = health.plan_order_at("sub2api", 0, t0);
+        assert_eq!(plan.order[0], 0);
     }
 }

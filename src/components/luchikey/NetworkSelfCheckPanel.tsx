@@ -153,7 +153,7 @@ export function NetworkSelfCheckPanel({
       const [next, regional] = await Promise.all([
         runNetworkSelfCheck(),
         relayCall(
-          "network.preferredEndpoint" as never,
+          "network.preferredEndpoint",
           RegionalPreferredEndpointSchema,
         ).catch(() => null),
       ]);

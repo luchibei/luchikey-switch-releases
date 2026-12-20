@@ -71,61 +71,68 @@ it("distinguishes installation, launch and download labels in Chinese and Englis
 });
 
 it("translates the open installer without changing the selected app, commands or links", async () => {
-  const user = userEvent.setup();
-  const i18n = createInstance();
-  await i18n.init({ lng: "zh", fallbackLng: false, resources: {} });
-  const onInstall = vi.fn();
-  mountApps(() => (
-    <I18nextProvider i18n={i18n}>
-      <InstallCommandsDialog
-        initialTool="dsh"
-        onClose={() => {}}
-        onInstall={onInstall}
-        isInstallBusy={() => false}
-        isInstallQueued={() => false}
-        toolVersionByName={new Map()}
-      />
-    </I18nextProvider>
-  ));
-  const dialog = within(screen.getByRole("dialog"));
-  const copy = dialog.getByRole("button", { name: "common.copy npx (Web UI)" });
-  // With no resources loaded, use the catalog names, including for accessible actions.
-  expect(dialog.getByText("From source")).toBeVisible();
-  await user.click(copy);
-  expect(mocks.copyText).toHaveBeenCalledWith("npx @deepseek-ai/dsh web");
-  const guide = dialog.getByRole("button", {
-    name: "appsPage.installDownload From source",
-  });
-  await user.click(guide);
-  expect(mocks.openExternal).toHaveBeenCalledWith(
-    "https://github.com/deepseek-ai/deepseek-harness#run-from-source",
-  );
-  const checks = mocks.getInstallManagerAvailability.mock.calls.length;
-  for (const { id } of LANGUAGES) {
-    const { default: locale } = await import(
-      `../../src/i18n/locales/${id}.json`
-    );
-    i18n.addResourceBundle(id, "translation", locale);
-    await act(async () => {
-      await i18n.changeLanguage(id);
-    });
-    const labels = locale.appsPage.installChannelLabels;
-    expect(dialog.getByText(labels.runFromSource)).toBeVisible();
-    expect(dialog.getByText(labels.npxWebUi)).toBeVisible();
-    expect(dialog.getByText("npm")).toBeVisible();
-    expect(copy).toHaveAccessibleName(
-      `${locale.common.copy} ${labels.npxWebUi}`,
-    );
+  const userAgent = vi
+    .spyOn(navigator, "userAgent", "get")
+    .mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+  try {
+    const user = userEvent.setup();
+    const i18n = createInstance();
+    await i18n.init({ lng: "zh", fallbackLng: false, resources: {} });
+    const onInstall = vi.fn();
+    mountApps(() => (
+      <I18nextProvider i18n={i18n}>
+        <InstallCommandsDialog
+          initialTool="dsh"
+          onClose={() => {}}
+          onInstall={onInstall}
+          isInstallBusy={() => false}
+          isInstallQueued={() => false}
+          toolVersionByName={new Map()}
+        />
+      </I18nextProvider>
+    ));
+    const dialog = within(screen.getByRole("dialog"));
+    const copy = dialog.getByRole("button", { name: "common.copy npx (Web UI)" });
+    // With no resources loaded, use the catalog names, including for accessible actions.
+    expect(dialog.getByText("From source")).toBeVisible();
     await user.click(copy);
-    expect(mocks.copyText).toHaveBeenLastCalledWith("npx @deepseek-ai/dsh web");
-    expect(guide).toHaveAccessibleName(
-      `${locale.appsPage.installDownload} ${labels.runFromSource}`,
-    );
+    expect(mocks.copyText).toHaveBeenCalledWith("npx @deepseek-ai/dsh web");
+    const guide = dialog.getByRole("button", {
+      name: "appsPage.installDownload From source",
+    });
     await user.click(guide);
-    expect(mocks.openExternal).toHaveBeenLastCalledWith(
+    expect(mocks.openExternal).toHaveBeenCalledWith(
       "https://github.com/deepseek-ai/deepseek-harness#run-from-source",
     );
+    const checks = mocks.getInstallManagerAvailability.mock.calls.length;
+    for (const { id } of LANGUAGES) {
+      const { default: locale } = await import(
+        `../../src/i18n/locales/${id}.json`
+      );
+      i18n.addResourceBundle(id, "translation", locale);
+      await act(async () => {
+        await i18n.changeLanguage(id);
+      });
+      const labels = locale.appsPage.installChannelLabels;
+      expect(dialog.getByText(labels.runFromSource)).toBeVisible();
+      expect(dialog.getByText(labels.npxWebUi)).toBeVisible();
+      expect(dialog.getByText("npm")).toBeVisible();
+      expect(copy).toHaveAccessibleName(
+        `${locale.common.copy} ${labels.npxWebUi}`,
+      );
+      await user.click(copy);
+      expect(mocks.copyText).toHaveBeenLastCalledWith("npx @deepseek-ai/dsh web");
+      expect(guide).toHaveAccessibleName(
+        `${locale.appsPage.installDownload} ${labels.runFromSource}`,
+      );
+      await user.click(guide);
+      expect(mocks.openExternal).toHaveBeenLastCalledWith(
+        "https://github.com/deepseek-ai/deepseek-harness#run-from-source",
+      );
+    }
+    expect(mocks.getInstallManagerAvailability).toHaveBeenCalledTimes(checks);
+    expect(onInstall).not.toHaveBeenCalled();
+  } finally {
+    userAgent.mockRestore();
   }
-  expect(mocks.getInstallManagerAvailability).toHaveBeenCalledTimes(checks);
-  expect(onInstall).not.toHaveBeenCalled();
 });

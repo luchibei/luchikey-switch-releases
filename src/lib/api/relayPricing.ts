@@ -7,7 +7,6 @@ import {
   optionalStr,
   relayCall,
   str,
-  type RelayEndpoint,
 } from "./relayGateway";
 
 const IntervalSchema = z
@@ -376,7 +375,7 @@ export function fetchGroupPerformance(
   const query: Record<string, string> = { group_id: String(groupId) };
   if (platform?.trim()) query.platform = platform.trim();
   if (model?.trim()) query.model = model.trim();
-  return relayCall("pricing.performance" as never, PlazaPerformanceSchema, {
+  return relayCall("pricing.performance", PlazaPerformanceSchema, {
     query,
   });
 }
@@ -390,5 +389,5 @@ export const pricingApi = {
   groupRates: (): Promise<RelayGroupRates> =>
     relayCall("groups.rates", GroupRatesSchema),
   availableChannels: (): Promise<AvailableChannel[]> =>
-    relayCall("channels.available" as RelayEndpoint, AvailableChannelsSchema),
+    relayCall("channels.available", AvailableChannelsSchema),
 };

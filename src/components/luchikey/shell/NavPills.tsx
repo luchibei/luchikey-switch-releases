@@ -9,7 +9,7 @@ import {
   Wallet,
 } from "lucide-react";
 import type { BadgeTone, KitIcon } from "@/components/luchikey/kit";
-import type { GlobalPage, View } from "@/lib/navigation";
+import { HUB_CHILD_VIEWS, type GlobalPage, type View } from "@/lib/navigation";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayKeys } from "../account/queries";
 import { useTicketSummary } from "../account/supportQueries";
@@ -73,13 +73,6 @@ const PAGES: readonly {
 export const SHELL_HOTKEY_PAGES: readonly GlobalPage[] = PAGES.map(
   (p) => p.page,
 );
-
-const HUB_CHILD_VIEWS: readonly View[] = [
-  "lkStatus",
-  "lkAccount",
-  "lkLottery",
-  "lkPelican",
-];
 
 function isCurrentPage(view: View, page: ClientPage): boolean {
   // 旧的账号页并进了首页

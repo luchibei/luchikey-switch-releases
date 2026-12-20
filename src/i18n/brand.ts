@@ -39,6 +39,8 @@ import { PELICAN_MESSAGES } from "./luchikeyPelican";
 import { DASHBOARD_MESSAGES } from "./luchikeyDashboard";
 import { SHELL_MESSAGES } from "./luchikeyShell";
 import { CHECKIN_BOARD_MESSAGES } from "./luchikeyCheckin";
+import { INVOICES_MESSAGES } from "./luchikeyInvoices";
+import { PARITY_MESSAGES } from "./luchikeyParity";
 
 /** 品牌名：标题、侧栏、托盘这些要露出名字的地方用它（改版前是「LuchiKey Switch」）。 */
 export const BRAND_NAME = "LuchiKey";
@@ -329,6 +331,8 @@ const zh: Messages = {
     ...DASHBOARD_MESSAGES.zh,
     ...SHELL_MESSAGES.zh,
     ...CHECKIN_BOARD_MESSAGES.zh,
+    ...INVOICES_MESSAGES.zh,
+    ...PARITY_MESSAGES.zh,
     nav: {
       ...(CLIENT_MESSAGES.zh.nav as Messages),
       ...(PRICING_MESSAGES.zh.nav as Messages),
@@ -616,6 +620,8 @@ const zhTW: Messages = {
     ...DASHBOARD_MESSAGES["zh-TW"],
     ...SHELL_MESSAGES["zh-TW"],
     ...CHECKIN_BOARD_MESSAGES["zh-TW"],
+    ...INVOICES_MESSAGES["zh-TW"],
+    ...PARITY_MESSAGES["zh-TW"],
     nav: {
       ...(CLIENT_MESSAGES["zh-TW"].nav as Messages),
       ...(PRICING_MESSAGES["zh-TW"].nav as Messages),
@@ -923,6 +929,8 @@ const en: Messages = {
     ...DASHBOARD_MESSAGES.en,
     ...SHELL_MESSAGES.en,
     ...CHECKIN_BOARD_MESSAGES.en,
+    ...INVOICES_MESSAGES.en,
+    ...PARITY_MESSAGES.en,
     nav: {
       ...(CLIENT_MESSAGES.en.nav as Messages),
       ...(PRICING_MESSAGES.en.nav as Messages),

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { z } from "zod";
+import { relayAccountApi, type SavedFileResult } from "./relayAccount";
 import {
   bool,
   list,
@@ -10,7 +11,6 @@ import {
   relayCall,
   str,
   type Page,
-  type RelayEndpoint,
 } from "./relayGateway";
 import { UsageLogSchema, type UsageLog } from "./relayUsageLog";
 
@@ -664,11 +664,7 @@ export const DEFAULT_USAGE_SORT: UsageSort = {
   order: "desc",
 };
 
-export interface ExportUsageCsvResult {
-  saved: boolean;
-  path?: string | null;
-  filename: string;
-}
+export type ExportUsageCsvResult = SavedFileResult;
 
 export const usageApi = {
   list: (
@@ -697,7 +693,7 @@ export const usageApi = {
     if (params?.endDate) query.end_date = params.endDate;
     if (params?.timezone) query.timezone = params.timezone;
     return relayCall(
-      "usage.dashboardModels" as RelayEndpoint,
+      "usage.dashboardModels",
       DashboardModelsSchema,
       Object.keys(query).length > 0 ? { query } : undefined,
     );
@@ -766,9 +762,7 @@ export const usageApi = {
 
   /** 单次请求由网关服务端导出 CSV 并弹出保存对话框 */
   exportCsv: (query: UsageQuery): Promise<ExportUsageCsvResult> =>
-    invoke<ExportUsageCsvResult>("relay_export_usage_csv", {
-      query: usageFilterQuery(query),
-    }),
+    relayAccountApi.exportUsageCsv(usageFilterQuery(query)),
 
   /** 弹出保存对话框写 CSV；用户取消时 null，否则是保存的路径 */
   saveCsv: (defaultName: string, content: string): Promise<string | null> =>

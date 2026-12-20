@@ -50,6 +50,8 @@ interface TitleStripProps {
   onOpenSettings: () => void;
   /** 打开「账号与安全」页（账号菜单里的一项） */
   onOpenAccount?: () => void;
+  /** 打开「自助开票」页（账号菜单里的一项） */
+  onOpenInvoices?: () => void;
   /** 打开「服务状态」页 */
   onOpenStatus?: () => void;
   /** 打开快捷搜索（Ctrl K）；不给时没有搜索钮 */
@@ -66,6 +68,7 @@ export function TitleStrip({
   inSettings,
   onOpenSettings,
   onOpenAccount,
+  onOpenInvoices,
   onOpenStatus,
   onOpenSearch,
   walletToggle,
@@ -145,6 +148,7 @@ export function TitleStrip({
         />
         <AccountMenu
           onOpenAccount={onOpenAccount}
+          onOpenInvoices={onOpenInvoices}
           onOpenStatus={onOpenStatus}
         />
         <StudioMenu />

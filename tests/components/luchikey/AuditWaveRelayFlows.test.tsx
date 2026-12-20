@@ -172,7 +172,9 @@ describe("P1-15 runNetworkSelfCheck IPC and panel", () => {
     await waitFor(() => {
       expect(screen.getByTestId("network-self-check-result")).toBeInTheDocument();
     });
-    expect(screen.getByText("所有核心链路正常")).toBeInTheDocument();
+    expect(screen.getByTestId("network-self-check-summary")).toHaveTextContent(
+      "镜像域 1/2 可达（推荐 https://sub2api.luchi.cc）；本地代理 :15721 正常；WS 握手正常",
+    );
     expect(screen.getByText("https://sub2api.luchi.cc")).toBeInTheDocument();
     expect(
       screen.queryByText(/luchikey\.networkSelfCheck\.pacOnlyHint|PAC 自动代理/),

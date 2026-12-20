@@ -456,6 +456,12 @@ describe("usage calls", () => {
       codexImageFallbackEnabled: false,
       codexImageFallbackGroupName: null,
       codexImageFallbackPrice: null,
+      invoiceEnabled: false,
+      availableChannelsEnabled: false,
+      modelPlazaMode: "v1",
+      apiKeyMultiGroupEnabled: true,
+      agentResellerEnabled: false,
+      videoTasksEnabled: false,
     });
   });
 

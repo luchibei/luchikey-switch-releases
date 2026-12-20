@@ -353,6 +353,7 @@ const KEYS: readonly FeatureSpec[] = [
     target: { type: "page", page: "lkPrices" },
     access: "public",
     shortcut: "5",
+    flag: "availableChannelsEnabled",
     keywords: ["可用渠道", "分组", "channels", "groups", "kyqd", "fz"],
   },
   {

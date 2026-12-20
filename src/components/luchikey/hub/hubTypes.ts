@@ -26,6 +26,7 @@ export type HubFlag =
   | "paymentEnabled"
   | "mcpEnabled"
   | "modelPlazaEnabled"
+  | "availableChannelsEnabled"
   | "channelMonitorEnabled"
   | "pelicanShowcaseEnabled";
 
