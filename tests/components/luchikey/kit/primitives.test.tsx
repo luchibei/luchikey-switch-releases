@@ -75,6 +75,23 @@ describe("PillButton", () => {
     const button = screen.getByRole("button", { name: "充值" });
     expect(button.querySelector('[aria-hidden="true"]')).not.toBeNull();
   });
+
+  it("uses dedicated high-contrast disabled tokens on primary buttons instead of low-contrast opacity-45", () => {
+    render(
+      <PillButton variant="primary" disabled>
+        兑换
+      </PillButton>,
+    );
+    const button = screen.getByRole("button", { name: "兑换" });
+    expect(button).toBeDisabled();
+    expect(button.className).toContain("disabled:opacity-100");
+    expect(button.className).toContain(
+      "disabled:bg-[var(--lk-navy-disabled-bg)]",
+    );
+    expect(button.className).toContain(
+      "disabled:text-[var(--lk-navy-disabled-fg)]",
+    );
+  });
 });
 
 describe("IconCircleButton", () => {
@@ -149,8 +166,8 @@ describe("DashedAddRow", () => {
 });
 
 describe("SheetHeader", () => {
-  it("renders the title as the page heading with subtitle and actions", () => {
-    render(
+  it("renders the title as the page heading with subtitle, actions, and bottom hairline divider", () => {
+    const { container } = render(
       <SheetHeader
         icon={House}
         title="首页"
@@ -165,6 +182,10 @@ describe("SheetHeader", () => {
     expect(screen.getByText("下午好，smoke")).toBeInTheDocument();
     expect(screen.getByText("未配置")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "刷新" })).toBeInTheDocument();
+    const header = container.querySelector("header");
+    expect(header?.className).toContain("border-b");
+    expect(header?.className).toContain("border-[var(--lk-line)]");
+    expect(header?.className).toContain("pb-3.5");
   });
 
   it("accepts a ready-made node as the icon", () => {

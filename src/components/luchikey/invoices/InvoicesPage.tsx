@@ -849,7 +849,7 @@ function InvoiceListCard({
             return (
               <li
                 key={inv.id}
-                className="lk-row flex flex-col gap-2 bg-[var(--lk-page)] px-3.5 py-3"
+                className="lk-row flex flex-col gap-2 px-3.5 py-3"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -1183,7 +1183,7 @@ function InvoiceOrderPickerCard({
               return (
                 <li
                   key={order.id}
-                  className="lk-row flex flex-wrap items-center gap-3 bg-[var(--lk-page)] px-3.5 py-2.5"
+                  className="lk-row flex flex-wrap items-center gap-3 px-3.5 py-2.5"
                 >
                   <input
                     type="checkbox"
@@ -1409,7 +1409,7 @@ function InvoiceOrderPickerCard({
             return (
               <li
                 key={order.orderNo}
-                className="lk-row flex flex-wrap items-center gap-3 bg-[var(--lk-page)] px-3.5 py-2.5"
+                className="lk-row flex flex-wrap items-center gap-3 px-3.5 py-2.5"
               >
                 <input
                   type="checkbox"

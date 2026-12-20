@@ -110,10 +110,12 @@ describe("Apple HIG invariants (Desktop Switch)", () => {
 
     expect(contrastRatio(lightInk3, lightPage)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(lightNavyFg, lightNavy)).toBeGreaterThanOrEqual(7.0);
-    expect(contrastRatio(lightInk3, lightPanelFill)).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio(lightInk3, lightPanelFillHover)).toBeGreaterThanOrEqual(
+    expect(contrastRatio(lightInk3, lightPanelFill)).toBeGreaterThanOrEqual(
       4.5,
     );
+    expect(
+      contrastRatio(lightInk3, lightPanelFillHover),
+    ).toBeGreaterThanOrEqual(4.5);
 
     const darkInk3 = readToken(darkBlock, "--lk-ink-3");
     const darkPage = readToken(darkBlock, "--lk-page");
@@ -239,9 +241,10 @@ describe("Apple HIG invariants (Desktop Switch)", () => {
       "--lk-card-ink-mono",
     ]) {
       const fg = readToken(rootBlock, fgToken);
-      expect(contrastRatio(fg, cardTo), `${fgToken} on card-to`).toBeGreaterThanOrEqual(
-        4.5,
-      );
+      expect(
+        contrastRatio(fg, cardTo),
+        `${fgToken} on card-to`,
+      ).toBeGreaterThanOrEqual(4.5);
       expect(
         contrastRatio(fg, cardPeak),
         `${fgToken} on card glow peak`,
@@ -271,5 +274,134 @@ describe("Apple HIG invariants (Desktop Switch)", () => {
         `${tone} ink on glow peak`,
       ).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  it("enforces Cycle 2 visual & perf CSS invariants (dark segmented/ModeTabs, nested panels, action contrast, rail badge, disabled primary, CSS heartbeat)", () => {
+    const indexCss = readFileSync(
+      resolve(repoRoot, "src/index.css"),
+      "utf8",
+    ).replace(/\r\n/g, "\n");
+    const kitCss = readFileSync(
+      resolve(repoRoot, "src/components/luchikey/kit/kit.css"),
+      "utf8",
+    ).replace(/\r\n/g, "\n");
+    const reskinCss = readFileSync(
+      resolve(repoRoot, "src/components/luchikey/reskin.css"),
+      "utf8",
+    ).replace(/\r\n/g, "\n");
+    const shellCss = readFileSync(
+      resolve(repoRoot, "src/components/luchikey/shell/shell.css"),
+      "utf8",
+    ).replace(/\r\n/g, "\n");
+
+    // P1-1: Dark SegmentedControl / ModeTabs overrides reskin.css specificity with recessed track & elevated thumb
+    expect(reskinCss).toContain("var(--lk-seg-thumb, var(--lk-raised))");
+    expect(themeCss).toContain(':root.dark[data-lk-shell="on"]');
+    expect(themeCss).toContain("background-color: var(--lk-window);");
+    expect(themeCss).toContain("box-shadow: inset 0 0 0 1px var(--lk-line);");
+    const darkWindow = readToken(darkBlock, "--lk-window");
+    const darkPage = readToken(darkBlock, "--lk-page");
+    const darkSegThumb = readToken(darkBlock, "--lk-seg-thumb");
+    const darkInk1 = readToken(darkBlock, "--lk-ink-1");
+    expect(contrastRatio(darkSegThumb, darkWindow)).toBeGreaterThanOrEqual(1.5);
+    expect(contrastRatio(darkSegThumb, darkPage)).toBeGreaterThanOrEqual(1.45);
+    expect(contrastRatio(darkInk1, darkSegThumb)).toBeGreaterThanOrEqual(7.0);
+
+    // P1-2: Rail active NavPill count badge uses explicit --lk-navy-fg & high-contrast opaque bg
+    const shellRootBlock = cssBlock(
+      shellCss,
+      "/* ── 导航胶囊尾部的计数 ─────────────────────────────────────────── */\n:root {",
+    );
+    const shellDarkBlock = cssBlock(
+      shellCss,
+      "/* 深色下当前页的胶囊是浅色的，计数底换成淡淡的深色 */\n.dark {",
+    );
+    const lightRailCountBg = readToken(
+      shellRootBlock,
+      "--lk-nav-count-rail-current-bg",
+    );
+    const darkRailCountBg = readToken(
+      shellDarkBlock,
+      "--lk-nav-count-rail-current-bg",
+    );
+    const lightNavyFg = readToken(rootBlock, "--lk-navy-fg");
+    const darkNavyFg = readToken(darkBlock, "--lk-navy-fg");
+    expect(contrastRatio(lightNavyFg, lightRailCountBg)).toBeGreaterThanOrEqual(
+      9.0,
+    );
+    expect(contrastRatio(darkNavyFg, darkRailCountBg)).toBeGreaterThanOrEqual(
+      11.0,
+    );
+    expect(shellCss).toContain("color: var(--lk-navy-fg);");
+
+    // P1-4: Base index.css --action-bg / --action-hover (used by tray error boundary) >= 4.5:1 AA in light & dark
+    const indexLightBlock = cssBlock(
+      indexCss,
+      "  :root {\n    --bg-app: #ffffff;",
+    );
+    const indexDarkBlock = cssBlock(
+      indexCss,
+      "  .dark {\n    --bg-app: #1c1c1e;",
+    );
+    const lightActionBg = readToken(indexLightBlock, "--action-bg");
+    const lightActionFg = readToken(indexLightBlock, "--action-fg");
+    const lightActionHover = readToken(indexLightBlock, "--action-hover");
+    const darkActionBg = readToken(indexDarkBlock, "--action-bg");
+    const darkActionFg = readToken(indexDarkBlock, "--action-fg");
+    const darkActionHover = readToken(indexDarkBlock, "--action-hover");
+    expect(contrastRatio(lightActionFg, lightActionBg)).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    expect(
+      contrastRatio(lightActionFg, lightActionHover),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(darkActionFg, darkActionBg)).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    expect(contrastRatio(darkActionFg, darkActionHover)).toBeGreaterThanOrEqual(
+      4.5,
+    );
+
+    // P1-5: Zero-specificity :where(.lk-panel/.lk-row) + nested surface elevation without dark inversion
+    expect(kitCss).toContain(":where(.lk-panel)");
+    expect(kitCss).toContain(":where(.lk-row)");
+    const darkNestedBlock = cssBlock(
+      themeCss,
+      ".dark :is(.lk-panel, .lk-row) :is(.lk-panel, .lk-row) {",
+    );
+    const darkNestedPanel2 = readToken(darkNestedBlock, "--lk-panel-2");
+    const darkPanel = readToken(darkBlock, "--lk-panel");
+    const darkPanel2 = readToken(darkBlock, "--lk-panel-2");
+    const darkInk3 = readToken(darkBlock, "--lk-ink-3");
+    expect(relativeLuminance(hexToRgb(darkNestedPanel2))).toBeGreaterThan(
+      relativeLuminance(hexToRgb(darkPanel)),
+    );
+    expect(contrastRatio(darkNestedPanel2, darkPanel)).toBeGreaterThanOrEqual(
+      1.1,
+    );
+    expect(contrastRatio(darkNestedPanel2, darkPanel2)).toBeGreaterThanOrEqual(
+      1.14,
+    );
+    expect(contrastRatio(darkInk3, darkNestedPanel2)).toBeGreaterThanOrEqual(
+      4.5,
+    );
+
+    // P2-10: Disabled primary PillButton solid tokens stay >= 3.5:1 in light & dark
+    const lightDisBg = readToken(rootBlock, "--lk-navy-disabled-bg");
+    const lightDisFg = readToken(rootBlock, "--lk-navy-disabled-fg");
+    const darkDisBg = readToken(darkBlock, "--lk-navy-disabled-bg");
+    const darkDisFg = readToken(darkBlock, "--lk-navy-disabled-fg");
+    expect(contrastRatio(lightDisFg, lightDisBg)).toBeGreaterThanOrEqual(3.5);
+    expect(contrastRatio(darkDisFg, darkDisBg)).toBeGreaterThanOrEqual(3.5);
+
+    // R2: Pure CSS status heartbeat paused on inactive window and disabled on reduced motion
+    expect(indexCss).toContain("@keyframes lk-status-heartbeat");
+    expect(indexCss).not.toContain("data-status-heartbeat");
+    expect(indexCss).toMatch(
+      /html\[data-window-active="false"\]\s+\.status-heartbeat\s*\{\s*animation-play-state:\s*paused;/,
+    );
+    expect(indexCss).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.status-heartbeat\s*\{\s*animation:\s*none;/,
+    );
   });
 });

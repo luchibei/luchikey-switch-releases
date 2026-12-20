@@ -12,7 +12,6 @@ import {
 import { listen } from "@tauri-apps/api/event";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import i18n from "i18next";
-import { useTranslation } from "react-i18next";
 import {
   Activity,
   AlertTriangle,
@@ -142,10 +141,16 @@ function readTab(): Tab {
 function syncLanguage() {
   try {
     const language = window.localStorage.getItem(LANGUAGE_KEY);
-    if (language && language !== i18n.language) {
-      void Promise.resolve(i18n.changeLanguage(language)).catch((error) => {
-        console.error("[TrayPanel] changeLanguage failed", error);
-      });
+    if (!isLanguage(language)) return;
+    syncDocumentLanguage(language);
+    if (i18n.isInitialized && language !== i18n.language) {
+      void import("@/i18n")
+        .then(({ syncLanguageFromSettings }) =>
+          syncLanguageFromSettings(language),
+        )
+        .catch((error) => {
+          console.error("[TrayPanel] changeLanguage failed", error);
+        });
     }
   } catch {
     // 读不到沿用当前语言
@@ -988,7 +993,7 @@ export function TrayPanel() {
   const [panelError, setPanelError] = useState<string | null>(null);
   const errorTimerRef = useRef<number | undefined>();
   const [shownCount, setShownCount] = useState(0);
-  const [, setLanguageTick] = useState(0);
+  const [languageTick, setLanguageTick] = useState(0);
   const theme = usePanelTheme(shownCount);
   const queryClient = useQueryClient();
 
@@ -1137,7 +1142,10 @@ export function TrayPanel() {
           ),
         ]);
         // 等的时候又弹出了一次或窗口已隐藏：按最新状态处理，不把 panelVisible 写回 true
-        if (shownSeq.current !== next.seq || visibilityGenRef.current !== visGen) {
+        if (
+          shownSeq.current !== next.seq ||
+          visibilityGenRef.current !== visGen
+        ) {
           return;
         }
       }
@@ -1195,7 +1203,10 @@ export function TrayPanel() {
     const onLanguageChanged = () => setLanguageTick((v) => v + 1);
     i18n.on("languageChanged", onLanguageChanged);
     const onStorage = (event: StorageEvent) => {
-      if (event.key === LANGUAGE_KEY) syncLanguage();
+      if (event.key === LANGUAGE_KEY) {
+        syncLanguage();
+        setLanguageTick((v) => v + 1);
+      }
     };
     const onBlur = () => markHidden();
     const onVisibilityChange = () => {
@@ -1204,28 +1215,51 @@ export function TrayPanel() {
     window.addEventListener("storage", onStorage);
     window.addEventListener("blur", onBlur);
     document.addEventListener("visibilitychange", onVisibilityChange);
-    void (async () => {
-      const offGlass = await listen<Pick<PanelPlacement, "seq" | "glass">>(
-        GLASS_EVENT,
-        ({ payload }) =>
-          setGlassUpdate((current) =>
-            current && current.seq > payload.seq ? current : payload,
-          ),
-      );
-      const offShow = await listen<PanelPlacement>(SHOW_EVENT, (event) => {
-        void begin(event.payload);
-      });
-      const offHide = await listen(HIDE_EVENT, () => {
-        markHidden();
-      });
-      const offChanged = await listen(CHANGED_EVENT, () => {
-        void load({ invalidateRelay: true });
-      });
-      offs.push(offGlass, offShow, offHide, offChanged);
+    const safeUnlisten = (off: () => void) => {
+      try {
+        off();
+      } catch {
+        // 忽略事件解绑异常
+      }
+    };
+    const registerListener = async (
+      subscribe: () => Promise<() => void>,
+    ): Promise<void> => {
+      const off = await subscribe();
       if (disposed) {
-        offs.forEach((off) => off());
+        safeUnlisten(off);
         return;
       }
+      offs.push(off);
+    };
+    void (async () => {
+      await Promise.all([
+        registerListener(() =>
+          listen<Pick<PanelPlacement, "seq" | "glass">>(
+            GLASS_EVENT,
+            ({ payload }) =>
+              setGlassUpdate((current) =>
+                current && current.seq > payload.seq ? current : payload,
+              ),
+          ),
+        ),
+        registerListener(() =>
+          listen<PanelPlacement>(SHOW_EVENT, (event) => {
+            void begin(event.payload);
+          }),
+        ),
+        registerListener(() =>
+          listen(HIDE_EVENT, () => {
+            markHidden();
+          }),
+        ),
+        registerListener(() =>
+          listen(CHANGED_EVENT, () => {
+            void load({ invalidateRelay: true });
+          }),
+        ),
+      ]);
+      if (disposed) return;
       // 第一次弹出时窗口是新建的，事件可能早于这里开始监听
       const pending = await trayPanelApi.placement();
       if (pending && !disposed) void begin(pending);
@@ -1241,13 +1275,7 @@ export function TrayPanel() {
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      offs.forEach((off) => {
-        try {
-          off();
-        } catch {
-          // 忽略事件解绑异常
-        }
-      });
+      offs.splice(0).forEach(safeUnlisten);
     };
   }, [begin, load, markHidden, queryClient]);
 
@@ -1834,6 +1862,7 @@ export function TrayPanel() {
                     visible={panelVisible}
                     relayUserId={relayUserId}
                     relayOrigin={relayOrigin}
+                    languageTick={languageTick}
                     onAction={action}
                   />
                 )}
@@ -1991,25 +2020,37 @@ function trayFallbackTexts(locale: string) {
   };
 }
 
+function translateTrayKey(
+  key: string,
+  options: { defaultValue: string; group?: string; percent?: number },
+): string {
+  if (!i18n.isInitialized) return options.defaultValue;
+  return i18n.t(key, options);
+}
+
 /** 托盘面板顶部的 LuchiKey 账号余额、今日花费/订阅余量与快捷导航卡（遵循 Apple HIG 紧凑层级） */
 function LuchikeyTrayCard({
   luchikey,
   visible,
   relayUserId,
   relayOrigin,
+  languageTick,
   onAction,
 }: {
   luchikey: PanelLuchikey;
   visible: boolean;
   relayUserId: number | null;
   relayOrigin: string | null;
+  languageTick: number;
   onAction: (id: string) => void;
 }) {
-  const { t, i18n: i18nInst } = useTranslation();
+  // 通过父级 languageTick 感知语言与词包就绪变化，避免在 i18n 异步加载前调用 useTranslation() 造成 Hooks 顺序不一致
+  void languageTick;
   const docLang =
     typeof document !== "undefined" ? document.documentElement.lang : "";
-  const locale =
-    i18nInst.resolvedLanguage || i18nInst.language || docLang || "en";
+  const locale = i18n.isInitialized
+    ? i18n.resolvedLanguage || i18n.language || docLang || "en"
+    : docLang || "en";
   const fallback = trayFallbackTexts(locale);
   const cacheIdentity =
     relayUserId !== null ? `u:${relayUserId}` : (luchikey.accountLabel ?? "");
@@ -2104,7 +2145,7 @@ function LuchikeyTrayCard({
               data-testid="tray-luchikey-today-cost"
               className="tabular-nums"
             >
-              {`${t("luchikey.shell.tray.todayCost", { defaultValue: fallback.todayCost })} ${formatUsd(todayCost, locale)}`}
+              {`${translateTrayKey("luchikey.shell.tray.todayCost", { defaultValue: fallback.todayCost })} ${formatUsd(todayCost, locale)}`}
             </span>
           )}
           {subMeter && (
@@ -2113,7 +2154,7 @@ function LuchikeyTrayCard({
               className="inline-flex min-w-0 items-center gap-1.5"
             >
               <span className="truncate">
-                {t("luchikey.shell.tray.subscriptionLeft", {
+                {translateTrayKey("luchikey.shell.tray.subscriptionLeft", {
                   group: subMeter.groupName,
                   percent: subMeter.remainingPercent,
                   defaultValue: fallback.subscriptionLeft(
@@ -2122,14 +2163,31 @@ function LuchikeyTrayCard({
                   ),
                 })}
               </span>
-              <span className="h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-black/10 dark:bg-white/15">
+              <span
+                data-testid="tray-luchikey-sub-track"
+                data-exhausted={
+                  subMeter.remainingPercent <= 0 ? "true" : undefined
+                }
+                className={cn(
+                  "h-1.5 w-10 shrink-0 overflow-hidden rounded-full",
+                  subMeter.remainingPercent <= 0
+                    ? "bg-red-500/25 ring-1 ring-inset ring-red-500/50 dark:bg-red-500/30 dark:ring-red-400/50"
+                    : "bg-black/10 dark:bg-white/15",
+                )}
+              >
                 <span
                   data-testid="tray-luchikey-sub-bar"
                   className={cn(
                     "block h-full rounded-full",
+                    subMeter.remainingPercent > 0 && "min-w-[3px]",
                     subscriptionBarColor(subMeter.remainingPercent),
                   )}
-                  style={{ width: `${subMeter.remainingPercent}%` }}
+                  style={{
+                    width:
+                      subMeter.remainingPercent <= 0
+                        ? "6px"
+                        : `${subMeter.remainingPercent}%`,
+                  }}
                 />
               </span>
             </span>

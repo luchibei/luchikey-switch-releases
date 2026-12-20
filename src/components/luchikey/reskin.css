@@ -254,7 +254,7 @@
     > span[aria-hidden="true"] + button[aria-pressed]
   )
   > span[aria-hidden="true"] {
-  background-color: var(--lk-raised);
+  background-color: var(--lk-seg-thumb, var(--lk-raised));
 }
 
 /* 本机统计页的应用筛选组外框自带 bg-surface，滑块保持与外框有区分度的填色 */

@@ -65,25 +65,32 @@ describe("window activity", () => {
     vi.useRealTimers();
   });
 
-  it("keeps queries active when a visible native window loses focus", async () => {
+  it("keeps queries active when a visible native window loses focus without running a root DOM heartbeat timer", async () => {
     initialize();
     initialize();
     await vi.advanceTimersByTimeAsync(0);
     expect(native.onFocusChanged).toHaveBeenCalledTimes(1);
     expect(focusManager.isFocused()).toBe(true);
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(document.documentElement.dataset.statusHeartbeat).toBe("true");
+    expect(document.documentElement.dataset.windowActive).toBe("true");
+    // Pure CSS animation handles .status-heartbeat: zero JS interval timers and zero html[data-status-heartbeat] mutations.
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(document.documentElement.dataset.statusHeartbeat).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+
     native.listener?.({ payload: false });
     await vi.advanceTimersByTimeAsync(0);
     expect(focusManager.isFocused()).toBe(true);
     expect(document.documentElement.dataset.windowActive).toBe("false");
     expect(vi.getTimerCount()).toBe(0);
+
     native.listener?.({ payload: true });
     expect(focusManager.isFocused()).toBe(true);
-    expect(vi.getTimerCount()).toBe(1);
-    // Duplicate DOM/native focus notifications do not restart the timer.
+    expect(document.documentElement.dataset.windowActive).toBe("true");
+    expect(vi.getTimerCount()).toBe(0);
+    // Duplicate DOM/native focus notifications stay idempotent with zero timers.
     window.dispatchEvent(new Event("focus"));
-    expect(vi.getTimerCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("keeps a visible browser window refreshing after blur", () => {
