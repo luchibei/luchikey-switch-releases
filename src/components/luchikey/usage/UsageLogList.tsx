@@ -135,8 +135,12 @@ export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
             variant="outline"
             size="sm"
             icon={RotateCw}
-            loading={logs.isFetching}
-            onClick={() => void logs.refetch()}
+            loading={logs.isFetching || logs.isFetchingNextPage}
+            onClick={() =>
+              void (logs.isFetchNextPageError
+                ? logs.fetchNextPage()
+                : logs.refetch())
+            }
           >
             {t("luchikey.home.retry")}
           </PillButton>

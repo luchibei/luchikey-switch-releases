@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch hourly usage records for the active API key and print totals."""
+"""Fetch hourly usage records for the active API key and print a summary."""
 
 import json
 import os
@@ -34,8 +34,16 @@ while True:
         payload = json.loads(resp.read().decode("utf-8"))
 
     records.extend(payload.get("data", []))
-    if not payload.get("has_more"):
+    next_cursor = payload.get("next_cursor")
+    if not payload.get("has_more") or not next_cursor or next_cursor == cursor:
         break
-    cursor = payload.get("next_cursor")
+    cursor = next_cursor
 
-print(f"Fetched {len(records)} records from {start.isoformat()} to {end.isoformat()}")
+total_net_cost = sum(
+    float(r.get("net_actual_cost") if r.get("net_actual_cost") is not None else (r.get("actual_cost") or 0))
+    for r in records
+)
+print(
+    f"Fetched {len(records)} records (net cost: ${total_net_cost:.4f}) "
+    f"from {start.isoformat()} to {end.isoformat()}"
+)

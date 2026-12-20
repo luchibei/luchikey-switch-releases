@@ -69,4 +69,37 @@ describe("UsageApiGuideDialog", () => {
     );
     expect(toast.success).toHaveBeenCalledWith("已复制");
   });
+
+  it("maps LuchiKey endpoint through active mirror effectiveOrigin, shows Windows curl note, and guards null cursor in python snippet", async () => {
+    relayAccountApi.status.mockResolvedValue({
+      signedIn: true,
+      effectiveOrigin: "https://sub2api.luchikey.cn",
+    });
+    usageApi.publicSettings.mockResolvedValue({
+      apiBaseUrl: "https://sub2api.luchi.cc",
+    });
+
+    const user = userEvent.setup();
+    const qc = createTestQueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <UsageApiGuideDialog open onOpenChange={() => {}} />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByText("GET https://sub2api.luchikey.cn/v1/usage/records"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/curl\.exe/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Python" }));
+    expect(
+      screen.getByText(
+        /os\.environ\.get\("LUCHIKEY_USAGE_URL", "https:\/\/sub2api\.luchikey\.cn\/v1\/usage\/records"\)/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/not next_cursor or next_cursor == cursor/),
+    ).toBeInTheDocument();
+  });
 });

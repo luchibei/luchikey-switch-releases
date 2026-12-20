@@ -7,6 +7,7 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 
 const relayAccountApi = vi.hoisted(() => ({ testKey: vi.fn() }));
+const applyRelayKeyMock = vi.hoisted(() => vi.fn(async () => []));
 const copySecret = vi.hoisted(() => vi.fn(async () => undefined));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
@@ -21,7 +22,7 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
 vi.mock("@/lib/luchikey/secretClipboard", () => ({ copySecret }));
 vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@/components/luchikey/useRelayActions", () => ({
-  useApplyRelayKey: () => vi.fn(async () => []),
+  useApplyRelayKey: () => applyRelayKeyMock,
 }));
 
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -79,7 +80,10 @@ beforeAll(() => {
 
 beforeEach(() => {
   relayAccountApi.testKey.mockReset();
+  applyRelayKeyMock.mockReset().mockResolvedValue([]);
   copySecret.mockClear();
+  toast.success.mockReset();
+  toast.error.mockReset();
 });
 
 describe("ApplyKeyStep quick actions", () => {
@@ -167,5 +171,34 @@ describe("ApplyKeyStep quick actions", () => {
     expect(onUseElsewhere).toHaveBeenCalledWith(
       expect.objectContaining({ id: created.id }),
     );
+  });
+
+  it("suppresses post-unmount state updates and toasts when apply resolves/rejects after unmount", async () => {
+    const user = userEvent.setup();
+    let rejectApply!: (err: Error) => void;
+    applyRelayKeyMock.mockReturnValue(
+      new Promise((_, reject) => {
+        rejectApply = reject;
+      }),
+    );
+    const onDone = vi.fn();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <Dialog open>
+          <DialogContent>
+            <ApplyKeyStep apiKey={created} groups={[group]} onDone={onDone} />
+          </DialogContent>
+        </Dialog>
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "用于选中的工具" }));
+    unmount();
+    rejectApply(new Error("after unmount"));
+    await Promise.resolve();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(onDone).not.toHaveBeenCalled();
   });
 });

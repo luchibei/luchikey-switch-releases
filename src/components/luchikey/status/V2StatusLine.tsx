@@ -8,13 +8,16 @@ import { isRelayError } from "@/lib/api/relayAccount";
 import type { V2SnapshotData } from "@/lib/api/relayStatus";
 import { relayQueryKeys } from "../account/queries";
 import { formatDayClock } from "./statusFormat";
+import { nextPollMs } from "./statusRangeQueries";
 
 const TICK_MS = 1000;
 
-/** 每秒走一次的「现在」；窗口不可见时停走，回来时立刻对时 */
-function useSecondClock(): number {
+/** 每秒走一次的「现在」；不需要倒计时或窗口不可见时停走，恢复时立刻对时 */
+function useSecondClock(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
     let timer: number | null = null;
     const stop = () => {
       if (timer !== null) window.clearInterval(timer);
@@ -38,7 +41,7 @@ function useSecondClock(): number {
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, []);
+  }, [active]);
   return now;
 }
 
@@ -65,7 +68,6 @@ export function V2StatusLine({
   locale,
 }: V2StatusLineProps) {
   const { t } = useTranslation();
-  const now = useSecondClock();
   const fetching =
     useIsFetching({ queryKey: relayQueryKeys.channelStatus }) > 0;
   const coverage = snapshot.data?.coverage;
@@ -73,20 +75,23 @@ export function V2StatusLine({
   const partial = Boolean(
     coverage && !coverage.coverageComplete && !bootstrapping,
   );
-  const limitError =
-    isRelayError(snapshot.error) && snapshot.error.kind === "rateLimited"
-      ? snapshot.error
-      : null;
-  const limited = limitError !== null;
-  const retryAt = limitError
-    ? snapshot.errorUpdatedAt + (limitError.retryAfter ?? 60) * 1000
-    : 0;
-  const dueAt = snapshot.dataUpdatedAt + intervalMs;
-  const seconds = Math.max(
-    0,
-    Math.ceil(((limited ? retryAt : dueAt) - now) / 1000),
-  );
+  const limited =
+    isRelayError(snapshot.error) &&
+    (snapshot.error.kind === "rateLimited" || snapshot.error.status === 429);
+  const pollMs = nextPollMs(snapshot.error, intervalMs);
+  const hasError = Boolean(snapshot.error);
+  const baseAt = hasError
+    ? snapshot.errorUpdatedAt > 0
+      ? snapshot.errorUpdatedAt
+      : snapshot.dataUpdatedAt
+    : snapshot.dataUpdatedAt;
   const busy = fetching || snapshot.isPlaceholderData;
+  const hasCountdown = !busy && pollMs !== false && baseAt > 0;
+  const now = useSecondClock(hasCountdown);
+  const seconds =
+    pollMs !== false && baseAt > 0
+      ? Math.max(0, Math.ceil((baseAt + pollMs - now) / 1000))
+      : 0;
   if (!coverage && !busy) return null;
 
   return (
@@ -119,11 +124,11 @@ export function V2StatusLine({
             />
             {t("luchikey.statusV2.statusLine.updating")}
           </>
-        ) : limited ? (
+        ) : pollMs === false || baseAt <= 0 ? null : limited || hasError ? (
           t("luchikey.statusV2.statusLine.retryIn", { seconds })
-        ) : snapshot.dataUpdatedAt > 0 ? (
+        ) : (
           t("luchikey.statusV2.statusLine.refreshIn", { seconds })
-        ) : null}
+        )}
       </span>
     </div>
   );

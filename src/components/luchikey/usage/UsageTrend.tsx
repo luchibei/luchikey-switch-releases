@@ -67,22 +67,24 @@ export function UsageTrend({
   const [metric, setMetric] = useState<UsageMetric>("cost");
   const trend = query.data?.trend;
   const shownGranularityRef = useRef(granularity);
+  const shownSpanRef = useRef(span);
   if (trend && !query.isPlaceholderData) {
     shownGranularityRef.current = granularity;
+    shownSpanRef.current = span;
   }
   const activeGranularity = query.isPlaceholderData
     ? shownGranularityRef.current
     : granularity;
+  const activeSpan = query.isPlaceholderData ? shownSpanRef.current : span;
   const hourDisabled = spanDays(span) > 7;
-  // 换筛选时先留着的旧数据属于上一个时间段：不按新时间段补（不然新旧两段混在一张图里）
-  const buckets =
-    !trend || query.isPlaceholderData
-      ? []
-      : trendBuckets(
-          granularity === "day" ? localDaySpan(span) : span,
-          granularity,
-          trend.map((point) => point.bucket),
-        );
+  // 换筛选时先留着的旧数据属于上一个时间段：沿用旧数据对应的 span 和 granularity 补齐空桶，避免过渡期间丢桶塌缩
+  const buckets = !trend
+    ? []
+    : trendBuckets(
+        activeGranularity === "day" ? localDaySpan(activeSpan) : activeSpan,
+        activeGranularity,
+        trend.map((point) => point.bucket),
+      );
   const filled = trend ? fillBuckets(trend, buckets, emptyPoint) : [];
   const rows: TrendChartPoint[] = trendRows(filled, activeGranularity).map(
     (row) => ({
@@ -93,6 +95,25 @@ export function UsageTrend({
     }),
   );
   const hasValue = filled.some((point) => metricValue(point, metric) > 0);
+  const hasRequests = filled.some((point) => point.requests > 0);
+  const hasTokens = filled.some((point) => point.totalTokens > 0);
+  const hasAnyUsage =
+    hasValue ||
+    hasRequests ||
+    hasTokens ||
+    filled.some((point) => point.actualCost > 0);
+  const alternateMetric: UsageMetric | null =
+    metric === "cost"
+      ? hasTokens
+        ? "tokens"
+        : hasRequests
+          ? "requests"
+          : null
+      : metric === "tokens"
+        ? hasRequests
+          ? "requests"
+          : null
+        : null;
   const every = Math.ceil(rows.length / MAX_SPOKEN_POINTS) || 1;
   const spoken = rows
     .filter((_, index) => index % every === 0)
@@ -196,6 +217,33 @@ export function UsageTrend({
               points: spoken,
             })}
           />
+        ) : hasAnyUsage ? (
+          <div className="flex min-h-[150px] flex-col items-center justify-center gap-2 text-center">
+            <p className="m-0 text-[12.5px] text-[var(--lk-ink-3)]">
+              {metric === "cost"
+                ? t("luchikey.usage.trend.zeroCost", {
+                    defaultValue:
+                      "这段时间有使用记录，但实际花费为 $0（如免费模型或未产生扣费）",
+                  })
+                : t("luchikey.usage.trend.zeroMetric", {
+                    metric: t(`luchikey.usage.metric.${metric}`),
+                    defaultValue:
+                      "这段时间有使用记录，但当前指标（{{metric}}）为 0",
+                  })}
+            </p>
+            {alternateMetric && (
+              <PillButton
+                variant="link"
+                size="sm"
+                onClick={() => setMetric(alternateMetric)}
+              >
+                {t("luchikey.usage.trend.switchMetric", {
+                  metric: t(`luchikey.usage.metric.${alternateMetric}`),
+                  defaultValue: "查看{{metric}}",
+                })}
+              </PillButton>
+            )}
+          </div>
         ) : (
           <p className="m-0 flex min-h-[150px] items-center justify-center text-[12.5px] text-[var(--lk-ink-3)]">
             {t("luchikey.usage.trend.empty")}

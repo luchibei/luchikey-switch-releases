@@ -89,4 +89,46 @@ describe("groupCapabilities", () => {
       ),
     ).toEqual([]);
   });
+
+  it("accepts 24:00 and HH:mm:ss peak windows and rejects zero-width or out-of-range times", () => {
+    const sub24 = group({
+      subscriptionType: "subscription",
+      peakRateEnabled: true,
+      peakRateMultiplier: 1.5,
+      peakStart: "18:00:00",
+      peakEnd: "24:00",
+    });
+    expect(groupCapabilities(t, sub24)).toEqual([
+      expect.objectContaining({
+        id: "peak",
+        label: "高峰 18:00:00–24:00 ×1.5",
+      }),
+    ]);
+
+    expect(
+      groupCapabilities(
+        t,
+        group({
+          subscriptionType: "subscription",
+          peakRateEnabled: true,
+          peakRateMultiplier: 1.5,
+          peakStart: "18:00",
+          peakEnd: "18:00:00",
+        }),
+      ),
+    ).toEqual([]);
+
+    expect(
+      groupCapabilities(
+        t,
+        group({
+          subscriptionType: "subscription",
+          peakRateEnabled: true,
+          peakRateMultiplier: 1.5,
+          peakStart: "18:00",
+          peakEnd: "24:01",
+        }),
+      ),
+    ).toEqual([]);
+  });
 });

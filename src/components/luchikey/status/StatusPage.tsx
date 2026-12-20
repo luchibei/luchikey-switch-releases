@@ -29,7 +29,7 @@ import { V2Section } from "./V2Section";
 import { V3Section } from "./V3Section";
 import type { V3JumpRequest } from "./useV3Window";
 import { v3IncidentJumpEnd } from "./v3Format";
-import { TONE_FOR_HEALTH, formatClock } from "./statusFormat";
+import { TONE_FOR_HEALTH, formatClock, rangeLabel } from "./statusFormat";
 
 /** V1 图例的四项（文案和 V2 的健康状态共用） */
 const V1_LEGEND_STATES = ["ok", "degraded", "down", "unknown"] as const;
@@ -60,6 +60,8 @@ export function StatusPage() {
     const switchedAccount = prevOwner !== null && prevOwner !== currentOwner;
     if (!loading && signedIn && !switchedAccount) return;
     setIncidentsOpen(false);
+    setV1Window("7d");
+    setV3Jump(undefined);
   }, [loading, signedIn, currentOwner]);
 
   const overview = status.data;
@@ -101,8 +103,13 @@ export function StatusPage() {
             intervalMinutes: v3Live.intervalMinutes,
             cellCount: v3Live.cellCount,
           }),
-        onJump: (end) =>
-          setV3Jump((prev) => ({ end, seq: (prev?.seq ?? 0) + 1 })),
+        onJump: (end, component) =>
+          setV3Jump((prev) => ({
+            end,
+            seq: (prev?.seq ?? 0) + 1,
+            componentId: component?.id,
+            componentName: component?.name,
+          })),
       }
     : undefined;
 
@@ -277,24 +284,31 @@ export function StatusPage() {
                       </StatusPill>
                     )}
                   </div>
-                  {/* V2 的更新时间跟着所选范围和筛选，在 V2 区的状态行里显示 */}
-                  {overview.mode !== "v2" &&
-                    (overview.dataThrough ? (
-                      <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
-                        {t("luchikey.status.dataThrough", {
-                          time: formatClock(
-                            overview.dataThrough,
-                            i18n.language,
-                          ),
-                        })}
+                  {/* V2 的顶部汇总始终是未筛选的近 90 分钟全部可见分组，标明范围避免与下方筛选/时间范围混淆 */}
+                  {overview.mode === "v2" ? (
+                    <span className="text-[12px] text-[var(--lk-ink-3)]">
+                      {t("luchikey.statusV2.overviewScope", {
+                        range: rangeLabel(t, "90m"),
+                        defaultValue: i18n.language
+                          .toLowerCase()
+                          .startsWith("zh")
+                          ? "全部可见分组 · 近 {{range}}（不受下方筛选影响）"
+                          : "All visible groups · last {{range}} (unfiltered)",
+                      })}
+                    </span>
+                  ) : overview.dataThrough ? (
+                    <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
+                      {t("luchikey.status.dataThrough", {
+                        time: formatClock(overview.dataThrough, i18n.language),
+                      })}
+                    </span>
+                  ) : (
+                    overview.mode === "v3" && (
+                      <span className="text-[12px] text-[var(--lk-ink-3)]">
+                        {t("luchikey.status.v3.noData")}
                       </span>
-                    ) : (
-                      overview.mode === "v3" && (
-                        <span className="text-[12px] text-[var(--lk-ink-3)]">
-                          {t("luchikey.status.v3.noData")}
-                        </span>
-                      )
-                    ))}
+                    )
+                  )}
                 </div>
 
                 {overview.mode === "v2" && overview.v2 && (
@@ -316,6 +330,7 @@ export function StatusPage() {
                 )}
                 {overview.mode === "v1" && overview.v1 && (
                   <V1Monitors
+                    key={currentOwner ?? "signed-out"}
                     items={overview.v1.items}
                     window={v1Window}
                     onWindowChange={setV1Window}

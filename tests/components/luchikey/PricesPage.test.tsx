@@ -138,9 +138,20 @@ describe("PricesPage", () => {
     expect(
       screen.getByText(/充值 ¥1 = \$1 平台美元，以下为实际人民币价格/),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "¥ CNY" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "$ USD" })).toBeNull();
+    expect(screen.getByRole("button", { name: "¥ CNY" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "$ USD" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
     expect(screen.queryByText(/展示汇率：1 USD = 7\.2 CNY/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "$ USD" }));
+    expect(screen.getByText(/\$0\.3333/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "¥ CNY" }));
+    expect(screen.getByText(/¥2\.40/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /按模型|By model/ }));
     expect(screen.getByText(/Claude 特价/)).toBeInTheDocument();

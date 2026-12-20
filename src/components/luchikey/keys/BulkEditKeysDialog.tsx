@@ -1,12 +1,20 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { Pencil } from "lucide-react";
+import { Pencil, TriangleAlert } from "lucide-react";
+import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
   DialogActions,
   DialogHeading,
   FIELD_CLASS,
-  FormErrorAlert,
   PillButton,
   SegmentedSwitch,
 } from "@/components/luchikey/kit";
@@ -14,9 +22,12 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import type { RelayAppId } from "@/config/edition";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { keyEditApi } from "@/lib/api/relayKeyEdit";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
+import { relayBaseUrlFor, supportedTools } from "@/lib/luchikey/keyTools";
+import { formatAppList } from "@/lib/luchikey/relay";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
@@ -31,16 +42,23 @@ import {
 } from "./bulkEditForm";
 import { formatBulkFailureLines, runBulk } from "./bulkKeyActions";
 import { AllowedModelsPicker } from "./AllowedModelsPicker";
-import { ExtraGroupsPicker } from "./ExtraGroupsPicker";
+import { ExtraGroupsPicker, unavailableGroupIds } from "./ExtraGroupsPicker";
 import { GroupSelector } from "./GroupSelector";
+import {
+  toolsUsingKey,
+  unreadyToolApps,
+  type ToolKeyState,
+} from "./useToolKeys";
 
 interface BulkEditKeysDialogProps {
   keys: readonly RelayApiKey[];
   open: boolean;
   groups: RelayGroup[];
   groupRates?: RelayGroupRates;
+  toolKeys?: Record<RelayAppId, ToolKeyState>;
   onClose: () => void;
   onSuccess: () => void;
+  onPartialFailure?: (failedIds: number[]) => void;
 }
 
 export function BulkEditKeysDialog({
@@ -48,8 +66,10 @@ export function BulkEditKeysDialog({
   open,
   groups,
   groupRates,
+  toolKeys,
   onClose,
   onSuccess,
+  onPartialFailure,
 }: BulkEditKeysDialogProps) {
   const [busy, setBusy] = useState(false);
 
@@ -69,10 +89,12 @@ export function BulkEditKeysDialog({
             initialKeys={keys}
             groups={groups}
             groupRates={groupRates}
+            toolKeys={toolKeys}
             busy={busy}
             onBusyChange={setBusy}
             onClose={onClose}
             onSuccess={onSuccess}
+            onPartialFailure={onPartialFailure}
           />
         )}
       </DialogContent>
@@ -84,20 +106,25 @@ function BulkEditBody({
   initialKeys,
   groups,
   groupRates,
+  toolKeys,
   busy,
   onBusyChange,
   onClose,
   onSuccess,
+  onPartialFailure,
 }: {
   initialKeys: readonly RelayApiKey[];
   groups: RelayGroup[];
   groupRates?: RelayGroupRates;
+  toolKeys?: Record<RelayAppId, ToolKeyState>;
   busy: boolean;
   onBusyChange: (busy: boolean) => void;
   onClose: () => void;
   onSuccess: () => void;
+  onPartialFailure?: (failedIds: number[]) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const multiGroupEnabled =
@@ -106,9 +133,25 @@ function BulkEditBody({
   const [values, setValues] = useState<BulkEditFormValues>(
     INITIAL_BULK_EDIT_VALUES,
   );
+  const [outOfGroupModels, setOutOfGroupModels] = useState<readonly string[]>(
+    [],
+  );
   const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
   const [error, setError] = useState<string | null>(null);
   const [failures, setFailures] = useState<string[]>([]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      onBusyChange(false);
+    };
+  }, [onBusyChange]);
+
+  const handleOutOfGroupChange = useCallback((models: readonly string[]) => {
+    setOutOfGroupModels(models);
+  }, []);
 
   const set = <K extends keyof BulkEditFormValues>(
     field: K,
@@ -117,6 +160,20 @@ function BulkEditBody({
     setValues((current) => ({ ...current, [field]: value }));
     setError(null);
   };
+
+  const warning = useMemo(
+    () =>
+      bulkChangeWarning(
+        t,
+        locale,
+        targets,
+        values,
+        groups,
+        toolKeys,
+        multiGroupEnabled,
+      ),
+    [t, locale, targets, values, groups, toolKeys, multiGroupEnabled],
+  );
 
   const ids = {
     quota: useId(),
@@ -135,6 +192,30 @@ function BulkEditBody({
     const effectiveValues = multiGroupEnabled
       ? values
       : { ...values, applyExtraGroups: false, extraGroupIds: [] };
+    if (effectiveValues.applyGroup) {
+      if (groups.length === 0) {
+        setError(t("luchikey.extraGroups.notLoaded"));
+        return;
+      }
+      if (
+        effectiveValues.groupId &&
+        !groups.some((group) => String(group.id) === effectiveValues.groupId)
+      ) {
+        setError(
+          t("luchikey.extraGroups.primaryUnavailable", {
+            id: effectiveValues.groupId,
+          }),
+        );
+        return;
+      }
+      if (
+        effectiveValues.applyExtraGroups &&
+        unavailableGroupIds(effectiveValues.extraGroupIds, groups).length > 0
+      ) {
+        setError(t("luchikey.extraGroups.unavailableHint"));
+        return;
+      }
+    }
     const diff = bulkUpdateFromForm(effectiveValues);
     if ("problem" in diff) {
       if (diff.problem === "nothingChecked") {
@@ -142,6 +223,16 @@ function BulkEditBody({
       } else {
         setError(t(`luchikey.keyEdit.${diff.problem}`));
       }
+      return;
+    }
+    if (effectiveValues.applyAllowedModels && outOfGroupModels.length > 0) {
+      setError(
+        t("luchikey.keyTools.allowedModels.outOfGroupSaveError", {
+          count: outOfGroupModels.length,
+          defaultValue:
+            "有 {{count}} 个已选模型不在当前分组中，请先移除不支持的模型或清空模型白名单后再保存。",
+        }),
+      );
       return;
     }
 
@@ -158,7 +249,9 @@ function BulkEditBody({
         reportError,
       );
 
-      if (!isSameSessionTarget(queryClient, profile)) return;
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, profile)) {
+        return;
+      }
 
       void queryClient.invalidateQueries({ queryKey: relayQueryKeys.keys });
       void queryClient.invalidateQueries({
@@ -166,6 +259,9 @@ function BulkEditBody({
       });
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.accountUsage,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.keyRisks,
       });
 
       if (result.failed.length === 0 && result.skipped.length === 0) {
@@ -179,6 +275,10 @@ function BulkEditBody({
       }
 
       const lines = formatBulkFailureLines(t, result);
+      const remaining = [
+        ...result.failed.map((f) => f.item),
+        ...result.skipped,
+      ];
       setFailures(lines);
       toast.error(
         t("luchikey.keyTools.bulk.partialDone", {
@@ -186,10 +286,11 @@ function BulkEditBody({
           failed: result.failed.length + result.skipped.length,
         }),
       );
-      setTargets([...result.failed.map((f) => f.item), ...result.skipped]);
+      setTargets(remaining);
+      onPartialFailure?.(remaining.map((item) => item.id));
     } finally {
       inFlightRef.current = false;
-      onBusyChange(false);
+      if (mountedRef.current) onBusyChange(false);
     }
   };
 
@@ -225,11 +326,14 @@ function BulkEditBody({
               groupRates={groupRates}
               listMaxHeightClass="max-h-[200px]"
               onChange={(value) => {
-                set("groupId", value);
-                set(
-                  "extraGroupIds",
-                  values.extraGroupIds.filter((id) => String(id) !== value),
-                );
+                setValues((current) => ({
+                  ...current,
+                  groupId: value,
+                  extraGroupIds: current.extraGroupIds.filter(
+                    (id) => String(id) !== value,
+                  ),
+                }));
+                setError(null);
               }}
             />
             {multiGroupEnabled && values.groupId && groups.length > 1 && (
@@ -398,6 +502,7 @@ function BulkEditBody({
               }
               value={values.allowedModels ?? []}
               onChange={(next) => set("allowedModels", next)}
+              onOutOfGroupChange={handleOutOfGroupChange}
               disabled={busy}
             />
           </BulkSection>
@@ -435,22 +540,33 @@ function BulkEditBody({
             />
           </BulkSection>
         </fieldset>
-
-        {failures.length > 0 && (
-          <div className="rounded-[14px] bg-[var(--lk-status-exhausted-bg)] p-3 text-[12px] text-[var(--lk-status-exhausted-fg)]">
-            <p className="m-0 mb-1 font-bold">
-              {t("luchikey.keyTools.bulk.retryHint")}
-            </p>
-            <ul className="m-0 flex list-none flex-col gap-0.5 ps-0">
-              {failures.map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {error && <FormErrorAlert>{error}</FormErrorAlert>}
       </div>
-      <DialogActions>
+      {(warning || failures.length > 0) && (
+        <div className="flex flex-col gap-2 px-7 pt-2">
+          {warning && (
+            <p className="m-0 flex items-start gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[12.5px] font-medium leading-[18px] text-[var(--lk-status-warn-fg)]">
+              <TriangleAlert
+                aria-hidden="true"
+                className="lk-icon mt-px h-4 w-4 shrink-0"
+              />
+              <span className="min-w-0">{warning}</span>
+            </p>
+          )}
+          {failures.length > 0 && (
+            <div className="max-h-[120px] overflow-y-auto rounded-[14px] bg-[var(--lk-status-exhausted-bg)] p-3 text-[12px] text-[var(--lk-status-exhausted-fg)]">
+              <p className="m-0 mb-1 font-bold">
+                {t("luchikey.keyTools.bulk.retryHint")}
+              </p>
+              <ul className="m-0 flex list-none flex-col gap-0.5 ps-0">
+                {failures.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+      <DialogActions error={error}>
         <PillButton
           type="button"
           variant="muted"
@@ -465,6 +581,91 @@ function BulkEditBody({
       </DialogActions>
     </form>
   );
+}
+
+function bulkChangeWarning(
+  t: ReturnType<typeof useTranslation>["t"],
+  locale: string,
+  targets: readonly RelayApiKey[],
+  values: BulkEditFormValues,
+  groups: readonly RelayGroup[],
+  toolKeys: Record<RelayAppId, ToolKeyState> | undefined,
+  multiGroupEnabled: boolean,
+): string | null {
+  if (!toolKeys || targets.length === 0) return null;
+  const formatApps = (apps: readonly RelayAppId[]) =>
+    formatAppList(
+      apps.map((app) => APP_DISPLAY_NAME[app]),
+      locale,
+    );
+  const inUseApps = [
+    ...new Set(targets.flatMap((key) => toolsUsingKey(toolKeys, key.key))),
+  ];
+  const unready = unreadyToolApps(toolKeys);
+
+  if (values.applyStatus && !values.active) {
+    if (inUseApps.length > 0) {
+      return t("luchikey.keyTools.bulk.disableMessage", {
+        apps: formatApps(inUseApps),
+      });
+    }
+    if (unready.length > 0) {
+      return t("luchikey.keyTools.bulk.disableUnknownMessage", {
+        apps: formatApps(unready),
+      });
+    }
+  }
+
+  if (values.applyGroup && values.groupId && inUseApps.length > 0) {
+    const primary = Number(values.groupId);
+    const lost = new Set<RelayAppId>();
+    let baseUrlChanges = false;
+    for (const key of targets) {
+      const usedBy = toolsUsingKey(toolKeys, key.key);
+      if (usedBy.length === 0) continue;
+      const beforeTools = supportedTools(key, groups);
+      const nextGroupIds =
+        multiGroupEnabled && values.applyExtraGroups
+          ? [
+              ...new Set([
+                primary,
+                ...values.extraGroupIds.filter((id) => id !== primary),
+              ]),
+            ]
+          : [
+              primary,
+              ...(key.groupIds ?? []).filter(
+                (id) => id !== key.groupId && id !== primary,
+              ),
+            ];
+      const nextShape = {
+        groupId: primary,
+        groupIds: nextGroupIds,
+        group: groups.find((g) => g.id === primary) ?? null,
+      };
+      const afterTools = supportedTools(nextShape, groups);
+      for (const app of usedBy) {
+        if (beforeTools.includes(app) && !afterTools.includes(app)) {
+          lost.add(app);
+        }
+      }
+      if (relayBaseUrlFor(key, groups) !== relayBaseUrlFor(nextShape, groups)) {
+        baseUrlChanges = true;
+      }
+    }
+    if (lost.size > 0) {
+      return t("luchikey.keyEdit.groupLosesTools", {
+        apps: formatApps([...lost]),
+      });
+    }
+    if (baseUrlChanges) {
+      return t("luchikey.extraGroups.baseUrlChanges", {
+        apps: formatApps(inUseApps),
+      });
+    }
+  }
+
+  return null;
 }
 
 function BulkSection({

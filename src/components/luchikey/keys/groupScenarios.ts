@@ -57,9 +57,12 @@ export function pickGroupForScenario(
       (g) =>
         !g.claudeCodeOnly &&
         !g.allowImageGeneration &&
-        platformOf(g) !== "anthropic",
+        platformOf(g) !== "anthropic" &&
+        platformOf(g) !== "typesafe",
     );
-    const fallback = groups.filter((g) => !g.claudeCodeOnly);
+    const fallback = groups.filter(
+      (g) => !g.claudeCodeOnly && platformOf(g) !== "typesafe",
+    );
     candidates = primary.length > 0 ? primary : fallback;
   } else {
     candidates = groups.filter((g) => Boolean(g.allowImageGeneration));

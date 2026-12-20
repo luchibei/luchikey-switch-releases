@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import { Medal } from "lucide-react";
 import { StatusPill } from "@/components/luchikey/kit";
@@ -45,7 +46,7 @@ function anonymousNumber(label: string, index: number): number {
  * 这里只显示「其他用户 #N」；列和按模型一样，吞吐两列只在站点允许时出现。
  * 被限流（每人 10 秒 30 次）时保留上次的数据，表格上方说一句没能更新。
  */
-export function V2UsersTable({
+export const V2UsersTable = memo(function V2UsersTable({
   query,
   ctx,
   showThroughput,
@@ -114,7 +115,7 @@ export function V2UsersTable({
       )}
     </QueryShell>
   );
-}
+});
 
 function UsersHead({ showThroughput }: { showThroughput: boolean }) {
   const { t } = useTranslation();
@@ -196,7 +197,7 @@ function RankBadge({ rank }: { rank: number }) {
   );
 }
 
-function UserRowView({
+const UserRowView = memo(function UserRowView({
   row,
   index,
   showThroughput,
@@ -279,4 +280,4 @@ function UserRowView({
       )}
     </tr>
   );
-}
+});

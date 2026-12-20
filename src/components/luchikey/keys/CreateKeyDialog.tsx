@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, KeyRound } from "lucide-react";
@@ -65,8 +65,8 @@ interface CreateKeyDialogProps {
   groupsLoading?: boolean;
   groupRates?: RelayGroupRates;
   initialGroupId?: number | null;
-  /** 建好之后（刷新列表） */
-  onCreated: () => void;
+  /** 建好之后（刷新列表，同时传回刚创建的 Key） */
+  onCreated: (created: RelayApiKey) => void;
   onUseElsewhere?: (apiKey: RelayApiKey) => void;
 }
 
@@ -86,12 +86,20 @@ export function CreateKeyDialog({
   const [submitting, setSubmitting] = useState(false);
   const [applying, setApplying] = useState(false);
 
+  const closeDialog = () => {
+    setCreated(null);
+    setApplying(false);
+    onOpenChange(false);
+  };
+
   useEffect(() => {
-    if (open) {
+    if (!open) {
       setCreated(null);
       setApplying(false);
     }
   }, [open]);
+
+  const activeCreated = open ? created : null;
 
   return (
     <Dialog
@@ -106,23 +114,23 @@ export function CreateKeyDialog({
       }}
     >
       <DialogContent
-        className={created ? NARROW_DIALOG_CLASS : "max-w-[620px]"}
+        className={activeCreated ? NARROW_DIALOG_CLASS : "max-w-[620px]"}
         data-testid="lk-create-key-dialog"
       >
-        {created ? (
+        {activeCreated ? (
           <ApplyKeyStep
-            apiKey={created}
+            apiKey={activeCreated}
             groups={groups}
             onApplyingChange={setApplying}
             onUseElsewhere={
               onUseElsewhere
                 ? (key) => {
-                    onOpenChange(false);
+                    closeDialog();
                     onUseElsewhere(key);
                   }
                 : undefined
             }
-            onDone={() => onOpenChange(false)}
+            onDone={closeDialog}
           />
         ) : (
           <FormStep
@@ -130,11 +138,11 @@ export function CreateKeyDialog({
             groupsLoading={groupsLoading}
             groupRates={groupRates}
             initialGroupId={initialGroupId}
-            onCancel={() => onOpenChange(false)}
+            onCancel={closeDialog}
             onSubmittingChange={setSubmitting}
             onCreated={(key) => {
               setCreated(key);
-              onCreated();
+              onCreated(key);
               toast.success(t("luchikey.keys.created", { name: key.name }));
             }}
           />
@@ -200,6 +208,12 @@ function FormStep({
   // 「同时使用其他分组」（可选）
   const [extraGroupIds, setExtraGroupIds] = useState<number[]>([]);
   const [allowedModels, setAllowedModels] = useState<string[]>([]);
+  const [outOfGroupModels, setOutOfGroupModels] = useState<readonly string[]>(
+    [],
+  );
+  const handleOutOfGroupChange = useCallback((models: readonly string[]) => {
+    setOutOfGroupModels(models);
+  }, []);
   const [quota, setQuota] = useState("");
   const [expiryMode, setExpiryMode] = useState<CreateExpiryMode>("never");
   const [customExpiryAt, setCustomExpiryAt] = useState("");
@@ -347,7 +361,9 @@ function FormStep({
 
   const submit = async () => {
     if (submitting || inFlightRef.current) return;
-    if (!groupId) return setError(t("luchikey.keys.needGroup"));
+    if (!groupId || !selectedGroup) {
+      return setError(t("luchikey.keys.needGroup"));
+    }
     const effectiveName = name.trim() || selectedGroup?.name.trim() || "";
     const nextFieldErrors: CreateKeyFieldErrors = {};
     if (!effectiveName) nextFieldErrors.name = t("luchikey.keys.needName");
@@ -408,6 +424,16 @@ function FormStep({
     if (multiGroupEnabled && unavailableGroupIds(extraGroupIds, groups).length > 0) {
       setMoreOpen(true);
       return setError(t("luchikey.extraGroups.unavailableHint"));
+    }
+    if (allowedModels.length > 0 && outOfGroupModels.length > 0) {
+      setMoreOpen(true);
+      return setError(
+        t("luchikey.keyTools.allowedModels.outOfGroupSaveError", {
+          count: outOfGroupModels.length,
+          defaultValue:
+            "有 {{count}} 个已选模型不在当前分组中，请先移除不支持的模型或清空模型白名单后再保存。",
+        }),
+      );
     }
     const firstInvalid = (
       [
@@ -519,9 +545,11 @@ function FormStep({
               disabled={submitting}
               onSelect={(scenario, picked) => {
                 setActiveScenario(scenario);
-                setAllowedModels([]);
                 if (picked) {
                   const value = String(picked.id);
+                  if (value !== groupId) {
+                    setAllowedModels([]);
+                  }
                   setGroupId(value);
                   setExtraGroupIds((current) =>
                     current.filter((id) => String(id) !== value),
@@ -536,11 +564,13 @@ function FormStep({
               groupRates={groupRates}
               loading={groupsLoading}
               disabled={submitting}
-              listMaxHeightClass="max-h-none"
+              listMaxHeightClass="max-h-[240px]"
               onChange={(value) => {
+                if (value !== groupId) {
+                  setAllowedModels([]);
+                }
                 setGroupId(value);
                 setActiveScenario(null);
-                setAllowedModels([]);
                 // 选成主分组的那个不再算「其他分组」
                 setExtraGroupIds((current) =>
                   current.filter((id) => String(id) !== value),
@@ -607,27 +637,27 @@ function FormStep({
               onClick={() => setMoreOpen((open) => !open)}
               className="flex w-full items-center justify-between gap-2 rounded-[14px] px-3 py-2 text-start text-[13px] font-bold text-[var(--lk-ink-1)] hover:bg-[var(--lk-fill)]"
             >
-              <span className="min-w-0 truncate">
+              <span className="shrink-0">
                 {t("luchikey.keys.moreOptions")}
               </span>
-              <span className="flex shrink-0 items-center gap-1.5">
+              <span className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1.5">
                 {!moreOpen &&
                   advancedBadges.map((badge) => (
                     <span
                       key={badge}
-                      className="rounded-full bg-[var(--lk-selected)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lk-ink-1)]"
+                      className="max-w-full truncate rounded-full bg-[var(--lk-selected)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lk-ink-1)]"
                     >
                       {badge}
                     </span>
                   ))}
-                <ChevronDown
-                  aria-hidden="true"
-                  className={cn(
-                    "lk-icon h-4 w-4 text-[var(--lk-ink-icon)] motion-safe:transition-transform",
-                    moreOpen && "rotate-180",
-                  )}
-                />
               </span>
+              <ChevronDown
+                aria-hidden="true"
+                className={cn(
+                  "lk-icon h-4 w-4 shrink-0 text-[var(--lk-ink-icon)] motion-safe:transition-transform",
+                  moreOpen && "rotate-180",
+                )}
+              />
             </button>
 
             {moreOpen && (
@@ -700,7 +730,11 @@ function FormStep({
                         : [Number(groupId)]
                     }
                     value={allowedModels}
-                    onChange={setAllowedModels}
+                    onChange={(next) => {
+                      setAllowedModels(next);
+                      setError(null);
+                    }}
+                    onOutOfGroupChange={handleOutOfGroupChange}
                     disabled={submitting}
                   />
                 )}
@@ -789,8 +823,12 @@ function FormStep({
             >
               {t("luchikey.keys.cancel")}
             </PillButton>
-            {/* 没选分组时不能点：左边那行已经写着「请先选择一个分组」 */}
-            <PillButton type="submit" loading={submitting} disabled={!groupId}>
+            {/* 没选分组或所选分组已失效时不能点：左边那行已经写着「请先选择一个分组」 */}
+            <PillButton
+              type="submit"
+              loading={submitting}
+              disabled={!selectedGroup}
+            >
               {submitting
                 ? t("luchikey.keys.creating")
                 : t("luchikey.keys.createSubmit")}

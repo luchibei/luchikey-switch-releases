@@ -158,13 +158,39 @@ describe("UsageLogTable", () => {
 
     const dataRow = screen.getByText("claude-sonnet-4-6").closest("tr")!;
     expect(dataRow).toHaveAttribute("tabindex", "0");
+    expect(dataRow).toHaveAttribute("aria-expanded", "false");
     dataRow.focus();
     await user.keyboard("{Enter}");
+    expect(dataRow).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("req-table-1")).toBeInTheDocument();
+
+    const detailViewport = screen.getByTestId("lk-usage-table-detail-viewport");
+    expect(detailViewport).toHaveClass("sticky", "left-0", "max-w-full");
+    expect(detailViewport.style.width).toBe("var(--lk-table-viewport-w, 100%)");
 
     dataRow.focus();
     await user.keyboard(" ");
+    expect(dataRow).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("req-table-1")).toBeNull();
+  });
+
+  it("uses .ui-checkbox without undefined --lk-accent on column visibility toggles", async () => {
+    const user = userEvent.setup();
+    const qc = createTestQueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <UsageLogTable
+          logs={logsQuery}
+          sort={{ by: "created_at", order: "desc" }}
+          onSortChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "列" }));
+    const groupCheckbox = screen.getByLabelText("分组");
+    expect(groupCheckbox).toHaveClass("ui-checkbox");
+    expect(groupCheckbox.className).not.toContain("--lk-accent");
   });
 
   it("falls back to default columns on invalid localStorage JSON", () => {

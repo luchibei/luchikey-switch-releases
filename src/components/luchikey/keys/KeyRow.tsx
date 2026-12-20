@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { memo, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { CircleAlert, RotateCcw, ShieldCheck } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
@@ -108,7 +108,7 @@ export interface KeyRowProps {
  * 操作、分组 / 可用于 / 花费，最下面是额度条。放不下时明细换到卡面下面。
  * 在行上右键（或焦点在行里时按 Shift+F10 / 菜单键）弹出和「⋯」同一组操作。
  */
-export function KeyRow(props: KeyRowProps) {
+export const KeyRow = memo(function KeyRow(props: KeyRowProps) {
   if (props.acknowledgedRiskCount !== undefined) {
     return (
       <KeyRowBody
@@ -118,7 +118,7 @@ export function KeyRow(props: KeyRowProps) {
     );
   }
   return <KeyRowWithRiskQuery props={props} />;
-}
+});
 
 function KeyRowWithRiskQuery({ props }: { props: KeyRowProps }) {
   const acknowledgedRiskCount = useAcknowledgedKeyRiskCount(props.apiKey.id);
@@ -182,7 +182,7 @@ function KeyRowBody({
     canResetQuota,
   } = keyRowView(t, apiKey, rowGroups, currentNow);
   const groupText = keyGroupText(t, apiKey, rowGroups, groupRates);
-  const menu = keyMenuActions(props);
+  const menu = keyMenuActions(props, currentNow);
 
   const shield = ipShieldLabel(
     t,
@@ -392,6 +392,7 @@ function KeyRowBody({
                 inUseBy={inUseBy}
                 disabled={isStudioManagedKey(apiKey) || applying !== null}
                 onOpenMultiEdit={() => onRecover?.("group")}
+                onEditKey={props.onEdit}
               >
                 {groupText}
               </GroupQuickChange>

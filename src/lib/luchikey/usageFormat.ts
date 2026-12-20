@@ -5,6 +5,24 @@ import type { UsageLog } from "@/lib/api/relayUsage";
  * 单次请求的花费很小，显示到 4–6 位小数；退款后的实际花费按网关给的净额算。
  */
 
+const MAX_INTL_CACHE = 64;
+const numberFormatCache = new Map<string, Intl.NumberFormat>();
+
+function getCachedNumberFormat(
+  key: string,
+  create: () => Intl.NumberFormat,
+): Intl.NumberFormat {
+  const cached = numberFormatCache.get(key);
+  if (cached) return cached;
+  const created = create();
+  if (numberFormatCache.size >= MAX_INTL_CACHE) {
+    const oldest = numberFormatCache.keys().next().value;
+    if (oldest !== undefined) numberFormatCache.delete(oldest);
+  }
+  numberFormatCache.set(key, created);
+  return created;
+}
+
 const COMPACT_UNITS = [
   { value: 1e9, suffix: "B" },
   { value: 1e6, suffix: "M" },
@@ -15,10 +33,19 @@ const COMPACT_UNITS = [
 export function formatTokens(value: number, locale?: string): string {
   const amount = Number.isFinite(value) ? value : 0;
   const unit = COMPACT_UNITS.find((item) => Math.abs(amount) >= item.value);
-  if (!unit) return new Intl.NumberFormat(locale).format(Math.round(amount));
-  const scaled = new Intl.NumberFormat(locale, {
-    maximumFractionDigits: 2,
-  }).format(amount / unit.value);
+  if (!unit) {
+    return getCachedNumberFormat(
+      `int:${locale ?? ""}`,
+      () => new Intl.NumberFormat(locale),
+    ).format(Math.round(amount));
+  }
+  const scaled = getCachedNumberFormat(
+    `compact2:${locale ?? ""}`,
+    () =>
+      new Intl.NumberFormat(locale, {
+        maximumFractionDigits: 2,
+      }),
+  ).format(amount / unit.value);
   return `${scaled}${unit.suffix}`;
 }
 
@@ -27,10 +54,14 @@ export function formatDuration(ms: number | null, locale?: string): string {
   if (ms === null || !Number.isFinite(ms) || ms < 0) return "—";
   if (ms < 1000) return `${Math.round(ms)} ms`;
   if (ms < 60_000) {
-    return `${new Intl.NumberFormat(locale, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(ms / 1000)} s`;
+    return `${getCachedNumberFormat(
+      `sec2:${locale ?? ""}`,
+      () =>
+        new Intl.NumberFormat(locale, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        }),
+    ).format(ms / 1000)} s`;
   }
   if (ms < 3_600_000) {
     const totalSeconds = Math.round(ms / 1000);
@@ -55,13 +86,17 @@ export function pricePerMillion(cost: number, tokens: number): number | null {
 /** 美元，小数位固定（用量的花费常常不到一分钱） */
 export function formatCost(value: number, digits: number, locale?: string) {
   const amount = Number.isFinite(value) ? value : 0;
-  return new Intl.NumberFormat(locale, {
-    style: "currency",
-    currency: "USD",
-    currencyDisplay: "narrowSymbol",
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  }).format(amount);
+  return getCachedNumberFormat(
+    `cost:${digits}:${locale ?? ""}`,
+    () =>
+      new Intl.NumberFormat(locale, {
+        style: "currency",
+        currency: "USD",
+        currencyDisplay: "narrowSymbol",
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      }),
+  ).format(amount);
 }
 
 type CostFields = Pick<
@@ -110,10 +145,14 @@ export function cacheHitRate(counts: {
 /** 百分比，一位小数 */
 export function formatPercent(rate: number | null, locale?: string): string {
   if (rate === null || !Number.isFinite(rate)) return "—";
-  return new Intl.NumberFormat(locale, {
-    style: "percent",
-    maximumFractionDigits: 1,
-  }).format(rate);
+  return getCachedNumberFormat(
+    `pct1:${locale ?? ""}`,
+    () =>
+      new Intl.NumberFormat(locale, {
+        style: "percent",
+        maximumFractionDigits: 1,
+      }),
+  ).format(rate);
 }
 
 /** 网关的模型名可能带映射链（`a→b`）：拆成几段显示 */

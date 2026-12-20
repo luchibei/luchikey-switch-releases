@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ChevronLeft,
@@ -24,7 +24,10 @@ const P = "luchikey.status.v3.incidents";
 /** 事件跳到状态条：resolve 给出要看的 end（null 不给入口），onJump 关闭对话框并跳过去 */
 export interface IncidentJump {
   resolve: (startedAt: string) => number | "latest" | null;
-  onJump: (end: number | "latest") => void;
+  onJump: (
+    end: number | "latest",
+    component?: { id: number; name: string },
+  ) => void;
 }
 
 export function IncidentsDialog({
@@ -45,17 +48,30 @@ export function IncidentsDialog({
   // 进行中事件的时长按本机时钟算到现在（只影响显示）
   const nowMs = Date.now();
 
+  // 外部关闭弹窗（如切号 / 退出登录）时同步重置页码
+  useEffect(() => {
+    if (!open) setPage(1);
+  }, [open]);
+
+  // 总条数缩小时夹紧当前页，避免停在空页
+  useEffect(() => {
+    if (!data || query.isPlaceholderData) return;
+    const size = Math.max(1, data.pageSize);
+    const maxPages = Math.max(1, Math.ceil(data.total / size));
+    if (page > maxPages) setPage(maxPages);
+  }, [data, query.isPlaceholderData, page]);
+
   const handleOpenChange = (next: boolean) => {
     if (!next) setPage(1);
     onOpenChange(next);
   };
 
-  const jumpFor = (startedAt: string) => {
-    const target = jump?.resolve(startedAt) ?? null;
+  const jumpFor = (item: (typeof items)[number]) => {
+    const target = jump?.resolve(item.startedAt) ?? null;
     if (target === null || !jump) return undefined;
     return () => {
       handleOpenChange(false);
-      jump.onJump(target);
+      jump.onJump(target, { id: item.componentId, name: item.componentName });
     };
   };
 
@@ -114,7 +130,7 @@ export function IncidentsDialog({
                 item={item}
                 locale={locale}
                 nowMs={nowMs}
-                onViewInStrip={jumpFor(item.startedAt)}
+                onViewInStrip={jumpFor(item)}
               />
             ))}
           </div>

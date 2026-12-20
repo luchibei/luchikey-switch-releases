@@ -110,7 +110,7 @@ describe("V3 search and collapse", () => {
     expect(screen.getByText("Claude 标准")).toBeInTheDocument();
   });
 
-  it("collapses categories and keeps search and collapse across paging", async () => {
+  it("auto-expands collapsed categories while searching and restores collapse when cleared (P0-33)", async () => {
     setup();
     await screen.findByText("Codex");
     const toggle = screen.getByRole("button", { name: /3 个组件/ });
@@ -119,7 +119,7 @@ describe("V3 search and collapse", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("Claude 标准")).toBeNull();
 
-    fireEvent.change(search(), { target: { value: "claude" } });
+    // 翻页时未搜索仍保留折叠状态
     const older = screen.getByRole("button", { name: "更早的时段" });
     fireEvent.click(older);
     await screen.findByText("正在查看历史时段，不会自动刷新");
@@ -129,8 +129,23 @@ describe("V3 search and collapse", () => {
         "false",
       ),
     );
-    expect(search()).toHaveValue("claude");
+
+    // 搜索命中折叠分类下的组件时自动展开展示，不隐藏命中结果
+    fireEvent.change(search(), { target: { value: "opus" } });
+    expect(screen.getByText("Claude Max")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /1 个组件/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
     expect(screen.queryByText("Codex")).toBeNull();
+
+    // 清空搜索后恢复用户之前的折叠状态
+    fireEvent.change(search(), { target: { value: "" } });
+    expect(screen.getByRole("button", { name: /3 个组件/ })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(screen.queryByText("Claude 标准")).toBeNull();
   });
 
   it("explains a category with its description", async () => {

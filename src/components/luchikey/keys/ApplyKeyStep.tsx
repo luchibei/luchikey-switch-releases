@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { Activity, Check, Copy, PlugZap, Share2 } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
@@ -18,6 +19,11 @@ import {
   relayBaseUrlFor,
   supportedTools,
 } from "@/lib/luchikey/keyTools";
+import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { usePublicSettings } from "../account/queries";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -27,6 +33,14 @@ import { RevealKeyRow } from "./RevealKeyRow";
 import { useKeyTests } from "./useKeyTests";
 
 const TOOL_MARK_SIZE = 32;
+
+function useSafeReportError(): ((error: unknown) => void) | undefined {
+  try {
+    return useRelayAccount().reportError;
+  } catch {
+    return undefined;
+  }
+}
 
 interface ApplyKeyStepProps {
   apiKey: RelayApiKey;
@@ -48,6 +62,8 @@ export function ApplyKeyStep({
   onDone,
 }: ApplyKeyStepProps) {
   const { t, i18n } = useTranslation();
+  const queryClient = useQueryClient();
+  const reportError = useSafeReportError();
   const applyKey = useApplyRelayKey();
   const publicSettings = usePublicSettings().data;
   const tools = supportedTools(apiKey, groups);
@@ -67,6 +83,13 @@ export function ApplyKeyStep({
   const [applying, setApplying] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     onApplyingChange?.(applying);
@@ -85,6 +108,7 @@ export function ApplyKeyStep({
     if (inFlightRef.current || applying) return;
     inFlightRef.current = true;
     setApplying(true);
+    const target = captureProfileTarget(queryClient);
     try {
       const results = await applyKey({
         apiKey: apiKey.key,
@@ -94,8 +118,14 @@ export function ApplyKeyStep({
           ? codexImageSupport
           : undefined,
       });
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       if (results.every((result) => result.ok)) onDone();
     } catch (error) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       // 各工具的失败在 applyKey 里已经提示过；走到这里是意料之外的错
       toast.error(
         t("luchikey.setup.failed", {
@@ -106,9 +136,10 @@ export function ApplyKeyStep({
           error: extractErrorMessage(error) || String(error),
         }),
       );
+      reportError?.(error);
     } finally {
       inFlightRef.current = false;
-      setApplying(false);
+      if (mountedRef.current) setApplying(false);
     }
   };
 
@@ -242,8 +273,9 @@ function NewKeyQuickActions({
   onUseElsewhere?: () => void;
 }) {
   const { t } = useTranslation();
+  const reportError = useSafeReportError();
   const { copied, copy } = useCopyFeedback();
-  const tests = useKeyTests();
+  const tests = useKeyTests(reportError);
   const state = tests.stateOf(apiKey.id);
   const test = () => void tests.run(apiKey.id);
   return (

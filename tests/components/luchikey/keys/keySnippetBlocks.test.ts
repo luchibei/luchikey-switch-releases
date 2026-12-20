@@ -191,4 +191,67 @@ describe("keySnippetClients and keySnippetBlocks", () => {
     );
     expect(blocks[0].code).toContain("set ANTHROPIC_AUTH_TOKEN=ab");
   });
+
+  it("uses localized block titles and comments when labels are provided", () => {
+    const labels = {
+      envVars: "Environment variables",
+      codexAuthLegacy: "auth.json (legacy)",
+      tempUseOnly: "Temporary session",
+      geminiModelComment: "Switch to another Gemini model",
+      curlListModels: "curl test (list models)",
+      curlChat: "curl chat",
+      pythonSdk: "Python (openai SDK)",
+      nodeSdk: "Node.js (openai SDK)",
+    };
+    const claude = buildClientBlocks(
+      "claudeCode",
+      "anthropic",
+      ENDPOINTS,
+      KEY,
+      KEY,
+      "bash",
+      { labels },
+    );
+    expect(claude[0].title).toBe("Environment variables");
+
+    const codex = buildClientBlocks(
+      "codex",
+      "openai",
+      ENDPOINTS,
+      KEY,
+      KEY,
+      "bash",
+      { labels },
+    );
+    expect(codex[1].title).toBe("auth.json (legacy)");
+    expect(codex[2].title).toBe("Temporary session");
+
+    const gemini = buildClientBlocks(
+      "geminiCli",
+      "gemini",
+      ENDPOINTS,
+      KEY,
+      KEY,
+      "bash",
+      { labels },
+    );
+    expect(gemini[0].title).toBe("Environment variables");
+    expect(gemini[0].code).toContain("# Switch to another Gemini model");
+
+    const code = buildClientBlocks(
+      "code",
+      "openai",
+      ENDPOINTS,
+      KEY,
+      KEY,
+      "bash",
+      { labels },
+    );
+    expect(code.map((b) => b.title)).toEqual([
+      "curl test (list models)",
+      "curl chat",
+      "Python (openai SDK)",
+      "Node.js (openai SDK)",
+    ]);
+  });
 });

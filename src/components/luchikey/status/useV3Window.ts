@@ -8,6 +8,8 @@ import { v3LiveLastSlot, v3PagingEnds } from "./v3Format";
 export interface V3JumpRequest {
   end: number | "latest";
   seq: number;
+  componentId?: number;
+  componentName?: string;
 }
 
 const BACK_TO_LATEST_REASONS = new Set([
@@ -15,17 +17,19 @@ const BACK_TO_LATEST_REASONS = new Set([
   "CHANNEL_MONITOR_DISABLED",
 ]);
 
+export type V3NavDirection = "older" | "newer";
+
 /** 外部跳转：只处理挂载之后的新请求（换号重挂时不重放旧的） */
 function useJump(
   jump: V3JumpRequest | undefined,
-  setEnd: (end: number | null) => void,
+  onApply: (end: number | null) => void,
 ) {
   const applied = useRef(jump?.seq);
   useEffect(() => {
     if (!jump || jump.seq === applied.current) return;
     applied.current = jump.seq;
-    setEnd(jump.end === "latest" ? null : jump.end);
-  }, [jump, setEnd]);
+    onApply(jump.end === "latest" ? null : jump.end);
+  }, [jump, onApply]);
 }
 
 /**
@@ -35,12 +39,24 @@ function useJump(
  */
 export function useV3Window(live: V3StatusData, jump?: V3JumpRequest) {
   const [end, setEnd] = useState<number | null>(null);
+  const [pendingDir, setPendingDir] = useState<V3NavDirection | null>(null);
   const win = useV3StatusWindow(end);
   const history = end !== null;
   const winData = history ? win.data : undefined;
   const shown = winData ?? live;
   const fetching = history && win.isFetching;
-  useJump(jump, setEnd);
+  const [wasFetching, setWasFetching] = useState(fetching);
+  if (wasFetching !== fetching) {
+    setWasFetching(fetching);
+    if (!fetching && pendingDir !== null) {
+      setPendingDir(null);
+    }
+  }
+
+  useJump(jump, (nextEnd) => {
+    setPendingDir(null);
+    setEnd(nextEnd);
+  });
 
   useEffect(() => {
     if (end === null || !win.data || win.isPlaceholderData) return;
@@ -60,16 +76,20 @@ export function useV3Window(live: V3StatusData, jump?: V3JumpRequest) {
   const liveLastSlot = v3LiveLastSlot(live.window.end, live.intervalMinutes);
 
   const goOlder = () => {
-    if (paging) setEnd(paging.older);
+    if (!paging) return;
+    setPendingDir("older");
+    setEnd(paging.older);
   };
   const goNewer = () => {
     if (!paging) return;
     // 已经追上最新时段：直接回到 live，不再多发一次请求
-    setEnd(
-      liveLastSlot !== null && paging.newer >= liveLastSlot
-        ? null
-        : paging.newer,
-    );
+    if (liveLastSlot !== null && paging.newer >= liveLastSlot) {
+      setPendingDir(null);
+      setEnd(null);
+      return;
+    }
+    setPendingDir("newer");
+    setEnd(paging.newer);
   };
 
   return {
@@ -77,13 +97,17 @@ export function useV3Window(live: V3StatusData, jump?: V3JumpRequest) {
     latest: !history,
     canPage: paging !== null,
     fetching,
+    fetchingDirection: fetching ? pendingDir : null,
     busy: fetching && (win.isPlaceholderData || !win.data),
     errorNoData: history && win.isError && !win.data,
     errorWithData: history && win.isError && Boolean(win.data),
     error: win.error,
     goOlder,
     goNewer,
-    backToLatest: () => setEnd(null),
+    backToLatest: () => {
+      setPendingDir(null);
+      setEnd(null);
+    },
     retry: () => void win.refetch(),
   };
 }

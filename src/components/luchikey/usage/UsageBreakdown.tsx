@@ -87,10 +87,10 @@ export function UsageBreakdown({
     order: "asc" | "desc";
   }>(() => defaultSortForMetric("cost"));
 
-  // 时间段/筛选变化时收起展开态
+  // 时间段/筛选/维度变化时收起展开态
   useEffect(() => {
     setExpanded(false);
-  }, [filterKey]);
+  }, [filterKey, dimension]);
 
   const handleMetricChange = (next: UsageMetric) => {
     setMetric(next);

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 
-export function useKeySelection(existingIds: readonly number[]) {
+export function useKeySelection(visibleIds: readonly number[]) {
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
 
-  // 列表刷新后只保留还存在的 ID
+  // 列表刷新或筛选变化后只保留当前可见的 ID，避免隐藏的 Key 被静默批量操作
   useEffect(() => {
-    const valid = new Set(existingIds);
+    const valid = new Set(visibleIds);
     setSelectedIds((current) => {
       let changed = false;
       const next = new Set<number>();
@@ -19,7 +19,7 @@ export function useKeySelection(existingIds: readonly number[]) {
       }
       return changed ? next : current;
     });
-  }, [existingIds]);
+  }, [visibleIds]);
 
   const toggleSelectMode = useCallback(() => {
     setSelecting((current) => {
@@ -42,17 +42,11 @@ export function useKeySelection(existingIds: readonly number[]) {
     });
   }, []);
 
-  const toggleAllVisible = useCallback((visibleIds: readonly number[]) => {
+  const toggleAllVisible = useCallback((ids: readonly number[]) => {
     setSelectedIds((current) => {
       const allSelected =
-        visibleIds.length > 0 && visibleIds.every((id) => current.has(id));
-      const next = new Set(current);
-      if (allSelected) {
-        for (const id of visibleIds) next.delete(id);
-      } else {
-        for (const id of visibleIds) next.add(id);
-      }
-      return next;
+        ids.length > 0 && ids.every((id) => current.has(id));
+      return allSelected ? new Set() : new Set(ids);
     });
   }, []);
 

@@ -373,9 +373,14 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
               </FormErrorAlert>
               <PillButton
                 variant="outline"
+                size="sm"
                 icon={RotateCw}
-                loading={errors.isFetching}
-                onClick={() => void errors.refetch()}
+                loading={errors.isFetching || errors.isFetchingNextPage}
+                onClick={() =>
+                  void (errors.isFetchNextPageError
+                    ? errors.fetchNextPage()
+                    : errors.refetch())
+                }
               >
                 {t("luchikey.home.retry")}
               </PillButton>

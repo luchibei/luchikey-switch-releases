@@ -4,6 +4,7 @@ import { HelpTip } from "@/components/ui/help-tip";
 import type { V3StatusData } from "@/lib/api/relayStatus";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { formatMultiplier } from "@/lib/luchikey/modelPrice";
+import { cn } from "@/lib/utils";
 import { V3ModelsLine } from "./V3ComponentRow";
 import { TONE_FOR_HEALTH } from "./statusFormat";
 import { buildV3Cells } from "./v3Cells";
@@ -31,11 +32,13 @@ export function V3FeaturedCard({
   featured,
   live,
   locale,
+  highlighted = false,
   onReportIssue,
 }: {
   featured: V3Component;
   live: V3StatusData;
   locale: string;
+  highlighted?: boolean;
   onReportIssue?: (name: string) => void;
 }) {
   const { t } = useTranslation();
@@ -50,7 +53,14 @@ export function V3FeaturedCard({
   const troubled = featured.health === "down" || featured.health === "degraded";
 
   return (
-    <section className="lk-panel rounded-[22px] p-5">
+    <section
+      data-v3-component-id={featured.id}
+      data-highlighted={highlighted ? "true" : undefined}
+      className={cn(
+        "lk-panel rounded-[22px] p-5",
+        highlighted && "ring-2 ring-[var(--lk-link)]",
+      )}
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">

@@ -15,24 +15,34 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(2)} ${BYTE_UNITS[unitIndex]}`;
 }
 
+const MAX_INTL_CACHE = 64;
+const siteDateFormatCache = new Map<string, Intl.DateTimeFormat>();
+
+function getSiteDateFormat(tz: string): Intl.DateTimeFormat {
+  const cached = siteDateFormatCache.get(tz);
+  if (cached) return cached;
+  const created = new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  if (siteDateFormatCache.size >= MAX_INTL_CACHE) {
+    const oldest = siteDateFormatCache.keys().next().value;
+    if (oldest !== undefined) siteDateFormatCache.delete(oldest);
+  }
+  siteDateFormatCache.set(tz, created);
+  return created;
+}
+
 /** 按站点时区把 ISO 时间转成 `YYYY-MM-DD` */
 export function siteDate(iso: string, timeZone: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso.slice(0, 10);
   try {
-    return new Intl.DateTimeFormat("en-CA", {
-      timeZone: timeZone || "UTC",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(date);
+    return getSiteDateFormat(timeZone || "UTC").format(date);
   } catch {
-    return new Intl.DateTimeFormat("en-CA", {
-      timeZone: "UTC",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(date);
+    return getSiteDateFormat("UTC").format(date);
   }
 }
 

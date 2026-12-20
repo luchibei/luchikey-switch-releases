@@ -92,6 +92,7 @@ export function EditKeyMoreSettings({
                   used={apiKey.usage5h}
                   limit={apiKey.rateLimit5h}
                   resetAt={apiKey.reset5hAt}
+                  showLabel
                 />
               )}
               {apiKey.rateLimit1d > 0 && (
@@ -100,6 +101,7 @@ export function EditKeyMoreSettings({
                   used={apiKey.usage1d}
                   limit={apiKey.rateLimit1d}
                   resetAt={apiKey.reset1dAt}
+                  showLabel
                 />
               )}
               {apiKey.rateLimit7d > 0 && (
@@ -108,6 +110,7 @@ export function EditKeyMoreSettings({
                   used={apiKey.usage7d}
                   limit={apiKey.rateLimit7d}
                   resetAt={apiKey.reset7dAt}
+                  showLabel
                 />
               )}
             </div>

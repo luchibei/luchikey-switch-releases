@@ -4,7 +4,7 @@ import { TriangleAlert } from "lucide-react";
 export function EditKeyRecoverNotice({
   status,
 }: {
-  status: "quota_exhausted" | "expired";
+  status: "quota_exhausted" | "expired" | "inactive_expired";
 }) {
   const { t } = useTranslation();
   return (
@@ -17,11 +17,14 @@ export function EditKeyRecoverNotice({
         className="lk-icon mt-px h-4 w-4 shrink-0"
       />
       <span className="min-w-0">
-        {t(
-          status === "quota_exhausted"
-            ? "luchikey.keyTools.recoverNotice.quotaExhausted"
-            : "luchikey.keyTools.recoverNotice.expired",
-        )}
+        {status === "quota_exhausted"
+          ? t("luchikey.keyTools.recoverNotice.quotaExhausted")
+          : status === "inactive_expired"
+            ? t("luchikey.keyTools.recoverNotice.inactiveExpired", {
+                defaultValue:
+                  "这把 Key 已停用且已过期。如需恢复使用，请延长到期时间并将状态切换为「启用」。",
+              })
+            : t("luchikey.keyTools.recoverNotice.expired")}
       </span>
     </p>
   );

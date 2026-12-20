@@ -1,4 +1,13 @@
-import { Fragment, memo, useCallback, useId, useMemo, useState } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowDown,
@@ -61,6 +70,7 @@ export function UsageLogTable({
   const locale = i18n.language;
   const [open, setOpen] = useState<number | null>(null);
   const [hidden, setHidden] = useState<UsageColumnId[]>(readHiddenUsageColumns);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const { showCacheRate, showUpstreamResponseModel, showLongContextBadge } =
     useUsageDisplaySettings();
 
@@ -70,6 +80,24 @@ export function UsageLogTable({
     [pages],
   );
   const total = pages?.[0]?.total ?? 0;
+  const hasRows = items.length > 0;
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const syncViewportWidth = () => {
+      if (el.clientWidth > 0) {
+        el.style.setProperty("--lk-table-viewport-w", `${el.clientWidth}px`);
+      } else {
+        el.style.removeProperty("--lk-table-viewport-w");
+      }
+    };
+    syncViewportWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncViewportWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasRows]);
 
   const toggleColumn = (id: UsageColumnId) => {
     setHidden((prev) => {
@@ -179,7 +207,7 @@ export function UsageLogTable({
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleColumn(col.id)}
-                      className="h-3.5 w-3.5 accent-[var(--lk-accent)]"
+                      className="ui-checkbox"
                     />
                     <span>{t(col.labelKey)}</span>
                   </label>
@@ -190,7 +218,7 @@ export function UsageLogTable({
         </Popover>
       </div>
 
-      <div className="max-h-[70vh] overflow-auto">
+      <div ref={scrollRef} className="max-h-[70vh] overflow-auto">
         <table
           className={cn(
             "w-full border-collapse text-start text-[12.5px]",
@@ -543,6 +571,8 @@ const UsageTableRow = memo(function UsageTableRow({
     <Fragment>
       <tr
         tabIndex={0}
+        aria-expanded={expanded}
+        aria-controls={expanded ? detailId : undefined}
         onClick={handleRowClick}
         onKeyDown={handleRowKeyDown}
         className="group min-h-[44px] cursor-pointer border-b border-[var(--lk-chart-grid)] hover:bg-[var(--lk-fill)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--lk-link)]"
@@ -582,8 +612,14 @@ const UsageTableRow = memo(function UsageTableRow({
       </tr>
       {expanded && (
         <tr className="border-b border-[var(--lk-chart-grid)]">
-          <td colSpan={columns.length + 1} className="px-2 py-2">
-            <UsageLogDetail log={log} id={detailId} />
+          <td colSpan={columns.length + 1} className="p-0">
+            <div
+              data-testid="lk-usage-table-detail-viewport"
+              className="sticky left-0 box-border max-w-full px-2 py-2"
+              style={{ width: "var(--lk-table-viewport-w, 100%)" }}
+            >
+              <UsageLogDetail log={log} id={detailId} />
+            </div>
           </td>
         </tr>
       )}

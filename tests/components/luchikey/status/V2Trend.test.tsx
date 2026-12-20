@@ -113,4 +113,55 @@ describe("V2 trend view", () => {
       1,
     );
   });
+
+  it("shows a proper empty state instead of a blank chart for TTFT on non-streaming traffic (P1-39)", async () => {
+    const region = await openTrend(() =>
+      snapshot({
+        trend: [
+          bucket("2026-12-03T08:00:00Z", {
+            has_samples: true,
+            error_rate: 0.02,
+            ttft: { p50_ms: null, p90_ms: null, avg_ms: null },
+          }),
+          bucket("2026-12-03T09:00:00Z", {
+            has_samples: true,
+            error_rate: 0.01,
+            ttft: { p50_ms: null, p90_ms: null, avg_ms: null },
+          }),
+        ],
+      }),
+    );
+    // 错误率有折线，切到首字 P50 后显示空态而不是空白坐标轴
+    expect(within(region).getByRole("img")).toBeInTheDocument();
+    fireEvent.click(within(region).getByRole("button", { name: "首字 P50" }));
+    expect(
+      within(region).getByText("当前窗口暂无首字耗时数据"),
+    ).toBeInTheDocument();
+    expect(within(region).queryByRole("img")).toBeNull();
+  });
+
+  it("includes a working Reset button on filtered empty state (P1-39)", async () => {
+    const region = await openTrend((q) =>
+      q.platform
+        ? snapshot({
+            trend: [bucket("2026-12-03T08:00:00Z", { has_samples: false })],
+          })
+        : snapshot({ trend: TREND }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^平台：全部$/ }));
+    const popover = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(popover).getByRole("checkbox", { name: "Anthropic" }),
+    );
+    expect(
+      await within(region).findByText(
+        "当前筛选窗口没有趋势数据",
+        {},
+        { timeout: 3000 },
+      ),
+    ).toBeInTheDocument();
+    const resetBtn = within(region).getByRole("button", { name: "重置" });
+    fireEvent.click(resetBtn);
+    expect(await within(region).findByRole("img")).toBeInTheDocument();
+  });
 });

@@ -11,14 +11,34 @@ export interface GroupCapability {
   tone: CapabilityTone;
 }
 
-const PEAK_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+function parsePeakClockMinutes(raw: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(raw.trim());
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  const s = Number(match[3] ?? "0");
+  if (
+    h < 0 ||
+    h > 24 ||
+    m < 0 ||
+    m > 59 ||
+    s < 0 ||
+    s > 59 ||
+    (h === 24 && (m > 0 || s > 0))
+  ) {
+    return null;
+  }
+  return h * 60 + m + s / 60;
+}
 
 export function isValidPeakWindow(
   start: string | null | undefined,
   end: string | null | undefined,
 ): boolean {
   if (!start || !end) return false;
-  return PEAK_TIME_RE.test(start) && PEAK_TIME_RE.test(end) && start !== end;
+  const startMin = parsePeakClockMinutes(start);
+  const endMin = parsePeakClockMinutes(end);
+  return startMin !== null && endMin !== null && startMin !== endMin;
 }
 
 export function normalizeUtcOffset(
@@ -60,8 +80,8 @@ export function groupCapabilities(
     group.peakRateMultiplier > 0 &&
     isValidPeakWindow(group.peakStart, group.peakEnd)
   ) {
-    const start = group.peakStart!;
-    const end = group.peakEnd!;
+    const start = group.peakStart!.trim();
+    const end = group.peakEnd!.trim();
     const multiplier = formatMultiplier(group.peakRateMultiplier);
     const tz = normalizeUtcOffset(serverUtcOffset);
     list.push({

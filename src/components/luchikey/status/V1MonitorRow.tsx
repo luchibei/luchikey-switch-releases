@@ -96,19 +96,35 @@ export function V1MonitorRow({
     queryClient.getQueryData(relayQueryKeys.statusV1Detail(item.id)) !==
     undefined;
   const [granted, setGranted] = useState(false);
+  const [failed, setFailed] = useState(false);
   const needDetail = expanded || (wantDetail && (hasCached || granted));
   const detailQuery = useV1MonitorDetail(needDetail ? item.id : null);
+  const resolvedCached = hasCached || detailQuery.data !== undefined;
   const availability = windowAvailability(item, window, detailQuery.data);
+
+  // 列表刷新或换条目时清掉旧的失败标记，让失败行重新排队重试
+  useEffect(() => {
+    setFailed(false);
+  }, [item]);
 
   const settled = detailQuery.isSuccess || detailQuery.isError;
   useEffect(() => {
-    if (!wantDetail || expanded || hasCached) {
+    if (!wantDetail || expanded || resolvedCached) {
       releaseV1DetailSlot(item.id);
+      setGranted(false);
+      setFailed(false);
+      return;
+    }
+    if (failed) {
+      releaseV1DetailSlot(item.id);
+      setGranted(false);
       return;
     }
     if (granted) {
       if (settled && !detailQuery.isFetching) {
         releaseV1DetailSlot(item.id);
+        setGranted(false);
+        if (detailQuery.isError) setFailed(true);
       }
       return;
     }
@@ -134,14 +150,23 @@ export function V1MonitorRow({
   }, [
     wantDetail,
     expanded,
-    hasCached,
+    resolvedCached,
+    failed,
     granted,
     settled,
+    detailQuery.isError,
     detailQuery.isFetching,
     item.id,
   ]);
 
-  useEffect(() => () => releaseV1DetailSlot(item.id), [item.id]);
+  useEffect(
+    () => () => {
+      releaseV1DetailSlot(item.id);
+      setGranted(false);
+      setFailed(false);
+    },
+    [item.id],
+  );
 
   const cells = buildV1Cells(t, item.timeline, locale);
   const cache = item.todayCacheRate;
@@ -201,16 +226,24 @@ export function V1MonitorRow({
               t("luchikey.status.availabilityPercent", {
                 percent: Math.round(availability * 10) / 10,
               })
-            ) : detailQuery.isError ? (
+            ) : detailQuery.isError || failed ? (
               <PillButton
                 size="sm"
                 variant="outline"
                 icon={RotateCw}
                 loading={detailQuery.isFetching}
-                onClick={() => void detailQuery.refetch()}
+                onClick={() => {
+                  if (needDetail) {
+                    void detailQuery.refetch();
+                  } else {
+                    setFailed(false);
+                  }
+                }}
               >
                 {t("luchikey.status.retry")}
               </PillButton>
+            ) : detailQuery.isSuccess ? (
+              "—"
             ) : (
               t("luchikey.status.range.availabilityLoading")
             )}

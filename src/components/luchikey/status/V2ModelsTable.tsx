@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import { Filter } from "lucide-react";
 import { StatusPill } from "@/components/luchikey/kit";
@@ -20,6 +21,7 @@ import {
   modelDisplayName,
   rangeLabel,
 } from "./statusFormat";
+import { modelSelectable } from "./v2Filters";
 import { healthStateFor } from "./v2Health";
 
 type ModelRow = V2ModelsData["items"][number];
@@ -31,7 +33,7 @@ const SUB_CLASS = "block text-[11px] text-[var(--lk-ink-3)]";
  * 按模型：成功率（附错误率）、首字 P50（附 AVG · P90）、[每秒 Token]、缓存命中率、[RPM]。
  * 吞吐两列只在站点明确允许时出现；行末的筛选按钮把视图切到「按分组」只看这个模型。
  */
-export function V2ModelsTable({
+export const V2ModelsTable = memo(function V2ModelsTable({
   query,
   ctx,
   showThroughput,
@@ -72,7 +74,10 @@ export function V2ModelsTable({
                   key={`${row.platform}:${row.model}`}
                   row={row}
                   showThroughput={showThroughput}
-                  canDrill={onlyModel !== `${row.platform}:${row.model}`}
+                  canDrill={
+                    modelSelectable(row.model) &&
+                    onlyModel !== `${row.platform}:${row.model}`
+                  }
                   onDrill={onDrill}
                 />
               ))}
@@ -82,7 +87,7 @@ export function V2ModelsTable({
       )}
     </QueryShell>
   );
-}
+});
 
 function ModelsHead({ showThroughput }: { showThroughput: boolean }) {
   const { t } = useTranslation();
@@ -129,7 +134,7 @@ function ModelsHead({ showThroughput }: { showThroughput: boolean }) {
   );
 }
 
-function ModelRowView({
+const ModelRowView = memo(function ModelRowView({
   row,
   showThroughput,
   canDrill,
@@ -217,4 +222,4 @@ function ModelRowView({
       </td>
     </tr>
   );
-}
+});

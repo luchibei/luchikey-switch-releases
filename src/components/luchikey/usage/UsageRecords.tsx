@@ -14,14 +14,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type {
-  UsageQuery,
-  UsageSort,
-  UsageSortField,
-} from "@/lib/api/relayUsage";
-import type { DateSpan } from "@/lib/luchikey/usageRange";
+import type { UsageSort, UsageSortField } from "@/lib/api/relayUsage";
 import { cn } from "@/lib/utils";
-import { ExportUsageButton } from "./ExportUsageButton";
 import { UsageApiGuideDialog } from "./UsageApiGuideDialog";
 import { UsageLogList, type UsageLogsQuery } from "./UsageLogList";
 import { UsageLogTable } from "./UsageLogTable";
@@ -62,15 +56,11 @@ const LOG_SORT_OPTIONS: ReadonlyArray<{
  * 时间段和 Key 筛选跟着页面上面的筛选走。
  */
 export function UsageRecords({
-  query,
   logs,
-  span,
   sort,
   onSortChange,
 }: {
-  query: UsageQuery | null;
   logs: UsageLogsQuery;
-  span: DateSpan | null;
   sort: UsageSort;
   onSortChange: (next: UsageSort) => void;
 }) {
@@ -145,7 +135,6 @@ export function UsageRecords({
                 ]}
               />
             )}
-            <ExportUsageButton query={query} span={span} />
           </div>
           <PillButton
             variant="link"

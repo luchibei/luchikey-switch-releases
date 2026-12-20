@@ -115,13 +115,29 @@ export function niceScale(max: number): SpendScale {
   return { top, ticks: [0, step, top] };
 }
 
-/** 纵轴上的金额：去掉多余的 0（$5、$2.5、$0.25） */
-export function formatTick(value: number, locale?: string): string {
-  return new Intl.NumberFormat(locale, {
+const MAX_INTL_CACHE = 64;
+const tickFormatCache = new Map<string, Intl.NumberFormat>();
+
+function getTickFormat(locale?: string): Intl.NumberFormat {
+  const key = locale ?? "";
+  const cached = tickFormatCache.get(key);
+  if (cached) return cached;
+  const created = new Intl.NumberFormat(locale, {
     style: "currency",
     currency: "USD",
     currencyDisplay: "narrowSymbol",
     minimumFractionDigits: 0,
     maximumFractionDigits: 4,
-  }).format(value);
+  });
+  if (tickFormatCache.size >= MAX_INTL_CACHE) {
+    const oldest = tickFormatCache.keys().next().value;
+    if (oldest !== undefined) tickFormatCache.delete(oldest);
+  }
+  tickFormatCache.set(key, created);
+  return created;
+}
+
+/** 纵轴上的金额：去掉多余的 0（$5、$2.5、$0.25） */
+export function formatTick(value: number, locale?: string): string {
+  return getTickFormat(locale).format(value);
 }

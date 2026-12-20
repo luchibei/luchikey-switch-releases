@@ -77,7 +77,7 @@ describe("V2 error mix", () => {
     ).toBeNull();
   });
 
-  it("explains ignored categories when one is present", async () => {
+  it("explains ignored categories when one is present without dropping contrast via opacity-60 (HV-P0-4)", async () => {
     await openErrors([
       { category: "client_cancelled", count: 0, rate: 0.1, ignored: true },
     ]);
@@ -85,6 +85,9 @@ describe("V2 error mix", () => {
       await screen.findByText("标记为「已忽略」的类别不计入错误率和健康分"),
     ).toBeInTheDocument();
     expect(screen.getByText("已忽略")).toBeInTheDocument();
+    const labelEl = screen.getByText("客户端取消");
+    expect(labelEl.className).toContain("line-through");
+    expect(labelEl.closest("li")?.className).not.toContain("opacity-60");
   });
 
   it("says there were no failed requests when the range has samples", async () => {

@@ -1,4 +1,11 @@
-import { useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, SearchX, Sparkles } from "lucide-react";
 import {
@@ -28,7 +35,22 @@ import { buildToolKeysIndex, type ToolKeyState } from "./useToolKeys";
 
 const EMPTY_APPS: RelayAppId[] = [];
 
-interface KeyListProps {
+interface KeyListHandlers {
+  onUseFor: (key: RelayApiKey, app: RelayAppId) => void;
+  onDelete: (key: RelayApiKey) => void;
+  onEdit: (key: RelayApiKey) => void;
+  onShowUsage: (key: RelayApiKey) => void;
+  onShowPrices?: (key: RelayApiKey) => void;
+  onToggleStatus: (key: RelayApiKey) => void;
+  onTest?: (key: RelayApiKey) => void;
+  onDismissTest?: (key: RelayApiKey) => void;
+  onUseElsewhere?: (key: RelayApiKey) => void;
+  onRecover?: (key: RelayApiKey, field: EditKeyFocusField) => void;
+  onResetUsage?: (key: RelayApiKey, kind: ResetUsageKind) => void;
+  onToggleSelect?: (key: RelayApiKey) => void;
+}
+
+interface KeyListProps extends KeyListHandlers {
   keys: readonly RelayApiKey[];
   groups: RelayGroup[];
   groupRates?: RelayGroupRates;
@@ -44,12 +66,6 @@ interface KeyListProps {
   /** 分组列表到了才能新建 */
   canCreate: boolean;
   onCreate: () => void;
-  onUseFor: (key: RelayApiKey, app: RelayAppId) => void;
-  onDelete: (key: RelayApiKey) => void;
-  onEdit: (key: RelayApiKey) => void;
-  onShowUsage: (key: RelayApiKey) => void;
-  onShowPrices?: (key: RelayApiKey) => void;
-  onToggleStatus: (key: RelayApiKey) => void;
   /** 正在启用 / 停用的那把 Key */
   togglingId: number | null;
   /** 每把 Key 有几条没知晓的风险提醒（Key 卡上显示「风险」） */
@@ -58,21 +74,13 @@ interface KeyListProps {
   acknowledgedRiskCounts?: ReadonlyMap<number, number>;
   /** 紧凑列表（一行一把） */
   dense?: boolean;
-  /** 正在搜索 / 筛选：工作台托管的 Key 直接展开；一把都没有时显示「清除筛选」 */
+  /** 正在搜索 / 筛选：工作台托管的 Key 默认展开（仍可手动收起）；一把都没有时显示「清除筛选」 */
   filtering?: boolean;
   onClearFilters?: () => void;
   /** 测试连接 */
   testStateOf?: (id: number) => KeyTestState;
-  onTest?: (key: RelayApiKey) => void;
-  onDismissTest?: (key: RelayApiKey) => void;
-  /** 在其他软件中使用 */
-  onUseElsewhere?: (key: RelayApiKey) => void;
-  /** 一键补救：打开编辑并聚焦额度 / 到期日 */
-  onRecover?: (key: RelayApiKey, field: EditKeyFocusField) => void;
-  onResetUsage?: (key: RelayApiKey, kind: ResetUsageKind) => void;
   selecting?: boolean;
   selectedIds?: ReadonlySet<number>;
-  onToggleSelect?: (key: RelayApiKey) => void;
 }
 
 /**
@@ -117,6 +125,11 @@ export function KeyList({
 }: KeyListProps) {
   const { t } = useTranslation();
   const [managedExpanded, setManagedExpanded] = useState(false);
+  const [managedCollapsedWhileFiltering, setManagedCollapsedWhileFiltering] =
+    useState(false);
+  useEffect(() => {
+    if (!filtering) setManagedCollapsedWhileFiltering(false);
+  }, [filtering]);
   const { open: openStudio, isOpening } = useOpenStudio();
   const { regular, managed } = useMemo(
     () => splitStudioManagedKeys(keys),
@@ -127,12 +140,49 @@ export function KeyList({
     [groups],
   );
   const inUseByKey = useMemo(() => buildToolKeysIndex(toolKeys), [toolKeys]);
-  const renderNow = Date.now();
+  const renderNow = useMemo(() => Date.now(), [keys]);
 
-  const Row = dense ? KeyDenseRow : KeyRow;
+  const handlersRef = useRef<KeyListHandlers>({
+    onUseFor,
+    onDelete,
+    onEdit,
+    onShowUsage,
+    onShowPrices,
+    onToggleStatus,
+    onTest,
+    onDismissTest,
+    onUseElsewhere,
+    onRecover,
+    onResetUsage,
+    onToggleSelect,
+  });
+  handlersRef.current = {
+    onUseFor,
+    onDelete,
+    onEdit,
+    onShowUsage,
+    onShowPrices,
+    onToggleStatus,
+    onTest,
+    onDismissTest,
+    onUseElsewhere,
+    onRecover,
+    onResetUsage,
+    onToggleSelect,
+  };
+
+  const hasShowPrices = Boolean(onShowPrices);
+  const hasTest = Boolean(onTest);
+  const hasDismissTest = Boolean(onDismissTest);
+  const hasUseElsewhere = Boolean(onUseElsewhere);
+  const hasRecover = Boolean(onRecover);
+  const hasResetUsage = Boolean(onResetUsage);
+  const hasToggleSelect = Boolean(onToggleSelect);
+
   const renderRow = (key: RelayApiKey, allowSelect: boolean) => (
-    <Row
+    <KeyListItem
       key={key.id}
+      dense={dense}
       apiKey={key}
       groups={groups}
       groupsById={groupsById}
@@ -146,12 +196,6 @@ export function KeyList({
       applying={applying?.id === key.id ? applying.app : null}
       applyLocked={applying !== null && applying.id !== key.id}
       compact={compact}
-      onUseFor={(app) => onUseFor(key, app)}
-      onDelete={() => onDelete(key)}
-      onEdit={() => onEdit(key)}
-      onShowUsage={() => onShowUsage(key)}
-      onShowPrices={onShowPrices ? () => onShowPrices(key) : undefined}
-      onToggleStatus={() => onToggleStatus(key)}
       toggling={togglingId === key.id}
       riskCount={riskCounts?.get(key.id) ?? 0}
       acknowledgedRiskCount={
@@ -161,26 +205,29 @@ export function KeyList({
       }
       now={renderNow}
       testState={testStateOf?.(key.id)}
-      onTest={onTest ? () => onTest(key) : undefined}
-      onDismissTest={onDismissTest ? () => onDismissTest(key) : undefined}
-      onUseElsewhere={onUseElsewhere ? () => onUseElsewhere(key) : undefined}
-      onRecover={onRecover ? (field) => onRecover(key, field) : undefined}
-      onResetUsage={
-        onResetUsage ? (kind) => onResetUsage(key, kind) : undefined
-      }
-      selection={
-        allowSelect && selecting && onToggleSelect
-          ? {
-              checked: selectedIds?.has(key.id) ?? false,
-              onToggle: () => onToggleSelect(key),
-            }
-          : undefined
-      }
+      canSelect={allowSelect && selecting && hasToggleSelect}
+      selected={selectedIds?.has(key.id) ?? false}
+      handlersRef={handlersRef}
+      hasShowPrices={hasShowPrices}
+      hasTest={hasTest}
+      hasDismissTest={hasDismissTest}
+      hasUseElsewhere={hasUseElsewhere}
+      hasRecover={hasRecover}
+      hasResetUsage={hasResetUsage}
     />
   );
   const gapClass = dense ? "gap-2" : "gap-3";
-  // 筛选时托管的 Key 也是结果：直接展开，不用再点一下
-  const showManaged = managedExpanded || filtering;
+  // 筛选时托管的 Key 默认展开方便看到匹配项，同时允许用户手动收起
+  const showManaged = filtering
+    ? !managedCollapsedWhileFiltering
+    : managedExpanded;
+  const toggleManaged = () => {
+    if (filtering) {
+      setManagedCollapsedWhileFiltering((v) => !v);
+    } else {
+      setManagedExpanded((v) => !v);
+    }
+  };
 
   if (keys.length === 0 && filtering) {
     return <NoMatchingKeys onClear={onClearFilters} />;
@@ -205,7 +252,7 @@ export function KeyList({
             <button
               type="button"
               aria-expanded={showManaged}
-              onClick={() => setManagedExpanded((v) => !v)}
+              onClick={toggleManaged}
               className="inline-flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--lk-ink-2)] hover:text-[var(--lk-ink-1)]"
             >
               {showManaged ? (
@@ -247,6 +294,182 @@ export function KeyList({
         onClick={onCreate}
       />
     </>
+  );
+}
+
+/** 稳定每行的回调引用与 selection 对象，让 React.memo(KeyRow / KeyDenseRow) 只重绘真正变化的行 */
+function KeyListItem({
+  dense,
+  apiKey,
+  groups,
+  groupsById,
+  groupRates,
+  usage,
+  concurrency,
+  queuePolicy,
+  queuePolicyLoading,
+  queuePolicyError,
+  inUseBy,
+  applying,
+  applyLocked,
+  compact,
+  toggling,
+  riskCount,
+  acknowledgedRiskCount,
+  now,
+  testState,
+  canSelect,
+  selected,
+  handlersRef,
+  hasShowPrices,
+  hasTest,
+  hasDismissTest,
+  hasUseElsewhere,
+  hasRecover,
+  hasResetUsage,
+}: {
+  dense: boolean;
+  apiKey: RelayApiKey;
+  groups: RelayGroup[];
+  groupsById: ReadonlyMap<number, RelayGroup>;
+  groupRates?: RelayGroupRates;
+  usage: RelayKeyUsage | undefined;
+  concurrency?: KeyConcurrencyItem;
+  queuePolicy?: KeyQueuePolicy;
+  queuePolicyLoading?: boolean;
+  queuePolicyError?: boolean;
+  inUseBy: RelayAppId[];
+  applying: RelayAppId | null;
+  applyLocked: boolean;
+  compact: boolean;
+  toggling: boolean;
+  riskCount: number;
+  acknowledgedRiskCount?: number;
+  now: number;
+  testState?: KeyTestState;
+  canSelect: boolean;
+  selected: boolean;
+  handlersRef: MutableRefObject<KeyListHandlers>;
+  hasShowPrices: boolean;
+  hasTest: boolean;
+  hasDismissTest: boolean;
+  hasUseElsewhere: boolean;
+  hasRecover: boolean;
+  hasResetUsage: boolean;
+}) {
+  const apiKeyRef = useRef(apiKey);
+  apiKeyRef.current = apiKey;
+
+  const handleUseFor = useCallback(
+    (app: RelayAppId) => handlersRef.current.onUseFor(apiKeyRef.current, app),
+    [handlersRef],
+  );
+  const handleDelete = useCallback(
+    () => handlersRef.current.onDelete(apiKeyRef.current),
+    [handlersRef],
+  );
+  const handleEdit = useCallback(
+    () => handlersRef.current.onEdit(apiKeyRef.current),
+    [handlersRef],
+  );
+  const handleShowUsage = useCallback(
+    () => handlersRef.current.onShowUsage(apiKeyRef.current),
+    [handlersRef],
+  );
+  const handleToggleStatus = useCallback(
+    () => handlersRef.current.onToggleStatus(apiKeyRef.current),
+    [handlersRef],
+  );
+  const handleShowPrices = useMemo(
+    () =>
+      hasShowPrices
+        ? () => handlersRef.current.onShowPrices?.(apiKeyRef.current)
+        : undefined,
+    [hasShowPrices, handlersRef],
+  );
+  const handleTest = useMemo(
+    () =>
+      hasTest
+        ? () => handlersRef.current.onTest?.(apiKeyRef.current)
+        : undefined,
+    [hasTest, handlersRef],
+  );
+  const handleDismissTest = useMemo(
+    () =>
+      hasDismissTest
+        ? () => handlersRef.current.onDismissTest?.(apiKeyRef.current)
+        : undefined,
+    [hasDismissTest, handlersRef],
+  );
+  const handleUseElsewhere = useMemo(
+    () =>
+      hasUseElsewhere
+        ? () => handlersRef.current.onUseElsewhere?.(apiKeyRef.current)
+        : undefined,
+    [hasUseElsewhere, handlersRef],
+  );
+  const handleRecover = useMemo(
+    () =>
+      hasRecover
+        ? (field: EditKeyFocusField) =>
+            handlersRef.current.onRecover?.(apiKeyRef.current, field)
+        : undefined,
+    [hasRecover, handlersRef],
+  );
+  const handleResetUsage = useMemo(
+    () =>
+      hasResetUsage
+        ? (kind: ResetUsageKind) =>
+            handlersRef.current.onResetUsage?.(apiKeyRef.current, kind)
+        : undefined,
+    [hasResetUsage, handlersRef],
+  );
+  const handleToggleSelect = useCallback(
+    () => handlersRef.current.onToggleSelect?.(apiKeyRef.current),
+    [handlersRef],
+  );
+  const selection = useMemo(
+    () =>
+      canSelect
+        ? { checked: selected, onToggle: handleToggleSelect }
+        : undefined,
+    [canSelect, selected, handleToggleSelect],
+  );
+
+  const Row = dense ? KeyDenseRow : KeyRow;
+  return (
+    <Row
+      apiKey={apiKey}
+      groups={groups}
+      groupsById={groupsById}
+      groupRates={groupRates}
+      usage={usage}
+      concurrency={concurrency}
+      queuePolicy={queuePolicy}
+      queuePolicyLoading={queuePolicyLoading}
+      queuePolicyError={queuePolicyError}
+      inUseBy={inUseBy}
+      applying={applying}
+      applyLocked={applyLocked}
+      compact={compact}
+      onUseFor={handleUseFor}
+      onDelete={handleDelete}
+      onEdit={handleEdit}
+      onShowUsage={handleShowUsage}
+      onShowPrices={handleShowPrices}
+      onToggleStatus={handleToggleStatus}
+      toggling={toggling}
+      riskCount={riskCount}
+      acknowledgedRiskCount={acknowledgedRiskCount}
+      now={now}
+      testState={testState}
+      onTest={handleTest}
+      onDismissTest={handleDismissTest}
+      onUseElsewhere={handleUseElsewhere}
+      onRecover={handleRecover}
+      onResetUsage={handleResetUsage}
+      selection={selection}
+    />
   );
 }
 
