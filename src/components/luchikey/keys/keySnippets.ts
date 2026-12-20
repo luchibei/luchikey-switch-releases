@@ -1,4 +1,4 @@
-import { EDITION } from "@/config/edition";
+import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { keyGroups } from "@/lib/luchikey/keyTools";
 
@@ -18,18 +18,23 @@ export interface KeyEndpoints {
  * 网关自己报的 API 地址：是 https 的完整地址才用（去掉末尾的 /、查询和锚点），
  * 否则（没配、http、乱写）用内置的中转站地址。
  */
-export function relayApiBase(apiBaseUrl: string | null | undefined): string {
+export function relayApiBase(
+  apiBaseUrl: string | null | undefined,
+  effectiveOrigin?: string | null,
+): string {
   const raw = apiBaseUrl?.trim();
-  if (!raw) return EDITION.relayBaseUrl;
-  try {
-    const url = new URL(raw);
-    if (url.protocol !== "https:" || url.username || url.password) {
-      return EDITION.relayBaseUrl;
+  let base = EDITION.relayBaseUrl;
+  if (raw) {
+    try {
+      const url = new URL(raw);
+      if (url.protocol === "https:" && !url.username && !url.password) {
+        base = `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+      }
+    } catch {
+      base = EDITION.relayBaseUrl;
     }
-    return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
-  } catch {
-    return EDITION.relayBaseUrl;
   }
+  return mapEditionUrlForHost(base, effectiveOrigin);
 }
 
 export function keyEndpointsForPlatform(

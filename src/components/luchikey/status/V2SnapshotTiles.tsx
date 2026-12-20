@@ -165,11 +165,10 @@ function TtftTile({ data }: { data: V2SnapshotData }) {
   );
 }
 
-/** 缓存命中率；状态取缓存的健康度，旧网关没有时回落到综合状态 */
+/** 缓存命中率；严格尊重网关返回的 cacheHealth（显式 unknown 不再用综合健康度覆盖） */
 function CacheTile({ data, range }: TileProps) {
   const { t } = useTranslation();
   const { metrics: m, health: h } = data;
-  const state = h.cacheHealth === "unknown" ? h.health : h.cacheHealth;
   return (
     <StatTile
       label={t("luchikey.status.metrics.cacheRate")}
@@ -178,7 +177,7 @@ function CacheTile({ data, range }: TileProps) {
         m.hasSamples ? (
           <HintWithState
             text={t("luchikey.statusV2.kpi.cacheHint")}
-            state={state}
+            state={h.cacheHealth}
           />
         ) : (
           t("luchikey.status.range.samplesEmpty", {

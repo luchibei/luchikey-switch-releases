@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { StatusPill } from "@/components/luchikey/kit";
 import type {
@@ -10,10 +10,12 @@ import type {
 import {
   formatModelAmount,
   formatMultiplier,
+  formatSiteAmount,
   officialDiscountLabel,
   resolveEffectiveRates,
   resolveOfficialDisplayCurrency,
   resolveOfficialSourceCurrency,
+  type PriceDisplayCurrency,
 } from "@/lib/luchikey/modelPrice";
 import { isInputOnlyModel } from "@/lib/luchikey/priceTiers";
 import { formatPlatformName } from "@/lib/luchikey/relay";
@@ -27,6 +29,7 @@ interface PriceModelRowProps {
   model: PricingModel;
   usdToCnyRate: number;
   currencyMeta: PricingCurrency | null;
+  displayCurrency?: PriceDisplayCurrency;
   groupRates?: RelayGroupRates;
   serverTimezone?: string;
   serverUtcOffset?: string;
@@ -34,11 +37,12 @@ interface PriceModelRowProps {
   onCopyModel: (name: string) => void;
 }
 
-export function PriceModelRow({
+export const PriceModelRow = memo(function PriceModelRow({
   group,
   model,
   usdToCnyRate,
   currencyMeta,
+  displayCurrency = "CNY",
   groupRates,
   serverTimezone,
   serverUtcOffset,
@@ -49,11 +53,20 @@ export function PriceModelRow({
   const [intervalsOpen, setIntervalsOpen] = useState(false);
   const [officialTiersOpen, setOfficialTiersOpen] = useState(false);
 
+  const toggleIntervals = useCallback(() => setIntervalsOpen((v) => !v), []);
+  const toggleOfficialTiers = useCallback(
+    () => setOfficialTiersOpen((v) => !v),
+    [],
+  );
+
   const rates = resolveEffectiveRates(group, model, {
     groupRates,
     serverTimezone,
     serverUtcOffset,
   });
+
+  const fmtSite = (amount: number) =>
+    formatSiteAmount(amount, displayCurrency, usdToCnyRate);
 
   const pricing = model.pricing;
   const official = model.officialPricing;
@@ -61,7 +74,7 @@ export function PriceModelRow({
     lines: primaryLines,
     tiers,
     specialBadge,
-  } = buildPrimaryLines(group, model, rates, t);
+  } = buildPrimaryLines(group, model, rates, t, fmtSite);
   const inputOnly = isInputOnlyModel(model);
 
   const ourInputPerM =
@@ -242,14 +255,15 @@ export function PriceModelRow({
         intervals={intervals}
         officialIntervals={officialIntervals}
         intervalsOpen={intervalsOpen}
-        onToggleIntervals={() => setIntervalsOpen((v) => !v)}
+        onToggleIntervals={toggleIntervals}
         officialTiersOpen={officialTiersOpen}
-        onToggleOfficialTiers={() => setOfficialTiersOpen((v) => !v)}
+        onToggleOfficialTiers={toggleOfficialTiers}
         officialDisplayCurrency={officialDisplayCurrency}
         officialSourceCurrency={officialSourceCurrency}
+        displayCurrency={displayCurrency}
         usdToCnyRate={usdToCnyRate}
         serverTimezone={serverTimezone}
       />
     </div>
   );
-}
+});

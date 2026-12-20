@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -12,7 +13,7 @@ import type {
 import {
   formatModelAmount,
   formatMultiplier,
-  formatSiteCnyAmount,
+  formatSiteAmount,
   resolveIntervalPrices,
   type EffectiveRates,
   type PriceDisplayCurrency,
@@ -93,7 +94,7 @@ function buildTierRows(
     }));
 }
 
-export function PriceModelMeta({
+export const PriceModelMeta = memo(function PriceModelMeta({
   group,
   model,
   pricing,
@@ -107,6 +108,7 @@ export function PriceModelMeta({
   onToggleOfficialTiers,
   officialDisplayCurrency,
   officialSourceCurrency = "USD",
+  displayCurrency = "CNY",
   usdToCnyRate,
   serverTimezone,
 }: {
@@ -123,6 +125,7 @@ export function PriceModelMeta({
   onToggleOfficialTiers: () => void;
   officialDisplayCurrency: PriceDisplayCurrency;
   officialSourceCurrency?: PriceDisplayCurrency;
+  displayCurrency?: PriceDisplayCurrency;
   usdToCnyRate: number;
   serverTimezone?: string;
 }) {
@@ -144,7 +147,8 @@ export function PriceModelMeta({
 
   if (!hasMeta) return null;
 
-  const fmtSite = (amount: number) => formatSiteCnyAmount(amount);
+  const fmtSite = (amount: number) =>
+    formatSiteAmount(amount, displayCurrency, usdToCnyRate);
   const fmtOfficial = (amount: number) =>
     formatModelAmount(
       amount,
@@ -309,4 +313,4 @@ export function PriceModelMeta({
       )}
     </>
   );
-}
+});

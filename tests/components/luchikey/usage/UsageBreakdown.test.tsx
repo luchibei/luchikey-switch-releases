@@ -72,4 +72,49 @@ describe("UsageBreakdown", () => {
     await user.click(screen.getByRole("button", { name: "请求" }));
     expect(reqHeader).toHaveAttribute("aria-sort", "descending");
   });
+
+  it("collapses expanded bar list when switching dimension or filterKey", async () => {
+    const user = userEvent.setup();
+    const groupItems = Array.from({ length: 10 }, (_, idx) => ({
+      id: idx + 1,
+      name: `group-${idx + 1}`,
+      requests: 10 - idx,
+      totalTokens: (10 - idx) * 100,
+      standardCost: (10 - idx) * 0.2,
+      actualCost: (10 - idx) * 0.1,
+    }));
+    const snapWithGroups = {
+      ...snapshotQuery,
+      data: { trend: [], models, groups: groupItems },
+    } as unknown as UseQueryResult<UsageSnapshot, unknown>;
+
+    const { rerender } = render(
+      <UsageBreakdown
+        snapshot={snapWithGroups}
+        stats={statsQuery}
+        filterKey="f1"
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "展开全部（10 项）" }));
+    expect(screen.getByText("model-10")).toBeInTheDocument();
+
+    // Switching dimension must collapse expanded state
+    await user.click(screen.getByRole("button", { name: "分组" }));
+    expect(screen.queryByText("group-10")).not.toBeInTheDocument();
+    expect(screen.getByText("其余 2 项")).toBeInTheDocument();
+
+    // Re-expand on groups, then change filterKey -> must collapse
+    await user.click(screen.getByRole("button", { name: "展开全部（10 项）" }));
+    expect(screen.getByText("group-10")).toBeInTheDocument();
+
+    rerender(
+      <UsageBreakdown
+        snapshot={snapWithGroups}
+        stats={statsQuery}
+        filterKey="f2"
+      />,
+    );
+    expect(screen.queryByText("group-10")).not.toBeInTheDocument();
+  });
 });

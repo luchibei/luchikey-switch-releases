@@ -69,4 +69,77 @@ describe("AllowedModelsPicker", () => {
       await screen.findByText("当前网关暂未返回分组模型列表。"),
     ).toBeInTheDocument();
   });
+
+  it("prevents Enter from submitting parent form and clears search on Escape without bubbling", async () => {
+    keyEditApi.groupModels.mockResolvedValue(["gpt-5", "claude-sonnet-4-6"]);
+    const onSubmit = vi.fn((e) => e.preventDefault());
+    const onParentKeyDown = vi.fn();
+    const user = userEvent.setup();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <div onKeyDown={onParentKeyDown}>
+          <form onSubmit={onSubmit}>
+            <AllowedModelsPicker groupIds={[3]} value={[]} onChange={vi.fn()} />
+            <button type="submit">提交</button>
+          </form>
+        </div>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("gpt-5");
+    const search = screen.getByPlaceholderText("搜索模型 ID…");
+    await user.type(search, "gpt{Enter}");
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    onParentKeyDown.mockClear();
+    await user.keyboard("{Escape}");
+    expect(search).toHaveValue("");
+    expect(onParentKeyDown).not.toHaveBeenCalled();
+  });
+
+  it("surfaces fetch error + retry even when value is non-empty, and handles partial group fetch errors", async () => {
+    keyEditApi.groupModels
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValueOnce(["gpt-5"]);
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    renderPicker({ groupIds: [3], value: ["legacy-model"], onChange });
+
+    const errorBanner = await screen.findByTestId(
+      "lk-allowed-models-fetch-error",
+    );
+    expect(errorBanner).toHaveTextContent("当前网关暂未返回分组模型列表。");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("gpt-5")).toBeInTheDocument();
+
+    // Partial failure across 2 groups: fulfilled models stay usable + partial notice shown
+    keyEditApi.groupModels.mockImplementation(async (id: number) => {
+      if (id === 10) return ["claude-sonnet-4-6"];
+      throw new Error("group 11 failed");
+    });
+    renderPicker({ groupIds: [10, 11], value: [], onChange: vi.fn() });
+    expect(await screen.findByText("claude-sonnet-4-6")).toBeInTheDocument();
+    expect(
+      screen.getByText(/有 1 个分组的模型列表未能加载/),
+    ).toBeInTheDocument();
+  });
+
+  it("flags out-of-group selected models and prunes them in one click", async () => {
+    keyEditApi.groupModels.mockResolvedValue(["gpt-5", "gpt-5-mini"]);
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    renderPicker({
+      groupIds: [3],
+      value: ["gpt-5", "claude-sonnet-4-6"],
+      onChange,
+    });
+
+    const notice = await screen.findByTestId("lk-allowed-models-incompatible");
+    expect(notice).toHaveTextContent(/1 个已选模型不在当前所选分组中/);
+    await user.click(screen.getByRole("button", { name: "移除不支持的模型" }));
+    expect(onChange).toHaveBeenCalledWith(["gpt-5"]);
+  });
 });

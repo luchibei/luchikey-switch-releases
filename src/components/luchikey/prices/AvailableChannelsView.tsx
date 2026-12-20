@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { memo, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw, Search, X } from "lucide-react";
@@ -8,6 +8,12 @@ import { isRelayError } from "@/lib/api/relayAccount";
 import { pricingApi, type AvailableChannel } from "@/lib/api/relayPricing";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { retryTransient } from "../account/queries";
+
+export const AVAILABLE_CHANNELS_QUERY_KEY = [
+  "luchikey-relay",
+  "available-channels",
+] as const;
 
 function channelStatusTone(
   status: string,
@@ -67,11 +73,11 @@ export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
   const [search, setSearch] = useState("");
 
   const channelsQuery = useQuery({
-    queryKey: ["luchikey-relay", "available-channels"],
+    queryKey: AVAILABLE_CHANNELS_QUERY_KEY,
     queryFn: () => pricingApi.availableChannels(),
     enabled: signedIn,
     staleTime: 60_000,
-    retry: false,
+    retry: retryTransient,
   });
 
   const queryLower = search.trim().toLowerCase();
@@ -131,16 +137,41 @@ export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
   }
 
   const allChannels = channelsQuery.data ?? [];
+  const staleErrorBanner =
+    channelsQuery.isError && channelsQuery.data ? (
+      <div
+        data-testid="lk-available-channels-stale-error"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--lk-status-warn-bg)] px-4 py-2 text-[12.5px] text-[var(--lk-status-warn-fg)]"
+      >
+        <span>
+          {t("luchikey.pricing.channels.loadFailed", {
+            error: relayErrorMessage(t, channelsQuery.error),
+          })}
+        </span>
+        <PillButton
+          size="sm"
+          variant="outline"
+          icon={RefreshCw}
+          loading={channelsQuery.isFetching}
+          onClick={() => void channelsQuery.refetch()}
+        >
+          {t("luchikey.pricing.refresh")}
+        </PillButton>
+      </div>
+    ) : null;
 
   if (allChannels.length === 0) {
     return (
-      <div
-        data-testid="lk-available-channels-empty"
-        className="lk-row flex flex-col items-start gap-2 rounded-[22px] p-5"
-      >
-        <p className="m-0 text-[13.5px] text-[var(--lk-ink-2)]">
-          {t("luchikey.pricing.channels.empty")}
-        </p>
+      <div className="flex flex-col gap-3">
+        {staleErrorBanner}
+        <div
+          data-testid="lk-available-channels-empty"
+          className="lk-row flex flex-col items-start gap-2 rounded-[22px] p-5"
+        >
+          <p className="m-0 text-[13.5px] text-[var(--lk-ink-2)]">
+            {t("luchikey.pricing.channels.empty")}
+          </p>
+        </div>
       </div>
     );
   }
@@ -150,6 +181,7 @@ export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
       data-testid="lk-available-channels-view"
       className="flex flex-col gap-3.5"
     >
+      {staleErrorBanner}
       <div className="relative max-w-[360px]">
         <label htmlFor={searchId} className="sr-only">
           {t("luchikey.pricing.channels.searchPlaceholder")}
@@ -192,11 +224,23 @@ export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
   );
 }
 
-function ChannelCard({ channel }: { channel: AvailableChannel }) {
+const ChannelCard = memo(function ChannelCard({
+  channel,
+}: {
+  channel: AvailableChannel;
+}) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  const shownModels = expanded ? channel.models : channel.models.slice(0, 8);
-  const hiddenCount = channel.models.length - shownModels.length;
+  const uniqueGroups = useMemo(
+    () => Array.from(new Set(channel.groupNames)),
+    [channel.groupNames],
+  );
+  const uniqueModels = useMemo(
+    () => Array.from(new Set(channel.models)),
+    [channel.models],
+  );
+  const shownModels = expanded ? uniqueModels : uniqueModels.slice(0, 8);
+  const hiddenCount = uniqueModels.length - shownModels.length;
 
   return (
     <article className="lk-row flex flex-col gap-2.5 rounded-[20px] px-4 py-3.5">
@@ -227,12 +271,12 @@ function ChannelCard({ channel }: { channel: AvailableChannel }) {
         </p>
       )}
 
-      {channel.groupNames.length > 0 && (
+      {uniqueGroups.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
           <span className="font-semibold text-[var(--lk-ink-3)]">
             {t("luchikey.pricing.channels.groupsLabel")}:
           </span>
-          {channel.groupNames.map((groupName) => (
+          {uniqueGroups.map((groupName) => (
             <span
               key={groupName}
               className="rounded-full bg-[var(--lk-fill)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--lk-ink-2)]"
@@ -243,7 +287,7 @@ function ChannelCard({ channel }: { channel: AvailableChannel }) {
         </div>
       )}
 
-      {channel.models.length > 0 && (
+      {uniqueModels.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[12px] font-semibold text-[var(--lk-ink-3)]">
             {t("luchikey.pricing.channels.modelsLabel")}:
@@ -267,7 +311,7 @@ function ChannelCard({ channel }: { channel: AvailableChannel }) {
               })}
             </button>
           )}
-          {expanded && channel.models.length > 8 && (
+          {expanded && uniqueModels.length > 8 && (
             <button
               type="button"
               onClick={() => setExpanded(false)}
@@ -280,4 +324,4 @@ function ChannelCard({ channel }: { channel: AvailableChannel }) {
       )}
     </article>
   );
-}
+});

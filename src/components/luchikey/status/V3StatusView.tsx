@@ -15,12 +15,14 @@ export function V3StatusView({
   categories,
   cellContext,
   collapsed,
+  highlightedId,
   onToggle,
   onReportIssue,
 }: {
   categories: readonly V3Category[];
   cellContext: V3CellContext;
   collapsed: ReadonlySet<number>;
+  highlightedId?: number | null;
   onToggle: (categoryId: number) => void;
   onReportIssue?: (name: string) => void;
 }) {
@@ -32,6 +34,7 @@ export function V3StatusView({
           category={cat}
           cellContext={cellContext}
           expanded={!collapsed.has(cat.id)}
+          highlightedId={highlightedId}
           onToggle={() => onToggle(cat.id)}
           onReportIssue={onReportIssue}
         />
@@ -44,12 +47,14 @@ function V3CategoryBlock({
   category,
   cellContext,
   expanded,
+  highlightedId,
   onToggle,
   onReportIssue,
 }: {
   category: V3Category;
   cellContext: V3CellContext;
   expanded: boolean;
+  highlightedId?: number | null;
   onToggle: () => void;
   onReportIssue?: (name: string) => void;
 }) {
@@ -104,6 +109,7 @@ function V3CategoryBlock({
               key={comp.id}
               comp={comp}
               cellContext={cellContext}
+              highlighted={highlightedId === comp.id}
               onReportIssue={onReportIssue}
             />
           ))}

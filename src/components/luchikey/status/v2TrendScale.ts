@@ -10,10 +10,22 @@ export function trendValue(
 ): number | null {
   const m = bucket.metrics;
   if (!m.hasSamples) return null;
-  if (metric === "errorRate") return m.errorRate;
-  if (metric === "cache") return m.cacheRate;
+  if (metric === "errorRate") {
+    return Number.isFinite(m.errorRate) ? m.errorRate : null;
+  }
+  if (metric === "cache") {
+    return Number.isFinite(m.cacheRate) ? m.cacheRate : null;
+  }
   const p50 = m.ttft?.p50Ms ?? null;
-  return p50 !== null && p50 > 0 ? p50 : null;
+  return p50 !== null && Number.isFinite(p50) && p50 > 0 ? p50 : null;
+}
+
+/** 所选指标下至少有一个有效数据点（非流式请求切到首字 P50 时所有桶都是 null） */
+export function hasTrendPoints(
+  trend: readonly V2Bucket[],
+  metric: TrendMetric,
+): boolean {
+  return trend.some((bucket) => trendValue(bucket, metric) !== null);
 }
 
 function roundUp(value: number, step: number): number {

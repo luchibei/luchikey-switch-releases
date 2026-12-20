@@ -266,6 +266,33 @@ describe("editKeyForm", () => {
       expect(keyUpdateBody(cleared.update)).toEqual({ allowed_models: [] });
     }
   });
+
+  it("allows non-expiry edits on an already-expired key without badExpiry, while rejecting new past expiry", () => {
+    const now = Date.parse("2026-06-01T00:00:00Z");
+    const expiredInitial = formValuesFromKey(
+      { ...key, status: "expired", expiresAt: "2025-01-01T00:00:00Z" },
+      detail,
+    );
+    expect(expiredInitial.neverExpires).toBe(false);
+
+    // 只改名字和 IP，不动到期时间：允许保存且不发送 expiresAt
+    const renamed = keyUpdateFromForm(
+      expiredInitial,
+      { ...expiredInitial, name: "过期改名", ipWhitelist: "10.0.0.1" },
+      now,
+    );
+    expect(renamed).toEqual({
+      update: { name: "过期改名", ipWhitelist: ["10.0.0.1"] },
+    });
+
+    // 显式把到期时间改成另一个过去时间：仍拒绝
+    const badPast = keyUpdateFromForm(
+      expiredInitial,
+      { ...expiredInitial, expiryAt: "2025-06-01T12:00" },
+      now,
+    );
+    expect(badPast).toEqual({ problem: "badExpiry" });
+  });
 });
 
 describe("isValidIpOrCidr & ipList (aligned with key_rules.rs)", () => {

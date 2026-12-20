@@ -15,15 +15,42 @@ export const TONE_FOR_HEALTH: Record<UnifiedChannelHealth, StatusTone> = {
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
+const MAX_INTL_CACHE = 64;
+const intlFormatCache = new Map<
+  string,
+  Intl.NumberFormat | Intl.DateTimeFormat
+>();
+
+function cachedIntl<T extends Intl.NumberFormat | Intl.DateTimeFormat>(
+  key: string,
+  create: () => T,
+): T {
+  const existing = intlFormatCache.get(key);
+  if (existing) return existing as T;
+  if (intlFormatCache.size >= MAX_INTL_CACHE) {
+    const oldest = intlFormatCache.keys().next().value;
+    if (oldest !== undefined) intlFormatCache.delete(oldest);
+  }
+  const formatter = create();
+  intlFormatCache.set(key, formatter);
+  return formatter;
+}
+
 /** 时:分（解析不了时原样返回） */
 export function formatClock(iso?: string | null, locale?: string): string {
   if (!iso) return "";
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleTimeString(locale || undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const tag = locale || "";
+  const fmt = cachedIntl(
+    `dt:clock:${tag}`,
+    () =>
+      new Intl.DateTimeFormat(tag || undefined, {
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+  );
+  return fmt.format(dt);
 }
 
 /** 月/日 时:分（长时间范围的格子、作品生成时间用） */
@@ -31,12 +58,18 @@ export function formatDayClock(iso?: string | null, locale?: string): string {
   if (!iso) return "";
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleString(locale || undefined, {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const tag = locale || "";
+  const fmt = cachedIntl(
+    `dt:dayClock:${tag}`,
+    () =>
+      new Intl.DateTimeFormat(tag || undefined, {
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+  );
+  return fmt.format(dt);
 }
 
 /** 状态条一格的时间：格子跨度不到 1 小时只写时:分，否则带上日期 */
@@ -116,11 +149,16 @@ export function formatRate(value: number | null | undefined): string {
   if (!isFiniteNumber(value)) return "—";
   const unit = RATE_UNITS.find((item) => Math.abs(value) >= item.value);
   const scaled = unit ? value / unit.value : value;
-  const text = new Intl.NumberFormat("en-US", {
-    maximumFractionDigits: unit ? 2 : 1,
-    useGrouping: false,
-  }).format(scaled);
-  return `${text}${unit?.suffix ?? ""}`;
+  const maxFrac = unit ? 2 : 1;
+  const fmt = cachedIntl(
+    `nf:en-US:${maxFrac}`,
+    () =>
+      new Intl.NumberFormat("en-US", {
+        maximumFractionDigits: maxFrac,
+        useGrouping: false,
+      }),
+  );
+  return `${fmt.format(scaled)}${unit?.suffix ?? ""}`;
 }
 
 /** 每秒 Token = TPM ÷ 60 */
@@ -156,8 +194,14 @@ export function formatMonthDay(iso?: string | null, locale?: string): string {
   if (!iso) return "";
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleDateString(locale || undefined, {
-    month: "2-digit",
-    day: "2-digit",
-  });
+  const tag = locale || "";
+  const fmt = cachedIntl(
+    `dt:monthDay:${tag}`,
+    () =>
+      new Intl.DateTimeFormat(tag || undefined, {
+        month: "2-digit",
+        day: "2-digit",
+      }),
+  );
+  return fmt.format(dt);
 }

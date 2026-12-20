@@ -29,6 +29,8 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+import { V2ModelsTable } from "@/components/luchikey/status/V2ModelsTable";
+import { V2UsersTable } from "@/components/luchikey/status/V2UsersTable";
 import {
   coverage,
   createGateway,
@@ -146,6 +148,50 @@ describe("V2 per-model table", () => {
       expect(queriesTo(mockInvoke, "monitor.v2Matrix")).toContainEqual(
         expect.objectContaining({ model: "__other__", platform: "openai" }),
       ),
+    );
+  });
+
+  it("hides drill button for comma-containing models (P0-32) and memoizes tables (HV-P1-7)", async () => {
+    mockInvoke.mockImplementation(
+      createGateway({
+        overrides: {
+          "monitor.v2Models": () => ({
+            coverage: coverage(300),
+            items: [
+              {
+                platform: "openai",
+                model: "model,with,comma",
+                metrics: metric(),
+                health: health(),
+              },
+              {
+                platform: "openai",
+                model: "gpt-5.2-codex",
+                metrics: metric(),
+                health: health(),
+              },
+            ],
+          }),
+        },
+      }),
+    );
+    renderStatusPage();
+    await screen.findByText("实时分组");
+    fireEvent.click(screen.getByRole("tab", { name: "按模型" }));
+    const table = await screen.findByRole("table");
+    expect(within(table).getByText("model,with,comma")).toBeInTheDocument();
+    expect(
+      within(table).queryByRole("button", { name: "只看 model,with,comma" }),
+    ).toBeNull();
+    expect(
+      within(table).getByRole("button", { name: "只看 gpt-5.2-codex" }),
+    ).toBeInTheDocument();
+
+    expect((V2ModelsTable as { $$typeof?: symbol }).$$typeof).toBe(
+      Symbol.for("react.memo"),
+    );
+    expect((V2UsersTable as { $$typeof?: symbol }).$$typeof).toBe(
+      Symbol.for("react.memo"),
     );
   });
 });

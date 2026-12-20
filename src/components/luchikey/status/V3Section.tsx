@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RotateCw } from "lucide-react";
 import { FormErrorAlert, PillButton } from "@/components/luchikey/kit";
@@ -13,6 +13,22 @@ import { useV3Window, type V3JumpRequest } from "./useV3Window";
 import { filterV3Categories } from "./v3Format";
 
 const P = "luchikey.status.v3";
+const EMPTY_COLLAPSED: ReadonlySet<number> = new Set();
+const JUMP_HIGHLIGHT_MS = 2500;
+
+function scrollElementIntoView(
+  el: Element | null | undefined,
+  block: ScrollLogicalPosition = "center",
+) {
+  if (!el || typeof (el as HTMLElement).scrollIntoView !== "function") return;
+  const reduced =
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  (el as HTMLElement).scrollIntoView({
+    block,
+    behavior: reduced ? "auto" : "smooth",
+  });
+}
 
 /**
  * 渠道状态 V3（组件状态页）：置顶卡片、「系统状态」翻页工具条、搜索、可折叠的分类、页脚说明。
@@ -30,11 +46,16 @@ export function V3Section({
   jump?: V3JumpRequest;
 }) {
   const { t } = useTranslation();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const barsAnchorRef = useRef<HTMLDivElement>(null);
   const nav = useV3Window(live, jump);
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(
     () => new Set(),
   );
+  const [pendingJump, setPendingJump] = useState<V3JumpRequest | null>(null);
+  const [highlightedId, setHighlightedId] = useState<number | null>(null);
+  const appliedJumpSeqRef = useRef(jump?.seq);
   const toggle = (id: number) =>
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -46,6 +67,69 @@ export function V3Section({
   const shown = nav.shown;
   const configured = live.featured !== null || live.categories.length > 0;
   const filtered = filterV3Categories(shown.categories, query);
+  const effectiveCollapsed = query.trim() ? EMPTY_COLLAPSED : collapsed;
+
+  // 事件记录「在状态条中查看」：清掉可能遮挡目标组件的搜索词，等目标窗口就绪后再展开分类并定位
+  useEffect(() => {
+    if (!jump || jump.seq === appliedJumpSeqRef.current) return;
+    appliedJumpSeqRef.current = jump.seq;
+    setQuery("");
+    setPendingJump(jump);
+  }, [jump]);
+
+  useEffect(() => {
+    if (!pendingJump || nav.busy) return;
+    const matchesTarget = (comp: { id: number; name: string }) =>
+      (pendingJump.componentId !== undefined &&
+        comp.id === pendingJump.componentId) ||
+      (Boolean(pendingJump.componentName) &&
+        comp.name === pendingJump.componentName);
+
+    const matchedCategory = shown.categories.find((cat) =>
+      cat.components.some(matchesTarget),
+    );
+    const matchedComp = matchedCategory?.components.find(matchesTarget);
+
+    if (matchedCategory && collapsed.has(matchedCategory.id)) {
+      setCollapsed((prev) => {
+        if (!prev.has(matchedCategory.id)) return prev;
+        const next = new Set(prev);
+        next.delete(matchedCategory.id);
+        return next;
+      });
+      return;
+    }
+
+    const targetId =
+      matchedComp?.id ??
+      (live.featured && matchesTarget(live.featured)
+        ? live.featured.id
+        : undefined);
+    const targetEl =
+      targetId !== undefined
+        ? rootRef.current?.querySelector(
+            `[data-v3-component-id="${targetId}"]`,
+          )
+        : null;
+
+    if (targetEl) {
+      scrollElementIntoView(targetEl, "center");
+      if (targetId !== undefined) setHighlightedId(targetId);
+    } else {
+      scrollElementIntoView(barsAnchorRef.current ?? rootRef.current, "start");
+    }
+    setPendingJump(null);
+  }, [pendingJump, nav.busy, shown, collapsed, live.featured]);
+
+  useEffect(() => {
+    if (highlightedId === null) return;
+    const timer = window.setTimeout(
+      () => setHighlightedId(null),
+      JUMP_HIGHLIGHT_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [highlightedId]);
+
   const errorText = t(`${P}.windowLoadFailed`, {
     error: relayErrorMessage(t, nav.error),
   });
@@ -60,7 +144,8 @@ export function V3Section({
           minRequests: shown.minRequests,
           live: nav.latest,
         }}
-        collapsed={collapsed}
+        collapsed={effectiveCollapsed}
+        highlightedId={highlightedId}
         onToggle={toggle}
         onReportIssue={nav.latest ? onReportIssue : undefined}
       />
@@ -76,13 +161,14 @@ export function V3Section({
     );
 
   return (
-    <div className="flex flex-col gap-4">
+    <div ref={rootRef} className="flex flex-col gap-4">
       {!configured && <V3EmptyRow />}
       {live.featured && (
         <V3FeaturedCard
           featured={live.featured}
           live={live}
           locale={locale}
+          highlighted={highlightedId === live.featured.id}
           onReportIssue={onReportIssue}
         />
       )}
@@ -107,16 +193,19 @@ export function V3Section({
           </div>
         ) : (
           <>
-            <V3WindowNav
-              shown={shown}
-              latest={nav.latest}
-              canPage={nav.canPage}
-              fetching={nav.fetching}
-              locale={locale}
-              onOlder={nav.goOlder}
-              onNewer={nav.goNewer}
-              onBackToLatest={nav.backToLatest}
-            />
+            <div ref={barsAnchorRef}>
+              <V3WindowNav
+                shown={shown}
+                latest={nav.latest}
+                canPage={nav.canPage}
+                fetching={nav.fetching}
+                fetchingDirection={nav.fetchingDirection}
+                locale={locale}
+                onOlder={nav.goOlder}
+                onNewer={nav.goNewer}
+                onBackToLatest={nav.backToLatest}
+              />
+            </div>
             {nav.errorWithData && (
               <FormErrorAlert>
                 <div className="flex flex-wrap items-center justify-between gap-2">

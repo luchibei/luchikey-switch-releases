@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { RotateCcw } from "lucide-react";
 import {
   ChipGroup,
   LineChart,
+  PillButton,
   type LinePoint,
 } from "@/components/luchikey/kit";
 import type {
@@ -21,7 +23,12 @@ import {
   granularityLabel,
   rangeLabel,
 } from "./statusFormat";
-import { trendScale, trendValue, type TrendMetric } from "./v2TrendScale";
+import {
+  hasTrendPoints,
+  trendScale,
+  trendValue,
+  type TrendMetric,
+} from "./v2TrendScale";
 
 const METRICS: readonly TrendMetric[] = ["errorRate", "ttft", "cache"];
 
@@ -88,7 +95,11 @@ export function V2TrendView({
       />
     );
   }
-  const empty = data.trend.every((b) => !b.metrics.hasSamples);
+  const hasTraffic = data.trend.some((b) => b.metrics.hasSamples);
+  const hasPoints = hasTrendPoints(data.trend, metric);
+  const empty = !hasPoints;
+  const ttftNoSamples = hasTraffic && metric === "ttft" && !hasPoints;
+  const zhLocale = locale.toLowerCase().startsWith("zh");
   const granularity = granularityLabel(t, data.coverage.bucketSeconds);
   const metricTitle = t("luchikey.statusV2.trend.title", {
     metric: t(`luchikey.statusV2.trend.${metric}`),
@@ -125,13 +136,37 @@ export function V2TrendView({
         ctx.bootstrapping ? (
           <V2EmptyState ctx={ctx} />
         ) : (
-          <div className="flex flex-col items-center gap-1 py-8 text-center">
+          <div className="flex flex-col items-center gap-1.5 py-8 text-center">
             <p className="m-0 text-[13.5px] font-bold text-[var(--lk-ink-1)]">
-              {t("luchikey.statusV2.trend.emptyTitle")}
+              {ttftNoSamples
+                ? t("luchikey.statusV2.trend.ttftEmptyTitle", {
+                    defaultValue: zhLocale
+                      ? "当前窗口暂无首字耗时数据"
+                      : "No time-to-first-token data in this range",
+                  })
+                : t("luchikey.statusV2.trend.emptyTitle")}
             </p>
             <p className="m-0 text-[12.5px] text-[var(--lk-ink-3)]">
-              {t("luchikey.statusV2.trend.emptyHint")}
+              {ttftNoSamples
+                ? t("luchikey.statusV2.trend.ttftEmptyHint", {
+                    defaultValue: zhLocale
+                      ? "非流式请求不统计首字 P50，可切换查看错误率或缓存命中率"
+                      : "Non-streaming requests do not report TTFT P50; switch to error rate or cache hit rate instead",
+                  })
+                : t("luchikey.statusV2.trend.emptyHint")}
             </p>
+            {ctx.filtered && (
+              <div className="mt-1.5">
+                <PillButton
+                  size="sm"
+                  variant="muted"
+                  icon={RotateCcw}
+                  onClick={ctx.onReset}
+                >
+                  {t("luchikey.statusV2.filters.reset")}
+                </PillButton>
+              </div>
+            )}
           </div>
         )
       ) : (

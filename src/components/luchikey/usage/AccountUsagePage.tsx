@@ -22,6 +22,7 @@ import { DEFAULT_USAGE_SORT, type UsageSort } from "@/lib/api/relayUsage";
 import { formatCount } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { granularityFor, localTimezone } from "@/lib/luchikey/usageRange";
+import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   relayQueryKeys,
@@ -32,6 +33,7 @@ import {
 } from "../account/queries";
 import { useSubscriptions } from "../account/subscriptionQueries";
 import { ErrorRequestList } from "./ErrorRequestList";
+import { ExportUsageButton } from "./ExportUsageButton";
 import { UsageBreakdown } from "./UsageBreakdown";
 import { UsageFilterBar } from "./UsageFilterBar";
 import { UsageRecords } from "./UsageRecords";
@@ -66,9 +68,12 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   const { loading, status, openLogin } = useRelayAccount();
   const currentOwner = signedIn ? (status?.user?.id ?? null) : null;
   const lastOwnerRef = useRef<number | null>(currentOwner);
+  const lastSignedInRef = useRef<boolean>(signedIn);
   const [filters, setFilters] = useState<UsageFilters>(readUsageFilters);
   const [logSort, setLogSort] = useState<UsageSort>(DEFAULT_USAGE_SORT);
   const [topTab, setTopTab] = useState<UsageTopTab>("logs");
+  const [trafficRefreshNonce, setTrafficRefreshNonce] = useState(0);
+  const [exportBusy, setExportBusy] = useState(false);
   const [granularityChoice, setGranularityChoice] = useState<
     "auto" | "hour" | "day"
   >("auto");
@@ -91,15 +96,21 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
     [groups.data],
   );
   const staleKey =
+    signedIn &&
     keyIds !== undefined &&
     filters.apiKeyId !== null &&
     !keyIds.includes(filters.apiKeyId);
   const staleGroup =
+    signedIn &&
     groupIds !== undefined &&
     filters.groupId !== null &&
     !groupIds.includes(filters.groupId);
   const staleBillingType =
-    settings.isSuccess && !showBillingType && filters.billingType !== null;
+    signedIn &&
+    settings.isSuccess &&
+    subscriptions.isSuccess &&
+    !showBillingType &&
+    filters.billingType !== null;
   const stale = staleKey || staleGroup || staleBillingType;
   const effective = stale
     ? {
@@ -114,8 +125,14 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
     setFilters(effective);
     saveUsageFilters(effective);
   }, [stale, effective]);
-  // 按某把 Key、某个分组筛时，先等列表成功返回（看看还在不在）再查，避免报错期间放行陈旧筛选
-  const filterDeps = resolveUsageFilterDependencyState(filters, keys, groups);
+  const errorsVisible = useErrorRequestsVisible();
+  const currentTab: UsageTopTab =
+    topTab === "errors" && !errorsVisible ? "logs" : topTab;
+  const logsTabActive = currentTab === "logs";
+  // 按某把 Key、某个分组筛时，先等列表成功返回（看看还在不在）再查，避免报错期间放行陈旧筛选；错误请求不按分组筛选，跳过分组阻塞
+  const filterDeps = resolveUsageFilterDependencyState(filters, keys, groups, {
+    requireGroups: logsTabActive,
+  });
 
   const now = rangeAnchor;
   const span = filterSpan(effective, now);
@@ -135,10 +152,6 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
         ? granularityFor(span)
         : "day"
       : granularityChoice;
-  const errorsVisible = useErrorRequestsVisible();
-  const currentTab: UsageTopTab =
-    topTab === "errors" && !errorsVisible ? "logs" : topTab;
-  const logsTabActive = currentTab === "logs";
   const stats = useUsageStats(query, logsTabActive);
   const snapshot = useUsageSnapshot(query, granularity, logsTabActive);
   const logs = useUsageLogs(query, logSort, logsTabActive);
@@ -170,13 +183,18 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   // 只认属于这次查询的数据（换筛选时先留着的旧数据不算）
   const [modelChoices, setModelChoices] = useState<ModelChoices | null>(null);
   useEffect(() => {
+    const prevSignedIn = lastSignedInRef.current;
     const prevOwner = lastOwnerRef.current;
+    lastSignedInRef.current = signedIn;
     lastOwnerRef.current = currentOwner;
     const switchedAccount = prevOwner !== null && prevOwner !== currentOwner;
+    const signedInAfterMount = !prevSignedIn && signedIn;
     if (!signedIn || switchedAccount) {
       setModelChoices(null);
       setFilters(readUsageFilters());
       setLogSort(DEFAULT_USAGE_SORT);
+      setRangeAnchor(new Date());
+    } else if (signedInAfterMount) {
       setRangeAnchor(new Date());
     }
   }, [signedIn, currentOwner]);
@@ -201,14 +219,18 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
     saveUsageFilters(next);
   };
 
-  // 刷新：推进时间锚点，明细和错误请求回到第一页再取（不把加载过的几十页全重取一遍，限流很紧）；同时刷新筛选依赖列表
+  // 刷新：推进时间锚点，明细和错误请求回到第一页再取（不把加载过的几十页全重取一遍，限流很紧）；同时刷新筛选依赖列表与实时负载
   const refresh = () => {
     setRangeAnchor(new Date());
+    setTrafficRefreshNonce((n) => n + 1);
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.keys,
     });
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.groups,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.dashboard,
     });
     void queryClient.resetQueries({
       queryKey: [...relayQueryKeys.accountUsage, "logs"],
@@ -225,7 +247,13 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
     void queryClient.invalidateQueries({
       queryKey: [...relayQueryKeys.accountUsage, "traffic"],
     });
+    void queryClient.invalidateQueries({
+      queryKey: [...relayQueryKeys.accountUsage, "traffic-keys"],
+    });
   };
+  const showExport =
+    exportBusy ||
+    (logsTabActive && Boolean(span) && filterDeps.errorKind === null);
   const usageFetchingCount = useIsFetching({
     queryKey: relayQueryKeys.accountUsage,
   });
@@ -276,9 +304,23 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
                   onChange={setTopTab}
                   options={topTabOptions}
                 />
+                <div
+                  hidden={!showExport}
+                  className={cn(!showExport && "hidden")}
+                >
+                  <ExportUsageButton
+                    key={currentOwner ?? "guest"}
+                    query={query}
+                    span={span}
+                    onBusyChange={setExportBusy}
+                  />
+                </div>
               </div>
               {currentTab === "traffic" ? (
-                <UsageTrafficPanel />
+                <UsageTrafficPanel
+                  key={currentOwner ?? "guest"}
+                  refreshNonce={trafficRefreshNonce}
+                />
               ) : (
                 <>
                   <UsageFilterBar
@@ -293,6 +335,7 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
                       []
                     }
                     showBillingType={showBillingType}
+                    showExtendedFilters={logsTabActive}
                   />
                   {!span ? (
                     // 自定义日期不对：上面已经说了哪里不对，这里不画旧数据
@@ -339,7 +382,10 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
                       </div>
                     </div>
                   ) : currentTab === "errors" ? (
-                    <ErrorRequestList base={query} />
+                    <ErrorRequestList
+                      key={currentOwner ?? "guest"}
+                      base={query}
+                    />
                   ) : (
                     <>
                       <UsageStatTiles query={stats} />
@@ -353,14 +399,12 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
                         <UsageBreakdown
                           snapshot={snapshot}
                           stats={stats}
-                          filterKey={`${spanKey}:${effective.apiKeyId ?? ""}:${effective.groupId ?? ""}:${effective.model ?? ""}`}
+                          filterKey={`${spanKey}:${effective.apiKeyId ?? ""}:${effective.groupId ?? ""}:${effective.model ?? ""}:${effective.requestType ?? ""}:${effective.billingMode ?? ""}:${effective.billingType ?? ""}:${effective.nativeCompaction ? "1" : "0"}`}
                         />
                       </div>
                       <UsageRecords
                         key={currentOwner ?? "guest"}
-                        query={query}
                         logs={logs}
-                        span={span}
                         sort={logSort}
                         onSortChange={setLogSort}
                       />

@@ -12,6 +12,7 @@ import { isRelayError } from "@/lib/api/relayAccount";
 import { statusApi, type V1ListData } from "@/lib/api/relayStatus";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { relayQueryKeys, useRelaySignedIn } from "../account/queries";
 import { TONE_FOR_HEALTH, formatLatency } from "./statusFormat";
 import { v1HealthReasonText } from "./v1Format";
 
@@ -37,10 +38,11 @@ export function V1DegradationDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const signedIn = useRelaySignedIn();
   const query = useQuery({
-    queryKey: ["luchikey-relay", "status-v1-degradation", item.id],
+    queryKey: [...relayQueryKeys.channelStatus, "v1-degradation", item.id],
     queryFn: () => statusApi.v1DegradationChecks(item.id),
-    enabled: open && item.id > 0,
+    enabled: signedIn && open && item.id > 0,
     staleTime: 60_000,
     retry: false,
   });
@@ -130,7 +132,12 @@ export function V1DegradationDialog({
                     {reasonText && (
                       <p className="m-0 text-[12px] text-[var(--lk-ink-2)]">
                         <span className="text-[var(--lk-ink-3)]">
-                          {t("luchikey.status.degradation.reasonLabel")}：
+                          {t("luchikey.status.degradation.reasonPrefix", {
+                            label: t("luchikey.status.degradation.reasonLabel"),
+                            defaultValue: locale.toLowerCase().startsWith("zh")
+                              ? "{{label}}："
+                              : "{{label}}: ",
+                          })}
                         </span>
                         {reasonText}
                       </p>

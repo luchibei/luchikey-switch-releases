@@ -201,9 +201,11 @@ export function resolveUsageFilterDependencyState(
     UseQueryResult<unknown, unknown>,
     "isSuccess" | "isError" | "isFetching" | "error" | "refetch"
   >,
+  options?: { requireGroups?: boolean },
 ): UsageFilterDependencyState {
+  const requireGroups = options?.requireGroups ?? true;
   const needsKeys = filters.apiKeyId !== null;
-  const needsGroups = filters.groupId !== null;
+  const needsGroups = requireGroups && filters.groupId !== null;
   const keysFailed = needsKeys && keys.isError;
   const groupsFailed = needsGroups && groups.isError;
   const errorKind: UsageFilterDepsErrorKind | null =

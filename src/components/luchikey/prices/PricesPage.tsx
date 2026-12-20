@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { RefreshCw, Tags } from "lucide-react";
 import {
@@ -17,11 +18,20 @@ import type { PricingGroup, PricingModel } from "@/lib/api/relayPricing";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { copyText } from "@/lib/clipboard";
 import type { GlobalPage } from "@/lib/navigation";
-import { resolveBaseRate } from "@/lib/luchikey/modelPrice";
+import {
+  formatMultiplier,
+  normalizePriceCurrency,
+  resolveBaseRate,
+  type PriceDisplayCurrency,
+} from "@/lib/luchikey/modelPrice";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { useGatewaySettings, useRelayGroups } from "../account/queries";
+import {
+  relayQueryKeys,
+  useGatewaySettings,
+  useRelayGroups,
+} from "../account/queries";
 import {
   useGroupRates,
   useModelPlaza,
@@ -32,8 +42,12 @@ import { requestCreateKey } from "../keys/createKeyIntent";
 import { useContactSupport } from "../support/contact/ContactCenter";
 import { ContactSupportLink } from "../support/contact/ContactSupportLink";
 import { useTopUpState } from "../wallet/payment/useTopUpState";
-import { AvailableChannelsView } from "./AvailableChannelsView";
+import {
+  AVAILABLE_CHANNELS_QUERY_KEY,
+  AvailableChannelsView,
+} from "./AvailableChannelsView";
 import { ByModelList } from "./ByModelList";
+import { PRICING_PERFORMANCE_QUERY_PREFIX } from "./GroupPerformanceStrip";
 import { PriceDescription } from "./PriceDescription";
 import { PriceFilters } from "./PriceFilters";
 import { PriceGroupCard } from "./PriceGroupCard";
@@ -43,6 +57,7 @@ import {
   buildGroupOptions,
   buildRateOptions,
   buildSearchText,
+  groupMatchesPlatform,
   isImageModel,
   rateKey,
 } from "./priceSearch";
@@ -53,11 +68,18 @@ interface PricesPageProps {
 
 export function PricesPage({ onNavigate }: PricesPageProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { loading, signedIn, status, openLogin } = useRelayAccount();
   const currentOwner = signedIn ? (status?.user?.id ?? null) : null;
   const lastOwnerRef = useRef<number | null>(currentOwner);
   const publicSettingsQuery = useGatewaySettings(true);
   const publicSettings = publicSettingsQuery.data;
+  const channelsFetching = useIsFetching({
+    queryKey: AVAILABLE_CHANNELS_QUERY_KEY,
+  });
+  const perfFetching = useIsFetching({
+    queryKey: PRICING_PERFORMANCE_QUERY_PREFIX,
+  });
   // 网关关了在线支付：订阅也买不了，不给「开通订阅」（钩子不能放进 && 后面按条件调）
   const paymentOff = useTopUpState() === "paymentOff";
   const canBuySubscription =
@@ -93,6 +115,9 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   const { mode, platform, groupId, rate, imageOnly } = prefs;
   const [section, setSection] = useState<"pricing" | "channels">("pricing");
   const activeSection = availableChannelsEnabled ? section : "pricing";
+  const [currencyOverride, setCurrencyOverride] = useState<
+    "auto" | PriceDisplayCurrency
+  >("auto");
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
   const [keyScope, setKeyScope] = useState<{
@@ -102,6 +127,17 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   const [copiedModel, setCopiedModel] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
+  const usdToCnyRate = pricingData?.usdToCnyRate ?? 0;
+  const canToggleCurrency = Number.isFinite(usdToCnyRate) && usdToCnyRate > 0;
+  const defaultDisplayCurrency: PriceDisplayCurrency = pricingData?.currency
+    ?.customerCurrency
+    ? normalizePriceCurrency(pricingData.currency.customerCurrency)
+    : "CNY";
+  const activeDisplayCurrency: PriceDisplayCurrency =
+    canToggleCurrency && currencyOverride !== "auto"
+      ? currencyOverride
+      : defaultDisplayCurrency;
+
   useEffect(() => {
     const prevOwner = lastOwnerRef.current;
     lastOwnerRef.current = currentOwner;
@@ -109,23 +145,36 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     if (!switchedAccount) return;
     setKeyScope(null);
     setSearch("");
-    setPrefs({ platform: "all", groupId: "all", rate: "all" });
+    setSection("pricing");
+    setCurrencyOverride("auto");
+    setPrefs({
+      platform: "all",
+      groupId: "all",
+      rate: "all",
+      imageOnly: false,
+    });
   }, [currentOwner, setPrefs]);
 
   useEffect(() => {
     const applyIntent = () => {
       const payload = takePriceViewPayload();
       if (!payload) return;
+      if (payload.section) {
+        setSection(payload.section);
+      }
       if (payload.groupIds && payload.groupIds.length > 0) {
+        setSection(payload.section ?? "pricing");
         setKeyScope({ groupIds: payload.groupIds, keyName: payload.keyName });
         setPrefs({
           mode: "byGroup",
+          platform: "all",
           groupId: "all",
           rate: "all",
           imageOnly: false,
         });
-      }
-      if (payload.search !== undefined) {
+        setSearch(payload.search ?? "");
+      } else if (payload.search !== undefined) {
+        setSection(payload.section ?? "pricing");
         setSearch(payload.search);
       }
     };
@@ -142,23 +191,34 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   );
 
   const handleCopyModel = useCallback(
-    async (name: string) => {
-      try {
-        await copyText(name);
-        setCopiedModel(name);
-        toast.success(t("luchikey.pricing.copiedModelId", { name }));
-        if (copyTimerRef.current !== null)
-          window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = window.setTimeout(
-          () => setCopiedModel(null),
-          1500,
-        );
-      } catch (error) {
-        toast.error(relayErrorMessage(t, error));
-      }
+    (name: string) => {
+      void (async () => {
+        try {
+          await copyText(name);
+          setCopiedModel(name);
+          toast.success(t("luchikey.pricing.copiedModelId", { name }));
+          if (copyTimerRef.current !== null)
+            window.clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = window.setTimeout(
+            () => setCopiedModel(null),
+            1500,
+          );
+        } catch (error) {
+          toast.error(relayErrorMessage(t, error));
+        }
+      })();
     },
     [t],
   );
+
+  const handleCreateKeyForGroup = useCallback(
+    (gid: number) => {
+      requestCreateKey({ groupId: gid });
+      onNavigate("lkKeys");
+    },
+    [onNavigate],
+  );
+  const createKeyForGroup = signedIn ? handleCreateKeyForGroup : undefined;
 
   const bindableGroupIds = useMemo(
     () =>
@@ -193,20 +253,37 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     return allGroups.filter((g) => wanted.has(g.id));
   }, [allGroups, keyScope]);
 
+  const platformRateOptions = useMemo(
+    () =>
+      buildRateOptions(
+        scopedGroups,
+        activePlatform,
+        "all",
+        groupRatesQuery.data,
+      ),
+    [scopedGroups, activePlatform, groupRatesQuery.data],
+  );
+
+  const validatedRate =
+    rate !== "all" && platformRateOptions.some((o) => o.value === rate)
+      ? rate
+      : "all";
+
   const groupOptions = useMemo(
     () =>
       buildGroupOptions(
         scopedGroups,
         activePlatform,
-        rate,
+        validatedRate,
         groupRatesQuery.data,
         t,
       ),
-    [scopedGroups, activePlatform, rate, groupRatesQuery.data, t],
+    [scopedGroups, activePlatform, validatedRate, groupRatesQuery.data, t],
   );
 
   const activeGroupId =
-    groupId !== "all" && groupOptions.some((o) => o.id === groupId)
+    groupId !== "all" &&
+    groupOptions.some((o) => o.id === groupId && !o.disabled)
       ? groupId
       : "all";
 
@@ -222,7 +299,32 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   );
 
   const activeRate =
-    rate !== "all" && rateOptions.some((o) => o.value === rate) ? rate : "all";
+    validatedRate !== "all" &&
+    rateOptions.some((o) => o.value === validatedRate && !o.disabled)
+      ? validatedRate
+      : "all";
+
+  const handlePlatformChange = useCallback(
+    (nextPlatform: string) => {
+      const nextPlatformGroups = scopedGroups.filter((g) =>
+        groupMatchesPlatform(g, nextPlatform),
+      );
+      const keepGroup =
+        groupId !== "all" && nextPlatformGroups.some((g) => g.id === groupId);
+      const nextRates = new Set(
+        nextPlatformGroups.map((g) =>
+          rateKey(resolveBaseRate(g, groupRatesQuery.data)),
+        ),
+      );
+      const keepRate = rate !== "all" && nextRates.has(rate);
+      setPrefs({
+        platform: nextPlatform,
+        groupId: keepGroup ? groupId : "all",
+        rate: keepRate ? rate : "all",
+      });
+    },
+    [scopedGroups, groupId, rate, groupRatesQuery.data, setPrefs],
+  );
 
   const hasImageModels = useMemo(
     () => scopedGroups.some((g) => g.models.some(isImageModel)),
@@ -475,59 +577,67 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
       );
     }
 
+    const forceExpandKey = `${queryLower}|${keyScope ? keyScope.groupIds.join(",") : ""}|${activeGroupId}|${imageOnly ? 1 : 0}`;
+
     if (mode === "byModel") {
       return (
         <ByModelList
           groups={facetGroups}
           filterFn={modelMatches}
-          usdToCnyRate={pricingData?.usdToCnyRate ?? 0}
+          usdToCnyRate={usdToCnyRate}
           currencyMeta={pricingData?.currency ?? null}
+          displayCurrency={activeDisplayCurrency}
           groupRates={groupRatesQuery.data}
           bindableGroupIds={signedIn ? bindableGroupIds : undefined}
           serverTimezone={publicSettings?.serverTimezone}
           serverUtcOffset={publicSettings?.serverUtcOffset}
           performanceEnabled={performanceEnabled}
           copiedModel={copiedModel}
-          onCopyModel={(name) => void handleCopyModel(name)}
+          onCopyModel={handleCopyModel}
+          onCreateKeyForGroup={createKeyForGroup}
         />
       );
     }
 
     return (
       <div className="flex flex-col gap-3">
-        {visibleGroupBlocks.map(({ group, models }, idx) => (
-          <PriceGroupCard
-            key={group.id}
-            group={group}
-            models={models}
-            usdToCnyRate={pricingData?.usdToCnyRate ?? 0}
-            currencyMeta={pricingData?.currency ?? null}
-            groupRates={groupRatesQuery.data}
-            bindableGroupIds={signedIn ? bindableGroupIds : undefined}
-            serverTimezone={publicSettings?.serverTimezone}
-            serverUtcOffset={publicSettings?.serverUtcOffset}
-            defaultExpanded={
-              idx < 2 ||
-              Boolean(
+        {visibleGroupBlocks.map(({ group, models }, idx) => {
+          const groupCopiedModel =
+            copiedModel !== null && models.some((m) => m.name === copiedModel)
+              ? copiedModel
+              : null;
+          return (
+            <PriceGroupCard
+              key={group.id}
+              group={group}
+              models={models}
+              usdToCnyRate={usdToCnyRate}
+              currencyMeta={pricingData?.currency ?? null}
+              displayCurrency={activeDisplayCurrency}
+              groupRates={groupRatesQuery.data}
+              bindableGroupIds={signedIn ? bindableGroupIds : undefined}
+              serverTimezone={publicSettings?.serverTimezone}
+              serverUtcOffset={publicSettings?.serverUtcOffset}
+              defaultExpanded={
+                idx < 2 ||
+                Boolean(
+                  queryLower ||
+                    keyScope ||
+                    activeGroupId !== "all" ||
+                    imageOnly,
+                )
+              }
+              forceExpanded={Boolean(
                 queryLower || keyScope || activeGroupId !== "all" || imageOnly,
-              )
-            }
-            forceExpanded={Boolean(
-              queryLower || keyScope || activeGroupId !== "all" || imageOnly,
-            )}
-            performanceEnabled={performanceEnabled}
-            copiedModel={copiedModel}
-            onCopyModel={(name) => void handleCopyModel(name)}
-            onCreateKeyForGroup={
-              signedIn
-                ? (gid) => {
-                    requestCreateKey({ groupId: gid });
-                    onNavigate("lkKeys");
-                  }
-                : undefined
-            }
-          />
-        ))}
+              )}
+              forceExpandKey={forceExpandKey}
+              performanceEnabled={performanceEnabled}
+              copiedModel={groupCopiedModel}
+              onCopyModel={handleCopyModel}
+              onCreateKeyForGroup={createKeyForGroup}
+            />
+          );
+        })}
       </div>
     );
   };
@@ -550,22 +660,33 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             variant="muted"
             icon={RefreshCw}
             loading={
-              activeQuery.isFetching ||
-              (!signedIn && publicSettingsQuery.isFetching)
+              activeSection === "channels"
+                ? channelsFetching > 0 || publicSettingsQuery.isFetching
+                : activeQuery.isFetching ||
+                  perfFetching > 0 ||
+                  (!signedIn && publicSettingsQuery.isFetching)
             }
             disabled={
               loading ||
-              (!signedIn && !canShowPublicPlaza && !publicSettingsQuery.isError)
+              (activeSection !== "channels" &&
+                !signedIn &&
+                !canShowPublicPlaza &&
+                !publicSettingsQuery.isError)
             }
             onClick={() => {
-              void activeQuery.refetch();
               void publicSettingsQuery.refetch();
+              if (activeSection === "channels") {
+                void queryClient.invalidateQueries({
+                  queryKey: AVAILABLE_CHANNELS_QUERY_KEY,
+                });
+                return;
+              }
+              void queryClient.invalidateQueries({
+                queryKey: relayQueryKeys.pricing,
+              });
               if (signedIn) {
                 void groupRatesQuery.refetch();
                 void groupsQuery.refetch();
-                if (canFetchDescription) {
-                  void descriptionQuery.refetch();
-                }
               }
             }}
           >
@@ -638,7 +759,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
                     onModeChange={(next) => setPrefs({ mode: next })}
                     platforms={platforms}
                     platform={activePlatform}
-                    onPlatformChange={(next) => setPrefs({ platform: next })}
+                    onPlatformChange={handlePlatformChange}
                     groupOptions={groupOptions}
                     groupId={activeGroupId}
                     onGroupIdChange={(next) => setPrefs({ groupId: next })}
@@ -658,9 +779,32 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
                     }
                   />
 
-                  <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
-                    {t("luchikey.pricing.parityNote")}
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
+                      {activeDisplayCurrency === "USD" && canToggleCurrency
+                        ? t("luchikey.pricing.currencyUsdNote", {
+                            rate: formatMultiplier(usdToCnyRate),
+                            defaultValue:
+                              "当前按参考汇率 1 USD ≈ {{rate}} CNY 换算为美元展示；官方参考价保持官方原价，实际扣费以用量记录为准",
+                          })
+                        : t("luchikey.pricing.parityNote")}
+                    </p>
+                    {canToggleCurrency && (
+                      <div data-testid="lk-pricing-currency-toggle">
+                        <SegmentedSwitch<PriceDisplayCurrency>
+                          ariaLabel={t("luchikey.pricing.currencyToggleLabel", {
+                            defaultValue: "价格显示币种",
+                          })}
+                          value={activeDisplayCurrency}
+                          onChange={setCurrencyOverride}
+                          options={[
+                            { value: "CNY", label: "¥ CNY" },
+                            { value: "USD", label: "$ USD" },
+                          ]}
+                        />
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
 

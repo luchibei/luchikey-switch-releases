@@ -10,8 +10,9 @@ import {
 import { relayApiBase } from "@/components/luchikey/keys/keySnippets";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { copyText } from "@/lib/clipboard";
+import { resolveEffectiveRelayBaseUrl } from "@/lib/luchikey/relay";
 import { toast } from "@/lib/toast";
-import { usePublicSettings } from "../account/queries";
+import { usePublicSettings, useRelayStatus } from "../account/queries";
 import pythonTemplate from "./usage_records.py?raw";
 
 type ExampleTab = "curl" | "json" | "csv" | "python";
@@ -65,9 +66,14 @@ export function UsageApiGuideDialog({
 }) {
   const { t } = useTranslation();
   const settings = usePublicSettings();
+  const status = useRelayStatus();
   const [tab, setTab] = useState<ExampleTab>("curl");
 
-  const recordsUrl = `${withV1(relayApiBase(settings.data?.apiBaseUrl))}/usage/records`;
+  const rawBase = relayApiBase(settings.data?.apiBaseUrl);
+  const effectiveBase =
+    resolveEffectiveRelayBaseUrl(rawBase, status.data?.effectiveOrigin) ??
+    rawBase;
+  const recordsUrl = `${withV1(effectiveBase)}/usage/records`;
   const { start, end } = useMemo(() => hourWindowIso(), [open]);
 
   const curlCode = [
@@ -212,6 +218,14 @@ export function UsageApiGuideDialog({
                 { value: "python", label: "Python" },
               ]}
             />
+            {(tab === "curl" || tab === "csv") && (
+              <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
+                {t("luchikey.usageApi.curlWindowsNote", {
+                  defaultValue:
+                    "命令示例适用于 macOS / Linux（bash/zsh）；Windows 请在 Git Bash / WSL 中运行，或在 PowerShell 中改用 curl.exe 与 $env:LUCHIKEY_API_KEY。",
+                })}
+              </p>
+            )}
             {tab === "csv" && (
               <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
                 {t("luchikey.usageApi.csvHelp")}

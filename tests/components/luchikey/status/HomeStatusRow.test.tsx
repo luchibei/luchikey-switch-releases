@@ -101,4 +101,48 @@ describe("HomeStatusRow and HomeDownBanner stale error handling", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(refetch).toHaveBeenCalledTimes(1);
   });
+
+  it("shows loading state instead of flashing unknown summary during initial load (P1-43)", () => {
+    mockOverview.mockReturnValue({
+      monitorEnabled: true,
+      isError: false,
+      isLoading: true,
+      isFetching: true,
+      error: null,
+      dataUpdatedAt: 0,
+      refetch: vi.fn(),
+      data: undefined,
+    });
+
+    render(<HomeStatusRow onOpenStatus={vi.fn()} />);
+
+    expect(screen.getByText("正在读取服务状态…")).toBeInTheDocument();
+    expect(screen.queryByText("暂无状态样本")).toBeNull();
+  });
+
+  it("shows unknown summary once loaded with unknown overallHealth", () => {
+    mockOverview.mockReturnValue({
+      monitorEnabled: true,
+      isError: false,
+      isLoading: false,
+      isFetching: false,
+      error: null,
+      dataUpdatedAt: Date.now(),
+      refetch: vi.fn(),
+      data: {
+        mode: "v3",
+        overallHealth: "unknown",
+        degradedCount: 0,
+        downCount: 0,
+        totalCount: 0,
+        dataThrough: null,
+        byGroupId: new Map(),
+        byGroupName: new Map(),
+      },
+    });
+
+    render(<HomeStatusRow onOpenStatus={vi.fn()} />);
+
+    expect(screen.getByText("暂无状态样本")).toBeInTheDocument();
+  });
 });

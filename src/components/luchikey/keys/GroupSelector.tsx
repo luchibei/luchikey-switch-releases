@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Search, X } from "lucide-react";
 import { ChipGroup, FIELD_CLASS, StatusPill } from "@/components/luchikey/kit";
@@ -49,10 +49,11 @@ export function GroupSelector({
   groupRates,
   loading = false,
   disabled = false,
-  listMaxHeightClass = "max-h-[250px]",
+  listMaxHeightClass = "max-h-[240px]",
 }: GroupSelectorProps) {
   const { t } = useTranslation();
   const searchId = useId();
+  const listRef = useRef<HTMLDivElement>(null);
   const [platformFilter, setPlatformFilter] = useState("all");
   const [search, setSearch] = useState("");
 
@@ -109,6 +110,16 @@ export function GroupSelector({
     selectedGroup !== null && !filtered.some((g) => g.id === selectedGroup.id);
   const hasSelectedInFiltered = filtered.some((g) => String(g.id) === value);
 
+  useEffect(() => {
+    if (!value || !hasSelectedInFiltered) return;
+    const el = listRef.current?.querySelector<HTMLElement>(
+      `[data-testid="lk-group-option-${value}"]`,
+    );
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, [value, hasSelectedInFiltered]);
+
   const clearFilters = () => {
     if (disabled) return;
     setPlatformFilter("all");
@@ -154,7 +165,13 @@ export function GroupSelector({
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter") event.preventDefault();
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                  } else if (event.key === "Escape" && search) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSearch("");
+                  }
                 }}
                 className={cn(FIELD_CLASS, "h-9 pl-8 pr-10 text-[13px]")}
               />
@@ -191,6 +208,7 @@ export function GroupSelector({
       )}
 
       <div
+        ref={listRef}
         role="radiogroup"
         aria-label={t("luchikey.keys.createGroup")}
         aria-disabled={disabled || undefined}

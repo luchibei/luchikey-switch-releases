@@ -10,6 +10,7 @@ import {
   v2FilterQuery,
   withDimension,
 } from "@/components/luchikey/status/v2Filters";
+import { isGoneGroupError } from "@/components/luchikey/status/useClearGoneGroups";
 
 /** 只回键名（加上参数），够看出用了哪条文案 */
 const t = (key: string, options?: Record<string, unknown>) =>
@@ -116,6 +117,22 @@ describe("pruneFilters", () => {
     ).toBe(filters);
   });
 
+  it("prunes stale platforms and cascades to groups and models (P1-38)", () => {
+    const next = pruneFilters(
+      {
+        platforms: ["gemini", "anthropic"],
+        groupIds: [3, 5],
+        models: ["claude-sonnet-4-5", "gpt-5.2-codex"],
+      },
+      DIMS,
+    );
+    expect(next).toEqual({
+      platforms: ["anthropic"],
+      groupIds: [3],
+      models: ["claude-sonnet-4-5"],
+    });
+  });
+
   it("writes string option values back as positive group ids without mutating", () => {
     const base = { platforms: [], groupIds: [], models: [] };
     expect(withDimension(base, "groupIds", ["3", "x", "-1"])).toEqual({
@@ -124,5 +141,59 @@ describe("pruneFilters", () => {
       models: [],
     });
     expect(base.groupIds).toEqual([]);
+  });
+});
+
+describe("isGoneGroupError (P1-42)", () => {
+  it("ignores unrelated 400 invalidRequest errors such as range, model, or group_by", () => {
+    const unrelated = [
+      { kind: "invalidRequest", status: 400, message: "invalid range" },
+      { kind: "invalidRequest", status: 400, message: "invalid group_by" },
+      {
+        kind: "invalidRequest",
+        status: 400,
+        reason: "INVALID_GROUP_BY",
+        message: "bad groupBy param",
+      },
+      { kind: "invalidRequest", status: 400, message: "model filter too long" },
+    ];
+    for (const err of unrelated) {
+      expect(isGoneGroupError(err, [3], [3, 5])).toBe(false);
+      expect(isGoneGroupError(err, [3])).toBe(false);
+    }
+  });
+
+  it("detects explicit group_id errors or groups missing from the available catalog", () => {
+    expect(
+      isGoneGroupError(
+        { kind: "invalidRequest", status: 400, message: "invalid group_id" },
+        [3],
+        [3, 5],
+      ),
+    ).toBe(true);
+    expect(
+      isGoneGroupError(
+        {
+          kind: "invalidRequest",
+          status: 400,
+          reason: "GROUP_NOT_FOUND",
+          message: "not found",
+        },
+        [3],
+      ),
+    ).toBe(true);
+    expect(
+      isGoneGroupError(
+        { kind: "invalidRequest", status: 400, message: "bad request" },
+        [99],
+        [3, 5],
+      ),
+    ).toBe(true);
+    expect(
+      isGoneGroupError(
+        { kind: "invalidRequest", status: 400, message: "invalid group_id" },
+        [],
+      ),
+    ).toBe(false);
   });
 });

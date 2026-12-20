@@ -150,11 +150,67 @@ describe("V3 incidents dialog", () => {
     expect(await screen.findByText("最近没有事件记录。")).toBeInTheDocument();
   });
 
-  it("jumps to the bars from an incident", async () => {
+  it("jumps to the bars from an incident with component info", async () => {
     const onJump = setup(() => page([incident()]));
     fireEvent.click(
       await screen.findByRole("button", { name: "在状态条中查看" }),
     );
-    expect(onJump).toHaveBeenCalledWith(1795650000);
+    expect(onJump).toHaveBeenCalledWith(1795650000, {
+      id: 10,
+      name: "Claude 标准",
+    });
+  });
+
+  it("resets page on external close and clamps page when total shrinks (P1-40)", async () => {
+    let total = 45;
+    mockInvoke.mockImplementation(
+      createV3Gateway({
+        incidents: (q) =>
+          page([incident({ component_name: `第 ${q.page} 页` })], {
+            total,
+            page: Number(q.page),
+          }),
+      }),
+    );
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <IncidentsDialog open onOpenChange={() => undefined} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("1 / 3")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(await screen.findByText("2 / 3")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(await screen.findByText("3 / 3")).toBeInTheDocument();
+
+    // 总条数缩小到仅 1 页时自动回退到第 1 页
+    total = 5;
+    await client.invalidateQueries();
+    await waitFor(() =>
+      expect(screen.getByText("共 5 条")).toBeInTheDocument(),
+    );
+    expect(screen.queryByText("3 / 1")).toBeNull();
+
+    // 切到第 2 页后由外部直接把 open 置为 false，重新打开时必须回到第 1 页
+    total = 45;
+    await client.invalidateQueries();
+    expect(await screen.findByText("1 / 3")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(await screen.findByText("2 / 3")).toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <IncidentsDialog open={false} onOpenChange={() => undefined} />
+      </QueryClientProvider>,
+    );
+    rerender(
+      <QueryClientProvider client={client}>
+        <IncidentsDialog open onOpenChange={() => undefined} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("1 / 3")).toBeInTheDocument();
   });
 });

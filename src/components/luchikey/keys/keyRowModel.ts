@@ -313,16 +313,31 @@ export function resetText(
   });
 }
 
+const MAX_USD_PRECISE_FORMATTERS = 64;
+const usdPreciseFormatters = new Map<string, Intl.NumberFormat>();
+
+function getUsdPreciseFormatter(locale: string): Intl.NumberFormat {
+  const existing = usdPreciseFormatters.get(locale);
+  if (existing) return existing;
+  const formatter = new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 4,
+    maximumFractionDigits: 4,
+  });
+  if (usdPreciseFormatters.size >= MAX_USD_PRECISE_FORMATTERS) {
+    const oldestKey = usdPreciseFormatters.keys().next().value;
+    if (oldestKey !== undefined) usdPreciseFormatters.delete(oldestKey);
+  }
+  usdPreciseFormatters.set(locale, formatter);
+  return formatter;
+}
+
 /** 4 位小数美元（编辑框已用额度明细用） */
 export function formatUsdPrecise(amount: number, locale: string): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   try {
-    return new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency: "USD",
-      minimumFractionDigits: 4,
-      maximumFractionDigits: 4,
-    }).format(safe);
+    return getUsdPreciseFormatter(locale).format(safe);
   } catch {
     return `$${safe.toFixed(4)}`;
   }

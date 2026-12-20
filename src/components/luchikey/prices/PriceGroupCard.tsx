@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, Plus, Sparkles } from "lucide-react";
 import { PillButton, StatusPill } from "@/components/luchikey/kit";
@@ -12,6 +12,7 @@ import {
   formatMultiplier,
   resolveBaseRate,
   resolvePeakMultiplier,
+  type PriceDisplayCurrency,
 } from "@/lib/luchikey/modelPrice";
 import {
   billingSectionOf,
@@ -51,29 +52,33 @@ interface PriceGroupCardProps {
   models: readonly PricingModel[];
   usdToCnyRate: number;
   currencyMeta: PricingCurrency | null;
+  displayCurrency?: PriceDisplayCurrency;
   groupRates?: RelayGroupRates;
   bindableGroupIds?: ReadonlySet<number>;
   serverTimezone?: string;
   serverUtcOffset?: string;
   defaultExpanded?: boolean;
   forceExpanded?: boolean;
+  forceExpandKey?: string;
   performanceEnabled?: boolean;
   copiedModel: string | null;
   onCopyModel: (name: string) => void;
   onCreateKeyForGroup?: (groupId: number) => void;
 }
 
-export function PriceGroupCard({
+export const PriceGroupCard = memo(function PriceGroupCard({
   group,
   models,
   usdToCnyRate,
   currencyMeta,
+  displayCurrency = "CNY",
   groupRates,
   bindableGroupIds,
   serverTimezone,
   serverUtcOffset,
   defaultExpanded = true,
   forceExpanded = false,
+  forceExpandKey = "",
   performanceEnabled = false,
   copiedModel,
   onCopyModel,
@@ -83,9 +88,18 @@ export function PriceGroupCard({
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [collapsedWhileForced, setCollapsedWhileForced] = useState(false);
   useEffect(() => {
-    if (!forceExpanded) setCollapsedWhileForced(false);
-  }, [forceExpanded]);
+    setCollapsedWhileForced(false);
+  }, [forceExpanded, forceExpandKey]);
   const isOpen = forceExpanded ? !collapsedWhileForced : expanded;
+
+  const displayDescription = useMemo(() => {
+    const raw = group.description;
+    if (!raw) return "";
+    return raw
+      .replace(/\s*--+\s*/g, " · ")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+  }, [group.description]);
 
   const baseRate = resolveBaseRate(group, groupRates);
   const personalOverride = groupRates?.[group.id] ?? group.userRateMultiplier;
@@ -202,9 +216,9 @@ export function PriceGroupCard({
               </StatusPill>
             )}
           </div>
-          {group.description && (
+          {displayDescription && (
             <p className="mt-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
-              {group.description}
+              {displayDescription}
             </p>
           )}
           {peakValid && (
@@ -227,7 +241,7 @@ export function PriceGroupCard({
           <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
             {t("luchikey.pricing.modelsCount", { n: models.length })}
           </span>
-          {!showcaseOnly && onCreateKeyForGroup && (
+          {bindable && onCreateKeyForGroup && (
             <PillButton
               size="sm"
               variant="outline"
@@ -265,10 +279,11 @@ export function PriceGroupCard({
                   model={model}
                   usdToCnyRate={usdToCnyRate}
                   currencyMeta={currencyMeta}
+                  displayCurrency={displayCurrency}
                   groupRates={groupRates}
                   serverTimezone={serverTimezone}
                   serverUtcOffset={serverUtcOffset}
-                  copiedModel={copiedModel}
+                  copiedModel={copiedModel === model.name ? copiedModel : null}
                   onCopyModel={onCopyModel}
                 />
               ))}
@@ -278,4 +293,4 @@ export function PriceGroupCard({
       )}
     </section>
   );
-}
+});

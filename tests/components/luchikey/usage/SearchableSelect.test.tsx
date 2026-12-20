@@ -78,4 +78,94 @@ describe("SearchableSelect", () => {
     vi.advanceTimersByTime(350);
     expect(onSearch).toHaveBeenCalledWith("prod");
   });
+
+  it("renders explicit emptyLabel in remote mode and preserves selectedLabel when option leaves list", () => {
+    render(
+      <SearchableSelect
+        value="7"
+        selectedLabel="prod-key"
+        onChange={vi.fn()}
+        options={[]}
+        allLabel="全部 Key"
+        searchPlaceholder="搜索 Key"
+        emptyLabel="没有匹配的结果"
+        ariaLabel="API Key"
+        remote
+        onSearch={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByRole("combobox", { name: "API Key" });
+    expect(trigger).toHaveTextContent("prod-key");
+
+    fireEvent.click(trigger);
+    expect(screen.getByText("没有匹配的结果")).toBeInTheDocument();
+  });
+
+  it("does not steal focus on outside click or Tab and disambiguates duplicate option labels", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(
+      <div>
+        <SearchableSelect
+          value={null}
+          onChange={onChange}
+          options={[
+            { value: "1", label: "Shared Key" },
+            { value: "2", label: "Shared Key" },
+          ]}
+          allLabel="全部 Key"
+          searchPlaceholder="搜索 Key"
+          emptyLabel="没有匹配的结果"
+          ariaLabel="API Key"
+        />
+        <input aria-label="Outside input" />
+      </div>,
+    );
+
+    const trigger = screen.getByRole("combobox", { name: "API Key" });
+    const outside = screen.getByRole("textbox", { name: "Outside input" });
+
+    // Disambiguate duplicate labels in cmdk via distinct data-value while staying searchable
+    await user.click(trigger);
+    await user.type(screen.getByPlaceholderText("搜索 Key"), "shared");
+    const matches = screen.getAllByRole("option", { name: "Shared Key" });
+    expect(matches).toHaveLength(2);
+    expect(matches[0]!.getAttribute("data-value")).not.toBe(
+      matches[1]!.getAttribute("data-value"),
+    );
+    await user.click(matches[1]!);
+    expect(onChange).toHaveBeenCalledWith("2");
+
+    // Outside click keeps focus on the clicked outside element instead of stealing it back to trigger
+    await user.click(trigger);
+    expect(screen.getByPlaceholderText("搜索 Key")).toBeInTheDocument();
+    await user.click(outside);
+    expect(outside).toHaveFocus();
+    expect(trigger).not.toHaveFocus();
+  });
+
+  it("does not steal focus back to trigger when Tab leaves the open popover", async () => {
+    const user = userEvent.setup();
+    render(
+      <div>
+        <SearchableSelect
+          value={null}
+          onChange={vi.fn()}
+          options={[{ value: "1", label: "Alpha" }]}
+          allLabel="全部 Key"
+          searchPlaceholder="搜索 Key"
+          emptyLabel="没有匹配的结果"
+          ariaLabel="API Key"
+        />
+        <input aria-label="Next field" />
+      </div>,
+    );
+
+    const trigger = screen.getByRole("combobox", { name: "API Key" });
+    await user.click(trigger);
+    expect(screen.getByPlaceholderText("搜索 Key")).toBeInTheDocument();
+    await user.tab();
+    expect(trigger).not.toHaveFocus();
+  });
 });

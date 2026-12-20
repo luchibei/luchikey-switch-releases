@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, RotateCcw, RotateCw, TriangleAlert } from "lucide-react";
@@ -53,7 +60,7 @@ import { effectiveKeyStatus } from "./keyListModel";
 import { canResetQuota, keyStatusPillTone, keyStatusText } from "./keyRowModel";
 import { LimitUsageLine } from "./LimitUsageLine";
 import { ResetKeyUsageDialog } from "./ResetKeyUsageDialog";
-import type { ResetUsageTarget } from "./useResetKeyUsage";
+import type { ResetUsageKind } from "./useResetKeyUsage";
 
 interface EditKeyDialogProps {
   /** 要改的 Key；null 时对话框关着 */
@@ -274,20 +281,46 @@ function EditKeyForm({
     const input = document.getElementById(focusId);
     if (input instanceof HTMLInputElement && !input.disabled) {
       input.focus();
-      if (input.type !== "date") input.select();
+      if (input.type !== "date" && input.type !== "datetime-local") {
+        input.select();
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在表单出来时聚焦一次
   }, []);
   // 打开时的样子是比较的基准（父组件每次渲染都会重新算一份 initial）
-  const [baseline] = useState(initial);
+  const [baseline, setBaseline] = useState(initial);
   const [values, setValues] = useState(initial);
   const [moreOpen, setMoreOpen] = useState(() => hasAnyWindowAtWarn(apiKey));
-  const [resetTarget, setResetTarget] = useState<ResetUsageTarget | null>(null);
+  const [resetKind, setResetKind] = useState<ResetUsageKind | null>(null);
+  const [outOfGroupModels, setOutOfGroupModels] = useState<readonly string[]>(
+    [],
+  );
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const prevStatusRef = useRef(apiKey.status);
+  // 弹窗内清零额度后网关可能把 quota_exhausted 自动恢复成 active：同步基准与未手动改过的状态开关
+  useEffect(() => {
+    if (prevStatusRef.current === apiKey.status) return;
+    prevStatusRef.current = apiKey.status;
+    const nextActive = apiKey.status === "active";
+    setBaseline((prevBaseline) => {
+      setValues((prevValues) =>
+        prevValues.active === prevBaseline.active
+          ? { ...prevValues, active: nextActive }
+          : prevValues,
+      );
+      return { ...prevBaseline, active: nextActive };
+    });
+  }, [apiKey.status]);
+  const handleOutOfGroupChange = useCallback((models: readonly string[]) => {
+    setOutOfGroupModels(models);
+  }, []);
   const effectiveStatus = effectiveKeyStatus(apiKey, Date.now());
+  const isInactiveExpired =
+    apiKey.status === "inactive" && effectiveStatus === "expired";
   const recoverStatus =
-    effectiveStatus === "quota_exhausted" || effectiveStatus === "expired"
+    !isInactiveExpired &&
+    (effectiveStatus === "quota_exhausted" || effectiveStatus === "expired")
       ? effectiveStatus
       : null;
   useEffect(() => {
@@ -338,6 +371,19 @@ function EditKeyForm({
       setError(t(`luchikey.keyEdit.${diff.problem}`));
       return;
     }
+    if (
+      outOfGroupModels.length > 0 &&
+      (groupsChanged(baseline, values) || diff.update.allowedModels !== undefined)
+    ) {
+      setError(
+        t("luchikey.keyTools.allowedModels.outOfGroupSaveError", {
+          count: outOfGroupModels.length,
+          defaultValue:
+            "有 {{count}} 个已选模型不在当前分组中，请先移除不支持的模型或清空模型白名单后再保存。",
+        }),
+      );
+      return;
+    }
     if (recoverStatus) {
       delete diff.update.status;
     }
@@ -380,7 +426,11 @@ function EditKeyForm({
       }}
     >
       <div className="flex max-h-[min(68vh,560px)] flex-col gap-4 overflow-y-auto px-7 py-3">
-        {recoverStatus && <EditKeyRecoverNotice status={recoverStatus} />}
+        {recoverStatus ? (
+          <EditKeyRecoverNotice status={recoverStatus} />
+        ) : isInactiveExpired ? (
+          <EditKeyRecoverNotice status="inactive_expired" />
+        ) : null}
         <fieldset
           disabled={saving}
           role="presentation"
@@ -403,7 +453,7 @@ function EditKeyForm({
                 groupRates={groupRates}
                 loading={groupsLoading}
                 disabled={saving}
-                listMaxHeightClass="max-h-none"
+                listMaxHeightClass="max-h-[240px]"
                 onChange={(value) => {
                   // 选了原来的一个其他分组当主分组：它不再算「其他分组」
                   setValues((current) => ({
@@ -442,6 +492,7 @@ function EditKeyForm({
             }
             value={values.allowedModels ?? []}
             onChange={(next) => set("allowedModels", next)}
+            onOutOfGroupChange={handleOutOfGroupChange}
             disabled={saving}
           />
           <Field label={t("luchikey.keyEdit.status")}>
@@ -500,7 +551,7 @@ function EditKeyForm({
                     variant="soft"
                     size="sm"
                     icon={RotateCcw}
-                    onClick={() => setResetTarget({ apiKey, kind: "quota" })}
+                    onClick={() => setResetKind("quota")}
                   >
                     {t("luchikey.keyTools.reset.buttonClear")}
                   </PillButton>
@@ -524,13 +575,15 @@ function EditKeyForm({
             onToggle={() => setMoreOpen((open) => !open)}
             values={values}
             set={set}
-            onResetRateUsage={() => setResetTarget({ apiKey, kind: "rate" })}
+            onResetRateUsage={() => setResetKind("rate")}
             queuePolicy={queuePolicy}
             queuePolicyLoading={queuePolicyLoading}
             queuePolicyError={queuePolicyError}
           />
         </fieldset>
-        {warning && (
+      </div>
+      {warning && (
+        <div className="px-7 pt-2">
           <p className="m-0 flex items-start gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[12.5px] font-medium leading-[18px] text-[var(--lk-status-warn-fg)]">
             <TriangleAlert
               aria-hidden="true"
@@ -538,10 +591,9 @@ function EditKeyForm({
             />
             <span className="min-w-0">{warning}</span>
           </p>
-        )}
-        {error && <FormErrorAlert>{error}</FormErrorAlert>}
-      </div>
-      <DialogActions>
+        </div>
+      )}
+      <DialogActions error={error}>
         <PillButton variant="muted" disabled={saving} onClick={onClose}>
           {t("common.cancel")}
         </PillButton>
@@ -550,8 +602,8 @@ function EditKeyForm({
         </PillButton>
       </DialogActions>
       <ResetKeyUsageDialog
-        target={resetTarget}
-        onClose={() => setResetTarget(null)}
+        target={resetKind ? { apiKey, kind: resetKind } : null}
+        onClose={() => setResetKind(null)}
       />
     </form>
   );

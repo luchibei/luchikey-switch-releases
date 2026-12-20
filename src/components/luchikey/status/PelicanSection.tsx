@@ -146,65 +146,64 @@ function PelicanGroups({ data }: { data: PelicanShowcase }) {
 function PelicanGroupCard({ group }: { group: PelicanShowcaseGroup }) {
   const { t, i18n } = useTranslation();
   const name = group.name || formatPlatformName(group.platform, t);
+  const openLabel = t("luchikey.pelican.summary.openGroup", { group: name });
   return (
-    <li className="relative flex min-w-0 flex-col gap-1.5 rounded-xl bg-[var(--lk-fill)] px-3 py-2 hover:bg-[var(--lk-fill-hover)] motion-safe:transition-colors">
-      {/* 整张卡可点：跳到作品页并选中这一组（盖在上面的按钮，卡里还有列表） */}
+    <li className="min-w-0">
+      {/* 整张卡直接作为 button：既能全卡点击，又不遮挡内部分组名和模型名的悬停 title */}
       <button
         type="button"
-        aria-label={t("luchikey.pelican.summary.openGroup", { group: name })}
+        aria-label={openLabel}
+        title={openLabel}
         onClick={() => openPelicanPage(group.id)}
-        className="absolute inset-0 rounded-[inherit] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lk-link)]"
-      />
-      <div className="flex min-w-0 items-center justify-between gap-2">
-        <span
-          title={group.name}
-          className="truncate text-[12.5px] font-bold text-[var(--lk-ink-1)]"
-        >
-          {name}
+        className="flex w-full min-w-0 flex-col gap-1.5 rounded-xl bg-[var(--lk-fill)] px-3 py-2 text-start hover:bg-[var(--lk-fill-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lk-link)] motion-safe:transition-colors"
+      >
+        <span className="flex w-full min-w-0 items-center justify-between gap-2">
+          <span
+            title={name}
+            className="truncate text-[12.5px] font-bold text-[var(--lk-ink-1)]"
+          >
+            {name}
+          </span>
+          {group.platform && (
+            <StatusPill tone="off" size="sm">
+              {formatPlatformName(group.platform, t)}
+            </StatusPill>
+          )}
         </span>
-        {group.platform && (
-          <StatusPill tone="off" size="sm">
-            {formatPlatformName(group.platform, t)}
-          </StatusPill>
-        )}
-      </div>
-      <ul className="m-0 flex list-none flex-col gap-1 p-0">
-        {group.items.slice(0, ITEMS_PER_GROUP).map((item) => {
-          const effort = item.reasoningEffort?.trim().toLowerCase() ?? "";
-          return (
-            <li
-              key={item.id}
-              className="flex min-w-0 flex-wrap items-center justify-between gap-2 gap-y-0.5 text-[12px]"
-            >
+        <span className="flex w-full flex-col gap-1">
+          {group.items.slice(0, ITEMS_PER_GROUP).map((item) => {
+            const effort = item.reasoningEffort?.trim().toLowerCase() ?? "";
+            const modelTitle = KNOWN_EFFORTS.has(effort)
+              ? `${item.model} · ${t(`luchikey.status.pelican.effort.${effort}`)}`
+              : item.model;
+            return (
               <span
-                title={
-                  KNOWN_EFFORTS.has(effort)
-                    ? `${item.model} · ${t(`luchikey.status.pelican.effort.${effort}`)}`
-                    : item.model
-                }
-                className="truncate text-[var(--lk-ink-2)]"
+                key={item.id}
+                className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2 gap-y-0.5 text-[12px]"
               >
-                {item.model}
-                {KNOWN_EFFORTS.has(effort)
-                  ? ` · ${t(`luchikey.status.pelican.effort.${effort}`)}`
-                  : ""}
+                <span
+                  title={modelTitle}
+                  className="truncate text-[var(--lk-ink-2)]"
+                >
+                  {modelTitle}
+                </span>
+                <span className="lk-num shrink-0 text-[var(--lk-ink-3)]">
+                  {[
+                    item.latencyMs && item.latencyMs > 0
+                      ? t("luchikey.status.pelican.duration", {
+                          seconds: (item.latencyMs / 1000).toFixed(1),
+                        })
+                      : null,
+                    formatDayClock(item.generatedAt, i18n.language),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
               </span>
-              <span className="lk-num shrink-0 text-[var(--lk-ink-3)]">
-                {[
-                  item.latencyMs && item.latencyMs > 0
-                    ? t("luchikey.status.pelican.duration", {
-                        seconds: (item.latencyMs / 1000).toFixed(1),
-                      })
-                    : null,
-                  formatDayClock(item.generatedAt, i18n.language),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
+            );
+          })}
+        </span>
+      </button>
     </li>
   );
 }

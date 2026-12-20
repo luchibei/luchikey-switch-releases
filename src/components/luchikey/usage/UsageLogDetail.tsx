@@ -336,11 +336,15 @@ export function UsageLogDetail({ log, id }: { log: UsageLog; id: string }) {
           )}
           <Line
             label={t("luchikey.usageDetail.image.unitPrice")}
-            value={cost(imageUnitPrice(log))}
+            value={valOrDash(
+              imageUnitPrice({ ...log, totalCost: standardCostVal }),
+            )}
+            title={unknownTitle}
           />
           <Line
             label={t("luchikey.usageDetail.image.totalPrice")}
-            value={cost(log.totalCost)}
+            value={valOrDash(standardCostVal)}
+            title={unknownTitle}
           />
         </DetailGroup>
       )}

@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  formatClock,
+  formatDayClock,
   formatLatencyDetail,
   formatMonitorPercent,
+  formatMonthDay,
   formatRate,
   formatTps,
 } from "@/components/luchikey/status/statusFormat";
@@ -43,5 +46,45 @@ describe("trendScale", () => {
   it("rounds the millisecond axis up", () => {
     expect(trendScale("ttft", [820]).top).toBe(1000);
     expect(trendScale("ttft", [2400]).top).toBe(3000);
+  });
+});
+
+describe("statusFormat Intl caching (HV-P1-6)", () => {
+  it("reuses cached Intl formatters across repeated calls and bounds cache size", () => {
+    const numberSpy = vi.spyOn(Intl, "NumberFormat");
+    const dateSpy = vi.spyOn(Intl, "DateTimeFormat");
+    try {
+      // 预热之后重复调用不再新建 Intl.NumberFormat / Intl.DateTimeFormat
+      formatRate(42.5);
+      formatRate(2500);
+      formatClock("2026-12-03T10:05:00Z", "en-US");
+      formatDayClock("2026-12-03T10:05:00Z", "en-US");
+      formatMonthDay("2026-12-03T10:05:00Z", "en-US");
+      numberSpy.mockClear();
+      dateSpy.mockClear();
+
+      for (let i = 0; i < 50; i += 1) {
+        expect(formatRate(12.3)).toBe("12.3");
+        expect(formatRate(1500)).toBe("1.5K");
+        expect(formatClock("2026-12-03T10:05:00Z", "en-US")).not.toBe("");
+        expect(formatDayClock("2026-12-03T10:05:00Z", "en-US")).not.toBe("");
+        expect(formatMonthDay("2026-12-03T10:05:00Z", "en-US")).not.toBe("");
+      }
+      expect(numberSpy).not.toHaveBeenCalled();
+      expect(dateSpy).not.toHaveBeenCalled();
+
+      // 超过 64 个不同条目时触发 FIFO 淘汰（不会无限增长，且最早条目会被重新创建）
+      for (let i = 0; i < 70; i += 1) {
+        formatClock("2026-12-03T10:05:00Z", `en-US-u-ca-gregory`);
+        formatMonthDay(
+          "2026-12-03T10:05:00Z",
+          i % 2 === 0 ? "zh-CN" : "zh-TW",
+        );
+      }
+      expect(dateSpy.mock.calls.length).toBeLessThanOrEqual(3);
+    } finally {
+      numberSpy.mockRestore();
+      dateSpy.mockRestore();
+    }
   });
 });

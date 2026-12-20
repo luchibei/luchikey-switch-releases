@@ -13,6 +13,7 @@ import {
   keyRiskRuleText,
   type AffectedKey,
 } from "./keyRiskModel";
+import { effectiveKeyStatus } from "./keyListModel";
 import { keyStatusPillTone, keyStatusText } from "./keyRowModel";
 
 interface KeyActionProps {
@@ -138,6 +139,9 @@ function AffectedKeyRow({
   const { t } = useTranslation();
   const name = item.name || t("luchikey.keyRisk.keyById", { id: item.id });
   const { apiKey } = item;
+  const effectiveStatus = apiKey
+    ? effectiveKeyStatus(apiKey, Date.now())
+    : null;
   return (
     <li
       className={cn(
@@ -161,14 +165,14 @@ function AffectedKeyRow({
           {t("luchikey.keyRisk.keyDeleted")}
         </StatusPill>
       )}
-      {apiKey && apiKey.status !== "active" && (
-        <StatusPill size="sm" tone={keyStatusPillTone(apiKey.status)}>
-          {keyStatusText(t, apiKey.status)}
+      {apiKey && effectiveStatus && effectiveStatus !== "active" && (
+        <StatusPill size="sm" tone={keyStatusPillTone(effectiveStatus)}>
+          {keyStatusText(t, effectiveStatus)}
         </StatusPill>
       )}
       {apiKey && (
         <span className="ms-auto flex shrink-0 items-center gap-1.5">
-          {apiKey.status === "active" && (
+          {effectiveStatus === "active" && (
             <PillButton
               size="sm"
               variant="outline"

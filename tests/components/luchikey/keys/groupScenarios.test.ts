@@ -108,4 +108,27 @@ describe("pickGroupForScenario", () => {
       count: 2,
     });
   });
+
+  it("excludes typesafe groups from ide scenario in both primary and fallback pools", () => {
+    const typesafe = group({
+      id: 1,
+      name: "SystemOne",
+      platform: "typesafe",
+      rateMultiplier: 0.1,
+    });
+    const anthropic = group({
+      id: 2,
+      name: "Claude",
+      platform: "anthropic",
+      rateMultiplier: 1,
+    });
+    expect(pickGroupForScenario([typesafe, anthropic], "ide")).toEqual({
+      group: anthropic,
+      count: 1,
+    });
+    expect(pickGroupForScenario([typesafe], "ide")).toEqual({
+      group: null,
+      count: 0,
+    });
+  });
 });

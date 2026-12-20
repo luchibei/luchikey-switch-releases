@@ -13,7 +13,7 @@ import {
 } from "./V2MatrixRow";
 import type { V2GroupBy } from "./statusRangeQueries";
 import { TONE_FOR_HEALTH, formatRatio, rangeLabel } from "./statusFormat";
-import type { V2HealthMode } from "./v2Health";
+import { healthStateFor, type V2HealthMode } from "./v2Health";
 
 type V2Item = V2MatrixItem;
 type CandyCheck = V2Item["candyChecks"][number];
@@ -89,6 +89,7 @@ export function V2MatrixView({
   if (groupBy === "platform") {
     return (
       <CompactList
+        key={`${groupBy}:${range}`}
         items={items}
         groupBy={groupBy}
         mode={mode}
@@ -120,6 +121,7 @@ export function V2MatrixView({
             ))
           ) : (
             <CompactList
+              key={`${groupBy}:${range}`}
               items={rows}
               groupBy={groupBy}
               mode={mode}
@@ -205,6 +207,7 @@ function V2GroupCard({
 }) {
   const { t } = useTranslation();
   const displayName = rowDisplayName(t, item, "platform_group");
+  const state = healthStateFor(item.health, item.metrics, mode);
   const cells = buildStripCells(t, item, bucketSeconds, locale, mode);
   const unhealthy =
     item.health.health === "down" || item.health.health === "degraded";
@@ -222,8 +225,8 @@ function V2GroupCard({
           >
             {displayName}
           </span>
-          <StatusPill tone={TONE_FOR_HEALTH[item.health.health]}>
-            {t(`luchikey.statusV2.health.${item.health.health}`)}
+          <StatusPill tone={TONE_FOR_HEALTH[state]}>
+            {t(`luchikey.statusV2.health.${state}`)}
           </StatusPill>
           {item.groupRateMultiplier !== null && (
             <StatusPill tone="info" dot={false}>

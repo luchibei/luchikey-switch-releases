@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
@@ -172,5 +173,43 @@ describe("UsageLogList", () => {
       await screen.findByText("↳ 上游响应：claude-real"),
     ).toBeInTheDocument();
     expect(screen.queryByText("长上下文")).not.toBeInTheDocument();
+  });
+
+  it("retries load-more via fetchNextPage when isFetchNextPageError is true, else refetch", async () => {
+    const user = userEvent.setup();
+    const qc = createTestQueryClient();
+    const nextPageQuery = {
+      ...makeQuery([baseLog({ id: 1 })]),
+      isError: true,
+      isFetchNextPageError: true,
+      error: new Error("next page failed"),
+    } as unknown as UsageLogsQuery;
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <UsageLogList logs={nextPageQuery} />
+      </QueryClientProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(nextPageQuery.fetchNextPage).toHaveBeenCalledTimes(1);
+    expect(nextPageQuery.refetch).not.toHaveBeenCalled();
+
+    const refetchQuery = {
+      ...makeQuery([baseLog({ id: 1 })]),
+      isError: true,
+      isFetchNextPageError: false,
+      error: new Error("refetch failed"),
+    } as unknown as UsageLogsQuery;
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <UsageLogList logs={refetchQuery} />
+      </QueryClientProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(refetchQuery.refetch).toHaveBeenCalledTimes(1);
+    expect(refetchQuery.fetchNextPage).not.toHaveBeenCalled();
   });
 });

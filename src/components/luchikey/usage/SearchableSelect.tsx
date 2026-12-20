@@ -38,6 +38,8 @@ interface SearchableSelectProps {
   errorText?: string | null;
   onRetry?: () => void;
   retryLabel?: string;
+  /** 当当前选中项不在最新 options 中（例如远程搜索后清空搜索词）时用于展示的回退文案 */
+  selectedLabel?: string | null;
 }
 
 const REMOTE_DEBOUNCE_MS = 300;
@@ -62,6 +64,7 @@ export function SearchableSelect({
   errorText = null,
   onRetry,
   retryLabel,
+  selectedLabel = null,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -78,7 +81,9 @@ export function SearchableSelect({
   const selectedOption =
     value !== null ? options.find((opt) => opt.value === value) : undefined;
   const displayLabel =
-    value === null ? allLabel : (selectedOption?.label ?? value);
+    value === null
+      ? allLabel
+      : (selectedOption?.label ?? selectedLabel ?? value);
 
   const handleSelect = (nextValue: string | null) => {
     onChange(nextValue);
@@ -87,9 +92,15 @@ export function SearchableSelect({
     triggerRef.current?.focus();
   };
 
-  const localFilter = (itemValue: string, query: string): number => {
-    if (!query.trim()) return 1;
-    return itemValue.toLowerCase().includes(query.trim().toLowerCase()) ? 1 : 0;
+  const localFilter = (
+    _itemValue: string,
+    query: string,
+    keywords?: string[],
+  ): number => {
+    const trimmed = query.trim().toLowerCase();
+    if (!trimmed) return 1;
+    if (!keywords || keywords.length === 0) return 0;
+    return keywords.some((kw) => kw.toLowerCase().includes(trimmed)) ? 1 : 0;
   };
 
   return (
@@ -99,7 +110,6 @@ export function SearchableSelect({
         setOpen(next);
         if (!next) {
           setSearch("");
-          triggerRef.current?.focus();
         }
       }}
     >
@@ -163,7 +173,8 @@ export function SearchableSelect({
               </div>
             )}
             <CommandItem
-              value={`__all__ ${allLabel}`}
+              value="__all__"
+              keywords={[allLabel]}
               onSelect={() => handleSelect(null)}
               className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[13px]"
             >
@@ -175,7 +186,10 @@ export function SearchableSelect({
             {options.map((opt) => (
               <CommandItem
                 key={opt.value}
-                value={opt.label}
+                value={`opt:${opt.value}`}
+                keywords={
+                  opt.badge ? [opt.label, opt.badge] : [opt.label || opt.value]
+                }
                 onSelect={() => handleSelect(opt.value)}
                 className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[13px]"
               >
@@ -195,9 +209,19 @@ export function SearchableSelect({
                 </span>
               </CommandItem>
             ))}
-            <CommandEmpty className="py-5 text-center text-[12.5px] text-[var(--lk-ink-3)]">
-              {emptyLabel}
-            </CommandEmpty>
+            {remote ? (
+              !loading &&
+              !errorText &&
+              options.length === 0 && (
+                <div className="py-5 text-center text-[12.5px] text-[var(--lk-ink-3)]">
+                  {emptyLabel}
+                </div>
+              )
+            ) : (
+              <CommandEmpty className="py-5 text-center text-[12.5px] text-[var(--lk-ink-3)]">
+                {emptyLabel}
+              </CommandEmpty>
+            )}
           </CommandList>
         </Command>
       </PopoverContent>

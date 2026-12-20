@@ -116,4 +116,51 @@ describe("ElsewhereSnippets", () => {
     expect(screen.getByTestId("lk-key-snippet")).toHaveTextContent("Base URL:");
     expect(screen.getByText(/Cascade 自定义模型/)).toBeInTheDocument();
   });
+
+  it("maps base URLs through active mirror effectiveOrigin and scopes Codex fallback notice to OpenAI platform", async () => {
+    const user = userEvent.setup();
+    const openaiGroup: RelayGroup = {
+      ...baseGroup,
+      id: 2,
+      name: "OpenAI",
+      platform: "openai",
+      allowImageGeneration: false,
+    };
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    client.setQueryData(["luchikey-relay", "status"], {
+      signedIn: true,
+      effectiveOrigin: "https://sub2api.luchikey.cn",
+    });
+    client.setQueryData(["luchikey-relay", "public-settings"], {
+      apiBaseUrl: "https://sub2api.luchikey.com",
+      codexImageFallbackEnabled: true,
+      codexImageFallbackGroupName: "生图专用组",
+      codexImageFallbackPrice: 0.04,
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <UseElsewhereDialog
+          apiKey={{
+            ...baseKey,
+            groupId: 2,
+            groupIds: [2, 1],
+            group: openaiGroup,
+          }}
+          groups={[openaiGroup, baseGroup]}
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByTestId("lk-key-elsewhere-dialog");
+    expect(dialog).toHaveTextContent("https://sub2api.luchikey.cn/v1");
+    expect(dialog).not.toHaveTextContent("https://sub2api.luchikey.com");
+    expect(within(dialog).getByText(/跨分组生图：生图专用组/)).toBeInTheDocument();
+
+    // Switching platform tab to Anthropic hides the Codex fallback hint
+    await user.click(within(dialog).getByRole("button", { name: "Anthropic" }));
+    expect(within(dialog).queryByText(/跨分组生图：生图专用组/)).toBeNull();
+  });
 });

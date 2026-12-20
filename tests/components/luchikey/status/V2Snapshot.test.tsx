@@ -112,4 +112,26 @@ describe("V2 overall metrics", () => {
       ),
     ).toBeInTheDocument();
   });
+
+  it("shows explicit unfiltered 90m scope label on top summary banner in V2 mode (P1-41)", async () => {
+    await setup(snapshot());
+    expect(
+      screen.getByText("全部可见分组 · 近 90 分钟（不受下方筛选影响）"),
+    ).toBeInTheDocument();
+  });
+
+  it("respects explicit cacheHealth === unknown instead of overriding with overall health (P2)", async () => {
+    const region = await setup(
+      snapshot({
+        health: health({
+          overall: "down",
+          error_rate: "healthy",
+          ttft: "healthy",
+          cache: "unknown",
+        }),
+      }),
+    );
+    expect(within(region).getByText("样本不足")).toBeInTheDocument();
+    expect(within(region).queryByText("服务异常")).toBeNull();
+  });
 });
