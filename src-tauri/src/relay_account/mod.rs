@@ -25,7 +25,8 @@ mod tests;
 #[cfg(test)]
 mod tests_parity;
 
-use tokio::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::{Mutex, OnceCell};
 
 pub use auth::{
     LoginInput, LoginOutcome, LoginWithCodeInput, LoginWithCodeOutcome, LogoutOutcome,
@@ -43,6 +44,7 @@ pub use security::{
     BindEmailInput, ChangePasswordInput, RegisterInput, ResetPasswordInput, SignedOutOutcome,
 };
 pub use session::AccountStatus;
+pub(crate) use studio::redact_open_error_for_log;
 pub use studio::{StudioOpenOutcome, StudioTarget};
 
 use client::GatewayClient;
@@ -57,6 +59,8 @@ pub struct RelayAccount {
     state: Mutex<SessionState>,
     refresh_gate: Mutex<()>,
     store_gate: Mutex<()>,
+    checkin_device_id: OnceCell<String>,
+    console_clear_pending: AtomicBool,
 }
 
 /// 生产模式安全放行的官方多域网关白名单（主域 `.cc` + 备用 `.cn` / `.com`）。
@@ -178,7 +182,32 @@ impl RelayAccount {
             state: Mutex::new(SessionState::default()),
             refresh_gate: Mutex::new(()),
             store_gate: Mutex::new(()),
+            checkin_device_id: OnceCell::new(),
+            console_clear_pending: AtomicBool::new(false),
         }
+    }
+
+    /// 标记需要在下次/当前账号切换或退出时清理内置控制台窗口数据。
+    pub(crate) fn mark_console_clear_needed(&self) {
+        self.console_clear_pending.store(true, Ordering::Release);
+    }
+
+    /// 取出并重置控制台清理标记。
+    pub(crate) fn take_console_clear_needed(&self) -> bool {
+        self.console_clear_pending.swap(false, Ordering::AcqRel)
+    }
+
+    /// 返回按安装实例持久化、与账号无关的签到设备标识（`X-Checkin-Device-ID`）。
+    pub(crate) async fn checkin_device_id(&self) -> String {
+        self.checkin_device_id
+            .get_or_init(|| async {
+                let store = self.store.clone();
+                tokio::task::spawn_blocking(move || store.load_or_create_device_id())
+                    .await
+                    .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string())
+            })
+            .await
+            .clone()
     }
 }
 

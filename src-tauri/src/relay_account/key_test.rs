@@ -21,6 +21,8 @@ use super::RelayAccount;
 /// 网关站点下的模型列表（不在 `/api/v1` 下面，用 Key 认证）
 const MODELS_PATH: &str = "/v1/models";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+/// 单域建连 + TLS + 首包响应头等待上限（避免黑洞镜像拖满 15s）
+const PROBE_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// 模型列表很小（几百个模型也就几十 KB）
 const MAX_PROBE_BYTES: usize = 4 * 1024 * 1024;
 /// 原因码最长多少字（和 `client.rs` 里取网关原因码的规则一样）
@@ -118,12 +120,56 @@ fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+enum ProbeOriginOutcome {
+    /// 真实网关应答（有效 JSON、4xx 或带 `x-client-request-id` 的网关 5xx）。
+    Answered {
+        status: StatusCode,
+        body: Vec<u8>,
+        latency_ms: u64,
+    },
+    /// 边缘 502/503/504/520..=526/530（无网关响应头）、3xx 跳转或 HTML 劫持页：应继续尝试其余镜像。
+    FailoverHttp {
+        status: StatusCode,
+        body: Vec<u8>,
+        latency_ms: u64,
+    },
+    /// 传输/超时错误：应继续尝试其余镜像。
+    TransportErr(RelayError, u64),
+    /// 本机错误（如 HTTP 客户端初始化失败）：直接返回，不轮换。
+    LocalErr(RelayError, u64),
+}
+
+fn is_failover_models_http(
+    status: StatusCode,
+    is_gateway_answer: bool,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> bool {
+    if status.is_redirection() {
+        return true;
+    }
+    if !is_gateway_answer && crate::proxy::forwarder::is_luchikey_failover_http_status(status) {
+        return true;
+    }
+    if status.is_success() {
+        let is_html_ct = content_type.is_some_and(|ct| {
+            ct.split(';').next().is_some_and(|mime| {
+                let m = mime.trim();
+                m.eq_ignore_ascii_case("text/html")
+                    || m.eq_ignore_ascii_case("application/xhtml+xml")
+            })
+        });
+        let looks_like_html_body =
+            body.trim_ascii_start().first() == Some(&b'<') && serde_json::from_slice::<Value>(body).is_err();
+        if is_html_ct || looks_like_html_body {
+            return true;
+        }
+    }
+    false
+}
+
 impl GatewayClient {
-    async fn fetch_models_from_origin(
-        &self,
-        origin: &str,
-        key: &str,
-    ) -> Result<(StatusCode, Vec<u8>, u64), (RelayError, u64)> {
+    async fn fetch_models_from_origin(&self, origin: &str, key: &str) -> ProbeOriginOutcome {
         let started = Instant::now();
         let url = format!("{origin}{MODELS_PATH}");
         let send_with = |client: &reqwest::Client| {
@@ -136,103 +182,229 @@ impl GatewayClient {
                 .bearer_auth(key)
                 .send()
         };
-        let response = if self.has_live_dead_proxy_mark() {
-            let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
-                .map_err(|e| {
+        let send_fut = async {
+            if self.has_live_dead_proxy_mark() {
+                let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                    .map_err(|e| {
+                        (
+                            RelayError::with_reason(
+                                RelayErrorKind::Local,
+                                "HTTP_CLIENT_INIT_FAILED",
+                                e,
+                            ),
+                            false,
+                        )
+                    })?;
+                send_with(&direct).await.map_err(|e| {
+                    if e.is_connect() {
+                        self.clear_dead_proxy();
+                    }
+                    (transport_error(e), true)
+                })
+            } else {
+                let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
                     (
                         RelayError::with_reason(
                             RelayErrorKind::Local,
                             "HTTP_CLIENT_INIT_FAILED",
                             e,
                         ),
-                        elapsed_ms(started),
+                        false,
                     )
                 })?;
-            send_with(&direct).await.map_err(|e| {
-                if e.is_connect() {
-                    self.clear_dead_proxy();
+                match send_with(&http).await {
+                    Ok(resp) => Ok(resp),
+                    Err(err)
+                        if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
+                            &url, &err,
+                        ) =>
+                    {
+                        self.mark_dead_proxy();
+                        log::warn!(
+                            "[KeyTest] Local proxy connection refused for {}, falling back to direct connection",
+                            crate::url_for_log(&url)
+                        );
+                        let direct =
+                            crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                                .map_err(|e| {
+                                    (
+                                        RelayError::with_reason(
+                                            RelayErrorKind::Local,
+                                            "HTTP_CLIENT_INIT_FAILED",
+                                            e,
+                                        ),
+                                        false,
+                                    )
+                                })?;
+                        send_with(&direct)
+                            .await
+                            .map_err(|e| (transport_error(e), true))
+                    }
+                    Err(err) => Err((transport_error(err), true)),
                 }
-                (transport_error(e), elapsed_ms(started))
-            })?
-        } else {
-            let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
-                (
-                    RelayError::with_reason(RelayErrorKind::Local, "HTTP_CLIENT_INIT_FAILED", e),
-                    elapsed_ms(started),
-                )
-            })?;
-            match send_with(&http).await {
-                Ok(resp) => resp,
-                Err(err)
-                    if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
-                        &url, &err,
-                    ) =>
-                {
-                    self.mark_dead_proxy();
-                    log::warn!(
-                        "[KeyTest] Local proxy connection refused for {}, falling back to direct connection",
-                        crate::url_for_log(&url)
-                    );
-                    let direct =
-                        crate::proxy::http_client::direct_no_redirect_client_for_fallback()
-                            .map_err(|e| {
-                                (
-                                    RelayError::with_reason(
-                                        RelayErrorKind::Local,
-                                        "HTTP_CLIENT_INIT_FAILED",
-                                        e,
-                                    ),
-                                    elapsed_ms(started),
-                                )
-                            })?;
-                    send_with(&direct)
-                        .await
-                        .map_err(|e| (transport_error(e), elapsed_ms(started)))?
-                }
-                Err(err) => return Err((transport_error(err), elapsed_ms(started))),
             }
         };
+
+        let response = match tokio::time::timeout(PROBE_HEADER_TIMEOUT, send_fut).await {
+            Ok(Ok(resp)) => resp,
+            Ok(Err((err, true))) => return ProbeOriginOutcome::TransportErr(err, elapsed_ms(started)),
+            Ok(Err((err, false))) => return ProbeOriginOutcome::LocalErr(err, elapsed_ms(started)),
+            Err(_) => {
+                return ProbeOriginOutcome::TransportErr(
+                    RelayError::new(
+                        RelayErrorKind::Timeout,
+                        "key probe timed out waiting for headers",
+                    ),
+                    elapsed_ms(started),
+                );
+            }
+        };
+
         let status = response.status();
+        let is_gateway_answer =
+            crate::proxy::forwarder::is_luchikey_gateway_answer(response.headers());
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.trim().to_string());
         let encoding = response
             .headers()
             .get(header::CONTENT_ENCODING)
             .and_then(|value| value.to_str().ok())
             .map(|value| value.trim().to_ascii_lowercase());
-        let raw = read_limited(response, MAX_PROBE_BYTES)
-            .await
-            .map_err(|e| (e, elapsed_ms(started)))?;
-        let body = decompress_if_needed(encoding.as_deref(), raw, MAX_PROBE_BYTES)
-            .map_err(|e| (e, elapsed_ms(started)))?;
-        Ok((status, body, elapsed_ms(started)))
+        let raw = match read_limited(response, MAX_PROBE_BYTES).await {
+            Ok(raw) => raw,
+            Err(e) => {
+                let latency_ms = elapsed_ms(started);
+                return if matches!(e.kind, RelayErrorKind::Network | RelayErrorKind::Timeout) {
+                    ProbeOriginOutcome::TransportErr(e, latency_ms)
+                } else {
+                    ProbeOriginOutcome::LocalErr(e, latency_ms)
+                };
+            }
+        };
+        let body = match decompress_if_needed(encoding.as_deref(), raw, MAX_PROBE_BYTES) {
+            Ok(body) => body,
+            Err(e) => return ProbeOriginOutcome::LocalErr(e, elapsed_ms(started)),
+        };
+        let latency_ms = elapsed_ms(started);
+        if is_failover_models_http(status, is_gateway_answer, content_type.as_deref(), &body) {
+            ProbeOriginOutcome::FailoverHttp {
+                status,
+                body,
+                latency_ms,
+            }
+        } else {
+            ProbeOriginOutcome::Answered {
+                status,
+                body,
+                latency_ms,
+            }
+        }
     }
 
-    /// 拿一把 Key 要一次模型列表，回状态码、（解压后的）回应体与单域独立耗时（支持多域回退、死代理记忆与粘性提交）
+    /// 拿一把 Key 要一次模型列表，回状态码、（解压后的）回应体与单域独立耗时（支持 2.5s 阶梯对冲、边缘 5xx/劫持轮换与粘性提交）
     async fn fetch_models(
         &self,
         key: &str,
     ) -> Result<(StatusCode, Vec<u8>, u64), (RelayError, u64)> {
+        use futures::stream::{FuturesUnordered, StreamExt};
+
         let (start_epoch, active_idx, indices) = self.candidate_origin_indices_and_epoch();
-        let mut last_err = None;
-        for idx in indices {
-            let Some(origin) = self.origin_at(idx) else {
+        if indices.is_empty() {
+            return Err((
+                RelayError::new(RelayErrorKind::Network, "key probe failed"),
+                0,
+            ));
+        }
+
+        let stagger = self.hedge_stagger_delay();
+        let mut inflight = FuturesUnordered::new();
+        let mut next_pos = 0usize;
+        let mut first_failover_http: Option<(StatusCode, Vec<u8>, u64)> = None;
+        let mut first_transport_err: Option<(RelayError, u64)> = None;
+
+        let make_attempt = |idx: usize| {
+            let origin = self.origin_at(idx).unwrap_or_default();
+            async move {
+                let outcome = self.fetch_models_from_origin(origin, key).await;
+                (idx, outcome)
+            }
+        };
+
+        inflight.push(make_attempt(indices[next_pos]));
+        next_pos += 1;
+        let hedge_timer = tokio::time::sleep(stagger);
+        tokio::pin!(hedge_timer);
+
+        while !inflight.is_empty() || next_pos < indices.len() {
+            let has_more = next_pos < indices.len();
+            if inflight.is_empty() && has_more {
+                inflight.push(make_attempt(indices[next_pos]));
+                next_pos += 1;
+                hedge_timer
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + stagger);
                 continue;
+            }
+
+            let finished = if has_more {
+                tokio::select! {
+                    biased;
+                    item = inflight.next() => item,
+                    () = &mut hedge_timer => {
+                        inflight.push(make_attempt(indices[next_pos]));
+                        next_pos += 1;
+                        hedge_timer
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + stagger);
+                        continue;
+                    }
+                }
+            } else {
+                inflight.next().await
             };
-            match self.fetch_models_from_origin(origin, key).await {
-                Ok((status, body, latency_ms)) => {
+
+            let Some((idx, outcome)) = finished else {
+                break;
+            };
+
+            match outcome {
+                ProbeOriginOutcome::Answered {
+                    status,
+                    body,
+                    latency_ms,
+                } => {
                     if idx != active_idx && GatewayClient::is_sticky_http_status(status) {
                         self.commit_sticky_route(start_epoch, idx);
                     }
                     return Ok((status, body, latency_ms));
                 }
-                Err((err, latency_ms))
-                    if matches!(err.kind, RelayErrorKind::Network | RelayErrorKind::Timeout) =>
-                {
-                    last_err = Some((err, latency_ms));
+                ProbeOriginOutcome::LocalErr(err, latency_ms) => {
+                    return Err((err, latency_ms));
                 }
-                Err(err) => return Err(err),
+                ProbeOriginOutcome::FailoverHttp {
+                    status,
+                    body,
+                    latency_ms,
+                } => {
+                    if first_failover_http.is_none() {
+                        first_failover_http = Some((status, body, latency_ms));
+                    }
+                }
+                ProbeOriginOutcome::TransportErr(err, latency_ms) => {
+                    if first_transport_err.is_none() {
+                        first_transport_err = Some((err, latency_ms));
+                    }
+                }
             }
         }
-        Err(last_err.unwrap_or_else(|| {
+
+        if let Some(fallback_http) = first_failover_http {
+            return Ok(fallback_http);
+        }
+        Err(first_transport_err.unwrap_or_else(|| {
             (
                 RelayError::new(RelayErrorKind::Network, "key probe failed"),
                 0,
@@ -454,5 +626,78 @@ mod tests {
 
         broken_task.abort();
         healthy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn probe_key_rotates_on_edge_502_and_hedges_blackholed_primary() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Case 1: Primary returns edge 502 without X-Client-Request-Id -> rotates to backup
+        let edge_502 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let edge_port = edge_502.local_addr().unwrap().port();
+        let edge_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = edge_502.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf).await;
+                    let resp = "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Gateway";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let healthy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let healthy_port = healthy.local_addr().unwrap().port();
+        let healthy_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = healthy.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let body = r#"{"object":"list","data":[{"id":"m1"}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{edge_port}"),
+            &format!("http://127.0.0.1:{healthy_port}"),
+        )
+        .unwrap()
+        .with_hedge_delay_for_test(Duration::from_secs(5));
+        let res = client.probe_key(KEY).await.unwrap();
+        assert!(res.ok);
+        assert_eq!(res.model_count, Some(1));
+
+        // Case 2: Blackholed primary -> staggered hedging rescues via backup quickly
+        let blackhole = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bh_port = blackhole.local_addr().unwrap().port();
+        let bh_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = blackhole.accept().await {
+                tokio::spawn(async move {
+                    let _keep = stream;
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                });
+            }
+        });
+        let client_hedged = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{bh_port}"),
+            &format!("http://127.0.0.1:{healthy_port}"),
+        )
+        .unwrap()
+        .with_hedge_delay_for_test(Duration::from_millis(80));
+        let started = Instant::now();
+        let hedged_res = client_hedged.probe_key(KEY).await.unwrap();
+        assert!(hedged_res.ok);
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        edge_task.abort();
+        healthy_task.abort();
+        bh_task.abort();
     }
 }

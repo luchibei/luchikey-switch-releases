@@ -21,6 +21,30 @@ const RPM_UPDATE_ARGS: [&str; 2] = ["-U", "--nosignature"];
 const PKEXEC_DISMISSED: i32 = 126;
 const PKEXEC_AUTH_UNAVAILABLE: i32 = 127;
 
+fn zeroize_bytes(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned, exclusively borrowed mutable reference.
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+struct ZeroizingPassword(Vec<u8>);
+
+impl ZeroizingPassword {
+    fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for ZeroizingPassword {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.0);
+    }
+}
+
 /// 当前进程运行在 RPM 安装包中。
 pub fn is_rpm_bundle() -> bool {
     should_use_custom_installer(tauri::utils::platform::bundle_type())
@@ -98,10 +122,10 @@ fn install_rpm_file(package_path: &Path, tools: &RpmInstallTools) -> Result<(), 
     }
 
     let password = prompt_sudo_password(tools)?;
-    run_sudo_rpm(package_path, &password, tools)
+    run_sudo_rpm(package_path, password, tools)
 }
 
-fn prompt_sudo_password(tools: &RpmInstallTools) -> Result<String, String> {
+fn prompt_sudo_password(tools: &RpmInstallTools) -> Result<ZeroizingPassword, String> {
     match Command::new(&tools.zenity)
         .args([
             "--password",
@@ -127,27 +151,34 @@ fn prompt_sudo_password(tools: &RpmInstallTools) -> Result<String, String> {
     }
 }
 
-fn password_from_dialog(program: &str, output: Output) -> Result<String, String> {
+fn password_from_dialog(program: &str, mut output: Output) -> Result<ZeroizingPassword, String> {
+    // 立即接管 stdout 缓冲区，确保即使取消、空输入或后续失败也会在 Drop 时清零密码明文。
+    let mut raw = ZeroizingPassword(std::mem::take(&mut output.stdout));
     if !output.status.success() {
         return Err(format!("已取消管理员密码输入（{program}）"));
     }
 
-    let password = String::from_utf8_lossy(&output.stdout)
-        .trim_end_matches(['\r', '\n'])
-        .to_string();
-    if password.is_empty() {
+    let mut trimmed_len = raw.0.len();
+    while trimmed_len > 0 && matches!(raw.0[trimmed_len - 1], b'\r' | b'\n') {
+        trimmed_len -= 1;
+    }
+    if trimmed_len < raw.0.len() {
+        zeroize_bytes(&mut raw.0[trimmed_len..]);
+        raw.0.truncate(trimmed_len);
+    }
+    if raw.0.is_empty() {
         return Err("未输入管理员密码".to_string());
     }
-    Ok(password)
+    Ok(raw)
 }
 
 fn run_sudo_rpm(
     package_path: &Path,
-    password: &str,
+    password: ZeroizingPassword,
     tools: &RpmInstallTools,
 ) -> Result<(), String> {
     let mut child = Command::new(&tools.sudo)
-        .arg("-S")
+        .args(["-S", "-p", ""])
         .arg(&tools.rpm)
         .args(RPM_UPDATE_ARGS)
         .arg(package_path)
@@ -161,6 +192,8 @@ fn run_sudo_rpm(
         let _ = stdin.write_all(password.as_bytes());
         let _ = stdin.write_all(b"\n");
     }
+    // 尽早释放并清零内存中的密码，不必等到 rpm 安装完成。
+    drop(password);
 
     let output = child
         .wait_with_output()
@@ -363,9 +396,38 @@ mod tests {
         let log = fs::read_to_string(&sudo_log).expect("read sudo log");
         let mut lines = log.lines();
         let args = lines.next().expect("sudo args");
-        assert!(args.starts_with("-S rpm -U --nosignature "), "{args}");
+        assert!(args.starts_with("-S -p  rpm -U --nosignature "), "{args}");
         assert!(args.ends_with(".rpm"), "{args}");
         assert_eq!(lines.next(), Some("secret"));
+    }
+
+    #[test]
+    fn zeroize_bytes_and_password_from_dialog_strip_newlines_and_scrub() {
+        let mut buf = b"top-secret".to_vec();
+        zeroize_bytes(&mut buf);
+        assert!(buf.iter().all(|&b| b == 0));
+
+        let ok_status = Command::new("true").status().expect("true");
+        let pwd = password_from_dialog(
+            "zenity",
+            Output {
+                status: ok_status,
+                stdout: b"hunter2\r\n".to_vec(),
+                stderr: Vec::new(),
+            },
+        )
+        .expect("valid password");
+        assert_eq!(pwd.as_bytes(), b"hunter2");
+
+        let empty_err = password_from_dialog(
+            "zenity",
+            Output {
+                status: ok_status,
+                stdout: b"\r\n".to_vec(),
+                stderr: Vec::new(),
+            },
+        );
+        assert!(empty_err.is_err());
     }
 
     #[test]

@@ -329,7 +329,10 @@ pub fn discard_pending(app: &AppHandle) {
     if pending_guard().take().is_some() {
         log::info!("已下载的应用更新不再可用，已丢弃");
         let _ = app.emit(UPDATE_READY_EVENT, None::<ReadyUpdate>);
-        crate::tray::refresh_tray_menu(app);
+        let app_for_tray = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::tray::refresh_tray_menu(&app_for_tray);
+        });
     }
 }
 
@@ -1157,7 +1160,10 @@ pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, Str
     *pending_guard() = Some(PendingUpdate { update, bytes });
 
     let _ = app.emit(UPDATE_READY_EVENT, Some(&ready_update));
-    crate::tray::refresh_tray_menu(app);
+    let app_for_tray = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::tray::refresh_tray_menu(&app_for_tray);
+    });
     Ok(Some(ready_update))
 }
 

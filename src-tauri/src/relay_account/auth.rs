@@ -302,6 +302,7 @@ impl RelayAccount {
                 ));
             }
             self.ensure_loaded_async().await;
+            let _store_guard = self.store_gate.lock().await;
             self.state.lock().await.pending_two_factor = Some(challenge.temp_token);
             return Ok(LoginOutcome::TwoFactorRequired {
                 email_masked: challenge.user_email_masked,
@@ -395,6 +396,7 @@ impl RelayAccount {
                 ));
             }
             self.ensure_loaded_async().await;
+            let _store_guard = self.store_gate.lock().await;
             self.state.lock().await.pending_two_factor = Some(challenge.temp_token);
             return Ok(LoginWithCodeOutcome::TwoFactorRequired {
                 email_masked: challenge.user_email_masked,
@@ -470,7 +472,6 @@ impl RelayAccount {
     /// 退出登录：先清本机（内存、凭据库、索引），再请网关注销这次的会话。
     /// 已配置给工具的 Key 不受影响。
     pub async fn logout(&self) -> LogoutOutcome {
-        crate::tray::update_luchikey_summary(false, None, None);
         let refresh_token = self.take_refresh_token_and_forget_async().await;
         let Some(refresh_token) = refresh_token else {
             return LogoutOutcome {

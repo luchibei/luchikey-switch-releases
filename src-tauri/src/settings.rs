@@ -1497,7 +1497,29 @@ pub fn update_settings(mut new_settings: AppSettings) -> Result<(), AppError> {
     Ok(())
 }
 
-fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
+/// 在持有设置写锁的情况下原子读取最新设置、执行合并与校验并落盘，返回 `(合并前设置, 合并后设置)`。
+///
+/// 避免全量保存先解锁读旧值、再拿锁覆盖时丢失并发后台写入（如轻量模式、迁移标记或 CLI 路径策略）。
+pub(crate) fn save_merged_settings<F>(
+    incoming: AppSettings,
+    merge: F,
+) -> Result<(AppSettings, AppSettings), AppError>
+where
+    F: FnOnce(AppSettings, &AppSettings) -> AppSettings,
+{
+    let mut guard = write_settings();
+    let previous = guard.clone();
+    let mut merged = merge(incoming, &previous);
+    merged.codex_quota_protection.validate()?;
+    merged.normalize_paths();
+    merged.preferred_cli_paths = previous.preferred_cli_paths.clone();
+    merged.disabled_cli_paths = previous.disabled_cli_paths.clone();
+    save_settings_file(&merged)?;
+    *guard = merged.clone();
+    Ok((previous, merged))
+}
+
+pub(crate) fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
 where
     F: FnOnce(&mut AppSettings),
 {
@@ -2752,5 +2774,81 @@ mod tests {
         settings.normalize_paths();
         assert!(settings.quota_pace_display.is_none());
         assert!(settings.tray_shows_quota_pace());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn save_merged_settings_and_scoped_mutate_preserve_concurrent_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let prev_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        let prev_settings = get_settings();
+        struct Restore {
+            prev_home: Option<std::ffi::OsString>,
+            prev_settings: AppSettings,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match &self.prev_home {
+                    Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+                    None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+                }
+                *write_settings() = self.prev_settings.clone();
+            }
+        }
+        let _restore = Restore {
+            prev_home,
+            prev_settings,
+        };
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+        *write_settings() = AppSettings::default();
+
+        // Seed backend-owned state as if a background task mutated it concurrently.
+        mutate_settings(|s| {
+            s.lightweight_mode = true;
+            s.preferred_cli_paths
+                .insert("codex".to_string(), "/usr/local/bin/codex".to_string());
+            s.unify_codex_session_history = false;
+            s.unify_codex_migrate_existing = None;
+        })
+        .expect("seed settings");
+
+        // Atomic save_merged_settings merges against the latest locked state.
+        let incoming = AppSettings {
+            unify_codex_session_history: true,
+            unify_codex_migrate_existing: Some(true),
+            lightweight_mode: false,
+            ..Default::default()
+        };
+        let (previous, merged) = save_merged_settings(incoming, |mut inc, cur| {
+            inc.lightweight_mode = cur.lightweight_mode;
+            inc
+        })
+        .expect("save_merged_settings");
+        assert!(previous.lightweight_mode);
+        assert!(merged.lightweight_mode);
+        assert!(merged.unify_codex_session_history);
+        assert_eq!(
+            merged.preferred_cli_paths.get("codex").map(String::as_str),
+            Some("/usr/local/bin/codex")
+        );
+
+        // Concurrent unrelated mutation lands after save_merged_settings.
+        mutate_settings(|s| {
+            s.language = Some("zh".to_string());
+        })
+        .expect("concurrent mutation");
+
+        // Field-scoped rollback of unify_codex_* must NOT clobber `language`.
+        mutate_settings(|s| {
+            s.unify_codex_session_history = previous.unify_codex_session_history;
+            s.unify_codex_migrate_existing = previous.unify_codex_migrate_existing;
+        })
+        .expect("scoped rollback");
+
+        let final_settings = get_settings();
+        assert!(!final_settings.unify_codex_session_history);
+        assert_eq!(final_settings.unify_codex_migrate_existing, None);
+        assert_eq!(final_settings.language.as_deref(), Some("zh"));
+        assert!(final_settings.lightweight_mode);
     }
 }
