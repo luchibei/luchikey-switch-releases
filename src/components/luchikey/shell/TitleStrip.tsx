@@ -143,7 +143,7 @@ export function TitleStrip({
       >
         {onOpenStatus && <TitleStatusDot onOpenStatus={onOpenStatus} />}
         <MirrorOriginButton
-          className="hidden min-[960px]:inline-flex"
+          className={signedIn ? "hidden min-[960px]:inline-flex" : undefined}
           testId="lk-title-mirror-badge"
         />
         <AccountMenu

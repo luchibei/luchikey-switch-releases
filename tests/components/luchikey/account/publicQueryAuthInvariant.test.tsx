@@ -84,6 +84,10 @@ describe("public query auth invariant", () => {
     expect(isPublicRelayQueryKey(relayQueryKeys.publicSettings)).toBe(true);
     expect(isPublicRelayQueryKey(relayQueryKeys.agreement)).toBe(true);
     expect(isPublicRelayQueryKey(relayQueryKeys.pricingPlaza)).toBe(true);
+    expect(
+      isPublicRelayQueryKey(["luchikey-relay", "usage", "display-settings"]),
+    ).toBe(true);
+    expect(isPublicRelayQueryKey(["luchikey-relay", "captcha"])).toBe(true);
 
     expect(isPublicRelayQueryKey(relayQueryKeys.pricing)).toBe(false);
     expect(isPublicRelayQueryKey(relayQueryKeys.groupRates)).toBe(false);

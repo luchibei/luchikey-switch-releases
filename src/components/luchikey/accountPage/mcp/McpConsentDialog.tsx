@@ -134,6 +134,7 @@ function McpConsentInner({
     if (!trimmedInitial) return;
     let active = true;
     const target = captureProfileTarget(queryClient);
+    busyInFlightRef.current = true;
     setError(null);
     latestRef.current.onBusyChange(true);
     void mcpGatewayApi
@@ -149,10 +150,12 @@ function McpConsentInner({
         setError(relayErrorMessage(latestRef.current.t, err));
       })
       .finally(() => {
+        busyInFlightRef.current = false;
         if (active) latestRef.current.onBusyChange(false);
       });
     return () => {
       active = false;
+      busyInFlightRef.current = false;
       latestRef.current.onBusyChange(false);
     };
   }, [trimmedInitial, queryClient]);
@@ -250,6 +253,7 @@ function McpConsentInner({
             <Input
               {...aria}
               autoFocus
+              readOnly={busy}
               className={FIELD_CLASS}
               placeholder={t("luchikey.mcp.linkPlaceholder")}
               value={link}
@@ -312,6 +316,7 @@ function McpConsentInner({
         <Checkbox
           id={readOnlyId}
           checked={readOnly}
+          disabled={busy}
           onCheckedChange={(checked) => setReadOnly(checked === true)}
           className="mt-0.5"
         />

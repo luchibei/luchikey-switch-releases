@@ -11,6 +11,7 @@ const account = vi.hoisted(() => ({
     | { user: { id: number; email: string } | null }
     | undefined,
   openLogin: vi.fn(),
+  signOut: vi.fn(),
 }));
 const gateway = vi.hoisted(() => ({
   settings: undefined as Partial<GatewaySettings> | undefined,
@@ -23,6 +24,7 @@ const openers = vi.hoisted(() => ({
   openTickets: vi.fn(),
   openContact: vi.fn(),
   openStudio: vi.fn(async () => undefined),
+  openStudioPlain: vi.fn(async () => undefined),
 }));
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
@@ -44,7 +46,10 @@ vi.mock("@/components/luchikey/useOpenRelayConsole", () => ({
   useOpenRelayConsole: () => openers.openConsole,
 }));
 vi.mock("@/components/luchikey/studio/useOpenStudio", () => ({
-  useOpenStudio: () => ({ open: openers.openStudio }),
+  useOpenStudio: () => ({
+    open: openers.openStudio,
+    openPlain: openers.openStudioPlain,
+  }),
 }));
 vi.mock("@/components/luchikey/support/SupportCenter", () => ({
   useSupportCenter: () => ({ openTickets: openers.openTickets, enabled: true }),
@@ -77,8 +82,13 @@ vi.mock("@/lib/toast", () => ({
 
 import { AllFeaturesPage } from "@/components/luchikey/hub/AllFeaturesPage";
 import { CommandPalette } from "@/components/luchikey/hub/CommandPalette";
+import { HUB_FEATURES } from "@/components/luchikey/hub/hubFeatures";
 import { useCommandPalette } from "@/components/luchikey/hub/useCommandPalette";
 import { readRecentFeatures } from "@/components/luchikey/hub/hubSearch";
+import {
+  clearPriceViewIntent,
+  takePriceViewPayload,
+} from "@/components/luchikey/prices/priceIntent";
 import type { GlobalPage } from "@/lib/navigation";
 
 const ALL_ON: Partial<GatewaySettings> = {
@@ -140,9 +150,11 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear();
+  clearPriceViewIntent();
   account.signedIn = true;
   account.status = { user: { id: 42, email: "user@example.com" } };
   account.openLogin.mockReset();
+  account.signOut.mockReset().mockResolvedValue(undefined);
   gateway.settings = ALL_ON;
   badges.draws = 0;
   badges.ticketUnread = 0;
@@ -295,5 +307,37 @@ describe("CommandPalette", () => {
     } finally {
       other.remove();
     }
+  });
+
+  it("opens availableChannels with channels priceIntent, uses openPlain for signed-out studio, and has unique shortcuts", async () => {
+    const user = userEvent.setup();
+    gateway.settings = { ...ALL_ON, availableChannelsEnabled: true };
+    const { onNavigate } = renderPage();
+    await user.click(tile("可用渠道"));
+    expect(onNavigate).toHaveBeenCalledWith("lkPrices");
+    expect(takePriceViewPayload()).toEqual({ section: "channels" });
+
+    // 快捷键无重复冲突且包含全部功能入口
+    const shortcuts = HUB_FEATURES.map((f) => f.shortcut).filter(
+      (s): s is string => Boolean(s),
+    );
+    expect(new Set(shortcuts).size).toBe(shortcuts.length);
+    const ids = new Set(HUB_FEATURES.map((f) => f.id));
+    expect(ids.has("allFeatures")).toBe(true);
+    expect(ids.has("switchMirror")).toBe(true);
+    expect(ids.has("networkSelfCheck")).toBe(true);
+    expect(ids.has("signOut")).toBe(true);
+    expect(ids.has("auth")).toBe(true);
+
+    // 未登录点生图工作台走 openPlain
+    account.signedIn = false;
+    account.status = undefined;
+    const signedOutRender = render(<AllFeaturesPage onNavigate={vi.fn()} />);
+    const studioBtns = signedOutRender.getAllByRole("button", {
+      name: /^生图工作台/,
+    });
+    await user.click(studioBtns[studioBtns.length - 1]);
+    expect(openers.openStudioPlain).toHaveBeenCalledWith("image");
+    expect(openers.openStudio).not.toHaveBeenCalled();
   });
 });

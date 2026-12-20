@@ -17,6 +17,7 @@ import {
   FIELD_LABEL_CLASS,
   PillButton,
   RoundBadge,
+  isImeComposing,
 } from "@/components/luchikey/kit";
 import {
   isRelayError,
@@ -113,6 +114,29 @@ export function TwoFactorStep({
   useEffect(() => {
     onBusyChange?.(submitting);
   }, [submitting, onBusyChange]);
+
+  // 两步验证按 Esc 回到密码输入一步（有联系客服等弹窗打开或提交中时不触发）
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        submitting ||
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        isImeComposing({ nativeEvent: event })
+      ) {
+        return;
+      }
+      if (
+        document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+      ) {
+        return;
+      }
+      event.preventDefault();
+      onRestart(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [submitting, onRestart]);
   const recovery = mode === "recovery";
   const ready = recovery
     ? recoveryChars(code).length === RECOVERY_CODE_CHARS

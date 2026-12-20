@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { z } from "zod";
@@ -11,11 +11,13 @@ import {
   XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import {
   runNetworkSelfCheck,
   type NetworkSelfCheckReport,
 } from "@/lib/api/networkSelfCheck";
 import { relayCall, str } from "@/lib/api/relayGateway";
+import { formatDateTime } from "@/lib/luchikey/format";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 const RegionalPreferredEndpointSchema = z
@@ -138,15 +140,18 @@ interface NetworkSelfCheckPanelProps {
 export function NetworkSelfCheckPanel({
   variant = "inline",
 }: NetworkSelfCheckPanelProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [running, setRunning] = useState(false);
+  const runningRef = useRef(false);
+  const mountedRef = useMountedRef();
   const [report, setReport] = useState<NetworkSelfCheckReport | null>(null);
   const [regionalHint, setRegionalHint] =
     useState<RegionalPreferredEndpoint | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const handleRun = useCallback(async () => {
-    if (running) return;
+    if (runningRef.current) return;
+    runningRef.current = true;
     setRunning(true);
     setError(null);
     try {
@@ -157,6 +162,7 @@ export function NetworkSelfCheckPanel({
           RegionalPreferredEndpointSchema,
         ).catch(() => null),
       ]);
+      if (!mountedRef.current) return;
       setReport(next);
       setRegionalHint(
         regional &&
@@ -166,11 +172,13 @@ export function NetworkSelfCheckPanel({
           : null,
       );
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(extractErrorMessage(err) || String(err));
     } finally {
-      setRunning(false);
+      runningRef.current = false;
+      if (mountedRef.current) setRunning(false);
     }
-  }, [running]);
+  }, [mountedRef]);
 
   const containerClass =
     variant === "card"
@@ -243,7 +251,12 @@ export function NetworkSelfCheckPanel({
             >
               {buildLocalizedSelfCheckSummary(report, t)}
             </span>
-            <span className="tabular-nums text-fg-3">{report.checkedAt}</span>
+            <span
+              title={report.checkedAt}
+              className="tabular-nums text-fg-3"
+            >
+              {formatDateTime(report.checkedAt, i18n.language)}
+            </span>
           </div>
 
           {regionalHint && (
@@ -326,7 +339,7 @@ export function NetworkSelfCheckPanel({
             </div>
 
             {report.systemProxyDetected?.startsWith("pac:") && (
-              <div className="flex items-start gap-1.5 rounded-md bg-warning-bg/40 px-2 py-1.5 text-fg-2">
+              <div className="flex items-start gap-1.5 rounded-md bg-warning-bg/40 px-2 py-1.5 text-fg-2 sm:col-span-2">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-text" />
                 <span className="min-w-0 break-words">
                   {t("luchikey.networkSelfCheck.pacOnlyHint")}

@@ -144,7 +144,7 @@ export function ForgotPasswordForm({
           type="email"
           autoComplete="username"
           autoFocus
-          disabled={sending}
+          disabled={formBusy}
           className={FIELD_CLASS}
           placeholder={t("luchikey.login.emailPlaceholder")}
           value={email}
@@ -189,7 +189,7 @@ export function ForgotPasswordForm({
           ref={resetRef}
           size="lg"
           fullWidth
-          disabled={sending}
+          disabled={formBusy}
           onClick={() => onSignIn(sentTo)}
         >
           {t("luchikey.auth.forgot.backToSignIn")}

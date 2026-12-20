@@ -95,6 +95,7 @@ function ChangePasswordForm({
     inputRef: form.refs[name],
     error: form.errors[name],
     value: form.values[name],
+    readOnly: control.busy,
     onValueChange: (value: string) => form.update(name, value),
   });
 

@@ -329,6 +329,7 @@ export function EditionAboutSection({
 
   const handleRecheckUpdate = useCallback(async () => {
     if (!checkUpdate) return;
+    setInstallError(null);
     try {
       const available = await checkUpdate();
       if (!available) {
@@ -536,7 +537,7 @@ export function EditionAboutSection({
           <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-caption">
             <span className="min-w-0 flex-1 break-words text-danger-text">
               {`${
-                hasUpdate
+                installError
                   ? t("autoUpdate.installFailed")
                   : t("settings.checkUpdateFailed")
               }: ${installError || updateError}`}
@@ -555,7 +556,11 @@ export function EditionAboutSection({
                 type="button"
                 variant="quiet"
                 size="compact"
-                onClick={() => void handleCheckUpdate()}
+                onClick={() =>
+                  void (!installError && hasUpdate
+                    ? handleRecheckUpdate()
+                    : handleCheckUpdate())
+                }
               >
                 <RefreshCw className="h-3 w-3" />
                 {t("common.retry")}

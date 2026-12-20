@@ -123,19 +123,28 @@ describe("SubscriptionNotices", () => {
     );
   });
 
-  it("offers the redeem code for a used-up subscription while payment is off", async () => {
-    settings.data = { paymentEnabled: false };
-    const { onOpenWallet } = renderNotices(
-      subscription({ expiresInMs: 20 * DAY, monthlyUsageUsd: 10 }),
-    );
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "订阅「Claude 订阅」当前周期额度已用尽。",
-    );
-    expect(
-      screen.queryByRole("button", { name: "续费" }),
-    ).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "兑换码" }));
-    expect(onOpenWallet).toHaveBeenCalledTimes(1);
-    expect(takeRedeemFocusRequest()).toBe(true);
-  });
+  it.each([
+    ["payment is off", { paymentEnabled: false }],
+    ["payment is on", { paymentEnabled: true }],
+  ])(
+    "shows 查看订阅 instead of 续费/兑换码 for a used-up subscription while %s",
+    async (_label, data) => {
+      settings.data = data;
+      const { onOpenWallet } = renderNotices(
+        subscription({ expiresInMs: 20 * DAY, monthlyUsageUsd: 10 }),
+      );
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "订阅「Claude 订阅」当前周期额度已用尽。",
+      );
+      expect(
+        screen.queryByRole("button", { name: "续费" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "兑换码" }),
+      ).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "查看订阅" }));
+      expect(onOpenWallet).toHaveBeenCalledTimes(1);
+      expect(takeRedeemFocusRequest()).toBe(false);
+    },
+  );
 });

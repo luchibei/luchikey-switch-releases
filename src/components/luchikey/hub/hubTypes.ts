@@ -1,5 +1,5 @@
 import type { BadgeTone, KitIcon } from "@/components/luchikey/kit";
-import type { RelayConsolePage } from "@/config/edition";
+import type { RelayAppId, RelayConsolePage } from "@/config/edition";
 import type { GlobalPage } from "@/lib/navigation";
 import type { AccountSectionId } from "../accountPage/accountSections";
 
@@ -33,6 +33,7 @@ export type HubFlag =
 /** 应用里的动作（对话框、带意图的跳页、工作台…） */
 export type HubAction =
   | "signIn"
+  | "signOut"
   | "topUp"
   | "orders"
   | "billingLedger"
@@ -46,6 +47,8 @@ export type HubAction =
   | "notices"
   | "imageStudio"
   | "chatStudio"
+  | "switchMirror"
+  | "networkSelfCheck"
   | "switchClaudeMode"
   | "switchCodexMode"
   | "switchGeminiMode"
@@ -57,7 +60,13 @@ export type HubAction =
 export type HubExternal = "shop" | "videoTutorial";
 
 export type HubTarget =
-  | { type: "page"; page: GlobalPage | "settings"; section?: AccountSectionId }
+  | {
+      type: "page";
+      page: GlobalPage | "settings";
+      section?: AccountSectionId;
+      priceSection?: "pricing" | "channels";
+    }
+  | { type: "app"; app: RelayAppId }
   | { type: "action"; action: HubAction }
   | { type: "console"; page: RelayConsolePage }
   | { type: "external"; url: HubExternal };

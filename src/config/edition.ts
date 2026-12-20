@@ -66,7 +66,7 @@ export const EDITION = {
 
 export type LuchiKeyDomain = "luchi.cc" | "luchikeyai.com" | "luchikey.org" | "luchikey.cn" | "luchikey.com";
 
-const OFFICIAL_SITE_DOMAINS: readonly LuchiKeyDomain[] = [
+export const OFFICIAL_SITE_DOMAINS: readonly LuchiKeyDomain[] = [
   "luchi.cc",
   "luchikeyai.com",
   "luchikey.org",

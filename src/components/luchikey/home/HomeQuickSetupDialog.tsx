@@ -61,6 +61,10 @@ export interface HomeQuickSetupDialogProps {
   groupRates?: RelayGroupRates;
   loading: boolean;
   loadError: unknown;
+  keysLoading?: boolean;
+  groupsLoading?: boolean;
+  keysError?: unknown;
+  groupsError?: unknown;
   preferImageKey?: boolean;
   onRetry: () => void;
   onOpenKeysPage: () => void;
@@ -127,6 +131,10 @@ function QuickSetupBody({
   groupRates,
   loading,
   loadError,
+  keysLoading,
+  groupsLoading,
+  keysError,
+  groupsError,
   preferImageKey = false,
   onRetry,
   onOpenKeysPage,
@@ -199,7 +207,40 @@ function QuickSetupBody({
     });
   }, [groups, appId, preferImageKey, codexFallback]);
 
-  const [tab, setTab] = useState<SetupTab>("pick");
+  const effectiveKeysLoading = keysLoading ?? loading;
+  const effectiveGroupsLoading = groupsLoading ?? loading;
+  const effectiveKeysError =
+    keysError !== undefined ? keysError : keys.length === 0 ? loadError : null;
+  const effectiveGroupsError =
+    groupsError !== undefined
+      ? groupsError
+      : groups.length === 0
+        ? loadError
+        : null;
+
+  const hasCompatibleImageKey =
+    appId === "codex" &&
+    compatibleKeys.some(
+      (k) => codexAllowsImageGeneration(k, groups, codexFallback) === true,
+    );
+  const hasImageGroup =
+    appId === "codex" &&
+    compatibleGroups.some(
+      (g) =>
+        g.allowImageGeneration ||
+        (g.platform.trim().toLowerCase() === "openai" &&
+          codexFallback?.enabled === true),
+    );
+  const preferCreateImageKey =
+    appId === "codex" &&
+    preferImageKey &&
+    !hasCompatibleImageKey &&
+    hasImageGroup;
+
+  const userSwitchedTabRef = useRef(false);
+  const [tab, setTab] = useState<SetupTab>(() =>
+    preferCreateImageKey ? "create" : "pick",
+  );
   const [selectedKeyId, setSelectedKeyId] = useState<number | null>(() =>
     pickInitialKeyId(
       compatibleKeys,
@@ -255,10 +296,30 @@ function QuickSetupBody({
   ]);
 
   useEffect(() => {
-    if (!loading && compatibleKeys.length === 0 && tab === "pick") {
+    if (userSwitchedTabRef.current) return;
+    if (
+      !effectiveKeysLoading &&
+      !effectiveKeysError &&
+      compatibleKeys.length === 0 &&
+      tab === "pick"
+    ) {
+      setTab("create");
+    } else if (
+      !effectiveKeysLoading &&
+      !effectiveGroupsLoading &&
+      preferCreateImageKey &&
+      tab === "pick"
+    ) {
       setTab("create");
     }
-  }, [loading, compatibleKeys.length, tab]);
+  }, [
+    effectiveKeysLoading,
+    effectiveGroupsLoading,
+    effectiveKeysError,
+    compatibleKeys.length,
+    preferCreateImageKey,
+    tab,
+  ]);
 
   useEffect(() => {
     if (
@@ -343,15 +404,27 @@ function QuickSetupBody({
     const target = captureProfileTarget(queryClient);
     try {
       const reusingCreatedKey = createdKeyRef.current !== null;
-      const created =
-        createdKeyRef.current ??
-        (await relayAccountApi.createKey({
-          name: keyName.trim(),
-          groupId: Number(selectedGroupId),
-          quota: null,
-          expiresInDays: null,
-          requestId,
-        }));
+      let created: RelayApiKey;
+      try {
+        created =
+          createdKeyRef.current ??
+          (await relayAccountApi.createKey({
+            name: keyName.trim(),
+            groupId: Number(selectedGroupId),
+            quota: null,
+            expiresInDays: null,
+            requestId,
+          }));
+      } catch (err) {
+        if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+          return;
+        }
+        reportError(err);
+        setError(
+          t("luchikey.keys.createFailed", { error: relayErrorMessage(t, err) }),
+        );
+        return;
+      }
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
       }
@@ -367,19 +440,33 @@ function QuickSetupBody({
       const chosenGroup = compatibleGroups.find(
         (g) => String(g.id) === selectedGroupId,
       );
-      const results = await applyKey({
-        apiKey: created.key,
-        apps: [appId],
-        baseUrl: relayBaseUrlFor(created, groups),
-        codexAllowImageGeneration:
-          appId === "codex"
-            ? (codexAllowsImageGeneration(created, groups, codexFallback) ??
-              (chosenGroup?.platform.trim().toLowerCase() === "openai" &&
-              codexFallback?.enabled === true
-                ? true
-                : groupAllowsImageGeneration(chosenGroup)))
-            : undefined,
-      });
+      let results;
+      try {
+        results = await applyKey({
+          apiKey: created.key,
+          apps: [appId],
+          baseUrl: relayBaseUrlFor(created, groups),
+          codexAllowImageGeneration:
+            appId === "codex"
+              ? (codexAllowsImageGeneration(created, groups, codexFallback) ??
+                (chosenGroup?.platform.trim().toLowerCase() === "openai" &&
+                codexFallback?.enabled === true
+                  ? true
+                  : groupAllowsImageGeneration(chosenGroup)))
+              : undefined,
+        });
+      } catch (err) {
+        if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+          return;
+        }
+        setError(
+          t("luchikey.setup.failed", {
+            app: appName,
+            error: extractErrorMessage(err) || String(err),
+          }),
+        );
+        return;
+      }
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
       }
@@ -398,14 +485,6 @@ function QuickSetupBody({
               });
         setError(detail);
       }
-    } catch (err) {
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
-        return;
-      }
-      reportError(err);
-      setError(
-        t("luchikey.keys.createFailed", { error: relayErrorMessage(t, err) }),
-      );
     } finally {
       submittingRef.current = false;
       onBusy(false);
@@ -418,10 +497,27 @@ function QuickSetupBody({
     onOpenKeysPage();
   };
 
-  const showLoadProblem =
-    Boolean(loadError) && keys.length === 0 && groups.length === 0;
+  const showKeysLoading =
+    effectiveKeysLoading && keys.length === 0 && tab === "pick";
+  const showGroupsLoading =
+    effectiveGroupsLoading &&
+    groups.length === 0 &&
+    (tab === "create" || compatibleKeys.length === 0);
+  const showAnyLoading = showKeysLoading || showGroupsLoading;
+
+  const activeLoadError =
+    tab === "pick" && keys.length === 0 && effectiveKeysError
+      ? effectiveKeysError
+      : (tab === "create" || compatibleKeys.length === 0) &&
+          groups.length === 0 &&
+          effectiveGroupsError
+        ? effectiveGroupsError
+        : Boolean(loadError) && keys.length === 0 && groups.length === 0
+          ? loadError
+          : null;
+  const showLoadProblem = Boolean(activeLoadError);
   const isCreateView =
-    !(loading && keys.length === 0 && groups.length === 0) &&
+    !showAnyLoading &&
     !showLoadProblem &&
     !(tab === "pick" && compatibleKeys.length > 0) &&
     compatibleGroups.length > 0;
@@ -435,6 +531,7 @@ function QuickSetupBody({
     <form
       onSubmit={(event) => {
         event.preventDefault();
+        if (showAnyLoading || showLoadProblem) return;
         if (tab === "pick" && compatibleKeys.length > 0) {
           void applyExisting();
         } else if (compatibleGroups.length > 0) {
@@ -448,14 +545,14 @@ function QuickSetupBody({
         description={t("luchikey.tools.quickSetupSubtitle")}
       />
       <div className="flex max-h-[min(64vh,520px)] flex-col gap-3.5 overflow-y-auto px-7 py-3">
-        {loading && keys.length === 0 && groups.length === 0 ? (
+        {showAnyLoading ? (
           <p className="m-0 py-4 text-center text-[13px] text-[var(--lk-ink-3)]">
             {t("common.loading")}
           </p>
         ) : showLoadProblem ? (
           <div className="flex flex-col items-start gap-3 rounded-[16px] bg-[var(--lk-notice-bg)] p-4">
             <p className="m-0 text-[13px] leading-5 text-[var(--lk-ink-2)]">
-              {relayErrorMessage(t, loadError)}
+              {relayErrorMessage(t, activeLoadError)}
             </p>
             <PillButton
               variant="outline"
@@ -468,31 +565,39 @@ function QuickSetupBody({
           </div>
         ) : (
           <>
-            {compatibleKeys.length > 0 && compatibleGroups.length > 0 && (
-              <SegmentedSwitch
-                options={[
-                  {
-                    value: "pick" as const,
-                    label: t("luchikey.tools.quickSetupPickTab"),
-                  },
-                  {
-                    value: "create" as const,
-                    label: t("luchikey.tools.quickSetupNewTab"),
-                  },
-                ]}
-                value={tab}
-                onChange={(next) => {
-                  setError(null);
-                  setTab(next);
-                }}
-                ariaLabel={t("luchikey.tools.quickSetupTitle", {
-                  app: appName,
-                })}
-                size="md"
-                fullWidth
-                disabled={submitting}
-              />
-            )}
+            {(compatibleKeys.length > 0 ||
+              effectiveKeysLoading ||
+              Boolean(effectiveKeysError)) &&
+              (compatibleGroups.length > 0 ||
+                effectiveGroupsLoading ||
+                Boolean(effectiveGroupsError)) && (
+                <SegmentedSwitch
+                  options={[
+                    {
+                      value: "pick" as const,
+                      label: t("luchikey.tools.quickSetupPickTab"),
+                    },
+                    {
+                      value: "create" as const,
+                      label: t("luchikey.tools.quickSetupNewTab"),
+                    },
+                  ]}
+                  value={tab}
+                  onChange={(next) => {
+                    userSwitchedTabRef.current = true;
+                    createdKeyRef.current = null;
+                    setRequestId(crypto.randomUUID());
+                    setError(null);
+                    setTab(next);
+                  }}
+                  ariaLabel={t("luchikey.tools.quickSetupTitle", {
+                    app: appName,
+                  })}
+                  size="md"
+                  fullWidth
+                  disabled={submitting}
+                />
+              )}
 
             {tab === "pick" && compatibleKeys.length > 0 ? (
               <div className="flex flex-col gap-2">
@@ -659,7 +764,8 @@ function QuickSetupBody({
         >
           {t("luchikey.keys.cancel")}
         </PillButton>
-        {!showLoadProblem &&
+        {!showAnyLoading &&
+          !showLoadProblem &&
           (tab === "pick" && compatibleKeys.length > 0 ? (
             <PillButton
               type="submit"

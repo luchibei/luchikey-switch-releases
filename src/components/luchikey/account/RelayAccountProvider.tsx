@@ -20,6 +20,7 @@ import {
   type RelayDashboardStats,
   type RelayError,
 } from "@/lib/api/relayAccount";
+import * as relayTicketsModule from "@/lib/api/relayTickets";
 import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
 import { formatUsd } from "@/lib/luchikey/format";
@@ -52,6 +53,7 @@ import { clearNoticePreviewCache } from "../notices/noticeMarkdownPreview";
 import { clearPriceViewIntent } from "../prices/priceIntent";
 import { resetStudioLaunchState } from "../studio/useOpenStudio";
 import { clearRedeemFocusIntent } from "../wallet/redeemIntent";
+import { clearShopVisit } from "../wallet/shopReturn";
 import { clearLotteryIntent } from "../lottery/lotteryIntent";
 import { clearPelicanIntent } from "../pelican/pelicanIntent";
 import { lotteryQueryKeys } from "../lottery/lotteryQueries";
@@ -82,6 +84,8 @@ const ACCOUNT_LOCAL_STORAGE_KEYS = [
   "luchikey-orders-filter",
   "luchikey-tickets-filter",
   "luchikey.hub.recent",
+  "luchikey.keys.listPrefs.v1",
+  "luchikey.prices.filters.v1",
 ] as const;
 /** 打开充值后盯余额多久、多久看一次（到账了提示一下） */
 const RECHARGE_WATCH_MS = 10 * 60_000;
@@ -130,7 +134,11 @@ export interface RelayAccountContextValue {
   sessionError: RelayError | null;
   /** 整窗显示登录页 */
   loginOpen: boolean;
+  /** 用户从登录页临时跳去「检查代理 / 看看价格」（未永久跳过登录，不触发 AfterLogin 弹窗） */
+  loginTemporarilyClosed: boolean;
   openLogin: () => void;
+  /** 临时收起登录页（不写入跳过标记，供「检查代理 / 看看价格」使用） */
+  closeLogin: () => void;
   /** 「先不登录」：关掉登录页，以后启动也不先显示 */
   skipLogin: () => void;
   completeLogin: (status: RelayAccountStatus) => void;
@@ -169,6 +177,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   const statusQuery = useRelayStatus();
   const status = statusQuery.data;
   const [loginRequested, setLoginRequested] = useState<boolean | null>(null);
+  const [loginTemporarilyClosed, setLoginTemporarilyClosed] = useState(false);
   const [sessionError, setSessionError] = useState<RelayError | null>(null);
   const [loginNotice, setLoginNotice] = useState<LoginNotice | null>(null);
   const [gatewayError, setGatewayError] = useState<string | null>(null);
@@ -183,6 +192,10 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   const dropAccountData = useCallback(() => {
     clearPendingProfileWrites(queryClient);
     clearStoredPayments();
+    clearShopVisit();
+    (
+      relayTicketsModule as { clearTicketIdempotencyState?: () => void }
+    ).clearTicketIdempotencyState?.();
     clearCreateKeyIntent();
     clearPriceViewIntent();
     clearRedeemFocusIntent();
@@ -243,6 +256,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
         consoleClearPendingRef.current = true;
         // 统一转为未盖屏状态，走全局过期横幅，不强行整窗覆盖打断用户当前操作
         setLoginRequested(false);
+        setLoginTemporarilyClosed(false);
       }
       // 先在本地状态同步标记已退出，阻断紧接着触发的新查询与跨账号复用
       queryClient.setQueryData<RelayAccountStatus | undefined>(
@@ -336,7 +350,9 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       setGatewayError(null);
       void queryClient.refetchQueries({
         queryKey: relayQueryKeys.all,
-        predicate: (query) => query.state.status === "error",
+        predicate: (query) =>
+          query.state.status === "error" &&
+          query.state.fetchStatus !== "fetching",
       });
     }
     lastMirrorSignatureRef.current = signature;
@@ -391,10 +407,19 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   const loginOpen =
     !signedIn && (loginRequested ?? (statusQuery.isSuccess && !readSkipped()));
 
-  const openLogin = useCallback(() => setLoginRequested(true), []);
+  const openLogin = useCallback(() => {
+    setLoginTemporarilyClosed(false);
+    setLoginRequested(true);
+  }, []);
+
+  const closeLogin = useCallback(() => {
+    setLoginTemporarilyClosed(true);
+    setLoginRequested(false);
+  }, []);
 
   const skipLogin = useCallback(() => {
     writeSkipped(true);
+    setLoginTemporarilyClosed(false);
     setLoginRequested(false);
     setLoginNotice(null);
   }, []);
@@ -406,6 +431,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       queryClient.setQueryData(relayQueryKeys.status, next);
       setSessionError(null);
       setLoginNotice(null);
+      setLoginTemporarilyClosed(false);
       setLoginRequested(false);
       writeSkipped(false);
       void clearConsoleLogin();
@@ -430,6 +456,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       dropAccountData();
       setSessionError(null);
       setLoginNotice(null);
+      setLoginTemporarilyClosed(false);
       setLoginRequested(false);
       await Promise.allSettled([relayAccountApi.logout(), clearConsoleLogin()]);
       await queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
@@ -443,6 +470,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       sessionGenRef.current += 1;
       // 先打开登录页并同步清除本地账号数据，阻断活跃查询在 invalidateQueries 期间复用旧缓存
       setLoginNotice(notice);
+      setLoginTemporarilyClosed(false);
       setLoginRequested(true);
       queryClient.setQueryData<RelayAccountStatus | undefined>(
         relayQueryKeys.status,
@@ -553,7 +581,9 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       sessionExpired: sessionError !== null && !signedIn,
       sessionError: signedIn ? null : sessionError,
       loginOpen,
+      loginTemporarilyClosed: !signedIn && loginTemporarilyClosed,
       openLogin,
+      closeLogin,
       skipLogin,
       completeLogin,
       signOut,
@@ -573,7 +603,9 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       signedIn,
       sessionError,
       loginOpen,
+      loginTemporarilyClosed,
       openLogin,
+      closeLogin,
       skipLogin,
       completeLogin,
       signOut,

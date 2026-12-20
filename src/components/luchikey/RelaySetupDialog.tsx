@@ -1,7 +1,15 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { AppWindow, Eye, EyeOff, KeyRound, Loader2, Plus } from "lucide-react";
+import {
+  AppWindow,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Plus,
+  RotateCw,
+} from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -21,12 +29,14 @@ import {
   IconCircleButton,
   PillButton,
   RoundBadge,
+  StatusPill,
   ToolMark,
 } from "@/components/luchikey/kit";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { RELAY_APPS, type RelayAppId } from "@/config/edition";
-import type { RelayAccountStatus } from "@/lib/api/relayAccount";
+import type { RelayAccountStatus, RelayApiKey } from "@/lib/api/relayAccount";
 import type { ProvidersQueryData } from "@/lib/query/queries";
 import {
   applyRelayKey,
@@ -38,13 +48,19 @@ import {
   type RelayKeyCheck,
 } from "@/lib/luchikey/relay";
 import {
+  codexAllowsImageGeneration,
   isKeyExpiredByTime,
   maskKey,
   supportedTools,
+  type CodexImageFallbackConfig,
 } from "@/lib/luchikey/keyTools";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { useOptionalRelayAccount } from "./account/RelayAccountProvider";
 import {
   relayQueryKeys,
+  usePublicSettings,
   useRelayGroups,
   useRelayKeys,
 } from "./account/queries";
@@ -97,9 +113,24 @@ export function RelaySetupDialog({
     relayAccount?.signedIn === true || cachedStatus?.signedIn === true;
   const accountKeysQuery = useRelayKeys(open && signedIn);
   const accountGroupsQuery = useRelayGroups(open && signedIn);
+  const publicSettings = usePublicSettings(
+    open && signedIn && initialApp === "codex",
+  ).data;
+  const codexFallback = useMemo<CodexImageFallbackConfig | undefined>(
+    () =>
+      publicSettings
+        ? {
+            enabled: publicSettings.codexImageFallbackEnabled,
+            groupName: publicSettings.codexImageFallbackGroupName,
+            price: publicSettings.codexImageFallbackPrice,
+          }
+        : undefined,
+    [publicSettings],
+  );
   const [createKeyOpen, setCreateKeyOpen] = useState(false);
   const accountKeyContext = useAccountKeyContext();
   const refresh = useRefreshTools();
+  const mountedRef = useMountedRef();
   const keyInputId = useId();
   const codexImageId = useId();
   const activateId = useId();
@@ -118,6 +149,7 @@ export function RelaySetupDialog({
   const latestKey = useRef("");
   // 用户手动改过工具勾选或生图开关后，不再被自动识别结果覆盖
   const manualSelectionRef = useRef(false);
+  const preserveInitialAppKeyRef = useRef<string | null>(null);
   const manualCodexImageRef = useRef(false);
   const savingRef = useRef(false);
 
@@ -145,6 +177,7 @@ export function RelaySetupDialog({
     setFormError(null);
     latestKey.current = "";
     manualSelectionRef.current = false;
+    preserveInitialAppKeyRef.current = null;
     manualCodexImageRef.current = false;
     savingRef.current = false;
   }, [open, initialApp, queryClient]);
@@ -155,21 +188,46 @@ export function RelaySetupDialog({
     if (!signedIn || !accountKeysQuery.data) return [];
     const groups = accountGroupsQuery.data ?? [];
     return accountKeysQuery.data
-      .filter((key) => key.status === "active" && !isKeyExpiredByTime(key))
+      .filter(
+        (key) =>
+          !isStudioManagedKey(key) &&
+          key.status === "active" &&
+          !isKeyExpiredByTime(key),
+      )
       .map((key) => {
         const tools = groups.length > 0 ? supportedTools(key, groups) : [];
+        const codexImage =
+          initialApp === "codex" && groups.length > 0
+            ? codexAllowsImageGeneration(key, groups, codexFallback)
+            : undefined;
         return {
           key,
           tools,
-          matchesInitial: tools.includes(initialApp),
+          matchesInitial: tools.length === 0 || tools.includes(initialApp),
+          codexImage,
         };
       })
       .sort((a, b) => Number(b.matchesInitial) - Number(a.matchesInitial));
-  }, [signedIn, accountKeysQuery.data, accountGroupsQuery.data, initialApp]);
+  }, [
+    signedIn,
+    accountKeysQuery.data,
+    accountGroupsQuery.data,
+    initialApp,
+    codexFallback,
+  ]);
 
-  const handlePickAccountKey = (pickedKey: string, tools: readonly RelayAppId[]) => {
+  const handlePickAccountKey = (
+    pickedKey: string,
+    tools: readonly RelayAppId[],
+  ) => {
     setFormError(null);
     setApiKey(pickedKey);
+    // 仅在所选 Key 兼容当前入口工具时自动同步勾选，避免点不兼容 Key 时静默取消勾选 initialApp
+    if (tools.length > 0 && !tools.includes(initialApp)) {
+      preserveInitialAppKeyRef.current = pickedKey.trim();
+      return;
+    }
+    preserveInitialAppKeyRef.current = null;
     if (!manualSelectionRef.current && tools.length > 0) {
       setSelected(tools);
     }
@@ -190,29 +248,42 @@ export function RelaySetupDialog({
       relayQueryKeys.status,
     )?.effectiveOrigin;
     const timer = setTimeout(() => {
-      void checkRelayKey(trimmedKey, accountOrigin).then((result) => {
-        if (cancelled || latestKey.current !== trimmedKey) return;
-        setCheck(result);
-        if (
-          !manualSelectionRef.current &&
-          result.status === "ok" &&
-          result.apps.length > 0
-        ) {
-          setSelected(result.apps);
-        }
-        if (result.status === "ok") {
-          void accountKeyContext(trimmedKey).then((ctx) => {
-            if (cancelled || latestKey.current !== trimmedKey) return;
-            setAccountKeyInfo(ctx);
-            if (
-              !manualCodexImageRef.current &&
-              ctx.codexAllowImageGeneration !== undefined
-            ) {
-              setCodexImageEnabled(ctx.codexAllowImageGeneration);
-            }
+      void checkRelayKey(trimmedKey, accountOrigin)
+        .then((result) => {
+          if (cancelled || latestKey.current !== trimmedKey) return;
+          setCheck(result);
+          if (
+            !manualSelectionRef.current &&
+            preserveInitialAppKeyRef.current !== trimmedKey &&
+            result.status === "ok" &&
+            result.apps.length > 0
+          ) {
+            setSelected(result.apps);
+          }
+          if (result.status === "ok") {
+            void accountKeyContext(trimmedKey)
+              .then((ctx) => {
+                if (cancelled || latestKey.current !== trimmedKey) return;
+                setAccountKeyInfo(ctx);
+                if (
+                  !manualCodexImageRef.current &&
+                  ctx.codexAllowImageGeneration !== undefined
+                ) {
+                  setCodexImageEnabled(ctx.codexAllowImageGeneration);
+                }
+              })
+              .catch(() => {
+                // 查账号分组上下文失败时保持默认即可
+              });
+          }
+        })
+        .catch((err) => {
+          if (cancelled || latestKey.current !== trimmedKey) return;
+          setCheck({
+            status: "error",
+            message: extractErrorMessage(err) || String(err),
           });
-        }
-      });
+        });
     }, CHECK_DEBOUNCE_MS);
     return () => {
       cancelled = true;
@@ -257,6 +328,7 @@ export function RelaySetupDialog({
         verified = await checkRelayKey(trimmedKey, accountOrigin);
         if (
           !manualSelectionRef.current &&
+          preserveInitialAppKeyRef.current !== trimmedKey &&
           verified.status === "ok" &&
           verified.apps.length > 0
         ) {
@@ -358,13 +430,23 @@ export function RelaySetupDialog({
           },
         );
         notifySwitchResultExtras(succeeded, t);
+        if (verified.status === "error") {
+          toast.warning(t("luchikey.relayFlows.uncheckedKey"), {
+            duration: 12000,
+            closeButton: true,
+          });
+        }
       }
       if (failed.length === 0) {
         onOpenChange(false);
       }
+    } catch (err) {
+      if (mountedRef.current) {
+        setFormError(extractErrorMessage(err) || String(err));
+      }
     } finally {
       savingRef.current = false;
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -429,32 +511,71 @@ export function RelaySetupDialog({
                       defaultValue: "正在读取账号已有 Key…",
                     })}
                   </p>
+                ) : accountKeysQuery.isError ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--lk-danger-fg)]">
+                    <span className="min-w-0 flex-1">
+                      {relayErrorMessage(t, accountKeysQuery.error)}
+                    </span>
+                    <PillButton
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      icon={RotateCw}
+                      disabled={saving}
+                      onClick={() => void accountKeysQuery.refetch()}
+                    >
+                      {t("luchikey.home.retry")}
+                    </PillButton>
+                  </div>
                 ) : usableAccountKeys.length > 0 ? (
                   <div className="flex max-h-32 flex-col gap-1.5 overflow-y-auto">
-                    {usableAccountKeys.map(({ key: item, tools }) => {
-                      const active = trimmedKey === item.key;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          disabled={saving}
-                          onClick={() => handlePickAccountKey(item.key, tools)}
-                          className={cn(
-                            "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-[12.5px] transition-colors",
-                            active
-                              ? "border-[var(--lk-link)] bg-[var(--lk-selected)] text-[var(--lk-ink-1)]"
-                              : "border-[var(--lk-line)] bg-[var(--lk-page)] text-[var(--lk-ink-1)] hover:border-[var(--lk-line-strong)]",
-                          )}
-                        >
-                          <span className="min-w-0 flex-1 truncate font-semibold">
-                            {item.name}
-                          </span>
-                          <span className="shrink-0 font-mono text-[11.5px] text-[var(--lk-ink-3)]">
-                            {maskKey(item.key)}
-                          </span>
-                        </button>
-                      );
-                    })}
+                    {usableAccountKeys.map(
+                      ({ key: item, tools, matchesInitial, codexImage }) => {
+                        const active = trimmedKey === item.key;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            disabled={saving}
+                            onClick={() =>
+                              handlePickAccountKey(item.key, tools)
+                            }
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-[12.5px] transition-colors",
+                              active
+                                ? "border-[var(--lk-link)] bg-[var(--lk-selected)] text-[var(--lk-ink-1)]"
+                                : "border-[var(--lk-line)] bg-[var(--lk-page)] text-[var(--lk-ink-1)] hover:border-[var(--lk-line-strong)]",
+                            )}
+                          >
+                            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                              <span className="truncate font-semibold">
+                                {item.name}
+                              </span>
+                              {!matchesInitial && (
+                                <StatusPill tone="warn" size="sm">
+                                  {t("luchikey.setup.notForApp", {
+                                    app: APP_DISPLAY_NAME[initialApp],
+                                  })}
+                                </StatusPill>
+                              )}
+                              {codexImage === true && (
+                                <StatusPill tone="ok" size="sm">
+                                  {t("luchikey.tools.codexImageBadge")}
+                                </StatusPill>
+                              )}
+                              {codexImage === false && (
+                                <StatusPill tone="off" size="sm">
+                                  {t("luchikey.tools.codexImageTextOnlyBadge")}
+                                </StatusPill>
+                              )}
+                            </span>
+                            <span className="shrink-0 font-mono text-[11.5px] text-[var(--lk-ink-3)]">
+                              {maskKey(item.key)}
+                            </span>
+                          </button>
+                        );
+                      },
+                    )}
                   </div>
                 ) : (
                   <p className="m-0 text-[12px] text-[var(--lk-ink-2)]">
@@ -497,6 +618,7 @@ export function RelaySetupDialog({
                   disabled={saving}
                   autoFocus
                   onChange={(event) => {
+                    preserveInitialAppKeyRef.current = null;
                     setFormError(null);
                     setApiKey(event.target.value);
                   }}
@@ -635,10 +757,17 @@ export function RelaySetupDialog({
           onOpenChange={setCreateKeyOpen}
           groups={accountGroupsQuery.data ?? []}
           groupsLoading={accountGroupsQuery.isLoading}
-          onCreated={() => {
+          onCreated={(created?: RelayApiKey) => {
             void queryClient.invalidateQueries({
               queryKey: relayQueryKeys.keys,
             });
+            if (created?.key) {
+              const groups = accountGroupsQuery.data ?? [];
+              const tools =
+                groups.length > 0 ? supportedTools(created, groups) : [];
+              handlePickAccountKey(created.key, tools);
+              setCreateKeyOpen(false);
+            }
           }}
         />
       )}

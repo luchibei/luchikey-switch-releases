@@ -52,17 +52,27 @@ export async function maybePromptAutostartForLocalRouting(
   fallbackSettings?: Settings | null,
 ): Promise<boolean> {
   if (promptedThisSession) return false;
-  const settings = await settingsApi
-    .get()
-    .catch(
-      () => fallbackSettings ?? queryClient.getQueryData<Settings>(["settings"]),
-    );
+  // 在首个 await 前同步加锁，避免并发调用同时通过检查并弹出重复提示
+  promptedThisSession = true;
+  let settings: Settings | null | undefined;
+  try {
+    settings = await settingsApi
+      .get()
+      .catch(
+        () =>
+          fallbackSettings ?? queryClient.getQueryData<Settings>(["settings"]),
+      );
+  } catch {
+    promptedThisSession = false;
+    return false;
+  }
   if (!shouldPromptAutostartForLocalRouting(settings)) {
+    promptedThisSession = false;
     return false;
   }
 
-  promptedThisSession = true;
   let settled = false;
+  let enabling = false;
 
   const markDismissed = () => {
     if (settled) return;
@@ -95,21 +105,16 @@ export async function maybePromptAutostartForLocalRouting(
           defaultValue: "开启开机自启",
         }),
         onClick: () => {
+          if (enabling) return;
+          enabling = true;
           settled = true;
           void (async () => {
             try {
               await settingsApi.setAutoLaunch(true);
-              await persistAutostartPromptState(queryClient, {
-                launchOnStartup: true,
-                localRoutingAutostartPrompted: true,
-              });
-              toast.success(
-                t("luchikey.localRoutingNotice.autostartEnabled", {
-                  defaultValue: "已开启开机自启",
-                }),
-                { closeButton: true },
-              );
             } catch (error) {
+              settled = false;
+              promptedThisSession = false;
+              enabling = false;
               toast.error(
                 t("luchikey.localRoutingNotice.autostartFailed", {
                   detail:
@@ -119,7 +124,27 @@ export async function maybePromptAutostartForLocalRouting(
                 }),
                 { closeButton: true },
               );
+              return;
             }
+            try {
+              await persistAutostartPromptState(queryClient, {
+                launchOnStartup: true,
+                localRoutingAutostartPrompted: true,
+              });
+            } catch (persistError) {
+              console.warn(
+                "Failed to persist launchOnStartup after enabling autostart:",
+                persistError,
+              );
+            } finally {
+              enabling = false;
+            }
+            toast.success(
+              t("luchikey.localRoutingNotice.autostartEnabled", {
+                defaultValue: "已开启开机自启",
+              }),
+              { closeButton: true },
+            );
           })();
         },
       },

@@ -15,7 +15,7 @@ export function LoginExploreLinks({
   disabled = false,
 }: LoginExploreLinksProps) {
   const { t } = useTranslation();
-  const { skipLogin } = useRelayAccount();
+  const { closeLogin, skipLogin } = useRelayAccount();
   const settings = useGatewaySettings(true).data;
   const openConsole = useOpenRelayConsole();
 
@@ -24,7 +24,7 @@ export function LoginExploreLinks({
     settings.modelPlazaRequireAuth !== true;
 
   const openPrices = () => {
-    skipLogin();
+    (closeLogin ?? skipLogin)();
     navigateInApp("lkPrices");
   };
 

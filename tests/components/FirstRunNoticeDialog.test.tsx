@@ -50,7 +50,7 @@ describe("FirstRunNoticeDialog", () => {
     mocks.save.mockReset().mockResolvedValue(true);
   });
 
-  it("atomically sets codexAutoLocalRoutingPending and localRoutingNoticeConfirmed on fresh install when LuchiKey shell is enabled", async () => {
+  it("suppresses the upstream tour and atomically persists first-run & codex local routing flags when LuchiKey shell is enabled", async () => {
     vi.resetModules();
     vi.doMock("@/config/edition", async () => {
       const actual =
@@ -65,11 +65,31 @@ describe("FirstRunNoticeDialog", () => {
         firstRunNoticeConfirmed: false,
         onboardingTourSeen: undefined,
       };
+      const onNavigatePage = vi.fn();
       const { FirstRunNoticeDialog: ShellFirstRunDialog } = await import(
         "@/components/FirstRunNoticeDialog"
       );
-      render(withClient(<ShellFirstRunDialog />));
-      fireEvent.click(screen.getByRole("button", { name: "tutorial.skip" }));
+      const { rerender } = render(
+        withClient(
+          <ShellFirstRunDialog
+            deferAutoAcknowledge
+            onNavigatePage={onNavigatePage}
+          />,
+        ),
+      );
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(mocks.save).not.toHaveBeenCalled();
+
+      rerender(
+        withClient(
+          <ShellFirstRunDialog
+            deferAutoAcknowledge={false}
+            onNavigatePage={onNavigatePage}
+          />,
+        ),
+      );
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(onNavigatePage).not.toHaveBeenCalled();
 
       await waitFor(() => {
         expect(mocks.save).toHaveBeenCalledTimes(1);

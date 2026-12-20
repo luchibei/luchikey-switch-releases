@@ -14,7 +14,9 @@ import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 const account = vi.hoisted(() => ({
   signedIn: false,
-  status: undefined as { user: { email: string } | null } | undefined,
+  status: undefined as
+    | { user: { email: string } | null; host?: string; effectiveOrigin?: string }
+    | undefined,
   openLogin: vi.fn(),
   signOut: vi.fn(),
 }));
@@ -291,5 +293,25 @@ describe("TitleStrip", () => {
         name: /English|settings\.languageOptionEnglish/,
       }),
     ).toBeInTheDocument();
+  });
+
+  it("keeps the Mirror Origin switcher visible on narrow widths when signed out", () => {
+    account.signedIn = false;
+    account.status = { user: null, host: "sub2api.luchi.cc" };
+    const { unmount } = render(
+      <TitleStrip inSettings={false} onOpenSettings={vi.fn()} />,
+    );
+    const signedOutBtn = screen.getByTestId("lk-title-mirror-badge");
+    expect(signedOutBtn.className).not.toContain("hidden");
+    unmount();
+
+    account.signedIn = true;
+    account.status = {
+      user: { email: "smoke@example.com" },
+      host: "sub2api.luchi.cc",
+    };
+    render(<TitleStrip inSettings={false} onOpenSettings={vi.fn()} />);
+    const signedInBtn = screen.getByTestId("lk-title-mirror-badge");
+    expect(signedInBtn.className).toContain("hidden min-[960px]:inline-flex");
   });
 });

@@ -73,6 +73,7 @@ import {
   useRelayAccount,
 } from "@/components/luchikey/account/RelayAccountProvider";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
+import { isSiteLinkHost, parseResetLink } from "@/lib/api/relayAuthPublic";
 
 type User = ReturnType<typeof userEvent.setup>;
 
@@ -364,5 +365,48 @@ describe("LoginScreen views", () => {
     await heading("找回密码");
     await user.keyboard("{Escape}");
     await heading("登录 LuchiKey");
+  });
+
+  it("keeps the Register form intact when pressing Escape while a nested dialog (e.g. Agreement) is open", async () => {
+    const user = userEvent.setup();
+    renderGate();
+
+    await user.click(await screen.findByRole("button", { name: "注册账号" }));
+    await heading("注册账号");
+    await user.type(screen.getByLabelText("邮箱"), "keep@example.com");
+
+    const portalDialog = document.createElement("div");
+    portalDialog.setAttribute("role", "dialog");
+    const innerBtn = document.createElement("button");
+    innerBtn.textContent = "close-nested";
+    portalDialog.appendChild(innerBtn);
+    document.body.appendChild(portalDialog);
+    try {
+      innerBtn.focus();
+      await user.keyboard("{Escape}");
+      expect(screen.getByRole("heading", { name: "注册账号" })).toBeInTheDocument();
+      expect(screen.getByLabelText("邮箱")).toHaveValue("keep@example.com");
+    } finally {
+      portalDialog.remove();
+    }
+  });
+
+  it("accepts luchikeyai.com and luchikey.org official domains in site links and reset links", () => {
+    expect(
+      isSiteLinkHost(new URL("https://sub2api.luchikeyai.com"), undefined),
+    ).toBe(true);
+    expect(
+      isSiteLinkHost(new URL("https://sub2api.luchikey.org"), undefined),
+    ).toBe(true);
+    expect(
+      parseResetLink(
+        `https://sub2api.luchikeyai.com/reset-password?email=u%40x.io&token=${RESET_TOKEN}`,
+      ),
+    ).toEqual({ email: "u@x.io", token: RESET_TOKEN });
+    expect(
+      parseResetLink(
+        `https://sub2api.luchikey.org/reset-password?email=u%40x.io&token=${RESET_TOKEN}`,
+      ),
+    ).toEqual({ email: "u@x.io", token: RESET_TOKEN });
   });
 });

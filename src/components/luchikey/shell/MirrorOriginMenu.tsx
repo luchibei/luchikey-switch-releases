@@ -69,6 +69,9 @@ export function useMirrorOriginSwitch(
     setSwitching(true);
     try {
       const nextStatus = await relayAccountApi.setPreferredOrigin(target);
+      const signatureChanged =
+        (nextStatus.preferredOrigin ?? null) !== preferredOrigin ||
+        (nextStatus.effectiveOrigin ?? null) !== effectiveOrigin;
       setPreferredRelayOrigin(nextStatus.effectiveOrigin ?? target ?? null);
       queryClient?.setQueryData(relayQueryKeys.status, nextStatus);
       relayAccount?.dismissGatewayError?.();
@@ -76,10 +79,15 @@ export function useMirrorOriginSwitch(
       void queryClient?.invalidateQueries({
         queryKey: ["luchikey-relay", "quick-models"],
       });
-      void queryClient?.refetchQueries({
-        queryKey: relayQueryKeys.all,
-        predicate: (query) => query.state.status === "error",
-      });
+      // RelayAccountProvider 的镜像域监听会在签名变更时统一补刷出错查询；仅在无 Provider 或签名未变时兜底触发一次，避免重复请求
+      if (!relayAccount || !signatureChanged) {
+        void queryClient?.refetchQueries({
+          queryKey: relayQueryKeys.all,
+          predicate: (query) =>
+            query.state.status === "error" &&
+            query.state.fetchStatus !== "fetching",
+        });
+      }
       const nextLabel =
         formatMirrorDomain(nextStatus.effectiveOrigin ?? target ?? "")
           ?.display ??
@@ -158,14 +166,14 @@ export function MirrorOriginMenuItems({
               <span className="truncate font-medium">
                 {parsed?.display ?? origin}
               </span>
-              <span className="truncate font-mono text-[10.5px] text-[var(--lk-ink-3)]">
+              <span className="truncate font-mono text-badge text-[var(--lk-ink-3)]">
                 {parsed?.full ?? origin}
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-1">
               {selected && (
                 <>
-                  <span className="rounded bg-[var(--lk-fill)] px-1 py-0.5 text-[10px] leading-none text-[var(--lk-ink-3)]">
+                  <span className="rounded bg-[var(--lk-fill)] px-1 py-0.5 text-badge leading-none text-[var(--lk-ink-3)]">
                     {t("luchikey.shell.mirrorPinnedHint")}
                   </span>
                   <Check
@@ -177,7 +185,7 @@ export function MirrorOriginMenuItems({
               {isCurrentHit && (
                 <span
                   data-testid="lk-mirror-active-badge"
-                  className="rounded bg-[var(--lk-selected)] px-1 py-0.5 text-[10px] font-semibold leading-none text-[var(--lk-link)]"
+                  className="rounded bg-[var(--lk-selected)] px-1 py-0.5 text-badge font-semibold leading-none text-[var(--lk-link)]"
                 >
                   {t("luchikey.shell.mirrorCurrentHint")}
                 </span>
@@ -230,7 +238,7 @@ export function MirrorOriginButton({
               host: mirrorDomain.full,
             })}
             className={cn(
-              "inline-flex h-7 max-w-[152px] shrink-0 items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2.5 text-[11.5px] font-semibold text-[var(--lk-ink-2)] motion-safe:transition-colors hover:bg-[var(--lk-line)]/50 hover:text-[var(--lk-ink-1)] disabled:opacity-50",
+              "inline-flex h-7 max-w-[152px] shrink-0 items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2.5 text-[11.5px] font-semibold text-[var(--lk-ink-2)] motion-safe:transition-colors hover:bg-[var(--lk-fill-hover)] hover:text-[var(--lk-ink-1)] disabled:opacity-50",
               className,
             )}
           >

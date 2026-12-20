@@ -97,6 +97,7 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
   const titleId = useId();
   const noticeId = useId();
   const sheetRef = useRef<HTMLDivElement>(null);
+  const screenRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<LoginView>({ name: "login" });
   // 各个视图带着同一个邮箱：登录页填了的，到找回密码、注册里接着用，反过来也一样
   const [email, setEmail] = useState(() => loginNotice?.email ?? "");
@@ -155,11 +156,44 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
     openIntent(queued, mode);
   }, [queued, modes.register, modes.forgot, openIntent]);
 
-  const showView = (next: LoginView, nextEmail?: string) => {
+  const showView = useCallback((next: LoginView, nextEmail?: string) => {
     setFormBusy(false);
     if (nextEmail !== undefined) setEmail(nextEmail);
     setView(next);
-  };
+  }, []);
+
+  // 二级视图（注册 / 找回 / 重设）支持全屏按 Esc 返回登录页，但有模态对话框（协议全文、联系客服）
+  // 打开或焦点落在 Portal 弹窗内时不拦截，以免 Esc 关闭弹窗的同时误销毁正在填写的表单。
+  useEffect(() => {
+    if (view.name === "login") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        formBusy ||
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        isImeComposing({ nativeEvent: event })
+      ) {
+        return;
+      }
+      if (
+        document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+      ) {
+        return;
+      }
+      if (
+        event.target instanceof Node &&
+        event.target !== document.body &&
+        event.target !== document.documentElement &&
+        !screenRef.current?.contains(event.target)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      showView({ name: "login" });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [formBusy, view.name, showView]);
 
   const dismissNotice = () => {
     showLoginNotice(null);
@@ -242,6 +276,7 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
 
   return (
     <div
+      ref={screenRef}
       className="lk-window flex h-screen flex-col overflow-hidden text-[var(--lk-ink-1)]"
       data-testid="luchikey-login-screen"
     >
@@ -258,18 +293,6 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
           >
             <div
               ref={sheetRef}
-              onKeyDown={(event) => {
-                if (
-                  !formBusy &&
-                  view.name !== "login" &&
-                  event.key === "Escape" &&
-                  !event.defaultPrevented &&
-                  !isImeComposing(event)
-                ) {
-                  event.preventDefault();
-                  showView({ name: "login" });
-                }
-              }}
               className="m-auto flex w-full max-w-[408px] flex-col gap-4 px-7 py-5"
             >
               <LoginSheetHeader

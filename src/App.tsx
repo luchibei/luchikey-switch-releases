@@ -2247,7 +2247,12 @@ function App() {
       case "lkAccount":
         return <AccountPage />;
       case "lkAll":
-        return <AllFeaturesPage onNavigate={openPageFromNav} />;
+        return (
+          <AllFeaturesPage
+            onNavigate={openPageFromNav}
+            onSelectApp={selectApp}
+          />
+        );
       case "lkLottery":
         return <LotteryPage onNavigate={openPageFromNav} />;
       case "lkPelican":
@@ -2501,17 +2506,18 @@ function App() {
         {LUCHIKEY_SHELL_ENABLED && (
           <LoginOverlay
             onOpenProxy={() => {
-              relayAccount?.skipLogin();
+              relayAccount?.closeLogin();
               openSettings("network");
             }}
           />
         )}
         {LUCHIKEY_SHELL_ENABLED && <McpDeepLinkDialog />}
         <DeepLinkImportDialog />
-        {/* LuchiKey 版：登录页开着时先不弹首次启动说明（会挡在登录页上面） */}
+        {/* LuchiKey 版：登录页开着或临时收起时先不弹首次启动说明（会挡在登录页上面） */}
         {LUCHIKEY_SHELL_ENABLED ? (
           <AfterLogin>
             <FirstRunNoticeDialog
+              deferAutoAcknowledge={currentView === "settings"}
               onBeforeOpen={() => {
                 // 教程要圈的元素都在供应商页上：从设置 → 关于重新打开时先回到这一页
                 closeProviderPanels();

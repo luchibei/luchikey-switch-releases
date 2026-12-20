@@ -168,6 +168,22 @@ html[data-layout="floating"] .tp-sub[data-side="left"] {
   }
 }
 
+@media (prefers-reduced-transparency: reduce) {
+  html[data-glass="native"][data-layout="floating"] .tp-card,
+  html[data-glass="frosted"] .tp-card,
+  html[data-glass="wayland-blur"] .tp-card {
+    background: #f3f5fb;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  html.dark[data-glass="native"][data-layout="floating"] .tp-card,
+  html.dark[data-glass="frosted"] .tp-card,
+  html.dark[data-glass="wayland-blur"] .tp-card {
+    background: #1c2236;
+  }
+}
+
 @media (prefers-contrast: more) {
   :root {
     --ring: 224.2 80% 42%;

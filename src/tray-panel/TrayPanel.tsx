@@ -69,18 +69,35 @@ import { usePanelTheme } from "./usePanelTheme";
 
 const LANGUAGE_KEY = "language";
 
-const LazyUsageTab = lazy(async () => {
-  const [{ i18nReady, syncLanguageFromSettings }, { UsageTab }] =
-    await Promise.all([import("@/i18n"), import("./UsageTab")]);
-  await i18nReady;
-  try {
-    const stored = window.localStorage.getItem(LANGUAGE_KEY);
-    if (stored) {
-      await syncLanguageFromSettings(stored);
-    }
-  } catch {
-    // 读不到沿用当前语言
+let trayI18nPromise: Promise<void> | null = null;
+
+async function ensureTrayI18n(): Promise<void> {
+  if (!trayI18nPromise) {
+    trayI18nPromise = (async () => {
+      const { i18nReady, syncLanguageFromSettings } = await import("@/i18n");
+      await i18nReady;
+      try {
+        const stored = window.localStorage.getItem(LANGUAGE_KEY);
+        const target = isLanguage(stored)
+          ? stored
+          : languageFromLocale(navigator.language ?? "");
+        await syncLanguageFromSettings(target);
+      } catch {
+        // 读不到沿用当前语言
+      }
+    })().catch((error) => {
+      trayI18nPromise = null;
+      throw error;
+    });
   }
+  await trayI18nPromise;
+}
+
+const LazyUsageTab = lazy(async () => {
+  const [, { UsageTab }] = await Promise.all([
+    ensureTrayI18n(),
+    import("./UsageTab"),
+  ]);
   return { default: UsageTab };
 });
 
@@ -601,7 +618,7 @@ function AppRow({
             {app.name}
           </span>
           {app.attention && (
-            <span className="shrink-0 rounded bg-amber-500/15 px-1 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+            <span className="shrink-0 rounded bg-amber-500/15 px-1 text-[10px] font-medium text-amber-800 dark:text-amber-400">
               {app.attention}
             </span>
           )}
@@ -993,6 +1010,13 @@ export function TrayPanel() {
   openAppRef.current = openApp;
   /** 已经开始处理的最新一次弹出（`seq`） */
   const shownSeq = useRef(0);
+  /** 显示/隐藏代数：begin() 异步等待期间若收到 HIDE_EVENT/blur，不把 panelVisible 写回 true */
+  const visibilityGenRef = useRef(0);
+  const prevAccountLabelRef = useRef<string | null>(null);
+  const markHidden = useCallback(() => {
+    visibilityGenRef.current += 1;
+    setPanelVisible(false);
+  }, []);
 
   useEffect(() => {
     const update = () => setPixelRatio(window.devicePixelRatio || 1);
@@ -1008,22 +1032,59 @@ export function TrayPanel() {
     };
   }, [pixelRatio]);
 
-  const load = useCallback(async () => {
-    window.clearTimeout(errorTimerRef.current);
-    try {
-      const next = await trayPanelApi.state();
-      // 额度刷新会连着通知好几次，内容没变就不重新渲染
-      const key = JSON.stringify(next);
-      if (key === lastState.current) return;
-      lastState.current = key;
-      setState(next);
-      setPanelError(null);
-    } catch (error) {
-      console.error("[TrayPanel] 读取托盘面板数据失败", error);
-      const fallback = getFallbackPanelTexts(placementRef.current?.texts);
-      setPanelError(extractErrorMessage(error) || fallback.loadFailed);
-    }
-  }, []);
+  const load = useCallback(
+    async (options?: { invalidateRelay?: boolean }) => {
+      window.clearTimeout(errorTimerRef.current);
+      try {
+        const next = await trayPanelApi.state();
+        const prevLabel = prevAccountLabelRef.current;
+        const nextLabel = next.luchikey?.signedIn
+          ? (next.luchikey.accountLabel ?? "")
+          : null;
+        prevAccountLabelRef.current = nextLabel;
+
+        if (nextLabel === null) {
+          queryClient.removeQueries({ queryKey: ["tray-panel-relay-status"] });
+          queryClient.removeQueries({
+            queryKey: ["tray-panel-relay-dashboard"],
+          });
+          queryClient.removeQueries({
+            queryKey: ["tray-panel-relay-subscriptions"],
+          });
+        } else if (prevLabel !== null && prevLabel !== nextLabel) {
+          // 账号已切换：先移除旧账号缓存，随后 setState 会按新 key 拉取新账号数据，不再误重拉旧账号
+          queryClient.removeQueries({ queryKey: ["tray-panel-relay-status"] });
+          queryClient.removeQueries({
+            queryKey: ["tray-panel-relay-dashboard"],
+          });
+          queryClient.removeQueries({
+            queryKey: ["tray-panel-relay-subscriptions"],
+          });
+        } else if (options?.invalidateRelay && prevLabel !== null) {
+          void queryClient.invalidateQueries({
+            queryKey: ["tray-panel-relay-status"],
+          });
+          void queryClient.invalidateQueries({
+            queryKey: ["tray-panel-relay-dashboard"],
+          });
+          void queryClient.invalidateQueries({
+            queryKey: ["tray-panel-relay-subscriptions"],
+          });
+        }
+        // 额度刷新会连着通知好几次，内容没变就不重新渲染
+        const key = JSON.stringify(next);
+        if (key === lastState.current) return;
+        lastState.current = key;
+        setState(next);
+        setPanelError(null);
+      } catch (error) {
+        console.error("[TrayPanel] 读取托盘面板数据失败", error);
+        const fallback = getFallbackPanelTexts(placementRef.current?.texts);
+        setPanelError(extractErrorMessage(error) || fallback.loadFailed);
+      }
+    },
+    [queryClient],
+  );
 
   // 每次弹出：收起子面板、清空搜索，数据另取，热开不让排版等它——取数要读库，启动期的
   // 会话用量导入可能占着库好几秒，等它就是点了没反应。热开先按上次的内容排版显示，
@@ -1035,17 +1096,17 @@ export function TrayPanel() {
       // 否则按旧 seq 回报的尺寸会被后端丢掉，Windows 上面板就不显示了。
       if (next.seq <= shownSeq.current) return;
       shownSeq.current = next.seq;
+      const visGen = ++visibilityGenRef.current;
       setPanelVisible(true);
       try {
         const stored = window.localStorage.getItem(LANGUAGE_KEY);
-        // 配置页文案来自后端，不加载 i18n，页面语言在这里跟主窗口存的语言对齐；
+        // 配置页文案来自后端，页面语言在这里跟主窗口存的语言对齐；
         // 还没存过语言（首次安装）时和后端托盘文案一样按系统区域选
-        syncDocumentLanguage(
-          isLanguage(stored)
-            ? stored
-            : languageFromLocale(navigator.language ?? ""),
-        );
-        if (stored && readTab() === "usage") {
+        const targetLang = isLanguage(stored)
+          ? stored
+          : languageFromLocale(navigator.language ?? "");
+        syncDocumentLanguage(targetLang);
+        if (stored && (readTab() === "usage" || i18n.isInitialized)) {
           void import("@/i18n").then(({ syncLanguageFromSettings }) =>
             syncLanguageFromSettings(stored),
           );
@@ -1056,7 +1117,7 @@ export function TrayPanel() {
       setOpenApp(null);
       setQuery("");
       const cold = !lastState.current;
-      const loading = load();
+      const loading = load({ invalidateRelay: true });
       void queryClient.invalidateQueries({ queryKey: ["settings"] });
       // 反馈行（切换后的「重启生效」）收起即算看过（后端 `mark_feedback_seen`）：沿用上次
       // 内容时先去掉。缓存键跟着换，收起之后才记下的（还没看过）等数据回来照样显示。
@@ -1075,17 +1136,57 @@ export function TrayPanel() {
             window.setTimeout(resolve, COLD_DATA_WAIT_MS),
           ),
         ]);
-        // 等的时候又弹出了一次：按最新那次排版
-        if (shownSeq.current !== next.seq) return;
+        // 等的时候又弹出了一次或窗口已隐藏：按最新状态处理，不把 panelVisible 写回 true
+        if (shownSeq.current !== next.seq || visibilityGenRef.current !== visGen) {
+          return;
+        }
       }
       lastLayout.current = "";
       setShownCount((count) => count + 1);
       setPixelRatio(window.devicePixelRatio || 1);
       setPlacement(next);
-      setPanelVisible(true);
+      if (visibilityGenRef.current === visGen) {
+        setPanelVisible(true);
+      }
     },
     [load, queryClient],
   );
+
+  // 已登录 LuchiKey 时在 config 页签也初始化 i18n，避免 LuchikeyTrayCard 冷启渲染原始键名
+  const luchikeySignedIn = Boolean(state?.luchikey?.signedIn);
+  useEffect(() => {
+    if (!luchikeySignedIn) return;
+    let active = true;
+    void ensureTrayI18n()
+      .then(() => {
+        if (active) setLanguageTick((v) => v + 1);
+      })
+      .catch(() => {
+        // 降级使用兜底本地化文案
+      });
+    return () => {
+      active = false;
+    };
+  }, [luchikeySignedIn]);
+
+  const relayStatusQuery = useQuery({
+    queryKey: [
+      "tray-panel-relay-status",
+      luchikeySignedIn ? (state?.luchikey?.accountLabel ?? "") : "",
+    ],
+    queryFn: async () =>
+      typeof relayAccountApi.status === "function"
+        ? relayAccountApi.status().catch(() => null)
+        : null,
+    enabled: panelVisible && luchikeySignedIn,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const relayUserId = relayStatusQuery.data?.user?.id ?? null;
+  const relayOrigin =
+    relayStatusQuery.data?.effectiveOrigin ??
+    relayStatusQuery.data?.host ??
+    null;
 
   useEffect(() => {
     let disposed = false;
@@ -1096,9 +1197,9 @@ export function TrayPanel() {
     const onStorage = (event: StorageEvent) => {
       if (event.key === LANGUAGE_KEY) syncLanguage();
     };
-    const onBlur = () => setPanelVisible(false);
+    const onBlur = () => markHidden();
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") setPanelVisible(false);
+      if (document.visibilityState === "hidden") markHidden();
     };
     window.addEventListener("storage", onStorage);
     window.addEventListener("blur", onBlur);
@@ -1115,9 +1216,11 @@ export function TrayPanel() {
         void begin(event.payload);
       });
       const offHide = await listen(HIDE_EVENT, () => {
-        setPanelVisible(false);
+        markHidden();
       });
-      const offChanged = await listen(CHANGED_EVENT, () => void load());
+      const offChanged = await listen(CHANGED_EVENT, () => {
+        void load({ invalidateRelay: true });
+      });
       offs.push(offGlass, offShow, offHide, offChanged);
       if (disposed) {
         offs.forEach((off) => off());
@@ -1146,7 +1249,7 @@ export function TrayPanel() {
         }
       });
     };
-  }, [begin, load]);
+  }, [begin, load, markHidden, queryClient]);
 
   useLayoutEffect(() => {
     if (!glass || !layout) return;
@@ -1448,10 +1551,20 @@ export function TrayPanel() {
           openSub(null);
           row?.focus();
         } else {
-          setPanelVisible(false);
+          markHidden();
           void Promise.resolve(trayPanelApi.hide()).catch(
             reportTrayInvokeError("hide"),
           );
+        }
+        return;
+      }
+      if (inInput && event.key === "Enter" && !event.isComposing) {
+        const first = subRef.current?.querySelector<HTMLElement>(
+          "[data-nav]:not([disabled])",
+        );
+        if (first) {
+          event.preventDefault();
+          first.click();
         }
         return;
       }
@@ -1507,7 +1620,7 @@ export function TrayPanel() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [apps, openApp, openSub, query]);
+  }, [apps, markHidden, openApp, openSub, query]);
 
   const radius = placement?.radius ?? 12;
   const joined = placement?.layout === "joined";
@@ -1719,6 +1832,8 @@ export function TrayPanel() {
                   <LuchikeyTrayCard
                     luchikey={state.luchikey}
                     visible={panelVisible}
+                    relayUserId={relayUserId}
+                    relayOrigin={relayOrigin}
                     onAction={action}
                   />
                 )}
@@ -1755,6 +1870,8 @@ export function TrayPanel() {
                   visible={panelVisible && tab === "usage"}
                   luchikeySignedIn={Boolean(state?.luchikey?.signedIn)}
                   luchikeyAccountLabel={state?.luchikey?.accountLabel ?? null}
+                  luchikeyUserId={relayUserId}
+                  luchikeyOrigin={relayOrigin}
                 />
               </Suspense>
             )}
@@ -1853,18 +1970,50 @@ function quickLinkIcon(id: string) {
   return Home;
 }
 
+function subscriptionBarColor(remainingPercent: number): string {
+  if (remainingPercent <= 0) return "bg-red-500";
+  if (remainingPercent <= 20) return "bg-amber-500";
+  return "bg-blue-500";
+}
+
+function trayFallbackTexts(locale: string) {
+  const lower = locale.toLowerCase();
+  const isTw = lower.startsWith("zh-tw") || lower.startsWith("zh-hant");
+  const isZh = lower.startsWith("zh");
+  return {
+    todayCost: isTw ? "今日花費" : isZh ? "今日花费" : "Today",
+    subscriptionLeft: (group: string, percent: number) =>
+      isTw
+        ? `${group} 剩 ${percent}%`
+        : isZh
+          ? `${group} 剩 ${percent}%`
+          : `${group} ${percent}% left`,
+  };
+}
+
 /** 托盘面板顶部的 LuchiKey 账号余额、今日花费/订阅余量与快捷导航卡（遵循 Apple HIG 紧凑层级） */
 function LuchikeyTrayCard({
   luchikey,
   visible,
+  relayUserId,
+  relayOrigin,
   onAction,
 }: {
   luchikey: PanelLuchikey;
   visible: boolean;
+  relayUserId: number | null;
+  relayOrigin: string | null;
   onAction: (id: string) => void;
 }) {
   const { t, i18n: i18nInst } = useTranslation();
-  const locale = i18nInst.resolvedLanguage || i18nInst.language || "en";
+  const docLang =
+    typeof document !== "undefined" ? document.documentElement.lang : "";
+  const locale =
+    i18nInst.resolvedLanguage || i18nInst.language || docLang || "en";
+  const fallback = trayFallbackTexts(locale);
+  const cacheIdentity =
+    relayUserId !== null ? `u:${relayUserId}` : (luchikey.accountLabel ?? "");
+  const cacheOrigin = relayOrigin ?? "";
   const needDashboard =
     visible && luchikey.signedIn && luchikey.todayCost == null;
   const needSubscriptions =
@@ -1872,14 +2021,14 @@ function LuchikeyTrayCard({
     luchikey.signedIn &&
     luchikey.subscriptionRemainingPercent == null;
   const dashboardQuery = useQuery({
-    queryKey: ["tray-panel-relay-dashboard", luchikey.accountLabel ?? ""],
+    queryKey: ["tray-panel-relay-dashboard", cacheIdentity, cacheOrigin],
     queryFn: () => relayAccountApi.dashboard(),
     enabled: needDashboard,
     staleTime: 60_000,
     retry: false,
   });
   const subscriptionsQuery = useQuery({
-    queryKey: ["tray-panel-relay-subscriptions", luchikey.accountLabel ?? ""],
+    queryKey: ["tray-panel-relay-subscriptions", cacheIdentity, cacheOrigin],
     // zod 模式与订阅接口只在托盘弹窗真正需要订阅进度时才加载，不拖慢弹出首帧
     queryFn: async () => {
       const { subscriptionsApi } = await import("@/lib/api/relaySubscriptions");
@@ -1894,7 +2043,7 @@ function LuchikeyTrayCard({
     luchikey.balance ?? dashboardQuery.data?.availableBalance ?? null;
   const balanceText =
     luchikey.signedIn && balanceValue !== null
-      ? `$${balanceValue.toFixed(2)}`
+      ? formatUsd(balanceValue, locale)
       : null;
   const todayCost =
     luchikey.todayCost ?? dashboardQuery.data?.todayActualCost ?? null;
@@ -1955,7 +2104,7 @@ function LuchikeyTrayCard({
               data-testid="tray-luchikey-today-cost"
               className="tabular-nums"
             >
-              {`${t("luchikey.shell.tray.todayCost")} ${formatUsd(todayCost, locale)}`}
+              {`${t("luchikey.shell.tray.todayCost", { defaultValue: fallback.todayCost })} ${formatUsd(todayCost, locale)}`}
             </span>
           )}
           {subMeter && (
@@ -1967,12 +2116,20 @@ function LuchikeyTrayCard({
                 {t("luchikey.shell.tray.subscriptionLeft", {
                   group: subMeter.groupName,
                   percent: subMeter.remainingPercent,
+                  defaultValue: fallback.subscriptionLeft(
+                    subMeter.groupName,
+                    subMeter.remainingPercent,
+                  ),
                 })}
               </span>
               <span className="h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-black/10 dark:bg-white/15">
                 <span
-                  className="block h-full rounded-full bg-blue-500"
-                  style={{ width: `${subMeter.usedPercent}%` }}
+                  data-testid="tray-luchikey-sub-bar"
+                  className={cn(
+                    "block h-full rounded-full",
+                    subscriptionBarColor(subMeter.remainingPercent),
+                  )}
+                  style={{ width: `${subMeter.remainingPercent}%` }}
                 />
               </span>
             </span>
