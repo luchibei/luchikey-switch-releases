@@ -25,7 +25,7 @@ mod tests;
 #[cfg(test)]
 mod tests_parity;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{Mutex, OnceCell};
 
 pub use auth::{
@@ -33,6 +33,7 @@ pub use auth::{
 };
 pub(crate) use browser_auth::deliver_browser_auth_deeplink;
 pub use browser_auth::{cancel_browser_auth, BrowserAuthMode};
+pub(crate) use client::{begin_http_client_startup_init, wait_http_client_startup_ready};
 pub(crate) use endpoints::validate_usage_export_query;
 pub use endpoints::CallArgs;
 pub use error::{RelayError, RelayErrorKind};
@@ -60,7 +61,8 @@ pub struct RelayAccount {
     refresh_gate: Mutex<()>,
     store_gate: Mutex<()>,
     checkin_device_id: OnceCell<String>,
-    console_clear_pending: AtomicBool,
+    console_clear_requested: AtomicU64,
+    console_clear_completed: AtomicU64,
 }
 
 /// 生产模式安全放行的官方多域网关白名单（主域 `.cc` + 备用 `.cn` / `.com`）。
@@ -183,18 +185,47 @@ impl RelayAccount {
             refresh_gate: Mutex::new(()),
             store_gate: Mutex::new(()),
             checkin_device_id: OnceCell::new(),
-            console_clear_pending: AtomicBool::new(false),
+            console_clear_requested: AtomicU64::new(0),
+            console_clear_completed: AtomicU64::new(0),
         }
     }
 
     /// 标记需要在下次/当前账号切换或退出时清理内置控制台窗口数据。
     pub(crate) fn mark_console_clear_needed(&self) {
-        self.console_clear_pending.store(true, Ordering::Release);
+        self.console_clear_requested.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// 取出并重置控制台清理标记。
-    pub(crate) fn take_console_clear_needed(&self) -> bool {
-        self.console_clear_pending.swap(false, Ordering::AcqRel)
+    /// 查看是否仍有尚未成功清理的控制台数据代数；不提前消费标记。
+    pub(crate) fn pending_console_clear_target(&self) -> Option<u64> {
+        let target = self.console_clear_requested.load(Ordering::Acquire);
+        let completed = self.console_clear_completed.load(Ordering::Acquire);
+        (completed < target).then_some(target)
+    }
+
+    /// 读取当前控制台清理请求代数，供显式清理成功后推进已完成水位。
+    pub(crate) fn current_console_clear_target(&self) -> u64 {
+        self.console_clear_requested.load(Ordering::Acquire)
+    }
+
+    /// 仅在控制台清理实际成功后推进已完成代数，保留清理期间新到来的切号请求。
+    pub(crate) fn complete_console_clear(&self, target: u64) {
+        self.console_clear_completed
+            .fetch_max(target, Ordering::AcqRel);
+    }
+
+    /// 若存在待清理代数，先执行 `clear_fn`，仅在返回 `Ok(())` 后标记该代数已完成；
+    /// 失败或任务中止时保留待清理状态，确保下次切号/打开控制台时自动重试。
+    pub(crate) async fn run_pending_console_clear<F, Fut>(&self, clear_fn: F) -> Result<bool, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
+        let Some(target) = self.pending_console_clear_target() else {
+            return Ok(false);
+        };
+        clear_fn().await?;
+        self.complete_console_clear(target);
+        Ok(true)
     }
 
     /// 返回按安装实例持久化、与账号无关的签到设备标识（`X-Checkin-Device-ID`）。
@@ -271,5 +302,70 @@ mod origin_tests {
                 "{rejected}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn console_clear_pending_survives_transient_failure_and_concurrent_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = super::GatewayClient::new("http://127.0.0.1:18080").unwrap();
+        let store = super::SessionStore::new(
+            Some(dir.path().join("relay-account.json")),
+            Some(Box::new(super::secrets::memory::MemoryStore::default())),
+            client.host().to_string(),
+        );
+        let account = super::RelayAccount::new(client, store);
+
+        assert_eq!(account.pending_console_clear_target(), None);
+
+        // 1. 标记待清理后若清理失败，必须保留待清理状态以便下次重试
+        account.mark_console_clear_needed();
+        assert_eq!(account.pending_console_clear_target(), Some(1));
+        let err = account
+            .run_pending_console_clear(|| async { Err("profile dir locked".to_string()) })
+            .await
+            .expect_err("transient clear failure must propagate");
+        assert!(err.contains("profile dir locked"));
+        assert_eq!(
+            account.pending_console_clear_target(),
+            Some(1),
+            "pending clear must remain armed after transient failure"
+        );
+
+        // 2. 重试期间若发生并发切号，前一次清理成功不得吞掉新切号请求
+        let ran = account
+            .run_pending_console_clear(|| async {
+                account.mark_console_clear_needed();
+                Ok(())
+            })
+            .await
+            .expect("retry succeeds");
+        assert!(ran);
+        assert_eq!(
+            account.pending_console_clear_target(),
+            Some(2),
+            "concurrent account switch during clear must stay pending"
+        );
+
+        // 3. 再次清理成功后清空待清理状态，随后变为无操作
+        assert!(account
+            .run_pending_console_clear(|| async { Ok(()) })
+            .await
+            .unwrap());
+        assert_eq!(account.pending_console_clear_target(), None);
+        assert!(!account
+            .run_pending_console_clear(|| async { Ok(()) })
+            .await
+            .unwrap());
+
+        // 4. 显式清理仅在成功后推进水位，失败不消费待清理标记
+        account.mark_console_clear_needed();
+        let target = account.current_console_clear_target();
+        assert_eq!(target, 3);
+        // 模拟显式清理失败：不调用 complete_console_clear
+        assert_eq!(account.pending_console_clear_target(), Some(3));
+        // 模拟显式清理成功前发生并发切号：水位只推进到 target=3，代数 4 仍待清理
+        account.mark_console_clear_needed();
+        account.complete_console_clear(target);
+        assert_eq!(account.pending_console_clear_target(), Some(4));
     }
 }

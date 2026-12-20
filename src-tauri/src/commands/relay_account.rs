@@ -146,16 +146,16 @@ pub async fn relay_auth_captcha(
 }
 
 async fn clear_console_if_needed(app: &tauri::AppHandle, account: &RelayAccount) {
-    if account.take_console_clear_needed() {
-        let app = app.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            if let Err(err) = crate::relay_console::clear_data(&app, None) {
-                log::warn!(
-                    "[relay_console] failed to clear console data on account change: {err}"
-                );
-            }
+    let app = app.clone();
+    if let Err(err) = account
+        .run_pending_console_clear(|| async move {
+            tauri::async_runtime::spawn_blocking(move || crate::relay_console::clear_data(&app, None))
+                .await
+                .map_err(|e| format!("join error: {e}"))?
         })
-        .await;
+        .await
+    {
+        log::warn!("[relay_console] failed to clear console data on account change: {err}");
     }
 }
 
@@ -524,13 +524,119 @@ const ALLOWED_INVOICE_XML_ROOTS: &[&str] = &[
     "root",
 ];
 
-fn starts_with_allowed_invoice_xml_root(trimmed: &str) -> bool {
-    let Some(rest) = trimmed.strip_prefix('<') else {
+fn is_xml_name_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+fn is_xml_name_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+}
+
+/// 剥离可选的前导 `<?xml ...?>` 声明、空白与 `<!-- ... -->` 注释，返回文档根元素起始切片。
+/// 显式拒绝 `<?xml-stylesheet`、重复/任意处理指令、`<!DOCTYPE`、`<!ENTITY` 及未闭合注释或声明。
+fn strip_invoice_xml_prolog(trimmed: &str) -> Option<&str> {
+    let mut rest = trimmed.trim_start();
+    if rest.starts_with("<?") {
+        let is_xml_decl = rest
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"<?xml"))
+            && rest.as_bytes().get(5).is_some_and(u8::is_ascii_whitespace);
+        if !is_xml_decl {
+            return None;
+        }
+        let decl_end = rest.find("?>")?;
+        if rest[2..decl_end].contains('<') {
+            return None;
+        }
+        rest = &rest[decl_end + 2..];
+    }
+
+    loop {
+        rest = rest.trim_start();
+        if let Some(after_comment_open) = rest.strip_prefix("<!--") {
+            let comment_end = after_comment_open.find("-->")?;
+            rest = &after_comment_open[comment_end + 3..];
+        } else {
+            break;
+        }
+    }
+
+    // 根元素前不允许出现 `<?xml-stylesheet`、其他 PI、`<!DOCTYPE`、`<!ENTITY` 等指令。
+    if rest.is_empty() || rest.starts_with("<?") || rest.starts_with("<!") {
+        return None;
+    }
+    Some(rest)
+}
+
+/// 扫描文档正文，拒绝 `<!DOCTYPE`、`<!ENTITY`、`<?xml-stylesheet`、其他处理指令、
+/// SVG/XHTML 命名空间 URI 以及任意带或不带命名空间前缀的危险活动标签（如 `<s:svg>`、`<x:html>`、`<x:script>`）。
+fn contains_forbidden_invoice_xml_construct(after_prolog: &str, full_lower: &str) -> bool {
+    for forbidden in [
+        "<!doctype",
+        "<!entity",
+        "<?xml-stylesheet",
+        "w3.org/2000/svg",
+        "w3.org/1999/xhtml",
+        "javascript:",
+        "vbscript:",
+    ] {
+        if full_lower.contains(forbidden) {
+            return true;
+        }
+    }
+
+    let lower_body = after_prolog.to_ascii_lowercase();
+    if lower_body.contains("<?") {
+        return true;
+    }
+
+    let bytes = lower_body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        if j < bytes.len() && bytes[j] == b'/' {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] == b'!' || bytes[j] == b'?' {
+            i += 1;
+            continue;
+        }
+        let start = j;
+        while j < bytes.len() && (is_xml_name_char(bytes[j]) || bytes[j] == b':') {
+            j += 1;
+        }
+        if j > start
+            && matches!(
+                bytes.get(j).copied(),
+                Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')
+            )
+        {
+            let raw_name = &lower_body[start..j];
+            let local_name = raw_name.rsplit(':').next().unwrap_or(raw_name);
+            if matches!(
+                local_name,
+                "html" | "script" | "svg" | "iframe" | "object" | "embed" | "foreignobject"
+            ) {
+                return true;
+            }
+        }
+        i = j.max(i + 1);
+    }
+    false
+}
+
+fn starts_with_allowed_invoice_xml_root(after_prolog: &str) -> bool {
+    let Some(rest) = after_prolog.strip_prefix('<') else {
         return false;
     };
     let name_len = rest
         .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
+        .take_while(|b| is_xml_name_char(*b) || *b == b':')
         .count();
     if name_len == 0 {
         return false;
@@ -540,11 +646,29 @@ fn starts_with_allowed_invoice_xml_root(trimmed: &str) -> bool {
         return false;
     }
     let raw_name = &rest[..name_len];
-    let local_name = raw_name.rsplit(':').next().unwrap_or(raw_name);
+    let local_name = match raw_name.split_once(':') {
+        None => {
+            if !raw_name.as_bytes().first().copied().is_some_and(is_xml_name_start) {
+                return false;
+            }
+            raw_name
+        }
+        Some((prefix, local)) => {
+            if prefix.is_empty()
+                || local.is_empty()
+                || local.contains(':')
+                || !prefix.as_bytes().first().copied().is_some_and(is_xml_name_start)
+                || !local.as_bytes().first().copied().is_some_and(is_xml_name_start)
+            {
+                return false;
+            }
+            local
+        }
+    };
     ALLOWED_INVOICE_XML_ROOTS
         .iter()
         .any(|allowed| local_name.eq_ignore_ascii_case(allowed))
-        && rest.contains('>')
+        && rest[name_len..].contains('>')
 }
 
 fn verify_invoice_magic(
@@ -570,6 +694,9 @@ fn verify_invoice_magic(
             return Err(invalid());
         }
         let without_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+        if without_bom.contains(&0) {
+            return Err(invalid());
+        }
         let Ok(text) = std::str::from_utf8(without_bom) else {
             return Err(invalid());
         };
@@ -577,19 +704,14 @@ fn verify_invoice_magic(
         if trimmed.is_empty() {
             return Err(invalid());
         }
-        let lower = trimmed.to_ascii_lowercase();
-        for forbidden in ["<!doctype", "<!entity", "<html", "<script", "<svg"] {
-            if lower.contains(forbidden) {
-                return Err(invalid());
-            }
+        let Some(after_prolog) = strip_invoice_xml_prolog(trimmed) else {
+            return Err(invalid());
+        };
+        let full_lower = trimmed.to_ascii_lowercase();
+        if contains_forbidden_invoice_xml_construct(after_prolog, &full_lower) {
+            return Err(invalid());
         }
-        let starts_xml_decl = lower.starts_with("<?xml")
-            && lower
-                .as_bytes()
-                .get(5)
-                .is_some_and(|b| b.is_ascii_whitespace())
-            && lower.contains("?>");
-        if starts_xml_decl || starts_with_allowed_invoice_xml_root(trimmed) {
+        if starts_with_allowed_invoice_xml_root(after_prolog) {
             return Ok(InvoiceFileFormat::Xml);
         }
     }
@@ -1301,7 +1423,7 @@ mod tests {
         assert_eq!(
             verify_invoice_magic(
                 "original",
-                b"\xEF\xBB\xBF  <?xml version=\"1.0\"?>",
+                b"\xEF\xBB\xBF  <?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- invoice -->\n<EInvoice/>",
                 Some("application/xml"),
             )
             .unwrap(),
@@ -1315,9 +1437,72 @@ mod tests {
             verify_invoice_magic("original", b"<inv:Invoice id=\"1\"/>", None).unwrap(),
             InvoiceFileFormat::Xml
         );
-        // Reject HTML, SVG, script, XXE DOCTYPE/ENTITY, non-UTF-8, unknown root tags, and HTML/SVG Content-Type
+        assert_eq!(
+            verify_invoice_magic(
+                "original",
+                b"<!-- header comment -->\r\n<!-- second --><fp><item/></fp>",
+                Some("application/xml"),
+            )
+            .unwrap(),
+            InvoiceFileFormat::Xml
+        );
+        // Reject HTML, SVG, script, XXE DOCTYPE/ENTITY, xml-stylesheet PI, namespaced active roots,
+        // bare <?xml?> without root, unknown roots after <?xml?>, non-UTF-8, and HTML/SVG Content-Type
         for (payload, ct) in [
             (b"not-an-invoice".as_slice(), None),
+            (b"<?xml version=\"1.0\"?>".as_slice(), Some("application/xml")),
+            (
+                b"\xEF\xBB\xBF  <?xml version=\"1.0\"?>   ".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><arbitrary/>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><s:svg xmlns:s=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><x:html xmlns:x=\"http://www.w3.org/1999/xhtml\"><x:script>alert(1)</x:script></x:html>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><?xml-stylesheet type=\"text/xsl\" href=\"https://evil.example/p.xsl\"?><EInvoice/>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml-stylesheet type=\"text/xsl\" href=\"evil.xsl\"?><EInvoice/>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice xmlns:x=\"http://www.w3.org/2000/svg\"><x:rect/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice><ns:script>1</ns:script></EInvoice>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><!-- unclosed comment <EInvoice/>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><:Invoice/>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><a:b:Invoice/>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice>\0</EInvoice>".as_slice(),
+                Some("application/xml"),
+            ),
             (b"<!DOCTYPE html><html><body>x</body></html>".as_slice(), None),
             (b"<html><script>alert(1)</script></html>".as_slice(), None),
             (b"<SVG onload=alert(1)/>".as_slice(), None),

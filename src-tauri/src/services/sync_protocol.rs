@@ -173,21 +173,50 @@ pub(crate) fn encrypt_artifact_for_upload(
     Ok((sealed, "application/octet-stream"))
 }
 
-/// Open a downloaded artifact when it is encrypted.
+/// Open a downloaded artifact and enforce encryption authenticity & anti-downgrade invariants.
 ///
-/// Encrypted artifacts are detected by their header, so plaintext artifacts
-/// from older/other clients are returned unchanged. An encrypted artifact
-/// without a configured key is a hard error rather than a silent mismatch,
-/// since the caller could not verify or apply it anyway.
+/// - When `expect_encrypted` is `true` (manifest advertises `encryption: Some(...)`),
+///   plaintext artifacts MUST be rejected so a compromised remote or MITM cannot bypass
+///   AES-256-GCM authentication by swapping in plaintext + a matching plaintext SHA-256.
+/// - When a non-empty local encryption `key` is configured, plaintext artifacts are also
+///   rejected even if `expect_encrypted` is `false` (defense-in-depth against silent
+///   manifest downgrade).
+/// - An encrypted artifact without a configured key is always a hard error.
 pub(crate) fn decrypt_artifact_from_download(
     bytes: Vec<u8>,
     key: &str,
     artifact_name: &str,
+    expect_encrypted: bool,
 ) -> Result<Vec<u8>, AppError> {
-    if !sync_crypto::is_encrypted(&bytes) {
+    let key = key.trim();
+    let has_encrypted_envelope = sync_crypto::is_encrypted(&bytes);
+    if expect_encrypted {
+        if !has_encrypted_envelope {
+            return Err(localized(
+                "sync.encryption.plaintext_artifact_rejected",
+                format!(
+                    "远端 artifact {artifact_name} 为明文，但 manifest 要求加密校验，已拒绝下载以防篡改或明文降级。"
+                ),
+                format!(
+                    "Remote artifact {artifact_name} is unencrypted while the remote manifest requires encryption; download rejected to prevent tampering or downgrade."
+                ),
+            ));
+        }
+    } else if !has_encrypted_envelope {
+        if !key.is_empty() {
+            return Err(localized(
+                "sync.encryption.remote_unencrypted_with_local_key",
+                format!(
+                    "当前设备已配置云数据加密密钥，但远端 artifact {artifact_name} 未加密，已阻止下载以防明文降级。"
+                ),
+                format!(
+                    "This device has a Cloud Data Encryption Key configured, but remote artifact {artifact_name} is unencrypted; download refused to prevent plaintext downgrade."
+                ),
+            ));
+        }
         return Ok(bytes);
     }
-    let key = key.trim();
+
     if key.is_empty() {
         return Err(localized(
             "sync.encryption.missing_key",
@@ -298,12 +327,26 @@ pub(crate) fn validate_upload_against_remote_encryption(
 }
 
 /// Fail-fast check on download before fetching potentially large artifacts.
+///
+/// Rejects silent plaintext downgrade when the local device has configured an
+/// encryption key but the remote manifest omits `encryption`.
 pub(crate) fn validate_download_against_remote_encryption(
     remote_manifest: &SyncManifest,
     local_key: &str,
 ) -> Result<(), AppError> {
     match inspect_remote_encryption(Some(remote_manifest), local_key) {
-        RemoteEncryptionStatus::Unencrypted | RemoteEncryptionStatus::Matched => Ok(()),
+        RemoteEncryptionStatus::Matched => Ok(()),
+        RemoteEncryptionStatus::Unencrypted => {
+            if local_key.trim().is_empty() {
+                Ok(())
+            } else {
+                Err(localized(
+                    "sync.encryption.remote_unencrypted_with_local_key",
+                    "当前设备已配置云数据加密密钥，但远端快照未加密，已阻止下载以防明文降级。如确需恢复明文快照，请先清空本地加密密钥。",
+                    "This device has a Cloud Data Encryption Key configured, but the remote snapshot is unencrypted. Download refused to prevent silent plaintext downgrade. Clear the local encryption key first if you intentionally want to restore an unencrypted snapshot.",
+                ))
+            }
+        }
         RemoteEncryptionStatus::MissingKey => Err(localized(
             "sync.encryption.missing_key",
             "远端同步数据已加密，但当前设备未配置加密密钥。请在同步设置中填写云数据加密密钥。",
@@ -325,6 +368,71 @@ pub(crate) fn validate_download_against_remote_encryption(
             "Remote manifest contains invalid encryption metadata.",
         )),
     }
+}
+
+/// Async off-worker wrapper for [`inspect_remote_encryption`] (avoids running 600k-iteration
+/// PBKDF2 on Tokio async worker threads).
+pub(crate) async fn inspect_remote_encryption_async(
+    remote_manifest: Option<SyncManifest>,
+    local_key: String,
+) -> Result<RemoteEncryptionStatus, AppError> {
+    if remote_manifest
+        .as_ref()
+        .and_then(|m| m.encryption.as_ref())
+        .is_none()
+        || local_key.trim().is_empty()
+    {
+        return Ok(inspect_remote_encryption(remote_manifest.as_ref(), &local_key));
+    }
+    tokio::task::spawn_blocking(move || {
+        inspect_remote_encryption(remote_manifest.as_ref(), &local_key)
+    })
+    .await
+    .map_err(|e| AppError::Config(format!("Sync encryption check task failed: {e}")))
+}
+
+/// Async off-worker wrapper for [`validate_upload_against_remote_encryption`].
+pub(crate) async fn validate_upload_against_remote_encryption_async(
+    remote_manifest: Option<SyncManifest>,
+    local_key: String,
+    allow_plaintext_overwrite: bool,
+) -> Result<(), AppError> {
+    if remote_manifest
+        .as_ref()
+        .and_then(|m| m.encryption.as_ref())
+        .is_none()
+        || local_key.trim().is_empty()
+    {
+        return validate_upload_against_remote_encryption(
+            remote_manifest.as_ref(),
+            &local_key,
+            allow_plaintext_overwrite,
+        );
+    }
+    tokio::task::spawn_blocking(move || {
+        validate_upload_against_remote_encryption(
+            remote_manifest.as_ref(),
+            &local_key,
+            allow_plaintext_overwrite,
+        )
+    })
+    .await
+    .map_err(|e| AppError::Config(format!("Sync upload encryption check task failed: {e}")))?
+}
+
+/// Async off-worker wrapper for [`validate_download_against_remote_encryption`].
+pub(crate) async fn validate_download_against_remote_encryption_async(
+    remote_manifest: SyncManifest,
+    local_key: String,
+) -> Result<(), AppError> {
+    if remote_manifest.encryption.is_none() || local_key.trim().is_empty() {
+        return validate_download_against_remote_encryption(&remote_manifest, &local_key);
+    }
+    tokio::task::spawn_blocking(move || {
+        validate_download_against_remote_encryption(&remote_manifest, &local_key)
+    })
+    .await
+    .map_err(|e| AppError::Config(format!("Sync download encryption check task failed: {e}")))?
 }
 
 // ─── Types ───────────────────────────────────────────────────
@@ -367,6 +475,18 @@ pub(crate) struct LocalSnapshot {
     pub skills_remote_path: String,
     pub db_sql: Vec<u8>,
     pub skills_zip: Vec<u8>,
+    pub manifest_bytes: Vec<u8>,
+    pub manifest_hash: String,
+}
+
+pub(crate) struct PreparedUploadSnapshot {
+    pub version_id: String,
+    pub db_remote_path: String,
+    pub skills_remote_path: String,
+    pub db_bytes: Vec<u8>,
+    pub db_mime: &'static str,
+    pub skills_bytes: Vec<u8>,
+    pub skills_mime: &'static str,
     pub manifest_bytes: Vec<u8>,
     pub manifest_hash: String,
 }
@@ -484,6 +604,63 @@ pub(crate) fn build_local_snapshot(
         manifest_bytes,
         manifest_hash,
     })
+}
+
+/// Build the local SQLite + Skills ZIP snapshot and seal both artifacts on a blocking worker,
+/// keeping heavy PBKDF2, ZIP packing, and SQLite export off Tokio async workers.
+pub(crate) async fn prepare_upload_artifacts_async(
+    db: crate::database::Database,
+    encryption_key: String,
+) -> Result<PreparedUploadSnapshot, AppError> {
+    tokio::task::spawn_blocking(move || {
+        let enc_key = encryption_key.trim();
+        let snapshot = build_local_snapshot(&db, enc_key)?;
+        let (db_bytes, db_mime) =
+            encrypt_artifact_for_upload(snapshot.db_sql, "application/sql", enc_key)?;
+        let (skills_bytes, skills_mime) =
+            encrypt_artifact_for_upload(snapshot.skills_zip, "application/zip", enc_key)?;
+        Ok(PreparedUploadSnapshot {
+            version_id: snapshot.version_id,
+            db_remote_path: snapshot.db_remote_path,
+            skills_remote_path: snapshot.skills_remote_path,
+            db_bytes,
+            db_mime,
+            skills_bytes,
+            skills_mime,
+            manifest_bytes: snapshot.manifest_bytes,
+            manifest_hash: snapshot.manifest_hash,
+        })
+    })
+    .await
+    .map_err(|e| AppError::Config(format!("Sync snapshot build task failed: {e}")))?
+}
+
+/// Decrypt (when required) and verify size/SHA-256 of a downloaded artifact on a blocking worker.
+pub(crate) async fn decrypt_and_verify_artifact_async(
+    bytes: Vec<u8>,
+    key: String,
+    artifact_name: &'static str,
+    meta: ArtifactMeta,
+    expect_encrypted: bool,
+) -> Result<Vec<u8>, AppError> {
+    tokio::task::spawn_blocking(move || {
+        let opened = decrypt_artifact_from_download(bytes, &key, artifact_name, expect_encrypted)?;
+        verify_artifact(&opened, artifact_name, &meta)?;
+        Ok(opened)
+    })
+    .await
+    .map_err(|e| AppError::Config(format!("Sync artifact verify task failed: {e}")))?
+}
+
+/// Apply a downloaded snapshot (Skills ZIP restore + SQLite import) on a blocking worker.
+pub(crate) async fn apply_snapshot_async(
+    db: crate::database::Database,
+    db_sql: Vec<u8>,
+    skills_zip: Vec<u8>,
+) -> Result<(), AppError> {
+    tokio::task::spawn_blocking(move || apply_snapshot(&db, &db_sql, &skills_zip))
+        .await
+        .map_err(|e| AppError::Config(format!("Sync snapshot apply task failed: {e}")))?
 }
 
 fn new_snapshot_version_id(snapshot_id: &str) -> String {
@@ -1201,7 +1378,7 @@ mod tests {
             encrypt_artifact_for_upload(b"plain sql".to_vec(), "application/sql", "   ").unwrap();
         assert_eq!(bytes, b"plain sql");
         assert_eq!(mime, "application/sql");
-        let opened = decrypt_artifact_from_download(bytes, "", "db.sql").unwrap();
+        let opened = decrypt_artifact_from_download(bytes, "", "db.sql", false).unwrap();
         assert_eq!(opened, b"plain sql");
     }
 
@@ -1214,7 +1391,7 @@ mod tests {
         assert!(sync_crypto::is_encrypted(&bytes));
         assert_ne!(bytes, b"secret sql");
 
-        let opened = decrypt_artifact_from_download(bytes, "my-key", "db.sql").unwrap();
+        let opened = decrypt_artifact_from_download(bytes, "my-key", "db.sql", true).unwrap();
         assert_eq!(opened, b"secret sql");
     }
 
@@ -1223,11 +1400,13 @@ mod tests {
         let (bytes, _) =
             encrypt_artifact_for_upload(b"secret sql".to_vec(), "application/sql", "my-key")
                 .unwrap();
-        let err = decrypt_artifact_from_download(bytes, "", "db.sql").unwrap_err();
+        let err = decrypt_artifact_from_download(bytes.clone(), "", "db.sql", true).unwrap_err();
         assert!(
             err.to_string().contains("encryption key") || err.to_string().contains("加密密钥"),
             "unexpected error: {err}"
         );
+        // Even if manifest omitted encryption, an encrypted envelope without a key still fails closed.
+        assert!(decrypt_artifact_from_download(bytes, "", "db.sql", false).is_err());
     }
 
     #[test]
@@ -1235,7 +1414,38 @@ mod tests {
         let (bytes, _) =
             encrypt_artifact_for_upload(b"secret sql".to_vec(), "application/sql", "right-key")
                 .unwrap();
-        assert!(decrypt_artifact_from_download(bytes, "wrong-key", "db.sql").is_err());
+        assert!(decrypt_artifact_from_download(bytes, "wrong-key", "db.sql", true).is_err());
+    }
+
+    #[test]
+    fn decrypt_artifact_rejects_plaintext_injection_when_encryption_expected() {
+        // Adversarial case 1: manifest.encryption is Some(...) (expect_encrypted = true),
+        // attacker substitutes plaintext db.sql / skills.zip to bypass AEAD authentication.
+        let err = decrypt_artifact_from_download(
+            b"-- injected plaintext sql".to_vec(),
+            "shared-key",
+            "db.sql",
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("unencrypted") || err.to_string().contains("明文"),
+            "unexpected error: {err}"
+        );
+
+        // Adversarial case 2: local key configured, even if caller passes expect_encrypted = false,
+        // plaintext artifact must be refused (defense-in-depth against downgrade).
+        let err = decrypt_artifact_from_download(
+            b"PK\x03\x04injected-zip".to_vec(),
+            "shared-key",
+            "skills.zip",
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("downgrade") || err.to_string().contains("明文降级"),
+            "unexpected error: {err}"
+        );
     }
 
     fn encrypted_manifest(passphrase: &str) -> SyncManifest {
@@ -1325,5 +1535,49 @@ mod tests {
         assert!(validate_download_against_remote_encryption(&remote, "shared-key").is_ok());
         assert!(validate_download_against_remote_encryption(&remote, "").is_err());
         assert!(validate_download_against_remote_encryption(&remote, "wrong-key").is_err());
+
+        // Plaintext remote is allowed ONLY when local encryption key is empty;
+        // configuring a local encryption key must block silent MITM plaintext downgrade.
+        let plain = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
+        assert!(validate_download_against_remote_encryption(&plain, "").is_ok());
+        assert!(validate_download_against_remote_encryption(&plain, "   ").is_ok());
+        let downgrade_err =
+            validate_download_against_remote_encryption(&plain, "shared-key").unwrap_err();
+        assert!(
+            downgrade_err.to_string().contains("downgrade")
+                || downgrade_err.to_string().contains("明文降级"),
+            "unexpected downgrade error: {downgrade_err}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[serial_test::serial]
+    async fn encrypted_snapshot_preparation_runs_off_tokio_async_worker() {
+        let _home = crate::test_support::TempUserHome::new();
+        let db = crate::database::Database::memory().unwrap();
+
+        // On a single-threaded Tokio runtime, if PBKDF2/ZIP/SQLite ran inline on the async worker,
+        // a concurrent heartbeat task would be starved for the entire PBKDF2 duration (~1-2s).
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ticks_bg = std::sync::Arc::clone(&ticks);
+        let heartbeat = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(10));
+            loop {
+                interval.tick().await;
+                ticks_bg.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+
+        let prepared = prepare_upload_artifacts_async(db, "nonblocking-worker-key".to_string())
+            .await
+            .expect("prepare encrypted snapshot on blocking pool");
+        heartbeat.abort();
+
+        assert!(sync_crypto::is_encrypted(&prepared.db_bytes));
+        assert!(sync_crypto::is_encrypted(&prepared.skills_bytes));
+        assert!(
+            ticks.load(std::sync::atomic::Ordering::Relaxed) >= 2,
+            "async heartbeat task should keep ticking while PBKDF2/ZIP runs on spawn_blocking"
+        );
     }
 }

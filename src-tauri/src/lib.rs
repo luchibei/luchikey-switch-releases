@@ -1032,7 +1032,16 @@ pub fn run() {
 
             // 尽早托管 LuchiKey 账号状态（先于数据库版本过新早退分支），避免前端调用 relay_* 时报裸 "state not managed"
             let relay_state = match crate::relay_account::RelayAccount::for_app() {
-                Ok(account) => Ok(Arc::new(account)),
+                Ok(account) => {
+                    let account = Arc::new(account);
+                    // 冷启动预热：趁 SQLite / WebView 初始化并行在后台线程提前解锁系统凭据库，
+                    // 避免首屏 relay_account_status 与全部登录态查询串行卡在 keyring I/O 上。
+                    let account_for_warm = Arc::clone(&account);
+                    tauri::async_runtime::spawn(async move {
+                        account_for_warm.ensure_loaded_async().await;
+                    });
+                    Ok(account)
+                }
                 Err(e) => {
                     log::error!("relay account unavailable: {e}");
                     Err(e)
@@ -1084,43 +1093,39 @@ pub fn run() {
             // 若迁移失败（数据库损坏/权限不足/user_version 过新等），需要给用户明确提示，
             // 否则表现可能只是“应用打不开/闪退”。
             //
-            // 预检：数据库版本过新时，必须先于任何 schema 写操作（create_tables 内含
-            // DROP/ALTER 等 DDL）进入恢复界面，避免旧应用对读不懂的更新版 DB 落写。
-            match crate::database::Database::stored_user_version_exceeds_supported(&db_path) {
-                Ok(Some(version)) => {
-                    log::warn!("数据库版本过新（v{version}），引导用户在应用内升级应用");
-                    crate::init_status::set_init_error(crate::init_status::InitErrorPayload {
-                        path: db_path.display().to_string(),
-                        error: format!(
-                            "数据库版本过新（{version}），当前应用仅支持 {}，请升级应用后再尝试。",
-                            crate::database::SCHEMA_VERSION
-                        ),
-                        kind: Some("db_version_too_new".to_string()),
-                        db_version: Some(version),
-                        supported_version: Some(crate::database::SCHEMA_VERSION),
-                    });
-                    // 主窗口默认 visible:false，恢复界面必须强制显示
-                    if let Some(window) = app.get_webview_window("main") {
-                        #[cfg(target_os = "windows")]
-                        {
-                            let _ = window.set_skip_taskbar(false);
-                        }
-                        #[cfg(not(target_os = "linux"))]
-                        window_fit::fit_to_work_area(&window);
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
-                    return Ok(());
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    log::warn!("预检数据库版本失败，继续正常初始化流程: {e}");
-                }
-            }
-
+            // 单次打开数据库并完成版本预检（避免冷启动重复打开 SQLite）：
+            // 若磁盘数据库版本过新（user_version > SCHEMA_VERSION），在任何 DDL/WAL 落写前
+            // 直接进入应用内升级恢复界面。
             let db = loop {
-                match crate::database::Database::init() {
-                    Ok(db) => break Arc::new(db),
+                match crate::database::Database::init_checked() {
+                    Ok(crate::database::DatabaseInitOutcome::Ready(db)) => break Arc::new(db),
+                    Ok(crate::database::DatabaseInitOutcome::VersionTooNew {
+                        version,
+                        supported,
+                    }) => {
+                        log::warn!("数据库版本过新（v{version}），引导用户在应用内升级应用");
+                        crate::init_status::set_init_error(crate::init_status::InitErrorPayload {
+                            path: db_path.display().to_string(),
+                            error: format!(
+                                "数据库版本过新（{version}），当前应用仅支持 {supported}，请升级应用后再尝试。"
+                            ),
+                            kind: Some("db_version_too_new".to_string()),
+                            db_version: Some(version),
+                            supported_version: Some(supported),
+                        });
+                        // 主窗口默认 visible:false，恢复界面必须强制显示
+                        if let Some(window) = app.get_webview_window("main") {
+                            #[cfg(target_os = "windows")]
+                            {
+                                let _ = window.set_skip_taskbar(false);
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            window_fit::fit_to_work_area(&window);
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                        return Ok(());
+                    }
                     Err(e) => {
                         log::error!("Failed to init database: {e}");
 
@@ -1847,36 +1852,53 @@ pub fn run() {
                 });
             }
 
-            // 初始化全局出站代理 HTTP 客户端前先登记当前配置的本地代理端口，确保自环跳过判定准确
+            // 初始化全局出站代理 HTTP 客户端前先登记当前配置的本地代理端口，确保自环跳过判定准确。
+            // 将 OS 系统代理探测、原生根证书加载与中转站客户端预热整体移出主 UI 线程，
+            // 并通过 startup barrier 与首屏网络请求同步，避免卡住窗口首次呈现或竞态重复建客户端。
             {
-                let db = &app.state::<AppState>().db;
+                let db = app.state::<AppState>().db.clone();
                 crate::proxy::http_client::set_proxy_port(db.get_configured_proxy_listen_port());
                 let proxy_url = db.get_global_proxy_url().ok().flatten();
+                let relay_origin = app
+                    .state::<commands::RelayAccountState>()
+                    .0
+                    .as_ref()
+                    .ok()
+                    .map(|account| account.effective_origin().to_string());
+                let startup_guard = crate::relay_account::begin_http_client_startup_init();
 
-                if let Err(e) = crate::proxy::http_client::init(proxy_url.as_deref()) {
-                    log::error!(
-                        "[GlobalProxy] [GP-005] Failed to initialize with saved config: {e}"
-                    );
-
-                    // 清除无效的代理配置
-                    if proxy_url.is_some() {
-                        log::warn!(
-                            "[GlobalProxy] [GP-006] Clearing invalid proxy config from database"
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _guard = startup_guard;
+                    if let Err(e) = crate::proxy::http_client::init(proxy_url.as_deref()) {
+                        log::error!(
+                            "[GlobalProxy] [GP-005] Failed to initialize with saved config: {e}"
                         );
-                        if let Err(clear_err) = db.set_global_proxy_url(None) {
+
+                        // 清除无效的代理配置
+                        if proxy_url.is_some() {
+                            log::warn!(
+                                "[GlobalProxy] [GP-006] Clearing invalid proxy config from database"
+                            );
+                            if let Err(clear_err) = db.set_global_proxy_url(None) {
+                                log::error!(
+                                    "[GlobalProxy] [GP-007] Failed to clear invalid config: {clear_err}"
+                                );
+                            }
+                        }
+
+                        // 使用直连模式重新初始化
+                        if let Err(fallback_err) = crate::proxy::http_client::init(None) {
                             log::error!(
-                                "[GlobalProxy] [GP-007] Failed to clear invalid config: {clear_err}"
+                                "[GlobalProxy] [GP-008] Failed to initialize direct connection: {fallback_err}"
                             );
                         }
                     }
-
-                    // 使用直连模式重新初始化
-                    if let Err(fallback_err) = crate::proxy::http_client::init(None) {
-                        log::error!(
-                            "[GlobalProxy] [GP-008] Failed to initialize direct connection: {fallback_err}"
-                        );
+                    if let Some(origin) = relay_origin.as_deref() {
+                        if let Err(e) = crate::proxy::http_client::no_redirect_for_url(origin) {
+                            log::debug!("[RelayAccount] prewarm HTTP client skipped: {e}");
+                        }
                     }
-                }
+                });
             }
 
             // 自动更新：开关打开时后台定时检查并下载新版本（装不装由用户确认）
@@ -1898,19 +1920,36 @@ pub fn run() {
                     log::warn!("清理 Gemini 通用配置泄漏凭据失败: {e}");
                 }
 
-                initialize_common_config_snippets(&state);
+                // 同步 DB 锁与本地文件 I/O 移至阻塞线程池，避免占满 Tokio 异步工作线程
+                let state_for_snippets = state.inner().clone();
+                if let Err(e) = tauri::async_runtime::spawn_blocking(move || {
+                    initialize_common_config_snippets(&state_for_snippets);
+                })
+                .await
+                {
+                    log::warn!("初始化通用配置片段任务失败: {e}");
+                }
 
                 // 定下各应用的直连 / 代理模式（处理旧版遗留的接管状态），再把代理模式的
                 // 应用接上。要排在通用配置片段的自动提取之后：它读的是直连的 live。
                 crate::mode::controller::startup(&state).await;
                 // #8268 测试版给 agy 装过包装脚本、改过 shell 启动文件，撤掉带标记的部分。
-                if let Err(e) =
-                    crate::services::provider::agy_direct::migrate_legacy_launcher(&state.db)
+                let db_for_agy_migrate = state.db.clone();
+                match tauri::async_runtime::spawn_blocking(move || {
+                    crate::services::provider::agy_direct::migrate_legacy_launcher(
+                        &db_for_agy_migrate,
+                    )
+                })
+                .await
                 {
-                    log::warn!("清理旧版 agy 启动器失败: {e}");
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => log::warn!("清理旧版 agy 启动器失败: {e}"),
+                    Err(e) => log::warn!("清理旧版 agy 启动器任务失败: {e}"),
                 }
                 // 启动流程走完：托盘这时才开始报「路由服务没在运行」，并记下退回直连的应用。
                 crate::tray::mark_startup_settled(&app_handle);
+                // 等待后台 HTTP 客户端初始化就绪后再发起外部网络后台任务，确保全局代理配置生效
+                crate::relay_account::wait_http_client_startup_ready().await;
                 // AGY 读不了链接进 skills 目录的技能（Windows 扫描时跳过，agy 1.5.29 起读文件被拦），
                 // 后台把旧版本建的链接修复为真实目录。
                 {

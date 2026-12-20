@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use reqwest::{header, Method, StatusCode};
@@ -200,6 +200,66 @@ impl Drop for PrimaryProbeGuard<'_> {
             state.primary_probe_inflight = false;
         }
     }
+}
+
+/// `.setup()` 阶段后台初始化全局 HTTP 客户端与中转站客户端时的就绪屏障。
+/// 单元测试中不调用 `begin_http_client_startup_init()`，等待函数立即返回（0 开销）。
+static HTTP_CLIENT_STARTUP_RX: OnceLock<tokio::sync::watch::Receiver<bool>> = OnceLock::new();
+
+pub(crate) struct HttpClientStartupGuard {
+    tx: Option<tokio::sync::watch::Sender<bool>>,
+}
+
+impl Drop for HttpClientStartupGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(true);
+        }
+    }
+}
+
+/// 在 `.setup()` 启动后台 `http_client::init` 前调用，守卫释放（正常结束或早退/panic）时自动唤醒等待方。
+pub(crate) fn begin_http_client_startup_init() -> HttpClientStartupGuard {
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    if HTTP_CLIENT_STARTUP_RX.set(rx).is_ok() {
+        HttpClientStartupGuard { tx: Some(tx) }
+    } else {
+        let _ = tx.send(true);
+        HttpClientStartupGuard { tx: None }
+    }
+}
+
+/// 若 `.setup()` 仍在后台线程初始化全局 HTTP 客户端与原生根证书缓存，则异步等待其就绪，
+/// 避免首屏并发请求竞态重复构建客户端或绕过刚配置的全局代理。
+pub(crate) async fn wait_http_client_startup_ready() {
+    let Some(rx) = HTTP_CLIENT_STARTUP_RX.get() else {
+        return;
+    };
+    if *rx.borrow() {
+        return;
+    }
+    let mut rx = rx.clone();
+    let _ = rx.wait_for(|ready| *ready).await;
+}
+
+/// 在阻塞线程池上解析目标 URL 对应的不跟随重定向 HTTP 客户端，
+/// 避免冷启动或系统代理变更重建客户端时在 Tokio 异步工作线程上同步加载系统根证书/注册表。
+pub(super) async fn resolve_no_redirect_client_async(
+    url: &str,
+) -> Result<reqwest::Client, String> {
+    wait_http_client_startup_ready().await;
+    let url = url.to_string();
+    tokio::task::spawn_blocking(move || crate::proxy::http_client::no_redirect_for_url(&url))
+        .await
+        .map_err(|e| format!("Failed to resolve HTTP client: {e}"))?
+}
+
+/// 在阻塞线程池上解析直连回退不跟随重定向 HTTP 客户端。
+pub(super) async fn resolve_direct_no_redirect_client_async() -> Result<reqwest::Client, String> {
+    wait_http_client_startup_ready().await;
+    tokio::task::spawn_blocking(crate::proxy::http_client::direct_no_redirect_client_for_fallback)
+        .await
+        .map_err(|e| format!("Failed to resolve direct HTTP client: {e}"))?
 }
 
 /// 指向一个网关（正式是 [`crate::edition::HOME_URLS`] 三域环形候选，测试是本机的模拟网关）。
@@ -1300,7 +1360,8 @@ impl GatewayClient {
         build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, SendOnceError> {
         if self.has_live_dead_proxy_mark() {
-            let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+            let direct = resolve_direct_no_redirect_client_async()
+                .await
                 .map_err(|e| SendOnceError {
                     err: RelayError::with_reason(
                         RelayErrorKind::Local,
@@ -1324,8 +1385,9 @@ impl GatewayClient {
                 }
             })
         } else {
-            let http = crate::proxy::http_client::no_redirect_for_url(url).map_err(|e| {
-                SendOnceError {
+            let http = resolve_no_redirect_client_async(url)
+                .await
+                .map_err(|e| SendOnceError {
                     err: RelayError::with_reason(
                         RelayErrorKind::Local,
                         "HTTP_CLIENT_INIT_FAILED",
@@ -1334,8 +1396,7 @@ impl GatewayClient {
                     is_failover: false,
                     is_connect: false,
                     http_status: None,
-                }
-            })?;
+                })?;
             match build(&http).send().await {
                 Ok(resp) => Ok(resp),
                 Err(err)
@@ -1348,18 +1409,18 @@ impl GatewayClient {
                         "[RelayAccount] Local proxy connection refused for {}, falling back to direct connection",
                         crate::url_for_log(url)
                     );
-                    let direct =
-                        crate::proxy::http_client::direct_no_redirect_client_for_fallback()
-                            .map_err(|e| SendOnceError {
-                                err: RelayError::with_reason(
-                                    RelayErrorKind::Local,
-                                    "HTTP_CLIENT_INIT_FAILED",
-                                    e,
-                                ),
-                                is_failover: false,
-                                is_connect: false,
-                                http_status: None,
-                            })?;
+                    let direct = resolve_direct_no_redirect_client_async()
+                        .await
+                        .map_err(|e| SendOnceError {
+                            err: RelayError::with_reason(
+                                RelayErrorKind::Local,
+                                "HTTP_CLIENT_INIT_FAILED",
+                                e,
+                            ),
+                            is_failover: false,
+                            is_connect: false,
+                            http_status: None,
+                        })?;
                     build(&direct).send().await.map_err(|e| {
                         let is_connect = e.is_connect();
                         SendOnceError {
@@ -3446,5 +3507,38 @@ mod tests {
 
         blackhole_task.abort();
         backup_task.abort();
+    }
+
+    #[tokio::test]
+    async fn resolve_no_redirect_client_async_offloads_off_worker_and_returns_client() {
+        let client = resolve_no_redirect_client_async("http://127.0.0.1:18080")
+            .await
+            .expect("loopback no_redirect client");
+        let direct = resolve_direct_no_redirect_client_async()
+            .await
+            .expect("direct fallback client");
+        // Verify both resolve cleanly without blocking or failing.
+        let _ = (client, direct);
+    }
+
+    #[tokio::test]
+    async fn startup_guard_releases_waiters_on_drop() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let guard = HttpClientStartupGuard { tx: Some(tx) };
+        let mut waiter_rx = rx.clone();
+        let waiter = tokio::spawn(async move {
+            waiter_rx
+                .wait_for(|ready| *ready)
+                .await
+                .expect("startup barrier must become ready");
+        });
+        tokio::task::yield_now().await;
+        assert!(!*rx.borrow());
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("waiter must wake promptly on guard drop")
+            .expect("waiter task succeeded");
+        assert!(*rx.borrow());
     }
 }

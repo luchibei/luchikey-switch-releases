@@ -338,9 +338,25 @@ pub fn discard_pending(app: &AppHandle) {
 
 /// 若后台正在下载同一个 `version`（或尚在检查清单阶段），等待其结束以便直接复用缓存字节、避免重复拉取安装包。
 pub async fn wait_for_inflight_download(version: &str, max_wait: Duration) {
+    wait_for_inflight_download_inner(version, max_wait, || {}).await;
+}
+
+async fn wait_for_inflight_download_inner<F>(
+    version: &str,
+    max_wait: Duration,
+    mut after_state_check: F,
+) where
+    F: FnMut(),
+{
     let deadline = tokio::time::Instant::now() + max_wait;
     loop {
+        // 必须先 pin + enable() 将当前任务注册进 Notify waiter 队列，再读取 DOWNLOADING，
+        // 否则 DownloadingFlag::drop 在检查后、await 前调用 notify_waiters() 会发生 lost wakeup，
+        // 导致“立即安装”白等满 max_wait（最长 10 分钟）。
         let notified = download_notify().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
         let same_inflight = DOWNLOADING.load(Ordering::SeqCst)
             && match DOWNLOAD_VERSION.lock_recover().as_deref() {
                 None => true,
@@ -349,11 +365,13 @@ pub async fn wait_for_inflight_download(version: &str, max_wait: Duration) {
         if !same_inflight {
             break;
         }
+        after_state_check();
+
         let now = tokio::time::Instant::now();
         if now >= deadline {
             break;
         }
-        if tokio::time::timeout(deadline - now, notified)
+        if tokio::time::timeout(deadline - now, notified.as_mut())
             .await
             .is_err()
         {
@@ -1609,5 +1627,59 @@ mod tests {
         );
         clear_last_check_hit_origin();
         assert_eq!(last_check_hit_origin(), None);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn wait_for_inflight_download_does_not_lose_wakeup_between_check_and_await() {
+        DOWNLOADING.store(true, Ordering::SeqCst);
+        *DOWNLOAD_VERSION.lock_recover() = Some("1.0.99".to_string());
+        let mut flag = Some(DownloadingFlag);
+
+        let started = tokio::time::Instant::now();
+        // 精确复现竞态窗口：DownloadingFlag 在读取 DOWNLOADING 之后、进入 notified.await 之前被 drop，
+        // 触发 notify_waiters()。若未提前 pin + enable()，此处会丢唤醒并卡满 30 秒超时。
+        wait_for_inflight_download_inner("1.0.99", Duration::from_secs(30), || {
+            drop(flag.take());
+        })
+        .await;
+
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "wait_for_inflight_download suffered a lost wakeup (elapsed={:?})",
+            started.elapsed()
+        );
+        assert!(!DOWNLOADING.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn wait_for_inflight_download_concurrent_stress_has_zero_lost_wakeups() {
+        let started = tokio::time::Instant::now();
+        for i in 0..80 {
+            let version = format!("2.0.{i}");
+            DOWNLOADING.store(true, Ordering::SeqCst);
+            *DOWNLOAD_VERSION.lock_recover() = Some(version.clone());
+            let flag = DownloadingFlag;
+
+            let waiter = tokio::spawn({
+                let version = version.clone();
+                async move {
+                    wait_for_inflight_download(&version, Duration::from_secs(10)).await;
+                }
+            });
+            // 与 waiter 并发释放 DownloadingFlag，检验任意调度交错下都不丢唤醒
+            let releaser = tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                drop(flag);
+            });
+            releaser.await.expect("releaser task");
+            waiter.await.expect("waiter task");
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "concurrent inflight download waits stalled (elapsed={:?})",
+            started.elapsed()
+        );
     }
 }

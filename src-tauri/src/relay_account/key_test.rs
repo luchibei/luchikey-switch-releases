@@ -12,7 +12,8 @@ use serde_json::Value;
 
 use super::api::check_key_id;
 use super::client::{
-    decompress_if_needed, read_limited, transport_error, ApiRequest, GatewayClient, USER_AGENT,
+    decompress_if_needed, read_limited, resolve_direct_no_redirect_client_async,
+    resolve_no_redirect_client_async, transport_error, ApiRequest, GatewayClient, USER_AGENT,
 };
 use super::error::{RelayError, RelayErrorKind};
 use super::types::{KeyTestErrorKind, KeyTestResult, RelayApiKey};
@@ -184,7 +185,8 @@ impl GatewayClient {
         };
         let send_fut = async {
             if self.has_live_dead_proxy_mark() {
-                let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                let direct = resolve_direct_no_redirect_client_async()
+                    .await
                     .map_err(|e| {
                         (
                             RelayError::with_reason(
@@ -202,7 +204,7 @@ impl GatewayClient {
                     (transport_error(e), true)
                 })
             } else {
-                let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
+                let http = resolve_no_redirect_client_async(&url).await.map_err(|e| {
                     (
                         RelayError::with_reason(
                             RelayErrorKind::Local,
@@ -224,18 +226,18 @@ impl GatewayClient {
                             "[KeyTest] Local proxy connection refused for {}, falling back to direct connection",
                             crate::url_for_log(&url)
                         );
-                        let direct =
-                            crate::proxy::http_client::direct_no_redirect_client_for_fallback()
-                                .map_err(|e| {
-                                    (
-                                        RelayError::with_reason(
-                                            RelayErrorKind::Local,
-                                            "HTTP_CLIENT_INIT_FAILED",
-                                            e,
-                                        ),
-                                        false,
-                                    )
-                                })?;
+                        let direct = resolve_direct_no_redirect_client_async()
+                            .await
+                            .map_err(|e| {
+                                (
+                                    RelayError::with_reason(
+                                        RelayErrorKind::Local,
+                                        "HTTP_CLIENT_INIT_FAILED",
+                                        e,
+                                    ),
+                                    false,
+                                )
+                            })?;
                         send_with(&direct)
                             .await
                             .map_err(|e| (transport_error(e), true))

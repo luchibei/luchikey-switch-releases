@@ -4,6 +4,7 @@ use crate::error::AppError;
 use rusqlite::{params, Transaction};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
@@ -13,6 +14,26 @@ use std::time::Duration;
 
 const MODEL_PRICING_FILE_NAME: &str = "model-pricing.json";
 const MODEL_PRICING_FILE_VERSION: u32 = 1;
+const LOCAL_MODEL_PRICING_DIGEST_KEY: &str = "local_model_pricing_file_digest";
+
+fn pricing_file_digest(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+fn serialize_file_bytes(file: &ModelPricingFile) -> Result<Vec<u8>, AppError> {
+    let mut data = serde_json::to_vec_pretty(file)
+        .map_err(|error| AppError::Config(format!("序列化模型定价配置失败: {error}")))?;
+    data.push(b'\n');
+    Ok(data)
+}
+
+fn record_pricing_file_digest_best_effort(db: &Database, digest: &str) {
+    if let Err(error) = db.set_setting(LOCAL_MODEL_PRICING_DIGEST_KEY, digest) {
+        log::debug!("记录本地模型定价文件摘要失败: {error}");
+    }
+}
 
 static MODEL_PRICING_FILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -240,12 +261,33 @@ fn read_file_unlocked() -> Result<Option<ModelPricingFile>, AppError> {
     normalize_file(file).map(Some)
 }
 
-fn write_file_unlocked(file: &ModelPricingFile) -> Result<(), AppError> {
+fn write_file_unlocked(file: &ModelPricingFile) -> Result<String, AppError> {
     let path = model_pricing_file_path();
-    let mut data = serde_json::to_vec_pretty(file)
-        .map_err(|error| AppError::Config(format!("序列化模型定价配置失败: {error}")))?;
-    data.push(b'\n');
-    atomic_write(&path, &data)
+    let data = serialize_file_bytes(file)?;
+    let digest = pricing_file_digest(&data);
+    atomic_write(&path, &data)?;
+    Ok(digest)
+}
+
+fn load_or_create_file_bytes_unlocked() -> Result<Vec<u8>, AppError> {
+    let path = model_pricing_file_path();
+    if path.exists() {
+        return fs::read(&path).map_err(|error| AppError::io(&path, error));
+    }
+
+    // The local file stores user/models.dev overrides only. Exporting the
+    // complete seeded table here would turn built-in prices into overrides and
+    // roll back future repair_current_model_pricing corrections on startup.
+    let file = ModelPricingFile::default();
+    let data = serialize_file_bytes(&file)?;
+    atomic_write(&path, &data)?;
+    Ok(data)
+}
+
+fn parse_file_bytes(bytes: &[u8]) -> Result<ModelPricingFile, AppError> {
+    let path = model_pricing_file_path();
+    let file = serde_json::from_slice(bytes).map_err(|error| AppError::json(&path, error))?;
+    normalize_file(file)
 }
 
 fn load_or_create_file_unlocked() -> Result<ModelPricingFile, AppError> {
@@ -257,7 +299,7 @@ fn load_or_create_file_unlocked() -> Result<ModelPricingFile, AppError> {
     // complete seeded table here would turn built-in prices into overrides and
     // roll back future repair_current_model_pricing corrections on startup.
     let file = ModelPricingFile::default();
-    write_file_unlocked(&file)?;
+    let _ = write_file_unlocked(&file)?;
     Ok(file)
 }
 
@@ -319,15 +361,55 @@ fn apply_file_to_database(
 /// Built-in rows remain database-owned so application updates can repair them;
 /// the file contains only explicit overrides and deletion tombstones.
 pub fn sync_local_model_pricing(db: &Database) -> Result<usize, AppError> {
-    let (upserted, deleted) = {
+    let (upserted, deleted, digest) = {
         let _file_guard = crate::sync_utils::lock_file_operation(file_lock());
-        let file = load_or_create_file_unlocked()?;
-        apply_file_to_database(db, &file)?
+        let raw = load_or_create_file_bytes_unlocked()?;
+        let digest = pricing_file_digest(&raw);
+        let file = parse_file_bytes(&raw)?;
+        let (upserted, deleted) = apply_file_to_database(db, &file)?;
+        (upserted, deleted, digest)
     };
+    record_pricing_file_digest_best_effort(db, &digest);
 
     // Deleting pricing cannot make a zero-cost usage row calculable. In
     // particular, seeded rows covered by tombstones may be reinserted and
     // deleted on every startup; they must not trigger a full-table backfill.
+    if upserted > 0 {
+        if let Err(error) = db.backfill_missing_usage_costs() {
+            log::warn!("本地模型定价同步后回填历史用量成本失败: {error}");
+        }
+    }
+    Ok(upserted + deleted)
+}
+
+/// Startup fast-path for [`sync_local_model_pricing`]: skips JSON parsing and the
+/// SQLite write transaction when `force_reapply` is `false` (built-in seed did not run)
+/// and the raw `model-pricing.json` SHA-256 digest matches the last applied digest.
+pub(crate) fn sync_local_model_pricing_on_startup(
+    db: &Database,
+    force_reapply: bool,
+) -> Result<usize, AppError> {
+    let result = {
+        let _file_guard = crate::sync_utils::lock_file_operation(file_lock());
+        let raw = load_or_create_file_bytes_unlocked()?;
+        let digest = pricing_file_digest(&raw);
+        if !force_reapply
+            && db
+                .get_setting(LOCAL_MODEL_PRICING_DIGEST_KEY)
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some(digest.as_str())
+        {
+            return Ok(0);
+        }
+        let file = parse_file_bytes(&raw)?;
+        let (upserted, deleted) = apply_file_to_database(db, &file)?;
+        (upserted, deleted, digest)
+    };
+    let (upserted, deleted, digest) = result;
+    record_pricing_file_digest_best_effort(db, &digest);
+
     if upserted > 0 {
         if let Err(error) = db.backfill_missing_usage_costs() {
             log::warn!("本地模型定价同步后回填历史用量成本失败: {error}");
@@ -351,10 +433,14 @@ pub fn save_models_dev_sync_config(
     config: ModelsDevSyncConfig,
 ) -> Result<(), AppError> {
     sync_local_model_pricing(db)?;
-    let _file_guard = crate::sync_utils::lock_file_operation(file_lock());
-    let mut file = load_or_create_file_unlocked()?;
-    file.models_dev_sync = normalize_sync_config(config);
-    write_file_unlocked(&file)
+    let digest = {
+        let _file_guard = crate::sync_utils::lock_file_operation(file_lock());
+        let mut file = load_or_create_file_unlocked()?;
+        file.models_dev_sync = normalize_sync_config(config);
+        write_file_unlocked(&file)?
+    };
+    record_pricing_file_digest_best_effort(db, &digest);
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -402,7 +488,8 @@ pub fn record_models_dev_sync_result(
         };
         file.models_dev_sync = normalize_sync_config(file.models_dev_sync);
         if entries.is_empty() {
-            write_file_unlocked(&file)?;
+            let digest = write_file_unlocked(&file)?;
+            record_pricing_file_digest_best_effort(db, &digest);
             return Ok(Some(0));
         }
         persist_pricing_batch_unlocked(db, file, &entries)?
@@ -584,15 +671,20 @@ fn persist_pricing_batch_unlocked(
     file.deleted_model_ids
         .retain(|model_id| !updated_ids.contains(model_id));
 
+    let digest = pricing_file_digest(&serialize_file_bytes(&file)?);
     let mut conn = lock_conn!(db.conn);
     let transaction = conn.transaction()?;
     let mut changed = 0;
     for entry in entries {
         changed += upsert_pricing(&transaction, entry)?;
     }
+    transaction.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+        params![LOCAL_MODEL_PRICING_DIGEST_KEY, digest],
+    )?;
     crate::mcode_config::write_and_commit(
         &model_pricing_file_path(),
-        || write_file_unlocked(&file),
+        || write_file_unlocked(&file).map(|_| ()),
         || transaction.commit().map_err(AppError::from),
     )?;
     Ok(changed)
@@ -634,15 +726,20 @@ pub fn delete_model_pricing(db: &Database, model_id: &str) -> Result<(), AppErro
         file.deleted_model_ids.sort();
     }
 
+    let digest = pricing_file_digest(&serialize_file_bytes(&file)?);
     let mut conn = lock_conn!(db.conn);
     let transaction = conn.transaction()?;
     transaction.execute(
         "DELETE FROM model_pricing WHERE model_id = ?1",
         params![model_id],
     )?;
+    transaction.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+        params![LOCAL_MODEL_PRICING_DIGEST_KEY, digest],
+    )?;
     crate::mcode_config::write_and_commit(
         &model_pricing_file_path(),
-        || write_file_unlocked(&file),
+        || write_file_unlocked(&file).map(|_| ()),
         || transaction.commit().map_err(AppError::from),
     )
 }
@@ -1030,6 +1127,52 @@ mod tests {
                 .expect("query pending usage cost");
             assert_eq!(deleted_count, 0);
             assert_eq!(total_cost, 0.0);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn startup_sync_skips_unchanged_file_and_reapplies_on_change_or_force() {
+        with_test_home(|db, path| {
+            // Initial startup sync applies and stores the file digest.
+            assert_eq!(
+                sync_local_model_pricing_on_startup(db, false).expect("initial startup sync"),
+                0
+            );
+            let stored = db
+                .get_setting(LOCAL_MODEL_PRICING_DIGEST_KEY)
+                .expect("read digest");
+            assert!(stored.is_some());
+
+            // Corrupt DB row without changing file: fast-path skips when force_reapply=false.
+            let mut file = ModelPricingFile::default();
+            file.models.push(sample_pricing());
+            fs::write(path, serialize_file_bytes(&file).unwrap()).unwrap();
+
+            // File digest changed -> startup sync applies override.
+            assert_eq!(
+                sync_local_model_pricing_on_startup(db, false).expect("changed file sync"),
+                1
+            );
+
+            // Manually mutate DB without modifying file: unchanged digest skips when force_reapply=false.
+            {
+                let conn = db.conn.lock().expect("lock test database");
+                conn.execute(
+                    "UPDATE model_pricing SET input_cost_per_million = '77' WHERE model_id = 'custom-model'",
+                    [],
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                sync_local_model_pricing_on_startup(db, false).expect("unchanged file skips"),
+                0
+            );
+            // Force reapply (e.g. after built-in pricing seed ran) re-applies file overrides.
+            assert_eq!(
+                sync_local_model_pricing_on_startup(db, true).expect("forced sync reapplies"),
+                1
+            );
         });
     }
 
