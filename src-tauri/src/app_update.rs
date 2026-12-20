@@ -114,7 +114,7 @@ pub struct ReadyUpdate {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoUpdateStatus {
-    /// 这台机器能不能自动安装（便携版、Linux 非 AppImage 不行）。
+    /// 这台机器能不能自动安装（便携版、Linux 非 AppImage/RPM 不行）。
     pub supported: bool,
     /// 不支持应用内自更新时的细分原因码（如 macOS `mounted_dmg_volume`/`app_translocation`）。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -224,10 +224,18 @@ pub fn self_install_block_reason() -> Option<String> {
     None
 }
 
-/// Tauri updater 在 Linux 上只会替换 AppImage；deb / rpm 装的版本由系统包管理器管。
+/// Linux 上仅 AppImage 和 RPM 包支持应用内自更新；deb 或裸二进制由系统包管理器/手动更新。
+#[cfg(any(target_os = "linux", test))]
+fn linux_self_install_supported(has_appimage: bool, is_rpm: bool) -> bool {
+    has_appimage || is_rpm
+}
+
 #[cfg(target_os = "linux")]
 fn platform_supports_self_install() -> bool {
-    std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty())
+    linux_self_install_supported(
+        std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty()),
+        crate::linux_rpm_update::is_rpm_bundle(),
+    )
 }
 
 /// macOS 预检：拒绝从只读 DMG (`/Volumes/`)、Gatekeeper AppTranslocation、
@@ -380,6 +388,7 @@ fn is_known_bundle_suffix(rest: &str) -> bool {
         ".app.tar.gz",
         ".tar.gz",
         ".appimage",
+        ".rpm",
         ".exe",
         ".msi",
         ".dmg",
@@ -622,6 +631,11 @@ fn record_last_check_hit_url(url: &url::Url) {
 
 fn last_check_hit_origin() -> Option<String> {
     LAST_CHECK_HIT_ORIGIN.lock_recover().clone()
+}
+
+/// Clear cached updater mirror hit origin (e.g., after preferred origin switch or proxy change).
+pub(crate) fn clear_last_check_hit_origin() {
+    *LAST_CHECK_HIT_ORIGIN.lock_recover() = None;
 }
 
 /// 根据最近一次清单检查命中域、当前账号域与默认 `.cc` 策略计算下载首跳 URL。
@@ -1212,6 +1226,11 @@ mod tests {
         assert!(verify_update_signature_version(ci_macos, "1.0.4").is_ok());
         let ci_prerelease = "untrusted comment: sig\nRWQ=\ntrusted comment: timestamp:1\tfile:LuchiKey Switch_1.0.4-rc.1_x64_en-US.msi\nQUFB"; // luchikey-rebrand: keep
         assert!(verify_update_signature_version(ci_prerelease, "1.0.4-rc.1").is_ok());
+        let ci_rpm = "untrusted comment: sig\nRWQ=\ntrusted comment: timestamp:1\tfile:LuchiKey-Switch_1.0.54.rpm\nQUFB";
+        assert!(verify_update_signature_version(ci_rpm, "1.0.54").is_ok());
+        let ci_rpm_pre = "untrusted comment: sig\nRWQ=\ntrusted comment: timestamp:1\tfile:LuchiKey-Switch_1.0.54-rc.1.rpm\nQUFB";
+        assert!(verify_update_signature_version(ci_rpm_pre, "1.0.54-rc.1").is_ok());
+        assert!(is_known_bundle_suffix(".rpm"));
     }
 
     #[test]
@@ -1564,5 +1583,25 @@ mod tests {
                 .then(|| "http://127.0.0.1:7890".to_string())
         }));
         assert!(!should_attempt_direct_fallback(false, &urls, |_| None));
+    }
+
+    #[test]
+    fn linux_self_install_supports_appimage_and_rpm_only() {
+        assert!(linux_self_install_supported(true, false));
+        assert!(linux_self_install_supported(false, true));
+        assert!(linux_self_install_supported(true, true));
+        assert!(!linux_self_install_supported(false, false));
+    }
+
+    #[test]
+    fn clear_last_check_hit_origin_resets_cached_mirror() {
+        let hit = url::Url::parse("https://static.luchikey.cn/luchikey-switch/latest.json").unwrap();
+        record_last_check_hit_url(&hit);
+        assert_eq!(
+            last_check_hit_origin().as_deref(),
+            Some("https://static.luchikey.cn")
+        );
+        clear_last_check_hit_origin();
+        assert_eq!(last_check_hit_origin(), None);
     }
 }
