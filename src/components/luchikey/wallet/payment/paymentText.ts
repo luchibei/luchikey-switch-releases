@@ -59,9 +59,16 @@ const KNOWN_REASONS = new Set([
   "BALANCE_NOT_ENOUGH",
 ]);
 
-/** 付款相关的出错提示：认识的错误码说人话，其余照通用的说法 */
+/** 付款相关的出错提示：认识的错误码说人话（带 min/max 等元数据时优先精细插值），其余照通用的说法 */
 export function paymentErrorText(t: TFunction, error: unknown): string {
   if (isRelayError(error) && error.reason && KNOWN_REASONS.has(error.reason)) {
+    const meta = error.metadata;
+    if (
+      (error.reason === "INVALID_AMOUNT" && (meta?.min || meta?.max)) ||
+      (error.reason === "TOO_MANY_PENDING" && meta?.max)
+    ) {
+      return relayErrorMessage(t, error);
+    }
     return t(`luchikey.pay.reason.${error.reason}`);
   }
   return relayErrorMessage(t, error);

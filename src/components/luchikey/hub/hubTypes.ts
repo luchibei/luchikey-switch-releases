@@ -34,6 +34,7 @@ export type HubAction =
   | "signIn"
   | "topUp"
   | "orders"
+  | "billingLedger"
   | "redeem"
   | "coupons"
   | "checkin"

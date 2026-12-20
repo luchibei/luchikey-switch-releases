@@ -5,6 +5,7 @@ import { FIELD_LABEL_CLASS } from "@/components/luchikey/kit";
 import {
   amountPresets,
   currencyDigits,
+  effectiveMethodLimits,
   formatPayAmount,
   normalizeTiers,
   quoteRechargeBonus,
@@ -48,7 +49,11 @@ export function AmountField({
   const amountId = useId();
   const hintId = useId();
   const errorId = useId();
-  const presets = amountPresets(globalMin, globalMax);
+  const { min: effectiveMin, max: effectiveMax } = effectiveMethodLimits(
+    { singleMin: min, singleMax: max },
+    { globalMin, globalMax },
+  );
+  const presets = amountPresets(effectiveMin, effectiveMax);
   const digits = currencyDigits(currency);
   const pattern =
     digits === 0 ? /^\d*$/ : new RegExp(`^\\d*(\\.\\d{0,${digits}})?$`);
@@ -57,8 +62,8 @@ export function AmountField({
   const formatShort = (v: number) =>
     formatPayAmount(v, currency, locale).replace(/\.0+$/, "");
 
-  const rangeMin = min > 0 ? min : globalMin;
-  const rangeMax = max > 0 ? max : globalMax;
+  const rangeMin = effectiveMin;
+  const rangeMax = effectiveMax;
   const placeholder =
     rangeMin > 0 && rangeMax > 0
       ? t("luchikey.pay.amountPlaceholderRange", {
@@ -72,18 +77,18 @@ export function AmountField({
           : t("luchikey.pay.amountPlaceholder");
 
   const hint =
-    min > 0 && max > 0
+    effectiveMin > 0 && effectiveMax > 0
       ? t("luchikey.pay.amountRange", {
-          min: formatPayAmount(min, currency, locale),
-          max: formatPayAmount(max, currency, locale),
+          min: formatPayAmount(effectiveMin, currency, locale),
+          max: formatPayAmount(effectiveMax, currency, locale),
         })
-      : min > 0
+      : effectiveMin > 0
         ? t("luchikey.pay.amountMin", {
-            min: formatPayAmount(min, currency, locale),
+            min: formatPayAmount(effectiveMin, currency, locale),
           })
-        : max > 0
+        : effectiveMax > 0
           ? t("luchikey.pay.amountMax", {
-              max: formatPayAmount(max, currency, locale),
+              max: formatPayAmount(effectiveMax, currency, locale),
             })
           : null;
   const describedBy =

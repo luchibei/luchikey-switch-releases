@@ -17,6 +17,7 @@ const RecordSchema = z
     id: num(),
     signed_date: str(),
     daily_reward: num(),
+    drawn_daily_reward: optionalNum(),
     milestone_days: optionalNum(),
     milestone_reward: optionalNum(),
     total_reward: num(),
@@ -27,11 +28,79 @@ const RecordSchema = z
     /** `YYYY-MM-DD`（可能带时间，只看前 10 位） */
     signedDate: record.signed_date.slice(0, 10),
     dailyReward: record.daily_reward,
+    /** 轮盘实际抽中的金额（受上限/政策截断时 dailyReward 可能为 0，转盘仍应落在这里） */
+    ...(record.drawn_daily_reward !== null
+      ? { drawnDailyReward: record.drawn_daily_reward }
+      : {}),
     milestoneDays: record.milestone_days,
     milestoneReward: record.milestone_reward,
     totalReward: record.total_reward,
     expiresAt: record.expires_at,
   }));
+
+const PolicyMilestoneSchema = z
+  .object({
+    days: num(),
+    standard_reward: num(),
+    desired_reward: num(),
+    reward: num(),
+    reached: bool(),
+    claimed: bool(),
+    paid_eligible: bool(),
+    fallback: bool(),
+    cap_limited: bool(),
+  })
+  .transform((m) => ({
+    days: m.days,
+    standardReward: m.standard_reward,
+    desiredReward: m.desired_reward,
+    reward: m.reward,
+    reached: m.reached,
+    claimed: m.claimed,
+    paidEligible: m.paid_eligible,
+    fallback: m.fallback,
+    capLimited: m.cap_limited,
+  }));
+
+export type CheckinPolicyMilestone = z.output<typeof PolicyMilestoneSchema>;
+
+const PolicySchema = z
+  .object({
+    enforced: bool(),
+    hybrid_enabled: bool(),
+    match_percent: num(),
+    hybrid_remaining_cap_usd: optionalNum(),
+    net_paid_cny: num(),
+    min_net_paid_cny: num(),
+    lifetime_cap_percent: num(),
+    lifetime_cap_usd: num(),
+    lifetime_granted_usd: num(),
+    remaining_lifetime_usd: num(),
+    recent_usage_usd: num(),
+    recent_usage_min_usd: num(),
+    recent_usage_window_days: num(),
+    recent_usage_qualifies: bool(),
+    milestones: list(PolicyMilestoneSchema),
+  })
+  .transform((p) => ({
+    enforced: p.enforced,
+    hybridEnabled: p.hybrid_enabled,
+    matchPercent: p.match_percent,
+    hybridRemainingCapUsd: p.hybrid_remaining_cap_usd,
+    netPaidCny: p.net_paid_cny,
+    minNetPaidCny: p.min_net_paid_cny,
+    lifetimeCapPercent: p.lifetime_cap_percent,
+    lifetimeCapUsd: p.lifetime_cap_usd,
+    lifetimeGrantedUsd: p.lifetime_granted_usd,
+    remainingLifetimeUsd: p.remaining_lifetime_usd,
+    recentUsageUsd: p.recent_usage_usd,
+    recentUsageMinUsd: p.recent_usage_min_usd,
+    recentUsageWindowDays: p.recent_usage_window_days,
+    recentUsageQualifies: p.recent_usage_qualifies,
+    milestones: p.milestones,
+  }));
+
+export type CheckinPolicyStatus = z.output<typeof PolicySchema>;
 
 const YYYY_MM_DD_PREFIX = /^\d{4}-\d{2}-\d{2}/;
 
@@ -79,6 +148,7 @@ const StatusSchema = z
         temporary_balance: optionalNum(),
       })
       .nullish(),
+    policy: PolicySchema.nullish(),
     consecutive_days: num(),
     // 老网关没有这几个字段：当作有调用、没锁，不提醒
     has_recent_api_usage: bool(true),
@@ -103,6 +173,7 @@ const StatusSchema = z
       ...(monthDates !== undefined ? { monthDates } : {}),
       ...(claimedMilestones !== undefined ? { claimedMilestones } : {}),
       ...(temporaryBalance !== undefined ? { temporaryBalance } : {}),
+      ...(status.policy !== undefined ? { policy: status.policy } : {}),
       /** 临时余额到什么时候失效（RFC 3339） */
       temporaryExpiresAt: status.temporary_expires_at,
       /** 签到不调用 API 的清零提醒（见 checkin/inactivity.ts） */
@@ -130,6 +201,7 @@ export type CheckinInactivity = ParsedCheckinStatus["inactivity"];
 /** 解析出来总有 `inactivity`；类型上可以没有（手写的状态、老的缓存不带它） */
 export type CheckinStatus = Omit<ParsedCheckinStatus, "inactivity"> & {
   inactivity?: CheckinInactivity;
+  policy?: CheckinPolicyStatus | null;
 };
 
 export const checkinApi = {

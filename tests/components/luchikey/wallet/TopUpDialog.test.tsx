@@ -444,9 +444,10 @@ describe("TopUpDialog", () => {
   });
 
   it("shows the bonus tier and checks the method's minimum", async () => {
-    // 支付宝单笔最少付 ¥10（含手续费）；总的上下限只用来挑快捷金额
+    // 支付宝单笔最少付 ¥10（含手续费），高于全局下限 ¥1；另一渠道 usdt_trc20 无单独下限，因此只触发当前方式的最低额提示
     paymentApi.checkoutInfo.mockResolvedValue({
       ...CHECKOUT,
+      globalMin: 1,
       methods: { ...CHECKOUT.methods, alipay: { ...method(), singleMin: 10 } },
     });
     const user = userEvent.setup();

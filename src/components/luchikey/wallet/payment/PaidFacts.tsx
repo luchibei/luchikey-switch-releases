@@ -28,6 +28,9 @@ export function PaidFacts({
     creditedAtRef.current = Date.now();
   }
   const isSubscription = order.orderType === "subscription";
+  const isInvoiceFee = order.orderType === "invoice_fee";
+  const showBalanceCredit = !isSubscription && !isInvoiceFee;
+  const invoiceNo = latest?.invoiceNo ?? order.invoiceNo ?? null;
   const dashboard = useRelayDashboard();
 
   const payAmount = latest?.payAmount ?? order.payAmount;
@@ -79,7 +82,20 @@ export function PaidFacts({
           {paidText}
         </dd>
 
-        {!isSubscription && (
+        {isInvoiceFee && invoiceNo && (
+          <>
+            <dt className="text-[var(--lk-ink-3)]">
+              {t("luchikey.invoices.detail.invoiceNo", {
+                defaultValue: "申请单号",
+              })}
+            </dt>
+            <dd className="lk-num m-0 font-semibold text-[var(--lk-ink-1)]">
+              {invoiceNo}
+            </dd>
+          </>
+        )}
+
+        {showBalanceCredit && (
           <>
             <dt className="text-[var(--lk-ink-3)]">
               {t("luchikey.pay.paidFacts.credited")}

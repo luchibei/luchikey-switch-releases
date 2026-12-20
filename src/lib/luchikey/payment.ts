@@ -292,32 +292,66 @@ export type AmountProblem =
   | { kind: "tooLow"; min: number }
   | { kind: "tooHigh"; max: number };
 
-/** 金额对这种付款方式行不行：小数位、单笔上下限（比含手续费的实付） */
+export interface GlobalAmountLimits {
+  globalMin?: number;
+  globalMax?: number;
+}
+
+/** 将渠道单笔上下限与全局上下限取交集（0 表示该侧不限），与网页端 PaymentView.vue 一致 */
+export function effectiveMethodLimits(
+  method: Pick<PayMethodLimits, "singleMin" | "singleMax">,
+  globalLimits?: GlobalAmountLimits,
+): { min: number; max: number } {
+  const gMin =
+    globalLimits?.globalMin && Number.isFinite(globalLimits.globalMin) && globalLimits.globalMin > 0
+      ? globalLimits.globalMin
+      : 0;
+  const gMax =
+    globalLimits?.globalMax && Number.isFinite(globalLimits.globalMax) && globalLimits.globalMax > 0
+      ? globalLimits.globalMax
+      : 0;
+  const mMin =
+    Number.isFinite(method.singleMin) && method.singleMin > 0
+      ? method.singleMin
+      : 0;
+  const mMax =
+    Number.isFinite(method.singleMax) && method.singleMax > 0
+      ? method.singleMax
+      : 0;
+
+  const min = mMin > 0 && gMin > 0 ? Math.max(mMin, gMin) : mMin || gMin;
+  const max = mMax > 0 && gMax > 0 ? Math.min(mMax, gMax) : mMax || gMax;
+  return { min, max };
+}
+
+/** 金额对这种付款方式行不行：小数位、单笔上下限与全局上下限交集（比含手续费的实付） */
 export function amountProblem(
   amount: number,
   method: PayMethodLimits,
   quote: TopUpQuote,
+  globalLimits?: GlobalAmountLimits,
 ): AmountProblem | null {
   if (amount <= 0) return null;
   if (!hasAmountPrecision(amount, quote.currency)) {
     return { kind: "precision", digits: currencyDigits(quote.currency) };
   }
+  const { min, max } = effectiveMethodLimits(method, globalLimits);
   if (!Number.isFinite(quote.total.min) || !Number.isFinite(quote.total.max)) {
     return {
       kind: "tooHigh",
       max:
-        method.singleMax > 0
-          ? method.singleMax
+        max > 0
+          ? max
           : Math.floor(
               Number.MAX_SAFE_INTEGER / 10 ** currencyDigits(quote.currency),
             ),
     };
   }
-  if (method.singleMin > 0 && quote.total.max < method.singleMin) {
-    return { kind: "tooLow", min: method.singleMin };
+  if (min > 0 && quote.total.max < min) {
+    return { kind: "tooLow", min };
   }
-  if (method.singleMax > 0 && quote.total.min > method.singleMax) {
-    return { kind: "tooHigh", max: method.singleMax };
+  if (max > 0 && quote.total.min > max) {
+    return { kind: "tooHigh", max };
   }
   return null;
 }
@@ -372,10 +406,15 @@ export function orderMethods(types: readonly string[]): string[] {
   return unique.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
-/** 银行卡类（Stripe、Airwallex）要在网页里填卡（3-D 验证），应用里不能直接付 */
+/** 银行卡（Stripe、Airwallex）与人工 UID 转账（Binance UID / OKX UID）需在浏览器完成，应用里不直接走二维码 */
 export function isCardMethod(type: string): boolean {
-  const name = visibleMethod(type);
-  return name === "stripe" || name === "airwallex";
+  const name = visibleMethod(type).toLowerCase();
+  return (
+    name === "stripe" ||
+    name === "airwallex" ||
+    name === "binance_uid" ||
+    name === "okx_uid"
+  );
 }
 
 export function isCryptoMethod(type: string): boolean {

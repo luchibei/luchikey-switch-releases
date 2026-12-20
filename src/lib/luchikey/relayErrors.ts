@@ -122,6 +122,180 @@ const REASON_KEYS: Record<string, string> = {
   PAYMENT_DISABLED: "luchikey.pay.paymentDisabled",
   BALANCE_PAYMENT_DISABLED: "luchikey.subscriptions.errors.balanceDisabled",
   BACKEND_MODE_ADMIN_ONLY: "luchikey.pricing.errors.backendOnly",
+  // 第 7 批：自助开票、商店订单代理、支付金额与待付限制
+  INVOICE_DISABLED: "luchikey.invoices.errors.INVOICE_DISABLED",
+  INVOICE_NOT_FOUND: "luchikey.invoices.errors.INVOICE_NOT_FOUND",
+  INVOICE_FILE_NOT_FOUND: "luchikey.invoices.errors.INVOICE_FILE_NOT_FOUND",
+  INVOICE_NO_ORDERS: "luchikey.invoices.errors.INVOICE_NO_ORDERS",
+  INVOICE_TOO_MANY_ORDERS: "luchikey.invoices.errors.INVOICE_TOO_MANY_ORDERS",
+  INVOICE_ORDER_UNAVAILABLE: "luchikey.invoices.errors.INVOICE_ORDER_UNAVAILABLE",
+  INVOICE_ORDER_NOT_FOUND: "luchikey.invoices.errors.INVOICE_ORDER_NOT_FOUND",
+  INVOICE_BELOW_MINIMUM: "luchikey.invoices.errors.INVOICE_BELOW_MINIMUM",
+  INVOICE_QUOTE_CHANGED: "luchikey.invoices.errors.INVOICE_QUOTE_CHANGED",
+  INVOICE_BALANCE_NOT_ENOUGH: "luchikey.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH",
+  INVOICE_INVALID_TYPE: "luchikey.invoices.errors.INVOICE_INVALID_TYPE",
+  INVOICE_INVALID_ENTITY: "luchikey.invoices.errors.INVOICE_INVALID_ENTITY",
+  INVOICE_INVALID_TAX_OPTION: "luchikey.invoices.errors.INVOICE_INVALID_TAX_OPTION",
+  INVOICE_TAX_TYPE_MISMATCH: "luchikey.invoices.errors.INVOICE_TAX_TYPE_MISMATCH",
+  INVOICE_TITLE_REQUIRED: "luchikey.invoices.errors.INVOICE_TITLE_REQUIRED",
+  INVOICE_ITEM_REQUIRED: "luchikey.invoices.errors.INVOICE_ITEM_REQUIRED",
+  INVOICE_TAX_NO_REQUIRED: "luchikey.invoices.errors.INVOICE_TAX_NO_REQUIRED",
+  INVOICE_TAX_NO_INVALID: "luchikey.invoices.errors.INVOICE_TAX_NO_INVALID",
+  INVOICE_TEXT_TOO_LONG: "luchikey.invoices.errors.INVOICE_TEXT_TOO_LONG",
+  INVOICE_INVALID_STATUS: "luchikey.invoices.errors.INVOICE_INVALID_STATUS",
+  INVOICE_HEADER_EDIT_DISALLOWED:
+    "luchikey.invoices.errors.INVOICE_HEADER_EDIT_DISALLOWED",
+  INVOICE_CROSS_SOURCE_MIXED: "luchikey.invoices.errors.INVOICE_CROSS_SOURCE_MIXED",
+  INVOICE_INVALID_SOURCE_TYPE:
+    "luchikey.invoices.errors.INVOICE_INVALID_SOURCE_TYPE",
+  INVOICE_FEE_EXPIRED: "luchikey.invoices.errors.INVOICE_FEE_EXPIRED",
+  INVOICE_FEE_PAYMENT_UNAVAILABLE:
+    "luchikey.invoices.errors.INVOICE_FEE_PAYMENT_UNAVAILABLE",
+  INVOICE_FEE_BELOW_MINIMUM: "luchikey.invoices.errors.INVOICE_FEE_BELOW_MINIMUM",
+  INVOICE_FEE_ORDER_MANAGED_BY_INVOICE:
+    "luchikey.invoices.errors.INVOICE_FEE_ORDER_MANAGED_BY_INVOICE",
+  INVOICE_SETTINGS_UNAVAILABLE:
+    "luchikey.invoices.errors.INVOICE_SETTINGS_UNAVAILABLE",
+  INVOICE_INVALID_FILTER: "luchikey.invoices.errors.INVOICE_INVALID_FILTER",
+  INVOICE_PROFILE_NOT_FOUND: "luchikey.invoices.errors.INVOICE_PROFILE_NOT_FOUND",
+  INVOICE_PROFILE_LIMIT: "luchikey.invoices.errors.INVOICE_PROFILE_LIMIT",
+  INVOICE_PROFILE_UNAVAILABLE:
+    "luchikey.invoices.errors.INVOICE_PROFILE_UNAVAILABLE",
+  SHOP_BRIDGE_UNAVAILABLE: "luchikey.invoices.errors.SHOP_BRIDGE_UNAVAILABLE",
+  SHOP_BRIDGE_FORBIDDEN: "luchikey.invoices.errors.SHOP_BRIDGE_FORBIDDEN",
+  ORDER_INVOICED: "luchikey.invoices.errors.ORDER_INVOICED",
+  INVALID_AMOUNT: "luchikey.pay.reason.INVALID_AMOUNT",
+  TOO_MANY_PENDING: "luchikey.pay.reason.TOO_MANY_PENDING",
+};
+
+/** 带有 metadata 插值的精细原因码：元数据齐全时优先用更具体的文案 */
+function resolveMetadataReason(
+  t: TFunction,
+  reason: string,
+  metadata?: Record<string, string>,
+): string | null {
+  if (!metadata) return null;
+  const order = metadata.order || metadata.order_no || "";
+  const amount = metadata.amount || "";
+  const fee = metadata.fee || "";
+  const field = metadata.field || "";
+  const min = metadata.min || "";
+  const max = metadata.max || "";
+  const currency = metadata.currency || "CNY";
+  const invoiceNo = metadata.invoice_no || metadata.invoiceNo || "";
+  const status = metadata.status || "";
+  const detail = metadata.reason || metadata.detail || "";
+
+  if (reason === "INVALID_AMOUNT" && (min || max)) {
+    const unit = currency === "USD" ? "$" : currency === "CNY" ? "¥" : `${currency} `;
+    if (min && max) {
+      return t("luchikey.invoices.errors.INVALID_AMOUNT_RANGE", {
+        min: `${unit}${min}`,
+        max: `${unit}${max}`,
+        currency,
+        defaultValue: `金额需在 ${unit}${min} 至 ${unit}${max} 之间`,
+      });
+    }
+    if (min) {
+      return t("luchikey.invoices.errors.INVALID_AMOUNT_MIN", {
+        min: `${unit}${min}`,
+        currency,
+        defaultValue: `金额不能低于 ${unit}${min}`,
+      });
+    }
+    return t("luchikey.invoices.errors.INVALID_AMOUNT_MAX", {
+      max: `${unit}${max}`,
+      currency,
+      defaultValue: `金额不能高于 ${unit}${max}`,
+    });
+  }
+  if (reason === "TOO_MANY_PENDING" && max) {
+    return t("luchikey.invoices.errors.TOO_MANY_PENDING_MAX", {
+      max,
+      defaultValue: `待支付订单已达上限（最多 ${max} 笔），请先支付或取消后再试`,
+    });
+  }
+  if (reason === "INVOICE_QUOTE_CHANGED" && (amount || fee)) {
+    return t("luchikey.invoices.errors.INVOICE_QUOTE_CHANGED_DETAIL", {
+      amount,
+      fee,
+      defaultValue: `开票报价已更新（票面 ¥${amount}，手续费 ¥${fee}），请确认后重试`,
+    });
+  }
+  if (reason === "INVOICE_BALANCE_NOT_ENOUGH" && fee) {
+    return t("luchikey.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH_FEE", {
+      fee,
+      defaultValue: `可用余额不足以支付 ¥${fee} 开票手续费，请先充值`,
+    });
+  }
+  if (reason === "INVOICE_ORDER_UNAVAILABLE" && order) {
+    return t("luchikey.invoices.errors.INVOICE_ORDER_UNAVAILABLE_ORDER", {
+      order,
+      reason: detail,
+      defaultValue: detail
+        ? `订单 ${order} 暂不可开票（${detail}）`
+        : `订单 ${order} 暂不可开票，请刷新订单列表后重试`,
+    });
+  }
+  if (reason === "INVOICE_TEXT_TOO_LONG" && field) {
+    return t("luchikey.invoices.errors.INVOICE_TEXT_TOO_LONG_FIELD", {
+      field,
+      defaultValue: `字段「${field}」超出字数上限，请精简后重试`,
+    });
+  }
+  if (reason === "ORDER_INVOICED" && invoiceNo) {
+    return t("luchikey.invoices.errors.ORDER_INVOICED_NO", {
+      invoiceNo,
+      order: invoiceNo,
+      defaultValue: `该订单已关联发票 ${invoiceNo}，不可直接退款`,
+    });
+  }
+  if (reason === "INVOICE_INVALID_STATUS" && status) {
+    return t("luchikey.invoices.errors.INVOICE_INVALID_STATUS_DETAIL", {
+      status,
+      defaultValue: `当前发票状态（${status}）不支持此操作`,
+    });
+  }
+  return null;
+}
+
+/** 未经 brand.ts 合并前的兜底中文提示，避免裸露出 luchikey.invoices.errors.* 键名 */
+const INVOICE_ERROR_DEFAULTS: Record<string, string> = {
+  INVOICE_DISABLED: "自助开票暂未开放，历史发票仍可查看和下载",
+  INVOICE_NOT_FOUND: "未找到该发票记录",
+  INVOICE_FILE_NOT_FOUND: "发票文件暂不可下载（仅已开具的发票提供下载）",
+  INVOICE_NO_ORDERS: "请至少选择一笔可开票订单",
+  INVOICE_TOO_MANY_ORDERS: "单次合并开票超出最大订单数量限制",
+  INVOICE_ORDER_UNAVAILABLE: "所选订单暂不可开票，请刷新列表后重试",
+  INVOICE_ORDER_NOT_FOUND: "未找到所选订单，请刷新后重试",
+  INVOICE_BELOW_MINIMUM: "所选订单合计金额未达到最低开票门槛",
+  INVOICE_QUOTE_CHANGED: "开票金额或手续费已变动，请刷新后重新确认",
+  INVOICE_BALANCE_NOT_ENOUGH: "可用余额不足以支付开票手续费，请先充值",
+  INVOICE_INVALID_TYPE: "当前不支持所选发票类型",
+  INVOICE_INVALID_ENTITY: "所选开票主体不可用，请重新选择",
+  INVOICE_INVALID_TAX_OPTION: "所选税率档位不可用，请重新选择",
+  INVOICE_TAX_TYPE_MISMATCH: "所选税率档位与发票类型不匹配",
+  INVOICE_TITLE_REQUIRED: "请填写发票抬头",
+  INVOICE_ITEM_REQUIRED: "请填写开票类目",
+  INVOICE_TAX_NO_REQUIRED: "专用发票必须填写纳税人识别号",
+  INVOICE_TAX_NO_INVALID: "纳税人识别号格式不正确（应为 15–20 位数字或大写字母）",
+  INVOICE_TEXT_TOO_LONG: "填写的内容超出字数限制，请精简后重试",
+  INVOICE_INVALID_STATUS: "当前发票状态不支持此操作",
+  INVOICE_HEADER_EDIT_DISALLOWED: "仅待支付手续费或待审核状态的发票可修改抬头",
+  INVOICE_CROSS_SOURCE_MIXED: "中转站充值订单与官方代充订单不能合并开票",
+  INVOICE_INVALID_SOURCE_TYPE: "不支持的订单来源类型",
+  INVOICE_FEE_EXPIRED: "手续费支付已超时，申请已自动关闭，请重新提交",
+  INVOICE_FEE_PAYMENT_UNAVAILABLE: "手续费支付通道暂不可用，请稍后重试",
+  INVOICE_FEE_BELOW_MINIMUM: "单次开票手续费低于最低支付门槛（¥1.00），请合并更多订单",
+  INVOICE_FEE_ORDER_MANAGED_BY_INVOICE: "开票服务费订单由发票流程统一管理，请在自助开票页面处理",
+  INVOICE_SETTINGS_UNAVAILABLE: "开票配置暂不可用，请稍后再试",
+  INVOICE_INVALID_FILTER: "筛选条件无效，请刷新页面重试",
+  INVOICE_PROFILE_NOT_FOUND: "未找到该常用抬头",
+  INVOICE_PROFILE_LIMIT: "常用抬头数量已达上限（最多 20 条）",
+  INVOICE_PROFILE_UNAVAILABLE: "常用抬头服务暂不可用，请稍后再试",
+  SHOP_BRIDGE_UNAVAILABLE: "官方代充商店服务暂时不可用，请稍后再试",
+  SHOP_BRIDGE_FORBIDDEN: "暂无权限访问官方代充商店订单",
+  ORDER_INVOICED: "该订单已开具或正在申请发票，暂不可退款",
 };
 
 /** 要等多久：一分半以内按秒，再长按分钟（向上取整）。 */
@@ -137,13 +311,35 @@ export function relayErrorMessage(t: TFunction, error: unknown): string {
       message: extractErrorMessage(error) || String(error),
     });
   }
+  if (error.reason) {
+    const withMetadata = resolveMetadataReason(t, error.reason, error.metadata);
+    if (withMetadata) return withMetadata;
+  }
   // 只认表里自己的键：原因码碰巧是 `constructor` 这类原型上的名字时不能取到函数
   const byReason =
     error.reason &&
     Object.prototype.hasOwnProperty.call(REASON_KEYS, error.reason)
       ? REASON_KEYS[error.reason]
       : undefined;
-  if (byReason) return t(byReason);
+  if (byReason) {
+    const fallback =
+      error.reason &&
+      Object.prototype.hasOwnProperty.call(INVOICE_ERROR_DEFAULTS, error.reason)
+        ? INVOICE_ERROR_DEFAULTS[error.reason]
+        : undefined;
+    const params: Record<string, string> = {
+      ...(error.metadata ?? {}),
+      ...(error.metadata?.order_no && !error.metadata?.order
+        ? { order: error.metadata.order_no }
+        : {}),
+      ...(error.metadata?.invoice_no && !error.metadata?.invoiceNo
+        ? { invoiceNo: error.metadata.invoice_no }
+        : {}),
+    };
+    return fallback
+      ? t(byReason, { ...params, defaultValue: fallback })
+      : t(byReason, params);
+  }
   switch (error.kind) {
     case "rateLimited":
       return error.retryAfter

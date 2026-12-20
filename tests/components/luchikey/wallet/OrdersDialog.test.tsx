@@ -14,6 +14,9 @@ const paymentApi = vi.hoisted(() => ({
   cancel: vi.fn(),
   requestRefund: vi.fn(),
 }));
+const invoicesApi = vi.hoisted(() => ({
+  orders: vi.fn(),
+}));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
@@ -27,6 +30,10 @@ const support = vi.hoisted(() => ({ enabled: false, openTickets: vi.fn() }));
 vi.mock("@/lib/api/relayPayment", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayPayment")>()),
   paymentApi,
+}));
+vi.mock("@/lib/api/relayInvoices", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayInvoices")>()),
+  invoicesApi,
 }));
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
@@ -139,6 +146,7 @@ beforeEach(() => {
     pages: 1,
   });
   paymentApi.refundProviders.mockReset().mockResolvedValue(["alipay-1"]);
+  invoicesApi.orders.mockReset().mockResolvedValue(NO_ORDERS);
   paymentApi.cancel.mockReset().mockResolvedValue({ alreadyPaid: false });
   paymentApi.requestRefund.mockReset().mockResolvedValue(undefined);
   account.reportError.mockReset();

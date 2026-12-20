@@ -33,6 +33,8 @@ export interface RelayError {
   status?: number;
   /** 限流时要等的秒数 */
   retryAfter?: number;
+  /** 网关附加的结构化参数（如 `{ min, max, currency }`、`{ amount, fee }`、`{ order }`） */
+  metadata?: Record<string, string>;
   message: string;
 }
 
@@ -101,6 +103,31 @@ export interface RelayLoginInput {
 export type RelayLoginOutcome =
   | { status: "signedIn"; account: RelayAccountStatus }
   | { status: "twoFactorRequired"; emailMasked: string };
+
+export interface RelayEmailCodeLoginInput {
+  email: string;
+  code: string;
+  confirmCreate?: boolean;
+  agreementAccepted?: boolean;
+  affCode?: string;
+  ref?: string;
+  inviteCode?: string;
+}
+
+export type RelayEmailCodeLoginOutcome =
+  | { status: "signedIn"; account: RelayAccountStatus; createdAccount: boolean }
+  | { status: "twoFactorRequired"; emailMasked: string }
+  | {
+      status: "needsCreateConfirmation";
+      email: string;
+      suggestedEmail?: string;
+    };
+
+export interface SavedFileResult {
+  saved: boolean;
+  path?: string;
+  filename: string;
+}
 
 export interface RelayLogoutOutcome {
   /** 网关那边的会话也注销了（失败不影响本机退出） */
@@ -253,6 +280,8 @@ export interface RelayCreateKeyInput {
   quota?: number | null;
   /** 多少天后过期，不填是长期有效 */
   expiresInDays?: number | null;
+  /** 精确到期时间（RFC3339 UTC，优先级高于 expiresInDays） */
+  expiresAt?: string | null;
   /** 这一次新建的幂等键（UUID）：同一份表单重试时给同一个，不会建出两把 */
   requestId?: string | null;
   /**
@@ -307,6 +336,7 @@ function invalidKeyLimits(input: RelayCreateKeyInput): RelayError | null {
 /** 交给 `relay_key_create` 的参数：没给的限额、名单不带（后端也只把设了的转给网关） */
 function createKeyArgs(input: RelayCreateKeyInput) {
   const optional = {
+    expiresAt: input.expiresAt,
     customKey: input.customKey,
     concurrencyLimit: input.concurrencyLimit,
     rateLimit5h: input.rateLimit5h,
@@ -431,8 +461,31 @@ export const relayAccountApi = {
   login: (input: RelayLoginInput): Promise<RelayLoginOutcome> =>
     invoke("relay_auth_login", { input }),
 
+  loginWithEmailCode: (
+    input: RelayEmailCodeLoginInput,
+  ): Promise<RelayEmailCodeLoginOutcome> =>
+    invoke("relay_login_with_code", { input }),
+
   loginTwoFactor: (code: string): Promise<RelayLoginOutcome> =>
     invoke("relay_auth_login_2fa", { code }),
+
+  /** 下载已开具的发票文件（PDF 或原件 OFD/XML），全程在 Rust 完成并弹原生保存框 */
+  downloadInvoiceFile: (
+    invoiceId: number,
+    kind: "pdf" | "original",
+  ): Promise<SavedFileResult> =>
+    invoke("relay_download_invoice_file", { invoiceId, kind }),
+
+  /** 服务端一次性导出用量 CSV 并弹原生保存框 */
+  exportUsageCsv: (query: Record<string, string>): Promise<SavedFileResult> =>
+    invoke("relay_export_usage_csv", { query }),
+
+  /** 一键免密登录官方代充商店（换票码仅经 Rust 和系统浏览器，不进 WebView） */
+  openShopSso: (theme?: string, lang?: string): Promise<void> =>
+    invoke("relay_open_shop_sso", {
+      theme: theme ?? null,
+      lang: lang ?? null,
+    }),
 
   /** 退出登录；已配置给工具的 Key 不受影响 */
   logout: (): Promise<RelayLogoutOutcome> => invoke("relay_auth_logout"),
@@ -513,3 +566,27 @@ export const relayAccountApi = {
   ): Promise<RelaySignedOutOutcome> =>
     invoke("relay_reset_password", { input }),
 };
+
+/** 独立导出的 typed Tauri 命令封装，便于业务模块按需引用 */
+export function downloadInvoiceFile(
+  invoiceId: number,
+  kind: "pdf" | "original",
+): Promise<SavedFileResult> {
+  return relayAccountApi.downloadInvoiceFile(invoiceId, kind);
+}
+
+export function exportUsageCsv(
+  query: Record<string, string>,
+): Promise<SavedFileResult> {
+  return relayAccountApi.exportUsageCsv(query);
+}
+
+export function openShopSso(theme?: string, lang?: string): Promise<void> {
+  return relayAccountApi.openShopSso(theme, lang);
+}
+
+export function loginWithEmailCode(
+  input: RelayEmailCodeLoginInput,
+): Promise<RelayEmailCodeLoginOutcome> {
+  return relayAccountApi.loginWithEmailCode(input);
+}

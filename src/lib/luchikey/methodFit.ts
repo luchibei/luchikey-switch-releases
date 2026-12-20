@@ -1,11 +1,13 @@
 import type { PayMethod } from "@/lib/api/relayPayment";
 import {
   amountProblem,
+  effectiveMethodLimits,
   isCardMethod,
   normalizeCurrency,
   quoteTopUp,
   type BonusMode,
   type BonusTier,
+  type GlobalAmountLimits,
 } from "./payment";
 
 export type MethodIssue =
@@ -18,6 +20,8 @@ export interface MethodFitContext {
   multiplier: number;
   mode: BonusMode;
   globalFeeRate: number;
+  globalMin?: number;
+  globalMax?: number;
 }
 
 /**
@@ -41,7 +45,10 @@ export function methodIssue(
     mode: ctx.mode,
     globalFeeRate: ctx.globalFeeRate,
   });
-  const issue = amountProblem(amount, method, quote);
+  const issue = amountProblem(amount, method, quote, {
+    globalMin: ctx.globalMin,
+    globalMax: ctx.globalMax,
+  });
   if (!issue || issue.kind === "precision") return null;
   return issue;
 }
@@ -89,6 +96,7 @@ export function payableRange(
   names: readonly string[],
   methods: ReadonlyMap<string, PayMethod>,
   currency?: string,
+  globalLimits?: GlobalAmountLimits,
 ): { min: number; max: number } {
   const targetCurrency = currency ? normalizeCurrency(currency) : null;
   let min: number | null = null;
@@ -104,15 +112,16 @@ export function payableRange(
     ) {
       continue;
     }
-    if (method.singleMin <= 0) {
+    const limits = effectiveMethodLimits(method, globalLimits);
+    if (limits.min <= 0) {
       unlimitedMin = true;
-    } else if (min === null || method.singleMin < min) {
-      min = method.singleMin;
+    } else if (min === null || limits.min < min) {
+      min = limits.min;
     }
-    if (method.singleMax <= 0) {
+    if (limits.max <= 0) {
       unlimitedMax = true;
-    } else if (max === null || method.singleMax > max) {
-      max = method.singleMax;
+    } else if (max === null || limits.max > max) {
+      max = limits.max;
     }
   }
   return {

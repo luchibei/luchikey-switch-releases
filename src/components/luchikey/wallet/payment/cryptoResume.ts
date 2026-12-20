@@ -12,7 +12,14 @@ export function baseCreatedOrder(order: PaymentOrder): CreatedOrder {
     bonusAmount: order.bonusAmount,
     status: order.status,
     paymentType: order.paymentType,
-    orderType: order.orderType === "subscription" ? "subscription" : "balance",
+    orderType:
+      order.orderType === "subscription"
+        ? "subscription"
+        : order.orderType === "invoice_fee"
+          ? "invoice_fee"
+          : "balance",
+    invoiceId: order.invoiceId ?? null,
+    invoiceNo: order.invoiceNo ?? null,
     currency: order.currency,
     payUrl: order.payUrl,
     qrCode: null,

@@ -17,6 +17,7 @@ const paymentApi = vi.hoisted(() => ({
 }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
+const invoicesApi = vi.hoisted(() => ({ orders: vi.fn() }));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
@@ -36,6 +37,10 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
 vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
   usageApi,
+}));
+vi.mock("@/lib/api/relayInvoices", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayInvoices")>()),
+  invoicesApi,
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -107,6 +112,13 @@ beforeEach(() => {
   });
   paymentApi.refundProviders.mockReset().mockResolvedValue([]);
   paymentApi.verify.mockReset();
+  invoicesApi.orders.mockReset().mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 20,
+    pages: 0,
+  });
 });
 
 describe("Orders verify status", () => {
