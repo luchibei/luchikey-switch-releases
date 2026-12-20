@@ -432,6 +432,13 @@ describe("NoticeCenterDialog", () => {
     expect(
       screen.getByText("这条公告已经过期或下线，返回列表看看别的吧"),
     ).toBeInTheDocument();
+
+    // 返回空列表时焦点应落在对话框内的兜底容器，而不掉回 document.body
+    await user.click(screen.getByRole("button", { name: "返回公告列表" }));
+    const listDialog = await screen.findByRole("dialog", { name: "公告" });
+    expect(within(listDialog).getByText("暂无公告")).toBeInTheDocument();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(listDialog.contains(document.activeElement)).toBe(true);
   });
 
   it("shows an empty state", async () => {

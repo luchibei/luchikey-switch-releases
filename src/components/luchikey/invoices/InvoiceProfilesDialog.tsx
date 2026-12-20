@@ -200,7 +200,8 @@ export function InvoiceProfilesDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && !saving) resetForm();
+        if (!next && saving) return;
+        if (!next) resetForm();
         onOpenChange(next);
       }}
     >
@@ -244,7 +245,8 @@ export function InvoiceProfilesDialog({
                 <Label htmlFor={ids.title} className={FIELD_LABEL_CLASS}>
                   {t("luchikey.invoices.apply.headerTitle", {
                     defaultValue: "发票抬头",
-                  })}
+                  })}{" "}
+                  *
                 </Label>
                 <Input
                   id={ids.title}
@@ -305,7 +307,7 @@ export function InvoiceProfilesDialog({
                   checked={isDefault}
                   disabled={saving}
                   onChange={(e) => setIsDefault(e.target.checked)}
-                  className="h-4 w-4 rounded accent-[var(--lk-navy)]"
+                  className="ui-checkbox shrink-0"
                 />
                 <span>
                   {t("luchikey.invoices.profiles.setDefault", {
@@ -358,9 +360,20 @@ export function InvoiceProfilesDialog({
           )}
 
           {profilesQuery.isError ? (
-            <FormErrorAlert>
-              {relayErrorMessage(t, profilesQuery.error)}
-            </FormErrorAlert>
+            <div className="flex flex-col gap-2">
+              <FormErrorAlert>
+                {relayErrorMessage(t, profilesQuery.error)}
+              </FormErrorAlert>
+              <PillButton
+                size="sm"
+                variant="outline"
+                className="self-start"
+                loading={profilesQuery.isFetching}
+                onClick={() => void profilesQuery.refetch()}
+              >
+                {t("common.retry")}
+              </PillButton>
+            </div>
           ) : profilesQuery.isLoading ? (
             <div aria-hidden="true" className="flex flex-col gap-2">
               {[0, 1].map((i) => (

@@ -45,6 +45,8 @@ export interface DrawBatchResult {
   draws: readonly LotteryDraw[];
   notice?: string;
   settle: { userId: number; poolId: number } | null;
+  /** 是否播放揭晓滚轮动画；本地查看已确认结果时为 false */
+  animate?: boolean;
 }
 
 /** 一批抽完只刷新一次：奖池、记录总要刷；余额、订阅奖品再刷会员卡和套餐相关的数据 */
@@ -111,16 +113,22 @@ export function useLotteryDraw() {
       replay: boolean,
       outcome: DrawBatchOutcome,
       remainingUnsent = 0,
+      newlyCompleted = outcome.completed.length,
+      hasSentOrConfirmed = outcome.completed.length > 0,
     ) => {
       const { completed, total, error, errorClass } = outcome;
       const needsRetry =
-        errorClass === "keep" || (errorClass === "signedOut" && replay);
+        errorClass === "keep" ||
+        (errorClass === "signedOut" && (replay || hasSentOrConfirmed));
       if (errorClass !== null && !needsRetry) {
-        // 明确失败（或首发就没登录）：剩下的键作废；已确认的结果照样显示
+        // 明确失败（或首发第一项就没登录）：剩下的键作废；已确认的结果照样显示
         dropPendingDraw(owner, poolId);
       }
-      if (completed.length > 0 || errorClass === "definitive") {
-        refreshAfterBatch(queryClient, completed);
+      if (
+        (newlyCompleted > 0 && errorClass !== "signedOut") ||
+        errorClass === "definitive"
+      ) {
+        refreshAfterBatch(queryClient, newlyCompleted > 0 ? completed : []);
       }
       const partial =
         errorClass !== null && completed.length > 0
@@ -133,7 +141,7 @@ export function useLotteryDraw() {
         toast.error(t("luchikey.lottery.drawFailed", { error: message }));
         setFailure({ poolId, message, retryable: needsRetry, partial });
       }
-      if (completed.length === 0) return;
+      if (newlyCompleted === 0 || errorClass === "signedOut") return;
       const hasRemainingUnsent = errorClass === null && remainingUnsent > 0;
       const notice = partial
         ? t("luchikey.lottery.batchPartial", partial)
@@ -188,9 +196,25 @@ export function useLotteryDraw() {
             if (alive()) setProgress({ poolId, done, total: keys.length });
           },
         });
-        // 页面关了、账号换了：键留在原账号名下，界面不动
-        if (outcome.stopped || !alive()) return;
-        finish(userId, poolId, false, outcome);
+        // 页面关了、账号换了：键留在原账号名下，界面不动；同一账号在卸载前已确认的奖品仍刷新缓存
+        if (outcome.stopped || !alive()) {
+          if (
+            outcome.completed.length > 0 &&
+            isSameSessionTarget(queryClient, target)
+          ) {
+            refreshAfterBatch(queryClient, outcome.completed);
+          }
+          return;
+        }
+        finish(
+          userId,
+          poolId,
+          false,
+          outcome,
+          0,
+          outcome.completed.length,
+          outcome.completed.length > 0,
+        );
       } finally {
         inFlightRef.current = false;
         if (mountedRef.current) setProgress(null);
@@ -230,6 +254,7 @@ export function useLotteryDraw() {
                   remaining: unsentCount,
                 }),
             settle: allConfirmed ? { userId, poolId } : null,
+            animate: false,
           });
         }
         return;
@@ -252,13 +277,29 @@ export function useLotteryDraw() {
             if (alive()) setProgress({ poolId, done, total: sentKeys.length });
           },
         });
-        if (outcome.stopped || !alive()) return;
+        if (outcome.stopped || !alive()) {
+          if (
+            outcome.completed.length > 0 &&
+            isSameSessionTarget(queryClient, target)
+          ) {
+            refreshAfterBatch(queryClient, outcome.completed);
+          }
+          return;
+        }
         const combined: DrawBatchOutcome = {
           ...outcome,
           completed: [...alreadyConfirmed, ...outcome.completed],
           total: batch.items.length,
         };
-        finish(userId, poolId, true, combined, unsentCount);
+        finish(
+          userId,
+          poolId,
+          true,
+          combined,
+          unsentCount,
+          outcome.completed.length,
+          true,
+        );
       } finally {
         inFlightRef.current = false;
         if (mountedRef.current) setProgress(null);
@@ -313,13 +354,29 @@ export function useLotteryDraw() {
             }
           },
         });
-        if (outcome.stopped || !alive()) return;
+        if (outcome.stopped || !alive()) {
+          if (
+            outcome.completed.length > 0 &&
+            isSameSessionTarget(queryClient, target)
+          ) {
+            refreshAfterBatch(queryClient, outcome.completed);
+          }
+          return;
+        }
         const combined: DrawBatchOutcome = {
           ...outcome,
           completed: [...alreadyConfirmed, ...outcome.completed],
           total: batch.items.length,
         };
-        finish(userId, poolId, false, combined);
+        finish(
+          userId,
+          poolId,
+          false,
+          combined,
+          0,
+          outcome.completed.length,
+          true,
+        );
       } finally {
         inFlightRef.current = false;
         if (mountedRef.current) setProgress(null);
@@ -363,6 +420,7 @@ export function useLotteryDraw() {
                 total: batch.items.length,
               }),
         settle: allConfirmed ? { userId, poolId } : null,
+        animate: false,
       });
     },
     [t, userId],

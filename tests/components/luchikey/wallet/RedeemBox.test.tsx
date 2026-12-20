@@ -12,7 +12,11 @@ import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
-import { relayQueryKeys } from "@/components/luchikey/account/queries";
+import {
+  relayQueryKeys,
+  useRelayDashboard,
+} from "@/components/luchikey/account/queries";
+import { useProfile } from "@/components/luchikey/account/accountQueries";
 import {
   markShopVisit,
   clearShopVisit,
@@ -82,17 +86,29 @@ afterEach(() => {
 });
 
 describe("RedeemBox Batch 2 features", () => {
-  it("shows redeem hint and includes refreshed balance / concurrency in toast", async () => {
+  function RedeemWithObservers() {
+    useRelayDashboard();
+    useProfile();
+    return <RedeemBox />;
+  }
+
+  it("shows redeem hint, invalidates billing, and includes refreshed balance / concurrency in toast", async () => {
     const client = createTestQueryClient();
-    client.setQueryData(relayQueryKeys.dashboard, {
-      availableBalance: 25,
-      balance: 25,
-      activeTemporaryBalance: 0,
-    });
-    client.setQueryData(relayQueryKeys.profile, {
-      id: 1,
-      concurrency: 8,
-    });
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    relayAccountApi.dashboard
+      .mockResolvedValueOnce({
+        availableBalance: 20,
+        balance: 20,
+        activeTemporaryBalance: 0,
+      })
+      .mockResolvedValue({
+        availableBalance: 25,
+        balance: 25,
+        activeTemporaryBalance: 0,
+      });
+    profileApi.get
+      .mockResolvedValueOnce({ id: 1, concurrency: 5 })
+      .mockResolvedValue({ id: 1, concurrency: 8 });
     relayAccountApi.redeem.mockResolvedValueOnce({
       type: "balance",
       value: 5,
@@ -102,8 +118,15 @@ describe("RedeemBox Batch 2 features", () => {
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={client}>
-        <RedeemBox />
+        <RedeemWithObservers />
       </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(client.getQueryData(relayQueryKeys.dashboard)).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(client.getQueryData(relayQueryKeys.profile)).toBeTruthy(),
     );
 
     expect(
@@ -118,6 +141,9 @@ describe("RedeemBox Batch 2 features", () => {
         "兑换成功，余额增加 $5.00，现在可用 $25.00",
       ),
     );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["luchikey-relay", "billing"],
+    });
 
     relayAccountApi.redeem.mockResolvedValueOnce({
       type: "concurrency",
@@ -131,6 +157,44 @@ describe("RedeemBox Batch 2 features", () => {
       expect(toast.success).toHaveBeenCalledWith(
         "兑换成功，并发数增加 3，现在是 8",
       ),
+    );
+  });
+
+  it("never toasts stale pre-redeem balance when dashboard refresh fails (W-P1-7)", async () => {
+    const client = createTestQueryClient();
+    relayAccountApi.dashboard
+      .mockResolvedValueOnce({
+        availableBalance: 20,
+        balance: 20,
+        activeTemporaryBalance: 0,
+      })
+      .mockRejectedValue(new Error("refresh boom"));
+    profileApi.get.mockResolvedValue({ id: 1, concurrency: 5 });
+    relayAccountApi.redeem.mockResolvedValueOnce({
+      type: "balance",
+      value: 5,
+      validityDays: 0,
+      group: null,
+    });
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={client}>
+        <RedeemWithObservers />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(client.getQueryData(relayQueryKeys.dashboard)).toBeTruthy(),
+    );
+
+    const input = screen.getByRole("textbox", { name: "兑换码" });
+    await user.type(input, "BAL-FAIL-REFRESH");
+    await user.click(screen.getByRole("button", { name: "兑换" }));
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("兑换成功，余额增加 $5.00"),
+    );
+    expect(toast.success).not.toHaveBeenCalledWith(
+      expect.stringContaining("$20.00"),
     );
   });
 

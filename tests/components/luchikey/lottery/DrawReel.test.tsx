@@ -65,7 +65,12 @@ vi.mock("framer-motion", async (importOriginal) => ({
 
 import { DrawReel } from "@/components/luchikey/lottery/DrawReel";
 import { LotteryPage } from "@/components/luchikey/lottery/LotteryPage";
-import { readPendingDraw } from "@/lib/luchikey/lotteryDrawStore";
+import {
+  markPendingDrawConfirmed,
+  markPendingDrawSent,
+  readPendingDraw,
+  savePendingDrawBatch,
+} from "@/lib/luchikey/lotteryDrawStore";
 
 const KEY = "11111111-1111-4111-8111-111111111111";
 
@@ -160,6 +165,25 @@ describe("DrawReel", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).queryByTestId("lk-lottery-reel")).toBeNull();
     expect(within(dialog).getByText("中奖详情")).toBeInTheDocument();
+  });
+
+  it("does not replay the reel when viewing already-confirmed local results", async () => {
+    const keys = [
+      KEY,
+      "22222222-2222-4222-8222-222222222222",
+      "33333333-3333-4333-8333-333333333333",
+    ];
+    savePendingDrawBatch(42, 3, keys);
+    markPendingDrawSent(42, 3, keys[0]);
+    markPendingDrawConfirmed(42, 3, keys[0], draw());
+    renderPage();
+    const card = await screen.findByRole("region", { name: "充值好礼" });
+    await userEvent.click(
+      within(card).getByRole("button", { name: "查看已完成结果 (1)" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByTestId("lk-lottery-reel")).toBeNull();
+    expect(within(dialog).getByText("已到账，可直接使用")).toBeInTheDocument();
   });
 });
 

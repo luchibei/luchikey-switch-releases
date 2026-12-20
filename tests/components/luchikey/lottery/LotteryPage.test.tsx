@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -318,6 +318,12 @@ describe("LotteryPage invite pool", () => {
     const card = screen.getByRole("region", { name: "邀请池" });
     expect(within(card).getByText(/邀请好友注册，每位得 2 次/)).toBeTruthy();
     expect(within(card).getByText("7")).toBeTruthy();
+    // qualified > 0 时使用绿色高亮胶囊
+    expect(
+      within(card)
+        .getByText("已达标")
+        .closest("[data-qualified-highlight='true']"),
+    ).not.toBeNull();
     // 邀请注册的奖池不给充值入口
     expect(within(card).queryByRole("button", { name: "去充值" })).toBeNull();
     await userEvent.click(
@@ -361,6 +367,32 @@ describe("LotteryPage invite pool", () => {
     expect(limits.textContent).toContain("同一 IP 每天最多 1 次有效访问");
     expect(within(card).queryByText(/不限人数/)).toBeNull();
   });
+
+  it("shows a non-blank fallback with retry when invite path is empty", async () => {
+    lotteryApi.pools.mockResolvedValue([
+      pool({
+        id: 7,
+        name: "空链接池",
+        mode: "invite_signup",
+      }),
+    ]);
+    lotteryApi.invite.mockResolvedValue({
+      path: "",
+      visits: 0,
+      registered: 0,
+      qualified: 0,
+      incomingProgress: 0,
+      invited: false,
+    });
+    renderPage();
+    const card = await screen.findByRole("region", { name: "空链接池" });
+    expect(
+      await within(card).findByText(/暂未生成专属邀请链接/),
+    ).toBeInTheDocument();
+    expect(
+      within(card).getByRole("button", { name: "重试" }),
+    ).toBeInTheDocument();
+  });
 });
 
 describe("LotteryPage records", () => {
@@ -391,5 +423,68 @@ describe("LotteryPage records", () => {
     );
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("中奖详情")).toBeTruthy();
+  });
+
+  it("resets stale pool filter when selected pool disappears and keeps server-confirmed page on next-page error", async () => {
+    lotteryApi.pools.mockResolvedValue([
+      pool({ id: 1, name: "单笔池" }),
+      pool({ id: 2, name: "累计池", mode: "cumulative" }),
+    ]);
+    const allDraw = draw({
+      id: 701,
+      prize: prize({ id: 71, name: "全池奖品" }),
+    });
+    const pool2Draw = draw({
+      id: 702,
+      poolId: 2,
+      prize: prize({ id: 72, name: "二号池奖品", poolName: "累计池" }),
+    });
+    lotteryApi.records.mockImplementation(
+      async (p: number, pid: number | null) => ({
+        items: [pid === 2 ? pool2Draw : allDraw],
+        total: 25,
+        page: p,
+        pageSize: 10,
+        pages: 3,
+      }),
+    );
+    const client = renderPage();
+    await screen.findByText("第 1 / 3 页");
+    expect(screen.getByText("全池奖品")).toBeInTheDocument();
+
+    // 切到奖池 2 后，管理员下线了奖池 2（只剩 1 个奖池）：筛选下拉框卸载的同时，列表切回全部奖池
+    await userEvent.selectOptions(screen.getByLabelText("奖池"), "2");
+    expect(await screen.findByText("二号池奖品")).toBeInTheDocument();
+    lotteryApi.pools.mockResolvedValue([pool({ id: 1, name: "单笔池" })]);
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: ["luchikey-relay", "lottery", "pools"],
+      });
+    });
+    expect(await screen.findByText("全池奖品")).toBeInTheDocument();
+    expect(screen.queryByLabelText("奖池")).toBeNull();
+
+    // 翻第 2 页失败时保留服务端确认的「第 1 / 3 页」，且加载中禁用翻页按钮
+    let rejectNext: (reason: unknown) => void = () => {};
+    lotteryApi.records.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectNext = reject;
+        }),
+    );
+    const nextBtn = screen.getByRole("button", { name: "下一页" });
+    await userEvent.click(nextBtn);
+    expect(nextBtn).toBeDisabled();
+    expect(screen.getByText("第 1 / 3 页")).toBeInTheDocument();
+
+    await act(async () => {
+      rejectNext({ kind: "unexpectedResponse", message: "bad" });
+    });
+    expect(await screen.findByText(/中奖记录没有取到/)).toBeInTheDocument();
+    expect(screen.queryByText("第 2 / 3 页")).toBeNull();
+
+    // 点击重试成功后展示服务端确认的第 2 页
+    await userEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("第 2 / 3 页")).toBeInTheDocument();
   });
 });

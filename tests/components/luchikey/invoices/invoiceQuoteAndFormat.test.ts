@@ -10,6 +10,7 @@ import {
 } from "@/lib/api/relayInvoices";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import {
+  formatFeeRefundNote,
   isInvoiceBusinessRefusal,
   isValidTaxNo,
   normalizeTaxNo,
@@ -205,7 +206,31 @@ describe("invoice idempotency & error metadata interpolation", () => {
         metadata: { field: "title" },
         message: "too long",
       }),
-    ).toContain("title");
+    ).toContain("发票抬头");
+    expect(
+      relayErrorMessage(t, {
+        kind: "invalidRequest",
+        reason: "INVOICE_TEXT_TOO_LONG",
+        metadata: { field: "item_name" },
+        message: "too long",
+      }),
+    ).toContain("开票类目");
+    expect(
+      relayErrorMessage(t, {
+        kind: "conflict",
+        reason: "INVOICE_INVALID_STATUS",
+        metadata: { status: "awaiting_fee_payment" },
+        message: "invalid status",
+      }),
+    ).toContain("待支付手续费");
+    expect(
+      relayErrorMessage(t, {
+        kind: "conflict",
+        reason: "INVOICE_ORDER_UNAVAILABLE",
+        metadata: { order: "ORD-1", reason: "before_start" },
+        message: "order unavailable",
+      }),
+    ).not.toContain("before_start");
     expect(
       relayErrorMessage(t, {
         kind: "invalidRequest",
@@ -222,6 +247,50 @@ describe("invoice idempotency & error metadata interpolation", () => {
         message: "invoiced",
       }),
     ).toContain("INV20261220ABCD");
+  });
+
+  it("sanitizes internal lock_release_pending markers and localizes English fee refund notes", () => {
+    expect(
+      formatFeeRefundNote(t, "[lock_release_pending:invoice_cancelled]"),
+    ).toBe("");
+    expect(
+      formatFeeRefundNote(
+        t,
+        "[lock_release_pending:invoice_cancelled] auto refund failed: timeout",
+      ),
+    ).toBe("自动退款失败，已转人工处理");
+    expect(formatFeeRefundNote(t, "balance fee refunded")).toBe(
+      "手续费已退回账户余额",
+    );
+  });
+
+  it("maps live payment, refund, coupon, ticket, shop, and checkin reason codes", () => {
+    const codes = [
+      "PAYMENT_METHOD_CURRENCY_CONFLICT",
+      "PAYMENT_SUBTYPE_REQUIRED",
+      "PAYMENT_PROVIDER_UNAVAILABLE",
+      "PAYMENT_TYPE_NOT_SUPPORTED",
+      "PAYMENT_ORDER_NOT_FOUND",
+      "REFUND_DISABLED",
+      "REFUND_AMOUNT_EXCEEDED",
+      "COUPON_REQUEST_CHANGED",
+      "BINANCE_COUPON_UNSUPPORTED",
+      "OKX_COUPON_UNSUPPORTED",
+      "SHOP_BRIDGE_NOT_CONFIGURED",
+      "SUPPORT_TICKET_STATUS_INVALID",
+      "CHECKIN_ALREADY_COMPLETED",
+      "CHECKIN_UNAVAILABLE",
+      "CHECKIN_INACTIVITY_RESET",
+    ];
+    for (const reason of codes) {
+      const msg = relayErrorMessage(t, {
+        kind: "invalidRequest",
+        reason,
+        message: "raw",
+      });
+      expect(msg, reason).not.toBe("填写的内容有误，请检查后重试");
+      expect(msg, reason).not.toMatch(/^luchikey\./);
+    }
   });
 
   it("parses order_title on linked shop external orders", () => {

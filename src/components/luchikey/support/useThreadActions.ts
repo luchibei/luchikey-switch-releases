@@ -5,6 +5,7 @@ import {
   TICKET_BODY_MAX,
   ticketsApi,
   type TicketDetail,
+  type TicketMessage,
 } from "@/lib/api/relayTickets";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -45,6 +46,10 @@ export function useThreadActions({
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const [sending, setSending] = useState(false);
+  const [pendingReply, setPendingReply] = useState<{
+    ticketId: number;
+    message: TicketMessage;
+  } | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
   const working = useRef(false);
@@ -111,33 +116,24 @@ export function useThreadActions({
       return;
     }
     const optimistic = sendingMessage(body, Date.now());
-    queryClient.setQueryData<TicketDetail>(key, (current) =>
-      current
-        ? { ...current, messages: [...current.messages, optimistic] }
-        : current,
-    );
-    if (mountedRef.current) onReplyChange("");
+    if (mountedRef.current) {
+      setPendingReply({ ticketId: id, message: optimistic });
+      onReplyChange("");
+    }
     try {
       const detail = await ticketsApi.reply(id, body);
       await apply(detail, target);
     } catch (failure) {
       if (!isSameSessionTarget(queryClient, target)) return;
       // 没发出去：去掉「发送中」那条，草稿放回输入框
-      queryClient.setQueryData<TicketDetail>(key, (current) =>
-        current
-          ? {
-              ...current,
-              messages: current.messages.filter(
-                (message) => message.id !== optimistic.id,
-              ),
-            }
-          : current,
-      );
       if (mountedRef.current) onReplyChange(text);
       fail(failure);
     } finally {
       working.current = false;
-      if (mountedRef.current) setSending(false);
+      if (mountedRef.current) {
+        setSending(false);
+        setPendingReply(null);
+      }
     }
   };
 
@@ -175,6 +171,11 @@ export function useThreadActions({
 
   return {
     sending,
+    /** 发送中的乐观消息（id < 0），独立于查询缓存，轮询或聚焦刷新时不会被冲掉 */
+    pendingMessage:
+      pendingReply && pendingReply.ticketId === id
+        ? pendingReply.message
+        : null,
     busy,
     /** 有操作还没做完（回复、关闭、重新打开） */
     running: sending || busy !== null,

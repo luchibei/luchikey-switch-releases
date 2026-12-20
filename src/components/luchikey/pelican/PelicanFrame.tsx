@@ -36,13 +36,18 @@ function useBoxSize<T extends HTMLElement>() {
     const element = ref.current;
     if (!element) return;
     const measure = () => {
-      const rect = element.getBoundingClientRect();
+      // 优先读取未受 CSS transform（如弹窗 zoom-in-95 动画）影响的布局宽高；jsdom 为 0 时再回退 rect
+      let width = element.clientWidth;
+      let height = element.clientHeight;
+      if (width === 0 && height === 0) {
+        const rect = element.getBoundingClientRect();
+        width = rect.width;
+        height = rect.height;
+      }
       setSize((previous) =>
-        previous &&
-        previous.width === rect.width &&
-        previous.height === rect.height
+        previous && previous.width === width && previous.height === height
           ? previous
-          : { width: rect.width, height: rect.height },
+          : { width, height },
       );
     };
     measure();

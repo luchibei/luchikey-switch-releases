@@ -224,27 +224,40 @@ export function savePendingDrawBatch(
 
 export const savePendingDraw = savePendingDrawBatch;
 
-/** 发请求前把该键标为 `sent`：断网/崩掉后只重放 `sent`，绝不重放 `unsent` */
+/** 发请求前把该键标为 `sent`：断网/崩掉后只重放 `sent`，绝不重放 `unsent`；写入或回读失败返回 false */
 export function markPendingDrawSent(
   userId: number,
   poolId: number,
   key: string,
   now = Date.now(),
-): void {
-  if (!isPositiveInt(userId) || !isPositiveInt(poolId)) return;
+): boolean {
+  if (!isPositiveInt(userId) || !isPositiveInt(poolId)) return false;
   const all = readAll(now);
+  let found = false;
   let changed = false;
   const next = all.map((entry) => {
     if (!sameSlot(entry, userId, poolId)) return entry;
+    let entryChanged = false;
     const items = entry.items.map((item) => {
-      if (item.key !== key || item.state !== "unsent") return item;
+      if (item.key !== key) return item;
+      found = true;
+      if (item.state !== "unsent") return item;
       changed = true;
+      entryChanged = true;
       return { ...item, state: "sent" as const };
     });
-    return changed ? { ...entry, items } : entry;
+    return entryChanged ? { ...entry, items } : entry;
   });
-  if (!changed) return;
-  if (writeAll(next)) notify();
+  if (!found) return false;
+  if (!changed) return true;
+  if (!writeAll(next)) return false;
+  const verified = readAll(now).some(
+    (entry) =>
+      sameSlot(entry, userId, poolId) &&
+      entry.items.some((item) => item.key === key && item.state === "sent"),
+  );
+  if (verified) notify();
+  return verified;
 }
 
 /** 收到网关结果后把该键标为 `confirmed` 并缓存奖品结果 */

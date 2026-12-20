@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import {
   dropPendingDraw,
+  markPendingDrawSent,
   readPendingDraw,
+  readPendingDrawBatch,
   savePendingDraw,
   subscribePendingDraws,
   usePendingDrawKeys,
@@ -122,6 +124,29 @@ describe("lotteryDrawStore", () => {
   it("returns false when the value does not read back", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {});
     expect(savePendingDraw(42, 3, [K1])).toBe(false);
+  });
+
+  it("markPendingDrawSent returns false on storage write failure and leaves key unsent", () => {
+    expect(savePendingDraw(42, 3, [K1, K2, K3])).toBe(true);
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+    expect(markPendingDrawSent(42, 3, K1)).toBe(false);
+    expect(readPendingDrawBatch(42, 3)?.items[0]?.state).toBe("unsent");
+
+    // 静默写入失败（回读仍是 unsent）也返回 false
+    setItem.mockImplementation(() => {});
+    expect(markPendingDrawSent(42, 3, K1)).toBe(false);
+    expect(readPendingDrawBatch(42, 3)?.items[0]?.state).toBe("unsent");
+
+    setItem.mockRestore();
+    expect(markPendingDrawSent(42, 3, K1)).toBe(true);
+    expect(readPendingDrawBatch(42, 3)?.items[0]?.state).toBe("sent");
+    // 已经标记过的幂等调用返回 true；不存在的键返回 false
+    expect(markPendingDrawSent(42, 3, K1)).toBe(true);
+    expect(markPendingDrawSent(42, 3, "00000000-0000-4000-8000-000000000000")).toBe(false);
   });
 
   it("notifies subscribers on save, drop and storage events", () => {

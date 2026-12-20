@@ -28,6 +28,7 @@ import {
 import { formatUsd } from "@/lib/luchikey/format";
 import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import {
+  useAffiliate,
   useAffiliateEnabled,
   useTicketSummary,
 } from "../account/supportQueries";
@@ -117,6 +118,8 @@ export function WalletMoreLinks({
   const usableCount =
     useCouponList("available", { enabled: couponsOn && settingsKnown }).data
       ?.pages[0]?.total ?? 0;
+  // 开关关闭时后台拉取一次，确保冷启动缓存里未命中时仍能露出剩余可转返利（aff_quota > 0）
+  const residualAffiliate = useAffiliate(settingsKnown && !affiliateOn);
   const subscribeAffiliate = useCallback(
     (listener: () => void) => queryClient.getQueryCache().subscribe(listener),
     [queryClient],
@@ -127,11 +130,12 @@ export function WalletMoreLinks({
         ?.available ?? 0,
     [queryClient],
   );
-  const transferable = useSyncExternalStore(
+  const cachedTransferable = useSyncExternalStore(
     subscribeAffiliate,
     getTransferable,
     () => 0,
   );
+  const transferable = residualAffiliate.data?.available ?? cachedTransferable;
   const hasTransferable = transferable > 0;
   const ticketUnread = useTicketSummary().data?.unreadCount ?? 0;
   const [affiliateOpen, setAffiliateOpen] = useState(false);

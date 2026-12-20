@@ -453,12 +453,16 @@ export const invoicesApi = {
 
   list: (query?: {
     status?: InvoiceStatus | "";
+    invoiceNo?: string;
     page?: number;
     pageSize?: number;
   }): Promise<Page<Invoice>> =>
     relayCall("invoices.list", page(InvoiceSchema), {
       query: {
         ...(query?.status ? { status: query.status } : {}),
+        ...(query?.invoiceNo?.trim()
+          ? { invoice_no: query.invoiceNo.trim() }
+          : {}),
         ...(query?.page ? { page: String(query.page) } : {}),
         ...(query?.pageSize ? { page_size: String(query.pageSize) } : {}),
       },

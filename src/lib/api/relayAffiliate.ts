@@ -2,6 +2,7 @@ import { z } from "zod";
 import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 import { isRelayError } from "./relayAccount";
 import {
+  bool,
   list,
   num,
   optionalNum,
@@ -19,6 +20,38 @@ import {
  * 额度时也让人转。被邀请的人最多列最近 100 位，邮箱是网关打过码的。
  */
 export const AFFILIATE_INVITEES_LIMIT = 100;
+/** 邀请人解锁返利所需的累计充值门槛（美元） */
+export const INVITER_RECHARGE_THRESHOLD_USD = 50;
+/** 单名受邀好友累计返利上限（美元） */
+export const INVITEE_REBATE_CAP_USD = 200;
+
+const InviteeCouponRuleSchema = z
+  .object({
+    template_id: optionalNum(),
+    name: str(),
+    kind: str(),
+    currency: str("CNY"),
+    min_amount: num(),
+    value: num(),
+    max_discount: num(),
+    valid_days: num(30),
+    stackable: bool(),
+  })
+  .transform((coupon) => ({
+    templateId: coupon.template_id,
+    name: coupon.name,
+    kind: coupon.kind,
+    currency: coupon.currency,
+    minAmount: coupon.min_amount,
+    value: coupon.value,
+    maxDiscount: coupon.max_discount,
+    validDays: coupon.valid_days,
+    stackable: coupon.stackable,
+  }));
+
+export type AffiliateInviteeCouponRule = z.output<
+  typeof InviteeCouponRuleSchema
+>;
 
 const InviteeSchema = z
   .object({
@@ -47,6 +80,11 @@ const AffiliateSchema = z
     aff_frozen_quota: num(),
     aff_history_quota: num(),
     effective_rebate_rate_percent: num(),
+    effective_invitee_signup_balance: optionalNum(),
+    effective_invitee_signup_balance_limit: optionalNum(),
+    effective_invitee_signup_balance_granted: optionalNum(),
+    effective_invitee_signup_balance_remaining: optionalNum(),
+    effective_invitee_coupon: InviteeCouponRuleSchema.nullish(),
     invitees: list(InviteeSchema),
   })
   .transform((detail) => ({
@@ -60,6 +98,30 @@ const AffiliateSchema = z
     lifetime: detail.aff_history_quota,
     /** 返利比例（%） */
     ratePercent: detail.effective_rebate_rate_percent,
+    ...(detail.effective_invitee_signup_balance !== null
+      ? { inviteeSignupBalance: detail.effective_invitee_signup_balance }
+      : {}),
+    ...(detail.effective_invitee_signup_balance_limit !== null
+      ? {
+          inviteeSignupBalanceLimit:
+            detail.effective_invitee_signup_balance_limit,
+        }
+      : {}),
+    ...(detail.effective_invitee_signup_balance_granted !== null
+      ? {
+          inviteeSignupBalanceGranted:
+            detail.effective_invitee_signup_balance_granted,
+        }
+      : {}),
+    ...(detail.effective_invitee_signup_balance_remaining !== null
+      ? {
+          inviteeSignupBalanceRemaining:
+            detail.effective_invitee_signup_balance_remaining,
+        }
+      : {}),
+    ...(detail.effective_invitee_coupon
+      ? { inviteeCoupon: detail.effective_invitee_coupon }
+      : {}),
     invitees: detail.invitees,
   }));
 

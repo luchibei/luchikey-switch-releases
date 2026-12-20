@@ -41,7 +41,7 @@ export function draftFromFailedRequest(
     | "message"
   >,
 ): TicketPrefill {
-  const model = error.model || "—";
+  const model = error.model?.trim() || error.endpoint?.trim() || "—";
   const body = [
     line(t("luchikey.tickets.prefill.model"), model),
     line(t("luchikey.tickets.prefill.status"), error.statusCode),

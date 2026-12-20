@@ -128,7 +128,6 @@ export function SubscriptionCheckoutDialog({
   // 网关关了在线支付（订阅单也会被拒，比如刚被拒过一次、开关已经刷新）：只说原因，
   // 「去支付」不让点。只关余额直充时网关照常接订阅单，所以只看 paymentOff。
   const paymentOff = useTopUpState() === "paymentOff";
-  const shownError = paymentOff ? t("luchikey.pay.paymentDisabled") : error;
   // 关了又开：被拒的那条原因过时了，清掉，免得和能点的「去支付」矛盾
   useOnPaymentReopen(paymentOff, () => {
     if (!switchRefused) return;
@@ -195,6 +194,9 @@ export function SubscriptionCheckoutDialog({
     return {
       fxApplied,
       usdToCnyRate,
+      payCurrency,
+      totalMin: low.total,
+      totalMax: high.total,
       baseText: money(basePay),
       feeMax: rates.max,
       feeText: rangeText(low.fee, high.fee),
@@ -209,6 +211,35 @@ export function SubscriptionCheckoutDialog({
     cardMethod,
     locale,
   ]);
+
+  const limitProblem = useMemo(() => {
+    if (!preview || cardMethod || !effectiveMethod) return null;
+    const methodInfo = methodsMap.get(effectiveMethod);
+    if (!methodInfo) return null;
+    if (
+      Number.isFinite(methodInfo.singleMin) &&
+      methodInfo.singleMin > 0 &&
+      preview.totalMax < methodInfo.singleMin
+    ) {
+      return t("luchikey.pay.methodTooLow", {
+        min: formatPayAmount(methodInfo.singleMin, preview.payCurrency, locale),
+      });
+    }
+    if (
+      Number.isFinite(methodInfo.singleMax) &&
+      methodInfo.singleMax > 0 &&
+      preview.totalMin > methodInfo.singleMax
+    ) {
+      return t("luchikey.pay.methodTooHigh", {
+        max: formatPayAmount(methodInfo.singleMax, preview.payCurrency, locale),
+      });
+    }
+    return null;
+  }, [preview, cardMethod, effectiveMethod, methodsMap, locale, t]);
+
+  const shownError = paymentOff
+    ? t("luchikey.pay.paymentDisabled")
+    : (error ?? limitProblem);
 
   const hasExistingSub = useMemo(() => {
     if (!effectivePlan) return false;
@@ -230,6 +261,7 @@ export function SubscriptionCheckoutDialog({
       !effectivePlan ||
       !effectiveMethod ||
       paymentOff ||
+      limitProblem ||
       submittingRef.current ||
       submitting
     ) {
@@ -373,7 +405,10 @@ export function SubscriptionCheckoutDialog({
                       type="button"
                       disabled={submitting}
                       aria-pressed={active}
-                      onClick={() => setSelectedPlanId(plan.id)}
+                      onClick={() => {
+                        setSelectedPlanId(plan.id);
+                        setError(null);
+                      }}
                       className={`rounded-2xl border p-3 text-left motion-safe:transition-colors ${
                         active
                           ? "border-[var(--lk-link)] bg-[var(--lk-selected)]"
@@ -439,7 +474,10 @@ export function SubscriptionCheckoutDialog({
                         disabled={submitting}
                         aria-pressed={selected}
                         variant={selected ? "primary" : "outline"}
-                        onClick={() => setSelectedMethod(key)}
+                        onClick={() => {
+                          setSelectedMethod(key);
+                          setError(null);
+                        }}
                       >
                         {methodLabel(t, key, info?.displayName)}
                       </PillButton>
@@ -508,7 +546,12 @@ export function SubscriptionCheckoutDialog({
             {t("common.cancel")}
           </PillButton>
           <PillButton
-            disabled={!effectivePlan || !effectiveMethod || paymentOff}
+            disabled={
+              !effectivePlan ||
+              !effectiveMethod ||
+              paymentOff ||
+              Boolean(limitProblem)
+            }
             loading={submitting}
             onClick={() => void submit()}
           >

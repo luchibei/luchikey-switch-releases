@@ -20,7 +20,11 @@ const pelicanApi = vi.hoisted(() => ({ list: vi.fn(), item: vi.fn() }));
 const account = vi.hoisted(() => ({
   signedIn: true,
   loading: false,
-  status: { signedIn: true, user: { id: 42 } },
+  status: { signedIn: true, user: { id: 42 } } as {
+    signedIn: boolean;
+    user: { id: number };
+    effectiveOrigin?: string;
+  },
   openLogin: vi.fn(),
   reportError: vi.fn(),
 }));
@@ -72,6 +76,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  account.status = { signedIn: true, user: { id: 42 } };
   relayAccountApi.status.mockReset().mockResolvedValue(SIGNED_IN);
   pelicanApi.list.mockReset().mockResolvedValue(showcase({ apiEnabled: true }));
   pelicanApi.item
@@ -183,5 +188,21 @@ describe("PelicanApiDialog", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("lk-pelican-api")).toBeNull(),
     );
+  });
+
+  it("uses status.effectiveOrigin for endpoints and curl examples on mirror domains", async () => {
+    account.status = {
+      signedIn: true,
+      user: { id: 42 },
+      effectiveOrigin: "https://sub2api.luchikey.cn",
+    };
+    renderPage();
+    const dialog = await openApiDialog();
+    const cnManifest =
+      "https://sub2api.luchikey.cn/api/v1/public/pelican-showcase";
+    expect(within(dialog).getByText(`GET ${cnManifest}`)).toBeInTheDocument();
+    expect(
+      within(dialog).getByTestId("lk-pelican-api-manifest"),
+    ).toHaveTextContent(cnManifest);
   });
 });

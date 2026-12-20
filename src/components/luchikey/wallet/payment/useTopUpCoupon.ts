@@ -36,24 +36,25 @@ interface TopUpCouponInput {
 }
 
 /**
- * 预选或选中的券在新取到的可用列表里没有了：只在列表数据更新时换成「不用券」一次，
+ * 预选或选中的券在新取到的可用列表里没有了：只在列表数据更新且已稳定时换成「不用券」一次，
  * 不和用户手动选券互相覆盖（用户只能从列表里选，选到的一定在列表里）。
  */
 function useResetWhenGone(
   data: readonly UserCoupon[] | undefined,
   dataUpdatedAt: number,
+  settled: boolean,
   selectedId: number | null,
   onGone: () => void,
 ) {
   const onGoneRef = useRef(onGone);
   onGoneRef.current = onGone;
   useEffect(() => {
-    if (!data || selectedId === null) return;
+    if (!settled || !data || selectedId === null) return;
     if (data.some((coupon) => coupon.id === selectedId)) return;
     onGoneRef.current();
-    // 只看数据什么时候更新：选中项变了不用再查（选得到的都在列表里）
+    // 只看数据更新与刷新落地：选中项变了不用再查（选得到的都在列表里）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dataUpdatedAt]);
+  }, [dataUpdatedAt, settled]);
 }
 
 /**
@@ -68,17 +69,52 @@ export function useTopUpCoupon({
   initialCoupon = null,
 }: TopUpCouponInput): TopUpCoupon {
   const usable = useUsableCoupons(enabled);
-  const [selectedId, setSelectedId] = useState<number | null>(
-    initialCoupon?.id ?? null,
-  );
+  const initialId = initialCoupon?.id ?? null;
+  const [selectedId, setSelectedId] = useState<number | null>(initialId);
   const [goneName, setGoneName] = useState<string | null>(null);
   // 选中那张的名字：它从列表里消失后还要能说出是哪一张
   const chosenRef = useRef<UserCoupon | null>(initialCoupon);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // 缓存里的 usable 列表可能还是 30s 前旧数据（还没包含刚领到的 initialCoupon）：
+  // 命中缓存但缺少 initialCoupon 时主动 refetch 一次，落地前先别重置 selectedId
+  const [initialRefetchSettled, setInitialRefetchSettled] = useState(
+    () =>
+      !(
+        initialId !== null &&
+        usable.data !== undefined &&
+        !usable.data.some((coupon) => coupon.id === initialId)
+      ),
+  );
+  const initialRefetchStartedRef = useRef(false);
+  useEffect(() => {
+    if (initialRefetchSettled || !enabled || initialRefetchStartedRef.current) {
+      return;
+    }
+    initialRefetchStartedRef.current = true;
+    void usable.refetch().finally(() => {
+      if (mountedRef.current) setInitialRefetchSettled(true);
+    });
+  }, [enabled, initialRefetchSettled, usable]);
+
   const coupons = useMemo(() => sortByExpiry(usable.data ?? []), [usable.data]);
-  useResetWhenGone(usable.data, usable.dataUpdatedAt, selectedId, () => {
-    setGoneName(chosenRef.current?.name ?? "");
-    setSelectedId(null);
-  });
+  const settled = initialRefetchSettled && !usable.isFetching && !usable.isError;
+  useResetWhenGone(
+    usable.data,
+    usable.dataUpdatedAt,
+    settled,
+    selectedId,
+    () => {
+      setGoneName(chosenRef.current?.name ?? "");
+      setSelectedId(null);
+    },
+  );
   const selected = coupons.find((coupon) => coupon.id === selectedId) ?? null;
   const usableNow =
     enabled &&
@@ -97,7 +133,9 @@ export function useTopUpCoupon({
   };
   return {
     coupons,
-    loading: enabled && !usable.data && !usable.isError,
+    loading:
+      enabled &&
+      ((!usable.data && !usable.isError) || !initialRefetchSettled),
     loadFailed: usable.isError && !usable.data,
     reload: () => void usable.refetch(),
     selectedId,

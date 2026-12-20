@@ -68,7 +68,12 @@ vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@/lib/clipboard", () => ({ copyText }));
 
 import { LotteryPage } from "@/components/luchikey/lottery/LotteryPage";
-import { readPendingDraw } from "@/lib/luchikey/lotteryDrawStore";
+import {
+  markPendingDrawConfirmed,
+  markPendingDrawSent,
+  readPendingDraw,
+  savePendingDrawBatch,
+} from "@/lib/luchikey/lotteryDrawStore";
 
 const KEYS = [
   "11111111-1111-4111-8111-111111111111",
@@ -272,9 +277,26 @@ describe("multi draws", () => {
     view.unmount();
     second.resolve(draw({ id: 2 }));
     await new Promise((done) => setTimeout(done, 0));
-    // 卸载后不再发第 3 个请求，键都还在
+    // 卸载后不再发第 3 个请求，键都还在，但已经确认的 2 次仍刷新余额与奖池缓存
     expect(lotteryApi.draw).toHaveBeenCalledTimes(2);
     expect(stored()).toEqual(KEYS.slice(0, 3));
+    expect(view.invalidate).toHaveBeenCalledWith({ queryKey: LOTTERY_ALL });
+    expect(view.invalidate).toHaveBeenCalledWith({
+      queryKey: relayQueryKeys.status,
+    });
+  });
+
+  it("explains shortage when continuing remaining draws requires more tickets than available", async () => {
+    savePendingDrawBatch(42, 3, KEYS.slice(0, 3));
+    markPendingDrawSent(42, 3, KEYS[0]);
+    markPendingDrawConfirmed(42, 3, KEYS[0], draw({ id: 1 }));
+    // 剩余 2 次未发出，但奖池只剩 1 次可用
+    lotteryApi.pools.mockResolvedValue([pool({ available: 1 })]);
+    renderPage();
+    const poolCard = await card();
+    const cont = within(poolCard).getByRole("button", { name: "继续剩余 2 次" });
+    expect(cont).toBeDisabled();
+    expect(within(poolCard).getByText("可抽次数不足 2 次")).toBeInTheDocument();
   });
 
   it("totals only the balance prizes and shows text prizes in full", async () => {

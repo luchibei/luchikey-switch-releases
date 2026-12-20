@@ -61,8 +61,8 @@ export interface DrawBatchOptions {
   draw: (poolId: number, key: string) => Promise<LotteryDraw>;
   /** 每发一个请求前问一次：页面已卸载、账号换了就停下（键留在存储里） */
   shouldContinue: () => boolean;
-  /** 每发一个请求前调用（把该键标为已发出 `sent`） */
-  onBeforeItem?: (key: string) => void;
+  /** 每发一个请求前调用（把该键标为已发出 `sent`）；返回 false 时终止并拒绝发起请求 */
+  onBeforeItem?: (key: string) => boolean | void;
   /** 单个键拿到结果后立即调用（标为 `confirmed` 并缓存奖品） */
   onItemConfirmed?: (key: string, draw: LotteryDraw) => void;
   /** 每确认一个结果调用一次（进度「抽奖中 2/3…」） */
@@ -99,7 +99,20 @@ export async function runDrawBatch({
     if (!shouldContinue()) {
       return { completed, total, error: null, errorClass: null, stopped: true };
     }
-    onBeforeItem?.(key);
+    if (onBeforeItem?.(key) === false) {
+      const error = {
+        kind: "local" as const,
+        reason: "LOTTERY_SAVE_KEY_FAILED",
+        message: "Failed to persist pending draw key state",
+      };
+      return {
+        completed,
+        total,
+        error,
+        errorClass: classifyDrawError(error),
+        stopped: false,
+      };
+    }
     try {
       const drawn = await draw(poolId, key);
       onItemConfirmed?.(key, drawn);

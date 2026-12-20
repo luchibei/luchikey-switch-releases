@@ -213,6 +213,7 @@ function BalanceEventsPane() {
             size="sm"
             variant="outline"
             className="self-start"
+            loading={query.isFetching}
             onClick={() => void query.refetch()}
           >
             {t("common.retry")}
@@ -287,6 +288,30 @@ function BalanceEventsPane() {
             );
           })}
         </ul>
+      )}
+
+      {query.isError && items.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <FormErrorAlert>
+            {t("luchikey.billingLedger.loadFailed", {
+              error: relayErrorMessage(t, query.error),
+              defaultValue: `账单加载失败：${relayErrorMessage(t, query.error)}`,
+            })}
+          </FormErrorAlert>
+          <PillButton
+            size="sm"
+            variant="outline"
+            className="self-start"
+            loading={query.isFetchingNextPage || query.isFetching}
+            onClick={() =>
+              void (query.isFetchNextPageError
+                ? query.fetchNextPage()
+                : query.refetch())
+            }
+          >
+            {t("common.retry")}
+          </PillButton>
+        </div>
       )}
 
       {query.hasNextPage && (
@@ -378,6 +403,7 @@ function AutoCreditPane() {
             size="sm"
             variant="outline"
             className="self-start"
+            loading={query.isFetching}
             onClick={() => void query.refetch()}
           >
             {t("common.retry")}
@@ -439,6 +465,30 @@ function AutoCreditPane() {
             </li>
           ))}
         </ul>
+      )}
+
+      {query.isError && entries.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <FormErrorAlert>
+            {t("luchikey.billingLedger.loadFailed", {
+              error: relayErrorMessage(t, query.error),
+              defaultValue: `账单加载失败：${relayErrorMessage(t, query.error)}`,
+            })}
+          </FormErrorAlert>
+          <PillButton
+            size="sm"
+            variant="outline"
+            className="self-start"
+            loading={query.isFetchingNextPage || query.isFetching}
+            onClick={() =>
+              void (query.isFetchNextPageError
+                ? query.fetchNextPage()
+                : query.refetch())
+            }
+          >
+            {t("common.retry")}
+          </PillButton>
+        </div>
       )}
 
       {query.hasNextPage && (

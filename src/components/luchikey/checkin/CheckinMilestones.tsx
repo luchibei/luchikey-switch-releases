@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
-import { Check, Info } from "lucide-react";
-import { StatusPill } from "@/components/luchikey/kit";
+import { Check, Info, TriangleAlert } from "lucide-react";
+import { PillButton, StatusPill } from "@/components/luchikey/kit";
 import type { CheckinStatus } from "@/lib/api/relayCheckin";
 import { formatUsd } from "@/lib/luchikey/format";
 import { formatPayAmount } from "@/lib/luchikey/payment";
@@ -12,10 +12,17 @@ const MAX_MILESTONE_DAYS = 26;
 interface CheckinMilestonesProps {
   status: CheckinStatus;
   locale: string;
+  tempBalance?: number;
+  onRecharge?: () => void;
 }
 
 /** 本月累计 7 / 15 / 26 天的里程碑格子 + 量规式进度条 */
-export function CheckinMilestones({ status, locale }: CheckinMilestonesProps) {
+export function CheckinMilestones({
+  status,
+  locale,
+  tempBalance,
+  onRecharge,
+}: CheckinMilestonesProps) {
   const { t } = useTranslation();
   const states = milestoneStates(status);
   const allDone =
@@ -43,7 +50,7 @@ export function CheckinMilestones({ status, locale }: CheckinMilestonesProps) {
                 {t("luchikey.checkin.days", { days: milestone.days })}
               </span>
               {milestone.isNext && (
-                <span className="rounded-full bg-[var(--lk-badge-purple-bg)] px-1.5 text-[10px] font-bold leading-[15px] text-[var(--lk-badge-purple-fg)]">
+                <span className="rounded-full bg-[var(--lk-badge-purple-bg)] px-1.5 text-badge font-bold leading-[15px] text-[var(--lk-badge-purple-fg)]">
                   {t("luchikey.checkinBoard.nextBadge")}
                 </span>
               )}
@@ -83,12 +90,44 @@ export function CheckinMilestones({ status, locale }: CheckinMilestonesProps) {
                 })
               )}
             </p>
+            {!milestone.claimed &&
+              milestone.standardReward !== undefined &&
+              milestone.standardReward > milestone.reward && (
+                <p className="m-0 mt-0.5 text-badge leading-3.5 text-[var(--lk-ink-3)]">
+                  {milestone.paidEligible === false
+                    ? milestone.fallback && milestone.reward > 0
+                      ? t("luchikey.checkinPolicy.milestoneFallback", {
+                          standard: formatUsd(
+                            milestone.standardReward,
+                            locale,
+                          ),
+                          defaultValue: `未达充值门槛，降档（标准 ${formatUsd(milestone.standardReward, locale)}）`,
+                        })
+                      : t("luchikey.checkinPolicy.milestoneNeedPaid", {
+                          standard: formatUsd(
+                            milestone.standardReward,
+                            locale,
+                          ),
+                          defaultValue: `达充值门槛解锁 ${formatUsd(milestone.standardReward, locale)}`,
+                        })
+                    : milestone.capLimited
+                      ? t("luchikey.checkinPolicy.milestoneCapNote", {
+                          standard: formatUsd(
+                            milestone.standardReward,
+                            locale,
+                          ),
+                          defaultValue: `受上限限制（标准 ${formatUsd(milestone.standardReward, locale)}）`,
+                        })
+                      : null}
+                </p>
+              )}
           </li>
         ))}
       </ul>
 
       <div
         role="meter"
+        aria-label={t("luchikey.checkin.milestonesTitle")}
         aria-valuemin={0}
         aria-valuemax={MAX_MILESTONE_DAYS}
         aria-valuenow={meterNow}
@@ -144,6 +183,30 @@ export function CheckinMilestones({ status, locale }: CheckinMilestonesProps) {
               )}
             </div>
             {status.policy.hybridEnabled &&
+              typeof status.policy.qualifyingPrincipalBalance === "number" && (
+                <p className="lk-num m-0 text-[var(--lk-ink-3)]">
+                  {t("luchikey.checkinPolicy.qualifyingPrincipal", {
+                    amount: formatUsd(
+                      status.policy.qualifyingPrincipalBalance,
+                      locale,
+                    ),
+                    defaultValue: `合格充值本金 ${formatUsd(status.policy.qualifyingPrincipalBalance, locale)}`,
+                  })}
+                </p>
+              )}
+            {status.policy.hybridEnabled &&
+              typeof status.policy.spendableCheckinBalance === "number" && (
+                <p className="lk-num m-0 text-[var(--lk-ink-3)]">
+                  {t("luchikey.checkinPolicy.spendableCheckin", {
+                    amount: formatUsd(
+                      status.policy.spendableCheckinBalance,
+                      locale,
+                    ),
+                    defaultValue: `当前可用签到额度 ${formatUsd(status.policy.spendableCheckinBalance, locale)}`,
+                  })}
+                </p>
+              )}
+            {status.policy.hybridEnabled &&
               status.policy.hybridRemainingCapUsd !== null && (
                 <p className="lk-num m-0 text-[var(--lk-ink-3)]">
                   {t("luchikey.checkinPolicy.hybridRemaining", {
@@ -154,6 +217,76 @@ export function CheckinMilestones({ status, locale }: CheckinMilestonesProps) {
                     defaultValue: `本期匹配剩余上限 ${formatUsd(status.policy.hybridRemainingCapUsd, locale)}`,
                   })}
                 </p>
+              )}
+            {status.policy.hybridEnabled &&
+              (tempBalance ?? 0) > 0 &&
+              typeof status.policy.qualifyingPrincipalBalance === "number" &&
+              status.policy.qualifyingPrincipalBalance <= 0 && (
+                <div
+                  data-testid="lk-checkin-principal-unlock"
+                  className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[11.5px] leading-4 text-[var(--lk-status-warn-fg)]"
+                >
+                  <span className="flex min-w-0 flex-1 items-start gap-1.5">
+                    <TriangleAlert
+                      aria-hidden="true"
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                    />
+                    <span>
+                      {t("luchikey.checkinPolicy.principalUnlockNotice", {
+                        amount: formatUsd(tempBalance ?? 0, locale),
+                        defaultValue: `当前有 ${formatUsd(tempBalance ?? 0, locale)} 签到临时余额，因合格充值本金为 $0.00 暂不可抵扣；充值后即可按混合比例解锁使用。`,
+                      })}
+                    </span>
+                  </span>
+                  {onRecharge && (
+                    <PillButton size="sm" variant="soft" onClick={onRecharge}>
+                      {t("luchikey.checkinPolicy.goRecharge", {
+                        defaultValue: "去充值",
+                      })}
+                    </PillButton>
+                  )}
+                </div>
+              )}
+            {status.policy.enforced &&
+              status.policy.remainingLifetimeUsd <= 0 && (
+                <div
+                  data-testid="lk-checkin-zero-cap"
+                  className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[11.5px] leading-4 text-[var(--lk-status-warn-fg)]"
+                >
+                  <span className="flex min-w-0 flex-1 items-start gap-1.5">
+                    <TriangleAlert
+                      aria-hidden="true"
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                    />
+                    <span>
+                      {status.policy.lifetimeCapUsd <= 0
+                        ? status.policy.minNetPaidCny > 0
+                          ? t("luchikey.checkinPolicy.zeroCapNotice", {
+                              min: formatPayAmount(
+                                status.policy.minNetPaidCny,
+                                "CNY",
+                                locale,
+                              ),
+                              defaultValue: `当前累计签到发放上限为 $0.00，完成充值（门槛 ${formatPayAmount(status.policy.minNetPaidCny, "CNY", locale)}）后即可提升签到额度上限。`,
+                            })
+                          : t("luchikey.checkinPolicy.zeroCapNoticeNoMin", {
+                              defaultValue:
+                                "当前累计签到发放上限为 $0.00，充值后即可提升签到额度上限。",
+                            })
+                        : t("luchikey.checkinPolicy.capExhaustedNotice", {
+                            defaultValue:
+                              "累计签到奖励上限已用完，继续充值可提升签到额度上限。",
+                          })}
+                    </span>
+                  </span>
+                  {onRecharge && (
+                    <PillButton size="sm" variant="soft" onClick={onRecharge}>
+                      {t("luchikey.checkinPolicy.goRecharge", {
+                        defaultValue: "去充值",
+                      })}
+                    </PillButton>
+                  )}
+                </div>
               )}
             {status.policy.minNetPaidCny > 0 && (
               <p className="lk-num m-0 text-[var(--lk-ink-3)]">

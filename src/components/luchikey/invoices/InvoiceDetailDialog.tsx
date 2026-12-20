@@ -27,7 +27,7 @@ import { formatDateTime } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { formatCny } from "./invoiceFormat";
+import { formatCny, formatFeeRefundNote } from "./invoiceFormat";
 import { useInvoiceDetail } from "./invoiceQueries";
 import {
   FeeRefundStatusPill,
@@ -103,6 +103,7 @@ export async function runInvoiceFileDownload(
 interface InvoiceDetailDialogProps {
   invoiceId: number | null;
   summaryRow?: Invoice | null;
+  cancelling?: boolean;
   onClose: () => void;
   onPayFee?: (invoice: Invoice) => void;
   onEditHeader?: (invoice: Invoice) => void;
@@ -112,6 +113,7 @@ interface InvoiceDetailDialogProps {
 export function InvoiceDetailDialog({
   invoiceId,
   summaryRow,
+  cancelling = false,
   onClose,
   onPayFee,
   onEditHeader,
@@ -140,6 +142,7 @@ export function InvoiceDetailDialog({
     invoice?.status === "awaiting_fee_payment" || invoice?.status === "pending";
   const canPayFee = invoice?.status === "awaiting_fee_payment";
   const canDownload = invoice?.status === "issued";
+  const formattedRefundNote = formatFeeRefundNote(t, invoice?.feeRefundNote);
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
@@ -234,18 +237,18 @@ export function InvoiceDetailDialog({
                   </div>
                   {invoice.feeRefundRef && (
                     <span className="lk-num text-[var(--lk-ink-2)]">
-                      {t("luchikey.invoices.detail.feeRefundRef", {
-                        defaultValue: "退款单号",
+                      {t("luchikey.invoices.detail.feeRefundRefLine", {
+                        ref: invoice.feeRefundRef,
+                        defaultValue: `退款单号：${invoice.feeRefundRef}`,
                       })}
-                      ：{invoice.feeRefundRef}
                     </span>
                   )}
-                  {invoice.feeRefundNote && (
+                  {formattedRefundNote && (
                     <span className="text-[var(--lk-ink-3)]">
-                      {t("luchikey.invoices.detail.feeRefundNote", {
-                        defaultValue: "退款说明",
+                      {t("luchikey.invoices.detail.feeRefundNoteLine", {
+                        note: formattedRefundNote,
+                        defaultValue: `退款说明：${formattedRefundNote}`,
                       })}
-                      ：{invoice.feeRefundNote}
                     </span>
                   )}
                 </div>
@@ -504,6 +507,8 @@ export function InvoiceDetailDialog({
             <PillButton
               variant="danger"
               className="me-auto"
+              loading={cancelling}
+              disabled={cancelling}
               onClick={() => onCancel(invoice)}
             >
               {invoice.status === "awaiting_fee_payment"
@@ -583,7 +588,10 @@ function CopyMetaRow({
         <span className={`break-all ${mono ? "lk-num" : ""}`}>{value}</span>
         <button
           type="button"
-          aria-label={label}
+          aria-label={t("luchikey.invoices.detail.copyField", {
+            label,
+            defaultValue: `复制${label}`,
+          })}
           onClick={() =>
             void copy(value, {
               successMessage: t("luchikey.invoices.detail.copied", {

@@ -1,6 +1,14 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronRight, Copy, Headset } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  Headset,
+  Mail,
+  QrCode,
+} from "lucide-react";
 import {
   IconCircleButton,
   PillButton,
@@ -8,9 +16,16 @@ import {
   useCopyFeedback,
 } from "@/components/luchikey/kit";
 import type { ContactChannel } from "@/lib/api/relayUsage";
+import { toast } from "@/lib/toast";
 import { useContactSupport } from "./ContactCenter";
-import { channelLook } from "./contactChannels";
+import {
+  channelHref,
+  channelLook,
+  isMailtoHref,
+  safeHttpsUrl,
+} from "./contactChannels";
 import { channelName } from "./contactText";
+import { openChannelLink } from "./openChannelLink";
 
 /** 卡片上直接列出的渠道个数（其余的在「查看全部」里） */
 const SUMMARY_COUNT = 2;
@@ -68,6 +83,7 @@ export function ContactChannelSummary({
           <SummaryRow
             key={channel.id || `${channel.type}:${channel.value}:${index}`}
             channel={channel}
+            onOpenAll={() => contact.open()}
           />
         ))}
       </ul>
@@ -75,12 +91,37 @@ export function ContactChannelSummary({
   );
 }
 
-/** 卡片上的一行：图标、名字、号码，右边复制（没有号码的只有链接：交给「查看全部」） */
-function SummaryRow({ channel }: { channel: ContactChannel }) {
+/** 卡片上的一行：图标、名字、号码，右边复制；仅配置链接或二维码时提供打开链接 / 查看二维码入口 */
+function SummaryRow({
+  channel,
+  onOpenAll,
+}: {
+  channel: ContactChannel;
+  onOpenAll: () => void;
+}) {
   const { t } = useTranslation();
   const { copied, copy } = useCopyFeedback();
   const look = channelLook(channel.type);
   const name = channelName(t, channel);
+  const href = channelHref(channel);
+  const isEmail = href ? isMailtoHref(href) : false;
+  const qrUrl = safeHttpsUrl(channel.qrUrl);
+
+  const handleOpenHref = () => {
+    if (!href) return;
+    void openChannelLink(href).catch(() => {
+      if (isEmail) {
+        toast.error(
+          t("luchikey.contact.mailFailed", {
+            address: href.slice("mailto:".length),
+          }),
+        );
+      } else {
+        toast.error(t("luchikey.contact.openFailed", { url: href }));
+      }
+    });
+  };
+
   return (
     <li className="flex items-center gap-2.5 rounded-[14px] bg-[var(--lk-raised)] py-1 pe-1 ps-2 lk-shadow-chip">
       <RoundBadge icon={look.icon} tone={look.tone} size={28} />
@@ -88,9 +129,9 @@ function SummaryRow({ channel }: { channel: ContactChannel }) {
         {name}
       </span>
       <span className="lk-num min-w-0 flex-1 select-text truncate text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
-        {channel.value}
+        {channel.value || channel.description || (href && !isEmail ? href : "")}
       </span>
-      {channel.value && (
+      {channel.value ? (
         <IconCircleButton
           icon={copied ? Check : Copy}
           size={32}
@@ -103,6 +144,35 @@ function SummaryRow({ channel }: { channel: ContactChannel }) {
             })
           }
         />
+      ) : (
+        (href || qrUrl) && (
+          <div className="flex shrink-0 items-center gap-0.5">
+            {href && (
+              <IconCircleButton
+                icon={isEmail ? Mail : ExternalLink}
+                size={32}
+                variant="ghost"
+                aria-label={t(
+                  isEmail
+                    ? "luchikey.contact.sendEmailTo"
+                    : "luchikey.contact.openLink",
+                  { name },
+                )}
+                onClick={handleOpenHref}
+              />
+            )}
+            {qrUrl && (
+              <IconCircleButton
+                icon={QrCode}
+                size={32}
+                variant="ghost"
+                aria-haspopup="dialog"
+                aria-label={t("luchikey.contact.showQr", { name })}
+                onClick={onOpenAll}
+              />
+            )}
+          </div>
+        )
       )}
     </li>
   );

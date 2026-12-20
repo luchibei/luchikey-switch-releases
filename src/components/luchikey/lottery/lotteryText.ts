@@ -14,6 +14,7 @@ const LOTTERY_REASON_KEYS: Record<string, string> = {
   LOTTERY_POOL_NOT_FOUND: "luchikey.lottery.errors.poolNotFound",
   LOTTERY_KEY_REUSED: "luchikey.lottery.errors.keyReused",
   LOTTERY_INVALID_INVITE_RULE: "luchikey.lottery.errors.inviteRule",
+  LOTTERY_SAVE_KEY_FAILED: "luchikey.lottery.saveKeyFailed",
 };
 
 /** 抽奖相关的出错提示：抽奖自己的原因码先认，其余按通用的说 */
