@@ -122,6 +122,12 @@ const zh: Messages = {
     sectionLabel: "价格页视图",
     sectionPricing: "模型定价",
     sectionChannels: "可用渠道",
+    performance: {
+      windowLabel: "近 24h",
+      successRate: "成功率 {{percent}}%",
+      avgTtft: "首字 {{value}}",
+      avgLatency: "平均耗时 {{value}}",
+    },
     channels: {
       searchPlaceholder: "搜索渠道名、分组或模型…",
       groupsLabel: "所属分组",
@@ -261,6 +267,12 @@ const zhTW: Messages = {
     sectionLabel: "價格頁檢視",
     sectionPricing: "模型定價",
     sectionChannels: "可用渠道",
+    performance: {
+      windowLabel: "近 24h",
+      successRate: "成功率 {{percent}}%",
+      avgTtft: "首字 {{value}}",
+      avgLatency: "平均耗時 {{value}}",
+    },
     channels: {
       searchPlaceholder: "搜尋渠道名稱、分組或模型…",
       groupsLabel: "所屬分組",
@@ -405,6 +417,12 @@ const en: Messages = {
     sectionLabel: "Pricing view",
     sectionPricing: "Model pricing",
     sectionChannels: "Available channels",
+    performance: {
+      windowLabel: "24h",
+      successRate: "Success {{percent}}%",
+      avgTtft: "TTFT {{value}}",
+      avgLatency: "Latency {{value}}",
+    },
     channels: {
       searchPlaceholder: "Search channel, group, or model…",
       groupsLabel: "Groups",

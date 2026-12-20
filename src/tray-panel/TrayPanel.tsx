@@ -1754,6 +1754,7 @@ export function TrayPanel() {
                   refreshKey={shownCount}
                   visible={panelVisible && tab === "usage"}
                   luchikeySignedIn={Boolean(state?.luchikey?.signedIn)}
+                  luchikeyAccountLabel={state?.luchikey?.accountLabel ?? null}
                 />
               </Suspense>
             )}
@@ -1871,14 +1872,14 @@ function LuchikeyTrayCard({
     luchikey.signedIn &&
     luchikey.subscriptionRemainingPercent == null;
   const dashboardQuery = useQuery({
-    queryKey: ["tray-panel-relay-dashboard"],
+    queryKey: ["tray-panel-relay-dashboard", luchikey.accountLabel ?? ""],
     queryFn: () => relayAccountApi.dashboard(),
     enabled: needDashboard,
     staleTime: 60_000,
     retry: false,
   });
   const subscriptionsQuery = useQuery({
-    queryKey: ["tray-panel-relay-subscriptions"],
+    queryKey: ["tray-panel-relay-subscriptions", luchikey.accountLabel ?? ""],
     // zod 模式与订阅接口只在托盘弹窗真正需要订阅进度时才加载，不拖慢弹出首帧
     queryFn: async () => {
       const { subscriptionsApi } = await import("@/lib/api/relaySubscriptions");

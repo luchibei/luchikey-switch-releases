@@ -143,6 +143,30 @@ describe("UsageLogTable", () => {
     expect(screen.getByText("req-table-1")).toBeInTheDocument();
   });
 
+  it("toggles row detail with Enter and Space keys on the focused table row", async () => {
+    const user = userEvent.setup();
+    const qc = createTestQueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <UsageLogTable
+          logs={logsQuery}
+          sort={{ by: "created_at", order: "desc" }}
+          onSortChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    const dataRow = screen.getByText("claude-sonnet-4-6").closest("tr")!;
+    expect(dataRow).toHaveAttribute("tabindex", "0");
+    dataRow.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByText("req-table-1")).toBeInTheDocument();
+
+    dataRow.focus();
+    await user.keyboard(" ");
+    expect(screen.queryByText("req-table-1")).toBeNull();
+  });
+
   it("falls back to default columns on invalid localStorage JSON", () => {
     localStorage.setItem("luchikey-usage-table-columns", "{bad");
     const qc = createTestQueryClient();

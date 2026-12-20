@@ -523,11 +523,29 @@ const UsageTableRow = memo(function UsageTableRow({
     onToggle(log.id);
   };
 
+  const handleRowKeyDown = (
+    event: React.KeyboardEvent<HTMLTableRowElement>,
+  ) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const target = event.target as HTMLElement | null;
+    if (
+      target &&
+      target !== event.currentTarget &&
+      target.closest("button, a, input, select, textarea")
+    ) {
+      return;
+    }
+    event.preventDefault();
+    onToggle(log.id);
+  };
+
   return (
     <Fragment>
       <tr
+        tabIndex={0}
         onClick={handleRowClick}
-        className="group min-h-[44px] cursor-pointer border-b border-[var(--lk-chart-grid)] hover:bg-[var(--lk-fill)]"
+        onKeyDown={handleRowKeyDown}
+        className="group min-h-[44px] cursor-pointer border-b border-[var(--lk-chart-grid)] hover:bg-[var(--lk-fill)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--lk-link)]"
       >
         {columns.map((col) => (
           <td

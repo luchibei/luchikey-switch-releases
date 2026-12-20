@@ -9,6 +9,7 @@ import { EDITION } from "@/config/edition";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
 import { AppearanceMenu } from "../shell/AppearanceMenu";
 import { LanguageMenu } from "../shell/LanguageMenu";
+import { MirrorOriginButton } from "../shell/MirrorOriginMenu";
 
 /**
  * 左边留白；macOS 左上角是红绿灯（约 70px），标志往右让开。和外壳的标题条（shell/TitleStrip）
@@ -68,6 +69,10 @@ export function LoginTitleBar() {
         className="flex min-w-0 shrink-0 items-center gap-1"
         style={NO_DRAG_STYLE}
       >
+        <MirrorOriginButton
+          alwaysVisible
+          testId="lk-login-mirror-badge"
+        />
         <LanguageMenu />
         <AppearanceMenu />
         {windowControls && (

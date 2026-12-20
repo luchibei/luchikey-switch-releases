@@ -145,4 +145,29 @@ describe("ExtraGroupsPicker", () => {
       screen.getByText("分组列表没加载出来，暂时改不了分组，已有的照原样保留"),
     ).toBeInTheDocument();
   });
+
+  it("hides picker when multiGroupEnabled is false and value is empty, and blocks adding when pre-populated", () => {
+    const { rerender } = render(
+      <ExtraGroupsPicker
+        primaryId={3}
+        value={[]}
+        onChange={vi.fn()}
+        groups={GROUPS}
+        multiGroupEnabled={false}
+      />,
+    );
+    expect(screen.queryByText("同时使用其他分组")).toBeNull();
+
+    rerender(
+      <ExtraGroupsPicker
+        primaryId={3}
+        value={[7]}
+        onChange={vi.fn()}
+        groups={GROUPS}
+        multiGroupEnabled={false}
+      />,
+    );
+    expect(screen.getByText("Gemini")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
 });

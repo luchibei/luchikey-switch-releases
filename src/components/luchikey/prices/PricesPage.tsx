@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { RefreshCw, Tags } from "lucide-react";
 import {
@@ -74,11 +81,20 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
 
   const activeQuery = signedIn ? pricingQuery : plazaQuery;
   const pricingData = activeQuery.data;
+  const availableChannelsEnabled = Boolean(
+    publicSettings?.availableChannelsEnabled,
+  );
+  const performanceEnabled =
+    signedIn &&
+    pricingData?.mode === "v2" &&
+    Boolean(pricingData?.performanceEnabled);
 
   const [prefs, setPrefs] = usePricePrefs();
   const { mode, platform, groupId, rate, imageOnly } = prefs;
   const [section, setSection] = useState<"pricing" | "channels">("pricing");
+  const activeSection = availableChannelsEnabled ? section : "pricing";
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
   const [keyScope, setKeyScope] = useState<{
     groupIds: number[];
     keyName?: string;
@@ -228,7 +244,19 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     [scopedGroups, activeGroupId, activeRate, groupRatesQuery.data],
   );
 
-  const queryLower = search.trim().toLowerCase();
+  const searchIndex = useMemo(() => {
+    const map = new Map<PricingGroup, WeakMap<PricingModel, string>>();
+    for (const group of allGroups) {
+      const modelMap = new WeakMap<PricingModel, string>();
+      for (const model of group.models) {
+        modelMap.set(model, buildSearchText(group, model, t));
+      }
+      map.set(group, modelMap);
+    }
+    return map;
+  }, [allGroups, t]);
+
+  const queryLower = deferredSearch.trim().toLowerCase();
   const modelMatches = useCallback(
     (group: PricingGroup, model: PricingModel) => {
       if (activePlatform !== "all") {
@@ -246,15 +274,16 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
       if (imageOnly && !isImageModel(model)) {
         return false;
       }
-      if (
-        queryLower &&
-        !buildSearchText(group, model, t).includes(queryLower)
-      ) {
-        return false;
+      if (queryLower) {
+        const indexed =
+          searchIndex.get(group)?.get(model) ?? buildSearchText(group, model, t);
+        if (!indexed.includes(queryLower)) {
+          return false;
+        }
       }
       return true;
     },
-    [activePlatform, imageOnly, queryLower, t],
+    [activePlatform, imageOnly, queryLower, searchIndex, t],
   );
 
   const visibleGroupBlocks = useMemo(
@@ -281,7 +310,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     activeGroupId !== "all" ||
     activeRate !== "all" ||
     imageOnly ||
-    Boolean(queryLower) ||
+    Boolean(search.trim()) ||
     Boolean(keyScope);
 
   const resetFilters = () => {
@@ -457,6 +486,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
           bindableGroupIds={signedIn ? bindableGroupIds : undefined}
           serverTimezone={publicSettings?.serverTimezone}
           serverUtcOffset={publicSettings?.serverUtcOffset}
+          performanceEnabled={performanceEnabled}
           copiedModel={copiedModel}
           onCopyModel={(name) => void handleCopyModel(name)}
         />
@@ -485,6 +515,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             forceExpanded={Boolean(
               queryLower || keyScope || activeGroupId !== "all" || imageOnly,
             )}
+            performanceEnabled={performanceEnabled}
             copiedModel={copiedModel}
             onCopyModel={(name) => void handleCopyModel(name)}
             onCreateKeyForGroup={
@@ -548,11 +579,11 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
         className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         <div className="flex flex-col gap-4 pb-8 pe-[22px] ps-[30px] pt-[18px]">
-          {signedIn && (
+          {signedIn && availableChannelsEnabled && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <SegmentedSwitch<"pricing" | "channels">
                 ariaLabel={t("luchikey.pricing.sectionLabel")}
-                value={section}
+                value={activeSection}
                 onChange={setSection}
                 options={[
                   {
@@ -568,7 +599,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             </div>
           )}
 
-          {signedIn && section === "channels" ? (
+          {signedIn && activeSection === "channels" ? (
             <AvailableChannelsView signedIn={signedIn} />
           ) : (
             <>

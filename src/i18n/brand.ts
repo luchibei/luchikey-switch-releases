@@ -783,6 +783,11 @@ const enNewSettings: Messages = {
   openDownloadPage: "Open download page",
   checkUpdateTimeout:
     "Update check timed out after {{seconds}}s. Check your network or proxy settings, or open the download page.",
+  portableUpdateHintLinux:
+    "Portable mode: the button above opens the download page for the new Linux archive. Extract and overwrite luchikey-switch and its runtime files (keep portable.ini). Your settings and data live in .luchikey-switch under your user folder and are not affected.",
+  manualUpdateHintLinux:
+    "This Linux package does not support in-app auto-updates. Click above to open the download page and install the latest .deb or .tar.gz package.",
+  goToDownloadVersion: "Download v{{version}}",
   globalProxy: {
     showPassword: "Show password",
     hidePassword: "Hide password",
@@ -812,6 +817,14 @@ const enNewSettings: Messages = {
   },
 };
 
+const enNewAutoUpdate: Messages = {
+  downloadFailed: "Failed to download update",
+};
+
+const enNewFirstRunNotice: Messages = {
+  dismissForSession: "Close for now",
+};
+
 const en: Messages = {
   app: { title: BRAND_NAME },
   common: enNewCommon,
@@ -837,11 +850,6 @@ const en: Messages = {
       "Import or export database SQL backups (only backups exported by LuchiKey are supported). Backups include plaintext API keys and proxy settings (excluding your LuchiKey account sign-in), and importing overwrites local settings and tool-bound keys.",
     portableUpdateHint:
       "Portable mode: the button above opens the download page for the new portable zip. Extract and overwrite luchikey-switch.exe along with any bundled runtime files (also overwrite WebView2Loader.dll if present in MinGW builds, and keep portable.ini). Your settings and data live in .luchikey-switch under your user folder and are not affected.",
-    portableUpdateHintLinux:
-      "Portable mode: the button above opens the download page for the new Linux archive. Extract and overwrite luchikey-switch and its runtime files (keep portable.ini). Your settings and data live in .luchikey-switch under your user folder and are not affected.",
-    manualUpdateHintLinux:
-      "This Linux package does not support in-app auto-updates. Click above to open the download page and install the latest .deb or .tar.gz package.",
-    goToDownloadVersion: "Download v{{version}}",
     general: {
       sidebarAndHeader: "Tools dock and header",
       visibleApps: "Apps shown in Tools",
@@ -868,11 +876,11 @@ const en: Messages = {
     },
   },
   autoUpdate: {
-    downloadFailed: "Failed to download update",
+    ...enNewAutoUpdate,
   },
   firstRunNotice: {
     title: "Welcome to LuchiKey",
-    dismissForSession: "Close for now",
+    ...enNewFirstRunNotice,
     bodyDefault:
       "This app switches Claude Code, Codex and Gemini CLI between the LuchiKey relay and your official accounts with one click. After signing in, pick a key on the API Keys page and choose “Use for…” (without signing in you can still click “Set up relay” at the top of a tool's page and paste an API key); to go back, flip the switch on Home to “Official”. If these tools were already configured, the existing setup is saved as a provider named “default”, so nothing is lost.",
     bodyOfficial:
@@ -1351,6 +1359,8 @@ const NEW_KEYS_ONLY: Messages = {
   deeplink: enNewDeeplink,
   sessionManager: enNewSessionManager,
   trayPanel: enNewTrayPanel,
+  autoUpdate: enNewAutoUpdate,
+  firstRunNotice: enNewFirstRunNotice,
   dbUpgrade: en.dbUpgrade,
   providerForm: en.providerForm,
   settings: enNewSettings,

@@ -20,6 +20,7 @@ import {
   type BillingSection,
 } from "@/lib/luchikey/priceTiers";
 import { formatPlatformName } from "@/lib/luchikey/relay";
+import { GroupPerformanceStrip } from "./GroupPerformanceStrip";
 import { PriceModelRow } from "./PriceModelRow";
 
 const SECTION_ORDER: readonly BillingSection[] = [
@@ -56,6 +57,7 @@ interface PriceGroupCardProps {
   serverUtcOffset?: string;
   defaultExpanded?: boolean;
   forceExpanded?: boolean;
+  performanceEnabled?: boolean;
   copiedModel: string | null;
   onCopyModel: (name: string) => void;
   onCreateKeyForGroup?: (groupId: number) => void;
@@ -72,6 +74,7 @@ export function PriceGroupCard({
   serverUtcOffset,
   defaultExpanded = true,
   forceExpanded = false,
+  performanceEnabled = false,
   copiedModel,
   onCopyModel,
   onCreateKeyForGroup,
@@ -239,6 +242,13 @@ export function PriceGroupCard({
 
       {isOpen && (
         <div className="mt-3 flex flex-col gap-2">
+          {performanceEnabled && (
+            <GroupPerformanceStrip
+              groupId={group.id}
+              platform={group.platform}
+              enabled={isOpen && performanceEnabled}
+            />
+          )}
           {sections.map(({ section, models: sectionModels }) => (
             <div key={section} className="flex flex-col gap-2">
               {sections.length >= 2 && (

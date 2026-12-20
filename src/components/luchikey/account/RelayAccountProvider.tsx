@@ -24,6 +24,7 @@ import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
 import { formatUsd } from "@/lib/luchikey/format";
 import { clearStoredPayments } from "@/lib/luchikey/paymentStore";
+import { setPreferredRelayOrigin } from "@/lib/luchikey/relay";
 import { stopSubscriptionWatch } from "@/lib/luchikey/subscriptionWatch";
 import {
   isSignedOutError,
@@ -319,6 +320,27 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   const dismissGatewayError = useCallback(() => {
     setGatewayError(null);
   }, []);
+
+  // 镜像域切换或故障转移生效时，同步 relay.ts 模块域、清掉陈旧离线横幅并自动恢复出错查询
+  const lastMirrorSignatureRef = useRef<string | null>(null);
+  const currentEffectiveOrigin = status?.effectiveOrigin ?? null;
+  const currentPreferredOrigin = status?.preferredOrigin ?? null;
+  useEffect(() => {
+    setPreferredRelayOrigin(currentEffectiveOrigin);
+    if (!status) return;
+    const signature = `${currentPreferredOrigin ?? ""}::${currentEffectiveOrigin ?? ""}`;
+    if (
+      lastMirrorSignatureRef.current !== null &&
+      lastMirrorSignatureRef.current !== signature
+    ) {
+      setGatewayError(null);
+      void queryClient.refetchQueries({
+        queryKey: relayQueryKeys.all,
+        predicate: (query) => query.state.status === "error",
+      });
+    }
+    lastMirrorSignatureRef.current = signature;
+  }, [status, currentEffectiveOrigin, currentPreferredOrigin, queryClient]);
 
   // 切回前台、网络恢复或系统休眠唤醒时，自动刷新登录状态与通道健康
   useEffect(() => {

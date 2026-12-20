@@ -42,4 +42,26 @@ describe("Apple HIG invariants (Desktop Switch)", () => {
     expect(contrastRatio("#9aa3bd", "#151a2b")).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio("#101833", "#e9edfa")).toBeGreaterThanOrEqual(7.0);
   });
+
+  it("meets WCAG 2.1 contrast thresholds for status warn dot, danger text, KeyCardFace, and MemberCard", () => {
+    const themeCss = readFileSync(
+      resolve(repoRoot, "src/components/luchikey/theme.css"),
+      "utf8",
+    );
+    expect(themeCss).toContain("--lk-status-warn-dot: #b87410;");
+    expect(themeCss).toContain("--lk-key-claude-to: #a84a2b;");
+    expect(themeCss).toContain("--lk-card-to: #224ec2;");
+
+    // Warn dot on page (#ffffff) and panel (#f2f4fa) >= 3.4:1 (non-text AA >= 3.0)
+    expect(contrastRatio("#b87410", "#ffffff")).toBeGreaterThanOrEqual(3.4);
+    expect(contrastRatio("#b87410", "#f2f4fa")).toBeGreaterThanOrEqual(3.4);
+    // Claude KeyCardFace top-right gradient end (#a84a2b) vs white & ink (#fbe2d6)
+    expect(contrastRatio("#ffffff", "#a84a2b")).toBeGreaterThanOrEqual(5.1);
+    expect(contrastRatio("#fbe2d6", "#a84a2b")).toBeGreaterThanOrEqual(4.5);
+    // MemberCard top-right gradient end (#224ec2) vs --lk-card-ink-2 (#c9d4f6)
+    expect(contrastRatio("#c9d4f6", "#224ec2")).toBeGreaterThanOrEqual(4.7);
+    // Danger text (--lk-danger-fg #b42318 and --lk-danger #c81e1e) on panel (#f2f4fa) >= 4.5:1
+    expect(contrastRatio("#b42318", "#f2f4fa")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#c81e1e", "#f2f4fa")).toBeGreaterThanOrEqual(4.5);
+  });
 });

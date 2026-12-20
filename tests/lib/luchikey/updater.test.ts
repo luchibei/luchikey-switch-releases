@@ -50,7 +50,7 @@ describe("in-app update check", () => {
 
   it("checks the LuchiKey updater endpoint via backend IPC when self-update is enabled", async () => {
     expect(EDITION.selfUpdateEnabled).toBe(true);
-    expect(DEFAULT_CHECK_TIMEOUT_MS).toBeGreaterThanOrEqual(90_000);
+    expect(DEFAULT_CHECK_TIMEOUT_MS).toBeGreaterThanOrEqual(160_000);
     checkAppUpdateDetails.mockResolvedValue(null);
 
     await expect(checkForUpdate()).resolves.toEqual({ status: "up-to-date" });

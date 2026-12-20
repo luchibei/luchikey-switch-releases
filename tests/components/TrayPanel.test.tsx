@@ -46,8 +46,7 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
     dashboard: relayDashboardMock,
   },
 }));
-vi.mock("@/lib/api/relaySubscriptions", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/api/relaySubscriptions")>()),
+vi.mock("@/lib/api/relaySubscriptions", () => ({
   subscriptionsApi: {
     list: relaySubscriptionsMock,
   },
@@ -1298,6 +1297,82 @@ describe("TrayPanel compact quota presentation", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "充值" }));
     expect(trayPanelApi.action).toHaveBeenCalledWith("nav:page:lkWallet");
+  });
+
+  it("isolates tray relay dashboard & subscription cache keys across account switches", async () => {
+    relayDashboardMock
+      .mockResolvedValueOnce({
+        balance: 100,
+        availableBalance: 100,
+        activeTemporaryBalance: 0,
+        temporaryBalanceExpiresAt: null,
+        totalApiKeys: 1,
+        activeApiKeys: 1,
+        todayRequests: 5,
+        todayActualCost: 1.11,
+        totalActualCost: 5,
+      })
+      .mockResolvedValueOnce({
+        balance: 25,
+        availableBalance: 25,
+        activeTemporaryBalance: 0,
+        temporaryBalanceExpiresAt: null,
+        totalApiKeys: 1,
+        activeApiKeys: 1,
+        todayRequests: 2,
+        todayActualCost: 2.22,
+        totalActualCost: 2,
+      });
+    relaySubscriptionsMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    vi.mocked(trayPanelApi.state)
+      .mockResolvedValueOnce({
+        ...state,
+        luchikey: {
+          signedIn: true,
+          accountLabel: "alice@example.com",
+          balance: null,
+          quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+        },
+      })
+      .mockResolvedValueOnce({
+        ...state,
+        luchikey: {
+          signedIn: true,
+          accountLabel: "bob@example.com",
+          balance: null,
+          quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+        },
+      });
+
+    renderPanel();
+
+    expect(await screen.findByText("alice@example.com")).toBeVisible();
+    expect(await screen.findByTestId("tray-luchikey-balance")).toHaveTextContent(
+      "$100.00",
+    );
+    expect(
+      await screen.findByTestId("tray-luchikey-today-cost"),
+    ).toHaveTextContent("$1.11");
+
+    // 切换账号后通过 CHANGED_EVENT 刷新：不能继续展示 alice 的缓存余额与今日花费
+    await act(async () => {
+      emitTauriEvent(CHANGED_EVENT, undefined);
+    });
+
+    expect(await screen.findByText("bob@example.com")).toBeVisible();
+    await waitFor(() => {
+      expect(screen.getByTestId("tray-luchikey-balance")).toHaveTextContent(
+        "$25.00",
+      );
+      expect(screen.getByTestId("tray-luchikey-today-cost")).toHaveTextContent(
+        "$2.22",
+      );
+      expect(relayDashboardMock).toHaveBeenCalledTimes(2);
+      expect(relaySubscriptionsMock).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("renders pace markers in tray quota bars when windowSeconds is provided", async () => {

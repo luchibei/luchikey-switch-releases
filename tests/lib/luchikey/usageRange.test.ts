@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_SPAN_DAYS,
   granularityFor,
+  isRfc3339Timestamp,
   localDay,
+  localDaySpan,
   parseDay,
   spanDays,
   spanFor,
@@ -57,10 +59,22 @@ describe("usage ranges", () => {
       31,
     );
     expect(spanDays({ startDate: "bad", endDate: "2026-11-24" })).toBe(0);
-    expect(spanFor("24h", new Date(2026, 11, 4, 0, 30))).toEqual({
-      startDate: "2026-12-03",
-      endDate: "2026-12-04",
+    const rollingAnchor = new Date("2026-12-04T00:30:15.000Z");
+    const span24h = spanFor("24h", rollingAnchor);
+    expect(span24h).toEqual({
+      startDate: "2026-12-03T00:30:15.000Z",
+      endDate: "2026-12-04T00:30:15.000Z",
     });
+    expect(isRfc3339Timestamp(span24h.startDate)).toBe(true);
+    expect(isRfc3339Timestamp(span24h.endDate)).toBe(true);
+    expect(Date.parse(span24h.endDate) - Date.parse(span24h.startDate)).toBe(
+      24 * 60 * 60 * 1000,
+    );
+    expect(spanDays(span24h)).toBe(1);
+    expect(granularityFor(span24h)).toBe("hour");
+    const daySpan = localDaySpan(span24h);
+    expect(parseDay(daySpan.startDate)).not.toBeNull();
+    expect(parseDay(daySpan.endDate)).not.toBeNull();
     expect(
       granularityFor({ startDate: "2026-11-24", endDate: "2026-11-24" }),
     ).toBe("hour");

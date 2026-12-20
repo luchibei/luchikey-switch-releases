@@ -21,6 +21,7 @@ import {
   setCodexTopLevelInt,
 } from "@/utils/codexConfigUtils";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
 
 export type QuickModelAppId = "codex" | "gemini";
 
@@ -104,10 +105,20 @@ export function useQuickModelOptions(
   apiKey: string | undefined,
   open: boolean,
 ): { options: string[]; loading: boolean } {
+  const effectiveOrigin =
+    useOptionalRelayAccount()?.status?.effectiveOrigin ?? undefined;
   const query = useQuery({
-    queryKey: ["luchikey-relay", "quick-models", apiKey],
+    queryKey: [
+      "luchikey-relay",
+      "quick-models",
+      apiKey,
+      effectiveOrigin ?? "",
+    ],
     queryFn: async () => {
-      const check = await checkRelayKey(apiKey ?? "");
+      const key = apiKey ?? "";
+      const check = effectiveOrigin
+        ? await checkRelayKey(key, effectiveOrigin)
+        : await checkRelayKey(key);
       if (check.status !== "ok") throw new Error(check.status);
       return check.catalog;
     },

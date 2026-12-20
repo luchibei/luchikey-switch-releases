@@ -217,12 +217,15 @@ export function UsageTab({
   refreshKey,
   visible,
   luchikeySignedIn = false,
+  luchikeyAccountLabel = null,
 }: {
   /** 每次弹出变一次：重新取数据 */
   refreshKey: number;
   visible: boolean;
   /** 当前是否已登录 LuchiKey 账号：已登录时在顶部展示「中转站今日汇总」以区分本机代理统计 */
   luchikeySignedIn?: boolean;
+  /** 当前登录的 LuchiKey 账号标识，隔离不同账号的托盘缓存键 */
+  luchikeyAccountLabel?: string | null;
 }) {
   const { t, i18n } = useTranslation();
   const { money, moneyTick, rate } = useMoneyFormat();
@@ -249,7 +252,7 @@ export function UsageTab({
   });
 
   const relayDashboard = useQuery({
-    queryKey: ["tray-panel-relay-dashboard"],
+    queryKey: ["tray-panel-relay-dashboard", luchikeyAccountLabel ?? ""],
     queryFn: () => relayAccountApi.dashboard(),
     enabled: visible && luchikeySignedIn,
     staleTime: 60_000,
@@ -257,7 +260,7 @@ export function UsageTab({
   });
 
   const relaySubscriptions = useQuery({
-    queryKey: ["tray-panel-relay-subscriptions"],
+    queryKey: ["tray-panel-relay-subscriptions", luchikeyAccountLabel ?? ""],
     queryFn: () => subscriptionsApi.list(),
     enabled: visible && luchikeySignedIn,
     staleTime: 60_000,
