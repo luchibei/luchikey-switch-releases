@@ -113,6 +113,8 @@ describe("LoginForm email verification code login (#497 P1-2)", () => {
     );
     expect(confirmBox).toHaveTextContent("user@gamil.com");
     expect(confirmBox).toHaveTextContent("user@gmail.com");
+    // Competing bottom "验证码登录" submit button is hidden while create confirmation is shown (P2-7)
+    expect(screen.queryByRole("button", { name: "验证码登录" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "确认创建并登录" }));
     await waitFor(() =>

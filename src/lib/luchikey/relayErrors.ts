@@ -198,6 +198,7 @@ const INVOICE_FIELD_LABELS: Record<string, { key: string; fallback: string }> =
     unit: { key: "luchikey.invoices.detail.unit", fallback: "单位" },
     remark: { key: "luchikey.invoices.detail.remark", fallback: "备注" },
     entity: { key: "luchikey.invoices.detail.entity", fallback: "开票主体" },
+    tax_label: { key: "luchikey.invoices.apply.taxTier", fallback: "税率档位" },
   };
 
 const INVOICE_STATUS_DEFAULTS: Record<string, string> = {
@@ -226,6 +227,10 @@ const INVOICE_BLOCKED_DEFAULTS: Record<string, string> = {
   refunded: "订单已退款，不可开票",
   order_not_found: "未找到该订单",
   child_order: "子订单请随主订单一起开票",
+  order_ownership: "该订单不属于当前账号",
+  shop_user_disabled: "官方代充商店账号已被停用，暂不可开票",
+  invalid_order_no: "订单号格式无效",
+  invalid_amount: "订单金额无效，不可开票",
 };
 
 function localizeInvoiceField(t: TFunction, rawField: string): string {
@@ -278,7 +283,7 @@ function resolveMetadataReason(
   const currency = metadata.currency || "CNY";
   const invoiceNo = metadata.invoice_no || metadata.invoiceNo || "";
   const status = metadata.status || "";
-  const detail = metadata.reason || metadata.detail || "";
+  const detail = metadata.reason || metadata.detail || metadata.error_code || "";
 
   if (reason === "INVALID_AMOUNT" && (min || max)) {
     const unit = currency === "USD" ? "$" : currency === "CNY" ? "¥" : `${currency} `;
@@ -326,12 +331,19 @@ function resolveMetadataReason(
     const localizedDetail = detail
       ? localizeInvoiceBlockedDetail(t, detail)
       : "";
+    if (localizedDetail) {
+      return t(
+        "luchikey.invoices.errors.INVOICE_ORDER_UNAVAILABLE_ORDER_REASON",
+        {
+          order,
+          reason: localizedDetail,
+          defaultValue: `订单 ${order} 暂不可开票（${localizedDetail}）`,
+        },
+      );
+    }
     return t("luchikey.invoices.errors.INVOICE_ORDER_UNAVAILABLE_ORDER", {
       order,
-      reason: localizedDetail,
-      defaultValue: localizedDetail
-        ? `订单 ${order} 暂不可开票（${localizedDetail}）`
-        : `订单 ${order} 暂不可开票，请刷新订单列表后重试`,
+      defaultValue: `订单 ${order} 暂不可开票，请刷新列表后重试`,
     });
   }
   if (reason === "INVOICE_TEXT_TOO_LONG" && field) {

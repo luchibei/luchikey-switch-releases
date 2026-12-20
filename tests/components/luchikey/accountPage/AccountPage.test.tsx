@@ -13,6 +13,7 @@ const relayAccountApi = vi.hoisted(() => ({
 }));
 const profileApi = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn() }));
 const securityRecordsApi = vi.hoisted(() => ({ summary: vi.fn() }));
+const qqBotApi = vi.hoisted(() => ({ binding: vi.fn() }));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const actions = vi.hoisted(() => ({
   openLogin: vi.fn(),
@@ -40,6 +41,10 @@ vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
 vi.mock("@/lib/api/relaySecurityRecords", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relaySecurityRecords")>()),
   securityRecordsApi,
+}));
+vi.mock("@/lib/api/relayQqBot", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayQqBot")>()),
+  qqBotApi,
 }));
 vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
@@ -127,6 +132,10 @@ beforeEach(() => {
     threshold: 0,
     restricted: false,
     states: [],
+  });
+  qqBotApi.binding.mockReset().mockResolvedValue({
+    enabled: false,
+    binding: null,
   });
   actions.openLogin.mockReset();
   actions.reportError.mockReset();

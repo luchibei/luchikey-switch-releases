@@ -293,7 +293,7 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
           >
             <div
               ref={sheetRef}
-              className="m-auto flex w-full max-w-[408px] flex-col gap-4 px-7 py-5"
+              className="m-auto flex w-full max-w-[408px] flex-col gap-4 px-7 py-5 [@media(max-height:820px)]:gap-2.5 [@media(max-height:820px)]:py-3"
             >
               <LoginSheetHeader
                 titleId={titleId}
@@ -302,7 +302,7 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
                 onBack={() => showView({ name: "login" })}
               />
               {body}
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--lk-line)] pt-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--lk-line)] pt-2.5 [@media(max-height:820px)]:pt-2">
                 {view.name === "login" ? (
                   <RegisterEntry
                     mode={modes.register}

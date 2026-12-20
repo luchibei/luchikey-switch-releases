@@ -79,6 +79,12 @@ export function couponRuleText(
 /** 发放来源：认识的写中文，其余原样 */
 const KNOWN_SOURCES = new Set([
   "admin",
+  "campaign",
+  "lottery",
+  "invite",
+  "affiliate",
+  "checkin",
+  "system",
   "qq_checkin",
   "qq_invite",
   "qq_lottery",

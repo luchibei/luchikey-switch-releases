@@ -44,7 +44,9 @@ const zh: Messages = {
       modelDesc: "模型：Z→A",
     },
     tabWithCount: "错误请求 {{count}}",
-    countTitle: "这段时间有 {{count}} 条错误请求",
+    countTitle: "这段时间有 {{formatted}} 条错误请求",
+    countTitle_one: "这段时间有 {{formatted}} 条错误请求",
+    countTitle_other: "这段时间有 {{formatted}} 条错误请求",
   },
 };
 
@@ -87,7 +89,9 @@ const zhTW: Messages = {
       modelDesc: "模型：Z→A",
     },
     tabWithCount: "錯誤請求 {{count}}",
-    countTitle: "這段時間有 {{count}} 筆錯誤請求",
+    countTitle: "這段時間有 {{formatted}} 筆錯誤請求",
+    countTitle_one: "這段時間有 {{formatted}} 筆錯誤請求",
+    countTitle_other: "這段時間有 {{formatted}} 筆錯誤請求",
   },
 };
 
@@ -130,7 +134,9 @@ const en: Messages = {
       modelDesc: "Model: Z → A",
     },
     tabWithCount: "Failed {{count}}",
-    countTitle: "{{count}} failed requests in this period",
+    countTitle: "{{formatted}} failed requests in this period",
+    countTitle_one: "{{formatted}} failed request in this period",
+    countTitle_other: "{{formatted}} failed requests in this period",
   },
 };
 

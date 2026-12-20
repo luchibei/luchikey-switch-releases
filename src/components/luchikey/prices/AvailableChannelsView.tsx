@@ -5,7 +5,12 @@ import { RefreshCw, Search, X } from "lucide-react";
 import { PillButton, StatusPill } from "@/components/luchikey/kit";
 import { Input } from "@/components/ui/input";
 import { isRelayError } from "@/lib/api/relayAccount";
-import { pricingApi, type AvailableChannel } from "@/lib/api/relayPricing";
+import {
+  pricingApi,
+  type AvailableChannel,
+  type AvailableChannelPlatformSection,
+} from "@/lib/api/relayPricing";
+import { formatMultiplier } from "@/lib/luchikey/modelPrice";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { retryTransient } from "../account/queries";
@@ -84,15 +89,30 @@ export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
   const filtered = useMemo(() => {
     const items = channelsQuery.data ?? [];
     if (!queryLower) return items;
-    return items.filter(
-      (ch) =>
+    return items.filter((ch) => {
+      if (
         ch.name.toLowerCase().includes(queryLower) ||
         ch.platform.toLowerCase().includes(queryLower) ||
+        (ch.platform &&
+          formatPlatformName(ch.platform, t).toLowerCase().includes(queryLower)) ||
         ch.description.toLowerCase().includes(queryLower) ||
         ch.groupNames.some((g) => g.toLowerCase().includes(queryLower)) ||
-        ch.models.some((m) => m.toLowerCase().includes(queryLower)),
-    );
-  }, [channelsQuery.data, queryLower]);
+        ch.models.some((m) => m.toLowerCase().includes(queryLower))
+      ) {
+        return true;
+      }
+      return (ch.platforms ?? []).some(
+        (sec) =>
+          sec.platform.toLowerCase().includes(queryLower) ||
+          (sec.platform &&
+            formatPlatformName(sec.platform, t)
+              .toLowerCase()
+              .includes(queryLower)) ||
+          sec.groups.some((g) => g.name.toLowerCase().includes(queryLower)) ||
+          sec.models.some((m) => m.toLowerCase().includes(queryLower)),
+      );
+    });
+  }, [channelsQuery.data, queryLower, t]);
 
   if (channelsQuery.isLoading && !channelsQuery.data) {
     return (
@@ -215,8 +235,16 @@ export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
         </div>
       ) : (
         <div className="flex flex-col gap-3">
-          {filtered.map((channel) => (
-            <ChannelCard key={channel.id} channel={channel} />
+          {filtered.map((channel, index) => (
+            <ChannelCard
+              key={
+                channel.id > 0
+                  ? `id-${channel.id}`
+                  : `ch-${channel.name}-${index}`
+              }
+              channel={channel}
+              index={index}
+            />
           ))}
         </div>
       )}
@@ -226,10 +254,14 @@ export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
 
 const ChannelCard = memo(function ChannelCard({
   channel,
+  index,
 }: {
   channel: AvailableChannel;
+  index: number;
 }) {
   const { t } = useTranslation();
+  const sections = channel.platforms ?? [];
+  const hasSections = sections.length > 0;
   const [expanded, setExpanded] = useState(false);
   const uniqueGroups = useMemo(
     () => Array.from(new Set(channel.groupNames)),
@@ -243,13 +275,16 @@ const ChannelCard = memo(function ChannelCard({
   const hiddenCount = uniqueModels.length - shownModels.length;
 
   return (
-    <article className="lk-row flex flex-col gap-2.5 rounded-[20px] px-4 py-3.5">
+    <article
+      data-testid="lk-available-channel-card"
+      className="lk-row flex flex-col gap-2.5 rounded-[20px] px-4 py-3.5"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h3 className="m-0 truncate text-[14.5px] font-extrabold text-[var(--lk-ink-1)]">
-            {channel.name || `#${channel.id}`}
+            {channel.name || `#${channel.id > 0 ? channel.id : index + 1}`}
           </h3>
-          {channel.platform && (
+          {!hasSections && channel.platform && (
             <StatusPill tone="info" size="sm">
               {formatPlatformName(channel.platform, t)}
             </StatusPill>
@@ -257,11 +292,13 @@ const ChannelCard = memo(function ChannelCard({
           <StatusPill tone={channelStatusTone(channel.status)} size="sm">
             {channelStatusLabel(t, channel.status)}
           </StatusPill>
-          {channel.rateMultiplier !== null && channel.rateMultiplier > 0 && (
-            <span className="lk-num text-[12px] font-semibold text-[var(--lk-ink-3)]">
-              ×{channel.rateMultiplier}
-            </span>
-          )}
+          {!hasSections &&
+            channel.rateMultiplier !== null &&
+            channel.rateMultiplier > 0 && (
+              <span className="lk-num text-[12px] font-semibold text-[var(--lk-ink-3)]">
+                ×{formatMultiplier(channel.rateMultiplier)}
+              </span>
+            )}
         </div>
       </div>
 
@@ -271,21 +308,117 @@ const ChannelCard = memo(function ChannelCard({
         </p>
       )}
 
-      {uniqueGroups.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-          <span className="font-semibold text-[var(--lk-ink-3)]">
-            {t("luchikey.pricing.channels.groupsLabel")}:
-          </span>
-          {uniqueGroups.map((groupName) => (
-            <span
-              key={groupName}
-              className="rounded-full bg-[var(--lk-fill)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--lk-ink-2)]"
-            >
-              {groupName}
-            </span>
+      {hasSections ? (
+        <div className="flex flex-col gap-2">
+          {sections.map((section, secIdx) => (
+            <ChannelPlatformBlock
+              key={`${section.platform || "platform"}-${secIdx}`}
+              section={section}
+            />
           ))}
         </div>
+      ) : (
+        <>
+          {uniqueGroups.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+              <span className="font-semibold text-[var(--lk-ink-3)]">
+                {t("luchikey.pricing.channels.groupsLabel")}:
+              </span>
+              {uniqueGroups.map((groupName) => (
+                <span
+                  key={groupName}
+                  className="rounded-full bg-[var(--lk-fill)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--lk-ink-2)]"
+                >
+                  {groupName}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {uniqueModels.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[12px] font-semibold text-[var(--lk-ink-3)]">
+                {t("luchikey.pricing.channels.modelsLabel")}:
+              </span>
+              {shownModels.map((model) => (
+                <span
+                  key={model}
+                  className="rounded-lg bg-[var(--lk-fill)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--lk-ink-1)]"
+                >
+                  {model}
+                </span>
+              ))}
+              {hiddenCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setExpanded(true)}
+                  className="text-[11.5px] font-semibold text-[var(--lk-link)] hover:underline"
+                >
+                  {t("luchikey.pricing.channels.moreModels", {
+                    count: hiddenCount,
+                  })}
+                </button>
+              )}
+              {expanded && uniqueModels.length > 8 && (
+                <button
+                  type="button"
+                  onClick={() => setExpanded(false)}
+                  className="text-[11.5px] font-semibold text-[var(--lk-link)] hover:underline"
+                >
+                  {t("luchikey.pricing.channels.collapseModels")}
+                </button>
+              )}
+            </div>
+          )}
+        </>
       )}
+    </article>
+  );
+});
+
+const ChannelPlatformBlock = memo(function ChannelPlatformBlock({
+  section,
+}: {
+  section: AvailableChannelPlatformSection;
+}) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const uniqueModels = useMemo(
+    () => Array.from(new Set(section.models)),
+    [section.models],
+  );
+  const shownModels = expanded ? uniqueModels : uniqueModels.slice(0, 8);
+  const hiddenCount = uniqueModels.length - shownModels.length;
+
+  return (
+    <div className="lk-panel flex flex-col gap-2 rounded-[14px] px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {section.platform && (
+          <StatusPill tone="info" size="sm">
+            {formatPlatformName(section.platform, t)}
+          </StatusPill>
+        )}
+        {section.groups.length > 0 && (
+          <>
+            <span className="text-[12px] font-semibold text-[var(--lk-ink-3)]">
+              {t("luchikey.pricing.channels.groupsLabel")}:
+            </span>
+            {section.groups.map((group, gIdx) => (
+              <span
+                key={group.id > 0 ? `g-${group.id}` : `g-${group.name}-${gIdx}`}
+                className="lk-num inline-flex items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--lk-ink-2)]"
+              >
+                <span>{group.name}</span>
+                {group.rateMultiplier !== null && group.rateMultiplier > 0 && (
+                  <span className="text-[11px] font-semibold text-[var(--lk-ink-3)]">
+                    ×{formatMultiplier(group.rateMultiplier)}
+                  </span>
+                )}
+              </span>
+            ))}
+          </>
+        )}
+      </div>
 
       {uniqueModels.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -322,6 +455,6 @@ const ChannelCard = memo(function ChannelCard({
           )}
         </div>
       )}
-    </article>
+    </div>
   );
 });

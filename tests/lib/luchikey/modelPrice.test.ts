@@ -15,6 +15,7 @@ import {
   convertModelAmount,
   formatModelAmount,
   formatMultiplier,
+  formatSiteAmount,
   formatSiteCnyAmount,
   isValidPeakWindow,
   officialDiscountLabel,
@@ -638,5 +639,31 @@ describe("modelPrice schemas and calculations", () => {
     expect(perf.summary?.successRate).toBeCloseTo(0.994);
     expect(perf.summary?.avgTtftMs).toBe(412);
     expect(perf.buckets).toHaveLength(1);
+  });
+
+  it("P2-1: formatSiteAmount honors walletCurrency and walletUnitValue instead of dividing USD gateways by 7", () => {
+    const usdWallet = {
+      walletCurrency: "USD",
+      walletUnitValue: 1,
+      customerCurrency: "USD",
+      officialCurrency: "USD",
+      officialPlatformCurrencies: {},
+      officialModelCurrencies: {},
+    };
+    // USD gateway displaying USD must NOT divide by 7
+    expect(formatSiteAmount(3, "USD", 7, usdWallet)).toBe("$3.00");
+    // USD gateway displaying CNY multiplies by usdToCnyRate
+    expect(formatSiteAmount(3, "CNY", 7, usdWallet)).toBe("¥21.00");
+    // Custom walletUnitValue scales before currency conversion
+    expect(
+      formatSiteAmount(3, "CNY", 7.2, {
+        ...usdWallet,
+        walletCurrency: "CNY",
+        walletUnitValue: 2,
+      }),
+    ).toBe("¥6.00");
+    // Default (null currencyMeta) preserves 1:1 CNY semantics
+    expect(formatSiteAmount(7.2, "CNY", 7.2, null)).toBe("¥7.20");
+    expect(formatSiteAmount(7.2, "USD", 7.2, null)).toBe("$1.00");
   });
 });

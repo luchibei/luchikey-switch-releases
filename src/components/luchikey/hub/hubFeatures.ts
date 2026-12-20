@@ -364,7 +364,7 @@ const KEYS: readonly FeatureSpec[] = [
     tone: "blue",
     kind: "native",
     target: { type: "page", page: "lkPrices", priceSection: "channels" },
-    access: "public",
+    access: "account",
     flag: "availableChannelsEnabled",
     keywords: ["可用渠道", "分组", "channels", "groups", "kyqd", "fz"],
   },

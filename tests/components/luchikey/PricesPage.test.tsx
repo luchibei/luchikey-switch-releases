@@ -71,7 +71,7 @@ describe("PricesPage", () => {
             usd_to_cny_rate: 7.2,
             usd_to_cny_rate_defaulted: false,
             currency: {
-              wallet_currency: "USD",
+              wallet_currency: "CNY",
               wallet_unit_value: 1,
               customer_currency: "CNY",
               official_currency: "USD",
@@ -267,7 +267,7 @@ describe("PricesPage", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText(/In ¥1\.50 \/ 1M/)).toBeInTheDocument();
+        expect(screen.getByText(/In ¥10\.80 \/ 1M/)).toBeInTheDocument();
       });
       expect(screen.getByText(/Official In ¥21\.60 \/ 1M/)).toBeInTheDocument();
       expect(screen.getByText(/~5\/10 of official/)).toBeInTheDocument();
@@ -380,7 +380,7 @@ describe("PricesPage", () => {
             description: "",
             usd_to_cny_rate: 7.2,
             usd_to_cny_rate_defaulted: false,
-            currency: { wallet_currency: "USD", wallet_unit_value: 1 },
+            currency: { wallet_currency: "CNY", wallet_unit_value: 1 },
             groups: [
               {
                 id: 9,
@@ -484,7 +484,7 @@ describe("PricesPage", () => {
             description: "",
             usd_to_cny_rate: 7.2,
             usd_to_cny_rate_defaulted: false,
-            currency: { wallet_currency: "USD", wallet_unit_value: 1 },
+            currency: { wallet_currency: "CNY", wallet_unit_value: 1 },
             groups: [
               {
                 id: 21,

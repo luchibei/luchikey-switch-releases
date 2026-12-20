@@ -6,6 +6,7 @@ import { StatusPill } from "@/components/luchikey/kit";
 import { HoverTip } from "@/components/ui/hover-tip";
 import type {
   ModelPricingDetails,
+  PricingCurrency,
   PricingGroup,
   PricingInterval,
   PricingModel,
@@ -108,6 +109,7 @@ export const PriceModelMeta = memo(function PriceModelMeta({
   onToggleOfficialTiers,
   officialDisplayCurrency,
   officialSourceCurrency = "USD",
+  currencyMeta,
   displayCurrency = "CNY",
   usdToCnyRate,
   serverTimezone,
@@ -125,6 +127,7 @@ export const PriceModelMeta = memo(function PriceModelMeta({
   onToggleOfficialTiers: () => void;
   officialDisplayCurrency: PriceDisplayCurrency;
   officialSourceCurrency?: PriceDisplayCurrency;
+  currencyMeta?: PricingCurrency | null;
   displayCurrency?: PriceDisplayCurrency;
   usdToCnyRate: number;
   serverTimezone?: string;
@@ -148,7 +151,7 @@ export const PriceModelMeta = memo(function PriceModelMeta({
   if (!hasMeta) return null;
 
   const fmtSite = (amount: number) =>
-    formatSiteAmount(amount, displayCurrency, usdToCnyRate);
+    formatSiteAmount(amount, displayCurrency, usdToCnyRate, currencyMeta);
   const fmtOfficial = (amount: number) =>
     formatModelAmount(
       amount,

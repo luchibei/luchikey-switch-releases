@@ -512,19 +512,28 @@ export function formatSiteCnyAmount(amount: number): string {
 }
 
 /**
- * 按选定展示币种（CNY / USD）格式化站内价格。
- * 站内按充值 ¥1 = $1 平台美元计价（基础口径 1:1 CNY）：
- * - CNY 展示 1:1 实际人民币价格（与 {@link formatSiteCnyAmount} 一致）；
- * - USD 按 `usdToCnyRate` 换算为美元参考价。
+ * 按选定展示币种（CNY / USD）与网关钱包币种配置格式化站内价格。
+ * - 默认（未传 `currencyMeta` 或未声明 `walletCurrency`）沿用 LuchiKey 1:1 CNY 口径；
+ * - 若网关配置了 `walletCurrency`（如 USD）或 `walletUnitValue`（单钱包单位面值），先按
+ *   `amount * walletUnitValue` 换算为源币种金额，再按 `usdToCnyRate` 换算到目标展示币种，
+ *   避免把原生 USD 网关的价格误除以汇率或与折扣徽标口径不一致。
  */
 export function formatSiteAmount(
   amount: number,
   displayCurrency: PriceDisplayCurrency = "CNY",
   usdToCnyRate = 0,
+  currencyMeta?: PricingCurrency | null,
 ): string {
   if (!Number.isFinite(amount)) return "—";
-  if (displayCurrency === "CNY") return formatScaledCurrency(amount, "¥");
-  return formatModelAmount(amount, "USD", usdToCnyRate, "CNY");
+  const walletUnit =
+    currencyMeta?.walletUnitValue && currencyMeta.walletUnitValue > 0
+      ? currencyMeta.walletUnitValue
+      : 1;
+  const sourceCurrency: PriceDisplayCurrency = currencyMeta?.walletCurrency
+    ? normalizePriceCurrency(currencyMeta.walletCurrency)
+    : "CNY";
+  const scaled = amount * walletUnit;
+  return formatModelAmount(scaled, displayCurrency, usdToCnyRate, sourceCurrency);
 }
 
 export function officialDiscountLabel(

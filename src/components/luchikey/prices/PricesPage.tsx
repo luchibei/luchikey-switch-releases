@@ -114,7 +114,8 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   const [prefs, setPrefs] = usePricePrefs();
   const { mode, platform, groupId, rate, imageOnly } = prefs;
   const [section, setSection] = useState<"pricing" | "channels">("pricing");
-  const activeSection = availableChannelsEnabled ? section : "pricing";
+  const activeSection =
+    signedIn && availableChannelsEnabled ? section : "pricing";
   const [currencyOverride, setCurrencyOverride] = useState<
     "auto" | PriceDisplayCurrency
   >("auto");
@@ -645,7 +646,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   return (
     <>
       <SheetHeader
-        className="px-[30px] pt-6"
+        className="px-[30px] pt-5"
         icon={Tags}
         tone="cyan"
         title={t("luchikey.pricing.title")}
@@ -654,44 +655,83 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             ? t("luchikey.pricing.subtitle")
             : t("luchikey.pricing.plazaSubtitle")
         }
+        titleAddon={
+          signedIn && availableChannelsEnabled ? (
+            <SegmentedSwitch<"pricing" | "channels">
+              ariaLabel={t("luchikey.pricing.sectionLabel")}
+              value={activeSection}
+              onChange={setSection}
+              options={[
+                {
+                  value: "pricing",
+                  label: t("luchikey.pricing.sectionPricing"),
+                },
+                {
+                  value: "channels",
+                  label: t("luchikey.pricing.sectionChannels"),
+                },
+              ]}
+            />
+          ) : undefined
+        }
         actions={
-          <PillButton
-            size="md"
-            variant="muted"
-            icon={RefreshCw}
-            loading={
-              activeSection === "channels"
-                ? channelsFetching > 0 || publicSettingsQuery.isFetching
-                : activeQuery.isFetching ||
-                  perfFetching > 0 ||
-                  (!signedIn && publicSettingsQuery.isFetching)
-            }
-            disabled={
-              loading ||
-              (activeSection !== "channels" &&
-                !signedIn &&
-                !canShowPublicPlaza &&
-                !publicSettingsQuery.isError)
-            }
-            onClick={() => {
-              void publicSettingsQuery.refetch();
-              if (activeSection === "channels") {
+          <div className="flex flex-wrap items-center gap-2">
+            {activeSection === "pricing" &&
+              (signedIn || canShowPublicPlaza) &&
+              pricingData &&
+              canToggleCurrency && (
+                <div data-testid="lk-pricing-currency-toggle">
+                  <SegmentedSwitch<PriceDisplayCurrency>
+                    ariaLabel={t("luchikey.pricing.currencyToggleLabel", {
+                      defaultValue: "价格显示币种",
+                    })}
+                    value={activeDisplayCurrency}
+                    onChange={setCurrencyOverride}
+                    options={[
+                      { value: "CNY", label: "¥ CNY" },
+                      { value: "USD", label: "$ USD" },
+                    ]}
+                  />
+                </div>
+              )}
+            <PillButton
+              size="md"
+              variant="muted"
+              icon={RefreshCw}
+              loading={
+                activeSection === "channels"
+                  ? channelsFetching > 0 || publicSettingsQuery.isFetching
+                  : activeQuery.isFetching ||
+                    perfFetching > 0 ||
+                    (!signedIn && publicSettingsQuery.isFetching)
+              }
+              disabled={
+                loading ||
+                (activeSection !== "channels" &&
+                  !signedIn &&
+                  !canShowPublicPlaza &&
+                  !publicSettingsQuery.isError)
+              }
+              onClick={() => {
+                void publicSettingsQuery.refetch();
+                if (activeSection === "channels") {
+                  void queryClient.invalidateQueries({
+                    queryKey: AVAILABLE_CHANNELS_QUERY_KEY,
+                  });
+                  return;
+                }
                 void queryClient.invalidateQueries({
-                  queryKey: AVAILABLE_CHANNELS_QUERY_KEY,
+                  queryKey: relayQueryKeys.pricing,
                 });
-                return;
-              }
-              void queryClient.invalidateQueries({
-                queryKey: relayQueryKeys.pricing,
-              });
-              if (signedIn) {
-                void groupRatesQuery.refetch();
-                void groupsQuery.refetch();
-              }
-            }}
-          >
-            {t("luchikey.pricing.refresh")}
-          </PillButton>
+                if (signedIn) {
+                  void groupRatesQuery.refetch();
+                  void groupsQuery.refetch();
+                }
+              }}
+            >
+              {t("luchikey.pricing.refresh")}
+            </PillButton>
+          </div>
         }
       />
 
@@ -699,33 +739,13 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
         id="main-content"
         className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
-        <div className="flex flex-col gap-4 pb-8 pe-[22px] ps-[30px] pt-[18px]">
-          {signedIn && availableChannelsEnabled && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <SegmentedSwitch<"pricing" | "channels">
-                ariaLabel={t("luchikey.pricing.sectionLabel")}
-                value={activeSection}
-                onChange={setSection}
-                options={[
-                  {
-                    value: "pricing",
-                    label: t("luchikey.pricing.sectionPricing"),
-                  },
-                  {
-                    value: "channels",
-                    label: t("luchikey.pricing.sectionChannels"),
-                  },
-                ]}
-              />
-            </div>
-          )}
-
+        <div className="flex flex-col gap-3 pb-8 pe-[22px] ps-[30px] pt-3.5">
           {signedIn && activeSection === "channels" ? (
             <AvailableChannelsView signedIn={signedIn} />
           ) : (
             <>
               {canShowPublicPlaza && (
-                <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--lk-notice-bg)] px-4 py-2.5 text-[12.5px] text-[var(--lk-ink-2)]">
+                <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--lk-notice-bg)] px-4 py-2 text-[12.5px] text-[var(--lk-ink-2)]">
                   <div className="flex items-center gap-2">
                     <Tags className="h-4 w-4 shrink-0 text-[var(--lk-link)]" />
                     <span>{t("luchikey.pricing.plazaNotice")}</span>
@@ -779,32 +799,15 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
                     }
                   />
 
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
-                      {activeDisplayCurrency === "USD" && canToggleCurrency
-                        ? t("luchikey.pricing.currencyUsdNote", {
-                            rate: formatMultiplier(usdToCnyRate),
-                            defaultValue:
-                              "当前按参考汇率 1 USD ≈ {{rate}} CNY 换算为美元展示；官方参考价保持官方原价，实际扣费以用量记录为准",
-                          })
-                        : t("luchikey.pricing.parityNote")}
-                    </p>
-                    {canToggleCurrency && (
-                      <div data-testid="lk-pricing-currency-toggle">
-                        <SegmentedSwitch<PriceDisplayCurrency>
-                          ariaLabel={t("luchikey.pricing.currencyToggleLabel", {
-                            defaultValue: "价格显示币种",
-                          })}
-                          value={activeDisplayCurrency}
-                          onChange={setCurrencyOverride}
-                          options={[
-                            { value: "CNY", label: "¥ CNY" },
-                            { value: "USD", label: "$ USD" },
-                          ]}
-                        />
-                      </div>
-                    )}
-                  </div>
+                  <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
+                    {activeDisplayCurrency === "USD" && canToggleCurrency
+                      ? t("luchikey.pricing.currencyUsdNote", {
+                          rate: formatMultiplier(usdToCnyRate),
+                          defaultValue:
+                            "当前按参考汇率 1 USD ≈ {{rate}} CNY 换算为美元展示；官方参考价保持官方原价，实际扣费以用量记录为准",
+                        })
+                      : t("luchikey.pricing.parityNote")}
+                  </p>
                 </>
               )}
 

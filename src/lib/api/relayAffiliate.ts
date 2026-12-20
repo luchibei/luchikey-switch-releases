@@ -20,7 +20,7 @@ import {
  * 额度时也让人转。被邀请的人最多列最近 100 位，邮箱是网关打过码的。
  */
 export const AFFILIATE_INVITEES_LIMIT = 100;
-/** 邀请人解锁返利所需的累计充值门槛（美元） */
+/** 解锁受邀好友注册奖励所需的邀请人累计充值门槛（美元）；邀请人自身充值返利无此门槛 */
 export const INVITER_RECHARGE_THRESHOLD_USD = 50;
 /** 单名受邀好友累计返利上限（美元） */
 export const INVITEE_REBATE_CAP_USD = 200;

@@ -66,7 +66,7 @@ export const PriceModelRow = memo(function PriceModelRow({
   });
 
   const fmtSite = (amount: number) =>
-    formatSiteAmount(amount, displayCurrency, usdToCnyRate);
+    formatSiteAmount(amount, displayCurrency, usdToCnyRate, currencyMeta);
 
   const pricing = model.pricing;
   const official = model.officialPricing;
@@ -260,6 +260,7 @@ export const PriceModelRow = memo(function PriceModelRow({
         onToggleOfficialTiers={toggleOfficialTiers}
         officialDisplayCurrency={officialDisplayCurrency}
         officialSourceCurrency={officialSourceCurrency}
+        currencyMeta={currencyMeta}
         displayCurrency={displayCurrency}
         usdToCnyRate={usdToCnyRate}
         serverTimezone={serverTimezone}

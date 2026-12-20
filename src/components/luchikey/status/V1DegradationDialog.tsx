@@ -116,6 +116,11 @@ export function V1DegradationDialog({
                             {check.model}
                           </span>
                         )}
+                        {check.questionTitle && (
+                          <span className="truncate text-[11.5px] text-[var(--lk-ink-3)]">
+                            {check.questionTitle}
+                          </span>
+                        )}
                       </div>
                       <div className="lk-num flex items-center gap-2 text-[12px] text-[var(--lk-ink-3)]">
                         {check.latencyMs !== null && (
@@ -143,7 +148,13 @@ export function V1DegradationDialog({
                       </p>
                     )}
                     {check.message && (
-                      <p className="m-0 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+                      <p
+                        className={
+                          check.health === "down"
+                            ? "m-0 break-words text-[12px] leading-4 text-[var(--lk-status-exhausted-fg)]"
+                            : "m-0 break-words text-[12px] leading-4 text-[var(--lk-ink-3)]"
+                        }
+                      >
                         {check.message}
                       </p>
                     )}

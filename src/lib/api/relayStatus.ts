@@ -29,6 +29,9 @@ export function normalizeV3Health(raw: string): UnifiedChannelHealth {
 export function normalizeV1Health(raw: string): UnifiedChannelHealth {
   switch (raw.trim().toLowerCase()) {
     case "operational":
+    case "succeeded":
+    case "success":
+    case "ok":
       return "ok";
     case "degraded":
       return "degraded";
@@ -325,7 +328,17 @@ const V1DetailSchema = z
     models: d.models,
   }));
 
-const V1DegradationCheckItemSchema = z
+const V1DegradationQuestionSchema = z
+  .object({
+    id: optionalNum(),
+    title: optionalStr(),
+    name: optionalStr(),
+    prompt: optionalStr(),
+  })
+  .nullish()
+  .catch(null);
+
+export const V1DegradationCheckItemSchema = z
   .object({
     id: optionalNum(),
     model: optionalStr(),
@@ -333,6 +346,7 @@ const V1DegradationCheckItemSchema = z
     reason: optionalStr(),
     trigger_reason: optionalStr(),
     health_reason: optionalStr(),
+    error_message: optionalStr(),
     latency_ms: optionalNum(),
     ttft_ms: optionalNum(),
     checked_at: optionalStr(),
@@ -340,17 +354,34 @@ const V1DegradationCheckItemSchema = z
     message: optionalStr(),
     summary: optionalStr(),
     detail: optionalStr(),
+    response_text: optionalStr(),
+    response_bytes: optionalNum(),
+    question: V1DegradationQuestionSchema,
   })
-  .transform((c) => ({
-    id: c.id,
-    model: c.model,
-    status: c.status.trim().toLowerCase(),
-    health: normalizeV1Health(c.status),
-    reason: c.reason ?? c.trigger_reason ?? c.health_reason ?? null,
-    latencyMs: c.latency_ms ?? c.ttft_ms ?? null,
-    checkedAt: c.checked_at ?? c.created_at ?? null,
-    message: c.message ?? c.summary ?? c.detail ?? null,
-  }));
+  .transform((c) => {
+    const errorMessage = c.error_message?.trim() || null;
+    const message =
+      errorMessage ??
+      c.message?.trim() ??
+      c.summary?.trim() ??
+      c.detail?.trim() ??
+      null;
+    const questionTitle =
+      c.question?.title?.trim() || c.question?.name?.trim() || null;
+    return {
+      id: c.id,
+      model: c.model,
+      status: c.status.trim().toLowerCase(),
+      health: normalizeV1Health(c.status),
+      reason: c.reason ?? c.trigger_reason ?? c.health_reason ?? null,
+      errorMessage,
+      latencyMs: c.latency_ms ?? c.ttft_ms ?? null,
+      checkedAt: c.checked_at ?? c.created_at ?? null,
+      message,
+      questionTitle,
+      responseBytes: c.response_bytes ?? null,
+    };
+  });
 
 const V1DegradationChecksSchema = z
   .union([
@@ -398,6 +429,6 @@ export const statusApi = {
     relayCall(
       "monitor.v1DegradationChecks" as RelayEndpoint,
       V1DegradationChecksSchema,
-      { path: { id: String(id) } },
+      { path: { id: String(id) }, query: { summary: "1" } },
     ),
 };

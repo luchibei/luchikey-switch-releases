@@ -253,7 +253,7 @@ export const ByModelList = memo(function ByModelList({
     }
 
     const fmt = (amount: number) =>
-      formatSiteAmount(amount, displayCurrency, usdToCnyRate);
+      formatSiteAmount(amount, displayCurrency, usdToCnyRate, currencyMeta);
 
     return Array.from(byModel.entries())
       .map(([key, entry]) => {

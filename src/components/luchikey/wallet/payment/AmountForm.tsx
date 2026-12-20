@@ -471,6 +471,7 @@ export function AmountForm(props: AmountFormProps) {
                 tiers={tiers}
                 mode={effectiveMode}
                 multiplier={info.multiplier}
+                hasBonusNotice={Boolean(!closed && info.bonusNotice?.trim())}
                 value={amountText}
                 problem={
                   allOverLimit

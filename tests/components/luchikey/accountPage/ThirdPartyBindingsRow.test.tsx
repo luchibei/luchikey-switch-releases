@@ -12,7 +12,9 @@ const identityBindingApi = vi.hoisted(() => ({
   start: vi.fn(),
   unbind: vi.fn(),
 }));
-const openExternal = vi.hoisted(() => vi.fn());
+const openRelayConsole = vi.hoisted(() => vi.fn());
+const endSession = vi.hoisted(() => vi.fn());
+const reportError = vi.hoisted(() => vi.fn());
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -23,12 +25,20 @@ vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
   identityBindingApi,
 }));
-vi.mock("@/lib/api/settings", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api/settings")>();
-  return { ...actual, settingsApi: { ...actual.settingsApi, openExternal } };
-});
+vi.mock("@/lib/luchikey/console", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/luchikey/console")>()),
+  openRelayConsole,
+}));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
-  useRelayAccount: () => ({ reportError: vi.fn() }),
+  useRelayAccount: () => ({
+    status: {
+      signedIn: true,
+      host: "sub2api.luchikey.com",
+      effectiveOrigin: "https://sub2api.luchikey.com",
+    },
+    reportError,
+    endSession,
+  }),
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 
@@ -58,6 +68,7 @@ const makeProfile = (overrides: Partial<Profile> = {}): Profile => ({
     linuxdo: false,
     oidc: false,
     wechat: false,
+    qq: false,
     dingtalk: false,
   },
   ...overrides,
@@ -70,24 +81,24 @@ beforeAll(() => {
 beforeEach(() => {
   identityBindingApi.start.mockReset();
   identityBindingApi.unbind.mockReset();
-  openExternal.mockReset().mockResolvedValue(undefined);
+  openRelayConsole.mockReset().mockResolvedValue("app");
+  endSession.mockReset().mockResolvedValue(undefined);
+  reportError.mockReset();
   toast.success.mockReset();
   toast.error.mockReset();
   toast.info.mockReset();
 });
 
 describe("ThirdPartyBindingsRow", () => {
-  it("starts OAuth binding in browser and unbinds with confirmation", async () => {
+  it("lists only supported bindable providers (+ legacy bound), opens console profile to bind, and ends session cleanly on unbind", async () => {
     const user = userEvent.setup();
-    identityBindingApi.start.mockResolvedValue({
-      authUrl: "https://sub2api.luchikey.com/oauth/google/bind?state=abc",
-    });
     identityBindingApi.unbind.mockResolvedValue(undefined);
 
     const client = createTestQueryClient();
     client.setQueryData(relayQueryKeys.publicSettings, {
       googleOAuthEnabled: true,
       githubOAuthEnabled: true,
+      qqOAuthEnabled: true,
       otherOAuthProviders: ["linuxdo"],
       oidcProviderName: "OIDC",
     });
@@ -99,34 +110,51 @@ describe("ThirdPartyBindingsRow", () => {
       </QueryClientProvider>,
     );
 
-    expect(screen.getByText("Google")).toBeInTheDocument();
+    // Unsupported unbound google must NOT be offered as bindable
+    expect(screen.queryByText("Google")).toBeNull();
+    // Already-bound legacy github remains visible for unbind
     expect(screen.getByText("GitHub")).toBeInTheDocument();
+    // Supported bindable providers LinuxDo & QQ are shown
     expect(screen.getByText("LinuxDo")).toBeInTheDocument();
+    expect(screen.getByText("QQ")).toBeInTheDocument();
 
     const bindButtons = screen.getAllByRole("button", { name: "绑定" });
+    expect(bindButtons).toHaveLength(2);
     await user.click(bindButtons[0]);
     await waitFor(() =>
-      expect(identityBindingApi.start).toHaveBeenCalledWith("google"),
+      expect(openRelayConsole).toHaveBeenCalledWith(
+        "profile",
+        expect.any(String),
+        "https://sub2api.luchikey.com",
+      ),
     );
-    expect(openExternal).toHaveBeenCalledWith(
-      "https://sub2api.luchikey.com/oauth/google/bind?state=abc",
-    );
+    expect(identityBindingApi.start).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "解绑" }));
+    // Confirmation warns about revoking active sessions across all devices
+    expect(await screen.findByText(/当前会话都将退出/)).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "确认解绑" }));
     await waitFor(() =>
       expect(identityBindingApi.unbind).toHaveBeenCalledWith("github"),
     );
-    expect(invalidateSpy).toHaveBeenCalledWith({
+    await waitFor(() =>
+      expect(endSession).toHaveBeenCalledWith({
+        kind: "signedOutEverywhere",
+        email: "user@example.com",
+      }),
+    );
+    // Must NOT call invalidateQueries(profile) with a revoked token
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
       queryKey: relayQueryKeys.profile,
     });
   });
 
-  it("hides when no OAuth providers are enabled or bound", () => {
+  it("hides when no bindable providers are enabled and none are bound", () => {
     const client = createTestQueryClient();
     client.setQueryData(relayQueryKeys.publicSettings, {
-      googleOAuthEnabled: false,
-      githubOAuthEnabled: false,
+      googleOAuthEnabled: true,
+      githubOAuthEnabled: true,
+      qqOAuthEnabled: false,
       otherOAuthProviders: [],
       oidcProviderName: "OIDC",
     });
@@ -140,6 +168,7 @@ describe("ThirdPartyBindingsRow", () => {
               linuxdo: false,
               oidc: false,
               wechat: false,
+              qq: false,
               dingtalk: false,
             },
           })}

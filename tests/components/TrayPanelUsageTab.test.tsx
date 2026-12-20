@@ -89,4 +89,68 @@ describe("tray panel UsageTab", () => {
     });
     expect(await screen.findByText("¥10.50")).toBeInTheDocument();
   });
+
+  it("renders a visible exhausted red track/fill when subscription remainingPercent is 0% (P2-6)", async () => {
+    const client = createTestQueryClient();
+    client.setDefaultOptions({
+      queries: { retry: false, staleTime: Infinity },
+    });
+    client.setQueryData(["settings"], {});
+    client.setQueryData(
+      ["tray-panel-relay-dashboard", "u:1", "https://sub2api.luchikey.com"],
+      {
+        balance: 10,
+        availableBalance: 10,
+        activeTemporaryBalance: 0,
+        temporaryBalanceExpiresAt: null,
+        totalApiKeys: 1,
+        activeApiKeys: 1,
+        todayRequests: 5,
+        todayActualCost: 1.2,
+        totalActualCost: 12,
+      },
+    );
+    client.setQueryData(
+      ["tray-panel-relay-subscriptions", "u:1", "https://sub2api.luchikey.com"],
+      [
+        {
+          id: 1,
+          status: "active",
+          groupId: 2,
+          dailyUsageUsd: 10,
+          weeklyUsageUsd: 10,
+          monthlyUsageUsd: 10,
+          dailyWindowStart: null,
+          weeklyWindowStart: null,
+          monthlyWindowStart: null,
+          expiresAt: "2027-01-01T00:00:00Z",
+          group: {
+            id: 2,
+            name: "Claude Pro",
+            platform: "anthropic",
+            dailyLimitUsd: 10,
+            weeklyLimitUsd: 50,
+            monthlyLimitUsd: 100,
+          },
+        },
+      ],
+    );
+    render(
+      <UsageTab
+        refreshKey={1}
+        visible
+        luchikeySignedIn
+        luchikeyUserId={1}
+        luchikeyOrigin="https://sub2api.luchikey.com"
+      />,
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    const bar = await screen.findByTestId("tray-relay-usage-sub-bar");
+    expect(bar).toHaveAttribute("data-exhausted", "true");
+    expect(bar.style.width).toBe("100%");
+  });
 });

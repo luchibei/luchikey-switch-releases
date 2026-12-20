@@ -576,31 +576,7 @@ function ShopOrderRow({
         </div>
       )}
 
-      {safeRedemptionUrl && (
-        <div className="flex justify-end">
-          <PillButton
-            size="sm"
-            variant="soft"
-            icon={ArrowUpRight}
-            onClick={() =>
-              void settingsApi.openExternal(safeRedemptionUrl).catch(() => {
-                toast.error(
-                  t("luchikey.shopOrders.openRedemptionFailed", {
-                    url: safeRedemptionUrl,
-                    defaultValue: `无法打开激活链接，请在浏览器中打开 ${safeRedemptionUrl}`,
-                  }),
-                );
-              })
-            }
-          >
-            {t("luchikey.shopOrders.openRedemption", {
-              defaultValue: "前往激活",
-            })}
-          </PillButton>
-        </div>
-      )}
-
-      {showFooter && (
+      {(showFooter || safeRedemptionUrl) && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           {blockedHint ? (
             <span className="text-[11.5px] text-[var(--lk-ink-3)]">
@@ -609,7 +585,28 @@ function ShopOrderRow({
           ) : (
             <span />
           )}
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {safeRedemptionUrl && (
+              <PillButton
+                size="sm"
+                variant="soft"
+                icon={ArrowUpRight}
+                onClick={() =>
+                  void settingsApi.openExternal(safeRedemptionUrl).catch(() => {
+                    toast.error(
+                      t("luchikey.shopOrders.openRedemptionFailed", {
+                        url: safeRedemptionUrl,
+                        defaultValue: `无法打开激活链接，请在浏览器中打开 ${safeRedemptionUrl}`,
+                      }),
+                    );
+                  })
+                }
+              >
+                {t("luchikey.shopOrders.openRedemption", {
+                  defaultValue: "前往激活",
+                })}
+              </PillButton>
+            )}
             {order.invoiceEligible ? (
               <PillButton
                 size="sm"

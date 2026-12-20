@@ -311,6 +311,52 @@ describe("relayErrorMessage", () => {
       expect(msg, reason).toBe(text);
     }
   });
+
+  it("preserves localized {{reason}} and metadata.error_code / tax_label on invoice errors across all 3 locales (P2-2)", () => {
+    for (const language of ["zh", "zh-TW", "en"] as const) {
+      i18n.addResourceBundle(
+        language,
+        "translation",
+        EDITION_MESSAGES[language],
+        true,
+        true,
+      );
+      const local = i18n.getFixedT(language) as TFunction;
+
+      const withReason = relayErrorMessage(local, {
+        kind: "invalidRequest",
+        reason: "INVOICE_ORDER_UNAVAILABLE",
+        metadata: { order: "ORD-1001", reason: "has_refund" },
+        message: "order unavailable",
+      });
+      expect(withReason).toContain("ORD-1001");
+      expect(withReason).not.toContain("{{");
+      if (language === "zh") {
+        expect(withReason).toContain("订单存在退款记录，不可开票");
+      } else if (language === "zh-TW") {
+        expect(withReason).toContain("訂單存在退款紀錄，不可開票");
+      } else {
+        expect(withReason).toContain("Order has refund records");
+      }
+
+      const withErrorCode = relayErrorMessage(local, {
+        kind: "invalidRequest",
+        reason: "INVOICE_ORDER_UNAVAILABLE",
+        metadata: { order: "SHOP-9", error_code: "order_ownership" },
+        message: "order unavailable",
+      });
+      expect(withErrorCode).toContain("SHOP-9");
+      expect(withErrorCode).not.toContain("order_ownership");
+
+      const taxLabelErr = relayErrorMessage(local, {
+        kind: "invalidRequest",
+        reason: "INVOICE_TEXT_TOO_LONG",
+        metadata: { field: "tax_label" },
+        message: "too long",
+      });
+      expect(taxLabelErr).not.toContain("tax_label");
+    }
+  });
 });
 
 describe("error classes", () => {

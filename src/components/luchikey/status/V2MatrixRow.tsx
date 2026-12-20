@@ -142,8 +142,8 @@ export function V2MatrixRow({
               </span>
               {m.ttft?.p50Ms !== null && m.ttft?.p50Ms !== undefined && (
                 <span>
-                  {t("luchikey.status.ttftMs", {
-                    ms: Math.round(m.ttft.p50Ms),
+                  {t("luchikey.status.ttftValue", {
+                    value: formatLatency(m.ttft.p50Ms),
                   })}
                 </span>
               )}

@@ -334,12 +334,12 @@ describe("CheckinDialog", () => {
     );
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.warning).toHaveBeenCalledWith(
-      expect.stringContaining("当前设备今日已为其他账号领取签到奖励"),
+      expect.stringContaining("当前设备已绑定其他账号领取签到奖励"),
       expect.anything(),
     );
     expect(
       within(dialog).getByTestId("lk-checkin-blocked-note"),
-    ).toHaveTextContent("当前设备今日已为其他账号领取签到奖励");
+    ).toHaveTextContent("当前设备已绑定其他账号领取签到奖励");
     expect(within(dialog).queryByText(/受额度上限实际发放/)).toBeNull();
   });
 

@@ -17,6 +17,7 @@ export function AmountPresetButton({
   selected,
   disabled,
   hasTiers,
+  showBadge = true,
   currency,
   quote,
   onSelect,
@@ -25,6 +26,8 @@ export function AmountPresetButton({
   selected: boolean;
   disabled: boolean;
   hasTiers: boolean;
+  /** 当全场统一活动且顶部已展示横幅说明时，可隐藏每个按钮上重复的相同百分比角标 */
+  showBadge?: boolean;
   currency: string;
   quote: BonusQuote;
   onSelect: () => void;
@@ -32,6 +35,7 @@ export function AmountPresetButton({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const percentText = quote.percent > 0 ? formatRate(quote.percent) : null;
+  const visibleBadge = showBadge && percentText !== null;
   const creditedText = formatUsd(quote.credited, locale);
   const ariaLabel = [
     t("luchikey.pay.presetAria", { amount: label, credited: creditedText }),
@@ -50,18 +54,22 @@ export function AmountPresetButton({
       aria-label={ariaLabel}
       onClick={onSelect}
       className={cn(
-        "lk-choice lk-num relative flex min-w-0 flex-col items-center justify-center rounded-[14px] px-2 text-center motion-safe:transition-colors",
-        hasTiers ? "min-h-[44px] py-1.5" : "h-9",
+        "lk-choice lk-num relative flex min-w-0 flex-col items-center justify-center overflow-hidden rounded-[14px] px-2 text-center motion-safe:transition-colors",
+        hasTiers
+          ? visibleBadge
+            ? "min-h-[50px] pb-1.5 pt-4"
+            : "min-h-[44px] py-1.5"
+          : "h-9",
         selected
           ? "bg-[var(--lk-navy)] font-bold text-[var(--lk-navy-fg)]"
           : "bg-[var(--lk-fill)] font-semibold text-[var(--lk-ink-2)] enabled:hover:bg-[var(--lk-fill-hover)] enabled:hover:text-[var(--lk-ink-1)]",
         disabled && "cursor-not-allowed opacity-55",
       )}
     >
-      {percentText && (
+      {visibleBadge && percentText && (
         <span
           aria-hidden="true"
-          className="absolute -right-1.5 -top-2 rounded-full bg-[var(--lk-badge-amber-bg)] px-1.5 text-[10.5px] font-extrabold leading-4 text-[var(--lk-badge-amber-fg)] ring-2 ring-[var(--lk-page)]"
+          className="absolute right-1.5 top-1 rounded-full bg-[var(--lk-badge-amber-bg)] px-1.5 text-[10px] font-extrabold leading-[15px] text-[var(--lk-badge-amber-fg)]"
         >
           {quote.mode === "discount"
             ? t("luchikey.pay.presetDiscountBadge", { percent: percentText })
