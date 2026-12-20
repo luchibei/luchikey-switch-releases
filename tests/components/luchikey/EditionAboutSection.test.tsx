@@ -78,10 +78,12 @@ vi.mock("@/contexts/UpdateContext", async (importOriginal) => {
   return {
     ...actual,
     useOptionalUpdate: () => updateState.value,
-    useUpdateDownloadProgress: () =>
-      downloadProgressOverride.value !== undefined
+    useUpdateDownloadProgress: () => {
+      const liveProgress = actual.useUpdateDownloadProgress();
+      return downloadProgressOverride.value !== undefined
         ? downloadProgressOverride.value
-        : actual.useUpdateDownloadProgress(),
+        : liveProgress;
+    },
   };
 });
 vi.mock("@/lib/toast", () => ({ toast }));
