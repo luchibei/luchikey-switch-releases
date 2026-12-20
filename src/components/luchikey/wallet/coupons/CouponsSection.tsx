@@ -201,8 +201,12 @@ function CouponTabPanel({ tab, onViewOrder, onShowReserved }: TabPanelProps) {
       {list.isError && (
         <LoadFailed
           error={list.error}
-          retrying={list.isFetchingNextPage}
-          onRetry={() => void list.fetchNextPage()}
+          retrying={list.isFetchingNextPage || list.isFetching}
+          onRetry={() =>
+            void (list.isFetchNextPageError
+              ? list.fetchNextPage()
+              : list.refetch())
+          }
         />
       )}
       {list.hasNextPage && !list.isError && (

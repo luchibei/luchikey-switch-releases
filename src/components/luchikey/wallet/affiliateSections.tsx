@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   BadgePercent,
   Copy,
+  Gift,
   HandCoins,
   MessageSquareShare,
   PiggyBank,
@@ -14,9 +15,12 @@ import {
   FormErrorAlert,
   PillButton,
   StatTile,
+  StatusPill,
 } from "@/components/luchikey/kit";
 import {
   AFFILIATE_INVITEES_LIMIT,
+  INVITEE_REBATE_CAP_USD,
+  INVITER_RECHARGE_THRESHOLD_USD,
   inviteLink,
   type AffiliateDetail,
   type AffiliateInvitee,
@@ -24,6 +28,7 @@ import {
 import { qrApi } from "@/lib/api/relayQr";
 import { copyText } from "@/lib/clipboard";
 import { formatCount, formatUsd } from "@/lib/luchikey/format";
+import { formatShortPayAmount } from "@/lib/luchikey/payment";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys } from "../account/queries";
@@ -234,14 +239,241 @@ export function AffiliateStats({ detail }: { detail: AffiliateDetail }) {
   );
 }
 
-/** 怎么得到返利（大白话）；有冻结中的额度时多一条冻结期的说明。只说「转入余额」，不说提现 */
-export function AffiliateHowTo({ detail }: { detail: AffiliateDetail }) {
+/** 邀请人 $50 累计充值解锁返利资格进度条 */
+export function AffiliateUnlockProgress({
+  totalRecharged,
+}: {
+  totalRecharged?: number;
+}) {
   const { t, i18n } = useTranslation();
-  const rate = formatRate(detail.ratePercent, i18n.language);
+  if (typeof totalRecharged !== "number" || !Number.isFinite(totalRecharged)) {
+    return null;
+  }
+  const locale = i18n.language;
+  const recharged = Math.max(0, totalRecharged);
+  const remaining = Math.max(0, INVITER_RECHARGE_THRESHOLD_USD - recharged);
+  const unlocked = remaining <= 0;
+  const percent = Math.min(
+    100,
+    Math.round((recharged / INVITER_RECHARGE_THRESHOLD_USD) * 100),
+  );
+  const targetText = formatUsd(INVITER_RECHARGE_THRESHOLD_USD, locale);
+  const paidText = formatUsd(recharged, locale);
+
+  return (
+    <div
+      data-testid="lk-affiliate-unlock-progress"
+      className="lk-panel flex flex-col gap-2 px-4 py-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[12.5px] font-bold leading-5 text-[var(--lk-ink-1)]">
+          {t("luchikey.affiliate.unlockTitle", {
+            target: targetText,
+            defaultValue: `返利解锁进度（需累计充值满 ${targetText}）`,
+          })}
+        </span>
+        <StatusPill tone={unlocked ? "ok" : "warn"} size="sm" dot={false}>
+          {unlocked
+            ? t("luchikey.affiliate.unlockMet", { defaultValue: "已解锁" })
+            : t("luchikey.affiliate.unlockGap", {
+                gap: formatUsd(remaining, locale),
+                defaultValue: `还差 ${formatUsd(remaining, locale)}`,
+              })}
+        </StatusPill>
+      </div>
+      <div
+        role="progressbar"
+        aria-label={t("luchikey.affiliate.unlockProgressAria", {
+          paid: paidText,
+          target: targetText,
+          defaultValue: `已累计充值 ${paidText}，目标 ${targetText}`,
+        })}
+        aria-valuemin={0}
+        aria-valuemax={INVITER_RECHARGE_THRESHOLD_USD}
+        aria-valuenow={Math.min(recharged, INVITER_RECHARGE_THRESHOLD_USD)}
+        className="h-2 w-full overflow-hidden rounded-full bg-[var(--lk-fill)]"
+      >
+        <div
+          className={cn(
+            "h-full rounded-full motion-safe:transition-[width]",
+            unlocked
+              ? "bg-[var(--lk-status-ok-fg)]"
+              : "bg-[var(--lk-status-warn-fg)]",
+          )}
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+      <p className="lk-num m-0 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+        {t("luchikey.affiliate.unlockSummary", {
+          paid: paidText,
+          target: targetText,
+          defaultValue: `当前已累计充值 ${paidText} / ${targetText}`,
+        })}
+      </p>
+    </div>
+  );
+}
+
+/** 受邀好友注册福利（体验金 / 注册充值券） */
+export function AffiliateInviteeRewards({
+  detail,
+}: {
+  detail: AffiliateDetail;
+}) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
+  const lines: string[] = [];
+  const bal = detail.inviteeSignupBalance ?? 0;
+  const lim = detail.inviteeSignupBalanceLimit ?? 0;
+  if (bal > 0) {
+    const amountStr = formatUsd(bal, locale);
+    if (lim <= 0) {
+      lines.push(
+        t("luchikey.affiliate.inviteeSignupBalanceUnlimited", {
+          amount: amountStr,
+          defaultValue: `受邀好友注册即赠 ${amountStr} 体验余额`,
+        }),
+      );
+    } else {
+      const remaining =
+        detail.inviteeSignupBalanceRemaining ??
+        Math.max(lim - (detail.inviteeSignupBalanceGranted ?? 0), 0);
+      if (remaining > 0) {
+        lines.push(
+          t("luchikey.affiliate.inviteeSignupBalanceLimited", {
+            limit: lim,
+            amount: amountStr,
+            remaining,
+            defaultValue: `前 ${lim} 位受邀好友注册各赠 ${amountStr}（剩余 ${remaining} 个名额）`,
+          }),
+        );
+      } else {
+        lines.push(
+          t("luchikey.affiliate.inviteeSignupBalanceExhausted", {
+            limit: lim,
+            amount: amountStr,
+            defaultValue: `前 ${lim} 位受邀好友注册各赠 ${amountStr}（名额已满）`,
+          }),
+        );
+      }
+    }
+  }
+  const c = detail.inviteeCoupon;
+  if (c) {
+    const minStr = formatShortPayAmount(c.minAmount, c.currency, locale);
+    const days = c.validDays > 0 ? c.validDays : 30;
+    if (c.kind === "fixed") {
+      const valueStr = formatShortPayAmount(c.value, c.currency, locale);
+      lines.push(
+        t("luchikey.affiliate.inviteeCouponFixed", {
+          min: minStr,
+          value: valueStr,
+          days,
+          defaultValue: `受邀注册赠满 ${minStr} 减 ${valueStr} 充值券（${days} 天有效）`,
+        }),
+      );
+    } else if (c.kind === "percent") {
+      const percent = formatRate(c.value, locale);
+      if (c.maxDiscount > 0) {
+        const maxStr = formatShortPayAmount(c.maxDiscount, c.currency, locale);
+        lines.push(
+          t("luchikey.affiliate.inviteeCouponPercentWithCap", {
+            min: minStr,
+            percent,
+            max: maxStr,
+            days,
+            defaultValue: `受邀注册赠满 ${minStr} 立减 ${percent} 充值券（最多减 ${maxStr}，${days} 天有效）`,
+          }),
+        );
+      } else {
+        lines.push(
+          t("luchikey.affiliate.inviteeCouponPercent", {
+            min: minStr,
+            percent,
+            days,
+            defaultValue: `受邀注册赠满 ${minStr} 立减 ${percent} 充值券（${days} 天有效）`,
+          }),
+        );
+      }
+    } else if (c.kind === "bonus") {
+      const percent = formatRate(c.value, locale);
+      lines.push(
+        t("luchikey.affiliate.inviteeCouponBonus", {
+          min: minStr,
+          percent,
+          days,
+          defaultValue: `受邀注册赠满 ${minStr} 加赠 ${percent} 充值券（${days} 天有效）`,
+        }),
+      );
+    } else if (c.name) {
+      lines.push(c.name);
+    }
+  }
+  if (lines.length === 0) return null;
+  return (
+    <div
+      data-testid="lk-affiliate-invitee-rewards"
+      className="flex flex-col gap-1.5 rounded-[16px] bg-[var(--lk-status-ok-bg)] px-4 py-3 text-[var(--lk-status-ok-fg)]"
+    >
+      <p className="m-0 flex items-center gap-1.5 text-[12.5px] font-bold leading-5">
+        <Gift aria-hidden="true" className="lk-icon h-4 w-4 shrink-0" />
+        <span>
+          {t("luchikey.affiliate.inviteeRewardsTitle", {
+            defaultValue: "好友注册专属奖励",
+          })}
+        </span>
+      </p>
+      <ul className="m-0 flex list-disc flex-col gap-0.5 ps-5 text-[12px] leading-[18px]">
+        {lines.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** 怎么得到返利（大白话）；有冻结中的额度时多一条冻结期的说明。只说「转入余额」，不说提现 */
+export function AffiliateHowTo({
+  detail,
+  totalRecharged,
+}: {
+  detail: AffiliateDetail;
+  totalRecharged?: number;
+}) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
+  const rate = formatRate(detail.ratePercent, locale);
+  const capText = formatUsd(INVITEE_REBATE_CAP_USD, locale);
+  const thresholdText = formatUsd(INVITER_RECHARGE_THRESHOLD_USD, locale);
+  const thresholdStep =
+    typeof totalRecharged === "number" && Number.isFinite(totalRecharged)
+      ? totalRecharged >= INVITER_RECHARGE_THRESHOLD_USD
+        ? t("luchikey.affiliate.howThresholdMet", {
+            target: thresholdText,
+            defaultValue: `邀请人累计充值满 ${thresholdText} 解锁返利资格（你已达标）。`,
+          })
+        : t("luchikey.affiliate.howThresholdGap", {
+            target: thresholdText,
+            paid: formatUsd(Math.max(0, totalRecharged), locale),
+            gap: formatUsd(
+              Math.max(0, INVITER_RECHARGE_THRESHOLD_USD - totalRecharged),
+              locale,
+            ),
+            defaultValue: `邀请人需累计充值满 ${thresholdText} 才能获得返利（当前已充 ${formatUsd(Math.max(0, totalRecharged), locale)}，还差 ${formatUsd(Math.max(0, INVITER_RECHARGE_THRESHOLD_USD - totalRecharged), locale)}）。`,
+          })
+      : t("luchikey.affiliate.howThresholdGeneral", {
+          target: thresholdText,
+          defaultValue: `邀请人需累计充值满 ${thresholdText} 才能解锁返利资格。`,
+        });
   const steps = [
     t("luchikey.affiliate.how1"),
     t("luchikey.affiliate.how2", { rate }),
     t("luchikey.affiliate.how3"),
+    t("luchikey.affiliate.howPerInviteeCap", {
+      cap: capText,
+      defaultValue: `每位受邀好友累计返利上限为 ${capText}，达到上限后不再继续累计。`,
+    }),
+    thresholdStep,
     ...(detail.frozen > 0 ? [t("luchikey.affiliate.howFrozen")] : []),
   ];
   return (
@@ -334,18 +566,27 @@ function InviteeRow({
           </span>
         )}
       </div>
-      <span
-        className={cn(
-          "lk-num shrink-0 text-[12.5px] font-bold leading-5",
-          invitee.totalRebate > 0
-            ? "text-[var(--lk-status-ok-fg)]"
-            : "text-[var(--lk-ink-3)]",
+      <div className="flex shrink-0 items-center gap-1.5">
+        <span
+          className={cn(
+            "lk-num text-[12.5px] font-bold leading-5",
+            invitee.totalRebate > 0
+              ? "text-[var(--lk-status-ok-fg)]"
+              : "text-[var(--lk-ink-3)]",
+          )}
+        >
+          {t("luchikey.affiliate.inviteeRebate", {
+            amount: formatUsd(invitee.totalRebate, locale),
+          })}
+        </span>
+        {invitee.totalRebate >= INVITEE_REBATE_CAP_USD && (
+          <StatusPill tone="warn" size="sm" dot={false}>
+            {t("luchikey.affiliate.inviteeCapReached", {
+              defaultValue: "已达上限",
+            })}
+          </StatusPill>
         )}
-      >
-        {t("luchikey.affiliate.inviteeRebate", {
-          amount: formatUsd(invitee.totalRebate, locale),
-        })}
-      </span>
+      </div>
     </li>
   );
 }

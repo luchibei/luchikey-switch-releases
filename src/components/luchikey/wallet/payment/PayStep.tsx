@@ -36,6 +36,7 @@ import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import { couponKeys } from "../coupons/couponQueries";
 import { CryptoDetails, CryptoHashForm } from "./CryptoPayment";
 import { MethodBadge } from "./MethodBadge";
+import { alreadyPaidMessage } from "./orderStatus";
 import { PaidPanel, useCreditedRefresh } from "./PaidPanel";
 import { QrCode } from "./QrCode";
 import { ReviewPanel, useReviewEffects } from "./ReviewPanel";
@@ -58,20 +59,45 @@ function payKind(order: CreatedOrder, payUrl: string | null): PayKind {
   return payUrl ? "browser" : "none";
 }
 
-/** 还剩多久（毫秒）；没给到期时间时 null */
+/** 还剩多久（毫秒）；没给到期时间时 null；页面隐藏时暂停 1 秒定时，切回前台立刻同步 */
 function useRemaining(expiresAt: string | null): number | null {
   const deadline = expiresAt ? Date.parse(expiresAt) : Number.NaN;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!Number.isFinite(deadline) || Date.now() >= deadline) return;
-    const timer = window.setInterval(() => {
+    if (!Number.isFinite(deadline)) return;
+    if (Date.now() >= deadline) {
+      setNow(Date.now());
+      return;
+    }
+    let timer: number | null = null;
+    const stop = () => {
+      if (timer === null) return;
+      window.clearInterval(timer);
+      timer = null;
+    };
+    const sync = () => {
       const current = Date.now();
       setNow(current);
-      if (current >= deadline) {
-        window.clearInterval(timer);
+      if (current >= deadline) stop();
+    };
+    const start = () => {
+      if (timer !== null || document.hidden || Date.now() >= deadline) return;
+      timer = window.setInterval(sync, SECOND_MS);
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stop();
+      } else {
+        sync();
+        start();
       }
-    }, SECOND_MS);
-    return () => window.clearInterval(timer);
+    };
+    start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [deadline]);
   return Number.isFinite(deadline) ? Math.max(0, deadline - now) : null;
 }
@@ -250,7 +276,7 @@ export function PayStep({
       const result = await paymentApi.cancel(order.orderId);
       if (!isSameSessionTarget(queryClient, target)) return;
       if (result.alreadyPaid) {
-        toast.info(t("luchikey.orders.alreadyPaid"));
+        toast.info(alreadyPaidMessage(t, order.orderType));
         // 渠道那边其实已经付了：再查一次，按已付款处理
         await watch.checkNow();
       } else {

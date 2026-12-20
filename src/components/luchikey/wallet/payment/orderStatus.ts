@@ -1,6 +1,10 @@
 import type { TFunction } from "i18next";
 import type { StatusTone } from "@/components/luchikey/kit";
-import type { CreatedOrder, PaymentOrder } from "@/lib/api/relayPayment";
+import type {
+  CreatedOrder,
+  PaymentOrder,
+  PaymentOrderType,
+} from "@/lib/api/relayPayment";
 import {
   isCrediting,
   isCryptoMethod,
@@ -67,6 +71,24 @@ export function orderStatusTone(order: PaymentOrder): StatusTone {
   // 付了、还没加到余额里：蓝色（在路上），不是绿色的「到账」
   if (isCrediting(order.status)) return "info";
   return PHASE_TONE[orderPhase(order.status)];
+}
+
+/** 取消订单时发现渠道其实已付款的提示：按订单类型区分余额、订阅与开票服务费 */
+export function alreadyPaidMessage(
+  t: TFunction,
+  orderType: PaymentOrderType,
+): string {
+  if (orderType === "invoice_fee") {
+    return t("luchikey.orders.alreadyPaidInvoiceFee", {
+      defaultValue: "这笔开票服务费其实已经付了，发票将自动进入待审核队列",
+    });
+  }
+  if (orderType === "subscription") {
+    return t("luchikey.orders.alreadyPaidSubscription", {
+      defaultValue: "这笔订阅订单其实已经付了，套餐额度会很快生效",
+    });
+  }
+  return t("luchikey.orders.alreadyPaid");
 }
 
 /**

@@ -19,6 +19,7 @@ import { focusManager } from "@tanstack/react-query";
 import { popupQueue, type Announcement } from "@/lib/api/relayNotices";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useProfile } from "../account/accountQueries";
 import { useAnnouncements } from "../account/supportQueries";
 import { NoticeMarkdown } from "./NoticeMarkdown";
 import { noticeCopyText } from "./noticeMarkdownCopy";
@@ -77,21 +78,28 @@ function focusedElement(): HTMLElement | null {
  */
 export function NoticePopup() {
   const { signedIn, status } = useRelayAccount();
-  if (!signedIn) return null;
-  const userId = status?.user?.id ?? 0;
+  const userId = status?.user?.id;
+  if (!signedIn || !userId) return null;
   // 换了账号：重新开始（第一条也重新等一会儿）
   return <SignedInNoticePopup key={userId} userId={userId} />;
 }
 
 function SignedInNoticePopup({ userId }: { userId: number }) {
   const announcements = useAnnouncements();
+  const profile = useProfile();
   const { markRead } = useNoticeActions();
   const memory = useSyncExternalStore(subscribePopupMemory, popupMemory);
   const items = announcements.data;
-  const queue = useMemo(
-    () => popupQueue(items ?? [], shownPopupIds(memory, userId)),
-    [items, memory, userId],
+  const shownIds = useMemo(
+    () => shownPopupIds(memory, userId),
+    [memory, userId],
   );
+  const userCreatedAt = profile.data?.createdAt ?? null;
+  const queue = useMemo(() => {
+    // 每次会话最多自动弹 1 条公告（其余留在铃铛红点中），且需等待用户注册时间加载完成以过滤注册前旧公告
+    if (profile.isPending || shownIds.size >= 1) return [];
+    return popupQueue(items ?? [], shownIds, userCreatedAt);
+  }, [items, profile.isPending, shownIds, userCreatedAt]);
   const [currentId, setCurrentId] = useState<number | null>(null);
   // 关掉后的淡出动画里还画刚才那条（不然先变成空白再消失）
   const [lastShown, setLastShown] = useState<Announcement | null>(null);

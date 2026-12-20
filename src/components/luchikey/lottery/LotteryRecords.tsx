@@ -35,14 +35,38 @@ export function LotteryRecords({
   const filterId = useId();
   const [poolId, setPoolId] = useState<number | null>(null);
   const [page, setPage] = useState(1);
-  const records = useLotteryRecords(page, poolId, true);
+  const effectivePoolId =
+    pools.length > 1 &&
+    poolId !== null &&
+    pools.some((pool) => pool.id === poolId)
+      ? poolId
+      : null;
+  const effectivePage = poolId !== null && effectivePoolId === null ? 1 : page;
+  const records = useLotteryRecords(effectivePage, effectivePoolId, true);
   const data = records.data;
   const pages = Math.max(1, data?.pages ?? 1);
+  const confirmedPage = Math.min(pages, Math.max(1, data?.page ?? 1));
+
+  // 奖池列表缩减或下线后，清理失效筛选并回到第 1 页
+  useEffect(() => {
+    if (poolId !== null && effectivePoolId === null) {
+      setPoolId(null);
+      setPage(1);
+    }
+  }, [poolId, effectivePoolId]);
 
   // 换了筛选或记录变少了：回到还存在的那一页
   useEffect(() => {
     if (data && page > pages) setPage(pages);
   }, [data, page, pages]);
+
+  const handlePageChange = (nextPage: number) => {
+    if (nextPage === page) {
+      void records.refetch();
+    } else {
+      setPage(nextPage);
+    }
+  };
 
   if (quietErrors && records.isError && !data) return null;
 
@@ -75,7 +99,7 @@ export function LotteryRecords({
             </label>
             <select
               id={filterId}
-              value={poolId ?? 0}
+              value={effectivePoolId ?? 0}
               onChange={(event) => {
                 const next = Number(event.target.value);
                 setPoolId(next > 0 ? next : null);
@@ -98,7 +122,12 @@ export function LotteryRecords({
       </div>
       <RecordsBody records={records} onOpen={onOpen} />
       {data && data.total > 0 && pages > 1 && (
-        <Pager page={page} pages={pages} onChange={setPage} />
+        <Pager
+          page={confirmedPage}
+          pages={pages}
+          disabled={records.isFetching}
+          onChange={handlePageChange}
+        />
       )}
     </section>
   );
@@ -219,10 +248,12 @@ function RecordRow({
 function Pager({
   page,
   pages,
+  disabled = false,
   onChange,
 }: {
   page: number;
   pages: number;
+  disabled?: boolean;
   onChange: (page: number) => void;
 }) {
   const { t } = useTranslation();
@@ -234,7 +265,7 @@ function Pager({
       <IconCircleButton
         icon={ChevronLeft}
         aria-label={t("luchikey.lottery.previous")}
-        disabled={page <= 1}
+        disabled={disabled || page <= 1}
         onClick={() => onChange(page - 1)}
       />
       <span className="lk-num text-[12.5px] text-[var(--lk-ink-2)]">
@@ -243,7 +274,7 @@ function Pager({
       <IconCircleButton
         icon={ChevronRight}
         aria-label={t("luchikey.lottery.next")}
-        disabled={page >= pages}
+        disabled={disabled || page >= pages}
         onClick={() => onChange(page + 1)}
       />
     </nav>

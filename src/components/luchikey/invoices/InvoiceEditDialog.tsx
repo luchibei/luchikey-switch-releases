@@ -222,7 +222,8 @@ export function InvoiceEditDialog({
               <Label htmlFor={ids.title} className={FIELD_LABEL_CLASS}>
                 {t("luchikey.invoices.apply.headerTitle", {
                   defaultValue: "发票抬头",
-                })}
+                })}{" "}
+                *
               </Label>
               <Input
                 id={ids.title}
@@ -247,6 +248,7 @@ export function InvoiceEditDialog({
                 {t("luchikey.invoices.apply.taxNo", {
                   defaultValue: "纳税人识别号 / 统一社会信用代码",
                 })}
+                {invoice?.type === "special" ? " *" : ""}
               </Label>
               <Input
                 id={ids.taxNo}
@@ -279,7 +281,8 @@ export function InvoiceEditDialog({
               <Label htmlFor={ids.itemName} className={FIELD_LABEL_CLASS}>
                 {t("luchikey.invoices.apply.itemName", {
                   defaultValue: "开票类目",
-                })}
+                })}{" "}
+                *
               </Label>
               <Input
                 id={ids.itemName}

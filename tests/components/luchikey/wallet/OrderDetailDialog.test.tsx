@@ -193,4 +193,38 @@ describe("OrderDetailDialog", () => {
     await user.click(within(dialog).getByRole("button", { name: "我的订单" }));
     expect(onOpenOrders).toHaveBeenCalledTimes(1);
   });
+
+  it("closes OrderDetailDialog and passes invoiceId/invoiceNo on invoice_fee viewInvoice (W-P1-3, W-P1-8)", async () => {
+    const user = userEvent.setup();
+    Object.assign(account, {
+      status: {
+        signedIn: true,
+        host: "sub2api.luchikey.com",
+        effectiveOrigin: "https://sub2api.luchikey.cn",
+        user: { id: 1, email: "user@example.com", username: "" },
+      },
+    });
+    try {
+      paymentApi.order.mockResolvedValue(
+        order({
+          id: 2002,
+          orderType: "invoice_fee",
+          invoiceId: 77,
+          invoiceNo: "INV-77",
+        }),
+      );
+      const { onOpenChange } = renderDetail(2002);
+      const dialog = await screen.findByRole("dialog", { name: "订单 #2002" });
+      await user.click(
+        await within(dialog).findByRole("button", { name: "查看发票" }),
+      );
+      expect(paymentApi.order).toHaveBeenCalledWith(
+        2002,
+        "https://sub2api.luchikey.cn",
+      );
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    } finally {
+      delete (account as { status?: unknown }).status;
+    }
+  });
 });

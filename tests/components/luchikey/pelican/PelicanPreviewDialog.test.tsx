@@ -52,6 +52,7 @@ vi.mock("@/components/luchikey/useOpenRelayConsole", () => ({
   useOpenRelayConsole: () => openConsole,
 }));
 
+import { PelicanFrame } from "@/components/luchikey/pelican/PelicanFrame";
 import { PelicanPage } from "@/components/luchikey/pelican/PelicanPage";
 
 const TIME = formatDateTime(GENERATED_AT, "zh");
@@ -227,5 +228,44 @@ describe("PelicanPreviewDialog", () => {
     expect(calls(31)).toBe(3);
     // 别的作品不重拉
     expect(calls(32)).toBe(1);
+  });
+
+  it("measures untransformed clientWidth/clientHeight in PelicanFrame instead of CSS-scaled rect", () => {
+    const clientWidthSpy = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockReturnValue(800);
+    const clientHeightSpy = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockReturnValue(600);
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({
+        width: 760,
+        height: 570,
+        top: 0,
+        left: 0,
+        bottom: 570,
+        right: 760,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+    try {
+      render(
+        <PelicanFrame
+          doc="<!doctype html><svg width='800' height='600'></svg>"
+          viewport={{ width: 800, height: 600 }}
+          title="scaled-check"
+          mode="fit"
+        />,
+      );
+      const iframe = screen.getByTitle("scaled-check");
+      // 若误用 getBoundingClientRect() 的 760x570 会缩成 scale(0.95)；用 clientWidth/Height 应为 scale(1)
+      expect(iframe.style.transform).toBe("scale(1)");
+    } finally {
+      clientWidthSpy.mockRestore();
+      clientHeightSpy.mockRestore();
+      rectSpy.mockRestore();
+    }
   });
 });

@@ -7,6 +7,7 @@ import {
   currencyDigits,
   effectiveMethodLimits,
   formatPayAmount,
+  formatShortPayAmount,
   normalizeTiers,
   quoteRechargeBonus,
   type BonusMode,
@@ -59,8 +60,7 @@ export function AmountField({
     digits === 0 ? /^\d*$/ : new RegExp(`^\\d*(\\.\\d{0,${digits}})?$`);
   const hasTiers = normalizeTiers(tiers).length > 0;
 
-  const formatShort = (v: number) =>
-    formatPayAmount(v, currency, locale).replace(/\.0+$/, "");
+  const formatShort = (v: number) => formatShortPayAmount(v, currency, locale);
 
   const rangeMin = effectiveMin;
   const rangeMax = effectiveMax;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -40,6 +40,7 @@ import type { GlobalPage } from "@/lib/navigation";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { relayQueryKeys } from "../account/queries";
+import { useSupportCenter } from "../support/SupportCenter";
 import { methodLabel } from "../wallet/payment/paymentText";
 import {
   InvoiceApplyDialog,
@@ -63,6 +64,7 @@ import {
   formatCny,
   invoiceBlockedReasonText,
   invoiceStatusLabel,
+  isBeforeCutoffBlockedReason,
 } from "./invoiceFormat";
 import {
   subscribeInvoiceIntent,
@@ -86,10 +88,13 @@ export function InvoicesPage({
   const locale = i18n.language;
   const queryClient = useQueryClient();
   const { signedIn, loading, openLogin, reportError } = useRelayAccount();
+  const support = useSupportCenter();
 
   const summaryQuery = useInvoiceSummary(signedIn);
   const summary = summaryQuery.data;
   const maxOrders = summary?.maxOrders ?? 100;
+  const gatewaySpecialRate =
+    summary?.config.taxOptions.find((opt) => opt.feeRate > 0)?.feeRate ?? 5;
 
   // 订单来源切换：切换时严格清空已选订单，避免跨来源混选（INVOICE_CROSS_SOURCE_MIXED）
   const [source, setSource] = useState<InvoiceSourceType>("gateway");
@@ -122,6 +127,16 @@ export function InvoicesPage({
   const [cancelTarget, setCancelTarget] = useState<Invoice | null>(null);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const deepLinkReqIdRef = useRef(0);
+  const cancellingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const listQuery = useInvoiceList(statusFilter, invoicePage, signedIn);
   const gatewayOrdersQuery = useInvoiceOrders(
@@ -137,6 +152,25 @@ export function InvoicesPage({
     signedIn && source === "shop",
   );
 
+  // 取消/开票导致末页清空时自动钳制页码，避免困在无翻页按钮的空第 2 页
+  useEffect(() => {
+    if (!listQuery.data || listQuery.isPlaceholderData) return;
+    const totalPages = Math.max(1, listQuery.data.pages);
+    if (invoicePage > totalPages) setInvoicePage(totalPages);
+  }, [listQuery.data, listQuery.isPlaceholderData, invoicePage]);
+
+  useEffect(() => {
+    if (!gatewayOrdersQuery.data || gatewayOrdersQuery.isPlaceholderData) return;
+    const totalPages = Math.max(1, gatewayOrdersQuery.data.pages);
+    if (gatewayPage > totalPages) setGatewayPage(totalPages);
+  }, [gatewayOrdersQuery.data, gatewayOrdersQuery.isPlaceholderData, gatewayPage]);
+
+  useEffect(() => {
+    if (!shopOrdersQuery.data || shopOrdersQuery.isPlaceholderData) return;
+    const totalPages = Math.max(1, shopOrdersQuery.data.pages);
+    if (shopPage > totalPages) setShopPage(totalPages);
+  }, [shopOrdersQuery.data, shopOrdersQuery.isPlaceholderData, shopPage]);
+
   const handleSourceChange = useCallback((next: InvoiceSourceType) => {
     setSource(next);
     setGatewaySelection(new Map());
@@ -149,15 +183,86 @@ export function InvoicesPage({
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
   }, [queryClient]);
 
+  const openPreCutoffTicket = useCallback(
+    (orderLabel: string, amountText: string, paidAtText?: string | null) => {
+      const lines = [
+        `${t("luchikey.tickets.prefill.orderNo", { defaultValue: "订单号" })}: ${orderLabel}`,
+        `${t("luchikey.tickets.prefill.paid", { defaultValue: "实付金额" })}: ${amountText}`,
+        ...(paidAtText
+          ? [
+              `${t("luchikey.tickets.prefill.time", { defaultValue: "时间" })}: ${paidAtText}`,
+            ]
+          : []),
+        "",
+        t("luchikey.invoices.orders.preCutoffTicketBody", {
+          defaultValue:
+            "该订单支付时间早于自助开票起始日期，请协助人工核实并开具发票。",
+        }),
+      ];
+      support.openTickets({
+        title: t("luchikey.invoices.orders.preCutoffTicketTitle", {
+          order: orderLabel,
+          defaultValue: `历史订单开票咨询：${orderLabel}`,
+        }),
+        body: lines.join("\n"),
+        category: t("luchikey.tickets.prefill.billingCategory", {
+          defaultValue: "账户与充值",
+        }),
+      });
+    },
+    [support, t],
+  );
+
   // 消费来自「我的订单 / 商店订单」的深链意图
   const consumeDeepLink = useCallback(
     async (intent: InvoiceDeepLink) => {
       if (!signedIn || !summary) return;
+      const reqId = ++deepLinkReqIdRef.current;
+      const stale = () =>
+        !mountedRef.current || deepLinkReqIdRef.current !== reqId;
+      setDeepLinkNotice(null);
+
+      // 优先处理直接查看关联发票（如开票服务费订单点击「查看发票」）
+      if (intent.invoiceId || intent.invoiceNo) {
+        try {
+          if (intent.invoiceId) {
+            const inv = await invoicesApi.get(intent.invoiceId);
+            if (stale()) return;
+            setDetailTarget(inv);
+            return;
+          }
+          if (intent.invoiceNo) {
+            const res = await invoicesApi.list({
+              invoiceNo: intent.invoiceNo,
+              page: 1,
+              pageSize: 1,
+            });
+            if (stale()) return;
+            const found = res.items[0];
+            if (found) {
+              setDetailTarget(found);
+              return;
+            }
+          }
+        } catch (error) {
+          if (stale()) return;
+          setDeepLinkNotice(relayErrorMessage(t, error));
+          reportError(error);
+          return;
+        }
+        if (stale()) return;
+        setDeepLinkNotice(
+          t("luchikey.invoices.errors.INVOICE_NOT_FOUND", {
+            defaultValue: "未找到该发票记录",
+          }),
+        );
+        return;
+      }
+
       const targetSource: InvoiceSourceType = intent.source ?? "gateway";
       setSource(targetSource);
       setGatewaySelection(new Map());
       setShopSelection(new Map());
-      setDeepLinkNotice(null);
 
       const orderLabel =
         intent.orderNo ?? (intent.orderId ? `#${intent.orderId}` : "");
@@ -180,6 +285,7 @@ export function InvoicesPage({
             page: 1,
             pageSize: 1,
           });
+          if (stale()) return;
           const found = res.items.find((o) => o.id === intent.orderId);
           if (found?.eligible) {
             setGatewaySelection(new Map([[found.id, found]]));
@@ -188,35 +294,38 @@ export function InvoicesPage({
             return;
           }
         } else if (targetSource === "shop" && intent.orderNo) {
-          const res = await fetchShopBridgeOrders({
-            page: 1,
-            pageSize: 100,
-            invoicableOnly: true,
-          });
-          const found = res.items.find((o) => o.orderNo === intent.orderNo);
-          if (found?.invoiceEligible) {
-            setShopSelection(new Map([[found.orderNo, found]]));
-            setApplyOrders([fromShopOrder(found)]);
-            setApplyOpen(true);
-            return;
+          const MAX_SCAN_PAGES = 5;
+          for (let p = 1; p <= MAX_SCAN_PAGES; p += 1) {
+            const res = await fetchShopBridgeOrders({
+              page: p,
+              pageSize: 100,
+              invoicableOnly: true,
+            });
+            if (stale()) return;
+            const found = res.items.find((o) => o.orderNo === intent.orderNo);
+            if (found?.invoiceEligible) {
+              setShopSelection(new Map([[found.orderNo, found]]));
+              setApplyOrders([fromShopOrder(found)]);
+              setApplyOpen(true);
+              return;
+            }
+            if (p >= res.pages || res.items.length === 0) break;
           }
         }
+        if (stale()) return;
         setDeepLinkNotice(
           t("luchikey.invoices.orders.deepLinkIneligible", {
             order: orderLabel,
             defaultValue: `跳转的订单 ${orderLabel} 暂不满足开票条件或已关联发票。`,
           }),
         );
-      } catch {
-        setDeepLinkNotice(
-          t("luchikey.invoices.orders.deepLinkIneligible", {
-            order: orderLabel,
-            defaultValue: `跳转的订单 ${orderLabel} 暂不满足开票条件或已关联发票。`,
-          }),
-        );
+      } catch (error) {
+        if (stale()) return;
+        setDeepLinkNotice(relayErrorMessage(t, error));
+        reportError(error);
       }
     },
-    [signedIn, summary, t],
+    [signedIn, summary, t, reportError],
   );
 
   useEffect(() => {
@@ -255,6 +364,8 @@ export function InvoicesPage({
   };
 
   const handleConfirmCancel = async (invoice: Invoice) => {
+    if (cancellingRef.current || cancellingId !== null) return;
+    cancellingRef.current = true;
     setCancelTarget(null);
     setCancellingId(invoice.id);
     try {
@@ -264,13 +375,16 @@ export function InvoicesPage({
           defaultValue: "开票申请已取消",
         }),
       );
-      if (detailTarget?.id === invoice.id) setDetailTarget(null);
+      if (mountedRef.current && detailTarget?.id === invoice.id) {
+        setDetailTarget(null);
+      }
       refreshAll();
     } catch (error) {
       toast.error(relayErrorMessage(t, error));
       reportError(error);
     } finally {
-      setCancellingId(null);
+      cancellingRef.current = false;
+      if (mountedRef.current) setCancellingId(null);
     }
   };
 
@@ -417,8 +531,9 @@ export function InvoicesPage({
           {signedIn && (
             <>
               {/* 订单来源分段切换器 */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
                 <SegmentedSwitch
+                  className="max-w-full"
                   ariaLabel={t("luchikey.invoices.sourceLabel", {
                     defaultValue: "订单来源",
                   })}
@@ -428,7 +543,8 @@ export function InvoicesPage({
                     {
                       value: "gateway",
                       label: t("luchikey.invoices.sources.gateway", {
-                        defaultValue: "中转站充值（普票免费 / 专票 5%）",
+                        rate: gatewaySpecialRate,
+                        defaultValue: `中转站充值（普票免费 / 专票 ${gatewaySpecialRate}%）`,
                       }),
                     },
                     {
@@ -495,6 +611,8 @@ export function InvoicesPage({
                   setApplyOrders([fromShopOrder(order)]);
                   setApplyOpen(true);
                 }}
+                supportTicketsEnabled={support.enabled}
+                onOpenPreCutoffTicket={openPreCutoffTicket}
               />
             </>
           )}
@@ -504,7 +622,7 @@ export function InvoicesPage({
         {signedIn && selectedCount > 0 && (
           <div
             data-testid="lk-invoice-merge-bar"
-            className="sticky bottom-3 mx-[30px] flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[var(--lk-line)] bg-[var(--lk-page)]/95 px-4 py-3 shadow-lg backdrop-blur-md"
+            className="sticky bottom-3 mx-[30px] flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[var(--lk-line)] bg-[color-mix(in_srgb,var(--lk-page)_94%,transparent)] px-4 py-3 shadow-lg backdrop-blur-md [@media(prefers-reduced-transparency:reduce)]:bg-[var(--lk-page)] [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none"
           >
             <span className="lk-num text-[13.5px] font-bold text-[var(--lk-ink-1)]">
               {t("luchikey.invoices.orders.selectedBar", {
@@ -577,6 +695,7 @@ export function InvoicesPage({
       <InvoiceDetailDialog
         invoiceId={detailTarget?.id ?? null}
         summaryRow={detailTarget}
+        cancelling={cancellingId !== null && cancellingId === detailTarget?.id}
         onClose={() => setDetailTarget(null)}
         onPayFee={(inv) => {
           setDetailTarget(null);
@@ -690,7 +809,18 @@ function InvoiceListCard({
       </div>
 
       {query.isError ? (
-        <FormErrorAlert>{relayErrorMessage(t, query.error)}</FormErrorAlert>
+        <div className="flex flex-col gap-2">
+          <FormErrorAlert>{relayErrorMessage(t, query.error)}</FormErrorAlert>
+          <PillButton
+            size="sm"
+            variant="outline"
+            className="self-start"
+            loading={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            {t("common.retry")}
+          </PillButton>
+        </div>
       ) : query.isLoading ? (
         <div aria-hidden="true" className="flex flex-col gap-2">
           {[0, 1].map((i) => (
@@ -904,6 +1034,8 @@ function InvoiceOrderPickerCard({
   onShopSelectionChange,
   onSingleApplyGateway,
   onSingleApplyShop,
+  supportTicketsEnabled,
+  onOpenPreCutoffTicket,
 }: {
   locale: string;
   source: InvoiceSourceType;
@@ -925,6 +1057,12 @@ function InvoiceOrderPickerCard({
   onShopSelectionChange: (next: Map<string, ShopBridgeOrder>) => void;
   onSingleApplyGateway: (order: InvoiceOrder) => void;
   onSingleApplyShop: (order: ShopBridgeOrder) => void;
+  supportTicketsEnabled: boolean;
+  onOpenPreCutoffTicket: (
+    orderLabel: string,
+    amountText: string,
+    paidAtText?: string | null,
+  ) => void;
 }) {
   const { t } = useTranslation();
 
@@ -1006,9 +1144,20 @@ function InvoiceOrderPickerCard({
         </div>
 
         {gatewayQuery.isError ? (
-          <FormErrorAlert>
-            {relayErrorMessage(t, gatewayQuery.error)}
-          </FormErrorAlert>
+          <div className="flex flex-col gap-2">
+            <FormErrorAlert>
+              {relayErrorMessage(t, gatewayQuery.error)}
+            </FormErrorAlert>
+            <PillButton
+              size="sm"
+              variant="outline"
+              className="self-start"
+              loading={gatewayQuery.isFetching}
+              onClick={() => void gatewayQuery.refetch()}
+            >
+              {t("common.retry")}
+            </PillButton>
+          </div>
         ) : gatewayQuery.isLoading ? (
           <div aria-hidden="true" className="flex flex-col gap-2">
             {[0, 1, 2].map((i) => (
@@ -1050,7 +1199,7 @@ function InvoiceOrderPickerCard({
                       else if (next.size < maxOrders) next.set(order.id, order);
                       onGatewaySelectionChange(next);
                     }}
-                    className="h-4 w-4 shrink-0 rounded accent-[var(--lk-navy)]"
+                    className="ui-checkbox shrink-0"
                   />
                   <div className="flex min-w-0 flex-1 flex-col">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1075,10 +1224,33 @@ function InvoiceOrderPickerCard({
                       {formatDateTime(order.paidAt ?? order.createdAt, locale)}
                     </span>
                     {blockedText && (
-                      <span className="text-[11.5px] text-[var(--lk-ink-3)]">
-                        {blockedText}
-                        {order.invoiceNo ? `（${order.invoiceNo}）` : ""}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[var(--lk-ink-3)]">
+                        <span>
+                          {blockedText}
+                          {order.invoiceNo ? `（${order.invoiceNo}）` : ""}
+                        </span>
+                        {supportTicketsEnabled &&
+                          isBeforeCutoffBlockedReason(order.blockedReason) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenPreCutoffTicket(
+                                  order.outTradeNo || `#${order.id}`,
+                                  formatCny(order.payAmount, locale),
+                                  formatDateTime(
+                                    order.paidAt ?? order.createdAt,
+                                    locale,
+                                  ),
+                                )
+                              }
+                              className="inline-flex items-center font-semibold text-[var(--lk-link)] underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lk-link)]"
+                            >
+                              {t("luchikey.invoices.orders.submitTicket", {
+                                defaultValue: "提交工单",
+                              })}
+                            </button>
+                          )}
+                      </div>
                     )}
                   </div>
                   {order.eligible && enabled && (
@@ -1170,7 +1342,7 @@ function InvoiceOrderPickerCard({
               type="checkbox"
               checked={shopOnlyInvoicable}
               onChange={(e) => onShopOnlyInvoicableChange(e.target.checked)}
-              className="h-4 w-4 rounded accent-[var(--lk-navy)]"
+              className="ui-checkbox shrink-0"
             />
             <span>
               {t("luchikey.invoices.orders.invoicableOnly", {
@@ -1254,7 +1426,7 @@ function InvoiceOrderPickerCard({
                       next.set(order.orderNo, order);
                     onShopSelectionChange(next);
                   }}
-                  className="h-4 w-4 shrink-0 rounded accent-[var(--lk-navy)]"
+                  className="ui-checkbox shrink-0"
                 />
                 <div className="flex min-w-0 flex-1 flex-col">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1282,9 +1454,31 @@ function InvoiceOrderPickerCard({
                     {order.invoiceNo ? ` · ${order.invoiceNo}` : ""}
                   </span>
                   {blockedText && (
-                    <span className="text-[11.5px] text-[var(--lk-ink-3)]">
-                      {blockedText}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[var(--lk-ink-3)]">
+                      <span>{blockedText}</span>
+                      {supportTicketsEnabled &&
+                        isBeforeCutoffBlockedReason(
+                          order.invoiceBlockedReason,
+                        ) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenPreCutoffTicket(
+                                order.orderNo,
+                                formatCny(order.totalAmount, locale),
+                                order.paidAt
+                                  ? formatDateTime(order.paidAt, locale)
+                                  : null,
+                              )
+                            }
+                            className="inline-flex items-center font-semibold text-[var(--lk-link)] underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lk-link)]"
+                          >
+                            {t("luchikey.invoices.orders.submitTicket", {
+                              defaultValue: "提交工单",
+                            })}
+                          </button>
+                        )}
+                    </div>
                   )}
                 </div>
                 {order.invoiceEligible && enabled && (

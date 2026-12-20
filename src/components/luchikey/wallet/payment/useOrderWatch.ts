@@ -12,6 +12,7 @@ import {
   isSameSessionTarget,
 } from "../../account/accountQueries";
 import { relayQueryKeys, useRelaySignedIn } from "../../account/queries";
+import { useRelayAccount } from "../../account/RelayAccountProvider";
 
 /** 付款中每隔多久查一次订单（和网页控制台一样） */
 export const ORDER_POLL_MS = 3000;
@@ -92,6 +93,8 @@ export function useOrderWatch(
 ) {
   const queryClient = useQueryClient();
   const signedIn = useRelaySignedIn();
+  const { status } = useRelayAccount();
+  const consoleOrigin = status?.effectiveOrigin ?? status?.host;
   const startedAtRef = useRef<{ orderId: number | null; at: number }>({
     orderId,
     at: Date.now(),
@@ -118,7 +121,10 @@ export function useOrderWatch(
 
   const query = useQuery({
     queryKey: relayQueryKeys.paymentOrder(orderId ?? 0),
-    queryFn: () => paymentApi.order(orderId ?? 0),
+    queryFn: () =>
+      consoleOrigin
+        ? paymentApi.order(orderId ?? 0, consoleOrigin)
+        : paymentApi.order(orderId ?? 0),
     enabled: orderId !== null && signedIn,
     refetchInterval: (current) =>
       computeOrderPollInterval({
@@ -158,8 +164,10 @@ export function useOrderWatch(
         return;
       }
       verifies.current += 1;
-      paymentApi
-        .verify(outTradeNo)
+      (consoleOrigin
+        ? paymentApi.verify(outTradeNo, consoleOrigin)
+        : paymentApi.verify(outTradeNo)
+      )
         .then((order: PaymentOrder) => {
           if (!isSameSessionTarget(queryClient, target)) return;
           queryClient.setQueryData(relayQueryKeys.paymentOrder(orderId), order);
@@ -168,9 +176,17 @@ export function useOrderWatch(
         .catch(() => undefined);
     }, VERIFY_MS);
     return () => window.clearInterval(timer);
-  }, [orderId, outTradeNo, paymentType, pending, queryClient, signedIn]);
+  }, [
+    consoleOrigin,
+    orderId,
+    outTradeNo,
+    paymentType,
+    pending,
+    queryClient,
+    signedIn,
+  ]);
 
-  /** 「我付好了」：马上查一次（支付宝、微信顺带去渠道查），并重置自动轮询计时 */
+  /** 「我付好了」：马上查一次（全渠道主动核验），并重置自动轮询计时 */
   const checkNow = async () => {
     if (orderId === null) return;
     startedAtRef.current = { orderId, at: Date.now() };
@@ -179,7 +195,9 @@ export function useOrderWatch(
     if (outTradeNo && canVerifyWithProvider(paymentType)) {
       const target = captureProfileTarget(queryClient);
       try {
-        const order = await paymentApi.verify(outTradeNo);
+        const order = await (consoleOrigin
+          ? paymentApi.verify(outTradeNo, consoleOrigin)
+          : paymentApi.verify(outTradeNo));
         if (!isSameSessionTarget(queryClient, target)) return;
         queryClient.setQueryData(relayQueryKeys.paymentOrder(orderId), order);
         return;

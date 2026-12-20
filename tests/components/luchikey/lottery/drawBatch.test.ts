@@ -125,4 +125,24 @@ describe("runDrawBatch", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(outcome.stopped).toBe(true);
   });
+
+  it("aborts before calling draw when onBeforeItem returns false", async () => {
+    const send = vi.fn(async () => draw({ id: 1 }));
+    const outcome = await runDrawBatch({
+      poolId: 3,
+      keys: KEYS,
+      draw: send,
+      shouldContinue: () => true,
+      onBeforeItem: (key) => key !== KEYS[1],
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(3, KEYS[0]);
+    expect(outcome.completed).toHaveLength(1);
+    expect(outcome.stopped).toBe(false);
+    expect(outcome.errorClass).toBe("definitive");
+    expect(outcome.error).toMatchObject({
+      kind: "local",
+      reason: "LOTTERY_SAVE_KEY_FAILED",
+    });
+  });
 });

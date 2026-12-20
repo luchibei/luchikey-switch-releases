@@ -33,13 +33,14 @@ export function useNearViewport<T extends Element>(): [
     const element = ref.current;
     if (!element || typeof IntersectionObserver === "undefined") return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let reached = false;
     const stopTimer = () => {
       if (timer !== undefined) clearTimeout(timer);
       timer = undefined;
     };
     const observer = new IntersectionObserver(
       (entries) => {
-        const visible = entries.some((entry) => entry.isIntersecting);
+        const visible = entries[entries.length - 1]?.isIntersecting ?? false;
         setState((previous) =>
           previous.visible === visible ? previous : { ...previous, visible },
         );
@@ -47,9 +48,10 @@ export function useNearViewport<T extends Element>(): [
           stopTimer();
           return;
         }
-        if (timer === undefined) {
+        if (!reached && timer === undefined) {
           timer = setTimeout(() => {
             timer = undefined;
+            reached = true;
             setState((previous) =>
               previous.reached ? previous : { ...previous, reached: true },
             );

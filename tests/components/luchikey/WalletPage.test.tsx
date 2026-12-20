@@ -27,6 +27,8 @@ const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const couponsApi = vi.hoisted(() => ({ mine: vi.fn(), quote: vi.fn() }));
 // 余额明细里的冻结金额来自账号资料
 const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
+const affiliateApi = vi.hoisted(() => ({ detail: vi.fn() }));
+const checkinApi = vi.hoisted(() => ({ status: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -56,6 +58,14 @@ vi.mock("@/lib/api/relayCoupons", async (importOriginal) => ({
 vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
   profileApi,
+}));
+vi.mock("@/lib/api/relayAffiliate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAffiliate")>()),
+  affiliateApi,
+}));
+vi.mock("@/lib/api/relayCheckin", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayCheckin")>()),
+  checkinApi,
 }));
 vi.mock("@/lib/api/relayPlatformQuotas", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayPlatformQuotas")>()),
@@ -204,6 +214,24 @@ beforeEach(() => {
   });
   relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
   profileApi.get.mockReset().mockResolvedValue(profileOf(0));
+  affiliateApi.detail.mockReset().mockResolvedValue({
+    code: "",
+    invitedCount: 0,
+    available: 0,
+    frozen: 0,
+    lifetime: 0,
+    ratePercent: 0,
+    invitees: [],
+  });
+  checkinApi.status.mockReset().mockResolvedValue({
+    currentDate: "2026-12-20",
+    wheel: [],
+    today: null,
+    totalDays: 0,
+    nextMilestoneDays: 7,
+    weekRecords: [],
+    temporaryExpiresAt: "",
+  });
   toast.success.mockReset();
   toast.error.mockReset();
   // 上一个用例留下的「兑换码」请求不带进下一个

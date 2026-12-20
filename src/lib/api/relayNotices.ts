@@ -31,10 +31,16 @@ const AnnouncementSchema = z
     readAt: item.read_at,
     createdAt: item.created_at,
     updatedAt: item.updated_at,
+    startsAt: item.starts_at,
     endsAt: item.ends_at,
   }));
 
-export type Announcement = z.output<typeof AnnouncementSchema>;
+type ParsedAnnouncement = z.output<typeof AnnouncementSchema>;
+
+/** `startsAt` 标为可选，避免测试夹具或旧构造器遗漏字段 */
+export type Announcement = Omit<ParsedAnnouncement, "startsAt"> & {
+  startsAt?: string | null;
+};
 
 const AnnouncementListSchema = list(AnnouncementSchema).transform((items) =>
   items.filter((item) => item.id > 0),
@@ -113,12 +119,39 @@ export async function markAllRead(
   return { failed, error: errors.length > 0 ? errors[0] : null };
 }
 
-/** 未读、要弹窗、这次运行还没弹过的公告（按网关的顺序，一次弹一条） */
+function parseTimeMs(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** 公告是否晚于用户注册时间（用于判断是否应自动弹窗；无法解析时保守放行） */
+export function isAnnouncementAfterUserCreated(
+  item: Pick<Announcement, "createdAt" | "updatedAt" | "startsAt">,
+  userCreatedAt: string | null | undefined,
+): boolean {
+  const userMs = parseTimeMs(userCreatedAt);
+  if (userMs === null) return true;
+  const timestamps = [
+    parseTimeMs(item.createdAt),
+    parseTimeMs(item.updatedAt),
+    parseTimeMs(item.startsAt),
+  ].filter((ms): ms is number => ms !== null);
+  if (timestamps.length === 0) return true;
+  return Math.max(...timestamps) > userMs;
+}
+
+/** 未读、要弹窗、这次运行还没弹过（且晚于用户注册时间）的公告（按网关的顺序） */
 export function popupQueue(
   items: readonly Announcement[],
   shown: ReadonlySet<number>,
+  userCreatedAt?: string | null,
 ): Announcement[] {
   return items.filter(
-    (item) => item.popup && item.readAt === null && !shown.has(item.id),
+    (item) =>
+      item.popup &&
+      item.readAt === null &&
+      !shown.has(item.id) &&
+      isAnnouncementAfterUserCreated(item, userCreatedAt),
   );
 }

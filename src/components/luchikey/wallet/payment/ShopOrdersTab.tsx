@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useInfiniteQuery } from "@tanstack/react-query";
@@ -6,12 +6,15 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   FileText,
   Gift,
   RefreshCw,
   Store,
 } from "lucide-react";
 import {
+  ChipGroup,
   FormErrorAlert,
   PillButton,
   StatusPill,
@@ -27,6 +30,7 @@ import { settingsApi } from "@/lib/api/settings";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { formatPayAmount } from "@/lib/luchikey/payment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { toast } from "@/lib/toast";
 import { useOptionalRelayAccount } from "../../account/RelayAccountProvider";
 import { useRelaySignedIn } from "../../account/queries";
 import {
@@ -48,10 +52,19 @@ interface FulfillmentEntry {
 
 function shopOrderTone(status: string): StatusTone {
   const code = status.trim().toLowerCase();
-  if (code === "completed" || code === "paid" || code === "delivered") {
+  if (code === "completed" || code === "delivered") {
     return "ok";
   }
-  if (code === "pending" || code === "paying") return "info";
+  if (
+    code === "paid" ||
+    code === "processing" ||
+    code === "delivering" ||
+    code === "pending" ||
+    code === "paying"
+  ) {
+    return "info";
+  }
+  if (code === "failed") return "exhausted";
   if (code.includes("refund")) return "warn";
   return "off";
 }
@@ -60,8 +73,19 @@ function shopOrderStatusLabel(t: TFunction, status: string): string {
   const code = status.trim().toLowerCase();
   switch (code) {
     case "completed":
-    case "paid":
       return t("luchikey.shopOrders.statusPaid", { defaultValue: "已完成" });
+    case "paid":
+      return t("luchikey.shopOrders.statusAwaitingDelivery", {
+        defaultValue: "待发货",
+      });
+    case "processing":
+      return t("luchikey.shopOrders.statusProcessing", {
+        defaultValue: "处理中",
+      });
+    case "delivering":
+      return t("luchikey.shopOrders.statusDelivering", {
+        defaultValue: "发货中",
+      });
     case "delivered":
       return t("luchikey.shopOrders.statusDelivered", {
         defaultValue: "已发货",
@@ -69,6 +93,10 @@ function shopOrderStatusLabel(t: TFunction, status: string): string {
     case "pending":
     case "paying":
       return t("luchikey.shopOrders.statusPending", { defaultValue: "待支付" });
+    case "refunding":
+      return t("luchikey.shopOrders.statusRefunding", {
+        defaultValue: "退款中",
+      });
     case "partially_refunded":
       return t("luchikey.shopOrders.statusPartiallyRefunded", {
         defaultValue: "部分退款",
@@ -83,6 +111,8 @@ function shopOrderStatusLabel(t: TFunction, status: string): string {
       return t("luchikey.shopOrders.statusCancelled", {
         defaultValue: "已取消",
       });
+    case "failed":
+      return t("luchikey.shopOrders.statusFailed", { defaultValue: "失败" });
     default:
       return status;
   }
@@ -139,11 +169,16 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
   const relayAccount = useOptionalRelayAccount();
   const relayOrigin =
     relayAccount?.status?.effectiveOrigin ?? relayAccount?.status?.host;
+  const [invoicableOnly, setInvoicableOnly] = useState(false);
 
   const query = useInfiniteQuery({
-    queryKey: ["luchikey-relay", "shop-bridge", "orders"],
+    queryKey: ["luchikey-relay", "shop-bridge", "orders", invoicableOnly],
     queryFn: ({ pageParam }) =>
-      fetchShopBridgeOrders({ page: pageParam, pageSize: PAGE_SIZE }),
+      fetchShopBridgeOrders({
+        page: pageParam,
+        pageSize: PAGE_SIZE,
+        ...(invoicableOnly ? { invoicableOnly: true } : {}),
+      }),
     initialPageParam: 1,
     getNextPageParam: (last) =>
       last.page < last.pages ? last.page + 1 : undefined,
@@ -167,7 +202,28 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ChipGroup
+          ariaLabel={t("luchikey.shopOrders.filterLabel", {
+            defaultValue: "筛选商店订单",
+          })}
+          value={invoicableOnly ? "invoicable" : "all"}
+          onChange={(v) => setInvoicableOnly(v === "invoicable")}
+          options={[
+            {
+              value: "all",
+              label: t("luchikey.shopOrders.filterAll", {
+                defaultValue: "全部",
+              }),
+            },
+            {
+              value: "invoicable",
+              label: t("luchikey.shopOrders.filterInvoicable", {
+                defaultValue: "仅看可开票",
+              }),
+            },
+          ]}
+        />
         <PillButton
           size="sm"
           variant="muted"
@@ -190,11 +246,19 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
                 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--lk-ink-3)]"
                 aria-hidden="true"
               />
-              <p className="m-0 text-[13px] leading-5 text-[var(--lk-ink-2)]">
-                {t("luchikey.shopOrders.unavailable", {
-                  defaultValue: "官方代充商店服务暂时不可用，请稍后重试。",
-                })}
-              </p>
+              <div className="flex flex-col gap-1">
+                <p className="m-0 text-[13px] leading-5 text-[var(--lk-ink-2)]">
+                  {t("luchikey.shopOrders.unavailable", {
+                    defaultValue: "官方代充商店服务暂时不可用，请稍后重试。",
+                  })}
+                </p>
+                <p className="m-0 text-[12px] leading-[18px] text-[var(--lk-ink-3)]">
+                  {t("luchikey.shopOrders.unavailableGuide", {
+                    defaultValue:
+                      "你仍可直接前往官方商店网站查看历史订单、提取卡密或查询游客订单。",
+                  })}
+                </p>
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <PillButton
@@ -247,7 +311,11 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
         </div>
       ) : items.length === 0 ? (
         <p className="m-0 py-8 text-center text-[13px] text-[var(--lk-ink-3)]">
-          {t("luchikey.shopOrders.empty", { defaultValue: "暂无商店订单" })}
+          {invoicableOnly
+            ? t("luchikey.shopOrders.emptyInvoicable", {
+                defaultValue: "暂无可开票的商店订单",
+              })
+            : t("luchikey.shopOrders.empty", { defaultValue: "暂无商店订单" })}
         </p>
       ) : (
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -260,6 +328,30 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
             />
           ))}
         </ul>
+      )}
+
+      {query.isError && items.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <FormErrorAlert>
+            {t("luchikey.shopOrders.loadFailed", {
+              error: relayErrorMessage(t, query.error),
+              defaultValue: `商店订单加载失败：${relayErrorMessage(t, query.error)}`,
+            })}
+          </FormErrorAlert>
+          <PillButton
+            size="sm"
+            variant="outline"
+            className="self-start"
+            loading={query.isFetchingNextPage || query.isFetching}
+            onClick={() =>
+              void (query.isFetchNextPageError
+                ? query.fetchNextPage()
+                : query.refetch())
+            }
+          >
+            {t("common.retry")}
+          </PillButton>
+        </div>
       )}
 
       {query.hasNextPage && (
@@ -285,6 +377,7 @@ function FulfillmentEntryRow({
 }) {
   const { t } = useTranslation();
   const codeCopy = useCopyFeedback();
+  const [revealed, setRevealed] = useState(false);
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-[var(--lk-fill)] px-3 py-2">
@@ -295,10 +388,21 @@ function FulfillmentEntryRow({
           })}
         </span>
         <code className="lk-num truncate text-[12.5px] font-bold text-[var(--lk-ink-1)]">
-          {entry.raw}
+          {revealed ? entry.raw : "•••• •••• ••••"}
         </code>
       </div>
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <PillButton
+          size="sm"
+          variant="ghost"
+          icon={revealed ? EyeOff : Eye}
+          aria-expanded={revealed}
+          onClick={() => setRevealed((prev) => !prev)}
+        >
+          {revealed
+            ? t("luchikey.shopOrders.hideCode", { defaultValue: "隐藏卡密" })
+            : t("luchikey.shopOrders.revealCode", { defaultValue: "显示卡密" })}
+        </PillButton>
         <PillButton
           size="sm"
           variant="ghost"
@@ -347,8 +451,9 @@ function ShopOrderRow({
 }) {
   const { t } = useTranslation();
   const orderCopy = useCopyFeedback();
-  const fulfillmentEntries = extractFulfillmentEntries(order);
-  const safeRedemptionUrl = isFulfilledOrderStatus(order.status)
+  const fulfilled = isFulfilledOrderStatus(order.status);
+  const fulfillmentEntries = fulfilled ? extractFulfillmentEntries(order) : [];
+  const safeRedemptionUrl = fulfilled
     ? parseSafeHttpsUrl(order.redemptionUrl)
     : null;
 
@@ -368,6 +473,18 @@ function ShopOrderRow({
     !order.invoiceEligible && !order.invoiceNo && order.invoiceBlockedReason
       ? invoiceBlockedReasonText(t, order.invoiceBlockedReason)
       : "";
+  const hasInvoiceAction =
+    order.invoiceEligible || Boolean(order.invoiceNo || order.invoiceStatus);
+  const showFooter = Boolean(blockedHint) || hasInvoiceAction;
+  const showWalletPaid =
+    Number.isFinite(order.walletPaidAmount) && order.walletPaidAmount > 0;
+  const showRefunded =
+    (Number.isFinite(order.refundedAmount) && order.refundedAmount > 0) ||
+    order.hasRefundRecord;
+
+  const invoicePillStatus = order.invoiceStatus
+    ? invoiceStatusLabel(t, order.invoiceStatus)
+    : (order.invoiceNo ?? "");
 
   return (
     <li className="lk-row flex flex-col gap-2 px-3.5 py-3">
@@ -376,13 +493,17 @@ function ShopOrderRow({
           <span className="truncate text-[13.5px] font-bold text-[var(--lk-ink-1)]">
             {title}
           </span>
-          <div className="lk-num flex flex-wrap items-center gap-x-2 text-[12px] text-[var(--lk-ink-3)]">
+          <div className="lk-num flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[var(--lk-ink-3)]">
             <span className="font-semibold text-[var(--lk-ink-1)]">
               {formatPayAmount(order.totalAmount, order.currency, locale)}
             </span>
             <span>·</span>
             <button
               type="button"
+              aria-label={t("luchikey.coupons.orders.copyNo", {
+                no: order.orderNo,
+              })}
+              title={t("luchikey.coupons.orders.copyNo", { no: order.orderNo })}
               onClick={() =>
                 void orderCopy.copy(order.orderNo, {
                   successMessage: t("luchikey.coupons.orders.copied"),
@@ -391,13 +512,13 @@ function ShopOrderRow({
                   }),
                 })
               }
-              className="inline-flex items-center gap-1 hover:text-[var(--lk-ink-1)]"
+              className="-mx-1 inline-flex min-h-[20px] items-center gap-1 rounded-full px-1 hover:text-[var(--lk-ink-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
             >
               <span>{order.orderNo}</span>
               {orderCopy.copied ? (
-                <Check className="h-3 w-3" />
+                <Check aria-hidden="true" className="h-3 w-3 shrink-0" />
               ) : (
-                <Copy className="h-3 w-3" />
+                <Copy aria-hidden="true" className="h-3 w-3 shrink-0" />
               )}
             </button>
             <span>·</span>
@@ -405,6 +526,38 @@ function ShopOrderRow({
               {formatDateTime(order.paidAt ?? order.createdAt, locale)}
             </span>
           </div>
+          {(showWalletPaid || showRefunded) && (
+            <div className="lk-num flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px]">
+              {showWalletPaid && (
+                <span className="text-[var(--lk-ink-3)]">
+                  {t("luchikey.shopOrders.walletPaid", {
+                    amount: formatPayAmount(
+                      order.walletPaidAmount,
+                      order.currency,
+                      locale,
+                    ),
+                    defaultValue: `钱包支付 ${formatPayAmount(order.walletPaidAmount, order.currency, locale)}`,
+                  })}
+                </span>
+              )}
+              {showRefunded && (
+                <span className="font-medium text-[var(--lk-danger-fg)]">
+                  {order.refundedAmount > 0
+                    ? t("luchikey.shopOrders.refundedAmount", {
+                        amount: formatPayAmount(
+                          order.refundedAmount,
+                          order.currency,
+                          locale,
+                        ),
+                        defaultValue: `已退 ${formatPayAmount(order.refundedAmount, order.currency, locale)}`,
+                      })
+                    : t("luchikey.shopOrders.hasRefundRecord", {
+                        defaultValue: "有退款记录",
+                      })}
+                </span>
+              )}
+            </div>
+          )}
         </div>
         <StatusPill tone={shopOrderTone(order.status)} size="sm">
           {shopOrderStatusLabel(t, order.status)}
@@ -430,7 +583,14 @@ function ShopOrderRow({
             variant="soft"
             icon={ArrowUpRight}
             onClick={() =>
-              void settingsApi.openExternal(safeRedemptionUrl).catch(() => {})
+              void settingsApi.openExternal(safeRedemptionUrl).catch(() => {
+                toast.error(
+                  t("luchikey.shopOrders.openRedemptionFailed", {
+                    url: safeRedemptionUrl,
+                    defaultValue: `无法打开激活链接，请在浏览器中打开 ${safeRedemptionUrl}`,
+                  }),
+                );
+              })
             }
           >
             {t("luchikey.shopOrders.openRedemption", {
@@ -440,61 +600,65 @@ function ShopOrderRow({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        {blockedHint ? (
-          <span className="text-[11.5px] text-[var(--lk-ink-3)]">
-            {blockedHint}
-          </span>
-        ) : (
-          <span />
-        )}
-        <div className="flex items-center gap-1.5">
-          {order.invoiceEligible ? (
-            <PillButton
-              size="sm"
-              variant="outline"
-              icon={FileText}
-              onClick={() => {
-                onClose();
-                openInvoicesPage({ source: "shop", orderNo: order.orderNo });
-              }}
-            >
-              {t("luchikey.shopOrders.applyInvoice", {
-                defaultValue: "申请开票",
-              })}
-            </PillButton>
-          ) : order.invoiceNo || order.invoiceStatus ? (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                openInvoicesPage({ source: "shop" });
-              }}
-              className="rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lk-link)]"
-            >
-              <StatusPill
-                tone={
-                  order.invoiceStatus
-                    ? invoiceStatusTone(order.invoiceStatus)
-                    : "info"
-                }
+      {showFooter && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {blockedHint ? (
+            <span className="text-[11.5px] text-[var(--lk-ink-3)]">
+              {blockedHint}
+            </span>
+          ) : (
+            <span />
+          )}
+          <div className="flex items-center gap-1.5">
+            {order.invoiceEligible ? (
+              <PillButton
                 size="sm"
+                variant="outline"
+                icon={FileText}
+                onClick={() => {
+                  onClose();
+                  openInvoicesPage({ source: "shop", orderNo: order.orderNo });
+                }}
               >
-                {t("luchikey.shopOrders.invoicePill", {
-                  status: order.invoiceStatus
-                    ? invoiceStatusLabel(t, order.invoiceStatus)
-                    : order.invoiceNo ?? "",
-                  defaultValue: `发票 · ${
-                    order.invoiceStatus
-                      ? invoiceStatusLabel(t, order.invoiceStatus)
-                      : order.invoiceNo ?? ""
-                  }`,
+                {t("luchikey.shopOrders.applyInvoice", {
+                  defaultValue: "申请开票",
                 })}
-              </StatusPill>
-            </button>
-          ) : null}
+              </PillButton>
+            ) : order.invoiceNo || order.invoiceStatus ? (
+              <button
+                type="button"
+                aria-label={t("luchikey.shopOrders.viewInvoiceAria", {
+                  status: invoicePillStatus,
+                  defaultValue: `查看发票：${invoicePillStatus}`,
+                })}
+                onClick={() => {
+                  onClose();
+                  openInvoicesPage(
+                    order.invoiceNo
+                      ? { invoiceNo: order.invoiceNo }
+                      : { source: "shop" },
+                  );
+                }}
+                className="rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lk-link)]"
+              >
+                <StatusPill
+                  tone={
+                    order.invoiceStatus
+                      ? invoiceStatusTone(order.invoiceStatus)
+                      : "info"
+                  }
+                  size="sm"
+                >
+                  {t("luchikey.shopOrders.invoicePill", {
+                    status: invoicePillStatus,
+                    defaultValue: `发票 · ${invoicePillStatus}`,
+                  })}
+                </StatusPill>
+              </button>
+            ) : null}
+          </div>
         </div>
-      </div>
+      )}
     </li>
   );
 }

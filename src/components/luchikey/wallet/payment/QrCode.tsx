@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { qrApi } from "@/lib/api/relayQr";
+import { cn } from "@/lib/utils";
 import { relayQueryKeys } from "../../account/queries";
 
 /** 二维码四周的留白（格数；扫码规范要求至少 4 格） */
@@ -33,7 +34,10 @@ export function QrCode({ text, label, size = 200 }: QrCodeProps) {
       <div
         role={query.isError ? "alert" : undefined}
         aria-hidden={query.isError ? undefined : "true"}
-        className="flex items-center justify-center rounded-[18px] bg-[var(--lk-fill)] p-4 text-center text-[12.5px] leading-[18px] text-[var(--lk-ink-3)] motion-safe:data-[loading]:animate-pulse"
+        className={cn(
+          "flex items-center justify-center rounded-[18px] bg-[var(--lk-fill)] p-4 text-center text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]",
+          !query.isError && "motion-safe:animate-pulse",
+        )}
         data-loading={query.isError ? undefined : ""}
         style={{ width: size, height: size }}
       >

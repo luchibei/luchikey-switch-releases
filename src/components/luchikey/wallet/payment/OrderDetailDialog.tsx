@@ -17,6 +17,8 @@ import {
   retryTransient,
   useRelaySignedIn,
 } from "../../account/queries";
+import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { openInvoicesPage } from "../../invoices/invoiceIntent";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import { OrderRow } from "./OrderRow";
 import { useOrderTicketOpener } from "./useOrderTicketOpener";
@@ -119,11 +121,16 @@ function OrderDetailBody({
   onCancellingChange: (busy: boolean) => void;
 }) {
   const signedIn = useRelaySignedIn();
+  const { status } = useRelayAccount();
+  const consoleOrigin = status?.effectiveOrigin ?? status?.host;
   const onTicket = useOrderTicketOpener(onClose);
   // 和付款这一步共用一个 key（那边带轮询）；这里只读，不加轮询
   const detail = useQuery({
     queryKey: relayQueryKeys.paymentOrder(orderId),
-    queryFn: () => paymentApi.order(orderId),
+    queryFn: () =>
+      consoleOrigin
+        ? paymentApi.order(orderId, consoleOrigin)
+        : paymentApi.order(orderId),
     enabled: signedIn,
     staleTime: DETAIL_STALE_MS,
     retry: retryTransient,
@@ -136,6 +143,10 @@ function OrderDetailBody({
           <OrderRow
             order={order}
             canRefund={false}
+            onOpenInvoices={(payload) => {
+              onClose();
+              openInvoicesPage(payload);
+            }}
             onResume={onResume}
             onRefund={() => undefined}
             onTicket={onTicket ? (kind) => onTicket(order, kind) : null}

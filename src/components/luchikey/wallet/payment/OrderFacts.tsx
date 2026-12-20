@@ -54,7 +54,14 @@ function amountFacts(
     couponParts,
     (order.refundAmount ?? 0) > 0
       ? t("luchikey.coupons.orders.refunded", {
-          amount: formatUsd(order.refundAmount ?? 0, locale),
+          amount: formatPayAmount(
+            order.refundAmount ?? 0,
+            order.amountCurrency ??
+              (order.orderType === "balance"
+                ? "USD"
+                : (order.currency ?? "USD")),
+            locale,
+          ),
         })
       : null,
   ].filter((fact): fact is string => Boolean(fact));

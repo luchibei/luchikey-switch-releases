@@ -80,7 +80,8 @@ export function CryptoHashForm({
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [blocked, setBlocked] = useState(false);
-  const [cooldown, setCooldown] = useState(0);
+  const [cooldownUntil, setCooldownUntil] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -90,14 +91,43 @@ export function CryptoHashForm({
     };
   }, []);
 
-  const cooling = cooldown > 0;
+  const cooldown =
+    cooldownUntil > now ? Math.ceil((cooldownUntil - now) / 1000) : 0;
+
   useEffect(() => {
-    if (!cooling) return;
-    const timer = window.setInterval(() => {
-      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [cooling]);
+    if (cooldownUntil <= Date.now()) return;
+    let timer: number | null = null;
+    const stop = () => {
+      if (timer === null) return;
+      window.clearInterval(timer);
+      timer = null;
+    };
+    const sync = () => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= cooldownUntil) stop();
+    };
+    const start = () => {
+      if (timer !== null || document.hidden || Date.now() >= cooldownUntil) {
+        return;
+      }
+      timer = window.setInterval(sync, 1000);
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stop();
+      } else {
+        sync();
+        start();
+      }
+    };
+    start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [cooldownUntil]);
 
   const submit = async () => {
     if (inFlightRef.current || submitting || cooldown > 0) return;
@@ -118,7 +148,9 @@ export function CryptoHashForm({
         return;
       }
       if (outcome.retryAfter && outcome.retryAfter > 0) {
-        setCooldown(Math.ceil(outcome.retryAfter));
+        const current = Date.now();
+        setNow(current);
+        setCooldownUntil(current + Math.ceil(outcome.retryAfter) * 1000);
       }
       if (outcome.accepted) {
         setBlocked(!outcome.canSubmit && !outcome.retryAfter);

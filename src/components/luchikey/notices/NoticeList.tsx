@@ -215,10 +215,22 @@ function ListArea({
   );
   const ids = useMemo(() => visible.map((item) => item.id), [visible]);
 
-  // 从详情回来：滚回原来的位置，焦点放回刚才那一条
+  // 从详情回来：滚回原来的位置，焦点放回刚才那一条（列表变空时落回空状态按钮或滚动容器，避免落回 body）
   useLayoutEffect(() => {
     const element = scrollRef.current;
-    if (restored.current || !element || visible.length === 0) return;
+    if (restored.current || !element) return;
+    if (visible.length === 0) {
+      if (focusId !== null && announcements.data !== undefined) {
+        restored.current = true;
+        element.scrollTop = scrollTop.current;
+        const fallback =
+          element.querySelector<HTMLElement>(
+            "button:not([disabled]), [href], [tabindex]:not([tabindex='-1'])",
+          ) ?? element;
+        fallback.focus();
+      }
+      return;
+    }
     restored.current = true;
     element.scrollTop = scrollTop.current;
     if (focusId !== null) {
@@ -227,7 +239,7 @@ function ListArea({
         element;
       target.focus();
     }
-  }, [focusId, scrollTop, visible.length]);
+  }, [announcements.data, focusId, scrollTop, visible.length]);
 
   const content =
     announcements.data === undefined ? (

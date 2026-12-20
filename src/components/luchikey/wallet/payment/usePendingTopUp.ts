@@ -42,12 +42,17 @@ export function usePendingTopUp(
   const signedIn = useRelaySignedIn();
   const { status } = useRelayAccount();
   const userId = status?.user?.id ?? null;
+  const consoleOrigin = status?.effectiveOrigin ?? status?.host;
   const [now, setNow] = useState(() => Date.now());
 
   const query = useQuery({
     queryKey: [...relayQueryKeys.paymentOrders("PENDING"), "resume"],
-    queryFn: () =>
-      paymentApi.myOrders({ page: 1, pageSize: 10, status: "PENDING" }),
+    queryFn: () => {
+      const params = { page: 1, pageSize: 10, status: "PENDING" };
+      return consoleOrigin
+        ? paymentApi.myOrders(params, consoleOrigin)
+        : paymentApi.myOrders(params);
+    },
     enabled: signedIn,
     staleTime: PENDING_STALE_MS,
     retry: false,

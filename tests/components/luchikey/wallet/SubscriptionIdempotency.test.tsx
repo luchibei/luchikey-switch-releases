@@ -373,4 +373,37 @@ describe("SubscriptionCheckoutDialog payment switches", () => {
       "连不上 LuchiKey，请检查网络或代理设置",
     );
   });
+
+  it("blocks submit when plan total violates method singleMin/singleMax (W-P2-2)", async () => {
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_account_status") return SIGNED_IN;
+        if (cmd !== "relay_call") return null;
+        if (args?.endpoint === "settings.public") return SETTINGS;
+        if (args?.endpoint === "payment.checkoutInfo") {
+          return {
+            ...CHECKOUT,
+            methods: {
+              alipay: {
+                payment_type: "alipay",
+                display_name: "支付宝",
+                single_min: 10,
+                single_max: 50,
+              },
+            },
+          };
+        }
+        if (args?.endpoint === "subscriptions.list") return [];
+        if (args?.endpoint === "payment.createOrder") return createOrder();
+        return null;
+      },
+    );
+
+    renderDialog();
+    const pay = await payButton();
+    await waitFor(() => expect(pay).toBeDisabled());
+    expect(screen.getByRole("alert")).toHaveTextContent(/50/);
+    fireEvent.click(pay);
+    expect(callsTo("payment.createOrder")).toHaveLength(0);
+  });
 });

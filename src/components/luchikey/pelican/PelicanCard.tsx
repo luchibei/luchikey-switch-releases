@@ -2,8 +2,9 @@ import { useTranslation } from "react-i18next";
 import { useReducedMotion } from "framer-motion";
 import type { PelicanShowcaseItem } from "@/lib/api/relayPelican";
 import { formatDateTime } from "@/lib/luchikey/format";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { PelicanStage } from "./PelicanStage";
-import { usePelicanItem } from "./pelicanQueries";
+import { isPelicanItemGone, usePelicanItem } from "./pelicanQueries";
 import { itemFacts } from "./pelicanText";
 import { useNearViewport } from "./useNearViewport";
 
@@ -25,6 +26,12 @@ export function PelicanCard({ item, group, onOpen, onGone }: PelicanCardProps) {
   const reduceMotion = useReducedMotion() === true;
   const time = formatDateTime(item.generatedAt, i18n.language);
   const facts = itemFacts(t, item);
+  const errorTitle =
+    query.isError && !query.data
+      ? isPelicanItemGone(query.error)
+        ? t("luchikey.pelican.stage.gone")
+        : relayErrorMessage(t, query.error)
+      : undefined;
 
   return (
     <li
@@ -64,7 +71,7 @@ export function PelicanCard({ item, group, onOpen, onGone }: PelicanCardProps) {
       </div>
       <button
         type="button"
-        title={item.model}
+        title={errorTitle ?? item.model}
         aria-label={t("luchikey.pelican.cardLabel", {
           group,
           model: item.model,

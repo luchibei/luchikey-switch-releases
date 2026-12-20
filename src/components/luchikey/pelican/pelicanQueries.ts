@@ -54,6 +54,12 @@ export function isPelicanItemGone(error: unknown): boolean {
   );
 }
 
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException("Aborted", "AbortError");
+  }
+}
+
 /**
  * 一个作品：拉正文（经过最多 4 个同时的闸），拿到马上处理成静态文档（每遍之间让出主线程）。缓存里只放处理结果，
  * 不放原文。键以 `luchikey-relay` 开头，退出、换号时一起清掉。
@@ -64,7 +70,9 @@ export function usePelicanItem(id: number, enabled: boolean) {
     queryKey: relayQueryKeys.pelicanItem(id),
     queryFn: ({ signal }) =>
       pelicanBodyGate.run(async () => {
+        throwIfAborted(signal);
         const item = await pelicanApi.item(id);
+        throwIfAborted(signal);
         return preparePelicanArtworkAsync(item.responseText);
       }, signal),
     enabled: signedIn && enabled,

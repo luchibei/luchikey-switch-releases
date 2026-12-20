@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { RotateCcw, Send } from "lucide-react";
@@ -79,6 +79,11 @@ export function TicketThreadView({
   const disabled = isTicketsDisabled(ticket.error);
   const closed = detail ? isClosedStatus(detail.ticket.status) : false;
   const ready = detail !== undefined && !disabled;
+  const messages = useMemo(() => {
+    if (!detail) return [];
+    if (!actions.pendingMessage) return detail.messages;
+    return [...detail.messages, actions.pendingMessage];
+  }, [detail, actions.pendingMessage]);
   const send = () => void actions.send(reply);
 
   return (
@@ -99,7 +104,7 @@ export function TicketThreadView({
       ) : detail ? (
         <>
           <TicketMessages
-            messages={detail.messages}
+            messages={messages}
             footer={<RefreshNote ticket={ticket} />}
           />
           {closed ? (

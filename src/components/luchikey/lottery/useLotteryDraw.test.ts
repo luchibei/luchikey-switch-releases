@@ -224,4 +224,66 @@ describe("lotteryDrawStore & useLotteryDraw split recovery", () => {
     expect(readPendingDrawBatch(101, 7)).toBeNull();
     dropPendingDraw(101, 7);
   });
+
+  it("keeps pending batch on signedOut in continueRemaining and skips result/refresh when 0 newly completed", async () => {
+    const k1 = "11111111-1111-4111-8111-111111111111";
+    const k2 = "22222222-2222-4222-8222-222222222222";
+    const k3 = "33333333-3333-4333-8333-333333333333";
+    savePendingDrawBatch(101, 7, [k1, k2, k3]);
+    markPendingDrawSent(101, 7, k1);
+    markPendingDrawConfirmed(101, 7, k1, makeDraw(1));
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children);
+
+    const { result } = renderHook(() => useLotteryDraw(), { wrapper });
+
+    // continueRemaining encounters sessionExpired (signedOut) -> must keep pending batch, skip result & refresh
+    drawMock.mockRejectedValueOnce({ kind: "sessionExpired", message: "401" });
+    await act(async () => {
+      await result.current.continueRemaining(7);
+    });
+    expect(readPendingDrawBatch(101, 7)).not.toBeNull();
+    expect(readPendingDrawBatch(101, 7)?.items.map((i) => i.state)).toEqual([
+      "confirmed",
+      "sent",
+      "unsent",
+    ]);
+    expect(result.current.result).toBeNull();
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    // queryPending fails with network error (0 newly completed) -> must NOT re-open result modal or refresh
+    drawMock.mockRejectedValueOnce({ kind: "network", message: "offline" });
+    await act(async () => {
+      await result.current.queryPending(7);
+    });
+    expect(readPendingDrawBatch(101, 7)).not.toBeNull();
+    expect(result.current.result).toBeNull();
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(result.current.failure).toMatchObject({
+      poolId: 7,
+      retryable: true,
+      partial: { done: 1, total: 3 },
+    });
+  });
+
+  it("sets animate=false in viewConfirmed so cached results do not replay the reel", () => {
+    const k1 = "11111111-1111-4111-8111-111111111111";
+    const k2 = "22222222-2222-4222-8222-222222222222";
+    const k3 = "33333333-3333-4333-8333-333333333333";
+    savePendingDrawBatch(101, 7, [k1, k2, k3]);
+    markPendingDrawSent(101, 7, k1);
+    markPendingDrawConfirmed(101, 7, k1, makeDraw(1));
+
+    const { result } = renderHook(() => useLotteryDraw(), {
+      wrapper: makeWrapper(),
+    });
+    act(() => result.current.viewConfirmed(7));
+    expect(result.current.result?.draws.map((d) => d.id)).toEqual([1]);
+    expect(result.current.result?.animate).toBe(false);
+  });
 });

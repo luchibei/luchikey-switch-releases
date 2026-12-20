@@ -454,6 +454,38 @@ describe("CouponsSection", () => {
     expect(screen.getByRole("heading", { name: "我的优惠券" })).toHaveFocus();
     expect(scrollIntoView).not.toHaveBeenCalled();
   });
+
+  it("retries with refetch() instead of no-op fetchNextPage() when 1-page refetch fails (W-P1-4)", async () => {
+    const user = userEvent.setup();
+    const client = createTestQueryClient();
+    let calls = 0;
+    couponsApi.mine.mockImplementation(async ({ status }) => {
+      if (status !== "available") return pageOf([]);
+      calls += 1;
+      if (calls === 1) return pageOf([coupon(1)]);
+      if (calls === 2) {
+        throw { kind: "unexpectedResponse", message: "refetch boom" };
+      }
+      return pageOf([coupon(1), coupon(2)]);
+    });
+
+    render(
+      <QueryClientProvider client={client}>
+        <CouponsSection />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("券 1")).toBeInTheDocument();
+    // Trigger background refetch failure on single-page list (hasNextPage === false)
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["luchikey-relay", "coupons"] });
+    });
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "common.retry" }));
+    expect(await screen.findByText("券 2")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });
 
 /** 照外壳摆：白纸 main（overflow-hidden）里是钱包页的滚动区，「我的优惠券」在滚动区里 */

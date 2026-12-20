@@ -1,10 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   milestoneStates,
   monthCalendar,
   weekSlots,
   weekTotal,
 } from "@/components/luchikey/checkin/checkinBoard";
+
+const invokeMock = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+
+import { checkinApi } from "@/lib/api/relayCheckin";
 
 describe("checkinBoard", () => {
   it("computes milestone states with claimedMilestones and fallback", () => {
@@ -84,5 +89,54 @@ describe("checkinBoard", () => {
       records,
     );
     expect(cal.signedCount).toBe(2);
+  });
+
+  it("parses reward_eligible, reward_blocked_reason, qualifying_principal_balance, and spendable_checkin_balance in relayCheckin", async () => {
+    invokeMock.mockResolvedValueOnce({
+      current_date: "2026-12-20",
+      wheel: [{ reward: 0.5, weight: 100 }],
+      total_days: 7,
+      next_milestone_days: 15,
+      week_records: [],
+      temporary_expires_at: "2026-12-27T16:00:00Z",
+      result: {
+        record: {
+          id: 10,
+          signed_date: "2026-12-20",
+          daily_reward: 0,
+          drawn_daily_reward: 0.5,
+          total_reward: 0,
+          expires_at: "2026-12-27T16:00:00Z",
+        },
+        total_days: 7,
+        temporary_balance: 0.5,
+        reward_eligible: false,
+        reward_blocked_reason: "device_already_bound",
+      },
+      policy: {
+        enforced: true,
+        hybrid_enabled: true,
+        match_percent: 50,
+        hybrid_remaining_cap_usd: 10,
+        qualifying_principal_balance: 0,
+        spendable_checkin_balance: 0,
+        net_paid_cny: 0,
+        min_net_paid_cny: 50,
+        lifetime_cap_percent: 50,
+        lifetime_cap_usd: 0,
+        lifetime_granted_usd: 0,
+        remaining_lifetime_usd: 0,
+        recent_usage_usd: 0,
+        recent_usage_min_usd: 1,
+        recent_usage_window_days: 30,
+        recent_usage_qualifies: false,
+        milestones: [],
+      },
+    });
+    const parsed = await checkinApi.checkIn();
+    expect(parsed.rewardEligible).toBe(false);
+    expect(parsed.rewardBlockedReason).toBe("device_already_bound");
+    expect(parsed.policy?.qualifyingPrincipalBalance).toBe(0);
+    expect(parsed.policy?.spendableCheckinBalance).toBe(0);
   });
 });

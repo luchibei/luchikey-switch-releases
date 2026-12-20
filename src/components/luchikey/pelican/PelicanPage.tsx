@@ -60,21 +60,27 @@ function PelicanPageView({ onNavigate }: { onNavigate: Navigate }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const goneRefreshed = useRef(false);
 
-  // 刷新只重取列表：已经拉到的作品正文（另一组键）留着
-  const refreshList = useCallback(
-    () =>
-      void queryClient.invalidateQueries({
-        queryKey: relayQueryKeys.pelicanList,
-        exact: true,
-      }),
-    [queryClient],
-  );
-  // 作品过期或被移除：每次进页面最多刷新一次列表，刷新后那张卡就不在了
+  // 刷新：重取列表、重置 404 刷新锁，并重试之前加载失败的作品正文（已经拉到的保留）
+  const refreshList = useCallback(() => {
+    goneRefreshed.current = false;
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.pelicanList,
+      exact: true,
+    });
+    void queryClient.refetchQueries({
+      queryKey: ["luchikey-relay", "pelican-item"],
+      predicate: (query) => query.state.status === "error",
+    });
+  }, [queryClient]);
+  // 作品过期或被移除：每次视图周期最多自动刷新一次列表（手动点「刷新」后重置）
   const onGone = useCallback(() => {
     if (goneRefreshed.current) return;
     goneRefreshed.current = true;
-    refreshList();
-  }, [refreshList]);
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.pelicanList,
+      exact: true,
+    });
+  }, [queryClient]);
   // 「查看全部 N 个」在组尾：切过去后回到页顶，焦点放到选中的分组胶囊上（按钮本身没了）
   const [focusRequest, setFocusRequest] = useState(0);
   useEffect(() => {

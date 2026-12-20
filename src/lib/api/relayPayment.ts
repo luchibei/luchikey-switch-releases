@@ -321,6 +321,7 @@ function createOrderSchema(consoleOrigin?: string | null) {
       fee_rate: num(),
       bonus_amount: num(),
       currency: optionalStr(),
+      amount_currency: optionalStr(),
       payment_type: str(),
       order_type: str("balance"),
       invoice_id: optionalNum(),
@@ -352,6 +353,7 @@ function createOrderSchema(consoleOrigin?: string | null) {
       feeRate: order.fee_rate,
       bonusAmount: order.bonus_amount,
       currency: order.currency,
+      amountCurrency: order.amount_currency,
       paymentType: order.payment_type,
       orderType: normalizePaymentOrderType(order.order_type),
       invoiceId: order.invoice_id,
@@ -379,10 +381,11 @@ const OrderSchema = createOrderSchema();
 type ParsedPaymentOrder = z.output<typeof OrderSchema>;
 export type PaymentOrder = Omit<
   ParsedPaymentOrder,
-  "invoiceId" | "invoiceNo"
+  "invoiceId" | "invoiceNo" | "amountCurrency"
 > & {
   invoiceId?: number | null;
   invoiceNo?: string | null;
+  amountCurrency?: string | null;
 };
 
 const CancelSchema = z.object({ message: str() }).transform((result) => ({

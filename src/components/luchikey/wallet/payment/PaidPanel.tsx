@@ -15,6 +15,7 @@ import { openInvoicesPage } from "../../invoices/invoiceIntent";
 import { invoiceQueryKeys } from "../../invoices/invoiceQueries";
 import { LotteryAfterCredit } from "../../lottery/LotteryAfterCredit";
 import { lotteryQueryKeys } from "../../lottery/lotteryQueries";
+import { couponKeys } from "../coupons/couponQueries";
 import { PaidFacts } from "./PaidFacts";
 
 /**
@@ -32,15 +33,26 @@ export function useCreditedRefresh(
   useEffect(() => {
     if (!credited || refreshed.current) return;
     refreshed.current = true;
+    const isBalance = !isSubscription && !isInvoiceFee;
     const keys: ReadonlyArray<readonly unknown[]> = [
       relayQueryKeys.dashboard,
+      relayQueryKeys.profile,
       relayQueryKeys.subscriptions,
       relayQueryKeys.groups,
       relayQueryKeys.pricing,
       relayQueryKeys.platformQuotas,
       relayQueryKeys.redeemHistory,
+      ["luchikey-relay", "billing"],
       ...(isInvoiceFee ? [invoiceQueryKeys.all] : []),
-      ...(isSubscription || isInvoiceFee ? [] : [lotteryQueryKeys.all]),
+      ...(isBalance
+        ? [
+            lotteryQueryKeys.all,
+            invoiceQueryKeys.summary,
+            invoiceQueryKeys.ordersAll,
+            relayQueryKeys.checkin,
+            couponKeys.all,
+          ]
+        : []),
     ];
     keys.forEach(
       (queryKey) => void queryClient.invalidateQueries({ queryKey }),
@@ -126,7 +138,16 @@ export function PaidPanel({
             icon={FileText}
             onClick={() => {
               onClose();
-              openInvoicesPage({ source: "shop" });
+              const invoiceId = latest?.invoiceId ?? order.invoiceId;
+              const invoiceNo = latest?.invoiceNo ?? order.invoiceNo;
+              openInvoicesPage(
+                invoiceId || invoiceNo
+                  ? {
+                      ...(invoiceId ? { invoiceId } : {}),
+                      ...(invoiceNo ? { invoiceNo } : {}),
+                    }
+                  : undefined,
+              );
             }}
           >
             {t("luchikey.invoiceFeeOrder.viewInvoice", {

@@ -883,6 +883,10 @@ describe("TopUpDialog", () => {
       ...order("PENDING"),
       paymentType: "usdt_trc20",
     });
+    paymentApi.verify.mockResolvedValue({
+      ...order("PENDING"),
+      paymentType: "usdt_trc20",
+    });
     paymentApi.submitTransaction.mockResolvedValue({
       accepted: true,
       canSubmit: false,

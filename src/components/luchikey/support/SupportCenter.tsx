@@ -81,6 +81,10 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
   const lastOwnerRef = useRef<number | null>(currentOwner);
   const lastUnreadCountRef = useRef<number | null>(null);
   const notifiedKeyRef = useRef<string | null>(null);
+  const pendingReplyToastRef = useRef<{
+    ticket: Ticket | null;
+    unreadCount: number;
+  } | null>(null);
   const inFlightRef = useRef(false);
   const [cachedOpenCount, setCachedOpenCount] = useState<number | null>(
     () =>
@@ -123,6 +127,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     if (!signedIn || switchedAccount) {
       lastUnreadCountRef.current = null;
       notifiedKeyRef.current = null;
+      pendingReplyToastRef.current = null;
       setCachedOpenCount(null);
     }
     if (signedIn && !switchedAccount) return;
@@ -162,6 +167,45 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     });
   }, [signedIn, enabled, queryClient]);
 
+  const showReplyToast = useCallback(
+    (ticket: Ticket | null, unreadCount: number) => {
+      const title = t("luchikey.notices.ticketReplyTitle");
+      const body = ticket
+        ? ticket.title
+        : t("luchikey.notices.ticketReplyBody", { n: unreadCount });
+      const openAndFocus = () => {
+        void focusMainWindow();
+        openTicketThread(ticket?.id ?? null);
+      };
+      toast.info(title, {
+        description: body,
+        action: {
+          label: t("luchikey.notices.openTicket"),
+          onClick: openAndFocus,
+        },
+      });
+    },
+    [openTicketThread, t],
+  );
+
+  // 窗口处于后台且无系统通知权限时暂存回复提醒，待窗口重新可见时再弹带「查看工单」的应用内通知
+  useEffect(() => {
+    if (!signedIn || !enabled || typeof document === "undefined") return;
+    const flushPendingReplyToast = () => {
+      if (document.hidden) return;
+      const pending = pendingReplyToastRef.current;
+      if (!pending) return;
+      pendingReplyToastRef.current = null;
+      showReplyToast(pending.ticket, pending.unreadCount);
+    };
+    document.addEventListener("visibilitychange", flushPendingReplyToast);
+    window.addEventListener("focus", flushPendingReplyToast);
+    return () => {
+      document.removeEventListener("visibilitychange", flushPendingReplyToast);
+      window.removeEventListener("focus", flushPendingReplyToast);
+    };
+  }, [signedIn, enabled, currentOwner, showReplyToast]);
+
   // 仅当已知有活跃工单（openCount > 0）或尚未建立基线（null，最多探测一次）时允许后台轮询；
   // 明确 openCount === 0 时彻底不挂定时器，避免零工单每日空刷。
   const shouldPollHidden = cachedOpenCount === null || cachedOpenCount > 0;
@@ -183,45 +227,28 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     };
 
     const notifyReply = (ticket: Ticket | null, unreadCount: number) => {
-      const title = t("luchikey.notices.ticketReplyTitle");
-      const body = ticket
-        ? ticket.title
-        : t("luchikey.notices.ticketReplyBody", { n: unreadCount });
-      const openAndFocus = () => {
-        void focusMainWindow();
-        openTicketThread(ticket?.id ?? null);
-      };
-      if (typeof window !== "undefined" && "Notification" in window) {
-        if (window.Notification.permission === "granted") {
-          const notif = new window.Notification(title, { body });
-          notif.onclick = () => {
-            notif.close();
-            openAndFocus();
-          };
-          return;
-        }
-        if (window.Notification.permission === "default") {
-          toast.info(title, {
-            description: body,
-            action: {
-              label: t("luchikey.notices.enableSystemNotify"),
-              onClick: () => {
-                void window.Notification.requestPermission().then((perm) => {
-                  if (perm === "granted") openAndFocus();
-                });
-              },
-            },
-          });
-          return;
-        }
+      const hasNativePermission =
+        typeof window !== "undefined" &&
+        "Notification" in window &&
+        window.Notification.permission === "granted";
+      if (hasNativePermission) {
+        const title = t("luchikey.notices.ticketReplyTitle");
+        const body = ticket
+          ? ticket.title
+          : t("luchikey.notices.ticketReplyBody", { n: unreadCount });
+        const notif = new window.Notification(title, { body });
+        notif.onclick = () => {
+          notif.close();
+          void focusMainWindow();
+          openTicketThread(ticket?.id ?? null);
+        };
+        return;
       }
-      toast.info(title, {
-        description: body,
-        action: {
-          label: t("luchikey.notices.openTicket"),
-          onClick: openAndFocus,
-        },
-      });
+      if (typeof document !== "undefined" && document.hidden) {
+        pendingReplyToastRef.current = { ticket, unreadCount };
+        return;
+      }
+      showReplyToast(ticket, unreadCount);
     };
 
     const pollHidden = async () => {
@@ -272,12 +299,10 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
       consecutiveErrors = 0;
       const prev = lastUnreadCountRef.current;
       lastUnreadCountRef.current = summary.unreadCount;
-      setCachedOpenCount(summary.openCount);
-      queryClient.setQueryData(relayQueryKeys.ticketSummary, summary);
       if (prev !== null && summary.unreadCount > prev) {
         let target: Ticket | null = null;
         try {
-          const page = await ticketsApi.list("replied", 1, 5);
+          const page = await ticketsApi.list("all", 1, 5);
           if (!active) return;
           target =
             page.items.find((item) => item.unread && item.lastFromStaff) ??
@@ -294,6 +319,8 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
           notifyReply(target, summary.unreadCount);
         }
       }
+      setCachedOpenCount(summary.openCount);
+      queryClient.setQueryData(relayQueryKeys.ticketSummary, summary);
       if (summary.openCount > 0) {
         schedule(TICKET_THREAD_POLL_MS);
       }
@@ -312,6 +339,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     queryClient,
     t,
     openTicketThread,
+    showReplyToast,
   ]);
 
   // 对话框没有 DialogTrigger，Radix 关掉时不知道把焦点还给谁（落到 body，键盘用户得从头 Tab）：

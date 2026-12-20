@@ -217,13 +217,30 @@ export function RedeemBox() {
         setCode("");
         setShopReturned(false);
       }
-      // 兑换记录里多了这一条；所有类型都让 profile 失效（含并发数）
+      // 在失效前记录快照：刷新失败时 invalidateQueries 仍会 resolve，靠时间戳/更新次数防弹旧余额
+      const prevDashboardState = queryClient.getQueryState(
+        relayQueryKeys.dashboard,
+      );
+      const prevDashboardUpdatedAt = prevDashboardState?.dataUpdatedAt ?? 0;
+      const prevDashboardUpdateCount = prevDashboardState?.dataUpdateCount ?? 0;
+      const prevProfileState = queryClient.getQueryState(
+        relayQueryKeys.profile,
+      );
+      const prevProfileUpdatedAt = prevProfileState?.dataUpdatedAt ?? 0;
+      const prevProfileUpdateCount = prevProfileState?.dataUpdateCount ?? 0;
+
+      // 兑换记录与账单明细里多了这一条；非并发类也在后台顺手刷新 profile
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.redeemHistory,
       });
       void queryClient.invalidateQueries({
-        queryKey: relayQueryKeys.profile,
+        queryKey: ["luchikey-relay", "billing"],
       });
+      if (result.type !== "concurrency") {
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.profile,
+        });
+      }
       if (result.type === "balance" && result.value > 0) {
         // 兑换的余额也计入抽奖赠送：次数、奖池一起刷新
         void queryClient.invalidateQueries({ queryKey: lotteryQueryKeys.all });
@@ -244,6 +261,7 @@ export function RedeemBox() {
         });
       }
       let timedOut = false;
+      let timerId: number | undefined;
       const refreshPromise = Promise.all([
         queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard }),
         ...(result.type === "concurrency"
@@ -256,27 +274,51 @@ export function RedeemBox() {
       ]).catch(() => {
         timedOut = true;
       });
-      await Promise.race([
-        refreshPromise,
-        new Promise<void>((resolve) => {
-          window.setTimeout(() => {
-            timedOut = true;
-            resolve();
-          }, REDEEM_REFRESH_WAIT_MS);
-        }),
-      ]);
+      try {
+        await Promise.race([
+          refreshPromise,
+          new Promise<void>((resolve) => {
+            timerId = window.setTimeout(() => {
+              timedOut = true;
+              resolve();
+            }, REDEEM_REFRESH_WAIT_MS);
+          }),
+        ]);
+      } finally {
+        if (timerId !== undefined) window.clearTimeout(timerId);
+      }
       if (!isSameSessionTarget(queryClient, target)) return;
-      const message = timedOut
-        ? redeemedMessage(t, result, i18n.language)
-        : redeemedWithFreshData(
-            t,
-            result,
-            i18n.language,
-            queryClient.getQueryData<RelayDashboardStats>(
+      const nextDashboardState = queryClient.getQueryState(
+        relayQueryKeys.dashboard,
+      );
+      const dashboardFresh =
+        !timedOut &&
+        nextDashboardState?.status === "success" &&
+        !nextDashboardState.error &&
+        (nextDashboardState.dataUpdatedAt > prevDashboardUpdatedAt ||
+          nextDashboardState.dataUpdateCount > prevDashboardUpdateCount);
+      const nextProfileState = queryClient.getQueryState(
+        relayQueryKeys.profile,
+      );
+      const profileFresh =
+        !timedOut &&
+        nextProfileState?.status === "success" &&
+        !nextProfileState.error &&
+        (nextProfileState.dataUpdatedAt > prevProfileUpdatedAt ||
+          nextProfileState.dataUpdateCount > prevProfileUpdateCount);
+      const message = redeemedWithFreshData(
+        t,
+        result,
+        i18n.language,
+        dashboardFresh
+          ? queryClient.getQueryData<RelayDashboardStats>(
               relayQueryKeys.dashboard,
-            ),
-            queryClient.getQueryData<Profile>(relayQueryKeys.profile),
-          );
+            )
+          : undefined,
+        profileFresh
+          ? queryClient.getQueryData<Profile>(relayQueryKeys.profile)
+          : undefined,
+      );
       toast.success(message);
     } catch (err) {
       if (!isSameSessionTarget(queryClient, target)) return;

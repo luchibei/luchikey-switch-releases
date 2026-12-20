@@ -3,6 +3,7 @@ import type { PaymentOrder } from "@/lib/api/relayPayment";
 import { relayQueryKeys } from "../../account/queries";
 import { invoiceQueryKeys } from "../../invoices/invoiceQueries";
 import { lotteryQueryKeys } from "../../lottery/lotteryQueries";
+import { couponKeys } from "../coupons/couponQueries";
 
 /**
  * 订单已付款/已入账后的共享查询刷新：取消发现已付或核验返回已付/已到账时共用。
@@ -17,11 +18,18 @@ export function refreshAfterOrderPaid(
     relayQueryKeys.dashboard,
     relayQueryKeys.redeemHistory,
     relayQueryKeys.profile,
+    ["luchikey-relay", "billing"],
+    couponKeys.all,
     ...(order.orderType === "subscription"
       ? [relayQueryKeys.subscriptions, relayQueryKeys.platformQuotas]
       : order.orderType === "invoice_fee"
         ? [invoiceQueryKeys.all]
-        : [lotteryQueryKeys.all]),
+        : [
+            lotteryQueryKeys.all,
+            invoiceQueryKeys.summary,
+            invoiceQueryKeys.ordersAll,
+            relayQueryKeys.checkin,
+          ]),
   ];
   keys.forEach((queryKey) => void queryClient.invalidateQueries({ queryKey }));
 }

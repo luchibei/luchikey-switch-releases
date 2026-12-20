@@ -25,7 +25,7 @@ export function MethodBadge({
     if (name === "alipay")
       return { glyph: "支", className: "bg-[#1677ff] text-white" };
     if (name === "wxpay")
-      return { glyph: "微", className: "bg-[#07c160] text-white" };
+      return { glyph: "微", className: "bg-[#05964a] text-white" };
     if (isCryptoMethod(name))
       return { glyph: "₮", className: "bg-[#26a17b] text-white" };
     return null;

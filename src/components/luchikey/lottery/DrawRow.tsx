@@ -83,6 +83,13 @@ export function DrawRow({
     batch && isDrawCount(batch.items.length) ? batch.items.length : clamped;
   const drawing = progress !== null;
   const blocked = blockedReason(pool);
+  const shortageReason =
+    !blocked &&
+    sentCount === 0 &&
+    unsentCount > 0 &&
+    pool.available < unsentCount
+      ? t("luchikey.lottery.needCount", { count: unsentCount })
+      : null;
 
   const renderActionButtons = () => {
     if (drawing) {
@@ -202,9 +209,9 @@ export function DrawRow({
             {t("luchikey.lottery.topUp")}
           </PillButton>
         )}
-        {blocked && sentCount === 0 && !drawing && (
+        {(blocked || shortageReason) && sentCount === 0 && !drawing && (
           <span className="text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
-            {t(blocked)}
+            {blocked ? t(blocked) : shortageReason}
           </span>
         )}
       </div>
