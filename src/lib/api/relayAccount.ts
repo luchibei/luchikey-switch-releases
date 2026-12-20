@@ -476,6 +476,10 @@ export const relayAccountApi = {
   ): Promise<SavedFileResult> =>
     invoke("relay_download_invoice_file", { invoiceId, kind }),
 
+  /** 打开或在文件管理器中显示近期下载保存的发票文件（受 Rust 白名单与 host_open 保护） */
+  openSavedInvoiceFile: (path: string, reveal: boolean): Promise<void> =>
+    invoke("relay_open_saved_invoice_file", { path, reveal }),
+
   /** 服务端一次性导出用量 CSV 并弹原生保存框 */
   exportUsageCsv: (query: Record<string, string>): Promise<SavedFileResult> =>
     invoke("relay_export_usage_csv", { query }),
@@ -573,6 +577,13 @@ export function downloadInvoiceFile(
   kind: "pdf" | "original",
 ): Promise<SavedFileResult> {
   return relayAccountApi.downloadInvoiceFile(invoiceId, kind);
+}
+
+export function openSavedInvoiceFile(
+  path: string,
+  reveal: boolean,
+): Promise<void> {
+  return relayAccountApi.openSavedInvoiceFile(path, reveal);
 }
 
 export function exportUsageCsv(

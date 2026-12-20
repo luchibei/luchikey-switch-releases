@@ -192,6 +192,14 @@ pub(crate) struct GatewayClient {
     hedge_delay_override: Option<Duration>,
 }
 
+struct HedgedReadRoute<'a> {
+    candidates: &'a [usize],
+    current_idx: usize,
+    configured_primary_idx: usize,
+    start_epoch: u64,
+    probe_primary_on_ttl: bool,
+}
+
 impl GatewayClient {
     fn validate_origin(origin: &str) -> Result<(String, String), RelayError> {
         let url = url::Url::parse(origin)
@@ -584,13 +592,17 @@ impl GatewayClient {
         &self,
         request: &ApiRequest,
         bearer: Option<&str>,
-        candidates: &[usize],
-        current_idx: usize,
-        configured_primary_idx: usize,
-        start_epoch: u64,
-        probe_primary_on_ttl: bool,
+        route: HedgedReadRoute<'_>,
     ) -> Result<T, RelayError> {
         use futures::stream::{FuturesUnordered, StreamExt};
+
+        let HedgedReadRoute {
+            candidates,
+            current_idx,
+            configured_primary_idx,
+            start_epoch,
+            probe_primary_on_ttl,
+        } = route;
 
         let stagger = self.hedge_stagger_delay();
         let mut inflight = FuturesUnordered::new();
@@ -767,11 +779,13 @@ impl GatewayClient {
                 .send_hedged_read(
                     request,
                     bearer,
-                    &candidates,
-                    current_idx,
-                    configured_primary_idx,
-                    start_epoch,
-                    probe_primary_on_ttl,
+                    HedgedReadRoute {
+                        candidates: &candidates,
+                        current_idx,
+                        configured_primary_idx,
+                        start_epoch,
+                        probe_primary_on_ttl,
+                    },
                 )
                 .await;
         }

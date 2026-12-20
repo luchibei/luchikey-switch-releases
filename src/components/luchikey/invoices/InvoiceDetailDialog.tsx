@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { invoke } from "@tauri-apps/api/core";
 import type { TFunction } from "i18next";
 import {
   Check,
@@ -19,7 +18,10 @@ import {
   useCopyFeedback,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { downloadInvoiceFile } from "@/lib/api/relayAccount";
+import {
+  downloadInvoiceFile,
+  openSavedInvoiceFile,
+} from "@/lib/api/relayAccount";
 import type { Invoice, InvoiceFileKind } from "@/lib/api/relayInvoices";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -39,11 +41,7 @@ async function openOrCopySavedPath(
   mode: "open" | "reveal",
 ): Promise<void> {
   try {
-    if (mode === "open") {
-      await invoke("plugin:opener|open_path", { path });
-    } else {
-      await invoke("plugin:opener|reveal_item_in_dir", { paths: [path] });
-    }
+    await openSavedInvoiceFile(path, mode === "reveal");
   } catch {
     try {
       await navigator.clipboard.writeText(path);

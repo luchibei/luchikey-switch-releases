@@ -2317,6 +2317,7 @@ pub fn run() {
             commands::relay_save_csv,
             commands::relay_export_usage_csv,
             commands::relay_download_invoice_file,
+            commands::relay_open_saved_invoice_file,
             commands::relay_keys_list,
             commands::relay_keys_usage,
             commands::relay_groups_list,

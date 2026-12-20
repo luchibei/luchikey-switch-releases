@@ -81,8 +81,14 @@ vi.mock("@/lib/toast", () => ({ toast: toastMock }));
 
 import { AmountForm } from "@/components/luchikey/wallet/payment/AmountForm";
 import { OrderRow } from "@/components/luchikey/wallet/payment/OrderRow";
+import { ShopOrdersTab } from "@/components/luchikey/wallet/payment/ShopOrdersTab";
+import { BillingLedgerDialog } from "@/components/luchikey/wallet/BillingLedgerDialog";
 import { CheckinMilestones } from "@/components/luchikey/checkin/CheckinMilestones";
 import { openShop } from "@/components/luchikey/wallet/openShop";
+import {
+  clearRedeemFocusIntent,
+  takeRedeemCodeRequest,
+} from "@/components/luchikey/wallet/redeemIntent";
 import {
   clearTicketIdempotencyState,
   ticketsApi,
@@ -111,6 +117,7 @@ beforeEach(() => {
   toastMock.success.mockReset();
   toastMock.error.mockReset();
   clearTicketIdempotencyState();
+  clearRedeemFocusIntent();
 });
 
 describe("checkinBoard milestone claimed & policy parity (#497 P0-2)", () => {
@@ -436,5 +443,193 @@ describe("Shop SSO (#497 P0-3) & Ticket Idempotency-Key (#497 P1-4)", () => {
     await ticketsApi.create(payload);
     const key3 = relayCallMock.mock.calls[2][2].idempotencyKey;
     expect(key3).not.toBe(key1);
+  });
+});
+
+describe("BillingLedgerDialog valid backend event filters & concurrency formatting", () => {
+  it("uses only valid sub2api balance-event types and formats concurrency events as integers", async () => {
+    const user = userEvent.setup();
+    relayCallMock.mockResolvedValue({
+      items: [
+        {
+          id: 1,
+          type: "balance",
+          amount: 12.5,
+          value: 12.5,
+          status: "used",
+          code: null,
+          notes: "支付宝充值",
+          groupId: null,
+          groupName: null,
+          createdAt: "2026-12-20T01:00:00Z",
+          usedAt: "2026-12-20T01:00:00Z",
+        },
+        {
+          id: 2,
+          type: "admin_concurrency",
+          amount: 5,
+          value: 5,
+          status: "used",
+          code: null,
+          notes: "提额",
+          groupId: null,
+          groupName: null,
+          createdAt: "2026-12-20T02:00:00Z",
+          usedAt: "2026-12-20T02:00:00Z",
+        },
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+      totalRecharged: 12.5,
+    });
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <BillingLedgerDialog open onOpenChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("+$12.50")).toBeInTheDocument();
+    expect(screen.getByText("+5")).toBeInTheDocument();
+    expect(screen.queryByText("+$5.00")).toBeNull();
+    expect(screen.getByText("管理员并发")).toBeInTheDocument();
+
+    // Click valid backend filter "管理员调额" -> sends type="admin_balance"
+    await user.click(screen.getByRole("button", { name: "管理员调额" }));
+    await waitFor(() =>
+      expect(relayCallMock).toHaveBeenCalledWith(
+        "user.balanceEvents",
+        expect.anything(),
+        { query: { page: "1", page_size: "20", type: "admin_balance" } },
+      ),
+    );
+  });
+});
+
+describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code/external activation", () => {
+  it("renders localized statuses, splits multi-line balance codes, and gates external redemption kinds safely", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    relayCallMock.mockResolvedValue({
+      items: [
+        {
+          orderNo: "SH-BAL-1",
+          createdAt: "2026-12-20T01:00:00Z",
+          paidAt: "2026-12-20T01:01:00Z",
+          status: "delivered",
+          currency: "CNY",
+          totalAmount: 100,
+          onlinePaidAmount: 100,
+          walletPaidAmount: 0,
+          refundedAmount: 0,
+          hasRefundRecord: false,
+          products: [
+            {
+              productId: 1,
+              slug: "card",
+              title: "官方充值卡",
+              quantity: 2,
+              unitPrice: 50,
+              skuName: null,
+            },
+          ],
+          fulfillmentPayload: "CARD-AAA-1111\nCARD-BBB-2222",
+          redemptionUrl: null,
+          redemptionKind: "recharge_card",
+          invoiceEligible: true,
+          invoiceBlockedReason: "",
+          invoiceNo: null,
+          invoiceStatus: null,
+        },
+        {
+          orderNo: "SH-EXT-2",
+          createdAt: "2026-12-20T02:00:00Z",
+          paidAt: "2026-12-20T02:01:00Z",
+          status: "partially_refunded",
+          currency: "CNY",
+          totalAmount: 68,
+          onlinePaidAmount: 68,
+          walletPaidAmount: 0,
+          refundedAmount: 20,
+          hasRefundRecord: true,
+          products: [
+            {
+              productId: 2,
+              slug: "gpt-plus",
+              title: "GPT Plus 激活码",
+              quantity: 1,
+              unitPrice: 68,
+              skuName: null,
+            },
+          ],
+          fulfillmentPayload: "EXT-ACTIVATION-999",
+          redemptionUrl: "https://activate.example.com/redeem?token=abc",
+          redemptionKind: "sms_vip996",
+          invoiceEligible: false,
+          invoiceBlockedReason: "",
+          invoiceNo: null,
+          invoiceStatus: null,
+        },
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+    });
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ShopOrdersTab onClose={onClose} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("已发货")).toBeInTheDocument();
+    expect(screen.getByText("部分退款")).toBeInTheDocument();
+    expect(screen.queryByText("delivered")).toBeNull();
+    expect(screen.queryByText("partially_refunded")).toBeNull();
+
+    // Multi-line balance codes produce 2 separate redeem buttons; external activation has 0 redeem buttons
+    expect(screen.getByText("CARD-AAA-1111")).toBeInTheDocument();
+    expect(screen.getByText("CARD-BBB-2222")).toBeInTheDocument();
+    const redeemBtns = screen.getAllByRole("button", { name: "一键兑换" });
+    expect(redeemBtns).toHaveLength(2);
+
+    await user.click(redeemBtns[1]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(takeRedeemCodeRequest()).toBe("CARD-BBB-2222");
+
+    // External activation renders safe https link button
+    await user.click(screen.getByRole("button", { name: "前往激活" }));
+    expect(openExternalMock).toHaveBeenCalledWith(
+      "https://activate.example.com/redeem?token=abc",
+    );
+  });
+
+  it("renders graceful degraded card with retry and open-shop action on 503 SHOP_BRIDGE_UNAVAILABLE", async () => {
+    const user = userEvent.setup();
+    relayCallMock.mockRejectedValue({
+      kind: "server",
+      status: 503,
+      reason: "SHOP_BRIDGE_UNAVAILABLE",
+      message: "shop bridge down",
+    });
+    openShopSsoMock.mockResolvedValueOnce(undefined);
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ShopOrdersTab onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    const card = await screen.findByTestId("lk-shop-orders-unavailable");
+    expect(card).toHaveTextContent("官方代充商店服务暂时不可用");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "前往官方商店" }));
+    await waitFor(() =>
+      expect(openShopSsoMock).toHaveBeenCalledWith("light", "zh-CN"),
+    );
   });
 });

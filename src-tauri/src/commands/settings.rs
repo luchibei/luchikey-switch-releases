@@ -458,12 +458,13 @@ async fn install_and_restart(
         let install_res = tauri::async_runtime::spawn_blocking(move || {
             match crate::app_update::install_update(&update, &bytes) {
                 Ok(()) => Ok(()),
-                Err(e) => Err((update, bytes, e)),
+                Err(e) => Err(Box::new((update, bytes, e))),
             }
         })
         .await
         .map_err(|e| format!("Windows 更新安装任务失败: {e}"))?;
-        if let Err((update, bytes, e)) = install_res {
+        if let Err(boxed) = install_res {
+            let (update, bytes, e) = *boxed;
             crate::app_update::restore_pending(update, bytes);
             if let Some(tray) = app.tray_by_id(crate::tray::TRAY_ID) {
                 let _ = tray.set_visible(true);
@@ -485,12 +486,13 @@ async fn install_and_restart(
         let install_res = tauri::async_runtime::spawn_blocking(move || {
             match crate::app_update::install_update(&update, &bytes) {
                 Ok(()) => Ok(()),
-                Err(e) => Err((update, bytes, e)),
+                Err(e) => Err(Box::new((update, bytes, e))),
             }
         })
         .await
         .map_err(|e| format!("安装更新任务失败: {e}"))?;
-        if let Err((update, bytes, e)) = install_res {
+        if let Err(boxed) = install_res {
+            let (update, bytes, e) = *boxed;
             crate::app_update::restore_pending(update, bytes);
             return Err(format!("安装更新失败: {e}"));
         }

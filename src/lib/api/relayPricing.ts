@@ -373,8 +373,12 @@ export function fetchGroupPerformance(
   model?: string,
 ): Promise<PlazaPerformance> {
   const query: Record<string, string> = { group_id: String(groupId) };
-  if (platform?.trim()) query.platform = platform.trim();
-  if (model?.trim()) query.model = model.trim();
+  const trimmedPlatform = platform?.trim();
+  const trimmedModel = model?.trim();
+  if (trimmedPlatform && trimmedModel) {
+    query.platform = trimmedPlatform;
+    query.model = trimmedModel;
+  }
   return relayCall("pricing.performance", PlazaPerformanceSchema, {
     query,
   });

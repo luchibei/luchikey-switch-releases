@@ -181,6 +181,10 @@ export function InvoiceApplyDialog({
 
   const defaultAppliedRef = useRef(false);
   const attemptRef = useRef<InvoiceSubmitAttempt | null>(null);
+  const openSessionRef = useRef<{
+    open: boolean;
+    source: InvoiceSourceType;
+  }>({ open: false, source });
 
   const ids = {
     title: useId(),
@@ -197,9 +201,12 @@ export function InvoiceApplyDialog({
     saveDefault: useId(),
   };
 
-  // 打开时同步初始订单与默认配置
+  // 仅在弹窗由关转开或打开期间切换订单来源时全量初始化，避免 summary refetch 清空表单与错误提示
   useEffect(() => {
+    const prev = openSessionRef.current;
+    openSessionRef.current = { open, source };
     if (!open) return;
+    if (prev.open && prev.source === source) return;
     setSelectedMap(new Map(initialOrders.map((o) => [o.key, o])));
     setPickerOpen(initialOrders.length === 0);
     setType(availableTypes[0] ?? "normal");
@@ -216,7 +223,18 @@ export function InvoiceApplyDialog({
     setFieldErrors({});
     defaultAppliedRef.current = false;
     attemptRef.current = null;
-  }, [open, source, initialOrders, config.entities, config.items]);
+  }, [open, source, initialOrders, availableTypes, config.entities, config.items]);
+
+  // summary 异步返回后仅回填空的主体 / 项目名称，不动已填内容与错误提示
+  useEffect(() => {
+    if (!open) return;
+    if (!entity && config.entities.length > 0) {
+      setEntity(config.entities[0]);
+    }
+    if (!itemName && config.items.length > 0) {
+      setItemName(config.items[0]);
+    }
+  }, [open, entity, itemName, config.entities, config.items]);
 
   // 自动填充默认常用抬头（仅打开后首次）
   useEffect(() => {

@@ -27,12 +27,11 @@ const PAGE_SIZE = 20;
 const BALANCE_EVENT_TYPES = [
   "",
   "balance",
-  "checkin",
-  "lottery",
-  "affiliate",
-  "refund",
+  "admin_balance",
+  "affiliate_balance",
+  "auto_credit",
   "invoice_fee",
-  "admin",
+  "subscription",
 ] as const;
 
 type BalanceEventFilter = (typeof BALANCE_EVENT_TYPES)[number];
@@ -41,13 +40,18 @@ type LedgerTab = "balance" | "autoCredit";
 const TYPE_DEFAULTS: Record<string, string> = {
   "": "全部",
   balance: "余额充值",
-  checkin: "每日签到",
-  lottery: "幸运抽奖",
-  affiliate: "邀请返利",
-  refund: "退款",
+  admin_balance: "管理员调额",
+  affiliate_balance: "返利转余额",
+  auto_credit: "信用额抵扣",
   invoice_fee: "开票手续费",
-  admin: "系统调整",
+  subscription: "套餐订阅",
+  concurrency: "并发额度",
+  admin_concurrency: "管理员并发",
 };
+
+function isConcurrencyEventType(type: string): boolean {
+  return type === "concurrency" || type === "admin_concurrency";
+}
 
 interface BillingLedgerDialogProps {
   open: boolean;
@@ -233,7 +237,9 @@ function BalanceEventsPane() {
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {items.map((ev) => {
             const positive = ev.amount >= 0;
-            const amountText = `${positive ? "+" : "-"}${formatUsd(Math.abs(ev.amount), locale)}`;
+            const amountText = isConcurrencyEventType(ev.type)
+              ? `${positive ? "+" : "-"}${Math.round(Math.abs(ev.amount))}`
+              : `${positive ? "+" : "-"}${formatUsd(Math.abs(ev.amount), locale)}`;
             return (
               <li
                 key={ev.id}

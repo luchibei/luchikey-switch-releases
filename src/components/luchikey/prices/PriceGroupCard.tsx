@@ -245,7 +245,6 @@ export function PriceGroupCard({
           {performanceEnabled && (
             <GroupPerformanceStrip
               groupId={group.id}
-              platform={group.platform}
               enabled={isOpen && performanceEnabled}
             />
           )}

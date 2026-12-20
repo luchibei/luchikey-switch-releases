@@ -31,6 +31,7 @@ const invoicesApi = vi.hoisted(() => ({
 const fetchShopBridgeOrders = vi.hoisted(() => vi.fn());
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
 const downloadInvoiceFile = vi.hoisted(() => vi.fn());
+const openSavedInvoiceFile = vi.hoisted(() => vi.fn());
 const account = vi.hoisted(() => ({
   signedIn: true,
   loading: false,
@@ -63,6 +64,7 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
   downloadInvoiceFile,
+  openSavedInvoiceFile,
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -222,6 +224,7 @@ beforeEach(() => {
     path: "C:/Users/test/Downloads/invoice.pdf",
     filename: "invoice.pdf",
   });
+  openSavedInvoiceFile.mockReset().mockResolvedValue(undefined);
   toast.success.mockReset();
   toast.error.mockReset();
 });
@@ -257,8 +260,17 @@ describe("InvoicesPage", () => {
     expect(await screen.findByText("官方会员充值卡")).toBeInTheDocument();
   });
 
-  it("reuses Idempotency-Key across network timeout retries and rotates it on business refusal", async () => {
+  it("reuses Idempotency-Key across network timeout retries, rotates on business refusal, and preserves form & error across summary refetch", async () => {
     const user = userEvent.setup();
+    // Return a fresh summary object on every refetch (new entities/items arrays, mimicking Zod transform)
+    invoicesApi.summary.mockImplementation(async () => ({
+      ...SUMMARY,
+      config: {
+        ...SUMMARY.config,
+        entities: [...SUMMARY.config.entities],
+        items: [...SUMMARY.config.items],
+      },
+    }));
     invoicesApi.create
       .mockRejectedValueOnce({ kind: "timeout", message: "network timeout" })
       .mockRejectedValueOnce({
@@ -276,10 +288,8 @@ describe("InvoicesPage", () => {
     await user.click(screen.getByRole("button", { name: "合并开票" }));
 
     const dialog = await screen.findByTestId("lk-invoice-apply-dialog");
-    await user.type(
-      within(dialog).getByLabelText(/发票抬头/),
-      "测试科技有限公司",
-    );
+    const titleInput = within(dialog).getByLabelText(/发票抬头/);
+    await user.type(titleInput, "测试科技有限公司");
 
     const submitBtn = within(dialog).getByRole("button", { name: "提交审核" });
 
@@ -289,12 +299,17 @@ describe("InvoicesPage", () => {
     const key1 = invoicesApi.create.mock.calls[0][0].idempotencyKey;
     expect(key1).toMatch(/^[0-9a-f-]{36}$/i);
 
-    // 第 2 次重试：必须复用 key1；服务端返回业务拒单 INVOICE_QUOTE_CHANGED，轮换幂等键
+    // 第 2 次重试：必须复用 key1；服务端返回业务拒单 INVOICE_QUOTE_CHANGED，轮换幂等键并触发 summary refetch
     await user.click(submitBtn);
     await waitFor(() => expect(invoicesApi.create).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(invoicesApi.summary.mock.calls.length).toBeGreaterThanOrEqual(2),
+    );
     const key2 = invoicesApi.create.mock.calls[1][0].idempotencyKey;
     expect(key2).toBe(key1);
+    // summary 重拉后表单抬头与错误提示都必须保留，不得清空
     expect(within(dialog).getByRole("alert")).toHaveTextContent("100.00");
+    expect(titleInput).toHaveValue("测试科技有限公司");
 
     // 第 3 次提交：必须使用新生成的 key3
     await user.click(submitBtn);
@@ -304,7 +319,7 @@ describe("InvoicesPage", () => {
     expect(key3).toMatch(/^[0-9a-f-]{36}$/i);
   });
 
-  it("keeps history readable and PDF downloadable when invoice switch is closed", async () => {
+  it("keeps history readable and PDF downloadable when invoice switch is closed, and uses relay_open_saved_invoice_file", async () => {
     const user = userEvent.setup();
     invoicesApi.summary.mockResolvedValue({ ...SUMMARY, enabled: false });
     renderPage();
@@ -320,5 +335,22 @@ describe("InvoicesPage", () => {
       expect(downloadInvoiceFile).toHaveBeenCalledWith(88, "pdf"),
     );
     expect(toast.success).toHaveBeenCalled();
+
+    const toastOpts = toast.success.mock.calls[0]?.[1] as {
+      action?: { onClick: () => void };
+      cancel?: { onClick: () => void };
+    };
+    toastOpts.action?.onClick();
+    toastOpts.cancel?.onClick();
+    await waitFor(() => {
+      expect(openSavedInvoiceFile).toHaveBeenCalledWith(
+        "C:/Users/test/Downloads/invoice.pdf",
+        false,
+      );
+      expect(openSavedInvoiceFile).toHaveBeenCalledWith(
+        "C:/Users/test/Downloads/invoice.pdf",
+        true,
+      );
+    });
   });
 });

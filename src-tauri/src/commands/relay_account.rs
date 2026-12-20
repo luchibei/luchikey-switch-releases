@@ -3,8 +3,9 @@
 //! 出错时返回结构化的 `RelayError`（`{kind, reason?, status?, retryAfter?, message}`），
 //! 前端按 `kind` 给出本地化提示。令牌从不经过这里返回给前端。
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -450,8 +451,66 @@ fn verify_invoice_magic(kind: &str, bytes: &[u8]) -> Result<InvoiceFileFormat, R
     ))
 }
 
+/// 近期通过 `relay_download_invoice_file` 原子落盘的发票文件路径白名单上限
+const MAX_SAVED_INVOICE_PATHS: usize = 64;
+
+fn saved_invoice_paths() -> &'static Mutex<VecDeque<PathBuf>> {
+    static PATHS: OnceLock<Mutex<VecDeque<PathBuf>>> = OnceLock::new();
+    PATHS.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn normalize_saved_invoice_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .map(|p| dunce::simplified(&p).to_path_buf())
+        .unwrap_or_else(|_| dunce::simplified(path).to_path_buf())
+}
+
+fn record_saved_invoice_path_in(store: &Mutex<VecDeque<PathBuf>>, path: &Path) {
+    let normalized = normalize_saved_invoice_path(path);
+    let mut guard = store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pos) = guard.iter().position(|existing| existing == &normalized) {
+        guard.remove(pos);
+    }
+    if guard.len() >= MAX_SAVED_INVOICE_PATHS {
+        guard.pop_front();
+    }
+    guard.push_back(normalized);
+}
+
+fn resolve_saved_invoice_path_in(
+    store: &Mutex<VecDeque<PathBuf>>,
+    requested: &str,
+) -> Result<PathBuf, RelayError> {
+    let trimmed = requested.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(RelayError::invalid_input("invalid saved invoice file path"));
+    }
+    let candidate = normalize_saved_invoice_path(Path::new(trimmed));
+    let guard = store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let allowed = guard
+        .iter()
+        .find(|recorded| **recorded == candidate)
+        .cloned()
+        .ok_or_else(|| {
+            RelayError::invalid_input("requested path is not a recently saved invoice file")
+        })?;
+    if !allowed.is_file() {
+        return Err(RelayError::with_reason(
+            RelayErrorKind::Local,
+            "FILE_NOT_FOUND",
+            "saved invoice file no longer exists",
+        ));
+    }
+    Ok(allowed)
+}
+
 fn is_windows_reserved_stem(stem: &str) -> bool {
-    let upper = stem.to_ascii_uppercase();
+    let first_segment = stem.split('.').next().unwrap_or(stem).trim();
+    let upper = first_segment.to_ascii_uppercase();
     matches!(
         upper.as_str(),
         "CON"
@@ -642,7 +701,46 @@ pub async fn relay_download_invoice_file<R: tauri::Runtime>(
     };
     let filename = sanitize_download_filename(resp.filename.as_deref(), ext, &fallback_stem);
 
-    save_bytes_with_dialog(app, filename, filter_label, filter_exts, resp.bytes).await
+    let result = save_bytes_with_dialog(app, filename, filter_label, filter_exts, resp.bytes).await?;
+    if result.saved {
+        if let Some(ref saved_path) = result.path {
+            record_saved_invoice_path_in(saved_invoice_paths(), Path::new(saved_path));
+        }
+    }
+    Ok(result)
+}
+
+/// 打开或在文件管理器中显示近期由 `relay_download_invoice_file` 保存的发票文件。
+/// 仅放行本次会话已登记的落盘路径，并通过 `crate::host_open` 兼容 Linux AppImage 环境。
+#[tauri::command]
+pub async fn relay_open_saved_invoice_file(
+    app: tauri::AppHandle,
+    path: String,
+    reveal: bool,
+) -> Result<(), RelayError> {
+    let target = resolve_saved_invoice_path_in(saved_invoice_paths(), &path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if reveal {
+            crate::host_open::reveal_path(&app, &target)
+        } else {
+            crate::host_open::open_path(&app, &target)
+        }
+    })
+    .await
+    .map_err(|e| {
+        RelayError::with_reason(
+            RelayErrorKind::Local,
+            "FILE_OPEN_FAILED",
+            format!("open invoice file task failed: {e}"),
+        )
+    })?
+    .map_err(|e| {
+        RelayError::with_reason(
+            RelayErrorKind::Local,
+            "FILE_OPEN_FAILED",
+            format!("failed to open saved invoice file: {e}"),
+        )
+    })
 }
 
 /// 服务端单请求导出用量 CSV（`GET /api/v1/usage/export`），校验查询白名单后弹出原生保存对话框原子写入。
@@ -863,6 +961,14 @@ mod tests {
             "invoice-9.pdf"
         );
         assert_eq!(
+            sanitize_download_filename(Some("CON.txt.pdf"), "pdf", "invoice-9"),
+            "invoice-9.pdf"
+        );
+        assert_eq!(
+            sanitize_download_filename(Some("nul.backup.csv"), "csv", "usage"),
+            "usage.csv"
+        );
+        assert_eq!(
             sanitize_download_filename(Some("usage_2026.CSV"), "csv", "usage"),
             "usage_2026.csv"
         );
@@ -955,5 +1061,35 @@ mod tests {
         assert_eq!(health.active_index_for("sub2api"), None);
         let plan = health.plan_order_at("sub2api", 0, t0);
         assert_eq!(plan.order[0], 0);
+    }
+
+    #[test]
+    fn saved_invoice_path_allowlist_accepts_recorded_and_rejects_arbitrary_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed_file = dir.path().join("invoice-88.pdf");
+        let other_file = dir.path().join("other.pdf");
+        std::fs::write(&allowed_file, b"%PDF-1.7\n").unwrap();
+        std::fs::write(&other_file, b"%PDF-1.7\n").unwrap();
+
+        let store = Mutex::new(VecDeque::new());
+        record_saved_invoice_path_in(&store, &allowed_file);
+
+        let resolved =
+            resolve_saved_invoice_path_in(&store, allowed_file.to_string_lossy().as_ref())
+                .expect("recorded file must be allowed");
+        assert_eq!(resolved, normalize_saved_invoice_path(&allowed_file));
+
+        assert!(
+            resolve_saved_invoice_path_in(&store, other_file.to_string_lossy().as_ref()).is_err(),
+            "unrecorded file must be rejected"
+        );
+        assert!(resolve_saved_invoice_path_in(&store, "").is_err());
+        assert!(resolve_saved_invoice_path_in(&store, "foo\nbar").is_err());
+
+        // Deleting the recorded file must return FILE_NOT_FOUND
+        std::fs::remove_file(&allowed_file).unwrap();
+        let err = resolve_saved_invoice_path_in(&store, allowed_file.to_string_lossy().as_ref())
+            .unwrap_err();
+        assert_eq!(err.reason.as_deref(), Some("FILE_NOT_FOUND"));
     }
 }

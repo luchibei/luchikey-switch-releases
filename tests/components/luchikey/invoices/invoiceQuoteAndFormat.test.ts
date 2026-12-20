@@ -4,6 +4,7 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 import { INVOICES_MESSAGES } from "@/i18n/luchikeyInvoices";
 import { PARITY_MESSAGES } from "@/i18n/luchikeyParity";
 import {
+  InvoiceLinkedExternalOrderSchema,
   calcInvoiceQuote,
   type InvoiceConfig,
 } from "@/lib/api/relayInvoices";
@@ -221,6 +222,17 @@ describe("invoice idempotency & error metadata interpolation", () => {
         message: "invoiced",
       }),
     ).toContain("INV20261220ABCD");
+  });
+
+  it("parses order_title on linked shop external orders", () => {
+    const parsed = InvoiceLinkedExternalOrderSchema.parse({
+      order_no: "SHOP-99",
+      amount: 120,
+      currency: "CNY",
+      order_title: "GPT Plus 月卡",
+    });
+    expect(parsed.orderNo).toBe("SHOP-99");
+    expect(parsed.summary).toBe("GPT Plus 月卡");
   });
 
   it("keeps zh, zh-TW, and en key sets identical in new i18n bundles", () => {

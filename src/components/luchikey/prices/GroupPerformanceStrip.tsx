@@ -13,8 +13,7 @@ function formatPerfDuration(ms: number): string {
 }
 
 function normalizeSuccessPercent(rate: number): number {
-  const pct = rate > 1 ? rate : rate * 100;
-  return Math.max(0, Math.min(100, pct));
+  return Math.max(0, Math.min(100, rate));
 }
 
 export interface GroupPerformanceStripProps {

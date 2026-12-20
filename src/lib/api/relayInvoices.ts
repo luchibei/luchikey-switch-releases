@@ -181,6 +181,7 @@ export const InvoiceLinkedExternalOrderSchema = z
     currency: str("CNY"),
     paid_at: optionalStr(),
     created_at: optionalStr(),
+    order_title: optionalStr(),
     title: optionalStr(),
     product_summary: optionalStr(),
   })
@@ -190,7 +191,7 @@ export const InvoiceLinkedExternalOrderSchema = z
     currency: o.currency,
     paidAt: o.paid_at,
     createdAt: o.created_at,
-    summary: o.product_summary ?? o.title ?? null,
+    summary: o.order_title ?? o.product_summary ?? o.title ?? null,
   }));
 
 export type InvoiceLinkedExternalOrder = z.output<
