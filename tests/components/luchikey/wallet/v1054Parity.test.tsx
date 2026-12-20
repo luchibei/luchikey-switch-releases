@@ -537,6 +537,36 @@ describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code
           ],
           fulfillmentPayload: "CARD-AAA-1111\nCARD-BBB-2222",
           redemptionUrl: null,
+          redemptionKind: null,
+          invoiceEligible: true,
+          invoiceBlockedReason: "",
+          invoiceNo: null,
+          invoiceStatus: null,
+        },
+        {
+          orderNo: "SH-RC-2",
+          createdAt: "2026-12-20T02:00:00Z",
+          paidAt: "2026-12-20T02:01:00Z",
+          status: "completed",
+          currency: "CNY",
+          totalAmount: 140,
+          onlinePaidAmount: 140,
+          walletPaidAmount: 0,
+          refundedAmount: 0,
+          hasRefundRecord: false,
+          products: [
+            {
+              productId: 2,
+              slug: "claude-pro",
+              title: "Claude Pro 官方代充",
+              quantity: 1,
+              unitPrice: 140,
+              skuName: null,
+            },
+          ],
+          fulfillmentPayload: "RC-CLAUDE-999",
+          redemptionUrl:
+            "https://recharge.example.com/?lang=zh#product=claude&card=RC-CLAUDE-999",
           redemptionKind: "recharge_card",
           invoiceEligible: true,
           invoiceBlockedReason: "",
@@ -544,9 +574,9 @@ describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code
           invoiceStatus: null,
         },
         {
-          orderNo: "SH-EXT-2",
-          createdAt: "2026-12-20T02:00:00Z",
-          paidAt: "2026-12-20T02:01:00Z",
+          orderNo: "SH-REF-3",
+          createdAt: "2026-12-20T03:00:00Z",
+          paidAt: "2026-12-20T03:01:00Z",
           status: "partially_refunded",
           currency: "CNY",
           totalAmount: 68,
@@ -556,15 +586,15 @@ describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code
           hasRefundRecord: true,
           products: [
             {
-              productId: 2,
-              slug: "gpt-plus",
-              title: "GPT Plus 激活码",
+              productId: 3,
+              slug: "sms-vip",
+              title: "接码会员卡",
               quantity: 1,
               unitPrice: 68,
               skuName: null,
             },
           ],
-          fulfillmentPayload: "EXT-ACTIVATION-999",
+          fulfillmentPayload: "SMS-ACTIVATION-777",
           redemptionUrl: "https://activate.example.com/redeem?token=abc",
           redemptionKind: "sms_vip996",
           invoiceEligible: false,
@@ -573,7 +603,7 @@ describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code
           invoiceStatus: null,
         },
       ],
-      total: 2,
+      total: 3,
       page: 1,
       pageSize: 20,
       pages: 1,
@@ -586,13 +616,16 @@ describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code
     );
 
     expect(await screen.findByText("已发货")).toBeInTheDocument();
+    expect(screen.getByText("已完成")).toBeInTheDocument();
     expect(screen.getByText("部分退款")).toBeInTheDocument();
     expect(screen.queryByText("delivered")).toBeNull();
+    expect(screen.queryByText("completed")).toBeNull();
     expect(screen.queryByText("partially_refunded")).toBeNull();
 
-    // Multi-line balance codes produce 2 separate redeem buttons; external activation has 0 redeem buttons
+    // Only plain balance card (redemptionKind=null, redemptionUrl=null) renders "一键兑换"
     expect(screen.getByText("CARD-AAA-1111")).toBeInTheDocument();
     expect(screen.getByText("CARD-BBB-2222")).toBeInTheDocument();
+    expect(screen.getByText("RC-CLAUDE-999")).toBeInTheDocument();
     const redeemBtns = screen.getAllByRole("button", { name: "一键兑换" });
     expect(redeemBtns).toHaveLength(2);
 
@@ -600,10 +633,12 @@ describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(takeRedeemCodeRequest()).toBe("CARD-BBB-2222");
 
-    // External activation renders safe https link button
-    await user.click(screen.getByRole("button", { name: "前往激活" }));
+    // Only fulfilled (completed/delivered) external order renders "前往激活" (not partially_refunded)
+    const activationBtns = screen.getAllByRole("button", { name: "前往激活" });
+    expect(activationBtns).toHaveLength(1);
+    await user.click(activationBtns[0]);
     expect(openExternalMock).toHaveBeenCalledWith(
-      "https://activate.example.com/redeem?token=abc",
+      "https://recharge.example.com/?lang=zh#product=claude&card=RC-CLAUDE-999",
     );
   });
 

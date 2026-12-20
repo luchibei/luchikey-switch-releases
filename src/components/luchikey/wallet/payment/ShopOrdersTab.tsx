@@ -88,9 +88,16 @@ function shopOrderStatusLabel(t: TFunction, status: string): string {
   }
 }
 
+function isFulfilledOrderStatus(status: string): boolean {
+  const code = status.trim().toLowerCase();
+  return code === "completed" || code === "delivered";
+}
+
 function isBalanceRedeemableOrder(order: ShopBridgeOrder): boolean {
-  const kind = (order.redemptionKind ?? "").trim().toLowerCase();
-  return !kind || kind === "recharge_card";
+  return (
+    !(order.redemptionKind ?? "").trim() &&
+    !(order.redemptionUrl ?? "").trim()
+  );
 }
 
 function parseSafeHttpsUrl(raw?: string | null): string | null {
@@ -108,23 +115,14 @@ function parseSafeHttpsUrl(raw?: string | null): string | null {
 
 function extractFulfillmentEntries(order: ShopBridgeOrder): FulfillmentEntry[] {
   const balanceRedeemable = isBalanceRedeemableOrder(order);
-  const lines = (order.fulfillmentPayload ?? "")
+  return (order.fulfillmentPayload ?? "")
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length > 0) {
-    return lines.map((line) => ({
+    .filter(Boolean)
+    .map((line) => ({
       raw: line,
       redeemCode: balanceRedeemable ? extractRedeemCode(line) : null,
     }));
-  }
-  if (balanceRedeemable && order.redemptionUrl) {
-    const extracted = extractRedeemCode(order.redemptionUrl);
-    if (extracted) {
-      return [{ raw: extracted, redeemCode: extracted }];
-    }
-  }
-  return [];
 }
 
 function isShopBridgeUnavailableError(error: unknown): boolean {
@@ -350,7 +348,7 @@ function ShopOrderRow({
   const { t } = useTranslation();
   const orderCopy = useCopyFeedback();
   const fulfillmentEntries = extractFulfillmentEntries(order);
-  const safeRedemptionUrl = !isBalanceRedeemableOrder(order)
+  const safeRedemptionUrl = isFulfilledOrderStatus(order.status)
     ? parseSafeHttpsUrl(order.redemptionUrl)
     : null;
 
