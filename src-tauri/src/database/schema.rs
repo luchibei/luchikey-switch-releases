@@ -4,8 +4,34 @@
 
 use super::{lock_conn, Database, SCHEMA_VERSION};
 use crate::error::AppError;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
+
+pub(crate) const MODEL_PRICING_SEED_DIGEST_KEY: &str = "model_pricing_seed_digest";
+
+type ModelPricingSeedRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+type ModelPricingRepairRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
 
 #[derive(Serialize)]
 struct LegacySkillMigrationRow {
@@ -324,6 +350,12 @@ impl Database {
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_stream_check_logs_provider
              ON stream_check_logs(app_type, provider_id, tested_at DESC)",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_stream_check_logs_tested_at
+             ON stream_check_logs(tested_at)",
             [],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
@@ -808,6 +840,23 @@ impl Database {
                             }
                         }
                         Self::set_user_version(conn, 31)?;
+                    }
+                    31 => {
+                        log::info!(
+                            "迁移数据库从 v31 到 v32（添加 stream_check_logs 时间索引与零成本回填部分索引）"
+                        );
+                        if Self::table_exists(conn, "stream_check_logs")? {
+                            conn.execute(
+                                "CREATE INDEX IF NOT EXISTS idx_stream_check_logs_tested_at
+                                 ON stream_check_logs(tested_at)",
+                                [],
+                            )
+                            .map_err(|e| {
+                                AppError::Database(format!("创建连通检测日志时间索引失败: {e}"))
+                            })?;
+                        }
+                        Self::create_request_logs_usage_indexes_if_supported(conn)?;
+                        Self::set_user_version(conn, 32)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -1922,8 +1971,7 @@ impl Database {
     /// 插入默认模型定价数据
     /// 格式: (model_id, display_name, input, output, cache_read, cache_creation)
     /// 注意: model_id 使用短横线格式（如 claude-haiku-4-5），与 API 返回的模型名称标准化后一致
-    fn seed_model_pricing(conn: &Connection) -> Result<(), AppError> {
-        let pricing_data = [
+    const BUILTIN_MODEL_PRICING_SEED: &'static [ModelPricingSeedRow] = &[
             // Claude Fable 5.2（2026-11-11 核对官方标准价；缓存写入为 5 分钟 TTL）
             // 来源：https://www.anthropic.com/pricing#api；fast mode 为 2x 标准价，不入表。
             (
@@ -3379,6 +3427,9 @@ impl Database {
             ),
         ];
 
+    fn seed_model_pricing(conn: &Connection) -> Result<(), AppError> {
+        let pricing_data = Self::BUILTIN_MODEL_PRICING_SEED;
+
         let mut stmt = conn
             .prepare(
                 "INSERT OR IGNORE INTO model_pricing (
@@ -3387,7 +3438,7 @@ impl Database {
                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )
             .map_err(|e| AppError::Database(format!("准备模型定价语句失败: {e}")))?;
-        for (model_id, display_name, input, output, cache_read, cache_creation) in pricing_data {
+        for &(model_id, display_name, input, output, cache_read, cache_creation) in pricing_data {
             stmt.execute(rusqlite::params![
                 model_id,
                 display_name,
@@ -3403,8 +3454,7 @@ impl Database {
         Ok(())
     }
 
-    fn repair_current_model_pricing(conn: &Connection) -> Result<(), AppError> {
-        let pricing_fixes = [
+    const BUILTIN_MODEL_PRICING_REPAIRS: &'static [ModelPricingRepairRow] = &[
             // 2026-12-18 官方价页核价：Mistral Small 4 早先按 0.10/0.30 录入
             (
                 "mistral-small-4",
@@ -4268,7 +4318,8 @@ impl Database {
             ),
         ];
 
-        for (
+    fn repair_current_model_pricing(conn: &Connection) -> Result<(), AppError> {
+        for &(
             model_id,
             display_name,
             input,
@@ -4279,7 +4330,7 @@ impl Database {
             old_output,
             old_cache_read,
             old_cache_creation,
-        ) in pricing_fixes
+        ) in Self::BUILTIN_MODEL_PRICING_REPAIRS
         {
             conn.execute(
                 "UPDATE model_pricing SET
@@ -4312,10 +4363,128 @@ impl Database {
         Ok(())
     }
 
+    /// 计算内置模型定价表与历史修复规则的确定性 SHA-256 摘要。
+    /// 任一内置条目或修复规则改动都会自动改变摘要，用于启动快路径跳过重复写事务。
+    pub(crate) fn embedded_model_pricing_digest() -> &'static str {
+        static DIGEST: OnceLock<String> = OnceLock::new();
+        DIGEST.get_or_init(|| {
+            let mut hasher = Sha256::new();
+            hasher.update(b"seed-v1\0");
+            for &(model_id, display_name, input, output, cache_read, cache_creation) in
+                Self::BUILTIN_MODEL_PRICING_SEED
+            {
+                for part in [
+                    model_id,
+                    display_name,
+                    input,
+                    output,
+                    cache_read,
+                    cache_creation,
+                ] {
+                    hasher.update((part.len() as u64).to_le_bytes());
+                    hasher.update(part.as_bytes());
+                }
+            }
+            hasher.update(b"repairs-v1\0");
+            for &(
+                model_id,
+                display_name,
+                input,
+                output,
+                cache_read,
+                cache_creation,
+                old_input,
+                old_output,
+                old_cache_read,
+                old_cache_creation,
+            ) in Self::BUILTIN_MODEL_PRICING_REPAIRS
+            {
+                for part in [
+                    model_id,
+                    display_name,
+                    input,
+                    output,
+                    cache_read,
+                    cache_creation,
+                    old_input,
+                    old_output,
+                    old_cache_read,
+                    old_cache_creation,
+                ] {
+                    hasher.update((part.len() as u64).to_le_bytes());
+                    hasher.update(part.as_bytes());
+                }
+            }
+            format!("{:x}", hasher.finalize())
+        })
+    }
+
+    /// 检查当前数据库是否已经包含核心业务表（用于 `user_version == SCHEMA_VERSION` 启动快路径的轻量兜底校验）。
+    pub(crate) fn has_core_schema_tables(conn: &Connection) -> Result<bool, AppError> {
+        const CORE_TABLES: &[&str] = &[
+            "providers",
+            "settings",
+            "proxy_config",
+            "model_pricing",
+            "proxy_request_logs",
+            "stream_check_logs",
+        ];
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table'
+                   AND name IN ('providers', 'settings', 'proxy_config', 'model_pricing', 'proxy_request_logs', 'stream_check_logs')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppError::Database(format!("校验核心表结构失败: {e}")))?;
+        Ok(count as usize == CORE_TABLES.len())
+    }
+
     /// 确保模型定价表具备默认数据
     pub fn ensure_model_pricing_seeded(&self) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
         Self::ensure_model_pricing_seeded_on_conn(&conn)
+    }
+
+    /// 启动快路径：仅当内置定价摘要变化或 `model_pricing` 表为空时才执行写入事务。
+    /// 返回 `Ok(true)` 表示本次确实执行了 seed/repair，`Ok(false)` 表示命中摘要快路径跳过。
+    pub(crate) fn ensure_model_pricing_seeded_if_changed(&self) -> Result<bool, AppError> {
+        let conn = lock_conn!(self.conn);
+        Self::ensure_model_pricing_seeded_if_changed_on_conn(&conn)
+    }
+
+    pub(crate) fn ensure_model_pricing_seeded_if_changed_on_conn(
+        conn: &Connection,
+    ) -> Result<bool, AppError> {
+        let expected_digest = Self::embedded_model_pricing_digest();
+        let stored_digest: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                rusqlite::params![MODEL_PRICING_SEED_DIGEST_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| AppError::Database(format!("读取模型定价种子摘要失败: {e}")))?;
+        let has_pricing_rows: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM model_pricing LIMIT 1)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppError::Database(format!("检查模型定价表是否为空失败: {e}")))?;
+
+        if stored_digest.as_deref() == Some(expected_digest) && has_pricing_rows {
+            return Ok(false);
+        }
+
+        Self::ensure_model_pricing_seeded_on_conn(conn)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![MODEL_PRICING_SEED_DIGEST_KEY, expected_digest],
+        )
+        .map_err(|e| AppError::Database(format!("记录模型定价种子摘要失败: {e}")))?;
+        Ok(true)
     }
 
     pub(crate) fn ensure_model_pricing_seeded_on_conn(conn: &Connection) -> Result<(), AppError> {
@@ -4404,6 +4573,24 @@ impl Database {
             [],
         )
         .map_err(|e| AppError::Database(format!("创建使用量去重表达式索引失败: {e}")))?;
+
+        // 零成本回填部分覆盖索引：仅索引 total_cost_usd <= 0 且存在 token 用量的行，
+        // 避免 backfill_missing_usage_costs_on_conn 对整张 proxy_request_logs 做 O(N) 全表扫描。
+        if Self::has_column(conn, "proxy_request_logs", "model")?
+            && Self::has_column(conn, "proxy_request_logs", "request_model")?
+            && Self::has_column(conn, "proxy_request_logs", "pricing_model")?
+            && Self::has_column(conn, "proxy_request_logs", "total_cost_usd")?
+        {
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_request_logs_zero_cost
+                 ON proxy_request_logs(model, request_model, pricing_model)
+                 WHERE CAST(total_cost_usd AS REAL) <= 0
+                   AND (input_tokens > 0 OR output_tokens > 0
+                        OR cache_read_tokens > 0 OR cache_creation_tokens > 0)",
+                [],
+            )
+            .map_err(|e| AppError::Database(format!("创建零成本用量回填部分索引失败: {e}")))?;
+        }
         Ok(())
     }
 
@@ -5798,6 +5985,90 @@ mod tests {
         )?;
         assert_eq!(byte_offset, None, "存量行的字节游标必须为 NULL");
         assert_eq!(fingerprint, None, "存量行的尾部指纹必须为 NULL");
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v31_to_v32_creates_stream_check_and_zero_cost_indexes() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_stream_check_logs_tested_at;
+             DROP INDEX IF EXISTS idx_request_logs_zero_cost;",
+        )?;
+        Database::set_user_version(&conn, 31)?;
+
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+
+        let stream_idx: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_stream_check_logs_tested_at'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(stream_idx, 1, "v32 must create idx_stream_check_logs_tested_at");
+
+        let zero_cost_idx: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_request_logs_zero_cost'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(zero_cost_idx, 1, "v32 must create idx_request_logs_zero_cost");
+
+        // Verify SQLite query planner actually uses both new indexes (no full table scan).
+        let stream_plan: Vec<String> = conn
+            .prepare("EXPLAIN QUERY PLAN DELETE FROM stream_check_logs WHERE tested_at < ?1")?
+            .query_map([1000i64], |row| row.get::<_, String>(3))?
+            .collect::<Result<_, _>>()?;
+        assert!(
+            stream_plan
+                .iter()
+                .any(|line| line.contains("idx_stream_check_logs_tested_at")),
+            "expected idx_stream_check_logs_tested_at in plan: {stream_plan:?}"
+        );
+
+        let zero_cost_plan: Vec<String> = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT rowid, model, request_model, pricing_model
+                 FROM proxy_request_logs
+                 WHERE CAST(total_cost_usd AS REAL) <= 0
+                   AND (input_tokens > 0 OR output_tokens > 0
+                        OR cache_read_tokens > 0 OR cache_creation_tokens > 0)",
+            )?
+            .query_map([], |row| row.get::<_, String>(3))?
+            .collect::<Result<_, _>>()?;
+        assert!(
+            zero_cost_plan
+                .iter()
+                .any(|line| line.contains("idx_request_logs_zero_cost")),
+            "expected idx_request_logs_zero_cost in plan: {zero_cost_plan:?}"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_model_pricing_seeded_if_changed_skips_when_digest_matches() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+
+        // First call seeds and records digest.
+        assert!(Database::ensure_model_pricing_seeded_if_changed_on_conn(&conn)?);
+        // Second call hits fast-path and skips seeding.
+        assert!(!Database::ensure_model_pricing_seeded_if_changed_on_conn(&conn)?);
+
+        // Digest mismatch triggers re-seed.
+        conn.execute(
+            "UPDATE settings SET value = 'stale-digest' WHERE key = ?1",
+            rusqlite::params![super::MODEL_PRICING_SEED_DIGEST_KEY],
+        )?;
+        assert!(Database::ensure_model_pricing_seeded_if_changed_on_conn(&conn)?);
+        assert!(!Database::ensure_model_pricing_seeded_if_changed_on_conn(&conn)?);
+
+        // Empty model_pricing table triggers re-seed even if digest matches.
+        conn.execute("DELETE FROM model_pricing", [])?;
+        assert!(Database::ensure_model_pricing_seeded_if_changed_on_conn(&conn)?);
         Ok(())
     }
 }

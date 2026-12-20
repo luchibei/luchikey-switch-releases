@@ -276,7 +276,11 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
 ];
 
 /// Device-local `settings` keys skipped when exporting/importing cloud sync snapshots.
-const SYNC_SKIP_SETTINGS_KEYS: &[&str] = &["global_proxy_url"];
+const SYNC_SKIP_SETTINGS_KEYS: &[&str] = &[
+    "global_proxy_url",
+    "model_pricing_seed_digest",
+    "local_model_pricing_file_digest",
+];
 
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
@@ -313,8 +317,9 @@ impl Database {
             ))?;
         }
         // 锁序：BACKUP_FILE_OPERATION_LOCK -> self.conn -> read_cache.failover_reader。
-        // 替换期间暂停只读 failover 连接，防止其并发持 WAL 读快照触发 SQLITE_BUSY，
-        // 替换完成后清空其队列缓存并递增全部 route_revisions。
+        // 替换及随后的 WAL 模式恢复期间全程持有只读 failover 连接锁，防止并发只读查询在
+        // DELETE 日志模式窗口持读锁导致 `PRAGMA journal_mode = WAL` 触发 SQLITE_BUSY；
+        // 完成后清空其队列缓存并递增全部 route_revisions。
         let mut failover_reader = self
             .read_cache
             .failover_reader
@@ -326,6 +331,11 @@ impl Database {
                 Backup::new(source, destination).map_err(|e| AppError::Database(e.to_string()))?;
             Self::complete_backup(&backup, context)
         };
+        let config_result = if result.is_ok() {
+            Self::configure_connection(destination)
+        } else {
+            Ok(())
+        };
         if let Some(reader) = failover_reader.as_mut() {
             if let Err(err) = super::RecoverPoisoned::recover_poisoned(&mut **reader) {
                 log::warn!("替换主库后清理 failover 只读连接缓存失败: {err}");
@@ -335,7 +345,7 @@ impl Database {
         self.read_cache.invalidate_all();
         self.advance_all_route_revisions();
         result?;
-        Self::configure_connection(destination)
+        config_result
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
@@ -1899,6 +1909,88 @@ mod reliability_tests {
             pricing_count > 0,
             "import_sql_string must ensure default model pricing is seeded"
         );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn replace_from_staging_restores_wal_under_failover_reader_lock_with_mismatched_page_size()
+    -> Result<(), AppError> {
+        let _home = IsolatedHome::new();
+        let db = Database::init()?;
+
+        // Warm the file-backed failover reader before replacing.
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute("DELETE FROM providers", [])?;
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta, in_failover_queue)
+                 VALUES ('p-wal-init', 'claude', 'Initial', '{}', '{}', 1)",
+                [],
+            )?;
+        }
+        assert_eq!(db.get_failover_providers(&AppType::Claude)?.len(), 1);
+
+        // Build a staging DB with a different page_size (8192 vs default 4096) so replace_from_staging
+        // takes the `PRAGMA journal_mode = DELETE; PRAGMA page_size = ...; VACUUM;` branch.
+        let staging_dir = tempfile::tempdir().expect("staging tempdir");
+        let staging_path = staging_dir.path().join("staging.db");
+        let staging = Connection::open(&staging_path)?;
+        staging.execute_batch("PRAGMA page_size = 8192;")?;
+        Database::create_tables_on_conn(&staging)?;
+        Database::apply_schema_migrations_on_conn(&staging)?;
+        staging.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta, in_failover_queue)
+             VALUES ('p-wal-after', 'claude', 'After', '{}', '{}', 1)",
+            [],
+        )?;
+
+        let live_page_size: i64 = {
+            let conn = lock_conn!(db.conn);
+            conn.query_row("PRAGMA page_size", [], |row| row.get(0))?
+        };
+        let staging_page_size: i64 =
+            staging.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        assert_ne!(
+            live_page_size, staging_page_size,
+            "test requires mismatched page sizes to exercise DELETE->WAL re-enable path"
+        );
+
+        // Concurrently read from failover_reader while replace_from_staging runs; holding
+        // failover_reader across configure_connection prevents SQLITE_BUSY during WAL switch.
+        let db_arc = std::sync::Arc::new(db);
+        let reader_db = std::sync::Arc::clone(&db_arc);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_reader = std::sync::Arc::clone(&stop);
+        let reader_thread = std::thread::spawn(move || -> Result<usize, AppError> {
+            let mut reads = 0usize;
+            while !stop_reader.load(std::sync::atomic::Ordering::Acquire) {
+                let _ = reader_db.get_failover_providers(&AppType::Claude)?;
+                reads += 1;
+            }
+            Ok(reads)
+        });
+
+        {
+            let mut dest = lock_conn!(db_arc.conn);
+            db_arc.replace_from_staging(&staging, &mut dest, "test page-size WAL replacement")?;
+            let journal_mode: String =
+                dest.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+            assert_eq!(
+                journal_mode.to_ascii_lowercase(),
+                "wal",
+                "destination must be back in WAL mode before releasing locks"
+            );
+        }
+
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        let _reads = reader_thread
+            .join()
+            .expect("reader thread must not panic")?;
+
+        let after = db_arc.get_failover_providers(&AppType::Claude)?;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, "p-wal-after");
         Ok(())
     }
 }

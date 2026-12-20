@@ -2423,28 +2423,70 @@ impl Database {
     ) -> Result<u64, AppError> {
         let fresh_input = fresh_input_sql("");
         let columns = backfill_columns(&fresh_input);
-        let base_sql = format!(
-            "SELECT {columns}
-             FROM proxy_request_logs
-             WHERE CAST(total_cost_usd AS REAL) <= 0
-               AND (input_tokens > 0 OR output_tokens > 0
-                    OR cache_read_tokens > 0 OR cache_creation_tokens > 0)"
-        );
 
-        let mut logs = {
+        // 依赖部分覆盖索引 `idx_request_logs_zero_cost`（predicate 与下方 WHERE 完全一致）：
+        // - `only_model_id` 精准回填时，先只扫描索引列 `(rowid, model, request_model, pricing_model)`
+        //   （covering index scan，不碰主表数据页），按查价归一化规则筛选命中 rowid 后再按主键回表；
+        // - 全量回填时直接通过同一部分索引只读取真正需要回填的零成本行，避免 O(N) 全表扫描。
+        let mut logs = if let Some(model_id) = only_model_id {
+            let target = model_pricing_candidates(model_id);
+            let mut matching_rowids = Vec::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT rowid, model, request_model, pricing_model
+                     FROM proxy_request_logs
+                     WHERE CAST(total_cost_usd AS REAL) <= 0
+                       AND (input_tokens > 0 OR output_tokens > 0
+                            OR cache_read_tokens > 0 OR cache_creation_tokens > 0)",
+                )?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let rowid: i64 = row.get(0)?;
+                    let model: String = row.get(1)?;
+                    let request_model: Option<String> = row.get(2)?;
+                    let pricing_model: Option<String> = row.get(3)?;
+                    if model_fields_match_pricing_scope(
+                        &model,
+                        request_model.as_deref(),
+                        pricing_model.as_deref(),
+                        &target,
+                    ) {
+                        matching_rowids.push(rowid);
+                    }
+                }
+            }
+            if matching_rowids.is_empty() {
+                return Ok(0);
+            }
+
+            let mut selected = Vec::with_capacity(matching_rowids.len());
+            for chunk in matching_rowids.chunks(500) {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT {columns} FROM proxy_request_logs WHERE rowid IN ({placeholders})"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let rows =
+                    stmt.query_map(rusqlite::params_from_iter(chunk.iter()), row_to_request_log_detail)?;
+                for item in rows {
+                    selected.push(item?);
+                }
+            }
+            selected
+        } else {
+            let base_sql = format!(
+                "SELECT {columns}
+                 FROM proxy_request_logs
+                 WHERE CAST(total_cost_usd AS REAL) <= 0
+                   AND (input_tokens > 0 OR output_tokens > 0
+                        OR cache_read_tokens > 0 OR cache_creation_tokens > 0)"
+            );
             let mut stmt = conn.prepare(&base_sql)?;
             let rows = stmt.query_map([], row_to_request_log_detail)?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
-
-        // 精准回填的行筛选必须与查价层共用 candidates 归一化：SQL 精确匹配会漏掉
-        // 以原始别名落库的行（如 openrouter/anthropic/claude-sonnet-4.5:free），
-        // 这些行查价时能归一化命中新定价，却在筛选层被挡掉，导致导入定价后
-        // 历史成本要等下次全量回填才更新。误纳无害——查不到价的行会被跳过。
-        if let Some(model_id) = only_model_id {
-            let target = model_pricing_candidates(model_id);
-            logs.retain(|log| log_pricing_scope_matches(log, &target));
-        }
 
         if logs.is_empty() {
             return Ok(0);
@@ -2875,33 +2917,31 @@ fn lookup_model_pricing(
     Ok(None)
 }
 
-/// 精准回填的行筛选：log 的任一模型字段归一化后与目标模型的 candidates 相交，
+/// 精准回填的行筛选：任一模型字段归一化后与目标模型的 candidates 相交，
 /// 或可按查价层的前缀规则命中目标，即视为相关。镜像 find_model_pricing_row 的
 /// 匹配语义，宁可误纳（后续查价会兜底）不可漏筛。
-fn log_pricing_scope_matches(
-    log: &RequestLogDetail,
+fn model_fields_match_pricing_scope(
+    model: &str,
+    request_model: Option<&str>,
+    pricing_model: Option<&str>,
     target_candidates: &[PricingCandidate],
 ) -> bool {
-    [
-        Some(log.model.as_str()),
-        log.request_model.as_deref(),
-        log.pricing_model.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|field| {
-        model_pricing_candidates(field).iter().any(|candidate| {
-            target_candidates.iter().any(|target| {
-                target.model_id == candidate.model_id
-                    || (candidate.allow_prefix_match
-                        && should_try_pricing_prefix_match(&candidate.model_id)
-                        && target
-                            .model_id
-                            .strip_prefix(candidate.model_id.as_str())
-                            .is_some_and(|rest| rest.starts_with('-')))
+    [Some(model), request_model, pricing_model]
+        .into_iter()
+        .flatten()
+        .any(|field| {
+            model_pricing_candidates(field).iter().any(|candidate| {
+                target_candidates.iter().any(|target| {
+                    target.model_id == candidate.model_id
+                        || (candidate.allow_prefix_match
+                            && should_try_pricing_prefix_match(&candidate.model_id)
+                            && target
+                                .model_id
+                                .strip_prefix(candidate.model_id.as_str())
+                                .is_some_and(|rest| rest.starts_with('-')))
+                })
             })
         })
-    })
 }
 
 pub(crate) fn is_placeholder_pricing_model(model_id: &str) -> bool {

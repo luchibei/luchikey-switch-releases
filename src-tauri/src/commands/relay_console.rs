@@ -18,14 +18,18 @@ pub async fn open_relay_console(
 ) -> Result<(), String> {
     let sso_url = match relay_state.0.as_ref() {
         Ok(account) => {
-            if account.take_console_clear_needed() {
-                let app_for_clear = app.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(e) = crate::relay_console::clear_data(&app_for_clear, None) {
-                        log::warn!("[relay_console] 切号后自动清理控制台数据失败: {e}");
-                    }
+            let app_for_clear = app.clone();
+            if let Err(e) = account
+                .run_pending_console_clear(|| async move {
+                    tauri::async_runtime::spawn_blocking(move || {
+                        crate::relay_console::clear_data(&app_for_clear, None)
+                    })
+                    .await
+                    .map_err(|err| format!("清理控制台数据任务失败: {err}"))?
                 })
-                .await;
+                .await
+            {
+                log::warn!("[relay_console] 切号后自动清理控制台数据失败: {e}");
             }
             let url = account.console_handoff_url(path.as_deref()).await;
             if url.is_none() {
@@ -51,12 +55,18 @@ pub async fn clear_relay_console_data(
     relay_state: State<'_, RelayAccountState>,
     title: Option<String>,
 ) -> Result<(), String> {
-    if let Ok(account) = relay_state.0.as_ref() {
-        let _ = account.take_console_clear_needed();
-    }
+    let clear_target = relay_state
+        .0
+        .as_ref()
+        .ok()
+        .map(|account| account.current_console_clear_target());
     tauri::async_runtime::spawn_blocking(move || {
         crate::relay_console::clear_data(&app, title.as_deref())
     })
     .await
-    .map_err(|e| format!("清除控制台数据任务失败: {e}"))?
+    .map_err(|e| format!("清除控制台数据任务失败: {e}"))??;
+    if let (Ok(account), Some(target)) = (relay_state.0.as_ref(), clear_target) {
+        account.complete_console_clear(target);
+    }
+    Ok(())
 }

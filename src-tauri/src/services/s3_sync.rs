@@ -13,13 +13,13 @@ use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, decrypt_artifact_from_download,
-    encrypt_artifact_for_upload, inspect_remote_encryption, localized,
-    persist_sync_success_best_effort, resolve_artifact_remote_path, sha256_hex,
-    validate_artifact_size_limit, validate_download_against_remote_encryption,
-    validate_manifest_compat, validate_upload_against_remote_encryption, verify_artifact,
-    ArtifactMeta, RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
-    MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    apply_snapshot_async, decrypt_and_verify_artifact_async, inspect_remote_encryption_async,
+    localized, persist_sync_success_best_effort, prepare_upload_artifacts_async,
+    resolve_artifact_remote_path, sha256_hex, validate_artifact_size_limit,
+    validate_download_against_remote_encryption_async, validate_manifest_compat,
+    validate_upload_against_remote_encryption_async, ArtifactMeta, RemoteLayout, SyncManifest,
+    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION,
+    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 #[cfg(test)]
@@ -59,33 +59,35 @@ pub async fn upload(
             }
             None => None,
         };
-    validate_upload_against_remote_encryption(
-        existing_manifest.as_ref(),
-        enc_key,
+    validate_upload_against_remote_encryption_async(
+        existing_manifest,
+        enc_key.to_string(),
         allow_plaintext_overwrite,
-    )?;
+    )
+    .await?;
 
-    let snapshot = build_local_snapshot(db, enc_key)?;
-
-    // Optionally encrypt artifacts before upload (content type becomes opaque
-    // binary when encryption is active).
-    let (db_bytes, db_mime) =
-        encrypt_artifact_for_upload(snapshot.db_sql, "application/sql", enc_key)?;
-    let (skills_bytes, skills_mime) =
-        encrypt_artifact_for_upload(snapshot.skills_zip, "application/zip", enc_key)?;
+    // Offload SQLite export, Skills ZIP packing, PBKDF2 key-check, and AES-GCM sealing
+    // to a blocking worker so Tokio async workers serving live proxy streams stay responsive.
+    let prepared = prepare_upload_artifacts_async(db.clone(), enc_key.to_string()).await?;
 
     // Upload order: write versioned artifacts first, then atomically switch manifest last.
     // An interrupted upload leaves the previous manifest and its versioned objects intact.
-    let db_key = s3_key(settings, &snapshot.db_remote_path);
-    s3::put_object(&creds, &db_key, db_bytes, db_mime).await?;
+    let db_key = s3_key(settings, &prepared.db_remote_path);
+    s3::put_object(&creds, &db_key, prepared.db_bytes, prepared.db_mime).await?;
 
-    let skills_key = s3_key(settings, &snapshot.skills_remote_path);
-    s3::put_object(&creds, &skills_key, skills_bytes, skills_mime).await?;
+    let skills_key = s3_key(settings, &prepared.skills_remote_path);
+    s3::put_object(
+        &creds,
+        &skills_key,
+        prepared.skills_bytes,
+        prepared.skills_mime,
+    )
+    .await?;
 
     s3::put_object(
         &creds,
         &manifest_key,
-        snapshot.manifest_bytes,
+        prepared.manifest_bytes,
         "application/json",
     )
     .await?;
@@ -101,7 +103,7 @@ pub async fn upload(
 
     let _persisted = persist_sync_success_best_effort(
         settings,
-        snapshot.manifest_hash,
+        prepared.manifest_hash,
         etag,
         persist_sync_success,
     );
@@ -153,15 +155,33 @@ pub async fn download(
         })?;
 
     validate_manifest_compat(&manifest, RemoteLayout::Current)?;
-    validate_download_against_remote_encryption(&manifest, settings.encryption_key.trim())?;
+    let expect_encrypted = manifest.encryption.is_some();
+    validate_download_against_remote_encryption_async(
+        manifest.clone(),
+        settings.encryption_key.trim().to_string(),
+    )
+    .await?;
 
-    // Download and verify artifacts
-    let db_sql = download_and_verify(settings, &creds, REMOTE_DB_SQL, &manifest.artifacts).await?;
-    let skills_zip =
-        download_and_verify(settings, &creds, REMOTE_SKILLS_ZIP, &manifest.artifacts).await?;
+    // Download and verify artifacts (PBKDF2/AES-GCM/SHA-256 run on blocking worker)
+    let db_sql = download_and_verify(
+        settings,
+        &creds,
+        REMOTE_DB_SQL,
+        &manifest.artifacts,
+        expect_encrypted,
+    )
+    .await?;
+    let skills_zip = download_and_verify(
+        settings,
+        &creds,
+        REMOTE_SKILLS_ZIP,
+        &manifest.artifacts,
+        expect_encrypted,
+    )
+    .await?;
 
-    // Apply snapshot
-    apply_snapshot(db, &db_sql, &skills_zip)?;
+    // Apply snapshot (Skills ZIP unpack + SQLite import) off async worker threads
+    apply_snapshot_async(db.clone(), db_sql, skills_zip).await?;
 
     let manifest_hash = sha256_hex(&manifest_bytes);
     let _persisted =
@@ -185,8 +205,11 @@ pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value
     })?;
 
     let compatible = validate_manifest_compat(&manifest, RemoteLayout::Current).is_ok();
-    let encryption_status =
-        inspect_remote_encryption(Some(&manifest), settings.encryption_key.trim());
+    let encryption_status = inspect_remote_encryption_async(
+        Some(manifest.clone()),
+        settings.encryption_key.trim().to_string(),
+    )
+    .await?;
 
     let payload = serde_json::json!({
         "deviceName": manifest.device_name,
@@ -230,8 +253,9 @@ fn persist_sync_success(
 async fn download_and_verify(
     settings: &S3SyncSettings,
     creds: &S3Credentials,
-    artifact_name: &str,
+    artifact_name: &'static str,
     artifacts: &BTreeMap<String, ArtifactMeta>,
+    expect_encrypted: bool,
 ) -> Result<Vec<u8>, AppError> {
     let meta = artifacts.get(artifact_name).ok_or_else(|| {
         localized(
@@ -254,12 +278,14 @@ async fn download_and_verify(
             )
         })?;
 
-    // Decrypt if encrypted and key is configured
-    let bytes =
-        decrypt_artifact_from_download(bytes, settings.encryption_key.trim(), artifact_name)?;
-
-    verify_artifact(&bytes, artifact_name, meta)?;
-    Ok(bytes)
+    decrypt_and_verify_artifact_async(
+        bytes,
+        settings.encryption_key.trim().to_string(),
+        artifact_name,
+        meta.clone(),
+        expect_encrypted,
+    )
+    .await
 }
 
 // ─── S3 key helpers ──────────────────────────────────────────
@@ -507,7 +533,7 @@ mod tests {
             .save_provider(&crate::app_config::AppType::Claude, &p_legacy)
             .unwrap();
 
-        let snap = build_local_snapshot(&src_db, "").unwrap();
+        let snap = crate::services::sync_protocol::build_local_snapshot(&src_db, "").unwrap();
         let mut legacy_manifest: SyncManifest =
             serde_json::from_slice(&snap.manifest_bytes).unwrap();
         for meta in legacy_manifest.artifacts.values_mut() {
@@ -551,6 +577,135 @@ mod tests {
             .get_all_providers(&crate::app_config::AppType::Claude)
             .unwrap();
         assert!(providers.contains_key("s3-legacy"));
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn encrypted_download_rejects_plaintext_injection_and_manifest_downgrade() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
+        let fail_put_suffix = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let (endpoint, handle) = spawn_mock_s3_server(store.clone(), fail_put_suffix).await;
+
+        let src_db = crate::database::Database::memory().unwrap();
+        let legit = crate::provider::Provider::with_id(
+            "s3-legit".into(),
+            "S3 Legit".into(),
+            serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "tok-s3-legit" } }),
+            None,
+        );
+        src_db
+            .save_provider(&crate::app_config::AppType::Claude, &legit)
+            .unwrap();
+
+        let mut settings = S3SyncSettings {
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "test-bucket".to_string(),
+            endpoint,
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            encryption_key: "s3-top-secret-key".to_string(),
+            ..S3SyncSettings::default()
+        };
+
+        upload(&src_db, &mut settings, false)
+            .await
+            .expect("encrypted S3 upload succeeds");
+
+        // Legitimate encrypted download succeeds
+        let ok_db = crate::database::Database::memory().unwrap();
+        download(&ok_db, &mut settings)
+            .await
+            .expect("encrypted S3 download succeeds with matching key");
+        assert!(ok_db
+            .get_all_providers(&crate::app_config::AppType::Claude)
+            .unwrap()
+            .contains_key("s3-legit"));
+
+        // Prepare attacker plaintext DB payload
+        let evil_db = crate::database::Database::memory().unwrap();
+        let evil = crate::provider::Provider::with_id(
+            "s3-evil".into(),
+            "S3 Evil".into(),
+            serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "tok-s3-evil" } }),
+            None,
+        );
+        evil_db
+            .save_provider(&crate::app_config::AppType::Claude, &evil)
+            .unwrap();
+        let evil_sql = evil_db.export_sql_string_for_sync().unwrap().into_bytes();
+
+        let prefix = format!("/{}", settings.bucket);
+        let manifest_path = format!("{prefix}/{}", s3_key(&settings, REMOTE_MANIFEST));
+        let original_manifest: SyncManifest = {
+            let map = store.lock().await;
+            serde_json::from_slice(map.get(&manifest_path).unwrap()).unwrap()
+        };
+        let db_rel = original_manifest.artifacts[REMOTE_DB_SQL]
+            .path
+            .clone()
+            .unwrap();
+
+        // Attack 1: Keep manifest.encryption, inject plaintext db.sql + matching sha256/size
+        {
+            let mut tampered = original_manifest.clone();
+            let meta = tampered.artifacts.get_mut(REMOTE_DB_SQL).unwrap();
+            meta.sha256 = sha256_hex(&evil_sql);
+            meta.size = evil_sql.len() as u64;
+            let mut map = store.lock().await;
+            map.insert(
+                format!("{prefix}/{}", s3_key(&settings, &db_rel)),
+                evil_sql.clone(),
+            );
+            map.insert(
+                manifest_path.clone(),
+                serde_json::to_vec_pretty(&tampered).unwrap(),
+            );
+        }
+        let victim_db_1 = crate::database::Database::memory().unwrap();
+        let err = download(&victim_db_1, &mut settings)
+            .await
+            .expect_err("plaintext injection under encrypted S3 manifest must be rejected");
+        assert!(
+            err.to_string().contains("unencrypted") || err.to_string().contains("明文"),
+            "unexpected error: {err}"
+        );
+        assert!(victim_db_1
+            .get_all_providers(&crate::app_config::AppType::Claude)
+            .unwrap()
+            .is_empty());
+
+        // Attack 2: Strip manifest.encryption completely to attempt silent plaintext downgrade
+        {
+            let mut downgraded = original_manifest;
+            downgraded.encryption = None;
+            let meta = downgraded.artifacts.get_mut(REMOTE_DB_SQL).unwrap();
+            meta.sha256 = sha256_hex(&evil_sql);
+            meta.size = evil_sql.len() as u64;
+            let mut map = store.lock().await;
+            map.insert(
+                manifest_path,
+                serde_json::to_vec_pretty(&downgraded).unwrap(),
+            );
+        }
+        let victim_db_2 = crate::database::Database::memory().unwrap();
+        let err = download(&victim_db_2, &mut settings)
+            .await
+            .expect_err("silent plaintext downgrade must be rejected when local key is set");
+        assert!(
+            err.to_string().contains("downgrade") || err.to_string().contains("明文降级"),
+            "unexpected error: {err}"
+        );
+        assert!(victim_db_2
+            .get_all_providers(&crate::app_config::AppType::Claude)
+            .unwrap()
+            .is_empty());
 
         handle.abort();
     }

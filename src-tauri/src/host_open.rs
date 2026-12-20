@@ -225,14 +225,67 @@ pub(crate) fn register_linux_appimage_deeplinks(
     Some(register_linux_appimage_deeplinks_in_mount(app, schemes, &root))
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn finish_host_tool_outcome(
+    tool: &str,
+    required: bool,
+    outcome: Result<(), String>,
+) -> Result<(), String> {
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(msg) if !required => {
+            log::warn!("{msg}（非必需工具 {tool}，已忽略并继续后续注册）");
+            Ok(())
+        }
+        Err(msg) => Err(msg),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn run_linux_deeplink_registration_tools<F>(
+    applications_dir: &std::ffi::OsStr,
+    desktop_file_name: &str,
+    schemes: &[&str],
+    mut run_tool: F,
+) -> Result<(), String>
+where
+    F: FnMut(&str, &[&std::ffi::OsStr], bool) -> Result<(), String>,
+{
+    use std::ffi::OsStr;
+
+    // 先刷新 desktop database（宿主未安装或返回非零退出码时仅记警告，不阻断 xdg-mime）。
+    finish_host_tool_outcome(
+        "update-desktop-database",
+        false,
+        run_tool("update-desktop-database", &[applications_dir], false),
+    )?;
+
+    for scheme in schemes {
+        let mime = format!("x-scheme-handler/{scheme}");
+        finish_host_tool_outcome(
+            "xdg-mime",
+            true,
+            run_tool(
+                "xdg-mime",
+                &[
+                    OsStr::new("default"),
+                    OsStr::new(desktop_file_name),
+                    OsStr::new(&mime),
+                ],
+                true,
+            ),
+        )?;
+    }
+
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn register_linux_appimage_deeplinks_in_mount(
     app: &AppHandle,
     schemes: &[&str],
     root: &Path,
 ) -> Result<(), String> {
-    use std::ffi::OsStr;
-
     let current_exe =
         std::env::current_exe().map_err(|e| format!("获取当前可执行文件路径失败: {e}"))?;
     let bin_name = current_exe
@@ -268,25 +321,12 @@ fn register_linux_appimage_deeplinks_in_mount(
     crate::config::atomic_write(&desktop_path, content.as_bytes())
         .map_err(|e| format!("写入深链接桌面文件失败: {e}"))?;
 
-    // 先刷新 desktop database（宿主未安装该工具时仅记警告，不阻断 xdg-mime）。
-    appimage::run_host_tool(
-        "update-desktop-database",
-        &[applications_dir.as_os_str()],
-        root,
-        false,
-    )?;
-
-    for scheme in schemes {
-        let mime = format!("x-scheme-handler/{scheme}");
-        appimage::run_host_tool(
-            "xdg-mime",
-            &[OsStr::new("default"), OsStr::new(&file_name), OsStr::new(&mime)],
-            root,
-            true,
-        )?;
-    }
-
-    Ok(())
+    run_linux_deeplink_registration_tools(
+        applications_dir.as_os_str(),
+        &file_name,
+        schemes,
+        |tool, args, required| appimage::run_host_tool(tool, args, root, required),
+    )
 }
 
 /// 只在 Linux + AppImage 下生效的部分。
@@ -422,17 +462,25 @@ mod appimage {
             std::env::var_os(key)
         });
         cmd.stdin(Stdio::null());
-        let output = cmd
-            .output()
-            .map_err(|e| format!("启动 {} 失败: {e}", program.display()))?;
+        let output = match cmd.output() {
+            Ok(output) => output,
+            Err(e) => {
+                return super::finish_host_tool_outcome(
+                    tool,
+                    required,
+                    Err(format!("启动 {} 失败: {e}", program.display())),
+                );
+            }
+        };
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let details = stderr.trim();
-            return Err(if details.is_empty() {
+            let err_msg = if details.is_empty() {
                 format!("{tool} 退出码 {}", output.status)
             } else {
                 format!("{tool} 失败（{}）: {details}", output.status)
-            });
+            };
+            return super::finish_host_tool_outcome(tool, required, Err(err_msg));
         }
         Ok(())
     }
@@ -773,6 +821,37 @@ mod appimage {
             );
             assert_eq!(env_of(&cmd, "LD_PRELOAD"), Some(None));
         }
+
+        #[test]
+        fn run_host_tool_warns_and_continues_on_nonzero_exit_when_optional() {
+            let tmp = tempfile::tempdir().unwrap();
+            let mount = tmp.path().join("mount");
+            let host_bin = tmp.path().join("host/bin");
+            let failing_tool = host_bin.join("update-desktop-database");
+            std::fs::create_dir_all(&host_bin).unwrap();
+            std::fs::write(&failing_tool, b"#!/bin/sh\necho 'warn' >&2\nexit 1\n").unwrap();
+            std::fs::set_permissions(&failing_tool, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+
+            let mut cmd = host_tool_command(&failing_tool, ["."], &mount, |_| None);
+            let output = cmd.output().expect("execute failing tool");
+            assert!(!output.status.success());
+            assert!(super::super::finish_host_tool_outcome(
+                "update-desktop-database",
+                false,
+                Err(format!(
+                    "update-desktop-database 退出码 {}",
+                    output.status
+                ))
+            )
+            .is_ok());
+            assert!(super::super::finish_host_tool_outcome(
+                "xdg-mime",
+                true,
+                Err(format!("xdg-mime 退出码 {}", output.status))
+            )
+            .is_err());
+        }
     }
 }
 
@@ -872,5 +951,79 @@ mod url_tests {
         assert!(render_linux_deeplink_desktop_entry("App", "/usr/bin/app\nExec=evil", &["luchikey"]).is_err());
         assert!(render_linux_deeplink_desktop_entry("App", "/usr/bin/app", &[]).is_err());
         assert!(render_linux_deeplink_desktop_entry("App", "/usr/bin/app", &["bad;scheme"]).is_err());
+    }
+
+    #[test]
+    fn optional_update_desktop_database_failure_does_not_block_xdg_mime() {
+        use std::ffi::OsStr;
+
+        let mut recorded: Vec<(String, Vec<String>, bool)> = Vec::new();
+        super::run_linux_deeplink_registration_tools(
+            OsStr::new("/home/u/.local/share/applications"),
+            "luchikey-handler.desktop",
+            &["luchikey", "ccswitch"],
+            |tool, args, required| {
+                recorded.push((
+                    tool.to_string(),
+                    args.iter()
+                        .map(|a| a.to_string_lossy().into_owned())
+                        .collect(),
+                    required,
+                ));
+                if tool == "update-desktop-database" {
+                    super::finish_host_tool_outcome(
+                        tool,
+                        required,
+                        Err("update-desktop-database 失败（exit status: 1）: warning".to_string()),
+                    )
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .expect("optional update-desktop-database failure must not abort xdg-mime registration");
+
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0].0, "update-desktop-database");
+        assert!(!recorded[0].2);
+        assert_eq!(recorded[1].0, "xdg-mime");
+        assert!(recorded[1].2);
+        assert_eq!(
+            recorded[1].1,
+            vec![
+                "default".to_string(),
+                "luchikey-handler.desktop".to_string(),
+                "x-scheme-handler/luchikey".to_string(),
+            ]
+        );
+        assert_eq!(recorded[2].0, "xdg-mime");
+        assert!(recorded[2].2);
+        assert_eq!(
+            recorded[2].1,
+            vec![
+                "default".to_string(),
+                "luchikey-handler.desktop".to_string(),
+                "x-scheme-handler/ccswitch".to_string(),
+            ]
+        );
+
+        let err = super::run_linux_deeplink_registration_tools(
+            OsStr::new("/home/u/.local/share/applications"),
+            "luchikey-handler.desktop",
+            &["luchikey"],
+            |tool, _args, required| {
+                if tool == "xdg-mime" {
+                    super::finish_host_tool_outcome(
+                        tool,
+                        required,
+                        Err("xdg-mime 退出码 1".to_string()),
+                    )
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .expect_err("required xdg-mime failure must propagate");
+        assert!(err.contains("xdg-mime"));
     }
 }
