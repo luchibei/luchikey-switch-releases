@@ -24,7 +24,7 @@ export function CardAlertChip({ alert }: { alert: MemberCardAlert }) {
     <span
       data-lk-card-alert={alert.tone}
       className={cn(
-        "inline-flex shrink-0 items-center rounded-full px-1.5 text-[10.5px] font-bold leading-4 tracking-normal",
+        "inline-flex shrink-0 items-center rounded-full px-1.5 text-badge font-bold leading-4 tracking-normal dark:ring-1 dark:ring-white/20",
         alert.tone === "danger"
           ? "bg-[var(--lk-danger-bg)] text-[var(--lk-danger-fg)]"
           : alert.tone === "neutral"
@@ -150,7 +150,7 @@ export function MemberCardMeter({
   const clamped = Math.max(0, Math.min(100, percent));
   return (
     <div className="mt-1.5 min-w-0">
-      <div className="flex min-w-0 items-baseline justify-between gap-2 text-[10.5px] leading-[14px] text-white/85">
+      <div className="flex min-w-0 items-baseline justify-between gap-2 text-badge leading-[14px] text-white">
         <span className="min-w-0 truncate font-medium">{label}</span>
         {hint && (
           <span className="shrink-0 whitespace-nowrap font-semibold text-white">

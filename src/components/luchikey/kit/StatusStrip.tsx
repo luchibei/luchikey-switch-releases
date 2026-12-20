@@ -133,7 +133,7 @@ export function StatusStrip({
             className={cn(
               "lk-status-cell flex min-w-[2px] flex-1 items-end rounded-[2px] motion-safe:transition-opacity",
               cell.pulse && "motion-safe:animate-pulse",
-              activeIndex !== null && activeIndex !== index && "opacity-65",
+              activeIndex !== null && activeIndex !== index && "opacity-80",
             )}
           >
             <span

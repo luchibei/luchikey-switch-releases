@@ -243,6 +243,7 @@ const zh: Messages = {
     codexImageEditorLabel: "启用原生生图",
     codexImageEditorHint:
       "为 Codex 0.164+ 写入 x-openai-actor-authorization 扩展标记头，并在切换时同步开启 [features].image_generation（纯文本分组请保持关闭）。",
+    codexImageSiteDefault: "站点默认",
   },
   checkin: {
     title: "每日签到",
@@ -257,7 +258,7 @@ const zh: Messages = {
     rangeValue: "{{min}} – {{max}}",
     expiresAt: "本周的临时余额有效至 {{date}}",
     usageHint:
-      "临时余额优先抵扣按量计费分组的请求，过期自动清零，不能用来买订阅。",
+      "临时余额按站内混合抵扣规则（可用额度受符合条件的本金余额比例匹配限制）用于按量计费分组请求，过期自动清零，不能用来买订阅。",
     wheelLabel: "签到轮盘：{{slots}}",
     milestonesTitle: "本月累计签到奖励",
     days: "{{days}} 天",
@@ -430,6 +431,8 @@ const zh: Messages = {
       wxpay: "微信支付",
       stripe: "银行卡（Stripe）",
       airwallex: "银行卡（Airwallex）",
+      binance_pay: "币安支付（Binance Pay）",
+      okx_pay: "欧易支付（OKX Pay）",
       usdt_trc20: "USDT（TRC20）",
       usdt_bep20: "USDT（BEP20）",
       usdt_erc20: "USDT（ERC20）",
@@ -590,6 +593,18 @@ const zh: Messages = {
       ORDER_NOT_SUBMITTABLE: "这笔订单现在不能提交交易哈希",
       USER_REFUND_DISABLED: "这个渠道不能自助退款，请联系客服",
       BALANCE_NOT_ENOUGH: "余额不够退这一笔（已经用掉了一部分）",
+      PAYMENT_METHOD_CURRENCY_CONFLICT:
+        "所选支付方式不支持当前结算币种，请更换支付方式",
+      PAYMENT_SUBTYPE_REQUIRED: "请选择具体的支付渠道子方式后重试",
+      PAYMENT_PROVIDER_UNAVAILABLE:
+        "当前支付通道暂时不可用，请更换其他支付方式或稍后再试",
+      PAYMENT_TYPE_NOT_SUPPORTED: "暂不支持所选支付方式，请更换其他方式",
+      PAYMENT_ORDER_NOT_FOUND: "未找到该支付订单，请刷新订单列表后重试",
+      REFUND_DISABLED: "当前未开放自助退款，如有需要请提交工单联系客服",
+      REFUND_AMOUNT_EXCEEDED: "申请退款金额超过可退上限，请核对后重试",
+      COUPON_REQUEST_CHANGED: "订单金额或支付方式已变化，请重新确认优惠券后再提交",
+      BINANCE_COUPON_UNSUPPORTED: "币安支付暂不支持叠加使用优惠券",
+      OKX_COUPON_UNSUPPORTED: "OKX 支付暂不支持叠加使用优惠券",
     },
   },
   orders: {
@@ -628,6 +643,7 @@ const zh: Messages = {
     verifyCooldown: "{{seconds}} 秒后可再核验",
     verifyCompleted: "已到账",
     verifyCrediting: "付款已确认，正在加到余额里",
+    verifyCreditingSubscription: "付款已确认，正在为您开通订阅",
     verifyPending: "还没查到这笔付款。刚付完的话等几秒再点一次。",
     verifyNotFound: "没找到这笔订单，刷新列表看看",
     verifyForbidden: "这笔订单不属于当前账号",
@@ -635,6 +651,8 @@ const zh: Messages = {
     cancel: "取消",
     refund: "申请退款",
     alreadyPaid: "这笔其实已经付了，余额会到账",
+    alreadyPaidInvoiceFee: "这笔开票服务费其实已经付了，发票将自动进入待审核队列",
+    alreadyPaidSubscription: "这笔订阅订单其实已经付了，套餐额度会很快生效",
     cancelled: "订单已取消",
     refundTitle: "申请退款",
     refundHint: "退回 {{amount}}，管理员处理后原路退回",
@@ -766,6 +784,8 @@ const zh: Messages = {
       "已尝试记录诊断信息。点击下方按钮将重置回首页并重新加载；如果问题持续，请在桌面端内提交工单反馈。",
     pageCrashHint: "当前页面遇到意外错误，侧栏和其余功能仍可正常切换使用。",
     backHome: "回到首页",
+    checkinInactivityReset:
+      "连续签到期间未调用 API，签到临时余额和连续天数已清零，请先调用一次 API 再来签到",
     unknown: "出错了：{{message}}",
   },
   networkSelfCheck: {
@@ -1086,6 +1106,7 @@ const zhTW: Messages = {
     codexImageEditorLabel: "啟用原生生圖",
     codexImageEditorHint:
       "為 Codex 0.164+ 寫入 x-openai-actor-authorization 擴充標記標頭，並在切換時同步開啟 [features].image_generation（純文字分組請保持關閉）。",
+    codexImageSiteDefault: "站點預設",
   },
   checkin: {
     title: "每日簽到",
@@ -1100,7 +1121,7 @@ const zhTW: Messages = {
     rangeValue: "{{min}} – {{max}}",
     expiresAt: "本週的臨時餘額有效至 {{date}}",
     usageHint:
-      "臨時餘額優先抵扣按量計費分組的請求，過期自動歸零，不能用來買訂閱。",
+      "臨時餘額依站內混合抵扣規則（可用額度受符合條件的本金餘額比例匹配限制）用於按量計費分組請求，過期自動歸零，不能用來買訂閱。",
     wheelLabel: "簽到輪盤：{{slots}}",
     milestonesTitle: "本月累計簽到獎勵",
     days: "{{days}} 天",
@@ -1272,6 +1293,8 @@ const zhTW: Messages = {
       wxpay: "微信支付",
       stripe: "信用卡（Stripe）",
       airwallex: "信用卡（Airwallex）",
+      binance_pay: "幣安支付（Binance Pay）",
+      okx_pay: "OKX Pay",
       usdt_trc20: "USDT（TRC20）",
       usdt_bep20: "USDT（BEP20）",
       usdt_erc20: "USDT（ERC20）",
@@ -1431,6 +1454,18 @@ const zhTW: Messages = {
       ORDER_NOT_SUBMITTABLE: "這筆訂單現在不能提交交易雜湊",
       USER_REFUND_DISABLED: "這個管道不能自助退款，請聯絡客服",
       BALANCE_NOT_ENOUGH: "餘額不夠退這一筆（已經用掉了一部分）",
+      PAYMENT_METHOD_CURRENCY_CONFLICT:
+        "所選付款方式不支援目前結算幣種，請更換付款方式",
+      PAYMENT_SUBTYPE_REQUIRED: "請選擇具體的付款管道子方式後重試",
+      PAYMENT_PROVIDER_UNAVAILABLE:
+        "目前付款通道暫時不可用，請更換其他付款方式或稍後再試",
+      PAYMENT_TYPE_NOT_SUPPORTED: "暫不支援所選付款方式，請更換其他方式",
+      PAYMENT_ORDER_NOT_FOUND: "找不到該筆付款訂單，請重新整理訂單列表後重試",
+      REFUND_DISABLED: "目前未開放自助退款，如有需要請提交工單聯絡客服",
+      REFUND_AMOUNT_EXCEEDED: "申請退款金額超過可退上限，請核對後重試",
+      COUPON_REQUEST_CHANGED: "訂單金額或付款方式已變更，請重新確認優惠券後再提交",
+      BINANCE_COUPON_UNSUPPORTED: "幣安支付暫不支援疊加使用優惠券",
+      OKX_COUPON_UNSUPPORTED: "OKX 支付暫不支援疊加使用優惠券",
     },
   },
   orders: {
@@ -1469,6 +1504,7 @@ const zhTW: Messages = {
     verifyCooldown: "{{seconds}} 秒後可再核驗",
     verifyCompleted: "已入帳",
     verifyCrediting: "付款已確認，正在加到餘額裡",
+    verifyCreditingSubscription: "付款已確認，正在為您開通訂閱",
     verifyPending: "還沒查到這筆付款。剛付完的話等幾秒再點一次。",
     verifyNotFound: "沒找到這筆訂單，重新整理列表看看",
     verifyForbidden: "這筆訂單不屬於目前帳號",
@@ -1476,6 +1512,8 @@ const zhTW: Messages = {
     cancel: "取消",
     refund: "申請退款",
     alreadyPaid: "這筆其實已經付了，餘額會入帳",
+    alreadyPaidInvoiceFee: "這筆開票服務費其實已經付了，發票將自動進入待審核佇列",
+    alreadyPaidSubscription: "這筆訂閱訂單其實已經付了，方案額度會很快生效",
     cancelled: "訂單已取消",
     refundTitle: "申請退款",
     refundHint: "退回 {{amount}}，管理員處理後原路退回",
@@ -1513,9 +1551,9 @@ const zhTW: Messages = {
     redeemedSubscription: "兌換成功：{{group}}，{{days}} 天",
     redeemedOther: "兌換成功",
     redeemHint:
-      "兌換碼區分大小寫，每個只能用一次；可以兌換餘額、並發數或訂閱，兌換後馬上生效。",
+      "兌換碼區分大小寫，每個只能用一次；可以兌換餘額、並行數或訂閱，兌換後馬上生效。",
     redeemedBalanceNow: "兌換成功，餘額增加 {{amount}}，目前可用 {{balance}}",
-    redeemedConcurrencyNow: "兌換成功，並發數增加 {{value}}，現在是 {{total}}",
+    redeemedConcurrencyNow: "兌換成功，並行數增加 {{value}}，現在是 {{total}}",
     paste: "貼上兌換碼",
     pasteDenied: "無法讀取剪貼簿，請按 Ctrl+V 貼上",
     pasteNotCode: "剪貼簿裡不像兌換碼",
@@ -1607,6 +1645,8 @@ const zhTW: Messages = {
       "已嘗試記錄診斷資訊。點擊下方按鈕將重設回首頁並重新載入；如果問題持續，請在桌面端內提交工單回報。",
     pageCrashHint: "目前頁面遇到意外錯誤，側欄和其餘功能仍可正常切換使用。",
     backHome: "回到首頁",
+    checkinInactivityReset:
+      "連續簽到期間未呼叫 API，簽到臨時餘額與連續天數已歸零，請先呼叫一次 API 再來簽到",
     unknown: "出錯了：{{message}}",
   },
   networkSelfCheck: {
@@ -1946,6 +1986,7 @@ const en: Messages = {
     codexImageEditorLabel: "Enable native image generation",
     codexImageEditorHint:
       "Writes the x-openai-actor-authorization marker header for Codex 0.164+ and enables [features].image_generation on switch. Keep off for text-only groups.",
+    codexImageSiteDefault: "Site default",
   },
   checkin: {
     title: "Daily check-in",
@@ -1960,7 +2001,7 @@ const en: Messages = {
     rangeValue: "{{min}} – {{max}}",
     expiresAt: "This week's bonus credit is valid until {{date}}",
     usageHint:
-      "Bonus credit pays for pay-as-you-go groups first, expires automatically and cannot buy subscriptions.",
+      "Bonus credit applies to pay-as-you-go requests under the site's hybrid matching policy (spendable amount is matched against your qualifying principal balance), expires automatically, and cannot buy subscriptions.",
     wheelLabel: "Check-in wheel: {{slots}}",
     milestonesTitle: "Check-in rewards this month",
     days: "{{days}} days",
@@ -2144,6 +2185,8 @@ const en: Messages = {
       wxpay: "WeChat Pay",
       stripe: "Card (Stripe)",
       airwallex: "Card (Airwallex)",
+      binance_pay: "Binance Pay",
+      okx_pay: "OKX Pay",
       usdt_trc20: "USDT (TRC20)",
       usdt_bep20: "USDT (BEP20)",
       usdt_erc20: "USDT (ERC20)",
@@ -2322,6 +2365,23 @@ const en: Messages = {
         "This payment method has no self-service refunds. Contact support",
       BALANCE_NOT_ENOUGH:
         "Your balance is lower than this order (some of it was used)",
+      PAYMENT_METHOD_CURRENCY_CONFLICT:
+        "The selected payment method does not support this currency",
+      PAYMENT_SUBTYPE_REQUIRED:
+        "Please choose a specific payment channel option and try again",
+      PAYMENT_PROVIDER_UNAVAILABLE:
+        "This payment provider is temporarily unavailable. Try another method or retry later",
+      PAYMENT_TYPE_NOT_SUPPORTED: "The selected payment method is not supported",
+      PAYMENT_ORDER_NOT_FOUND:
+        "Payment order not found. Refresh your orders and try again",
+      REFUND_DISABLED:
+        "Self-service refunds are currently disabled. Submit a support ticket if you need help",
+      REFUND_AMOUNT_EXCEEDED:
+        "Requested refund amount exceeds the refundable limit",
+      COUPON_REQUEST_CHANGED:
+        "Order amount or payment method changed. Re-confirm your coupon and try again",
+      BINANCE_COUPON_UNSUPPORTED: "Coupons cannot be used with Binance Pay",
+      OKX_COUPON_UNSUPPORTED: "Coupons cannot be used with OKX Pay",
     },
   },
   orders: {
@@ -2361,6 +2421,8 @@ const en: Messages = {
     verifyCooldown: "Verify again in {{seconds}}s",
     verifyCompleted: "Credited",
     verifyCrediting: "Payment confirmed, adding to balance",
+    verifyCreditingSubscription:
+      "Payment confirmed; activating your subscription",
     verifyPending:
       "Payment not found yet. If you just paid, wait a few seconds and try again.",
     verifyNotFound: "Order not found. Refresh the list to check",
@@ -2369,6 +2431,10 @@ const en: Messages = {
     cancel: "Cancel",
     refund: "Request refund",
     alreadyPaid: "This one was already paid; the credit will arrive",
+    alreadyPaidInvoiceFee:
+      "This invoice fee was already paid; your invoice has entered the review queue",
+    alreadyPaidSubscription:
+      "This subscription order was already paid; your plan quota will activate shortly",
     cancelled: "Order cancelled",
     refundTitle: "Request a refund",
     refundHint: "{{amount}} back to where it came from once an admin approves",
@@ -2517,6 +2583,8 @@ const en: Messages = {
     pageCrashHint:
       "This view ran into an unexpected error. Other tabs and sidebar pages still work.",
     backHome: "Go home",
+    checkinInactivityReset:
+      "Check-in temp balance and streak were reset due to inactivity. Make an API request before checking in again.",
     unknown: "Something went wrong: {{message}}",
   },
   networkSelfCheck: {

@@ -60,6 +60,12 @@ describe("StatusStrip", () => {
     );
     expect(screen.getByText("10:05 · 服务异常")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "10:10" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "10:00 · 正常" }).className,
+    ).toContain("opacity-80");
+    expect(
+      screen.getByRole("button", { name: "10:00 · 正常" }).className,
+    ).not.toContain("opacity-65");
   });
 
   it("tells every state apart by height as well as colour (not colour alone)", () => {

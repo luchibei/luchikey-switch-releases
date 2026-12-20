@@ -5,6 +5,7 @@ const zh: Messages = {
     sectionTitle: "我的订阅",
     sectionSubtitle: "各周期额度与重置倒计时",
     renewAction: "续费",
+    viewAction: "查看订阅",
     buyPlanAction: "开通订阅",
     emptyTitle: "当前暂无有效订阅",
     emptyHint: "开通订阅套餐后，可在指定分组内享受周期额度或专属折扣。",
@@ -83,6 +84,7 @@ const zhTW: Messages = {
     sectionTitle: "我的訂閱",
     sectionSubtitle: "各週期額度與重設倒數",
     renewAction: "續費",
+    viewAction: "查看訂閱",
     buyPlanAction: "開通訂閱",
     emptyTitle: "目前暫無有效訂閱",
     emptyHint: "開通訂閱方案後，可在指定分組內享有週期額度或專屬折扣。",
@@ -160,6 +162,7 @@ const en: Messages = {
     sectionTitle: "My Subscriptions",
     sectionSubtitle: "Rolling usage windows and reset timers",
     renewAction: "Renew",
+    viewAction: "View plans",
     buyPlanAction: "Subscribe",
     emptyTitle: "No active subscriptions",
     emptyHint:

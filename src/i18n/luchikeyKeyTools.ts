@@ -102,6 +102,16 @@ const zh: Messages = {
         cmd: "CMD",
         bash: "macOS / Linux",
       },
+      blockLabels: {
+        envVars: "环境变量",
+        codexAuthLegacy: "auth.json（旧版兼容）",
+        tempUseOnly: "只是临时用",
+        geminiModelComment: "可换成其他 Gemini 模型",
+        curlListModels: "curl 测试（列出模型）",
+        curlChat: "curl 对话",
+        pythonSdk: "Python（openai SDK）",
+        nodeSdk: "Node.js（openai SDK）",
+      },
       clients: {
         claudeCode: "Claude Code",
         codex: "Codex",
@@ -242,6 +252,8 @@ const zh: Messages = {
       expired:
         "这把 Key 已过期。把到期时间改到以后，或勾选「长期有效」，保存后会自动恢复可用。",
       statusAutoRecover: "改好额度或到期时间并保存后自动恢复",
+      inactiveExpired:
+        "这把 Key 已停用且已过期。如需恢复使用，请延长到期时间并将状态切换为「启用」。",
     },
     groupCaps: {
       claudeOnly: "仅 Claude Code",
@@ -265,6 +277,13 @@ const zh: Messages = {
       failed: "没换成：{{error}}",
       cancel: "取消",
       edit: "编辑",
+      incompatibleModels:
+        "该 Key 有 {{count}} 个白名单模型不在目标分组中；可清空模型限制后切换，或去编辑中逐项调整。",
+      unverifiedModels:
+        "该 Key 已限制 {{count}} 个模型，暂无法校验目标分组是否兼容。",
+      clearModelsOption: "同时清空模型白名单",
+      openEdit: "去编辑…",
+      submitClearModels: "清空模型并换分组",
     },
     details: {
       toggle: "详情",
@@ -308,6 +327,14 @@ const zh: Messages = {
       factLabel: "模型白名单",
       applyAfterCreateFailed:
         "Key 已创建，但模型白名单未生效（{{error}}），可在编辑中重新设置。",
+      partialUnavailable:
+        "有 {{count}} 个分组的模型列表未能加载，已展示其余分组的模型。",
+      outOfGroupHint:
+        "有 {{count}} 个已选模型不在当前所选分组中，保存可能会被网关拒绝。",
+      pruneIncompatible: "移除不支持的模型",
+      outOfGroupTag: "不在当前分组",
+      outOfGroupSaveError:
+        "有 {{count}} 个已选模型不在当前分组中，请先移除不支持的模型或清空模型白名单后再保存。",
     },
     bulk: {
       toggle: "多选",
@@ -455,6 +482,16 @@ const zhTW: Messages = {
         cmd: "CMD",
         bash: "macOS / Linux",
       },
+      blockLabels: {
+        envVars: "環境變數",
+        codexAuthLegacy: "auth.json（舊版相容）",
+        tempUseOnly: "僅供臨時使用",
+        geminiModelComment: "可換成其他 Gemini 模型",
+        curlListModels: "curl 測試（列出模型）",
+        curlChat: "curl 對話",
+        pythonSdk: "Python（openai SDK）",
+        nodeSdk: "Node.js（openai SDK）",
+      },
       clients: {
         claudeCode: "Claude Code",
         codex: "Codex",
@@ -595,6 +632,8 @@ const zhTW: Messages = {
       expired:
         "這把 Key 已過期。把到期時間改到以後，或勾選「長期有效」，儲存後會自動恢復可用。",
       statusAutoRecover: "改好額度或到期時間並儲存後自動恢復",
+      inactiveExpired:
+        "這把 Key 已停用且已過期。如需恢復使用，請延長到期時間並將狀態切換為「啟用」。",
     },
     groupCaps: {
       claudeOnly: "僅 Claude Code",
@@ -618,6 +657,13 @@ const zhTW: Messages = {
       failed: "沒換成：{{error}}",
       cancel: "取消",
       edit: "編輯",
+      incompatibleModels:
+        "該 Key 有 {{count}} 個白名單模型不在目標分組中；可清空模型限制後切換，或前往編輯逐項調整。",
+      unverifiedModels:
+        "該 Key 已限制 {{count}} 個模型，暫無法驗證目標分組是否相容。",
+      clearModelsOption: "同時清空模型白名單",
+      openEdit: "前往編輯…",
+      submitClearModels: "清空模型並換分組",
     },
     details: {
       toggle: "詳情",
@@ -661,6 +707,14 @@ const zhTW: Messages = {
       factLabel: "模型白名單",
       applyAfterCreateFailed:
         "Key 已建立，但模型白名單未生效（{{error}}），可在編輯中重新設定。",
+      partialUnavailable:
+        "有 {{count}} 個分組的模型清單未能載入，已顯示其餘分組的模型。",
+      outOfGroupHint:
+        "有 {{count}} 個已選模型不在目前所選分組中，儲存可能會被閘道拒絕。",
+      pruneIncompatible: "移除不支援的模型",
+      outOfGroupTag: "不在目前分組",
+      outOfGroupSaveError:
+        "有 {{count}} 個已選模型不在目前分組中，請先移除不支援的模型或清空模型白名單後再儲存。",
     },
     bulk: {
       toggle: "多選",
@@ -811,6 +865,16 @@ const en: Messages = {
         cmd: "CMD",
         bash: "macOS / Linux",
       },
+      blockLabels: {
+        envVars: "Environment variables",
+        codexAuthLegacy: "auth.json (legacy)",
+        tempUseOnly: "Temporary session",
+        geminiModelComment: "Switch to another Gemini model",
+        curlListModels: "curl test (list models)",
+        curlChat: "curl chat",
+        pythonSdk: "Python (openai SDK)",
+        nodeSdk: "Node.js (openai SDK)",
+      },
       clients: {
         claudeCode: "Claude Code",
         codex: "Codex",
@@ -956,6 +1020,8 @@ const en: Messages = {
         "This key has expired. Set a future expiry or check Never expires; saving restores access.",
       statusAutoRecover:
         "Restores automatically once quota or expiry is updated and saved",
+      inactiveExpired:
+        "This key is disabled and expired. To use it again, extend its expiry and switch its status to Enabled.",
     },
     groupCaps: {
       claudeOnly: "Claude Code only",
@@ -980,6 +1046,13 @@ const en: Messages = {
       failed: "Could not switch: {{error}}",
       cancel: "Cancel",
       edit: "Edit",
+      incompatibleModels:
+        "{{count}} allowed model(s) on this key are not in the target group. Clear model restrictions to switch, or adjust them in Edit.",
+      unverifiedModels:
+        "This key restricts {{count}} model(s); compatibility with the target group could not be verified.",
+      clearModelsOption: "Also clear model allowlist",
+      openEdit: "Open Edit…",
+      submitClearModels: "Clear models & switch",
     },
     details: {
       toggle: "Details",
@@ -1023,6 +1096,14 @@ const en: Messages = {
       factLabel: "Allowed models",
       applyAfterCreateFailed:
         "Key created, but allowed models could not be saved ({{error}}). Update it in Edit.",
+      partialUnavailable:
+        "Failed to load models for {{count}} group(s); showing models from the remaining groups.",
+      outOfGroupHint:
+        "{{count}} selected model(s) are not available in the selected groups and may be rejected on save.",
+      pruneIncompatible: "Remove unsupported",
+      outOfGroupTag: "Not in group",
+      outOfGroupSaveError:
+        "{{count}} selected model(s) are not in the selected groups. Remove unsupported models or clear the allowlist before saving.",
     },
     bulk: {
       toggle: "Select",

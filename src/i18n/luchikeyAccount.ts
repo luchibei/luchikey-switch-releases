@@ -198,7 +198,7 @@ const zhTW: Messages = {
     statsLabel: "帳號概覽",
     availableBalance: "可用餘額",
     bonusIncluded: "含簽到贈送 {{amount}}",
-    concurrency: "並發上限",
+    concurrency: "並行上限",
     concurrencyUnlimited: "不限",
     concurrencyHint: "同時處理的請求數，超出的會排隊",
     memberSince: "註冊時間",
