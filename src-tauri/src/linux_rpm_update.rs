@@ -61,7 +61,7 @@ fn install_rpm_update_with_tools(bytes: &[u8], tools: &RpmInstallTools) -> Resul
     }
 
     let mut package = tempfile::Builder::new()
-        .prefix("cc-switch-update-")
+        .prefix("luchikey-switch-update-")
         .suffix(".rpm")
         .tempfile()
         .map_err(|e| format!("创建临时 RPM 文件失败: {e}"))?;
@@ -288,6 +288,7 @@ mod tests {
             args.starts_with("rpm -U --nosignature "),
             "unexpected rpm args: {args}"
         );
+        assert!(args.contains("luchikey-switch-update-"), "{args}");
         assert!(args.trim_end().ends_with(".rpm"), "{args}");
         assert!(!prompt_marker.exists(), "success must not prompt again");
     }

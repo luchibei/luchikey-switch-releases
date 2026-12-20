@@ -1,15 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { LifeBuoy, RefreshCw, Undo2 } from "lucide-react";
+import { FileText, LifeBuoy, RefreshCw, Undo2 } from "lucide-react";
 import { PillButton, StatusPill } from "@/components/luchikey/kit";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { RelayAccountStatus } from "@/lib/api/relayAccount";
+import type { InvoiceOrder } from "@/lib/api/relayInvoices";
 import {
   paymentApi,
   type CreatedOrder,
   type PaymentOrder,
 } from "@/lib/api/relayPayment";
+import {
+  invoiceStatusLabel,
+  invoiceStatusTone,
+} from "../../invoices/invoiceFormat";
+import {
+  openInvoicesPage,
+  type InvoiceDeepLink,
+} from "../../invoices/invoiceIntent";
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import {
   formatPayAmount,
@@ -58,12 +67,19 @@ const TICKET_PHASES: Partial<Record<OrderPhase, OrderTicketKind>> = {
 function orderTicketKind(order: PaymentOrder): OrderTicketKind | null {
   // orderPhase 把付了还在入账的也算成 paid：钱还没加到余额里，多半是来问为什么没到账，不是开票
   if (isCrediting(order.status) || order.reviewRequired) return "problem";
-  return TICKET_PHASES[orderPhase(order.status)] ?? null;
+  const kind = TICKET_PHASES[orderPhase(order.status)] ?? null;
+  // 开票服务费订单由发票流程统一管理，不走「开票 / 售后」工单
+  if (order.orderType === "invoice_fee" && kind === "invoice") return null;
+  return kind;
 }
 
 interface OrderRowProps {
   order: PaymentOrder;
   canRefund: boolean;
+  /** 批量查询得到的该笔站内订单的开票资格与状态（可选） */
+  invoiceInfo?: InvoiceOrder | null;
+  /** 跳转到自助开票页（外部可先关闭订单弹窗） */
+  onOpenInvoices?: (payload?: InvoiceDeepLink) => void;
   onResume: (order: CreatedOrder) => void;
   onRefund: () => void;
   /** 开这一种工单（就是按钮上写的那种）；网关没开工单时 null */
@@ -76,7 +92,15 @@ interface OrderRowProps {
  * 待支付的能继续付（本机记着的付款信息，没有时用网关给的付款页 / 二维码）或取消。
  */
 export function OrderRow(props: OrderRowProps) {
-  const { order, canRefund, onResume, onRefund, onTicket } = props;
+  const {
+    order,
+    canRefund,
+    invoiceInfo = null,
+    onOpenInvoices,
+    onResume,
+    onRefund,
+    onTicket,
+  } = props;
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const queryClient = useQueryClient();
@@ -121,8 +145,22 @@ export function OrderRow(props: OrderRowProps) {
   const [confirming, setConfirming] = useState(false);
   const statusText = orderStatusLabel(t, order);
 
-  const title =
-    order.orderType === "subscription"
+  const isInvoiceFee = order.orderType === "invoice_fee";
+  // 防御性约束：开票服务费订单绝不显示普通退款按钮（避免触发 INVOICE_FEE_ORDER_MANAGED_BY_INVOICE）
+  const allowRefund = canRefund && !isInvoiceFee;
+  const goInvoices = (payload?: InvoiceDeepLink) => {
+    if (onOpenInvoices) onOpenInvoices(payload);
+    else openInvoicesPage(payload);
+  };
+
+  const title = isInvoiceFee
+    ? order.invoiceNo
+      ? t("luchikey.invoiceFeeOrder.rowTitleWithNo", {
+          no: order.invoiceNo,
+          defaultValue: `开票服务费 · ${order.invoiceNo}`,
+        })
+      : t("luchikey.invoiceFeeOrder.rowTitle", { defaultValue: "开票服务费" })
+    : order.orderType === "subscription"
       ? t("luchikey.orders.subscription")
       : t("luchikey.orders.topUpRow", {
           amount: formatUsd(order.amount, locale),
@@ -186,25 +224,82 @@ export function OrderRow(props: OrderRowProps) {
             {t("luchikey.orders.cancel")}
           </PillButton>
         )}
-        {canRefund && (
+        {allowRefund && (
           <PillButton size="sm" variant="muted" icon={Undo2} onClick={onRefund}>
             {t("luchikey.orders.refund")}
           </PillButton>
         )}
-        {onTicket && ticketKind && (
+        {isInvoiceFee && (
           <PillButton
             size="sm"
-            variant="ghost"
-            icon={LifeBuoy}
-            onClick={() => onTicket(ticketKind)}
+            variant="outline"
+            icon={FileText}
+            onClick={() => goInvoices({ source: "shop" })}
           >
-            {t(
-              ticketKind === "invoice"
-                ? "luchikey.orders.invoiceTicket"
-                : "luchikey.orders.problemTicket",
-            )}
+            {t("luchikey.invoiceFeeOrder.viewInvoice", {
+              defaultValue: "查看发票",
+            })}
           </PillButton>
         )}
+        {!isInvoiceFee && invoiceInfo?.eligible && (
+          <PillButton
+            size="sm"
+            variant="soft"
+            icon={FileText}
+            onClick={() =>
+              goInvoices({ source: "gateway", orderId: order.id })
+            }
+          >
+            {t("luchikey.shopOrders.applyInvoice", {
+              defaultValue: "申请开票",
+            })}
+          </PillButton>
+        )}
+        {!isInvoiceFee &&
+          !invoiceInfo?.eligible &&
+          (invoiceInfo?.invoiceStatus || invoiceInfo?.invoiceNo) && (
+            <button
+              type="button"
+              onClick={() => goInvoices({ source: "gateway" })}
+              className="rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lk-link)]"
+            >
+              <StatusPill
+                tone={
+                  invoiceInfo.invoiceStatus
+                    ? invoiceStatusTone(invoiceInfo.invoiceStatus)
+                    : "info"
+                }
+                size="sm"
+              >
+                {t("luchikey.invoices.list.invoicePill", {
+                  status: invoiceInfo.invoiceStatus
+                    ? invoiceStatusLabel(t, invoiceInfo.invoiceStatus)
+                    : invoiceInfo.invoiceNo ?? "",
+                  defaultValue: `发票 · ${
+                    invoiceInfo.invoiceStatus
+                      ? invoiceStatusLabel(t, invoiceInfo.invoiceStatus)
+                      : invoiceInfo.invoiceNo ?? ""
+                  }`,
+                })}
+              </StatusPill>
+            </button>
+          )}
+        {onTicket &&
+          ticketKind &&
+          !(ticketKind === "invoice" && invoiceInfo?.eligible) && (
+            <PillButton
+              size="sm"
+              variant="ghost"
+              icon={LifeBuoy}
+              onClick={() => onTicket(ticketKind)}
+            >
+              {t(
+                ticketKind === "invoice"
+                  ? "luchikey.orders.invoiceTicket"
+                  : "luchikey.orders.problemTicket",
+              )}
+            </PillButton>
+          )}
         {!onTicket && ticketKind === "problem" && (
           // 网关没开工单：出了问题的订单至少能找到客服，订单号和状态一起带过去
           <ContactSupportLink

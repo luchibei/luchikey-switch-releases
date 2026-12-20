@@ -31,6 +31,7 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../account/accountQueries";
+import { usePublicSettings } from "../account/queries";
 import { AllowedModelsPicker } from "./AllowedModelsPicker";
 import { ApplyKeyStep } from "./ApplyKeyStep";
 import {
@@ -47,6 +48,7 @@ import {
   resolveCreateExpiry,
   type CreateExpiryMode,
 } from "./ExpiryField";
+import { formatExpiryDisplay } from "./expiryModel";
 import { ExtraGroupsPicker, unavailableGroupIds } from "./ExtraGroupsPicker";
 import { GroupSelector } from "./GroupSelector";
 import type { KeyScenario } from "./groupScenarios";
@@ -162,6 +164,8 @@ function FormStep({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
+  const publicSettings = usePublicSettings().data;
+  const multiGroupEnabled = publicSettings?.apiKeyMultiGroupEnabled !== false;
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -258,7 +262,7 @@ function FormStep({
 
   const advancedBadges = useMemo(() => {
     const badges: string[] = [];
-    if (extraGroupIds.length > 0) {
+    if (multiGroupEnabled && extraGroupIds.length > 0) {
       badges.push(
         t("luchikey.keys.extraCountBadge", { n: extraGroupIds.length }),
       );
@@ -271,6 +275,13 @@ function FormStep({
       badges.push(
         t("luchikey.keys.expirySetBadge", { days: resolvedExpiry.days }),
       );
+    } else if (resolvedExpiry.expiresAt) {
+      const display = formatExpiryDisplay(resolvedExpiry.expiresAt);
+      if (display) {
+        badges.push(
+          t("luchikey.keyTools.expiry.exactBadge", { datetime: display.short }),
+        );
+      }
     }
     if (useCustomKey) {
       badges.push(t("luchikey.keyTools.customKey.badge"));
@@ -295,6 +306,7 @@ function FormStep({
     }
     return badges;
   }, [
+    multiGroupEnabled,
     extraGroupIds.length,
     quota,
     expiryMode,
@@ -393,7 +405,7 @@ function FormStep({
       setMoreOpen(true);
     }
     // 勾着的其他分组在这期间停用了（分组列表刷新过）：先去掉并自动展开面板让用户可移除
-    if (unavailableGroupIds(extraGroupIds, groups).length > 0) {
+    if (multiGroupEnabled && unavailableGroupIds(extraGroupIds, groups).length > 0) {
       setMoreOpen(true);
       return setError(t("luchikey.extraGroups.unavailableHint"));
     }
@@ -433,13 +445,18 @@ function FormStep({
     const target = captureProfileTarget(queryClient);
     try {
       const primary = Number(groupId);
-      const extras = extraGroupIds.filter((id) => id !== primary);
-      const createdKey = await relayAccountApi.createKey({
+      const extras = multiGroupEnabled
+        ? extraGroupIds.filter((id) => id !== primary)
+        : [];
+      const payload = {
         name: effectiveName,
         groupId: primary,
         groupIds: extras.length > 0 ? [primary, ...extras] : null,
         quota: quotaParsed,
         expiresInDays: expiryResolved.days,
+        ...(expiryResolved.expiresAt
+          ? { expiresAt: expiryResolved.expiresAt }
+          : {}),
         requestId,
         ...(useCustomKey && { customKey }),
         ...(concurrency > 0 && { concurrencyLimit: concurrency }),
@@ -449,7 +466,8 @@ function FormStep({
         ...(whitelist.length > 0 && { ipWhitelist: whitelist }),
         ...(blacklist.length > 0 && { ipBlacklist: blacklist }),
         ...(allowedModels.length > 0 && { allowedModels }),
-      });
+      };
+      const createdKey = await relayAccountApi.createKey(payload);
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
       }
@@ -661,19 +679,26 @@ function FormStep({
                     </div>
                   )}
                 </div>
-                {groupId && (groups.length > 1 || extraGroupIds.length > 0) && (
-                  <ExtraGroupsPicker
-                    primaryId={Number(groupId)}
-                    value={extraGroupIds}
-                    onChange={setExtraGroupIds}
-                    groups={groups}
-                    groupRates={groupRates}
-                    disabled={submitting}
-                  />
-                )}
+                {multiGroupEnabled &&
+                  groupId &&
+                  (groups.length > 1 || extraGroupIds.length > 0) && (
+                    <ExtraGroupsPicker
+                      primaryId={Number(groupId)}
+                      value={extraGroupIds}
+                      onChange={setExtraGroupIds}
+                      groups={groups}
+                      groupRates={groupRates}
+                      disabled={submitting}
+                      multiGroupEnabled={multiGroupEnabled}
+                    />
+                  )}
                 {groupId && (
                   <AllowedModelsPicker
-                    groupIds={[Number(groupId), ...extraGroupIds]}
+                    groupIds={
+                      multiGroupEnabled
+                        ? [Number(groupId), ...extraGroupIds]
+                        : [Number(groupId)]
+                    }
                     value={allowedModels}
                     onChange={setAllowedModels}
                     disabled={submitting}

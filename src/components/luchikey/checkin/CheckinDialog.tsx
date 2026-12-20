@@ -159,11 +159,13 @@ function CheckinBody({
           }, ms);
         });
 
-  // 没转过时停在今天的那一格（签过了的话）：第一帧就画在那里，打开时不会转过去
+  // 没转过时停在今天实际抽中的那一格（被政策截断导致 dailyReward = 0 时仍落到 drawnDailyReward）
+  const wheelRewardOf = (record: CheckinStatus["today"]) =>
+    record?.drawnDailyReward ?? record?.dailyReward;
   const resting = status
     ? restingRotation(
         status.wheel.length,
-        landingIndex(status.wheel, status.today?.dailyReward),
+        landingIndex(status.wheel, wheelRewardOf(status.today)),
       )
     : 0;
   const [spun, setSpun] = useState<number | null>(null);
@@ -189,7 +191,7 @@ function CheckinBody({
         toast.success(t("luchikey.checkin.success"));
         return;
       }
-      const index = landingIndex(next.wheel, next.today?.dailyReward);
+      const index = landingIndex(next.wheel, wheelRewardOf(next.today));
       setWheelDuringSpin(next.wheel);
       setSpun((current) =>
         spinTo(current ?? resting, next.wheel.length, index),
@@ -257,7 +259,7 @@ function CheckinBody({
           setSpun(
             restingRotation(
               wheel.length,
-              landingIndex(wheel, today.dailyReward),
+              landingIndex(wheel, wheelRewardOf(today)),
             ),
           );
         } else {
@@ -368,6 +370,18 @@ function CheckinBody({
                     : null}
               </p>
             )}
+            {done &&
+              status.today &&
+              status.today.drawnDailyReward !== undefined &&
+              status.today.drawnDailyReward > status.today.dailyReward && (
+                <p className="m-0 mt-0.5 text-[11.5px] leading-4 text-[var(--lk-status-warn-fg)]">
+                  {t("luchikey.checkinPolicy.drawnNote", {
+                    drawn: formatUsd(status.today.drawnDailyReward, locale),
+                    credited: formatUsd(status.today.dailyReward, locale),
+                    defaultValue: `本次转盘抽中 ${formatUsd(status.today.drawnDailyReward, locale)}，受额度上限实际发放 ${formatUsd(status.today.dailyReward, locale)}`,
+                  })}
+                </p>
+              )}
             {done && (status.today?.milestoneReward ?? 0) > 0 && (
               <p className="m-0 mt-0.5 text-[12.5px] font-semibold leading-[18px] text-[var(--lk-status-ok-fg)]">
                 {t("luchikey.checkin.milestoneReceived", {

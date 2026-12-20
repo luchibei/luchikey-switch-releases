@@ -222,7 +222,7 @@ impl TrayTexts {
             "en" => Self {
                 show_main: "Open LuchiKey",
                 luchikey_signed_in: "LuchiKey · {account}",
-                luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
+                luchikey_signed_in_balance: "LuchiKey · {account} (${balance})",
                 luchikey_signed_out: "LuchiKey · Not signed in",
                 luchikey_home: "Open Home",
                 luchikey_topup: "Open Top-up",
@@ -301,7 +301,7 @@ impl TrayTexts {
             "ko" => Self {
                 show_main: "LuchiKey 열기",
                 luchikey_signed_in: "LuchiKey · {account}",
-                luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
+                luchikey_signed_in_balance: "LuchiKey · {account} (${balance})",
                 luchikey_signed_out: "LuchiKey · 로그인되지 않음",
                 luchikey_home: "홈 열기",
                 luchikey_topup: "충전 열기",
@@ -378,7 +378,7 @@ impl TrayTexts {
             "de" => Self {
                 show_main: "LuchiKey öffnen",
                 luchikey_signed_in: "LuchiKey · {account}",
-                luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
+                luchikey_signed_in_balance: "LuchiKey · {account} (${balance})",
                 luchikey_signed_out: "LuchiKey · Nicht angemeldet",
                 luchikey_home: "Startseite öffnen",
                 luchikey_topup: "Aufladen öffnen",
@@ -457,7 +457,7 @@ impl TrayTexts {
             "ru" => Self {
                 show_main: "Открыть LuchiKey",
                 luchikey_signed_in: "LuchiKey · {account}",
-                luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
+                luchikey_signed_in_balance: "LuchiKey · {account} (${balance})",
                 luchikey_signed_out: "LuchiKey · Не выполнен вход",
                 luchikey_home: "Открыть главную",
                 luchikey_topup: "Открыть пополнение",
@@ -534,7 +534,7 @@ impl TrayTexts {
             "tr" => Self {
                 show_main: "LuchiKey'i aç",
                 luchikey_signed_in: "LuchiKey · {account}",
-                luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
+                luchikey_signed_in_balance: "LuchiKey · {account} (${balance})",
                 luchikey_signed_out: "LuchiKey · Oturum açılmadı",
                 luchikey_home: "Ana Sayfa'yı aç",
                 luchikey_topup: "Bakiye Yükle'yi aç",
@@ -612,7 +612,7 @@ impl TrayTexts {
             "ja" => Self {
                 show_main: "LuchiKey を開く",
                 luchikey_signed_in: "LuchiKey · {account}",
-                luchikey_signed_in_balance: "LuchiKey · {account} (¥{balance})",
+                luchikey_signed_in_balance: "LuchiKey · {account} (${balance})",
                 luchikey_signed_out: "LuchiKey · 未ログイン",
                 luchikey_home: "ホームを開く",
                 luchikey_topup: "チャージを開く",
@@ -691,7 +691,7 @@ impl TrayTexts {
             "zh-TW" => Self {
                 show_main: "開啟 LuchiKey",
                 luchikey_signed_in: "LuchiKey · {account}",
-                luchikey_signed_in_balance: "LuchiKey · {account}（¥{balance}）",
+                luchikey_signed_in_balance: "LuchiKey · {account}（${balance}）",
                 luchikey_signed_out: "LuchiKey · 未登入",
                 luchikey_home: "開啟首頁",
                 luchikey_topup: "開啟儲值",
@@ -768,7 +768,7 @@ impl TrayTexts {
             _ => Self {
                 show_main: "打开 LuchiKey",
                 luchikey_signed_in: "LuchiKey · {account}",
-                luchikey_signed_in_balance: "LuchiKey · {account}（¥{balance}）",
+                luchikey_signed_in_balance: "LuchiKey · {account}（${balance}）",
                 luchikey_signed_out: "LuchiKey · 未登录",
                 luchikey_home: "打开首页",
                 luchikey_topup: "打开充值",
@@ -2521,6 +2521,32 @@ pub(crate) struct LuchikeyTraySummary {
 static LUCHIKEY_TRAY_SUMMARY: LazyLock<Mutex<LuchikeyTraySummary>> =
     LazyLock::new(|| Mutex::new(LuchikeyTraySummary::default()));
 
+fn apply_luchikey_summary_update(
+    state: &mut LuchikeyTraySummary,
+    signed_in: bool,
+    account_label: Option<String>,
+    balance: Option<f64>,
+) {
+    state.signed_in = signed_in;
+    if signed_in {
+        let next_label = account_label.filter(|s| !s.trim().is_empty());
+        let account_changed = next_label
+            .as_ref()
+            .is_some_and(|label| state.account_label.as_deref() != Some(label.as_str()));
+        if let Some(label) = next_label {
+            state.account_label = Some(label);
+        }
+        if balance.is_some() {
+            state.balance = balance;
+        } else if account_changed {
+            state.balance = None;
+        }
+    } else {
+        state.account_label = None;
+        state.balance = None;
+    }
+}
+
 /// 由 `relay_account` 在登录状态或余额刷新后更新托盘展示快照。
 pub(crate) fn update_luchikey_summary(
     signed_in: bool,
@@ -2528,18 +2554,7 @@ pub(crate) fn update_luchikey_summary(
     balance: Option<f64>,
 ) {
     let mut guard = LUCHIKEY_TRAY_SUMMARY.lock_recover();
-    guard.signed_in = signed_in;
-    if signed_in {
-        if let Some(label) = account_label.filter(|s| !s.trim().is_empty()) {
-            guard.account_label = Some(label);
-        }
-        if balance.is_some() {
-            guard.balance = balance;
-        }
-    } else {
-        guard.account_label = None;
-        guard.balance = None;
-    }
+    apply_luchikey_summary_update(&mut guard, signed_in, account_label, balance);
 }
 
 fn current_luchikey_summary() -> LuchikeyTraySummary {
@@ -4834,3 +4849,60 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod luchikey_summary_tests {
+    use super::*;
+
+    #[test]
+    fn luchikey_summary_formats_usd_dollar_sign_across_all_eight_locales() {
+        let summary = LuchikeyTraySummary {
+            signed_in: true,
+            account_label: Some("alice@example.com".to_string()),
+            balance: Some(12.5),
+        };
+        for lang in ["zh", "zh-TW", "en", "ja", "ko", "de", "ru", "tr"] {
+            let texts = TrayTexts::from_language(lang);
+            let line = format_luchikey_summary_line(&texts, &summary);
+            assert!(
+                line.contains("$12.50"),
+                "locale {lang} should format USD balance with '$': {line}"
+            );
+            assert!(
+                !line.contains('¥'),
+                "locale {lang} must not format USD balance with '¥': {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn luchikey_summary_clears_previous_balance_when_account_changes() {
+        let mut summary = LuchikeyTraySummary::default();
+
+        // Account A signs in and receives a balance.
+        apply_luchikey_summary_update(&mut summary, true, Some("alice@a.com".into()), Some(42.25));
+        assert_eq!(summary.account_label.as_deref(), Some("alice@a.com"));
+        assert_eq!(summary.balance, Some(42.25));
+
+        // Same-account status poll with `balance = None` preserves cached balance.
+        apply_luchikey_summary_update(&mut summary, true, Some("alice@a.com".into()), None);
+        assert_eq!(summary.account_label.as_deref(), Some("alice@a.com"));
+        assert_eq!(summary.balance, Some(42.25));
+
+        // Switching to Account B with `balance = None` must clear Account A's stale balance.
+        apply_luchikey_summary_update(&mut summary, true, Some("bob@b.com".into()), None);
+        assert_eq!(summary.account_label.as_deref(), Some("bob@b.com"));
+        assert_eq!(summary.balance, None);
+
+        // Switching directly to Account C with a fresh balance applies the new balance.
+        apply_luchikey_summary_update(&mut summary, true, Some("carol@c.com".into()), Some(3.5));
+        assert_eq!(summary.account_label.as_deref(), Some("carol@c.com"));
+        assert_eq!(summary.balance, Some(3.5));
+
+        // Sign-out clears both label and balance.
+        apply_luchikey_summary_update(&mut summary, false, None, None);
+        assert!(!summary.signed_in);
+        assert_eq!(summary.account_label, None);
+        assert_eq!(summary.balance, None);
+    }
+}

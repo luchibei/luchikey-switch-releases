@@ -14,6 +14,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { CheckinStatus } from "@/lib/api/relayCheckin";
 import { relayQueryKeys } from "@/components/luchikey/account/queries";
+import {
+  landingIndex,
+  restingRotation,
+  spinTo,
+} from "@/components/luchikey/checkin/wheel";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 const relayAccountApi = vi.hoisted(() => ({
@@ -258,5 +263,42 @@ describe("CheckinDialog", () => {
     expect(
       within(dialog).getByText("含 7 天里程碑 +$2.00"),
     ).toBeInTheDocument();
+  });
+
+  it("lands the wheel on drawnDailyReward when policy caps dailyReward to 0", async () => {
+    const user = userEvent.setup();
+    const cappedToday = {
+      ...TODAY,
+      dailyReward: 0,
+      drawnDailyReward: 0.8,
+      milestoneDays: null,
+      milestoneReward: null,
+      totalReward: 0,
+    };
+    checkinApi.checkIn.mockResolvedValue({
+      ...NOT_YET,
+      today: cappedToday,
+      totalDays: 7,
+      weekRecords: [cappedToday],
+    });
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "每日签到" });
+    await user.click(
+      await within(dialog).findByRole("button", { name: "立即签到" }),
+    );
+
+    const wheelWrap = within(dialog).getByRole("img", { name: /签到轮盘/ });
+    const disc = wheelWrap.querySelector<HTMLElement>("div[style*='rotate(']");
+    expect(disc).not.toBeNull();
+    const expectedResting = restingRotation(
+      WHEEL.length,
+      landingIndex(WHEEL, undefined),
+    );
+    const expectedDeg = spinTo(
+      expectedResting,
+      WHEEL.length,
+      landingIndex(WHEEL, 0.8),
+    );
+    expect(disc?.style.transform).toBe(`rotate(${expectedDeg}deg)`);
   });
 });

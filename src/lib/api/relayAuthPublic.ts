@@ -50,9 +50,11 @@ export const browserAuthApi = {
 };
 
 export const authApi = {
-  /** 给注册用的邮箱发 6 位验证码（15 分钟有效；同一个邮箱 60 秒内只能发一次） */
-  sendVerifyCode: (email: string) =>
-    relayCall("auth.sendVerifyCode", SendCodeSchema, { body: { email } }),
+  /** 给邮箱发 6 位验证码（15 分钟有效；同一个邮箱 60 秒内只能发一次；登录时传 `purpose = "login"`） */
+  sendVerifyCode: (email: string, purpose?: string) =>
+    relayCall("auth.sendVerifyCode", SendCodeSchema, {
+      body: purpose ? { email, purpose } : { email },
+    }),
 
   /**
    * 发重设密码的邮件。网关不管邮箱有没有注册都回成功（不泄露注册过没有）；

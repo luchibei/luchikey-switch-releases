@@ -19,7 +19,11 @@ import {
   trendRows,
   type UsageMetric,
 } from "@/lib/luchikey/usageChart";
-import { spanDays, type DateSpan } from "@/lib/luchikey/usageRange";
+import {
+  localDaySpan,
+  spanDays,
+  type DateSpan,
+} from "@/lib/luchikey/usageRange";
 import { cn } from "@/lib/utils";
 import { AccountTrendChart, type TrendChartPoint } from "./AccountTrendChart";
 
@@ -75,7 +79,7 @@ export function UsageTrend({
     !trend || query.isPlaceholderData
       ? []
       : trendBuckets(
-          span,
+          granularity === "day" ? localDaySpan(span) : span,
           granularity,
           trend.map((point) => point.bucket),
         );

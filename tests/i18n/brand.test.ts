@@ -269,6 +269,12 @@ describe("editionTranslation", () => {
       (EDITION_MESSAGES.en.settings as Record<string, string>).importExportHint,
     );
     expect(translation.settings.advanced.logConfig.exportBundle).toBeTruthy();
+    // 5 newly added keys must be injected into non-zh/en languages via NEW_KEYS_ONLY
+    expect(translation.autoUpdate.downloadFailed).toBe("Failed to download update");
+    expect(translation.firstRunNotice.dismissForSession).toBe("Close for now");
+    expect(translation.settings.goToDownloadVersion).toBe("Download v{{version}}");
+    expect(translation.settings.manualUpdateHintLinux).toContain(".deb");
+    expect(translation.settings.portableUpdateHintLinux).toContain("portable.ini");
   });
 
   it("defines the same message keys in all three written languages", () => {

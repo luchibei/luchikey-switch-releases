@@ -29,7 +29,11 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../account/accountQueries";
-import { relayQueryKeys, retryTransient } from "../account/queries";
+import {
+  relayQueryKeys,
+  retryTransient,
+  usePublicSettings,
+} from "../account/queries";
 import {
   formValuesFromKey,
   groupsChanged,
@@ -241,6 +245,8 @@ function EditKeyForm({
   const locale = i18n.language;
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
+  const multiGroupEnabled =
+    usePublicSettings().data?.apiKeyMultiGroupEnabled !== false;
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -426,6 +432,7 @@ function EditKeyForm({
             groups={groups}
             groupRates={groupRates}
             disabled={saving}
+            multiGroupEnabled={multiGroupEnabled}
           />
           <AllowedModelsPicker
             groupIds={

@@ -26,6 +26,7 @@ export type HubFlag =
   | "paymentEnabled"
   | "mcpEnabled"
   | "modelPlazaEnabled"
+  | "availableChannelsEnabled"
   | "channelMonitorEnabled"
   | "pelicanShowcaseEnabled";
 
@@ -34,6 +35,7 @@ export type HubAction =
   | "signIn"
   | "topUp"
   | "orders"
+  | "billingLedger"
   | "redeem"
   | "coupons"
   | "checkin"

@@ -7,7 +7,6 @@ import {
   optionalStr,
   relayCall,
   str,
-  type RelayEndpoint,
 } from "./relayGateway";
 
 const IntervalSchema = z
@@ -91,6 +90,20 @@ const PricingDetailsSchema = z
   .nullish()
   .transform((v) => v ?? null);
 
+export interface OfficialPricingDetails {
+  inputPrice: number | null;
+  outputPrice: number | null;
+  cacheWritePrice: number | null;
+  cacheWrite1hPrice: number | null;
+  cacheWrite12hPrice: number | null;
+  cacheReadPrice: number | null;
+  intervals: PricingInterval[];
+  /** 官方原价存储币种（`CNY` | `USD`，老网关缺省按 `USD`） */
+  currency?: string | null;
+  billingMode?: string | null;
+  perRequestPrice?: number | null;
+}
+
 const OfficialPricingSchema = z
   .object({
     input_price: optionalNum(),
@@ -100,16 +113,24 @@ const OfficialPricingSchema = z
     cache_write_12h_price: optionalNum(),
     cache_read_price: optionalNum(),
     intervals: list(IntervalSchema),
+    currency: optionalStr(),
+    billing_mode: optionalStr(),
+    per_request_price: optionalNum(),
   })
-  .transform((o) => ({
-    inputPrice: o.input_price,
-    outputPrice: o.output_price,
-    cacheWritePrice: o.cache_write_price,
-    cacheWrite1hPrice: o.cache_write_1h_price,
-    cacheWrite12hPrice: o.cache_write_12h_price,
-    cacheReadPrice: o.cache_read_price,
-    intervals: o.intervals,
-  }))
+  .transform(
+    (o): OfficialPricingDetails => ({
+      inputPrice: o.input_price,
+      outputPrice: o.output_price,
+      cacheWritePrice: o.cache_write_price,
+      cacheWrite1hPrice: o.cache_write_1h_price,
+      cacheWrite12hPrice: o.cache_write_12h_price,
+      cacheReadPrice: o.cache_read_price,
+      intervals: o.intervals,
+      currency: o.currency ? o.currency.trim().toUpperCase() : null,
+      billingMode: o.billing_mode ? o.billing_mode.trim() : null,
+      perRequestPrice: o.per_request_price,
+    }),
+  )
   .nullish()
   .transform((v) => v ?? null);
 
@@ -230,6 +251,8 @@ const CurrencySchema = z
 export const ModelPricingSchema = z
   .object({
     description: str(),
+    mode: str("v1"),
+    performance_enabled: bool(),
     usd_to_cny_rate: num(0),
     usd_to_cny_rate_defaulted: bool(),
     currency: CurrencySchema,
@@ -237,11 +260,49 @@ export const ModelPricingSchema = z
   })
   .transform((d) => ({
     description: d.description,
+    mode: d.mode,
+    performanceEnabled: d.performance_enabled,
     usdToCnyRate: d.usd_to_cny_rate,
     usdToCnyRateDefaulted: d.usd_to_cny_rate_defaulted,
     currency: d.currency,
     groups: d.groups,
   }));
+
+const PlazaPerformanceMetricsSchema = z
+  .object({
+    success_rate: optionalNum(),
+    avg_ttft_ms: optionalNum(),
+    avg_latency_ms: optionalNum(),
+    total_requests: optionalNum(),
+    requests: optionalNum(),
+    has_samples: bool(),
+  })
+  .transform((m) => ({
+    successRate: m.success_rate,
+    avgTtftMs: m.avg_ttft_ms,
+    avgLatencyMs: m.avg_latency_ms,
+    requests: m.total_requests ?? m.requests ?? null,
+    hasSamples: m.has_samples,
+  }));
+
+export const PlazaPerformanceSchema = z
+  .object({
+    start: str(),
+    bucket_seconds: num(),
+    summary: PlazaPerformanceMetricsSchema.nullish().transform((v) => v ?? null),
+    buckets: list(PlazaPerformanceMetricsSchema),
+  })
+  .transform((d) => ({
+    start: d.start,
+    bucketSeconds: d.bucket_seconds,
+    summary: d.summary,
+    buckets: d.buckets,
+  }));
+
+export type PlazaPerformanceMetrics = z.output<
+  typeof PlazaPerformanceMetricsSchema
+>;
+export type PlazaPerformance = z.output<typeof PlazaPerformanceSchema>;
 
 export const GroupRatesSchema = z
   .record(z.string(), num())
@@ -306,13 +367,31 @@ const AvailableChannelsSchema = z
   ])
   .transform((items) => items);
 
+export function fetchGroupPerformance(
+  groupId: number,
+  platform?: string,
+  model?: string,
+): Promise<PlazaPerformance> {
+  const query: Record<string, string> = { group_id: String(groupId) };
+  const trimmedPlatform = platform?.trim();
+  const trimmedModel = model?.trim();
+  if (trimmedPlatform && trimmedModel) {
+    query.platform = trimmedPlatform;
+    query.model = trimmedModel;
+  }
+  return relayCall("pricing.performance", PlazaPerformanceSchema, {
+    query,
+  });
+}
+
 export const pricingApi = {
   list: (): Promise<RelayModelPricing> =>
     relayCall("pricing.list", ModelPricingSchema),
   plaza: (): Promise<RelayModelPricing> =>
     relayCall("pricing.plaza", ModelPricingSchema),
+  performance: fetchGroupPerformance,
   groupRates: (): Promise<RelayGroupRates> =>
     relayCall("groups.rates", GroupRatesSchema),
   availableChannels: (): Promise<AvailableChannel[]> =>
-    relayCall("channels.available" as RelayEndpoint, AvailableChannelsSchema),
+    relayCall("channels.available", AvailableChannelsSchema),
 };

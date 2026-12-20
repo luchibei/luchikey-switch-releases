@@ -82,6 +82,14 @@ impl CreateKeyInput {
         self.custom_key.as_deref().filter(|key| !key.is_empty())
     }
 
+    /// 精确过期时间；空串或纯空白当没给
+    fn chosen_expires_at(&self) -> Option<&str> {
+        self.expires_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
     fn validate(&self) -> Result<(), RelayError> {
         self.validate_limits()?;
         self.validate_key_rules()?;
@@ -118,6 +126,20 @@ impl CreateKeyInput {
             .is_some_and(|d| d == 0 || d > MAX_EXPIRES_IN_DAYS)
         {
             return Err(RelayError::invalid_input("invalid expiry"));
+        }
+        if let Some(raw) = self.chosen_expires_at() {
+            if raw.len() > 64 || raw.chars().any(char::is_control) {
+                return Err(RelayError::invalid_input("invalid expires_at"));
+            }
+            let parsed = chrono::DateTime::parse_from_rfc3339(raw)
+                .map_err(|_| RelayError::invalid_input("invalid expires_at"))?
+                .with_timezone(&chrono::Utc);
+            let now = chrono::Utc::now();
+            // 与网关 parseCreateAPIKeyExpiresAt 对齐：必须是未来时间且不超过 10 年（含闰年余量）
+            let max_allowed = now + chrono::Duration::days((MAX_EXPIRES_IN_DAYS as i64) + 3);
+            if parsed <= now || parsed > max_allowed {
+                return Err(RelayError::invalid_input("invalid expires_at"));
+            }
         }
         Ok(())
     }
@@ -165,6 +187,9 @@ impl CreateKeyInput {
         }
         if let Some(days) = self.expires_in_days {
             body["expires_in_days"] = json!(days);
+        }
+        if let Some(expires_at) = self.chosen_expires_at() {
+            body["expires_at"] = json!(expires_at);
         }
         if let Some(tier) = self.openai_default_service_tier.as_deref() {
             body["openai_default_service_tier"] = json!(tier);
@@ -740,5 +765,40 @@ mod tests {
             bad_whitespace.validate().unwrap_err().kind,
             RelayErrorKind::InvalidRequest
         );
+    }
+
+    #[test]
+    fn create_key_expires_at_validates_rfc3339_future_and_serializes() {
+        let future = (chrono::Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+        let sent = json!({
+            "name": "exact-expiry",
+            "groupId": 3,
+            "expiresAt": future,
+        });
+        let input: CreateKeyInput = serde_json::from_value(sent).unwrap();
+        assert!(input.validate().is_ok());
+        assert_eq!(input.body()["expires_at"], json!(future));
+
+        // 空串按未设置处理
+        let empty = CreateKeyInput {
+            expires_at: Some("   ".into()),
+            ..key_input("k")
+        };
+        assert!(empty.validate().is_ok());
+        assert!(empty.body().get("expires_at").is_none());
+
+        let past = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        let too_far = (chrono::Utc::now() + chrono::Duration::days(3660)).to_rfc3339();
+        for bad in ["not-a-date", "2026-12-20", past.as_str(), too_far.as_str()] {
+            let invalid = CreateKeyInput {
+                expires_at: Some(bad.into()),
+                ..key_input("k")
+            };
+            assert_eq!(
+                invalid.validate().unwrap_err().kind,
+                RelayErrorKind::InvalidRequest,
+                "{bad}"
+            );
+        }
     }
 }

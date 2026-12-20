@@ -42,6 +42,7 @@ export function hubFlagsOf(
     paymentEnabled: settings.paymentEnabled && !settings.paymentBalanceDisabled,
     mcpEnabled: settings.mcpEnabled,
     modelPlazaEnabled: settings.modelPlazaEnabled,
+    availableChannelsEnabled: settings.availableChannelsEnabled,
     channelMonitorEnabled: settings.channelMonitorEnabled,
     pelicanShowcaseEnabled: settings.pelicanShowcaseEnabled,
   };

@@ -14,14 +14,18 @@ use super::client::ApiRequest;
 use super::error::{RelayError, RelayErrorKind};
 use super::RelayAccount;
 
-/// 生图工作台 / 对话工作台 / 网页控制台。
+/// 生图工作台 / 对话工作台 / 网页控制台 / 官方代充商店。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StudioTarget {
     Image,
     Chat,
     Console,
+    Shop,
 }
+
+/// 官方代充商店主域地址（按当前网关域映射，见 `edition::map_url_for_host`）。
+const SHOP_BASE_URL: &str = "https://shop.luchi.cc";
 
 impl StudioTarget {
     pub fn as_str(self) -> &'static str {
@@ -29,6 +33,7 @@ impl StudioTarget {
             Self::Image => "image",
             Self::Chat => "chat",
             Self::Console => "console",
+            Self::Shop => "shop",
         }
     }
 
@@ -37,6 +42,7 @@ impl StudioTarget {
             Self::Image => crate::edition::IMAGE_STUDIO_URL,
             Self::Chat => crate::edition::CHAT_STUDIO_URL,
             Self::Console => crate::edition::HOME_URL,
+            Self::Shop => SHOP_BASE_URL,
         }
     }
 
@@ -150,6 +156,77 @@ fn build_console_sso_url(origin: &str, code: &str, next: Option<&str>) -> Result
     Ok(url)
 }
 
+fn domain_family_for_origin(relay_origin: &str) -> &'static str {
+    match crate::edition::resolve_luchikey_domain(Some(relay_origin)) {
+        Some("luchikeyai.com") => "ai",
+        Some("luchikey.org") => "org",
+        Some("luchikey.cn") => "cn",
+        Some("luchikey.com") => "com",
+        _ => "cc",
+    }
+}
+
+fn normalize_shop_theme(theme: Option<&str>) -> &'static str {
+    if theme
+        .map(str::trim)
+        .is_some_and(|t| t.eq_ignore_ascii_case("dark"))
+    {
+        "dark"
+    } else {
+        "light"
+    }
+}
+
+fn normalize_shop_lang(lang: Option<&str>) -> &'static str {
+    if lang
+        .map(str::trim)
+        .is_some_and(|l| l.to_ascii_lowercase().starts_with("en"))
+    {
+        "en-US"
+    } else {
+        "zh-CN"
+    }
+}
+
+fn build_shop_sso_url(
+    code: &str,
+    relay_origin: &str,
+    theme: Option<&str>,
+    lang: Option<&str>,
+) -> Result<String, RelayError> {
+    let origin = crate::edition::map_url_for_host(SHOP_BASE_URL, Some(relay_origin));
+    let base = Url::parse(&origin)
+        .map_err(|e| RelayError::bad_gateway_address(format!("bad shop origin: {e}")))?;
+    let mut url = base
+        .join("/auth/luchikey-callback")
+        .map_err(|e| RelayError::bad_gateway_address(format!("bad shop callback path: {e}")))?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("code", code);
+        pairs.append_pair("src", domain_family_for_origin(relay_origin));
+        pairs.append_pair("theme", normalize_shop_theme(theme));
+        pairs.append_pair("lang", normalize_shop_lang(lang));
+    }
+    Ok(url.to_string())
+}
+
+fn build_shop_fallback_url(
+    relay_origin: &str,
+    theme: Option<&str>,
+    lang: Option<&str>,
+) -> Result<String, RelayError> {
+    let origin = crate::edition::map_url_for_host(SHOP_BASE_URL, Some(relay_origin));
+    let mut url = Url::parse(&origin)
+        .map_err(|e| RelayError::bad_gateway_address(format!("bad shop origin: {e}")))?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("src", domain_family_for_origin(relay_origin));
+        pairs.append_pair("theme", normalize_shop_theme(theme));
+        pairs.append_pair("lang", normalize_shop_lang(lang));
+    }
+    Ok(url.to_string())
+}
+
 fn can_fallback_plain(kind: RelayErrorKind) -> bool {
     matches!(
         kind,
@@ -219,6 +296,9 @@ impl RelayAccount {
                 format!("failed to open studio at {bare}"),
             )
         };
+        if matches!(target, StudioTarget::Shop) {
+            return self.open_shop_sso_with_async(None, None, open_url).await;
+        }
         if matches!(target, StudioTarget::Console) {
             return Err(RelayError::with_reason(
                 RelayErrorKind::InvalidRequest,
@@ -294,6 +374,118 @@ impl RelayAccount {
             return None;
         }
         build_console_sso_url(self.client.effective_origin(), &code, next_path).ok()
+    }
+
+    /// 申请官方代充商店一次性换票码并用系统浏览器免密打开；发码失败或未登录时降级打开普通商店 URL。
+    /// `code` 仅在 Rust 内消费，绝不返回给 WebView 或写入日志。
+    pub async fn open_shop_sso(
+        &self,
+        app: &tauri::AppHandle,
+        theme: Option<&str>,
+        lang: Option<&str>,
+    ) -> Result<StudioOpenOutcome, RelayError> {
+        self.open_shop_sso_with_async(theme, lang, |url| {
+            let app = app.clone();
+            let url = url.to_string();
+            async move {
+                tokio::task::spawn_blocking(move || crate::host_open::open_url(&app, &url))
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+        })
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn open_shop_sso_with<F>(
+        &self,
+        theme: Option<&str>,
+        lang: Option<&str>,
+        mut open_url: F,
+    ) -> Result<StudioOpenOutcome, RelayError>
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
+        self.open_shop_sso_with_async(theme, lang, |url| {
+            let result = open_url(url);
+            async move { result }
+        })
+        .await
+    }
+
+    async fn open_shop_sso_with_async<F, Fut>(
+        &self,
+        theme: Option<&str>,
+        lang: Option<&str>,
+        mut open_url: F,
+    ) -> Result<StudioOpenOutcome, RelayError>
+    where
+        F: FnMut(&str) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
+        let open_failed = |err: String, relay_origin: &str| {
+            // 只记录裸商店 origin，绝不带一次性换票码
+            let bare = StudioTarget::Shop.fallback_url(relay_origin);
+            log::warn!(
+                "failed to open shop at {bare}: {}",
+                crate::error_for_log(&err)
+            );
+            RelayError::with_reason(
+                RelayErrorKind::Local,
+                "SHOP_OPEN_FAILED",
+                format!("failed to open shop at {bare}"),
+            )
+        };
+
+        match self.mint_handoff_code(StudioTarget::Shop).await {
+            Ok((code, session_id)) => {
+                let active_origin = self.client.effective_origin().to_string();
+                let still_same_session = {
+                    let state = self.state.lock().await;
+                    state
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.id() == session_id)
+                };
+                if !still_same_session {
+                    drop(code);
+                    let fallback = build_shop_fallback_url(&active_origin, theme, lang)?;
+                    if let Err(err) = open_url(&fallback).await {
+                        return Err(open_failed(err, &active_origin));
+                    }
+                    return Ok(StudioOpenOutcome {
+                        outcome: StudioOpenKind::Plain,
+                        fallback_kind: Some(RelayErrorKind::SessionExpired),
+                    });
+                }
+                let sso_url = build_shop_sso_url(&code, &active_origin, theme, lang)?;
+                let opened = open_url(&sso_url).await;
+                drop(sso_url);
+                drop(code);
+                if let Err(err) = opened {
+                    return Err(open_failed(err, &active_origin));
+                }
+                Ok(StudioOpenOutcome {
+                    outcome: StudioOpenKind::SignedIn,
+                    fallback_kind: None,
+                })
+            }
+            Err(error) => {
+                log::debug!(
+                    "shop SSO handoff unavailable, falling back to plain shop URL: {}",
+                    crate::error_for_log(&error.to_string())
+                );
+                let active_origin = self.client.effective_origin();
+                let fallback = build_shop_fallback_url(active_origin, theme, lang)?;
+                if let Err(err) = open_url(&fallback).await {
+                    return Err(open_failed(err, active_origin));
+                }
+                Ok(StudioOpenOutcome {
+                    outcome: StudioOpenKind::Plain,
+                    fallback_kind: Some(error.kind),
+                })
+            }
+        }
     }
 
     async fn mint_handoff_code(&self, target: StudioTarget) -> Result<(String, u64), RelayError> {
@@ -445,5 +637,160 @@ mod unit_tests {
             StudioTarget::Console.origin_for_host("https://sub2api.luchikey.com"),
             "https://sub2api.luchikey.com"
         );
+        assert_eq!(
+            StudioTarget::Shop.origin_for_host("https://sub2api.luchi.cc"),
+            "https://shop.luchi.cc"
+        );
+        assert_eq!(
+            StudioTarget::Shop.origin_for_host("https://luchikeyai.com"),
+            "https://home.luchikey.org"
+        );
+        assert_eq!(
+            StudioTarget::Shop.origin_for_host("https://app.luchikey.org"),
+            "https://home.luchikey.org"
+        );
+        assert_eq!(
+            StudioTarget::Shop.origin_for_host("https://sub2api.luchikey.cn"),
+            "https://shop.luchikey.cn"
+        );
+        assert_eq!(
+            StudioTarget::Shop.origin_for_host("https://sub2api.luchikey.com"),
+            "https://shop.luchikey.com"
+        );
+    }
+
+    #[test]
+    fn builds_shop_sso_and_fallback_urls_across_all_domain_families() {
+        let sso = build_shop_sso_url(
+            "handoff_token_012345",
+            "https://luchikeyai.com",
+            Some("dark"),
+            Some("en"),
+        )
+        .unwrap();
+        assert_eq!(
+            sso,
+            "https://home.luchikey.org/auth/luchikey-callback?code=handoff_token_012345&src=ai&theme=dark&lang=en-US"
+        );
+
+        let sso_cc = build_shop_sso_url(
+            "handoff_token_012345",
+            "https://sub2api.luchi.cc",
+            None,
+            Some("zh-TW"),
+        )
+        .unwrap();
+        assert_eq!(
+            sso_cc,
+            "https://shop.luchi.cc/auth/luchikey-callback?code=handoff_token_012345&src=cc&theme=light&lang=zh-CN"
+        );
+
+        let fb_org = build_shop_fallback_url("https://app.luchikey.org", Some("DARK"), None)
+            .unwrap();
+        assert_eq!(
+            fb_org,
+            "https://home.luchikey.org/?src=org&theme=dark&lang=zh-CN"
+        );
+        let fb_cn =
+            build_shop_fallback_url("https://sub2api.luchikey.cn", Some("light"), Some("en-GB"))
+                .unwrap();
+        assert_eq!(
+            fb_cn,
+            "https://shop.luchikey.cn/?src=cn&theme=light&lang=en-US"
+        );
+        let fb_com =
+            build_shop_fallback_url("https://sub2api.luchikey.com", None, None).unwrap();
+        assert_eq!(
+            fb_com,
+            "https://shop.luchikey.com/?src=com&theme=light&lang=zh-CN"
+        );
+    }
+
+    #[tokio::test]
+    async fn open_shop_sso_uses_handoff_code_and_falls_back_when_unavailable() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = srv.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = srv.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    assert!(req.contains(r#""target":"shop""#));
+                    let body = r#"{"code":0,"message":"ok","data":{"code":"shop_handoff_token_012345","expires_in":120}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::super::session::SessionStore::new(
+            Some(dir.path().join("relay-account.json")),
+            Some(Box::new(super::super::secrets::memory::MemoryStore::default())),
+            "127.0.0.1".to_string(),
+        );
+        let client = super::super::client::GatewayClient::new(&format!("http://127.0.0.1:{port}"))
+            .unwrap();
+        let account = RelayAccount::new(client, store);
+
+        // 1) 未登录时自动降级打开普通商店 URL
+        let mut opened = Vec::new();
+        let fallback_outcome = account
+            .open_shop_sso_with(Some("dark"), Some("en-US"), |url| {
+                opened.push(url.to_string());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(fallback_outcome.outcome, StudioOpenKind::Plain);
+        assert_eq!(
+            fallback_outcome.fallback_kind,
+            Some(RelayErrorKind::NotSignedIn)
+        );
+        assert_eq!(
+            opened.last().map(String::as_str),
+            Some("https://shop.luchi.cc/?src=cc&theme=dark&lang=en-US")
+        );
+
+        // 2) 已登录时通过 studio-handoff(target="shop") 打开一次性回调 URL
+        account
+            .establish_async(
+                super::super::types::AuthTokens {
+                    access_token: "at-shop".into(),
+                    refresh_token: None,
+                    expires_in: Some(3600),
+                    user: Some(super::super::types::AccountUser {
+                        id: 1,
+                        email: "u@example.com".into(),
+                        username: "u".into(),
+                    }),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let signed_in_outcome = account
+            .open_shop_sso_with(Some("dark"), Some("zh-CN"), |url| {
+                opened.push(url.to_string());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(signed_in_outcome.outcome, StudioOpenKind::SignedIn);
+        assert_eq!(signed_in_outcome.fallback_kind, None);
+        assert_eq!(
+            opened.last().map(String::as_str),
+            Some("https://shop.luchi.cc/auth/luchikey-callback?code=shop_handoff_token_012345&src=cc&theme=dark&lang=zh-CN")
+        );
+
+        task.abort();
     }
 }

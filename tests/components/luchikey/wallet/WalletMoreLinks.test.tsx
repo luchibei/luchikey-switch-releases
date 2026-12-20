@@ -9,6 +9,7 @@ import type { AffiliateDetail } from "@/lib/api/relayAffiliate";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
+const openShopSso = vi.hoisted(() => vi.fn());
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const ticketsApi = vi.hoisted(() => ({ summary: vi.fn() }));
 const affiliateApi = vi.hoisted(() => ({ detail: vi.fn(), transfer: vi.fn() }));
@@ -31,6 +32,7 @@ const toast = vi.hoisted(() => ({
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
+  openShopSso,
 }));
 vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
@@ -139,6 +141,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ size: 21, path: "M0 0h7v1h-7z" });
   openExternal.mockReset().mockResolvedValue(undefined);
+  openShopSso.mockReset().mockRejectedValue(new Error("sso unavailable"));
   openConsole.mockReset().mockResolvedValue(undefined);
   support.openTickets.mockReset();
   support.enabled = true;
@@ -320,8 +323,9 @@ describe("WalletMoreLinks", () => {
     expect(couponsApi.mine).not.toHaveBeenCalled();
   });
 
-  it("opens the member shop in the browser and points to the redeem box", async () => {
+  it("opens the member shop via SSO when available and falls back to plain URL", async () => {
     const user = userEvent.setup();
+    openShopSso.mockResolvedValueOnce(undefined);
     renderLinks(vi.fn());
 
     const shop = await screen.findByRole("button", { name: /会员代充/ });
@@ -329,9 +333,17 @@ describe("WalletMoreLinks", () => {
     expect(trailing(shop)).toBe("external");
 
     await user.click(shop);
-    expect(openExternal).toHaveBeenCalledWith(SHOP_URL);
+    await waitFor(() =>
+      expect(openShopSso).toHaveBeenCalledWith("light", "zh-CN"),
+    );
+    expect(openExternal).not.toHaveBeenCalled();
     expect(openConsole).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
+
+    // SSO 失败时优雅回退到普通商店 URL
+    openShopSso.mockRejectedValueOnce(new Error("handoff failed"));
+    await user.click(shop);
+    await waitFor(() => expect(openExternal).toHaveBeenCalledWith(SHOP_URL));
   });
 
   it("gives the shop address when the browser does not open", async () => {

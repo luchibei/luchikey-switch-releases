@@ -106,6 +106,7 @@ export function PriceModelMeta({
   officialTiersOpen,
   onToggleOfficialTiers,
   officialDisplayCurrency,
+  officialSourceCurrency = "USD",
   usdToCnyRate,
   serverTimezone,
 }: {
@@ -121,6 +122,7 @@ export function PriceModelMeta({
   officialTiersOpen: boolean;
   onToggleOfficialTiers: () => void;
   officialDisplayCurrency: PriceDisplayCurrency;
+  officialSourceCurrency?: PriceDisplayCurrency;
   usdToCnyRate: number;
   serverTimezone?: string;
 }) {
@@ -144,7 +146,12 @@ export function PriceModelMeta({
 
   const fmtSite = (amount: number) => formatSiteCnyAmount(amount);
   const fmtOfficial = (amount: number) =>
-    formatModelAmount(amount, officialDisplayCurrency, usdToCnyRate);
+    formatModelAmount(
+      amount,
+      officialDisplayCurrency,
+      usdToCnyRate,
+      officialSourceCurrency,
+    );
 
   const tierHintText =
     model.longContextBasis === "marginal"

@@ -23,7 +23,7 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../account/accountQueries";
-import { relayQueryKeys } from "../account/queries";
+import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import {
   INITIAL_BULK_EDIT_VALUES,
   bulkUpdateFromForm,
@@ -100,6 +100,8 @@ function BulkEditBody({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
+  const multiGroupEnabled =
+    usePublicSettings().data?.apiKeyMultiGroupEnabled !== false;
   const [targets, setTargets] = useState<readonly RelayApiKey[]>(initialKeys);
   const [values, setValues] = useState<BulkEditFormValues>(
     INITIAL_BULK_EDIT_VALUES,
@@ -130,7 +132,10 @@ function BulkEditBody({
 
   const submit = async () => {
     if (inFlightRef.current || busy) return;
-    const diff = bulkUpdateFromForm(values);
+    const effectiveValues = multiGroupEnabled
+      ? values
+      : { ...values, applyExtraGroups: false, extraGroupIds: [] };
+    const diff = bulkUpdateFromForm(effectiveValues);
     if ("problem" in diff) {
       if (diff.problem === "nothingChecked") {
         setError(t("luchikey.keyTools.bulk.nothingChecked"));
@@ -227,7 +232,7 @@ function BulkEditBody({
                 );
               }}
             />
-            {values.groupId && groups.length > 1 && (
+            {multiGroupEnabled && values.groupId && groups.length > 1 && (
               <div className="flex flex-col gap-2 pt-1">
                 <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-medium text-[var(--lk-ink-2)]">
                   <Checkbox
@@ -243,6 +248,7 @@ function BulkEditBody({
                     onChange={(next) => set("extraGroupIds", next)}
                     groups={groups}
                     groupRates={groupRates}
+                    multiGroupEnabled={multiGroupEnabled}
                   />
                 )}
               </div>

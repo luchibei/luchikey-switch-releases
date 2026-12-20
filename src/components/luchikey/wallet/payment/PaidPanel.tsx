@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { CircleCheck, ListOrdered } from "lucide-react";
+import { CircleCheck, FileText, ListOrdered } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
@@ -11,6 +11,8 @@ import type { CreatedOrder, PaymentOrder } from "@/lib/api/relayPayment";
 import { formatUsd } from "@/lib/luchikey/format";
 import { formatPayAmount } from "@/lib/luchikey/payment";
 import { relayQueryKeys } from "../../account/queries";
+import { openInvoicesPage } from "../../invoices/invoiceIntent";
+import { invoiceQueryKeys } from "../../invoices/invoiceQueries";
 import { LotteryAfterCredit } from "../../lottery/LotteryAfterCredit";
 import { lotteryQueryKeys } from "../../lottery/lotteryQueries";
 import { PaidFacts } from "./PaidFacts";
@@ -20,7 +22,11 @@ import { PaidFacts } from "./PaidFacts";
  * 兑换记录里多一条「+$x」；扫码付款时窗口一直在前台，这里不刷新就要等用户自己点「刷新」）。
  * 余额充值到账时网关在同一个事务里发抽奖次数：抽奖也一起刷新（订阅单不发）。
  */
-export function useCreditedRefresh(credited: boolean, isSubscription: boolean) {
+export function useCreditedRefresh(
+  credited: boolean,
+  isSubscription: boolean,
+  isInvoiceFee = false,
+) {
   const queryClient = useQueryClient();
   const refreshed = useRef(false);
   useEffect(() => {
@@ -33,12 +39,13 @@ export function useCreditedRefresh(credited: boolean, isSubscription: boolean) {
       relayQueryKeys.pricing,
       relayQueryKeys.platformQuotas,
       relayQueryKeys.redeemHistory,
-      ...(isSubscription ? [] : [lotteryQueryKeys.all]),
+      ...(isInvoiceFee ? [invoiceQueryKeys.all] : []),
+      ...(isSubscription || isInvoiceFee ? [] : [lotteryQueryKeys.all]),
     ];
     keys.forEach(
       (queryKey) => void queryClient.invalidateQueries({ queryKey }),
     );
-  }, [credited, isSubscription, queryClient]);
+  }, [credited, isSubscription, isInvoiceFee, queryClient]);
 }
 
 interface PaidPanelProps {
@@ -61,39 +68,76 @@ export function PaidPanel({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const isSubscription = order.orderType === "subscription";
+  const isInvoiceFee = order.orderType === "invoice_fee";
   const payAmount = formatPayAmount(order.payAmount, order.currency, locale);
   return (
     <>
       <DialogHeading
         icon={CircleCheck}
         tone="green"
-        title={t(
-          credited ? "luchikey.pay.paidTitle" : "luchikey.pay.creditingTitle",
-        )}
-        description={
-          isSubscription
-            ? t("luchikey.subscriptions.subPaidNotice")
+        title={
+          isInvoiceFee
+            ? t("luchikey.invoiceFeeOrder.paidTitle", {
+                defaultValue: "开票服务费已支付",
+              })
             : t(
                 credited
-                  ? "luchikey.pay.paidSubtitle"
-                  : "luchikey.pay.creditingSubtitle",
-                { amount: formatUsd(order.amount, locale) },
+                  ? "luchikey.pay.paidTitle"
+                  : "luchikey.pay.creditingTitle",
               )
+        }
+        description={
+          isInvoiceFee
+            ? t(
+                credited
+                  ? "luchikey.invoiceFeeOrder.paidSubtitle"
+                  : "luchikey.invoiceFeeOrder.creditingSubtitle",
+                {
+                  defaultValue: credited
+                    ? "发票申请已自动进入待审核队列"
+                    : "正在同步发票审核状态…",
+                },
+              )
+            : isSubscription
+              ? t("luchikey.subscriptions.subPaidNotice")
+              : t(
+                  credited
+                    ? "luchikey.pay.paidSubtitle"
+                    : "luchikey.pay.creditingSubtitle",
+                  { amount: formatUsd(order.amount, locale) },
+                )
         }
       />
       <div className="flex flex-col items-center gap-3 px-7 py-3">
         <p className="lk-num m-0 text-center text-[32px] font-extrabold leading-10 text-[var(--lk-status-ok-fg)]">
-          {isSubscription ? payAmount : `+${formatUsd(order.amount, locale)}`}
+          {isSubscription || isInvoiceFee
+            ? payAmount
+            : `+${formatUsd(order.amount, locale)}`}
         </p>
         <PaidFacts order={order} latest={latest} credited={credited} />
-        {credited && !isSubscription && (
+        {credited && !isSubscription && !isInvoiceFee && (
           <LotteryAfterCredit variant="recharge" onBeforeOpen={onClose} />
         )}
       </div>
       <DialogActions>
-        <PillButton variant="outline" icon={ListOrdered} onClick={onOpenOrders}>
-          {t("luchikey.pay.openOrders")}
-        </PillButton>
+        {isInvoiceFee ? (
+          <PillButton
+            variant="outline"
+            icon={FileText}
+            onClick={() => {
+              onClose();
+              openInvoicesPage({ source: "shop" });
+            }}
+          >
+            {t("luchikey.invoiceFeeOrder.viewInvoice", {
+              defaultValue: "查看发票",
+            })}
+          </PillButton>
+        ) : (
+          <PillButton variant="outline" icon={ListOrdered} onClick={onOpenOrders}>
+            {t("luchikey.pay.openOrders")}
+          </PillButton>
+        )}
         <PillButton onClick={onClose}>{t("luchikey.pay.done")}</PillButton>
       </DialogActions>
     </>

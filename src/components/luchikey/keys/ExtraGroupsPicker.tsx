@@ -1,12 +1,15 @@
-import { useId, useState } from "react";
+import { useCallback, useContext, useId, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
+import { QueryClientContext } from "@tanstack/react-query";
 import { TriangleAlert, X } from "lucide-react";
 import { FIELD_CLASS, FIELD_LABEL_CLASS } from "@/components/luchikey/kit";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import type { RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
+import type { GatewaySettings } from "@/lib/api/relayUsage";
 import { cn } from "@/lib/utils";
+import { relayQueryKeys } from "../account/queries";
 import { groupLabel } from "./groupLabel";
 
 /** 一把 Key 最多几个分组（网关的上限，含主分组） */
@@ -24,6 +27,25 @@ interface ExtraGroupsPickerProps {
   groups: readonly RelayGroup[];
   groupRates?: RelayGroupRates;
   disabled?: boolean;
+  /** 是否启用多分组选择（默认读 `publicSettings.apiKeyMultiGroupEnabled`，老网关缺省为 true） */
+  multiGroupEnabled?: boolean;
+}
+
+/** 被动读取已缓存的公开设置中是否启用多分组（未加载或老网关默认 true） */
+function useCachedMultiGroupEnabled(): boolean {
+  const queryClient = useContext(QueryClientContext);
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      queryClient ? queryClient.getQueryCache().subscribe(listener) : () => {},
+    [queryClient],
+  );
+  const getSnapshot = useCallback(
+    () =>
+      queryClient?.getQueryData<GatewaySettings>(relayQueryKeys.publicSettings)
+        ?.apiKeyMultiGroupEnabled ?? true,
+    [queryClient],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, () => true);
 }
 
 /** 选中的其他分组里，不在「能用的分组」里的（已停用或没权限了）：要去掉才能保存 */
@@ -48,12 +70,18 @@ export function ExtraGroupsPicker({
   groups,
   groupRates,
   disabled = false,
+  multiGroupEnabled,
 }: ExtraGroupsPickerProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const legendId = useId();
   const searchId = useId();
   const [search, setSearch] = useState("");
+  const cachedMultiGroupEnabled = useCachedMultiGroupEnabled();
+  const allowMultiGroup = multiGroupEnabled ?? cachedMultiGroupEnabled;
+  if (!allowMultiGroup && value.length === 0) {
+    return null;
+  }
   // 列表没取到时什么都判断不了：只读，不把已有的分组说成停用
   const loaded = groups.length > 0;
   const byId = new Map(groups.map((group) => [group.id, group]));
@@ -141,7 +169,7 @@ export function ExtraGroupsPicker({
           )}
         </div>
       )}
-      {options.length >= SEARCH_FROM && (
+      {allowMultiGroup && options.length >= SEARCH_FROM && (
         <Input
           id={searchId}
           aria-label={t("luchikey.extraGroups.search")}
@@ -155,7 +183,7 @@ export function ExtraGroupsPicker({
           className={cn(FIELD_CLASS, "h-9")}
         />
       )}
-      {!loaded ? (
+      {!allowMultiGroup ? null : !loaded ? (
         <p className="m-0 text-[12px] leading-4 text-[var(--lk-status-warn-fg)]">
           {t("luchikey.extraGroups.notLoaded")}
         </p>
@@ -181,7 +209,7 @@ export function ExtraGroupsPicker({
           ))}
         </ul>
       )}
-      {full && (
+      {allowMultiGroup && full && (
         <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
           {t("luchikey.extraGroups.limitReached", { max: MAX_KEY_GROUPS })}
         </p>

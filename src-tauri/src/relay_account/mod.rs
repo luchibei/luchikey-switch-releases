@@ -27,9 +27,12 @@ mod tests_parity;
 
 use tokio::sync::Mutex;
 
-pub use auth::{LoginInput, LoginOutcome, LogoutOutcome};
+pub use auth::{
+    LoginInput, LoginOutcome, LoginWithCodeInput, LoginWithCodeOutcome, LogoutOutcome,
+};
 pub(crate) use browser_auth::deliver_browser_auth_deeplink;
 pub use browser_auth::{cancel_browser_auth, BrowserAuthMode};
+pub(crate) use endpoints::validate_usage_export_query;
 pub use endpoints::CallArgs;
 pub use error::{RelayError, RelayErrorKind};
 pub(crate) use mcp::{

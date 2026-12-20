@@ -17,6 +17,7 @@ const openers = vi.hoisted(() => ({
   openOrders: vi.fn(),
   openTopUp: vi.fn(),
   openContact: vi.fn(),
+  openInvoices: vi.fn(),
 }));
 const clipboard = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
 const toast = vi.hoisted(() => ({
@@ -61,6 +62,9 @@ vi.mock("@/components/luchikey/wallet/payment/PaymentCenter", () => ({
     openTopUp: openers.openTopUp,
     openOrders: openers.openOrders,
   }),
+}));
+vi.mock("@/components/luchikey/invoices/invoiceIntent", () => ({
+  openInvoicesPage: openers.openInvoices,
 }));
 vi.mock("@/lib/clipboard", () => clipboard);
 vi.mock("@/lib/toast", () => ({ toast }));
@@ -111,6 +115,12 @@ describe("NavPills", () => {
       screen.getByRole("button", { name: "全部功能" }),
     ).toHaveAccessibleDescription("还能抽 2 次");
   });
+
+  it("highlights All features as parent when viewing lkInvoices", () => {
+    render(<NavPills view="lkInvoices" onSelectPage={vi.fn()} />);
+    const all = screen.getByRole("button", { name: "全部功能" });
+    expect(all).toHaveAttribute("aria-current", "true");
+  });
 });
 
 describe("AccountMenu", () => {
@@ -130,6 +140,7 @@ describe("AccountMenu", () => {
 
   it.each([
     ["我的订单", () => expect(openers.openOrders).toHaveBeenCalledTimes(1)],
+    ["自助开票", () => expect(openers.openInvoices).toHaveBeenCalledTimes(1)],
     ["联系客服", () => expect(openers.openContact).toHaveBeenCalledTimes(1)],
   ] as const)("opens %s from the menu", async (name, check) => {
     const user = userEvent.setup();
@@ -137,6 +148,16 @@ describe("AccountMenu", () => {
     await openAccountMenu(user);
     await user.click(await screen.findByRole("menuitem", { name }));
     check();
+  });
+
+  it("uses explicit onOpenInvoices callback when provided", async () => {
+    const user = userEvent.setup();
+    const onOpenInvoices = vi.fn();
+    render(<AccountMenu onOpenInvoices={onOpenInvoices} />);
+    await openAccountMenu(user);
+    await user.click(await screen.findByRole("menuitem", { name: "自助开票" }));
+    expect(onOpenInvoices).toHaveBeenCalledTimes(1);
+    expect(openers.openInvoices).not.toHaveBeenCalled();
   });
 
   it("leaves the id out when the account has none", async () => {

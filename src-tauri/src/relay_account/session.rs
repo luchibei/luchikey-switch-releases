@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::client::ApiRequest;
+use super::client::{ApiRequest, BinaryResponse};
 use super::error::{RelayError, RelayErrorKind};
 use super::secrets::{self, SecretStore};
 use super::types::{AccountUser, AuthTokens};
@@ -696,6 +696,50 @@ impl RelayAccount {
         }
     }
 
+    /// 带访问令牌的二进制下载请求（发票 PDF/原件、用量 CSV 导出）：401 时刷新一次再试一次，
+    /// 访问令牌绝不暴露给前端。
+    pub(crate) async fn authed_binary(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(String, String)],
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<BinaryResponse, RelayError> {
+        let (token, session_id) = self.access_token_for_session(None).await?;
+        match self
+            .client
+            .send_binary_with_query(
+                method.clone(),
+                path,
+                query,
+                Some(&token),
+                max_bytes,
+                timeout,
+            )
+            .await
+        {
+            Err(error) if error.is_unauthorized() => {}
+            other => return other,
+        }
+        let token = self.refresh_after_unauthorized(&token, session_id).await?;
+        match self
+            .client
+            .send_binary_with_query(method, path, query, Some(&token), max_bytes, timeout)
+            .await
+        {
+            Err(error) if error.is_unauthorized() => {
+                log::info!("relay account: gateway keeps rejecting the session ({error})");
+                self.forget_if_access_token_matches(&token).await;
+                Err(RelayError {
+                    kind: RelayErrorKind::SessionExpired,
+                    ..error
+                })
+            }
+            other => other,
+        }
+    }
+
     /// 能用的访问令牌和这次登录的编号（到期了先走单飞刷新，不持 `state` 锁等网络与磁盘）。
     async fn access_token_for_session(
         &self,
@@ -1173,5 +1217,96 @@ mod tests {
             authed_err.reason.as_deref(),
             Some("credential_store_transient")
         );
+    }
+
+    #[tokio::test]
+    async fn authed_binary_refreshes_once_on_401_and_retries() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = srv.local_addr().unwrap().port();
+        let refresh_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let refresh_hits_c = Arc::clone(&refresh_hits);
+
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = srv.accept().await {
+                let rh = Arc::clone(&refresh_hits_c);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("POST /api/v1/auth/refresh ") {
+                        rh.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let body = r#"{"code":0,"message":"ok","data":{"access_token":"at-fresh","refresh_token":"rt_fresh","expires_in":3600,"user":{"id":42,"email":"u@example.com","username":"u"}}}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    } else if req.starts_with("GET /api/v1/invoices/7/files/pdf ") {
+                        if req.contains("Bearer at-fresh") || req.contains("bearer at-fresh") {
+                            let pdf = b"%PDF-1.7\nok";
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"inv-7.pdf\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                pdf.len()
+                            );
+                            let _ = stream.write_all(hdr.as_bytes()).await;
+                            let _ = stream.write_all(pdf).await;
+                        } else {
+                            let body = r#"{"code":"TOKEN_EXPIRED","message":"Token has expired"}"#;
+                            let resp = format!(
+                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            Some(dir.path().join("relay-account.json")),
+            Some(Box::new(super::super::secrets::memory::MemoryStore::default())),
+            "127.0.0.1".to_string(),
+        );
+        let client = crate::relay_account::GatewayClient::new(&format!("http://127.0.0.1:{port}"))
+            .unwrap();
+        let account = RelayAccount::new(client, store);
+        account
+            .establish_async(
+                AuthTokens {
+                    access_token: "at-stale".into(),
+                    refresh_token: Some("rt_old".into()),
+                    expires_in: Some(3600),
+                    user: Some(AccountUser {
+                        id: 42,
+                        email: "u@example.com".into(),
+                        username: "u".into(),
+                    }),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let res = account
+            .authed_binary(
+                reqwest::Method::GET,
+                "/invoices/7/files/pdf",
+                &[],
+                1024,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.bytes, b"%PDF-1.7\nok");
+        assert_eq!(res.filename.as_deref(), Some("inv-7.pdf"));
+        assert_eq!(refresh_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        task.abort();
     }
 }

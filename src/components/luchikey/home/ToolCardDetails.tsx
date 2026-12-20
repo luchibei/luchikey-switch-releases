@@ -23,6 +23,7 @@ import { isKnownKeyStatus, keyStatusTone } from "@/lib/luchikey/keyTools";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { AppMode, CodexWebSocketState } from "@/types/proxy";
+import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
 
 const LINE_CLASS = "m-0 truncate text-[12.5px] leading-[18px]";
 
@@ -163,6 +164,8 @@ export function ToolCardDetails({
   onFixKey,
 }: ToolCardDetailsProps) {
   const { t } = useTranslation();
+  const effectiveOrigin =
+    useOptionalRelayAccount()?.status?.effectiveOrigin ?? undefined;
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestResultState | null>(null);
   const mountedRef = useRef(true);
@@ -191,7 +194,9 @@ export function ToolCardDetails({
     setTestResult(null);
     const startedAt = Date.now();
     try {
-      const res = await checkRelayKey(targetKey);
+      const res = effectiveOrigin
+        ? await checkRelayKey(targetKey, effectiveOrigin)
+        : await checkRelayKey(targetKey);
       if (!mountedRef.current || latestKeyRef.current !== targetKey) return;
       const ms = Math.max(1, Date.now() - startedAt);
       if (res.status === "ok") {
@@ -573,7 +578,9 @@ export function ToolCardDetails({
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-[var(--lk-ink-3)]">
                     {option.price && option.price > 0
-                      ? `$${option.price}/次`
+                      ? t("luchikey.tools.codexImagePerCallPrice", {
+                          price: option.price,
+                        })
                       : ""}
                     {option.id === codexImageSelection.currentId && (
                       <Check

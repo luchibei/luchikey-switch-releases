@@ -15,6 +15,9 @@ const paymentApi = vi.hoisted(() => ({
   cancel: vi.fn(),
   requestRefund: vi.fn(),
 }));
+const invoicesApi = vi.hoisted(() => ({
+  orders: vi.fn(),
+}));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
@@ -28,6 +31,10 @@ const copyText = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api/relayPayment", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayPayment")>()),
   paymentApi,
+}));
+vi.mock("@/lib/api/relayInvoices", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayInvoices")>()),
+  invoicesApi,
 }));
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
@@ -86,6 +93,13 @@ function row(title: string): HTMLElement {
 }
 
 function renderDialog(orders: PaymentOrder[], onResume = vi.fn()) {
+  invoicesApi.orders.mockReset().mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 20,
+    pages: 0,
+  });
   paymentApi.myOrders.mockResolvedValue({
     items: orders,
     total: orders.length,

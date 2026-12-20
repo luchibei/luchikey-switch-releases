@@ -6,6 +6,8 @@ import {
   Check,
   ChevronDown,
   Copy,
+  FileText,
+  Globe,
   Headset,
   Languages,
   LifeBuoy,
@@ -38,8 +40,13 @@ import { useTicketSummary } from "../account/supportQueries";
 import { initialOf, isInlineImage } from "../accountPage/profile/avatar";
 import { useContactSupport } from "../support/contact/ContactCenter";
 import { useSupportCenter } from "../support/SupportCenter";
+import { openInvoicesPage } from "../invoices/invoiceIntent";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { LanguageRadioItems } from "./LanguageMenu";
+import {
+  MirrorOriginMenuItems,
+  useMirrorOriginSwitch,
+} from "./MirrorOriginMenu";
 import { useQuickLanguage } from "./useQuickLanguage";
 
 /** 标题条上的白色小胶囊（账号、登录） */
@@ -67,17 +74,20 @@ function useCachedAvatarUrl(): string | null {
 interface AccountMenuProps {
   /** 打开「账号与安全」页（不给时菜单里没有这一项） */
   onOpenAccount?: () => void;
+  /** 打开「自助开票」页（未给时通过应用内路由跳转到 `lkInvoices`） */
+  onOpenInvoices?: () => void;
   /** 打开「服务状态」页 */
   onOpenStatus?: () => void;
 }
 
 /**
  * 标题条右边的账号：没登录是「登录」；登录了是头像 + 邮箱的胶囊，点开菜单里是用户 ID（点了复制）、
- * 账号与安全、我的订单；我的工单、联系客服、服务状态；和退出登录（退出前确认：
+ * 账号与安全、我的订单、自助开票；我的工单、联系客服、服务状态；和退出登录（退出前确认：
  * 已配置给工具的 Key 不受影响）。
  */
 export function AccountMenu({
   onOpenAccount,
+  onOpenInvoices,
   onOpenStatus,
 }: AccountMenuProps = {}) {
   const { t } = useTranslation();
@@ -100,6 +110,7 @@ export function AccountMenu({
       email={status?.user?.email ?? ""}
       userId={status?.user?.id}
       onOpenAccount={onOpenAccount}
+      onOpenInvoices={onOpenInvoices}
       onOpenStatus={onOpenStatus}
     />
   );
@@ -113,6 +124,7 @@ function AccountPill({
   email,
   userId,
   onOpenAccount,
+  onOpenInvoices,
   onOpenStatus,
 }: AccountMenuProps & { email: string; userId?: number }) {
   const { t } = useTranslation();
@@ -122,6 +134,7 @@ function AccountPill({
     changing: changingLanguage,
     change: changeLanguage,
   } = useQuickLanguage();
+  const mirror = useMirrorOriginSwitch(true);
   const currentLangEntry =
     LANGUAGES.find((item) => item.id === language) ?? LANGUAGES[0];
   const support = useSupportCenter();
@@ -226,6 +239,18 @@ function AccountPill({
             <ReceiptText className="me-2 h-4 w-4" aria-hidden />
             {t("luchikey.hub.menu.orders")}
           </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              if (onOpenInvoices) {
+                onOpenInvoices();
+              } else {
+                openInvoicesPage();
+              }
+            }}
+          >
+            <FileText className="me-2 h-4 w-4" aria-hidden />
+            {t("luchikey.invoices.title")}
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
           {/* 网关开了工单才有：客服回了的显示数字 */}
           {support.enabled && (
@@ -254,6 +279,27 @@ function AccountPill({
               {t("luchikey.status.title")}
             </DropdownMenuItem>
           )}
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger
+              data-testid="lk-account-mirror-submenu"
+              className="min-[960px]:hidden"
+            >
+              <Globe className="me-2 h-4 w-4" aria-hidden />
+              <span className="flex-1 truncate">
+                {mirror.mirrorDomain?.display ??
+                  t("luchikey.shell.mirrorMenuLabel")}
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="min-w-[220px]">
+              <MirrorOriginMenuItems
+                availableOrigins={mirror.availableOrigins}
+                preferredOrigin={mirror.preferredOrigin}
+                effectiveOrigin={mirror.effectiveOrigin}
+                switching={mirror.switching}
+                onSelect={(target) => void mirror.selectMirror(target)}
+              />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
           <DropdownMenuSub>
             <DropdownMenuSubTrigger className="min-[1000px]:hidden">
               <Languages className="me-2 h-4 w-4" aria-hidden />

@@ -854,7 +854,7 @@ describe("PricesPage", () => {
       expect(await screen.findByText("受保护广场说明")).toBeInTheDocument();
     });
 
-    it("switches to Available Channels tab and displays channels or legacy fallback", async () => {
+    it("switches to Available Channels tab when enabled and hides it by default", async () => {
       mockInvoke.mockImplementation(
         async (cmd: string, args?: { endpoint?: string }) => {
           if (cmd === "relay_account_status") {
@@ -867,7 +867,10 @@ describe("PricesPage", () => {
             };
           }
           if (cmd === "relay_call" && args?.endpoint === "settings.public") {
-            return { model_plaza_enabled: true };
+            return {
+              model_plaza_enabled: true,
+              available_channels_enabled: true,
+            };
           }
           if (cmd === "relay_call" && args?.endpoint === "pricing.list") {
             return {
@@ -1034,6 +1037,189 @@ describe("PricesPage", () => {
         await screen.findByText(/最划算：恒定平价组（1×）/),
       ).toBeInTheDocument();
       expect(screen.getByText(/输入 ¥3\.00/)).toBeInTheDocument();
+    });
+
+    it("hides Available Channels tab when available_channels_enabled is absent and loads V2 performance on expanded group", async () => {
+      mockInvoke.mockImplementation(
+        async (cmd: string, args?: { endpoint?: string; args?: { query?: Record<string, string> } }) => {
+          if (cmd === "relay_account_status") {
+            return {
+              signedIn: true,
+              remembered: true,
+              twoFactorPending: false,
+              host: "sub2api.luchikey.com",
+              user: { id: 1, email: "user@example.com", username: "" },
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+            return { model_plaza_enabled: true };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "pricing.list") {
+            return {
+              description: "",
+              mode: "v2",
+              performance_enabled: true,
+              usd_to_cny_rate: 7.2,
+              usd_to_cny_rate_defaulted: false,
+              currency: null,
+              groups: [
+                {
+                  id: 7,
+                  name: "V2 高速组",
+                  description: "",
+                  platform: "anthropic",
+                  subscription_type: "standard",
+                  rate_multiplier: 1,
+                  models: [
+                    {
+                      name: "claude-sonnet-4",
+                      platform: "anthropic",
+                      pricing: {
+                        billing_mode: "token",
+                        input_price: 0.000003,
+                        output_price: 0.000015,
+                      },
+                    },
+                  ],
+                },
+              ],
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "pricing.performance") {
+            return {
+              start: "2026-12-20T00:00:00Z",
+              bucket_seconds: 3600,
+              summary: {
+                success_rate: 99.6,
+                avg_ttft_ms: 380,
+                avg_latency_ms: 1420,
+              },
+              buckets: [],
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "groups.rates") {
+            return {};
+          }
+          if (cmd === "relay_groups_list") {
+            return [];
+          }
+          return null;
+        },
+      );
+
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <PricesPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText("V2 高速组")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "可用渠道" })).toBeNull();
+      const perf = await screen.findByTestId("lk-group-perf-7");
+      expect(perf).toHaveTextContent("成功率 99.6%");
+      expect(perf).toHaveTextContent("首字 380ms");
+      expect(perf).toHaveTextContent("平均耗时 1.42s");
+
+      // Group-level performance request must NOT send platform without model
+      const perfCall = mockInvoke.mock.calls.find(
+        (call) =>
+          call[0] === "relay_call" &&
+          (call[1] as { endpoint?: string })?.endpoint ===
+            "pricing.performance",
+      );
+      expect(perfCall?.[1]).toEqual({
+        endpoint: "pricing.performance",
+        args: { query: { group_id: "7" } },
+      });
+    });
+
+    it("renders <=1% success_rate as severe failure instead of multiplying by 100", async () => {
+      mockInvoke.mockImplementation(
+        async (cmd: string, args?: { endpoint?: string }) => {
+          if (cmd === "relay_account_status") {
+            return {
+              signedIn: true,
+              remembered: true,
+              twoFactorPending: false,
+              host: "sub2api.luchikey.com",
+              user: { id: 1, email: "user@example.com", username: "" },
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+            return {
+              model_plaza_enabled: true,
+              available_channels_enabled: false,
+              model_plaza_mode: "v2",
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "pricing.list") {
+            return {
+              description: "",
+              mode: "v2",
+              performance_enabled: true,
+              usd_to_cny_rate: 7.2,
+              usd_to_cny_rate_defaulted: false,
+              currency: null,
+              groups: [
+                {
+                  id: 9,
+                  name: "故障组",
+                  description: "",
+                  platform: "anthropic",
+                  subscription_type: "standard",
+                  rate_multiplier: 1,
+                  models: [
+                    {
+                      name: "claude-sonnet-4",
+                      platform: "anthropic",
+                      pricing: {
+                        billing_mode: "token",
+                        input_price: 0.000003,
+                        output_price: 0.000015,
+                      },
+                    },
+                  ],
+                },
+              ],
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "pricing.performance") {
+            return {
+              start: "2026-12-20T00:00:00Z",
+              bucket_seconds: 3600,
+              summary: {
+                success_rate: 1.0,
+                avg_ttft_ms: 950,
+                avg_latency_ms: 4200,
+              },
+              buckets: [],
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "groups.rates") {
+            return {};
+          }
+          if (cmd === "relay_groups_list") {
+            return [];
+          }
+          return null;
+        },
+      );
+
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <PricesPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      const perf = await screen.findByTestId("lk-group-perf-9");
+      expect(perf).toHaveTextContent("成功率 1.0%");
+      expect(perf).not.toHaveTextContent("100.0%");
     });
   });
 });

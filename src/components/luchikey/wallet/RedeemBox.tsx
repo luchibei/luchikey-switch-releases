@@ -25,7 +25,9 @@ import { lotteryQueryKeys } from "../lottery/lotteryQueries";
 import { ContactSupportLink } from "../support/contact/ContactSupportLink";
 import { codeTail } from "../support/contact/contactChannels";
 import {
+  subscribeRedeemCodeRequest,
   subscribeRedeemFocusRequest,
+  takeRedeemCodeRequest,
   takeRedeemFocusRequest,
 } from "./redeemIntent";
 import { extractRedeemCode } from "./redeemCode";
@@ -167,13 +169,27 @@ export function RedeemBox() {
     return () => window.removeEventListener("focus", checkReturn);
   }, []);
 
-  // 钱包栏的「兑换码」快捷操作：进钱包页时（或已经在钱包页上）把光标放进输入框
+  // 钱包栏的「兑换码」快捷操作或商店订单「一键兑换」：进钱包页时预填卡密并把光标放进输入框
   useEffect(() => {
-    const focusIfRequested = () => {
+    const consume = () => {
+      const prefill = takeRedeemCodeRequest();
+      if (prefill) {
+        setCode(prefill);
+        setPasteNotice(null);
+        setFailure(null);
+        submitRef.current?.focus();
+        takeRedeemFocusRequest();
+        return;
+      }
       if (takeRedeemFocusRequest()) inputRef.current?.focus();
     };
-    focusIfRequested();
-    return subscribeRedeemFocusRequest(focusIfRequested);
+    consume();
+    const offFocus = subscribeRedeemFocusRequest(consume);
+    const offCode = subscribeRedeemCodeRequest(consume);
+    return () => {
+      offFocus();
+      offCode();
+    };
   }, []);
 
   const applyPastedCode = (nextCode: string) => {

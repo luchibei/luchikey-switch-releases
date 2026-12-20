@@ -210,6 +210,7 @@ export const RELAY_CONSOLE_PAGES = {
   keys: "/keys",
   purchase: "/purchase",
   orders: "/orders",
+  invoices: "/invoices",
   redeem: "/redeem",
   usage: "/usage",
   checkin: "/checkin",

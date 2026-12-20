@@ -19,6 +19,7 @@ const ALL_FLAGS = {
   paymentEnabled: true,
   mcpEnabled: true,
   modelPlazaEnabled: true,
+  availableChannelsEnabled: true,
   channelMonitorEnabled: true,
   pelicanShowcaseEnabled: true,
 };
@@ -52,6 +53,8 @@ describe("hub feature registry", () => {
       "pelican",
       "topUp",
       "orders",
+      "invoices",
+      "billingLedger",
       "redeem",
       "coupons",
       "subscriptions",
@@ -83,13 +86,20 @@ describe("hub feature registry", () => {
     const off = ids(
       visibleFeatures(HUB_FEATURES, {
         signedIn: true,
-        flags: { ...ALL_FLAGS, lotteryEnabled: false, paymentEnabled: false },
+        flags: {
+          ...ALL_FLAGS,
+          lotteryEnabled: false,
+          paymentEnabled: false,
+          availableChannelsEnabled: false,
+        },
       }),
     );
     expect(on).toContain("lottery");
     expect(on).toContain("topUp");
+    expect(on).toContain("availableChannels");
     expect(off).not.toContain("lottery");
     expect(off).not.toContain("topUp");
+    expect(off).not.toContain("availableChannels");
     expect(on).toContain("coupons");
     expect(off).not.toContain("coupons");
     // 订单不看支付开关：订阅单要在这里继续付，已付的单要能看、能退款
@@ -167,11 +177,13 @@ describe("hub feature registry", () => {
       paymentBalanceDisabled: true,
       mcpEnabled: false,
       modelPlazaEnabled: true,
+      availableChannelsEnabled: false,
       channelMonitorEnabled: true,
       pelicanShowcaseEnabled: false,
     } as GatewaySettings);
     expect(flags.lotteryEnabled).toBe(true);
     expect(flags.affiliateEnabled).toBe(false);
+    expect(flags.availableChannelsEnabled).toBe(false);
     // 关了余额直充：充值、优惠券也不显示（订单不看这个开关）
     expect(flags.paymentEnabled).toBe(false);
   });

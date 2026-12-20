@@ -7,14 +7,21 @@ import {
   DialogHeading,
   FormErrorAlert,
   PillButton,
+  SegmentedSwitch,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import type { InvoiceOrder } from "@/lib/api/relayInvoices";
 import {
   paymentApi,
   type CreatedOrder,
   type PaymentOrder,
 } from "@/lib/api/relayPayment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import {
+  openInvoicesPage,
+  type InvoiceDeepLink,
+} from "../../invoices/invoiceIntent";
+import { useGatewayOrderInvoiceStatus } from "../../invoices/invoiceQueries";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import type { OrderTicketKind } from "../../support/ticketDraft";
 import {
@@ -30,6 +37,7 @@ import {
 } from "./OrderFilterBar";
 import { OrderRow } from "./OrderRow";
 import { RefundDialog } from "./RefundDialog";
+import { ShopOrdersTab } from "./ShopOrdersTab";
 import { useOrderTicketOpener } from "./useOrderTicketOpener";
 import { useTopUpState } from "./useTopUpState";
 
@@ -81,6 +89,7 @@ export function OrdersDialog({
             balanceDisabled={balanceDisabled}
             onResume={onResume}
             onTopUp={onTopUp}
+            onClose={() => handleOpenChange(false)}
             onTicket={openTicket}
             onCancellingChange={handleCancellingChange}
           />
@@ -108,15 +117,18 @@ function OrdersBody({
   balanceDisabled,
   onResume,
   onTopUp,
+  onClose,
   onTicket,
   onCancellingChange,
 }: Pick<OrdersDialogProps, "onResume" | "onTopUp"> & {
   balanceDisabled: boolean;
+  onClose: () => void;
   /** 开工单（网关没开工单时 null，不显示按钮） */
   onTicket: ((order: PaymentOrder, kind: OrderTicketKind) => void) | null;
   onCancellingChange: (busy: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const [sourceTab, setSourceTab] = useState<"gateway" | "shop">("gateway");
   const [filter, setFilter] = useState<OrderFilter>(readOrderFilter);
   const [refunding, setRefunding] = useState<PaymentOrder | null>(null);
   const signedIn = useRelaySignedIn();
@@ -131,7 +143,7 @@ function OrdersBody({
     initialPageParam: 1,
     getNextPageParam: (last) =>
       last.page < last.pages ? last.page + 1 : undefined,
-    enabled: signedIn,
+    enabled: signedIn && sourceTab === "gateway",
     staleTime: 20_000,
     retry: retryTransient,
   });
@@ -139,7 +151,7 @@ function OrdersBody({
     queryKey: relayQueryKeys.refundProviders,
     queryFn: () => paymentApi.refundProviders(),
     staleTime: 5 * 60_000,
-    enabled: signedIn,
+    enabled: signedIn && sourceTab === "gateway",
     retry: false,
   });
   const items = useMemo(() => {
@@ -154,6 +166,38 @@ function OrdersBody({
     }
     return list;
   }, [orders.data?.pages]);
+
+  const completedOrderIds = useMemo(
+    () =>
+      items
+        .filter(
+          (o) =>
+            o.status.toUpperCase() === "COMPLETED" &&
+            o.orderType !== "invoice_fee",
+        )
+        .map((o) => o.id),
+    [items],
+  );
+  const invoiceStatusQuery = useGatewayOrderInvoiceStatus(
+    completedOrderIds,
+    sourceTab === "gateway" && completedOrderIds.length > 0,
+  );
+  const invoiceByOrderId = useMemo(() => {
+    const map = new Map<number, InvoiceOrder>();
+    for (const invOrder of invoiceStatusQuery.data?.items ?? []) {
+      map.set(invOrder.id, invOrder);
+    }
+    return map;
+  }, [invoiceStatusQuery.data?.items]);
+
+  const handleOpenInvoices = useCallback(
+    (payload?: InvoiceDeepLink) => {
+      onClose();
+      openInvoicesPage(payload);
+    },
+    [onClose],
+  );
+
   const choose = (next: OrderFilter) => {
     setFilter(next);
     saveOrderFilter(next);
@@ -162,99 +206,132 @@ function OrdersBody({
 
   return (
     <div className="flex max-h-[min(60vh,520px)] flex-col gap-3 overflow-y-auto px-7 py-2">
-      <OrderFilterBar
-        filter={filter}
-        onFilterChange={choose}
-        refreshing={refreshing}
-        onRefresh={() => {
-          void orders.refetch();
-          void refundable.refetch();
-        }}
+      <SegmentedSwitch
+        ariaLabel={t("luchikey.shopOrders.tabsLabel", {
+          defaultValue: "订单来源",
+        })}
+        value={sourceTab}
+        onChange={setSourceTab}
+        fullWidth
+        options={[
+          {
+            value: "gateway",
+            label: t("luchikey.shopOrders.tabGateway", {
+              defaultValue: "站内订单",
+            }),
+          },
+          {
+            value: "shop",
+            label: t("luchikey.shopOrders.tabShop", {
+              defaultValue: "商店订单",
+            }),
+          },
+        ]}
       />
-      {orders.isError && items.length === 0 ? (
-        <LoadError
-          error={orders.error}
-          retrying={orders.isFetching}
-          onRetry={() => void orders.refetch()}
-        />
-      ) : orders.isLoading ? (
-        <div aria-hidden="true" className="flex flex-col gap-2">
-          {[0, 1, 2].map((index) => (
-            <div
-              key={index}
-              className="h-[64px] rounded-[18px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
-            />
-          ))}
-        </div>
-      ) : items.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 py-6 text-center">
-          <p className="m-0 text-[13px] text-[var(--lk-ink-3)]">
-            {filter
-              ? t("luchikey.orders.emptyFiltered", {
-                  status: t(`luchikey.coupons.orders.status.${filter}`),
-                })
-              : t("luchikey.orders.empty")}
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            {!balanceDisabled && (
-              <PillButton
-                variant="soft"
-                icon={CircleDollarSign}
-                onClick={onTopUp}
-              >
-                {t("luchikey.orders.topUp")}
-              </PillButton>
-            )}
-            {filter && (
-              <PillButton variant="link" onClick={() => choose("")}>
-                {t("luchikey.orders.showAll")}
-              </PillButton>
-            )}
-          </div>
-        </div>
+      {sourceTab === "shop" ? (
+        <ShopOrdersTab onClose={onClose} />
       ) : (
-        <ul className="m-0 flex list-none flex-col gap-2 p-0">
-          {items.map((order) => (
-            <OrderRow
-              key={order.id}
-              order={order}
-              // 和网页控制台一样：只有「已完成」的余额充值、渠道允许自助退款时才能申请
-              canRefund={
-                order.orderType === "balance" &&
-                order.status.toUpperCase() === "COMPLETED" &&
-                order.providerInstanceId !== null &&
-                (refundable.data ?? []).includes(order.providerInstanceId)
+        <>
+          <OrderFilterBar
+            filter={filter}
+            onFilterChange={choose}
+            refreshing={refreshing}
+            onRefresh={() => {
+              void orders.refetch();
+              void refundable.refetch();
+              if (completedOrderIds.length > 0) {
+                void invoiceStatusQuery.refetch();
               }
-              onResume={onResume}
-              onRefund={() => setRefunding(order)}
-              onTicket={onTicket ? (kind) => onTicket(order, kind) : null}
-              onCancellingChange={onCancellingChange}
+            }}
+          />
+          {orders.isError && items.length === 0 ? (
+            <LoadError
+              error={orders.error}
+              retrying={orders.isFetching}
+              onRetry={() => void orders.refetch()}
             />
-          ))}
-        </ul>
+          ) : orders.isLoading ? (
+            <div aria-hidden="true" className="flex flex-col gap-2">
+              {[0, 1, 2].map((index) => (
+                <div
+                  key={index}
+                  className="h-[64px] rounded-[18px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+                />
+              ))}
+            </div>
+          ) : items.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 py-6 text-center">
+              <p className="m-0 text-[13px] text-[var(--lk-ink-3)]">
+                {filter
+                  ? t("luchikey.orders.emptyFiltered", {
+                      status: t(`luchikey.coupons.orders.status.${filter}`),
+                    })
+                  : t("luchikey.orders.empty")}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {!balanceDisabled && (
+                  <PillButton
+                    variant="soft"
+                    icon={CircleDollarSign}
+                    onClick={onTopUp}
+                  >
+                    {t("luchikey.orders.topUp")}
+                  </PillButton>
+                )}
+                {filter && (
+                  <PillButton variant="link" onClick={() => choose("")}>
+                    {t("luchikey.orders.showAll")}
+                  </PillButton>
+                )}
+              </div>
+            </div>
+          ) : (
+            <ul className="m-0 flex list-none flex-col gap-2 p-0">
+              {items.map((order) => (
+                <OrderRow
+                  key={order.id}
+                  order={order}
+                  invoiceInfo={invoiceByOrderId.get(order.id) ?? null}
+                  onOpenInvoices={handleOpenInvoices}
+                  // 和网页控制台一样：只有「已完成」的余额充值、渠道允许自助退款时才能申请（invoice_fee 严禁直接退款）
+                  canRefund={
+                    order.orderType === "balance" &&
+                    order.status.toUpperCase() === "COMPLETED" &&
+                    order.providerInstanceId !== null &&
+                    (refundable.data ?? []).includes(order.providerInstanceId)
+                  }
+                  onResume={onResume}
+                  onRefund={() => setRefunding(order)}
+                  onTicket={onTicket ? (kind) => onTicket(order, kind) : null}
+                  onCancellingChange={onCancellingChange}
+                />
+              ))}
+            </ul>
+          )}
+          {orders.isError && items.length > 0 && (
+            <LoadError
+              error={orders.error}
+              retrying={orders.isFetchingNextPage || orders.isFetching}
+              onRetry={() =>
+                void (orders.isFetchNextPageError
+                  ? orders.fetchNextPage()
+                  : orders.refetch())
+              }
+            />
+          )}
+          {orders.hasNextPage && (
+            <PillButton
+              variant="link"
+              className="self-center"
+              loading={orders.isFetchingNextPage}
+              onClick={() => void orders.fetchNextPage()}
+            >
+              {t("luchikey.orders.more")}
+            </PillButton>
+          )}
+          <RefundDialog order={refunding} onClose={() => setRefunding(null)} />
+        </>
       )}
-      {orders.isError && items.length > 0 && (
-        <LoadError
-          error={orders.error}
-          retrying={orders.isFetchingNextPage || orders.isFetching}
-          onRetry={() =>
-            void (orders.isFetchNextPageError
-              ? orders.fetchNextPage()
-              : orders.refetch())
-          }
-        />
-      )}
-      {orders.hasNextPage && (
-        <PillButton
-          variant="link"
-          className="self-center"
-          loading={orders.isFetchingNextPage}
-          onClick={() => void orders.fetchNextPage()}
-        >
-          {t("luchikey.orders.more")}
-        </PillButton>
-      )}
-      <RefundDialog order={refunding} onClose={() => setRefunding(null)} />
     </div>
   );
 }

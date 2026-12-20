@@ -161,6 +161,7 @@ fn mirror_attempt_budget(method: &http::Method, streaming: bool) -> Option<Durat
 #[derive(Debug, Clone)]
 struct DomainRouteState {
     active_index: usize,
+    pinned_index: Option<usize>,
     epoch: u64,
     switched_at: Option<Instant>,
     primary_probe_inflight: bool,
@@ -236,8 +237,12 @@ impl LuchiKeyDomainHealth {
             };
         };
 
+        let primary_idx = state
+            .pinned_index
+            .map(|idx| idx % len)
+            .unwrap_or(configured_idx);
         let active_idx = state.active_index % len;
-        let expired = active_idx != configured_idx
+        let expired = active_idx != primary_idx
             && state
                 .switched_at
                 .is_some_and(|at| now.saturating_duration_since(at) >= LUCHIKEY_FAILOVER_TTL);
@@ -245,10 +250,10 @@ impl LuchiKeyDomainHealth {
         if expired && !state.primary_probe_inflight {
             state.primary_probe_inflight = true;
             let mut order = Vec::with_capacity(len);
-            order.push(configured_idx);
+            order.push(primary_idx);
             order.push(active_idx);
             for idx in 0..len {
-                if idx != configured_idx && idx != active_idx {
+                if idx != primary_idx && idx != active_idx {
                     order.push(idx);
                 }
             }
@@ -279,8 +284,9 @@ impl LuchiKeyDomainHealth {
         chosen_idx: usize,
         now: Instant,
     ) {
-        let configured_idx = configured_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
-        let chosen_idx = chosen_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
+        let len = LUCHIKEY_DOMAIN_SUFFIXES.len();
+        let configured_idx = configured_idx % len;
+        let chosen_idx = chosen_idx % len;
         let mut map = self
             .entries
             .lock()
@@ -290,11 +296,15 @@ impl LuchiKeyDomainHealth {
             if state.epoch != expected_epoch {
                 return;
             }
+            let primary_idx = state
+                .pinned_index
+                .map(|idx| idx % len)
+                .unwrap_or(configured_idx);
             if state.active_index != chosen_idx {
                 state.active_index = chosen_idx;
                 state.epoch = state.epoch.saturating_add(1);
-                state.switched_at = (chosen_idx != configured_idx).then_some(now);
-            } else if chosen_idx != configured_idx {
+                state.switched_at = (chosen_idx != primary_idx).then_some(now);
+            } else if chosen_idx != primary_idx {
                 state.switched_at = Some(now);
             } else {
                 state.switched_at = None;
@@ -308,7 +318,12 @@ impl LuchiKeyDomainHealth {
         if map.len() >= MAX_DOMAIN_HEALTH_ENTRIES {
             if let Some(oldest_key) = map
                 .iter()
+                .filter(|(_, state)| state.pinned_index.is_none())
                 .min_by_key(|(_, state)| state.switched_at.unwrap_or(now))
+                .or_else(|| {
+                    map.iter()
+                        .min_by_key(|(_, state)| state.switched_at.unwrap_or(now))
+                })
                 .map(|(k, _)| k.clone())
             {
                 map.remove(&oldest_key);
@@ -318,6 +333,7 @@ impl LuchiKeyDomainHealth {
             family_key.to_string(),
             DomainRouteState {
                 active_index: chosen_idx,
+                pinned_index: None,
                 epoch: 1,
                 switched_at: Some(now),
                 primary_probe_inflight: false,
@@ -331,19 +347,46 @@ impl LuchiKeyDomainHealth {
         configured_idx: usize,
         now: Instant,
     ) {
-        let configured_idx = configured_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
+        let len = LUCHIKEY_DOMAIN_SUFFIXES.len();
+        let configured_idx = configured_idx % len;
         let mut map = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(state) = map.get_mut(family_key) {
-            if state.active_index != configured_idx {
+            let primary_idx = state
+                .pinned_index
+                .map(|idx| idx % len)
+                .unwrap_or(configured_idx);
+            if state.active_index != primary_idx {
                 state.switched_at = Some(now);
             }
         }
     }
 
+    /// Reset transient fallback state (e.g., on OS resume or system proxy change) while
+    /// preserving any user-pinned origin so pinned mirrors are never silently dropped.
     pub(crate) fn reset(&self) {
+        let len = LUCHIKEY_DOMAIN_SUFFIXES.len();
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.retain(|_, state| {
+            if let Some(pinned) = state.pinned_index {
+                state.active_index = pinned % len;
+                state.epoch = state.epoch.saturating_add(1);
+                state.switched_at = None;
+                state.primary_probe_inflight = false;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// Clear any user-pinned preferred origin and all fallback state (Auto mode).
+    pub(crate) fn clear_preferred_origin(&self) {
         let mut map = self
             .entries
             .lock()
@@ -351,10 +394,10 @@ impl LuchiKeyDomainHealth {
         map.clear();
     }
 
-    /// Apply a user-selected LuchiKey gateway origin (`None` resets to automatic selection).
+    /// Apply a user-selected LuchiKey gateway origin (`None` clears pin and resets to Auto mode).
     pub(crate) fn apply_preferred_origin(&self, origin: Option<&str>) {
         let Some(raw) = origin.map(str::trim).filter(|s| !s.is_empty()) else {
-            self.reset();
+            self.clear_preferred_origin();
             return;
         };
         let Ok(parsed) = reqwest::Url::parse(raw) else {
@@ -366,6 +409,7 @@ impl LuchiKeyDomainHealth {
         let Some((family_key, domain_idx)) = split_luchikey_gateway_host(host) else {
             return;
         };
+        let normalized_idx = domain_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
         let mut map = self
             .entries
             .lock()
@@ -373,12 +417,14 @@ impl LuchiKeyDomainHealth {
         let entry = map
             .entry(family_key)
             .or_insert_with(|| DomainRouteState {
-                active_index: domain_idx,
+                active_index: normalized_idx,
+                pinned_index: Some(normalized_idx),
                 epoch: 0,
                 switched_at: None,
                 primary_probe_inflight: false,
             });
-        entry.active_index = domain_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
+        entry.active_index = normalized_idx;
+        entry.pinned_index = Some(normalized_idx);
         entry.epoch = entry.epoch.saturating_add(1);
         entry.switched_at = None;
         entry.primary_probe_inflight = false;
@@ -421,6 +467,7 @@ impl LuchiKeyDomainHealth {
             .entry(family_key.to_string())
             .or_insert_with(|| DomainRouteState {
                 active_index,
+                pinned_index: None,
                 epoch: 0,
                 switched_at: None,
                 primary_probe_inflight: false,
@@ -2929,6 +2976,105 @@ mod tests {
         );
 
         health.apply_preferred_origin(None);
+        assert_eq!(health.preferred_host_for_host("sub2api.luchi.cc"), None);
+    }
+
+    #[test]
+    fn luchikey_domain_health_pinned_origin_never_falls_back_after_ttl() {
+        let health = LuchiKeyDomainHealth::new();
+        // Provider is configured on idx 0 (.luchi.cc), user pins idx 4 (luchikeyai.com).
+        health.apply_preferred_origin(Some("https://luchikeyai.com"));
+        let t0 = Instant::now();
+
+        let plan1 = health.plan_order_at("sub2api", 0, t0);
+        assert!(!plan1.probe_primary);
+        assert_eq!(plan1.order[0], 4);
+
+        // First healthy response on the pinned domain must NOT start a fallback TTL timer.
+        health.commit_healthy_at("sub2api", 0, plan1.start_epoch, 4, t0);
+        drop(plan1);
+
+        // Well past LUCHIKEY_FAILOVER_TTL (300s), traffic must remain on pinned idx 4 and never probe idx 0.
+        let plan2 = health.plan_order_at("sub2api", 0, t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(60));
+        assert!(!plan2.probe_primary, "pinned domain must not probe idx 0 after TTL");
+        assert_eq!(plan2.order[0], 4);
+        assert_eq!(
+            health.preferred_host_for_host("sub2api.luchi.cc").as_deref(),
+            Some("luchikeyai.com")
+        );
+    }
+
+    #[test]
+    fn luchikey_domain_health_pinned_origin_recovers_to_pinned_after_temporary_failover() {
+        let health = LuchiKeyDomainHealth::new();
+        health.apply_preferred_origin(Some("https://luchikeyai.com"));
+        let t0 = Instant::now();
+
+        // Pinned idx 4 fails transiently -> traffic fails over to idx 1 (.luchikey.cn).
+        let plan_initial = health.plan_order_at("sub2api", 0, t0);
+        health.commit_healthy_at("sub2api", 0, plan_initial.start_epoch, 1, t0);
+        drop(plan_initial);
+        assert_eq!(health.active_index_for("sub2api"), Some(1));
+
+        // After TTL expires, probe must target pinned idx 4 (NOT configured idx 0).
+        let t1 = t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(1);
+        let plan_probe = health.plan_order_at("sub2api", 0, t1);
+        assert!(plan_probe.probe_primary);
+        assert_eq!(plan_probe.order[0], 4);
+        assert_eq!(plan_probe.order[1], 1);
+
+        // If probe fails, refreshing fallback timer keeps idx 1 active and postpones the next probe.
+        health.refresh_fallback_timer_at("sub2api", 0, t1);
+        drop(plan_probe);
+        let plan_cooldown = health.plan_order_at("sub2api", 0, t1 + Duration::from_secs(10));
+        assert!(!plan_cooldown.probe_primary);
+        assert_eq!(plan_cooldown.order[0], 1);
+        drop(plan_cooldown);
+
+        // Once pinned idx 4 recovers on a later probe, it stays pinned without further TTL probes.
+        let t2 = t1 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(1);
+        let plan_recover = health.plan_order_at("sub2api", 0, t2);
+        assert!(plan_recover.probe_primary);
+        assert_eq!(plan_recover.order[0], 4);
+        health.commit_healthy_at("sub2api", 0, plan_recover.start_epoch, 4, t2);
+        drop(plan_recover);
+
+        let plan_steady = health.plan_order_at("sub2api", 0, t2 + LUCHIKEY_FAILOVER_TTL * 2);
+        assert!(!plan_steady.probe_primary);
+        assert_eq!(plan_steady.order[0], 4);
+    }
+
+    #[test]
+    fn luchikey_domain_health_reset_preserves_pinned_index_and_clears_unpinned() {
+        let health = LuchiKeyDomainHealth::new();
+        let t0 = Instant::now();
+
+        // Pinned family temporarily failed over to idx 1; unpinned family failed over to idx 2.
+        health.apply_preferred_origin(Some("https://app.luchikey.org")); // idx 3
+        let plan_pinned = health.plan_order_at("sub2api", 0, t0);
+        health.commit_healthy_at("sub2api", 0, plan_pinned.start_epoch, 1, t0);
+        drop(plan_pinned);
+        health.commit_healthy_at("other", 0, 0, 2, t0);
+
+        // Simulate OS wake / system proxy change calling reset().
+        health.reset();
+
+        // Pinned family returns to pinned idx 3 and keeps its pin across TTL; unpinned family is cleared.
+        assert_eq!(health.active_index_for("sub2api"), Some(3));
+        assert_eq!(
+            health.preferred_host_for_host("sub2api.luchi.cc").as_deref(),
+            Some("app.luchikey.org")
+        );
+        assert_eq!(health.active_index_for("other"), None);
+
+        let plan_after_reset = health.plan_order_at("sub2api", 0, t0 + LUCHIKEY_FAILOVER_TTL * 2);
+        assert!(!plan_after_reset.probe_primary);
+        assert_eq!(plan_after_reset.order[0], 3);
+        drop(plan_after_reset);
+
+        // Switching to Auto mode clears pinned_index completely.
+        health.apply_preferred_origin(None);
+        assert_eq!(health.active_index_for("sub2api"), None);
         assert_eq!(health.preferred_host_for_host("sub2api.luchi.cc"), None);
     }
 }

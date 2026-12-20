@@ -37,6 +37,12 @@ function amountFacts(
       ].join(" ")
     : null;
   return [
+    order.invoiceNo
+      ? t("luchikey.invoiceFeeOrder.linkedInvoice", {
+          no: order.invoiceNo,
+          defaultValue: `关联发票：${order.invoiceNo}`,
+        })
+      : null,
     order.feeRate > 0
       ? t("luchikey.coupons.orders.fee", { rate: order.feeRate })
       : null,

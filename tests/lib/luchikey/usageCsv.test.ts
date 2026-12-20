@@ -104,6 +104,13 @@ describe("usage CSV", () => {
     expect(
       usageCsvName({ startDate: "2026-11-18", endDate: "2026-11-24" }),
     ).toBe("usage_2026-11-18_to_2026-11-24.csv");
+    // RFC3339 24h 时间戳转成无冒号的跨平台安全文件名
+    const rfcName = usageCsvName({
+      startDate: "2026-11-23T07:30:00.000Z",
+      endDate: "2026-11-24T07:30:00.000Z",
+    });
+    expect(rfcName).not.toContain(":");
+    expect(rfcName).toMatch(/^usage_\d{4}-\d{2}-\d{2}_to_\d{4}-\d{2}-\d{2}\.csv$/);
   });
 
   it("writes the type like the console and localizes the billing mode", () => {

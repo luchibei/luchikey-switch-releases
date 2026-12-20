@@ -13,7 +13,6 @@ import { cn } from "@/lib/utils";
 import {
   EXPIRY_PRESETS,
   MAX_EXPIRY_DAYS,
-  daysUntil,
   extendFrom,
   formatExpiryDisplay,
   fromLocalInput,
@@ -22,26 +21,40 @@ import {
 
 export type CreateExpiryMode = "never" | "7" | "30" | "90" | "custom";
 
+export interface ResolvedCreateExpiry {
+  days: number | null;
+  expiresAt: string | null;
+  error?: string;
+  previewIso?: string;
+}
+
 export function resolveCreateExpiry(
   mode: CreateExpiryMode,
   customAt: string,
   t: (key: string) => string,
   now = Date.now(),
-): { days: number | null; error?: string; previewIso?: string } {
-  if (mode === "never") return { days: null };
-  if (mode !== "custom") return { days: Number(mode) };
+): ResolvedCreateExpiry {
+  if (mode === "never") return { days: null, expiresAt: null };
+  if (mode !== "custom") return { days: Number(mode), expiresAt: null };
   const iso = fromLocalInput(customAt);
   if (!iso || Date.parse(iso) <= now) {
-    return { days: null, error: t("luchikey.keyTools.expiry.mustBeFuture") };
+    return {
+      days: null,
+      expiresAt: null,
+      error: t("luchikey.keyTools.expiry.mustBeFuture"),
+    };
   }
-  const rawDays = Math.ceil((Date.parse(iso) - now) / 86_400_000);
-  if (rawDays > MAX_EXPIRY_DAYS) {
-    return { days: null, error: t("luchikey.keyTools.expiry.tooFar") };
+  if (Date.parse(iso) - now > MAX_EXPIRY_DAYS * 86_400_000) {
+    return {
+      days: null,
+      expiresAt: null,
+      error: t("luchikey.keyTools.expiry.tooFar"),
+    };
   }
-  const days = daysUntil(iso, now);
   return {
-    days,
-    previewIso: new Date(now + days * 86_400_000).toISOString(),
+    days: null,
+    expiresAt: iso,
+    previewIso: iso,
   };
 }
 
@@ -123,7 +136,7 @@ export function CreateExpiryField({
           ) : (
             previewDisplay && (
               <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-                {t("luchikey.keyTools.expiry.createDaysNote", {
+                {t("luchikey.keyTools.expiry.createExactNote", {
                   datetime: previewDisplay.full,
                 })}
               </p>

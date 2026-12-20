@@ -12,8 +12,10 @@ import {
   ChartColumn,
   ChevronRight,
   Crown,
+  FileText,
   LifeBuoy,
   ReceiptText,
+  ScrollText,
   Tags,
   TicketPercent,
   Users,
@@ -33,6 +35,8 @@ import { useSupportCenter } from "../support/SupportCenter";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import type { AffiliateDetail } from "@/lib/api/relayAffiliate";
 import { AffiliateDialog } from "./AffiliateDialog";
+import { BillingLedgerDialog } from "./BillingLedgerDialog";
+import { openInvoicesPage } from "../invoices/invoiceIntent";
 import { useCouponList } from "./coupons/couponQueries";
 import { requestCouponsView } from "./coupons/couponsIntent";
 import { useReturnFocus } from "./coupons/useReturnFocus";
@@ -57,6 +61,8 @@ const UNREAD_DISPLAY_MAX = 99;
 interface MoreLink {
   id:
     | "orders"
+    | "invoices"
+    | "billingLedger"
     | "coupons"
     | "usage"
     | "prices"
@@ -87,11 +93,14 @@ interface MoreLink {
 export function WalletMoreLinks({
   onOpenUsage,
   onOpenPrices,
+  onOpenInvoices,
 }: {
   /** 打开应用里的用量页；没给时退回网页控制台 */
   onOpenUsage?: () => void;
   /** 打开应用里的模型价格页 */
   onOpenPrices?: () => void;
+  /** 打开应用里的自助开票页 */
+  onOpenInvoices?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
@@ -127,6 +136,8 @@ export function WalletMoreLinks({
   const ticketUnread = useTicketSummary().data?.unreadCount ?? 0;
   const [affiliateOpen, setAffiliateOpen] = useState(false);
   const affiliateButton = useReturnFocus(affiliateOpen);
+  const [billingOpen, setBillingOpen] = useState(false);
+  const billingButton = useReturnFocus(billingOpen);
 
   const candidates: ReadonlyArray<MoreLink | null> = [
     {
@@ -136,6 +147,28 @@ export function WalletMoreLinks({
       tone: "blue",
       native: true,
       open: openOrders,
+    },
+    {
+      id: "invoices",
+      label: t("luchikey.invoices.title", { defaultValue: "自助开票" }),
+      icon: FileText,
+      tone: "cyan",
+      native: true,
+      open: onOpenInvoices ?? (() => void openInvoicesPage()),
+    },
+    {
+      id: "billingLedger",
+      label: t("luchikey.billingLedger.tileLabel", {
+        defaultValue: "账单明细",
+      }),
+      icon: ScrollText,
+      tone: "navy",
+      native: true,
+      hint: t("luchikey.billingLedger.tileHint", {
+        defaultValue: "余额变动与自动抵扣",
+      }),
+      open: () => setBillingOpen(true),
+      buttonRef: billingButton,
     },
     couponsOn
       ? {
@@ -227,6 +260,7 @@ export function WalletMoreLinks({
         ))}
       </ul>
       <AffiliateDialog open={affiliateOpen} onOpenChange={setAffiliateOpen} />
+      <BillingLedgerDialog open={billingOpen} onOpenChange={setBillingOpen} />
     </section>
   );
 }

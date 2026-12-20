@@ -218,6 +218,17 @@ const ConfigSchema = z
 
 export type PaymentConfig = z.output<typeof ConfigSchema>;
 
+export type PaymentOrderType = "balance" | "subscription" | "invoice_fee";
+
+export function normalizePaymentOrderType(
+  raw: string | null | undefined,
+): PaymentOrderType {
+  const value = raw?.trim().toLowerCase();
+  if (value === "subscription") return "subscription";
+  if (value === "invoice_fee") return "invoice_fee";
+  return "balance";
+}
+
 function createCreatedSchema(consoleOrigin?: string | null) {
   return z
     .object({
@@ -230,6 +241,8 @@ function createCreatedSchema(consoleOrigin?: string | null) {
       status: str("PENDING"),
       payment_type: str(),
       order_type: optionalStr(),
+      invoice_id: optionalNum(),
+      invoice_no: optionalStr(),
       currency: optionalStr(),
       pay_url: optionalStr(),
       qr_code: optionalStr(),
@@ -252,9 +265,9 @@ function createCreatedSchema(consoleOrigin?: string | null) {
       bonusAmount: order.bonus_amount,
       status: order.status,
       paymentType: order.payment_type,
-      orderType: (order.order_type === "subscription"
-        ? "subscription"
-        : "balance") as "balance" | "subscription",
+      orderType: normalizePaymentOrderType(order.order_type),
+      invoiceId: order.invoice_id,
+      invoiceNo: order.invoice_no,
       currency: order.currency,
       /** 只认 https（站内相对路径按当前控制台补全）；不合规时当没有付款页 */
       payUrl: safePaymentUrl(order.pay_url, consoleOrigin),
@@ -272,7 +285,14 @@ function createCreatedSchema(consoleOrigin?: string | null) {
 
 const CreatedSchema = createCreatedSchema();
 
-export type CreatedOrder = z.output<typeof CreatedSchema>;
+type ParsedCreatedOrder = z.output<typeof CreatedSchema>;
+export type CreatedOrder = Omit<
+  ParsedCreatedOrder,
+  "invoiceId" | "invoiceNo"
+> & {
+  invoiceId?: number | null;
+  invoiceNo?: string | null;
+};
 
 /** 订单用了的券（网关 `coupon`）：券名、减免、加赠；付了款但券冲突时要人工核对 */
 const OrderCouponSchema = z
@@ -303,6 +323,8 @@ function createOrderSchema(consoleOrigin?: string | null) {
       currency: optionalStr(),
       payment_type: str(),
       order_type: str("balance"),
+      invoice_id: optionalNum(),
+      invoice_no: optionalStr(),
       status: str(),
       created_at: str(),
       expires_at: optionalStr(),
@@ -331,7 +353,9 @@ function createOrderSchema(consoleOrigin?: string | null) {
       bonusAmount: order.bonus_amount,
       currency: order.currency,
       paymentType: order.payment_type,
-      orderType: order.order_type,
+      orderType: normalizePaymentOrderType(order.order_type),
+      invoiceId: order.invoice_id,
+      invoiceNo: order.invoice_no,
       status: order.status,
       createdAt: order.created_at,
       expiresAt: order.expires_at,
@@ -352,7 +376,14 @@ function createOrderSchema(consoleOrigin?: string | null) {
 
 const OrderSchema = createOrderSchema();
 
-export type PaymentOrder = z.output<typeof OrderSchema>;
+type ParsedPaymentOrder = z.output<typeof OrderSchema>;
+export type PaymentOrder = Omit<
+  ParsedPaymentOrder,
+  "invoiceId" | "invoiceNo"
+> & {
+  invoiceId?: number | null;
+  invoiceNo?: string | null;
+};
 
 const CancelSchema = z.object({ message: str() }).transform((result) => ({
   /** 渠道那边其实已经付了（网关回 already_paid）：当成已付款 */

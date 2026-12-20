@@ -3,9 +3,13 @@
 //! 出错时返回结构化的 `RelayError`（`{kind, reason?, status?, retryAfter?, message}`），
 //! 前端按 `kind` 给出本地化提示。令牌从不经过这里返回给前端。
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use tauri::State;
+use serde::Serialize;
+use tauri::{Manager, State};
 
 use crate::relay_account::qr::QrMatrix;
 use crate::relay_account::types::{
@@ -13,9 +17,10 @@ use crate::relay_account::types::{
     RedeemResult, RelayApiKey, RelayGroup, UsageTrend,
 };
 use crate::relay_account::{
-    AccountStatus, BindEmailInput, BrowserAuthMode, CallArgs, ChangePasswordInput, LoginInput,
-    LoginOutcome, LogoutOutcome, McpConsentDecideInput, McpConsentOutcome, McpConsentPreview,
-    RegisterInput, RelayAccount, RelayError, ResetPasswordInput, SignedOutOutcome,
+    validate_usage_export_query, AccountStatus, BindEmailInput, BrowserAuthMode, CallArgs,
+    ChangePasswordInput, LoginInput, LoginOutcome, LoginWithCodeInput, LoginWithCodeOutcome,
+    LogoutOutcome, McpConsentDecideInput, McpConsentOutcome, McpConsentPreview, RegisterInput,
+    RelayAccount, RelayError, RelayErrorKind, ResetPasswordInput, SignedOutOutcome,
     StudioOpenOutcome, StudioTarget,
 };
 
@@ -49,9 +54,37 @@ pub async fn relay_account_status(
     state.account()?.status_result().await
 }
 
+/// 将 Auto 模式探测到的最优网关同步到推理域健康表，但不写入 `pinned_index`，
+/// 避免破坏 H1 自动恢复（TTL 探测主域）与网络恢复重置语义。
+fn sync_auto_probe_winner(
+    health: &crate::proxy::forwarder::LuchiKeyDomainHealth,
+    default_primary: Option<&str>,
+    winner: &str,
+    now: Instant,
+) {
+    let parse_family_and_idx = |origin: &str| {
+        let parsed = reqwest::Url::parse(origin.trim()).ok()?;
+        let host = parsed.host_str()?;
+        crate::proxy::request_compression::luchikey_gateway_family_and_domain(host)
+    };
+    let Some((winner_family, winner_idx)) = parse_family_and_idx(winner) else {
+        return;
+    };
+    let configured_idx = default_primary
+        .and_then(parse_family_and_idx)
+        .filter(|(primary_family, _)| *primary_family == winner_family)
+        .map(|(_, idx)| idx)
+        .unwrap_or(winner_idx);
+    let expected_epoch = health
+        .plan_order_at(&winner_family, configured_idx, now)
+        .start_epoch;
+    health.commit_healthy_at(&winner_family, configured_idx, expected_epoch, winner_idx, now);
+}
+
 /// 手动切换或重置中转站网关域名端点（`origin = None` 恢复自动选优）
 #[tauri::command]
 pub async fn relay_set_preferred_origin(
+    app: tauri::AppHandle,
     state: State<'_, RelayAccountState>,
     origin: Option<String>,
 ) -> Result<AccountStatus, RelayError> {
@@ -69,11 +102,28 @@ pub async fn relay_set_preferred_origin(
         log::warn!("failed to persist relay_preferred_origin: {err}");
     }
 
-    crate::proxy::forwarder::global_luchikey_domain_health()
-        .apply_preferred_origin(normalized.as_deref());
+    crate::proxy::ws::clear_ws_filtered_network();
+    crate::app_update::clear_last_check_hit_origin();
 
+    let health = crate::proxy::forwarder::global_luchikey_domain_health();
     if normalized.is_none() {
+        health.clear_preferred_origin();
         account.ensure_preferred_origin().await;
+        let origins = account.available_origins();
+        sync_auto_probe_winner(
+            health,
+            origins.first().map(String::as_str),
+            account.effective_origin(),
+            Instant::now(),
+        );
+    } else {
+        health.apply_preferred_origin(normalized.as_deref());
+    }
+
+    if let Some(app_state) = app.try_state::<crate::store::AppState>() {
+        app_state
+            .db
+            .advance_route_revision(&crate::app_config::AppType::Codex);
     }
 
     account.status_result().await
@@ -101,6 +151,15 @@ pub async fn relay_auth_login(
     input: LoginInput,
 ) -> Result<LoginOutcome, RelayError> {
     state.account()?.login(input).await
+}
+
+/// 邮箱验证码登录（支持已有账号登录、2FA 接续与新邮箱创建确认）
+#[tauri::command]
+pub async fn relay_login_with_code(
+    state: State<'_, RelayAccountState>,
+    input: LoginWithCodeInput,
+) -> Result<LoginWithCodeOutcome, RelayError> {
+    state.account()?.login_with_code(input).await
 }
 
 #[tauri::command]
@@ -300,6 +359,21 @@ pub async fn relay_open_studio(
     state.account()?.open_studio(&app, target).await
 }
 
+/// 一键免密打开官方代充商店（换票码仅在 Rust 内消费，失败时自动降级打开普通商店链接）
+#[tauri::command]
+pub async fn relay_open_shop_sso(
+    app: tauri::AppHandle,
+    state: State<'_, RelayAccountState>,
+    theme: Option<String>,
+    lang: Option<String>,
+) -> Result<(), RelayError> {
+    state
+        .account()?
+        .open_shop_sso(&app, theme.as_deref(), lang.as_deref())
+        .await
+        .map(|_| ())
+}
+
 #[tauri::command]
 pub async fn relay_mcp_consent_open(
     state: State<'_, RelayAccountState>,
@@ -328,8 +402,368 @@ pub fn relay_has_pending_mcp_authorize_link() -> bool {
 
 /// 导出的 CSV 最多多少字节（约 30 万行用量明细）
 const MAX_CSV_BYTES: usize = 64 * 1024 * 1024;
+/// 发票文件（PDF / OFD / XML）下载上限（10 MiB）
+const MAX_INVOICE_FILE_BYTES: usize = 10 * 1024 * 1024;
+/// 二进制下载超时（120 秒）
+const BINARY_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// 默认文件名最长多少字
 const MAX_CSV_NAME_CHARS: usize = 80;
+/// 服务端下载默认文件名最长多少字符（允许中文等安全 Unicode 字符）
+const MAX_DOWNLOAD_NAME_CHARS: usize = 120;
+
+/// 原生下载保存结果（发票 PDF/原件、用量 CSV 服务端导出）
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFileResult {
+    pub saved: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub filename: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InvoiceFileFormat {
+    Pdf,
+    OfdOrZip,
+    Xml,
+}
+
+fn verify_invoice_magic(kind: &str, bytes: &[u8]) -> Result<InvoiceFileFormat, RelayError> {
+    if bytes.starts_with(b"%PDF-") {
+        return Ok(InvoiceFileFormat::Pdf);
+    }
+    if kind == "original" {
+        if bytes.starts_with(b"PK\x03\x04") {
+            return Ok(InvoiceFileFormat::OfdOrZip);
+        }
+        let trimmed = bytes
+            .strip_prefix(&[0xEF, 0xBB, 0xBF])
+            .unwrap_or(bytes)
+            .trim_ascii_start();
+        if trimmed.starts_with(b"<") {
+            return Ok(InvoiceFileFormat::Xml);
+        }
+    }
+    Err(RelayError::with_reason(
+        RelayErrorKind::UnexpectedResponse,
+        "INVOICE_FILE_INVALID_MAGIC",
+        "downloaded invoice file has unexpected format",
+    ))
+}
+
+/// 近期通过 `relay_download_invoice_file` 原子落盘的发票文件路径白名单上限
+const MAX_SAVED_INVOICE_PATHS: usize = 64;
+
+fn saved_invoice_paths() -> &'static Mutex<VecDeque<PathBuf>> {
+    static PATHS: OnceLock<Mutex<VecDeque<PathBuf>>> = OnceLock::new();
+    PATHS.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn normalize_saved_invoice_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .map(|p| dunce::simplified(&p).to_path_buf())
+        .unwrap_or_else(|_| dunce::simplified(path).to_path_buf())
+}
+
+fn record_saved_invoice_path_in(store: &Mutex<VecDeque<PathBuf>>, path: &Path) {
+    let normalized = normalize_saved_invoice_path(path);
+    let mut guard = store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pos) = guard.iter().position(|existing| existing == &normalized) {
+        guard.remove(pos);
+    }
+    if guard.len() >= MAX_SAVED_INVOICE_PATHS {
+        guard.pop_front();
+    }
+    guard.push_back(normalized);
+}
+
+fn resolve_saved_invoice_path_in(
+    store: &Mutex<VecDeque<PathBuf>>,
+    requested: &str,
+) -> Result<PathBuf, RelayError> {
+    let trimmed = requested.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(RelayError::invalid_input("invalid saved invoice file path"));
+    }
+    let candidate = normalize_saved_invoice_path(Path::new(trimmed));
+    let guard = store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let allowed = guard
+        .iter()
+        .find(|recorded| **recorded == candidate)
+        .cloned()
+        .ok_or_else(|| {
+            RelayError::invalid_input("requested path is not a recently saved invoice file")
+        })?;
+    if !allowed.is_file() {
+        return Err(RelayError::with_reason(
+            RelayErrorKind::Local,
+            "FILE_NOT_FOUND",
+            "saved invoice file no longer exists",
+        ));
+    }
+    Ok(allowed)
+}
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let first_segment = stem.split('.').next().unwrap_or(stem).trim();
+    let upper = first_segment.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// 清理服务端下发的默认文件名（保留安全 Unicode 字符如中文抬头，剥离路径遍历、非法符号与 Windows 保留名）
+fn sanitize_download_filename(raw: Option<&str>, extension: &str, fallback_stem: &str) -> String {
+    let suffix = format!(".{extension}");
+    let max_stem_chars = MAX_DOWNLOAD_NAME_CHARS.saturating_sub(suffix.chars().count());
+    let base = raw
+        .and_then(|s| s.rsplit(['/', '\\']).next())
+        .unwrap_or_default();
+    let cleaned: String = base
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    // 若已带同后缀（大小写不敏感），先剥掉避免拼成 `.pdf.pdf`
+    let stem_raw = if trimmed.len() >= suffix.len()
+        && trimmed
+            .get(trimmed.len() - suffix.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(&suffix))
+    {
+        &trimmed[..trimmed.len() - suffix.len()]
+    } else {
+        trimmed
+    };
+    let stem: String = stem_raw
+        .trim()
+        .trim_end_matches('.')
+        .chars()
+        .take(max_stem_chars)
+        .collect();
+    let stem = stem.trim().trim_end_matches('.');
+    if stem.is_empty() || is_windows_reserved_stem(stem) {
+        format!("{fallback_stem}{suffix}")
+    } else {
+        format!("{stem}{suffix}")
+    }
+}
+
+async fn save_bytes_with_dialog<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    file_name: String,
+    filter_label: &'static str,
+    filter_exts: &'static [&'static str],
+    bytes: Vec<u8>,
+) -> Result<SavedFileResult, RelayError> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let dialog_name = file_name.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter(filter_label, filter_exts)
+            .set_file_name(&dialog_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| {
+        RelayError::with_reason(
+            RelayErrorKind::Local,
+            "FILE_SAVE_FAILED",
+            format!("failed to open save dialog: {e}"),
+        )
+    })?;
+
+    let Some(picked) = picked else {
+        return Ok(SavedFileResult {
+            saved: false,
+            path: None,
+            filename: file_name,
+        });
+    };
+    let path = picked.into_path().map_err(|e| {
+        RelayError::with_reason(
+            RelayErrorKind::Local,
+            "FILE_SAVE_FAILED",
+            format!("invalid save path: {e}"),
+        )
+    })?;
+    let path_str = path.to_string_lossy().into_owned();
+    let saved_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(file_name);
+
+    tauri::async_runtime::spawn_blocking(move || crate::config::atomic_write(&path, &bytes))
+        .await
+        .map_err(|e| {
+            RelayError::with_reason(
+                RelayErrorKind::Local,
+                "FILE_SAVE_FAILED",
+                format!("save file task failed: {e}"),
+            )
+        })?
+        .map_err(|e| {
+            RelayError::with_reason(
+                RelayErrorKind::Local,
+                "FILE_SAVE_FAILED",
+                format!("failed to write file: {e}"),
+            )
+        })?;
+
+    Ok(SavedFileResult {
+        saved: true,
+        path: Some(path_str),
+        filename: saved_name,
+    })
+}
+
+/// 下载已开具的电子发票文件（PDF 或 OFD/XML 原件），校验魔数后弹出原生保存对话框原子写入。
+/// 访问令牌与最大 10 MiB 二进制文件全程留在 Rust，不经由 WebView IPC 传输。
+#[tauri::command]
+pub async fn relay_download_invoice_file<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, RelayAccountState>,
+    invoice_id: u64,
+    kind: String,
+) -> Result<SavedFileResult, RelayError> {
+    if invoice_id == 0 || invoice_id > i64::MAX as u64 {
+        return Err(RelayError::invalid_input("invalid invoice id"));
+    }
+    let kind = kind.trim();
+    if !matches!(kind, "pdf" | "original") {
+        return Err(RelayError::invalid_input("invalid invoice file kind"));
+    }
+
+    let path = format!("/invoices/{invoice_id}/files/{kind}");
+    let resp = state
+        .account()?
+        .authed_binary(
+            reqwest::Method::GET,
+            &path,
+            &[],
+            MAX_INVOICE_FILE_BYTES,
+            BINARY_DOWNLOAD_TIMEOUT,
+        )
+        .await?;
+
+    let format = verify_invoice_magic(kind, &resp.bytes)?;
+    let (ext, filter_label, filter_exts): (&str, &'static str, &'static [&'static str]) =
+        match format {
+            InvoiceFileFormat::Pdf => ("pdf", "PDF", &["pdf"]),
+            InvoiceFileFormat::OfdOrZip => {
+                let is_zip = resp
+                    .filename
+                    .as_deref()
+                    .is_some_and(|n| n.trim().to_ascii_lowercase().ends_with(".zip"));
+                if is_zip {
+                    ("zip", "ZIP", &["zip"])
+                } else {
+                    ("ofd", "OFD", &["ofd", "zip"])
+                }
+            }
+            InvoiceFileFormat::Xml => ("xml", "XML", &["xml"]),
+        };
+    let fallback_stem = if kind == "pdf" {
+        format!("invoice-{invoice_id}")
+    } else {
+        format!("invoice-{invoice_id}-original")
+    };
+    let filename = sanitize_download_filename(resp.filename.as_deref(), ext, &fallback_stem);
+
+    let result = save_bytes_with_dialog(app, filename, filter_label, filter_exts, resp.bytes).await?;
+    if result.saved {
+        if let Some(ref saved_path) = result.path {
+            record_saved_invoice_path_in(saved_invoice_paths(), Path::new(saved_path));
+        }
+    }
+    Ok(result)
+}
+
+/// 打开或在文件管理器中显示近期由 `relay_download_invoice_file` 保存的发票文件。
+/// 仅放行本次会话已登记的落盘路径，并通过 `crate::host_open` 兼容 Linux AppImage 环境。
+#[tauri::command]
+pub async fn relay_open_saved_invoice_file(
+    app: tauri::AppHandle,
+    path: String,
+    reveal: bool,
+) -> Result<(), RelayError> {
+    let target = resolve_saved_invoice_path_in(saved_invoice_paths(), &path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if reveal {
+            crate::host_open::reveal_path(&app, &target)
+        } else {
+            crate::host_open::open_path(&app, &target)
+        }
+    })
+    .await
+    .map_err(|e| {
+        RelayError::with_reason(
+            RelayErrorKind::Local,
+            "FILE_OPEN_FAILED",
+            format!("open invoice file task failed: {e}"),
+        )
+    })?
+    .map_err(|e| {
+        RelayError::with_reason(
+            RelayErrorKind::Local,
+            "FILE_OPEN_FAILED",
+            format!("failed to open saved invoice file: {e}"),
+        )
+    })
+}
+
+/// 服务端单请求导出用量 CSV（`GET /api/v1/usage/export`），校验查询白名单后弹出原生保存对话框原子写入。
+#[tauri::command]
+pub async fn relay_export_usage_csv<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, RelayAccountState>,
+    query: Option<BTreeMap<String, String>>,
+) -> Result<SavedFileResult, RelayError> {
+    let validated_query = validate_usage_export_query(&query.unwrap_or_default())?;
+    let resp = state
+        .account()?
+        .authed_binary(
+            reqwest::Method::GET,
+            "/usage/export",
+            &validated_query,
+            MAX_CSV_BYTES,
+            BINARY_DOWNLOAD_TIMEOUT,
+        )
+        .await?;
+    let filename = sanitize_download_filename(resp.filename.as_deref(), "csv", "usage");
+    save_bytes_with_dialog(app, filename, "CSV", &["csv"], resp.bytes).await
+}
 
 /// 保存对话框里的默认文件名：只留字母、数字、`-`、`_`、`.`，不以 `.` 开头，结尾是 `.{extension}`
 fn plain_file_name(name: &str, extension: &str, fallback: &str) -> String {
@@ -475,5 +909,187 @@ mod tests {
         assert_eq!(txt_file_name("codes.TXT"), "codes.txt");
         assert_eq!(txt_file_name("../x"), "x.txt");
         assert_eq!(txt_file_name("恢复码"), "luchikey.txt");
+    }
+
+    #[test]
+    fn verifies_invoice_magic_bytes_strictly() {
+        assert_eq!(
+            verify_invoice_magic("pdf", b"%PDF-1.7\n...").unwrap(),
+            InvoiceFileFormat::Pdf
+        );
+        assert!(verify_invoice_magic("pdf", b"PK\x03\x04...").is_err());
+        assert!(verify_invoice_magic("pdf", b"<?xml version=\"1.0\"?>").is_err());
+        assert!(verify_invoice_magic("pdf", b"").is_err());
+
+        assert_eq!(
+            verify_invoice_magic("original", b"%PDF-1.4").unwrap(),
+            InvoiceFileFormat::Pdf
+        );
+        assert_eq!(
+            verify_invoice_magic("original", b"PK\x03\x04ofd").unwrap(),
+            InvoiceFileFormat::OfdOrZip
+        );
+        assert_eq!(
+            verify_invoice_magic("original", b"\xEF\xBB\xBF  <?xml version=\"1.0\"?>").unwrap(),
+            InvoiceFileFormat::Xml
+        );
+        assert_eq!(
+            verify_invoice_magic("original", b"<EInvoice></EInvoice>").unwrap(),
+            InvoiceFileFormat::Xml
+        );
+        assert_eq!(
+            verify_invoice_magic("original", b"not-an-invoice")
+                .unwrap_err()
+                .reason
+                .as_deref(),
+            Some("INVOICE_FILE_INVALID_MAGIC")
+        );
+    }
+
+    #[test]
+    fn sanitizes_download_filenames_and_serializes_saved_result() {
+        assert_eq!(
+            sanitize_download_filename(Some("发票_INV20261220.pdf"), "pdf", "invoice-1"),
+            "发票_INV20261220.pdf"
+        );
+        assert_eq!(
+            sanitize_download_filename(Some("../../evil/..\\..\\secret:*.pdf"), "pdf", "invoice-1"),
+            "secret.pdf"
+        );
+        assert_eq!(
+            sanitize_download_filename(Some("CON.pdf"), "pdf", "invoice-9"),
+            "invoice-9.pdf"
+        );
+        assert_eq!(
+            sanitize_download_filename(Some("CON.txt.pdf"), "pdf", "invoice-9"),
+            "invoice-9.pdf"
+        );
+        assert_eq!(
+            sanitize_download_filename(Some("nul.backup.csv"), "csv", "usage"),
+            "usage.csv"
+        );
+        assert_eq!(
+            sanitize_download_filename(Some("usage_2026.CSV"), "csv", "usage"),
+            "usage_2026.csv"
+        );
+        assert_eq!(
+            sanitize_download_filename(None, "ofd", "invoice-5-original"),
+            "invoice-5-original.ofd"
+        );
+
+        let cancelled = serde_json::to_value(SavedFileResult {
+            saved: false,
+            path: None,
+            filename: "invoice-1.pdf".into(),
+        })
+        .unwrap();
+        assert_eq!(cancelled["saved"], false);
+        assert!(cancelled.get("path").is_none());
+        assert_eq!(cancelled["filename"], "invoice-1.pdf");
+
+        let saved = serde_json::to_value(SavedFileResult {
+            saved: true,
+            path: Some("/tmp/invoice-1.pdf".into()),
+            filename: "invoice-1.pdf".into(),
+        })
+        .unwrap();
+        assert_eq!(saved["saved"], true);
+        assert_eq!(saved["path"], "/tmp/invoice-1.pdf");
+    }
+
+    #[test]
+    fn auto_probe_winner_sync_routes_without_pinning() {
+        let health = crate::proxy::forwarder::LuchiKeyDomainHealth::new();
+        let t0 = Instant::now();
+
+        // Start with a manual pin to .com (idx 2).
+        health.apply_preferred_origin(Some("https://sub2api.luchikey.com"));
+        assert_eq!(health.active_index_for("sub2api"), Some(2));
+        health.reset();
+        assert_eq!(
+            health.active_index_for("sub2api"),
+            Some(2),
+            "manual pin must survive reset()"
+        );
+
+        // Switch to Auto mode: clear pin, then sync a non-primary probe winner (luchikeyai.com, idx 4).
+        health.clear_preferred_origin();
+        sync_auto_probe_winner(
+            &health,
+            Some("https://sub2api.luchi.cc"),
+            "https://luchikeyai.com",
+            t0,
+        );
+        assert_eq!(health.active_index_for("sub2api"), Some(4));
+
+        // Immediate requests should route to winner first.
+        let immediate = health.plan_order_at("sub2api", 0, t0);
+        assert_eq!(immediate.order[0], 4);
+        assert!(!immediate.probe_primary);
+        drop(immediate);
+
+        // After failover TTL, Auto mode must probe primary (idx 0) first (proving pinned_index == None).
+        let after_ttl = health.plan_order_at(
+            "sub2api",
+            0,
+            t0 + crate::proxy::forwarder::LUCHIKEY_FAILOVER_TTL,
+        );
+        assert_eq!(after_ttl.order[0], 0);
+        assert!(after_ttl.probe_primary);
+        drop(after_ttl);
+
+        // OS resume / proxy reset must clear the unpinned Auto entry.
+        health.reset();
+        assert_eq!(health.active_index_for("sub2api"), None);
+    }
+
+    #[test]
+    fn auto_probe_winner_primary_leaves_health_unpinned() {
+        let health = crate::proxy::forwarder::LuchiKeyDomainHealth::new();
+        let t0 = Instant::now();
+
+        health.apply_preferred_origin(Some("https://app.luchikey.org"));
+        assert_eq!(health.active_index_for("sub2api"), Some(3));
+
+        health.clear_preferred_origin();
+        sync_auto_probe_winner(
+            &health,
+            Some("https://sub2api.luchi.cc"),
+            "https://sub2api.luchi.cc",
+            t0,
+        );
+        assert_eq!(health.active_index_for("sub2api"), None);
+        let plan = health.plan_order_at("sub2api", 0, t0);
+        assert_eq!(plan.order[0], 0);
+    }
+
+    #[test]
+    fn saved_invoice_path_allowlist_accepts_recorded_and_rejects_arbitrary_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed_file = dir.path().join("invoice-88.pdf");
+        let other_file = dir.path().join("other.pdf");
+        std::fs::write(&allowed_file, b"%PDF-1.7\n").unwrap();
+        std::fs::write(&other_file, b"%PDF-1.7\n").unwrap();
+
+        let store = Mutex::new(VecDeque::new());
+        record_saved_invoice_path_in(&store, &allowed_file);
+
+        let resolved =
+            resolve_saved_invoice_path_in(&store, allowed_file.to_string_lossy().as_ref())
+                .expect("recorded file must be allowed");
+        assert_eq!(resolved, normalize_saved_invoice_path(&allowed_file));
+
+        assert!(
+            resolve_saved_invoice_path_in(&store, other_file.to_string_lossy().as_ref()).is_err(),
+            "unrecorded file must be rejected"
+        );
+        assert!(resolve_saved_invoice_path_in(&store, "").is_err());
+        assert!(resolve_saved_invoice_path_in(&store, "foo\nbar").is_err());
+
+        // Deleting the recorded file must return FILE_NOT_FOUND
+        std::fs::remove_file(&allowed_file).unwrap();
+        let err = resolve_saved_invoice_path_in(&store, allowed_file.to_string_lossy().as_ref())
+            .unwrap_err();
+        assert_eq!(err.reason.as_deref(), Some("FILE_NOT_FOUND"));
     }
 }

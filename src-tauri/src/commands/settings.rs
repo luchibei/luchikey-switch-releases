@@ -455,14 +455,16 @@ async fn install_and_restart(
         crate::remove_tray_icon_before_exit(&app);
         crate::destroy_single_instance_lock(&app);
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-        if let Err(e) = tauri::async_runtime::spawn_blocking({
-            let bytes = bytes.clone();
-            let update = update.clone();
-            move || update.install(&bytes)
+        let install_res = tauri::async_runtime::spawn_blocking(move || {
+            match crate::app_update::install_update(&update, &bytes) {
+                Ok(()) => Ok(()),
+                Err(e) => Err(Box::new((update, bytes, e))),
+            }
         })
         .await
-        .map_err(|e| format!("Windows 更新安装任务失败: {e}"))?
-        {
+        .map_err(|e| format!("Windows 更新安装任务失败: {e}"))?;
+        if let Err(boxed) = install_res {
+            let (update, bytes, e) = *boxed;
             crate::app_update::restore_pending(update, bytes);
             if let Some(tray) = app.tray_by_id(crate::tray::TRAY_ID) {
                 let _ = tray.set_visible(true);
@@ -481,14 +483,16 @@ async fn install_and_restart(
     #[cfg(not(target_os = "windows"))]
     {
         // macOS/Linux install() 会返回；先安装，避免安装失败时误停代理/撤回接管。
-        if let Err(e) = tauri::async_runtime::spawn_blocking({
-            let bytes = bytes.clone();
-            let update = update.clone();
-            move || crate::app_update::install_update(&update, &bytes)
+        let install_res = tauri::async_runtime::spawn_blocking(move || {
+            match crate::app_update::install_update(&update, &bytes) {
+                Ok(()) => Ok(()),
+                Err(e) => Err(Box::new((update, bytes, e))),
+            }
         })
         .await
-        .map_err(|e| format!("安装更新任务失败: {e}"))?
-        {
+        .map_err(|e| format!("安装更新任务失败: {e}"))?;
+        if let Err(boxed) = install_res {
+            let (update, bytes, e) = *boxed;
             crate::app_update::restore_pending(update, bytes);
             return Err(format!("安装更新失败: {e}"));
         }

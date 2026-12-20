@@ -17,6 +17,7 @@ use super::error::{RelayError, RelayErrorKind};
 use super::RelayAccount;
 
 mod batch6;
+mod batch7_invoices;
 #[cfg(test)]
 mod tests_idempotency;
 
@@ -229,6 +230,12 @@ const KEY_RISK_QUERY: &[&str] = &["before"];
 const REDEEM_HISTORY_QUERY: &[&str] = &["page", "page_size"];
 /// 安全记录：每页最多 100 条
 const SECURITY_EVENTS_QUERY: &[&str] = &["page", "page_size"];
+/// 余额变动流水：分页 + 类型筛选
+const BALANCE_EVENTS_QUERY: &[&str] = &["page", "page_size", "type"];
+/// 自动信用额抵扣流水：游标翻页
+const AUTO_CREDIT_QUERY: &[&str] = &["before_id"];
+/// 模型广场 V2 分组 24h 性能指标
+const PRICING_PERFORMANCE_QUERY: &[&str] = &["group_id", "platform", "model"];
 
 /// 白名单。名字是前端用的；路径是 `/api/v1` 之后的部分，照线上网关（7fc980909）的路由。
 static ENDPOINTS: &[Endpoint] = &[
@@ -457,13 +464,14 @@ static ENDPOINTS: &[Endpoint] = &[
         Body::None,
         Access::User,
     ),
-    endpoint(
+    keyed_endpoint(
         "tickets.create",
         Method::POST,
         "/support-tickets",
         NO_QUERY,
         Body::Json,
         Access::User,
+        Idempotency::Optional,
     ),
     endpoint(
         "tickets.get",
@@ -955,6 +963,39 @@ static ENDPOINTS: &[Endpoint] = &[
         Body::Json,
         Access::User,
     ),
+    // Wave 7（v1.0.54）：余额流水、自动信用额、模型广场 V2 性能指标、地区推荐端点
+    endpoint(
+        "user.balanceEvents",
+        Method::GET,
+        "/user/balance-events",
+        BALANCE_EVENTS_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "user.autoCredit",
+        Method::GET,
+        "/user/auto-credit",
+        AUTO_CREDIT_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "pricing.performance",
+        Method::GET,
+        "/model-plaza/performance",
+        PRICING_PERFORMANCE_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "network.preferredEndpoint",
+        Method::GET,
+        "/network/preferred-endpoint",
+        NO_QUERY,
+        Body::None,
+        Access::Public,
+    ),
 ];
 
 /// 前端给的参数：路径参数、查询参数、请求体、幂等键。
@@ -993,7 +1034,10 @@ impl std::fmt::Debug for CallArgs {
 
 /// 白名单里的全部接口（各批合在一起）
 fn all_endpoints() -> impl Iterator<Item = &'static Endpoint> {
-    ENDPOINTS.iter().chain(batch6::ENDPOINTS.iter())
+    ENDPOINTS
+        .iter()
+        .chain(batch6::ENDPOINTS.iter())
+        .chain(batch7_invoices::ENDPOINTS.iter())
 }
 
 fn find(name: &str) -> Result<&'static Endpoint, RelayError> {
@@ -1137,7 +1181,7 @@ fn check_query(
             if value.chars().any(char::is_control) {
                 return Err(invalid());
             }
-            if endpoint.name == "keys.concurrency" && key == "ids" {
+            if matches!(endpoint.name, "keys.concurrency" | "invoices.orders") && key == "ids" {
                 if !is_valid_concurrency_ids(value) {
                     return Err(invalid());
                 }
@@ -1213,6 +1257,21 @@ fn build_request(endpoint: &Endpoint, args: CallArgs) -> Result<ApiRequest, Rela
     Ok(query.into_iter().fold(request, |request, (key, value)| {
         request.with_query(&key, value)
     }))
+}
+
+/// 校验 `GET /api/v1/usage/export` 的查询参数（复用 [`USAGE_STATS_QUERY`] 白名单）。
+pub(crate) fn validate_usage_export_query(
+    query: &BTreeMap<String, String>,
+) -> Result<Vec<(String, String)>, RelayError> {
+    static USAGE_EXPORT_SPEC: Endpoint = endpoint(
+        "usage.export",
+        Method::GET,
+        "/usage/export",
+        USAGE_STATS_QUERY,
+        Body::None,
+        Access::User,
+    );
+    check_query(&USAGE_EXPORT_SPEC, query)
 }
 
 impl RelayAccount {
@@ -1664,5 +1723,99 @@ mod tests {
             "keys.concurrency",
             args(&[], &[("user_id", "1")], None),
         ));
+    }
+
+    #[test]
+    fn wave7_parity_endpoints_and_usage_export_query_validation() {
+        let balance_events = build(
+            "user.balanceEvents",
+            args(
+                &[],
+                &[("page", "1"), ("page_size", "20"), ("type", "redeem")],
+                None,
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            (balance_events.method, balance_events.path.as_str()),
+            (Method::GET, "/user/balance-events")
+        );
+        assert_eq!(find("user.balanceEvents").unwrap().access, Access::User);
+        refused(build(
+            "user.balanceEvents",
+            args(&[], &[("user_id", "7")], None),
+        ));
+
+        let auto_credit = build(
+            "user.autoCredit",
+            args(&[], &[("before_id", "99")], None),
+        )
+        .unwrap();
+        assert_eq!(
+            (auto_credit.method, auto_credit.path.as_str()),
+            (Method::GET, "/user/auto-credit")
+        );
+        assert_eq!(find("user.autoCredit").unwrap().access, Access::User);
+        refused(build(
+            "user.autoCredit",
+            args(&[], &[("page", "1")], None),
+        ));
+
+        let perf = build(
+            "pricing.performance",
+            args(
+                &[],
+                &[
+                    ("group_id", "5"),
+                    ("platform", "openai"),
+                    ("model", "gpt-5.4"),
+                ],
+                None,
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            (perf.method, perf.path.as_str()),
+            (Method::GET, "/model-plaza/performance")
+        );
+        assert_eq!(find("pricing.performance").unwrap().access, Access::User);
+        refused(build(
+            "pricing.performance",
+            args(&[], &[("range", "24h")], None),
+        ));
+
+        let preferred = build("network.preferredEndpoint", CallArgs::default()).unwrap();
+        assert_eq!(
+            (preferred.method, preferred.path.as_str()),
+            (Method::GET, "/network/preferred-endpoint")
+        );
+        assert_eq!(
+            find("network.preferredEndpoint").unwrap().access,
+            Access::Public
+        );
+        refused(build(
+            "network.preferredEndpoint",
+            args(&[], &[("ip", "1.2.3.4")], None),
+        ));
+
+        // usage/export 复用 USAGE_STATS_QUERY 白名单
+        let ok_export: BTreeMap<String, String> = [
+            ("start_date", "2026-12-19T12:00:00Z"),
+            ("end_date", "2026-12-20T12:00:00Z"),
+            ("timezone", "Asia/Shanghai"),
+            ("model", "claude-sonnet-4-5"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        assert_eq!(validate_usage_export_query(&ok_export).unwrap().len(), 4);
+
+        let bad_export: BTreeMap<String, String> = [("user_id".to_string(), "1".to_string())]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            validate_usage_export_query(&bad_export).unwrap_err().kind,
+            RelayErrorKind::InvalidRequest
+        );
     }
 }

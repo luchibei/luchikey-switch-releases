@@ -1,9 +1,12 @@
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
+import { z } from "zod";
 import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  Compass,
   Loader2,
   XCircle,
 } from "lucide-react";
@@ -12,7 +15,116 @@ import {
   runNetworkSelfCheck,
   type NetworkSelfCheckReport,
 } from "@/lib/api/networkSelfCheck";
+import { relayCall, str } from "@/lib/api/relayGateway";
 import { extractErrorMessage } from "@/utils/errorUtils";
+
+const RegionalPreferredEndpointSchema = z
+  .object({
+    region: str(),
+    preferred_endpoint: str(),
+  })
+  .transform((d) => ({
+    region: d.region.trim(),
+    preferredEndpoint: d.preferred_endpoint.trim(),
+  }));
+
+export type RegionalPreferredEndpoint = z.output<
+  typeof RegionalPreferredEndpointSchema
+>;
+
+function isSafeHttpsEndpoint(url: string): boolean {
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 基于结构化字段在前端拼装本地化自检摘要（保留 `report.summary` 原文给诊断导出，不覆盖）。
+ */
+export function buildLocalizedSelfCheckSummary(
+  report: NetworkSelfCheckReport,
+  t: TFunction,
+): string {
+  const okCount = report.origins.filter((o) => o.ok).length;
+  const totalCount = report.origins.length;
+  const parts: string[] = [];
+
+  if (report.preferredOrigin) {
+    parts.push(
+      t("luchikey.networkSelfCheck.summaryMirrorsPreferred", {
+        ok: okCount,
+        total: totalCount,
+        origin: report.preferredOrigin,
+      }),
+    );
+  } else {
+    parts.push(
+      t("luchikey.networkSelfCheck.summaryMirrors", {
+        ok: okCount,
+        total: totalCount,
+      }),
+    );
+  }
+
+  if (report.proxyRunning) {
+    if (report.loopbackReachable && !report.loopbackConflict) {
+      parts.push(
+        t("luchikey.networkSelfCheck.summaryProxyOk", {
+          port: report.proxyPort,
+        }),
+      );
+    } else if (report.loopbackConflict) {
+      parts.push(
+        t("luchikey.networkSelfCheck.summaryProxyLoopbackConflict", {
+          port: report.proxyPort,
+          reason: report.loopbackConflict,
+        }),
+      );
+    } else {
+      parts.push(
+        t("luchikey.networkSelfCheck.summaryProxyUnreachable", {
+          port: report.proxyPort,
+        }),
+      );
+    }
+  } else if (report.loopbackConflict) {
+    parts.push(
+      t("luchikey.networkSelfCheck.summaryProxyStoppedConflict", {
+        reason: report.loopbackConflict,
+      }),
+    );
+  } else {
+    parts.push(
+      t("luchikey.networkSelfCheck.summaryProxyStopped", {
+        port: report.proxyPort,
+      }),
+    );
+  }
+
+  if (report.wsProbeOk === true) {
+    parts.push(t("luchikey.networkSelfCheck.summaryWsOk"));
+  } else if (report.wsProbeOk === false) {
+    parts.push(
+      report.wsProbeError
+        ? t("luchikey.networkSelfCheck.summaryWsErrorWithReason", {
+            error: report.wsProbeError,
+          })
+        : t("luchikey.networkSelfCheck.summaryWsError"),
+    );
+  }
+
+  return parts.join(t("luchikey.networkSelfCheck.summarySeparator"));
+}
+
+function localizedRegionLabel(region: string, t: TFunction): string {
+  const normalized = region.trim().toLowerCase();
+  if (normalized === "shanghai") {
+    return t("luchikey.networkSelfCheck.regionShanghai");
+  }
+  return region.trim();
+}
 
 interface NetworkSelfCheckPanelProps {
   /** 紧凑内联（用于关于页操作栏下方）或卡片块（用于设置 → 高级） */
@@ -21,7 +133,7 @@ interface NetworkSelfCheckPanelProps {
 
 /**
  * 一键网络/代理冲突自检面板（P1-15）：
- * 并发探测 LuchiKey 全镜像域、本地代理 15721、环回劫持、系统代理与 WS 连通性。
+ * 并发探测 LuchiKey 全镜像域、本地代理 15721、环回劫持、系统代理、WS 连通性与区域推荐域。
  */
 export function NetworkSelfCheckPanel({
   variant = "inline",
@@ -29,6 +141,8 @@ export function NetworkSelfCheckPanel({
   const { t } = useTranslation();
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<NetworkSelfCheckReport | null>(null);
+  const [regionalHint, setRegionalHint] =
+    useState<RegionalPreferredEndpoint | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const handleRun = useCallback(async () => {
@@ -36,8 +150,21 @@ export function NetworkSelfCheckPanel({
     setRunning(true);
     setError(null);
     try {
-      const next = await runNetworkSelfCheck();
+      const [next, regional] = await Promise.all([
+        runNetworkSelfCheck(),
+        relayCall(
+          "network.preferredEndpoint",
+          RegionalPreferredEndpointSchema,
+        ).catch(() => null),
+      ]);
       setReport(next);
+      setRegionalHint(
+        regional &&
+          regional.preferredEndpoint &&
+          isSafeHttpsEndpoint(regional.preferredEndpoint)
+          ? regional
+          : null,
+      );
     } catch (err) {
       setError(extractErrorMessage(err) || String(err));
     } finally {
@@ -110,9 +237,36 @@ export function NetworkSelfCheckPanel({
           data-testid="network-self-check-result"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium text-fg-1">{report.summary}</span>
+            <span
+              data-testid="network-self-check-summary"
+              className="font-medium text-fg-1"
+            >
+              {buildLocalizedSelfCheckSummary(report, t)}
+            </span>
             <span className="tabular-nums text-fg-3">{report.checkedAt}</span>
           </div>
+
+          {regionalHint && (
+            <div
+              data-testid="network-self-check-regional-hint"
+              className="flex items-start gap-1.5 rounded-md bg-primary/5 px-2.5 py-1.5 text-fg-2"
+            >
+              <Compass
+                aria-hidden="true"
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary"
+              />
+              <span className="min-w-0 break-words">
+                {regionalHint.region
+                  ? t("luchikey.networkSelfCheck.regionalHintWithRegion", {
+                      region: localizedRegionLabel(regionalHint.region, t),
+                      endpoint: regionalHint.preferredEndpoint,
+                    })
+                  : t("luchikey.networkSelfCheck.regionalHint", {
+                      endpoint: regionalHint.preferredEndpoint,
+                    })}
+              </span>
+            </div>
+          )}
 
           <div className="grid gap-1.5 sm:grid-cols-2">
             <div className="flex items-center gap-1.5 text-fg-2">

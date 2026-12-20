@@ -370,6 +370,78 @@ export function resolveIntervalPrices(
 
 export type PriceDisplayCurrency = "USD" | "CNY";
 
+export function normalizePriceCurrency(
+  code?: string | null,
+): PriceDisplayCurrency {
+  return code?.trim().toUpperCase() === "CNY" ? "CNY" : "USD";
+}
+
+/** 官方价格存储币种：`official_pricing.currency` 缺省按 USD（老网关兼容） */
+export function resolveOfficialSourceCurrency(
+  official?: { currency?: string | null } | null,
+): PriceDisplayCurrency {
+  return normalizePriceCurrency(official?.currency);
+}
+
+/** 解析官方价格的展示币种：国产 CNY 模型保留原币种，USD 模型按站点/平台/模型配置展示 */
+export function resolveOfficialDisplayCurrency(
+  official: { currency?: string | null } | null | undefined,
+  modelName: string,
+  platform: string,
+  currencyMeta: PricingCurrency | null,
+  usdToCnyRate: number,
+): PriceDisplayCurrency {
+  const sourceCurrency = resolveOfficialSourceCurrency(official);
+  const modelNameKey = modelName.trim().toLowerCase();
+  const platformKey = platform.trim().toLowerCase();
+  const modelCurrencies = currencyMeta?.officialModelCurrencies;
+  const platformCurrencies = currencyMeta?.officialPlatformCurrencies;
+  const hasOwn = (map: Record<string, string> | undefined, key: string) =>
+    Boolean(map && Object.prototype.hasOwnProperty.call(map, key));
+
+  const desiredCode = (
+    (hasOwn(modelCurrencies, modelNameKey)
+      ? modelCurrencies?.[modelNameKey]
+      : undefined) ??
+    (hasOwn(modelCurrencies, modelName)
+      ? modelCurrencies?.[modelName]
+      : undefined) ??
+    (hasOwn(platformCurrencies, platformKey)
+      ? platformCurrencies?.[platformKey]
+      : undefined) ??
+    (sourceCurrency === "CNY" ? "CNY" : undefined) ??
+    currencyMeta?.officialCurrency ??
+    sourceCurrency
+  )
+    .trim()
+    .toUpperCase();
+
+  const desired: PriceDisplayCurrency = desiredCode === "CNY" ? "CNY" : "USD";
+  if (desired === sourceCurrency) return sourceCurrency;
+  return Number.isFinite(usdToCnyRate) && usdToCnyRate > 0
+    ? desired
+    : sourceCurrency;
+}
+
+/** 按源币种与目标币种换算金额：仅当 sourceCurrency !== targetCurrency 且汇率有效时才换算 */
+export function convertModelAmount(
+  amount: number,
+  sourceCurrency: PriceDisplayCurrency,
+  targetCurrency: PriceDisplayCurrency,
+  usdToCnyRate = 0,
+): { amount: number; currency: PriceDisplayCurrency } {
+  if (sourceCurrency === targetCurrency) {
+    return { amount, currency: sourceCurrency };
+  }
+  if (!Number.isFinite(usdToCnyRate) || usdToCnyRate <= 0) {
+    return { amount, currency: sourceCurrency };
+  }
+  if (sourceCurrency === "USD" && targetCurrency === "CNY") {
+    return { amount: amount * usdToCnyRate, currency: "CNY" };
+  }
+  return { amount: amount / usdToCnyRate, currency: "USD" };
+}
+
 function formatScaledCurrency(amount: number, sym: "$" | "¥"): string {
   if (!Number.isFinite(amount)) return "—";
   const abs = Math.abs(amount);
@@ -388,16 +460,21 @@ function formatScaledCurrency(amount: number, sym: "$" | "¥"): string {
 }
 
 export function formatModelAmount(
-  usdAmount: number,
-  currency: PriceDisplayCurrency = "USD",
+  amount: number,
+  targetCurrency: PriceDisplayCurrency = "USD",
   usdToCnyRate = 0,
+  sourceCurrency: PriceDisplayCurrency = "USD",
 ): string {
-  if (!Number.isFinite(usdAmount)) return "—";
-  const useCny =
-    currency === "CNY" && Number.isFinite(usdToCnyRate) && usdToCnyRate > 0;
+  if (!Number.isFinite(amount)) return "—";
+  const converted = convertModelAmount(
+    amount,
+    sourceCurrency,
+    targetCurrency,
+    usdToCnyRate,
+  );
   return formatScaledCurrency(
-    useCny ? usdAmount * usdToCnyRate : usdAmount,
-    useCny ? "¥" : "$",
+    converted.amount,
+    converted.currency === "CNY" ? "¥" : "$",
   );
 }
 
@@ -411,7 +488,7 @@ export function officialDiscountLabel(
   officialInputPrice: number | null,
   currency: PricingCurrency | null,
   usdToCnyRate: number,
-  _officialCurrencyCode?: string,
+  officialCurrencyCode?: string | null,
 ): number | null {
   if (
     ourInputPerMillion === null ||
@@ -420,26 +497,41 @@ export function officialDiscountLabel(
   ) {
     return null;
   }
-  // 网关 official_pricing.* 永远以 USD 存储（official_currency 仅决定界面显示币种）
-  const officialUsd = officialInputPrice * 1e6;
+  const sourceCode = (officialCurrencyCode || "USD").trim().toUpperCase();
+  if (sourceCode !== "USD" && sourceCode !== "CNY") {
+    return null;
+  }
+  const officialPerMillion = officialInputPrice * 1e6;
   const walletUnit =
     currency?.walletUnitValue && currency.walletUnitValue > 0
       ? currency.walletUnitValue
       : 1;
-  const walletCode = (currency?.walletCurrency || "USD").toUpperCase();
-  const walletCreditValue = ourInputPerMillion * walletUnit;
-  const walletUsd =
-    walletCode === "CNY"
-      ? usdToCnyRate > 0
-        ? walletCreditValue / usdToCnyRate
-        : null
-      : walletCode === "USD"
-        ? walletCreditValue
-        : null;
-  if (walletUsd === null || !Number.isFinite(officialUsd) || officialUsd <= 0) {
+  const walletCode = (currency?.walletCurrency || "USD").trim().toUpperCase();
+  if (walletCode !== "USD" && walletCode !== "CNY") {
     return null;
   }
-  const discount = (walletUsd / officialUsd) * 10;
+  const walletCreditValue = ourInputPerMillion * walletUnit;
+
+  let ratio: number | null = null;
+  if (walletCode === sourceCode) {
+    ratio = walletCreditValue / officialPerMillion;
+  } else if (Number.isFinite(usdToCnyRate) && usdToCnyRate > 0) {
+    const officialUsd =
+      sourceCode === "CNY"
+        ? officialPerMillion / usdToCnyRate
+        : officialPerMillion;
+    const walletUsd =
+      walletCode === "CNY"
+        ? walletCreditValue / usdToCnyRate
+        : walletCreditValue;
+    if (Number.isFinite(officialUsd) && officialUsd > 0) {
+      ratio = walletUsd / officialUsd;
+    }
+  }
+  if (ratio === null || !Number.isFinite(ratio)) {
+    return null;
+  }
+  const discount = ratio * 10;
   if (!Number.isFinite(discount) || discount <= 0 || discount >= 9.95) {
     return null;
   }

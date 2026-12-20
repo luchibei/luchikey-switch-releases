@@ -12,7 +12,8 @@ import {
   formatMultiplier,
   officialDiscountLabel,
   resolveEffectiveRates,
-  type PriceDisplayCurrency,
+  resolveOfficialDisplayCurrency,
+  resolveOfficialSourceCurrency,
 } from "@/lib/luchikey/modelPrice";
 import { isInputOnlyModel } from "@/lib/luchikey/priceTiers";
 import { formatPlatformName } from "@/lib/luchikey/relay";
@@ -67,40 +68,32 @@ export function PriceModelRow({
     pricing && pricing.billingMode === "token" && pricing.inputPrice !== null
       ? pricing.inputPrice * 1e6 * rates.standardRate
       : null;
-  const modelNameKey = model.name.trim().toLowerCase();
   const platformKey = (model.platform || group.platform || "")
     .trim()
     .toLowerCase();
-  const modelCurrencies = currencyMeta?.officialModelCurrencies;
-  const platformCurrencies = currencyMeta?.officialPlatformCurrencies;
-  const hasOwn = (map: Record<string, string> | undefined, key: string) =>
-    Boolean(map && Object.prototype.hasOwnProperty.call(map, key));
-  const officialCurrencyCode = (
-    (hasOwn(modelCurrencies, modelNameKey)
-      ? modelCurrencies?.[modelNameKey]
-      : undefined) ??
-    (hasOwn(modelCurrencies, model.name)
-      ? modelCurrencies?.[model.name]
-      : undefined) ??
-    (hasOwn(platformCurrencies, platformKey)
-      ? platformCurrencies?.[platformKey]
-      : undefined) ??
-    currencyMeta?.officialCurrency ??
-    "USD"
-  )
-    .trim()
-    .toUpperCase();
+  const officialSourceCurrency = resolveOfficialSourceCurrency(official);
+  const officialDisplayCurrency = resolveOfficialDisplayCurrency(
+    official,
+    model.name,
+    platformKey,
+    currencyMeta,
+    usdToCnyRate,
+  );
   const discount = officialDiscountLabel(
     ourInputPerM,
     official?.inputPrice ?? null,
     currencyMeta,
     usdToCnyRate,
+    officialSourceCurrency,
   );
-  const officialDisplayCurrency: PriceDisplayCurrency =
-    officialCurrencyCode === "CNY" && usdToCnyRate > 0 ? "CNY" : "USD";
 
-  const fmtOfficial = (usdPerToken: number) =>
-    formatModelAmount(usdPerToken * 1e6, officialDisplayCurrency, usdToCnyRate);
+  const fmtOfficial = (perToken: number) =>
+    formatModelAmount(
+      perToken * 1e6,
+      officialDisplayCurrency,
+      usdToCnyRate,
+      officialSourceCurrency,
+    );
 
   const officialSummary =
     official && (official.inputPrice !== null || official.outputPrice !== null)
@@ -118,7 +111,23 @@ export function PriceModelRow({
         ]
           .filter(Boolean)
           .join(" · ")
-      : null;
+      : official && official.perRequestPrice != null
+        ? t(
+            official.billingMode === "image"
+              ? "luchikey.pricing.perImagePrice"
+              : official.billingMode === "video"
+                ? "luchikey.pricing.videoPrice"
+                : "luchikey.pricing.perRequestPrice",
+            {
+              price: formatModelAmount(
+                official.perRequestPrice,
+                officialDisplayCurrency,
+                usdToCnyRate,
+                officialSourceCurrency,
+              ),
+            },
+          )
+        : null;
 
   const officialCacheItems = official
     ? [
@@ -237,6 +246,7 @@ export function PriceModelRow({
         officialTiersOpen={officialTiersOpen}
         onToggleOfficialTiers={() => setOfficialTiersOpen((v) => !v)}
         officialDisplayCurrency={officialDisplayCurrency}
+        officialSourceCurrency={officialSourceCurrency}
         usdToCnyRate={usdToCnyRate}
         serverTimezone={serverTimezone}
       />

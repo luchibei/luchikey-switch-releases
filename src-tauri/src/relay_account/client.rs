@@ -5,6 +5,7 @@
 //! 限流回 `{error: "rate limit exceeded", message}` 加 `Retry-After` 头。
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,7 +15,7 @@ use reqwest::{header, Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::error::{RelayError, RelayErrorKind};
+use super::error::{sanitize_metadata, RelayError, RelayErrorKind};
 
 /// 不带版本号，也避开网关风控 UA 黑名单里的 `curl/`、`python-`、`httpx` 等子串。
 pub(crate) const USER_AGENT: &str = "LuchiKeyClient";
@@ -24,6 +25,23 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const LARGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// 网关正常的回应都很小（Key 列表一页 100 条也远不到 1 MB）
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// 二进制响应（发票 PDF/原件、用量 CSV 导出）：不打印原始字节体，避免日志膨胀或泄漏用户文件。
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct BinaryResponse {
+    pub bytes: Vec<u8>,
+    pub content_type: Option<String>,
+    pub filename: Option<String>,
+}
+
+impl std::fmt::Debug for BinaryResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BinaryResponse")
+            .field("bytes_len", &self.bytes.len())
+            .field("content_type", &self.content_type)
+            .field("filename", &self.filename)
+            .finish()
+    }
+}
 /// 网关原文最多留这么多字（只用于日志和兜底提示）
 const MAX_MESSAGE_CHARS: usize = 300;
 /// `Retry-After` 超过一天按一天算
@@ -172,6 +190,14 @@ pub(crate) struct GatewayClient {
     host: String,
     #[cfg(test)]
     hedge_delay_override: Option<Duration>,
+}
+
+struct HedgedReadRoute<'a> {
+    candidates: &'a [usize],
+    current_idx: usize,
+    configured_primary_idx: usize,
+    start_epoch: u64,
+    probe_primary_on_ttl: bool,
 }
 
 impl GatewayClient {
@@ -331,12 +357,12 @@ impl GatewayClient {
                     .origins
                     .iter()
                     .position(|cand| cand.eq_ignore_ascii_case(normalized))
-                    .ok_or_else(|| RelayError {
-                        kind: RelayErrorKind::InvalidRequest,
-                        reason: Some("INVALID_RELAY_ORIGIN".to_string()),
-                        status: None,
-                        retry_after: None,
-                        message: "unsupported relay origin".to_string(),
+                    .ok_or_else(|| {
+                        RelayError::with_reason(
+                            RelayErrorKind::InvalidRequest,
+                            "INVALID_RELAY_ORIGIN",
+                            "unsupported relay origin",
+                        )
                     })?;
                 Some(idx)
             }
@@ -481,12 +507,18 @@ impl GatewayClient {
 
     #[cfg(test)]
     pub(crate) fn force_fallback_age_for_test(&self, age: Duration) {
+        let target_idx = 1.min(self.origins.len().saturating_sub(1));
+        self.force_fallback_to_for_test(target_idx, age);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_fallback_to_for_test(&self, target_idx: usize, age: Duration) {
         if let Ok(mut state) = self.routing.lock() {
-            let target_idx = 1.min(self.origins.len().saturating_sub(1));
-            state.active_index = target_idx;
+            let clamped = target_idx.min(self.origins.len().saturating_sub(1));
+            state.active_index = clamped;
             state.epoch = state.epoch.saturating_add(1);
             state.switched_at = Instant::now().checked_sub(age);
-            self.active_index.store(target_idx, Ordering::Release);
+            self.active_index.store(clamped, Ordering::Release);
         }
     }
 
@@ -560,12 +592,17 @@ impl GatewayClient {
         &self,
         request: &ApiRequest,
         bearer: Option<&str>,
-        candidates: &[usize],
-        current_idx: usize,
-        start_epoch: u64,
-        probe_primary_on_ttl: bool,
+        route: HedgedReadRoute<'_>,
     ) -> Result<T, RelayError> {
         use futures::stream::{FuturesUnordered, StreamExt};
+
+        let HedgedReadRoute {
+            candidates,
+            current_idx,
+            configured_primary_idx,
+            start_epoch,
+            probe_primary_on_ttl,
+        } = route;
 
         let stagger = self.hedge_stagger_delay();
         let mut inflight = FuturesUnordered::new();
@@ -574,8 +611,8 @@ impl GatewayClient {
 
         let commit_on_success = |idx: usize| {
             if probe_primary_on_ttl {
-                if idx == 0 {
-                    self.commit_sticky_route(start_epoch, 0);
+                if idx == configured_primary_idx {
+                    self.commit_sticky_route(start_epoch, configured_primary_idx);
                     return;
                 }
                 self.refresh_fallback_timer();
@@ -660,7 +697,7 @@ impl GatewayClient {
                     return Err(err.err);
                 }
                 Err(err) => {
-                    if probe_primary_on_ttl && idx == 0 {
+                    if probe_primary_on_ttl && idx == configured_primary_idx {
                         self.refresh_fallback_timer();
                     }
                     if first_transport_err.is_none() {
@@ -742,10 +779,13 @@ impl GatewayClient {
                 .send_hedged_read(
                     request,
                     bearer,
-                    &candidates,
-                    current_idx,
-                    start_epoch,
-                    probe_primary_on_ttl,
+                    HedgedReadRoute {
+                        candidates: &candidates,
+                        current_idx,
+                        configured_primary_idx,
+                        start_epoch,
+                        probe_primary_on_ttl,
+                    },
                 )
                 .await;
         }
@@ -756,7 +796,7 @@ impl GatewayClient {
         match self.send_once(primary_target, &first_req, bearer).await {
             Ok(data) => {
                 if probe_primary_on_ttl {
-                    self.commit_sticky_route(start_epoch, 0);
+                    self.commit_sticky_route(start_epoch, configured_primary_idx);
                 }
                 Ok(data)
             }
@@ -767,7 +807,7 @@ impl GatewayClient {
                             .http_status
                             .is_some_and(Self::is_sticky_http_status)
                         {
-                            self.commit_sticky_route(start_epoch, 0);
+                            self.commit_sticky_route(start_epoch, configured_primary_idx);
                         }
                         return Err(first_err.err);
                     }
@@ -878,6 +918,356 @@ impl GatewayClient {
         }
     }
 
+    /// 发二进制下载请求（发票 PDF/原件、用量 CSV 导出）：支持 5 域故障转移、流式字节上限与非 2xx JSON 错误解包。
+    #[allow(dead_code)]
+    pub async fn send_binary(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<BinaryResponse, RelayError> {
+        self.send_binary_with_query(method, path, &[], token, max_bytes, timeout)
+            .await
+    }
+
+    pub async fn send_binary_with_query(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(String, String)],
+        token: Option<&str>,
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<BinaryResponse, RelayError> {
+        let is_idempotent_read = matches!(method, Method::GET | Method::HEAD);
+        let (current_idx, configured_primary_idx, start_epoch, probe_primary_on_ttl) = {
+            let mut state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
+            let configured_primary = state.pinned_index.unwrap_or(0);
+            let expired = state.active_index != configured_primary
+                && state
+                    .switched_at
+                    .is_some_and(|switched| switched.elapsed() >= FALLBACK_TTL);
+            let probe_primary = self.origins.len() > 1
+                && is_idempotent_read
+                && expired
+                && !state.primary_probe_inflight;
+            if probe_primary {
+                state.primary_probe_inflight = true;
+            }
+            (
+                state.active_index,
+                configured_primary,
+                state.epoch,
+                probe_primary,
+            )
+        };
+        let _probe_guard = probe_primary_on_ttl.then(|| PrimaryProbeGuard {
+            routing: &self.routing,
+        });
+
+        let (primary_idx, alt_indices): (usize, Vec<usize>) = if self.origins.len() <= 1 {
+            (0, Vec::new())
+        } else if probe_primary_on_ttl {
+            let mut alts = Vec::with_capacity(self.origins.len() - 1);
+            alts.push(current_idx);
+            for offset in 1..self.origins.len() {
+                let idx = (current_idx + offset) % self.origins.len();
+                if idx != configured_primary_idx && idx != current_idx {
+                    alts.push(idx);
+                }
+            }
+            (configured_primary_idx, alts)
+        } else {
+            let mut alts = Vec::with_capacity(self.origins.len() - 1);
+            for offset in 1..self.origins.len() {
+                alts.push((current_idx + offset) % self.origins.len());
+            }
+            (current_idx, alts)
+        };
+
+        let primary_origin = self.origins[primary_idx].as_str();
+        match self
+            .send_binary_once(primary_origin, &method, path, query, token, max_bytes, timeout)
+            .await
+        {
+            Ok(resp) => {
+                if probe_primary_on_ttl {
+                    self.commit_sticky_route(start_epoch, configured_primary_idx);
+                }
+                Ok(resp)
+            }
+            Err(first_err) => {
+                if probe_primary_on_ttl {
+                    if !first_err.is_transport {
+                        if first_err
+                            .http_status
+                            .is_some_and(Self::is_sticky_http_status)
+                        {
+                            self.commit_sticky_route(start_epoch, configured_primary_idx);
+                        }
+                        return Err(first_err.err);
+                    }
+                    self.refresh_fallback_timer();
+                }
+
+                if first_err.is_transport && !alt_indices.is_empty() {
+                    let mut prev_connect_only = first_err.is_connect;
+                    if is_idempotent_read || prev_connect_only {
+                        for &alt_idx in &alt_indices {
+                            if !is_idempotent_read && !prev_connect_only {
+                                break;
+                            }
+                            let alt_origin = self.origins[alt_idx].as_str();
+                            match self
+                                .send_binary_once(
+                                    alt_origin, &method, path, query, token, max_bytes, timeout,
+                                )
+                                .await
+                            {
+                                Ok(resp) => {
+                                    let (latest_idx, latest_epoch) = {
+                                        let state =
+                                            self.routing.lock().unwrap_or_else(|p| p.into_inner());
+                                        (state.active_index, state.epoch)
+                                    };
+                                    let already_switched = !probe_primary_on_ttl
+                                        && latest_epoch != start_epoch
+                                        && latest_idx == alt_idx;
+                                    if !already_switched {
+                                        self.commit_sticky_route(start_epoch, alt_idx);
+                                    }
+                                    return Ok(resp);
+                                }
+                                Err(alt_err) if !alt_err.is_transport => {
+                                    if alt_err
+                                        .http_status
+                                        .is_some_and(Self::is_sticky_http_status)
+                                    {
+                                        self.commit_sticky_route(start_epoch, alt_idx);
+                                    }
+                                    return Err(alt_err.err);
+                                }
+                                Err(alt_err) => {
+                                    prev_connect_only &= alt_err.is_connect;
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(first_err.err)
+            }
+        }
+    }
+
+    async fn execute_with_proxy_fallback(
+        &self,
+        url: &str,
+        build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, SendOnceError> {
+        if self.has_live_dead_proxy_mark() {
+            let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                .map_err(|e| SendOnceError {
+                    err: RelayError::with_reason(
+                        RelayErrorKind::Local,
+                        "HTTP_CLIENT_INIT_FAILED",
+                        e,
+                    ),
+                    is_transport: false,
+                    is_connect: false,
+                    http_status: None,
+                })?;
+            build(&direct).send().await.map_err(|e| {
+                if e.is_connect() {
+                    self.clear_dead_proxy();
+                }
+                let is_connect = e.is_connect();
+                SendOnceError {
+                    err: transport_error(e),
+                    is_transport: true,
+                    is_connect,
+                    http_status: None,
+                }
+            })
+        } else {
+            let http = crate::proxy::http_client::no_redirect_for_url(url).map_err(|e| {
+                SendOnceError {
+                    err: RelayError::with_reason(
+                        RelayErrorKind::Local,
+                        "HTTP_CLIENT_INIT_FAILED",
+                        e,
+                    ),
+                    is_transport: false,
+                    is_connect: false,
+                    http_status: None,
+                }
+            })?;
+            match build(&http).send().await {
+                Ok(resp) => Ok(resp),
+                Err(err)
+                    if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
+                        url, &err,
+                    ) =>
+                {
+                    self.mark_dead_proxy();
+                    log::warn!(
+                        "[RelayAccount] Local proxy connection refused for {}, falling back to direct connection",
+                        crate::url_for_log(url)
+                    );
+                    let direct =
+                        crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                            .map_err(|e| SendOnceError {
+                                err: RelayError::with_reason(
+                                    RelayErrorKind::Local,
+                                    "HTTP_CLIENT_INIT_FAILED",
+                                    e,
+                                ),
+                                is_transport: false,
+                                is_connect: false,
+                                http_status: None,
+                            })?;
+                    build(&direct).send().await.map_err(|e| {
+                        let is_connect = e.is_connect();
+                        SendOnceError {
+                            err: transport_error(e),
+                            is_transport: true,
+                            is_connect,
+                            http_status: None,
+                        }
+                    })
+                }
+                Err(err) => {
+                    let is_connect = err.is_connect();
+                    Err(SendOnceError {
+                        err: transport_error(err),
+                        is_transport: true,
+                        is_connect,
+                        http_status: None,
+                    })
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_binary_once(
+        &self,
+        origin: &str,
+        method: &Method,
+        path: &str,
+        query: &[(String, String)],
+        bearer: Option<&str>,
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<BinaryResponse, SendOnceError> {
+        let url = format!("{origin}{API_PREFIX}{path}");
+        let response = self
+            .execute_with_proxy_fallback(&url, |http| {
+                build_binary_request(http, method, &url, query, bearer, timeout)
+            })
+            .await?;
+
+        let status = response.status();
+        let retry_after = parse_retry_after(response.headers());
+        let content_encoding = response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_ascii_lowercase());
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let filename = parse_content_disposition_filename(response.headers());
+
+        if status.is_redirection() {
+            return Err(SendOnceError {
+                err: RelayError {
+                    status: Some(status.as_u16()),
+                    ..RelayError::with_reason(
+                        RelayErrorKind::Network,
+                        "ANSWERED_BY_WEB_PAGE",
+                        format!("HTTP {} with a web page", status.as_u16()),
+                    )
+                },
+                is_transport: false,
+                is_connect: false,
+                http_status: Some(status),
+            });
+        }
+
+        if !status.is_success() {
+            let err_limit = MAX_BODY_BYTES;
+            let raw_body = read_limited(response, err_limit).await.map_err(|e| {
+                let is_transport =
+                    matches!(e.kind, RelayErrorKind::Network | RelayErrorKind::Timeout);
+                SendOnceError {
+                    err: e,
+                    is_transport,
+                    is_connect: false,
+                    http_status: Some(status),
+                }
+            })?;
+            let body = decompress_if_needed(content_encoding.as_deref(), raw_body, err_limit)
+                .unwrap_or_default();
+            return Err(SendOnceError {
+                err: decode_gateway_error(status, retry_after, &body),
+                is_transport: false,
+                is_connect: false,
+                http_status: Some(status),
+            });
+        }
+
+        let is_html = content_type.as_deref().is_some_and(|ct| {
+            ct.split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
+        });
+        if is_html {
+            return Err(SendOnceError {
+                err: RelayError {
+                    status: Some(status.as_u16()),
+                    ..RelayError::with_reason(
+                        RelayErrorKind::Network,
+                        "ANSWERED_BY_WEB_PAGE",
+                        format!("HTTP {} with a web page", status.as_u16()),
+                    )
+                },
+                is_transport: false,
+                is_connect: false,
+                http_status: Some(status),
+            });
+        }
+
+        let raw_body = read_limited(response, max_bytes).await.map_err(|e| {
+            let is_transport = matches!(e.kind, RelayErrorKind::Network | RelayErrorKind::Timeout);
+            SendOnceError {
+                err: e,
+                is_transport,
+                is_connect: false,
+                http_status: Some(status),
+            }
+        })?;
+        let bytes =
+            decompress_if_needed(content_encoding.as_deref(), raw_body, max_bytes).map_err(|e| {
+                SendOnceError {
+                    err: e,
+                    is_transport: false,
+                    is_connect: false,
+                    http_status: Some(status),
+                }
+            })?;
+
+        Ok(BinaryResponse {
+            bytes,
+            content_type,
+            filename,
+        })
+    }
+
     async fn send_once<T: DeserializeOwned>(
         &self,
         origin: &str,
@@ -893,97 +1283,11 @@ impl GatewayClient {
             }
         });
 
-        let response = if self.has_live_dead_proxy_mark() {
-            let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
-                .map_err(|e| SendOnceError {
-                    err: RelayError::with_reason(
-                        RelayErrorKind::Local,
-                        "HTTP_CLIENT_INIT_FAILED",
-                        e,
-                    ),
-                    is_transport: false,
-                    is_connect: false,
-                    http_status: None,
-                })?;
-            build_gateway_request(&direct, &url, request, bearer, timeout)
-                .send()
-                .await
-                .map_err(|e| {
-                    if e.is_connect() {
-                        self.clear_dead_proxy();
-                    }
-                    let is_connect = e.is_connect();
-                    SendOnceError {
-                        err: transport_error(e),
-                        is_transport: true,
-                        is_connect,
-                        http_status: None,
-                    }
-                })?
-        } else {
-            let http = crate::proxy::http_client::no_redirect_for_url(&url).map_err(|e| {
-                SendOnceError {
-                    err: RelayError::with_reason(
-                        RelayErrorKind::Local,
-                        "HTTP_CLIENT_INIT_FAILED",
-                        e,
-                    ),
-                    is_transport: false,
-                    is_connect: false,
-                    http_status: None,
-                }
-            })?;
-            match build_gateway_request(&http, &url, request, bearer, timeout)
-                .send()
-                .await
-            {
-                Ok(resp) => resp,
-                Err(err)
-                    if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
-                        &url, &err,
-                    ) =>
-                {
-                    self.mark_dead_proxy();
-                    log::warn!(
-                        "[RelayAccount] Local proxy connection refused for {}, falling back to direct connection",
-                        crate::url_for_log(&url)
-                    );
-                    let direct =
-                        crate::proxy::http_client::direct_no_redirect_client_for_fallback()
-                            .map_err(|e| SendOnceError {
-                                err: RelayError::with_reason(
-                                    RelayErrorKind::Local,
-                                    "HTTP_CLIENT_INIT_FAILED",
-                                    e,
-                                ),
-                                is_transport: false,
-                                is_connect: false,
-                                http_status: None,
-                            })?;
-                    build_gateway_request(&direct, &url, request, bearer, timeout)
-                        .send()
-                        .await
-                        .map_err(|e| {
-                            let is_connect = e.is_connect();
-                            SendOnceError {
-                                err: transport_error(e),
-                                is_transport: true,
-                                is_connect,
-                                http_status: None,
-                            }
-                        })?
-                }
-                Err(err) => {
-                    let is_connect = err.is_connect();
-                    return Err(SendOnceError {
-                        err: transport_error(err),
-                        is_transport: true,
-                        is_connect,
-                        http_status: None,
-                    });
-                }
-            }
-        };
+        let response = self
+            .execute_with_proxy_fallback(&url, |http| {
+                build_gateway_request(http, &url, request, bearer, timeout)
+            })
+            .await?;
         let status = response.status();
         let retry_after = parse_retry_after(response.headers());
         let content_encoding = response
@@ -1046,6 +1350,150 @@ fn build_gateway_request(
         builder = builder.json(body);
     }
     builder
+}
+
+fn build_binary_request(
+    http: &reqwest::Client,
+    method: &Method,
+    url: &str,
+    query: &[(String, String)],
+    bearer: Option<&str>,
+    timeout: Duration,
+) -> reqwest::RequestBuilder {
+    let mut builder = http
+        .request(method.clone(), url)
+        .timeout(timeout)
+        .header(header::USER_AGENT, USER_AGENT)
+        .header(header::ACCEPT, "*/*")
+        .header(header::ACCEPT_ENCODING, "gzip, br")
+        .header(header::ACCEPT_LANGUAGE, accept_language());
+    if !query.is_empty() {
+        builder = builder.query(query);
+    }
+    if let Some(token) = bearer {
+        builder = builder.bearer_auth(token);
+    }
+    builder
+}
+
+/// 从 `Content-Disposition` 响应头解析文件名，优先遵循 RFC 5987 `filename*`，回退至 `filename`。
+pub(super) fn parse_content_disposition_filename(headers: &header::HeaderMap) -> Option<String> {
+    let raw = headers.get(header::CONTENT_DISPOSITION)?.to_str().ok()?;
+    parse_content_disposition_header_value(raw)
+}
+
+fn split_cd_params(raw: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut start = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_quotes = false;
+            }
+        } else if b == b'"' {
+            in_quotes = true;
+        } else if b == b';' {
+            parts.push(&raw[start..idx]);
+            start = idx + 1;
+        }
+    }
+    parts.push(&raw[start..]);
+    parts
+}
+
+fn unquote_cd_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_bytes(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_nibble(bytes[i + 1])?;
+            let lo = hex_nibble(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+fn decode_rfc5987_ext_value(raw: &str) -> Option<String> {
+    let unquoted = unquote_cd_value(raw);
+    let (charset, rest) = unquoted.split_once('\'')?;
+    let (_lang, encoded) = rest.split_once('\'')?;
+    let bytes = percent_decode_bytes(encoded)?;
+    let decoded = match charset.trim().to_ascii_lowercase().as_str() {
+        "" | "utf-8" | "utf8" | "us-ascii" => String::from_utf8(bytes).ok()?,
+        "iso-8859-1" | "latin1" => bytes.into_iter().map(char::from).collect(),
+        _ => return None,
+    };
+    let trimmed = decoded.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+pub(super) fn parse_content_disposition_header_value(raw: &str) -> Option<String> {
+    let mut ext_filename: Option<String> = None;
+    let mut plain_filename: Option<String> = None;
+    for param in split_cd_params(raw).into_iter().skip(1) {
+        let Some((key, value)) = param.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        if key == "filename*" {
+            if let Some(decoded) = decode_rfc5987_ext_value(value) {
+                ext_filename = Some(decoded);
+            }
+        } else if key == "filename" {
+            let unquoted = unquote_cd_value(value);
+            let trimmed = unquoted.trim();
+            if !trimmed.is_empty() {
+                plain_filename = Some(trimmed.to_string());
+            }
+        }
+    }
+    ext_filename.or(plain_filename)
 }
 
 /// 按应用的界面语言要网关的本地化文案（分组名、兑换结果）。
@@ -1162,13 +1610,7 @@ fn decode<T: DeserializeOwned>(
         });
     }
     if !status.is_success() {
-        let (reason, message) = error_fields(parsed.as_ref(), status);
-        return Err(RelayError::from_gateway(
-            status.as_u16(),
-            reason,
-            message,
-            retry_after,
-        ));
+        return Err(decode_gateway_error(status, retry_after, body));
     }
 
     let unexpected = |message: String| RelayError {
@@ -1190,15 +1632,52 @@ fn decode<T: DeserializeOwned>(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let metadata = error_metadata(Some(&Value::Object(envelope)));
         return Err(RelayError {
             reason,
             ..unexpected(message)
-        });
+        }
+        .with_metadata(metadata));
     }
     let data = envelope.get("data").cloned().unwrap_or(Value::Null);
     // 不带 serde 的原文：里面可能有回应里的值（令牌、Key）
     serde_json::from_value(data)
         .map_err(|e| unexpected(format!("unexpected data ({:?})", e.classify())))
+}
+
+fn decode_gateway_error(
+    status: StatusCode,
+    retry_after: Option<u64>,
+    body: &[u8],
+) -> RelayError {
+    let parsed: Option<Value> = serde_json::from_slice(body).ok();
+    let (reason, message) = error_fields(parsed.as_ref(), status);
+    let metadata = error_metadata(parsed.as_ref());
+    RelayError::from_gateway(status.as_u16(), reason, message, retry_after).with_metadata(metadata)
+}
+
+/// 从错误回应里提取 `metadata` 映射（限制最多 16 项、单值 256 字）。
+fn error_metadata(body: Option<&Value>) -> Option<BTreeMap<String, String>> {
+    let body = body?;
+    let object = body
+        .get("metadata")
+        .and_then(Value::as_object)
+        .or_else(|| {
+            body.get("error")
+                .and_then(|e| e.get("metadata"))
+                .and_then(Value::as_object)
+        })?;
+    let mut map = BTreeMap::new();
+    for (k, v) in object {
+        let val = match v {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            _ => continue,
+        };
+        map.insert(k.clone(), val);
+    }
+    sanitize_metadata(map)
 }
 
 /// 从错误回应里取原因码和原文，兼容网关的三种错误格式。
@@ -2244,5 +2723,275 @@ mod tests {
         assert_eq!(reset, "https://sub2api.luchi.cc");
         assert_eq!(client.preferred_origin(), None);
         assert_eq!(client.effective_origin(), "https://sub2api.luchi.cc");
+    }
+
+    #[test]
+    fn decodes_gateway_error_metadata_with_bounds() {
+        let err = decode_value(
+            400,
+            r#"{"code":400,"message":"amount out of range","reason":"INVALID_AMOUNT","metadata":{"min":"10","max":"5000","currency":"CNY","extra_num":42}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, RelayErrorKind::InvalidRequest);
+        assert_eq!(err.reason.as_deref(), Some("INVALID_AMOUNT"));
+        let meta = err.metadata.as_ref().expect("metadata decoded");
+        assert_eq!(meta.get("min").map(String::as_str), Some("10"));
+        assert_eq!(meta.get("max").map(String::as_str), Some("5000"));
+        assert_eq!(meta.get("currency").map(String::as_str), Some("CNY"));
+        assert_eq!(meta.get("extra_num").map(String::as_str), Some("42"));
+
+        // 超出上限的键数和值长都会安全截断
+        let mut huge = serde_json::Map::new();
+        for i in 0..30 {
+            huge.insert(format!("k{i:02}"), Value::String("x".repeat(400)));
+        }
+        let body = json!({
+            "code": 409,
+            "message": "quote changed",
+            "reason": "INVOICE_QUOTE_CHANGED",
+            "metadata": huge,
+        })
+        .to_string();
+        let bounded = decode_value(409, &body).unwrap_err();
+        let bounded_meta = bounded.metadata.expect("bounded metadata");
+        assert_eq!(bounded_meta.len(), super::super::error::MAX_METADATA_KEYS);
+        assert!(bounded_meta
+            .values()
+            .all(|v| v.chars().count() == super::super::error::MAX_METADATA_VALUE_CHARS));
+    }
+
+    #[test]
+    fn parses_content_disposition_rfc5987_and_plain_filenames() {
+        assert_eq!(
+            parse_content_disposition_header_value(r#"attachment; filename="invoice_123.pdf""#)
+                .as_deref(),
+            Some("invoice_123.pdf")
+        );
+        assert_eq!(
+            parse_content_disposition_header_value("attachment; filename=usage_2026-12-20.csv")
+                .as_deref(),
+            Some("usage_2026-12-20.csv")
+        );
+        assert_eq!(
+            parse_content_disposition_header_value(
+                r#"attachment; filename="fallback.pdf"; filename*=UTF-8''%E5%8F%91%E7%A5%A8_2026.pdf"#
+            )
+            .as_deref(),
+            Some("发票_2026.pdf")
+        );
+        assert_eq!(
+            parse_content_disposition_header_value(
+                "attachment; filename*=utf-8'zh-CN'%E7%94%B5%E5%AD%90%E5%8F%91%E7%A5%A8.ofd"
+            )
+            .as_deref(),
+            Some("电子发票.ofd")
+        );
+        // 引号内分号与转义字符不得截断参数
+        assert_eq!(
+            parse_content_disposition_header_value(r#"attachment; filename="a;b\"c.pdf""#)
+                .as_deref(),
+            Some(r#"a;b"c.pdf"#)
+        );
+        // 非法 percent 编码时优雅回退到普通 filename
+        assert_eq!(
+            parse_content_disposition_header_value(
+                r#"attachment; filename="safe.pdf"; filename*=UTF-8''%ZZbad.pdf"#
+            )
+            .as_deref(),
+            Some("safe.pdf")
+        );
+        assert_eq!(parse_content_disposition_header_value("attachment"), None);
+    }
+
+    #[tokio::test]
+    async fn ttl_probe_restores_pinned_mirror_never_index_zero() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // origin[0]: 默认主域（不该被 TTL 回探选中或写入）
+        let srv0 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port0 = srv0.local_addr().unwrap().port();
+        let hit0 = Arc::new(AtomicUsize::new(0));
+        let hit0_c = Arc::clone(&hit0);
+        let t0 = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = srv0.accept().await {
+                hit0_c.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"code":0,"message":"ok","data":{"origin":0}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        // origin[1]: 用户手动 Pin 的镜像域
+        let srv1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port1 = srv1.local_addr().unwrap().port();
+        let t1 = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = srv1.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"code":0,"message":"ok","data":{"origin":1}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        // origin[2]: 偶发降级后落脚的备用域
+        let srv2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port2 = srv2.local_addr().unwrap().port();
+        let t2 = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = srv2.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"code":0,"message":"ok","data":{"origin":2}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let origin0 = format!("http://127.0.0.1:{port0}");
+        let origin1 = format!("http://127.0.0.1:{port1}");
+        let origin2 = format!("http://127.0.0.1:{port2}");
+        let client = GatewayClient::new_with_origins(&[&origin0, &origin1, &origin2]).unwrap();
+
+        // 1) Pin 到索引 1，再模拟降级到索引 2 且超过 FALLBACK_TTL
+        client.set_preferred_origin(Some(&origin1)).unwrap();
+        client.force_fallback_to_for_test(2, FALLBACK_TTL + Duration::from_secs(10));
+        assert_eq!(client.effective_origin(), origin2);
+
+        // 2) TTL 到期后 hedged GET 应探回用户 Pin 的 origin1，并固化到 origin1（绝不能回落到 origin0）
+        let res: Value = client.send(&ApiRequest::get("/ping"), None).await.unwrap();
+        assert_eq!(res["origin"], 1);
+        assert_eq!(client.effective_origin(), origin1);
+        assert_eq!(client.preferred_origin(), Some(origin1.as_str()));
+        assert_eq!(hit0.load(Ordering::SeqCst), 0);
+        assert!(client.routing.lock().unwrap().switched_at.is_none());
+
+        t0.abort();
+        t1.abort();
+        t2.abort();
+    }
+
+    #[tokio::test]
+    async fn send_binary_supports_failover_rfc5987_cap_and_json_errors() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // 1) 主域断开 + 备域返回 PDF（带 RFC 5987 文件名）
+        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        let dead_srv = tokio::spawn(async move {
+            while let Ok((stream, _)) = dead.accept().await {
+                drop(stream);
+            }
+        });
+
+        let ok_srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok_port = ok_srv.local_addr().unwrap().port();
+        let ok_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = ok_srv.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.contains("/invoices/9/files/pdf") {
+                    assert!(req.contains("accept: */*") || req.contains("Accept: */*"));
+                    let payload = b"%PDF-1.7\nhello";
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"inv.pdf\"; filename*=UTF-8''%E5%8F%91%E7%A5%A8_9.pdf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(payload).await;
+                } else if req.contains("/invoices/9/files/too-big") {
+                    // 无 Content-Length 的流式大响应：验证 chunk 级字节上限拒绝
+                    let header = "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(b"%PDF-1.7-01234567890123456789").await;
+                } else if req.contains("/invoices/9/files/missing") {
+                    let body = r#"{"code":404,"message":"invoice file missing","reason":"INVOICE_FILE_NOT_FOUND","metadata":{"invoice_id":"9"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_port}"),
+            &format!("http://127.0.0.1:{ok_port}"),
+        )
+        .unwrap();
+
+        // 故障转移 + RFC 5987 文件名 + 二进制正文
+        let pdf = client
+            .send_binary(
+                Method::GET,
+                "/invoices/9/files/pdf",
+                Some("tok"),
+                1024,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pdf.bytes, b"%PDF-1.7\nhello");
+        assert_eq!(pdf.content_type.as_deref(), Some("application/pdf"));
+        assert_eq!(pdf.filename.as_deref(), Some("发票_9.pdf"));
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{ok_port}")
+        );
+
+        // 流式字节上限拒绝
+        let cap_err = client
+            .send_binary(
+                Method::GET,
+                "/invoices/9/files/too-big",
+                Some("tok"),
+                16,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(cap_err.kind, RelayErrorKind::UnexpectedResponse);
+
+        // 非 2xx JSON 错误信封 + metadata 解包
+        let not_found = client
+            .send_binary(
+                Method::GET,
+                "/invoices/9/files/missing",
+                Some("tok"),
+                16,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(not_found.kind, RelayErrorKind::NotFound);
+        assert_eq!(not_found.status, Some(404));
+        assert_eq!(not_found.reason.as_deref(), Some("INVOICE_FILE_NOT_FOUND"));
+        assert_eq!(
+            not_found
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("invoice_id"))
+                .map(String::as_str),
+            Some("9")
+        );
+
+        dead_srv.abort();
+        ok_task.abort();
     }
 }
