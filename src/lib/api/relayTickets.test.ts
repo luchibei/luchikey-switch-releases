@@ -140,20 +140,74 @@ describe("ticketsApi idempotency & deduplication", () => {
     expect(nextKey).not.toBe(rejectedKey);
   });
 
-  it("deduplicates concurrent reply and reconciles unsettled reply failure", async () => {
+  it("deduplicates concurrent reply and reuses Idempotency-Key across unsettled retries", async () => {
+    // 1. Concurrent in-flight reply calls with identical payload are deduplicated
+    let resolveConcurrent!: (value: unknown) => void;
+    invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveConcurrent = resolve;
+        }),
+    );
+
+    const p1 = ticketsApi.reply(12, "Concurrent ping");
+    const p2 = ticketsApi.reply(12, "Concurrent ping");
+    expect(invoke).toHaveBeenCalledTimes(1);
+    resolveConcurrent(rawDetail(12, "Ticket 12", "Concurrent ping", 200));
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.messages[0]?.body).toBe("Concurrent ping");
+    expect(r2.messages[0]?.body).toBe("Concurrent ping");
+
+    // 2. Unsettled network error reuses the exact same server-side Idempotency-Key on retry (T-P0-2)
     invoke.mockRejectedValueOnce({ kind: "network", message: "offline" });
     await expect(ticketsApi.reply(12, "Ping")).rejects.toMatchObject({
       kind: "network",
     });
 
+    const firstKey = (
+      invoke.mock.calls[1]?.[1] as { args?: { idempotencyKey?: string } }
+    )?.args?.idempotencyKey;
+    expect(firstKey).toBeTruthy();
+
     invoke.mockResolvedValueOnce(rawDetail(12, "Ticket 12", "Ping", 201));
     const recovered = await ticketsApi.reply(12, "Ping");
     expect(recovered.messages[0]?.body).toBe("Ping");
-    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenCalledTimes(3);
     expect(invoke).toHaveBeenNthCalledWith(
-      2,
+      3,
       "relay_call",
-      expect.objectContaining({ endpoint: "tickets.get" }),
+      expect.objectContaining({
+        endpoint: "tickets.reply",
+        args: expect.objectContaining({
+          path: { id: "12" },
+          body: { body: "Ping" },
+          idempotencyKey: firstKey,
+        }),
+      }),
     );
+
+    // 3. Settled business refusal rotates to a fresh Idempotency-Key on the next attempt
+    invoke.mockRejectedValueOnce({
+      kind: "invalidRequest",
+      status: 400,
+      message: "ticket closed",
+    });
+    await expect(ticketsApi.reply(12, "Settled fail")).rejects.toMatchObject({
+      kind: "invalidRequest",
+    });
+    const rejectedKey = (
+      invoke.mock.calls[3]?.[1] as { args?: { idempotencyKey?: string } }
+    )?.args?.idempotencyKey;
+    expect(rejectedKey).toBeTruthy();
+
+    invoke.mockResolvedValueOnce(
+      rawDetail(12, "Ticket 12", "Settled fail", 202),
+    );
+    await ticketsApi.reply(12, "Settled fail");
+    const nextKey = (
+      invoke.mock.calls[4]?.[1] as { args?: { idempotencyKey?: string } }
+    )?.args?.idempotencyKey;
+    expect(nextKey).toBeTruthy();
+    expect(nextKey).not.toBe(rejectedKey);
   });
 });

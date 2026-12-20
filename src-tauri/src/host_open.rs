@@ -848,13 +848,13 @@ mod url_tests {
     #[test]
     fn render_linux_deeplink_desktop_entry_formats_schemes_and_rejects_control_chars() {
         let entry = render_linux_deeplink_desktop_entry(
-            "LuchiKey Switch",
-            "/home/u/LuchiKey Switch.AppImage",
+            "LuchiKey",
+            "/home/u/LuchiKey.AppImage",
             &["luchikey", "ccswitch"],
         )
         .expect("valid desktop entry");
-        assert!(entry.contains("Name=LuchiKey Switch\n"));
-        assert!(entry.contains("Exec=\"/home/u/LuchiKey Switch.AppImage\" %u\n"));
+        assert!(entry.contains("Name=LuchiKey\n"));
+        assert!(entry.contains("Exec=\"/home/u/LuchiKey.AppImage\" %u\n"));
         assert!(entry.contains("MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch;\n"));
         assert!(entry.contains("NoDisplay=true\n"));
 

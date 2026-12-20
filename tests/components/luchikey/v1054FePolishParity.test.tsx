@@ -375,10 +375,49 @@ describe("v1.0.54 Mirror switcher parity (TitleStrip, LoginTitleBar, AccountMenu
     );
     expect(getPreferredRelayOrigin()).toBe("https://app.luchikey.org");
     expect(hoisted.dismissGatewayError).toHaveBeenCalledTimes(1);
-    expect(refetchSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        queryKey: relayQueryKeys.all,
-      }),
+    // Updates cached status so RelayAccountProvider's mirror listener recovers errored queries once without duplicate refetch
+    expect(qc.getQueryData(relayQueryKeys.status)).toMatchObject({
+      effectiveOrigin: "https://app.luchikey.org",
+      preferredOrigin: "https://app.luchikey.org",
+    });
+    expect(
+      refetchSpy.mock.calls.some(
+        ([arg]) =>
+          Array.isArray((arg as { queryKey?: unknown[] })?.queryKey) &&
+          (arg as { queryKey: unknown[] }).queryKey.length === 1 &&
+          (arg as { queryKey: unknown[] }).queryKey[0] ===
+            relayQueryKeys.all[0],
+      ),
+    ).toBe(false);
+  });
+
+  it("falls back to refetching errored queries directly when mirror signature is unchanged", async () => {
+    const user = userEvent.setup();
+    const qc = createTestQueryClient();
+    const refetchSpy = vi.spyOn(qc, "refetchQueries");
+
+    hoisted.relaySetPreferredOrigin.mockResolvedValueOnce({
+      ...hoisted.relayAccountState.status,
+      effectiveOrigin: "https://luchikeyai.com",
+      preferredOrigin: null,
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <TitleStrip inSettings={false} onOpenSettings={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    await user.click(screen.getByTestId("lk-title-mirror-badge"));
+    await user.click(
+      await screen.findByTestId("lk-mirror-option-luchikeyai.com"),
+    );
+    await waitFor(() =>
+      expect(refetchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          queryKey: relayQueryKeys.all,
+        }),
+      ),
     );
   });
 

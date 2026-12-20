@@ -4535,10 +4535,31 @@ fn resolve_catalog_rejects_symlink_escaping_config_dir() {
     let escaped_file = outside_dir.join(CC_SWITCH_CODEX_MODEL_CATALOG_FILENAME);
     fs::write(&escaped_file, r#"{"models":[]}"#).expect("write escaped catalog");
 
+    let link_path = base_dir.join("link");
     #[cfg(unix)]
-    let linked = std::os::unix::fs::symlink(&outside_dir, base_dir.join("link"));
+    let linked = std::os::unix::fs::symlink(&outside_dir, &link_path);
     #[cfg(windows)]
-    let linked = std::os::windows::fs::symlink_dir(&outside_dir, base_dir.join("link"));
+    let linked = match std::os::windows::fs::symlink_dir(&outside_dir, &link_path) {
+        Ok(()) => Ok(()),
+        // Non-admin Windows without Developer Mode returns ERROR_PRIVILEGE_NOT_HELD (1314);
+        // fall back to an NTFS directory junction so the real reparse-point escape check still runs.
+        Err(err) if err.raw_os_error() == Some(1314) => {
+            use std::os::windows::process::CommandExt;
+            let status = std::process::Command::new("cmd")
+                .raw_arg(format!(
+                    "/D /V:OFF /C mklink /J \"{}\" \"{}\"",
+                    link_path.display(),
+                    outside_dir.display()
+                ))
+                .creation_flags(0x0800_0000)
+                .status();
+            match status {
+                Ok(s) if s.success() => Ok(()),
+                _ => Err(err),
+            }
+        }
+        Err(err) => Err(err),
+    };
     if let Err(err) = linked {
         // Windows 在 \\wsl.localhost 上建不了符号链接（Incorrect function），夹具无从构造
         assert!(crate::config::is_wsl_path(temp.path()), "symlink: {err}");
@@ -4552,7 +4573,8 @@ fn resolve_catalog_rejects_symlink_escaping_config_dir() {
     let via_link = base_dir
         .join("link")
         .join(CC_SWITCH_CODEX_MODEL_CATALOG_FILENAME);
-    if via_link.exists() {
+    let via_link_exists = via_link.exists();
+    if via_link_exists {
         assert_eq!(
             result, None,
             "symlink escaping the config dir must be rejected after canonicalization"
@@ -4565,6 +4587,7 @@ fn resolve_catalog_rejects_symlink_escaping_config_dir() {
             "an untraversable symlink must not lead to the outside file"
         );
     }
+    let _ = std::fs::remove_dir(&link_path);
 }
 
 #[test]

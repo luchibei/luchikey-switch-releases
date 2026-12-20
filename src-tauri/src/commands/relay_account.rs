@@ -1456,17 +1456,17 @@ mod tests {
         let health = crate::proxy::forwarder::LuchiKeyDomainHealth::new();
         let t0 = Instant::now();
 
-        // Start with a manual pin to .com (idx 2).
+        // Start with a manual pin to .com (idx 4 in unified 5-domain ring).
         health.apply_preferred_origin(Some("https://sub2api.luchikey.com"));
-        assert_eq!(health.active_index_for("sub2api"), Some(2));
+        assert_eq!(health.active_index_for("sub2api"), Some(4));
         health.reset();
         assert_eq!(
             health.active_index_for("sub2api"),
-            Some(2),
+            Some(4),
             "manual pin must survive reset()"
         );
 
-        // Switch to Auto mode: clear pin, then sync a non-primary probe winner (luchikeyai.com, idx 4).
+        // Switch to Auto mode: clear pin, then sync a non-primary probe winner (luchikeyai.com, idx 1).
         health.clear_preferred_origin();
         sync_auto_probe_winner(
             &health,
@@ -1474,11 +1474,11 @@ mod tests {
             "https://luchikeyai.com",
             t0,
         );
-        assert_eq!(health.active_index_for("sub2api"), Some(4));
+        assert_eq!(health.active_index_for("sub2api"), Some(1));
 
         // Immediate requests should route to winner first.
         let immediate = health.plan_order_at("sub2api", 0, t0);
-        assert_eq!(immediate.order[0], 4);
+        assert_eq!(immediate.order[0], 1);
         assert!(!immediate.probe_primary);
         drop(immediate);
 
@@ -1503,7 +1503,7 @@ mod tests {
         let t0 = Instant::now();
 
         health.apply_preferred_origin(Some("https://app.luchikey.org"));
-        assert_eq!(health.active_index_for("sub2api"), Some(3));
+        assert_eq!(health.active_index_for("sub2api"), Some(2));
 
         health.clear_preferred_origin();
         sync_auto_probe_winner(

@@ -7,6 +7,7 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+  i18n.addResourceBundle("en", "translation", EDITION_MESSAGES.en, true, true);
 });
 
 const { mockInvoke } = vi.hoisted(() => ({ mockInvoke: vi.fn() }));
@@ -415,21 +416,30 @@ describe("V1 monitor row", () => {
       host: "sub2api.luchikey.com",
       user: { id: 1, email: "a@b.com", username: "a", role: "user" },
     });
-    render(
-      <QueryClientProvider client={signedInClient}>
-        <V1MonitorRow item={data.items[0]} locale="en" window="7d" />
-      </QueryClientProvider>,
-    );
-    await user.click(screen.getByRole("button", { name: "降级历史" }));
-    expect(await screen.findByText("Attempt 1")).toBeInTheDocument();
-    const dialog = screen.getByRole("dialog");
-    const reasonPara = within(dialog).getByText(/可用，但响应较慢/).closest("p")!;
-    expect(reasonPara.textContent).not.toContain("：");
-    expect(reasonPara.textContent).toContain(":");
+    await i18n.changeLanguage("en");
+    try {
+      render(
+        <QueryClientProvider client={signedInClient}>
+          <V1MonitorRow item={data.items[0]} locale="en" window="7d" />
+        </QueryClientProvider>,
+      );
+      await user.click(
+        screen.getByRole("button", { name: "Degradation history" }),
+      );
+      expect(await screen.findByText("Attempt 1")).toBeInTheDocument();
+      const dialog = screen.getByRole("dialog");
+      const reasonPara = within(dialog)
+        .getByText(/Available with a slow response/)
+        .closest("p")!;
+      expect(reasonPara.textContent).not.toContain("：");
+      expect(reasonPara.textContent).toContain("Reason: ");
 
-    await signedInClient.invalidateQueries({
-      queryKey: relayQueryKeys.channelStatus,
-    });
-    expect(await screen.findByText("Attempt 2")).toBeInTheDocument();
+      await signedInClient.invalidateQueries({
+        queryKey: relayQueryKeys.channelStatus,
+      });
+      expect(await screen.findByText("Attempt 2")).toBeInTheDocument();
+    } finally {
+      await i18n.changeLanguage("zh");
+    }
   });
 });

@@ -14,7 +14,12 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/lib/toast", () => ({
-  toast: { success: toastSuccessMock, error: vi.fn(), info: vi.fn() },
+  toast: {
+    success: toastSuccessMock,
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+  },
 }));
 
 const initialStatus = {
@@ -56,6 +61,7 @@ vi.mock("@/lib/api/relayCheckin", async () => {
 
 vi.mock("../account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({ reportError: vi.fn() }),
+  useOptionalRelayAccount: () => null,
 }));
 
 vi.mock("../account/accountQueries", () => ({
