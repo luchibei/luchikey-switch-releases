@@ -355,7 +355,13 @@ impl FrameInflater {
     fn inflate_message(&mut self, mut data: Vec<u8>) -> io::Result<Vec<u8>> {
         data.extend_from_slice(&DEFLATE_TAIL);
         let mut input = data.as_slice();
-        let mut plain = Vec::with_capacity((data.len() * 4).clamp(1024, 1024 * 1024));
+        let max_cap = self.max_message_bytes.saturating_add(1);
+        let initial_cap = data
+            .len()
+            .saturating_mul(4)
+            .clamp(1024, 1024 * 1024)
+            .min(max_cap);
+        let mut plain = Vec::with_capacity(initial_cap);
         loop {
             let (total_in, len) = (self.inflate.total_in(), plain.len());
             let status = self
@@ -372,7 +378,11 @@ impl FrameInflater {
                 return Err(invalid("compressed message is too large"));
             }
             if plain.len() == plain.capacity() {
-                plain.reserve(plain.len());
+                let remaining_cap = max_cap.saturating_sub(plain.len());
+                let grow = plain.len().max(1024).min(remaining_cap);
+                if grow > 0 {
+                    plain.reserve_exact(grow);
+                }
             } else if input.is_empty() {
                 return Ok(plain);
             } else if consumed == 0 && plain.len() == len {
@@ -561,6 +571,29 @@ mod tests {
         // Exactly at the limit is fine.
         let fits = frame(0xc1, &deflate(&vec![b'a'; MAX]).unwrap());
         assert!(rewrite(&after_handshake(&[&fits]), 4096).is_ok());
+    }
+
+    #[test]
+    fn inflate_caps_buffer_growth_at_max_message_bytes_plus_one() {
+        // A message exactly at a power-of-two limit must not double capacity to 2x max_message_bytes.
+        let limit = 2 * 1024 * 1024;
+        let payload = vec![b'z'; limit];
+        let packed = deflate(&payload).unwrap();
+        let mut inflater = FrameInflater::new(limit);
+        let plain = inflater.inflate_message(packed).unwrap();
+        assert_eq!(plain.len(), limit);
+        assert!(
+            plain.capacity() <= limit + 1,
+            "inflated capacity {} exceeded max_message_bytes + 1 ({})",
+            plain.capacity(),
+            limit + 1
+        );
+
+        // One byte over the limit is still rejected cleanly.
+        let over = deflate(&vec![b'z'; limit + 1]).unwrap();
+        let mut inflater2 = FrameInflater::new(limit);
+        let err = inflater2.inflate_message(over).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[tokio::test]

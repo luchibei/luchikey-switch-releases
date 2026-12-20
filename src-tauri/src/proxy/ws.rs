@@ -85,14 +85,14 @@ use tokio_tungstenite::{
 const PROXY_AUTH_PLACEHOLDER: &str = "PROXY_MANAGED";
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const WS_DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Per-candidate handshake budget for non-final LuchiKey mirrors (prevents 45-90s serial stalls).
-const WS_MULTI_DOMAIN_HANDSHAKE_BUDGET: Duration = Duration::from_secs(6);
-/// All LuchiKey mirrors together. Codex hangs up after 15 s and then tries six more times, so
-/// the answer (including "use HTTP") has to be out before that.
-const WS_MULTI_DOMAIN_TOTAL_BUDGET: Duration = Duration::from_secs(12);
+/// Per-candidate handshake budget for non-final LuchiKey mirrors (5 domains × 4s = 20s).
+const WS_MULTI_DOMAIN_HANDSHAKE_BUDGET: Duration = Duration::from_secs(4);
+/// Total budget across all 5 LuchiKey mirrors so `.org` and `luchikeyai.com` remain reachable
+/// even if earlier domains time out.
+const WS_MULTI_DOMAIN_TOTAL_BUDGET: Duration = Duration::from_secs(20);
 /// How many mirrors have to leave the upgrade unanswered before the network is taken to
 /// filter WebSocket.
-const WS_FILTERED_AFTER: usize = 2;
+const WS_FILTERED_AFTER: usize = 3;
 /// How long new Codex sessions go straight to HTTP after that. Short enough that moving to
 /// another network brings WebSocket back on its own.
 const WS_FILTERED_MEMORY: Duration = Duration::from_secs(10 * 60);
@@ -1957,11 +1957,23 @@ impl WsFilteredNetwork {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(now + WS_FILTERED_MEMORY);
     }
+
+    fn clear(&self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
 }
 
 fn global_ws_filtered_network() -> &'static WsFilteredNetwork {
     static NETWORK: OnceLock<WsFilteredNetwork> = OnceLock::new();
     NETWORK.get_or_init(WsFilteredNetwork::default)
+}
+
+/// Clear remembered WebSocket-filtering state (e.g., after mirror switch, proxy change, or OS resume).
+pub(crate) fn clear_ws_filtered_network() {
+    global_ws_filtered_network().clear();
 }
 
 async fn dial_upstream_ws_with_failover(
@@ -2030,6 +2042,24 @@ async fn dial_upstream_ws_with_failover(
 async fn dial_upstream_ws_with_luchikey_targets(
     configured_host: &str,
     domain_ws_urls: [&str; 3],
+    health: &WsLuchiKeyDomainHealth,
+    outbound_headers: &HeaderMap,
+    handshake_timeout: Duration,
+) -> Result<DialedUpstreamWs, WsDialError> {
+    dial_upstream_ws_with_luchikey_target_slice(
+        configured_host,
+        &domain_ws_urls,
+        health,
+        outbound_headers,
+        handshake_timeout,
+    )
+    .await
+}
+
+#[cfg(test)]
+async fn dial_upstream_ws_with_luchikey_target_slice(
+    configured_host: &str,
+    domain_ws_urls: &[&str],
     health: &WsLuchiKeyDomainHealth,
     outbound_headers: &HeaderMap,
     handshake_timeout: Duration,
@@ -2354,29 +2384,278 @@ struct WsRelayContext {
 trait UpstreamIo: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> UpstreamIo for T {}
 
-#[derive(Deserialize)]
-struct WsReasoningHeader<'a> {
-    #[serde(default)]
-    effort: Option<Cow<'a, str>>,
+/// Extracts a JSON string if present, leniently discarding any other JSON type
+/// without failing deserialization of the enclosing frame.
+struct LenientOptString(Option<String>);
+
+impl<'de> Deserialize<'de> for LenientOptString {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Option<String>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Some(v.to_string()))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(Some(v))
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(None)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor).map(Self)
+    }
 }
 
-#[derive(Deserialize)]
-struct WsClientTurnHeader<'a> {
-    #[serde(rename = "type", default)]
-    event_type: Option<Cow<'a, str>>,
-    #[serde(default)]
-    model: Option<Cow<'a, str>>,
-    #[serde(default)]
-    service_tier: Option<Cow<'a, str>>,
-    #[serde(default)]
-    reasoning: Option<WsReasoningHeader<'a>>,
-    #[serde(default)]
-    reasoning_effort: Option<Cow<'a, str>>,
+/// Extracts `reasoning.effort` when `reasoning` is a JSON object, and leniently ignores
+/// any non-object value (e.g. `"reasoning": "unexpected"`) or unknown sub-fields.
+struct LenientReasoningEffort(Option<String>);
+
+impl<'de> Deserialize<'de> for LenientReasoningEffort {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        enum ReasoningKey {
+            Effort,
+            Ignore,
+        }
+
+        impl<'de> Deserialize<'de> for ReasoningKey {
+            fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+                struct KeyVisitor;
+                impl<'de> serde::de::Visitor<'de> for KeyVisitor {
+                    type Value = ReasoningKey;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("reasoning object key")
+                    }
+
+                    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(if v == "effort" {
+                            ReasoningKey::Effort
+                        } else {
+                            ReasoningKey::Ignore
+                        })
+                    }
+                }
+                d.deserialize_identifier(KeyVisitor)
+            }
+        }
+
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Option<String>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("reasoning object or any JSON value")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut effort = None;
+                while let Some(key) = map.next_key::<ReasoningKey>()? {
+                    match key {
+                        ReasoningKey::Effort => {
+                            effort = map.next_value::<LenientOptString>()?.0;
+                        }
+                        ReasoningKey::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(effort)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor).map(Self)
+    }
 }
 
-fn extract_ws_reasoning_effort(header: &WsClientTurnHeader<'_>) -> Option<String> {
+#[derive(Debug, Default)]
+struct WsClientTurnHeader {
+    event_type: Option<String>,
+    model: Option<String>,
+    service_tier: Option<String>,
+    reasoning_object_effort: Option<String>,
+    reasoning_effort: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for WsClientTurnHeader {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        enum HeaderKey {
+            EventType,
+            Model,
+            ServiceTier,
+            Reasoning,
+            ReasoningEffort,
+            Ignore,
+        }
+
+        impl<'de> Deserialize<'de> for HeaderKey {
+            fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+                struct KeyVisitor;
+                impl<'de> serde::de::Visitor<'de> for KeyVisitor {
+                    type Value = HeaderKey;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("client turn header key")
+                    }
+
+                    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(match v {
+                            "type" => HeaderKey::EventType,
+                            "model" => HeaderKey::Model,
+                            "service_tier" => HeaderKey::ServiceTier,
+                            "reasoning" => HeaderKey::Reasoning,
+                            "reasoning_effort" => HeaderKey::ReasoningEffort,
+                            _ => HeaderKey::Ignore,
+                        })
+                    }
+                }
+                d.deserialize_identifier(KeyVisitor)
+            }
+        }
+
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = WsClientTurnHeader;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("WebSocket client turn JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut header = WsClientTurnHeader::default();
+                while let Some(key) = map.next_key::<HeaderKey>()? {
+                    match key {
+                        HeaderKey::EventType => {
+                            header.event_type = map.next_value::<LenientOptString>()?.0;
+                        }
+                        HeaderKey::Model => {
+                            header.model = map.next_value::<LenientOptString>()?.0;
+                        }
+                        HeaderKey::ServiceTier => {
+                            header.service_tier = map.next_value::<LenientOptString>()?.0;
+                        }
+                        HeaderKey::Reasoning => {
+                            header.reasoning_object_effort =
+                                map.next_value::<LenientReasoningEffort>()?.0;
+                        }
+                        HeaderKey::ReasoningEffort => {
+                            header.reasoning_effort = map.next_value::<LenientOptString>()?.0;
+                        }
+                        HeaderKey::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(header)
+            }
+        }
+
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedWsClientTurn {
+    model: Option<String>,
+    requested_fast: bool,
+    reasoning_effort: Option<String>,
+}
+
+fn extract_ws_reasoning_effort(header: &WsClientTurnHeader) -> Option<String> {
     [
-        header.reasoning.as_ref().and_then(|r| r.effort.as_deref()),
+        header.reasoning_object_effort.as_deref(),
         header.reasoning_effort.as_deref(),
     ]
     .into_iter()
@@ -2384,6 +2663,32 @@ fn extract_ws_reasoning_effort(header: &WsClientTurnHeader<'_>) -> Option<String
     .map(str::trim)
     .find(|effort| !effort.is_empty())
     .map(str::to_ascii_lowercase)
+}
+
+/// Parse only the small header fields needed for turn tracking outside the tracker Mutex,
+/// skipping large `input`/`tools` fields with zero heap allocation and tolerating unexpected
+/// JSON types in optional metadata fields (`reasoning`, `service_tier`, `model`).
+fn parse_ws_client_turn(text: &str) -> Option<ParsedWsClientTurn> {
+    if !text.contains("\"response.create\"") {
+        return None;
+    }
+    let header = serde_json::from_str::<WsClientTurnHeader>(text).ok()?;
+    if header.event_type.as_deref() != Some("response.create") {
+        return None;
+    }
+    let model = header
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
+    let requested_fast = matches!(header.service_tier.as_deref(), Some("priority" | "fast"));
+    let reasoning_effort = extract_ws_reasoning_effort(&header);
+    Some(ParsedWsClientTurn {
+        model,
+        requested_fast,
+        reasoning_effort,
+    })
 }
 
 /// Event type of a Responses WebSocket text frame (`None` when it is not such an event).
@@ -2398,9 +2703,9 @@ fn ws_event_type(text: &str) -> Option<Cow<'_, str>> {
         .map(|event| event.event_type)
 }
 
+#[cfg(test)]
 fn is_ws_turn_start(text: &str) -> bool {
-    text.contains("\"response.create\"")
-        && ws_event_type(text).as_deref() == Some("response.create")
+    parse_ws_client_turn(text).is_some()
 }
 
 fn is_ws_turn_end(text: &str) -> bool {
@@ -2528,31 +2833,14 @@ impl WsTurnTracker {
         ))
     }
 
-    /// Passively observe an inbound client text frame without mutating it.
-    /// Returns any previous in-flight turn collector that had events and should be finalized.
-    fn on_client_text(&mut self, text: &str) -> Option<SseUsageCollector> {
-        if !text.contains("\"response.create\"") {
-            return None;
-        }
-        let Ok(header) = serde_json::from_str::<WsClientTurnHeader<'_>>(text) else {
-            return None;
-        };
-        if header.event_type.as_deref() != Some("response.create") {
-            return None;
-        }
+    /// Apply a pre-parsed inbound client `response.create` turn header without doing JSON parsing
+    /// under the tracker Mutex. Returns any previous in-flight turn collector that had events
+    /// and should be finalized.
+    fn on_client_turn(&mut self, turn: ParsedWsClientTurn) -> Option<SseUsageCollector> {
         self.turn_in_flight = true;
 
-        let model = header
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| self.last_model.clone());
+        let model = turn.model.unwrap_or_else(|| self.last_model.clone());
         self.last_model = model.clone();
-
-        let requested_fast = matches!(header.service_tier.as_deref(), Some("priority" | "fast"));
-        let reasoning_effort = extract_ws_reasoning_effort(&header);
 
         let previous = self
             .active_turn
@@ -2561,7 +2849,7 @@ impl WsTurnTracker {
             .map(|t| t.collector);
 
         if let Some(collector) =
-            self.build_turn_collector(model, requested_fast, reasoning_effort)
+            self.build_turn_collector(model, turn.requested_fast, turn.reasoning_effort)
         {
             self.active_turn = Some(ActiveWsTurn {
                 collector,
@@ -2821,26 +3109,57 @@ async fn relay_websocket_with_keepalive<S: UpstreamIo>(
                     let Some(item) = maybe_item else {
                         break;
                     };
-                    let starts_turn =
-                        || matches!(&item, Ok(AxumMessage::Text(text)) if is_ws_turn_start(text));
+                    let msg = match item {
+                        Ok(msg) => msg,
+                        Err(err) => {
+                            if must_close_for_route(&|| false) {
+                                log::info!("[Codex WS] Codex route changed; closing tunnel for reconnect");
+                                close_for_route_change(&force_close_tx, &mut upstream_tx).await;
+                                break;
+                            }
+                            log::debug!("[Codex WS] Client read ended: {err}");
+                            break;
+                        }
+                    };
+                    // Parse turn header OUTSIDE the tracker Mutex; offload multi-hundred-KiB
+                    // frames to spawn_blocking without cloning the payload.
+                    let (msg, parsed_turn) = match msg {
+                        AxumMessage::Text(text) => {
+                            const BLOCKING_PARSE_THRESHOLD_BYTES: usize = 256 * 1024;
+                            if text.len() >= BLOCKING_PARSE_THRESHOLD_BYTES
+                                && text.contains("\"response.create\"")
+                            {
+                                match tokio::task::spawn_blocking(move || {
+                                    let parsed = parse_ws_client_turn(&text);
+                                    (text, parsed)
+                                })
+                                .await
+                                {
+                                    Ok((text, parsed)) => (AxumMessage::Text(text), parsed),
+                                    Err(err) => {
+                                        log::warn!("[Codex WS] Client header parse task failed: {err}");
+                                        break;
+                                    }
+                                }
+                            } else {
+                                let parsed = parse_ws_client_turn(&text);
+                                (AxumMessage::Text(text), parsed)
+                            }
+                        }
+                        other => (other, None),
+                    };
+                    let starts_turn = || parsed_turn.is_some();
                     if must_close_for_route(&starts_turn) {
                         log::info!("[Codex WS] Codex route changed; closing tunnel for reconnect");
                         close_for_route_change(&force_close_tx, &mut upstream_tx).await;
                         break;
                     }
-                    let msg = match item {
-                        Ok(msg) => msg,
-                        Err(err) => {
-                            log::debug!("[Codex WS] Client read ended: {err}");
-                            break;
-                        }
-                    };
                     let is_close = matches!(msg, AxumMessage::Close(_));
-                    if let AxumMessage::Text(ref text) = msg {
+                    if let Some(turn) = parsed_turn {
                         let prev = tracker_c2u
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .on_client_text(text);
+                            .on_client_turn(turn);
                         if let Some(collector) = prev {
                             collector.finish().await;
                         }
@@ -4013,24 +4332,82 @@ mod tests {
         .await
     }
 
-    /// A network that swallows WebSocket: two silent mirrors settle it, the rest is not tried,
-    /// and Codex is told to use HTTP instead of retrying for two minutes.
+    /// A network that swallows WebSocket: three silent mirrors settle it, the remaining
+    /// mirrors in the 5-domain pool are not waited on, and Codex is told to use HTTP.
     #[tokio::test]
-    async fn ws_two_silent_mirrors_mean_the_network_filters_websocket() {
+    async fn ws_three_silent_mirrors_mean_the_network_filters_websocket() {
         let (silent_a, hits_a) = spawn_silent_server().await;
         let (silent_b, hits_b) = spawn_silent_server().await;
         let (silent_c, hits_c) = spawn_silent_server().await;
-        let result = dial_mirrors([&silent_a, &silent_b, &silent_c]).await;
+        let (silent_d, hits_d) = spawn_silent_server().await;
+        let (silent_e, hits_e) = spawn_silent_server().await;
+        let result = dial_upstream_ws_with_luchikey_target_slice(
+            "sub2api.luchi.cc",
+            &[&silent_a, &silent_b, &silent_c, &silent_d, &silent_e],
+            &WsLuchiKeyDomainHealth::new(),
+            &HeaderMap::new(),
+            Duration::from_millis(250),
+        )
+        .await;
         assert!(
             matches!(result, Err(WsDialError::Filtered(_))),
             "{:?}",
             result.err()
         );
-        let hits: usize = [hits_a, hits_b, hits_c]
+        let hits: usize = [hits_a, hits_b, hits_c, hits_d, hits_e]
             .iter()
             .map(|hits| hits.load(Ordering::SeqCst))
             .sum();
-        assert_eq!(hits, 2, "the third mirror is not worth the wait");
+        assert_eq!(
+            hits, WS_FILTERED_AFTER,
+            "should trip filtered after {WS_FILTERED_AFTER} unanswered mirrors"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_five_domain_failover_reaches_org_and_luchikeyai_before_tripping_filtered() {
+        assert_eq!(WS_MULTI_DOMAIN_HANDSHAKE_BUDGET, Duration::from_secs(4));
+        assert_eq!(WS_MULTI_DOMAIN_TOTAL_BUDGET, Duration::from_secs(20));
+        assert_eq!(WS_FILTERED_AFTER, 3);
+        assert!(
+            WS_MULTI_DOMAIN_TOTAL_BUDGET >= WS_MULTI_DOMAIN_HANDSHAKE_BUDGET * 5,
+            "total budget must cover all 5 LuchiKey domains"
+        );
+
+        let (silent_0, _) = spawn_silent_server().await;
+        let (silent_1, _) = spawn_silent_server().await;
+        let (bad_gw_port, _) = spawn_http_status_server(StatusCode::BAD_GATEWAY).await;
+        let bad_gw = format!("ws://127.0.0.1:{bad_gw_port}/v1/responses");
+        let (working_port, _cap) = spawn_mock_responses_ws_server().await;
+        let working = format!("ws://127.0.0.1:{working_port}/v1/responses");
+
+        // Index 3 (.luchikey.org) reachable after 2 silent + 1 HTTP 502 mirrors
+        let health_org = WsLuchiKeyDomainHealth::new();
+        let mut dialed_org = dial_upstream_ws_with_luchikey_target_slice(
+            "sub2api.luchi.cc",
+            &[&silent_0, &silent_1, &bad_gw, &working, &bad_gw],
+            &health_org,
+            &HeaderMap::new(),
+            Duration::from_millis(250),
+        )
+        .await
+        .expect("4th domain (.org) must be reachable");
+        assert_eq!(health_org.active_index_for("sub2api"), Some(3));
+        let _ = dialed_org.stream.close(None).await;
+
+        // Index 4 (luchikeyai.com) reachable after 2 silent + 2 HTTP 502 mirrors
+        let health_ai = WsLuchiKeyDomainHealth::new();
+        let mut dialed_ai = dial_upstream_ws_with_luchikey_target_slice(
+            "sub2api.luchi.cc",
+            &[&silent_0, &silent_1, &bad_gw, &bad_gw, &working],
+            &health_ai,
+            &HeaderMap::new(),
+            Duration::from_millis(250),
+        )
+        .await
+        .expect("5th domain (luchikeyai.com) must be reachable");
+        assert_eq!(health_ai.active_index_for("sub2api"), Some(4));
+        let _ = dialed_ai.stream.close(None).await;
     }
 
     /// One silent mirror is not enough while another one works, and a network that is simply
@@ -4093,6 +4470,15 @@ mod tests {
         network.remember_at(now);
         assert!(network.is_active_at(now + WS_FILTERED_MEMORY - Duration::from_secs(1)));
         assert!(!network.is_active_at(now + WS_FILTERED_MEMORY));
+        network.clear();
+        assert!(!network.is_active_at(now));
+
+        // Verify global clear helper immediately resets remembered filtered state.
+        let global = global_ws_filtered_network();
+        global.remember_at(now);
+        assert!(global.is_active_at(now));
+        clear_ws_filtered_network();
+        assert!(!global.is_active_at(now));
     }
 
     #[tokio::test]
@@ -5333,12 +5719,95 @@ mod tests {
             (r#"{"type":"response.create","model":"gpt-5.5"}"#, None),
         ];
         for (raw, expected) in cases {
-            let header: WsClientTurnHeader<'_> = serde_json::from_str(raw).unwrap();
+            let header: WsClientTurnHeader = serde_json::from_str(raw).unwrap();
             assert_eq!(
                 extract_ws_reasoning_effort(&header).as_deref(),
                 expected,
                 "raw={raw}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn ws_client_turn_header_lenient_parsing_preserves_state_on_malformed_fields() {
+        // Malformed `reasoning: "unexpected"` must not abort parsing or lose turn_in_flight/model/service_tier.
+        let malformed = r#"{"type":"response.create","model":"gpt-5.4","service_tier":"priority","reasoning":"unexpected"}"#;
+        let parsed = parse_ws_client_turn(malformed).expect("malformed reasoning must still parse");
+        assert_eq!(
+            parsed,
+            ParsedWsClientTurn {
+                model: Some("gpt-5.4".to_string()),
+                requested_fast: true,
+                reasoning_effort: None,
+            }
+        );
+
+        let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
+        let connection_guard = ActiveConnectionGuard::acquire(state.status.clone()).await;
+        let ctx = WsRelayContext {
+            state,
+            provider_id: "p1".into(),
+            provider_name: "Test".into(),
+            billing_rates: rust_decimal::Decimal::ONE.into(),
+            session_id: "sess".into(),
+            default_model: "gpt-default".into(),
+            connection_guard,
+            deflate_uploads: false,
+        };
+        let mut tracker = WsTurnTracker::new(&ctx);
+        assert!(!tracker.turn_in_flight);
+        let _ = tracker.on_client_turn(parsed);
+        assert!(tracker.turn_in_flight);
+        assert_eq!(tracker.last_model, "gpt-5.4");
+
+        // Unexpected types for `service_tier` and `reasoning` still preserve `reasoning_effort` and `model`.
+        let fallback_effort = r#"{"type":"response.create","model":"gpt-5.5","service_tier":123,"reasoning":["bad"],"reasoning_effort":" XHIGH "}"#;
+        assert_eq!(
+            parse_ws_client_turn(fallback_effort),
+            Some(ParsedWsClientTurn {
+                model: Some("gpt-5.5".to_string()),
+                requested_fast: false,
+                reasoning_effort: Some("xhigh".to_string()),
+            })
+        );
+
+        // Non-string `model` and nested non-string `reasoning.effort` still preserve turn start.
+        let weird_types = r#"{"type":"response.create","model":{"nested":1},"reasoning":{"effort":true,"summary":"auto"}}"#;
+        assert_eq!(
+            parse_ws_client_turn(weird_types),
+            Some(ParsedWsClientTurn {
+                model: None,
+                requested_fast: false,
+                reasoning_effort: None,
+            })
+        );
+    }
+
+    #[test]
+    fn ws_client_turn_header_extracts_metadata_around_large_payload() {
+        let huge_item = r#"{"role":"user","type":"response.cancel","model":"decoy","content":"abcdefghijklmnopqrstuvwxyz0123456789"}"#;
+        let mut payload = String::with_capacity(700_000);
+        payload.push_str(r#"{"input":["#);
+        for i in 0..5_000 {
+            if i > 0 {
+                payload.push(',');
+            }
+            payload.push_str(huge_item);
+        }
+        payload.push_str(r#"],"tools":[{"type":"function","name":"run","parameters":{"a":1}}],"#);
+        payload.push_str(
+            r#""type":"response.create","model":"gpt-6.2-sol","service_tier":"fast","reasoning":{"effort":"HIGH"}}"#,
+        );
+        assert!(payload.len() > 512 * 1024);
+
+        let parsed = parse_ws_client_turn(&payload).expect("large payload header must parse");
+        assert_eq!(
+            parsed,
+            ParsedWsClientTurn {
+                model: Some("gpt-6.2-sol".to_string()),
+                requested_fast: true,
+                reasoning_effort: Some("high".to_string()),
+            }
+        );
     }
 }

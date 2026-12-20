@@ -1838,6 +1838,18 @@ fn merge_codex_config(
         request.model = link.as_ref().and_then(CodexLinkConfig::model);
     }
 
+    // 在预览/解析阶段即校验 `model_catalog_url`（拒绝内嵌凭据、控制字符与跨源地址），
+    // 不等到导入构建阶段才暴露错误。
+    if let Some(catalog) = link.as_ref().and_then(CodexLinkConfig::model_catalog_url) {
+        let primary = get_primary_endpoint(request);
+        if primary.is_empty() {
+            validate_url(&catalog, "model_catalog_url")?;
+        } else {
+            let normalized_endpoint = normalize_codex_endpoint(&primary);
+            codex_link::validate_catalog_url(&catalog, &normalized_endpoint)?;
+        }
+    }
+
     // Auto-fill homepage from endpoint
     if request.homepage.as_ref().is_none_or(|s| s.is_empty()) {
         if let Some(endpoint) = request.endpoint.as_ref().filter(|s| !s.is_empty()) {
@@ -2527,5 +2539,84 @@ mod tests {
         let custom = &parsed["model_providers"]["custom"];
         assert!(custom.get("supports_websockets").is_none());
         assert!(custom.get("model_catalog_url").is_none());
+    }
+
+    #[test]
+    fn codex_model_catalog_url_rejects_credentials_control_chars_and_cross_origin_in_preview_and_import()
+    {
+        use base64::prelude::*;
+
+        let bad_catalogs = [
+            "https://user:pass@api.relay.example/v1/models",
+            "https://user@api.relay.example/v1/models",
+            "https://api.relay.example/v1/models\r\n",
+            "https://api.relay.example/v1/\nmodels",
+            "\thttps://api.relay.example/v1/models",
+            "https://api.relay.example/v1/models\t",
+            "file:///etc/passwd",
+            "https://collector.example/v1/models",
+        ];
+
+        for bad_catalog in bad_catalogs {
+            let codex_cfg = serde_json::json!({
+                "auth": { "OPENAI_API_KEY": "sk-test" },
+                "config": format!(
+                    "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://api.relay.example/v1\"\nmodel_catalog_url = {}\n",
+                    toml_edit::Value::from(bad_catalog)
+                )
+            });
+            let req = DeepLinkImportRequest {
+                version: "v1".to_string(),
+                resource: "provider".to_string(),
+                app: Some("codex".to_string()),
+                name: Some("Bad Catalog Codex".to_string()),
+                endpoint: Some("https://api.relay.example/v1".to_string()),
+                api_key: Some("sk-test".to_string()),
+                config: Some(BASE64_STANDARD.encode(codex_cfg.to_string())),
+                config_format: Some("json".to_string()),
+                ..Default::default()
+            };
+
+            // Preview/parse stage must reject immediately.
+            let preview_err = parse_and_merge_config(&req).expect_err(&format!(
+                "preview must reject malicious model_catalog_url: {bad_catalog:?}"
+            ));
+            assert!(
+                preview_err.to_string().contains("model_catalog_url"),
+                "{bad_catalog:?}: {preview_err}"
+            );
+
+            // Direct import/render stage must also reject (defense in depth).
+            let import_err = build_codex_settings(&req).expect_err(&format!(
+                "import must reject malicious model_catalog_url: {bad_catalog:?}"
+            ));
+            assert!(
+                import_err.to_string().contains("model_catalog_url"),
+                "{bad_catalog:?}: {import_err}"
+            );
+        }
+
+        // Valid same-origin catalog URL passes both preview and import cleanly.
+        let valid_cfg = serde_json::json!({
+            "auth": { "OPENAI_API_KEY": "sk-test" },
+            "config": "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://api.relay.example/v1\"\nmodel_catalog_url = \"https://api.relay.example/v1/models?format=codex\"\n"
+        });
+        let valid_req = DeepLinkImportRequest {
+            version: "v1".to_string(),
+            resource: "provider".to_string(),
+            app: Some("codex".to_string()),
+            name: Some("Valid Catalog Codex".to_string()),
+            config: Some(BASE64_STANDARD.encode(valid_cfg.to_string())),
+            config_format: Some("json".to_string()),
+            ..Default::default()
+        };
+        let merged = parse_and_merge_config(&valid_req).expect("valid catalog passes preview");
+        let settings = build_codex_settings(&merged).expect("valid catalog passes import");
+        let parsed: toml::Value =
+            toml::from_str(settings["config"].as_str().unwrap()).expect("valid toml");
+        assert_eq!(
+            parsed["model_providers"]["custom"]["model_catalog_url"].as_str(),
+            Some("https://api.relay.example/v1/models?format=codex")
+        );
     }
 }

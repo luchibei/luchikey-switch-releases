@@ -11,6 +11,7 @@
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 use url::Url;
 
+use super::utils::validate_url;
 use crate::error::AppError;
 use crate::live::floor;
 use crate::live::project::codex::{ROUTE_ID, ROW_TOP_FIELDS};
@@ -131,16 +132,12 @@ impl CodexLinkConfig {
 
     /// 选中的表里的地址（保留含控制字符的原始值，交由下游 `validate_url` 显式拒绝）。
     pub(super) fn base_url(&self) -> Option<String> {
-        let raw = self
-            .table
-            .as_ref()?
-            .get("base_url")
-            .and_then(Item::as_str)?;
-        if raw.chars().any(char::is_control) {
-            return Some(raw.to_string());
-        }
-        let trimmed = raw.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
+        raw_url_str(self.table.as_ref()?.get("base_url"))
+    }
+
+    /// 选中的表里的模型目录地址（保留含控制字符的原始值，交由下游 `validate_url` 显式拒绝）。
+    pub(super) fn model_catalog_url(&self) -> Option<String> {
+        raw_url_str(self.table.as_ref()?.get("model_catalog_url"))
     }
 
     pub(super) fn model(&self) -> Option<String> {
@@ -216,8 +213,9 @@ impl CodexLinkConfig {
                 table.insert(key, item.clone());
             }
         }
-        if let Some(catalog) = non_empty_str(table.get("model_catalog_url")) {
-            check_catalog_origin(&catalog, endpoint)?;
+        if let Some(catalog) = raw_url_str(table.get("model_catalog_url")) {
+            validate_catalog_url(&catalog, endpoint)?;
+            table.insert("model_catalog_url", toml_edit::value(catalog));
         }
         // LuchiKey 官方网关全站支持 Codex Responses WebSocket；深链接未显式声明
         // `supports_websockets` 时自动补齐 `true`（显式 `false` 与第三方中转保持原样）。
@@ -241,6 +239,13 @@ impl CodexLinkConfig {
         doc["model_providers"] = Item::Table(providers);
         Ok(doc.to_string())
     }
+}
+
+/// 校验 `model_catalog_url`：先通过 `validate_url` 拒绝非 HTTP(S)、内嵌凭据与 ASCII 控制字符，
+/// 再校验必须与请求端点同源。
+pub(super) fn validate_catalog_url(catalog: &str, endpoint: &str) -> Result<(), AppError> {
+    validate_url(catalog, "model_catalog_url")?;
+    check_catalog_origin(catalog, endpoint)
 }
 
 /// Codex 取模型目录时带着这个供应商的鉴权，目录地址必须和请求地址同源，不能借链接把 Key
@@ -277,6 +282,15 @@ fn value_at<'a>(root: &'a Table, segments: &[&str]) -> Option<&'a Value> {
         current = current.get(segment)?.as_table_like()?;
     }
     current.get(last)?.as_value()
+}
+
+fn raw_url_str(item: Option<&Item>) -> Option<String> {
+    let raw = item.and_then(Item::as_str)?;
+    if raw.chars().any(char::is_control) {
+        return Some(raw.to_string());
+    }
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 fn non_empty_str(item: Option<&Item>) -> Option<String> {

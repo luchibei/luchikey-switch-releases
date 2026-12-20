@@ -411,6 +411,8 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
 
     super::hyper_client::clear_raw_pool();
     reset_prewarm_cooldowns();
+    super::ws::clear_ws_filtered_network();
+    crate::app_update::clear_last_check_hit_origin();
 
     log::info!(
         "[GlobalProxy] Applied: {}",
@@ -470,6 +472,8 @@ pub fn refresh_if_system_proxy_changed() -> bool {
     super::hyper_client::clear_raw_pool();
     reset_prewarm_cooldowns();
     super::forwarder::reset_luchikey_domain_health();
+    super::ws::clear_ws_filtered_network();
+    crate::app_update::clear_last_check_hit_origin();
     log::info!("[GlobalProxy] System proxy changed, rebuilt HTTP client");
     true
 }
@@ -487,6 +491,8 @@ pub fn refresh_system_proxy() {
         let _ = apply_proxy(None);
     }
     super::forwarder::reset_luchikey_domain_health();
+    super::ws::clear_ws_filtered_network();
+    crate::app_update::clear_last_check_hit_origin();
     reprewarm_remembered_luchikey_origins();
 }
 
@@ -589,6 +595,7 @@ pub(crate) fn adopt_system_proxy_candidate(candidate: Client, generation: u64) {
     state.https_only = None;
     drop(state);
     super::hyper_client::clear_raw_pool();
+    super::ws::clear_ws_filtered_network();
     log::info!("[GlobalProxy] [GP-011] System proxy changed, rebuilt client for the current one");
 }
 
@@ -622,6 +629,7 @@ pub(crate) fn adopt_system_proxy_no_redirect_candidate(
     state.https_only = None;
     drop(state);
     super::hyper_client::clear_raw_pool();
+    super::ws::clear_ws_filtered_network();
     log::info!("[GlobalProxy] [GP-011] System proxy changed, rebuilt client for the current one");
 }
 
