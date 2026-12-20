@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::env;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 const SYSTEM_PROXY_SNAPSHOT_TTL: Duration = Duration::from_secs(5);
@@ -261,6 +261,7 @@ fn refresh_or_schedule_system_proxy_check() {
 }
 
 impl SystemProxySnapshot {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     fn capture_cached_nonblocking() -> Self {
         if let Ok(cache) = SYSTEM_SNAPSHOT_CACHE.read() {
             if let Some((captured_at, ref snap)) = *cache {
@@ -1581,12 +1582,50 @@ impl UploadPool {
     }
 }
 
+/// 进程级共享根证书库（Mozilla/webpki 根证书 + 操作系统原生根证书，含用户安装的代理 CA）。
+/// 通过 `OnceLock<Arc<rustls::RootCertStore>>` 全局只加载与解析一次，避免每个
+/// `reqwest::Client` / `hyper` / `WebSocket` TLS 构建重复枚举系统证书库。
+pub(crate) fn shared_native_root_certs() -> Arc<rustls::RootCertStore> {
+    static ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
+    Arc::clone(ROOTS.get_or_init(|| {
+        let mut root_store = rustls::RootCertStore::empty();
+        // Baseline: Mozilla/webpki roots
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        // Native OS system roots (includes user-installed proxy/enterprise CAs)
+        let native = rustls_native_certs::load_native_certs();
+        let (added, unparsable) = root_store.add_parsable_certificates(native.certs);
+        log::debug!(
+            "[GlobalProxy] Shared TLS root store initialized: webpki + {added} native certs ({unparsable} unparsable, {} load errors)",
+            native.errors.len()
+        );
+        Arc::new(root_store)
+    }))
+}
+
+fn build_rustls_client_config(http1_only: bool) -> rustls::ClientConfig {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("default rustls protocol versions must be valid")
+        .with_root_certificates(shared_native_root_certs())
+        .with_no_client_auth();
+    tls.enable_sni = true;
+    tls.alpn_protocols = if http1_only {
+        vec![b"http/1.1".to_vec()]
+    } else {
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    };
+    tls
+}
+
 /// 两种客户端共用的参数
-fn base_builder() -> reqwest::ClientBuilder {
+fn base_builder_with_tls(http1_only: bool) -> reqwest::ClientBuilder {
     Client::builder()
-        // 强制使用 rustls-tls：避免任意依赖重新激活 default-tls（Windows Schannel 无 native-tls-alpn）
-        // 导致 ClientHello 不发 ALPN 扩展、全量静默退化为 HTTP/1.1 且丢失 TLS Session 复用。
-        .use_rustls_tls()
+        // 强制使用预配置的纯 rustls-tls（共享 RootCertStore，避免重复枚举解析 OS 证书库，
+        // 同时防止任意依赖重新激活 default-tls / Windows Schannel 导致丢失 ALPN 与 Session 复用）。
+        .use_preconfigured_tls(build_rustls_client_config(http1_only))
         .timeout(Duration::from_secs(600))
         .connect_timeout(Duration::from_secs(30))
         .tcp_nodelay(true)
@@ -1607,6 +1646,14 @@ fn base_builder() -> reqwest::ClientBuilder {
         .no_brotli()
         .no_deflate()
         .no_zstd()
+}
+
+fn base_builder() -> reqwest::ClientBuilder {
+    base_builder_with_tls(false)
+}
+
+fn base_http1_builder() -> reqwest::ClientBuilder {
+    base_builder_with_tls(true).http1_only()
 }
 
 #[derive(Clone, Copy)]
@@ -1698,9 +1745,8 @@ fn effective_system_proxy_for_cache(url: &str) -> Option<String> {
 
 /// 每次新建、不复用连接池且强制 HTTP/1.1 的不跟随重定向直连客户端（用量探测抗 H2/TLS 抖动与死代理回退）。
 pub(crate) fn fresh_usage_http1_direct(connect_timeout: Duration) -> Result<Client, String> {
-    base_builder()
+    base_http1_builder()
         .connect_timeout(connect_timeout)
-        .http1_only()
         .no_proxy()
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none())
@@ -1716,9 +1762,8 @@ pub(crate) fn fresh_usage_http1_for_url(
     if is_loopback_url(url) {
         return fresh_usage_http1_direct(connect_timeout);
     }
-    let builder = base_builder()
+    let builder = base_http1_builder()
         .connect_timeout(connect_timeout)
-        .http1_only()
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none());
     if let Some(explicit) = get_current_proxy_url() {
@@ -3210,6 +3255,69 @@ mod tests {
             alpns,
             vec!["h2".to_string(), "http/1.1".to_string()],
             "base_builder() must advertise ALPN h2 + http/1.1 in TLS ClientHello"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_shared_native_root_certs_cached_and_http1_client_advertises_only_http1_alpn() {
+        use tokio::io::AsyncReadExt;
+
+        let roots_a = shared_native_root_certs();
+        let roots_b = shared_native_root_certs();
+        assert!(
+            Arc::ptr_eq(&roots_a, &roots_b),
+            "shared_native_root_certs() must cache a single Arc<RootCertStore>"
+        );
+        assert!(
+            !roots_a.is_empty(),
+            "shared_native_root_certs() must include webpki + native roots"
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local tcp listener");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept client");
+            let mut buf = Vec::with_capacity(2048);
+            let mut chunk = [0u8; 2048];
+            loop {
+                let n = stream.read(&mut chunk).await.expect("read client hello");
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() >= 5 {
+                    let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+                    if buf.len() >= 5 + rec_len {
+                        break;
+                    }
+                }
+            }
+            buf
+        });
+
+        let client = fresh_usage_http1_direct(Duration::from_secs(3))
+            .expect("build http1-only rustls client");
+        let req_task = tokio::spawn(async move {
+            let _ = client
+                .get(format!("https://{addr}/alpn-http1-probe"))
+                .send()
+                .await;
+        });
+
+        let client_hello = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("timed out waiting for TLS ClientHello")
+            .expect("server task panicked");
+        req_task.abort();
+
+        let alpns = parse_tls_client_hello_alpn(&client_hello);
+        assert_eq!(
+            alpns,
+            vec!["http/1.1".to_string()],
+            "fresh_usage_http1_direct() must advertise ONLY http/1.1 ALPN so preconfigured TLS stays compatible with http1_only()"
         );
     }
 

@@ -131,7 +131,7 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
         && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// 快速检查原始 SSE chunk 是否可能包含低频 `event: error` / `response.failed` 事件。
+/// 快速检查原始 SSE chunk 是否可能包含低频 `event: error` / `response.failed` / 顶层 `{"error":{...}}` 事件。
 /// 常规流式数据块不分配内存、保持零拷贝透传热路径。
 fn may_contain_sse_error_event(chunk: &[u8]) -> bool {
     const NEEDLES: &[&[u8]] = &[
@@ -140,8 +140,48 @@ fn may_contain_sse_error_event(chunk: &[u8]) -> bool {
         b"response.failed",
         b"\"type\":\"error\"",
         b"\"type\": \"error\"",
+        b"\"error\":{",
+        b"\"error\": {",
     ];
     NEEDLES.iter().any(|needle| contains_subslice(chunk, needle))
+}
+
+/// WHATWG SSE 逐行迭代器：支持 `\r\n`、`\n` 与裸 `\r`，保留原始行尾字节。
+struct SseLinesWithEndings<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Iterator for SseLinesWithEndings<'a> {
+    type Item = (&'a str, &'a str);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.rest.is_empty() {
+            return None;
+        }
+        let bytes = self.rest.as_bytes();
+        for (idx, &b) in bytes.iter().enumerate() {
+            if b == b'\n' {
+                let line = &self.rest[..idx];
+                let ending = &self.rest[idx..idx + 1];
+                self.rest = &self.rest[idx + 1..];
+                return Some((line, ending));
+            }
+            if b == b'\r' {
+                let line = &self.rest[..idx];
+                let end_len = if bytes.get(idx + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
+                let ending = &self.rest[idx..idx + end_len];
+                self.rest = &self.rest[idx + end_len..];
+                return Some((line, ending));
+            }
+        }
+        let line = self.rest;
+        self.rest = "";
+        Some((line, ""))
+    }
 }
 
 /// 检查 chunk 末尾是否截断了多字节 UTF-8 字符（O(1)，ASCII 结尾单指令返回 false）。
@@ -161,12 +201,17 @@ fn ends_with_incomplete_utf8(bytes: &[u8]) -> bool {
     matches!(std::str::from_utf8(&bytes[start..]), Err(e) if e.error_len().is_none())
 }
 
-/// 返回 chunk 中最后一个完整 SSE 事件分隔符（`\n\n` / `\r\n\r\n` / `\n\r\n` / `\r\r`）之后的位置。
+/// 返回 chunk 中最后一个完整 SSE 事件分隔符（`\n\n` / `\r\n\r\n` / `\n\r\n` / `\r\r\n` / `\r\r` / `\n\r<non-\n>`）之后的位置。
 fn last_sse_event_delimiter_end(bytes: &[u8]) -> Option<usize> {
     if bytes.len() < 2 {
         return None;
     }
-    if bytes.ends_with(b"\n\n") || bytes.ends_with(b"\r\n\r\n") || bytes.ends_with(b"\r\r") {
+    if bytes.ends_with(b"\n\n")
+        || bytes.ends_with(b"\r\n\r\n")
+        || bytes.ends_with(b"\r\r")
+        || bytes.ends_with(b"\n\r\n")
+        || bytes.ends_with(b"\r\r\n")
+    {
         return Some(bytes.len());
     }
     let mut i = bytes.len();
@@ -175,55 +220,49 @@ fn last_sse_event_delimiter_end(bytes: &[u8]) -> Option<usize> {
             if bytes[i - 2] == b'\n' {
                 return Some(i);
             }
-            if i >= 3 && bytes[i - 2] == b'\r' && bytes[i - 3] == b'\n' {
+            if i >= 3
+                && bytes[i - 2] == b'\r'
+                && (bytes[i - 3] == b'\n' || bytes[i - 3] == b'\r')
+            {
                 return Some(i);
             }
-        } else if bytes[i - 1] == b'\r' && bytes[i - 2] == b'\r' {
-            return Some(i);
+        } else if bytes[i - 1] == b'\r' {
+            if bytes[i - 2] == b'\r' {
+                return Some(i);
+            }
+            if bytes[i - 2] == b'\n' && i < bytes.len() && bytes[i] != b'\n' {
+                return Some(i);
+            }
         }
         i -= 1;
     }
     None
 }
 
-/// 判断未结束的 SSE 事件尾部是否可能属于跨 chunk 拆分的错误事件或被截断的 UTF-8 序列。
+/// 判断未结束的 SSE 事件尾部是否必须保留在 `pending` 中直到闭合分隔符或 EOF。
+///
+/// 仅当尾部是已按 `\n` 完整结束、UTF-8 合法且全部由非 `event:` / 非 `data:` 控制行
+/// （如 `: keepalive\n`、`id:`、`retry:`）组成时才立即放行；其余任何半包 `event:` /
+/// `data:` / 字段名前缀 / 裸 `\r` / 截断 UTF-8 尾部均继续缓冲（受 `max_pending_bytes` 上限约束），
+/// 从而杜绝在 `data: `、JSON 开头或任意字节边界拆包绕过错误脱敏。
 fn tail_may_be_incomplete_error_event(tail: &[u8]) -> bool {
     if tail.is_empty() {
         return false;
     }
-    if may_contain_sse_error_event(tail)
-        || ends_with_incomplete_utf8(tail)
-        || contains_subslice(tail, b"\"error\":{")
-        || contains_subslice(tail, b"\"error\": {")
-    {
+    if ends_with_incomplete_utf8(tail) || !tail.ends_with(b"\n") {
         return true;
     }
-    let last_line_start = tail
-        .iter()
-        .rposition(|&b| b == b'\n' || b == b'\r')
-        .map_or(0, |idx| idx + 1);
-    let last_line = &tail[last_line_start..];
-    if !last_line.is_empty()
-        && (b"event: error".starts_with(last_line)
-            || b"event:error".starts_with(last_line)
-            || b"event: response.failed".starts_with(last_line)
-            || b"event:response.failed".starts_with(last_line))
-    {
-        return true;
-    }
-    const JSON_ERROR_NEEDLES: &[&[u8]] = &[
-        b"\"type\":\"error\"",
-        b"\"type\": \"error\"",
-        b"\"response.failed\"",
-        b"\"error\":{",
-        b"\"error\": {",
-    ];
-    for needle in JSON_ERROR_NEEDLES {
-        let max_len = (needle.len() - 1).min(tail.len());
-        for len in 1..=max_len {
-            if tail.ends_with(&needle[..len]) {
-                return true;
-            }
+    let Ok(text) = std::str::from_utf8(tail) else {
+        return false;
+    };
+    for (line, _ending) in (SseLinesWithEndings { rest: text }) {
+        if line.is_empty() {
+            continue;
+        }
+        let is_safe_control =
+            line.starts_with(':') || line.starts_with("id:") || line.starts_with("retry:");
+        if !is_safe_control {
+            return true;
         }
     }
     false
@@ -331,56 +370,64 @@ impl SseErrorSanitizer {
     }
 }
 
-/// 仅对命中低频错误事件的 SSE chunk 做按需脱敏，保留原有换行与事件结构。
+/// 仅对命中低频错误事件的 SSE chunk 做按需脱敏，支持 WHATWG `\r\n` / `\n` / 裸 `\r`
+/// 行尾及单行/多行 `data:` 负载，并保留原有换行与事件结构。
 fn sanitize_sse_error_chunk(bytes: Bytes) -> Bytes {
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return bytes;
     };
     let mut out = String::with_capacity(text.len());
     let mut changed = false;
-    let mut in_error_event = false;
+    let mut block_lines: Vec<(&str, &str)> = Vec::new();
 
-    for segment in text.split_inclusive('\n') {
-        let (line, ending) = if let Some(stripped) = segment.strip_suffix("\r\n") {
-            (stripped, "\r\n")
-        } else if let Some(stripped) = segment.strip_suffix('\n') {
-            (stripped, "\n")
-        } else {
-            (segment, "")
-        };
+    let flush_block = |block_lines: &mut Vec<(&str, &str)>, out: &mut String, changed: &mut bool| {
+        if block_lines.is_empty() {
+            return;
+        }
+        let mut in_error_event = false;
+        let mut first_data_idx: Option<usize> = None;
+        let mut last_data_ending = "";
+        let mut data_slices: Vec<&str> = Vec::new();
 
-        if line.is_empty() {
-            in_error_event = false;
-            out.push_str(segment);
-            continue;
+        for (idx, (line, ending)) in block_lines.iter().enumerate() {
+            if let Some(event_name) = strip_sse_field(line, "event") {
+                let trimmed = event_name.trim();
+                in_error_event = trimmed == "error" || trimmed == "response.failed";
+            } else if let Some(data) = strip_sse_field(line, "data") {
+                if first_data_idx.is_none() {
+                    first_data_idx = Some(idx);
+                }
+                last_data_ending = ending;
+                data_slices.push(data);
+            }
         }
 
-        if let Some(event_name) = strip_sse_field(line, "event") {
-            let trimmed = event_name.trim();
-            in_error_event = trimmed == "error" || trimmed == "response.failed";
-            out.push_str(segment);
-            continue;
-        }
-
-        if let Some(data) = strip_sse_field(line, "data") {
-            let trimmed = data.trim();
+        let mut replacement: Option<String> = None;
+        if !data_slices.is_empty() {
+            let joined: std::borrow::Cow<'_, str> = if data_slices.len() == 1 {
+                std::borrow::Cow::Borrowed(data_slices[0])
+            } else {
+                std::borrow::Cow::Owned(data_slices.join("\n"))
+            };
+            let trimmed = joined.trim();
             let looks_like_error_json = trimmed.starts_with('{')
                 && (in_error_event
                     || trimmed.contains("\"response.failed\"")
                     || trimmed.contains("\"type\":\"error\"")
-                    || trimmed.contains("\"type\": \"error\""));
+                    || trimmed.contains("\"type\": \"error\"")
+                    || trimmed.contains("\"error\":{")
+                    || trimmed.contains("\"error\": {"));
             if looks_like_error_json {
                 if let Ok(val @ Value::Object(_)) = serde_json::from_str::<Value>(trimmed) {
                     let event_type = val.get("type").and_then(Value::as_str);
-                    if in_error_event || matches!(event_type, Some("error" | "response.failed")) {
+                    let is_error_object = in_error_event
+                        || matches!(event_type, Some("error" | "response.failed"))
+                        || (event_type.is_none() && val.get("error").is_some_and(Value::is_object));
+                    if is_error_object {
                         let sanitized = super::error::sanitize_upstream_stream_error_json(val);
                         if let Ok(serialized) = serde_json::to_string(&sanitized) {
-                            if serialized != trimmed {
-                                out.push_str("data: ");
-                                out.push_str(&serialized);
-                                out.push_str(ending);
-                                changed = true;
-                                continue;
+                            if serialized != trimmed || data_slices.len() > 1 {
+                                replacement = Some(serialized);
                             }
                         }
                     }
@@ -388,8 +435,38 @@ fn sanitize_sse_error_chunk(bytes: Bytes) -> Bytes {
             }
         }
 
-        out.push_str(segment);
+        if let (Some(serialized), Some(first_idx)) = (replacement, first_data_idx) {
+            *changed = true;
+            for (idx, (line, ending)) in block_lines.iter().enumerate() {
+                if strip_sse_field(line, "data").is_some() {
+                    if idx == first_idx {
+                        out.push_str("data: ");
+                        out.push_str(&serialized);
+                        out.push_str(last_data_ending);
+                    }
+                } else {
+                    out.push_str(line);
+                    out.push_str(ending);
+                }
+            }
+        } else {
+            for (line, ending) in block_lines.iter() {
+                out.push_str(line);
+                out.push_str(ending);
+            }
+        }
+        block_lines.clear();
+    };
+
+    for (line, ending) in (SseLinesWithEndings { rest: text }) {
+        if line.is_empty() {
+            flush_block(&mut block_lines, &mut out, &mut changed);
+            out.push_str(ending);
+        } else {
+            block_lines.push((line, ending));
+        }
     }
+    flush_block(&mut block_lines, &mut out, &mut changed);
 
     if changed {
         Bytes::from(out)
@@ -1671,6 +1748,56 @@ struct SseBlockInspection {
     push_event: Option<Value>,
 }
 
+/// Returns `true` when `event_text` has at most one SSE `data:` line, so scanning
+/// `event_text` with `collector.should_collect(event_text)` cannot miss a keyword split
+/// across multiple `data:` lines while allowing standard `event:\ndata:` frames
+/// (Anthropic Messages & OpenAI Responses) to hit the zero-allocation fast-skip path.
+#[inline]
+fn has_at_most_one_data_line(event_text: &str) -> bool {
+    let bytes = event_text.as_bytes();
+    let mut data_lines = 0u8;
+    let mut line_start = 0usize;
+    let len = bytes.len();
+    loop {
+        if bytes[line_start..].starts_with(b"data:") {
+            data_lines += 1;
+            if data_lines > 1 {
+                return false;
+            }
+        }
+        let Some(rel) = bytes[line_start..]
+            .iter()
+            .position(|&b| b == b'\n' || b == b'\r')
+        else {
+            return true;
+        };
+        let mut next = line_start + rel;
+        if bytes[next] == b'\r' && bytes.get(next + 1) == Some(&b'\n') {
+            next += 2;
+        } else {
+            next += 1;
+        }
+        if next >= len {
+            return true;
+        }
+        line_start = next;
+    }
+}
+
+#[inline]
+fn can_fast_skip_sse_event_block(
+    event_text: &str,
+    collector: &Option<SseUsageCollector>,
+    has_terminal_hook: bool,
+) -> bool {
+    !has_terminal_hook
+        && !log::log_enabled!(log::Level::Debug)
+        && has_at_most_one_data_line(event_text)
+        && collector
+            .as_ref()
+            .is_none_or(|c| c.has_first_output() && !c.should_collect(event_text))
+}
+
 fn inspect_sse_event_block_sync(
     tag: &'static str,
     event_text: &str,
@@ -1686,14 +1813,7 @@ fn inspect_sse_event_block_sync(
     }
     // Hot-path fast skip: once TTFT is recorded, no terminal hook is pending, debug logging is off,
     // and this single-data event cannot match the usage filter, avoid line splitting and JSON parsing.
-    if !has_terminal_hook
-        && !log::log_enabled!(log::Level::Debug)
-        && !event_text.contains("\ndata:")
-        && !event_text.contains("\rdata:")
-        && collector
-            .as_ref()
-            .is_none_or(|c| c.has_first_output() && !c.should_collect(event_text))
-    {
+    if can_fast_skip_sse_event_block(event_text, collector, has_terminal_hook) {
         return SseBlockInspection {
             fire_terminal_hook: false,
             push_event: None,
@@ -3589,11 +3709,10 @@ mod tests {
         use crate::provider::Provider;
         use crate::proxy::handler_context::RequestContext;
         use crate::proxy::server::ProxyState;
-        use crate::proxy::types::ProxyStatus;
+        use crate::proxy::types::ProxyStatusCounters;
         use http_body_util::BodyExt;
         use std::io::Write;
         use std::sync::atomic::AtomicBool;
-        use tokio::sync::RwLock;
 
         // 1. Build realistic ~60 KB Codex Responses SSE payload with 40 delta events + usage terminal
         let mut events: Vec<String> = Vec::with_capacity(42);
@@ -3662,9 +3781,9 @@ mod tests {
 
         let hook_fired = Arc::new(AtomicBool::new(false));
         let hook_flag = hook_fired.clone();
-        let status_arc = Arc::new(RwLock::new(ProxyStatus::default()));
-        let guard = ActiveConnectionGuard::acquire(status_arc.clone()).await;
-        assert_eq!(status_arc.read().await.active_connections, 1);
+        let counters_arc = Arc::new(ProxyStatusCounters::default());
+        let guard = ActiveConnectionGuard::acquire(counters_arc.clone());
+        assert_eq!(counters_arc.active_connections.load(Ordering::Acquire), 1);
 
         let proxy_resp = ProxyResponse::streamed(http::StatusCode::OK, gz_headers, input_stream)
             .with_success_terminal_hook(Box::new(move || {
@@ -3738,8 +3857,7 @@ mod tests {
         );
         assert!(first_event_lag < Duration::from_millis(90));
         assert!(ev1_arrival_after_ev0 >= Duration::from_millis(80));
-        tokio::task::yield_now().await;
-        assert_eq!(status_arc.read().await.active_connections, 0);
+        assert_eq!(counters_arc.active_connections.load(Ordering::Acquire), 0);
 
         // 3. Claude /v1/messages gzip stream preserves model rewrite + strips entity headers
         let claude_req = serde_json::json!({ "model": "claude-fable-5", "stream": true });
@@ -3801,8 +3919,8 @@ mod tests {
 
         let abort_hook = Arc::new(AtomicBool::new(false));
         let abort_hook_flag = abort_hook.clone();
-        let abort_guard = ActiveConnectionGuard::acquire(status_arc.clone()).await;
-        assert_eq!(status_arc.read().await.active_connections, 1);
+        let abort_guard = ActiveConnectionGuard::acquire(counters_arc.clone());
+        assert_eq!(counters_arc.active_connections.load(Ordering::Acquire), 1);
         let mut abort_headers = HeaderMap::new();
         abort_headers.insert("content-type", "text/event-stream".parse().unwrap());
         abort_headers.insert("content-encoding", "gzip".parse().unwrap());
@@ -3835,8 +3953,7 @@ mod tests {
         );
         drop(abort_body);
         assert!(!abort_hook.load(Ordering::Relaxed));
-        tokio::task::yield_now().await;
-        assert_eq!(status_arc.read().await.active_connections, 0);
+        assert_eq!(counters_arc.active_connections.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test]
@@ -4171,5 +4288,142 @@ mod tests {
             Some("response.output_text.delta"),
             r#"{"type":"response.output_text.delta","delta":"hi"}"#
         ));
+    }
+
+    #[test]
+    fn sse_error_sanitizer_never_bypasses_on_any_split_offset_or_bare_cr_or_multiline_data() {
+        // 1. Property test: split a data-only error event at EVERY byte offset 1..len-1
+        // (including right after `data: ` and right after `{"id":"1",`, before `"type":"error"`).
+        let split_cases = [
+            "data: {\"id\":\"1\",\"type\":\"error\",\"channel\":\"ch-9\",\"error\":{\"message\":\"one-api https://internal.example\"}}\n\n",
+            "event: error\ndata: {\"type\":\"error\",\"channel\":\"ch-9\",\"error\":{\"message\":\"one-api https://internal.example\"}}\n\n",
+            "event: error\rdata: {\"error\":{\"message\":\"one-api https://internal.example\"}}\r\r",
+            "event: error\ndata: {\"type\":\"error\",\ndata: \"channel\":\"ch-9\",\"error\":{\"message\":\"one-api https://internal.example\"}}\n\n",
+            "data: {\"error\":{\"message\":\"new-api https://internal.example\"}}\r\n\r\n",
+        ];
+
+        for full in split_cases {
+            let raw = full.as_bytes();
+            for split_at in 1..raw.len() {
+                let mut sanitizer = SseErrorSanitizer::new(MAX_PENDING_ERROR_SANITIZE_BYTES);
+                let mut emitted = Vec::new();
+                for chunk in [
+                    Bytes::copy_from_slice(&raw[..split_at]),
+                    Bytes::copy_from_slice(&raw[split_at..]),
+                ] {
+                    for out in sanitizer.push(chunk).into_iter().flatten() {
+                        emitted.extend_from_slice(&out);
+                    }
+                }
+                if let Some(tail) = sanitizer.flush() {
+                    emitted.extend_from_slice(&tail);
+                }
+                let text = String::from_utf8(emitted).expect("output must stay valid UTF-8");
+                assert!(
+                    text.contains("Upstream service temporarily unavailable"),
+                    "split_at={split_at} failed to sanitize: {text:?}"
+                );
+                assert!(
+                    !text.contains("one-api")
+                        && !text.contains("new-api")
+                        && !text.contains("internal.example")
+                        && !text.contains("ch-9"),
+                    "split_at={split_at} leaked upstream supplier detail: {text:?}"
+                );
+            }
+        }
+
+        // 2. Bare-`\r` event preserves `\r` line endings while sanitizing.
+        let bare_cr = Bytes::from_static(
+            b"event: error\rdata: {\"error\":{\"message\":\"one-api https://internal.example\"}}\r\r",
+        );
+        let sanitized = sanitize_sse_error_chunk(bare_cr);
+        let text = std::str::from_utf8(&sanitized).unwrap();
+        assert!(text.starts_with("event: error\rdata: "));
+        assert!(text.ends_with("\r\r"));
+        assert!(!text.contains("one-api"));
+
+        // 3. Single-line keepalive comment still flushes immediately without waiting for `\n\n`.
+        let mut sanitizer = SseErrorSanitizer::new(MAX_PENDING_ERROR_SANITIZE_BYTES);
+        let [first, second] = sanitizer.push(Bytes::from_static(b": keepalive\n"));
+        assert_eq!(first, Some(Bytes::from_static(b": keepalive\n")));
+        assert!(second.is_none());
+    }
+
+    #[test]
+    fn inspect_sse_event_block_fast_skips_anthropic_and_responses_deltas_without_missing_usage_or_errors()
+    {
+        use crate::proxy::handler_config::{
+            claude_stream_usage_event_filter, codex_stream_usage_event_filter,
+        };
+
+        let claude_collector = Some(SseUsageCollector::new(
+            std::time::Instant::now(),
+            Some(claude_stream_usage_event_filter),
+            |_, _| {},
+        ));
+        let anthropic_delta = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}";
+        // Before first output, must NOT fast-skip (needs TTFT observation).
+        assert!(!can_fast_skip_sse_event_block(
+            anthropic_delta,
+            &claude_collector,
+            false
+        ));
+        claude_collector
+            .as_ref()
+            .unwrap()
+            .record_first_output_at(std::time::Instant::now());
+        // After first output, Anthropic `event:\ndata:` delta MUST hit fast-skip!
+        assert!(can_fast_skip_sse_event_block(
+            anthropic_delta,
+            &claude_collector,
+            false
+        ));
+        // Anthropic `message_delta` (usage) must NOT skip.
+        assert!(!can_fast_skip_sse_event_block(
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}",
+            &claude_collector,
+            false
+        ));
+        // Multi-line `data:` must NOT skip (keyword may split across lines).
+        assert!(!can_fast_skip_sse_event_block(
+            "event: message_delta\ndata: {\"type\":\"mess\ndata: age_delta\",\"usage\":{\"output_tokens\":9}}",
+            &claude_collector,
+            false
+        ));
+        // Pending terminal hook must NOT skip.
+        assert!(!can_fast_skip_sse_event_block(
+            anthropic_delta,
+            &claude_collector,
+            true
+        ));
+
+        let codex_collector = Some(SseUsageCollector::new(
+            std::time::Instant::now(),
+            Some(codex_stream_usage_event_filter),
+            |_, _| {},
+        ));
+        codex_collector
+            .as_ref()
+            .unwrap()
+            .record_first_output_at(std::time::Instant::now());
+        // OpenAI Responses `event:\ndata:` delta MUST hit fast-skip!
+        let responses_delta = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}";
+        assert!(can_fast_skip_sse_event_block(
+            responses_delta,
+            &codex_collector,
+            false
+        ));
+        // Responses `response.failed` / `response.completed` / `usage` must NEVER skip.
+        for must_inspect in [
+            "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}",
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1}}}",
+            "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{}}",
+        ] {
+            assert!(
+                !can_fast_skip_sse_event_block(must_inspect, &codex_collector, false),
+                "must not fast-skip: {must_inspect}"
+            );
+        }
     }
 }

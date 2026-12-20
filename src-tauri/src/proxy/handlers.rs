@@ -109,7 +109,7 @@ pub async fn health_check(headers: axum::http::HeaderMap) -> axum::response::Res
 
 /// 获取服务状态
 pub async fn get_status(State(state): State<ProxyState>) -> Result<Json<ProxyStatus>, ProxyError> {
-    let status = state.status.read().await.clone();
+    let status = state.snapshot_status().await;
     Ok(Json(status))
 }
 
@@ -411,7 +411,25 @@ async fn handle_messages_for_app(
         .and_then(|s| s.as_bool())
         .unwrap_or(false);
 
-    let response_context = ClaudeResponseContext::from_request(&body);
+    let adapter = get_adapter(&app_type).ok_or_else(|| {
+        ProxyError::ConfigError(format!(
+            "{} does not support proxy routing",
+            app_type.as_str()
+        ))
+    })?;
+    // Only extract tool-schema/web-search transform metadata when at least one candidate
+    // provider can enter `handle_claude_transform`; native Anthropic/LuchiKey passthrough
+    // skips walking `tools[*].input_schema` completely.
+    let may_need_transform = ctx.get_providers().iter().any(|p| {
+        p.is_github_copilot()
+            || adapter.needs_transform(p)
+            || super::providers::claude_api_format_needs_transform(get_claude_api_format(p))
+    });
+    let response_context = if may_need_transform {
+        ClaudeResponseContext::from_request(&body)
+    } else {
+        ClaudeResponseContext::default()
+    };
 
     // 转发请求
     let forwarder = ctx.create_forwarder(&state);
@@ -450,12 +468,6 @@ async fn handle_messages_for_app(
     let response = result.response;
 
     // 检查是否需要格式转换（OpenRouter 等中转服务）
-    let adapter = get_adapter(&app_type).ok_or_else(|| {
-        ProxyError::ConfigError(format!(
-            "{} does not support proxy routing",
-            app_type.as_str()
-        ))
-    })?;
     let needs_transform = claude_response_needs_transform(
         resolved_api_format.then_some(api_format.as_str()),
         adapter.needs_transform(&ctx.provider),
@@ -661,6 +673,7 @@ fn spawn_claude_usage_log(
 /// Keep only the metadata needed to translate the response. In particular, resolve
 /// hosted search selection while `tool_choice` is still available, without cloning
 /// the conversation or complete tool schemas on the passthrough path.
+#[derive(Default)]
 struct ClaudeResponseContext {
     tool_schema_hints: Option<transform_gemini::AnthropicToolSchemaHints>,
     hosted_web_search_name: Option<String>,
@@ -1075,7 +1088,7 @@ fn endpoint_with_query(uri: &axum::http::Uri, endpoint: &str) -> String {
     }
 }
 
-const ASYNC_JSON_PARSE_THRESHOLD_BYTES: usize = 512 * 1024;
+const ASYNC_JSON_PARSE_THRESHOLD_BYTES: usize = 128 * 1024;
 
 async fn parse_request_json_body(body_bytes: Bytes) -> Result<(Value, Bytes), ProxyError> {
     if body_bytes.len() < ASYNC_JSON_PARSE_THRESHOLD_BYTES {

@@ -335,6 +335,21 @@ fn client_explicitly_requests_identity(headers: &axum::http::HeaderMap) -> bool 
     identity_positive && !gzip_positive && !wildcard_positive
 }
 
+fn parse_disable_stream_gzip_env(raw: Option<&str>) -> bool {
+    matches!(raw.map(str::trim), Some("1"))
+        || raw
+            .map(str::trim)
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+}
+
+fn stream_gzip_disabled_by_env() -> bool {
+    static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        let raw = std::env::var(DISABLE_STREAM_GZIP_ENV).ok();
+        parse_disable_stream_gzip_env(raw.as_deref())
+    })
+}
+
 /// Returns true when streaming `Accept-Encoding: gzip` should be requested from
 /// a verified LuchiKey upstream (supports `Z_SYNC_FLUSH` incremental gzip SSE).
 pub(super) fn should_request_streaming_gzip(
@@ -342,16 +357,11 @@ pub(super) fn should_request_streaming_gzip(
     request_is_streaming: bool,
     headers: &axum::http::HeaderMap,
 ) -> bool {
-    let disabled = std::env::var(DISABLE_STREAM_GZIP_ENV).ok();
     should_request_streaming_gzip_with_disabled(
         upstream_host,
         request_is_streaming,
         headers,
-        matches!(disabled.as_deref().map(str::trim), Some("1"))
-            || disabled
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+        stream_gzip_disabled_by_env(),
     )
 }
 
@@ -996,5 +1006,19 @@ mod tests {
             "application/json"
         );
         assert_eq!(h.get(http::header::AUTHORIZATION).unwrap(), "Bearer tok");
+    }
+
+    #[test]
+    fn parse_disable_stream_gzip_env_recognizes_truthy_values_and_caches_once() {
+        assert!(!parse_disable_stream_gzip_env(None));
+        assert!(!parse_disable_stream_gzip_env(Some("")));
+        assert!(!parse_disable_stream_gzip_env(Some("0")));
+        assert!(!parse_disable_stream_gzip_env(Some("false")));
+        assert!(parse_disable_stream_gzip_env(Some("1")));
+        assert!(parse_disable_stream_gzip_env(Some(" 1 ")));
+        assert!(parse_disable_stream_gzip_env(Some("true")));
+        assert!(parse_disable_stream_gzip_env(Some(" TRUE ")));
+        // Repeated lookups read the cached OnceLock value consistently.
+        assert_eq!(stream_gzip_disabled_by_env(), stream_gzip_disabled_by_env());
     }
 }
