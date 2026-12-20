@@ -304,10 +304,10 @@ impl LuchiKeyDomainHealth {
                 state.active_index = chosen_idx;
                 state.epoch = state.epoch.saturating_add(1);
                 state.switched_at = (chosen_idx != primary_idx).then_some(now);
-            } else if chosen_idx != primary_idx {
-                state.switched_at = Some(now);
-            } else {
+            } else if chosen_idx == primary_idx {
                 state.switched_at = None;
+            } else if state.switched_at.is_none() {
+                state.switched_at = Some(now);
             }
             return;
         }
@@ -856,17 +856,6 @@ impl RequestForwarder {
                 .map(|at| at.saturating_duration_since(attempt_started))
                 .unwrap_or(timeout);
 
-            // 获取有效代理 URL（显式全局代理优先，否则解析系统/环境变量代理；本机地址直连）
-            let (upstream_proxy_url, _client) =
-                crate::proxy::http_client::upstream_for_url(&candidate.url);
-            let effective_proxy_url = upstream_proxy_url
-                .or_else(|| crate::proxy::http_client::effective_proxy_url_for(&candidate.url));
-            // SOCKS 代理不支持 HTTP CONNECT 隧道，需要用 reqwest
-            let is_socks_proxy = effective_proxy_url
-                .as_deref()
-                .map(is_socks_proxy_url)
-                .unwrap_or(false);
-
             let mut headers = if multi_candidate {
                 base_headers.clone()
             } else {
@@ -1022,10 +1011,7 @@ impl RequestForwarder {
                     body.clone(),
                     request_is_streaming,
                     preserve_exact_header_case,
-                    is_socks_proxy,
-                    effective_proxy_url.as_deref(),
                     effective_deadline,
-                    deadline,
                     send_timeout,
                 )
                 .await;
@@ -1089,10 +1075,7 @@ impl RequestForwarder {
                                     restored,
                                     request_is_streaming,
                                     preserve_exact_header_case,
-                                    is_socks_proxy,
-                                    effective_proxy_url.as_deref(),
                                     effective_deadline,
-                                    deadline,
                                     retry_timeout,
                                 )
                                 .await
@@ -1151,7 +1134,9 @@ impl RequestForwarder {
                     if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                         (failover_ctx, candidate.domain_index)
                     {
-                        if gateway_answer || is_luchikey_sticky_healthy_status(status) {
+                        if (attempt_pos > 0 || plan.probe_primary)
+                            && (gateway_answer || is_luchikey_sticky_healthy_status(status))
+                        {
                             health.commit_healthy_at(
                                 family_key,
                                 configured_idx,
@@ -1221,134 +1206,146 @@ impl RequestForwarder {
         body: bytes::Bytes,
         request_is_streaming: bool,
         preserve_exact_header_case: bool,
-        is_socks_proxy: bool,
-        effective_proxy_url: Option<&str>,
         effective_deadline: Option<tokio::time::Instant>,
-        deadline: Option<tokio::time::Instant>,
         send_timeout: std::time::Duration,
     ) -> Result<ProxyResponse, SendFailure> {
         let luchikey_h2_exempt = uri.host().is_some_and(is_luchikey_gateway_host);
-        Ok(
-            if should_use_pooled_reqwest_client(
-                is_socks_proxy,
-                preserve_exact_header_case,
-                uri.host(),
-            ) {
-                // OpenAI / Copilot / Codex 类后端及自家 LuchiKey 3 域网关（Nginx + Sub2API，
-                // RFC 7540/9113 HTTP/2 header 全小写无关）均走 reqwest HTTP/2 连接池，享受
-                // H2 多路复用、http2_adaptive_window 与 idle keep-alive；SOCKS5 也只能走 reqwest。
-                log::debug!(
-                    "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, luchikey_h2_exempt={luchikey_h2_exempt}, socks_proxy={is_socks_proxy})"
-                );
-                let pool = crate::proxy::http_client::UploadPool::for_body_len(body.len());
-                let mut client =
-                    crate::proxy::http_client::forwarder_no_redirect_for_url(url, pool)
-                        .map_err(ProxyError::ConfigError)?;
-                // 最多发送两次。未配置显式代理时客户端按「跟随系统代理」构建，而系统代理只在
-                // 构建时解析一次：系统代理在运行期退出或换端口后，全局客户端还往旧端口连、
-                // 立刻被拒。连接被拒就换一个按当前系统代理状态新建的候选客户端再试一次，重试
-                // 成功才替换全局客户端；重试也被拒说明与系统代理无关，别的上游的连接池不受影响。
-                // 重试用的是候选客户端时，记下它新建时看到的全局代际，成功后据此判断能否替换全局客户端
-                let mut candidate_generation = None;
-                let response = loop {
-                    let mut request = client.request(method.clone(), url);
-                    if request_is_streaming {
-                        // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
-                        // 的首包/静默期超时控制，避免长流被总时长误杀。
-                        // Only bound waiting for response headers here. Once headers arrive the
-                        // stream owns its first-chunk and idle windows; a short total reqwest
-                        // timeout would truncate otherwise healthy long completions.
-                        request = request.timeout(std::time::Duration::from_secs(24 * 60 * 60));
-                    } else if deadline.is_some() || !self.non_streaming_timeout.is_zero() {
-                        // 有总截止时间时只拿剩余时间，重试不会重新获得完整的 send_timeout
-                        let remaining = effective_deadline.map_or(send_timeout, |at| {
-                            at.saturating_duration_since(tokio::time::Instant::now())
-                        });
-                        request = request.timeout(remaining);
+        let pool = crate::proxy::http_client::UploadPool::for_body_len(body.len());
+        let uri_host = uri.host().map(str::to_string);
+        let (effective_proxy_url, pooled_client) =
+            crate::proxy::http_client::forwarder_route_for_url_async(
+                url,
+                pool,
+                move |proxy_url| {
+                    let is_socks = proxy_url.map(is_socks_proxy_url).unwrap_or(false);
+                    should_use_pooled_reqwest_client(
+                        is_socks,
+                        preserve_exact_header_case,
+                        uri_host.as_deref(),
+                    )
+                },
+            )
+            .await
+            .map_err(ProxyError::ConfigError)?;
+        let is_socks_proxy = effective_proxy_url
+            .as_deref()
+            .map(is_socks_proxy_url)
+            .unwrap_or(false);
+
+        Ok(if let Some(mut client) = pooled_client {
+            // OpenAI / Copilot / Codex 类后端及自家 LuchiKey 5 域网关（Nginx + Sub2API，
+            // RFC 7540/9113 HTTP/2 header 全小写无关）均走 reqwest HTTP/2 连接池，享受
+            // H2 多路复用、http2_adaptive_window 与 idle keep-alive；SOCKS5 也只能走 reqwest。
+            log::debug!(
+                "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, luchikey_h2_exempt={luchikey_h2_exempt}, socks_proxy={is_socks_proxy})"
+            );
+            // 最多发送两次。未配置显式代理时客户端按「跟随系统代理」构建，而系统代理只在
+            // 构建时解析一次：系统代理在运行期退出或换端口后，全局客户端还往旧端口连、
+            // 立刻被拒。连接被拒就换一个按当前系统代理状态新建的候选客户端再试一次，重试
+            // 成功才替换全局客户端；重试也被拒说明与系统代理无关，别的上游的连接池不受影响。
+            // 重试用的是候选客户端时，记下它新建时看到的全局代际，成功后据此判断能否替换全局客户端
+            let mut candidate_generation = None;
+            let response = loop {
+                let mut request = client.request(method.clone(), url);
+                if request_is_streaming {
+                    // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
+                    // 的首包/静默期超时控制，避免长流被总时长误杀。
+                    // Only bound waiting for response headers here. Once headers arrive the
+                    // stream owns its first-chunk and idle windows; a short total reqwest
+                    // timeout would truncate otherwise healthy long completions.
+                    request = request.timeout(std::time::Duration::from_secs(24 * 60 * 60));
+                } else if effective_deadline.is_some() || !self.non_streaming_timeout.is_zero() {
+                    // 有总截止时间或 GET/HEAD 多域预算时只拿剩余时间，重试不会重新获得完整超时
+                    let remaining = effective_deadline.map_or(send_timeout, |at| {
+                        at.saturating_duration_since(tokio::time::Instant::now())
+                    });
+                    request = request.timeout(remaining);
+                }
+                request = apply_reqwest_request_headers(request, headers);
+                let header_deadline = if request_is_streaming {
+                    Some(effective_deadline.expect("streaming requests have a header deadline"))
+                } else {
+                    None
+                };
+                let send = request.body(body.clone()).send();
+                match send_awaiting_headers(send, header_deadline).await {
+                    Ok(response) => break Ok(response),
+                    Err(SendError::FirstByteTimeout) => {
+                        break Err(SendFailure::from(ProxyError::Timeout(format!(
+                            "流式响应首包超时: {}s（上游未返回响应头）",
+                            send_timeout.as_secs()
+                        ))));
                     }
-                    request = apply_reqwest_request_headers(request, headers);
-                    let header_deadline = if request_is_streaming {
-                        Some(effective_deadline.expect("streaming requests have a header deadline"))
-                    } else {
-                        None
-                    };
-                    let send = request.body(body.clone()).send();
-                    match send_awaiting_headers(send, header_deadline).await {
-                        Ok(response) => break Ok(response),
-                        Err(SendError::FirstByteTimeout) => {
-                            break Err(SendFailure::from(ProxyError::Timeout(format!(
-                                "流式响应首包超时: {}s（上游未返回响应头）",
-                                send_timeout.as_secs()
-                            ))));
-                        }
-                        Err(SendError::Transport(error)) => {
-                            // 截止时间已过就不再重试，保留原始连接错误
-                            let deadline_passed = effective_deadline
-                                .is_some_and(|at| at <= tokio::time::Instant::now());
-                            let candidate = if candidate_generation.is_none()
-                                && !deadline_passed
-                                && is_stale_system_proxy_refusal(&error, url)
-                            {
-                                crate::proxy::http_client::invalidate_system_proxy_cache();
-                                crate::proxy::http_client::system_proxy_no_redirect_candidate(pool)
-                            } else {
-                                None
-                            };
-                            match candidate {
-                                Some((fresh, seen_generation)) => {
-                                    log::warn!(
+                    Err(SendError::Transport(error)) => {
+                        // 截止时间已过就不再重试，保留原始连接错误
+                        let deadline_passed = effective_deadline
+                            .is_some_and(|at| at <= tokio::time::Instant::now());
+                        let candidate = if candidate_generation.is_none()
+                            && !deadline_passed
+                            && is_stale_system_proxy_refusal(&error, url)
+                        {
+                            crate::proxy::http_client::system_proxy_no_redirect_candidate_async(
+                                pool,
+                            )
+                            .await
+                        } else {
+                            None
+                        };
+                        match candidate {
+                            Some((fresh, seen_generation)) => {
+                                log::warn!(
                                     "[Forwarder] System proxy connection refused for {target_for_log}, retrying with refreshed system-proxy client"
                                 );
-                                    client = fresh;
-                                    candidate_generation = Some(seen_generation);
-                                }
-                                None => {
-                                    let may_have_reached_upstream = !error.is_connect();
-                                    break Err(SendFailure {
-                                        error: map_reqwest_send_error(error),
-                                        may_have_reached_upstream,
-                                    });
-                                }
+                                client = fresh;
+                                candidate_generation = Some(seen_generation);
+                            }
+                            None => {
+                                let may_have_reached_upstream = !error.is_connect();
+                                break Err(SendFailure {
+                                    error: map_reqwest_send_error(error),
+                                    may_have_reached_upstream,
+                                });
                             }
                         }
                     }
-                };
-                let response = response?;
-                if let Some(seen_generation) = candidate_generation {
-                    crate::proxy::http_client::adopt_system_proxy_no_redirect_candidate(
-                        client,
-                        seen_generation,
-                        pool,
-                    );
                 }
-                ProxyResponse::Reqwest(response)
-            } else {
-                // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
-                // 如果有 HTTP 代理，hyper_client 会用 CONNECT 隧道穿过代理
-                let send = crate::proxy::hyper_client::send_request(
-                    uri.clone(),
-                    target_for_log,
-                    method.clone(),
-                    headers.clone(),
-                    extensions.clone(),
-                    body,
-                    send_timeout,
-                    effective_proxy_url,
-                );
-                let sent = if let Some(deadline) = effective_deadline {
-                    tokio::time::timeout_at(deadline, send).await.map_err(|_| {
-                        ProxyError::Timeout("Upstream response header deadline elapsed".into())
-                    })?
-                } else {
-                    send.await
-                };
-                sent.map_err(|error| SendFailure {
-                    may_have_reached_upstream:
-                        !crate::proxy::hyper_client::is_upstream_connect_failure(&error),
-                    error,
+            };
+            let response = response?;
+            if let Some(seen_generation) = candidate_generation {
+                crate::proxy::http_client::adopt_system_proxy_no_redirect_candidate_async(
+                    client,
+                    seen_generation,
+                    pool,
+                )
+                .await;
+            }
+            ProxyResponse::Reqwest(response)
+        } else {
+            // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
+            // 如果有 HTTP 代理，hyper_client 会用 CONNECT 隧道穿过代理
+            let send = crate::proxy::hyper_client::send_request(
+                uri.clone(),
+                target_for_log,
+                method.clone(),
+                headers.clone(),
+                extensions.clone(),
+                body,
+                send_timeout,
+                effective_proxy_url.as_deref(),
+            );
+            let sent = if let Some(deadline) = effective_deadline {
+                tokio::time::timeout_at(deadline, send).await.map_err(|_| {
+                    ProxyError::Timeout("Upstream response header deadline elapsed".into())
                 })?
-            },
-        )
+            } else {
+                send.await
+            };
+            sent.map_err(|error| SendFailure {
+                may_have_reached_upstream:
+                    !crate::proxy::hyper_client::is_upstream_connect_failure(&error),
+                error,
+            })?
+        })
     }
 }
 
@@ -1926,16 +1923,20 @@ mod tests {
             Some(("sub2api".to_string(), 0))
         );
         assert_eq!(
-            split_luchikey_gateway_host("SUB2API.LUCHIKEY.CN."),
+            split_luchikey_gateway_host("luchikeyai.com"),
             Some(("sub2api".to_string(), 1))
         );
         assert_eq!(
-            split_luchikey_gateway_host("edge.api.luchikey.com"),
-            Some(("edge.api".to_string(), 2))
+            split_luchikey_gateway_host("app.luchikey.org"),
+            Some(("sub2api".to_string(), 2))
         );
         assert_eq!(
-            split_luchikey_gateway_host("app.luchikey.org"),
+            split_luchikey_gateway_host("SUB2API.LUCHIKEY.CN."),
             Some(("sub2api".to_string(), 3))
+        );
+        assert_eq!(
+            split_luchikey_gateway_host("edge.api.luchikey.com"),
+            Some(("edge.api".to_string(), 4))
         );
         for non_gateway in [
             "luchi.cc",
@@ -2645,10 +2646,10 @@ mod tests {
         assert_eq!(cn_recorded[1].content_encoding, None);
         assert_eq!(cn_recorded[1].body, payload);
 
-        // Cooldown is strictly per-host: only .cn is cooled down, .cc and .com stay enabled.
+        // Cooldown is strictly per-host: only idx 1 (.luchikeyai.com) is cooled down, idx 0 and idx 2 stay enabled.
         assert!(!is_host_in_gzip_cooldown("failover-gz.luchi.cc"));
-        assert!(is_host_in_gzip_cooldown("failover-gz.luchikey.cn"));
-        assert!(!is_host_in_gzip_cooldown("failover-gz.luchikey.com"));
+        assert!(is_host_in_gzip_cooldown("failover-gz.luchikeyai.com"));
+        assert!(!is_host_in_gzip_cooldown("failover-gz.luchikey.org"));
         assert_eq!(health.active_index_for("failover-gz"), Some(1));
 
         cc_srv.abort();
@@ -2883,7 +2884,9 @@ mod tests {
         let (com_url, com_hits, _, com_srv) =
             spawn_behavior_server(MockBehavior::Status(200, r#"{"ok":"com"}"#)).await;
 
-        crate::proxy::request_compression::record_host_gzip_415_for_host("shared-zero.luchikey.cn");
+        crate::proxy::request_compression::record_host_gzip_415_for_host(
+            "shared-zero.luchikeyai.com",
+        );
         let health = LuchiKeyDomainHealth::new();
         let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
         let mut headers = http::HeaderMap::new();
@@ -2982,22 +2985,22 @@ mod tests {
     #[test]
     fn luchikey_domain_health_pinned_origin_never_falls_back_after_ttl() {
         let health = LuchiKeyDomainHealth::new();
-        // Provider is configured on idx 0 (.luchi.cc), user pins idx 4 (luchikeyai.com).
+        // Provider is configured on idx 0 (.luchi.cc), user pins idx 1 (luchikeyai.com).
         health.apply_preferred_origin(Some("https://luchikeyai.com"));
         let t0 = Instant::now();
 
         let plan1 = health.plan_order_at("sub2api", 0, t0);
         assert!(!plan1.probe_primary);
-        assert_eq!(plan1.order[0], 4);
+        assert_eq!(plan1.order[0], 1);
 
         // First healthy response on the pinned domain must NOT start a fallback TTL timer.
-        health.commit_healthy_at("sub2api", 0, plan1.start_epoch, 4, t0);
+        health.commit_healthy_at("sub2api", 0, plan1.start_epoch, 1, t0);
         drop(plan1);
 
-        // Well past LUCHIKEY_FAILOVER_TTL (300s), traffic must remain on pinned idx 4 and never probe idx 0.
+        // Well past LUCHIKEY_FAILOVER_TTL (300s), traffic must remain on pinned idx 1 and never probe idx 0.
         let plan2 = health.plan_order_at("sub2api", 0, t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(60));
         assert!(!plan2.probe_primary, "pinned domain must not probe idx 0 after TTL");
-        assert_eq!(plan2.order[0], 4);
+        assert_eq!(plan2.order[0], 1);
         assert_eq!(
             health.preferred_host_for_host("sub2api.luchi.cc").as_deref(),
             Some("luchikeyai.com")
@@ -3010,38 +3013,38 @@ mod tests {
         health.apply_preferred_origin(Some("https://luchikeyai.com"));
         let t0 = Instant::now();
 
-        // Pinned idx 4 fails transiently -> traffic fails over to idx 1 (.luchikey.cn).
+        // Pinned idx 1 fails transiently -> traffic fails over to idx 3 (.luchikey.cn).
         let plan_initial = health.plan_order_at("sub2api", 0, t0);
-        health.commit_healthy_at("sub2api", 0, plan_initial.start_epoch, 1, t0);
+        health.commit_healthy_at("sub2api", 0, plan_initial.start_epoch, 3, t0);
         drop(plan_initial);
-        assert_eq!(health.active_index_for("sub2api"), Some(1));
+        assert_eq!(health.active_index_for("sub2api"), Some(3));
 
-        // After TTL expires, probe must target pinned idx 4 (NOT configured idx 0).
+        // After TTL expires, probe must target pinned idx 1 (NOT configured idx 0).
         let t1 = t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(1);
         let plan_probe = health.plan_order_at("sub2api", 0, t1);
         assert!(plan_probe.probe_primary);
-        assert_eq!(plan_probe.order[0], 4);
-        assert_eq!(plan_probe.order[1], 1);
+        assert_eq!(plan_probe.order[0], 1);
+        assert_eq!(plan_probe.order[1], 3);
 
-        // If probe fails, refreshing fallback timer keeps idx 1 active and postpones the next probe.
+        // If probe fails, refreshing fallback timer keeps idx 3 active and postpones the next probe.
         health.refresh_fallback_timer_at("sub2api", 0, t1);
         drop(plan_probe);
         let plan_cooldown = health.plan_order_at("sub2api", 0, t1 + Duration::from_secs(10));
         assert!(!plan_cooldown.probe_primary);
-        assert_eq!(plan_cooldown.order[0], 1);
+        assert_eq!(plan_cooldown.order[0], 3);
         drop(plan_cooldown);
 
-        // Once pinned idx 4 recovers on a later probe, it stays pinned without further TTL probes.
+        // Once pinned idx 1 recovers on a later probe, it stays pinned without further TTL probes.
         let t2 = t1 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(1);
         let plan_recover = health.plan_order_at("sub2api", 0, t2);
         assert!(plan_recover.probe_primary);
-        assert_eq!(plan_recover.order[0], 4);
-        health.commit_healthy_at("sub2api", 0, plan_recover.start_epoch, 4, t2);
+        assert_eq!(plan_recover.order[0], 1);
+        health.commit_healthy_at("sub2api", 0, plan_recover.start_epoch, 1, t2);
         drop(plan_recover);
 
         let plan_steady = health.plan_order_at("sub2api", 0, t2 + LUCHIKEY_FAILOVER_TTL * 2);
         assert!(!plan_steady.probe_primary);
-        assert_eq!(plan_steady.order[0], 4);
+        assert_eq!(plan_steady.order[0], 1);
     }
 
     #[test]
@@ -3049,18 +3052,18 @@ mod tests {
         let health = LuchiKeyDomainHealth::new();
         let t0 = Instant::now();
 
-        // Pinned family temporarily failed over to idx 1; unpinned family failed over to idx 2.
-        health.apply_preferred_origin(Some("https://app.luchikey.org")); // idx 3
+        // Pinned family temporarily failed over to idx 3; unpinned family failed over to idx 4.
+        health.apply_preferred_origin(Some("https://app.luchikey.org")); // idx 2
         let plan_pinned = health.plan_order_at("sub2api", 0, t0);
-        health.commit_healthy_at("sub2api", 0, plan_pinned.start_epoch, 1, t0);
+        health.commit_healthy_at("sub2api", 0, plan_pinned.start_epoch, 3, t0);
         drop(plan_pinned);
-        health.commit_healthy_at("other", 0, 0, 2, t0);
+        health.commit_healthy_at("other", 0, 0, 4, t0);
 
         // Simulate OS wake / system proxy change calling reset().
         health.reset();
 
-        // Pinned family returns to pinned idx 3 and keeps its pin across TTL; unpinned family is cleared.
-        assert_eq!(health.active_index_for("sub2api"), Some(3));
+        // Pinned family returns to pinned idx 2 and keeps its pin across TTL; unpinned family is cleared.
+        assert_eq!(health.active_index_for("sub2api"), Some(2));
         assert_eq!(
             health.preferred_host_for_host("sub2api.luchi.cc").as_deref(),
             Some("app.luchikey.org")
@@ -3069,12 +3072,150 @@ mod tests {
 
         let plan_after_reset = health.plan_order_at("sub2api", 0, t0 + LUCHIKEY_FAILOVER_TTL * 2);
         assert!(!plan_after_reset.probe_primary);
-        assert_eq!(plan_after_reset.order[0], 3);
+        assert_eq!(plan_after_reset.order[0], 2);
         drop(plan_after_reset);
 
         // Switching to Auto mode clears pinned_index completely.
         health.apply_preferred_origin(None);
         assert_eq!(health.active_index_for("sub2api"), None);
         assert_eq!(health.preferred_host_for_host("sub2api.luchi.cc"), None);
+    }
+
+    #[test]
+    fn luchikey_domain_health_active_backup_traffic_does_not_reset_failover_ttl() {
+        let health = LuchiKeyDomainHealth::new();
+        let t0 = Instant::now();
+
+        // Fail over from primary idx 0 to backup idx 1 at t0.
+        let p0 = health.plan_order_at("sub2api", 0, t0);
+        health.commit_healthy_at("sub2api", 0, p0.start_epoch, 1, t0);
+        drop(p0);
+
+        // Active requests on backup idx 1 every 60s during the 300s window must NOT push switched_at forward.
+        for secs in [60, 120, 180, 240, 290] {
+            let now = t0 + Duration::from_secs(secs);
+            let p = health.plan_order_at("sub2api", 0, now);
+            assert!(!p.probe_primary);
+            assert_eq!(p.order[0], 1);
+            // Even if commit_healthy_at is invoked directly for the same active backup, TTL stays anchored to t0.
+            health.commit_healthy_at("sub2api", 0, p.start_epoch, 1, now);
+            drop(p);
+        }
+
+        // At t0 + 301s, TTL must have expired and primary idx 0 must be re-probed.
+        let probe = health.plan_order_at("sub2api", 0, t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(1));
+        assert!(
+            probe.probe_primary,
+            "active backup traffic must not keep failover permanently stuck past LUCHIKEY_FAILOVER_TTL"
+        );
+        assert_eq!(probe.order[0], 0);
+        assert_eq!(probe.order[1], 1);
+    }
+
+    #[tokio::test]
+    async fn http_backup_200_does_not_reset_switched_at_so_primary_is_reprobed_after_ttl() {
+        let (cc_url, cc_hits, _, cc_srv) =
+            spawn_behavior_server(MockBehavior::Status(200, r#"{"ok":"cc"}"#)).await;
+        let (ai_url, ai_hits, _, ai_srv) =
+            spawn_behavior_server(MockBehavior::Status(200, r#"{"ok":"ai"}"#)).await;
+        let (org_url, _, _, org_srv) =
+            spawn_behavior_server(MockBehavior::Status(200, r#"{"ok":"org"}"#)).await;
+
+        let health = LuchiKeyDomainHealth::new();
+        // Force fallback onto idx 1 with 295s elapsed (5s before 300s TTL expires).
+        health.force_fallback_age_for_test(
+            "reprobe-http",
+            1,
+            LUCHIKEY_FAILOVER_TTL - Duration::from_secs(5),
+        );
+
+        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        let resp = forwarder
+            .send_upstream_with_luchikey_targets(
+                "reprobe-http.luchi.cc",
+                [&cc_url, &ai_url, &org_url],
+                &health,
+                &http::Method::GET,
+                http::HeaderMap::new(),
+                &http::Extensions::new(),
+                Vec::new(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .expect("backup request should succeed");
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        let _ = resp.bytes_with_limit(4096).await.unwrap();
+        assert_eq!(ai_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(cc_hits.load(Ordering::SeqCst), 0);
+
+        // 6 seconds later (total 301s since original switch), primary must be re-probed.
+        let plan_after = health.plan_order_at("reprobe-http", 0, Instant::now() + Duration::from_secs(6));
+        assert!(
+            plan_after.probe_primary,
+            "HTTP 200 on backup mirror must not reset switched_at"
+        );
+        assert_eq!(plan_after.order[0], 0);
+
+        cc_srv.abort();
+        ai_srv.abort();
+        org_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn send_once_enforces_effective_deadline_when_non_streaming_timeout_is_zero() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let silent_server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+
+        let url = format!("http://{addr}/v1/models");
+        let uri: http::Uri = url.parse().unwrap();
+        let forwarder = test_forwarder(Duration::ZERO, Duration::ZERO);
+        let budget = Duration::from_millis(150);
+        let effective_deadline = Some(tokio::time::Instant::now() + budget);
+
+        let started = Instant::now();
+        let result = forwarder
+            .send_once(
+                &uri,
+                &url,
+                "silent-get-budget-test",
+                &http::Method::GET,
+                &http::HeaderMap::new(),
+                &http::Extensions::new(),
+                bytes::Bytes::new(),
+                false,
+                false,
+                effective_deadline,
+                budget,
+            )
+            .await;
+        let elapsed = started.elapsed();
+
+        silent_server.abort();
+        match result {
+            Err(SendFailure {
+                error: ProxyError::Timeout(_),
+                ..
+            }) => {}
+            Err(other) => panic!(
+                "expected Timeout from effective_deadline when non_streaming_timeout == 0, got err={}",
+                other.error
+            ),
+            Ok(resp) => panic!(
+                "expected Timeout from effective_deadline when non_streaming_timeout == 0, got HTTP {}",
+                resp.status()
+            ),
+        }
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "GET effective_deadline must fire promptly instead of stalling 600s (took {elapsed:?})"
+        );
     }
 }

@@ -275,6 +275,38 @@ impl ProxyResponse {
         }
     }
 
+    /// Consume up to `max_bytes` of the response body, stopping early without failing when the
+    /// upstream body is larger (used for bounded diagnostic error reads).
+    pub async fn bytes_truncated_to(self, max_bytes: usize) -> Result<Bytes, ProxyError> {
+        match self {
+            Self::WithSuccessTerminalHook { response, .. } => {
+                Box::pin(response.bytes_truncated_to(max_bytes)).await
+            }
+            Self::Buffered { body, .. } => {
+                if body.len() > max_bytes {
+                    Ok(body.slice(..max_bytes))
+                } else {
+                    Ok(body)
+                }
+            }
+            response => {
+                let mut stream = response.bytes_stream();
+                let mut body = bytes::BytesMut::new();
+                while body.len() < max_bytes {
+                    let Some(chunk) = stream.next().await else {
+                        break;
+                    };
+                    let chunk = chunk.map_err(|e| {
+                        ProxyError::ForwardFailed(format!("Failed to read response body: {e}"))
+                    })?;
+                    let take = chunk.len().min(max_bytes - body.len());
+                    body.extend_from_slice(&chunk[..take]);
+                }
+                Ok(body.freeze())
+            }
+        }
+    }
+
     /// Consume the response and return a byte-chunk stream (for SSE pass-through).
     pub fn bytes_stream(
         self,
@@ -639,6 +671,12 @@ async fn send_raw_request(
     }
 }
 
+fn strip_ipv6_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
 async fn wrap_tls_if_needed(
     scheme: &str,
     host: &str,
@@ -646,12 +684,13 @@ async fn wrap_tls_if_needed(
 ) -> Result<PooledStream, ProxyError> {
     if scheme == "https" {
         let tls_connector = global_tls_connector();
-        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
+        let server_name =
+            rustls::pki_types::ServerName::try_from(strip_ipv6_brackets(host).to_string())
+                .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
         let tls_stream = tls_connector
             .connect(server_name, stream)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))?;
+            .map_err(|e| ProxyError::ForwardFailed(format!("{TLS_HANDSHAKE_FAILED_PREFIX}{e}")))?;
         Ok(PooledStream::Tls(Box::new(tls_stream)))
     } else {
         Ok(PooledStream::Plain(stream))
@@ -660,11 +699,24 @@ async fn wrap_tls_if_needed(
 
 const PROXY_TCP_CONN_REFUSED_PREFIX: &str = "Proxy TCP connect refused: ";
 const UPSTREAM_CONNECT_FAILED_PREFIX: &str = "上游连接失败: ";
+const TCP_CONNECT_FAILED_PREFIX: &str = "TCP connect failed: ";
+const PROXY_TCP_CONNECT_FAILED_PREFIX: &str = "Proxy TCP connect failed: ";
+const TLS_HANDSHAKE_FAILED_PREFIX: &str = "TLS handshake failed: ";
+const PROXY_TLS_HANDSHAKE_FAILED_PREFIX: &str = "Proxy TLS handshake failed: ";
 
 /// Whether `send_request` failed before a connection existed, so the upstream cannot have
 /// received the request. Errors it does not recognise count as "may have been received".
 pub(crate) fn is_upstream_connect_failure(err: &ProxyError) -> bool {
-    matches!(err, ProxyError::ForwardFailed(msg) if msg.starts_with(UPSTREAM_CONNECT_FAILED_PREFIX))
+    matches!(
+        err,
+        ProxyError::ForwardFailed(msg)
+            if msg.starts_with(UPSTREAM_CONNECT_FAILED_PREFIX)
+                || msg.starts_with(TCP_CONNECT_FAILED_PREFIX)
+                || msg.starts_with(PROXY_TCP_CONNECT_FAILED_PREFIX)
+                || msg.starts_with(PROXY_TCP_CONN_REFUSED_PREFIX)
+                || msg.starts_with(TLS_HANDSHAKE_FAILED_PREFIX)
+                || msg.starts_with(PROXY_TLS_HANDSHAKE_FAILED_PREFIX)
+    )
 }
 
 fn is_proxy_tcp_connection_refused(err: &ProxyError) -> bool {
@@ -904,12 +956,17 @@ async fn connect_via_proxy(
     // Wrap with TLS if the proxy URL uses https://
     let mut stream: ProxyStream = if parsed.scheme() == "https" {
         let tls_connector = global_tls_connector();
-        let server_name = rustls::pki_types::ServerName::try_from(proxy_host.to_string())
-            .map_err(|e| ProxyError::ForwardFailed(format!("Invalid proxy server name: {e}")))?;
+        let server_name =
+            rustls::pki_types::ServerName::try_from(strip_ipv6_brackets(proxy_host).to_string())
+                .map_err(|e| {
+                    ProxyError::ForwardFailed(format!("Invalid proxy server name: {e}"))
+                })?;
         let tls_stream = tls_connector
             .connect(server_name, tcp)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Proxy TLS handshake failed: {e}")))?;
+            .map_err(|e| {
+                ProxyError::ForwardFailed(format!("{PROXY_TLS_HANDSHAKE_FAILED_PREFIX}{e}"))
+            })?;
         ProxyStream::Tls(Box::new(tls_stream))
     } else {
         ProxyStream::Tcp(tcp)
@@ -1054,8 +1111,6 @@ fn build_raw_request_head(
     //
     // This replaces the old `for name in headers.keys()` loop which iterated
     // in hash-map order, destroying the original header sequence.
-    let mut emitted: std::collections::HashSet<String> =
-        std::collections::HashSet::with_capacity(original_cases.cases.len());
     // Per-name cursor: how many values we have already emitted for each name.
     let mut value_cursor: std::collections::HashMap<String, usize> =
         std::collections::HashMap::with_capacity(original_cases.cases.len());
@@ -1070,27 +1125,32 @@ fn build_raw_request_head(
                 raw.extend_from_slice(value.as_bytes());
                 raw.extend_from_slice(b"\r\n");
                 *cursor += 1;
-                emitted.insert(lower_name.clone());
             }
         }
     }
 
-    // Append proxy-added headers (not present in the original request).
+    // Append proxy-added headers AND any extra duplicate values appended by the proxy
+    // beyond the original value count recorded in `original_cases`.
+    let mut flushed_names: std::collections::HashSet<String> =
+        std::collections::HashSet::with_capacity(headers.keys_len());
     for name in headers.keys() {
         let lower = name.as_str().to_ascii_lowercase();
-        if !emitted.contains(&lower) {
-            for value in headers.get_all(name) {
-                raw.extend_from_slice(name.as_str().as_bytes());
-                raw.extend_from_slice(b": ");
-                raw.extend_from_slice(value.as_bytes());
-                raw.extend_from_slice(b"\r\n");
-            }
-            emitted.insert(lower);
+        if !flushed_names.insert(lower.clone()) {
+            continue;
+        }
+        let already_emitted = value_cursor.get(&lower).copied().unwrap_or(0);
+        for value in headers.get_all(name).iter().skip(already_emitted) {
+            raw.extend_from_slice(name.as_str().as_bytes());
+            raw.extend_from_slice(b": ");
+            raw.extend_from_slice(value.as_bytes());
+            raw.extend_from_slice(b"\r\n");
         }
     }
 
-    // Add Content-Length if not already present
-    if !headers.contains_key(http::header::CONTENT_LENGTH) {
+    // Add Content-Length if not already present, omitting Content-Length: 0 on bodyless GET/HEAD.
+    if !headers.contains_key(http::header::CONTENT_LENGTH)
+        && (body_len > 0 || !matches!(*method, http::Method::GET | http::Method::HEAD))
+    {
         raw.extend_from_slice(b"Content-Length: ");
         raw.extend_from_slice(body_len.to_string().as_bytes());
         raw.extend_from_slice(b"\r\n");
@@ -2594,5 +2654,74 @@ mod tests {
             huge_res.is_err(),
             "CONNECT response exceeding total header byte limit must be rejected"
         );
+    }
+
+    #[test]
+    fn strip_ipv6_brackets_accepts_bracketed_ipv6_server_name() {
+        assert_eq!(strip_ipv6_brackets("[::1]"), "::1");
+        assert_eq!(strip_ipv6_brackets("[2001:db8::1]"), "2001:db8::1");
+        assert_eq!(strip_ipv6_brackets("api.example.com"), "api.example.com");
+        assert!(rustls::pki_types::ServerName::try_from(
+            strip_ipv6_brackets("[::1]").to_string()
+        )
+        .is_ok());
+        assert!(rustls::pki_types::ServerName::try_from(
+            strip_ipv6_brackets("[2001:db8::1]").to_string()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn is_upstream_connect_failure_recognizes_raw_path_connect_prefixes() {
+        for msg in [
+            "上游连接失败: dns error",
+            "TCP connect failed: connection refused",
+            "Proxy TCP connect failed: timed out",
+            "Proxy TCP connect refused: refused",
+            "TLS handshake failed: unexpected eof",
+            "Proxy TLS handshake failed: invalid cert",
+        ] {
+            assert!(
+                is_upstream_connect_failure(&ProxyError::ForwardFailed(msg.to_string())),
+                "expected connect failure for: {msg}"
+            );
+        }
+        assert!(!is_upstream_connect_failure(&ProxyError::ForwardFailed(
+            "Failed to read response body: reset".to_string()
+        )));
+    }
+
+    #[test]
+    fn build_raw_request_head_preserves_duplicate_proxy_headers_and_omits_get_head_content_length() {
+        let mut headers = http::HeaderMap::new();
+        headers.append("x-custom", http::HeaderValue::from_static("first"));
+        headers.append("x-custom", http::HeaderValue::from_static("second"));
+        headers.append("x-proxy-only", http::HeaderValue::from_static("p1"));
+        headers.append("x-proxy-only", http::HeaderValue::from_static("p2"));
+
+        let cases = OriginalHeaderCases {
+            cases: vec![("x-custom".to_string(), b"X-Custom".to_vec())],
+        };
+
+        for method in [http::Method::GET, http::Method::HEAD] {
+            let head = build_raw_request_head(&method, "/v1/models", &headers, &cases, 0);
+            let text = String::from_utf8(head).unwrap();
+            assert!(text.contains("X-Custom: first\r\n"));
+            assert!(
+                text.contains("x-custom: second\r\n"),
+                "proxy-appended duplicate header value must not be dropped: {text}"
+            );
+            assert!(text.contains("x-proxy-only: p1\r\n"));
+            assert!(text.contains("x-proxy-only: p2\r\n"));
+            assert!(
+                !text.to_ascii_lowercase().contains("content-length:"),
+                "{method} with empty body must omit Content-Length: 0: {text}"
+            );
+        }
+
+        // POST with empty body still emits Content-Length: 0.
+        let post_head = build_raw_request_head(&http::Method::POST, "/v1/test", &headers, &cases, 0);
+        let post_text = String::from_utf8(post_head).unwrap();
+        assert!(post_text.contains("Content-Length: 0\r\n"));
     }
 }

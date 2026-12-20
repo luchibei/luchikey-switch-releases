@@ -25,10 +25,10 @@ static COMPRESS_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_ASYNC
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
 pub(crate) const LUCHIKEY_DOMAIN_SUFFIXES: [&str; 5] = [
     ".luchi.cc",
+    ".luchikeyai.com",
+    ".luchikey.org",
     ".luchikey.cn",
     ".luchikey.com",
-    ".luchikey.org",
-    ".luchikeyai.com",
 ];
 
 /// 将任意 LuchiKey 网关域名解析为 `(逻辑家族前缀, 域名索引)`。
@@ -40,7 +40,7 @@ pub(crate) fn luchikey_gateway_family_and_domain(host: &str) -> Option<(String, 
     }
     let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if normalized == "luchikeyai.com" {
-        return Some(("sub2api".to_string(), 4));
+        return Some(("sub2api".to_string(), 1));
     }
     for (idx, suffix) in LUCHIKEY_DOMAIN_SUFFIXES.iter().enumerate() {
         if let Some(prefix) = normalized.strip_suffix(suffix) {
@@ -1029,19 +1029,19 @@ mod tests {
             Some(("sub2api".to_string(), 0))
         );
         assert_eq!(
-            luchikey_gateway_family_and_domain("sub2api.luchikey.cn"),
+            luchikey_gateway_family_and_domain("luchikeyai.com"),
             Some(("sub2api".to_string(), 1))
         );
         assert_eq!(
-            luchikey_gateway_family_and_domain("sub2api.luchikey.com"),
+            luchikey_gateway_family_and_domain("app.luchikey.org"),
             Some(("sub2api".to_string(), 2))
         );
         assert_eq!(
-            luchikey_gateway_family_and_domain("app.luchikey.org"),
+            luchikey_gateway_family_and_domain("sub2api.luchikey.cn"),
             Some(("sub2api".to_string(), 3))
         );
         assert_eq!(
-            luchikey_gateway_family_and_domain("luchikeyai.com"),
+            luchikey_gateway_family_and_domain("sub2api.luchikey.com"),
             Some(("sub2api".to_string(), 4))
         );
 
@@ -1051,19 +1051,19 @@ mod tests {
         );
         assert_eq!(
             luchikey_gateway_host_for_domain("sub2api", 1),
-            "sub2api.luchikey.cn"
+            "luchikeyai.com"
         );
         assert_eq!(
             luchikey_gateway_host_for_domain("sub2api", 2),
-            "sub2api.luchikey.com"
-        );
-        assert_eq!(
-            luchikey_gateway_host_for_domain("sub2api", 3),
             "app.luchikey.org"
         );
         assert_eq!(
+            luchikey_gateway_host_for_domain("sub2api", 3),
+            "sub2api.luchikey.cn"
+        );
+        assert_eq!(
             luchikey_gateway_host_for_domain("sub2api", 4),
-            "luchikeyai.com"
+            "sub2api.luchikey.com"
         );
         assert_eq!(luchikey_gateway_host_for_domain("api", 0), "api.luchi.cc");
     }

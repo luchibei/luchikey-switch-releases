@@ -189,20 +189,22 @@ fn looks_like_html(text: &str) -> bool {
 }
 
 fn strip_html_block(input: &str, open_tag: &str, close_tag: &str) -> String {
+    // `to_ascii_lowercase` preserves UTF-8 byte lengths and indices 1:1, allowing a single
+    // O(N) lowercase pass instead of re-lowercasing the remaining slice on every tag match.
+    let lower = input.to_ascii_lowercase();
     let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while !rest.is_empty() {
-        let lower = rest.to_ascii_lowercase();
-        let Some(start) = lower.find(open_tag) else {
-            out.push_str(rest);
+    let mut cursor = 0;
+    while cursor < input.len() {
+        let Some(rel_start) = lower[cursor..].find(open_tag) else {
+            out.push_str(&input[cursor..]);
             break;
         };
-        out.push_str(&rest[..start]);
-        let after_start = &rest[start + open_tag.len()..];
-        let after_lower = &lower[start + open_tag.len()..];
-        if let Some(end_offset) = after_lower.find(close_tag) {
+        let start = cursor + rel_start;
+        out.push_str(&input[cursor..start]);
+        let after_start = start + open_tag.len();
+        if let Some(rel_end) = lower[after_start..].find(close_tag) {
             out.push(' ');
-            rest = &after_start[end_offset + close_tag.len()..];
+            cursor = after_start + rel_end + close_tag.len();
         } else {
             break;
         }
@@ -1653,5 +1655,20 @@ mod tests {
             sanitized["response"]["error"]["message"],
             UPSTREAM_UNAVAILABLE_FALLBACK
         );
+    }
+
+    #[test]
+    fn strip_html_block_handles_mixed_case_unicode_and_repeated_blocks_linearly() {
+        let sample = "前文<SCRIPT>alert(1)</ScRiPt>中间<!--注释-->尾部<script>unclosed";
+        let no_scripts = strip_html_block(sample, "<script", "</script>");
+        assert_eq!(no_scripts, "前文 中间<!--注释-->尾部");
+
+        let no_comments = strip_html_block(&no_scripts, "<!--", "-->");
+        assert_eq!(no_comments, "前文 中间 尾部");
+
+        // Large repeated input finishes instantaneously in O(N).
+        let many = "a<script>x</script>".repeat(5_000);
+        let stripped = strip_html_block(&many, "<script", "</script>");
+        assert_eq!(stripped, "a ".repeat(5_000));
     }
 }
