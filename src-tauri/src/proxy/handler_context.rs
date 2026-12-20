@@ -474,6 +474,7 @@ impl RequestContext {
         .route_revision(self.route_revision)
         .privacy_filter(self.privacy_filter_config.clone())
         .copilot_auto_sessions(state.copilot_auto_sessions.clone())
+        .status_counters(state.status_counters.clone())
     }
 
     /// 获取 Provider 列表（用于故障转移）

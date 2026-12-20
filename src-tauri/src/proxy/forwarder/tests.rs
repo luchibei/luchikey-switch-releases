@@ -216,6 +216,7 @@ pub(super) fn test_forwarder(
     RequestForwarder {
         router: Arc::new(ProviderRouter::new(db.clone())),
         status: Arc::new(RwLock::new(ProxyStatus::default())),
+        status_counters: Arc::new(ProxyStatusCounters::default()),
         current_providers: Arc::new(RwLock::new(HashMap::new())),
         gemini_shadow: Arc::new(GeminiShadowStore::new()),
         codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
@@ -609,7 +610,10 @@ async fn copilot_success_bookkeeping_preserves_actual_upstream_format() {
         let mut provider = test_provider_with_type(Some("github_copilot"));
         provider.meta.as_mut().unwrap().api_format = Some("openai_chat".to_string());
         forwarder.current_provider_id_at_start = provider.id.clone();
-        forwarder.status.write().await.total_requests = 1;
+        forwarder
+            .status_counters
+            .total_requests
+            .store(1, std::sync::atomic::Ordering::Relaxed);
         let response =
             ProxyResponse::buffered(StatusCode::OK, HeaderMap::new(), Bytes::from_static(b"{}"));
 
@@ -627,7 +631,7 @@ async fn copilot_success_bookkeeping_preserves_actual_upstream_format() {
         assert_eq!(result.outbound_model.as_deref(), Some("resolved-model"));
         assert_eq!(result.provider.id, provider.id);
         assert_eq!(result.response.status(), StatusCode::OK);
-        let status = forwarder.status.read().await;
+        let status = forwarder.snapshot_status().await;
         assert_eq!(status.success_requests, 1);
         assert_eq!(status.failover_count, 0);
     }
@@ -2563,7 +2567,7 @@ async fn codex_copilot_capability_failure_tries_healthy_later_provider() {
         Some(CodexUpstreamFormat::NativeResponses)
     );
     assert_eq!(*captured.lock().await, vec![body]);
-    assert_eq!(forwarder.status.read().await.success_requests, 1);
+    assert_eq!(forwarder.snapshot_status().await.success_requests, 1);
 }
 
 #[test]
@@ -5458,7 +5462,7 @@ mod bookkeeping {
     }
 
     async fn books(forwarder: &RequestForwarder) -> Books {
-        let status = forwarder.status.read().await;
+        let status = forwarder.snapshot_status().await;
         Books {
             total: status.total_requests,
             success: status.success_requests,
@@ -5869,13 +5873,7 @@ mod bookkeeping {
             assert!(matches!(err.error, ProxyError::InvalidRequest(_)));
         }
         assert_eq!(up.requests.lock().await.len(), 0);
-        for _ in 0..100 {
-            if fwd.status.read().await.active_connections == 0 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(fwd.status.read().await.active_connections, 0);
+        assert_eq!(fwd.snapshot_status().await.active_connections, 0);
         body["messages"]
             .as_array_mut()
             .unwrap()
@@ -6262,7 +6260,7 @@ mod bookkeeping {
                 assert!(result.connection_guard.is_none(), "no active connection");
             }
             assert_eq!(books(&fwd).await, untouched(), "{status}");
-            assert_eq!(fwd.status.read().await.active_connections, 0);
+            assert_eq!(fwd.snapshot_status().await.active_connections, 0);
             assert!(breaker_untouched(&fwd, "kimi").await, "{status}");
             assert_eq!(up.requests.lock().await.len(), 1, "{status}");
         }
@@ -6289,6 +6287,61 @@ mod bookkeeping {
         let requests = up.requests.lock().await;
         assert_eq!(requests[0]["model"], "kimi-k2");
         assert_eq!(requests[1]["model"], "kimi-k3");
+    }
+
+    #[tokio::test]
+    async fn steady_state_requests_acquire_zero_write_locks_on_proxy_status_and_current_providers() {
+        let up = upstream(vec![ok(), ok()]).await;
+        let fwd = forwarder(1, "p1");
+        let p1 = provider("p1", &up);
+
+        // Request 1 primes current_provider + current_providers.
+        let r1 = send(&fwd, vec![p1.clone()], plain_body())
+            .await
+            .map_err(|e| e.error)
+            .expect("prime request succeeds");
+        drop(r1);
+        assert_eq!(fwd.snapshot_status().await.active_connections, 0);
+
+        // Hold read guards on BOTH status & current_providers on the same task:
+        // any `.write().await` acquisition in acquire / note_attempt / finish_success / drop
+        // would deadlock immediately and trigger the timeout.
+        let status_read = fwd.status.read().await;
+        let providers_read = fwd.current_providers.read().await;
+
+        let r2 = tokio::time::timeout(
+            Duration::from_secs(2),
+            send(&fwd, vec![p1], plain_body()),
+        )
+        .await
+        .expect("steady-state request must not acquire status/current_providers write locks")
+        .map_err(|e| e.error)
+        .expect("steady-state request succeeds");
+        assert_eq!(
+            fwd.status_counters
+                .active_connections
+                .load(std::sync::atomic::Ordering::Acquire),
+            1
+        );
+        drop(r2);
+        assert_eq!(
+            fwd.status_counters
+                .active_connections
+                .load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+
+        drop(providers_read);
+        drop(status_read);
+
+        let snap = fwd.snapshot_status().await;
+        assert_eq!(snap.total_requests, 2);
+        assert_eq!(snap.success_requests, 2);
+        assert_eq!(snap.failed_requests, 0);
+        assert_eq!(snap.failover_count, 0);
+        assert_eq!(snap.success_rate, 100.0);
+        assert_eq!(snap.active_connections, 0);
+        assert!(snap.last_request_at.is_some());
     }
 
     #[tokio::test]

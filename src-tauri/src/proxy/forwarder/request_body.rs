@@ -355,6 +355,15 @@ pub(super) fn prepare_upstream_request_body(mut request_body: Value) -> Value {
     request_body
 }
 
+/// Fast raw-JSON prefilter for `has_private_params`: in valid RFC 8259 JSON,
+/// an object key starting with `_` must begin with `b"\"_"` or a unicode escape `b"\"\\u"`.
+/// When neither sequence appears in the unmodified wire bytes, the parsed tree cannot contain
+/// any `_`-prefixed private parameters, skipping full multi-MiB `IndexMap` DOM traversal.
+#[inline]
+fn raw_bytes_may_contain_private_param_key(raw: &[u8]) -> bool {
+    raw.windows(2).any(|w| w == b"\"_") || raw.windows(3).any(|w| w == b"\"\\u")
+}
+
 /// Prepare the request body for outbound forwarding, returning `Some(raw_bytes)`
 /// when a native passthrough request received zero semantic edits and contains
 /// no `_`-prefixed private parameters (allowing zero-copy wire reuse without
@@ -364,7 +373,10 @@ pub(super) fn prepare_upstream_request_body_or_passthrough(
     unmodified_raw_bytes: Option<&Bytes>,
 ) -> (Value, Option<Bytes>) {
     if let Some(raw_bytes) = unmodified_raw_bytes {
-        if !raw_bytes.is_empty() && !has_private_params(&request_body) {
+        if !raw_bytes.is_empty()
+            && (!raw_bytes_may_contain_private_param_key(raw_bytes)
+                || !has_private_params(&request_body))
+        {
             return (request_body, Some(raw_bytes.clone()));
         }
     }
@@ -495,5 +507,23 @@ mod tests {
         let empty_wire =
             encode_upstream_request_body(&prepared_get, passthrough_get, true).unwrap();
         assert_eq!(empty_wire.len(), 0);
+    }
+
+    #[test]
+    fn raw_bytes_private_param_prefilter_handles_clean_and_unicode_escaped_underscore_keys() {
+        let clean = br#"{"model":"claude-sonnet-4","messages":[{"role":"user","content":"a_b"}]}"#;
+        assert!(!raw_bytes_may_contain_private_param_key(clean));
+
+        let direct_private = br#"{"model":"claude-sonnet-4","_debug":true}"#;
+        assert!(raw_bytes_may_contain_private_param_key(direct_private));
+
+        // JSON unicode-escaped leading `_` (`\u005fsecret`) must NOT bypass private param filtering!
+        let escaped_private = Bytes::from_static(br#"{"z":1,"\u005fsecret":"drop","a":2}"#);
+        assert!(raw_bytes_may_contain_private_param_key(&escaped_private));
+        let parsed: Value = serde_json::from_slice(&escaped_private).unwrap();
+        let (final_val, passthrough) =
+            prepare_upstream_request_body_or_passthrough(parsed, Some(&escaped_private));
+        assert!(passthrough.is_none());
+        assert!(final_val.get("_secret").is_none());
     }
 }

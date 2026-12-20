@@ -32,7 +32,7 @@ pub(super) const DEFLATE_OFFER: &str =
 /// Same threshold as the gateway: below it the saving is less than one network packet.
 const MIN_DEFLATE_BYTES: usize = 2048;
 /// Compressing more than this takes long enough to be moved off the async threads.
-const BLOCKING_DEFLATE_BYTES: usize = 1024 * 1024;
+const BLOCKING_DEFLATE_BYTES: usize = 128 * 1024;
 /// Every sync-flushed deflate block ends with these bytes; RFC 7692 leaves them out.
 const DEFLATE_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 const MAX_HTTP_HEAD_BYTES: usize = 64 * 1024;

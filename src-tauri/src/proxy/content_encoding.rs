@@ -8,6 +8,7 @@ use axum::http::header::HeaderMap;
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 
 /// Payloads at or above 512 KiB offload decompression off Tokio async worker threads.
@@ -351,6 +352,318 @@ pub(crate) fn decode_gzip_stream(
                 yield Err(e);
             }
         }
+    }
+}
+
+/// Outcome of streaming bounded-prefix decompression for diagnostic error bodies.
+pub(crate) enum PrefixDecompressResult {
+    /// Decoded plaintext prefix (up to `max_output_bytes`).
+    Decoded(Vec<u8>),
+    /// Unsupported content-encoding; contains raw truncated bytes (up to `max_output_bytes`).
+    Unsupported(Vec<u8>),
+    /// Compressed data failed to decode before reaching the output cap.
+    DecodeFailed,
+}
+
+struct PrefixCaptureState {
+    buf: Vec<u8>,
+    limit: usize,
+    reached_limit: bool,
+}
+
+#[derive(Clone)]
+struct PrefixCaptureWriter(Arc<Mutex<PrefixCaptureState>>);
+
+impl PrefixCaptureWriter {
+    fn new(limit: usize) -> Self {
+        Self(Arc::new(Mutex::new(PrefixCaptureState {
+            buf: Vec::with_capacity(limit.min(8 * 1024)),
+            limit,
+            reached_limit: false,
+        })))
+    }
+
+    fn reached_limit(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reached_limit
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .buf
+            .is_empty()
+    }
+
+    fn reset(&self) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.buf.clear();
+        state.reached_limit = false;
+    }
+
+    fn take_buf(&self) -> Vec<u8> {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut state.buf)
+    }
+}
+
+impl Write for PrefixCaptureWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.reached_limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "decompressed prefix limit reached",
+            ));
+        }
+        let remaining = state.limit.saturating_sub(state.buf.len());
+        let take = data.len().min(remaining);
+        if take > 0 {
+            state.buf.extend_from_slice(&data[..take]);
+        }
+        if state.buf.len() >= state.limit {
+            state.reached_limit = true;
+            if take < data.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "decompressed prefix limit reached",
+                ));
+            }
+        }
+        Ok(take)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+trait StreamingPrefixDecoder: Write + Send {
+    fn finish_decode(self: Box<Self>) -> std::io::Result<()>;
+}
+
+impl StreamingPrefixDecoder for PrefixCaptureWriter {
+    fn finish_decode(self: Box<Self>) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl StreamingPrefixDecoder for flate2::write::GzDecoder<Box<dyn StreamingPrefixDecoder>> {
+    fn finish_decode(self: Box<Self>) -> std::io::Result<()> {
+        let inner = (*self).finish()?;
+        inner.finish_decode()
+    }
+}
+
+impl StreamingPrefixDecoder for flate2::write::ZlibDecoder<Box<dyn StreamingPrefixDecoder>> {
+    fn finish_decode(self: Box<Self>) -> std::io::Result<()> {
+        let inner = (*self).finish()?;
+        inner.finish_decode()
+    }
+}
+
+impl StreamingPrefixDecoder for flate2::write::DeflateDecoder<Box<dyn StreamingPrefixDecoder>> {
+    fn finish_decode(self: Box<Self>) -> std::io::Result<()> {
+        let inner = (*self).finish()?;
+        inner.finish_decode()
+    }
+}
+
+impl StreamingPrefixDecoder for brotli::DecompressorWriter<Box<dyn StreamingPrefixDecoder>> {
+    fn finish_decode(mut self: Box<Self>) -> std::io::Result<()> {
+        self.close()?;
+        let inner = (*self)
+            .into_inner()
+            .map_err(|_| std::io::Error::other("brotli stream finalize failed"))?;
+        inner.finish_decode()
+    }
+}
+
+impl StreamingPrefixDecoder for zstd::stream::write::Decoder<'static, Box<dyn StreamingPrefixDecoder>> {
+    fn finish_decode(mut self: Box<Self>) -> std::io::Result<()> {
+        self.flush()?;
+        let inner = (*self).into_inner();
+        inner.finish_decode()
+    }
+}
+
+fn build_streaming_prefix_decoder(
+    codings: &[&str],
+    sink: PrefixCaptureWriter,
+    raw_deflate: bool,
+) -> std::io::Result<Box<dyn StreamingPrefixDecoder>> {
+    // Codings are listed in application order (RFC 9110 §8.4), so wrapping in forward
+    // order puts the first-applied coding innermost (closest to `sink`) and the
+    // last-applied coding outermost (first to decode incoming wire chunks).
+    let mut pipeline: Box<dyn StreamingPrefixDecoder> = Box::new(sink);
+    for &coding in codings {
+        pipeline = match coding {
+            "gzip" | "x-gzip" => Box::new(flate2::write::GzDecoder::new(pipeline)),
+            "deflate" if raw_deflate => Box::new(flate2::write::DeflateDecoder::new(pipeline)),
+            "deflate" => Box::new(flate2::write::ZlibDecoder::new(pipeline)),
+            "br" => Box::new(brotli::DecompressorWriter::new(pipeline, 4096)),
+            "zstd" | "zst" => Box::new(zstd::stream::write::Decoder::new(pipeline)?),
+            other => {
+                return Err(std::io::Error::other(format!(
+                    "unsupported content-encoding: {other}"
+                )));
+            }
+        };
+    }
+    Ok(pipeline)
+}
+
+/// Incrementally decompresses up to `max_output_bytes` of plaintext from a response byte stream.
+///
+/// Unlike truncating compressed wire bytes before decoding (which corrupts >64 KiB gzip/br/zstd
+/// streams with `UnexpectedEof` or trips whole-body size limits), this feeds chunks through a
+/// streaming decoder pipeline and stops reading as soon as `max_output_bytes` of decompressed
+/// output has been captured (or `max_compressed_input_bytes` of raw input is reached).
+pub(crate) async fn read_stream_decoded_prefix<S>(
+    content_encoding: &str,
+    stream: S,
+    max_output_bytes: usize,
+    max_compressed_input_bytes: usize,
+) -> Result<PrefixDecompressResult, std::io::Error>
+where
+    S: Stream<Item = Result<Bytes, std::io::Error>> + Send,
+{
+    tokio::pin!(stream);
+    let codings = split_codings(content_encoding);
+    if codings.is_empty() || !codings.iter().all(|c| is_single_supported(c)) {
+        if !codings.is_empty() {
+            log::warn!("不支持的 content-encoding: {content_encoding}，跳过解压");
+        }
+        let mut raw = Vec::new();
+        while raw.len() < max_output_bytes {
+            let Some(item) = stream.next().await else {
+                break;
+            };
+            let chunk = item?;
+            let take = chunk.len().min(max_output_bytes - raw.len());
+            raw.extend_from_slice(&chunk[..take]);
+        }
+        return Ok(PrefixDecompressResult::Unsupported(raw));
+    }
+
+    let sink = PrefixCaptureWriter::new(max_output_bytes);
+    let has_deflate = codings.contains(&"deflate");
+    let mut raw_deflate = false;
+    let Ok(mut decoder) = build_streaming_prefix_decoder(&codings, sink.clone(), false) else {
+        return Ok(PrefixDecompressResult::DecodeFailed);
+    };
+
+    // Keep initial wire bytes only while zlib-deflate has not yet emitted output,
+    // so non-compliant raw deflate streams can fall back cleanly.
+    const MAX_DEFLATE_REPLAY_BYTES: usize = 256 * 1024;
+    let mut deflate_replay: Option<Vec<u8>> = has_deflate.then(Vec::new);
+    let mut total_compressed_read = 0usize;
+    let mut compressed_cap_hit = false;
+
+    while let Some(item) = stream.next().await {
+        let chunk = item?;
+        if chunk.is_empty() {
+            continue;
+        }
+        let remaining_in = max_compressed_input_bytes.saturating_sub(total_compressed_read);
+        if remaining_in == 0 {
+            compressed_cap_hit = true;
+            break;
+        }
+        let slice = if chunk.len() > remaining_in {
+            compressed_cap_hit = true;
+            &chunk[..remaining_in]
+        } else {
+            chunk.as_ref()
+        };
+        total_compressed_read += slice.len();
+
+        if let Some(ref mut replay) = deflate_replay {
+            if replay.len() + slice.len() <= MAX_DEFLATE_REPLAY_BYTES {
+                replay.extend_from_slice(slice);
+            } else {
+                deflate_replay = None;
+            }
+        }
+
+        match decoder.write_all(slice) {
+            Ok(()) => {
+                if sink.reached_limit() {
+                    return Ok(PrefixDecompressResult::Decoded(sink.take_buf()));
+                }
+                if !sink.is_empty() {
+                    deflate_replay = None;
+                }
+            }
+            Err(_) if sink.reached_limit() => {
+                return Ok(PrefixDecompressResult::Decoded(sink.take_buf()));
+            }
+            Err(_) if !raw_deflate && deflate_replay.is_some() => {
+                let replay = deflate_replay.take().unwrap_or_default();
+                raw_deflate = true;
+                sink.reset();
+                let Ok(mut raw_decoder) =
+                    build_streaming_prefix_decoder(&codings, sink.clone(), true)
+                else {
+                    return Ok(PrefixDecompressResult::DecodeFailed);
+                };
+                match raw_decoder.write_all(&replay) {
+                    Ok(()) => {
+                        if sink.reached_limit() {
+                            return Ok(PrefixDecompressResult::Decoded(sink.take_buf()));
+                        }
+                        decoder = raw_decoder;
+                    }
+                    Err(_) if sink.reached_limit() => {
+                        return Ok(PrefixDecompressResult::Decoded(sink.take_buf()));
+                    }
+                    Err(_) => return Ok(PrefixDecompressResult::DecodeFailed),
+                }
+            }
+            Err(_) => return Ok(PrefixDecompressResult::DecodeFailed),
+        }
+
+        if compressed_cap_hit {
+            break;
+        }
+    }
+
+    if total_compressed_read == 0 {
+        return Ok(PrefixDecompressResult::Decoded(Vec::new()));
+    }
+
+    match decoder.finish_decode() {
+        Ok(()) => Ok(PrefixDecompressResult::Decoded(sink.take_buf())),
+        Err(_) if sink.reached_limit() => Ok(PrefixDecompressResult::Decoded(sink.take_buf())),
+        Err(_) if !raw_deflate && deflate_replay.is_some() => {
+            let replay = deflate_replay.take().unwrap_or_default();
+            sink.reset();
+            let Ok(mut raw_decoder) = build_streaming_prefix_decoder(&codings, sink.clone(), true)
+            else {
+                return Ok(PrefixDecompressResult::DecodeFailed);
+            };
+            let write_ok = raw_decoder.write_all(&replay).is_ok();
+            if sink.reached_limit() {
+                return Ok(PrefixDecompressResult::Decoded(sink.take_buf()));
+            }
+            if !write_ok {
+                return Ok(PrefixDecompressResult::DecodeFailed);
+            }
+            match raw_decoder.finish_decode() {
+                Ok(()) => Ok(PrefixDecompressResult::Decoded(sink.take_buf())),
+                Err(_) if sink.reached_limit() => {
+                    Ok(PrefixDecompressResult::Decoded(sink.take_buf()))
+                }
+                Err(_) => Ok(PrefixDecompressResult::DecodeFailed),
+            }
+        }
+        Err(_) if compressed_cap_hit && !sink.is_empty() => {
+            Ok(PrefixDecompressResult::Decoded(sink.take_buf()))
+        }
+        Err(_) => Ok(PrefixDecompressResult::DecodeFailed),
     }
 }
 

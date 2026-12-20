@@ -592,10 +592,154 @@ impl From<ProxyError> for SendFailure {
 struct UpstreamCandidate {
     uri: http::Uri,
     url: String,
-    target_for_log: String,
+    /// Lazily populated redacted URL for warning/error/raw-client logs.
+    target_for_log: Option<String>,
     policy_host: Option<String>,
     host_header: Option<String>,
     domain_index: Option<usize>,
+}
+
+impl UpstreamCandidate {
+    fn log_target(&self) -> std::borrow::Cow<'_, str> {
+        match self.target_for_log.as_deref() {
+            Some(s) => std::borrow::Cow::Borrowed(s),
+            None => std::borrow::Cow::Owned(crate::redact_url_for_log(&self.url)),
+        }
+    }
+}
+
+/// Lazy upstream candidate sequence avoiding eager 5-mirror `Uri` rebuilds and
+/// `redact_url_for_log` (`url::Url::parse`) allocations on the Attempt 0 happy path.
+enum CandidatePlan<'a> {
+    Single(Option<UpstreamCandidate>),
+    LuchiKeyMirrors {
+        base_uri: http::Uri,
+        base_url: String,
+        base_target_for_log: String,
+        family_key: String,
+        configured_idx: usize,
+        order: &'a [usize],
+    },
+    #[cfg(test)]
+    Explicit(Vec<UpstreamCandidate>),
+}
+
+impl CandidatePlan<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::LuchiKeyMirrors { order, .. } => order.len(),
+            #[cfg(test)]
+            Self::Explicit(list) => list.len(),
+        }
+    }
+
+    fn next_domain_index(&self, attempt_pos: usize) -> Option<usize> {
+        match self {
+            Self::Single(_) => None,
+            Self::LuchiKeyMirrors { order, .. } => order.get(attempt_pos + 1).copied(),
+            #[cfg(test)]
+            Self::Explicit(list) => list.get(attempt_pos + 1).and_then(|c| c.domain_index),
+        }
+    }
+
+    fn materialize(&mut self, attempt_pos: usize) -> Option<UpstreamCandidate> {
+        match self {
+            Self::Single(slot) => {
+                if attempt_pos == 0 {
+                    slot.take()
+                } else {
+                    None
+                }
+            }
+            Self::LuchiKeyMirrors {
+                base_uri,
+                base_url,
+                base_target_for_log,
+                family_key,
+                configured_idx,
+                order,
+            } => {
+                let domain_idx = *order.get(attempt_pos)?;
+                let target_host = luchikey_gateway_host_for_domain(family_key, domain_idx);
+                if domain_idx == *configured_idx {
+                    let has_userinfo = base_uri
+                        .authority()
+                        .is_some_and(|a| a.as_str().contains('@'));
+                    if !has_userinfo {
+                        let host_header = base_uri.authority().map(|a| a.as_str().to_string());
+                        return Some(UpstreamCandidate {
+                            uri: base_uri.clone(),
+                            url: base_url.clone(),
+                            target_for_log: Some(base_target_for_log.clone()),
+                            policy_host: Some(target_host),
+                            host_header,
+                            domain_index: Some(domain_idx),
+                        });
+                    }
+                }
+                let (cand_uri, cand_url, cand_host_header) =
+                    rewrite_uri_for_host(base_uri, &target_host)?;
+                Some(UpstreamCandidate {
+                    uri: cand_uri,
+                    url: cand_url,
+                    target_for_log: None,
+                    policy_host: Some(target_host),
+                    host_header: Some(cand_host_header),
+                    domain_index: Some(domain_idx),
+                })
+            }
+            #[cfg(test)]
+            Self::Explicit(list) => list.get(attempt_pos).cloned(),
+        }
+    }
+}
+
+/// Captures only the small set of per-attempt mutated header slots (`Host`,
+/// `Content-Encoding`, `Content-Length`) so multi-mirror requests mutate
+/// `base_headers` in place with zero `HeaderMap::clone()` on the primary happy path.
+enum SavedHeaderValues {
+    Absent,
+    Single(http::HeaderValue),
+    Multiple(Vec<http::HeaderValue>),
+}
+
+impl SavedHeaderValues {
+    fn capture(headers: &http::HeaderMap, name: &http::header::HeaderName) -> Self {
+        let mut iter = headers.get_all(name).iter();
+        match (iter.next(), iter.next()) {
+            (None, _) => Self::Absent,
+            (Some(first), None) => Self::Single(first.clone()),
+            (Some(first), Some(second)) => {
+                let mut all = vec![first.clone(), second.clone()];
+                all.extend(iter.cloned());
+                Self::Multiple(all)
+            }
+        }
+    }
+
+    fn restore(&self, headers: &mut http::HeaderMap, name: http::header::HeaderName) {
+        match self {
+            Self::Absent => {
+                headers.remove(&name);
+            }
+            Self::Single(val) => {
+                if headers.get_all(&name).iter().count() == 1 {
+                    if let Some(slot) = headers.get_mut(&name) {
+                        *slot = val.clone();
+                        return;
+                    }
+                }
+                headers.insert(name, val.clone());
+            }
+            Self::Multiple(vals) => {
+                headers.remove(&name);
+                for val in vals {
+                    headers.append(&name, val.clone());
+                }
+            }
+        }
+    }
 }
 
 fn is_socks_proxy_url(url: &str) -> bool {
@@ -663,24 +807,15 @@ impl RequestForwarder {
             .filter(|_| compression_policy_host_override.is_none())
         {
             let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
-            let mut candidates = Vec::with_capacity(plan.order.len());
-            for domain_idx in &plan.order {
-                let target_host = luchikey_gateway_host_for_domain(&family_key, *domain_idx);
-                if let Some((cand_uri, cand_url, cand_host_header)) =
-                    rewrite_uri_for_host(&uri, &target_host)
-                {
-                    let cand_log = crate::redact_url_for_log(&cand_url);
-                    candidates.push(UpstreamCandidate {
-                        uri: cand_uri,
-                        url: cand_url,
-                        target_for_log: cand_log,
-                        policy_host: Some(target_host),
-                        host_header: Some(cand_host_header),
-                        domain_index: Some(*domain_idx),
-                    });
-                }
-            }
-            if candidates.len() > 1 {
+            if plan.order.len() > 1 && uri.authority().is_some() {
+                let candidates = CandidatePlan::LuchiKeyMirrors {
+                    base_uri: uri,
+                    base_url: url.to_string(),
+                    base_target_for_log: target_for_log.to_string(),
+                    family_key: family_key.clone(),
+                    configured_idx,
+                    order: &plan.order,
+                };
                 return self
                     .send_upstream_candidates(
                         candidates,
@@ -703,12 +838,12 @@ impl RequestForwarder {
                 .or_else(|| uri.host().map(str::to_string)),
             uri,
             url: url.to_string(),
-            target_for_log: target_for_log.to_string(),
+            target_for_log: Some(target_for_log.to_string()),
             host_header: None,
             domain_index: None,
         };
         self.send_upstream_candidates(
-            vec![single],
+            CandidatePlan::Single(Some(single)),
             None,
             method,
             headers,
@@ -754,14 +889,14 @@ impl RequestForwarder {
             candidates.push(UpstreamCandidate {
                 uri,
                 url: url.to_string(),
-                target_for_log: logical_host.clone(),
+                target_for_log: Some(logical_host.clone()),
                 policy_host: Some(logical_host),
                 host_header,
                 domain_index: Some(*domain_idx),
             });
         }
         self.send_upstream_candidates(
-            candidates,
+            CandidatePlan::Explicit(candidates),
             Some((health, &family_key, configured_idx, &plan)),
             method,
             headers,
@@ -777,7 +912,7 @@ impl RequestForwarder {
     #[allow(clippy::too_many_arguments)]
     async fn send_upstream_candidates(
         &self,
-        candidates: Vec<UpstreamCandidate>,
+        mut candidates: CandidatePlan<'_>,
         failover_ctx: Option<(&LuchiKeyDomainHealth, &str, usize, &DomainFailoverPlan<'_>)>,
         method: &http::Method,
         mut base_headers: http::HeaderMap,
@@ -803,7 +938,16 @@ impl RequestForwarder {
         // 防止污染上游长连接池（reqwest HTTP/1.1 & HTTP/2 及 hyper_client raw 池）。
         strip_hop_by_hop_request_headers(&mut base_headers);
 
-        let multi_candidate = candidates.len() > 1;
+        let candidate_count = candidates.len();
+        let multi_candidate = candidate_count > 1;
+        // Only capture the 3 headers mutated per attempt so Attempt 0 avoids cloning the entire HeaderMap.
+        let saved_retry_headers = multi_candidate.then(|| {
+            (
+                SavedHeaderValues::capture(&base_headers, &http::header::HOST),
+                SavedHeaderValues::capture(&base_headers, &http::header::CONTENT_ENCODING),
+                SavedHeaderValues::capture(&base_headers, &http::header::CONTENT_LENGTH),
+            )
+        });
         // Safe methods generate nothing, so they may be repeated freely on another mirror.
         let repeatable = method.is_safe();
         let mut raw_body_opt = Some(body_bytes);
@@ -812,8 +956,11 @@ impl RequestForwarder {
         let mut compression_permanently_skipped = false;
         let mut last_error: Option<ProxyError> = None;
 
-        for (attempt_pos, candidate) in candidates.iter().enumerate() {
-            let has_more_candidates = attempt_pos + 1 < candidates.len();
+        for attempt_pos in 0..candidate_count {
+            let Some(candidate) = candidates.materialize(attempt_pos) else {
+                continue;
+            };
+            let has_more_candidates = attempt_pos + 1 < candidate_count;
             let attempt_started = tokio::time::Instant::now();
             if deadline.is_some_and(|at| at <= attempt_started) {
                 return Err(last_error.unwrap_or_else(|| {
@@ -856,13 +1003,16 @@ impl RequestForwarder {
                 .map(|at| at.saturating_duration_since(attempt_started))
                 .unwrap_or(timeout);
 
-            let mut headers = if multi_candidate {
-                base_headers.clone()
-            } else {
-                std::mem::take(&mut base_headers)
-            };
+            if attempt_pos > 0 {
+                if let Some((ref orig_host, ref orig_ce, ref orig_cl)) = saved_retry_headers {
+                    orig_host.restore(&mut base_headers, http::header::HOST);
+                    orig_ce.restore(&mut base_headers, http::header::CONTENT_ENCODING);
+                    orig_cl.restore(&mut base_headers, http::header::CONTENT_LENGTH);
+                }
+            }
+            let headers = &mut base_headers;
             if let Some(ref host_authority) = candidate.host_header {
-                replace_host_header(&mut headers, host_authority);
+                replace_host_header(headers, host_authority);
             }
 
             let policy_host = candidate.policy_host.as_deref();
@@ -875,7 +1025,7 @@ impl RequestForwarder {
                                 &candidate.uri,
                                 policy_host,
                                 method,
-                                &mut headers,
+                                headers,
                                 &mut owned_body,
                             )
                             .await?;
@@ -887,7 +1037,7 @@ impl RequestForwarder {
                             &candidate.uri,
                             policy_host,
                             method,
-                            &mut headers,
+                            headers,
                             &shared,
                         )
                         .await?
@@ -925,7 +1075,7 @@ impl RequestForwarder {
                                         &candidate.uri,
                                         policy_host,
                                         method,
-                                        &mut headers,
+                                        headers,
                                         &mut owned_body,
                                     )
                                     .await?;
@@ -949,7 +1099,7 @@ impl RequestForwarder {
                                         &candidate.uri,
                                         policy_host,
                                         method,
-                                        &mut headers,
+                                        headers,
                                         &shared,
                                     )
                                     .await?;
@@ -985,7 +1135,7 @@ impl RequestForwarder {
                         &candidate.uri,
                         policy_host,
                         method,
-                        &mut headers,
+                        headers,
                         plain,
                     )
                     .await?;
@@ -1004,9 +1154,9 @@ impl RequestForwarder {
                 .send_once(
                     &candidate.uri,
                     &candidate.url,
-                    &candidate.target_for_log,
+                    candidate.target_for_log.as_deref(),
                     method,
-                    &headers,
+                    headers,
                     extensions,
                     body.clone(),
                     request_is_streaming,
@@ -1043,7 +1193,7 @@ impl RequestForwarder {
                                 })
                         } else {
                             crate::proxy::request_compression::rollback_compressed_request_for_415(
-                                &mut headers,
+                                headers,
                                 &body,
                             )
                             .map(|restored| {
@@ -1054,9 +1204,9 @@ impl RequestForwarder {
                         };
                         match restored_bytes {
                             Ok(restored) => {
+                                let log_target = candidate.log_target();
                                 log::warn!(
-                                    "[RequestCompression] Upstream {} returned 415 for a compressed request; cooling down host and retrying uncompressed",
-                                    candidate.target_for_log
+                                    "[RequestCompression] Upstream {log_target} returned 415 for a compressed request; cooling down host and retrying uncompressed",
                                 );
                                 // 尽量排空小体积 415 响应体，保持底层长连接可复用
                                 let _ = response.bytes_with_limit(16 * 1024).await;
@@ -1068,9 +1218,9 @@ impl RequestForwarder {
                                 self.send_once(
                                     &candidate.uri,
                                     &candidate.url,
-                                    &candidate.target_for_log,
+                                    Some(log_target.as_ref()),
                                     method,
-                                    &headers,
+                                    headers,
                                     extensions,
                                     restored,
                                     request_is_streaming,
@@ -1083,7 +1233,7 @@ impl RequestForwarder {
                             Err(err) => {
                                 log::warn!(
                                     "[RequestCompression] Failed to restore body after 415 for {}: {err}",
-                                    candidate.target_for_log
+                                    candidate.log_target()
                                 );
                                 Ok(response)
                             }
@@ -1118,7 +1268,7 @@ impl RequestForwarder {
                         if has_more_candidates && !outer_deadline_passed && replay_safe {
                             log::warn!(
                                 "[Forwarder] LuchiKey upstream {} returned HTTP {}; failing over to next domain",
-                                candidate.target_for_log,
+                                candidate.log_target(),
                                 status.as_u16()
                             );
                             // 排空小体积错误响应体以保持连接池整洁；首字节尚未发往客户端
@@ -1126,7 +1276,10 @@ impl RequestForwarder {
                             continue;
                         }
                         if !replay_safe {
-                            prefer_next_mirror(failover_ctx, &candidates, attempt_pos);
+                            prefer_next_mirror(
+                                failover_ctx,
+                                candidates.next_domain_index(attempt_pos),
+                            );
                         }
                         return Ok(response);
                     }
@@ -1168,7 +1321,7 @@ impl RequestForwarder {
                         if has_more_candidates && !outer_deadline_passed && replay_safe {
                             log::warn!(
                                 "[Forwarder] LuchiKey upstream {} failed before response headers ({err}); failing over to next domain",
-                                candidate.target_for_log
+                                candidate.log_target()
                             );
                             last_error = Some(err);
                             continue;
@@ -1176,11 +1329,14 @@ impl RequestForwarder {
                         if !replay_safe {
                             log::warn!(
                                 "[Forwarder] LuchiKey upstream {} failed after the request may have been delivered ({err}); not re-sending it to another domain",
-                                candidate.target_for_log
+                                candidate.log_target()
                             );
                             // A timeout says nothing about the domain; a broken connection does.
                             if matches!(err, ProxyError::ForwardFailed(_)) {
-                                prefer_next_mirror(failover_ctx, &candidates, attempt_pos);
+                                prefer_next_mirror(
+                                    failover_ctx,
+                                    candidates.next_domain_index(attempt_pos),
+                                );
                             }
                         }
                     }
@@ -1199,7 +1355,7 @@ impl RequestForwarder {
         &self,
         uri: &http::Uri,
         url: &str,
-        target_for_log: &str,
+        target_for_log: Option<&str>,
         method: &http::Method,
         headers: &http::HeaderMap,
         extensions: &Extensions,
@@ -1293,8 +1449,13 @@ impl RequestForwarder {
                         };
                         match candidate {
                             Some((fresh, seen_generation)) => {
+                                let redacted = target_for_log
+                                    .map(std::borrow::Cow::Borrowed)
+                                    .unwrap_or_else(|| {
+                                        std::borrow::Cow::Owned(crate::redact_url_for_log(url))
+                                    });
                                 log::warn!(
-                                    "[Forwarder] System proxy connection refused for {target_for_log}, retrying with refreshed system-proxy client"
+                                    "[Forwarder] System proxy connection refused for {redacted}, retrying with refreshed system-proxy client"
                                 );
                                 client = fresh;
                                 candidate_generation = Some(seen_generation);
@@ -1323,9 +1484,12 @@ impl RequestForwarder {
         } else {
             // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
             // 如果有 HTTP 代理，hyper_client 会用 CONNECT 隧道穿过代理
+            let redacted_target = target_for_log
+                .map(std::borrow::Cow::Borrowed)
+                .unwrap_or_else(|| std::borrow::Cow::Owned(crate::redact_url_for_log(url)));
             let send = crate::proxy::hyper_client::send_request(
                 uri.clone(),
-                target_for_log,
+                redacted_target.as_ref(),
                 method.clone(),
                 headers.clone(),
                 extensions.clone(),
@@ -1354,13 +1518,10 @@ impl RequestForwarder {
 /// request is never duplicated by us.
 fn prefer_next_mirror(
     failover_ctx: Option<(&LuchiKeyDomainHealth, &str, usize, &DomainFailoverPlan<'_>)>,
-    candidates: &[UpstreamCandidate],
-    attempt_pos: usize,
+    next_domain_index: Option<usize>,
 ) {
-    let next = candidates
-        .get(attempt_pos + 1)
-        .and_then(|candidate| candidate.domain_index);
-    if let (Some((health, family_key, configured_idx, plan)), Some(next_idx)) = (failover_ctx, next)
+    if let (Some((health, family_key, configured_idx, plan)), Some(next_idx)) =
+        (failover_ctx, next_domain_index)
     {
         health.commit_healthy_at(
             family_key,
@@ -3185,7 +3346,7 @@ mod tests {
             .send_once(
                 &uri,
                 &url,
-                "silent-get-budget-test",
+                Some("silent-get-budget-test"),
                 &http::Method::GET,
                 &http::HeaderMap::new(),
                 &http::Extensions::new(),
@@ -3217,5 +3378,81 @@ mod tests {
             elapsed < Duration::from_secs(3),
             "GET effective_deadline must fire promptly instead of stalling 600s (took {elapsed:?})"
         );
+    }
+
+    #[test]
+    fn lazy_candidate_plan_reuses_primary_uri_and_saved_header_values_restore_cleanly() {
+        let base_url = "https://sub2api.luchikey.com/v1/messages?beta=true";
+        let base_uri: http::Uri = base_url.parse().unwrap();
+        let (family_key, configured_idx) =
+            split_luchikey_gateway_host(base_uri.host().unwrap()).unwrap();
+        let health = LuchiKeyDomainHealth::new();
+        let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
+        assert_eq!(plan.order[0], configured_idx);
+
+        let mut lazy = CandidatePlan::LuchiKeyMirrors {
+            base_uri: base_uri.clone(),
+            base_url: base_url.to_string(),
+            base_target_for_log: "https://sub2api.luchikey.com/v1/messages".to_string(),
+            family_key: family_key.clone(),
+            configured_idx,
+            order: &plan.order,
+        };
+        assert_eq!(lazy.len(), plan.order.len());
+        assert_eq!(lazy.next_domain_index(0), Some(plan.order[1]));
+
+        // Attempt 0 reuses base_uri / pre-redacted log target directly.
+        let c0 = lazy.materialize(0).unwrap();
+        assert_eq!(c0.uri, base_uri);
+        assert_eq!(c0.url, base_url);
+        assert_eq!(
+            c0.target_for_log.as_deref(),
+            Some("https://sub2api.luchikey.com/v1/messages")
+        );
+        assert_eq!(c0.domain_index, Some(configured_idx));
+
+        // Attempt 1 materializes lazily on demand and defers URL redaction until log_target() is called.
+        let c1 = lazy.materialize(1).unwrap();
+        assert_ne!(c1.uri.host(), base_uri.host());
+        assert!(c1.target_for_log.is_none());
+        assert!(c1.log_target().contains("/v1/messages"));
+
+        // SavedHeaderValues captures & restores Host / Content-Encoding / Content-Length in place.
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_static("sub2api.luchikey.com"),
+        );
+        headers.insert(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_static("1024"),
+        );
+        headers.insert("x-keep", http::HeaderValue::from_static("stable"));
+
+        let saved_host = SavedHeaderValues::capture(&headers, &http::header::HOST);
+        let saved_ce = SavedHeaderValues::capture(&headers, &http::header::CONTENT_ENCODING);
+        let saved_cl = SavedHeaderValues::capture(&headers, &http::header::CONTENT_LENGTH);
+
+        replace_host_header(&mut headers, "sub2api.luchikey.cn");
+        headers.insert(
+            http::header::CONTENT_ENCODING,
+            http::HeaderValue::from_static("zstd"),
+        );
+        headers.insert(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_static("300"),
+        );
+
+        saved_host.restore(&mut headers, http::header::HOST);
+        saved_ce.restore(&mut headers, http::header::CONTENT_ENCODING);
+        saved_cl.restore(&mut headers, http::header::CONTENT_LENGTH);
+
+        assert_eq!(
+            headers.get(http::header::HOST).unwrap(),
+            "sub2api.luchikey.com"
+        );
+        assert!(headers.get(http::header::CONTENT_ENCODING).is_none());
+        assert_eq!(headers.get(http::header::CONTENT_LENGTH).unwrap(), "1024");
+        assert_eq!(headers.get("x-keep").unwrap(), "stable");
     }
 }

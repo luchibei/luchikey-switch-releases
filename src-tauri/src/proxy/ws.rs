@@ -670,13 +670,21 @@ pub async fn handle_responses_websocket(
 
     // 6. Track active provider & connection lifecycle across the WebSocket session.
     {
-        let mut current = state.current_providers.write().await;
-        current.insert(
-            "codex".to_string(),
-            (provider.id.clone(), provider.name.clone()),
-        );
+        let already_matches = {
+            let current = state.current_providers.read().await;
+            current
+                .get("codex")
+                .is_some_and(|(id, name)| id == &provider.id && name == &provider.name)
+        };
+        if !already_matches {
+            let mut current = state.current_providers.write().await;
+            current.insert(
+                "codex".to_string(),
+                (provider.id.clone(), provider.name.clone()),
+            );
+        }
     }
-    let connection_guard = ActiveConnectionGuard::acquire(state.status.clone()).await;
+    let connection_guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
     let session_id = super::extract_session_id(&headers, &Value::Null, "codex").session_id;
     let billing_rates = crate::provider::billing_rates(&provider);
     let default_model = super::providers::codex_provider_upstream_model(&provider)
@@ -1133,30 +1141,41 @@ impl AsyncWrite for WsStream {
     }
 }
 
-/// Pure rustls TLS connector combining Mozilla/webpki roots and native OS root CAs
-/// (matching `hyper_client::tls_root_store()`, zero OpenSSL / Schannel).
+/// Pure rustls TLS connector reusing the process-wide shared Mozilla/webpki + native OS
+/// root cert store (`http_client::shared_native_root_certs()`), zero OpenSSL / Schannel.
 fn ws_tls_connector() -> &'static tokio_rustls::TlsConnector {
     static CONNECTOR: OnceLock<tokio_rustls::TlsConnector> = OnceLock::new();
     CONNECTOR.get_or_init(|| {
-        let mut root_store = rustls::RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let native = rustls_native_certs::load_native_certs();
-        let (added, _errors) = root_store.add_parsable_certificates(native.certs);
-        log::debug!("[Codex WS] TLS root store: webpki + {added} native certs");
         let config = rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
+            .with_root_certificates(super::http_client::shared_native_root_certs())
             .with_no_client_auth();
         tokio_rustls::TlsConnector::from(Arc::new(config))
     })
 }
 
+fn shared_ws_tcp_connector() -> hyper_util::client::legacy::connect::HttpConnector {
+    static CONNECTOR: OnceLock<hyper_util::client::legacy::connect::HttpConnector> =
+        OnceLock::new();
+    CONNECTOR
+        .get_or_init(|| {
+            let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
+            connector.enforce_http(false);
+            connector.set_nodelay(true);
+            connector.set_keepalive(Some(super::http_client::TCP_KEEPALIVE));
+            connector.set_connect_timeout(Some(WS_CONNECT_TIMEOUT));
+            connector
+        })
+        .clone()
+}
+
 fn upstream_ws_config() -> WebSocketConfig {
-    let mut cfg = WebSocketConfig::default();
-    cfg.write_buffer_size = 0;
-    cfg.max_write_buffer_size = WS_MAX_WRITE_BUFFER_BYTES;
-    cfg.max_message_size = Some(WS_MAX_MESSAGE_BYTES);
-    cfg.max_frame_size = Some(WS_MAX_FRAME_BYTES);
-    cfg
+    WebSocketConfig {
+        write_buffer_size: 0,
+        max_write_buffer_size: WS_MAX_WRITE_BUFFER_BYTES,
+        max_message_size: Some(WS_MAX_MESSAGE_BYTES),
+        max_frame_size: Some(WS_MAX_FRAME_BYTES),
+        ..Default::default()
+    }
 }
 
 async fn connect_tcp_nodelay(
@@ -1171,11 +1190,7 @@ async fn connect_tcp_nodelay(
         .parse()
         .map_err(|e| ProxyError::ForwardFailed(format!("Invalid upstream address: {e}")))?;
 
-    let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
-    connector.enforce_http(false);
-    connector.set_nodelay(true);
-    connector.set_keepalive(Some(super::http_client::TCP_KEEPALIVE));
-    connector.set_connect_timeout(Some(WS_CONNECT_TIMEOUT));
+    let mut connector = shared_ws_tcp_connector();
 
     std::future::poll_fn(|cx| connector.poll_ready(cx))
         .await
@@ -3633,6 +3648,43 @@ impl WsUpstreamFrame {
     }
 }
 
+/// Zero-parse byte-substring filter for upstream Codex WS token-delta frames after TTFT has
+/// already been recorded (or usage logging is disabled).
+///
+/// Strictly conservative: returns `true` ONLY for known non-terminal delta event types that
+/// carry none of `"error"`, `"usage"`, `"service_tier"`, terminal/created lifecycle names,
+/// or `\u` escapes. Any frame that could affect response-id/model/tier/usage tracking,
+/// turn boundaries, rate-limit events, or error sanitization takes the full parser path.
+#[inline]
+fn can_fast_forward_ws_delta_frame(text: &str) -> bool {
+    if text.len() > WS_MAX_MESSAGE_BYTES {
+        return false;
+    }
+    const DELTA_TYPES: &[&str] = &[
+        "\"response.output_text.delta\"",
+        "\"response.reasoning_summary_text.delta\"",
+        "\"response.reasoning_text.delta\"",
+        "\"response.reasoning.delta\"",
+        "\"response.function_call_arguments.delta\"",
+        "\"response.custom_tool_call_input.delta\"",
+        "\"response.refusal.delta\"",
+    ];
+    if !DELTA_TYPES.iter().any(|needle| text.contains(needle)) {
+        return false;
+    }
+    const SLOW_PATH_NEEDLES: &[&str] = &[
+        "\"error\"",
+        "\"usage\"",
+        "\"service_tier\"",
+        "response.completed",
+        "response.failed",
+        "response.incomplete",
+        "response.created",
+        "\\u",
+    ];
+    !SLOW_PATH_NEEDLES.iter().any(|needle| text.contains(needle))
+}
+
 fn parse_ws_upstream_frame(text: &str) -> Option<WsUpstreamFrame> {
     if text.len() > WS_MAX_MESSAGE_BYTES || !text.trim_start().starts_with('{') {
         return None;
@@ -3665,6 +3717,9 @@ struct WsTurnTracker {
     /// An answer is being generated. Tracked apart from `active_turn`, which only exists
     /// while usage logging is on.
     turn_in_flight: bool,
+    /// Shared lock-free gate allowing `u2c` to bypass `parse_ws_upstream_frame` and
+    /// `tracker_u2c.lock()` on pure token-delta frames once TTFT is recorded (or logging is off).
+    fast_delta_allowed: Arc<AtomicBool>,
 }
 
 enum UpstreamObserveAction {
@@ -3678,7 +3733,12 @@ enum UpstreamObserveAction {
 }
 
 impl WsTurnTracker {
+    #[cfg(test)]
     fn new(ctx: &WsRelayContext) -> Self {
+        Self::with_fast_delta_flag(ctx, Arc::new(AtomicBool::new(false)))
+    }
+
+    fn with_fast_delta_flag(ctx: &WsRelayContext, fast_delta_allowed: Arc<AtomicBool>) -> Self {
         Self {
             state: ctx.state.clone(),
             provider_id: ctx.provider_id.clone(),
@@ -3687,6 +3747,7 @@ impl WsTurnTracker {
             last_model: ctx.default_model.clone(),
             active_turn: None,
             turn_in_flight: false,
+            fast_delta_allowed,
         }
     }
 
@@ -3782,6 +3843,11 @@ impl WsTurnTracker {
                 collector,
                 has_events: false,
             });
+            // New turn needs TTFT recorded before enabling zero-parse delta fast-path.
+            self.fast_delta_allowed.store(false, Ordering::Release);
+        } else {
+            // Usage logging disabled: pure delta frames need neither TTFT nor usage collection.
+            self.fast_delta_allowed.store(true, Ordering::Release);
         }
         previous
     }
@@ -3793,10 +3859,16 @@ impl WsTurnTracker {
         observed_at: Instant,
     ) -> UpstreamObserveAction {
         let exact_terminal = frame.is_terminal();
+        if exact_terminal {
+            self.fast_delta_allowed.store(false, Ordering::Release);
+        }
         if self.turn_in_flight && exact_terminal {
             self.turn_in_flight = false;
         }
         if !usage_logging_enabled(&self.state) {
+            if self.turn_in_flight && !exact_terminal {
+                self.fast_delta_allowed.store(true, Ordering::Release);
+            }
             return UpstreamObserveAction::None;
         }
 
@@ -3817,6 +3889,9 @@ impl WsTurnTracker {
 
         if frame.starts_output() {
             turn.collector.record_first_output_at(observed_at);
+        }
+        if !exact_terminal && turn.collector.has_first_output() {
+            self.fast_delta_allowed.store(true, Ordering::Release);
         }
 
         if let Some(event) = frame.into_usage_event() {
@@ -3958,7 +4033,11 @@ async fn relay_websocket_with_keepalive<S: UpstreamIo>(
     keepalive_interval: Duration,
 ) {
     let provider_name = ctx.provider_name.clone();
-    let tracker = Arc::new(Mutex::new(WsTurnTracker::new(&ctx)));
+    let fast_delta_allowed = Arc::new(AtomicBool::new(false));
+    let tracker = Arc::new(Mutex::new(WsTurnTracker::with_fast_delta_flag(
+        &ctx,
+        Arc::clone(&fast_delta_allowed),
+    )));
     let _connection_guard = ctx.connection_guard;
     let deflate_uploads = ctx.deflate_uploads;
     let router_for_c2u = ctx.state.provider_router.clone();
@@ -4140,6 +4219,7 @@ async fn relay_websocket_with_keepalive<S: UpstreamIo>(
 
     let tracker_u2c = Arc::clone(&tracker);
     let unacked_u2c = Arc::clone(&unacked_pings);
+    let fast_delta_u2c = Arc::clone(&fast_delta_allowed);
     let mut u2c = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -4176,35 +4256,41 @@ async fn relay_websocket_with_keepalive<S: UpstreamIo>(
                     let is_close = matches!(msg, TsMessage::Close(_));
                     let (msg, parsed_frame, observed_at) = match msg {
                         TsMessage::Text(text) => {
-                            let observed_at = Instant::now();
-                            const BLOCKING_PARSE_THRESHOLD_BYTES: usize = 256 * 1024;
-                            let (mut text, parsed) = if text.len() >= BLOCKING_PARSE_THRESHOLD_BYTES
+                            if fast_delta_u2c.load(Ordering::Acquire)
+                                && can_fast_forward_ws_delta_frame(&text)
                             {
-                                match tokio::task::spawn_blocking(move || {
-                                    let parsed = parse_ws_upstream_frame(&text);
-                                    (text, parsed)
-                                })
-                                .await
-                                {
-                                    Ok(pair) => pair,
-                                    Err(err) => {
-                                        log::warn!(
-                                            "[Codex WS] Upstream frame parse task failed: {err}"
-                                        );
-                                        break;
-                                    }
-                                }
+                                (TsMessage::Text(text), None, None)
                             } else {
-                                let parsed = parse_ws_upstream_frame(&text);
-                                (text, parsed)
-                            };
-                            if parsed
-                                .as_ref()
-                                .is_some_and(WsUpstreamFrame::is_error_event)
-                            {
-                                text = sanitize_ws_upstream_error_json(text);
+                                let observed_at = Instant::now();
+                                const BLOCKING_PARSE_THRESHOLD_BYTES: usize = 256 * 1024;
+                                let (mut text, parsed) =
+                                    if text.len() >= BLOCKING_PARSE_THRESHOLD_BYTES {
+                                        match tokio::task::spawn_blocking(move || {
+                                            let parsed = parse_ws_upstream_frame(&text);
+                                            (text, parsed)
+                                        })
+                                        .await
+                                        {
+                                            Ok(pair) => pair,
+                                            Err(err) => {
+                                                log::warn!(
+                                                    "[Codex WS] Upstream frame parse task failed: {err}"
+                                                );
+                                                break;
+                                            }
+                                        }
+                                    } else {
+                                        let parsed = parse_ws_upstream_frame(&text);
+                                        (text, parsed)
+                                    };
+                                if parsed
+                                    .as_ref()
+                                    .is_some_and(WsUpstreamFrame::is_error_event)
+                                {
+                                    text = sanitize_ws_upstream_error_json(text);
+                                }
+                                (TsMessage::Text(text), parsed, Some(observed_at))
                             }
-                            (TsMessage::Text(text), parsed, Some(observed_at))
                         }
                         other => (other, None, None),
                     };
@@ -6023,7 +6109,7 @@ mod tests {
                         .unwrap();
                         let state = ProxyState::for_test(db);
                         let connection_guard =
-                            ActiveConnectionGuard::acquire(state.status.clone()).await;
+                            ActiveConnectionGuard::acquire(state.status_counters.clone());
                         let ctx = WsRelayContext {
                             state,
                             provider_id: "ws-ka".to_string(),
@@ -6198,7 +6284,7 @@ mod tests {
                         )
                         .await
                         .unwrap();
-                        let conn_guard = ActiveConnectionGuard::acquire(state.status.clone()).await;
+                        let conn_guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
                         let ctx = WsRelayContext {
                             state,
                             provider_id: "p1".into(),
@@ -6324,7 +6410,7 @@ mod tests {
                         .await
                         .unwrap();
                         let connection_guard =
-                            ActiveConnectionGuard::acquire(state.status.clone()).await;
+                            ActiveConnectionGuard::acquire(state.status_counters.clone());
                         let ctx = WsRelayContext {
                             state,
                             provider_id: "p1".into(),
@@ -6605,7 +6691,7 @@ mod tests {
                             .max_frame_size(WS_MAX_FRAME_BYTES)
                             .on_upgrade(move |client_ws| async move {
                                 let connection_guard =
-                                    ActiveConnectionGuard::acquire(state.status.clone()).await;
+                                    ActiveConnectionGuard::acquire(state.status_counters.clone());
                                 let ctx = WsRelayContext {
                                     state,
                                     provider_id: "p1".into(),
@@ -6723,7 +6809,7 @@ mod tests {
         );
 
         let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
-        let connection_guard = ActiveConnectionGuard::acquire(state.status.clone()).await;
+        let connection_guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
         let ctx = WsRelayContext {
             state,
             provider_id: "p1".into(),
@@ -6797,7 +6883,7 @@ mod tests {
         let db = Arc::new(Database::memory().unwrap());
         let state = ProxyState::for_test(db.clone());
         state.config.write().await.enable_logging = true;
-        let connection_guard = ActiveConnectionGuard::acquire(state.status.clone()).await;
+        let connection_guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
         let ctx = WsRelayContext {
             state: state.clone(),
             provider_id: "p1".into(),
@@ -6973,5 +7059,102 @@ mod tests {
             "failed primary probe (Transport) must refresh fallback timer immediately"
         );
         assert_eq!(next_plan_transport.order[0], 1);
+    }
+
+    #[tokio::test]
+    async fn ws_u2c_delta_fast_path_skips_pure_deltas_and_preserves_lifecycle_usage_error_and_multiturn_ttft()
+    {
+        // 1. Positive pure delta frames hit the zero-parse fast path.
+        for delta_frame in [
+            r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":"Hello "}"#,
+            r#"{"type":"response.reasoning_summary_text.delta","delta":"step 1"}"#,
+            r#"{"type":"response.reasoning_text.delta","delta":"thinking"}"#,
+            r#"{"type":"response.reasoning.delta","delta":"..."}"#,
+            r#"{"type":"response.function_call_arguments.delta","delta":"{\"path\":\"a\"}"}"#,
+            r#"{"type":"response.custom_tool_call_input.delta","delta":"ls"}"#,
+            r#"{"type":"response.refusal.delta","delta":"no"}"#,
+        ] {
+            assert!(
+                can_fast_forward_ws_delta_frame(delta_frame),
+                "expected pure delta to take fast path: {delta_frame}"
+            );
+        }
+
+        // 2. Lifecycle, usage, tier, error, rate-limit, non-delta, and unicode-escaped frames
+        // MUST stay on the full parser path (100% fidelity).
+        for slow_frame in [
+            r#"{"type":"response.created","response":{"id":"resp_1","model":"gpt-5.4","service_tier":"priority"}}"#,
+            r#"{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":10,"output_tokens":5}}}"#,
+            r#"{"type":"response.failed","response":{"id":"resp_1","error":{"message":"one-api"}}}"#,
+            r#"{"type":"response.incomplete","response":{"id":"resp_1","status":"incomplete"}}"#,
+            r#"{"type":"error","error":{"code":"rate_limit_exceeded","message":"one-api limit"}}"#,
+            r#"{"type":"response.output_text.delta","delta":"x","usage":{"output_tokens":1}}"#,
+            r#"{"type":"response.output_text.delta","delta":"x","service_tier":"priority"}"#,
+            r#"{"type":"response.output_text.delta","delta":"x","error":{"message":"leak"}}"#,
+            r#"{"type":"response.output_text.delta","delta":"\u0065rror"}"#,
+            r#"{"type":"response.output_item.added","item":{"type":"function_call"}}"#,
+            r#"{"type":"rate_limits.updated","rate_limits":{"primary":{"used_percent":42}}}"#,
+        ] {
+            assert!(
+                !can_fast_forward_ws_delta_frame(slow_frame),
+                "must NOT fast-skip frame: {slow_frame}"
+            );
+        }
+
+        // 3. Tracker atomic fast_delta_allowed gate toggles cleanly across turns.
+        let state = ProxyState::for_test(Arc::new(crate::database::Database::memory().unwrap()));
+        state.config.write().await.enable_logging = true;
+        let flag = Arc::new(AtomicBool::new(false));
+        let guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
+        let ctx = WsRelayContext {
+            state,
+            provider_id: "p1".into(),
+            provider_name: "P1".into(),
+            billing_rates: rust_decimal::Decimal::ONE.into(),
+            session_id: "sess-1".into(),
+            default_model: "gpt-5.4".into(),
+            connection_guard: guard,
+            deflate_uploads: false,
+        };
+        let mut tracker = WsTurnTracker::with_fast_delta_flag(&ctx, Arc::clone(&flag));
+        assert!(!flag.load(Ordering::Acquire), "idle starts false");
+
+        let turn1 = parse_ws_client_turn(r#"{"type":"response.create","model":"gpt-5.4"}"#)
+            .expect("turn1");
+        assert!(tracker.on_client_turn(turn1).is_none());
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "must remain false until first output records TTFT"
+        );
+
+        let created = parse_ws_upstream_frame(
+            r#"{"type":"response.created","response":{"id":"resp_1","model":"gpt-5.4"}}"#,
+        )
+        .unwrap();
+        let _ = tracker.on_upstream_frame(created, Instant::now());
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "response.created is metadata, not output"
+        );
+
+        let first_delta = parse_ws_upstream_frame(
+            r#"{"type":"response.output_text.delta","delta":"Hi"}"#,
+        )
+        .unwrap();
+        let _ = tracker.on_upstream_frame(first_delta, Instant::now());
+        assert!(
+            flag.load(Ordering::Acquire),
+            "first output delta must enable zero-parse fast path"
+        );
+
+        let completed = parse_ws_upstream_frame(
+            r#"{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":5,"output_tokens":2}}}"#,
+        )
+        .unwrap();
+        let _ = tracker.on_upstream_frame(completed, Instant::now());
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "terminal frame must reset fast_delta_allowed before next turn"
+        );
     }
 }

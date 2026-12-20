@@ -37,20 +37,20 @@ pub async fn start_proxy_server(
     state.proxy_service.start().await
 }
 
-/// 停止代理服务器（仅停止服务，不恢复/清理 Live 接管状态）
-#[tauri::command]
-pub async fn stop_proxy_server(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    let takeover = state.proxy_service.get_takeover_status().await?;
-    if takeover.claude
-        || takeover.codex
-        || takeover.gemini
-        || takeover.grokbuild
-        || takeover.claude_desktop
-    {
+fn ensure_no_active_takeover(takeover: &ProxyTakeoverStatus) -> Result<(), String> {
+    if takeover.any_active() {
         return Err(
             "仍有应用处于代理接管状态，请先在设置中关闭对应应用接管后再停止本地路由。".to_string(),
         );
     }
+    Ok(())
+}
+
+/// 停止代理服务器（仅停止服务，不恢复/清理 Live 接管状态）
+#[tauri::command]
+pub async fn stop_proxy_server(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let takeover = state.proxy_service.get_takeover_status().await?;
+    ensure_no_active_takeover(&takeover)?;
 
     state.proxy_service.stop().await
 }
@@ -501,5 +501,69 @@ mod tests {
         );
 
         let _ = crate::mode::controller::exit_all(&state).await;
+    }
+
+    #[test]
+    fn stop_proxy_server_blocks_when_only_antigravity_or_any_app_is_taken_over() {
+        let none_active = ProxyTakeoverStatus::default();
+        assert!(ensure_no_active_takeover(&none_active).is_ok());
+
+        let only_agy = ProxyTakeoverStatus {
+            agy: true,
+            ..Default::default()
+        };
+        let err = ensure_no_active_takeover(&only_agy)
+            .expect_err("stopping proxy while only Antigravity (agy) is active must be rejected");
+        assert!(err.contains("代理接管状态"), "unexpected error: {err}");
+
+        for (label, status) in [
+            (
+                "claude",
+                ProxyTakeoverStatus {
+                    claude: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "codex",
+                ProxyTakeoverStatus {
+                    codex: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "gemini",
+                ProxyTakeoverStatus {
+                    gemini: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "grokbuild",
+                ProxyTakeoverStatus {
+                    grokbuild: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "claude_desktop",
+                ProxyTakeoverStatus {
+                    claude_desktop: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "agy",
+                ProxyTakeoverStatus {
+                    agy: true,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            assert!(
+                ensure_no_active_takeover(&status).is_err(),
+                "{label} takeover must block stop_proxy_server"
+            );
+        }
     }
 }

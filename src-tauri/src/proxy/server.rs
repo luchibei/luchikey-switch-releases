@@ -67,6 +67,7 @@ pub struct ProxyState {
     pub db: Arc<Database>,
     pub config: Arc<RwLock<ProxyConfig>>,
     pub status: Arc<RwLock<ProxyStatus>>,
+    pub(crate) status_counters: Arc<ProxyStatusCounters>,
     pub start_time: Arc<RwLock<Option<std::time::Instant>>>,
     /// 每个应用类型当前使用的 provider (app_type -> (provider_id, provider_name))
     pub current_providers: Arc<RwLock<std::collections::HashMap<String, (String, String)>>>,
@@ -93,6 +94,15 @@ pub struct ProxyServer {
     shutdown_tx: Arc<RwLock<Option<watch::Sender<ShutdownMode>>>>,
     /// 服务器任务句柄，用于等待服务器实际关闭
     server_handle: Arc<RwLock<Option<JoinHandle<()>>>>,
+}
+
+impl ProxyState {
+    /// Merge slow-changing `ProxyStatus` metadata with lock-free atomic counters.
+    pub(crate) async fn snapshot_status(&self) -> ProxyStatus {
+        let mut status = self.status.read().await.clone();
+        self.status_counters.apply_to(&mut status);
+        status
+    }
 }
 
 #[cfg(test)]
@@ -128,6 +138,7 @@ impl ProxyServer {
             db,
             config: Arc::new(RwLock::new(config.clone())),
             status: Arc::new(RwLock::new(ProxyStatus::default())),
+            status_counters: Arc::new(ProxyStatusCounters::default()),
             start_time: Arc::new(RwLock::new(None)),
             current_providers: Arc::new(RwLock::new(std::collections::HashMap::new())),
             provider_router,
@@ -403,7 +414,7 @@ impl ProxyServer {
     }
 
     pub async fn get_status(&self) -> ProxyStatus {
-        let mut status = self.state.status.read().await.clone();
+        let mut status = self.state.snapshot_status().await;
 
         // 计算运行时间
         if let Some(start) = *self.state.start_time.read().await {
