@@ -239,14 +239,25 @@ export function AffiliateStats({ detail }: { detail: AffiliateDetail }) {
   );
 }
 
-/** 邀请人 $50 累计充值解锁返利资格进度条 */
+/** 站点是否配置了受邀好友注册奖励（体验余额或注册充值券） */
+export function hasInviteeSignupRewards(detail: AffiliateDetail): boolean {
+  return (detail.inviteeSignupBalance ?? 0) > 0 || Boolean(detail.inviteeCoupon);
+}
+
+/** 邀请人 $50 累计充值解锁「受邀好友注册奖励」进度条（邀请人自身返利无此门槛） */
 export function AffiliateUnlockProgress({
   totalRecharged,
+  hasInviteeRewards = true,
 }: {
   totalRecharged?: number;
+  hasInviteeRewards?: boolean;
 }) {
   const { t, i18n } = useTranslation();
-  if (typeof totalRecharged !== "number" || !Number.isFinite(totalRecharged)) {
+  if (
+    !hasInviteeRewards ||
+    typeof totalRecharged !== "number" ||
+    !Number.isFinite(totalRecharged)
+  ) {
     return null;
   }
   const locale = i18n.language;
@@ -269,7 +280,7 @@ export function AffiliateUnlockProgress({
         <span className="text-[12.5px] font-bold leading-5 text-[var(--lk-ink-1)]">
           {t("luchikey.affiliate.unlockTitle", {
             target: targetText,
-            defaultValue: `返利解锁进度（需累计充值满 ${targetText}）`,
+            defaultValue: `好友注册奖励解锁进度（需累计充值满 ${targetText}）`,
           })}
         </span>
         <StatusPill tone={unlocked ? "ok" : "warn"} size="sm" dot={false}>
@@ -445,12 +456,13 @@ export function AffiliateHowTo({
   const rate = formatRate(detail.ratePercent, locale);
   const capText = formatUsd(INVITEE_REBATE_CAP_USD, locale);
   const thresholdText = formatUsd(INVITER_RECHARGE_THRESHOLD_USD, locale);
-  const thresholdStep =
-    typeof totalRecharged === "number" && Number.isFinite(totalRecharged)
+  const showInviteeThreshold = hasInviteeSignupRewards(detail);
+  const thresholdStep = showInviteeThreshold
+    ? typeof totalRecharged === "number" && Number.isFinite(totalRecharged)
       ? totalRecharged >= INVITER_RECHARGE_THRESHOLD_USD
         ? t("luchikey.affiliate.howThresholdMet", {
             target: thresholdText,
-            defaultValue: `邀请人累计充值满 ${thresholdText} 解锁返利资格（你已达标）。`,
+            defaultValue: `你累计充值已满 ${thresholdText}，新邀请的好友可领取注册奖励（你自己的充值返利无此门槛）。`,
           })
         : t("luchikey.affiliate.howThresholdGap", {
             target: thresholdText,
@@ -459,12 +471,13 @@ export function AffiliateHowTo({
               Math.max(0, INVITER_RECHARGE_THRESHOLD_USD - totalRecharged),
               locale,
             ),
-            defaultValue: `邀请人需累计充值满 ${thresholdText} 才能获得返利（当前已充 ${formatUsd(Math.max(0, totalRecharged), locale)}，还差 ${formatUsd(Math.max(0, INVITER_RECHARGE_THRESHOLD_USD - totalRecharged), locale)}）。`,
+            defaultValue: `邀请人累计充值满 ${thresholdText} 后，新邀请的好友才可领取注册奖励（当前已充 ${formatUsd(Math.max(0, totalRecharged), locale)}，还差 ${formatUsd(Math.max(0, INVITER_RECHARGE_THRESHOLD_USD - totalRecharged), locale)}）；你自己的充值返利无此门槛。`,
           })
       : t("luchikey.affiliate.howThresholdGeneral", {
           target: thresholdText,
-          defaultValue: `邀请人需累计充值满 ${thresholdText} 才能解锁返利资格。`,
-        });
+          defaultValue: `邀请人累计充值满 ${thresholdText} 后，新邀请的好友才可领取注册奖励；你自己的充值返利无此门槛。`,
+        })
+    : null;
   const steps = [
     t("luchikey.affiliate.how1"),
     t("luchikey.affiliate.how2", { rate }),
@@ -473,7 +486,7 @@ export function AffiliateHowTo({
       cap: capText,
       defaultValue: `每位受邀好友累计返利上限为 ${capText}，达到上限后不再继续累计。`,
     }),
-    thresholdStep,
+    ...(thresholdStep ? [thresholdStep] : []),
     ...(detail.frozen > 0 ? [t("luchikey.affiliate.howFrozen")] : []),
   ];
   return (

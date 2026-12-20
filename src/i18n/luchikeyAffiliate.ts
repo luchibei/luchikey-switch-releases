@@ -55,7 +55,7 @@ const zh: Messages = {
     joinedOn: "{{date}} 注册",
     inviteeRebate: "返利 {{amount}}",
     inviteeCapReached: "已达上限",
-    unlockTitle: "返利解锁进度（需累计充值满 {{target}}）",
+    unlockTitle: "好友注册奖励解锁进度（需累计充值满 {{target}}）",
     unlockMet: "已解锁",
     unlockGap: "还差 {{gap}}",
     unlockProgressAria: "已累计充值 {{paid}}，目标 {{target}}",
@@ -76,10 +76,12 @@ const zh: Messages = {
       "受邀注册赠满 {{min}} 加赠 {{percent}} 充值券（{{days}} 天有效）",
     howPerInviteeCap:
       "每位受邀好友累计返利上限为 {{cap}}，达到上限后不再继续累计。",
-    howThresholdMet: "邀请人累计充值满 {{target}} 解锁返利资格（你已达标）。",
+    howThresholdMet:
+      "你累计充值已满 {{target}}，新邀请的好友可领取注册奖励（你自己的充值返利无此门槛）。",
     howThresholdGap:
-      "邀请人需累计充值满 {{target}} 才能获得返利（当前已充 {{paid}}，还差 {{gap}}）。",
-    howThresholdGeneral: "邀请人需累计充值满 {{target}} 才能解锁返利资格。",
+      "邀请人累计充值满 {{target}} 后，新邀请的好友才可领取注册奖励（当前已充 {{paid}}，还差 {{gap}}）；你自己的充值返利无此门槛。",
+    howThresholdGeneral:
+      "邀请人累计充值满 {{target}} 后，新邀请的好友才可领取注册奖励；你自己的充值返利无此门槛。",
     loadFailed: "邀请返利没加载出来：{{error}}",
   },
   redeemHistory: {
@@ -161,7 +163,7 @@ const zhTW: Messages = {
     joinedOn: "{{date}} 註冊",
     inviteeRebate: "返利 {{amount}}",
     inviteeCapReached: "已達上限",
-    unlockTitle: "返利解鎖進度（需累計儲值滿 {{target}}）",
+    unlockTitle: "好友註冊獎勵解鎖進度（需累計儲值滿 {{target}}）",
     unlockMet: "已解鎖",
     unlockGap: "還差 {{gap}}",
     unlockProgressAria: "已累計儲值 {{paid}}，目標 {{target}}",
@@ -182,10 +184,12 @@ const zhTW: Messages = {
       "受邀註冊贈滿 {{min}} 加贈 {{percent}} 儲值券（{{days}} 天有效）",
     howPerInviteeCap:
       "每位受邀好友累計返利上限為 {{cap}}，達到上限後不再繼續累計。",
-    howThresholdMet: "邀請人累計儲值滿 {{target}} 解鎖返利資格（你已達標）。",
+    howThresholdMet:
+      "你累計儲值已滿 {{target}}，新邀請的好友可領取註冊獎勵（你自己的儲值返利無此門檻）。",
     howThresholdGap:
-      "邀請人需累計儲值滿 {{target}} 才能獲得返利（目前已儲值 {{paid}}，還差 {{gap}}）。",
-    howThresholdGeneral: "邀請人需累計儲值滿 {{target}} 才能解鎖返利資格。",
+      "邀請人累計儲值滿 {{target}} 後，新邀請的好友才可領取註冊獎勵（目前已儲值 {{paid}}，還差 {{gap}}）；你自己的儲值返利無此門檻。",
+    howThresholdGeneral:
+      "邀請人累計儲值滿 {{target}} 後，新邀請的好友才可領取註冊獎勵；你自己的儲值返利無此門檻。",
     loadFailed: "邀請返利沒有載入：{{error}}",
   },
   redeemHistory: {
@@ -269,7 +273,7 @@ const en: Messages = {
     inviteeRebate: "Rebate {{amount}}",
     inviteeCapReached: "Cap reached",
     unlockTitle:
-      "Rebate unlock progress (requires {{target}} total top-ups)",
+      "Friend sign-up bonus unlock ({{target}} total top-ups)",
     unlockMet: "Unlocked",
     unlockGap: "{{gap}} more to unlock",
     unlockProgressAria: "{{paid}} topped up out of {{target}} goal",
@@ -291,11 +295,11 @@ const en: Messages = {
       "Welcome coupon: +{{percent}} bonus on orders of {{min}}+ (valid {{days}}d)",
     howPerInviteeCap: "Rebates are capped at {{cap}} per invited friend.",
     howThresholdMet:
-      "Inviters need {{target}} in total top-ups to unlock rebates (unlocked).",
+      "You have reached {{target}} in total top-ups, so new invited friends can claim sign-up bonuses (your own referral rebates have no threshold).",
     howThresholdGap:
-      "Inviters need {{target}} in total top-ups to earn rebates ({{paid}} done, {{gap}} remaining).",
+      "Once your total top-ups reach {{target}}, newly invited friends can claim sign-up bonuses ({{paid}} done, {{gap}} remaining). Your own referral rebates have no threshold.",
     howThresholdGeneral:
-      "Inviters need {{target}} in total top-ups to unlock rebates.",
+      "Once an inviter reaches {{target}} in total top-ups, newly invited friends can claim sign-up bonuses. Inviter rebates have no threshold.",
     loadFailed: "Referrals did not load: {{error}}",
   },
   redeemHistory: {

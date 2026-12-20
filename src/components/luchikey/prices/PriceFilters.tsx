@@ -76,8 +76,8 @@ export function PriceFilters({
   const searchId = useId();
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2.5">
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <SegmentedSwitch
           ariaLabel={`${t("luchikey.pricing.modeByGroup")} / ${t("luchikey.pricing.modeByModel")}`}
           value={mode}
@@ -87,7 +87,7 @@ export function PriceFilters({
             { value: "byModel", label: t("luchikey.pricing.modeByModel") },
           ]}
         />
-        <div className="relative min-w-[200px] flex-1">
+        <div className="relative min-w-[180px] flex-1">
           <label htmlFor={searchId} className="sr-only">
             {t("luchikey.pricing.searchPlaceholder")}
           </label>
@@ -100,7 +100,7 @@ export function PriceFilters({
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={t("luchikey.pricing.searchPlaceholder")}
-            className="h-10 rounded-full border-[var(--lk-line)] bg-[var(--lk-fill)] pl-8 pr-10 text-[13px] text-[var(--lk-ink-1)] focus:bg-[var(--lk-page)]"
+            className="h-9 rounded-full border-[var(--lk-line)] bg-[var(--lk-fill)] pl-8 pr-9 text-[13px] text-[var(--lk-ink-1)] focus:bg-[var(--lk-page)]"
           />
           {search && (
             <button
@@ -113,44 +113,6 @@ export function PriceFilters({
             </button>
           )}
         </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        <ChipGroup
-          ariaLabel={t("luchikey.pricing.platformFilter")}
-          value={platform}
-          onChange={onPlatformChange}
-          options={[
-            { value: "all", label: t("luchikey.pricing.allPlatforms") },
-            ...platforms.map((p) => ({
-              value: p,
-              label: formatPlatformName(p, t),
-            })),
-          ]}
-        />
-        {keyScope && (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--lk-line-strong)] bg-[var(--lk-fill)] py-px pe-1.5 ps-2.5 text-[12px] text-[var(--lk-ink-2)]">
-            <span>
-              {t("luchikey.pricing.keyScopeChip", {
-                name: keyScope.keyName ?? "",
-                groups: keyScope.groupsText,
-              })}
-            </span>
-            {onClearKeyScope && (
-              <button
-                type="button"
-                aria-label={t("luchikey.pricing.clearKeyScope")}
-                onClick={onClearKeyScope}
-                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--lk-ink-3)] hover:bg-[var(--lk-fill-hover)] hover:text-[var(--lk-ink-1)]"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </span>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
         <Select
           value={groupId === "all" ? "all" : String(groupId)}
           onValueChange={(v) =>
@@ -161,7 +123,7 @@ export function PriceFilters({
             aria-label={t("luchikey.pricing.groupFilterLabel")}
             className={cn(
               FIELD_CLASS,
-              "h-9 w-[220px] rounded-full text-[12.5px]",
+              "h-9 w-[184px] rounded-full text-[12.5px]",
             )}
           >
             <SelectValue />
@@ -189,7 +151,7 @@ export function PriceFilters({
               aria-label={t("luchikey.pricing.rateFilterLabel")}
               className={cn(
                 FIELD_CLASS,
-                "h-9 w-[132px] rounded-full text-[12.5px]",
+                "h-9 w-[122px] rounded-full text-[12.5px]",
               )}
             >
               <SelectValue />
@@ -211,7 +173,21 @@ export function PriceFilters({
             </SelectContent>
           </Select>
         )}
+      </div>
 
+      <div className="flex flex-wrap items-center gap-1.5">
+        <ChipGroup
+          ariaLabel={t("luchikey.pricing.platformFilter")}
+          value={platform}
+          onChange={onPlatformChange}
+          options={[
+            { value: "all", label: t("luchikey.pricing.allPlatforms") },
+            ...platforms.map((p) => ({
+              value: p,
+              label: formatPlatformName(p, t),
+            })),
+          ]}
+        />
         {hasImageModels && (
           <button
             type="button"
@@ -228,7 +204,26 @@ export function PriceFilters({
             {t("luchikey.pricing.imageOnly")}
           </button>
         )}
-
+        {keyScope && (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--lk-line-strong)] bg-[var(--lk-fill)] py-px pe-1.5 ps-2.5 text-[12px] text-[var(--lk-ink-2)]">
+            <span>
+              {t("luchikey.pricing.keyScopeChip", {
+                name: keyScope.keyName ?? "",
+                groups: keyScope.groupsText,
+              })}
+            </span>
+            {onClearKeyScope && (
+              <button
+                type="button"
+                aria-label={t("luchikey.pricing.clearKeyScope")}
+                onClick={onClearKeyScope}
+                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--lk-ink-3)] hover:bg-[var(--lk-fill-hover)] hover:text-[var(--lk-ink-1)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </span>
+        )}
         {hasActiveFilters && (
           <PillButton variant="link" size="sm" onClick={onResetFilters}>
             {t("luchikey.pricing.resetFilters")}

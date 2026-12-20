@@ -12,7 +12,12 @@ import {
   type V2MatrixItem,
 } from "./V2MatrixRow";
 import type { V2GroupBy } from "./statusRangeQueries";
-import { TONE_FOR_HEALTH, formatRatio, rangeLabel } from "./statusFormat";
+import {
+  TONE_FOR_HEALTH,
+  formatLatency,
+  formatRatio,
+  rangeLabel,
+} from "./statusFormat";
 import { healthStateFor, type V2HealthMode } from "./v2Health";
 
 type V2Item = V2MatrixItem;
@@ -209,8 +214,7 @@ function V2GroupCard({
   const displayName = rowDisplayName(t, item, "platform_group");
   const state = healthStateFor(item.health, item.metrics, mode);
   const cells = buildStripCells(t, item, bucketSeconds, locale, mode);
-  const unhealthy =
-    item.health.health === "down" || item.health.health === "degraded";
+  const unhealthy = state === "down" || state === "degraded";
 
   return (
     <section
@@ -290,7 +294,9 @@ function V2MetricText({ metrics }: { metrics: V2Item["metrics"] }) {
         })}
       </span>
       {p50 !== null && p50 !== undefined && (
-        <span>{t("luchikey.status.ttftMs", { ms: Math.round(p50) })}</span>
+        <span>
+          {t("luchikey.status.ttftValue", { value: formatLatency(p50) })}
+        </span>
       )}
       <span>
         {t("luchikey.status.metrics.cacheValue", {

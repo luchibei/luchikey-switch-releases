@@ -515,12 +515,15 @@ describe("AffiliateDialog", () => {
     const progress = await within(dialog).findByTestId(
       "lk-affiliate-unlock-progress",
     );
+    expect(progress).toHaveTextContent("好友注册奖励解锁进度");
+    expect(progress).not.toHaveTextContent("返利解锁进度");
     expect(progress).toHaveTextContent("还差 $30.00");
     expect(progress).toHaveTextContent("$20.00 / $50.00");
     expect(within(progress).getByRole("progressbar")).toHaveAttribute(
       "aria-valuenow",
       "20",
     );
+    expect(dialog).toHaveTextContent("你自己的充值返利无此门槛");
 
     const rewards = within(dialog).getByTestId("lk-affiliate-invitee-rewards");
     expect(rewards).toHaveTextContent("$2.00");
@@ -538,5 +541,12 @@ describe("AffiliateDialog", () => {
       .getByText("normal@q***.com")
       .closest("li");
     expect(normalRow).not.toHaveTextContent("已达上限");
+  });
+
+  it("hides $50 invitee-bonus unlock bar when no invitee signup rewards are configured (P1-3)", async () => {
+    renderDialog();
+    const dialog = await findLoadedDialog();
+    expect(within(dialog).queryByTestId("lk-affiliate-unlock-progress")).toBeNull();
+    expect(dialog).not.toHaveTextContent("才能获得返利");
   });
 });

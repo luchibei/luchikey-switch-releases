@@ -53,7 +53,7 @@ function SignedInBell() {
           onClick={() => setOpen(true)}
         />
       </HoverTip>
-      {unread > 0 && (
+      {unread > 0 ? (
         <span
           aria-hidden="true"
           data-testid="lk-notice-badge"
@@ -61,19 +61,18 @@ function SignedInBell() {
         >
           {badgeText(unread)}
         </span>
-      )}
-      {draws > 0 && (
+      ) : draws > 0 ? (
         <span
           aria-hidden="true"
           data-testid="lk-notice-draws-mark"
-          className="pointer-events-none absolute -bottom-1.5 -start-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--lk-status-ok-dot)] ring-2 ring-[color:var(--lk-window)]"
+          className="pointer-events-none absolute -end-1.5 -top-1 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[var(--lk-status-ok-dot)] ring-2 ring-[color:var(--lk-window)]"
         >
           <Gift
             className="h-2.5 w-2.5 text-[var(--lk-page)]"
             strokeWidth={2.5}
           />
         </span>
-      )}
+      ) : null}
       <NoticeCenterDialog
         open={open}
         onOpenChange={setOpen}

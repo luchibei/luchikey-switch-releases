@@ -1,6 +1,10 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useIsFetching,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { RefreshCw, ScrollText } from "lucide-react";
 import {
   ChipGroup,
@@ -86,33 +90,7 @@ export function BillingLedgerDialog({
           })}
         />
 
-        {open && (
-          <div className="flex max-h-[min(62vh,540px)] flex-col gap-3 overflow-y-auto px-7 py-2">
-            <SegmentedSwitch
-              ariaLabel={t("luchikey.billingLedger.tabsLabel", {
-                defaultValue: "账单分类",
-              })}
-              value={tab}
-              onChange={setTab}
-              fullWidth
-              options={[
-                {
-                  value: "balance",
-                  label: t("luchikey.billingLedger.tabBalance", {
-                    defaultValue: "余额变动",
-                  }),
-                },
-                {
-                  value: "autoCredit",
-                  label: t("luchikey.billingLedger.tabAutoCredit", {
-                    defaultValue: "信用额 / 自动抵扣",
-                  }),
-                },
-              ]}
-            />
-            {tab === "balance" ? <BalanceEventsPane /> : <AutoCreditPane />}
-          </div>
-        )}
+        {open && <BillingLedgerBody tab={tab} onTabChange={setTab} />}
 
         <DialogActions>
           <PillButton variant="muted" onClick={() => onOpenChange(false)}>
@@ -121,6 +99,68 @@ export function BillingLedgerDialog({
         </DialogActions>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function BillingLedgerBody({
+  tab,
+  onTabChange,
+}: {
+  tab: LedgerTab;
+  onTabChange: (tab: LedgerTab) => void;
+}) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const activeQueryKey =
+    tab === "balance"
+      ? (["luchikey-relay", "billing", "balance-events"] as const)
+      : (["luchikey-relay", "billing", "auto-credit"] as const);
+  const fetchingCount = useIsFetching({ queryKey: activeQueryKey });
+
+  return (
+    <div className="flex max-h-[min(62vh,540px)] flex-col gap-3 overflow-y-auto px-7 py-2">
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <SegmentedSwitch
+            ariaLabel={t("luchikey.billingLedger.tabsLabel", {
+              defaultValue: "账单分类",
+            })}
+            value={tab}
+            onChange={onTabChange}
+            fullWidth
+            options={[
+              {
+                value: "balance",
+                label: t("luchikey.billingLedger.tabBalance", {
+                  defaultValue: "余额变动",
+                }),
+              },
+              {
+                value: "autoCredit",
+                label: t("luchikey.billingLedger.tabAutoCredit", {
+                  defaultValue: "信用额 / 自动抵扣",
+                }),
+              },
+            ]}
+          />
+        </div>
+        <PillButton
+          size="sm"
+          variant="muted"
+          icon={RefreshCw}
+          className="shrink-0"
+          loading={fetchingCount > 0}
+          onClick={() =>
+            void queryClient.invalidateQueries({
+              queryKey: activeQueryKey,
+            })
+          }
+        >
+          {t("luchikey.home.refresh")}
+        </PillButton>
+      </div>
+      {tab === "balance" ? <BalanceEventsPane /> : <AutoCreditPane />}
+    </div>
   );
 }
 
@@ -167,28 +207,17 @@ function BalanceEventsPane() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <ChipGroup
-          ariaLabel={t("luchikey.billingLedger.filterLabel", {
-            defaultValue: "变动类型",
-          })}
-          value={typeFilter}
-          onChange={setTypeFilter}
-          options={BALANCE_EVENT_TYPES.map((tp) => ({
-            value: tp,
-            label: typeLabel(tp),
-          }))}
-        />
-        <PillButton
-          size="sm"
-          variant="muted"
-          icon={RefreshCw}
-          loading={query.isFetching && !query.isFetchingNextPage}
-          onClick={() => void query.refetch()}
-        >
-          {t("luchikey.home.refresh")}
-        </PillButton>
-      </div>
+      <ChipGroup
+        ariaLabel={t("luchikey.billingLedger.filterLabel", {
+          defaultValue: "变动类型",
+        })}
+        value={typeFilter}
+        onChange={setTypeFilter}
+        options={BALANCE_EVENT_TYPES.map((tp) => ({
+          value: tp,
+          label: typeLabel(tp),
+        }))}
+      />
 
       {totalRecharged > 0 && (
         <div className="lk-panel flex items-center justify-between px-3.5 py-2 text-[12.5px]">
@@ -371,23 +400,12 @@ function AutoCreditPane() {
                   defaultValue: "未启用自动抵扣",
                 })}
           </StatusPill>
-          <div className="flex items-center gap-2">
-            <span className="lk-num text-[13px] font-bold text-[var(--lk-ink-1)]">
-              {t("luchikey.billingLedger.outstanding", {
-                amount: formatUsd(firstPage.outstanding, locale),
-                defaultValue: `当前待抵扣 ${formatUsd(firstPage.outstanding, locale)}`,
-              })}
-            </span>
-            <PillButton
-              size="sm"
-              variant="muted"
-              icon={RefreshCw}
-              loading={query.isFetching && !query.isFetchingNextPage}
-              onClick={() => void query.refetch()}
-            >
-              {t("luchikey.home.refresh")}
-            </PillButton>
-          </div>
+          <span className="lk-num text-[13px] font-bold text-[var(--lk-ink-1)]">
+            {t("luchikey.billingLedger.outstanding", {
+              amount: formatUsd(firstPage.outstanding, locale),
+              defaultValue: `当前待抵扣 ${formatUsd(firstPage.outstanding, locale)}`,
+            })}
+          </span>
         </div>
       )}
 

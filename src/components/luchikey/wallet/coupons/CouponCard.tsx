@@ -78,14 +78,13 @@ export function CouponCard({
             </StatusPill>
           )}
         </div>
-        <p className="m-0 flex flex-wrap gap-x-1 break-keep break-words text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
-          <span>{couponRuleText(t, template, locale)}</span>
-          <span>
-            ·{" "}
-            {t("luchikey.coupons.card.currency", {
+        <p className="m-0 break-keep break-words text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]">
+          {`${couponRuleText(t, template, locale)} · ${t(
+            "luchikey.coupons.card.currency",
+            {
               currency: template.currency,
-            })}
-          </span>
+            },
+          )}`}
         </p>
         <CouponMeta coupon={coupon} />
         {actions && (
@@ -124,18 +123,14 @@ function orderLine(t: TFunction, coupon: UserCoupon, locale: string) {
 function CouponMeta({ coupon }: { coupon: UserCoupon }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const sourceParts = [
-    t("luchikey.coupons.card.source", {
-      source: couponSourceLabel(t, coupon.source),
-    }),
-    // 券号：用券记录按券 ID 搜索时要用
-    `#${coupon.id}`,
-    t(
-      coupon.template.stackable
-        ? "luchikey.coupons.card.stackYes"
-        : "luchikey.coupons.card.stackNo",
-    ),
-  ];
+  const sourceLine = `${t("luchikey.coupons.card.source", {
+    source: couponSourceLabel(t, coupon.source),
+  })} · #${coupon.id}`;
+  const stackableLabel = t(
+    coupon.template.stackable
+      ? "luchikey.coupons.card.stackYes"
+      : "luchikey.coupons.card.stackNo",
+  );
   const lines = [
     orderLine(t, coupon, locale),
     coupon.status === "used" && coupon.discountAmount > 0
@@ -152,6 +147,8 @@ function CouponMeta({ coupon }: { coupon: UserCoupon }) {
           amount: formatUsd(coupon.bonusAmount, locale),
         })
       : null,
+    sourceLine,
+    stackableLabel,
   ].filter((line): line is string => Boolean(line));
   return (
     <>
@@ -163,11 +160,6 @@ function CouponMeta({ coupon }: { coupon: UserCoupon }) {
           {line}
         </p>
       ))}
-      <p className="lk-num m-0 flex flex-wrap gap-x-1 break-keep break-words text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-        {sourceParts.map((part, index) => (
-          <span key={part}>{index === 0 ? part : `· ${part}`}</span>
-        ))}
-      </p>
     </>
   );
 }

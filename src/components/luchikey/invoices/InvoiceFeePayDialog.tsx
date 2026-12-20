@@ -340,7 +340,10 @@ export function InvoiceFeePayDialog({
                   <FeePayCountdown
                     deadline={deadline}
                     active={open && awaitingFee && !expired}
-                    onExpire={() => setExpiredByTimer(true)}
+                    onExpire={() => {
+                      setExpiredByTimer(true);
+                      void checkStatus(false);
+                    }}
                   />
                 )}
 
@@ -394,7 +397,7 @@ export function InvoiceFeePayDialog({
           <PillButton variant="muted" onClick={onClose}>
             {t("common.close")}
           </PillButton>
-          {active && !expired && active.status === "awaiting_fee_payment" && (
+          {active && active.status === "awaiting_fee_payment" && (
             <PillButton
               variant="outline"
               icon={RefreshCw}

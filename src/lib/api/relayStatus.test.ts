@@ -299,4 +299,48 @@ describe("statusApi V2 analysis fields and filters", () => {
       models: [],
     });
   });
+
+  it("parses live V1 degradation checks with summary=1, succeeded->ok, and error_message (P1-2)", async () => {
+    invoke.mockResolvedValueOnce({
+      items: [
+        {
+          id: 101,
+          model: "claude-sonnet-4-6",
+          status: "succeeded",
+          latency_ms: 820,
+          checked_at: "2026-12-20T10:00:00Z",
+          response_bytes: 2048,
+          question: { id: 7, title: "Pelican SVG" },
+        },
+        {
+          id: 102,
+          model: "gpt-5.2",
+          status: "failed",
+          error_message: "upstream 502 bad gateway",
+          latency_ms: 3100,
+          checked_at: "2026-12-20T09:50:00Z",
+        },
+      ],
+    });
+    const data = await statusApi.v1DegradationChecks(12);
+    expect(invoke).toHaveBeenLastCalledWith("relay_call", {
+      endpoint: "monitor.v1DegradationChecks",
+      args: { path: { id: "12" }, query: { summary: "1" } },
+    });
+    expect(data.items).toHaveLength(2);
+    expect(data.items[0]).toMatchObject({
+      id: 101,
+      status: "succeeded",
+      health: "ok",
+      questionTitle: "Pelican SVG",
+      responseBytes: 2048,
+    });
+    expect(data.items[1]).toMatchObject({
+      id: 102,
+      status: "failed",
+      health: "down",
+      errorMessage: "upstream 502 bad gateway",
+      message: "upstream 502 bad gateway",
+    });
+  });
 });

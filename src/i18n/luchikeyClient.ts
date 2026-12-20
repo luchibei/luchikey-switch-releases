@@ -1294,7 +1294,7 @@ const zhTW: Messages = {
       stripe: "信用卡（Stripe）",
       airwallex: "信用卡（Airwallex）",
       binance_pay: "幣安支付（Binance Pay）",
-      okx_pay: "OKX Pay",
+      okx_pay: "歐易支付（OKX Pay）",
       usdt_trc20: "USDT（TRC20）",
       usdt_bep20: "USDT（BEP20）",
       usdt_erc20: "USDT（ERC20）",

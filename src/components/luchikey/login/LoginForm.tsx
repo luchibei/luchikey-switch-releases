@@ -422,7 +422,11 @@ export function LoginForm({
   const nudging = wrongPasswords >= FORGOT_NUDGE_AFTER;
 
   return (
-    <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>
+    <form
+      className="flex flex-col gap-3 [@media(max-height:820px)]:gap-2"
+      onSubmit={handleSubmit}
+      noValidate
+    >
       {emailCodeAllowed && (
         <SegmentedSwitch
           ariaLabel={t("luchikey.emailCodeLogin.tabsLabel", {
@@ -571,10 +575,10 @@ export function LoginForm({
               )}
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <PillButton
+                  type="submit"
                   size="sm"
                   loading={submitting}
-                  disabled={formBusy}
-                  onClick={() => void submitEmailCode(true)}
+                  disabled={!canSubmit}
                 >
                   {t("luchikey.emailCodeLogin.confirmCreate", {
                     defaultValue: "确认创建并登录",
@@ -730,26 +734,28 @@ export function LoginForm({
       )}
       {nudging && <ForgotNudge closed={forgotClosed} onForgot={askForgot} />}
 
-      <PillButton
-        type="submit"
-        size="lg"
-        fullWidth
-        className="mt-1"
-        loading={submitting}
-        disabled={!canSubmit}
-      >
-        {loginMode === "emailCode"
-          ? submitting
-            ? t("luchikey.emailCodeLogin.submitting", {
-                defaultValue: "登录中…",
-              })
-            : t("luchikey.emailCodeLogin.submit", {
-                defaultValue: "验证码登录",
-              })
-          : submitting
-            ? t("luchikey.login.submitting")
-            : t("luchikey.login.submit")}
-      </PillButton>
+      {!(loginMode === "emailCode" && createConfirm !== null) && (
+        <PillButton
+          type="submit"
+          size="lg"
+          fullWidth
+          className="mt-1"
+          loading={submitting}
+          disabled={!canSubmit}
+        >
+          {loginMode === "emailCode"
+            ? submitting
+              ? t("luchikey.emailCodeLogin.submitting", {
+                  defaultValue: "登录中…",
+                })
+              : t("luchikey.emailCodeLogin.submit", {
+                  defaultValue: "验证码登录",
+                })
+            : submitting
+              ? t("luchikey.login.submitting")
+              : t("luchikey.login.submit")}
+        </PillButton>
+      )}
 
       <BrowserAuthSection
         context="login"

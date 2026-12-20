@@ -40,6 +40,9 @@ const trafficApi = vi.hoisted(() => ({
 const usageLogApi = vi.hoisted(() => ({
   timing: vi.fn(),
 }));
+const profileApi = vi.hoisted(() => ({
+  get: vi.fn(),
+}));
 const subscriptionsApi = vi.hoisted(() => ({
   list: vi.fn(),
 }));
@@ -83,6 +86,10 @@ vi.mock("@/lib/api/relayTraffic", async (importOriginal) => ({
 vi.mock("@/lib/api/relayUsageLog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayUsageLog")>()),
   usageLogApi,
+}));
+vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
+  profileApi,
 }));
 vi.mock("@/lib/api/relaySubscriptions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relaySubscriptions")>()),
@@ -182,6 +189,34 @@ beforeEach(() => {
   relayAccountApi.dashboard.mockReset().mockResolvedValue({
     rpm: 12,
     tpm: 34567,
+  });
+  profileApi.get.mockReset().mockResolvedValue({
+    id: 1,
+    email: "user@example.com",
+    username: "",
+    role: "user",
+    status: "active",
+    balance: 10,
+    concurrency: 5,
+    createdAt: "2026-01-01T00:00:00Z",
+    avatarUrl: null,
+    balanceNotify: {
+      enabled: false,
+      thresholdType: "fixed",
+      threshold: null,
+      extraEmails: [],
+    },
+    totalRecharged: 0,
+    emailBound: true,
+    thirdParty: {
+      google: false,
+      github: false,
+      linuxdo: false,
+      oidc: false,
+      wechat: false,
+      qq: false,
+      dingtalk: false,
+    },
   });
   usageApi.stats.mockReset().mockResolvedValue({
     requests: 1284,

@@ -65,13 +65,13 @@ function rewardBlockedMessage(
   if (reason === "device_already_bound") {
     return t("luchikey.checkinPolicy.blockedDevice", {
       defaultValue:
-        "当前设备今日已为其他账号领取签到奖励，本次签到已记录天数但未发放临时余额",
+        "当前设备已绑定其他账号领取签到奖励，本次签到已记录天数但未发放临时余额",
     });
   }
   if (reason === "payment_already_bound") {
     return t("luchikey.checkinPolicy.blockedPayment", {
       defaultValue:
-        "当前支付账户今日已为其他账号领取签到奖励，本次签到已记录天数但未发放临时余额",
+        "当前支付账户已绑定其他账号领取签到奖励，本次签到已记录天数但未发放临时余额",
     });
   }
   return t("luchikey.checkinPolicy.blockedGeneric", {

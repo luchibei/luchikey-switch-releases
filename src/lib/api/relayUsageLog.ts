@@ -227,10 +227,126 @@ const UsageTimingStageSchema = z
     durationMs: stage.duration_ms ?? null,
   }));
 
-const UsageTimingSchema = z
+const UsageTimingSpanSchema = z.object({
+  name: str(),
+  start_ms: num(),
+  end_ms: num(),
+  attempt: optionalNum(),
+});
+
+const UsageTimingAttemptSchema = z.object({
+  kind: optionalStr(),
+  number: num(),
+  start_ms: num(),
+  end_ms: optionalNum(),
+  status: optionalNum(),
+  events: z
+    .record(z.string(), num())
+    .nullish()
+    .catch(null),
+});
+
+const UsageTimingTraceSchema = z.object({
+  trace_id: optionalStr(),
+  total_ms: optionalNum(),
+  body_read_ms: optionalNum(),
+  downstream_write_ms: optionalNum(),
+  events: z
+    .record(z.string(), num())
+    .nullish()
+    .catch(null),
+  spans: list(UsageTimingSpanSchema),
+  attempts: list(UsageTimingAttemptSchema),
+});
+
+export type UsageTimingStage = z.output<typeof UsageTimingStageSchema>;
+
+function stagesFromLiveTrace(
+  trace: z.output<typeof UsageTimingTraceSchema>,
+): UsageTimingStage[] {
+  const fromSpans: UsageTimingStage[] = [];
+  for (const span of trace.spans) {
+    const dur = span.end_ms - span.start_ms;
+    if (!span.name || !Number.isFinite(dur) || dur <= 0) continue;
+    fromSpans.push({
+      name: span.name,
+      label:
+        span.attempt && span.attempt > 1
+          ? `${span.name} #${span.attempt}`
+          : null,
+      startMs: Math.max(0, span.start_ms),
+      durationMs: dur,
+    });
+  }
+  if (fromSpans.length > 0) return fromSpans;
+
+  const fromAttempts: UsageTimingStage[] = [];
+  if (trace.body_read_ms != null && trace.body_read_ms > 0) {
+    fromAttempts.push({
+      name: "body_read",
+      label: null,
+      startMs: 0,
+      durationMs: trace.body_read_ms,
+    });
+  }
+  for (const attempt of trace.attempts) {
+    const endMs = attempt.end_ms;
+    if (endMs == null || endMs <= attempt.start_ms) continue;
+    const dur = endMs - attempt.start_ms;
+    const firstByte =
+      attempt.events?.first_content_ms ??
+      attempt.events?.first_token_ms ??
+      attempt.events?.headers_ms ??
+      null;
+    if (
+      firstByte != null &&
+      firstByte > attempt.start_ms &&
+      firstByte < endMs
+    ) {
+      fromAttempts.push({
+        name: "upstream",
+        label: attempt.number > 1 ? `upstream #${attempt.number}` : null,
+        startMs: Math.max(0, attempt.start_ms),
+        durationMs: firstByte - attempt.start_ms,
+      });
+      fromAttempts.push({
+        name: "stream",
+        label: attempt.number > 1 ? `stream #${attempt.number}` : null,
+        startMs: Math.max(0, firstByte),
+        durationMs: endMs - firstByte,
+      });
+    } else {
+      fromAttempts.push({
+        name: attempt.kind || "upstream",
+        label:
+          attempt.number > 1
+            ? `${attempt.kind || "attempt"} #${attempt.number}`
+            : null,
+        startMs: Math.max(0, attempt.start_ms),
+        durationMs: dur,
+      });
+    }
+  }
+  if (trace.downstream_write_ms != null && trace.downstream_write_ms > 0) {
+    const startMs = Math.max(
+      0,
+      (trace.total_ms ?? 0) - trace.downstream_write_ms,
+    );
+    fromAttempts.push({
+      name: "stream",
+      label: null,
+      startMs,
+      durationMs: trace.downstream_write_ms,
+    });
+  }
+  return fromAttempts;
+}
+
+export const UsageTimingSchema = z
   .object({
     total_ms: optionalNum(),
     duration_ms: optionalNum(),
+    end_to_end_ms: optionalNum(),
     ttft_ms: optionalNum(),
     first_token_ms: optionalNum(),
     queue_ms: optionalNum(),
@@ -241,17 +357,45 @@ const UsageTimingSchema = z
     streaming_ms: optionalNum(),
     attempts: optionalNum(),
     stages: list(UsageTimingStageSchema),
+    traces: list(UsageTimingTraceSchema),
+    retention_days: optionalNum(),
   })
-  .transform((timing) => ({
-    totalMs: timing.total_ms ?? timing.duration_ms ?? null,
-    ttftMs: timing.ttft_ms ?? timing.first_token_ms ?? null,
-    queueMs: timing.queue_ms ?? timing.queue_wait_ms ?? null,
-    upstreamWaitMs:
-      timing.upstream_wait_ms ?? timing.upstream_first_byte_ms ?? null,
-    streamMs: timing.stream_ms ?? timing.streaming_ms ?? null,
-    attempts: timing.attempts ?? null,
-    stages: timing.stages,
-  }));
+  .transform((timing) => {
+    const primaryTrace = timing.traces[0];
+    const derivedStages =
+      timing.stages.length > 0
+        ? timing.stages
+        : primaryTrace
+          ? stagesFromLiveTrace(primaryTrace)
+          : [];
+    const traceEvents = primaryTrace?.events ?? null;
+    const traceTtft =
+      traceEvents?.first_visible_ms ??
+      traceEvents?.first_content_ms ??
+      traceEvents?.first_token_ms ??
+      null;
+    const totalMs =
+      timing.end_to_end_ms ??
+      primaryTrace?.total_ms ??
+      timing.total_ms ??
+      timing.duration_ms ??
+      null;
+    const attempts =
+      timing.attempts ??
+      (primaryTrace && primaryTrace.attempts.length > 0
+        ? primaryTrace.attempts.length
+        : null);
+    return {
+      totalMs,
+      ttftMs: timing.ttft_ms ?? timing.first_token_ms ?? traceTtft,
+      queueMs: timing.queue_ms ?? timing.queue_wait_ms ?? null,
+      upstreamWaitMs:
+        timing.upstream_wait_ms ?? timing.upstream_first_byte_ms ?? null,
+      streamMs: timing.stream_ms ?? timing.streaming_ms ?? null,
+      attempts,
+      stages: derivedStages,
+    };
+  });
 
 export type UsageTiming = z.output<typeof UsageTimingSchema>;
 

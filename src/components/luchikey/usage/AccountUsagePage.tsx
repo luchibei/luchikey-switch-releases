@@ -168,7 +168,8 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
               : String(errorCount)) as unknown as number,
           }),
           title: t("luchikey.usageErrors.countTitle", {
-            count: formatCount(errorCount, locale) as unknown as number,
+            count: errorCount,
+            formatted: formatCount(errorCount, locale),
           }),
         }
       : { value: "errors" as const, label: t("luchikey.usage.records.errors") };

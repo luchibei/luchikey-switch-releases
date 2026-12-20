@@ -4,12 +4,14 @@ import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EDITION_MESSAGES } from "@/i18n/brand";
-import type {
-  AvailableChannel,
-  PricingGroup,
-  PricingModel,
-  RelayModelPricing,
+import {
+  AvailableChannelsSchema,
+  type AvailableChannel,
+  type PricingGroup,
+  type PricingModel,
+  type RelayModelPricing,
 } from "@/lib/api/relayPricing";
+import { HUB_FEATURES } from "@/components/luchikey/hub/hubFeatures";
 import { PricesPage } from "@/components/luchikey/prices/PricesPage";
 import { PriceGroupCard } from "@/components/luchikey/prices/PriceGroupCard";
 import { ByModelList } from "@/components/luchikey/prices/ByModelList";
@@ -546,5 +548,142 @@ describe("PricesPage & subcomponents regression tests", () => {
     expect(screen.getByText("Channel A")).toBeInTheDocument();
     // Initial fetch + refetch + 1 transient retry = 3 calls
     expect(mockPricingApi.availableChannels.mock.calls.length).toBe(3);
+  });
+
+  it("P0-2: parses live nested platforms[] from /channels/available and renders unique cards without duplicate React keys", async () => {
+    const user = userEvent.setup();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const parsed = AvailableChannelsSchema.parse([
+        {
+          name: "Composite Alpha",
+          description: "Multi-platform premium channel",
+          platforms: [
+            {
+              platform: "anthropic",
+              groups: [
+                {
+                  id: 11,
+                  name: "Claude Ultra",
+                  platform: "anthropic",
+                  subscription_type: "standard",
+                  rate_multiplier: 0.8,
+                },
+              ],
+              supported_models: [
+                { name: "claude-opus-4-6", platform: "anthropic" },
+                { name: "claude-sonnet-4-6", platform: "anthropic" },
+              ],
+            },
+            {
+              platform: "openai",
+              groups: [
+                {
+                  id: 12,
+                  name: "OpenAI Direct",
+                  platform: "openai",
+                  subscription_type: "standard",
+                  rate_multiplier: 1,
+                },
+              ],
+              supported_models: [{ name: "gpt-5.2", platform: "openai" }],
+            },
+          ],
+        },
+        {
+          name: "Gemini Fast",
+          description: "Low latency Gemini route",
+          platforms: [
+            {
+              platform: "gemini",
+              groups: [
+                {
+                  id: 13,
+                  name: "Gemini Pro",
+                  platform: "gemini",
+                  subscription_type: "standard",
+                  rate_multiplier: 0.5,
+                },
+              ],
+              supported_models: [
+                { name: "gemini-2.5-pro", platform: "gemini" },
+              ],
+            },
+          ],
+        },
+      ]);
+
+      expect(parsed).toHaveLength(2);
+      expect(parsed[0].id).toBe(0);
+      expect(parsed[1].id).toBe(0);
+      expect(parsed[0].groupNames).toEqual(["Claude Ultra", "OpenAI Direct"]);
+      expect(parsed[0].models).toEqual([
+        "claude-opus-4-6",
+        "claude-sonnet-4-6",
+        "gpt-5.2",
+      ]);
+
+      mockPricingApi.availableChannels.mockResolvedValueOnce(parsed);
+      const qc = createClient();
+      render(
+        <QueryClientProvider client={qc}>
+          <AvailableChannelsView signedIn />
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("Composite Alpha")).toBeInTheDocument();
+        expect(screen.getByText("Gemini Fast")).toBeInTheDocument();
+      });
+      expect(screen.getByText("Claude Ultra")).toBeInTheDocument();
+      expect(screen.getByText("claude-opus-4-6")).toBeInTheDocument();
+      expect(screen.getByText("gpt-5.2")).toBeInTheDocument();
+      expect(screen.getByText("gemini-2.5-pro")).toBeInTheDocument();
+
+      // Zero React duplicate-key warnings even though both live channels have id=0
+      const dupKeyWarnings = errorSpy.mock.calls.filter((args) =>
+        args.some(
+          (arg) => typeof arg === "string" && arg.includes("same key"),
+        ),
+      );
+      expect(dupKeyWarnings).toHaveLength(0);
+
+      // Search filters cleanly by nested model name
+      await user.type(screen.getByRole("textbox"), "gemini-2.5-pro");
+      expect(screen.getByText("Gemini Fast")).toBeInTheDocument();
+      expect(screen.queryByText("Composite Alpha")).toBeNull();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("P1-4: gates availableChannels behind auth in hubFeatures and keeps signed-out Refresh refreshing plazaQuery", async () => {
+    const channelsSpec = HUB_FEATURES.find((f) => f.id === "availableChannels");
+    expect(channelsSpec?.access).toBe("account");
+
+    const user = userEvent.setup();
+    mockAccountState.signedIn = false;
+    mockAccountState.status = { signedIn: false, user: null } as never;
+    mockRelayAccountApi.status.mockResolvedValue({ signedIn: false, user: null });
+
+    requestPriceView({ section: "channels" });
+    const qc = createClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <PricesPage onNavigate={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("claude-sonnet-4")).toBeInTheDocument();
+    });
+    const plazaCallsBefore = mockPricingApi.plaza.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => {
+      expect(mockPricingApi.plaza.mock.calls.length).toBeGreaterThan(
+        plazaCallsBefore,
+      );
+    });
+    expect(mockPricingApi.availableChannels).not.toHaveBeenCalled();
   });
 });

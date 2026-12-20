@@ -25,6 +25,7 @@ export function AmountField({
   tiers,
   mode,
   multiplier,
+  hasBonusNotice = false,
   value,
   problem,
   disabled,
@@ -39,6 +40,7 @@ export function AmountField({
   tiers: readonly BonusTier[];
   mode: BonusMode;
   multiplier: number;
+  hasBonusNotice?: boolean;
   value: string;
   problem: string | null;
   disabled: boolean;
@@ -59,6 +61,24 @@ export function AmountField({
   const pattern =
     digits === 0 ? /^\d*$/ : new RegExp(`^\\d*(\\.\\d{0,${digits}})?$`);
   const hasTiers = normalizeTiers(tiers).length > 0;
+  const presetQuotes = presets.map((preset) => ({
+    preset,
+    quote: quoteRechargeBonus(tiers, preset, {
+      multiplier,
+      mode,
+      digits,
+    }),
+  }));
+  const firstQuote = presetQuotes[0]?.quote;
+  const allUniformBonus =
+    hasBonusNotice &&
+    presetQuotes.length > 1 &&
+    firstQuote !== undefined &&
+    firstQuote.percent > 0 &&
+    presetQuotes.every(
+      ({ quote }) =>
+        quote.percent === firstQuote.percent && quote.mode === firstQuote.mode,
+    );
 
   const formatShort = (v: number) => formatShortPayAmount(v, currency, locale);
 
@@ -106,13 +126,8 @@ export function AmountField({
         aria-label={t("luchikey.pay.amount", { currency })}
         className="grid grid-cols-3 gap-2"
       >
-        {presets.map((preset) => {
+        {presetQuotes.map(({ preset, quote }) => {
           const presetValue = String(preset);
-          const quote = quoteRechargeBonus(tiers, preset, {
-            multiplier,
-            mode,
-            digits,
-          });
           return (
             <AmountPresetButton
               key={preset}
@@ -120,6 +135,7 @@ export function AmountField({
               selected={value === presetValue}
               disabled={disabled}
               hasTiers={hasTiers}
+              showBadge={!allUniformBonus}
               currency={currency}
               quote={quote}
               onSelect={() => onChange(presetValue)}

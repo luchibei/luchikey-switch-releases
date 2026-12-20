@@ -409,18 +409,33 @@ export function UsageTab({
                   percent: relaySubMeter.remainingPercent,
                 })}
               </span>
-              <span className="ms-auto h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-black/10 dark:bg-white/15">
+              <span
+                className={cn(
+                  "ms-auto h-1.5 w-16 shrink-0 overflow-hidden rounded-full",
+                  relaySubMeter.remainingPercent <= 0
+                    ? "bg-red-500/20 ring-1 ring-inset ring-red-500/45"
+                    : "bg-black/10 dark:bg-white/15",
+                )}
+              >
                 <span
                   data-testid="tray-relay-usage-sub-bar"
+                  data-exhausted={
+                    relaySubMeter.remainingPercent <= 0 ? "true" : undefined
+                  }
                   className={cn(
                     "block h-full rounded-full",
                     relaySubMeter.remainingPercent <= 0
-                      ? "bg-red-500"
+                      ? "bg-red-500/55"
                       : relaySubMeter.remainingPercent <= 20
                         ? "bg-amber-500"
                         : "bg-blue-500",
                   )}
-                  style={{ width: `${relaySubMeter.remainingPercent}%` }}
+                  style={{
+                    width:
+                      relaySubMeter.remainingPercent <= 0
+                        ? "100%"
+                        : `${relaySubMeter.remainingPercent}%`,
+                  }}
                 />
               </span>
             </div>

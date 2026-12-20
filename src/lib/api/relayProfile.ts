@@ -32,7 +32,17 @@ export type NotifyEmail = z.output<typeof NotifyEmailSchema>;
 /** 用户自己能设的阈值是美元；`percentage`（按累计充值的百分比）只有管理员能设，这里只读 */
 export type ThresholdType = "fixed" | "percentage";
 
-const ProfileSchema = z
+const IdentitySummaryBoundSchema = z
+  .object({ bound: bool() })
+  .nullish()
+  .catch(null);
+
+const IdentityBindingMapSchema = z
+  .record(z.string(), IdentitySummaryBoundSchema)
+  .nullish()
+  .catch(null);
+
+export const ProfileSchema = z
   .object({
     // 认整份资料的依据：编号和邮箱必须在（其余缺了给默认值）
     id: z.number(),
@@ -58,46 +68,60 @@ const ProfileSchema = z
     linuxdo_bound: bool(),
     oidc_bound: bool(),
     wechat_bound: bool(),
+    qq_bound: bool(),
     dingtalk_bound: bool(),
+    // 线上 userProfileResponse 中 qq 绑定状态位于 identities.qq.bound / auth_bindings.qq.bound（无顶层 qq_bound）
+    identities: IdentityBindingMapSchema,
+    auth_bindings: IdentityBindingMapSchema,
+    identity_bindings: IdentityBindingMapSchema,
   })
-  .transform((profile) => ({
-    id: profile.id,
-    email: profile.email,
-    username: profile.username,
-    role: profile.role,
-    status: profile.status,
-    balance: profile.balance,
-    /** 冻结金额（美元）：任务结束后按实际用量结算；可用余额 + 冻结金额 = 总余额 */
-    frozenBalance: profile.frozen_balance,
-    concurrency: profile.concurrency,
-    createdAt: profile.created_at,
-    /** `data:image/...` 或 http(s) 地址；没设时 null */
-    avatarUrl: profile.avatar_url,
-    balanceNotify: {
-      enabled: profile.balance_notify_enabled,
-      thresholdType: (profile.balance_notify_threshold_type === "percentage"
-        ? "percentage"
-        : "fixed") as ThresholdType,
-      /** 没设时 null（用站点的默认阈值） */
-      threshold: profile.balance_notify_threshold,
-      extraEmails: profile.balance_notify_extra_emails,
-    },
-    totalRecharged: profile.total_recharged,
-    /**
-     * 账号有真的登录邮箱（`false`：第三方登录注册的，还没有邮箱和密码，不能改密码；
-     * 先绑定邮箱，绑定时设的密码就是登录密码）
-     */
-    emailBound: profile.email_bound,
-    /** 绑定了的第三方登录 */
-    thirdParty: {
-      google: profile.google_bound,
-      github: profile.github_bound,
-      linuxdo: profile.linuxdo_bound,
-      oidc: profile.oidc_bound,
-      wechat: profile.wechat_bound,
-      dingtalk: profile.dingtalk_bound,
-    },
-  }));
+  .transform((profile) => {
+    const nestedBound = (key: string): boolean =>
+      Boolean(
+        profile.identities?.[key]?.bound ||
+          profile.auth_bindings?.[key]?.bound ||
+          profile.identity_bindings?.[key]?.bound,
+      );
+    return {
+      id: profile.id,
+      email: profile.email,
+      username: profile.username,
+      role: profile.role,
+      status: profile.status,
+      balance: profile.balance,
+      /** 冻结金额（美元）：任务结束后按实际用量结算；可用余额 + 冻结金额 = 总余额 */
+      frozenBalance: profile.frozen_balance,
+      concurrency: profile.concurrency,
+      createdAt: profile.created_at,
+      /** `data:image/...` 或 http(s) 地址；没设时 null */
+      avatarUrl: profile.avatar_url,
+      balanceNotify: {
+        enabled: profile.balance_notify_enabled,
+        thresholdType: (profile.balance_notify_threshold_type === "percentage"
+          ? "percentage"
+          : "fixed") as ThresholdType,
+        /** 没设时 null（用站点的默认阈值） */
+        threshold: profile.balance_notify_threshold,
+        extraEmails: profile.balance_notify_extra_emails,
+      },
+      totalRecharged: profile.total_recharged,
+      /**
+       * 账号有真的登录邮箱（`false`：第三方登录注册的，还没有邮箱和密码，不能改密码；
+       * 先绑定邮箱，绑定时设的密码就是登录密码）
+       */
+      emailBound: profile.email_bound,
+      /** 绑定了的第三方登录 */
+      thirdParty: {
+        google: profile.google_bound || nestedBound("google"),
+        github: profile.github_bound || nestedBound("github"),
+        linuxdo: profile.linuxdo_bound || nestedBound("linuxdo"),
+        oidc: profile.oidc_bound || nestedBound("oidc"),
+        wechat: profile.wechat_bound || nestedBound("wechat"),
+        qq: profile.qq_bound || nestedBound("qq"),
+        dingtalk: profile.dingtalk_bound || nestedBound("dingtalk"),
+      },
+    };
+  });
 
 type ParsedProfile = z.output<typeof ProfileSchema>;
 
@@ -113,6 +137,7 @@ export type Profile = Omit<ParsedProfile, "frozenBalance" | "thirdParty"> & {
     linuxdo: boolean;
     oidc: boolean;
     wechat: boolean;
+    qq?: boolean;
     dingtalk: boolean;
   };
 };
@@ -123,6 +148,7 @@ export type ThirdPartyProvider =
   | "oidc"
   | "linuxdo"
   | "wechat"
+  | "qq"
   | "dingtalk";
 
 const IdentityBindStartSchema = z

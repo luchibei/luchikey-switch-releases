@@ -36,6 +36,7 @@ import {
   AffiliateInvitees,
   AffiliateStats,
   AffiliateUnlockProgress,
+  hasInviteeSignupRewards,
 } from "./affiliateSections";
 
 export interface AffiliateDialogProps {
@@ -178,7 +179,10 @@ function AffiliateContent({ affiliate }: { affiliate: AffiliateQuery }) {
             {/* 刷新失败时照样显示上次的数字，说一声 */}
             {failed}
             <AffiliateInviteCard detail={detail} />
-            <AffiliateUnlockProgress totalRecharged={totalRecharged} />
+            <AffiliateUnlockProgress
+              totalRecharged={totalRecharged}
+              hasInviteeRewards={hasInviteeSignupRewards(detail)}
+            />
             <AffiliateInviteeRewards detail={detail} />
             <AffiliateStats detail={detail} />
             <AffiliateHowTo detail={detail} totalRecharged={totalRecharged} />

@@ -27,7 +27,7 @@ import {
 import { useRelayDashboard } from "../account/queries";
 
 const TILE_GRID_STYLE = {
-  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 170px), 1fr))",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
 } as const;
 /** 合计金额写几位小数（和网页控制台一样） */
 const TOTAL_COST_DIGITS = 4;
@@ -132,7 +132,7 @@ export function UsageStatTiles({
           value={formatCost(stats.actualCost, TOTAL_COST_DIGITS, locale)}
           hint={
             showStandard ? (
-              <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+              <span className="flex flex-col gap-0.5">
                 <span>
                   {t("luchikey.usage.stats.standardCost", {
                     amount: formatCost(
@@ -142,7 +142,6 @@ export function UsageStatTiles({
                     ),
                   })}
                 </span>
-                <span aria-hidden="true">·</span>
                 <span>{t("luchikey.usage.stats.costParity")}</span>
               </span>
             ) : (

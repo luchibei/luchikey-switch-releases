@@ -298,19 +298,21 @@ function EditKeyForm({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const prevStatusRef = useRef(apiKey.status);
+  const baselineActiveRef = useRef(baseline.active);
+  baselineActiveRef.current = baseline.active;
   // 弹窗内清零额度后网关可能把 quota_exhausted 自动恢复成 active：同步基准与未手动改过的状态开关
   useEffect(() => {
     if (prevStatusRef.current === apiKey.status) return;
     prevStatusRef.current = apiKey.status;
     const nextActive = apiKey.status === "active";
-    setBaseline((prevBaseline) => {
-      setValues((prevValues) =>
-        prevValues.active === prevBaseline.active
-          ? { ...prevValues, active: nextActive }
-          : prevValues,
-      );
-      return { ...prevBaseline, active: nextActive };
-    });
+    const prevBaselineActive = baselineActiveRef.current;
+    baselineActiveRef.current = nextActive;
+    setBaseline((prevBaseline) => ({ ...prevBaseline, active: nextActive }));
+    setValues((prevValues) =>
+      prevValues.active === prevBaselineActive
+        ? { ...prevValues, active: nextActive }
+        : prevValues,
+    );
   }, [apiKey.status]);
   const handleOutOfGroupChange = useCallback((models: readonly string[]) => {
     setOutOfGroupModels(models);

@@ -93,9 +93,9 @@ const zh: Messages = {
     capLimited: "受上限限制",
     drawnNote: "本次转盘抽中 {{drawn}}，受额度上限实际发放 {{credited}}",
     blockedDevice:
-      "当前设备今日已为其他账号领取签到奖励，本次签到已记录天数但未发放临时余额",
+      "当前设备已绑定其他账号领取签到奖励，本次签到已记录天数但未发放临时余额",
     blockedPayment:
-      "当前支付账户今日已为其他账号领取签到奖励，本次签到已记录天数但未发放临时余额",
+      "当前支付账户已绑定其他账号领取签到奖励，本次签到已记录天数但未发放临时余额",
     blockedGeneric: "本次签到已记录天数，但受设备或账号限制未发放临时余额",
     hybridUsageHint:
       "按量计费请求将按 {{percent}}% 混合比例同时扣减合格本金与签到临时余额，过期自动清零，不可用于购买订阅。",
@@ -230,9 +230,9 @@ const zhTW: Messages = {
     capLimited: "受上限限制",
     drawnNote: "本次轉盤抽中 {{drawn}}，受額度上限實際發放 {{credited}}",
     blockedDevice:
-      "目前裝置今日已為其他帳號領取簽到獎勵，本次簽到已紀錄天數但未發放臨時餘額",
+      "目前裝置已綁定其他帳號領取簽到獎勵，本次簽到已紀錄天數但未發放臨時餘額",
     blockedPayment:
-      "目前付款帳戶今日已為其他帳號領取簽到獎勵，本次簽到已紀錄天數但未發放臨時餘額",
+      "目前付款帳戶已綁定其他帳號領取簽到獎勵，本次簽到已紀錄天數但未發放臨時餘額",
     blockedGeneric: "本次簽到已紀錄天數，但受裝置或帳號限制未發放臨時餘額",
     hybridUsageHint:
       "按量計費請求將依 {{percent}}% 混合比例同時扣減合格本金與簽到臨時餘額，過期自動歸零，不可用於購買訂閱。",
@@ -368,9 +368,9 @@ const en: Messages = {
     capLimited: "Cap limited",
     drawnNote: "Wheel landed on {{drawn}}; credited {{credited}} under cap policy",
     blockedDevice:
-      "This device already claimed a check-in reward for another account today. Your streak is recorded without temp balance.",
+      "This device is already bound to another account for check-in rewards. Your streak is recorded without temp balance.",
     blockedPayment:
-      "This payment account already claimed a check-in reward for another account today. Your streak is recorded without temp balance.",
+      "This payment account is already bound to another account for check-in rewards. Your streak is recorded without temp balance.",
     blockedGeneric:
       "Your check-in day is recorded, but temp balance was skipped due to device or account binding limits.",
     hybridUsageHint:

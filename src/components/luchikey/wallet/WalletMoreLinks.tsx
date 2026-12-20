@@ -47,10 +47,10 @@ import { usePaymentCenter } from "./payment/PaymentCenter";
 import { useTopUpState } from "./payment/useTopUpState";
 
 /**
- * 一格最窄多宽：Windows 默认和最小窗口（白纸约 680–780px）里一排三格，五个入口排成 3 + 2；
- * 纸再宽才一排四格、五格。min(100%, …) 让纸窄过一格时也不撑出横向滚动。
+ * 一格最窄多宽：标准桌面白纸（~944px）下排 3 列，9 个入口恰好形成 3×3 均衡网格无孤卡；
+ * 窄窗口自动排 2 列，min(100%, …) 防止撑出横向滚动。
  */
-const LINK_TILE_MIN_WIDTH = 196;
+const LINK_TILE_MIN_WIDTH = 240;
 const LINK_GRID_STYLE: CSSProperties = {
   gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${LINK_TILE_MIN_WIDTH}px), 1fr))`,
 };
