@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { PillButton, StatusPill, StatusStrip } from "@/components/luchikey/kit";
 import type { V2MatrixData, V2MonitorRange } from "@/lib/api/relayStatus";
@@ -21,17 +21,21 @@ type CandyCheck = V2Item["candyChecks"][number];
 /** 紧凑行每个平台默认显示几行（含模型的维度可能上百行） */
 const COMPACT_VISIBLE = 10;
 
-/** 按平台分组（保持网关给的顺序） */
-function groupByPlatform(items: readonly V2Item[]): [string, V2Item[]][] {
-  return items.reduce<[string, V2Item[]][]>((acc, item) => {
+/** 按平台线性分组（O(N)，保持网关给的顺序） */
+export function groupByPlatform(
+  items: readonly V2Item[],
+): [string, V2Item[]][] {
+  const grouped = new Map<string, V2Item[]>();
+  for (const item of items) {
     const key = item.platform || "other";
-    const found = acc.find(([platform]) => platform === key);
-    return found
-      ? acc.map((entry) =>
-          entry === found ? [entry[0], [...entry[1], item]] : entry,
-        )
-      : [...acc, [key, [item]]];
-  }, []);
+    const bucket = grouped.get(key);
+    if (bucket) {
+      bucket.push(item);
+    } else {
+      grouped.set(key, [item]);
+    }
+  }
+  return Array.from(grouped.entries());
 }
 
 /** 含分组的维度丢掉没有分组 id 的行（同网页） */
@@ -62,7 +66,11 @@ export function V2MatrixView({
   onReportIssue,
 }: V2MatrixViewProps) {
   const { t } = useTranslation();
-  const items = visibleItems(data.items, groupBy);
+  const items = useMemo(
+    () => visibleItems(data.items, groupBy),
+    [data.items, groupBy],
+  );
+  const groupedByPlatform = useMemo(() => groupByPlatform(items), [items]);
   const bucketSeconds = data.coverage.bucketSeconds;
 
   if (items.length === 0) {
@@ -92,7 +100,7 @@ export function V2MatrixView({
   }
   return (
     <div className="flex flex-col gap-4">
-      {groupByPlatform(items).map(([platform, rows]) => (
+      {groupedByPlatform.map(([platform, rows]) => (
         <div key={platform} className="flex flex-col gap-2.5">
           <h2 className="m-0 text-[13px] font-bold text-[var(--lk-ink-3)]">
             {formatPlatformName(platform, t)}

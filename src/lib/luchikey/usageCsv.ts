@@ -1,7 +1,7 @@
 import { isRelayError } from "@/lib/api/relayAccount";
 import type { Page } from "@/lib/api/relayGateway";
 import type { UsageLog } from "@/lib/api/relayUsage";
-import type { DateSpan } from "./usageRange";
+import { localDaySpan, type DateSpan } from "./usageRange";
 
 /**
  * 用量明细导出成 CSV（和网页控制台的列一样，表格软件直接打开）：开头带 UTF-8 BOM，
@@ -114,7 +114,8 @@ export function buildUsageCsv(
 }
 
 export function usageCsvName(span: DateSpan): string {
-  return `usage_${span.startDate}_to_${span.endDate}.csv`;
+  const days = localDaySpan(span);
+  return `usage_${days.startDate}_to_${days.endDate}.csv`;
 }
 
 export interface ExportProgress {

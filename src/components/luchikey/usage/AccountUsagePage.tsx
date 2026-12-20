@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { ChartColumn, LogIn, RefreshCw, RotateCw } from "lucide-react";
 import {
   FormErrorAlert,
@@ -72,6 +72,8 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   const [granularityChoice, setGranularityChoice] = useState<
     "auto" | "hour" | "day"
   >("auto");
+  // 固定本次查看的时间锚点（仅在切换时间段、切换账号或点击刷新时推进），避免 `24h` RFC3339 时间戳每次重渲染变化导致循环请求
+  const [rangeAnchor, setRangeAnchor] = useState<Date>(() => new Date());
   const timezone = useMemo(localTimezone, []);
   const keys = useRelayKeys();
   const groups = useRelayGroups();
@@ -115,7 +117,7 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   // 按某把 Key、某个分组筛时，先等列表成功返回（看看还在不在）再查，避免报错期间放行陈旧筛选
   const filterDeps = resolveUsageFilterDependencyState(filters, keys, groups);
 
-  const now = new Date();
+  const now = rangeAnchor;
   const span = filterSpan(effective, now);
   const spanKey = span ? `${span.startDate}..${span.endDate}` : "";
   const prevSpanKeyRef = useRef(spanKey);
@@ -175,6 +177,7 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
       setModelChoices(null);
       setFilters(readUsageFilters());
       setLogSort(DEFAULT_USAGE_SORT);
+      setRangeAnchor(new Date());
     }
   }, [signedIn, currentOwner]);
   const freshModels = snapshot.isPlaceholderData
@@ -191,12 +194,16 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   }, [freshModels, scope, modelFiltered]);
 
   const update = (next: UsageFilters) => {
+    if (next.range !== filters.range) {
+      setRangeAnchor(new Date());
+    }
     setFilters(next);
     saveUsageFilters(next);
   };
 
-  // 刷新：明细和错误请求回到第一页再取（不把加载过的几十页全重取一遍，限流很紧）；同时刷新筛选依赖列表
+  // 刷新：推进时间锚点，明细和错误请求回到第一页再取（不把加载过的几十页全重取一遍，限流很紧）；同时刷新筛选依赖列表
   const refresh = () => {
+    setRangeAnchor(new Date());
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.keys,
     });
@@ -219,11 +226,10 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
       queryKey: [...relayQueryKeys.accountUsage, "traffic"],
     });
   };
-  const fetching =
-    stats.isFetching ||
-    snapshot.isFetching ||
-    logs.isFetching ||
-    filterDeps.isFetching;
+  const usageFetchingCount = useIsFetching({
+    queryKey: relayQueryKeys.accountUsage,
+  });
+  const fetching = usageFetchingCount > 0 || filterDeps.isFetching;
 
   return (
     <>

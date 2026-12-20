@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Globe,
   Headset,
   Languages,
   LifeBuoy,
@@ -40,6 +41,10 @@ import { useContactSupport } from "../support/contact/ContactCenter";
 import { useSupportCenter } from "../support/SupportCenter";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { LanguageRadioItems } from "./LanguageMenu";
+import {
+  MirrorOriginMenuItems,
+  useMirrorOriginSwitch,
+} from "./MirrorOriginMenu";
 import { useQuickLanguage } from "./useQuickLanguage";
 
 /** 标题条上的白色小胶囊（账号、登录） */
@@ -122,6 +127,7 @@ function AccountPill({
     changing: changingLanguage,
     change: changeLanguage,
   } = useQuickLanguage();
+  const mirror = useMirrorOriginSwitch(true);
   const currentLangEntry =
     LANGUAGES.find((item) => item.id === language) ?? LANGUAGES[0];
   const support = useSupportCenter();
@@ -254,6 +260,27 @@ function AccountPill({
               {t("luchikey.status.title")}
             </DropdownMenuItem>
           )}
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger
+              data-testid="lk-account-mirror-submenu"
+              className="min-[960px]:hidden"
+            >
+              <Globe className="me-2 h-4 w-4" aria-hidden />
+              <span className="flex-1 truncate">
+                {mirror.mirrorDomain?.display ??
+                  t("luchikey.shell.mirrorMenuLabel")}
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="min-w-[220px]">
+              <MirrorOriginMenuItems
+                availableOrigins={mirror.availableOrigins}
+                preferredOrigin={mirror.preferredOrigin}
+                effectiveOrigin={mirror.effectiveOrigin}
+                switching={mirror.switching}
+                onSelect={(target) => void mirror.selectMirror(target)}
+              />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
           <DropdownMenuSub>
             <DropdownMenuSubTrigger className="min-[1000px]:hidden">
               <Languages className="me-2 h-4 w-4" aria-hidden />

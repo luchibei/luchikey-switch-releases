@@ -176,10 +176,14 @@ export function RelaySetupDialog({
   };
 
   useEffect(() => {
-    latestKey.current = trimmedKey;
+    let cancelled = false;
+    latestKey.current = open ? trimmedKey : "";
+    setAccountKeyInfo({});
     if (!open || trimmedKey.length < MIN_KEY_LENGTH) {
       setCheck({ status: "idle" });
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
     setCheck({ status: "checking" });
     const accountOrigin = queryClient.getQueryData<RelayAccountStatus>(
@@ -187,7 +191,7 @@ export function RelaySetupDialog({
     )?.effectiveOrigin;
     const timer = setTimeout(() => {
       void checkRelayKey(trimmedKey, accountOrigin).then((result) => {
-        if (latestKey.current !== trimmedKey) return;
+        if (cancelled || latestKey.current !== trimmedKey) return;
         setCheck(result);
         if (
           !manualSelectionRef.current &&
@@ -198,7 +202,7 @@ export function RelaySetupDialog({
         }
         if (result.status === "ok") {
           void accountKeyContext(trimmedKey).then((ctx) => {
-            if (latestKey.current !== trimmedKey) return;
+            if (cancelled || latestKey.current !== trimmedKey) return;
             setAccountKeyInfo(ctx);
             if (
               !manualCodexImageRef.current &&
@@ -210,7 +214,10 @@ export function RelaySetupDialog({
         }
       });
     }, CHECK_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [open, trimmedKey, accountKeyContext, queryClient]);
 
   const toggleApp = (app: RelayAppId, checked: boolean) => {

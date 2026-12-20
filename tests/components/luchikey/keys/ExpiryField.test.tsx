@@ -31,6 +31,23 @@ describe("ExpiryField", () => {
     expect(resolveCreateExpiry("30", "", i18n.t.bind(i18n)).days).toBe(30);
   });
 
+  it("returns exact RFC3339 expiresAt for custom future time instead of rounding to days", () => {
+    const now = Date.parse("2026-06-01T10:00:00.000Z");
+    const future = new Date(now + 36 * 60 * 60 * 1000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const localInput = `${future.getFullYear()}-${pad(future.getMonth() + 1)}-${pad(future.getDate())}T${pad(future.getHours())}:${pad(future.getMinutes())}`;
+    const result = resolveCreateExpiry(
+      "custom",
+      localInput,
+      i18n.t.bind(i18n),
+      now,
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.days).toBeNull();
+    expect(result.expiresAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/);
+    expect(result.previewIso).toBe(result.expiresAt);
+  });
+
   it("refuses a custom time in the past", () => {
     const now = Date.parse("2026-06-01T10:00:00.000Z");
     const result = resolveCreateExpiry(

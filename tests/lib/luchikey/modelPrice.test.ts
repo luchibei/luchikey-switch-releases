@@ -7,10 +7,12 @@ import {
 import {
   GroupRatesSchema,
   ModelPricingSchema,
+  PlazaPerformanceSchema,
   type PricingGroup,
   type PricingModel,
 } from "@/lib/api/relayPricing";
 import {
+  convertModelAmount,
   formatModelAmount,
   formatMultiplier,
   formatSiteCnyAmount,
@@ -20,6 +22,8 @@ import {
   resolveBaseRate,
   resolveEffectiveRates,
   resolveIntervalPrices,
+  resolveOfficialDisplayCurrency,
+  resolveOfficialSourceCurrency,
   resolvePeakMultiplier,
   resolveTimePricingMultiplier,
 } from "@/lib/luchikey/modelPrice";
@@ -531,5 +535,108 @@ describe("modelPrice schemas and calculations", () => {
     expect(peakCost).toBeCloseTo(4.8); // 3 * 0.8 * 2
     expect(steadyCost).toBeCloseTo(3.0); // 3 * 1.0
     expect(peakCost).toBeGreaterThan(steadyCost);
+  });
+
+  it("avoids double-converting domestic CNY official pricing and computes accurate discount", () => {
+    const parsed = ModelPricingSchema.parse({
+      description: "",
+      mode: "v2",
+      performance_enabled: true,
+      usd_to_cny_rate: 7.2,
+      usd_to_cny_rate_defaulted: false,
+      currency: {
+        wallet_currency: "CNY",
+        wallet_unit_value: 1,
+        customer_currency: "CNY",
+        official_currency: "USD",
+      },
+      groups: [
+        {
+          id: 9,
+          name: "DeepSeek 专线",
+          platform: "deepseek",
+          rate_multiplier: 0.5,
+          models: [
+            {
+              name: "deepseek-chat",
+              platform: "deepseek",
+              pricing: {
+                billing_mode: "token",
+                input_price: 0.000002,
+                output_price: 0.000008,
+              },
+              official_pricing: {
+                currency: "CNY",
+                billing_mode: "token",
+                input_price: 0.000002,
+                output_price: 0.000008,
+                per_request_price: null,
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(parsed.mode).toBe("v2");
+    expect(parsed.performanceEnabled).toBe(true);
+    const official = parsed.groups[0].models[0].officialPricing;
+    expect(official?.currency).toBe("CNY");
+    expect(official?.billingMode).toBe("token");
+
+    // Source is CNY, display is CNY: must NOT multiply by 7.2 again
+    const source = resolveOfficialSourceCurrency(official);
+    const display = resolveOfficialDisplayCurrency(
+      official,
+      "deepseek-chat",
+      "deepseek",
+      parsed.currency,
+      7.2,
+    );
+    expect(source).toBe("CNY");
+    expect(display).toBe("CNY");
+    expect(formatModelAmount(2, display, 7.2, source)).toBe("¥2.00");
+
+    // Converting CNY -> USD divides by rate; USD -> CNY multiplies by rate
+    expect(convertModelAmount(7.2, "CNY", "USD", 7.2)).toEqual({
+      amount: 1,
+      currency: "USD",
+    });
+    expect(formatModelAmount(7.2, "USD", 7.2, "CNY")).toBe("$1.00");
+    expect(formatModelAmount(3, "CNY", 7.2, "USD")).toBe("¥21.60");
+
+    // Discount badge with CNY official price:
+    // Case A: CNY wallet (¥1/M vs ¥2/M official) => 5折
+    expect(
+      officialDiscountLabel(1.0, 0.000002, parsed.currency, 7.2, "CNY"),
+    ).toBe(5);
+    // Works even when usdToCnyRate is 0 because both are CNY
+    expect(
+      officialDiscountLabel(1.0, 0.000002, parsed.currency, 0, "CNY"),
+    ).toBe(5);
+    // Case B: USD wallet ($0.138889/M vs ¥2/M = $0.277778/M official) => 5折
+    expect(
+      officialDiscountLabel(
+        1 / 7.2,
+        0.000002,
+        { ...parsed.currency!, walletCurrency: "USD" },
+        7.2,
+        "CNY",
+      ),
+    ).toBe(5);
+
+    const perf = PlazaPerformanceSchema.parse({
+      start: "2026-12-20T00:00:00Z",
+      bucket_seconds: 3600,
+      summary: {
+        success_rate: 0.994,
+        avg_ttft_ms: 412,
+        avg_latency_ms: 1850,
+      },
+      buckets: [{ success_rate: 1, avg_ttft_ms: 390, avg_latency_ms: 1600 }],
+    });
+    expect(perf.summary?.successRate).toBeCloseTo(0.994);
+    expect(perf.summary?.avgTtftMs).toBe(412);
+    expect(perf.buckets).toHaveLength(1);
   });
 });

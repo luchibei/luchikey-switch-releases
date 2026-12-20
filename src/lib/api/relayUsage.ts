@@ -41,9 +41,9 @@ export type UsageBillingMode = (typeof USAGE_BILLING_MODES)[number];
 
 /** 用量的时间段和筛选 */
 export interface UsageQuery {
-  /** 本机日期 `YYYY-MM-DD` */
+  /** 本机日期 `YYYY-MM-DD` 或 RFC3339 时间戳（如近 24 小时精确窗口） */
   startDate: string;
-  /** 本机日期，包含当天 */
+  /** 本机日期（包含当天）或 RFC3339 时间戳 */
   endDate: string;
   /** IANA 时区（如 `Asia/Shanghai`） */
   timezone: string;
@@ -62,7 +62,7 @@ export interface UsageQuery {
 /** 趋势按小时还是按天 */
 export type UsageGranularity = "hour" | "day";
 
-function filterQuery(query: UsageQuery): Record<string, string> {
+export function usageFilterQuery(query: UsageQuery): Record<string, string> {
   return {
     start_date: query.startDate,
     end_date: query.endDate,
@@ -515,6 +515,13 @@ const PublicSettingsSchema = z
     codex_image_fallback_enabled: bool(),
     codex_image_fallback_group_name: optionalStr(),
     codex_image_fallback_price: optionalNum(),
+    // v1.0.54 网页对齐开关（老网关缺省时 api_key_multi_group_enabled 默认 true）
+    invoice_enabled: bool(),
+    available_channels_enabled: bool(),
+    model_plaza_mode: str("v1"),
+    api_key_multi_group_enabled: bool(true),
+    agent_reseller_enabled: bool(),
+    video_tasks_enabled: bool(),
   })
   .transform((settings) => ({
     errorRequestsVisible: settings.allow_user_view_error_requests,
@@ -621,6 +628,18 @@ const PublicSettingsSchema = z
     codexImageFallbackGroupName:
       settings.codex_image_fallback_group_name?.trim() || null,
     codexImageFallbackPrice: settings.codex_image_fallback_price ?? null,
+    /** 自助开票功能开关 */
+    invoiceEnabled: settings.invoice_enabled,
+    /** 可用渠道页签开关（线上无渠道行时默认关闭） */
+    availableChannelsEnabled: settings.available_channels_enabled,
+    /** 模型广场模式（v1 / v2） */
+    modelPlazaMode: settings.model_plaza_mode,
+    /** API Key 多分组开关（老网关未下发时默认开启） */
+    apiKeyMultiGroupEnabled: settings.api_key_multi_group_enabled,
+    /** 代理商分销门户开关 */
+    agentResellerEnabled: settings.agent_reseller_enabled,
+    /** 视频任务历史开关 */
+    videoTasksEnabled: settings.video_tasks_enabled,
   }));
 
 export type GatewaySettings = z.output<typeof PublicSettingsSchema>;
@@ -645,6 +664,12 @@ export const DEFAULT_USAGE_SORT: UsageSort = {
   order: "desc",
 };
 
+export interface ExportUsageCsvResult {
+  saved: boolean;
+  path?: string | null;
+  filename: string;
+}
+
 export const usageApi = {
   list: (
     query: UsageQuery,
@@ -654,7 +679,7 @@ export const usageApi = {
   ): Promise<Page<UsageLog>> =>
     relayCall("usage.list", page(UsageLogSchema), {
       query: {
-        ...filterQuery(query),
+        ...usageFilterQuery(query),
         page: String(pageNumber),
         page_size: String(pageSize),
         sort_by: sort.by,
@@ -663,7 +688,7 @@ export const usageApi = {
     }),
 
   stats: (query: UsageQuery): Promise<UsageStats> =>
-    relayCall("usage.stats", StatsSchema, { query: filterQuery(query) }),
+    relayCall("usage.stats", StatsSchema, { query: usageFilterQuery(query) }),
 
   /** 首页 / 概览的模型消耗分布 */
   dashboardModels: (params?: DashboardModelsParams): Promise<UsageShare[]> => {
@@ -685,7 +710,7 @@ export const usageApi = {
   ): Promise<UsageSnapshot> =>
     relayCall("usage.snapshot", SnapshotSchema, {
       query: {
-        ...filterQuery(query),
+        ...usageFilterQuery(query),
         granularity,
         include_trend: "true",
         include_model_stats: "true",
@@ -738,6 +763,12 @@ export const usageApi = {
   /** 用量明细的显示开关（缓存命中率、上游回应模型） */
   displaySettings: (): Promise<UsageDisplaySettings> =>
     relayCall("settings.public", UsageDisplaySettingsSchema),
+
+  /** 单次请求由网关服务端导出 CSV 并弹出保存对话框 */
+  exportCsv: (query: UsageQuery): Promise<ExportUsageCsvResult> =>
+    invoke<ExportUsageCsvResult>("relay_export_usage_csv", {
+      query: usageFilterQuery(query),
+    }),
 
   /** 弹出保存对话框写 CSV；用户取消时 null，否则是保存的路径 */
   saveCsv: (defaultName: string, content: string): Promise<string | null> =>

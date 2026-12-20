@@ -71,10 +71,10 @@ export async function getCurrentVersion(): Promise<string> {
 }
 
 /**
- * Rust `app_update.rs` 单源超时 14s，外层总超时 `n * 14s + 5s`（3 源 47s、4 源 61s；
- * 触发 `no_proxy` 直连回退时最多两轮 94s~122s）。前端兜底超时须高于 122s，避免腰斩。
+ * Rust `app_update.rs` 单源超时 14s，外层总超时 `n * 14s + 5s`（5 源 75s；
+ * 触发 `no_proxy` 直连回退时最多两轮 150s）。前端兜底超时须高于 150s，避免提前腰斩第 2 轮。
  */
-export const DEFAULT_CHECK_TIMEOUT_MS = 130_000;
+export const DEFAULT_CHECK_TIMEOUT_MS = 160_000;
 
 export class UpdateCheckTimeoutError extends Error {
   readonly code = "UPDATE_CHECK_TIMEOUT" as const;

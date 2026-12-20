@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { FileDown, X } from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
+import { isRelayError } from "@/lib/api/relayAccount";
 import {
   USAGE_EXPORT_PAGE_SIZE,
   usageApi,
@@ -29,9 +30,30 @@ import { loadUsageDisplaySettings } from "./useUsageDisplaySettings";
 
 const MAX_CSV_MB = MAX_CSV_BYTES / (1024 * 1024);
 
+/** 仅当老网关/旧后端返回 404 / 未支持时才回退客户端分页导出，避免把 429/鉴权/网络错误掩盖 */
+function shouldFallbackToClientExport(error: unknown): boolean {
+  if (isRelayError(error)) {
+    return (
+      error.kind === "notFound" ||
+      error.status === 404 ||
+      error.status === 405 ||
+      error.status === 501
+    );
+  }
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  return /unknown command|command .* not found|404|not implemented|unsupported/i.test(
+    message,
+  );
+}
+
 /**
- * 导出 CSV：按当前的时间段和筛选一页一页取（每页 1000 条，从旧到新、不并发），边取边转成
- * CSV 行（列与网页控制台一致，见 usageExportCsv），再弹保存对话框；文件里从新到旧排。进行中显示第几页、可以取消；离开用量页也会停（切到「错误请求」不停）。
+ * 导出 CSV：优先调用后端 `relay_export_usage_csv`（单次请求直出服务端流式 CSV）；
+ * 仅在老网关返回 404/不支持时回退按页拉取并在客户端拼装 CSV。进行中显示状态并支持取消。
  */
 export function ExportUsageButton({
   query,
@@ -72,6 +94,44 @@ export function ExportUsageButton({
     reportExportBusy(true);
     setProgress({ page: 0, pages: 0 });
     try {
+      let fallbackToClient = false;
+      if (typeof usageApi.exportCsv === "function") {
+        try {
+          const serverResult = await usageApi.exportCsv(query);
+          if (
+            abort.signal.aborted ||
+            !isSameSessionTarget(queryClient, target)
+          ) {
+            return;
+          }
+          if (!serverResult?.saved) {
+            return;
+          }
+          toast.success(
+            t("luchikey.usage.export.savedServer", {
+              path: serverResult.path ?? serverResult.filename,
+            }),
+          );
+          return;
+        } catch (serverError) {
+          if (
+            abort.signal.aborted ||
+            !isSameSessionTarget(queryClient, target)
+          ) {
+            throw new ExportCancelled();
+          }
+          if (shouldFallbackToClientExport(serverError)) {
+            fallbackToClient = true;
+          } else {
+            throw serverError;
+          }
+        }
+      } else {
+        fallbackToClient = true;
+      }
+
+      if (!fallbackToClient) return;
+
       const display = await loadUsageDisplaySettings(queryClient);
       const result = await buildUsageExport(
         (page) => {

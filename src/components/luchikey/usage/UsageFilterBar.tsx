@@ -27,6 +27,7 @@ import {
   MAX_SPAN_DAYS,
   USAGE_RANGES,
   localDay,
+  localDaySpan,
   spanFor,
   spanProblem,
   type UsageRange,
@@ -80,11 +81,13 @@ export function UsageFilterBar({
       set({ range });
       return;
     }
-    // 自定义从当前时间段开始改
+    // 自定义从当前时间段开始改（RFC3339 精确窗口需换回本机日期供 <input type="date"> 使用）
     const current =
       filters.range === "custom" && filters.custom
         ? filters.custom
-        : spanFor(filters.range === "custom" ? "7d" : filters.range, now);
+        : localDaySpan(
+            spanFor(filters.range === "custom" ? "7d" : filters.range, now),
+          );
     set({ range, custom: current });
   };
 

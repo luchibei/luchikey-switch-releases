@@ -16,6 +16,7 @@ import {
 } from "@/lib/luchikey/modelPrice";
 import { billingRateFor, resolveMediaTiers } from "@/lib/luchikey/priceTiers";
 import { CopyModelButton } from "./PriceFilters";
+import { GroupPerformanceStrip } from "./GroupPerformanceStrip";
 import { PriceModelRow } from "./PriceModelRow";
 import { buildPrimaryLines } from "./priceLines";
 
@@ -36,6 +37,7 @@ interface ByModelListProps {
   bindableGroupIds?: ReadonlySet<number>;
   serverTimezone?: string;
   serverUtcOffset?: string;
+  performanceEnabled?: boolean;
   copiedModel: string | null;
   onCopyModel: (name: string) => void;
 }
@@ -49,6 +51,7 @@ export function ByModelList({
   bindableGroupIds,
   serverTimezone,
   serverUtcOffset,
+  performanceEnabled = false,
   copiedModel,
   onCopyModel,
 }: ByModelListProps) {
@@ -226,7 +229,7 @@ export function ByModelList({
                     key={`${opt.group.id}-${opt.model.platform}-${opt.model.name}`}
                     className="flex flex-col gap-1"
                   >
-                    <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--lk-ink-2)]">
+                    <div className="flex flex-wrap items-center gap-2 text-[12px] font-semibold text-[var(--lk-ink-2)]">
                       <span>{opt.group.name}</span>
                       {opt.showcaseOnly ? (
                         <StatusPill tone="warn">
@@ -238,6 +241,15 @@ export function ByModelList({
                             {t("luchikey.pricing.exclusiveTag")}
                           </StatusPill>
                         )
+                      )}
+                      {performanceEnabled && (
+                        <GroupPerformanceStrip
+                          groupId={opt.group.id}
+                          platform={opt.model.platform || opt.group.platform}
+                          model={opt.model.name}
+                          enabled={expanded && performanceEnabled}
+                          compact
+                        />
                       )}
                     </div>
                     <PriceModelRow

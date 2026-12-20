@@ -312,4 +312,56 @@ describe("PriceModelRow", () => {
     expect(screen.getByText("仅输入计费")).toBeInTheDocument();
     expect(screen.queryByText(/输出/)).toBeNull();
   });
+
+  it("keeps native CNY official pricing unconverted and computes accurate discount badge", () => {
+    const group = makeGroup({
+      platform: "deepseek",
+      rateMultiplier: 0.5,
+    });
+    const model = makeModel({
+      name: "deepseek-chat",
+      platform: "deepseek",
+      pricing: {
+        ...makeModel().pricing!,
+        inputPrice: 0.000002,
+        outputPrice: 0.000008,
+      },
+      officialPricing: {
+        currency: "CNY",
+        billingMode: "token",
+        inputPrice: 0.000002,
+        outputPrice: 0.000008,
+        cacheWritePrice: null,
+        cacheWrite1hPrice: null,
+        cacheWrite12hPrice: null,
+        cacheReadPrice: 0.0000002,
+        perRequestPrice: null,
+        intervals: [],
+      },
+    });
+    render(
+      <PriceModelRow
+        group={group}
+        model={model}
+        usdToCnyRate={7.2}
+        currencyMeta={{
+          walletCurrency: "CNY",
+          walletUnitValue: 1,
+          customerCurrency: "CNY",
+          officialCurrency: "CNY",
+          officialPlatformCurrencies: {},
+          officialModelCurrencies: {},
+        }}
+        copiedModel={null}
+        onCopyModel={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText("官方 输入 ¥2.00 / 1M · 输出 ¥8.00 / 1M"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("官方缓存 读 ¥0.20 / 1M")).toBeInTheDocument();
+    expect(screen.getByText("约官方 5 折")).toBeInTheDocument();
+    expect(screen.queryByText(/14\.40/)).toBeNull();
+  });
 });

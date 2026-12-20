@@ -23,6 +23,7 @@ const usageApi = vi.hoisted(() => ({
   errors: vi.fn(),
   errorDetail: vi.fn(),
   publicSettings: vi.fn(),
+  exportCsv: vi.fn(),
   saveCsv: vi.fn(),
   keyDaily: vi.fn(),
 }));
@@ -232,6 +233,9 @@ beforeEach(() => {
   });
   usageApi.errors.mockReset();
   usageApi.errorDetail.mockReset();
+  usageApi.exportCsv
+    .mockReset()
+    .mockRejectedValue({ kind: "notFound", status: 404, message: "Not Found" });
   usageApi.saveCsv.mockReset().mockResolvedValue("C:/x/usage.csv");
   trafficApi.report.mockReset().mockResolvedValue({
     uploadBytes: 0,
@@ -386,6 +390,23 @@ describe("AccountUsagePage", () => {
       order: "asc",
     });
     expect(toast.success).toHaveBeenCalledWith("已导出 2 条到 C:/x/usage.csv");
+  });
+
+  it("uses server-side exportCsv in a single request when supported", async () => {
+    usageApi.exportCsv.mockResolvedValueOnce({
+      saved: true,
+      path: "C:/x/server-usage.csv",
+      filename: "server-usage.csv",
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByRole("button", { name: /^claude-sonnet-4-5/ });
+    await user.click(screen.getByRole("button", { name: "导出 CSV" }));
+    await waitFor(() => expect(usageApi.exportCsv).toHaveBeenCalledTimes(1));
+    expect(usageApi.saveCsv).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith(
+      "已导出 CSV 到 C:/x/server-usage.csv",
+    );
   });
 
   it("shows failed requests and their details when the site allows it", async () => {
