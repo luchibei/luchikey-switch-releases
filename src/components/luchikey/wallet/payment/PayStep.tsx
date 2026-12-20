@@ -136,8 +136,10 @@ export function PayStep({
   // 付了款但券冲突、等人工核对：先于「已付款」「已结束」两个分支（本地取消成功的不算）
   const review = !cancelled && watch.order?.reviewRequired === true;
   const isSubscription = order.orderType === "subscription";
-  // 订单结束后能不能「重新充值」：订阅单不行，网关关了充值也不行（点进去付不了）
-  const canTopUpAgain = useTopUpState() === "available" && !isSubscription;
+  const isInvoiceFee = order.orderType === "invoice_fee";
+  // 订单结束后能不能「重新充值」：订阅单、开票服务费单不行，网关关了充值也不行（点进去付不了）
+  const canTopUpAgain =
+    useTopUpState() === "available" && !isSubscription && !isInvoiceFee;
   const method = methodLabel(t, order.paymentType);
   const payAmount = formatPayAmount(order.payAmount, order.currency, locale);
   const expiredCrypto =
@@ -187,8 +189,8 @@ export function PayStep({
       void queryClient.invalidateQueries({
         queryKey: ["luchikey-relay", "payment-orders"],
       });
-      if (!credited && !isSubscription) {
-        // 付了、网关还在入账：让钱包接着盯余额，真加上时由它提示（订阅不加钱包余额，不用盯余额）
+      if (!credited && !isSubscription && !isInvoiceFee) {
+        // 付了、网关还在入账：让钱包接着盯余额，真加上时由它提示（订阅与开票服务费不加钱包余额）
         watchRecharge();
       }
     }
@@ -202,11 +204,15 @@ export function PayStep({
         queryKey: ["luchikey-relay", "payment-orders"],
       });
       toast.success(
-        isSubscription
-          ? t("luchikey.subscriptions.subPaidNotice")
-          : t("luchikey.pay.arrived", {
-              amount: formatUsd(order.amount, locale),
-            }),
+        isInvoiceFee
+          ? t("luchikey.invoiceFeeOrder.paidTitle", {
+              defaultValue: "开票服务费已支付",
+            })
+          : isSubscription
+            ? t("luchikey.subscriptions.subPaidNotice")
+            : t("luchikey.pay.arrived", {
+                amount: formatUsd(order.amount, locale),
+              }),
       );
     }
   }, [
@@ -215,6 +221,7 @@ export function PayStep({
     kind,
     credited,
     isSubscription,
+    isInvoiceFee,
     order.orderId,
     order.amount,
     locale,
@@ -223,7 +230,7 @@ export function PayStep({
     watchRecharge,
     stopRechargeWatch,
   ]);
-  useCreditedRefresh(credited, isSubscription);
+  useCreditedRefresh(credited, isSubscription, isInvoiceFee);
   // 用了券的单结束了（付了 → 券已使用；过期、失败 → 网关把券退回来）：券包和选券列表跟着刷新
   const couponSettledRef = useRef(false);
   const usedCoupon = Boolean(watch.order?.coupon);
@@ -466,8 +473,11 @@ export function PayStep({
               remaining={remaining}
               watchTimedOut={watch.watchTimedOut}
               isSubscription={isSubscription}
+              isInvoiceFee={isInvoiceFee}
               credited={
-                isSubscription ? payAmount : formatUsd(order.amount, locale)
+                isSubscription || isInvoiceFee
+                  ? payAmount
+                  : formatUsd(order.amount, locale)
               }
               orderNo={order.outTradeNo}
             />
@@ -547,12 +557,14 @@ function StatusLine({
   remaining,
   watchTimedOut,
   isSubscription,
+  isInvoiceFee,
   credited,
   orderNo,
 }: {
   remaining: number | null;
   watchTimedOut?: boolean;
   isSubscription?: boolean;
+  isInvoiceFee?: boolean;
   credited: string;
   orderNo: string;
 }) {
@@ -569,9 +581,14 @@ function StatusLine({
             aria-hidden="true"
             className="h-2 w-2 rounded-full bg-[var(--lk-link)] motion-safe:animate-pulse"
           />
-          {isSubscription
-            ? `${t("luchikey.subscriptions.orderTypeSubscription")} · ${credited}`
-            : t("luchikey.pay.waiting", { credited })}
+          {isInvoiceFee
+            ? t("luchikey.invoiceFeeOrder.waitingStatus", {
+                amount: credited,
+                defaultValue: `等待支付开票服务费 · ${credited}`,
+              })
+            : isSubscription
+              ? `${t("luchikey.subscriptions.orderTypeSubscription")} · ${credited}`
+              : t("luchikey.pay.waiting", { credited })}
         </p>
       )}
       <p className="lk-num m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">

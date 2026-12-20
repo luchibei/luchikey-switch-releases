@@ -88,15 +88,17 @@ function bonusTiers(info: CheckoutInfo): BonusTier[] {
     : info.bonusTiers;
 }
 
-/** 金额对这种方式行不行（总的上下限只用来挑快捷金额；按这种方式含手续费的实付算） */
+/** 金额对这种方式行不行（渠道限额与全局上下限取交集；按这种方式含手续费的实付算） */
 function amountProblemText(
   t: TFunction,
   amount: number,
   method: PayMethod,
   quote: TopUpQuote,
   locale: string,
+  globalMin: number,
+  globalMax: number,
 ): string | null {
-  const issue = amountProblem(amount, method, quote);
+  const issue = amountProblem(amount, method, quote, { globalMin, globalMax });
   if (!issue) return null;
   if (issue.kind === "precision") {
     return t("luchikey.pay.precision", { digits: issue.digits });
@@ -210,7 +212,15 @@ export function AmountForm(props: AmountFormProps) {
       : null;
   const problem =
     selected && validAmount && quote
-      ? amountProblemText(t, amount, selected, quote, locale)
+      ? amountProblemText(
+          t,
+          amount,
+          selected,
+          quote,
+          locale,
+          info.globalMin,
+          info.globalMax,
+        )
       : null;
   const coupon = useTopUpCoupon({
     enabled: !closed && !card,
@@ -226,8 +236,17 @@ export function AmountForm(props: AmountFormProps) {
       multiplier: info.multiplier,
       mode: effectiveMode,
       globalFeeRate: info.globalFeeRate,
+      globalMin: info.globalMin,
+      globalMax: info.globalMax,
     }),
-    [tiers, info.multiplier, effectiveMode, info.globalFeeRate],
+    [
+      tiers,
+      info.multiplier,
+      effectiveMode,
+      info.globalFeeRate,
+      info.globalMin,
+      info.globalMax,
+    ],
   );
   const issues = useMemo(() => {
     const map = new Map<string, MethodIssue | null>();
@@ -274,7 +293,10 @@ export function AmountForm(props: AmountFormProps) {
     });
   const allOverLimitText = useMemo(() => {
     if (!allOverLimit) return null;
-    const range = payableRange(names, methods, currency);
+    const range = payableRange(names, methods, currency, {
+      globalMin: info.globalMin,
+      globalMax: info.globalMax,
+    });
     const fmt = (v: number) =>
       formatPayAmount(v, currency, locale).replace(/\.0+$/, "");
     const rangeText =
@@ -291,7 +313,7 @@ export function AmountForm(props: AmountFormProps) {
     return rangeText
       ? t("luchikey.pay.noMethodForAmount", { range: rangeText })
       : null;
-  }, [allOverLimit, names, methods, currency, locale, t]);
+  }, [allOverLimit, names, methods, currency, info.globalMin, info.globalMax, locale, t]);
   const cardOnly = useMemo(
     () => cardOnlyCurrencies(names, methods),
     [names, methods],

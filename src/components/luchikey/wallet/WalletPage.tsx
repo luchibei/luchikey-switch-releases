@@ -23,11 +23,14 @@ import { WalletMoreLinks } from "./WalletMoreLinks";
 export function WalletPage({
   onOpenUsage,
   onOpenPrices,
+  onOpenInvoices,
 }: {
   /** 打开应用里的用量页（「使用记录」） */
   onOpenUsage?: () => void;
   /** 打开应用里的模型价格页 */
   onOpenPrices?: () => void;
+  /** 打开应用里的自助开票页 */
+  onOpenInvoices?: () => void;
 } = {}) {
   const { t } = useTranslation();
   const { signedIn, loading, status } = useRelayAccount();
@@ -87,6 +90,7 @@ export function WalletPage({
             <WalletMoreLinks
               onOpenUsage={onOpenUsage}
               onOpenPrices={onOpenPrices}
+              onOpenInvoices={onOpenInvoices}
             />
           )}
           {/* 换账号时整节重新挂载：里面的筛选、对话框都复位 */}

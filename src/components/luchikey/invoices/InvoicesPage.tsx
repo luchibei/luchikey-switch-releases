@@ -1,0 +1,1336 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  Bookmark,
+  Download,
+  Info,
+  LogIn,
+  Plus,
+  ReceiptText,
+  RefreshCw,
+  TriangleAlert,
+} from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import {
+  ChipGroup,
+  FormErrorAlert,
+  PillButton,
+  RoundBadge,
+  SegmentedSwitch,
+  SheetHeader,
+  StatusPill,
+} from "@/components/luchikey/kit";
+import {
+  INVOICE_STATUSES,
+  invoicesApi,
+  type Invoice,
+  type InvoiceFileKind,
+  type InvoiceOrder,
+  type InvoiceSourceType,
+  type InvoiceStatus,
+} from "@/lib/api/relayInvoices";
+import {
+  fetchShopBridgeOrders,
+  type ShopBridgeOrder,
+} from "@/lib/api/relayShopBridge";
+import { formatDateTime } from "@/lib/luchikey/format";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import type { GlobalPage } from "@/lib/navigation";
+import { toast } from "@/lib/toast";
+import { useRelayAccount } from "../account/RelayAccountProvider";
+import { relayQueryKeys } from "../account/queries";
+import { methodLabel } from "../wallet/payment/paymentText";
+import {
+  InvoiceApplyDialog,
+  fromGatewayOrder,
+  fromShopOrder,
+  type SelectedApplyOrder,
+} from "./InvoiceApplyDialog";
+import {
+  InvoiceDetailDialog,
+  runInvoiceFileDownload,
+} from "./InvoiceDetailDialog";
+import { InvoiceEditDialog } from "./InvoiceEditDialog";
+import { InvoiceFeePayDialog } from "./InvoiceFeePayDialog";
+import { InvoiceProfilesDialog } from "./InvoiceProfilesDialog";
+import {
+  FeeRefundStatusPill,
+  InvoiceSourceBadge,
+  InvoiceStatusPill,
+} from "./InvoiceStatusPill";
+import {
+  formatCny,
+  invoiceBlockedReasonText,
+  invoiceStatusLabel,
+} from "./invoiceFormat";
+import {
+  subscribeInvoiceIntent,
+  takeInvoiceIntent,
+  type InvoiceDeepLink,
+} from "./invoiceIntent";
+import {
+  invoiceQueryKeys,
+  useInvoiceList,
+  useInvoiceOrders,
+  useInvoiceSummary,
+  useShopBridgeOrders,
+} from "./invoiceQueries";
+
+export function InvoicesPage({
+  onNavigate: _onNavigate,
+}: {
+  onNavigate?: (page: GlobalPage) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
+  const queryClient = useQueryClient();
+  const { signedIn, loading, openLogin, reportError } = useRelayAccount();
+
+  const summaryQuery = useInvoiceSummary(signedIn);
+  const summary = summaryQuery.data;
+  const maxOrders = summary?.maxOrders ?? 100;
+
+  // 订单来源切换：切换时严格清空已选订单，避免跨来源混选（INVOICE_CROSS_SOURCE_MIXED）
+  const [source, setSource] = useState<InvoiceSourceType>("gateway");
+  const [gatewaySelection, setGatewaySelection] = useState<
+    Map<number, InvoiceOrder>
+  >(() => new Map());
+  const [shopSelection, setShopSelection] = useState<
+    Map<string, ShopBridgeOrder>
+  >(() => new Map());
+
+  const [statusFilter, setStatusFilter] = useState<InvoiceStatus | "">("");
+  const [invoicePage, setInvoicePage] = useState(1);
+
+  const [gatewayState, setGatewayState] = useState<"" | "eligible" | "invoiced">(
+    "",
+  );
+  const [gatewayPage, setGatewayPage] = useState(1);
+  const [shopOnlyInvoicable, setShopOnlyInvoicable] = useState(false);
+  const [shopPage, setShopPage] = useState(1);
+
+  const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
+
+  // 对话框状态
+  const [profilesOpen, setProfilesOpen] = useState(false);
+  const [applyOpen, setApplyOpen] = useState(false);
+  const [applyOrders, setApplyOrders] = useState<SelectedApplyOrder[]>([]);
+  const [feePayInvoice, setFeePayInvoice] = useState<Invoice | null>(null);
+  const [detailTarget, setDetailTarget] = useState<Invoice | null>(null);
+  const [editTarget, setEditTarget] = useState<Invoice | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<Invoice | null>(null);
+  const [cancellingId, setCancellingId] = useState<number | null>(null);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+
+  const listQuery = useInvoiceList(statusFilter, invoicePage, signedIn);
+  const gatewayOrdersQuery = useInvoiceOrders(
+    gatewayState,
+    gatewayPage,
+    20,
+    signedIn && source === "gateway",
+  );
+  const shopOrdersQuery = useShopBridgeOrders(
+    shopOnlyInvoicable,
+    shopPage,
+    20,
+    signedIn && source === "shop",
+  );
+
+  const handleSourceChange = useCallback((next: InvoiceSourceType) => {
+    setSource(next);
+    setGatewaySelection(new Map());
+    setShopSelection(new Map());
+    setDeepLinkNotice(null);
+  }, []);
+
+  const refreshAll = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: invoiceQueryKeys.all });
+    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
+  }, [queryClient]);
+
+  // 消费来自「我的订单 / 商店订单」的深链意图
+  const consumeDeepLink = useCallback(
+    async (intent: InvoiceDeepLink) => {
+      if (!signedIn || !summary) return;
+      const targetSource: InvoiceSourceType = intent.source ?? "gateway";
+      setSource(targetSource);
+      setGatewaySelection(new Map());
+      setShopSelection(new Map());
+      setDeepLinkNotice(null);
+
+      const orderLabel =
+        intent.orderNo ?? (intent.orderId ? `#${intent.orderId}` : "");
+      if (!orderLabel) return;
+
+      if (!summary.enabled) {
+        setDeepLinkNotice(
+          t("luchikey.invoices.orders.deepLinkDisabled", {
+            order: orderLabel,
+            defaultValue: `当前暂不开放新的开票申请，无法为订单 ${orderLabel} 发起开票。`,
+          }),
+        );
+        return;
+      }
+
+      try {
+        if (targetSource === "gateway" && intent.orderId) {
+          const res = await invoicesApi.orders({
+            ids: [intent.orderId],
+            page: 1,
+            pageSize: 1,
+          });
+          const found = res.items.find((o) => o.id === intent.orderId);
+          if (found?.eligible) {
+            setGatewaySelection(new Map([[found.id, found]]));
+            setApplyOrders([fromGatewayOrder(found)]);
+            setApplyOpen(true);
+            return;
+          }
+        } else if (targetSource === "shop" && intent.orderNo) {
+          const res = await fetchShopBridgeOrders({
+            page: 1,
+            pageSize: 100,
+            invoicableOnly: true,
+          });
+          const found = res.items.find((o) => o.orderNo === intent.orderNo);
+          if (found?.invoiceEligible) {
+            setShopSelection(new Map([[found.orderNo, found]]));
+            setApplyOrders([fromShopOrder(found)]);
+            setApplyOpen(true);
+            return;
+          }
+        }
+        setDeepLinkNotice(
+          t("luchikey.invoices.orders.deepLinkIneligible", {
+            order: orderLabel,
+            defaultValue: `跳转的订单 ${orderLabel} 暂不满足开票条件或已关联发票。`,
+          }),
+        );
+      } catch {
+        setDeepLinkNotice(
+          t("luchikey.invoices.orders.deepLinkIneligible", {
+            order: orderLabel,
+            defaultValue: `跳转的订单 ${orderLabel} 暂不满足开票条件或已关联发票。`,
+          }),
+        );
+      }
+    },
+    [signedIn, summary, t],
+  );
+
+  useEffect(() => {
+    if (!signedIn || !summary) return;
+    const run = () => {
+      const intent = takeInvoiceIntent();
+      if (intent) void consumeDeepLink(intent);
+    };
+    run();
+    return subscribeInvoiceIntent(run);
+  }, [signedIn, summary, consumeDeepLink]);
+
+  const selectedCount =
+    source === "gateway" ? gatewaySelection.size : shopSelection.size;
+  const selectedTotal = useMemo(() => {
+    const cents =
+      source === "gateway"
+        ? Array.from(gatewaySelection.values()).reduce(
+            (sum, o) => sum + Math.round(o.payAmount * 100),
+            0,
+          )
+        : Array.from(shopSelection.values()).reduce(
+            (sum, o) => sum + Math.round(o.totalAmount * 100),
+            0,
+          );
+    return cents / 100;
+  }, [source, gatewaySelection, shopSelection]);
+
+  const openApplyWithCurrentSelection = () => {
+    const picked =
+      source === "gateway"
+        ? Array.from(gatewaySelection.values()).map(fromGatewayOrder)
+        : Array.from(shopSelection.values()).map(fromShopOrder);
+    setApplyOrders(picked);
+    setApplyOpen(true);
+  };
+
+  const handleConfirmCancel = async (invoice: Invoice) => {
+    setCancelTarget(null);
+    setCancellingId(invoice.id);
+    try {
+      await invoicesApi.cancel(invoice.id);
+      toast.success(
+        t("luchikey.invoices.list.cancelledToast", {
+          defaultValue: "开票申请已取消",
+        }),
+      );
+      if (detailTarget?.id === invoice.id) setDetailTarget(null);
+      refreshAll();
+    } catch (error) {
+      toast.error(relayErrorMessage(t, error));
+      reportError(error);
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
+  const handleDownloadFile = async (invoice: Invoice, kind: InvoiceFileKind) => {
+    const key = `${invoice.id}:${kind}`;
+    if (downloadingKey !== null) return;
+    setDownloadingKey(key);
+    try {
+      await runInvoiceFileDownload(t, invoice.id, kind, reportError);
+    } finally {
+      setDownloadingKey(null);
+    }
+  };
+
+  const refreshing =
+    summaryQuery.isFetching ||
+    listQuery.isFetching ||
+    (source === "gateway"
+      ? gatewayOrdersQuery.isFetching
+      : shopOrdersQuery.isFetching);
+
+  return (
+    <>
+      <SheetHeader
+        className="px-[30px] pt-6"
+        icon={ReceiptText}
+        tone="blue"
+        title={t("luchikey.invoices.title", { defaultValue: "自助开票" })}
+        subtitle={t("luchikey.invoices.subtitle", {
+          defaultValue: "合并开具中转站充值或官方代充发票，支持管理常用抬头与本地下载",
+        })}
+        actions={
+          signedIn ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <PillButton
+                variant="outline"
+                icon={Bookmark}
+                onClick={() => setProfilesOpen(true)}
+              >
+                {t("luchikey.invoices.manageProfiles", {
+                  defaultValue: "常用抬头",
+                })}
+              </PillButton>
+              <PillButton
+                variant="muted"
+                icon={RefreshCw}
+                loading={refreshing}
+                onClick={refreshAll}
+              >
+                {t("luchikey.invoices.refresh", { defaultValue: "刷新" })}
+              </PillButton>
+              {summary?.enabled && (
+                <PillButton
+                  icon={Plus}
+                  onClick={openApplyWithCurrentSelection}
+                >
+                  {t("luchikey.invoices.applyNew", {
+                    defaultValue: "申请开票",
+                  })}
+                </PillButton>
+              )}
+            </div>
+          ) : undefined
+        }
+      />
+
+      <div
+        id="main-content"
+        className="lk-page-scroll relative min-h-0 flex-1 overflow-y-auto scroll-stable"
+      >
+        <div className="flex flex-col gap-6 pb-20 pe-[22px] ps-[30px] pt-[22px]">
+          {!signedIn && !loading && (
+            <div className="lk-panel flex flex-col items-center gap-3 px-6 py-10 text-center">
+              <RoundBadge icon={ReceiptText} tone="blue" size={44} />
+              <p className="m-0 max-w-[380px] text-[13.5px] leading-5 text-[var(--lk-ink-2)]">
+                {t("luchikey.invoices.signedOutHint", {
+                  defaultValue:
+                    "登录后可申请开具电子发票、查看开票记录与下载历史发票。",
+                })}
+              </p>
+              <PillButton icon={LogIn} onClick={openLogin}>
+                {t("luchikey.hub.f.signIn.label", { defaultValue: "登录" })}
+              </PillButton>
+            </div>
+          )}
+
+          {signedIn && summaryQuery.isError && !summary && (
+            <div className="flex flex-col gap-2">
+              <FormErrorAlert>
+                {relayErrorMessage(t, summaryQuery.error)}
+              </FormErrorAlert>
+              <PillButton
+                size="sm"
+                variant="outline"
+                className="self-start"
+                loading={summaryQuery.isFetching}
+                onClick={() => void summaryQuery.refetch()}
+              >
+                {t("common.retry")}
+              </PillButton>
+            </div>
+          )}
+
+          {signedIn && summary && !summary.enabled && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-[16px] bg-[var(--lk-status-warn-bg)] px-4 py-3 text-[13px] leading-5 text-[var(--lk-status-warn-fg)]"
+            >
+              <Info
+                aria-hidden="true"
+                className="mt-0.5 h-4 w-4 shrink-0"
+              />
+              <span>
+                {t("luchikey.invoices.closedNotice", {
+                  defaultValue:
+                    "当前暂不开放新的开票申请，历史发票仍可查看、下载、编辑或取消。",
+                })}
+              </span>
+            </div>
+          )}
+
+          {signedIn && deepLinkNotice && (
+            <div
+              role="status"
+              className="flex items-start justify-between gap-2.5 rounded-[16px] bg-[var(--lk-status-warn-bg)] px-4 py-3 text-[13px] leading-5 text-[var(--lk-status-warn-fg)]"
+            >
+              <div className="flex items-start gap-2">
+                <TriangleAlert
+                  aria-hidden="true"
+                  className="mt-0.5 h-4 w-4 shrink-0"
+                />
+                <span>{deepLinkNotice}</span>
+              </div>
+              <PillButton
+                size="sm"
+                variant="ghost"
+                onClick={() => setDeepLinkNotice(null)}
+              >
+                {t("common.close")}
+              </PillButton>
+            </div>
+          )}
+
+          {signedIn && (
+            <>
+              {/* 订单来源分段切换器 */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <SegmentedSwitch
+                  ariaLabel={t("luchikey.invoices.sourceLabel", {
+                    defaultValue: "订单来源",
+                  })}
+                  value={source}
+                  onChange={handleSourceChange}
+                  options={[
+                    {
+                      value: "gateway",
+                      label: t("luchikey.invoices.sources.gateway", {
+                        defaultValue: "中转站充值（普票免费 / 专票 5%）",
+                      }),
+                    },
+                    {
+                      value: "shop",
+                      label: t("luchikey.invoices.sources.shop", {
+                        defaultValue: "官方代充（普票 7% / 专票 10%）",
+                      }),
+                    },
+                  ]}
+                />
+              </div>
+
+              {/* 卡片 1：我的开票记录 */}
+              <InvoiceListCard
+                locale={locale}
+                statusFilter={statusFilter}
+                onStatusFilterChange={(next) => {
+                  setStatusFilter(next);
+                  setInvoicePage(1);
+                }}
+                page={invoicePage}
+                onPageChange={setInvoicePage}
+                query={listQuery}
+                cancellingId={cancellingId}
+                downloadingKey={downloadingKey}
+                onPayFee={(inv) => setFeePayInvoice(inv)}
+                onDetail={(inv) => setDetailTarget(inv)}
+                onEdit={(inv) => setEditTarget(inv)}
+                onCancel={(inv) => setCancelTarget(inv)}
+                onDownload={(inv, kind) => void handleDownloadFile(inv, kind)}
+              />
+
+              {/* 卡片 2：可开票与历史订单选择器 */}
+              <InvoiceOrderPickerCard
+                locale={locale}
+                source={source}
+                enabled={Boolean(summary?.enabled)}
+                maxOrders={maxOrders}
+                gatewayState={gatewayState}
+                onGatewayStateChange={(next) => {
+                  setGatewayState(next);
+                  setGatewayPage(1);
+                }}
+                gatewayPage={gatewayPage}
+                onGatewayPageChange={setGatewayPage}
+                gatewayQuery={gatewayOrdersQuery}
+                gatewaySelection={gatewaySelection}
+                onGatewaySelectionChange={setGatewaySelection}
+                shopOnlyInvoicable={shopOnlyInvoicable}
+                onShopOnlyInvoicableChange={(next) => {
+                  setShopOnlyInvoicable(next);
+                  setShopPage(1);
+                }}
+                shopPage={shopPage}
+                onShopPageChange={setShopPage}
+                shopQuery={shopOrdersQuery}
+                shopSelection={shopSelection}
+                onShopSelectionChange={setShopSelection}
+                onSingleApplyGateway={(order) => {
+                  setApplyOrders([fromGatewayOrder(order)]);
+                  setApplyOpen(true);
+                }}
+                onSingleApplyShop={(order) => {
+                  setApplyOrders([fromShopOrder(order)]);
+                  setApplyOpen(true);
+                }}
+              />
+            </>
+          )}
+        </div>
+
+        {/* 底部吸顶合并开票栏 */}
+        {signedIn && selectedCount > 0 && (
+          <div
+            data-testid="lk-invoice-merge-bar"
+            className="sticky bottom-3 mx-[30px] flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[var(--lk-line)] bg-[var(--lk-page)]/95 px-4 py-3 shadow-lg backdrop-blur-md"
+          >
+            <span className="lk-num text-[13.5px] font-bold text-[var(--lk-ink-1)]">
+              {t("luchikey.invoices.orders.selectedBar", {
+                count: selectedCount,
+                amount: formatCny(selectedTotal, locale),
+                defaultValue: `已选 ${selectedCount} 笔，合计 ${formatCny(selectedTotal, locale)}`,
+              })}
+            </span>
+            <div className="flex items-center gap-2">
+              <PillButton
+                size="sm"
+                variant="muted"
+                onClick={() => {
+                  if (source === "gateway") setGatewaySelection(new Map());
+                  else setShopSelection(new Map());
+                }}
+              >
+                {t("luchikey.invoices.orders.clearSelection", {
+                  defaultValue: "清空",
+                })}
+              </PillButton>
+              <PillButton
+                size="sm"
+                disabled={!summary?.enabled}
+                onClick={openApplyWithCurrentSelection}
+              >
+                {t("luchikey.invoices.orders.mergeApply", {
+                  defaultValue: "合并开票",
+                })}
+              </PillButton>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 各类原生对话框 */}
+      <InvoiceProfilesDialog
+        open={profilesOpen}
+        onOpenChange={setProfilesOpen}
+      />
+
+      {summary && (
+        <InvoiceApplyDialog
+          open={applyOpen}
+          source={source}
+          summary={summary}
+          initialOrders={applyOrders}
+          onOpenChange={setApplyOpen}
+          onOpenProfiles={() => setProfilesOpen(true)}
+          onCreated={(created) => {
+            setApplyOpen(false);
+            setGatewaySelection(new Map());
+            setShopSelection(new Map());
+            if (created.status === "awaiting_fee_payment") {
+              setFeePayInvoice(created);
+            }
+          }}
+        />
+      )}
+
+      <InvoiceFeePayDialog
+        invoice={feePayInvoice}
+        onClose={() => setFeePayInvoice(null)}
+        onPaid={() => {
+          setFeePayInvoice(null);
+          refreshAll();
+        }}
+      />
+
+      <InvoiceDetailDialog
+        invoiceId={detailTarget?.id ?? null}
+        summaryRow={detailTarget}
+        onClose={() => setDetailTarget(null)}
+        onPayFee={(inv) => {
+          setDetailTarget(null);
+          setFeePayInvoice(inv);
+        }}
+        onEditHeader={(inv) => {
+          setDetailTarget(null);
+          setEditTarget(inv);
+        }}
+        onCancel={(inv) => setCancelTarget(inv)}
+      />
+
+      <InvoiceEditDialog
+        invoice={editTarget}
+        itemSuggestions={summary?.config.items}
+        onClose={() => setEditTarget(null)}
+        onUpdated={() => refreshAll()}
+      />
+
+      <ConfirmDialog
+        isOpen={cancelTarget !== null}
+        title={t("luchikey.invoices.list.cancelTitle", {
+          defaultValue: "确认取消开票申请？",
+        })}
+        message={t("luchikey.invoices.list.cancelMessage", {
+          defaultValue:
+            "取消后所选订单将立即释放，可重新选择合并开票。已支付的手续费将按规则退回。",
+        })}
+        confirmText={t("luchikey.invoices.list.cancelConfirm", {
+          defaultValue: "确认取消",
+        })}
+        cancelText={t("luchikey.invoices.list.keepInvoice", {
+          defaultValue: "暂不取消",
+        })}
+        variant="destructive"
+        zIndex="top"
+        onConfirm={() => {
+          if (cancelTarget) void handleConfirmCancel(cancelTarget);
+        }}
+        onCancel={() => setCancelTarget(null)}
+      />
+    </>
+  );
+}
+
+function InvoiceListCard({
+  locale,
+  statusFilter,
+  onStatusFilterChange,
+  page,
+  onPageChange,
+  query,
+  cancellingId,
+  downloadingKey,
+  onPayFee,
+  onDetail,
+  onEdit,
+  onCancel,
+  onDownload,
+}: {
+  locale: string;
+  statusFilter: InvoiceStatus | "";
+  onStatusFilterChange: (next: InvoiceStatus | "") => void;
+  page: number;
+  onPageChange: (page: number) => void;
+  query: ReturnType<typeof useInvoiceList>;
+  cancellingId: number | null;
+  downloadingKey: string | null;
+  onPayFee: (inv: Invoice) => void;
+  onDetail: (inv: Invoice) => void;
+  onEdit: (inv: Invoice) => void;
+  onCancel: (inv: Invoice) => void;
+  onDownload: (inv: Invoice, kind: InvoiceFileKind) => void;
+}) {
+  const { t } = useTranslation();
+  const data = query.data;
+  const items = data?.items ?? [];
+  const totalPages = Math.max(1, data?.pages ?? 1);
+
+  return (
+    <section
+      aria-labelledby="lk-invoice-list-heading"
+      className="lk-panel flex flex-col gap-3 p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2
+          id="lk-invoice-list-heading"
+          className="m-0 text-[15px] font-extrabold text-[var(--lk-ink-1)]"
+        >
+          {t("luchikey.invoices.list.title", { defaultValue: "我的开票记录" })}
+        </h2>
+        <select
+          aria-label={t("luchikey.invoices.list.filterLabel", {
+            defaultValue: "按状态筛选",
+          })}
+          value={statusFilter}
+          onChange={(e) =>
+            onStatusFilterChange(e.target.value as InvoiceStatus | "")
+          }
+          className="h-8 rounded-full border border-[var(--lk-line)] bg-[var(--lk-page)] px-3 text-[12.5px] font-medium text-[var(--lk-ink-1)]"
+        >
+          <option value="">
+            {t("luchikey.invoices.status.all", { defaultValue: "全部状态" })}
+          </option>
+          {INVOICE_STATUSES.map((st) => (
+            <option key={st} value={st}>
+              {invoiceStatusLabel(t, st)}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {query.isError ? (
+        <FormErrorAlert>{relayErrorMessage(t, query.error)}</FormErrorAlert>
+      ) : query.isLoading ? (
+        <div aria-hidden="true" className="flex flex-col gap-2">
+          {[0, 1].map((i) => (
+            <div
+              key={i}
+              className="h-[68px] rounded-[16px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+            />
+          ))}
+        </div>
+      ) : items.length === 0 ? (
+        <p className="m-0 py-6 text-center text-[13px] text-[var(--lk-ink-3)]">
+          {statusFilter
+            ? t("luchikey.invoices.list.emptyFiltered", {
+                defaultValue: "当前状态下暂无开票记录",
+              })
+            : t("luchikey.invoices.list.empty", {
+                defaultValue: "暂无开票记录",
+              })}
+        </p>
+      ) : (
+        <ul className="m-0 flex list-none flex-col gap-2 p-0">
+          {items.map((inv) => {
+            const canEdit =
+              inv.status === "awaiting_fee_payment" || inv.status === "pending";
+            const isIssued = inv.status === "issued";
+            return (
+              <li
+                key={inv.id}
+                className="lk-row flex flex-col gap-2 bg-[var(--lk-page)] px-3.5 py-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-[14px] font-bold text-[var(--lk-ink-1)]">
+                        {inv.title}
+                      </span>
+                      <InvoiceStatusPill status={inv.status} />
+                      <InvoiceSourceBadge source={inv.sourceType} />
+                      {inv.includeFee && (
+                        <StatusPill tone="off" dot={false} size="sm">
+                          {t("luchikey.invoices.list.includeFeeBadge", {
+                            defaultValue: "含手续费",
+                          })}
+                        </StatusPill>
+                      )}
+                      <FeeRefundStatusPill status={inv.feeRefundStatus} />
+                    </div>
+                    <div className="lk-num flex flex-wrap items-center gap-x-2 text-[12px] text-[var(--lk-ink-3)]">
+                      <span>{inv.invoiceNo}</span>
+                      <span>·</span>
+                      <span>
+                        {t("luchikey.invoices.list.mergedCount", {
+                          count: inv.orderCount,
+                          defaultValue: `合并 ${inv.orderCount} 笔订单`,
+                        })}
+                      </span>
+                      <span>·</span>
+                      <span>{formatDateTime(inv.createdAt, locale)}</span>
+                    </div>
+                    {inv.reason && (
+                      <p className="m-0 text-[12px] font-medium text-[var(--lk-danger-fg)]">
+                        {inv.reason}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col items-end">
+                    <span className="lk-num text-[16px] font-extrabold text-[var(--lk-ink-1)]">
+                      {formatCny(inv.amount, locale)}
+                    </span>
+                    {inv.fee > 0 && (
+                      <span className="lk-num text-[11.5px] text-[var(--lk-ink-3)]">
+                        {t("luchikey.invoices.list.feeTag", {
+                          fee: formatCny(inv.fee, locale),
+                          defaultValue: `手续费 ${formatCny(inv.fee, locale)}`,
+                        })}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  {inv.status === "awaiting_fee_payment" && (
+                    <PillButton size="sm" onClick={() => onPayFee(inv)}>
+                      {t("luchikey.invoices.list.payFeeAction", {
+                        defaultValue: "继续支付手续费",
+                      })}
+                    </PillButton>
+                  )}
+                  <PillButton
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onDetail(inv)}
+                  >
+                    {t("luchikey.invoices.list.detailAction", {
+                      defaultValue: "详情",
+                    })}
+                  </PillButton>
+                  {canEdit && (
+                    <>
+                      <PillButton
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => onEdit(inv)}
+                      >
+                        {t("luchikey.invoices.list.editAction", {
+                          defaultValue: "修改抬头",
+                        })}
+                      </PillButton>
+                      <PillButton
+                        size="sm"
+                        variant="ghost"
+                        loading={cancellingId === inv.id}
+                        disabled={cancellingId !== null}
+                        onClick={() => onCancel(inv)}
+                      >
+                        {inv.status === "awaiting_fee_payment"
+                          ? t("luchikey.invoices.list.cancelAction", {
+                              defaultValue: "取消申请",
+                            })
+                          : t("luchikey.invoices.list.withdrawAction", {
+                              defaultValue: "撤回",
+                            })}
+                      </PillButton>
+                    </>
+                  )}
+                  {isIssued && inv.files.includes("pdf") && (
+                    <PillButton
+                      size="sm"
+                      variant="soft"
+                      icon={Download}
+                      loading={downloadingKey === `${inv.id}:pdf`}
+                      disabled={downloadingKey !== null}
+                      onClick={() => onDownload(inv, "pdf")}
+                    >
+                      {t("luchikey.invoices.list.downloadPdf", {
+                        defaultValue: "下载 PDF",
+                      })}
+                    </PillButton>
+                  )}
+                  {isIssued && inv.files.includes("original") && (
+                    <PillButton
+                      size="sm"
+                      variant="outline"
+                      icon={Download}
+                      loading={downloadingKey === `${inv.id}:original`}
+                      disabled={downloadingKey !== null}
+                      onClick={() => onDownload(inv, "original")}
+                    >
+                      {t("luchikey.invoices.list.downloadOriginal", {
+                        defaultValue: "下载原件",
+                      })}
+                    </PillButton>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {totalPages > 1 && (
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <PillButton
+            size="sm"
+            variant="muted"
+            disabled={page <= 1}
+            onClick={() => onPageChange(page - 1)}
+          >
+            {t("luchikey.invoices.list.prevPage", { defaultValue: "上一页" })}
+          </PillButton>
+          <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
+            {t("luchikey.invoices.list.pageInfo", {
+              page,
+              pages: totalPages,
+              defaultValue: `第 ${page} / ${totalPages} 页`,
+            })}
+          </span>
+          <PillButton
+            size="sm"
+            variant="muted"
+            disabled={page >= totalPages}
+            onClick={() => onPageChange(page + 1)}
+          >
+            {t("luchikey.invoices.list.nextPage", { defaultValue: "下一页" })}
+          </PillButton>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function InvoiceOrderPickerCard({
+  locale,
+  source,
+  enabled,
+  maxOrders,
+  gatewayState,
+  onGatewayStateChange,
+  gatewayPage,
+  onGatewayPageChange,
+  gatewayQuery,
+  gatewaySelection,
+  onGatewaySelectionChange,
+  shopOnlyInvoicable,
+  onShopOnlyInvoicableChange,
+  shopPage,
+  onShopPageChange,
+  shopQuery,
+  shopSelection,
+  onShopSelectionChange,
+  onSingleApplyGateway,
+  onSingleApplyShop,
+}: {
+  locale: string;
+  source: InvoiceSourceType;
+  enabled: boolean;
+  maxOrders: number;
+  gatewayState: "" | "eligible" | "invoiced";
+  onGatewayStateChange: (next: "" | "eligible" | "invoiced") => void;
+  gatewayPage: number;
+  onGatewayPageChange: (page: number) => void;
+  gatewayQuery: ReturnType<typeof useInvoiceOrders>;
+  gatewaySelection: Map<number, InvoiceOrder>;
+  onGatewaySelectionChange: (next: Map<number, InvoiceOrder>) => void;
+  shopOnlyInvoicable: boolean;
+  onShopOnlyInvoicableChange: (next: boolean) => void;
+  shopPage: number;
+  onShopPageChange: (page: number) => void;
+  shopQuery: ReturnType<typeof useShopBridgeOrders>;
+  shopSelection: Map<string, ShopBridgeOrder>;
+  onShopSelectionChange: (next: Map<string, ShopBridgeOrder>) => void;
+  onSingleApplyGateway: (order: InvoiceOrder) => void;
+  onSingleApplyShop: (order: ShopBridgeOrder) => void;
+}) {
+  const { t } = useTranslation();
+
+  if (source === "gateway") {
+    const items = gatewayQuery.data?.items ?? [];
+    const eligibleOnPage = items.filter((o) => o.eligible);
+    const allPageSelected =
+      eligibleOnPage.length > 0 &&
+      eligibleOnPage.every((o) => gatewaySelection.has(o.id));
+    const totalPages = Math.max(1, gatewayQuery.data?.pages ?? 1);
+
+    const togglePageAll = () => {
+      const next = new Map(gatewaySelection);
+      if (allPageSelected) {
+        eligibleOnPage.forEach((o) => next.delete(o.id));
+      } else {
+        for (const o of eligibleOnPage) {
+          if (next.size >= maxOrders) break;
+          next.set(o.id, o);
+        }
+      }
+      onGatewaySelectionChange(next);
+    };
+
+    return (
+      <section
+        aria-labelledby="lk-invoice-orders-heading"
+        className="lk-panel flex flex-col gap-3 p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2
+            id="lk-invoice-orders-heading"
+            className="m-0 text-[15px] font-extrabold text-[var(--lk-ink-1)]"
+          >
+            {t("luchikey.invoices.orders.title", {
+              defaultValue: "可开票与历史订单",
+            })}
+          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <ChipGroup
+              ariaLabel={t("luchikey.invoices.orders.gatewayFilterLabel", {
+                defaultValue: "筛选订单",
+              })}
+              value={gatewayState}
+              onChange={onGatewayStateChange}
+              options={[
+                {
+                  value: "",
+                  label: t("luchikey.invoices.orders.stateAll", {
+                    defaultValue: "全部",
+                  }),
+                },
+                {
+                  value: "eligible",
+                  label: t("luchikey.invoices.orders.stateEligible", {
+                    defaultValue: "可开票",
+                  }),
+                },
+                {
+                  value: "invoiced",
+                  label: t("luchikey.invoices.orders.stateInvoiced", {
+                    defaultValue: "已申请",
+                  }),
+                },
+              ]}
+            />
+            {eligibleOnPage.length > 0 && (
+              <PillButton size="sm" variant="outline" onClick={togglePageAll}>
+                {allPageSelected
+                  ? t("luchikey.invoices.orders.unselectPageEligible", {
+                      defaultValue: "取消本页全选",
+                    })
+                  : t("luchikey.invoices.orders.selectPageEligible", {
+                      defaultValue: "本页全选可开票",
+                    })}
+              </PillButton>
+            )}
+          </div>
+        </div>
+
+        {gatewayQuery.isError ? (
+          <FormErrorAlert>
+            {relayErrorMessage(t, gatewayQuery.error)}
+          </FormErrorAlert>
+        ) : gatewayQuery.isLoading ? (
+          <div aria-hidden="true" className="flex flex-col gap-2">
+            {[0, 1, 2].map((i) => (
+              <div
+                key={i}
+                className="h-[60px] rounded-[16px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+              />
+            ))}
+          </div>
+        ) : items.length === 0 ? (
+          <p className="m-0 py-6 text-center text-[13px] text-[var(--lk-ink-3)]">
+            {t("luchikey.invoices.orders.empty", {
+              defaultValue: "暂无可展示订单",
+            })}
+          </p>
+        ) : (
+          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            {items.map((order) => {
+              const checked = gatewaySelection.has(order.id);
+              const blockedText = order.eligible
+                ? ""
+                : invoiceBlockedReasonText(t, order.blockedReason);
+              return (
+                <li
+                  key={order.id}
+                  className="lk-row flex flex-wrap items-center gap-3 bg-[var(--lk-page)] px-3.5 py-2.5"
+                >
+                  <input
+                    type="checkbox"
+                    aria-label={order.outTradeNo || `#${order.id}`}
+                    checked={checked}
+                    disabled={
+                      !order.eligible ||
+                      (!checked && gatewaySelection.size >= maxOrders)
+                    }
+                    onChange={() => {
+                      const next = new Map(gatewaySelection);
+                      if (next.has(order.id)) next.delete(order.id);
+                      else if (next.size < maxOrders) next.set(order.id, order);
+                      onGatewaySelectionChange(next);
+                    }}
+                    className="h-4 w-4 shrink-0 rounded accent-[var(--lk-navy)]"
+                  />
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="lk-num text-[13.5px] font-bold text-[var(--lk-ink-1)]">
+                        {formatCny(order.payAmount, locale)}
+                      </span>
+                      <span className="text-[12px] text-[var(--lk-ink-2)]">
+                        {methodLabel(t, order.paymentType)}
+                      </span>
+                      {order.eligible ? (
+                        <StatusPill tone="ok" size="sm">
+                          {t("luchikey.invoices.orders.eligibleBadge", {
+                            defaultValue: "可开票",
+                          })}
+                        </StatusPill>
+                      ) : order.invoiceStatus ? (
+                        <InvoiceStatusPill status={order.invoiceStatus} />
+                      ) : null}
+                    </div>
+                    <span className="lk-num truncate text-[11.5px] text-[var(--lk-ink-3)]">
+                      #{order.id} · {order.outTradeNo} ·{" "}
+                      {formatDateTime(order.paidAt ?? order.createdAt, locale)}
+                    </span>
+                    {blockedText && (
+                      <span className="text-[11.5px] text-[var(--lk-ink-3)]">
+                        {blockedText}
+                        {order.invoiceNo ? `（${order.invoiceNo}）` : ""}
+                      </span>
+                    )}
+                  </div>
+                  {order.eligible && enabled && (
+                    <PillButton
+                      size="sm"
+                      variant="soft"
+                      onClick={() => onSingleApplyGateway(order)}
+                    >
+                      {t("luchikey.invoices.orders.singleApply", {
+                        defaultValue: "开票",
+                      })}
+                    </PillButton>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {totalPages > 1 && (
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <PillButton
+              size="sm"
+              variant="muted"
+              disabled={gatewayPage <= 1}
+              onClick={() => onGatewayPageChange(gatewayPage - 1)}
+            >
+              {t("luchikey.invoices.list.prevPage", { defaultValue: "上一页" })}
+            </PillButton>
+            <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
+              {t("luchikey.invoices.list.pageInfo", {
+                page: gatewayPage,
+                pages: totalPages,
+                defaultValue: `第 ${gatewayPage} / ${totalPages} 页`,
+              })}
+            </span>
+            <PillButton
+              size="sm"
+              variant="muted"
+              disabled={gatewayPage >= totalPages}
+              onClick={() => onGatewayPageChange(gatewayPage + 1)}
+            >
+              {t("luchikey.invoices.list.nextPage", { defaultValue: "下一页" })}
+            </PillButton>
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  // Shop orders picker
+  const items = shopQuery.data?.items ?? [];
+  const eligibleOnPage = items.filter((o) => o.invoiceEligible);
+  const allPageSelected =
+    eligibleOnPage.length > 0 &&
+    eligibleOnPage.every((o) => shopSelection.has(o.orderNo));
+  const totalPages = Math.max(1, shopQuery.data?.pages ?? 1);
+
+  const toggleShopPageAll = () => {
+    const next = new Map(shopSelection);
+    if (allPageSelected) {
+      eligibleOnPage.forEach((o) => next.delete(o.orderNo));
+    } else {
+      for (const o of eligibleOnPage) {
+        if (next.size >= maxOrders) break;
+        next.set(o.orderNo, o);
+      }
+    }
+    onShopSelectionChange(next);
+  };
+
+  return (
+    <section
+      aria-labelledby="lk-invoice-orders-heading"
+      className="lk-panel flex flex-col gap-3 p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2
+          id="lk-invoice-orders-heading"
+          className="m-0 text-[15px] font-extrabold text-[var(--lk-ink-1)]"
+        >
+          {t("luchikey.invoices.orders.title", {
+            defaultValue: "可开票与历史订单",
+          })}
+        </h2>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex cursor-pointer items-center gap-1.5 text-[12.5px] font-medium text-[var(--lk-ink-2)]">
+            <input
+              type="checkbox"
+              checked={shopOnlyInvoicable}
+              onChange={(e) => onShopOnlyInvoicableChange(e.target.checked)}
+              className="h-4 w-4 rounded accent-[var(--lk-navy)]"
+            />
+            <span>
+              {t("luchikey.invoices.orders.invoicableOnly", {
+                defaultValue: "仅看可开票",
+              })}
+            </span>
+          </label>
+          {eligibleOnPage.length > 0 && (
+            <PillButton size="sm" variant="outline" onClick={toggleShopPageAll}>
+              {allPageSelected
+                ? t("luchikey.invoices.orders.unselectPageEligible", {
+                    defaultValue: "取消本页全选",
+                  })
+                : t("luchikey.invoices.orders.selectPageEligible", {
+                    defaultValue: "本页全选可开票",
+                  })}
+            </PillButton>
+          )}
+        </div>
+      </div>
+
+      {shopQuery.isError ? (
+        <div className="flex flex-col gap-2">
+          <FormErrorAlert>
+            {relayErrorMessage(t, shopQuery.error)}
+          </FormErrorAlert>
+          <PillButton
+            size="sm"
+            variant="outline"
+            className="self-start"
+            loading={shopQuery.isFetching}
+            onClick={() => void shopQuery.refetch()}
+          >
+            {t("common.retry")}
+          </PillButton>
+        </div>
+      ) : shopQuery.isLoading ? (
+        <div aria-hidden="true" className="flex flex-col gap-2">
+          {[0, 1, 2].map((i) => (
+            <div
+              key={i}
+              className="h-[60px] rounded-[16px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+            />
+          ))}
+        </div>
+      ) : items.length === 0 ? (
+        <p className="m-0 py-6 text-center text-[13px] text-[var(--lk-ink-3)]">
+          {t("luchikey.invoices.orders.empty", {
+            defaultValue: "暂无可展示订单",
+          })}
+        </p>
+      ) : (
+        <ul className="m-0 flex list-none flex-col gap-2 p-0">
+          {items.map((order) => {
+            const checked = shopSelection.has(order.orderNo);
+            const firstProduct = order.products[0];
+            const productSummary = firstProduct
+              ? `${firstProduct.title}${order.products.length > 1 ? ` ${t("luchikey.invoices.orders.moreProducts", { count: order.products.length - 1, defaultValue: `+${order.products.length - 1} 件商品` })}` : ""}`
+              : order.orderNo;
+            const blockedText = order.invoiceEligible
+              ? ""
+              : invoiceBlockedReasonText(t, order.invoiceBlockedReason);
+
+            return (
+              <li
+                key={order.orderNo}
+                className="lk-row flex flex-wrap items-center gap-3 bg-[var(--lk-page)] px-3.5 py-2.5"
+              >
+                <input
+                  type="checkbox"
+                  aria-label={order.orderNo}
+                  checked={checked}
+                  disabled={
+                    !order.invoiceEligible ||
+                    (!checked && shopSelection.size >= maxOrders)
+                  }
+                  onChange={() => {
+                    const next = new Map(shopSelection);
+                    if (next.has(order.orderNo)) next.delete(order.orderNo);
+                    else if (next.size < maxOrders)
+                      next.set(order.orderNo, order);
+                    onShopSelectionChange(next);
+                  }}
+                  className="h-4 w-4 shrink-0 rounded accent-[var(--lk-navy)]"
+                />
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-[13.5px] font-bold text-[var(--lk-ink-1)]">
+                      {productSummary}
+                    </span>
+                    <span className="lk-num text-[13px] font-extrabold text-[var(--lk-ink-1)]">
+                      {formatCny(order.totalAmount, locale)}
+                    </span>
+                    {order.invoiceEligible ? (
+                      <StatusPill tone="ok" size="sm">
+                        {t("luchikey.invoices.orders.eligibleBadge", {
+                          defaultValue: "可开票",
+                        })}
+                      </StatusPill>
+                    ) : order.invoiceStatus ? (
+                      <InvoiceStatusPill status={order.invoiceStatus} />
+                    ) : null}
+                  </div>
+                  <span className="lk-num truncate text-[11.5px] text-[var(--lk-ink-3)]">
+                    {order.orderNo}
+                    {order.paidAt
+                      ? ` · ${formatDateTime(order.paidAt, locale)}`
+                      : ""}
+                    {order.invoiceNo ? ` · ${order.invoiceNo}` : ""}
+                  </span>
+                  {blockedText && (
+                    <span className="text-[11.5px] text-[var(--lk-ink-3)]">
+                      {blockedText}
+                    </span>
+                  )}
+                </div>
+                {order.invoiceEligible && enabled && (
+                  <PillButton
+                    size="sm"
+                    variant="soft"
+                    onClick={() => onSingleApplyShop(order)}
+                  >
+                    {t("luchikey.invoices.orders.singleApply", {
+                      defaultValue: "开票",
+                    })}
+                  </PillButton>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {totalPages > 1 && (
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <PillButton
+            size="sm"
+            variant="muted"
+            disabled={shopPage <= 1}
+            onClick={() => onShopPageChange(shopPage - 1)}
+          >
+            {t("luchikey.invoices.list.prevPage", { defaultValue: "上一页" })}
+          </PillButton>
+          <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
+            {t("luchikey.invoices.list.pageInfo", {
+              page: shopPage,
+              pages: totalPages,
+              defaultValue: `第 ${shopPage} / ${totalPages} 页`,
+            })}
+          </span>
+          <PillButton
+            size="sm"
+            variant="muted"
+            disabled={shopPage >= totalPages}
+            onClick={() => onShopPageChange(shopPage + 1)}
+          >
+            {t("luchikey.invoices.list.nextPage", { defaultValue: "下一页" })}
+          </PillButton>
+        </div>
+      )}
+    </section>
+  );
+}

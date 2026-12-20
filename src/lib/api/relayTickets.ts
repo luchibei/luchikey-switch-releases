@@ -131,13 +131,15 @@ export interface NewTicket {
 
 const inFlightCreate = new Map<string, Promise<TicketDetail>>();
 const inFlightReply = new Map<string, Promise<TicketDetail>>();
-const unsettledCreateAt = new Map<string, number>();
+/** 创建工单的未决幂等键：同一内容遇到断网/超时/5xx 重试时沿用同一个 UUID，交由网关原生幂等去重 */
+const unsettledCreateKey = new Map<string, string>();
 const unsettledReplyAt = new Map<string, number>();
 const RECONCILE_WINDOW_MS = 15_000;
 
 function isUnsettledTicketError(error: unknown): boolean {
   if (!isRelayError(error)) return false;
   if (error.kind === "network" || error.kind === "timeout") return true;
+  if (error.reason === "IDEMPOTENCY_IN_PROGRESS") return true;
   return (
     error.kind === "server" &&
     (error.status === undefined ||
@@ -154,35 +156,6 @@ function createFingerprint(input: NewTicket): string {
 
 function replyFingerprint(id: number, body: string): string {
   return `${id}\0${body}`;
-}
-
-async function findExistingCreatedTicket(
-  input: NewTicket,
-  startedAt: number,
-): Promise<TicketDetail | null> {
-  try {
-    const recent = await ticketsApi.list("all", 1, TICKET_PAGE_SIZE);
-    const candidates = recent.items.filter((item) => {
-      if (item.title !== input.title || item.category !== input.category) {
-        return false;
-      }
-      const createdMs = Date.parse(item.createdAt);
-      return !Number.isFinite(createdMs) || createdMs >= startedAt - RECONCILE_WINDOW_MS;
-    });
-    for (const candidate of candidates) {
-      const detail = await ticketsApi.get(candidate.id);
-      if (
-        detail.messages.some(
-          (message) => !message.fromStaff && message.body === input.body,
-        )
-      ) {
-        return detail;
-      }
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 async function findExistingReply(
@@ -207,7 +180,7 @@ async function findExistingReply(
 export function clearTicketIdempotencyState(): void {
   inFlightCreate.clear();
   inFlightReply.clear();
-  unsettledCreateAt.clear();
+  unsettledCreateKey.clear();
   unsettledReplyAt.clear();
 }
 
@@ -233,15 +206,8 @@ export const ticketsApi = {
     if (existing) return existing;
 
     const run = (async (): Promise<TicketDetail> => {
-      const priorAt = unsettledCreateAt.get(fp);
-      const startedAt = priorAt ?? Date.now();
-      if (priorAt !== undefined) {
-        const recovered = await findExistingCreatedTicket(input, priorAt);
-        if (recovered) {
-          unsettledCreateAt.delete(fp);
-          return recovered;
-        }
-      }
+      const idempotencyKey = unsettledCreateKey.get(fp) ?? crypto.randomUUID();
+      unsettledCreateKey.set(fp, idempotencyKey);
       try {
         const detail = await relayCall("tickets.create", TicketDetailSchema, {
           body: {
@@ -249,14 +215,13 @@ export const ticketsApi = {
             title: input.title,
             body: input.body,
           },
+          idempotencyKey,
         });
-        unsettledCreateAt.delete(fp);
+        unsettledCreateKey.delete(fp);
         return detail;
       } catch (error) {
-        if (isUnsettledTicketError(error)) {
-          unsettledCreateAt.set(fp, startedAt);
-        } else {
-          unsettledCreateAt.delete(fp);
+        if (!isUnsettledTicketError(error)) {
+          unsettledCreateKey.delete(fp);
         }
         throw error;
       }

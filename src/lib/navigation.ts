@@ -35,10 +35,11 @@ export type GlobalPage =
   | "lkStatus"
   // LuchiKey 版：账号与安全（资料、密码、登录邮箱、两步验证、通知、通行密钥）
   | "lkAccount"
-  // LuchiKey 版：全部功能（网页控制台的每一项在应用里的入口）、抽奖、鹈鹕测智
+  // LuchiKey 版：全部功能（网页控制台的每一项在应用里的入口）、抽奖、鹈鹕测智、自助开票
   | "lkAll"
   | "lkLottery"
-  | "lkPelican";
+  | "lkPelican"
+  | "lkInvoices";
 
 export type View = AppPage | GlobalPage | "settings";
 
@@ -86,6 +87,16 @@ const GLOBAL_PAGES: GlobalPage[] = [
   "lkAll",
   "lkLottery",
   "lkPelican",
+  "lkInvoices",
+];
+
+/** 归属「全部功能」二级视图的页面（供侧栏导航父级高亮与集成 wiring 共用） */
+export const HUB_CHILD_VIEWS: readonly View[] = [
+  "lkStatus",
+  "lkAccount",
+  "lkLottery",
+  "lkPelican",
+  "lkInvoices",
 ];
 
 export const VIEW_STORAGE_KEY = "cc-switch-last-view";

@@ -7,8 +7,14 @@ export interface MilestoneState {
   days: number;
   reward: number;
   claimed: boolean;
+  reached: boolean;
   isNext: boolean;
   progress: number;
+  standardReward?: number;
+  desiredReward?: number;
+  paidEligible?: boolean;
+  fallback?: boolean;
+  capLimited?: boolean;
 }
 
 export interface WeekSlot {
@@ -53,25 +59,48 @@ function addUtcDays(date: Date, days: number): Date {
   );
 }
 
-/** 根据 claimedMilestones（若后端未提供则回退 totalDays）计算三档里程碑状态 */
+/**
+ * 计算三档里程碑状态：
+ * 1. 优先严格采信 `policy.milestones`（包含实际资格、已达标未领取、上限截断等字段）；
+ * 2. 其次严格采信 `claimedMilestones`（绝不再用 `|| totalDays >= m.days` 伪造绿色已领取）；
+ * 3. 仅当老网关既不返回 `policy.milestones` 也不返回 `claimedMilestones` 时回退 `totalDays >= m.days`。
+ */
 export function milestoneStates(
   status: Pick<
     CheckinStatus,
-    "totalDays" | "nextMilestoneDays" | "claimedMilestones"
+    "totalDays" | "nextMilestoneDays" | "claimedMilestones" | "policy"
   >,
 ): MilestoneState[] {
-  const claimedSet = status.claimedMilestones
-    ? new Set(status.claimedMilestones)
-    : null;
+  const policyMilestones = status.policy?.milestones;
+  if (policyMilestones && policyMilestones.length > 0) {
+    return policyMilestones.map((m) => ({
+      days: m.days,
+      reward: m.reward,
+      claimed: m.claimed,
+      reached: m.reached,
+      isNext: !m.claimed && !m.reached && m.days === status.nextMilestoneDays,
+      progress: Math.min(status.totalDays, m.days),
+      standardReward: m.standardReward,
+      desiredReward: m.desiredReward,
+      paidEligible: m.paidEligible,
+      fallback: m.fallback,
+      capLimited: m.capLimited,
+    }));
+  }
+
+  const claimedSet =
+    status.claimedMilestones !== undefined
+      ? new Set(status.claimedMilestones)
+      : null;
   return CHECKIN_MILESTONES.map((m) => {
-    const claimed = claimedSet
-      ? claimedSet.has(m.days) || status.totalDays >= m.days
-      : status.totalDays >= m.days;
-    const isNext = !claimed && m.days === status.nextMilestoneDays;
+    const reached = status.totalDays >= m.days;
+    const claimed = claimedSet ? claimedSet.has(m.days) : reached;
+    const isNext = !claimed && !reached && m.days === status.nextMilestoneDays;
     return {
       days: m.days,
       reward: m.reward,
       claimed,
+      reached,
       isNext,
       progress: Math.min(status.totalDays, m.days),
     };

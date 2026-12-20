@@ -247,6 +247,11 @@ const PelicanPage = lazy(() =>
     default: m.PelicanPage,
   })),
 );
+const InvoicesPage = lazy(() =>
+  import("@/components/luchikey/invoices/InvoicesPage").then((m) => ({
+    default: m.InvoicesPage,
+  })),
+);
 const SessionManagerPage = lazy(() =>
   import("@/components/sessions/SessionManagerPage").then((m) => ({
     default: m.SessionManagerPage,
@@ -2236,6 +2241,7 @@ function App() {
           <WalletPage
             onOpenUsage={() => openPageFromNav("usage")}
             onOpenPrices={() => openPageFromNav("lkPrices")}
+            onOpenInvoices={() => openPageFromNav("lkInvoices")}
           />
         );
       case "lkAccount":
@@ -2246,6 +2252,8 @@ function App() {
         return <LotteryPage onNavigate={openPageFromNav} />;
       case "lkPelican":
         return <PelicanPage onNavigate={openPageFromNav} />;
+      case "lkInvoices":
+        return <InvoicesPage onNavigate={openPageFromNav} />;
       default:
         return null;
     }

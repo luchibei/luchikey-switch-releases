@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { PaymentOrder } from "@/lib/api/relayPayment";
 import { relayQueryKeys } from "../../account/queries";
+import { invoiceQueryKeys } from "../../invoices/invoiceQueries";
 import { lotteryQueryKeys } from "../../lottery/lotteryQueries";
 
 /**
@@ -18,7 +19,9 @@ export function refreshAfterOrderPaid(
     relayQueryKeys.profile,
     ...(order.orderType === "subscription"
       ? [relayQueryKeys.subscriptions, relayQueryKeys.platformQuotas]
-      : [lotteryQueryKeys.all]),
+      : order.orderType === "invoice_fee"
+        ? [invoiceQueryKeys.all]
+        : [lotteryQueryKeys.all]),
   ];
   keys.forEach((queryKey) => void queryClient.invalidateQueries({ queryKey }));
 }

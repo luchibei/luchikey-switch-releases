@@ -116,7 +116,25 @@ export type RelayEndpoint =
   | "monitor.v2Users"
   | "pelican.item"
   | "usage.traffic"
-  | "usage.trafficKeys";
+  | "usage.trafficKeys"
+  // 第 7 批：自助开票、商店订单代理、账单明细、自动抵扣、模型广场性能、地区首选域名
+  | "invoices.summary"
+  | "invoices.list"
+  | "invoices.orders"
+  | "invoices.get"
+  | "invoices.create"
+  | "invoices.updateHeader"
+  | "invoices.payFee"
+  | "invoices.cancel"
+  | "invoices.profiles.list"
+  | "invoices.profiles.create"
+  | "invoices.profiles.update"
+  | "invoices.profiles.delete"
+  | "shopBridge.orders"
+  | "user.balanceEvents"
+  | "user.autoCredit"
+  | "pricing.performance"
+  | "network.preferredEndpoint";
 
 export interface RelayCallArgs {
   /** 路径参数：`id`（正整数）、`trade`（订单号）、`grant`（43 位 MCP 授权 ID） */

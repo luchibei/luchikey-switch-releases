@@ -12,6 +12,7 @@ import {
   CirclePlay,
   Crown,
   FileCode2,
+  FileText,
   Gift,
   Headset,
   History,
@@ -184,6 +185,27 @@ const WALLET: readonly FeatureSpec[] = [
     // （钱包页的「订单与其他」、账号菜单里一直都有）
     quick: true,
     keywords: ["我的订单", "订单", "支付记录", "orders", "wddd", "dd"],
+  },
+  {
+    id: "invoices",
+    group: "wallet",
+    icon: FileText,
+    tone: "cyan",
+    kind: "native",
+    target: { type: "page", page: "lkInvoices" },
+    access: "account",
+    // 不看 invoiceEnabled 开关：关闭后历史发票仍需可查看与下载
+    keywords: ["自助开票", "开票", "发票", "电子发票", "抬头", "invoice", "invoices", "zzkp", "fp"],
+  },
+  {
+    id: "billingLedger",
+    group: "wallet",
+    icon: ScrollText,
+    tone: "navy",
+    kind: "native",
+    target: { type: "action", action: "billingLedger" },
+    access: "account",
+    keywords: ["账单明细", "余额变动", "自动抵扣", "信用额", "billing", "ledger", "balance events", "zdmx"],
   },
   {
     id: "redeem",

@@ -35,6 +35,7 @@ import { useContactSupport } from "../support/contact/ContactCenter";
 import { useSupportCenter } from "../support/SupportCenter";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { AffiliateDialog } from "../wallet/AffiliateDialog";
+import { BillingLedgerDialog } from "../wallet/BillingLedgerDialog";
 import { requestCouponsView } from "../wallet/coupons/couponsIntent";
 import { openShop as openShopExternal } from "../wallet/openShop";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
@@ -43,7 +44,7 @@ import type { HubAction, HubFeature } from "./hubTypes";
 
 export type HubNavigate = (page: GlobalPage | "settings") => void;
 
-type HubDialog = "checkin" | "affiliate" | "notices" | null;
+type HubDialog = "checkin" | "affiliate" | "notices" | "billingLedger" | null;
 
 export interface HubRunner {
   /** 打开一个入口 */
@@ -191,6 +192,7 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
         signIn: openLogin,
         topUp: payment.openTopUp,
         orders: payment.openOrders,
+        billingLedger: () => setDialog("billingLedger"),
         redeem: () => {
           requestRedeemFocus();
           onNavigate("lkWallet");
@@ -275,6 +277,10 @@ export function useHubRunner(onNavigate: HubNavigate): HubRunner {
       <NoticeCenterDialog
         open={dialog === "notices" && signedIn}
         onOpenChange={setOpen("notices")}
+      />
+      <BillingLedgerDialog
+        open={dialog === "billingLedger" && signedIn}
+        onOpenChange={setOpen("billingLedger")}
       />
     </>
   );
